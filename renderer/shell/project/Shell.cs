@@ -163,6 +163,11 @@ public partial class Shell : Control
         try
         {
             Open(core, host, assets);
+            // D02-CU-01: a close of the window runs the session's correctness control off this thread (BeginClose).
+            if (ControlOnClose)
+            {
+                GetTree().AutoAcceptQuit = false;
+            }
         }
         catch (Exception error)
         {
@@ -961,11 +966,22 @@ public partial class Shell : Control
 
     public override void _Notification(int what)
     {
+        // D02-CU-01: once the close has begun, the control's worker owns the host; nothing here touches it.
+        if (_closeBegun)
+        {
+            return;
+        }
         // ADR-D01.55: focus loss or closing settles the motion and releases held keys; then the grip's own handling.
         if ((what == (int)NotificationWMWindowFocusOut || what == (int)NotificationWMCloseRequest) && D02.ShellJumble.On)
         {
             FlushMotion();
             D02.ShellMotion.Keys.ReleaseHeldKeys();
+        }
+        if (what == (int)NotificationWMCloseRequest && !GetTree().AutoAcceptQuit)
+        {
+            // Outside the window procedure that delivered the request, so the window can leave the screen at once.
+            Callable.From(BeginClose).CallDeferred();
+            return;
         }
         if (!D02.ShellJumble.On || !_session) return;
         if (what == NotificationWMWindowFocusOut) D02.ShellGrip.FocusLost();
@@ -1466,7 +1482,9 @@ public partial class Shell : Control
 
     /// <summary>
     /// Drains posted keys before close. The measurement logs require the session's correctness control; otherwise
-    /// CloseCore releases the session with the host.
+    /// CloseCore releases the session with the host. D02-CU-01: a close of the window has run the control on a worker
+    /// already (<see cref="BeginClose"/>); a quit the shell itself asks for (a script's end, d02-quit, the first correct
+    /// frame of a cold start) still runs it here, on this thread.
     /// </summary>
     private void CloseSession()
     {
@@ -1495,10 +1513,146 @@ public partial class Shell : Control
         }
     }
 
-    /// <summary>Closes the event log, the host, the surface and the libraries; the input echo stays.</summary>
-    private void CloseCore()
+    /// <summary>D02-CU-01: whether a close runs the session's correctness control (the measurement logs ask for it).</summary>
+    private bool ControlOnClose => _session && _hostLibrary is not null && (_log is not null || _startup is not null);
+
+    /// <summary>D02-CU-01: set once the window's close has begun; the main thread then leaves the host alone.</summary>
+    private bool _closeBegun;
+    /// <summary>D02-CU-01: the correctness control running on a worker thread, from the close until it answers.</summary>
+    private System.Threading.Tasks.Task<ClosedSession>? _closing;
+    private readonly record struct ClosedSession(int Code, bool Pass, string Error, string Check);
+
+    /// <summary>
+    /// D02-CU-01: the longest the close waits for the correctness control. It replays every committed press twice (a
+    /// reopen of the journal and an independent replay), so it takes about as long as a deep session's open (deep-2:
+    /// 3,321 letters); past this bound the run row records no pass and the process ends without waiting further.
+    /// </summary>
+    internal static readonly TimeSpan CloseControlLimit = TimeSpan.FromMinutes(30);
+
+    /// <summary>
+    /// D02-CU-01: the window's close while the session's correctness control is owed. The window leaves the screen at
+    /// once, the posted keys are drained, and this thread stops using the host: the session flag drops (so a deferred
+    /// key send returns at once), the shell's subtree stops processing, the window hook goes and the frame rows stop.
+    /// The control then runs on a worker thread while Godot's main loop keeps answering the window's messages.
+    /// <see cref="CloseWatch"/> finishes the close when it answers: its rows are written and the shell quits, and the
+    /// quit stops the host in order (<see cref="CloseCore"/>).
+    /// </summary>
+    private void BeginClose()
     {
-        if (D02.ShellJumble.On) D02.ShellGrip.Disconnect();
+        if (_closeBegun || !IsInsideTree())
+        {
+            return;
+        }
+        _closeBegun = true;
+        if (!_session || _hostLibrary is not { } library)
+        {
+            GetTree().Quit();
+            return;
+        }
+        HideWindow();
+        // Brief SF2: every posted key is committed and answered before the session closes.
+        if (library.KeyDrain(_host) != HostLibrary.Ok) GD.PushWarning($"m6h_key_drain: {library.LastError(_host)}");
+        PollKeys(library);
+        _session = false;
+        ProcessMode = ProcessModeEnum.Disabled;
+        WindowHook.Remove();
+        StopFrameRows();
+        var host = _host;
+        var shown = _shownRevision;
+        _closing = System.Threading.Tasks.Task.Run(() =>
+        {
+            try
+            {
+                var code = library.CloseSession(host, shown, out var pass);
+                return code == HostLibrary.Ok
+                    ? new ClosedSession(code, pass, "", library.Check(host))
+                    : new ClosedSession(code, false, library.LastError(host), "");
+            }
+            catch (Exception error)
+            {
+                // A failure inside the control is no pass; the close still finishes.
+                return new ClosedSession(-1, false, error.Message, "");
+            }
+        });
+        GetTree().Root.AddChild(new CloseWatch { Target = this, Began = System.Diagnostics.Stopwatch.GetTimestamp() });
+    }
+
+    /// <summary>D02-CU-01: after the control answered (or its bound passed): its rows, then the quit.</summary>
+    private void FinishClose(bool answered)
+    {
+        if (answered && _closing is { } closing)
+        {
+            var closed = closing.Result;
+            if (closed.Code != HostLibrary.Ok)
+            {
+                GD.PushError($"m6h_close_session: {closed.Code}: {closed.Error}");
+            }
+            else
+            {
+                _log?.Correctness(closed.Pass, HostLibrary.CorrectnessControl, closed.Check);
+            }
+            if (_firstShown is { } first)
+            {
+                _startup?.FirstCorrectFrame(first.FrameId, first.DisplayQpc, closed.Code == HostLibrary.Ok && closed.Pass);
+            }
+        }
+        else
+        {
+            // The worker may still be inside the host, so nothing on this thread may reach it, the tree's own close
+            // included: the logs close with no pass and the process ends here (exit code 3). The language runtime
+            // ends when its input closes.
+            GD.PushError($"m6h_close_session: the correctness control did not answer within {CloseControlLimit.TotalSeconds:0} s");
+            _startup?.Dispose();
+            _startup = null;
+            _log?.Dispose();
+            _log = null;
+            System.Environment.Exit(3);
+        }
+        GetTree().Quit();
+    }
+
+    /// <summary>D02-CU-01: takes the window off the screen without waiting for the close (Win32 SW_HIDE).</summary>
+    private static void HideWindow()
+    {
+        var window = (IntPtr)DisplayServer.WindowGetNativeHandle(DisplayServer.HandleType.WindowHandle);
+        if (window != IntPtr.Zero)
+        {
+            ShowWindow(window, 0);
+        }
+    }
+
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool ShowWindow(IntPtr window, int command);
+
+    /// <summary>D02-CU-01: polls the close's worker from outside the shell's subtree, which no longer processes.</summary>
+    private sealed partial class CloseWatch : Node
+    {
+        public Shell? Target { get; init; }
+        public long Began { get; init; }
+
+        public override void _Ready()
+        {
+            Name = "CloseWatch";
+            ProcessMode = ProcessModeEnum.Always;
+        }
+
+        public override void _Process(double delta)
+        {
+            if (Target is not { } shell || !IsInstanceValid(shell) || shell._closing is not { } closing)
+            {
+                return;
+            }
+            if (closing.IsCompleted || System.Diagnostics.Stopwatch.GetElapsedTime(Began) > CloseControlLimit)
+            {
+                SetProcess(false);
+                shell.FinishClose(closing.IsCompleted);
+            }
+        }
+    }
+
+    /// <summary>The ui_frame and frame-hole rows stop: the close's frames are no measurement.</summary>
+    private void StopFrameRows()
+    {
         if (_uiFrames)
         {
             RenderingServer.FramePreDraw -= OnFramePreDraw;
@@ -1510,6 +1664,13 @@ public partial class Shell : Control
                 _markedTree = null;
             }
         }
+    }
+
+    /// <summary>Closes the event log, the host, the surface and the libraries; the input echo stays.</summary>
+    private void CloseCore()
+    {
+        if (D02.ShellJumble.On) D02.ShellGrip.Disconnect();
+        StopFrameRows();
         // The modules go before the log closes, so that their last rows reach it.
         WindowHook.Remove();
         EachModule(module => module.Dispose());
