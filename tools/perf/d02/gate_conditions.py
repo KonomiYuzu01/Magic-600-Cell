@@ -37,6 +37,7 @@ import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from xml.etree import ElementTree
 
 STOCK_MEMORY_MHZ = 8001
 CLOCK_PERIOD_MS = 5000
@@ -358,7 +359,8 @@ def event_query(provider, ids, since):
 
 def parse_events(text, log, must_contain=None):
     """wevtutil's /f:text output as events: {log, provider, id, time}; with `must_contain`, only events whose text
-    holds it."""
+    holds it. The text form names its fields in the display language (a German Windows writes `Ereignis-ID`), so
+    gpu_events reads the XML form (parse_events_xml); this reader stays for English text only."""
     found = []
     for block in re.split(r'(?m)^Event\[\d+\]:\s*$', text or ''):
         if not block.strip():
@@ -373,11 +375,40 @@ def parse_events(text, log, must_contain=None):
     return found
 
 
+def parse_events_xml(text, log, must_contain=None):
+    """wevtutil's /f:xml output (<Event> elements one after another, no root) as events: {log, provider, id, time};
+    with `must_contain`, only events whose XML holds it. The same in every display language (the fix round's read,
+    R-G5). Output that is not whole events raises ValueError."""
+    found = []
+    body = (text or '').strip()
+    if not body:
+        return found
+    try:
+        root = ElementTree.fromstring('<Events>' + body + '</Events>')
+    except ElementTree.ParseError as error:
+        raise ValueError(f'unreadable wevtutil XML: {error}') from None
+    for event in root:
+        if event.tag.rsplit('}', 1)[-1] != 'Event':
+            raise ValueError(f'unreadable wevtutil XML: a {event.tag} element')
+        system = next((child for child in event if child.tag.rsplit('}', 1)[-1] == 'System'), None)
+        fields = {child.tag.rsplit('}', 1)[-1]: child for child in (system if system is not None else [])}
+        if 'EventID' not in fields:
+            raise ValueError('unreadable wevtutil XML: an event without an EventID')
+        if must_contain is not None and must_contain not in ElementTree.tostring(event, encoding='unicode'):
+            continue
+        number = (fields['EventID'].text or '').strip()
+        found.append({'log': log, 'provider': fields['Provider'].get('Name', '') if 'Provider' in fields else '',
+                      'id': int(number) if number.isdigit() else number,
+                      'time': fields['TimeCreated'].get('SystemTime', '') if 'TimeCreated' in fields else ''})
+    return found
+
+
 def gpu_events(since, run=subprocess.run):
-    """The GPU driver events (GPU_EVENTS) created at or after `since`: (events, problems reading the logs)."""
+    """The GPU driver events (GPU_EVENTS) created at or after `since`: (events, problems reading the logs). The XML
+    form is read, whatever the display language; output that cannot be read is a problem, never a clean log."""
     events, problems = [], []
     for log, provider, ids, text in GPU_EVENTS:
-        command = ['wevtutil', 'qe', log, '/q:' + event_query(provider, ids, since), '/f:text', '/c:50']
+        command = ['wevtutil', 'qe', log, '/q:' + event_query(provider, ids, since), '/f:xml', '/c:50']
         try:
             completed = run(command, capture_output=True, text=True, timeout=60, check=False,
                             creationflags=CREATE_NO_WINDOW if os.name == 'nt' else 0)
@@ -387,7 +418,10 @@ def gpu_events(since, run=subprocess.run):
         if completed.returncode != 0:
             problems.append(f'{log}/{provider}: wevtutil exited {completed.returncode}')
             continue
-        events.extend(parse_events(completed.stdout, log, text))
+        try:
+            events.extend(parse_events_xml(completed.stdout, log, text))
+        except ValueError as error:
+            problems.append(f'{log}/{provider}: {error}')
     return events, problems
 
 

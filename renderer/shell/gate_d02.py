@@ -224,13 +224,14 @@ def read_dumps(out: Path) -> list[dict]:
     return [json.loads(text) for text in screen.read_text(encoding="utf-8").splitlines() if text.strip()]
 
 
-def tint_problems(dumps: list[dict], row: str) -> list[str]:
+def tint_problems(dumps: list[dict], row: str, spec: dict | None = None) -> list[str]:
     """D02-18: why the row's tint did not hold across its sweeps (empty when it did, or when the row names none). From
     the dump after the Enter of the row's tint selection (`> jumble.tint.mode <mode>`) through the last dump (after
     the repeat block), every dump's tint must show the mode, its bound sample and Global's legend, and Local's legend
     when the row draws Local. The sweeps themselves write no dump (quiet steps), so the check sees the tint before the
-    window and after it, not between."""
-    spec = ROWS[row]
+    window and after it, not between. `spec` is the row's entry when another route runs the row (tools/perf/d02/presentmon_gate.py's ROWS);
+    it defaults to this file's."""
+    spec = spec or ROWS[row]
     mode = spec.get("tint")
     if mode is None:
         return []
@@ -254,15 +255,15 @@ def tint_problems(dumps: list[dict], row: str) -> list[str]:
     return [f"the {mode} tint did not hold across the sweeps at {len(lost)} dump(s): " + "; ".join(lost[:3])]
 
 
-def adoption_problems(rows: list[dict], row: str, start: int, end: int) -> list[str]:
+def adoption_problems(rows: list[dict], row: str, start: int, end: int, spec: dict | None = None) -> list[str]:
     """D02-18 and R5 row 4: why the row's tint was not drawn at every head its sweeps adopted (empty when it was, or
     when the row names no tint). The shell writes one "tint" event row at each newly adopted revision
     (ShellTint.Adopted): the mode, the bound sample, the head's digest and the bound style's, whether a per-piece tint
     was drawn, its tinted piece count and whether each view's legend shows the drawn tint. Each committed twist in the
     window [start, end] (QPC) needs the row of the revision its frame drew, and each such row and each tint row in the
     window must show the row's mode drawn on the bound sample of that head, with Global's legend and, when the row
-    draws Local, Local's. A missing row is invalid, never a pass."""
-    spec = ROWS[row]
+    draws Local, Local's. A missing row is invalid, never a pass. `spec` as in tint_problems."""
+    spec = spec or ROWS[row]
     mode = spec.get("tint")
     if mode is None:
         return []
@@ -310,11 +311,11 @@ def adoption_problems(rows: list[dict], row: str, start: int, end: int) -> list[
     return problems
 
 
-def simulation_problems(dumps: list[dict], row: str) -> list[str]:
+def simulation_problems(dumps: list[dict], row: str, spec: dict | None = None) -> list[str]:
     """D02-17: why the row's held simulation did not reach the core (empty when it did, or when the row names none).
     Every dump after the hold step must report the simulation held, core_simulation true (the shell ran with
-    M600_D02_CORE_SIMULATION=1) and the matrix the shell sent the core (core_matrix) equal to the simulation's."""
-    name = ROWS[row].get("simulation")
+    M600_D02_CORE_SIMULATION=1) and the matrix the shell sent the core (core_matrix) equal to the simulation's. `spec` as in tint_problems."""
+    name = (spec or ROWS[row]).get("simulation")
     if name is None:
         return []
     want = SIMULATIONS[name]

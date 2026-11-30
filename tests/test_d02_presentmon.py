@@ -22,6 +22,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools' / 'perf' / 'd02'))
 sys.path.insert(0, str(ROOT / 'renderer' / 'shell'))
 import gate_conditions  # noqa: E402
+import gate_d02  # noqa: E402
 import presentmon_gate  # noqa: E402
 import presentmon_run  # noqa: E402
 
@@ -83,16 +84,19 @@ def conditions(**changes):
 
 def write_run(folder, *, seconds=200.0, panes=2, twist_every_s=1.0, turns=30, vram=True, vram_luid=DGPU,
               stall=None, drop_capture=None, capture_from_s=0.0, build=BUILD, chain=CHAIN, cold=None, clocks=None,
-              conditions_record=None, synthetic=False, slow_every=None):
+              conditions_record=None, synthetic=False, slow_every=None, tint=None, simulation=None, drawn=True):
     """A run folder as presentmon_run.py and the product leave it: 60 Hz presents for `seconds`, the core confirming
     each one two refreshes later. `stall` = (time s, ms) puts one long interval there; `drop_capture` = (from s, to s)
-    leaves PresentMon rows out; `slow_every` = n makes every n-th interval three refreshes."""
+    leaves PresentMon rows out; `slow_every` = n makes every n-th interval three refreshes. `tint` = a mode: each twist
+    adopts a new head whose tint row the shell writes (`drawn` says whether the per-piece tint was drawn), and the
+    dumps show the mode selected and held; `simulation` = a held simulation whose matrix reached the core."""
     folder.mkdir(parents=True)
     rows = [{'t': 'run', 'format': 'magic600-c9-shell-events-v1', 'run_id': folder.name, 'build_identity': build,
              'qpc_frequency': F, 'synthetic': synthetic, 'foreground_throughout': False, 'correctness': 'pass',
              'process_id': PID, 'swap_chain': chain, 'ui_swap_chain': None}]
     capture = [','.join(HEADER)]
     qpc, index, now_ms, next_twist = 50 * F, 0, 0.0, twist_every_s * 1000
+    revision, tinted_revision = 302, None
     while now_ms < seconds * 1000:
         interval = REFRESH_MS
         if stall and abs(now_ms - stall[0] * 1000) < REFRESH_MS / 2:
@@ -105,12 +109,20 @@ def write_run(folder, *, seconds=200.0, panes=2, twist_every_s=1.0, turns=30, vr
         frame = {'t': 'frame', 'frame_id': index, 'qpc': qpc - F // 1000}
         if panes > 1:
             frame['panes'] = panes
+        if tint:
+            frame['engine_revision'] = revision
+            if tinted_revision != revision:
+                rows.append({'t': 'tint', 'qpc': qpc - F // 800, 'revision': revision, 'mode': tint, 'bound': 'deep-2',
+                             'head': f'h{revision}', 'style': f'h{revision}', 'drawn': drawn,
+                             'tinted': 2400 if drawn else 0, 'global_legend': True, 'local_legend': True})
+                tinted_revision = revision
         rows.append(frame)
         rows.append({'t': 'presented', 'frame_id': index, 'device_epoch': 1, 'surface': 1, 'sequence': index,
                      'display_qpc': qpc + round(2 * REFRESH_MS * F / 1000)})
         if twist_every_s and now_ms >= next_twist:
             rows.append({'t': 'key', 'seq': len(rows), 'qpc': qpc - F // 500, 'frame_id': index})
             next_twist += twist_every_s * 1000
+            revision += 1
         dropped = drop_capture and drop_capture[0] * 1000 <= now_ms < drop_capture[1] * 1000
         if now_ms >= capture_from_s * 1000 and not dropped:
             capture.append(capture_row(qpc, interval, chain=chain))
@@ -125,6 +137,14 @@ def write_run(folder, *, seconds=200.0, panes=2, twist_every_s=1.0, turns=30, vr
         (folder / 'gate-vram.jsonl').write_text(''.join(json.dumps(s) + '\n' for s in samples), encoding='utf-8')
     dumps = [{'step': 1, 'do': 'start', 'camera_turns': 0}, {'step': 12, 'do': 'wait 1500 ms', 'camera_turns': 0},
              {'step': 900, 'do': 'wait 250 ms', 'camera_turns': turns}]
+    if tint or simulation:
+        shown = {'mode': tint, 'bound': 'deep-2', 'revision': revision, 'global_legend': 'Contact class',
+                 'local_legend': 'Contact class'}
+        held = ({'simulating': simulation, 'core_simulation': True,
+                 'core_matrix': list(gate_d02.SIMULATIONS[simulation])} if simulation else {})
+        selected = [{'step': 3, 'do': f'text > jumble.tint.mode {tint}'}, {'step': 4, 'do': 'chord Enter'}] if tint else []
+        hold = [{'step': 8, 'do': f'command tuning.simulate.hold {simulation}', 'tint': shown}] if simulation else []
+        dumps = [dumps[0]] + selected + hold + [{**dump, 'tint': shown, 'tuning': held} for dump in dumps[1:]]
     (folder / 'd02-screen.jsonl').write_text(''.join(json.dumps(d) + '\n' for d in dumps), encoding='utf-8')
     flags = cold or {'new_process': True, 'no_product_process_at_launch': True, 'fresh_session_copy': True,
                      'seconds_since_previous_exit': 25.0}
@@ -222,6 +242,30 @@ class ScoreRun(Temp):
                                           presentmon_gate.ROWS['G3'])
         self.assertEqual(still['reasons'], [])
 
+    def test_tint_and_simulation_rows_check_the_tint_and_the_matrix(self):
+        # The fix round's read, R-G2: the rows with the contact tint (G1, G9, G8, RPI79) and the held simulation (G8,
+        # RPI79) apply renderer/shell/gate_d02.py's checks: the tint held in the dumps, drawn at every head the sweeps
+        # adopt, and the simulation's matrix in the core.
+        for row in ('G1', 'G9', 'G8', 'RPI79'):
+            spec = presentmon_gate.ROWS[row]
+            with self.subTest(row=row):
+                self.assertEqual(spec.get('tint'), 'contact')
+                kept = presentmon_gate.score_run(write_run(self.temp / f'{row}-kept', panes=spec['panes'],
+                                                           tint='contact', simulation=spec.get('simulation')), spec)
+                self.assertEqual(kept['reasons'], [])
+                self.assertEqual(kept['tint'], {'held': [], 'adopted': [], 'simulation': []})
+                lost = presentmon_gate.score_run(write_run(self.temp / f'{row}-lost', panes=spec['panes']), spec)
+                want = {'tint-not-held', 'tint-not-drawn-at-heads'} | ({'simulation-not-in-core'}
+                                                                       if spec.get('simulation') else set())
+                self.assertEqual(set(lost['reasons']), want)
+        self.assertEqual([row for row, spec in presentmon_gate.ROWS.items() if spec.get('simulation') == 'deutan'],
+                         ['G8', 'RPI79'])
+        undrawn = presentmon_gate.score_run(write_run(self.temp / 'undrawn', tint='contact', drawn=False),
+                                            presentmon_gate.ROWS['G9'])
+        self.assertEqual(undrawn['reasons'], ['tint-not-drawn-at-heads'])
+        plain = presentmon_gate.score_run(write_run(self.temp / 'plain'), self.spec)
+        self.assertNotIn('tint', plain)
+
     def test_conditions_that_are_not_the_gates_invalidate_the_run(self):
         base = conditions()
         battery = conditions(end={'power': {'source': 'battery'}})
@@ -281,6 +325,26 @@ class Judge(Temp):
         self.assertEqual(presentmon_gate.judge(runs + [other])[:2], ('invalid', ['mixed-builds']))
         self.assertEqual(presentmon_gate.judge([])[0], 'invalid')
 
+    def test_repeated_extra_or_invalid_runs_make_the_row_invalid(self):
+        # The fix round's read, R-G1: a row is judged on its own three runs. A folder or a run id given twice, a fourth
+        # folder or an invalid run makes the row invalid; no run is left out so that the others pass.
+        runs = [presentmon_gate.score_run(write_run(self.temp / 'a' / f'run-{i}'), self.spec) for i in (1, 2, 3)]
+        self.assertEqual(presentmon_gate.judge(runs)[:2], ('met', []))
+        again = presentmon_gate.score_run(self.temp / 'a' / 'run-1', self.spec)
+        self.assertEqual(presentmon_gate.judge(runs[:2] + [again])[:2], ('invalid', ['duplicate-run']))
+        same_id = presentmon_gate.score_run(write_run(self.temp / 'b' / 'run-1'), self.spec)
+        self.assertEqual(presentmon_gate.judge(runs[:2] + [same_id])[:2], ('invalid', ['duplicate-run']))
+        fourth = presentmon_gate.score_run(write_run(self.temp / 'a' / 'run-4'), self.spec)
+        self.assertEqual(presentmon_gate.judge(runs + [fourth])[:2], ('invalid', ['too-many-runs']))
+        bad = presentmon_gate.score_run(write_run(self.temp / 'a' / 'run-5', vram=False), self.spec)
+        self.assertEqual(presentmon_gate.judge(runs[:2] + [bad])[:2], ('invalid', ['invalid-run']))
+        folders = [self.temp / 'a' / 'run-1', self.temp / 'a' / '.' / 'run-1', self.temp / 'a' / 'run-2']
+        printed = []
+        with contextlib.redirect_stdout(io.StringIO()):
+            code = presentmon_gate.main(['--row', 'G5S', *map(str, folders)], out=printed.append)
+        self.assertEqual(code, 4)
+        self.assertTrue(printed[0].endswith('verdict=invalid'))
+
     def test_two_refreshes_pass_under_the_owner_reading(self):
         # Owner, 27 November 2026: 33.3 ms is 1/30 s, so a p99 of two 60 Hz refreshes passes.
         run = presentmon_gate.score_run(write_run(self.temp / 'two', stall=None, slow_every=None), self.spec)
@@ -299,6 +363,10 @@ class Judge(Temp):
         runs = [presentmon_gate.score_run(write_run(self.temp / f'm{i}', conditions_record=moved), self.spec)
                 for i in range(3)]
         self.assertEqual(presentmon_gate.judge(runs)[:2], ('insufficient', ['state-overridden']))
+        # The fix round's read, R-G4: a gate run is scored on the gate's own window and warm-up whatever its record says.
+        wide = conditions(trace={'seconds': 192.0, 'warmup': 0.0, 'window': 192.0, 'short': False})
+        run = presentmon_gate.score_run(write_run(self.temp / 'wide', conditions_record=wide), self.spec)
+        self.assertEqual((run['window_s'], run['warmup_s'], run['reasons']), (180.0, 12.0, []))
         narrow = conditions(trace={'seconds': 40.0, 'warmup': 10.0, 'window': 30.0, 'short': False})
         run = presentmon_gate.score_run(write_run(self.temp / 'narrow', seconds=45.0, conditions_record=narrow),
                                         self.spec)
@@ -392,14 +460,45 @@ class Conditions(unittest.TestCase):
         self.assertIn('(EventID=14 or EventID=153)', query)
         with self.assertRaises(ValueError):
             gate_conditions.event_query('nvlddmkm', (14,), "2026'; drop")
+
+    def test_gpu_driver_events_are_read_from_wevtutil_xml_in_any_language(self):
+        # The fix round's read, R-G5: wevtutil's text form names its fields in the display language, so a German
+        # Windows would read as clean. The XML form is the same in every language.
+        ns = "xmlns='http://schemas.microsoft.com/win/2004/08/events/event'"
+        xml = (f"<Event {ns}><System><Provider Name='nvlddmkm'/><EventID Qualifiers='49322'>153</EventID>"
+               "<TimeCreated SystemTime='2026-11-26T21:13:05.1230000Z'/></System>"
+               "<EventData><Data>Device Video3</Data></EventData></Event>\r\n"
+               f"<Event {ns}><System><Provider Name='nvlddmkm'/><EventID>14</EventID>"
+               "<TimeCreated SystemTime='2026-11-26T21:13:06.0000000Z'/></System></Event>\r\n")
+        events = gate_conditions.parse_events_xml(xml, 'System')
+        self.assertEqual([(e['log'], e['provider'], e['id'], e['time']) for e in events],
+                         [('System', 'nvlddmkm', 153, '2026-11-26T21:13:05.1230000Z'),
+                          ('System', 'nvlddmkm', 14, '2026-11-26T21:13:06.0000000Z')])
+        german = 'Ereignis[0]:\n  Protokollname: System\n  Quelle: nvlddmkm\n  Datum: x\n  Ereignis-ID: 153\n'
+        self.assertEqual(gate_conditions.parse_events(german, 'System'), [], 'the text form cannot read it')
+        wer = (f"<Event {ns}><System><Provider Name='Windows Error Reporting'/><EventID>1001</EventID>"
+               "<TimeCreated SystemTime='x'/></System><EventData><Data>LiveKernelEvent</Data></EventData></Event>"
+               f"<Event {ns}><System><Provider Name='Windows Error Reporting'/><EventID>1001</EventID>"
+               "<TimeCreated SystemTime='y'/></System><EventData><Data>APPCRASH</Data></EventData></Event>")
+        self.assertEqual(len(gate_conditions.parse_events_xml(wer, 'Application', 'LiveKernelEvent')), 1)
+        with self.assertRaises(ValueError):
+            gate_conditions.parse_events_xml(f"<Event {ns}><System><EventID>153", 'System')
         seen = []
 
         def wevtutil(command, **options):
             seen.append(command)
-            return SimpleNamespace(returncode=0, stdout=text if 'System' in command and 'nvlddmkm' in command[3] else '')
+            return SimpleNamespace(returncode=0, stdout=xml if 'System' in command and 'nvlddmkm' in command[3] else '')
         found, problems = gate_conditions.gpu_events('2026-11-30T19:48:00Z', run=wevtutil)
         self.assertEqual((len(found), problems), (2, []))
         self.assertEqual([command[2] for command in seen], ['System', 'System', 'Application'])
+        self.assertTrue(all('/f:xml' in command for command in seen))
+
+        def garbled(command, **options):
+            cut = '<Event><System><EventID>153'
+            return SimpleNamespace(returncode=0, stdout=cut if 'nvlddmkm' in command[3] else '')
+        found, problems = gate_conditions.gpu_events('2026-11-30T19:48:00Z', run=garbled)
+        self.assertEqual(len(found), 0)
+        self.assertTrue(problems and 'unreadable' in problems[0])
 
 
 class Runner(Temp):
@@ -486,7 +585,7 @@ class Runner(Temp):
             self.assertTrue(path.is_file())
             expanded = json.loads(path.read_text(encoding='utf-8'))
             self.assertGreaterEqual(expanded['expanded_seconds'], 192)
-            write_run(out, panes=3)
+            write_run(out, panes=3, tint='contact', simulation='deutan')
             (out / 'presentmon.csv').replace(out.parent / f'{out.name}.presentmon.csv')
             (out / 'clocks.csv').unlink()
             (out / 'pm-conditions.json').unlink()

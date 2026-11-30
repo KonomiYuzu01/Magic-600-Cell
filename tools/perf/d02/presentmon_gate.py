@@ -30,15 +30,24 @@ places it). The run must have presented for at least warm-up plus window seconds
   apart reads `cross_check=differs`.
 - Workload checks: every frame row in the window draws the row's panes; a sweeping row commits at least one twist in
   the window (key rows with a frame); a turning row's camera turned during the motion (its last dump's
-  `camera_turns` above the dump before the motion).
+  `camera_turns` above the dump before the motion). A row with the contact tint (G1, G9, G8, RPI79) or a held
+  simulation (G8, RPI79) applies renderer/shell/gate_d02.py's checks (the fix round's read, R-G2): the tint held in the
+  dumps, the tint drawn at every head the sweeps adopt in the window (R5 row 4), and the simulation's matrix in the core.
 - VRAM: the peak of the samples in the window, in GiB. A run without an in-window reading is invalid: a row without
   one does not pass (Astra round 1, D02-15).
-- Conditions: on mains at the start and the end; the shell's GPU memory on the discrete adapter (the hardware adapter
-  with the most dedicated memory); a driver version; the window at the display's native size, with its refresh rate;
+- Conditions: on mains at the start and the end (read only then: a run unplugged and plugged in again between them
+  reads as on mains, so the sitting keeps the charger in; the fix round's read, R-G3); the shell's GPU memory on the
+  discrete adapter (the hardware adapter with the most dedicated memory); a driver version; the window at the display's native size, with its refresh rate;
   frame generation declared off; the overclock declared off with a clock log whose memory clock never reads above
   the stock maximum; no GPU driver event during the run; the run cold (launch.py's flags, at least 20 s after the
   previous product exit); the run exited 0 with no mismatch; the capture complete; one build identity in the run row
   and launch.json. Vertical sync is read from the capture (SyncInterval, PresentMode, AllowsTearing) and recorded.
+
+The window and the warm-up are the gate's (192 s, 12 s), or the short trace's for a dry run, whatever the conditions
+record says; a recorded window shorter than the gate's is named (the fix round's read, R-G4).
+
+A row is judged on its own runs, at most three (the fix round's read, R-G1): a folder or a run id given twice, more
+than three folders, or an invalid run makes the row invalid; no run is left out so that the others pass.
 
 Verdict (the gate as written; renderer_gate.py's rule): met only if at least three valid runs of one build each meet
 an average of at least 30 fps, a p99 of at most 33.3 ms and a peak VRAM of at most 7.0 GiB, and their pooled frames
@@ -90,15 +99,17 @@ TRACE_S, WARMUP_S = 192.0, 12.0
 SHORT_TRACE_S, SHORT_WARMUP_S = 30.0, 10.0
 SIMULATION = {'M600_D02_CORE_SIMULATION': '1'}
 # The rows this route runs. state, panes and sweeps match renderer/shell/gate_d02.py's ROWS for the rows it shares;
-# `turns`: the script turns the camera during the motion (drag steps in Global); `env`: added to the shell's
+# `turns`: the script turns the camera during the motion (drag steps in Global); `tint` and `simulation`: the tint
+# mode and the held simulation the script selects, checked as gate_d02.py checks them; `env`: added to the shell's
 # environment; `r5`: the R5 rows the run covers; `d02`: one of the D02 reruns.
 ROWS = {
     'G1': {'script': 'gate-g1', 'state': 'deep-2', 'panes': 1, 'sweeps': True, 'turns': False, 'r5': (4,),
-           'd02': True, 'views': 'Local hidden, Global with the contact-class tint, twist sweeps repeating'},
+           'd02': True, 'tint': 'contact',
+           'views': 'Local hidden, Global with the contact-class tint, twist sweeps repeating'},
     'G9': {'script': 'gate-g9', 'state': 'deep-2', 'panes': 2, 'sweeps': True, 'turns': False, 'r5': (4,),
-           'd02': True, 'views': "G1's script with Local shown"},
+           'd02': True, 'tint': 'contact', 'views': "G1's script with Local shown"},
     'G8': {'script': 'gate-g8', 'state': 'deep-2', 'panes': 2, 'sweeps': True, 'turns': False, 'r5': (4,),
-           'd02': True, 'env': SIMULATION,
+           'd02': True, 'tint': 'contact', 'simulation': 'deutan', 'env': SIMULATION,
            'views': "the simulation matrix held (B14's view style) on G9's two views, the core's matrix on"},
     'G3': {'script': 'gate-g3', 'state': 'wj-ia-300', 'panes': 2, 'sweeps': False, 'turns': False, 'r5': (),
            'd02': True, 'views': 'two views, the blocked grip with the most recorded certificate points, its glyphs'},
@@ -115,7 +126,7 @@ ROWS = {
     'G7T': {'script': 'gate-g7t', 'state': 'deep-2', 'panes': 2, 'sweeps': True, 'turns': True, 'r5': (3,),
             'd02': False, 'views': 'Global Hopf rings turning with the camera, Local chain carrying the sweeps'},
     'RPI79': {'script': 'gate-rpi79', 'state': 'deep-2', 'panes': 3, 'sweeps': True, 'turns': True, 'r5': (1, 2, 3, 4),
-              'd02': False, 'env': SIMULATION,
+              'd02': False, 'tint': 'contact', 'simulation': 'deutan', 'env': SIMULATION,
               'views': ('the advertised combination in one run (RPI.79): Global Hopf rings turning with the camera, '
                         'Local raw view with the antipode, the contact-class tint, the simulation matrix held, '
                         'twists swept')},
@@ -268,6 +279,23 @@ def workload(rows, spec, start, end, dumps):
             'camera_turns_in_motion': turns, 'held_frames': sum(1 for row in frames if row.get('held'))}, reasons
 
 
+def tint_checks(rows, spec, start, end, dumps):
+    """renderer/shell/gate_d02.py's tint, adoption and simulation checks for a row that names a tint or a simulation
+    (the fix round's read, R-G2): ({held, adopted, simulation: their problems}, reasons), or (None, []) for other rows."""
+    if not spec.get('tint') and not spec.get('simulation'):
+        return None, []
+    shell = str(HERE.parents[2] / 'renderer' / 'shell')
+    if shell not in sys.path:
+        sys.path.insert(0, shell)
+    import gate_d02
+    dumps = dumps or []
+    found = {'held': gate_d02.tint_problems(dumps, spec['script'], spec),
+             'adopted': gate_d02.adoption_problems(rows, spec['script'], start, end, spec) if spec['sweeps'] else [],
+             'simulation': gate_d02.simulation_problems(dumps, spec['script'], spec)}
+    names = {'held': 'tint-not-held', 'adopted': 'tint-not-drawn-at-heads', 'simulation': 'simulation-not-in-core'}
+    return found, [names[key] for key, problems in found.items() if problems]
+
+
 def vram(samples, start, end):
     """The in-window and whole-run peaks (GiB) and the adapter the peak samples name."""
     inside = [s for s in samples if type(s.get('qpc')) is int and type(s.get('dedicated_bytes')) is int
@@ -353,26 +381,30 @@ def condition_reasons(conditions, clocks, vram_luid, capture_facts):
 def score_run(directory, spec):
     """One run folder's numbers, conditions and validity (reasons empty when it is a valid run)."""
     directory = Path(directory)
-    result = {'folder': directory.name, 'reasons': []}
+    result = {'folder': directory.name, 'reasons': [], '_path': str(directory.resolve())}
+    reasons = set()
     try:
         rows = read_jsonl(directory / EVENTS)
         head = run_row(rows)
+        result['run_id'] = head.get('run_id')
         frequency = head['qpc_frequency']
         conditions = read_json(directory / CONDITIONS)
         trace = (conditions or {}).get('trace') or {}
-        window_s, warmup_s = trace.get('window', TRACE_S - WARMUP_S), trace.get('warmup', WARMUP_S)
+        short = trace.get('short') is True
+        # The gate's window and warm-up, or the short trace's; the record names the trace but never moves the window.
+        window_s, warmup_s = ((SHORT_TRACE_S - SHORT_WARMUP_S, SHORT_WARMUP_S) if short
+                              else (TRACE_S - WARMUP_S, WARMUP_S))
+        recorded = trace.get('window')
+        if not short and isinstance(recorded, (int, float)) and recorded + 1e-9 < TRACE_S - WARMUP_S:
+            reasons.add('window-shorter-than-gate')
         times = confirmed(rows)
         start, end = window_bounds(times, frequency, window_s, warmup_s)
     except RunError as error:
-        result['reasons'] = [str(error)]
+        result['reasons'] = sorted(reasons | {str(error)})
         return result
     result.update(run_id=head.get('run_id'), build_identity=head.get('build_identity'),
                   synthetic=head.get('synthetic') is True, window_s=window_s, warmup_s=warmup_s,
-                  short_trace=trace.get('short') is True,
-                  state_overridden=(conditions or {}).get('state_overridden') is True)
-    reasons = set()
-    if not result['short_trace'] and window_s + 1e-9 < TRACE_S - WARMUP_S:
-        reasons.add('window-shorter-than-gate')
+                  short_trace=short, state_overridden=(conditions or {}).get('state_overridden') is True)
     try:
         launch = read_json(directory / LAUNCH)
     except RunError:
@@ -409,6 +441,10 @@ def score_run(directory, spec):
         dumps = None
     result['workload'], workload_reasons = workload(rows, spec, start, end, dumps)
     reasons.update(workload_reasons)
+    tint, tint_reasons = tint_checks(rows, spec, start, end, dumps)
+    if tint is not None:
+        result['tint'] = tint
+        reasons.update(tint_reasons)
     try:
         samples = read_jsonl(directory / VRAM)
     except RunError:
@@ -437,8 +473,20 @@ def score_run(directory, spec):
 
 
 def judge(runs):
-    """The row's verdict, reasons and pooled numbers over the valid runs (renderer_gate.py's rule)."""
-    valid = [run for run in runs if not run['reasons']]
+    """The row's verdict, reasons and pooled numbers (renderer_gate.py's rule). The row is judged on its own runs, at
+    most RUNS_MIN of them, each given once and each valid (the fix round's read, R-G1)."""
+    paths = [run.get('_path') for run in runs if run.get('_path')]
+    ids = [run.get('run_id') for run in runs if isinstance(run.get('run_id'), str) and run['run_id'].strip()]
+    refused = set()
+    if len(set(paths)) != len(paths) or len(set(ids)) != len(ids):
+        refused.add('duplicate-run')
+    if len(runs) > RUNS_MIN:
+        refused.add('too-many-runs')
+    if refused:
+        return 'invalid', sorted(refused), None
+    if any(run['reasons'] for run in runs):
+        return 'invalid', ['invalid-run'], None
+    valid = list(runs)
     reasons = set()
     if any(run.get('short_trace') for run in runs):
         reasons.add('short-trace')
