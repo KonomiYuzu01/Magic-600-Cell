@@ -4,6 +4,7 @@
                                        [--build DIR] [--resolution WxH] [--foreground]
   python -B renderer/shell/gate_d02.py --occlusion [--out NEW_FOLDER] [--state ID] [--grid 24x14] [--region x0,y0,x1,y1]
                                        [--resolution WxH] [--foreground]
+  python -B renderer/shell/gate_d02.py --row ID --rescore RUN_FOLDER | --occlusion --rescore RUN_FOLDER [--grid 24x14]
   python -B renderer/shell/gate_d02.py --list
 
 A row launches the product through d02_run.py's launcher and player (`--frame --puzzle jumble-on --d02`, the row's
@@ -29,8 +30,14 @@ give a sampled count of the pieces each preset shows, printed as one D02_OCCLUSI
 only when every click step landed in Global's opening, which the run's dumps record (opening_clicks), and (D02-13)
 each preset's clicks are exactly the grid's centres in order while Global's border names that preset's chart
 (grid_problems).
-`--occlusion --rescore <folder>` scores such a run folder again from its dumps into gate-rescored.json and keeps its
-first gate.json; it launches nothing.
+`--occlusion --rescore <folder>` and `--row ID --rescore <folder>` score a run folder again under the current
+checkers into gate-rescored.json (gate-rescored-<n>.json after an earlier rescore) and keep its earlier records; they
+launch nothing.
+
+Every record carries the run id and the build identity of the run's launch record (launch.json), and a run is invalid
+when its event log's run row, its dumps' build, the script it played or (rescoring) its first record do not belong to
+that launch (D02-23). G3's record says it measured the certificate count only: the core draws no certificate glyph
+(D02-16).
 
 A sweeping row's script selects its grip cap (grip.select) before the repeat block; the run moves that selection and
 the cap naming to an admissible cap of the run's state (its sample rim.json) when the script's cap is not one, and
@@ -49,6 +56,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
+import hashlib
 import json
 import threading
 from pathlib import Path
@@ -81,7 +89,11 @@ ROWS = {
     "G2": {"sitting": 1, "state": "wj-ia-end", "panes": 2, "sweeps": False,
            "views": "two views, a blocked cap named (cap 0), with all line layers"},
     "G3": {"sitting": 1, "state": "wj-ia-300", "panes": 2, "sweeps": False,
-           "views": "two views, the blocked grip with the most recorded certificate points (cap 0, 462), its glyphs"},
+           "views": "two views, the blocked grip with the most recorded certificate points (cap 0, 462), counted",
+           "count_only": "D02-16: the row counts the blocked grip's certificate points (462 on the border line) and draws "
+                         "none of them: the core has no call that draws a point glyph on the product's frame path "
+                         "(sa2_interop.h; its draws keep W-J's overlay 'none'). B19's glyph workload, at least S1's "
+                         "1,654 points in both views, is not measured here; it is the owner's item"},
     "G4": {"sitting": 2, "state": "deep-2", "panes": 2, "sweeps": True, "local": "default",
            "views": "Global chain, Local slice, twists of the named cap"},
     "G5": {"sitting": 2, "state": "deep-2", "panes": 2, "sweeps": False, "views": "Global chain, Local raw"},
@@ -381,6 +393,113 @@ def launch_run(name: str, path: Path, out: Path, state: str, build: Path | None,
     return code, record, memory
 
 
+def session_facts(dump: dict) -> list[dict]:
+    """The session cell's facts of a dump (name, value), where the shell names its build."""
+    cell = (dump.get("session") or {}).get("cell") if isinstance(dump.get("session"), dict) else None
+    facts = cell.get("facts") if isinstance(cell, dict) else None
+    return [fact for fact in facts or [] if isinstance(fact, dict)]
+
+
+def first_run_row(events: Path):
+    """The event log's run row (the shell writes it first, at its close), or None."""
+    if not events.is_file():
+        return None
+    with events.open(encoding="utf-8") as stream:
+        for text in stream:
+            if '"t":"run"' in text.replace(" ", ""):
+                try:
+                    row = json.loads(text)
+                except json.JSONDecodeError:
+                    return None
+                if row.get("t") == "run":
+                    return row
+    return None
+
+
+def run_identity(out: Path, dumps: list[dict], first: dict | None = None) -> tuple[dict, list[str]]:
+    """D02-23: the run's id and build identity, from its launch record (launch.py's launch.json), and why the folder's
+    evidence may not belong to that launch: the event log's run row must name the same run and build; every dump's
+    session cell the same build; the script the launch record names must be in the folder with its SHA-256; the last
+    dump's bound state must be the one the run row says the shell showed at its close (the dumps carry no run id, so
+    this is what ties them to the run); and a first record that names a run or a build must name these."""
+    identity = {"run_id": None, "build_identity": None}
+    path = out / launch.RECORD
+    if not path.is_file():
+        return identity, [f"the run folder has no {launch.RECORD}: its run and build are unknown"]
+    record = json.loads(path.read_text(encoding="utf-8"))
+    identity = {"run_id": record.get("run_id"), "build_identity": record.get("build_identity")}
+    problems = []
+    if not identity["run_id"] or not identity["build_identity"]:
+        problems.append(f"{launch.RECORD} names no run id or no build identity")
+    script = ((record.get("d02") or {}).get("script") or {}) if isinstance(record.get("d02"), dict) else {}
+    played = out / str(script.get("name") or "")
+    if (not script.get("name") or not played.is_file()
+            or hashlib.sha256(played.read_bytes()).hexdigest() != script.get("sha256")):
+        problems.append(f"the script {launch.RECORD} names ({script.get('name')}) is not in the folder with its SHA-256")
+    run = first_run_row(out / "events.jsonl")
+    if run is None:
+        problems.append("events.jsonl has no run row")
+    elif (run.get("run_id"), run.get("build_identity")) != (identity["run_id"], identity["build_identity"]):
+        problems.append(f"events.jsonl's run row names run {run.get('run_id')} of build {run.get('build_identity')}, "
+                        f"not the launch record's run {identity['run_id']} of build {identity['build_identity']}")
+    builds = {str(fact.get("value")) for dump in dumps for fact in session_facts(dump) if fact.get("name") == "build"}
+    if builds != {identity["build_identity"]}:
+        problems.append(f"the screen dumps name build {sorted(builds) or 'none'}, not the launch record's "
+                        f"{identity['build_identity']}")
+    detail = (run or {}).get("correctness_detail") or {}
+    bound = (dumps[-1].get("bound") or {}) if dumps and isinstance(dumps[-1].get("bound"), dict) else {}
+    if detail.get("shown") and bound.get("digest") and \
+            (bound["digest"], bound.get("revision")) != (detail["shown"], detail.get("shown_revision")):
+        problems.append(f"the last dump's bound state (revision {bound.get('revision')}) is not the one the run row "
+                        f"says the shell showed at its close (revision {detail.get('shown_revision')})")
+    for key, value in identity.items():
+        if first is not None and first.get(key) is not None and first[key] != value:
+            problems.append(f"the first record's {key} {first[key]} is not the launch record's {value}")
+    return identity, problems
+
+
+def rescored_name(out: Path) -> str:
+    """RESCORED, or gate-rescored-<n>.json after earlier rescores: a rescore overwrites no record of the run."""
+    name, number = RESCORED, 1
+    while (out / name).exists():
+        number += 1
+        name = f"gate-rescored-{number}.json"
+    return name
+
+
+def score_row(row: str, out: Path, gate: dict, samples: list[dict] | None, first: dict | None = None) -> dict:
+    """Scores a row's run folder into its record `gate` (which holds the run's seconds, warm-up and outcome): the
+    numbers (gate_row.measure), the row's checks with its dumps (window_checks) and the run's identity (run_identity,
+    D02-23). G3's record says it measured the certificate count only (D02-16)."""
+    dumps = read_dumps(out)
+    identity, problems = run_identity(out, dumps, first)
+    gate.update(identity)
+    if "count_only" in ROWS[row]:
+        gate["count_only"] = ROWS[row]["count_only"]
+    try:
+        result = gate_row.measure(gate_row.read_rows(out / "events.jsonl"), gate["seconds"], gate["warmup"], samples)
+        problems = window_checks(row, out / "events.jsonl", result, dumps) + problems
+        gate["line"] = gate_row.line(row, result)
+        gate["result"] = result
+    except gate_row.Refused as error:
+        gate["refused"] = str(error)
+    gate["problems"] = problems
+    gate["valid"] = "line" in gate and not problems and gate["run"]["code"] == 0
+    return gate
+
+
+def report_row(row: str, gate: dict, show=print) -> int:
+    if "line" not in gate:
+        show(f"D02_GATE_REFUSED row={row}: {gate.get('refused')}")
+        return 2
+    show(gate["line"])
+    for problem in gate["run"]["mismatches"] + gate["problems"]:
+        show("  not a valid run: " + problem)
+    if not gate["valid"]:
+        return 3
+    return 0 if gate["result"]["pass"] else 1
+
+
 def run_row(row: str, out: Path, seconds: float, warmup: float, state: str | None, build: Path | None,
             resolution: str | None, show=print, foreground: bool = False) -> int:
     state = state or ROWS[row]["state"]
@@ -395,25 +514,39 @@ def run_row(row: str, out: Path, seconds: float, warmup: float, state: str | Non
             "views": ROWS[row]["views"], "run": {"code": code, "mismatches": record["mismatches"]},
             "vram_samples": len(memory.samples), "vram_error": memory.error,
             "evidence": "actual Windows/DirectX on this machine; gate evidence only from the owner's sitting"}
-    try:
-        result = gate_row.measure(gate_row.read_rows(out / "events.jsonl"), seconds, warmup, memory.samples or None)
-        gate["problems"] = window_checks(row, out / "events.jsonl", result, read_dumps(out))
-        gate["line"] = gate_row.line(row, result)
-        gate["result"] = result
-    except gate_row.Refused as error:
-        gate["refused"] = str(error)
-    gate["valid"] = "line" in gate and not gate.get("problems") and code == 0
+    score_row(row, out, gate, memory.samples or None)
     if out.is_dir():
         (out / RECORD).write_text(json.dumps(gate, indent=2) + "\n", encoding="utf-8", newline="\n")
-    if "line" not in gate:
-        show(f"D02_GATE_REFUSED row={row}: {gate.get('refused')}")
+    return report_row(row, gate, show)
+
+
+def rescore_row(out: Path, row: str, show=print) -> int:
+    """Scores a row's run folder again under the current checkers, from its event log, VRAM samples, dumps and launch
+    record, with its first record's seconds, warm-up, window and run outcome, into a new rescored record beside the
+    kept first one (rescored_name). Launches nothing."""
+    first_path = out / RECORD
+    if not first_path.is_file() or not (out / "events.jsonl").is_file():
+        show(f"gate_d02: {out.name} has no {RECORD} or no events.jsonl")
         return 2
-    show(gate["line"])
-    for problem in record["mismatches"] + gate["problems"]:
-        show("  not a valid run: " + problem)
-    if not gate["valid"]:
-        return 3
-    return 0 if gate["result"]["pass"] else 1
+    first = json.loads(first_path.read_text(encoding="utf-8"))
+    if first.get("row") != row or "occlusion" in first:
+        show(f"gate_d02: {out.name} is not a run of row {row}")
+        return 2
+    try:
+        samples = gate_row.read_rows(out / VRAM) if (out / VRAM).is_file() else []
+    except gate_row.Refused as error:
+        show(f"gate_d02: {out.name}: {error}")
+        return 2
+    keep = ("row", "state", "script", "seconds", "warmup", "window", "foreground", "grip_cap", "env", "views", "run",
+            "vram_samples", "vram_error", "evidence")
+    gate = {"format": FORMAT, **{key: first[key] for key in keep if key in first}}
+    score_row(row, out, gate, samples or None, first)
+    name = rescored_name(out)
+    gate["rescored"] = {"from": RECORD, "record": name,
+                        "reading": "the same run's records scored again by gate_d02.py --rescore under the current "
+                                   "checkers; the run itself is unchanged and its earlier records are kept"}
+    (out / name).write_text(json.dumps(gate, indent=2) + "\n", encoding="utf-8", newline="\n")
+    return report_row(row, gate, show)
 
 
 GLOBAL_VIEW = 1  # HostLibrary.View: the view a pick reply names for Global
@@ -600,11 +733,12 @@ def run_occlusion(out: Path, state: str, build: Path | None, grid: tuple[int, in
 
 
 def score_occlusion(out: Path, state: str, grid: tuple[int, int], region, window: dict, foreground: bool, code: int,
-                    mismatches: list, show=print, record_name: str = RECORD) -> int:
-    """Counts an occlusion run folder's picks and checks its click placement; writes the record and answers the code."""
+                    mismatches: list, show=print, record_name: str = RECORD, first: dict | None = None) -> int:
+    """Counts an occlusion run folder's picks and checks its click placement, its grid under the drawn presets and its
+    identity (D02-23); writes the record and answers the code."""
     clicks = grid[0] * grid[1] * len(OCCLUSION_PRESETS)
-    screen = out / d02_run.SCREEN
-    dumps = [json.loads(t) for t in screen.read_text(encoding="utf-8").splitlines() if t.strip()] if screen.is_file() else []
+    dumps = read_dumps(out)
+    identity, unbound = run_identity(out, dumps, first)
     pieces = len(set(d02_run.slot_pieces()))
     found = count_picks(dumps)
     lines = []
@@ -619,16 +753,17 @@ def score_occlusion(out: Path, state: str, grid: tuple[int, int], region, window
         problems.append("the dumps report no Global opening")
     elif placed["inside"] != placed["clicks"] or placed["clicks"] < clicks:
         problems.append(f"{placed['inside']} of {placed['clicks']} clicks (of {clicks}) landed in Global's opening")
-    problems += grid_problems(dumps, grid, region)
-    record_out = {"format": FORMAT, "occlusion": lines, "state": state, "region": list(region),
+    problems += grid_problems(dumps, grid, region) + unbound
+    record_out = {"format": FORMAT, **identity, "occlusion": lines, "state": state, "region": list(region),
                   "region_of": "fractions of Global's opening as the shell lays it out", "placement": placed,
                   "window": window, "foreground": foreground, "problems": problems,
                   "run": {"code": code, "mismatches": mismatches},
                   "reading": "a sampled count: pieces no grid pick reached may still show between the grid points"}
     if record_name != RECORD:
         record_out["rescored"] = {"from": RECORD, "record": record_name,
-                                  "reading": "the same run's dumps scored again by gate_d02.py --rescore; the run itself "
-                                             "is unchanged and its first record is kept"}
+                                  "reading": "the same run's dumps scored again by gate_d02.py --rescore under the "
+                                             "current checkers; the run itself is unchanged and its earlier records "
+                                             "are kept"}
     if out.is_dir():
         (out / record_name).write_text(json.dumps(record_out, indent=2) + "\n", encoding="utf-8", newline="\n")
     for text in lines:
@@ -640,7 +775,7 @@ def score_occlusion(out: Path, state: str, grid: tuple[int, int], region, window
 
 def rescore_occlusion(out: Path, grid: tuple[int, int], show=print) -> int:
     """Scores an occlusion run folder again from its dumps and its first record (state, region, window, foreground,
-    the run's code and mismatches), into RESCORED beside the kept first record."""
+    the run's code and mismatches), into a new rescored record (rescored_name) beside the kept earlier ones."""
     first = out / RECORD
     if not first.is_file() or not (out / d02_run.SCREEN).is_file():
         show(f"gate_d02: {out.name} has no {RECORD} or no {d02_run.SCREEN}")
@@ -650,7 +785,7 @@ def rescore_occlusion(out: Path, grid: tuple[int, int], show=print) -> int:
         show(f"gate_d02: {out.name} is not an occlusion run on a {grid[0]}x{grid[1]} grid")
         return 2
     return score_occlusion(out, record["state"], grid, record["region"], record["window"], record["foreground"],
-                           record["run"]["code"], record["run"]["mismatches"], show, RESCORED)
+                           record["run"]["code"], record["run"]["mismatches"], show, rescored_name(out), record)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -671,14 +806,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--region", default="0,0,1,1",
                         help="the occlusion grid's fractions of Global's opening as the shell lays it out (default: all of it)")
     parser.add_argument("--rescore", type=Path,
-                        help="with --occlusion: score an existing occlusion run folder again from its dumps, into "
-                             f"{RESCORED}; its {RECORD} is kept; nothing is launched")
+                        help="with --occlusion or --row: score an existing run folder again under the current checkers, "
+                             f"into {RESCORED} (or gate-rescored-<n>.json); its records are kept; nothing is launched")
     args = parser.parse_args(argv)
     if args.rescore is not None:
-        if not args.occlusion:
-            print("gate_d02: --rescore takes --occlusion")
-            return 2
-        return rescore_occlusion(args.rescore.resolve(), tuple(int(v) for v in args.grid.lower().split("x")))
+        if args.occlusion:
+            return rescore_occlusion(args.rescore.resolve(), tuple(int(v) for v in args.grid.lower().split("x")))
+        if args.row:
+            return rescore_row(args.rescore.resolve(), args.row)
+        print("gate_d02: --rescore takes --occlusion or --row")
+        return 2
     if args.list:
         for row in ORDER:
             spec = ROWS[row]

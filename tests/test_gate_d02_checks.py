@@ -8,11 +8,16 @@ import sys
 
 sys.dont_write_bytecode = True
 
+import hashlib
 import json
+import shutil
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from test_d02_drawing import workspace_fixture
+from test_gate_row import events, in_window_vram
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools" / "perf" / "d02"))
@@ -111,10 +116,49 @@ def first_occlusion_record(grid=(2, 1)) -> dict:
                           f"pieces=177120 seen_fraction=0.0000" for p in gate_d02.OCCLUSION_PRESETS]}
 
 
-def write_occlusion_run(out: Path, dumps: list[dict], grid=(2, 1)) -> None:
+RUN_ID = "20261127T213337Z"
+SHOWN = "5800244bef1ee96736caa6f1484c9e75314d0863361ffbcb0bfb28e59c0c7ec8"
+
+
+def run_row(run_id: str = RUN_ID, build: str = BUILD, shown: str = SHOWN, revision: int = 3393) -> dict:
+    """The event log's run row as the shell writes it at its close (no process id, window or swap chain here)."""
+    return {"t": "run", "format": "magic600-c9-shell-events-v1", "run_id": run_id, "build_identity": build,
+            "qpc_frequency": 10_000_000, "synthetic": False, "foreground_throughout": True, "correctness": "pass",
+            "correctness_control": "journal-reopen-and-kernel-replay",
+            "correctness_detail": {"committed": 3391, "control": "journal-reopen-and-kernel-replay",
+                                   "expected_shown": shown, "live": shown, "other_changes": 0, "pass": True,
+                                   "refused": 0, "reopen_error": None, "reopened": shown, "replay_error": None,
+                                   "replayed": shown, "shown": shown, "shown_revision": revision},
+            "puzzle": "jumble-on"}
+
+
+def write_launch(out: Path, script: dict, run_id: str = RUN_ID, build: str = BUILD) -> None:
+    """The expanded script the run played (beside its records, as gate_d02.launch_run leaves it) and launch.py's
+    launch.json naming it with its SHA-256."""
+    name = f"{out.name}.{script['name']}.json"
+    data = (json.dumps(script, indent=1) + "\n").encode("utf-8")
+    (out / name).write_bytes(data)
+    record = {"format": "magic600-c9-launch-v1", "run_id": run_id, "build_identity": build, "echo": False,
+              "puzzle": "jumble-on", "lx4": False, "editor": False, "sample": False,
+              "d02": {"state": script["state"], "fixture": {"sha256": "fc45d20d38b3d512e061ca8fc9176c44060077d480fa631512ffe63474c655c2"},
+                      "script": {"name": name, "sha256": hashlib.sha256(data).hexdigest()}, "data_reload": False},
+              "cold_start": False,
+              "command": ["Godot_v4.7.2-stable_mono_win64.exe", "--path", "<build>/shell/project", "--rendering-driver",
+                          "d3d12", "--windowed", "--log-file", "<out>/godot.log", "--resolution", "2560x1600"],
+              "started_utc": "2026-11-27T21:33:37Z", "seconds": 1003.5, "exit_code": 0}
+    (out / "launch.json").write_text(json.dumps(record, indent=2) + "\n", encoding="utf-8", newline="\n")
+
+
+def write_events(out: Path, rows: list[dict]) -> None:
+    (out / "events.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8", newline="\n")
+
+
+def write_occlusion_run(out: Path, dumps: list[dict], grid=(2, 1), run_id: str = RUN_ID, build: str = BUILD) -> None:
     out.mkdir()
     (out / d02_run.SCREEN).write_text("".join(json.dumps(d) + "\n" for d in dumps), encoding="utf-8", newline="\n")
     (out / gate_d02.RECORD).write_text(json.dumps(first_occlusion_record(grid)), encoding="utf-8", newline="\n")
+    write_launch(out, gate_d02.occlusion_script("deep-2", grid, (0.0, 0.0, 1.0, 1.0), "2560x1600"), run_id, build)
+    write_events(out, [run_row(run_id, build)])
 
 
 class OcclusionGridTest(unittest.TestCase):
@@ -297,7 +341,6 @@ class SimulationTest(unittest.TestCase):
             popen(["shell"], "cwd", {"M600_D02_FOREGROUND": "1"})
             return 0
 
-        from unittest.mock import patch
         with patch.object(gate_d02.launch, "main", fake_main):
             launcher = gate_d02.gated_launcher(lambda process: None, {"M600_D02_CORE_SIMULATION": "1"})
             launcher([], lambda args, cwd, env, **options: seen.update(env) or object(), print)
@@ -311,6 +354,140 @@ class SimulationTest(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "stop at launch"):
                     gate_d02.run_row("G9", folder / "g9", 10, 10, None, None, "2560x1600")
             self.assertIsNone(launch.call_args.kwargs.get("env"))
+
+
+def first_row_record(row: str = "G2") -> dict:
+    """A row's first gate.json in the 27 November shape: no run id and no build identity."""
+    return {"format": gate_d02.FORMAT, "row": row, "state": gate_d02.ROWS[row]["state"], "script": f"gate-{row.lower()}",
+            "seconds": 20.0, "warmup": 5.0, "window": {"resolution": "2560x1600", "source": "native display size"},
+            "foreground": True, "grip_cap": None, "views": gate_d02.ROWS[row]["views"],
+            "run": {"code": 0, "mismatches": []}, "vram_samples": 1, "vram_error": None,
+            "evidence": "actual Windows/DirectX on this machine; gate evidence only from the owner's sitting"}
+
+
+def write_row_run(out: Path, row: str = "G2", run_id: str = RUN_ID, build: str = BUILD, first: bool = True) -> None:
+    """A non-sweeping row's run folder as the gate leaves it: the expanded script and launch.json, the event log
+    (the run row, then a steady two-pane stream), the VRAM samples, the screen dumps and, with `first`, gate.json."""
+    out.mkdir()
+    script = json.loads((d02_run.SCRIPTS / f"gate-{row.lower()}.json").read_text(encoding="utf-8"))
+    write_launch(out, {**d02_run.expand_repeat(script, 25), "resolution": "2560x1600"}, run_id, build)
+    stream = events([1000 / 60] * 60 * 30, panes=gate_d02.ROWS[row]["panes"], evals=36576000)
+    write_events(out, [run_row(run_id, build)] + stream[1:])
+    (out / gate_d02.VRAM).write_text("".join(json.dumps(s) + "\n" for s in in_window_vram(stream)), encoding="utf-8",
+                                     newline="\n")
+    (out / d02_run.SCREEN).write_text("".join(json.dumps(d) + "\n" for d in row_dumps(row, build=build)),
+                                      encoding="utf-8", newline="\n")
+    if first:
+        (out / gate_d02.RECORD).write_text(json.dumps(first_row_record(row), indent=2) + "\n", encoding="utf-8",
+                                           newline="\n")
+
+
+class IdentityTest(unittest.TestCase):
+    """D02-23: every gate record carries the run id and the build identity of its launch record (launch.json), and a
+    rescore checks the event log, the screen dumps, the played script and the first record against it."""
+
+    def test_a_row_rescore_carries_and_checks_the_identity(self):
+        with workspace_fixture("d02-gate-check-") as folder:
+            out = folder / "g2"
+            write_row_run(out)
+            kept = (out / gate_d02.RECORD).read_text(encoding="utf-8")
+            said: list[str] = []
+            self.assertEqual(gate_d02.rescore_row(out, "G2", said.append), 0, said)
+            again = json.loads((out / gate_d02.RESCORED).read_text(encoding="utf-8"))
+            self.assertEqual((again["run_id"], again["build_identity"], again["problems"], again["valid"]),
+                             (RUN_ID, BUILD, [], True))
+            self.assertEqual(again["rescored"]["from"], gate_d02.RECORD)
+            self.assertEqual((out / gate_d02.RECORD).read_text(encoding="utf-8"), kept)
+            # A second rescore keeps the first one.
+            self.assertEqual(gate_d02.rescore_row(out, "G2", said.append), 0)
+            self.assertEqual(json.loads((out / "gate-rescored-2.json").read_text(encoding="utf-8"))["rescored"]["record"],
+                             "gate-rescored-2.json")
+            self.assertEqual(gate_d02.rescore_row(out, "G5", said.append), 2, "the folder is G2's run")
+
+    def test_evidence_from_another_run_is_refused(self):
+        def swap_events(out, other):
+            shutil.copyfile(other / "events.jsonl", out / "events.jsonl")
+
+        def swap_screen(out, other):
+            shutil.copyfile(other / d02_run.SCREEN, out / d02_run.SCREEN)
+
+        def other_first_record(out, other):
+            record = json.loads((out / gate_d02.RECORD).read_text(encoding="utf-8"))
+            (out / gate_d02.RECORD).write_text(json.dumps({**record, "run_id": "20261127T201114Z"}), encoding="utf-8")
+
+        def edited_script(out, other):
+            name = json.loads((out / "launch.json").read_text(encoding="utf-8"))["d02"]["script"]["name"]
+            (out / name).write_text("{}\n", encoding="utf-8")
+
+        def no_launch_record(out, other):
+            (out / "launch.json").unlink()
+
+        for name, change, said in (("another run's event log", swap_events, "events.jsonl"),
+                                   ("another build's screen dumps", swap_screen, "build"),
+                                   ("a first record of another run", other_first_record, "run_id"),
+                                   ("an edited script", edited_script, "script"),
+                                   ("no launch record", no_launch_record, "launch.json")):
+            with self.subTest(change=name):
+                with workspace_fixture("d02-gate-check-") as folder:
+                    out, other = folder / "g2", folder / "other"
+                    write_row_run(out)
+                    write_row_run(other, run_id="20261127T201114Z", build="c9-product-0000000000000000")
+                    change(out, other)
+                    self.assertEqual(gate_d02.rescore_row(out, "G2", lambda text: None), 3)
+                    again = json.loads((out / gate_d02.RESCORED).read_text(encoding="utf-8"))
+                    self.assertFalse(again["valid"])
+                    self.assertTrue(any(said in problem for problem in again["problems"]), again["problems"])
+
+    def test_the_last_dump_must_show_the_state_the_run_closed_on(self):
+        with workspace_fixture("d02-gate-check-") as folder:
+            out = folder / "g2"
+            write_row_run(out)
+            write_events(out, [run_row(revision=3394)] + gate_d02.gate_row.read_rows(out / "events.jsonl")[1:])
+            self.assertEqual(gate_d02.rescore_row(out, "G2", lambda text: None), 3)
+            again = json.loads((out / gate_d02.RESCORED).read_text(encoding="utf-8"))
+            self.assertTrue(any("bound state" in problem for problem in again["problems"]), again["problems"])
+
+    def test_an_occlusion_rescore_checks_the_identity(self):
+        with workspace_fixture("d02-gate-check-") as folder:
+            out = folder / "occlusion"
+            write_occlusion_run(out, occlusion_dumps())
+            self.assertEqual(gate_d02.rescore_occlusion(out, (2, 1), lambda text: None), 0)
+            again = json.loads((out / gate_d02.RESCORED).read_text(encoding="utf-8"))
+            self.assertEqual((again["run_id"], again["build_identity"]), (RUN_ID, BUILD))
+            write_events(out, [run_row("20261127T201114Z")])
+            self.assertEqual(gate_d02.rescore_occlusion(out, (2, 1), lambda text: None), 3)
+            again = json.loads((out / "gate-rescored-2.json").read_text(encoding="utf-8"))
+            self.assertTrue(any("events.jsonl" in problem for problem in again["problems"]), again["problems"])
+
+    def test_the_official_runner_records_the_identity(self):
+        def launched(name, path, out, state, build, limit, foreground=False, env=None):
+            write_row_run(out, first=False)
+            path.unlink()
+            return 0, {"mismatches": []}, SimpleNamespace(samples=gate_d02.gate_row.read_rows(out / gate_d02.VRAM), error=None)
+
+        with workspace_fixture("d02-gate-check-") as folder:
+            with patch.object(gate_d02, "launch_run", launched):
+                code = gate_d02.run_row("G2", folder / "g2", 20, 5, None, None, "2560x1600", show=lambda text: None)
+            record = json.loads((folder / "g2" / gate_d02.RECORD).read_text(encoding="utf-8"))
+            self.assertEqual((code, record["run_id"], record["build_identity"], record["valid"]), (0, RUN_ID, BUILD, True))
+
+
+class CountOnlyTest(unittest.TestCase):
+    """D02-16: the core draws no certificate glyph, so G3 measures the certificate count only and says so."""
+
+    def test_g3_is_recorded_as_count_only(self):
+        self.assertIn("count_only", gate_d02.ROWS["G3"])
+        self.assertNotIn("glyphs", gate_d02.ROWS["G3"]["views"])
+        self.assertIn("1,654", gate_d02.ROWS["G3"]["count_only"])
+        with workspace_fixture("d02-gate-check-") as folder:
+            out = folder / "g3"
+            write_row_run(out, "G3")
+            self.assertEqual(gate_d02.rescore_row(out, "G3", lambda text: None), 0)
+            again = json.loads((out / gate_d02.RESCORED).read_text(encoding="utf-8"))
+            self.assertEqual(again["count_only"], gate_d02.ROWS["G3"]["count_only"])
+            write_row_run(folder / "g2")
+            gate_d02.rescore_row(folder / "g2", "G2", lambda text: None)
+            self.assertNotIn("count_only", json.loads((folder / "g2" / gate_d02.RESCORED).read_text(encoding="utf-8")))
 
 
 if __name__ == "__main__":
