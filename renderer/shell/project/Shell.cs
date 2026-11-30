@@ -1334,6 +1334,8 @@ public partial class Shell : Control
                 }
                 summed.Add(("bind", digested, bound));
                 log.Steps("bind", asking, summed.ToArray());
+                // R5 row 4 (D02-18): the tint at this adopted head, one "tint" row per adoption.
+                D02.ShellTint.Adopted(log, (long)_adoptedRevision);
             }
         }
         Note(Mark.Bind);

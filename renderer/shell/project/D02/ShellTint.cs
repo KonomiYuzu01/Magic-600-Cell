@@ -90,6 +90,10 @@ public static class ShellTint
         host.SetContact(contact, poses?.Poses, poses?.Digest ?? "");
     }
 
+    // R5 row 4 (D02-18): the tint bytes Draw last handed the renderer. Draw runs whenever the mode, the bound style,
+    // the classes or the pose ids change (the host's TintChanged), so these are the current head's.
+    private static (byte[]? Outline, byte[]? Fill) _drawn;
+
     private static void Draw()
     {
         if (_host is not { } host)
@@ -97,9 +101,67 @@ public static class ShellTint
             return;
         }
         var (outline, fill) = host.TintBytes();
+        _drawn = (outline, fill);
         ShellStyle.SetTint(outline, fill,
                            _frame is { } frame && GodotObject.IsInstanceValid(frame) ? Palette(frame.Tokens) : null, host.Overlay);
         RefreshFocus();
+    }
+
+    /// <summary>
+    /// R5 row 4 (D02-18): one "tint" event row at each newly adopted revision (a twist's or a repair's new head), after
+    /// its bind: the mode, the bound sample, the head's state digest and the bound style's, whether a per-piece tint is
+    /// drawn there (the bytes last handed the renderer), how many pieces it tints, and whether each view's border shows
+    /// the drawn legend (not the line that says the tint is not drawn at this head). gate_d02.py's adoption check
+    /// reads it for G1, G9 and G8.
+    /// </summary>
+    public static void Adopted(EventLog log, long revision)
+    {
+        if (_host is not { } host)
+        {
+            return;
+        }
+        var (outline, fill) = _drawn;
+        var drawn = outline != null || fill != null;
+        var tinted = Tinted(outline, fill);
+        var global = LegendShown(_frame?.Global, host, drawn);
+        var local = LegendShown(_frame?.Local, host, drawn);
+        var mode = JumbleTint.Word(host.Tint);
+        var bound = ShellJumble.Bound ?? "";
+        var style = host.Style?.Digest ?? "";
+        log.Append(json =>
+        {
+            json.WriteString("t", "tint");
+            json.WriteNumber("qpc", EventLog.Now());
+            json.WriteNumber("revision", revision);
+            json.WriteString("mode", mode);
+            json.WriteString("bound", bound);
+            json.WriteString("head", ShellJumble.StateDigest);
+            json.WriteString("style", style);
+            json.WriteBoolean("drawn", drawn);
+            json.WriteNumber("tinted", tinted);
+            json.WriteBoolean("global_legend", global);
+            json.WriteBoolean("local_legend", local);
+        });
+    }
+
+    /// <summary>The pieces a tint's bytes mark on either channel (a mode draws on one).</summary>
+    public static int Tinted(byte[]? outline, byte[]? fill)
+    {
+        if (outline is null) return fill is null ? 0 : fill.Length - fill.AsSpan().Count((byte)0);
+        if (fill is null) return outline.Length - outline.AsSpan().Count((byte)0);
+        var count = 0;
+        for (var piece = 0; piece < Math.Min(outline.Length, fill.Length); piece++)
+            if (outline[piece] != 0 || fill[piece] != 0) count++;
+        return count;
+    }
+
+    // A view's border shows the drawn tint's legend: its legend row is visible with the host's line, and that line is
+    // a legend of entries, not the line that says nothing is drawn at this head.
+    private static bool LegendShown(ViewFrame? view, JumbleHost host, bool drawn)
+    {
+        var row = view is not null && GodotObject.IsInstanceValid(view) ? view.Readouts.GetNodeOrNull<TintLegendRow>(TintLegendRow.NodeName) : null;
+        return drawn && row is not null && row.IsVisibleInTree() && row.Line.Length > 0 && row.Line == host.TintLine
+            && host.TintLegend.Count > 0;
     }
 
     public static void RefreshFocus()

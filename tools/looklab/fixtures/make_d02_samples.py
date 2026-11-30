@@ -17,6 +17,11 @@ Run from the repository root, after building the adapter in this checkout's own 
 prints `D02_SAMPLES_PASS states=<n>` and exits 0, or names the first difference and exits 1. A run takes about ten
 minutes; the two deep states take about two minutes each.
 
+`--heads` with `--write` or `--verify` builds only the sweep heads (R5 row 4, D02-18: the states a gate row's twist
+sweeps adopt, `SWEEPS`) from their bases, each base replayed and checked against its digest, and writes or compares
+only their files and the index, states.json, which lists them after the other states; no other file is read back or
+written.
+
 Evidence kind: exact research model through the Rust candidate engine. Nothing here is product engine, renderer,
 Windows, input or performance evidence.
 """
@@ -73,6 +78,20 @@ NOT_BUILT = {
     'hidden-piece masks': 'B16 builds them, under jumbling-observation.md rule 5',
 }
 FULL_STATES = ('wj-ia-300', 'wj-ia-end', 'ia-40', 'deep-1', 'deep-2')
+# R5 row 4 (D02-18): the heads a gate row's sweeps adopt, each a full sample state so the tint binds and draws there.
+# G1, G9 and G8 press K once a second at deep-2's cap 2: K is the router's menu item 2 (ShellTurn.TwistKeys), and the
+# grip's frame 0, which grip.select names, is the identity, so its K is item 2 too. The dry runs sweep wj-ia-300, where
+# cap 2 is blocked and gate_d02.sweep_cap moves the grip to cap 91. Each press is one more power of one twist, of order
+# 3 at both, so a sweep cycles through its base and two heads, <base>-k1 and <base>-k2: the base after one and after two
+# presses. Their digests were found through the adapter (30 November 2026) and are pinned here, as DEEP_DIGEST is; the
+# third press must bring back the base's digest.
+SWEEP_ITEM = 2
+SWEEP_ORDER = 3
+SWEEPS = (('wj-ia-300', 91), ('deep-2', 2))
+SWEEP_DIGEST = {'wj-ia-300-k1': 'bd67de8c22c645184924a2a0f2542ecd41531634e07df1293cce0b62f2c7bc61',
+                'wj-ia-300-k2': 'bf799456ede807dbffd5f5b6f9c366e9d899341d9431ac1265721d8b9cd0abce',
+                'deep-2-k1': '5800244bef1ee96736caa6f1484c9e75314d0863361ffbcb0bfb28e59c0c7ec8',
+                'deep-2-k2': '0f036ea7b5a8b121f6d5bdb8cf8527430a432639b4a6435bc2fa1de530630f45'}
 CAP_STATES = ('wj-ia-300', 'wj-ia-end', 'deep-2')
 
 if not __debug__:
@@ -214,6 +233,8 @@ class Builder:
         self.out = out
         self.files = {}
         self.index = []
+        # The sweep heads' index rows, which states.json lists after every other state (R5 row 4).
+        self.heads = []
         self.pending = []
 
     def put(self, relative, obj):
@@ -221,7 +242,7 @@ class Builder:
         self.files[relative] = dump(obj)
 
     # ------------------------------------------------------------------ one state
-    def state(self, engine, sid, source, expected, *, full, caps=False, extra=None):
+    def state(self, engine, sid, source, expected, *, full, caps=False, extra=None, sweep=None):
         record = engine.record()
         digest = record['digest']
         if expected is not None and digest != expected:
@@ -287,9 +308,12 @@ class Builder:
                     files.append(f'cap-{cap}.json')
                     named.append(cap)
             assert engine.record()['digest'] == digest, f'{sid}: a read changed the state'
-        self.index.append({'state': sid, 'source': source, 'digest': digest, 'expected_digest': expected,
-                           'files': files, 'named_caps': named, 'N': totals['N'], 'off_lattice': heights['off'],
-                           'cap_classes': classes})
+        row = {'state': sid, 'source': source, 'digest': digest, 'expected_digest': expected,
+               'files': files, 'named_caps': named, 'N': totals['N'], 'off_lattice': heights['off'],
+               'cap_classes': classes}
+        if sweep is not None:
+            row['sweep'] = sweep
+        (self.index if sweep is None else self.heads).append(row)
         log(sid, digest[:16], 'N', totals['N'], 'off', heights['off'], 'caps', named)
 
     def style(self, sid, digest, heights, record, j1):
@@ -345,6 +369,50 @@ class Builder:
                 'seam_faces': graph['seam_faces'], 'planes': graph['planes'],
                 'classes': classes, 'class_count': len(used), 'overflow': classes.count(7)})
             log(sid, 'contacts', len(edges), 'classes', len(used), 'overflow', classes.count(7))
+
+    # ------------------------------------------------------------------ a sweep's heads
+    def sweep(self, engine, identity, base, cap):
+        """R5 row 4: the powers of K at `cap` of the state the engine holds, `base`: each power other than the base a
+        full sample state with its pinned digest, until the twist's order brings back the base's digest."""
+        start = engine.record()['digest']
+        for power in range(1, SWEEP_ORDER):
+            apply_word(engine, identity, [[cap, SWEEP_ITEM]])
+            sid = f'{base}-k{power}'
+            self.state(engine, sid, f'{base}, then menu letter [{cap}, {SWEEP_ITEM}] {power} time(s): K at cap {cap}, '
+                       "as a gate row's twist sweep presses it", SWEEP_DIGEST[sid], full=True,
+                       sweep={'base': base, 'cap': cap, 'item': SWEEP_ITEM, 'power': power, 'order': SWEEP_ORDER})
+        apply_word(engine, identity, [[cap, SWEEP_ITEM]])
+        if engine.record()['digest'] != start:
+            raise AssertionError(f'{base}: K at cap {cap} does not bring the base back after {SWEEP_ORDER} presses')
+
+    def build_heads(self):
+        """`--heads`: only the sweep heads, from their bases replayed as build() replays them and checked against the
+        tracked index's digests, then their contact graphs and the index with the heads after the other states."""
+        r = self.r
+        tracked = json.loads((self.out / 'states.json').read_text(encoding='utf-8'))
+        digests = {row['state']: row['digest'] for row in tracked['states']}
+        wj = read_json(WJ)
+        records = wj['journal']['records']
+        menu = wj['menu']
+        bases = dict(SWEEPS)
+        with r.R.RustJumbleEngine(binary=ADAPTER) as e:
+            e.start(menu)
+            identity = e.identity()
+            apply_records(e, records[:300])
+            if e.record()['digest'] != digests['wj-ia-300']:
+                raise AssertionError('wj-ia-300: the replay is not the tracked state')
+            self.sweep(e, identity, 'wj-ia-300', bases['wj-ia-300'])
+            deep = read_json(DEEP)
+            e.start(menu)
+            apply_word(e, identity, deep['history'])
+            apply_word(e, identity, deep['moves'])
+            apply_word(e, identity, H4_LETTERS)
+            if not e.record()['digest'] == DEEP_DIGEST['deep-2'] == digests['deep-2']:
+                raise AssertionError('deep-2: the replay is not the tracked state')
+            self.sweep(e, identity, 'deep-2', bases['deep-2'])
+        self.contacts()
+        kept = [row for row in tracked['states'] if row['state'] not in SWEEP_DIGEST]
+        self.put('states.json', {**tracked, 'states': kept + self.heads})
 
     # ------------------------------------------------------------------ one named cap
     def cap(self, engine, j1, sid, digest, rim_row):
@@ -411,6 +479,7 @@ class Builder:
             self.state(e, 'on-zero', 'start(I_a), no twist', stages['start']['digest'], full=False)
             apply_records(e, records[:300])
             self.state(e, 'wj-ia-300', f'{WJ}, journal records 0 to 299', None, full=True, caps=True)
+            self.sweep(e, identity, 'wj-ia-300', dict(SWEEPS)['wj-ia-300'])
             apply_records(e, records[300:420])
             self.state(e, 'wj-ia-420', f'{WJ}, journal records 0 to 419', stages['mid']['digest'], full=False)
             apply_records(e, records[420:])
@@ -433,6 +502,7 @@ class Builder:
             apply_word(e, identity, H4_LETTERS)
             self.state(e, 'deep-2', f'deep-1, the record\'s {len(deep["moves"])} moves, then the 12 letters at '
                        f'{H4_SOURCE}', DEEP_DIGEST['deep-2'], full=True, caps=True)
+            self.sweep(e, identity, 'deep-2', dict(SWEEPS)['deep-2'])
 
             s7001 = read_json(S7001)
             assert (s7001['seed'], s7001['k'], s7001['menu']) == (7001, 10, 'I_a')
@@ -473,7 +543,7 @@ class Builder:
                                              'W-J stage digests check wj-ia-420 and wj-ia-end'},
             'masks': 'piece i is bit i % 8 of byte i // 8 of 22,140 bytes, zlib then base64; sha256 of the raw bytes',
             'not_built': NOT_BUILT,
-            'states': self.index,
+            'states': self.index + self.heads,
         })
 
 
@@ -620,6 +690,22 @@ def compare(files, folder):
     return None
 
 
+def compare_heads(files, folder):
+    """`--verify --heads`: each head's files and the index equal their tracked bytes, and no head folder holds another
+    file."""
+    heads = sorted({relative.split('/')[0] for relative in files if '/' in relative})
+    for head in heads:
+        tracked = sorted(f'{head}/{p.name}' for p in (folder / head).glob('*') if p.is_file())
+        built = sorted(relative for relative in files if relative.startswith(head + '/'))
+        if tracked != built:
+            return f'{head}: file set differs: tracked {tracked[:5]}, built {built[:5]}'
+    for relative in sorted(files):
+        path = folder / relative
+        if not path.is_file() or path.read_bytes() != files[relative]:
+            return f'{relative} differs'
+    return None
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     mode = parser.add_mutually_exclusive_group(required=True)
@@ -627,8 +713,26 @@ def main(argv=None):
     mode.add_argument('--verify', action='store_true', help='rebuild into a temporary folder and compare')
     mode.add_argument('--layout', action='store_true',
                       help="write the model's files only, cap-layout.json (B8) and meeting-caps.json (B9)")
+    parser.add_argument('--heads', action='store_true',
+                        help='with --write or --verify: only the sweep heads (R5 row 4) and the index')
     args = parser.parse_args(argv)
     started = time.perf_counter()
+    if args.heads:
+        if args.layout:
+            parser.error('--heads goes with --write or --verify')
+        builder = Builder(Research(), OUT)
+        builder.build_heads()
+        if args.write:
+            write(builder.files, OUT)
+            log(f'wrote {len(builder.files)} files for {len(builder.heads)} sweep heads in '
+                f'{time.perf_counter() - started:.0f} s')
+            return 0
+        problem = compare_heads(builder.files, OUT)
+        if problem:
+            print(f'D02_SAMPLES_FAIL {problem}')
+            return 1
+        print(f'D02_SAMPLES_PASS heads={len(builder.heads)}')
+        return 0
     if args.layout:
         research = Research()
         with research.R.RustJumbleEngine(binary=ADAPTER) as e:

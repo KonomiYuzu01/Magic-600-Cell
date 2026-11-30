@@ -10,6 +10,7 @@ sys.dont_write_bytecode = True
 
 import hashlib
 import json
+import re
 import shutil
 import unittest
 from pathlib import Path
@@ -310,6 +311,124 @@ class TintTest(unittest.TestCase):
     def test_a_row_without_the_tint_is_not_asked(self):
         self.assertEqual(gate_d02.tint_problems(row_dumps("G2", tint_after=TINT_LOST), "G2"), [])
         self.assertTrue(gate_d02.tint_problems([], "G1"))
+
+
+SHELL_TINT = ROOT / "renderer" / "shell" / "project" / "D02" / "ShellTint.cs"
+# The heads G1's sweeps adopt at deep-2's cap 2, in press order (K has order 3 there: k1, k2, then deep-2 again), with
+# their digests (make_d02_samples.py's SWEEP_DIGEST and DEEP_DIGEST).
+SWEEP_HEADS = [("deep-2-k1", "5800244bef1ee96736caa6f1484c9e75314d0863361ffbcb0bfb28e59c0c7ec8"),
+               ("deep-2-k2", "0f036ea7b5a8b121f6d5bdb8cf8527430a432639b4a6435bc2fa1de530630f45"),
+               ("deep-2", "bbef1c8ec0de78dead1473322a8c1236e48f9ccfe0017ce724461bb7f37ae299")]
+FIRST_REVISION = 3323
+
+
+def tint_row(revision: int, qpc: int, state: str, digest: str, **change) -> dict:
+    """An adoption's tint event row as ShellTint.Adopted writes it: drawn on its bound sample, with both legends."""
+    row = {"t": "tint", "qpc": qpc, "revision": revision, "mode": "contact", "bound": state, "head": digest,
+           "style": digest, "drawn": True, "tinted": 103896, "global_legend": True, "local_legend": True}
+    row.update(change)
+    return row
+
+
+def sweep_log(panes: int = 1, seconds: int = 30, change: dict | None = None, drop: set | None = None) -> list[dict]:
+    """A sweeping row's event log in the shapes the shell writes: the run row, then 60 frames a second, each a frame row
+    with its engine revision and its presented row; a committed K press every second, drawn by the next frame (its key
+    row follows that frame's), whose adoption the shell's bind follows with a tint row. `change` alters the tint rows of
+    the given revisions; `drop` leaves out the tint rows of those revisions."""
+    stream = events([1000 / 60] * 60 * seconds, panes=panes)
+    rows, revision, seq = [stream[0]], FIRST_REVISION, 0
+    for row in stream[1:]:
+        if row["t"] != "frame":
+            rows.append(row)
+            continue
+        index = row["frame_id"]
+        pressed = index > 0 and index % 60 == 0
+        if pressed:
+            revision += 1
+        rows.append({**row, "engine_revision": revision, "publication_revision": revision})
+        if pressed:
+            rows.append({"t": "key", "seq": seq, "qpc": row["qpc"] - 20_000, "handled_qpc": row["qpc"] - 10_000,
+                         "frame_id": index})
+            seq += 1
+            if revision not in (drop or set()):
+                state, digest = SWEEP_HEADS[(revision - FIRST_REVISION - 1) % 3]
+                rows.append(tint_row(revision, row["qpc"] + 2_000, state, digest, **(change or {}).get(revision, {})))
+    return rows
+
+
+# A head in the window (the last 20 of 30 seconds) and one in the warm-up before it.
+IN_WINDOW, WARM_UP = FIRST_REVISION + 25, FIRST_REVISION + 3
+UNBOUND = {"bound": "", "style": "", "drawn": False, "tinted": 0, "global_legend": False, "local_legend": False}
+
+
+class AdoptionTest(unittest.TestCase):
+    """R5 row 4 (D02-18), validity side: a row that draws the contact tint has the shell's tint row at every head its
+    sweeps adopt in the window, each showing the tint drawn on that head's bound sample with its legend; a head with no
+    row is invalid, never a pass."""
+
+    def problems(self, row: str, rows: list[dict]) -> list[str]:
+        with workspace_fixture("d02-adoption-") as folder:
+            path = folder / "events.jsonl"
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8", newline="\n")
+            panes = gate_d02.ROWS[row]["panes"]
+            result = {"panes": panes, "pane_counts": {str(panes): 1}, "complete": True, "window_s": 20.0}
+            return gate_d02.window_checks(row, path, result)
+
+    def test_the_shell_writes_the_fields_the_check_reads(self):
+        text = SHELL_TINT.read_text(encoding="utf-8")
+        adopted = text[text.index("public static void Adopted(EventLog log, long revision)"):text.index("public static int Tinted(")]
+        written = re.findall(r'json\.Write\w+\("(\w+)"', adopted)
+        self.assertEqual(written, list(tint_row(1, 1, "s", "d").keys()))
+        self.assertIn('json.WriteString("t", "tint");', adopted)
+        shell = (ROOT / "renderer" / "shell" / "project" / "Shell.cs").read_text(encoding="utf-8")
+        bind = shell[shell.index("if (D02.ShellJumble.On && _session && _adoptedRevision != _boundRevision)"):
+                     shell.index("Note(Mark.Bind);")]
+        self.assertIn("D02.ShellTint.Adopted(log, (long)_adoptedRevision);", bind,
+                      "one tint row at each newly adopted revision, after its bind")
+
+    def test_a_tint_drawn_at_every_adopted_head_is_valid(self):
+        for row in ("G1", "G9", "G8"):
+            with self.subTest(row=row):
+                self.assertEqual(self.problems(row, sweep_log(panes=gate_d02.ROWS[row]["panes"])), [])
+
+    def test_a_head_the_samples_do_not_hold_is_invalid(self):
+        for row in ("G1", "G9", "G8"):
+            with self.subTest(row=row):
+                problems = self.problems(row, sweep_log(panes=gate_d02.ROWS[row]["panes"], change={IN_WINDOW: UNBOUND}))
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(f"revision {IN_WINDOW}", problems[0])
+                for missing in ("bound sample", "style of this head", "per-piece tint drawn", "tinted pieces",
+                                "Global legend"):
+                    self.assertIn(missing, problems[0])
+
+    def test_each_field_is_asked(self):
+        for name, change in (("another mode", {"mode": "none"}), ("no bound sample", {"bound": ""}),
+                             ("another head's style", {"style": SWEEP_HEADS[2][1]}), ("not drawn", {"drawn": False}),
+                             ("no tinted piece", {"tinted": 0}), ("a count that is not one", {"tinted": True}),
+                             ("no Global legend", {"global_legend": False})):
+            with self.subTest(field=name):
+                self.assertTrue(self.problems("G1", sweep_log(change={IN_WINDOW: change})))
+        no_local = {IN_WINDOW: {"local_legend": False}}
+        self.assertEqual(self.problems("G1", sweep_log(change=no_local)), [], "G1 hides Local: only Global's legend")
+        self.assertTrue(self.problems("G9", sweep_log(panes=2, change=no_local)))
+
+    def test_a_missing_row_is_invalid(self):
+        problems = self.problems("G1", sweep_log(drop={IN_WINDOW}))
+        self.assertEqual(len(problems), 1, problems)
+        self.assertIn("no tint row for the head of 1 committed twist", problems[0])
+        rows = [r for r in sweep_log() if r.get("t") != "tint"]
+        problems = self.problems("G1", rows)
+        self.assertTrue(any("no tint row in the window" in p for p in problems), problems)
+        self.assertTrue(any("committed twist" in p for p in problems), problems)
+
+    def test_only_the_window_is_asked(self):
+        self.assertEqual(self.problems("G1", sweep_log(change={WARM_UP: UNBOUND})), [])
+        self.assertEqual(self.problems("G1", sweep_log(drop={WARM_UP})), [])
+
+    def test_a_row_without_the_tint_is_not_asked(self):
+        rows = [r for r in sweep_log(panes=2) if r.get("t") != "tint"]
+        self.assertEqual(gate_d02.adoption_problems(rows, "G4", 0, 10 ** 12), [])
+        self.assertEqual(self.problems("G4", rows), [])
 
 
 class SimulationTest(unittest.TestCase):

@@ -20,9 +20,18 @@ WJ = ROOT / 'research/jumbling/fixtures/wj-I_a.json'
 FORMAT = 'magic600-d02-sample/1'
 PIECES = 177120
 SOLVED = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855'
+# R5 row 4 (D02-18): the heads the gate rows' K sweeps adopt (make_d02_samples.py's SWEEPS): K, menu item 2, has order
+# 3 at deep-2's cap 2 (G1, G9, G8) and at wj-ia-300's cap 91 (the dry runs; cap 2 is blocked there), so each sweep
+# cycles its base and two heads. Their digests are pinned as the builder pins them; the index lists them last.
+SWEEP_HEADS = {
+    'wj-ia-300-k1': ('wj-ia-300', 91, 1, 'bd67de8c22c645184924a2a0f2542ecd41531634e07df1293cce0b62f2c7bc61'),
+    'wj-ia-300-k2': ('wj-ia-300', 91, 2, 'bf799456ede807dbffd5f5b6f9c366e9d899341d9431ac1265721d8b9cd0abce'),
+    'deep-2-k1': ('deep-2', 2, 1, '5800244bef1ee96736caa6f1484c9e75314d0863361ffbcb0bfb28e59c0c7ec8'),
+    'deep-2-k2': ('deep-2', 2, 2, '0f036ea7b5a8b121f6d5bdb8cf8527430a432639b4a6435bc2fa1de530630f45'),
+}
 STATES = (['on-zero', 'wj-ia-300', 'wj-ia-420', 'wj-ia-end', 'ia-40', 'deep-1', 'deep-2']
-          + [f's7001-{k}' for k in range(10)] + ['nu-c0', 'nu-c35'])
-FULL = ('wj-ia-300', 'wj-ia-end', 'ia-40', 'deep-1', 'deep-2')
+          + [f's7001-{k}' for k in range(10)] + ['nu-c0', 'nu-c35'] + list(SWEEP_HEADS))
+FULL = ('wj-ia-300', 'wj-ia-end', 'ia-40', 'deep-1', 'deep-2') + tuple(SWEEP_HEADS)
 CAPS = ('wj-ia-300', 'wj-ia-end', 'deep-2')
 # Digests the research records name (build framework section 6).
 DIGESTS = {
@@ -34,6 +43,7 @@ DIGESTS = {
     'wj-ia-300': '88d8b110bbf0eae42ca22a857c289ee36c5204d0f82631d5b56317611b9ab9cd',
     'nu-c0': '3d7669e3933bbc1644f30daad23c04cb8e677916b82b5038e57ad7423d303f00',
     'nu-c35': '80642dd327e7c86b085019db9fda41c87a2f540386d2bfeb90397bf1abf325d1',
+    **{sid: head[3] for sid, head in SWEEP_HEADS.items()},
 }
 # Counts the build framework's section 6 states.
 COUNTS = {
@@ -219,6 +229,36 @@ class SampleTests(unittest.TestCase):
         self.assertEqual(len(raw), PIECES // 8, label)
         self.assertEqual(hashlib.sha256(raw).hexdigest(), entry['sha256'], label)
         self.assertEqual(sum(bin(b).count('1') for b in raw), entry['count'], label)
+
+    def test_sweep_heads_bind_and_tint(self):
+        """R5 row 4 (D02-18): each head a gate row's K sweep adopts is a full sample state, listed after every other
+        state, with its pinned digest and pose digests of its own, so a session at that head binds it
+        (ShellJumble.Bind); the sweep's cap stays admissible there, so the next press sweeps too; and the contact tint
+        draws at it: every off-lattice piece is in a classed domain."""
+        rows = self.index['states']
+        self.assertEqual([row['state'] for row in rows[-len(SWEEP_HEADS):]], list(SWEEP_HEADS))
+        digests = [row['digest'] for row in rows]
+        poses = {}
+        for sid, (base, cap, power, pinned) in SWEEP_HEADS.items():
+            row = self.by_id[sid]
+            self.assertEqual(row['sweep'], {'base': base, 'cap': cap, 'item': 2, 'power': power, 'order': 3}, sid)
+            self.assertEqual((row['digest'], row['expected_digest']), (pinned, pinned), sid)
+            self.assertEqual(digests.count(pinned), 1, f'{sid}: another sample has its digest')
+            self.assertEqual(row['files'], ['state.json', 'totals.json', 'rim.json', 'style.json', 'poses.json',
+                                            'contact.json'], sid)
+            self.assertEqual(row['named_caps'], [], sid)
+            state = read(f'{sid}/state.json')
+            self.assertEqual((state['state'], state['digests']['adapter'], state['expected_digest']), (sid, pinned, pinned))
+            poses[sid] = state['digests']['pose_ids_sha256']
+            self.assertNotEqual(poses[sid], read(f'{base}/state.json')['digests']['pose_ids_sha256'], sid)
+            rim = read(f'{sid}/rim.json')['rows'][cap]
+            self.assertEqual((rim['cap'], rim['status'], rim['blocked']), (cap, 'admissible', False), sid)
+            style, contact, totals = read(f'{sid}/style.json'), read(f'{sid}/contact.json'), read(f'{sid}/totals.json')
+            tinted = sum(r['count'] for r in style['rows'] if 1 <= contact['classes'][r['domain']] <= 6)
+            self.assertGreater(tinted, 0, sid)
+            self.assertEqual(tinted, totals['off_lattice'], f'{sid}: an off-lattice piece is not tinted')
+            self.assertGreater(contact['class_count'], 0, sid)
+        self.assertEqual(len(set(poses.values())), len(poses), 'two heads share their pose ids')
 
     def test_named_caps(self):
         for sid in CAPS:

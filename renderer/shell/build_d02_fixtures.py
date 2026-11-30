@@ -61,6 +61,10 @@ CORRECTION_STATES = {"nu-c0": 0, "nu-c35": 35}
 # make_d02_samples.py's H4_LETTERS (copied from research/jumbling/differential/leads/results/summary.md:497).
 H4_LETTERS = [[64, 15], [185, 14], [357, 12], [471, 12], [263, 14], [407, 13], [523, 12],
               [124, 2], [274, 13], [46, 1], [46, 3], [104, 14]]
+# make_d02_samples.py's sweep heads (R5 row 4): each base, the cap its gate sweep turns, K's menu item and its order.
+SWEEPS = (("wj-ia-300", 91), ("deep-2", 2))
+SWEEP_ITEM = 2
+SWEEP_ORDER = 3
 # The writer's last stdout lines name the reopen time: `reopen_ms: N`.
 REOPEN = "reopen_ms: "
 
@@ -105,7 +109,14 @@ def words() -> dict[str, list[list[int]]]:
     letters = {row["id"]: row["letters"] for row in catalogue}
     for state, cid in CORRECTION_STATES.items():
         out[state] = out["on-zero"] + [list(m) for m in letters[cid]]
+    out.update(sweep_words(out))
     return out
+
+
+def sweep_words(out: dict[str, list[list[int]]]) -> dict[str, list[list[int]]]:
+    """R5 row 4: each sweep head's word, its base's word and then K at the sweep's cap, once per power."""
+    return {f"{base}-k{power}": out[base] + [[cap, SWEEP_ITEM] for _ in range(power)]
+            for base, cap in SWEEPS for power in range(1, SWEEP_ORDER)}
 
 
 def identity_items() -> set[int]:
