@@ -432,7 +432,10 @@ internal static partial class Program
             ("D02StickerColouring", D02StickerColouring),
             ("D02SceneLookDraftRequests", D02SceneLookDraftRequests),
             ("D02StatusPatterns", D02StatusPatterns),
-            ("D02InstrumentPlaceholders", D02InstrumentPlaceholders)
+            ("D02InstrumentPlaceholders", D02InstrumentPlaceholders),
+            ("D02FrameFitHeights", D02FrameFitHeights),
+            ("D02FrameFitAnnotationArea", D02FrameFitAnnotationArea),
+            ("D02FrameFitWired", D02FrameFitWired)
         };
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)

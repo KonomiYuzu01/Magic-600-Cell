@@ -69,10 +69,15 @@ public sealed partial class ViewFrame : PanelContainer
         this.tokens = tokens;
         ViewName = name; Name = name + "Frame"; ThemeTypeVariation = "ViewFrame";
         SizeFlagsHorizontal = SizeFlags.ExpandFill; SizeFlagsVertical = SizeFlags.ExpandFill;
-        var column = new VBoxContainer(); column.AddThemeConstantOverride("separation", 0); AddChild(column);
-        column.AddChild(Slot);
+        // D02-CU-05/06: the view keeps a visible opening and a least width; its footer scrolls inside it when the
+        // window is too small for every readout, rather than widen or lengthen the frame.
+        CustomMinimumSize = new Vector2(FrameFit.MinViewWidth, 0);
+        Slot.CustomMinimumSize = new Vector2(0, FrameFit.MinSlotHeight);
+        var column = new FitColumn { Name = "ViewColumn" }; AddChild(column);
+        column.Add(Slot, main: true);
         var line = new PanelContainer { ThemeTypeVariation = "BarBottom", CustomMinimumSize = new Vector2(0, tokens.Px("status.height")) };
-        column.AddChild(line);
+        var footer = new FitScroll(line, "FooterScroll", tokens.Px("status.height"));
+        column.Add(footer, footer.NaturalHeight);
         var lines = new VBoxContainer(); lines.AddThemeConstantOverride("separation", 0); line.AddChild(lines);
         Readouts.AddThemeConstantOverride("separation", 0); lines.AddChild(Readouts);
         var row = new HBoxContainer(); lines.AddChild(row);
@@ -272,7 +277,26 @@ public sealed partial class ChromeFrame : Control
         dirty = true;
     }
 
-    internal IEnumerable<Rect2> FreeOpenings => panes.Values.SelectMany(p => p.Openings?.Invoke() ?? Array.Empty<Rect2>());
+    internal IEnumerable<Rect2> FreeOpenings => panes.Values.SelectMany(p => Shown(p, p.Openings?.Invoke() ?? Array.Empty<Rect2>()));
+
+    // D02-CU-05/06: each shown pane's scroll, so the ground opens only where the pane is on screen.
+    private readonly Dictionary<string, ScrollContainer> paneScrolls = new(StringComparer.Ordinal);
+
+    private IEnumerable<Rect2> Shown(Pane pane, IEnumerable<Rect2> openings)
+    {
+        if (!paneScrolls.TryGetValue(pane.Id, out ScrollContainer? scroll) || !IsInstanceValid(scroll) || !scroll.IsVisibleInTree())
+        {
+            foreach (Rect2 open in openings) yield return open;
+            yield break;
+        }
+        Rect2 shown = scroll.GetGlobalRect();
+        var visible = new PaneRect((int)Math.Floor(shown.Position.X), (int)Math.Floor(shown.Position.Y), (int)Math.Floor(shown.Size.X), (int)Math.Floor(shown.Size.Y));
+        foreach (Rect2 open in openings)
+        {
+            var rect = new PaneRect((int)Math.Round(open.Position.X), (int)Math.Round(open.Position.Y), (int)Math.Floor(open.Size.X), (int)Math.Floor(open.Size.Y));
+            if (FrameFit.Clip(rect, visible) is { } clipped) yield return new Rect2(clipped.X, clipped.Y, clipped.Width, clipped.Height);
+        }
+    }
 
     public ViewBinding? BindingOf(string id) => panes.TryGetValue(id, out Pane? pane) ? pane.Binding : null;
 
@@ -362,8 +386,16 @@ public sealed partial class ChromeFrame : Control
     public LocalHide LocalHide { get; } = new();
     public bool LocalOpen => ViewPanes.LocalOpen(localOpeningShown, LocalHide.Hidden);
     private LocalOpeningLayout? localLayout;
+    // D02-CU-05: the height the pair's views would like in the centre column (FrameFit.PairShare of it).
+    private Func<int> pairWant = () => 0;
     public Rect2 LocalOpening => OpenGround && LocalDrawn && LocalOpen && localLayout != null && IsInstanceValid(localLayout) && localLayout.IsVisibleInTree()
         ? localLayout.Opening.GetGlobalRect() : default;
+    // D02-CU-03: the drawn opening inside a view's slot, in window pixels: Local's while Local is drawn above its
+    // controls (empty while that opening is closed); null when the slot is itself the view's picture (Global, and Look
+    // Lab's own views). A drawing for the view belongs inside it (FrameFit.AnnotationArea).
+    public Rect2? DrawnOpening(ViewFrame view) =>
+        ReferenceEquals(view, Local) && localLayout != null && IsInstanceValid(localLayout) && view.Slot.IsAncestorOf(localLayout)
+            ? LocalOpening : null;
 
     // Whether the chrome takes this key. A host that also routes keys elsewhere asks first, so that no key does both.
     public bool Claims(string key, Func<Binding, bool>? can = null)
@@ -470,14 +502,21 @@ public sealed partial class ChromeFrame : Control
         if (!focus) column.AddChild(TopBar());
         var middle = (HBoxContainer)Tight(new HBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill }); column.AddChild(middle);
         if (!focus) middle.AddChild(SideDock(DockSide.Left));
-        var centre = (VBoxContainer)Tight(new VBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }); middle.AddChild(centre);
-        if (topStrip != null && !focus) centre.AddChild(topStrip);
-        if (documentRow != null && !focus) centre.AddChild(documentRow);
+        // D02-CU-05/06: the centre always fits the window. The strips above and below the pair scroll in their own
+        // parts and give way first; the pair keeps the rest, at least its views' openings.
+        var centre = new FitColumn { Name = "Centre", SizeFlagsHorizontal = SizeFlags.ExpandFill }; middle.AddChild(centre);
+        paneScrolls.Clear();
+        int line = Tokens.Px("status.height");
+        if (topStrip != null && !focus) { var part = new FitScroll(topStrip, "TopStripScroll", line); centre.Add(part, part.NaturalHeight); }
+        if (documentRow != null && !focus) { var part = new FitScroll(documentRow, "DocumentRowScroll", line); centre.Add(part, part.NaturalHeight); }
         bool localDrawn = OpenGround && LocalDrawn;
         Global = View("Global", globalContent); Local = View("Local", localDrawn ? LocalWrap(localContent) : localContent);
         if (OpenGround) { Global.Open = true; Global.SetFocused(false); }
         if (localDrawn) { Local.Open = true; Local.SetFocused(false); }
-        centre.AddChild(Model.OnlyPairShown ? PairControl() : Node(Model.Centre));
+        // The views would like PairShare of the centre's height: the strips, the rail and the bottom dock give way first.
+        pairWant = () => (int)Math.Floor(centre.Size.Y * FrameFit.PairShare);
+        Control pair = Model.OnlyPairShown ? PairControl() : Node(Model.Centre);
+        centre.Add(pair, pair is FitColumn fit ? fit.NaturalHeight : pairWant, main: true);
         if (OpenGround && panes.Values.Any(pane => pane.Openings != null && pane.Content.IsInsideTree()))
         {
             // A drawn free pane narrows the pair. Reserve room for both openings when the readouts wrap.
@@ -485,8 +524,8 @@ public sealed partial class ChromeFrame : Control
             Global.Slot.CustomMinimumSize = minimum;
             if (localDrawn) Local.Slot.CustomMinimumSize = minimum;
         }
-        if (strip != null) centre.AddChild(strip);
-        if (!focus) { centre.AddChild(BottomDock()); middle.AddChild(SideDock(DockSide.Right)); }
+        if (strip != null) { var part = new FitScroll(strip, "StripScroll", line); centre.Add(part, part.NaturalHeight); }
+        if (!focus) { var (dock, natural) = BottomDock(); centre.Add(dock, natural); middle.AddChild(SideDock(DockSide.Right)); }
         Safe.Raise(Rebuilt);
         if (focusOwner != null && IsInstanceValid(focusOwner) && focusOwner.IsVisibleInTree() && GetViewport().GuiGetFocusOwner() == null)
             focusOwner.GrabFocus();
@@ -586,10 +625,13 @@ public sealed partial class ChromeFrame : Control
         return row;
     }
 
-    private Control BottomDock()
+    // The bottom dock and its natural height. Its open panel takes at most a quarter of the window's height, and less
+    // when the window is too low for the pair's openings (D02-CU-05): it gives way down to two status lines.
+    private (Control Dock, Func<int> Natural) BottomDock()
     {
         DockState state = Model.Docks[DockSide.Bottom];
         var holder = new PanelContainer { Name = "BottomDock", ThemeTypeVariation = "DockBottom" };
+        int bodyHeight = 0, bodyFloor = 0;
         var column = (VBoxContainer)Tight(new VBoxContainer()); holder.AddChild(column);
         var tabs = new HBoxContainer { CustomMinimumSize = new Vector2(0, Tokens.Px("status.height")) }; column.AddChild(tabs);
         foreach (DockPanel panel in dockPanels.Where(p => p.Side == DockSide.Bottom))
@@ -604,12 +646,14 @@ public sealed partial class ChromeFrame : Control
         if (dockPanels.FirstOrDefault(p => p.Side == DockSide.Bottom && p.Id == state.Open) is { } open)
         {
             // At most a quarter of the window's height, so the pair keeps its room in a low window.
-            var body = new MarginContainer { CustomMinimumSize = new Vector2(0, Window.Y > 0 ? Math.Min(Tokens.Px("dock.height"), Window.Y * .25f) : Tokens.Px("dock.height")) };
+            bodyHeight = FrameFit.BottomDockBody(Tokens.Px("dock.height"), Window.Y);
+            bodyFloor = Math.Min(bodyHeight, 2 * Tokens.Px("status.height"));
+            var body = new MarginContainer { CustomMinimumSize = new Vector2(0, bodyFloor), SizeFlagsVertical = SizeFlags.ExpandFill };
             var scroll = new ScrollContainer { Name = "DockScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto, VerticalScrollMode = ScrollContainer.ScrollMode.Auto };
             open.Content.SizeFlagsHorizontal = SizeFlags.ExpandFill; open.Content.SizeFlagsVertical = SizeFlags.ExpandFill; scroll.AddChild(open.Content);
             body.AddChild(scroll); column.AddChild(new HSeparator()); column.AddChild(body);
         }
-        return holder;
+        return (holder, () => (int)Math.Ceiling(holder.GetCombinedMinimumSize().Y) + bodyHeight - bodyFloor);
     }
 
     // B18c: Local's opening on top and its content in a scroll below, so an open section never covers the opening.
@@ -671,8 +715,10 @@ public sealed partial class ChromeFrame : Control
         focus.SetPressedNoSignal(Model.FocusMode); focus.Pressed += () => Model.SetFocusMode(!Model.FocusMode);
         Local.Tools.AddChild(arrange); Local.Tools.AddChild(maximise); Local.Tools.AddChild(focus);
         if (pairHead == null) return split;
-        var body = (VBoxContainer)Tight(new VBoxContainer { Name = "PairBody", SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill });
-        body.AddChild(pairHead); body.AddChild(split);
+        // The head over the pair (the rail) scrolls in its part and gives way before the views' openings do.
+        var body = new FitColumn { Name = "PairBody", SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsVertical = SizeFlags.ExpandFill };
+        var head = new FitScroll(pairHead, "PairHeadScroll", Tokens.Px("status.height"));
+        body.Add(head, head.NaturalHeight); body.Add(split, pairWant, main: true);
         return body;
     }
 
@@ -689,9 +735,13 @@ public sealed partial class ChromeFrame : Control
             return split;
         }
         if (node.Tabs.Contains(FrameModel.Pair)) return PairControl();
-        var group = (VBoxContainer)Tight(new VBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill });
+        // D02-CU-05/06: a free pane beside the pair (a peer pane, a preview) has a least width and scrolls its contents
+        // inside it, so its contents never widen the frame past the window; its tab row clips.
+        var group = (VBoxContainer)Tight(new VBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill, CustomMinimumSize = new Vector2(FrameFit.FreePaneMinWidth, 0) });
         var head = new PanelContainer { ThemeTypeVariation = "BarTop", CustomMinimumSize = new Vector2(0, Tokens.Px("status.height")) }; group.AddChild(head);
-        var tabs = new HBoxContainer(); head.AddChild(tabs);
+        var tabClip = new ScrollContainer { Name = "PaneTabsClip", HorizontalScrollMode = ScrollContainer.ScrollMode.ShowNever, VerticalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        head.AddChild(tabClip);
+        var tabs = new HBoxContainer { SizeFlagsHorizontal = SizeFlags.ExpandFill }; tabClip.AddChild(tabs);
         string active = node.Tabs[Math.Clamp(node.Active, 0, node.Tabs.Count - 1)];
         foreach (string id in node.Tabs)
         {
@@ -707,7 +757,11 @@ public sealed partial class ChromeFrame : Control
         var body = new PanelContainer { SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill, ClipContents = true };
         group.AddChild(body);
         if (OpenGround && panes.TryGetValue(active, out Pane? drawn) && drawn.Openings != null) body.ThemeTypeVariation = "FrameOpen";
-        body.AddChild(panes.TryGetValue(active, out Pane? pane) ? pane.Content : ChromeWidgets.Empty("pane.close", "Pane not available"));
+        var scroll = new ScrollContainer { Name = "PaneScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto, VerticalScrollMode = ScrollContainer.ScrollMode.Auto };
+        Control content = panes.TryGetValue(active, out Pane? pane) ? pane.Content : ChromeWidgets.Empty("pane.close", "Pane not available");
+        content.SizeFlagsHorizontal = SizeFlags.ExpandFill; content.SizeFlagsVertical = SizeFlags.ExpandFill;
+        scroll.AddChild(content); body.AddChild(scroll);
+        if (pane != null) paneScrolls[active] = scroll;
         return group;
     }
 
@@ -767,5 +821,100 @@ internal sealed partial class LocalOpeningLayout : Container
         int height = ViewPanes.OpeningHeight((int)Size.X, (int)Size.Y, frame.LocalOpen);
         FitChildInRect(GetChild<Control>(0), new Rect2(0, 0, Size.X, height));
         FitChildInRect(GetChild<Control>(1), new Rect2(0, height, Size.X, Math.Max(0, Size.Y - height)));
+    }
+}
+
+// D02-CU-05/06: a column that always fits its height (FrameFit.Heights). Each child is a part with a natural height
+// (by default its own minimum) and a floor (its own minimum); the main child takes what is left, at least its floor.
+// The column asks its parent only for the floors, so what its parts hold never lengthens the frame past the window.
+internal sealed partial class FitColumn : Container
+{
+    private readonly Dictionary<Control, Func<int>> naturals = new();
+    private Control? main;
+
+    public void Add(Control child, Func<int>? natural = null, bool main = false)
+    {
+        AddChild(child);
+        if (natural != null) naturals[child] = natural;
+        if (main) this.main = child;
+    }
+
+    private List<Control> Parts() => GetChildren().OfType<Control>().Where(c => c.Visible && !c.IsSetAsTopLevel()).ToList();
+
+    // What the parts would like together: each part's natural height, at least its floor.
+    public int NaturalHeight() => Parts().Sum(part =>
+    {
+        int floor = (int)Math.Ceiling(part.GetCombinedMinimumSize().Y);
+        return naturals.TryGetValue(part, out Func<int>? natural) ? Math.Max(floor, natural()) : floor;
+    });
+
+    public override Vector2 _GetMinimumSize()
+    {
+        float width = 0, height = 0;
+        foreach (Control part in Parts())
+        {
+            Vector2 min = part.GetCombinedMinimumSize();
+            width = Math.Max(width, min.X); height += min.Y;
+        }
+        return new Vector2(width, height);
+    }
+
+    public override void _Notification(int what)
+    {
+        if (what != NotificationSortChildren) return;
+        List<Control> parts = Parts();
+        var sizes = parts.Select(part =>
+        {
+            int floor = (int)Math.Ceiling(part.GetCombinedMinimumSize().Y);
+            return new FrameFit.Part(naturals.TryGetValue(part, out Func<int>? natural) ? Math.Max(floor, natural()) : floor, floor);
+        }).ToList();
+        int[] heights = FrameFit.Heights(sizes, main == null ? -1 : parts.IndexOf(main), (int)Math.Floor(Size.Y));
+        float y = 0;
+        for (int i = 0; i < parts.Count; i++)
+        {
+            FitChildInRect(parts[i], new Rect2(0, y, Size.X, heights[i]));
+            y += heights[i];
+        }
+    }
+}
+
+// D02-CU-05/06: a part of the frame that scrolls inside its room instead of widening or lengthening the frame. Its
+// natural height is its content's least height (with a horizontal bar's when the content is wider than the part);
+// its floor is one line, or the content's height when that is less.
+internal sealed partial class FitScroll : ScrollContainer
+{
+    private readonly Control content;
+    private readonly int floor;
+    private int natural = -1;
+
+    public FitScroll(Control content, string name, int floor)
+    {
+        Name = name; this.content = content; this.floor = floor;
+        HorizontalScrollMode = ScrollMode.Auto; VerticalScrollMode = ScrollMode.Auto;
+        content.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        AddChild(content);
+        Settle();
+    }
+
+    public int NaturalHeight()
+    {
+        Vector2 min = content.GetCombinedMinimumSize();
+        int bar = Size.X > 0 && min.X > Size.X + .5f ? (int)Math.Ceiling(GetHScrollBar().GetCombinedMinimumSize().Y) : 0;
+        return (int)Math.Ceiling(min.Y) + bar;
+    }
+
+    // The content's height changed: the floor follows it, and the column lays its parts out again.
+    private void Settle()
+    {
+        int now = NaturalHeight();
+        if (now == natural) return;
+        natural = now;
+        CustomMinimumSize = new Vector2(0, Math.Min(floor, now));
+        if (GetParent() is Container column) column.QueueSort();
+    }
+
+    public override void _Notification(int what)
+    {
+        if (what == NotificationSortChildren) Settle();
     }
 }
