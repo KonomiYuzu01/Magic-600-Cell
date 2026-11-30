@@ -1891,6 +1891,10 @@ Each checkpoint is one read of the named diff range against the questions below,
     its measured cost (D02's part goes into these as-built notes); script customisation comes in two batches, first
     entry points running view rows, then view scripts publishing display plans, and the second batch may move after
     1.0 if K2 needs the time.
+  - Carried from D02's Astra round 1 into K2's greybox wiring (owner, 30 November 2026, "推到 K2（推荐）"). Until K2
+    wires them, D02 keeps both refusals with CR-17:
+    - D02-CU-07: a research run opens its derived state in a free view (ADR-D02.45);
+    - D02-CU-08: the checker trace opens from Research (the debugger path).
   - K2's order (owner, 27 November 2026, final): the reduced Taste Lab and the owner's picks; A1 to A4 writes the art
     work's script and the list of data still to wire (from the picks and the art hooks of ADR-D02 and ADR-D03); after
     LP6's release, the complete greybox wiring; solver-agent run 1, smaller but an acceptance of the complete program
@@ -1912,13 +1916,20 @@ Each checkpoint is one read of the named diff range against the questions below,
 - Astra round 1 (27 November 2026; `docs/progress/1.0/adr-d02-astra-round-1.md`):
   - It found 5 blockers, 16 majors and 4 minors in the static part, and 8 more majors in the product window. The
     freeze is held.
-  - The fix round runs after the 30 November reset: about one working day, then one owner sitting for the gate rows
-    that rerun, then round 2.
+  - The fix round started on 30 November 2026. Under the sprint rules (owner, 30 November 2026) there is no Astra round
+    2. One read of the fix round by a fresh Claude subagent on a smaller model follows. Then comes one owner sitting:
+    D02's gate reruns and R5's admission runs, PresentMon-based under R5 section 4. The freeze package goes to the owner
+    after that.
   - This card adds three items:
-    - D02-01's command-layer row request (a single-transaction commit of a whole-only word);
-    - the choice for D02-CU-07 and D02-CU-08: build the derived-state view and the checker trace in the fix round,
-      or carry both to K2 with the CR-17 refusal;
-    - a line on D02-05: whether any J0 run's agents could read the product folder, and if so J0's rerun.
+    - D02-01's command-layer row: the top integrator adds `jumble.word.commit` to c600-command in this sprint. It
+      rechecks the letters, the preview revision, the expected final full-state digest and the protected orbits, then
+      commits every twist in one session transaction, or none. Until the row is on main, the live repair preview stays
+      readable and its Commit is disabled.
+    - D02-CU-07 and D02-CU-08: the owner chose to carry both to K2 with the CR-17 refusal (30 November 2026, "推到
+      K2（推荐）"). They are listed under K2's greybox wiring above.
+    - A line on D02-05: whether any J0 run's agents could read the product folder, and if so J0's rerun.
+  - R5 was signed by the owner as drafted (30 November 2026). The top integrator admits D02's rerun rows on its record
+    after the PresentMon sitting, with no per-row signature.
 
 ## 4. Item map
 

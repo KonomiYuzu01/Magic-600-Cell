@@ -7,7 +7,9 @@ build. Round 2 re-checks the fixes.
 **Status (27 November 2026, 23:10 UTC): round 1 done. D02's freeze is held.**
 - Part 1 found 5 blockers, 16 majors and 4 minors.
 - Part 2 confirmed 7 of them in the product window and found 8 new majors.
-- The fix round starts after the weekly quota reset (30 November 2026, 14:00 UTC). Round 2 re-checks it.
+- The fix round started on 30 November 2026. Under the sprint rules (owner, 30 November 2026), Codex reviews large
+  content at most one round per item, so there is no round 2. One read by a fresh Claude subagent on a smaller model
+  checks the fixes instead.
 
 ## The calls
 - **Part 1, the static review.**
@@ -88,8 +90,8 @@ build. Round 2 re-checks the fixes.
 | D02-CU-04 | major | Some listed repairs have no inspectable moving set for their second step. | Fix round: every listed row's steps carry their moving set. A row without one says why. |
 | D02-CU-05 | major | Opening Research at 1280×720 collapses Global to zero height. | Fix round: one layout pass for 1280×720 with minimum view sizes, together with D02-CU-06. |
 | D02-CU-06 | major | Staging a repair pushes an open filter dock past the right edge. | Fix round, in the same layout pass. |
-| D02-CU-07 | major | A research run cannot open its derived state in a free view (ADR-D02.45; CR-17 refusal). | The framework records this as deferred. The freeze card puts it before the owner: build it in the fix round, or carry it to K2 with the refusal. |
-| D02-CU-08 | major | The checker trace cannot be opened from Research (CR-17 refusal). | The framework records the debugger path as deferred. The freeze card handles it as D02-CU-07. |
+| D02-CU-07 | major | A research run cannot open its derived state in a free view (ADR-D02.45; CR-17 refusal). | Carried to K2's greybox wiring with the CR-17 refusal (owner, 30 November 2026, "推到 K2（推荐）"). |
+| D02-CU-08 | major | The checker trace cannot be opened from Research (CR-17 refusal). | Carried to K2 as D02-CU-07 (owner, 30 November 2026). |
 
 Part 2 found these clean, on the named fixtures and actions only:
 - cap naming and the repair list's neutral order (129 rows, ascending (x, d), unsorted ΔN, no preview until a pick);
