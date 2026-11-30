@@ -15,7 +15,14 @@ Images (png, jpeg, webp, heic, heif, gif, avif) go as base64 inline data; any ot
 
 Spend: countTokens counts the input first, and the call is refused when its worst case exceeds the pool's cap minus
 its ledger total, or the hard cap. That pre-call check is an estimate: the input, plus --max-output-tokens and the
-model's thinking allowance at the output price, since the pages do not say that maxOutputTokens bounds thinking. The
+model's thinking allowance at the output price, a margin: maxOutputTokens bounds thinking and answer together (on 30
+November 2026 a code read's High thinking took 32,765 of 32,768 tokens and left a 3-token answer), so the default
+leaves room for an answer, and an answer cut off at the limit ends with exit code 11. A request that stops at the
+model's per-request cap (32,768 tokens for gemini-4-carbon without streaming) ends with finishReason CONTINUATION
+and a continuationToken; the call then resends the same request with that token (the API's long decode,
+https://ai.google.dev/gemini-api/docs/generate-content/long-decode) until the answer ends, at most
+ceil(maxOutputTokens / 32768) requests, each billed with its prompt again and counted that many times in the
+worst case. The
 ledger, work/loop-memory/ledgers/gemini-spend.jsonl in the main checkout (shared by every worktree, so the pools hold
 across sessions), holds the actual cost from the reported usage (thinking tokens
 bill as output) and the file paths, never their contents; a request that may have been billed without a readable
@@ -26,7 +33,8 @@ Loop code calls call(task, prompt=..., files=[...], hard_cap_gbp=<its cap minus 
 carries its "gbp", and a refusal or failure raises GeminiError, whose .code is the CLI exit code.
 
 Exit codes: 0 done, 2 bad arguments, 3 unknown task, 4 no key, 5 path refused, 6 git-ignored file not allowed,
-7 over the pool's budget, 8 over the hard cap, 9 API or network error, 10 config or ledger problem.
+7 over the pool's budget, 8 over the hard cap, 9 API or network error, 10 config or ledger problem, 11 answer cut off
+at --max-output-tokens (the text so far is still written, and the call is billed and recorded).
 """
 from __future__ import annotations
 
@@ -68,15 +76,16 @@ ENDPOINT = "https://generativelanguage.googleapis.com/v1beta/models/{model}:{met
 KEY_HEADER = "x-goog-api-key"
 KEY_ENV = "GEMINI_API_KEY"
 THINKING_LEVELS = ("MINIMAL", "LOW", "MEDIUM", "HIGH", "XHIGH")
-TIMEOUT = {"countTokens": 60, "generateContent": 900}  # seconds
-DEFAULT_MAX_OUTPUT = 32768
+TIMEOUT = {"countTokens": 60, "generateContent": 1200}  # seconds; the long-decode guide asks for 20 minutes
+DEFAULT_MAX_OUTPUT = 65536  # thinking and answer together, across every hop
+HOP_TOKENS = 32768  # gemini-4-carbon's per-request cap without streaming; gemini-4-neon's is 65536
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".webp": "image/webp",
                ".heic": "image/heic", ".heif": "image/heif", ".gif": "image/gif", ".avif": "image/avif"}
 DENIED_PARTS = ("*.db", "*.sqlite*", "*-wal", "*-shm", ".env*", "*.key", "*.pem", "*credential*", "*secret*")
 USAGE_FIELDS = ("promptTokenCount", "cachedContentTokenCount", "toolUsePromptTokenCount", "candidatesTokenCount",
                 "thoughtsTokenCount", "totalTokenCount")
 EXIT_USAGE, EXIT_TASK, EXIT_NO_KEY, EXIT_DENIED, EXIT_IGNORED = 2, 3, 4, 5, 6
-EXIT_POOL, EXIT_CAP, EXIT_API, EXIT_CONFIG = 7, 8, 9, 10
+EXIT_POOL, EXIT_CAP, EXIT_API, EXIT_CONFIG, EXIT_CUT_OFF = 7, 8, 9, 10, 11
 
 
 class GeminiError(Exception):
@@ -212,6 +221,12 @@ def post(model: str, method: str, body: dict) -> dict:
     raise GeminiError(EXIT_API, message.replace(key, "[redacted]"), cost_unknown=unknown)
 
 
+def hops_for(max_output_tokens: int) -> int:
+    """The most requests one call may make: maxOutputTokens counts every hop together, and each hop gives at least
+    HOP_TOKENS of them (the smallest per-request cap of the configured models' non-streaming calls)."""
+    return max(1, -(-max_output_tokens // HOP_TOKENS))
+
+
 def answer_text(response: dict) -> tuple[str, str | None]:
     """The answer without thought parts, and why generation stopped."""
     first = (response.get("candidates") or [{}])[0]
@@ -250,7 +265,7 @@ def call(task: str, prompt: str | None = None, files=(), *, prompt_file: str | N
     left = cfg["pools_gbp"][pool] - pool_spent(pool)
     summary = {"task": task, "model": model, "pool": pool, "thinking_level": level, "files": sent}
     if dry_run:  # no count without sending: one token per byte of the request bounds the input
-        input_bound = len(json.dumps(contents))
+        input_bound = len(json.dumps(contents)) * hops_for(max_output_tokens)
         worst_usd, worst_gbp = cost(cfg, price, input_bound, output_bound)
         return {**summary, "dry_run": True, "input_bound_tokens": input_bound, "output_bound_tokens": output_bound,
                 "worst_case_usd": worst_usd, "worst_case_gbp": worst_gbp, "pool_left_gbp": left}
@@ -258,7 +273,7 @@ def call(task: str, prompt: str | None = None, files=(), *, prompt_file: str | N
     counted = post(model, "countTokens", {"contents": contents}).get("totalTokens")
     if type(counted) is not int:
         raise GeminiError(EXIT_API, "countTokens gave no totalTokens; nothing was generated")
-    worst_usd, worst_gbp = cost(cfg, price, counted, output_bound)
+    worst_usd, worst_gbp = cost(cfg, price, counted * hops_for(max_output_tokens), output_bound)
     if not worst_gbp <= left:  # written so that a NaN refuses too
         raise GeminiError(EXIT_POOL, f"worst case GBP {worst_gbp:.4f} exceeds pool {pool}'s remaining GBP {left:.4f}")
     if hard_cap_gbp is not None and not worst_gbp <= hard_cap_gbp:
@@ -269,33 +284,49 @@ def call(task: str, prompt: str | None = None, files=(), *, prompt_file: str | N
               "worst_case_gbp": worst_gbp}
     body = {"contents": contents,
             "generationConfig": {"maxOutputTokens": max_output_tokens, "thinkingConfig": {"thinkingLevel": level}}}
-    try:
-        response = post(model, "generateContent", body)
-    except GeminiError as exc:
-        if exc.cost_unknown:
-            write_ledger({**record, "outcome": "no readable answer; worst case recorded", "tokens": None,
-                          "service_tier": None, "usd": worst_usd, "gbp": worst_gbp})
-        raise
-    usage = response.get("usageMetadata")
-    try:
-        tokens = {field: int(usage.get(field) or 0) for field in USAGE_FIELDS}
-        billed_in = tokens["promptTokenCount"] + tokens["toolUsePromptTokenCount"]
-        billed_out = max(tokens["candidatesTokenCount"] + tokens["thoughtsTokenCount"],
-                         tokens["totalTokenCount"] - billed_in)
-        (paid_usd, paid_gbp), outcome, tier = cost(cfg, price, billed_in, billed_out), "ok", usage.get("serviceTier")
-    except (AttributeError, TypeError, ValueError):  # no usable usage block
-        tokens, paid_usd, paid_gbp, tier = None, worst_usd, worst_gbp, None
-        outcome = "usage missing; worst case recorded"
-    write_ledger({**record, "outcome": outcome, "tokens": tokens, "service_tier": tier, "usd": paid_usd,
-                  "gbp": paid_gbp})
+    # Long decode: a hop that stops at the per-request cap ends with finishReason CONTINUATION and a
+    # continuationToken; the next hop resends the same body with that token at the top level. Every hop is billed
+    # (its prompt again) and gets its own ledger line, so the pools stay right if a later hop fails.
+    texts, totals, tier, paid_usd, paid_gbp, finish = [], dict.fromkeys(USAGE_FIELDS, 0), None, 0.0, 0.0, None
+    for hop in range(1, hops_for(max_output_tokens) + 1):
+        try:
+            response = post(model, "generateContent", body)
+        except GeminiError as exc:
+            if exc.cost_unknown:
+                write_ledger({**record, "hop": hop, "outcome": "no readable answer; worst case recorded",
+                              "tokens": None, "service_tier": None, "usd": worst_usd - paid_usd,
+                              "gbp": worst_gbp - paid_gbp})
+            raise
+        usage = response.get("usageMetadata")
+        try:
+            tokens = {field: int(usage.get(field) or 0) for field in USAGE_FIELDS}
+            billed_in = tokens["promptTokenCount"] + tokens["toolUsePromptTokenCount"]
+            billed_out = max(tokens["candidatesTokenCount"] + tokens["thoughtsTokenCount"],
+                             tokens["totalTokenCount"] - billed_in)
+            (hop_usd, hop_gbp), outcome = cost(cfg, price, billed_in, billed_out), "ok"
+            tier = usage.get("serviceTier")
+            for field in USAGE_FIELDS:  # an earlier hop without usage ended the loop, so totals is a dict here
+                totals[field] += tokens[field]
+        except (AttributeError, TypeError, ValueError):  # no usable usage block
+            tokens, hop_usd, hop_gbp, totals = None, worst_usd - paid_usd, worst_gbp - paid_gbp, None
+            outcome = "usage missing; worst case recorded"
+        write_ledger({**record, "hop": hop, "outcome": outcome, "tokens": tokens, "service_tier": tier,
+                      "usd": hop_usd, "gbp": hop_gbp})
+        paid_usd, paid_gbp = paid_usd + hop_usd, paid_gbp + hop_gbp
+        text, finish = answer_text(response)
+        texts.append(text)
+        token = ((response.get("candidates") or [{}])[0]).get("continuationToken")
+        if finish != "CONTINUATION" or not isinstance(token, str) or not token or totals is None:
+            break
+        body["continuationToken"] = token
     if tier is not None and str(tier).lower() not in ("standard", "unspecified"):
         print(f"gemini_call: warning: service tier {tier} is priced here at the Standard table", file=sys.stderr)
     if paid_gbp > worst_gbp:
         print(f"gemini_call: warning: billed GBP {paid_gbp:.4f} exceeds the worst case GBP {worst_gbp:.4f}",
               file=sys.stderr)
-    text, finish = answer_text(response)
-    return {**summary, "text": text, "finish_reason": finish, "tokens": tokens, "service_tier": tier,
-            "usd": paid_usd, "gbp": paid_gbp, "worst_case_gbp": worst_gbp, "pool_left_gbp": left - paid_gbp}
+    return {**summary, "text": "".join(texts), "finish_reason": finish, "tokens": totals, "hops": len(texts),
+            "service_tier": tier, "usd": paid_usd, "gbp": paid_gbp, "worst_case_gbp": worst_gbp,
+            "pool_left_gbp": left - paid_gbp}
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -334,6 +365,10 @@ def main(argv: list[str] | None = None) -> int:
           f"thinking {tokens.get('thoughtsTokenCount')}; GBP {result['gbp']:.4f}, pool left GBP "
           f"{result['pool_left_gbp']:.4f}; tier {result['service_tier']}; finish {result['finish_reason']}",
           file=sys.stderr)
+    if result["finish_reason"] in ("MAX_TOKENS", "CONTINUATION"):
+        print(f"gemini_call: the answer was cut off at --max-output-tokens {args.max_output_tokens}, which counts "
+              "thinking too; it is incomplete", file=sys.stderr)
+        return EXIT_CUT_OFF
     return 0
 
 

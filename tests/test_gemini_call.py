@@ -61,7 +61,10 @@ class FakeAPI:
         self.requests.append(request)
         if self.method(request) == "generateContent" and self.error is not None:
             raise self.error
-        answer = {"totalTokens": self.count} if self.method(request) == "countTokens" else self.answer
+        if self.method(request) == "countTokens":
+            answer = {"totalTokens": self.count}
+        else:  # a list holds one answer per hop, in order
+            answer = self.answer.pop(0) if isinstance(self.answer, list) else self.answer
         return io.BytesIO(json.dumps(answer).encode("utf-8"))
 
     @staticmethod
@@ -344,7 +347,9 @@ class GeminiCallTests(unittest.TestCase):
                      "worst case GBP"):
             self.assertIn(line, out)
         result = gemini_call.call("code-read", prompt="hi", dry_run=True)
-        self.assertAlmostEqual(result["worst_case_usd"], (result["input_bound_tokens"] * 2.0 + 65536 * 10.0) / 1e6)
+        # The default output limit (thinking and answer) plus the 32768-token thinking allowance, at USD 10 per 1M.
+        self.assertAlmostEqual(result["worst_case_usd"],
+                               (result["input_bound_tokens"] * 2.0 + (gemini_call.DEFAULT_MAX_OUTPUT + 32768) * 10.0) / 1e6)
         self.assertEqual(self.api.requests, [])
         self.assertFalse(self.ledger.exists())
 
@@ -355,6 +360,50 @@ class GeminiCallTests(unittest.TestCase):
         self.refused(gemini_call.EXIT_USAGE, "code-read")
         self.refused(gemini_call.EXIT_USAGE, "code-read", prompt="hi", prompt_file="prompt.md")
         self.assertEqual(self.api.requests, [])
+
+    def test_an_answer_cut_off_at_the_limit_exits_11_and_is_still_written(self):
+        self.api.answer = {"candidates": [{"content": {"parts": [{"text": "par"}]}, "finishReason": "MAX_TOKENS"}],
+                           "usageMetadata": USAGE}
+        out = self.repo / "answer.md"
+        code, _, err = self.cli("--out", str(out))
+        self.assertEqual(code, gemini_call.EXIT_CUT_OFF)
+        self.assertIn("cut off", err)
+        self.assertEqual(out.read_text(encoding="utf-8"), "par")
+        self.assertEqual([e["outcome"] for e in self.entries()], ["ok"])
+        self.assertEqual(self.api.bodies("generateContent")[0]["generationConfig"]["maxOutputTokens"],
+                         gemini_call.DEFAULT_MAX_OUTPUT)
+
+    @staticmethod
+    def hop(text: str, finish: str, token: str | None = None) -> dict:
+        candidate = {"content": {"parts": [{"text": "thinking", "thought": True}, {"text": text}]},
+                     "finishReason": finish}
+        if token:
+            candidate["continuationToken"] = token
+        return {"candidates": [candidate], "usageMetadata": USAGE}
+
+    def test_a_continued_answer_resends_the_same_request_with_its_token(self):
+        self.api.answer = [self.hop("", "CONTINUATION", "tok-1"), self.hop("the review", "STOP")]
+        result = gemini_call.call("code-read", prompt="hi")
+        first, second = self.api.bodies("generateContent")
+        self.assertNotIn("continuationToken", first)
+        self.assertEqual(second.pop("continuationToken"), "tok-1")
+        self.assertEqual(second, first)  # the same contents and generationConfig, no partial output
+        self.assertEqual((result["text"], result["finish_reason"], result["hops"]), ("the review", "STOP", 2))
+        self.assertEqual(result["tokens"]["thoughtsTokenCount"], 2 * USAGE["thoughtsTokenCount"])
+        entries = self.entries()
+        self.assertEqual([e["hop"] for e in entries], [1, 2])
+        self.assertAlmostEqual(sum(e["gbp"] for e in entries), result["gbp"])
+        self.assertAlmostEqual(gemini_call.pool_spent("review"), result["gbp"])
+
+    def test_a_call_stops_at_its_hop_limit_and_exits_11(self):
+        self.api.answer = [self.hop("a", "CONTINUATION", "tok-1"), self.hop("b", "CONTINUATION", "tok-2")]
+        code, _, err = self.cli("--max-output-tokens", "32768")
+        self.assertEqual(code, gemini_call.EXIT_CUT_OFF)
+        self.assertIn("cut off", err)
+        self.assertEqual(len(self.api.bodies("generateContent")), 1)
+        # A CONTINUATION without a token ends the call too.
+        self.api.answer = [self.hop("a", "CONTINUATION")]
+        self.assertEqual(gemini_call.call("code-read", prompt="hi")["hops"], 1)
 
     def test_every_worktree_shares_the_main_checkouts_ledger(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))).resolve()
