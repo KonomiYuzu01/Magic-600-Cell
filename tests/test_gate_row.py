@@ -370,31 +370,20 @@ class GateScriptTest(unittest.TestCase):
         self.assertEqual(self.gate_d02.opening_clicks([{"do": "click 0.5 0.5"}])["global_opening"], None)
 
     def test_occlusion_rescore_keeps_the_first_record(self):
-        frame = {"global_opening": [10, 20, 100, 50]}
-        dumps = [{"do": "start", "frame": frame, "pick": pick(0)}]
-        asked = 0
-        for preset in self.gate_d02.OCCLUSION_PRESETS:
-            dumps.append({"do": f"command view.preset.global.{preset}", "frame": frame,
-                          "pick": pick(asked, hits=asked, piece=asked or None)})
-            for _ in range(2):
-                dumps.append({"do": "click 0.25 0.5", "frame": frame, "pick": pick(asked, hits=asked, piece=asked or None)})
-                asked += 1
-                dumps.append({"do": "wait 250 ms", "frame": frame, "pick": pick(asked, hits=asked, piece=asked)})
-        first = {"format": self.gate_d02.FORMAT, "state": "deep-2", "region": [0, 0, 1, 1], "window": {"resolution": "2x2"},
-                 "foreground": True, "run": {"code": 0, "mismatches": []}, "problems": ["0 of 0 clicks (of 4) landed"],
-                 "occlusion": [f"D02_OCCLUSION preset={p} grid=2x1 clicks=0" for p in self.gate_d02.OCCLUSION_PRESETS]}
+        # D02-13: a complete 2x1 grid (both centres under each preset, each preset drawn), as the shell dumps it.
+        from test_gate_d02_checks import first_occlusion_record, occlusion_dumps, write_occlusion_run
         with workspace_fixture("d02-gate-test-") as folder:
             out = folder / "occlusion"
-            out.mkdir()
-            (out / self.d02_run.SCREEN).write_text("".join(json.dumps(d) + "\n" for d in dumps), encoding="utf-8")
-            (out / self.gate_d02.RECORD).write_text(json.dumps(first), encoding="utf-8")
+            write_occlusion_run(out, occlusion_dumps())
+            first = json.loads((out / self.gate_d02.RECORD).read_text(encoding="utf-8"))
+            self.assertEqual(first, first_occlusion_record())
             shown = []
             self.assertEqual(self.gate_d02.rescore_occlusion(out, (2, 1), shown.append), 0)
             again = json.loads((out / self.gate_d02.RESCORED).read_text(encoding="utf-8"))
             self.assertEqual(json.loads((out / self.gate_d02.RECORD).read_text(encoding="utf-8")), first)
             self.assertEqual((again["problems"], again["placement"]["clicks"], again["placement"]["inside"]), ([], 4, 4))
             self.assertEqual(again["rescored"]["from"], self.gate_d02.RECORD)
-            self.assertTrue(all("clicks=2 hits=2 distinct_pieces=2" in line for line in shown[:2]))
+            self.assertTrue(all("clicks=2 hits=1 distinct_pieces=1" in line for line in shown[:2]))
             self.assertEqual(self.gate_d02.rescore_occlusion(out, (24, 14), shown.append), 2)
             self.assertEqual(self.gate_d02.main(["--list", "--rescore", str(out)]), 2)
 

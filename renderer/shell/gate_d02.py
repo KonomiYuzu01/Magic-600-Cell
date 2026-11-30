@@ -23,7 +23,9 @@ A failing row is recorded as it is and goes to the owner; it is never tuned away
 `--occlusion` (B24) opens the state at the default camera under both chart presets (ring sheet, then Hopf rings) and
 clicks a grid over Global's part of the window; each click is one pick pass, and the distinct pieces the picks select
 give a sampled count of the pieces each preset shows, printed as one D02_OCCLUSION line per preset. The run is valid
-only when every click step landed in Global's opening, which the run's dumps record (opening_clicks).
+only when every click step landed in Global's opening, which the run's dumps record (opening_clicks), and (D02-13)
+each preset's clicks are exactly the grid's centres in order while Global's border names that preset's chart
+(grid_problems).
 `--occlusion --rescore <folder>` scores such a run folder again from its dumps into gate-rescored.json and keeps its
 first gate.json; it launches nothing.
 
@@ -93,6 +95,8 @@ REOPEN_S = {"deep-1": 420.0, "deep-2": 420.0}
 # The measurement's close reopens the journal and replays the presses independently (about 400 s at deep-2).
 CLOSE_S = {"deep-1": 480.0, "deep-2": 480.0}
 OCCLUSION_PRESETS = ("ring_sheet", "hopf_rings")
+# D02-13: the name of the chart mark Global's border shows under each preset (JumbleViews.RingSheet and HopfRings).
+CHARTS = {"ring_sheet": "ring sheet", "hopf_rings": "Hopf rings"}
 SAMPLES = ROOT / "tools" / "looklab" / "data" / "samples" / "jumble"
 
 
@@ -392,18 +396,21 @@ def opening_clicks(dumps: list[dict]) -> dict:
     return {"global_opening": list(rects[-1]), "moved": len(set(rects)) > 1, "clicks": clicks, "inside": inside}
 
 
+def grid_centres(grid: tuple[int, int], region) -> list[tuple[float, float]]:
+    """The occlusion grid's click fractions, row by row, as the script writes them (rounded to four places)."""
+    columns, rows = grid
+    x0, y0, x1, y1 = region
+    return [(round(x0 + (x1 - x0) * (i + 0.5) / columns, 4), round(y0 + (y1 - y0) * (j + 0.5) / rows, 4))
+            for j in range(rows) for i in range(columns)]
+
+
 def occlusion_script(state: str, grid: tuple[int, int], region: tuple[float, float, float, float],
                      resolution: str = "2000x1200") -> dict:
     steps: list[dict] = [{"wait_ms": 4000}]
-    columns, rows = grid
-    x0, y0, x1, y1 = region
     for preset in OCCLUSION_PRESETS:
         steps += [{"command": f"view.preset.global.{preset}"}, {"wait_ms": 3000}]
-        for j in range(rows):
-            for i in range(columns):
-                x = x0 + (x1 - x0) * (i + 0.5) / columns
-                y = y0 + (y1 - y0) * (j + 0.5) / rows
-                steps += [{"click": [round(x, 4), round(y, 4)]}, {"wait_ms": 250}]
+        for x, y in grid_centres(grid, region):
+            steps += [{"click": [x, y]}, {"wait_ms": 250}]
     return {"format": "magic600-d02-script/1", "name": d02_run.GATE_OCCLUSION, "state": state, "resolution": resolution,
             "note": "B24's occlusion measure, written by gate_d02.py: both chart presets at the default camera, a grid "
                     "of clicks over Global, one pick pass each; the distinct selected pieces are counted per preset. "
@@ -433,6 +440,70 @@ def count_picks(dumps: list[dict]) -> dict:
             elif outcome is None:
                 found[preset]["unresolved"] += 1
     return found
+
+
+def mark_names(marks) -> list[str]:
+    """The names of a view border's marks as a dump writes them ("<glyph> | <name>: <words>")."""
+    return [str(line).split(" | ", 1)[-1].split(": ", 1)[0] for line in marks or []]
+
+
+def drawn_chart(dump: dict):
+    """The chart preset Global draws in a dump, from its border's chart mark (JumbleViews.ChartMarks: the ring sheet
+    and the Hopf rings name themselves); None when the border names neither or both."""
+    names = set(mark_names(dump.get("global_marks")))
+    drawn = [preset for preset, name in CHARTS.items() if name in names]
+    return drawn[0] if len(drawn) == 1 else None
+
+
+def grid_problems(dumps: list[dict], grid: tuple[int, int], region) -> list[str]:
+    """D02-13: why the run's clicks are not the grid under each preset the product drew. The presets are switched once
+    each, in OCCLUSION_PRESETS order; each preset's click steps are exactly the grid's centres in the script's order
+    (grid_centres); and Global's border (the dump's global_marks) names the preset's chart in each click's dump and in
+    the dump after it, where the click's reply is read."""
+    want = grid_centres(grid, region)
+    problems = []
+    order = [d["do"].split("view.preset.global.")[1].split()[0] for d in dumps
+             if str(d.get("do", "")).startswith("command view.preset.global.")]
+    if order != list(OCCLUSION_PRESETS):
+        problems.append(f"the run switched the presets {order}, not {list(OCCLUSION_PRESETS)} once each")
+    seen: dict[str, list] = {preset: [] for preset in OCCLUSION_PRESETS}
+    other = dict.fromkeys(OCCLUSION_PRESETS, 0)
+    unmarked = stray = 0
+    preset = None
+    for index, dump in enumerate(dumps):
+        do = str(dump.get("do", ""))
+        if do.startswith("command view.preset.global."):
+            preset = do.split("view.preset.global.")[1].split()[0]
+            continue
+        if not do.startswith("click "):
+            continue
+        if preset not in seen:
+            stray += 1
+            continue
+        try:
+            seen[preset].append(tuple(float(v) for v in do.split()[1:3]))
+        except ValueError:
+            seen[preset].append(None)
+        for shown in dumps[index:index + 2]:
+            if "global_marks" not in shown:
+                unmarked += 1
+            elif drawn_chart(shown) != preset:
+                other[preset] += 1
+    if stray:
+        problems.append(f"{stray} click step(s) came before any chart preset or under another one")
+    for name in OCCLUSION_PRESETS:
+        got = seen[name]
+        wrong = next((n for n, (g, w) in enumerate(zip(got, want))
+                      if g is None or len(g) != 2 or abs(g[0] - w[0]) > 5e-5 or abs(g[1] - w[1]) > 5e-5), None)
+        if len(got) != len(want) or wrong is not None:
+            where = f"; click {wrong + 1} was {got[wrong]}, not {want[wrong]}" if wrong is not None else ""
+            problems.append(f"preset {name}: {len(got)} clicks, not the {grid[0]}x{grid[1]} grid's {len(want)} "
+                            f"centres in order{where}")
+        if other[name]:
+            problems.append(f"preset {name}: {other[name]} click dump(s) show Global drawing another chart")
+    if unmarked:
+        problems.append(f"{unmarked} click dump(s) carry no global_marks: which chart the product drew is unknown")
+    return problems
 
 
 def run_occlusion(out: Path, state: str, build: Path | None, grid: tuple[int, int], region, show=print,
@@ -467,6 +538,7 @@ def score_occlusion(out: Path, state: str, grid: tuple[int, int], region, window
         problems.append("the dumps report no Global opening")
     elif placed["inside"] != placed["clicks"] or placed["clicks"] < clicks:
         problems.append(f"{placed['inside']} of {placed['clicks']} clicks (of {clicks}) landed in Global's opening")
+    problems += grid_problems(dumps, grid, region)
     record_out = {"format": FORMAT, "occlusion": lines, "state": state, "region": list(region),
                   "region_of": "fractions of Global's opening as the shell lays it out", "placement": placed,
                   "window": window, "foreground": foreground, "problems": problems,
