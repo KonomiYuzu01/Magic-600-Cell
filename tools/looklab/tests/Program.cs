@@ -266,6 +266,7 @@ internal static partial class Program
             ("D02NuBandUndefinedOffLattice", D02NuBandUndefinedOffLattice),
             ("D02CorrectionsAre36InIdOrder", D02CorrectionsAre36InIdOrder),
             ("D02CorrectionSetCheckMatchesSample", D02CorrectionSetCheckMatchesSample),
+            ("D02CorrectionMultiplicityLimits", D02CorrectionMultiplicityLimits),
             ("D02CoversUndefinedIsListed", D02CoversUndefinedIsListed),
             ("D02CoversTableHas80RowsBothDirections", D02CoversTableHas80RowsBothDirections),
             ("D02HoverInCoversMarksNoCapMapCell", D02HoverInCoversMarksNoCapMapCell),

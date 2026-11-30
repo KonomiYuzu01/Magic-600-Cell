@@ -480,6 +480,7 @@ public sealed partial class JumbleHost
         JumbleTint.Row when argument != null && JumbleTint.Parse(argument) == null => "it needs a mode: none, contact, height or off-lattice; without one it steps to the next",
         "jumble.corrections.mark" or "jumble.corrections.check" when Corrections.Model == null => "the build has no ν-correction catalogue",
         "jumble.corrections.mark" when MarkOf(argument) == null => "it needs a row id and a multiplicity, as in > jumble.corrections.mark 35 +1",
+        "jumble.corrections.mark" when MarkOf(argument) is (int markId, int markBy) && Corrections.Model?.MarkRefusal(markId, markBy) is { } overflow => overflow,
         _ => null,
     };
 
@@ -706,15 +707,9 @@ public sealed partial class JumbleHost
 
     public void OpenCorrections() => frame.RevealAndFocus(DockSide.Left, NuCorrectionsPanel.PanelId, Corrections);
 
-    // "35 +1", "0 -1" or "7" (+1): a row id and a nonzero signed multiplicity.
-    private static (int Id, int By)? MarkOf(string? argument)
-    {
-        string[] parts = (argument ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length is < 1 or > 2 || !int.TryParse(parts[0], System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int id) || id >= NuCorrections.Expected) return null;
-        int by = 1;
-        if (parts.Length == 2 && (!int.TryParse(parts[1], System.Globalization.NumberStyles.AllowLeadingSign, System.Globalization.CultureInfo.InvariantCulture, out by) || by == 0)) return null;
-        return (id, by);
-    }
+    // "35 +1", "0 -1" or "7" (+1): a row id and a nonzero signed multiplicity within ±Int32.MaxValue (D02-25: read as a
+    // long, so Int32.MinValue and larger values are refused, never wrapped).
+    private static (int Id, int By)? MarkOf(string? argument) => NuCorrections.ParseMark(argument);
 
     private void Dock()
     {
