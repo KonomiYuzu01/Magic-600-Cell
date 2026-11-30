@@ -170,13 +170,38 @@ public sealed class NuCorrections
 
     public void Select(int id) { if (id >= 0 && id < Rows.Count) { Selected = id; Safe.Raise(Changed); } }
 
-    // Space: the row's multiplicity moves by one, up or (with Shift) down; at zero the row leaves the set.
-    public void Mark(int id, int by)
+    // D02-25: a row's multiplicity stays within ±MaxMultiplicity, so it and its absolute value are exact Int32 values.
+    public const int MaxMultiplicity = int.MaxValue;
+
+    // The palette's argument, "35 +1", "0 -1" or "7" (+1): a row id and a nonzero signed multiplicity within the bound,
+    // or null. The multiplicity is read as a long, so a value past Int32 is refused, never wrapped.
+    public static (int Id, int By)? ParseMark(string? argument)
     {
-        if (id < 0 || id >= Rows.Count || by == 0) return;
+        string[] parts = (argument ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length is < 1 or > 2 || !int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out int id) || id >= Expected) return null;
+        long by = 1;
+        if (parts.Length == 2 && (!long.TryParse(parts[1], NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out by) || by == 0 || by < -MaxMultiplicity || by > MaxMultiplicity)) return null;
+        return (id, (int)by);
+    }
+
+    // Why a mark is refused: the row's accumulated multiplicity would pass the bound. Null when the mark can be taken.
+    public string? MarkRefusal(int id, int by)
+    {
+        long now = (marks.TryGetValue(id, out int m) ? m : 0) + (long)by;
+        return now < -MaxMultiplicity || now > MaxMultiplicity
+            ? "c" + id.ToString("00", CultureInfo.InvariantCulture) + "'s multiplicity would pass ±" + MaxMultiplicity.ToString("N0", CultureInfo.InvariantCulture) + "; the set keeps its marks"
+            : null;
+    }
+
+    // Space: the row's multiplicity moves by one, up or (with Shift) down; at zero the row leaves the set. A mark that
+    // would take the total past the bound is refused and the set keeps its marks. Answers whether it was taken.
+    public bool Mark(int id, int by)
+    {
+        if (id < 0 || id >= Rows.Count || by == 0 || MarkRefusal(id, by) != null) return false;
         int now = (marks.TryGetValue(id, out int m) ? m : 0) + by;
         if (now == 0) marks.Remove(id); else marks[id] = now;
         Checked = null; Safe.Raise(Changed);
+        return true;
     }
 
     public void Unmark(int id) { if (marks.Remove(id)) { Checked = null; Safe.Raise(Changed); } }
@@ -196,7 +221,8 @@ public sealed class NuCorrections
     public NuCorrectionCheck Check(IReadOnlyList<int>? start)
     {
         IReadOnlyList<int>? after = start == null ? null : Constants.Add(start, marks.Select(p => (Rows[p.Key].Row, p.Value)));
-        long length = marks.Sum(p => (long)Math.Abs(p.Value) * Rows[p.Key].Length);
+        // D02-25: widened before the absolute value, so no multiplicity can throw here.
+        long length = marks.Sum(p => Math.Abs((long)p.Value) * Rows[p.Key].Length);
         Checked = new NuCorrectionCheck(after, new SortedDictionary<int, int>(marks), length);
         Safe.Raise(Changed);
         return Checked;

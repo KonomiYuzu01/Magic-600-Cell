@@ -189,8 +189,12 @@ internal sealed class LabDemo
         void Moved(bool done, string nothing) { if (!done) frame.Say(nothing, true); else frame.Say(Moves.Actions[^1]); }
         switch (command)
         {
+            // D02-CU-02: the argument is resolved first. A research reference is refused with Research's sentence and any
+            // other unknown argument is refused; neither stages a sample, and the previous preview stays as it was.
             case "operation.preview":
-                Stage(argument != null && argument.StartsWith("sample:", StringComparison.Ordinal) ? int.Parse(argument.Substring(7), CultureInfo.InvariantCulture) : null); break;
+                PreviewRequest request = PreviewRequest.Of(argument);
+                if (request.Refusal is { } refused) { frame.Say(refused, true); break; }
+                Stage(request.Sample); break;
             case "operation.preview.cancel": Nothing(Preview.Discard(), "There is no preview to discard"); break;
             case "operation.preview.commit":
             {

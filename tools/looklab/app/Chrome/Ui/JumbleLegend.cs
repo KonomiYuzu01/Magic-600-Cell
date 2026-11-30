@@ -75,13 +75,15 @@ public sealed partial class JumbleHost
         Retint();
     }
 
-    // The legend for the mode drawn, on both borders (none while no state is bound), and the bytes again when what
-    // they draw changed.
+    // The legend for the mode drawn, on both borders, and the bytes again when what they draw changed. D02-18: the
+    // legend reads what TintBytes draws; at a head with no bound pose rows, or pose ids that are not its own, a mode
+    // that is on says it is not drawn there, never a blank line. Each binding (a twist's or a repair's new head)
+    // recomputes it.
     private void Retint()
     {
         TintMode mode = Tint;
-        TintLegend = Style == null ? Array.Empty<TintLegendEntry>() : JumbleTint.Legend(mode, Style, Classes);
-        TintLine = Style == null ? "" : JumbleTint.Line(mode, TintLegend, Classes != null);
+        TintLegend = PosesFit ? JumbleTint.Legend(mode, Style!, Classes) : Array.Empty<TintLegendEntry>();
+        TintLine = PosesFit ? JumbleTint.Line(mode, TintLegend, Classes != null) : JumbleTint.Unavailable(mode, Style != null);
         Legends();
         var now = (mode, Style, Classes, PoseOf);
         if (now == drawnTint) return;
@@ -201,12 +203,13 @@ public sealed partial class TintLegendRow : HFlowContainer
     public void Show(TintMode mode, IReadOnlyList<TintLegendEntry> entries, string line)
     {
         Line = line; TooltipText = line;
-        // SF5 (27 Nov 2026): a row left blank (no state bound) keeps the height it had, so the view's opening keeps its
-        // size at a twist; a row with words lays out again from its parts.
-        CustomMinimumSize = new Vector2(0, line.Length == 0 ? Math.Max(CustomMinimumSize.Y, Size.Y) : 0);
+        bool drawn = entries.Any(e => e.Slot != null) || (mode == TintMode.OffLattice && entries.Count > 0);
+        // SF5 (27 Nov 2026): a row with no entries drawn (D02-18: a head with no pose rows now says so in words) keeps
+        // the height it had, so the view's opening keeps its size at a twist; a row with entries lays out again from
+        // its parts.
+        CustomMinimumSize = new Vector2(0, !drawn ? Math.Max(CustomMinimumSize.Y, Size.Y) : 0);
         TokenSet t = tokens();
         Constant(this, "h_separation", t.Px("space.2")); Constant(this, "v_separation", 0);
-        bool drawn = entries.Any(e => e.Slot != null) || (mode == TintMode.OffLattice && entries.Count > 0);
         if (title == null || !IsInstanceValid(title))
         {
             foreach (Node child in GetChildren()) { RemoveChild(child); child.QueueFree(); }

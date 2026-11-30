@@ -48,9 +48,81 @@ public static class JumbleWords
     public static string LengthLine(long length, string alphabet) => Twists(length) + " · alphabet " + alphabet;
 
     // The crossing sentence, shown only with the reachability that makes it true: the word ends on the lattice with
-    // ν = 0, and the view shows that reachability.
-    public static string? CrossingSentence(bool endsOnLatticeAtNuZero, bool reachabilityShown) =>
-        endsOnLatticeAtNuZero && reachabilityShown ? Crossing : null;
+    // ν = 0, and a verified reachability result for that state says it is reachable (D02-11: a separate input, never
+    // the numerical condition again).
+    public static string? CrossingSentence(bool endsOnLatticeAtNuZero, bool reachabilityVerified) =>
+        endsOnLatticeAtNuZero && reachabilityVerified ? Crossing : null;
+}
+
+// One orbit's residual classes in a saved state, as the rail reads them (OrbitResidual); null is unknown.
+public sealed record SavedResidual(int? NotHome, int? WrongBuffer, int? Orientation, int? UnknownFrames)
+{
+    public static readonly SavedResidual Home = new(0, 0, 0, 0);
+}
+
+// A verified reachability result for a state: whether it is reachable in 600-cell-Full, and the evidence that says so.
+public sealed record Reachability(bool Reachable, string Evidence);
+
+// The state after a played part, from the samples: N, whether it is on the lattice, and its ν row there; with the
+// evidence the Word panel's two claims need, each null while none is known (D02-10, D02-11): the saved state's residual
+// classes by orbit id, for the log tab's levels, and a verified reachability result, for the crossing sentence.
+public readonly record struct WordState(long N, bool OnLattice, IReadOnlyList<int>? Nu, IReadOnlyList<SavedResidual>? Residuals = null,
+    Reachability? Reach = null)
+{
+    // The samples' solved state digest (make_d02_samples.py SOLVED): every piece at its home pose.
+    public const string SolvedDigest = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+    public const string SolvedEvidence = "the solved state, by the empty word";
+
+    // A sample state's totals.json. The totals carry no residual classes and no reachability record, so the only
+    // evidence they give is the solved digest: there every orbit is exactly solved and the state is reachable by the
+    // empty word. At any other state both stay unknown.
+    public static WordState Read(string totals)
+    {
+        using JsonDocument document = JsonDocument.Parse(totals);
+        JsonElement root = document.RootElement, nu = root.GetProperty("nu");
+        bool on = nu.GetProperty("result").GetString() != "undefined";
+        long n = root.GetProperty("N").GetInt64();
+        int[]? row = on ? nu.GetProperty("nu").EnumerateArray().Select(v => v.GetInt32()).ToArray() : null;
+        bool solved = on && n == 0 && root.TryGetProperty("digest", out JsonElement digest) && digest.ValueKind == JsonValueKind.String
+            && digest.GetString() == SolvedDigest;
+        return new WordState(n, on, row, solved ? Enumerable.Repeat(SavedResidual.Home, OrbitAtlas.Count).ToArray() : null,
+            solved ? new Reachability(true, SolvedEvidence) : null);
+    }
+}
+
+// The Word panel's lines that follow the state the playback stands at (D02-10, D02-11), so the panel claims nothing
+// its inputs do not carry.
+public static class WordLines
+{
+    // The saved state's 35 rail cells by the rail's own rule (OrbitRailModel.Cells) in the rail's order; null while its
+    // residual classes are unknown. A saved state has no working orbit.
+    public static IReadOnlyList<RailCell>? SavedCells(IReadOnlyList<SavedResidual>? residuals, OrbitAtlas atlas, bool byId)
+    {
+        if (residuals == null) return null;
+        if (residuals.Count != OrbitAtlas.Count) throw new ArgumentException("a saved state has one residual per orbit, 35");
+        var saved = new SolvingState("saved", "saved", atlas, -1, 0);
+        for (int o = 0; o < OrbitAtlas.Count; o++)
+        {
+            OrbitResidual r = saved.Residuals[o];
+            (r.NotHome, r.WrongBuffer, r.Orientation, r.UnknownFrames) = (residuals[o].NotHome, residuals[o].WrongBuffer, residuals[o].Orientation, residuals[o].UnknownFrames);
+        }
+        return OrbitRailModel.Cells(saved, byId);
+    }
+
+    // The log tab's line: its mark from the saved state's residuals by the rail's rule (unavailable without them, or
+    // without the atlas the rule reads), in the rail's order.
+    public static string Log(WordState? at, OrbitAtlas? atlas, bool byId) => at is { } s
+        ? "Log tab: " + LogTabMark.Of(s.N, s.OnLattice, atlas == null ? null : SavedCells(s.Residuals, atlas, byId)).Line()
+        : "";
+
+    // The crossing sentence: on the lattice at N = 0 with ν = 0, and a verified reachability result that says the
+    // state is reachable, named beside it; without that result, nothing.
+    public static string Crossing(WordState? at)
+    {
+        bool crosses = at is { OnLattice: true, N: 0, Nu: { } nu } && nu.All(v => v == 0);
+        Reachability? reach = at?.Reach;
+        return JumbleWords.CrossingSentence(crosses, reach is { Reachable: true }) is { } sentence ? sentence + " (reachable: " + reach!.Evidence + ")" : "";
+    }
 }
 
 // Playback of a stored word (ADR-D02.31): by part, and twist by twist inside an opened part. Above the long-word bound
@@ -129,13 +201,27 @@ public sealed record WordSignature(IReadOnlyList<Numeral> Slots, IReadOnlyList<i
         + " · " + JumbleWords.LengthLine(Length, Alphabet);
 }
 
-// A Jumble-on log tab (ADR-D02.29): residual ticks when saved at N = 0, otherwise the undefined band with N.
-public sealed record LogTabMark(IReadOnlyList<int>? Ticks, long N)
+// A Jumble-on log tab (ADR-D02.29, with ADR-D01.83 as revision 6's R-1 amends it): saved at N = 0 on the lattice, 35
+// ticks in the rail's order, each the orbit's residual level in the saved state drawn exactly as the rail draws it
+// (the rail's own cells, OrbitRailModel.Cells), a solved orbit showing the solved mark instead of a tick; without the
+// saved state's residuals, the unavailable state, never ticks read from ν; otherwise the undefined band with N.
+public sealed record LogTabMark(IReadOnlyList<RailCell>? Ticks, long N, bool Unavailable = false)
 {
-    public static LogTabMark Of(long n, IReadOnlyList<int>? nuRow) =>
-        n == 0 && nuRow != null ? new LogTabMark(nuRow.Select((v, i) => (v, i)).Where(x => x.v != 0).Select(x => x.i).ToArray(), 0) : new LogTabMark(null, n);
+    public const string UnavailableLine = "N = 0 · residual levels unavailable (no residuals for the saved state)";
 
-    public string Line() => Ticks is { } t
-        ? (t.Count == 0 ? "N = 0 · no residual ticks" : "N = 0 · residual ticks at " + string.Join(" ", t))
-        : "undefined band · N " + N.ToString("N0", CultureInfo.InvariantCulture);
+    public static LogTabMark Of(long n, bool onLattice, IReadOnlyList<RailCell>? railCells)
+    {
+        if (n != 0 || !onLattice) return new LogTabMark(null, n);
+        if (railCells == null) return new LogTabMark(null, 0, true);
+        if (railCells.Count != OrbitAtlas.Count) throw new ArgumentException("a log's signature has 35 ticks, one per rail cell");
+        return new LogTabMark(railCells, 0);
+    }
+
+    public string Line() => Unavailable ? UnavailableLine
+        : Ticks is { } t
+            ? (t.All(c => c.Solved) ? "N = 0 · no residual ticks" : "N = 0 · residual levels in rail order: " + string.Join(" ", t.Select(Tick)))
+            : "undefined band · N " + N.ToString("N0", CultureInfo.InvariantCulture);
+
+    // One tick in words: the solved mark, the level the rail draws as a length, or unknown (the rail's hatch).
+    private static string Tick(RailCell c) => c.Id + " " + (c.Solved ? "solved" : c.Level is double level ? level.ToString("0.###", CultureInfo.InvariantCulture) : "unknown");
 }

@@ -121,7 +121,8 @@ internal static partial class Program
     // SF5 (27 Nov 2026): at a twist the G1 dry run's legend row alternated between wj-ia-300's line and no line (the
     // next state is one no sample holds), and the Global opening between 1093 and 1116 px. The row's height follows
     // only its reserved form (each number in a slot as wide as its widest form), so other counts and a long count
-    // keep it; a shown row stays, blank, while the mode is on and no state is bound; only no mode removes it.
+    // keep it; a shown row stays while the mode is on and no state is bound (D02-18: it then says the tint is not drawn
+    // there, at the height it had); only no mode removes it.
     private static void D02LegendRowKeepsItsHeight()
     {
         var (style, contact) = TintAt("wj-ia-300");

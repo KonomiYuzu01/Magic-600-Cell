@@ -76,10 +76,12 @@ internal static partial class Program
         int[] row = correction.GetProperty("row").EnumerateArray().Select(v => v.GetInt32()).ToArray();
         var lattice = WordSignature.Of(true, true, null, row, correction.GetProperty("letters").GetArrayLength(), "I_a");
         Check(lattice.Defined && lattice.NuRow!.Count == 45 && lattice.Slots.All(s => s.Kind == NumeralKind.Pending), "a lattice-to-lattice word without shipped slots is not pending: " + lattice.Line());
-        // The log tab: residual ticks at N = 0, the undefined band with N otherwise.
-        Check(LogTabMark.Of(start.N, start.Nu).Line() == "undefined band · N 13,270", "the off-lattice log tab reads " + LogTabMark.Of(start.N, start.Nu).Line());
-        Check(LogTabMark.Of(end.N, end.Nu).Line() == "N = 0 · no residual ticks", "the solved log tab reads " + LogTabMark.Of(end.N, end.Nu).Line());
-        Check(LogTabMark.Of(0, row).Ticks!.Count == row.Count(v => v != 0), "a ν row's ticks are not its nonzero entries");
+        // The log tab (D02-10): the undefined band with N off the lattice; at N = 0 the rail's own cells for the saved
+        // state (all solved: no ticks), never ticks read from ν; without the saved state's residuals, unavailable.
+        Check(LogTabMark.Of(start.N, start.OnLattice, null).Line() == "undefined band · N 13,270", "the off-lattice log tab reads " + LogTabMark.Of(start.N, start.OnLattice, null).Line());
+        var home = WordLines.SavedCells(Enumerable.Repeat(SavedResidual.Home, OrbitAtlas.Count).ToArray(), Atlas, true);
+        Check(LogTabMark.Of(end.N, end.OnLattice, home).Line() == "N = 0 · no residual ticks", "the solved log tab reads " + LogTabMark.Of(end.N, end.OnLattice, home).Line());
+        Check(LogTabMark.Of(0, true, null).Line() == LogTabMark.UnavailableLine && row.Any(v => v != 0), "a lattice state at N = 0 without residuals draws ticks");
     }
 
     // The crossing sentence shows only with the reachability that makes it true.
