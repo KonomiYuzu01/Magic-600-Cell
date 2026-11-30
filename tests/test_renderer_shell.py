@@ -2863,7 +2863,8 @@ class D02TrackJ0(unittest.TestCase):
                 self.assertFalse([word for word in track.LEAKS if word in body.lower()], name)
             self.assertEqual(track.line_j0(record),
                              "M600_D02_J0_FAIL planted=3 caught_driver=1 caught_subagent=not_run caught_any=1 replay=9/9 "
-                             "not_planted=14 reach=not_run", "F5, F7: the classes not planted and the reach half")
+                             "not_planted=14 reach=not_run driver=fail",
+                             "F5, F7: the classes not planted and the reach half; D02-20: the driver's half")
             self.assertEqual(record["not_planted"], track.CLASSES[1:])
             report = (root / track.J0_REPORT).read_text(encoding="utf-8")
             self.assertIn("| opus-01 | Opus |", report)
@@ -2946,7 +2947,13 @@ class D02TrackJ0(unittest.TestCase):
             (out / "outside.json").write_text(json.dumps({r: {"broken": r == run, "rules": [words] if r == run else []}
                                                           for r in sealed["runs"]}), encoding="utf-8")
             code, scored = track.score(out / "e", out / "outside.json", effort)
-            self.assertEqual((scored["caught_subagent"], scored["subagent"]["own_words"]), (1, {run: [words]}))
+            self.assertEqual((scored["caught_subagent"], scored["subagent"]["own_words"], scored["subagent"]["pending"]),
+                             (0, {run: [words]}, [run]), "D02-21: words of its own stay pending until checked")
+            checked = out / "outside-checked.json"
+            checked.write_text(json.dumps({"format": track.CHECKED_FORMAT,
+                                           "runs": {run: {"words": words, "names_defect": True}}}), encoding="utf-8")
+            code, scored = track.score(out / "e", out / "outside.json", effort, checked)
+            self.assertEqual((scored["caught_subagent"], scored["subagent"]["pending"]), (1, []))
 
             def defects_file(rows):
                 path = out / "defects-test.json"
@@ -2966,6 +2973,8 @@ class D02TrackJ0(unittest.TestCase):
             self.assertTrue(record["false_alarms"] == [] and not record["passed"])
             many = dict(record, planted=20, caught_any=16, packet={"problems": []},
                         replay={"bound": 9, "words": 9, "problems": []})
+            self.assertEqual(track.j0_status(many), "incomplete", "D02-20: no researcher record is never an empty pass")
+            many = dict(many, subagent={"false_alarms": [], "over_cap": [], "pending": []}, reach={"passed": True})
             self.assertTrue(track.j0_passed(many))
             self.assertFalse(track.j0_passed(dict(many, caught_any=15)))
             self.assertFalse(track.j0_passed(dict(many, false_alarms=["clean-1: [digest] x"])))
@@ -3002,6 +3011,112 @@ class D02TrackJ0(unittest.TestCase):
             self.assertEqual(track.main(["--score", str(out / "a")]), 2)
             self.assertEqual(track.main(["--score", str(out / "a"), "--subagent", str(out / "answers.json")]), 2,
                              "F7: scoring needs the effort record")
+
+    def test_j0_stays_incomplete_until_the_researcher_results_exist(self):
+        """D02-20: the driver's half is kept on its own, and the combined J0 result passes only when the driver's half,
+        the researcher's scored answers (none pending a check) and its reach result all pass. A missing researcher
+        record or reach result leaves J0 incomplete, never an empty pass."""
+        track = shell_module("track_j")
+        driver = {"planted": 20, "caught_driver": 16, "caught_subagent": None, "caught_any": 16,
+                  "replay": {"bound": 9, "words": 9, "problems": []}, "false_alarms": [], "run_problems": {},
+                  "packet": {"problems": []}, "subagent": None, "reach": None, "not_planted": []}
+        self.assertEqual(track.j0_driver_problems(driver), [])
+        sub = {"false_alarms": [], "over_cap": [], "pending": []}
+        cases = [(None, None, "incomplete"), (sub, None, "incomplete"), (None, {"passed": True}, "incomplete"),
+                 (dict(sub, pending=["run-04"]), {"passed": True}, "incomplete"),
+                 (dict(sub, false_alarms=["run-03"]), None, "fail"), (dict(sub, over_cap=["dumps 13 over 12"]), None, "fail"),
+                 (None, {"passed": False}, "fail"), (sub, {"passed": False}, "fail"), (sub, {"reached": 30}, "fail"),
+                 (sub, {"passed": True}, "pass")]
+        for researcher, reach, status in cases:
+            record = dict(driver, subagent=researcher, reach=reach)
+            self.assertEqual(track.j0_status(record), status, (researcher, reach))
+            self.assertEqual(track.j0_passed(record), status == "pass", (researcher, reach))
+        self.assertTrue(track.line_j0(driver).startswith("M600_D02_J0_INCOMPLETE planted=20 caught_driver=16 "
+                                                         "caught_subagent=not_run caught_any=16"), track.line_j0(driver))
+        self.assertTrue(track.line_j0(driver).endswith("reach=not_run driver=pass"))
+        done = dict(driver, subagent=sub, reach={"passed": True}, caught_subagent=0)
+        self.assertTrue(track.line_j0(done).startswith("M600_D02_J0_PASS "))
+        self.assertTrue(track.line_j0(done).endswith("reach=pass driver=pass"))
+        # A failing driver half fails J0 whatever the researcher found, and the line says so.
+        for change in ({"planted": 19}, {"replay": {"bound": 8, "words": 9, "problems": []}},
+                       {"false_alarms": ["clean-1: [digest] x"]}, {"run_problems": {"opus-01": ["x"]}},
+                       {"packet": {"problems": ["a leak"]}}):
+            record = dict(done, **change)
+            self.assertTrue(track.j0_driver_problems(record), change)
+            self.assertEqual(track.j0_status(record), "fail", change)
+            self.assertTrue(track.line_j0(record).endswith("driver=fail"), change)
+        self.assertEqual(track.j0_status(dict(done, caught_any=15)), "fail", "under 80% with every result in")
+
+    def test_free_text_answers_stay_pending_until_checked(self):
+        """D02-21: for a defect whose rule is outside the driver's, an answer in the researcher's own words is pending
+        until the integrator's check names it as the defect's rule; an unchecked or rejected answer never counts as a
+        catch, and a check of anything but such an answer is refused."""
+        track = shell_module("track_j")
+        session = {"format": track.J0_FORMAT, "state": "wj-ia-300", "resolution": "1280x720",
+                   "steps": [{"wait_ms": 10}], "checks": [{"rule": "digest"}]}
+        rules = {"opus-01": "wrong-unit", "opus-02": "caption-order", "opus-03": "orbit-name", "opus-04": "digest"}
+        defects = [{"id": did, "by": "Opus", "class": track.CLASSES[0], "rule": rule,
+                    "change": [{"file": "jumble/wj-ia-300/cap-150.json", "op": "set", "value": n,
+                                "path": ["repair_list", "n"]}]} for n, (did, rule) in enumerate(rules.items())]
+
+        def player(label, data, runs, build, session, script, leak=None):
+            return [{"do": "start", "text": "a screen"}, {"do": "wait 10"}], []
+
+        def plant(defect, folder, source=None):
+            (folder / "samples").mkdir(parents=True)
+            return sorted({change["file"] for change in defect["change"]})
+
+        def replayer(root, writer):
+            return {"bound": 9, "words": 9, "start": "s7001-0", "rows": [], "problems": []}
+
+        with workspace_fixture("d02-j0-own-words-") as temp, \
+                unittest.mock.patch.dict(track.J0_CHECKS, {"digest": lambda dumps, ops, entry, state: []}), \
+                unittest.mock.patch.object(track, "plant", plant):
+            out = Path(temp)
+            code, record = track.j0(session, defects, out / "j", None, player=player, replayer=replayer, nonce="n1")
+            self.assertEqual((record["caught_driver"], record["caught_any"]), (0, 0))
+            key = json.loads((out / "j" / "j0" / "sealed" / "key.json").read_text(encoding="utf-8"))
+            run = {truth["label"]: name for name, truth in key["runs"].items()}
+            said = {"opus-01": "unrelated caption", "opus-02": "the readout is the wrong colour",
+                    "opus-03": "the orbit is labelled with another orbit's name"}
+            answers = {name: {"broken": truth["label"] in said or truth["label"] == "opus-04",
+                              "rules": [said[truth["label"]]] if truth["label"] in said else
+                              ["digest"] if truth["label"] == "opus-04" else []}
+                       for name, truth in key["runs"].items()}
+            (out / "answers.json").write_text(json.dumps(answers), encoding="utf-8")
+            effort = out / "effort.json"
+            effort.write_text(json.dumps({"scripts": 1, "dumps": 5, "minutes": 30, "words": 600}), encoding="utf-8")
+            code, scored = track.score(out / "j", out / "answers.json", effort)
+            self.assertEqual((scored["caught_subagent"], scored["caught_any"]), (1, 1), "only opus-04, by its rule name")
+            self.assertEqual(scored["subagent"]["pending"], sorted(run[d] for d in said))
+            self.assertEqual(scored["subagent"]["wrong_rule"], 0, "a pending answer is not yet wrong")
+            self.assertIn("pending", (out / "j" / "j0" / track.J0_REPORT).read_text(encoding="utf-8"))
+
+            checked = out / "checked.json"
+
+            def check(entries):
+                checked.write_text(json.dumps({"format": track.CHECKED_FORMAT, "runs": entries}), encoding="utf-8")
+                return track.score(out / "j", out / "answers.json", effort, checked)[1]
+            scored = check({run["opus-03"]: {"words": said["opus-03"], "names_defect": True},
+                            run["opus-01"]: {"words": said["opus-01"], "names_defect": False}})
+            self.assertEqual((scored["caught_subagent"], scored["caught_any"]), (2, 2), "the paraphrase, once checked")
+            self.assertEqual((scored["subagent"]["pending"], scored["subagent"]["wrong_rule"]), ([run["opus-02"]], 1))
+            self.assertEqual(scored["subagent"]["checked"]["sha256"], hashlib.sha256(checked.read_bytes()).hexdigest())
+            for entries in ({run["opus-03"]: {"words": "other words", "names_defect": True}},
+                            {run["opus-03"]: {"words": said["opus-03"], "names_defect": "yes"}},
+                            {run["opus-04"]: {"words": "digest", "names_defect": True}},
+                            {run["clean-1"]: {"words": "", "names_defect": True}},
+                            {"run-99": {"words": said["opus-03"], "names_defect": True}}):
+                with self.assertRaises(ValueError, msg=entries):
+                    check(entries)
+            checked.write_text(json.dumps({"format": "another", "runs": {}}), encoding="utf-8")
+            with self.assertRaises(ValueError):
+                track.score(out / "j", out / "answers.json", effort, checked)
+            check({run["opus-03"]: {"words": said["opus-03"], "names_defect": True}})
+            self.assertEqual(track.main(["--score", str(out / "j"), "--subagent", str(out / "answers.json"), "--effort",
+                                         str(effort), "--checked", str(checked)]), 1)
+            self.assertEqual(json.loads((out / "j" / "j0" / track.J0_RECORD).read_text(encoding="utf-8"))
+                             ["caught_subagent"], 2)
 
 
 class D02SceneLook(unittest.TestCase):
