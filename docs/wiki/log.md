@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-11-30] decision | Routine code reads on Gemini 4 Neon
+After the first Carbon reads, the owner put routine critical-path reads on Gemini 4 Neon at High; Carbon keeps large content under the `deep-read` task ([decision](decisions/owner-decisions-2026-11-30-sprint.md)). The wrapper's worst case now counts the output that each later long-decode request resends.
+
 ## [2026-11-30] decision | Gemini 4 Neon and Carbon at High
 The owner chose Gemini 4 Neon and Gemini 4 Carbon, both at thinking level High ([decision](decisions/owner-decisions-2026-11-30-sprint.md)). `tools/agents/gemini_call.py` routes each task to its pool and model and keeps one spend ledger for every worktree.
 

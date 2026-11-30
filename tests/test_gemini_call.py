@@ -11,6 +11,7 @@ import contextlib
 import io
 import json
 import os
+import stat
 import subprocess
 import sys
 import tempfile
@@ -32,10 +33,11 @@ if gemini_call.KEY_ENV in os.environ:
 KEY = "test-key-9c41e7d2"
 PNG = base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
 NOON = datetime(2026, 11, 30, 12, 0, tzinfo=timezone.utc)
-TASKS = {"code-read": ("review", "gemini-4-carbon"), "debug": ("review", "gemini-4-carbon"),
-         "ui-check": ("review", "gemini-4-neon"), "text-check": ("review", "gemini-4-neon"),
-         "solver-assist": ("solver", "gemini-4-carbon"), "stage3-batch": ("solver", "gemini-4-neon"),
-         "stage4-copy": ("stage4", "gemini-4-neon")}
+# Owner, 30 November 2026: routine critical-path reads (code-read) on Neon at High; Carbon kept for large content.
+TASKS = {"code-read": ("review", "gemini-4-neon"), "deep-read": ("review", "gemini-4-carbon"),
+         "debug": ("review", "gemini-4-carbon"), "ui-check": ("review", "gemini-4-neon"),
+         "text-check": ("review", "gemini-4-neon"), "solver-assist": ("solver", "gemini-4-carbon"),
+         "stage3-batch": ("solver", "gemini-4-neon"), "stage4-copy": ("stage4", "gemini-4-neon")}
 USAGE = {"promptTokenCount": 1000, "cachedContentTokenCount": 100, "toolUsePromptTokenCount": 0,
          "candidatesTokenCount": 200, "thoughtsTokenCount": 300, "totalTokenCount": 1500, "serviceTier": "standard"}
 FILES = {".gitignore": b"work/\nignored.txt\nignored-dir/\n", "prompt.md": b"Review the notes.\n",
@@ -44,9 +46,12 @@ FILES = {".gitignore": b"work/\nignored.txt\nignored-dir/\n", "prompt.md": b"Rev
          "data.db": b"x", "cache.sqlite3": b"x", "cache.sqlite3-wal": b"x", "journal-shm": b"x", ".env": b"A=1\n",
          ".env.local": b"A=1\n", "server.key": b"k\n", "cert.pem": b"p\n", "aws-credentials.txt": b"c\n",
          "my_SECRET.md": b"s\n", "secrets/plain.txt": b"s\n", "blob.bin": b"\xff\xfe\x00binary"}
-# USD per call at the 30 November prices: 1000 input tokens, 200 output and 300 thinking tokens billed as output.
-CARBON_USD = (1000 * 2.0 + 500 * 10.0) / 1e6
-NEON_USD = (1000 * 3.0 + 500 * 15.0) / 1e6
+# Cached input costs 5% of the standard input price (the long-decode page).
+CACHED = 0.05
+# USD per call at the 30 November prices: of the 1000 input tokens 900 at the input price and the 100 cached ones at
+# CACHED of it, and 200 output and 300 thinking tokens billed as output.
+CARBON_USD = ((900 + 100 * CACHED) * 2.0 + 500 * 10.0) / 1e6
+NEON_USD = ((900 + 100 * CACHED) * 3.0 + 500 * 15.0) / 1e6
 
 
 class FakeAPI:
@@ -63,8 +68,10 @@ class FakeAPI:
             raise self.error
         if self.method(request) == "countTokens":
             answer = {"totalTokens": self.count}
-        else:  # a list holds one answer per hop, in order
+        else:  # a list holds one answer per hop, in order; an exception in it is raised
             answer = self.answer.pop(0) if isinstance(self.answer, list) else self.answer
+            if isinstance(answer, BaseException):
+                raise answer
         return io.BytesIO(json.dumps(answer).encode("utf-8"))
 
     @staticmethod
@@ -138,6 +145,9 @@ class GeminiCallTests(unittest.TestCase):
         self.assertEqual({task: (t["pool"], t["model"]) for task, t in cfg["tasks"].items()}, TASKS)
         self.assertEqual(cfg["pools_gbp"], {"review": 25, "solver": 35, "stage4": 11})
         self.assertEqual((cfg["usd_per_gbp"]["usd"], cfg["usd_per_gbp"]["gbp"]), (94, 71))
+        self.assertEqual(gemini_call.cached_fraction(cfg), CACHED)
+        self.assertIn("https://ai.google.dev/gemini-api/docs/generate-content/long-decode",
+                      cfg["source"]["long_decode_page"])
         self.assertEqual((cfg["endpoint"], cfg["key_header"], cfg["key_env"]),
                          (gemini_call.ENDPOINT, gemini_call.KEY_HEADER, gemini_call.KEY_ENV))
 
@@ -156,7 +166,7 @@ class GeminiCallTests(unittest.TestCase):
         for moment, expected in ((datetime(2026, 11, 30, 23, 59, 59, tzinfo=timezone.utc), CARBON_USD),
                                  (datetime(2026, 12, 1, 0, 0, 0, tzinfo=timezone.utc), 2 * CARBON_USD)):
             with mock.patch.object(gemini_call, "now", return_value=moment):
-                self.assertAlmostEqual(gemini_call.call("code-read", prompt="hi")["usd"], expected)
+                self.assertAlmostEqual(gemini_call.call("deep-read", prompt="hi")["usd"], expected)
         self.assertEqual([e["price_day"] for e in self.entries()], ["2026-11-30", "2026-12-01"])
 
     def test_each_task_routes_to_its_pool_and_model(self):
@@ -171,11 +181,31 @@ class GeminiCallTests(unittest.TestCase):
                         f"https://generativelanguage.googleapis.com/v1beta/models/{model}:"))
                 entry = self.entries()[-1]
                 self.assertEqual((entry["task"], entry["pool"], entry["model"]), (task, pool, model))
-        # Each pool is charged for its own tasks only: review ran two carbon and two neon calls, solver one of each.
+        # Each pool is charged for its own tasks only: review ran two carbon and three neon calls, solver one of each.
         rate = 71 / 94
-        self.assertAlmostEqual(gemini_call.pool_spent("review"), (2 * CARBON_USD + 2 * NEON_USD) * rate)
+        self.assertAlmostEqual(gemini_call.pool_spent("review"), (2 * CARBON_USD + 3 * NEON_USD) * rate)
         self.assertAlmostEqual(gemini_call.pool_spent("solver"), (CARBON_USD + NEON_USD) * rate)
         self.assertAlmostEqual(gemini_call.pool_spent("stage4"), NEON_USD * rate)
+
+    def test_code_read_runs_on_neon_and_deep_read_on_carbon(self):
+        # Owner, 30 November 2026: routine critical-path reads run on Neon at High; Carbon is kept for large content
+        # (deep-read), and debug and solver-assist stay on it.
+        cfg = gemini_call.load_config()
+        for task, pool, model, usd in (("code-read", "review", "gemini-4-neon", NEON_USD),
+                                       ("deep-read", "review", "gemini-4-carbon", CARBON_USD),
+                                       ("debug", "review", "gemini-4-carbon", CARBON_USD),
+                                       ("solver-assist", "solver", "gemini-4-carbon", CARBON_USD)):
+            with self.subTest(task=task):
+                routed_pool, routed_model, entry = gemini_call.route(cfg, task)
+                self.assertEqual((routed_pool, routed_model, entry["thinking_level"]), (pool, model, "HIGH"))
+                self.api = FakeAPI()
+                result = gemini_call.call(task, prompt="hi")
+                self.assertEqual((result["pool"], result["model"], result["thinking_level"]), (pool, model, "HIGH"))
+                self.assertAlmostEqual(result["usd"], usd)
+                for request in self.api.requests:
+                    self.assertIn(f"/models/{model}:", request.full_url)
+                body, = self.api.bodies("generateContent")
+                self.assertEqual(body["generationConfig"]["thinkingConfig"], {"thinkingLevel": "HIGH"})
 
     def test_every_generate_request_sets_the_thinking_level(self):
         for task in TASKS:
@@ -247,7 +277,7 @@ class GeminiCallTests(unittest.TestCase):
         self.assertEqual(code, gemini_call.EXIT_POOL, err)
         self.assertEqual(self.api.methods(), ["countTokens"])
         self.assertEqual(len(self.entries()), 2)
-        # The thinking allowance alone (32768 tokens at USD 10 per 1M) exceeds the GBP 0.10 left.
+        # The thinking allowance alone (32768 tokens at gemini-4-neon's USD 15 per 1M) exceeds the GBP 0.10 left.
         self.assertEqual(self.cli("--max-output-tokens", "1")[0], gemini_call.EXIT_POOL)
         self.assertEqual(self.cli(task="solver-assist")[0], 0)
         self.ledger.write_text("not json\n", encoding="utf-8")
@@ -261,20 +291,20 @@ class GeminiCallTests(unittest.TestCase):
         self.assertEqual(self.cli("--hard-cap-gbp", "0.10")[0], gemini_call.EXIT_CAP)
         self.assertEqual(self.cli("--hard-cap-gbp", "nan")[0], gemini_call.EXIT_CAP)
         self.assertEqual(self.entries(), [])
-        result = gemini_call.call("code-read", prompt="hi", hard_cap_gbp=1.0)
+        result = gemini_call.call("code-read", prompt="hi", hard_cap_gbp=1.5)  # a worst case of about GBP 1.12
         self.assertLess(result["gbp"], result["worst_case_gbp"])
-        self.assertLessEqual(result["worst_case_gbp"], 1.0)
+        self.assertLessEqual(result["worst_case_gbp"], 1.5)
 
     def test_the_ledger_records_billed_usage_with_thinking_tokens(self):
         code, out, err = self.cli("--file", "notes.md", "--file", "pic.png")
         self.assertEqual((code, out), (0, "the answer\n"), err)
         entry, = self.entries()
         self.assertEqual(entry["tokens"], {k: v for k, v in USAGE.items() if k != "serviceTier"})
-        self.assertAlmostEqual(entry["usd"], CARBON_USD)
-        self.assertAlmostEqual(entry["gbp"], CARBON_USD * 71 / 94)
+        self.assertAlmostEqual(entry["usd"], NEON_USD)
+        self.assertAlmostEqual(entry["gbp"], NEON_USD * 71 / 94)
         self.assertEqual((entry["time"], entry["price_day"]), ("2026-11-30T12:00:00+00:00", "2026-11-30"))
         self.assertEqual((entry["task"], entry["pool"], entry["model"], entry["thinking_level"], entry["service_tier"]),
-                         ("code-read", "review", "gemini-4-carbon", "HIGH", "standard"))
+                         ("code-read", "review", "gemini-4-neon", "HIGH", "standard"))
         self.assertEqual(entry["files"], ["prompt.md", "notes.md", "pic.png"])
         self.assertEqual(entry["outcome"], "ok")
         text = self.ledger.read_text(encoding="utf-8")
@@ -283,16 +313,16 @@ class GeminiCallTests(unittest.TestCase):
         # Thinking tokens bill as output whether only their own count or only the total reports them.
         self.api = FakeAPI(usage={"promptTokenCount": 1000, "candidatesTokenCount": 200, "thoughtsTokenCount": 300})
         thinking = gemini_call.call("code-read", prompt="hi")
-        self.assertAlmostEqual(thinking["usd"], CARBON_USD)
+        self.assertAlmostEqual(thinking["usd"], (1000 * 3.0 + 500 * 15.0) / 1e6)
         self.api = FakeAPI(usage={"promptTokenCount": 1000, "candidatesTokenCount": 200, "totalTokenCount": 1700})
         result = gemini_call.call("code-read", prompt="hi")
-        self.assertAlmostEqual(result["usd"], (1000 * 2.0 + 700 * 10.0) / 1e6)
+        self.assertAlmostEqual(result["usd"], (1000 * 3.0 + 700 * 15.0) / 1e6)
         spent = entry["gbp"] + thinking["gbp"] + result["gbp"]
         self.assertAlmostEqual(gemini_call.pool_spent("review"), spent)
         self.assertAlmostEqual(result["pool_left_gbp"], 25 - spent)
 
     def test_unusual_answers_are_recorded_conservatively(self):
-        self.api = FakeAPI(usage={**USAGE, "thoughtsTokenCount": 100000, "totalTokenCount": 101500,
+        self.api = FakeAPI(usage={**USAGE, "thoughtsTokenCount": 200000, "totalTokenCount": 201500,
                                   "serviceTier": "priority"})
         code, _, err = self.cli()
         self.assertEqual(code, 0, err)
@@ -304,6 +334,57 @@ class GeminiCallTests(unittest.TestCase):
         self.assertEqual((result["text"], result["finish_reason"]), ("", "SAFETY"))
         self.assertEqual(self.entries()[-1]["outcome"], "usage missing; worst case recorded")
         self.assertAlmostEqual(result["gbp"], result["worst_case_gbp"])
+
+    # Cached input: the long-decode page says input that hits the implicit cache costs 5% of the standard input price.
+
+    def test_cached_input_bills_at_the_configured_fraction(self):
+        usage = {"promptTokenCount": 1000, "cachedContentTokenCount": 400, "toolUsePromptTokenCount": 50,
+                 "candidatesTokenCount": 200, "thoughtsTokenCount": 300, "totalTokenCount": 1550}
+        self.api = FakeAPI(usage=usage)
+        result = gemini_call.call("code-read", prompt="hi")  # gemini-4-neon: USD 3 per 1M in, 15 out
+        # 600 uncached prompt and 50 tool-use prompt tokens at the full input price, the 400 cached ones at 5% of it.
+        expected = ((600 + 50) * 3.0 + 400 * CACHED * 3.0 + 500 * 15.0) / 1e6
+        self.assertAlmostEqual(result["usd"], expected)
+        entry, = self.entries()
+        self.assertAlmostEqual(entry["usd"], expected)
+        self.assertAlmostEqual(entry["gbp"], expected * 71 / 94)
+        self.assertEqual(entry["usd_per_1m"]["input"], 3.0)
+        self.assertAlmostEqual(entry["usd_per_1m"]["cached_input"], 3.0 * CACHED)
+        # The pre-call worst case still prices all input at the full price: the 1000 counted tokens for each of the
+        # two requests that the default limit allows, plus the first request's output that the second one resends.
+        self.assertAlmostEqual(entry["worst_case_gbp"],
+                               ((2 * 1000 + 32768) * 3.0 + (gemini_call.DEFAULT_MAX_OUTPUT + 32768) * 15.0)
+                               / 1e6 * 71 / 94)
+        cfg = gemini_call.load_config()
+        with mock.patch.object(gemini_call, "load_config", return_value=cfg):
+            # The fraction comes from the config: at 1, cached input bills at the full price.
+            cfg["cached_input_fraction"] = 1
+            self.api = FakeAPI(usage=usage)
+            self.assertAlmostEqual(gemini_call.call("code-read", prompt="hi")["usd"], (1050 * 3.0 + 500 * 15.0) / 1e6)
+            # A fraction that is not a number from 0 to 1 is a config problem, found before anything is sent.
+            self.api = FakeAPI()
+            for bad in (-0.05, 1.5, "0.05", None, float("nan"), True):
+                with self.subTest(fraction=bad):
+                    cfg["cached_input_fraction"] = bad
+                    self.refused(gemini_call.EXIT_CONFIG, "code-read", prompt="hi")
+                    self.refused(gemini_call.EXIT_CONFIG, "code-read", prompt="hi", dry_run=True)
+            self.assertEqual(self.api.requests, [])
+
+    def test_a_cached_count_above_the_prompt_count_bills_nothing_negative(self):
+        # Prompt less cached plus tool use, (100 - 10000 + 50) tokens at the full input price, would make the whole
+        # request's cost negative. No uncached prompt tokens are left instead; the 50 tool-use prompt tokens bill at
+        # the full input price and the 10000 cached ones at 5% of it.
+        usage = {"promptTokenCount": 100, "cachedContentTokenCount": 10000, "toolUsePromptTokenCount": 50,
+                 "candidatesTokenCount": 20, "thoughtsTokenCount": 30, "totalTokenCount": 200}
+        self.api = FakeAPI(usage=usage)
+        result = gemini_call.call("code-read", prompt="hi")
+        expected = (50 * 3.0 + 10000 * CACHED * 3.0 + 50 * 15.0) / 1e6
+        self.assertAlmostEqual(result["usd"], expected)
+        entry, = self.entries()
+        self.assertEqual(entry["outcome"], "ok")
+        self.assertGreater(entry["gbp"], 0)
+        self.assertAlmostEqual(entry["usd"], expected)
+        self.assertAlmostEqual(gemini_call.pool_spent("review"), expected * 71 / 94)
 
     def test_the_key_travels_only_in_the_header(self):
         code, out, err = self.cli("--file", "notes.md", "--file", "pic.png")
@@ -354,9 +435,10 @@ class GeminiCallTests(unittest.TestCase):
                      "worst case GBP"):
             self.assertIn(line, out)
         result = gemini_call.call("code-read", prompt="hi", dry_run=True)
-        # The default output limit (thinking and answer) plus the 32768-token thinking allowance, at USD 10 per 1M.
-        self.assertAlmostEqual(result["worst_case_usd"],
-                               (result["input_bound_tokens"] * 2.0 + (gemini_call.DEFAULT_MAX_OUTPUT + 32768) * 10.0) / 1e6)
+        # All input at gemini-4-neon's full USD 3 per 1M; the default output limit (thinking and answer) plus the
+        # 32768-token thinking allowance at its USD 15 per 1M.
+        self.assertAlmostEqual(result["worst_case_usd"], (result["input_bound_tokens"] * 3.0
+                                                          + (gemini_call.DEFAULT_MAX_OUTPUT + 32768) * 15.0) / 1e6)
         self.assertEqual(self.api.requests, [])
         self.assertFalse(self.ledger.exists())
 
@@ -388,6 +470,13 @@ class GeminiCallTests(unittest.TestCase):
             candidate["continuationToken"] = token
         return {"candidates": [candidate], "usageMetadata": USAGE}
 
+    def test_the_worst_case_counts_the_output_each_later_hop_resends(self):
+        self.assertEqual(gemini_call.hop_input_bound(1000, 32768), 1000)
+        self.assertEqual(gemini_call.hop_input_bound(1000, 65536), 2 * 1000 + 32768)
+        self.assertEqual(gemini_call.hop_input_bound(1000, 98304), 3 * 1000 + 32768 * 3)
+        # On 30 November 2026 a third hop's prompt count was the first hop's plus two hops of output.
+        self.assertGreaterEqual(gemini_call.hop_input_bound(36195, 98304), 36195 + 68963 + 101731)
+
     def test_a_continued_answer_resends_the_same_request_with_its_token(self):
         self.api.answer = [self.hop("", "CONTINUATION", "tok-1"), self.hop("the review", "STOP")]
         result = gemini_call.call("code-read", prompt="hi")
@@ -411,6 +500,31 @@ class GeminiCallTests(unittest.TestCase):
         # A CONTINUATION without a token ends the call too.
         self.api.answer = [self.hop("a", "CONTINUATION")]
         self.assertEqual(gemini_call.call("code-read", prompt="hi")["hops"], 1)
+
+    def test_a_fallback_line_records_no_negative_amount_and_no_tier(self):
+        # The first request costs more than the call's whole worst case (thinking far past the allowance), at a
+        # Priority tier, and asks for a second; that one has no usage block, or no readable answer at all. Its line
+        # records the worst case less what the first cost, which is nothing here, and no tier.
+        first = {"candidates": [{"content": {"parts": [{"text": "a"}]}, "finishReason": "CONTINUATION",
+                                 "continuationToken": "tok-1"}],
+                 "usageMetadata": {**USAGE, "thoughtsTokenCount": 200000, "totalTokenCount": 201500,
+                                   "serviceTier": "priority"}}
+        no_usage = {"candidates": [{"content": {"parts": [{"text": "b"}]}, "finishReason": "STOP"}]}
+        for second in (no_usage, TimeoutError("timed out")):
+            with self.subTest(second=type(second).__name__):
+                self.api = FakeAPI(answer=[first, second])
+                before = len(self.entries())
+                with contextlib.redirect_stderr(io.StringIO()):  # the tier and over-the-worst-case warnings
+                    if isinstance(second, BaseException):
+                        self.refused(gemini_call.EXIT_API, "code-read", prompt="hi")
+                    else:
+                        self.assertEqual(gemini_call.call("code-read", prompt="hi")["hops"], 2)
+                one, two = self.entries()[before:]
+                self.assertGreater(one["gbp"], one["worst_case_gbp"])
+                self.assertEqual((one["hop"], one["service_tier"]), (1, "priority"))
+                self.assertEqual((two["hop"], two["tokens"], two["service_tier"], two["usd"], two["gbp"]),
+                                 (2, None, None, 0.0, 0.0))
+        self.assertAlmostEqual(gemini_call.pool_spent("review"), sum(e["gbp"] for e in self.entries()))
 
     def test_every_worktree_shares_the_main_checkouts_ledger(self):
         base = Path(self.enterContext(tempfile.TemporaryDirectory(ignore_cleanup_errors=True))).resolve()
@@ -474,7 +588,7 @@ class GeminiCallTests(unittest.TestCase):
         reserve, release = self.reservations()
         self.assertEqual((reserve["event"], release["event"]), ("reserve", "release"))
         self.assertEqual(release["id"], reserve["id"])
-        self.assertEqual((reserve["pool"], reserve["task"], reserve["model"]), ("review", "code-read", "gemini-4-carbon"))
+        self.assertEqual((reserve["pool"], reserve["task"], reserve["model"]), ("review", "code-read", "gemini-4-neon"))
         self.assertAlmostEqual(reserve["gbp"], result["worst_case_gbp"])
         self.assertEqual(release["gbp"], -reserve["gbp"])
         self.assertAlmostEqual(gemini_call.pool_spent("review"), result["gbp"])
@@ -598,6 +712,55 @@ class GeminiCallTests(unittest.TestCase):
         out = self.repo / "new" / "deeper" / "answer.md"
         self.assertEqual(self.cli("--out", str(out))[0], 0)
         self.assertEqual(out.read_text(encoding="utf-8"), "the answer")
+
+    def test_out_is_opened_for_append_before_any_request(self):
+        # A call creates the answer's file, empty, before its first request goes out.
+        out = self.repo / "fresh" / "answer.md"
+        seen = []
+
+        class Spy(FakeAPI):
+            def __call__(spy, request, timeout=None):
+                seen.append((spy.method(request), out.read_bytes() if out.is_file() else None))
+                return super().__call__(request, timeout)
+
+        self.api = Spy()
+        self.assertEqual(self.cli("--out", str(out))[0], 0)
+        self.assertEqual(seen, [("countTokens", b""), ("generateContent", b"")])
+        self.assertEqual(out.read_text(encoding="utf-8"), "the answer")
+        # Opened for append, an existing file keeps what it holds when the call is refused later.
+        kept = self.repo / "kept.md"
+        kept.write_bytes(b"an earlier answer\n")
+        del os.environ[gemini_call.KEY_ENV]
+        self.assertEqual(self.cli("--out", str(kept))[0], gemini_call.EXIT_NO_KEY)
+        self.assertEqual(kept.read_bytes(), b"an earlier answer\n")
+
+    def test_an_out_path_that_cannot_be_opened_is_refused_before_any_request(self):
+        read_only = self.repo / "read-only.md"
+        read_only.write_bytes(b"kept\n")
+        os.chmod(read_only, stat.S_IREAD)
+        self.addCleanup(os.chmod, read_only, stat.S_IREAD | stat.S_IWRITE)
+        for out, problem in ((read_only, "it cannot be opened for append"),
+                             (self.repo / "notes.md" / "answer.md", "its folder cannot be created")):  # under a file
+            with self.subTest(out=out.name):
+                if out == read_only and os.access(out, os.W_OK):
+                    self.skipTest("this user can write to a read-only file")
+                code, _, err = self.cli("--out", str(out))
+                self.assertEqual(code, gemini_call.EXIT_USAGE, err)
+                self.assertIn(f"{problem} (", err)
+                self.assertIn("nothing was sent", err)
+        self.assertEqual(self.api.requests, [])
+        self.assertEqual((self.entries(), self.reservations()), ([], []))
+        self.assertEqual(read_only.read_bytes(), b"kept\n")
+
+    def test_a_dry_run_creates_no_out_file_or_folder(self):
+        for out in (self.repo / "answer.md", self.repo / "dry" / "deeper" / "answer.md"):
+            with self.subTest(out=out.relative_to(self.repo).as_posix()):
+                code, stdout, err = self.cli("--out", str(out), "--dry-run")
+                self.assertEqual(code, 0, err)
+                self.assertIn("dry run, nothing sent", stdout)
+                self.assertFalse(out.exists())
+        self.assertFalse((self.repo / "dry").exists())
+        self.assertEqual(self.api.requests, [])
 
     def test_the_key_is_scrubbed_before_the_error_text_is_cut(self):
         # The key starts ten characters before the 2000-character cut, which would otherwise keep "test-key-9".
