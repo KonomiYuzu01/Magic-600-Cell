@@ -172,5 +172,146 @@ class OcclusionGridTest(unittest.TestCase):
         self.assertIsNone(gate_d02.drawn_chart({"global_marks": MARKS_HEAD}))
 
 
+LEGEND = "Contact classes · 1 34,913 · 2 26,109 · 3 19,199 · 4 23,675 · lattice neutral 73,224"
+# The tint object of G1's dumps at deep-2 before the sweeps, and the one its last dump wrote after them (27 November).
+TINT_BOUND = {"mode": "contact", "line": LEGEND, "bound": "deep-2",
+              "classes": [1, 1, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 1, 1, 2, 2, 3, 1, 1, 1, 0, 1, 1, 1, 1, 2, 1, 4, 1, 3, 3,
+                          4, 4, 2, 2],
+              "moved": [], "remembered": 35,
+              "outline_sha256": "e56f2d8b7c0e70ca4fb8f738a1dbecb85a64fc39364c6c64c73a2cfe5d7a2ab0", "fill_sha256": "",
+              "palette_sha256": "7072a581a9d3d307a650c18fe676956b7f3980a597b2304a71b677125f348851", "hover": None,
+              "selection": None, "focus": "none", "revision": 3323, "modes": ["none", "none"], "dims": [False, False],
+              "global_legend": LEGEND, "local_legend": LEGEND}
+TINT_LOST = {**TINT_BOUND, "line": "", "bound": "", "classes": [], "revision": 3393,
+             "outline_sha256": "b1a2a2db4539cbb75565b56629f6b3e9ebd471f7173a9de3220f25b5c26c1c01",
+             "global_legend": "", "local_legend": ""}
+IDENTITY = [1, 0, 0, 0, 1, 0, 0, 0, 1]
+# The deutan matrix as the shell writes the floats it sent (ShellStyle.SentMatrix, single precision).
+DEUTAN_SENT = [0.367322, 0.860646, -0.227968, 0.280085, 0.672501, 0.047413, -0.01182, 0.04294, 0.968881]
+
+
+def tuning(simulating: str = "", core: bool = False, matrix=None) -> dict:
+    """The tuning object of a dump (ShellJumble's dump), with the B31 fields of G8's dumps."""
+    return {"right_dock": "tuning", "shown": True, "preset": "paper", "simulating": simulating, "filter": True,
+            "simulation_line": "Holding deutan: the pieces and the chrome." if core else
+            ("Holding deutan: the chrome only; the pieces wait for the core stage's look-cost row (G8)." if simulating
+             else ""),
+            "core_simulation": core, "core_matrix": list(matrix or IDENTITY), "window_simulated": "#f9f7f0"}
+
+
+def step_text(step: dict) -> str:
+    """The `do` a dump writes for a script step (the player's own words)."""
+    if "wait_ms" in step:
+        return f"wait {step['wait_ms']} ms"
+    if "chord" in step:
+        return f"chord {step['chord']}"
+    if "text" in step:
+        return f"text {step['text']}"
+    if "command" in step:
+        return f"command {step['command']}" + (f" {step['argument']}" if "argument" in step else "")
+    raise ValueError(step)
+
+
+def row_dumps(row: str, tint_after: dict | None = None, tuning_after: dict | None = None,
+              build: str = BUILD) -> list[dict]:
+    """A gate row's dumps as the shell writes them: one at the start and one after each step that is not quiet (the
+    setup steps and the repeat block's last step, after the sweeps), from the row's script expanded for 70 s.
+    `tint_after` is the tint object of the last dump (default: kept as bound); `tuning_after` the tuning object of
+    every dump after a held simulation."""
+    script = json.loads((d02_run.SCRIPTS / f"gate-{row.lower()}.json").read_text(encoding="utf-8"))
+    steps = [step for step in d02_run.expand_repeat(script, 70)["steps"] if not step.get("quiet")]
+    dumps, held = [], False
+    for index, do in enumerate(["start"] + [step_text(step) for step in steps]):
+        if do.startswith("command tuning.simulate.hold"):
+            held = True
+        last = index == len(steps)
+        dumps.append({"script": f"gate-{row.lower()}", "step": index, "do": do,
+                      "window": {"foreground": True, "topmost": False, "gave_back": 0, "owner_acted": index > 0},
+                      "frame": {"window": [2560, 1570], "global_opening": list(OPENING)},
+                      "tint": dict(tint_after if last and tint_after is not None else TINT_BOUND),
+                      "tuning": dict(tuning_after if held and tuning_after is not None else tuning()),
+                      "session": session(build),
+                      "bound": {"digest": "5800244bef1ee96736caa6f1484c9e75314d0863361ffbcb0bfb28e59c0c7ec8" if last
+                                else "bbef1c8ec0de78dead1473322a8c1236e48f9ccfe0017ce724461bb7f37ae299",
+                                "revision": 3393 if last else 3323}})
+    return dumps
+
+
+class TintTest(unittest.TestCase):
+    """D02-18, validity side: a row that draws the contact tint (G1, G9 and G8 on G9's views) shows it, with its bound
+    sample and its legend, at every dump from the tint's selection through the last one, after the sweeps."""
+
+    def test_the_rows_that_name_the_tint(self):
+        self.assertEqual({row for row, spec in gate_d02.ROWS.items() if spec.get("tint")}, {"G1", "G9", "G8"})
+
+    def test_a_tint_lost_after_the_sweeps_is_invalid(self):
+        for row in ("G1", "G9", "G8"):
+            with self.subTest(row=row):
+                self.assertEqual(gate_d02.tint_problems(row_dumps(row), row), [])
+                problems = gate_d02.tint_problems(row_dumps(row, tint_after=TINT_LOST), row)
+                self.assertEqual(len(problems), 1)
+                self.assertIn("revision 3393", problems[0])
+
+    def test_the_bound_sample_and_the_legends_must_be_present(self):
+        for name, tint in (("no bound sample", {**TINT_BOUND, "bound": ""}),
+                           ("no Global legend", {**TINT_BOUND, "global_legend": ""}),
+                           ("another mode", {**TINT_BOUND, "mode": "none"})):
+            with self.subTest(tint=name):
+                self.assertTrue(gate_d02.tint_problems(row_dumps("G1", tint_after=tint), "G1"))
+        no_local = {**TINT_BOUND, "local_legend": ""}
+        self.assertTrue(gate_d02.tint_problems(row_dumps("G9", tint_after=no_local), "G9"))
+        self.assertEqual(gate_d02.tint_problems(row_dumps("G1", tint_after=no_local), "G1"), [],
+                         "G1 hides Local: only Global's legend is asked")
+
+    def test_a_row_without_the_tint_is_not_asked(self):
+        self.assertEqual(gate_d02.tint_problems(row_dumps("G2", tint_after=TINT_LOST), "G2"), [])
+        self.assertTrue(gate_d02.tint_problems([], "G1"))
+
+
+class SimulationTest(unittest.TestCase):
+    """D02-17: G8 launches with M600_D02_CORE_SIMULATION=1 and its dumps after the hold show the deutan matrix sent to
+    the core (not the identity)."""
+
+    def test_the_deutan_matrix_is_colour_metric_s(self):
+        source = (ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "Gallery.cs").read_text(encoding="utf-8")
+        line = next(text for text in source.splitlines() if '["deutan"] = new[]' in text)
+        values = [float(v) for v in line.split("{")[1].split("}")[0].split(",")]
+        self.assertEqual(list(gate_d02.SIMULATIONS["deutan"]), values)
+        self.assertEqual(gate_d02.ROWS["G8"]["env"], {"M600_D02_CORE_SIMULATION": "1"})
+
+    def test_g8_needs_the_matrix_in_the_core(self):
+        sent = tuning("deutan", True, DEUTAN_SENT)
+        self.assertEqual(gate_d02.simulation_problems(row_dumps("G8", tuning_after=sent), "G8"), [])
+        for name, after in (("the 27 November dumps: switch off, identity", tuning("deutan", False, IDENTITY)),
+                            ("switch on, identity", tuning("deutan", True, IDENTITY)),
+                            ("another matrix", tuning("deutan", True, [v * 0.5 for v in DEUTAN_SENT])),
+                            ("released", tuning("", True, DEUTAN_SENT))):
+            with self.subTest(after=name):
+                self.assertEqual(len(gate_d02.simulation_problems(row_dumps("G8", tuning_after=after), "G8")), 1)
+        self.assertEqual(gate_d02.simulation_problems(row_dumps("G9"), "G9"), [])
+
+    def test_g8_launches_with_the_core_switch(self):
+        seen = {}
+
+        def fake_main(arguments, popen, out_stream):
+            popen(["shell"], "cwd", {"M600_D02_FOREGROUND": "1"})
+            return 0
+
+        from unittest.mock import patch
+        with patch.object(gate_d02.launch, "main", fake_main):
+            launcher = gate_d02.gated_launcher(lambda process: None, {"M600_D02_CORE_SIMULATION": "1"})
+            launcher([], lambda args, cwd, env, **options: seen.update(env) or object(), print)
+        self.assertEqual((seen.get("M600_D02_GATE"), seen.get("M600_D02_CORE_SIMULATION")), ("1", "1"))
+        with workspace_fixture("d02-gate-check-") as folder:
+            with patch.object(gate_d02, "launch_run", side_effect=RuntimeError("stop at launch")) as launch:
+                with self.assertRaisesRegex(RuntimeError, "stop at launch"):
+                    gate_d02.run_row("G8", folder / "g8", 10, 10, None, None, "2560x1600")
+            self.assertEqual(launch.call_args.kwargs.get("env"), {"M600_D02_CORE_SIMULATION": "1"})
+            with patch.object(gate_d02, "launch_run", side_effect=RuntimeError("stop at launch")) as launch:
+                with self.assertRaisesRegex(RuntimeError, "stop at launch"):
+                    gate_d02.run_row("G9", folder / "g9", 10, 10, None, None, "2560x1600")
+            self.assertIsNone(launch.call_args.kwargs.get("env"))
+
+
 if __name__ == "__main__":
     unittest.main()

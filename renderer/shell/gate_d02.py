@@ -17,7 +17,10 @@ gate-vram.jsonl. Then tools/perf/d02/gate_row.py reads events.jsonl and the samp
   D02_GATE row=<id> panes=<n> view_vertex_evals=<v> fps_avg=<x> p99_ms=<y> vram_gb=<z> pass=<bool>
 
 and gate.json in the run folder holds the line, the record and the row's validity. A row is invalid (exit 3, never a
-pass) when the window's pane count is not the row's, or a row whose script sweeps committed no twist in the window.
+pass) when the window's pane count is not the row's, a row whose script sweeps committed no twist in the window, the
+window holds no VRAM sample (D02-15), a row that draws the contact tint (G1, G9, G8) shows it without its bound sample
+or legend at any dump from its selection through the last one, after the sweeps (D02-18), or G8's held deutan matrix
+is not the matrix the shell sent the core (D02-17; G8 runs with M600_D02_CORE_SIMULATION=1).
 A failing row is recorded as it is and goes to the owner; it is never tuned away (docs/progress/1.0/adr-d02-gate-results.md).
 
 `--occlusion` (B24) opens the state at the default camera under both chart presets (ring sheet, then Hopf rings) and
@@ -67,10 +70,14 @@ FORMAT = "magic600-d02-gate-v1"
 # "local" (LF1): the jumble.slice.shell argument the row's script sets before its repeat block, the Local mode the
 # row names: `default` for Local's slice, the shell's limit 3.14 for Local's whole chain (G6's carries the sweeps,
 # G7's does not; LF2 set G7's).
+# "tint" (D02-18): the tint mode the row's script selects, which every dump from the selection through the last one
+# must show with its bound sample and legend (tint_problems). "simulation" and "env" (D02-17): the held simulation
+# whose matrix must reach the core, and the shell environment that sends it there (ShellStyle.CoreSimulation).
 ROWS = {
-    "G1": {"sitting": 1, "state": "deep-2", "panes": 1, "sweeps": True,
+    "G1": {"sitting": 1, "state": "deep-2", "panes": 1, "sweeps": True, "tint": "contact",
            "views": "Local hidden, Global with the contact-class tint, twist sweeps repeating: the one-view baseline"},
-    "G9": {"sitting": 1, "state": "deep-2", "panes": 2, "sweeps": True, "views": "G1's script with Local shown"},
+    "G9": {"sitting": 1, "state": "deep-2", "panes": 2, "sweeps": True, "tint": "contact",
+           "views": "G1's script with Local shown"},
     "G2": {"sitting": 1, "state": "wj-ia-end", "panes": 2, "sweeps": False,
            "views": "two views, a blocked cap named (cap 0), with all line layers"},
     "G3": {"sitting": 1, "state": "wj-ia-300", "panes": 2, "sweeps": False,
@@ -86,9 +93,14 @@ ROWS = {
             "views": "Global chain, Local slice with the split held: three panes"},
     "G11": {"sitting": 2, "state": "deep-2", "panes": 3, "sweeps": False,
             "views": "Global ring sheet, Local raw with the antipode: three panes, the heaviest case"},
-    "G8": {"sitting": 2, "state": "deep-2", "panes": 2, "sweeps": True,
+    "G8": {"sitting": 2, "state": "deep-2", "panes": 2, "sweeps": True, "tint": "contact", "simulation": "deutan",
+           "env": {"M600_D02_CORE_SIMULATION": "1"},
            "views": "the simulation matrix held (B14's view style), on G9's two views"},
 }
+# B31's held simulations (ColourMetric in tools/looklab/app/Chrome/Model/Gallery.cs: Machado, Oliveira and Fernandes
+# 2009, severity 1), row-major 3x3; the shell sends them to the core as single-precision floats.
+SIMULATIONS = {"deutan": (.367322, .860646, -.227968, .280085, .672501, .047413, -.011820, .042940, .968881)}
+MATRIX_TOLERANCE = 1e-5
 ORDER = ["G1", "G9", "G2", "G3", "G4", "G5", "G6", "G7", "G10", "G11", "G8"]
 # A deep state reopens in about four minutes (B5's index); the run's limit leaves room for it.
 REOPEN_S = {"deep-1": 420.0, "deep-2": 420.0}
@@ -178,19 +190,84 @@ class GpuMemory:
             self.error = str(error)
 
 
-def gated_launcher(on_start):
-    """d02_run's launcher with M600_D02_GATE=1 in the shell's environment; `on_start` gets the shell's process."""
+def gated_launcher(on_start, env: dict | None = None):
+    """d02_run's launcher with M600_D02_GATE=1 and the row's own `env` (G8's core switch, D02-17) in the shell's
+    environment; `on_start` gets the shell's process."""
     def launcher(arguments, popen, out_stream):
-        def gated(args, cwd, env, **options):
-            process = popen(args, cwd, {**env, "M600_D02_GATE": "1"}, **options)
+        def gated(args, cwd, env_in, **options):
+            process = popen(args, cwd, {**env_in, **(env or {}), "M600_D02_GATE": "1"}, **options)
             on_start(process)
             return process
         return launch.main(arguments, popen=gated, out_stream=out_stream)
     return launcher
 
 
-def window_checks(row: str, events: Path, result: dict) -> list[str]:
-    """Why the run is not a valid run of this row (empty when it is)."""
+def read_dumps(out: Path) -> list[dict]:
+    """The run folder's screen dumps (d02-screen.jsonl), none when it has no such file."""
+    screen = out / d02_run.SCREEN
+    if not screen.is_file():
+        return []
+    return [json.loads(text) for text in screen.read_text(encoding="utf-8").splitlines() if text.strip()]
+
+
+def tint_problems(dumps: list[dict], row: str) -> list[str]:
+    """D02-18: why the row's tint did not hold across its sweeps (empty when it did, or when the row names none). From
+    the dump after the Enter of the row's tint selection (`> jumble.tint.mode <mode>`) through the last dump (after
+    the repeat block), every dump's tint must show the mode, its bound sample and Global's legend, and Local's legend
+    when the row draws Local. The sweeps themselves write no dump (quiet steps), so the check sees the tint before the
+    window and after it, not between."""
+    spec = ROWS[row]
+    mode = spec.get("tint")
+    if mode is None:
+        return []
+    asked = f"text > jumble.tint.mode {mode}"
+    picked = next((i for i, dump in enumerate(dumps) if dump.get("do") == asked), None)
+    enter = None if picked is None else next((i for i in range(picked + 1, len(dumps)) if dumps[i].get("do") == "chord Enter"), None)
+    if enter is None or enter + 1 >= len(dumps):
+        return [f"the dumps show no {mode} tint selection ({asked}, then Enter) followed by a dump"]
+    lost = []
+    for dump in dumps[enter + 1:]:
+        tint = dump.get("tint") if isinstance(dump.get("tint"), dict) else {}
+        missing = [what for what, shown in ((f"mode {mode}", tint.get("mode") == mode),
+                                            ("bound sample", bool(tint.get("bound"))),
+                                            ("Global legend", bool(tint.get("global_legend"))),
+                                            ("Local legend", spec["panes"] == 1 or bool(tint.get("local_legend"))))
+                   if not shown]
+        if missing:
+            lost.append(f"step {dump.get('step')} ({dump.get('do')}, revision {tint.get('revision')}): no {', no '.join(missing)}")
+    if not lost:
+        return []
+    return [f"the {mode} tint did not hold across the sweeps at {len(lost)} dump(s): " + "; ".join(lost[:3])]
+
+
+def simulation_problems(dumps: list[dict], row: str) -> list[str]:
+    """D02-17: why the row's held simulation did not reach the core (empty when it did, or when the row names none).
+    Every dump after the hold step must report the simulation held, core_simulation true (the shell ran with
+    M600_D02_CORE_SIMULATION=1) and the matrix the shell sent the core (core_matrix) equal to the simulation's."""
+    name = ROWS[row].get("simulation")
+    if name is None:
+        return []
+    want = SIMULATIONS[name]
+    held = next((i for i, dump in enumerate(dumps) if dump.get("do") == f"command tuning.simulate.hold {name}"), None)
+    if held is None or held + 1 >= len(dumps):
+        return [f"the dumps show no held {name} simulation followed by a dump"]
+    wrong = []
+    for dump in dumps[held + 1:]:
+        tuning = dump.get("tuning") if isinstance(dump.get("tuning"), dict) else {}
+        matrix = tuning.get("core_matrix")
+        sent = (isinstance(matrix, list) and len(matrix) == 9 and all(isinstance(v, (int, float)) for v in matrix)
+                and all(abs(v - w) <= MATRIX_TOLERANCE for v, w in zip(matrix, want)))
+        if tuning.get("simulating") != name or tuning.get("core_simulation") is not True or not sent:
+            wrong.append(f"step {dump.get('step')}: simulating {tuning.get('simulating')!r}, core_simulation "
+                         f"{tuning.get('core_simulation')}, core_matrix {matrix}")
+    if not wrong:
+        return []
+    return [f"the {name} matrix did not reach the core at {len(wrong)} dump(s): " + "; ".join(wrong[:2])]
+
+
+def window_checks(row: str, events: Path, result: dict, dumps: list[dict] | None = None) -> list[str]:
+    """Why the run is not a valid run of this row (empty when it is). With the run's dumps, also the row's tint
+    (D02-18) and its held simulation (D02-17)."""
     problems = []
     want = ROWS[row]["panes"]
     if result["panes"] != want or set(result["pane_counts"]) != {str(want)}:
@@ -207,6 +284,8 @@ def window_checks(row: str, events: Path, result: dict) -> list[str]:
         if not committed:
             problems.append("no twist committed in the window: the row's sweeps did not run (a blocked grip refuses them)")
         result["committed_twists"] = len(committed)
+    if dumps is not None:
+        problems += tint_problems(dumps, row) + simulation_problems(dumps, row)
     return problems
 
 
@@ -287,12 +366,13 @@ def prepare(name: str, out: Path, seconds: float, resolution: str, state: str | 
     return script, path
 
 
-def launch_run(name: str, path: Path, out: Path, state: str, build: Path | None, limit: float, foreground: bool = False):
+def launch_run(name: str, path: Path, out: Path, state: str, build: Path | None, limit: float, foreground: bool = False,
+               env: dict | None = None):
     memory = GpuMemory()
     d02_run.RUN_TIMEOUT_S = max(d02_run.RUN_TIMEOUT_S, limit)
     try:
-        code, record = d02_run.run(name, out, build, state, launcher=gated_launcher(lambda p: memory.start(p.pid)), path=path,
-                                   foreground=gate_row.take_foreground if foreground else None)
+        code, record = d02_run.run(name, out, build, state, launcher=gated_launcher(lambda p: memory.start(p.pid), env),
+                                   path=path, foreground=gate_row.take_foreground if foreground else None)
     finally:
         memory.stop()
     if out.is_dir():
@@ -308,15 +388,16 @@ def run_row(row: str, out: Path, seconds: float, warmup: float, state: str | Non
     window = window_size(resolution)
     script, path = prepare(name, out, seconds + warmup, window["resolution"], state, ROWS[row]["sweeps"])
     limit = REOPEN_S.get(state, 120.0) + seconds + warmup + CLOSE_S.get(state, 90.0)
-    code, record, memory = launch_run(name, path, out, state, build, limit, foreground)
+    env = ROWS[row].get("env")
+    code, record, memory = launch_run(name, path, out, state, build, limit, foreground, env=env)
     gate = {"format": FORMAT, "row": row, "state": state, "script": name, "seconds": seconds, "warmup": warmup,
-            "window": window, "foreground": foreground, "grip_cap": script.get("grip_cap"),
+            "window": window, "foreground": foreground, "grip_cap": script.get("grip_cap"), "env": env,
             "views": ROWS[row]["views"], "run": {"code": code, "mismatches": record["mismatches"]},
             "vram_samples": len(memory.samples), "vram_error": memory.error,
             "evidence": "actual Windows/DirectX on this machine; gate evidence only from the owner's sitting"}
     try:
         result = gate_row.measure(gate_row.read_rows(out / "events.jsonl"), seconds, warmup, memory.samples or None)
-        gate["problems"] = window_checks(row, out / "events.jsonl", result)
+        gate["problems"] = window_checks(row, out / "events.jsonl", result, read_dumps(out))
         gate["line"] = gate_row.line(row, result)
         gate["result"] = result
     except gate_row.Refused as error:
