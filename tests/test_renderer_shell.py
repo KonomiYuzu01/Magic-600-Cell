@@ -1469,6 +1469,26 @@ class D02Fixtures(unittest.TestCase):
         self.fixtures = shell_module("build_d02_fixtures")
         self.temp = fixture_folder(self, "d02-fixtures-")
 
+    def test_each_sweep_head_is_its_base_and_k_at_the_sweep_cap(self):
+        """R5 row 4: a sweep head's word is its base's word, then K (menu item 2) at the cap the gate's sweep turns,
+        once per power, as make_d02_samples.py builds the head; the samples' index lists each head."""
+        spec = importlib.util.spec_from_file_location("make_d02_samples", ROOT / "tools/looklab/fixtures/make_d02_samples.py")
+        samples = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(samples)
+        for name in ("SWEEPS", "SWEEP_ITEM", "SWEEP_ORDER"):
+            self.assertEqual(getattr(self.fixtures, name), getattr(samples, name), name)
+        self.assertEqual(dict(self.fixtures.SWEEPS), {"wj-ia-300": 91, "deep-2": 2})
+        bases = {"wj-ia-300": [[57, 17]], "deep-2": [[1, 3], [4, 5]]}
+        heads = self.fixtures.sweep_words(bases)
+        self.assertEqual(sorted(heads), sorted(samples.SWEEP_DIGEST))
+        self.assertEqual(heads["wj-ia-300-k1"], [[57, 17], [91, 2]])
+        self.assertEqual(heads["wj-ia-300-k2"], [[57, 17], [91, 2], [91, 2]])
+        self.assertEqual(heads["deep-2-k2"], [[1, 3], [4, 5], [2, 2], [2, 2]])
+        self.assertEqual(bases, {"wj-ia-300": [[57, 17]], "deep-2": [[1, 3], [4, 5]]}, "a base's word was changed")
+        index = json.loads((self.fixtures.SAMPLES / "states.json").read_text(encoding="utf-8"))
+        self.assertLessEqual(set(heads), {state["state"] for state in index["states"]})
+        self.assertIn("out.update(sweep_words(out))", text(ROOT / "renderer" / "shell" / "build_d02_fixtures.py"))
+
     def test_the_words_rebuild_each_sample_from_its_records(self):
         words = self.fixtures.words()
         index = json.loads((self.fixtures.SAMPLES / "states.json").read_text(encoding="utf-8"))
