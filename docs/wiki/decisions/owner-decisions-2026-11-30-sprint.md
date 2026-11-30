@@ -3,7 +3,7 @@ id: owner-decisions-2026-11-30-sprint
 type: decision
 status: verified
 visibility: public
-summary: Owner decisions of 30 November 2026 for the release sprint - 1.0 is released before 20 December 2026; the Codex minimum is lifted and Codex reviews only large content, at most one round per item; Claude implements; Gemini assists within three budget pools; GCP runs heavy jobs on Spot instances; K2's two solver runs are packeted by Fable, run by Opus and assisted by Gemini; process chores are cut; the AGENTS.md and briefing pins are refreshed under FP.1. Later that evening the owner signed R5 as drafted and carried D02-CU-07 and D02-CU-08 to K2.
+summary: Owner decisions of 30 November 2026 for the release sprint - 1.0 is released before 20 December 2026; the Codex minimum is lifted and Codex reviews only large content, at most one round per item; Claude implements; Gemini assists within three budget pools; GCP runs heavy jobs on Spot instances; K2's two solver runs are packeted by Fable, run by Opus and assisted by Gemini; process chores are cut; the AGENTS.md and briefing pins are refreshed under FP.1. Later that evening the owner signed R5 as drafted, carried D02-CU-07 and D02-CU-08 to K2, and chose Gemini 4 Neon and Gemini 4 Carbon, both at thinking level High.
 related: [owner-decisions-2026-11-26-release-order, owner-decisions-2026-11-26-context-and-test-tiers, owner-decisions-2026-11-14]
 supersedes: []
 claims:
@@ -15,6 +15,7 @@ claims:
   - {id: fewer-process-chores, evidence_kind: decision, checked_at: 2026-11-30}
   - {id: r5-signed, evidence_kind: decision, checked_at: 2026-11-30}
   - {id: d02-cu-07-08-to-k2, evidence_kind: decision, checked_at: 2026-11-30}
+  - {id: gemini-models, evidence_kind: decision, checked_at: 2026-11-30}
 ---
 
 # Owner decisions, 30 November 2026: the release sprint
@@ -67,6 +68,14 @@ Two answers in one question card from the integrator, in Chinese, each the recom
 - **D02-CU-07 and D02-CU-08 go to K2** (d02-cu-07-08-to-k2): the owner chose "carry to K2 (recommended)". Opening a
   research run's derived state in a free view and stepping the checker trace from Research
   are refused in ADR-D02 with the CR-17 refusal, and K2's greybox builds them on the real backend.
+
+In a side session the same evening the owner chose the Gemini models (translated): "The ones to call: Neon and Carbon,
+both at High; tell the main conversation and arrange each one's tasks properly."
+- **Gemini models** (gemini-models): `tools/agents/gemini_call.py` and `tools/agents/gemini_models.json` send code
+  reads, debugging and solver assistance to Gemini 4 Carbon, and UI checks, text checks, stage 3 batches and stage 4
+  copy to Gemini 4 Neon, every request at thinking level High. The key is read only from the environment, every call
+  is checked against its pool before it is sent, and the spend ledger sits in the main checkout's ignored
+  `work/loop-memory/`, so the pools hold across worktrees and sessions.
 
 ## The rule-file pins
 

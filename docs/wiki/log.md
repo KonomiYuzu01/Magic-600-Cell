@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-11-30] decision | Gemini 4 Neon and Carbon at High
+The owner chose Gemini 4 Neon and Gemini 4 Carbon, both at thinking level High ([decision](decisions/owner-decisions-2026-11-30-sprint.md)). `tools/agents/gemini_call.py` routes each task to its pool and model and keeps one spend ledger for every worktree.
+
 ## [2026-11-30] decision | R5 signed; D02-CU-07 and D02-CU-08 go to K2
 The owner signed [ADR-R01 revision R5](../architecture/1.0/renderer/ADR-R01-R5-jumble-rows.md) as drafted: no Jumble renderer row is admitted yet, and a row whose PresentMon reruns meet the gate is admitted on the integrator's record. The owner also carried D02-CU-07 and D02-CU-08 to K2 with the CR-17 refusal ([decision](decisions/owner-decisions-2026-11-30-sprint.md)).
 
