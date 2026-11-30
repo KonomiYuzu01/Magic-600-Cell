@@ -13,12 +13,14 @@ use c600_debug::code::{
     DEBUG_WRITE_FORBIDDEN, IDENTITY_MISMATCH, REPLAY_DEPENDENCY_MISSING, REPLAY_MISMATCH, SAFETY_STOP,
 };
 use c600_debug::profile::{Alphabet, WordCost};
-use c600_debug::replay::{Comparison, Event, Kind, Recorded, Replayer};
+use c600_debug::replay::{Comparison, Event, Kind, ModuleRef, Recorded, Replayer, ReproKey, RunRecord};
 use c600_debug::session::{Coverage, Debugger, State};
+use c600_debug::sources::Executed;
 use c600_debug::Identity;
-use c600_digest::sha256_hex;
-use c600_run::interp::{Host, Request, RowTariff, Sink};
+use c600_digest::{hex, sha256_hex};
+use c600_run::interp::{Host, Options, Request, RowTariff, Run, Sink};
 use c600_run::meter::{code, Amounts, Outcome};
+use c600_run::trace::{Relation, FULL_DISJOINT_SUPPORT, FULL_GENERATORS, KEY_CONTRACT_MISMATCH};
 use c600_run::value::Value;
 use support::*;
 
@@ -294,4 +296,83 @@ fn ct_ev2_10_effects_are_inspected_never_executed() {
     }
     let Comparison::Mismatch(m) = replayer.replay_run(&planted).unwrap().comparison else { panic!() };
     assert_eq!((m.code, m.field, m.position.as_deref()), (REPLAY_MISMATCH, "effects", Some("event 0")));
+}
+
+/// A module whose entry compares two words' trace keys, which need the run's pinned relation (LB1.10).
+const TRACES: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+    export fn traces(x: Word, y: Word) -> Bool effects [] {\n    \
+    return exact_eq(trace_key(x), trace_key(y));\n}\n";
+
+/// `full-disjoint-support/1` of the tests' model from synthetic supports: generators 1 and 3 share a slot unless
+/// `apart`, and every other generator moves a slot of its own.
+fn relation(apart: bool) -> Relation {
+    let supports: Vec<Vec<i32>> = (1..=FULL_GENERATORS as i32)
+        .map(|g| match g {
+            1 => vec![0, 1],
+            3 if !apart => vec![1, 3],
+            g => vec![g + 10],
+        })
+        .collect();
+    let identity = identity();
+    Relation::full_disjoint_support(&identity.puzzle, &identity.model, &supports).expect("a relation")
+}
+
+/// Records `m.traces(x, y)` of `TRACES` as a session would, pinning `relation` when one is given; the key names the
+/// pinned relation by its header.
+fn traced(x: &[i32], y: &[i32], relation: Option<&Relation>) -> (RunRecord, Run) {
+    let (lowered, loaded) = build(&[TRACES]);
+    let executed = Executed::new(&lowered, &[TRACES.as_bytes()]);
+    let options = Options { sources: Some(&executed), relation, ..Options::new(WIDE) };
+    let args = vec![Value::word(x), Value::word(y)];
+    let (mut engine, _) = Engine::new();
+    let mut capturing = Capturing { host: &mut engine, events: Vec::new() };
+    let run = loaded.run("m", "traces", args.clone(), &mut capturing, &options).unwrap_or_else(|r| panic!("{r:?}"));
+    let repro = ReproKey {
+        sources: vec![ModuleRef { name: "m".into(), digest: sha256_hex(TRACES.as_bytes()) }],
+        relation: relation.map(|r| r.header().clone()),
+        ..key("traces", args, WIDE)
+    };
+    (RunRecord { name: "traces".into(), key: repro, events: capturing.events, result: Recorded::of(&run) }, run)
+}
+
+/// External review P0-1 (LB1.10 under EV2.3): a record whose run keyed words under its pinned trace relation replays
+/// under that same relation, to the recorded outcome, rows, charges and bytes. A replayer that holds no relation, or
+/// another one, refuses the record before anything runs instead of replaying without it; a run that pinned no relation
+/// replays with none, even where the replayer holds one.
+#[test]
+fn a_record_replays_under_the_trace_relation_its_run_pinned() {
+    let r = relation(false);
+    // With 2 independent of 1 and 3, and 1 dependent on 3, the words 2 3 1 and 3 1 2 have one trace key (CT-LB1-06).
+    let (bca, cab) = ([2, 3, 1], [3, 1, 2]);
+    let (record, run) = traced(&bca, &cab, Some(&r));
+    assert_eq!((run.summary.outcome, run.output.as_deref()), (Outcome::Completed, Some(&b"true\n"[..])));
+    assert!(run.summary.rows.iter().any(|row| row.at.ends_with("#trace_key")), "the run built its trace keys");
+    assert_eq!(record.key.relation.as_ref(), Some(r.header()));
+
+    let holding = |held: Option<Relation>| {
+        let mut replayer = Replayer::new(identity());
+        replayer.hold(TRACES.as_bytes());
+        replayer.relation = held.map(Arc::new);
+        replayer
+    };
+    let replayer = holding(Some(r.clone()));
+    let replay = replayer.replay_run(&record).unwrap();
+    assert_eq!(replay.comparison, Comparison::Match);
+    assert_eq!((replay.outcome, replay.kind), (Some(Outcome::Completed), Kind::Reexecution));
+    assert_eq!(replay.profile.used, run.summary.used, "the trace keys are priced as recorded");
+
+    // No relation held, or another one, in which 1 and 3 are independent: refused, naming the run's relation.
+    let digest = hex(r.digest());
+    for held in [None, Some(relation(true))] {
+        let refused = holding(held).replay_run(&record).unwrap_err();
+        assert_eq!(refused.code, REPLAY_DEPENDENCY_MISSING);
+        let detail = &refused.detail;
+        assert!(detail.contains(FULL_DISJOINT_SUPPORT) && detail.contains(&digest), "{detail}");
+    }
+
+    // A run that pinned none stopped at its first trace key, and its replay pins none and stops there too.
+    let (unpinned, run) = traced(&bca, &cab, None);
+    assert_eq!((run.summary.outcome, run.summary.code), (Outcome::Error, Some(KEY_CONTRACT_MISMATCH)));
+    assert_eq!(unpinned.key.relation, None);
+    assert_eq!(replayer.replay_run(&unpinned).unwrap().comparison, Comparison::Match);
 }

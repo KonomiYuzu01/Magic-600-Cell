@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-11-30] decision | The release sprint
+The owner set the sprint to release 1.0 before 20 December 2026 and its rules ([decision](decisions/owner-decisions-2026-11-30-sprint.md)): the Codex minimum is lifted and Codex reviews only large content, once per item; Claude implements; Gemini assists within three budget pools; GCP runs heavy jobs on Spot instances; process chores are cut. The AGENTS.md and briefing pins are refreshed under FP.1.
+
 ## [2026-11-28] decision | The chain's results count as passed; LP6 starts in parallel with the IR remainder
 The owner counted every result of the 28 November chain and the lattice replay as passed, recorded the rule that a test needing a fix and a rerun skips its dependents, and set LP6 to start in parallel with the IR line's remainder when ADR-D02 freezes ([decision](decisions/owner-decisions-2026-11-28.md)). The s1128 W3 summary entered `ACCEPTED_GATE_REFERENCES` in `tools/perf/c9/lx4.py`.
 
