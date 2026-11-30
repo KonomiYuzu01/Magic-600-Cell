@@ -15,7 +15,9 @@
 //! unchanged. A twist row's action, a commit of `twist.apply` or `jumble.twist.menu` or a `jumble_move`, carries its
 //! exact rotation's record ([`Transaction::rotation`]), and only it names `rotation` (draft), so a journal without
 //! twists reads unchanged. A crossing (`jumble.on`) carries its crossing record and an exit (`jumble.off`) its exit
-//! record, both as [`Transaction::crossing`], and only they name `crossing` (draft).
+//! record, both as [`Transaction::crossing`], and only they name `crossing` (draft). A word commit (`jumble_word`,
+//! `jumble.word.commit`) carries its letters' rotation records in order ([`Transaction::rotations`]), and only it names
+//! `rotations` (draft), so a journal without word commits reads unchanged.
 
 use std::collections::VecDeque;
 
@@ -50,6 +52,9 @@ pub enum TransactionKind {
     /// The crossing back: Jumble off through `jumble.off`, at A5's label checkpoint (FP.31's `exit`, ONE.54, JI.27;
     /// draft).
     Exit,
+    /// A menu word with Jumble on through `jumble.word.commit`, committed whole as one action (ADR-D01.12, revision 6;
+    /// ADR-D02's finding D02-01; draft).
+    JumbleWord,
 }
 
 impl TransactionKind {
@@ -65,6 +70,7 @@ impl TransactionKind {
             TransactionKind::Crossing => "crossing",
             TransactionKind::JumbleMove => "jumble_move",
             TransactionKind::Exit => "exit",
+            TransactionKind::JumbleWord => "jumble_word",
         }
     }
 
@@ -80,6 +86,7 @@ impl TransactionKind {
             TransactionKind::Crossing,
             TransactionKind::JumbleMove,
             TransactionKind::Exit,
+            TransactionKind::JumbleWord,
         ]
         .into_iter()
         .find(|kind| kind.name() == name)
@@ -148,6 +155,9 @@ pub struct Transaction {
     /// resolution's record, with the request binding, the request digest, the choice and the exact rotation at the cap
     /// (KN3.8, KN3.9; draft). `None` for every other action.
     pub rotation: Option<Value>,
+    /// A word commit's exact rotations: each letter's resolution record, in `rotation`'s form, in the order the word
+    /// applies them (draft). Empty for every other action.
+    pub rotations: Vec<Value>,
     /// A crossing's record: for an entry, its entrance, from an exit root the exit's event and its record's SHA-256,
     /// the jumbling identity block it was made under, and its witness's or suffix's letter count and
     /// `Digest<literal word>`; for an exit, the episode it ends, the identity block, the jumbling journal, the pose
@@ -164,14 +174,15 @@ pub struct Transaction {
 }
 
 impl Transaction {
-    /// The terminal receipt the action answers: `committed` for a commit, a crossing, a jumble move, an exit, an undo
-    /// or a redo, `completed(workspace)` for a protection or policy change, a record write or a workspace row. It is a
-    /// function of the transaction, so it is durable with the effect (KN5.23).
+    /// The terminal receipt the action answers: `committed` for a commit, a crossing, a jumble move, a word commit, an
+    /// exit, an undo or a redo, `completed(workspace)` for a protection or policy change, a record write or a workspace
+    /// row. It is a function of the transaction, so it is durable with the effect (KN5.23).
     pub fn receipt(&self) -> Receipt {
         let status = match self.kind {
             TransactionKind::Commit
             | TransactionKind::Crossing
             | TransactionKind::JumbleMove
+            | TransactionKind::JumbleWord
             | TransactionKind::Exit
             | TransactionKind::Undo
             | TransactionKind::Redo => Status::Committed(CommitRecord {
@@ -194,8 +205,8 @@ impl Transaction {
 
     /// The journal form (draft). `record` appears only when the action carries a record write, `policy` only when it
     /// carries a policy, `records` only when a workspace row's job wrote records or an undo or redo inverts or repeats
-    /// such a completion, `rotation` only on a twist, `crossing` only on a crossing or an exit, `blocks` only when
-    /// the action keeps part blocks, and `budget` only on a workspace row's completion.
+    /// such a completion, `rotation` only on a twist, `rotations` only on a word commit, `crossing` only on a crossing
+    /// or an exit, `blocks` only when the action keeps part blocks, and `budget` only on a workspace row's completion.
     pub fn to_json(&self) -> Value {
         let nat = |n: u64| Value::Int(n as i64);
         let text = |s: &str| Value::String(s.to_owned());
@@ -231,6 +242,9 @@ impl Transaction {
         if let (Value::Object(fields), Some(rotation)) = (&mut value, &self.rotation) {
             fields.insert("rotation".to_owned(), rotation.clone());
         }
+        if let (Value::Object(fields), false) = (&mut value, self.rotations.is_empty()) {
+            fields.insert("rotations".to_owned(), Value::Array(self.rotations.clone()));
+        }
         if let (Value::Object(fields), Some(crossing)) = (&mut value, &self.crossing) {
             fields.insert("crossing".to_owned(), crossing.clone());
         }
@@ -250,15 +264,18 @@ impl Transaction {
     /// completion, a non-empty list of writes with values, their names strictly increasing, and to the undo or redo of
     /// an undoable one, where a write's value is `null` when the inverse leaves the record empty; an undo or redo carries
     /// at most one of `record`, `policy` and `records`. `rotation` belongs to a commit of `twist.apply` or
-    /// `jumble.twist.menu` and to a jumble move, which always carry one in the form [`crate::twist`] reads. `crossing`
-    /// belongs to a crossing and to an exit, which always carry one in the form [`crate::jumble`] reads for their kind.
+    /// `jumble.twist.menu` and to a jumble move, which always carry one in the form [`crate::twist`] reads. `rotations`
+    /// belongs to a word commit, which always carries a non-empty list of records in that form and no `rotation`.
+    /// `crossing` belongs to a crossing and to an exit, which always carry one in the form [`crate::jumble`] reads for
+    /// their kind.
     /// `blocks` belongs to a record write and to a workspace row's completion that writes records, a non-empty list of
     /// texts whose SHA-256 strictly increases. `budget` belongs to a workspace row's completion, in
     /// [`Budget::from_json`]'s form; a completion journaled before budgets were declared has none. A crossing, a jumble
-    /// move and an exit derive no retained recipe and confirm nothing, so their `recipe` is `null` and their `confirm`
-    /// false. A transaction that carries one where it does not belong, or both `record` and `policy`, or a twist
-    /// without its rotation, or a crossing or an exit without its record, or a crossing, a jumble move or an exit with
-    /// a recipe or a confirmation, does not read, so the history stops there (KN5.23).
+    /// move, a word commit and an exit derive no retained recipe and confirm nothing, so their `recipe` is `null` and
+    /// their `confirm` false. A transaction that carries one where it does not belong, or both `record` and `policy`,
+    /// or a twist without its rotation, or a word commit without its rotations, or a crossing or an exit without its
+    /// record, or a crossing, a jumble move, a word commit or an exit with a recipe or a confirmation, does not read,
+    /// so the history stops there (KN5.23).
     pub fn from_json(value: &Value) -> Option<Transaction> {
         let object = value.as_object()?;
         let kind = TransactionKind::from_name(value.get("kind")?.as_str()?)?;
@@ -284,6 +301,13 @@ impl Transaction {
         let rotation = match value.get("rotation") {
             None => None,
             Some(rotation) => Some(record_reads(rotation).then(|| rotation.clone())?),
+        };
+        let rotations = match value.get("rotations") {
+            None => Vec::new(),
+            Some(rotations) => {
+                let rotations = rotations.as_array()?;
+                (!rotations.is_empty() && rotations.iter().all(record_reads)).then(|| rotations.to_vec())?
+            }
         };
         let crossing = match value.get("crossing") {
             None => None,
@@ -316,8 +340,13 @@ impl Transaction {
             TransactionKind::JumbleMove => true,
             _ => false,
         };
-        let bare = !matches!(kind, TransactionKind::Crossing | TransactionKind::JumbleMove | TransactionKind::Exit)
-            || (value.get("recipe")? == &Value::Null && value.get("confirm")? == &Value::Bool(false));
+        let bare = !matches!(
+            kind,
+            TransactionKind::Crossing
+                | TransactionKind::JumbleMove
+                | TransactionKind::JumbleWord
+                | TransactionKind::Exit
+        ) || (value.get("recipe")? == &Value::Null && value.get("confirm")? == &Value::Bool(false));
         let carries = match kind {
             TransactionKind::Record => record.as_ref().is_some_and(|record| record.value.is_some()) && policy.is_none(),
             TransactionKind::Policy => policy.is_some() && record.is_none(),
@@ -328,6 +357,7 @@ impl Transaction {
         } && (records.is_empty()
             || matches!(kind, TransactionKind::Workspace | TransactionKind::Undo | TransactionKind::Redo))
             && rotation.is_some() == twist
+            && rotations.is_empty() != (kind == TransactionKind::JumbleWord)
             && crossing.is_some() == matches!(kind, TransactionKind::Crossing | TransactionKind::Exit)
             && bare;
         let keys = 17
@@ -335,6 +365,7 @@ impl Transaction {
             + usize::from(policy.is_some())
             + usize::from(!records.is_empty())
             + usize::from(rotation.is_some())
+            + usize::from(!rotations.is_empty())
             + usize::from(crossing.is_some())
             + usize::from(!blocks.is_empty())
             + usize::from(budget.is_some());
@@ -376,6 +407,7 @@ impl Transaction {
             policy,
             records,
             rotation,
+            rotations,
             crossing,
             blocks,
             budget,

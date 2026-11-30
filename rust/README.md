@@ -2036,6 +2036,23 @@ run or not applicable is no pass (PHS.63).
   the menu pinned (`CommandLayer::open_with_menu`) replays it; a jumble move under another row, or a retained commit
   while Jumble is on, leaves the layer in read-only recovery. Tests: `c600-command/tests/jumble_twist_menu.rs` (the
   command layer's parts of CT-EV4-04, CT-ONE-03, CT-ONE-11, CT-JI-06 and CT-KN5-04).
+- `jumble.word.commit` (ADR-D01.12, revision 6; ADR-D02's finding D02-01; `command-rows-d02.json`; the drafts are in
+  the crate documentation), the word the solver picked with Jumble on, such as a three-twist repair from
+  `jumble.repair.list`, committed whole as one transaction. It takes `letters`, a non-empty list of
+  `jumble.twist.menu`'s `cap` and `letter` in order; `revision`, the head revision the word's preview was built at;
+  `post`, the final pose digest the preview showed; and `orbits`, the protected set it was judged under; with a token
+  that binds the state and protection revisions. Every check comes before any write: the pinned menu, the forms, each
+  letter's binding and resolution as `jumble.twist.menu` resolves it (never the identity item), Jumble on
+  (`KN5:input.menu_word_needs_jumble_on`), the token, the revision and the protected set
+  (`KN5:stale.revision_changed`), the head hash, the word's derivation from the head's poses in one
+  `levels::derive_flat` under the policy in force with the protected orbits' pieces pose-protected (Net judges the
+  word's end, Strict every letter: `KN2:protection.piece_would_move`, `KN2:input.word_blocked_prefix`) and the final
+  digest (`KN5:consistency.state_hash_mismatch`); a refusal changes nothing. The journal keeps the word as the action
+  kind `jumble_word` with its letters' rotation records in order (`Transaction::rotations`, a key only that kind has),
+  so older journals read unchanged. One undo applies the exact inverses in reverse order and one redo the word again,
+  and a reopen with the menu pinned replays the records in order. Under a store fault the word commits whole or not at
+  all. It runs only on the solver's action and never picks, ranks or completes a word. Tests:
+  `c600-command/tests/jumble_word_commit.rs`.
 - `jumble.off` (A5; ONE.54, ONE.80, ONE.81, JI.27, FP.31; the drafts are in the crate documentation), the exit from
   Jumble on at A5's label checkpoint. It needs the pinned twist menu (`KN5:input.row_not_built` without one) and takes
   `revision`, the current `RevisionRef`, with a token that binds the state and protection revisions; with Jumble off it
@@ -2330,11 +2347,11 @@ run or not applicable is no pass (PHS.63).
   platform layer `c600-platform`): the shell has no console, and the parent starts a new child after every fault.
 - Protocol draft `c600-rt1-wire-1`: length-prefixed frames of at most 16 MiB either way, one protocol byte, six
   message kinds, and a canonical value encoding that refuses every noncanonical form on both sides. The parent
-  answers a repeated, unacknowledged call from its record and never calls the host twice for one call, and a new
-  call must acknowledge the last answer, so at most one answer is open (KI.5). No message has a field for a token
-  or any other authority (KN5.15). LP2's draft collections cross with one encoding each: lists, word keys (freely
-  reduced), and sets and maps in canonical key order. A compressed word crosses as its parts and is rebuilt with the
-  checked `from_parts` (LP2's pull request 185). A snapshot read with an argument crosses as
+  answers a repeated, unacknowledged call from its record, at most four times, and never calls the host twice for one
+  call, and a new call must acknowledge the last answer, so at most one answer is open (KI.5). No message has a field
+  for a token or any other authority (KN5.15). LP2's draft collections cross with one encoding each: lists, word keys
+  (freely reduced), and sets and maps in canonical key order. A compressed word crosses as its parts and is rebuilt
+  with the checked `from_parts` (LP2's pull request 185). A snapshot read with an argument crosses as
   `request.snapshot_with`, its argument as canonical bytes. A job may name a built-in tool's class rows
   (`JobOptions::built_in`, LP2's draft), a trailing field of the run: the child then admits the entry with
   `c600_check::admit_built_in`, and both executors refuse class rows outside the solving profile at the admission
@@ -2368,10 +2385,12 @@ run or not applicable is no pass (PHS.63).
   prime is refused on both sides. As an argument an element reaches the child, which refuses it as the run in process
   does, and a result stops both runs alike (`fields.rs`). The transfer form is no stored form: FP.6 has none for an
   element, and a host's answer to a read declared `F2` or `F5` crosses only in the transfer form.
-- Faults: a child that is lost, does not start, names another protocol, sends a malformed or oversized frame or
-  breaks the call protocol ends the run as `error` with `KN7:resource_limit.runtime_lost`; a passed deadline ends it
-  as `cut_off` with `KN7:resource_limit.safety_stop`. The child is killed and reaped, and the next run starts a fresh
-  one.
+- Faults: a child that is lost, does not start, names another protocol, sends a malformed or oversized frame, breaks
+  the call protocol (a call repeated more than four times included) or leaves its input unread until eight frames wait
+  in the parent's queue ends the run as `error` with `KN7:resource_limit.runtime_lost`, and so does a host refusal
+  code that the child cannot keep (more than 1024 distinct codes over its life, or one above 256 bytes), before the
+  parent sends it; a passed deadline, which the parent checks before it takes each message, ends it as `cut_off` with
+  `KN7:resource_limit.safety_stop`. The child is killed and reaped, and the next run starts a fresh one.
 - LX-2's fault hook (the feature `lx2-faults`, off by default and in the product build): `child::main_with(hook)` runs
   the child as `child::main` does and calls `hook(answers)` on the interpreter's thread, with the answers the child has
   received, before each call frame and each result is written, next to where debug builds rehearse faults.
@@ -2395,18 +2414,17 @@ run or not applicable is no pass (PHS.63).
   draft collections and compressed words, their canonical forms and refusals on both sides, and their runs through the
   child (`collections.rs`); CT-RTE-07's MR13, MR14, MR19 and MR20, refused at the built-in column's admission alike on
   both executors, ten runs each under one SHA-256 (`ct_rte_07_admission.rs`); CT-RTE-10's headless fault half,
-  rehearsals in debug builds that kill, crash, truncate, garble, oversize or hang the child while the session keeps its
-  journal, state hash and pending preview (`faults.rs`).
+  rehearsals in debug builds that kill, crash, truncate, garble, oversize, flood or hang the child while the session
+  keeps its journal, state hash and pending preview (`faults.rs`).
 - Drafts, which freeze with the IR or stay open past H-08's freeze: the list in the crate documentation, among them the
   framing and message kinds (KI.15, ONE.69), the transfer encoding (DET.59), acknowledgement and retry (KI.5), the
   fault codes (KN7.13), source bytes rather than checked IR in a job (KI.6, ADR-L12.9), and a deadline checked
-  between messages only, so a blocking host call is not interrupted.
+  before each message only, so a blocking host call is not interrupted.
 - Not built: OS isolation of the child (a job object with kill-on-close, a restricted or AppContainer token,
-  filesystem and network confinement); a bound on the parent's queue of frames to a child that stops reading its
-  input (draft 5); LX-2's and LX-4's decisive runs (C9, on the owner's machine). CT-RTE-04's other 8 traces need
-  what the IR draft lacks: a call frame without a slot that holds bindings, text order, a flow check and an executor
-  for `lp1-exec-region-draft-1` (LP2). At LP3's command-table freeze they leave LP3's run under PHS.52 and stay on
-  record in DET.65's vectors (owner, 20 November 2026, items 3 and 4; DET.65), so CT-RTE-04 runs whole at 32.
+  filesystem and network confinement); LX-2's and LX-4's decisive runs (C9, on the owner's machine). CT-RTE-04's other
+  8 traces need what the IR draft lacks: a call frame without a slot that holds bindings, text order, a flow check and
+  an executor for `lp1-exec-region-draft-1` (LP2). At LP3's command-table freeze they leave LP3's run under PHS.52 and
+  stay on record in DET.65's vectors (owner, 20 November 2026, items 3 and 4; DET.65), so CT-RTE-04 runs whole at 32.
 - Evidence kind: source and synthetic. The fault rehearsals are not LX-2 evidence, and no timing is measured.
 
 ## Status of LP3, C5: the source route

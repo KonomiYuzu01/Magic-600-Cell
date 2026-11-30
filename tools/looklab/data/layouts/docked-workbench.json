@@ -343,7 +343,8 @@
         "jumble.nu",
         "jumble.corrections.check",
         "jumble.checkpoint.check",
-        "jumble.scramble"
+        "jumble.scramble",
+        "jumble.word.commit"
       ]
     },
     "solve": {

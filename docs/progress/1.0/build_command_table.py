@@ -29,7 +29,10 @@ DELTA_FORMAT = "c600-command-rows-delta-1"
 DELTA_FILES = ("command-rows-jumbling.json", "command-rows-language.json", "command-rows-design.json",
                "command-rows-commit.json", "command-rows-research.json",
                # LP4's rows, ADR-D01.84; owner decisions of 23 November 2026.
-               "command-rows-lp4.json")
+               "command-rows-lp4.json",
+               # ADR-D02's word commit (finding D02-01; ADR-D01.12, revision 6). It is a delta of its own because the
+               # jumbling delta is pinned by the closure's P7 manifest.
+               "command-rows-d02.json")
 ROW_FIELDS = {"id", "label", "kind", "inventory", "gates", "lane", "preview", "undo", "contexts",
               "repeat", "job", "key_0_4", "disposition", "note", "source", "arguments"}
 UNDO_ROWS = {"session.undo", "session.redo"}
@@ -54,6 +57,9 @@ DELTA_REQUIRED_ARGUMENTS = {
     "jumble.on": {"revision", "token"},
     "jumble.off": {"revision", "token"},
     "jumble.twist.menu": {"cap", "letter", "revision", "token"},
+    # ADR-D02's word commit: every letter with its cap, the preview's revision, the expected final pose digest and the
+    # protected orbits the preview was judged under (command-rows-d02.json).
+    "jumble.word.commit": {"letters", "revision", "post", "orbits", "token"},
     "jumble.twist.append": {"cap", "letter", "draft", "phase"},
     "jumble.survey": {"snapshot", "max_chunk"},
     "jumble.observe": {"snapshot", "fields", "scope", "max_chunk"},
