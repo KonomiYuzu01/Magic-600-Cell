@@ -6,11 +6,13 @@ personal data.
 """
 from __future__ import annotations
 
+import importlib.machinery
 import importlib.util
 import json
 import os
 import re
 import shutil
+import site
 import struct
 import subprocess
 import sys
@@ -63,6 +65,15 @@ def open_findings() -> list[str]:
     return out
 
 
+def python_module_present(module: str) -> bool:
+    """The hook runs under `python -I`, which hides the user site where `pip --user` puts tools
+    such as uv, so look there as well. Nothing is imported or run."""
+    if importlib.util.find_spec(module) is not None:
+        return True
+    user_site = site.getusersitepackages()
+    return isinstance(user_site, str) and importlib.machinery.PathFinder.find_spec(module, [user_site]) is not None
+
+
 def missing_tools() -> str:
     """Presence of planning tools from the lockfile data only; repository code is never imported or run."""
     try:
@@ -77,7 +88,7 @@ def missing_tools() -> str:
                 continue
             name = probe[0]
             if name == "{python}":
-                found = len(probe) < 3 or probe[1] != "-m" or importlib.util.find_spec(probe[2]) is not None
+                found = len(probe) < 3 or probe[1] != "-m" or python_module_present(probe[2])
             elif name.startswith(("{venv}/", "{prefix}/")):
                 base = (ROOT / e["venv"] / bindir if name.startswith("{venv}/") else ROOT / e["prefix"]) / name.split("/", 1)[1]
                 found = any(base.with_name(base.name + s).is_file() for s in suffixes)
