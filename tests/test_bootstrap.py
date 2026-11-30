@@ -2715,11 +2715,29 @@ class ApprovalTests(unittest.TestCase):
             with self.subTest(cmd=cmd):
                 self.assertEqual(install_guard.decide(cmd, str(ROOT))["hookSpecificOutput"]["permissionDecision"], "ask")
         for cmd in ("python tools/toolchain/bootstrap.py approve",
+                    "python tools/toolchain/bootstrap.py check",
                     "python tools/toolchain/bootstrap.py check --profile planning",
                     "grep -n install tools/toolchain/bootstrap.py",
                     "ls"):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(install_guard.decide(cmd, str(ROOT)))
+
+    # Forms that run the installer's install command without being the exact approved form (finding 1 of the
+    # 30 November 2026 Gemini read): a module run, another letter case, escaping, quoting and a variable.
+    OTHER_INSTALL_FORMS = ("python -m tools.toolchain.bootstrap install marimo",
+                           "python tools/toolchain/Bootstrap.py install marimo",
+                           "python tools/toolchain/bootstrap.py \\install marimo",
+                           "python tools/toolchain/bootstrap.py $'install' marimo",
+                           'python tools/toolchain/bootstrap.py ""install marimo',
+                           'python tools/toolchain/boot"strap.py" install marimo',
+                           'B=tools/toolchain/bootstrap.py; python "$B" install marimo')
+
+    def test_guard_asks_for_every_other_form_of_an_install(self):
+        # Asked even when the revision is approved: only the exact command from the project root is allowed.
+        bootstrap.APPROVAL_PATH.write_text(json.dumps({"digest": bootstrap.approval_digest()}), encoding="utf-8")
+        for cmd in self.OTHER_INSTALL_FORMS:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(install_guard.decide(cmd, str(ROOT))["hookSpecificOutput"]["permissionDecision"], "ask")
 
     def test_linked_approval_inputs_are_never_approved(self):
         with tempfile.TemporaryDirectory() as td:
@@ -2827,13 +2845,39 @@ class HookEncodingTests(unittest.TestCase):
             self.assertIsNone(self.guard(self.bash_call("echo 你好", td)))
 
     def test_guard_fails_closed_on_input_it_cannot_read(self):
+        # json.loads raises RecursionError on b"[" * 100000 (CPython 3.14.7 and 3.15.1 on Windows, 30 November 2026);
+        # on those versions b"[" * 2000 is a plain decode error, on others it may hit the recursion limit.
         for stdin in (b'{"tool_name": "Bash", "tool_input": {"command": "echo \xff"}}',  # not UTF-8
                       "安装".encode("gbk"), b"{not json", b"[]", b"", b'{"tool_input": {"command": "ls"}}',
-                      b'{"tool_name": "Bash", "tool_input": "python tools/toolchain/bootstrap.py install x"}'):
-            with self.subTest(stdin=stdin):
+                      b'{"tool_name": "Bash", "tool_input": "python tools/toolchain/bootstrap.py install x"}',
+                      b"[" * 2000, b"[" * 100000):
+            with self.subTest(stdin=stdin[:40]):
                 self.assertEqual(self.guard(stdin), "ask")
         other_tool = {"tool_name": "Read", "tool_input": {"file_path": "说明.md"}}
         self.assertIsNone(self.guard(json.dumps(other_tool, ensure_ascii=False).encode("utf-8")))
+
+    def test_guard_asks_for_other_install_forms_in_a_real_process(self):
+        with tempfile.TemporaryDirectory() as td:
+            for command in ApprovalTests.OTHER_INSTALL_FORMS:
+                with self.subTest(command=command):
+                    self.assertEqual(self.guard(self.bash_call(command, td)), "ask")
+            for command in ("python tools/toolchain/bootstrap.py check", "grep -n install tools/toolchain/bootstrap.py"):
+                with self.subTest(command=command):
+                    self.assertIsNone(self.guard(self.bash_call(command, td)))
+
+    def test_guard_asks_when_deciding_fails(self):
+        # Any exception while deciding, not only unreadable input, gives "ask" rather than a crash (a hook that
+        # exits 1 is a non-blocking error, so the command would run under the normal permission rules).
+        event = self.bash_call("python tools/toolchain/bootstrap.py install marimo", str(ROOT))
+        for error in (RecursionError("deep"), RuntimeError("broken"), KeyError("digest"), AttributeError("x")):
+            with self.subTest(error=type(error).__name__):
+                out = io.BytesIO()
+                stdin = SimpleNamespace(buffer=io.BytesIO(event))
+                stdout = SimpleNamespace(buffer=out, flush=lambda: None)
+                with mock.patch.object(install_guard, "decide", side_effect=error), \
+                        mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "stdout", stdout):
+                    self.assertEqual(install_guard.main(), 0)
+                self.assertEqual(json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"], "ask")
 
     def test_session_start_survives_a_non_ascii_branch_and_path(self):
         with tempfile.TemporaryDirectory(prefix="项目-") as td:

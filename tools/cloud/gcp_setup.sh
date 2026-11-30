@@ -17,12 +17,20 @@
 # (compute.instances.setIamPolicy): https://docs.cloud.google.com/compute/docs/access/create-enable-service-accounts-for-instances
 # and https://docs.cloud.google.com/compute/docs/access/granting-access-to-resources.
 # Override: LOCATION (default europe-west2, the region of gcp_run.sh's default zone europe-west2-c).
+# It takes no arguments: the project is gcloud's active one. An argument (--dry, --help, a project id) and a
+# LOCATION that is not shaped like a bucket location are refused before any gcloud call.
 # The gcloud pages cited below were checked on 30 November 2026; cloud.google.com/... now redirects to
 # docs.cloud.google.com/....
 set -euo pipefail
 
-LOCATION="${LOCATION:-europe-west2}"
 refuse() { echo "refused: $*" >&2; exit 2; }
+(( $# == 0 )) || refuse "usage: bash gcp_setup.sh (no arguments; LOCATION=<location> overrides europe-west2)"
+LOCATION="${LOCATION:-europe-west2}"
+# A region such as europe-west2, or a multi-region or predefined dual-region such as EU or EUR4
+# (https://docs.cloud.google.com/storage/docs/locations). Only the shape is checked here; Cloud Storage itself
+# refuses a well-shaped location that does not exist, at the bucket step.
+[[ "$LOCATION" =~ ^[A-Za-z]+(-[A-Za-z]+[0-9]+|[0-9]?)$ ]] \
+  || refuse "LOCATION '$LOCATION' is not shaped like a bucket location such as europe-west2, EU or EUR4"
 
 # https://docs.cloud.google.com/sdk/gcloud/reference/config/get
 if ! PROJECT="$(gcloud config get project 2>/dev/null)"; then

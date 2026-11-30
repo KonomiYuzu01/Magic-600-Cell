@@ -116,6 +116,13 @@ class GeminiCallTests(unittest.TestCase):
             return []
         return [json.loads(line) for line in self.ledger.read_text(encoding="utf-8").splitlines()]
 
+    @staticmethod
+    def reservations() -> list[dict]:
+        path = gemini_call.reservations_path()
+        if not path.exists():
+            return []
+        return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+
     def refused(self, code: int, *call_args, **call_kwargs) -> gemini_call.GeminiError:
         with self.assertRaises(gemini_call.GeminiError) as caught:
             gemini_call.call(*call_args, **call_kwargs)
@@ -423,6 +430,199 @@ class GeminiCallTests(unittest.TestCase):
         (odd / ".git").write_text(f"gitdir: {(main / '.git').as_posix()}\n", encoding="utf-8")
         self.assertEqual(gemini_call.main_checkout(odd), odd)
         self.assertEqual(gemini_call.LEDGER.parents[3], gemini_call.main_checkout(gemini_call.ROOT))
+        # The reservations and the lock sit next to the ledger, so every worktree shares them too.
+        self.assertEqual([p.name for p in (gemini_call.reservations_path(), gemini_call.lock_path())],
+                         ["gemini-spend.reservations.jsonl", "gemini-spend.lock"])
+        for sibling in (gemini_call.reservations_path(), gemini_call.lock_path()):
+            self.assertEqual(sibling.parent, gemini_call.LEDGER.parent)
+
+    # Reservations (finding 5 of the 30 November 2026 Gemini read: concurrent calls could overrun a pool together).
+
+    def test_an_open_reservation_counts_against_the_pool_and_its_release_returns_it(self):
+        # Another call, in another worktree or session, holds GBP 24.9 of the review pool's 25.
+        held = {"time": "2026-11-30T11:59:00+00:00", "task": "debug", "model": "gemini-4-carbon", "id": "other",
+                "pid": 1, "event": "reserve", "pool": "review", "gbp": 24.9}
+        path = gemini_call.reservations_path()
+        path.parent.mkdir(parents=True)
+        path.write_text(json.dumps(held) + "\n", encoding="utf-8")
+        self.assertAlmostEqual(gemini_call.pool_spent("review"), 24.9)
+        self.assertEqual(gemini_call.pool_spent("solver"), 0)
+        self.assertAlmostEqual(gemini_call.call("code-read", prompt="hi", dry_run=True)["pool_left_gbp"], 25 - 24.9)
+        code, _, err = self.cli()
+        self.assertEqual(code, gemini_call.EXIT_POOL, err)
+        self.assertEqual(self.api.methods(), ["countTokens"])
+        self.assertEqual(self.reservations(), [held])  # the refused call reserved nothing
+        self.assertEqual(self.cli(task="solver-assist")[0], 0)  # another pool is not touched
+        with path.open("a", encoding="utf-8", newline="\n") as f:
+            f.write(json.dumps({**held, "event": "release", "gbp": -24.9}) + "\n")
+        self.assertAlmostEqual(gemini_call.pool_spent("review"), 0)
+        self.assertEqual(self.cli()[0], 0)
+
+    def test_a_call_holds_its_worst_case_while_it_generates_then_releases_it(self):
+        seen = []
+
+        class Spy(FakeAPI):
+            def __call__(spy, request, timeout=None):
+                if spy.method(request) == "generateContent":
+                    seen.append(gemini_call.pool_spent("review"))
+                return super().__call__(request, timeout)
+
+        self.api = Spy()
+        result = gemini_call.call("code-read", prompt="hi")
+        self.assertEqual(len(seen), 1)
+        self.assertAlmostEqual(seen[0], result["worst_case_gbp"])  # reserved before the billed request went out
+        reserve, release = self.reservations()
+        self.assertEqual((reserve["event"], release["event"]), ("reserve", "release"))
+        self.assertEqual(release["id"], reserve["id"])
+        self.assertEqual((reserve["pool"], reserve["task"], reserve["model"]), ("review", "code-read", "gemini-4-carbon"))
+        self.assertAlmostEqual(reserve["gbp"], result["worst_case_gbp"])
+        self.assertEqual(release["gbp"], -reserve["gbp"])
+        self.assertAlmostEqual(gemini_call.pool_spent("review"), result["gbp"])
+        # The ledger's lines keep their format.
+        entry, = self.entries()
+        self.assertEqual(set(entry), {"time", "task", "model", "pool", "thinking_level", "files", "price_day",
+                                      "usd_per_1m", "counted_input_tokens", "max_output_tokens",
+                                      "thinking_allowance_tokens", "worst_case_gbp", "hop", "outcome", "tokens",
+                                      "service_tier", "usd", "gbp"})
+
+    def test_a_refused_call_leaves_no_reservation(self):
+        self.refused(gemini_call.EXIT_CAP, "code-read", prompt="hi", hard_cap_gbp=0.01)
+        self.api = FakeAPI(count=None)  # countTokens without totalTokens
+        self.refused(gemini_call.EXIT_API, "code-read", prompt="hi")
+        del os.environ[gemini_call.KEY_ENV]
+        self.refused(gemini_call.EXIT_NO_KEY, "code-read", prompt="hi")
+        self.ledger.parent.mkdir(parents=True, exist_ok=True)
+        self.ledger.write_text(json.dumps({"pool": "review", "gbp": 24.9}) + "\n", encoding="utf-8")
+        os.environ[gemini_call.KEY_ENV] = KEY
+        self.api = FakeAPI()
+        self.refused(gemini_call.EXIT_POOL, "code-read", prompt="hi")
+        self.assertEqual(self.reservations(), [])
+
+    def test_a_failed_request_releases_its_reservation(self):
+        refused = urllib.error.HTTPError("https://x", 500, "Server Error", {}, io.BytesIO(b"{}"))
+        self.addCleanup(refused.close)
+        for error in (refused,  # an error answer, not billed
+                      TimeoutError("timed out")):  # maybe billed: the ledger takes its worst case
+            with self.subTest(error=type(error).__name__):
+                self.api = FakeAPI(error=error)
+                self.refused(gemini_call.EXIT_API, "code-read", prompt="hi")
+                reserve, release = self.reservations()[-2:]
+                self.assertEqual((reserve["event"], release["event"], release["id"]), ("reserve", "release", reserve["id"]))
+                self.assertEqual(release["gbp"], -reserve["gbp"])
+        self.assertEqual(len(self.reservations()), 4)
+        entry, = self.entries()
+        self.assertEqual(entry["outcome"], "no readable answer; worst case recorded")
+        self.assertAlmostEqual(gemini_call.pool_spent("review"), entry["gbp"])
+
+    def test_a_call_that_ends_with_a_cost_unrecorded_keeps_its_reservation(self):
+        class Interrupted(BaseException):
+            pass
+
+        unwritable = gemini_call.GeminiError(gemini_call.EXIT_CONFIG, "cannot write gemini-spend.jsonl")
+        for case in ("interrupted", "ledger"):
+            with self.subTest(case=case):
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
+                    if case == "interrupted":  # stopped while the billed request was out
+                        self.api = FakeAPI(error=Interrupted())
+                        with self.assertRaises(Interrupted):
+                            gemini_call.call("code-read", prompt="hi")
+                    else:
+                        self.api = FakeAPI()
+                        with mock.patch.object(gemini_call, "write_ledger", side_effect=unwritable):
+                            self.refused(gemini_call.EXIT_CONFIG, "code-read", prompt="hi")
+                reserve = self.reservations()[-1]
+                self.assertEqual(reserve["event"], "reserve")
+                self.assertIn(f"reservation {reserve['id']} stays open", err.getvalue())
+        self.assertEqual(self.entries(), [])
+        self.assertAlmostEqual(gemini_call.pool_spent("review"), sum(r["gbp"] for r in self.reservations()))
+
+    def test_a_held_lock_refuses_the_call_before_anything_is_generated(self):
+        with mock.patch.object(gemini_call, "LOCK_WAIT", 0.3):
+            with gemini_call.ledger_lock():  # another handle: this process waits for it like any other
+                code, _, err = self.cli()
+            self.assertEqual(code, gemini_call.EXIT_CONFIG)
+            self.assertIn("gemini-spend.lock stayed locked for 0.3 s; nothing was sent", err)
+            self.assertEqual(self.api.requests, [])
+            # Taken between countTokens and the reservation: refused before anything billed.
+            stack = contextlib.ExitStack()
+
+            class LockAfterCount(FakeAPI):
+                def __call__(spy, request, timeout=None):
+                    answer = super().__call__(request, timeout)
+                    if spy.method(request) == "countTokens":
+                        stack.enter_context(gemini_call.ledger_lock())
+                    return answer
+
+            self.api = LockAfterCount()
+            with stack:
+                code, _, err = self.cli()
+            self.assertEqual(code, gemini_call.EXIT_CONFIG)
+            self.assertIn("nothing was generated", err)
+            self.assertEqual(self.api.methods(), ["countTokens"])
+        self.assertEqual((self.reservations(), self.entries()), ([], []))
+        self.api = FakeAPI()
+        self.assertEqual(self.cli()[0], 0)
+
+    def test_a_dead_holder_releases_the_lock(self):
+        hold = ("import sys, time\nfrom pathlib import Path\nsys.path.insert(0, sys.argv[1])\nimport gemini_call\n"
+                "gemini_call.LEDGER = Path(sys.argv[2])\nwith gemini_call.ledger_lock():\n"
+                "    print('locked', flush=True)\n    time.sleep(120)\n")
+        holder = subprocess.Popen([sys.executable, "-I", "-c", hold, str(ROOT / "tools" / "agents"), str(self.ledger)],
+                                  stdout=subprocess.PIPE)
+        try:
+            self.assertEqual(holder.stdout.readline().strip(), b"locked")
+            with mock.patch.object(gemini_call, "LOCK_WAIT", 0.3):
+                self.assertEqual(self.cli()[0], gemini_call.EXIT_CONFIG)
+        finally:
+            holder.kill()
+            holder.wait(timeout=60)
+            holder.stdout.close()
+        self.assertEqual(self.cli()[0], 0)  # the OS dropped the dead process's lock
+        self.assertEqual([r["event"] for r in self.reservations()], ["reserve", "release"])
+
+    # --out, the error text and stdout (findings 4 and 6).
+
+    def test_out_is_checked_before_anything_is_sent(self):
+        for out in (self.repo, self.repo / "notes.md" / "answer.md"):  # a directory; a file where a folder must be
+            for dry in ((), ("--dry-run",)):
+                with self.subTest(out=out.name, dry=dry):
+                    code, _, err = self.cli("--out", str(out), *dry)
+                    self.assertEqual(code, gemini_call.EXIT_USAGE, err)
+                    self.assertIn("nothing was sent", err)
+        self.assertEqual(self.api.requests, [])
+        self.assertEqual((self.entries(), self.reservations()), ([], []))
+        # A dry run creates no folder; a call creates it before it sends anything, and the answer lands in it.
+        self.assertEqual(self.cli("--out", str(self.repo / "dry" / "answer.md"), "--dry-run")[0], 0)
+        self.assertFalse((self.repo / "dry").exists())
+        out = self.repo / "new" / "deeper" / "answer.md"
+        self.assertEqual(self.cli("--out", str(out))[0], 0)
+        self.assertEqual(out.read_text(encoding="utf-8"), "the answer")
+
+    def test_the_key_is_scrubbed_before_the_error_text_is_cut(self):
+        # The key starts ten characters before the 2000-character cut, which would otherwise keep "test-key-9".
+        body = ("x" * 1990 + KEY + "y" * 100).encode("utf-8")
+        error = urllib.error.HTTPError("https://x", 400, "Bad Request", {}, io.BytesIO(body))
+        self.addCleanup(error.close)
+        self.api = FakeAPI(error=error)
+        code, out, err = self.cli()
+        self.assertEqual(code, gemini_call.EXIT_API)
+        self.assertNotIn(KEY[:6], out + err)
+        self.assertIn("x[redacted]", err)
+        self.assertNotIn("y", err.split("[redacted]", 1)[1])  # still cut at 2000 characters
+
+    def test_the_answer_reaches_stdout_as_utf8_bytes(self):
+        answer = "→ ≤ — φ 中文"  # cp1252, the code page a redirected stdout gets under python -I, has none of these
+        self.api.answer = {"candidates": [{"content": {"parts": [{"text": answer}]}, "finishReason": "STOP"}],
+                           "usageMetadata": USAGE}
+        raw = io.BytesIO()
+        stdout = io.TextIOWrapper(raw, encoding="cp1252")
+        with mock.patch.object(sys, "stdout", stdout), contextlib.redirect_stderr(io.StringIO()):
+            code = gemini_call.main(["--task", "code-read", "--prompt-file", "prompt.md"])
+            stdout.flush()
+            written = raw.getvalue()
+        self.assertEqual(code, 0)
+        self.assertEqual(written, (answer + "\n").encode("utf-8"))
 
 
 if __name__ == "__main__":

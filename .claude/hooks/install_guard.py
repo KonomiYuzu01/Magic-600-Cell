@@ -3,15 +3,18 @@
 An exact `python tools/toolchain/bootstrap.py install <id>`, `install --profile <p>`
 or `install-skill <id>` command, run from the project root, is allowed without a
 prompt when the digest of the installer and its lockfiles matches the owner's
-approval record. Otherwise it falls back to asking the owner. A command that runs
-the installer's `install` or `install-skill` in any other form (other arguments,
-another interpreter, inside a compound command) is asked as well. Every other
-command gets no decision from this hook.
+approval record. Otherwise it falls back to asking the owner. Every other command
+that may run the installer's `install` or `install-skill` is asked as well: any
+command whose text, lowercased and without `$'`, quote characters and backslashes,
+holds `bootstrap` followed later by `install` (other arguments, another
+interpreter or `python -m`, another letter case, quoting or escaping, a variable
+holding the path, a compound command). Every other command gets no decision from
+this hook. A text check cannot follow every shell expansion; it errs towards asking.
 
-The hook fails closed: a call whose input it cannot decode or parse is asked. It
-runs under `python -I`, which ignores PYTHONUTF8 and PYTHONIOENCODING, so it reads
-stdin as bytes and decodes UTF-8, and writes UTF-8 bytes, whatever the console
-code page.
+The hook fails closed: a call whose input it cannot decode or parse, or on which
+deciding fails in any way (RecursionError included), is asked. It runs under
+`python -I`, which ignores PYTHONUTF8 and PYTHONIOENCODING, so it reads stdin as
+bytes and decodes UTF-8, and writes UTF-8 bytes, whatever the console code page.
 
 The hook never imports or runs repository code: the digest is computed here, so
 an unapproved installer cannot execute before approval is checked. The digest
@@ -32,13 +35,15 @@ INSTALL_RE = re.compile(
     r"^python3? tools/toolchain/bootstrap\.py "
     r"(?:install (?:--profile )?[a-z0-9][a-z0-9-]{0,63}|install-skill [a-z0-9][a-z0-9-]{0,63})$"
 )
-# A run of the installer's install commands in any form, for example after `echo x;` or with extra arguments.
-INSTALLER_RUN_RE = re.compile(r"bootstrap\.py[\"']?\s+[\"']?install(?:-skill)?(?![\w-])")
+# Dropped before looking for `bootstrap ... install`: first every `$'` (ANSI-C quoting), then quote characters (the
+# backquote too, whose empty command substitution splits a word as quotes do) and backslashes.
+UNQUOTED = str.maketrans("", "", "'\"`\\")
 RULE = ("Installs run without a prompt only as an exact install command from the project root and only for the "
         "owner-approved installer revision; the owner can review and run "
         "`python tools/toolchain/bootstrap.py approve` in a terminal.")
-UNREADABLE = ("The install guard could not read this Bash call (its hook input is not a UTF-8 JSON object with a "
-              "command), so it asks instead of letting the command run unchecked.")
+UNREADABLE = ("The install guard could not read or decide on this Bash call (its hook input must be a UTF-8 JSON "
+              "object naming its tool, and a Bash call needs a command), so it asks instead of letting the command "
+              "run unchecked.")
 
 
 def _sha256(path: Path) -> str:
@@ -103,13 +108,20 @@ def _decision(decision: str, reason: str) -> dict:
                                    "permissionDecisionReason": reason}}
 
 
+def may_run_installer(command: str) -> bool:
+    """True when the command's text, lowercased and without `$'`, quote characters and backslashes, holds `bootstrap`
+    followed later by `install`: `boot"strap.py" \\install`, `bootstrap.py $'install'`, `Bootstrap.py install`,
+    `python -m tools.toolchain.bootstrap install` and `B=...bootstrap.py; python "$B" install` all run the installer."""
+    text = command.lower().replace("$'", "").translate(UNQUOTED)
+    start = text.find("bootstrap")
+    return start >= 0 and text.find("install", start + len("bootstrap")) >= 0
+
+
 def decide(command: str, cwd: str | None = None) -> dict | None:
     command = command.strip()
-    if "bootstrap.py" not in command:
-        return None
     if not INSTALL_RE.match(command):
-        if INSTALLER_RUN_RE.search(command):
-            return _decision("ask", "This command runs the installer but is not an exact install command. " + RULE)
+        if may_run_installer(command):
+            return _decision("ask", "This command may run the installer but is not an exact install command. " + RULE)
         return None  # not an install: normal permission rules apply
     try:
         same_root = cwd is not None and Path(cwd).resolve() == ROOT.resolve()
@@ -147,7 +159,7 @@ def main() -> int:
     try:
         call = read_command()
         result = decide(*call) if call else None
-    except (OSError, ValueError, TypeError):  # unreadable or malformed input: fail closed
+    except Exception:  # unreadable or malformed input, or any failure while deciding (RecursionError too): fail closed
         result = _decision("ask", UNREADABLE)
     if result:
         emit(result)

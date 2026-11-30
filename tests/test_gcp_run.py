@@ -285,6 +285,31 @@ class GcpSetupTests(StubbedGcloud):
                 self.assertIn(words, err)
         self.assertFalse([c for c in self.calls() if c[:1] in (["iam"], ["storage"])])
 
+    def test_setup_refuses_any_argument_before_calling_gcloud(self):
+        # It takes none: --dry, --help or a project id would otherwise be ignored while it created the account,
+        # the bucket and the grant in gcloud's active project.
+        for args in (("--dry",), ("--help",), ("other-project-id",), ("",), ("-h", "x")):
+            with self.subTest(args=args):
+                code, out, err = self.run_script(*args, script=SETUP, STUB_NO_ACCOUNT="1", STUB_NO_BUCKET="1")
+                self.assertEqual(code, 2, out + err)
+                self.assertIn("refused: usage: bash gcp_setup.sh", err)
+        self.assertEqual(self.calls(), [])
+
+    def test_setup_refuses_a_bad_location_before_creating_anything(self):
+        for location in ("europe west2", "europe-west2 ", "eu/rope", "--project=other", "europe-west2;x", "-",
+                         "us-central", "europe_west2"):
+            with self.subTest(location=location):
+                code, out, err = self.run_script(script=SETUP, STUB_NO_ACCOUNT="1", STUB_NO_BUCKET="1", LOCATION=location)
+                self.assertEqual(code, 2, out + err)
+                self.assertIn(f"LOCATION '{location}' is not shaped like a bucket location", err)
+        self.assertEqual(self.calls(), [])  # refused before any gcloud call, so nothing was created
+        for location in ("EU", "eur4", "us-central1", "northamerica-northeast1", "europe-west10"):
+            with self.subTest(location=location):
+                (self.dir / "calls.txt").unlink(missing_ok=True)
+                code, _, err = self.run_script(script=SETUP, STUB_NO_ACCOUNT="1", STUB_NO_BUCKET="1", LOCATION=location)
+                self.assertEqual(code, 0, err)
+                self.assertIn(f"--location={location}", self.call("storage", "buckets", "create"))
+
     def test_first_run_creates_the_account_and_bucket_and_one_grant(self):
         code, out, err = self.run_script(script=SETUP, STUB_NO_ACCOUNT="1", STUB_NO_BUCKET="1")
         self.assertEqual(code, 0, err)
