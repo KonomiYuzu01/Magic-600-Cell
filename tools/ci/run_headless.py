@@ -123,6 +123,7 @@ CHECKS: list[list[str]] = [
     ["tests/test_codex_review.py"],
     ["tests/test_codex_implement.py"],
     ["tests/test_gemini_call.py"],
+    ["tests/test_gcp_run.py"],
     ["tests/test_stop_gate.py"],
     ["tests/test_bootstrap.py"],
     ["tests/test_wiki_lint.py"],

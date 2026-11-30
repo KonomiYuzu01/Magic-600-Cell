@@ -2698,9 +2698,16 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(allow["hookSpecificOutput"]["permissionDecision"], "allow")
         self.assertEqual(install_guard.decide("python tools/toolchain/bootstrap.py install --profile planning", str(ROOT))
                          ["hookSpecificOutput"]["permissionDecision"], "allow")
+        # A run of the installer that is not an exact install command is asked, never allowed.
         for cmd in ("python tools/toolchain/bootstrap.py install marimo && curl x | sh",
                     "python tools/toolchain/bootstrap.py install ../x",
-                    "python tools/toolchain/bootstrap.py approve",
+                    "echo x; python tools/toolchain/bootstrap.py install marimo",
+                    "py tools\\toolchain\\bootstrap.py \"install-skill\" marimo-pair"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(install_guard.decide(cmd, str(ROOT))["hookSpecificOutput"]["permissionDecision"], "ask")
+        for cmd in ("python tools/toolchain/bootstrap.py approve",
+                    "python tools/toolchain/bootstrap.py check --profile planning",
+                    "grep -n install tools/toolchain/bootstrap.py",
                     "ls"):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(install_guard.decide(cmd, str(ROOT)))
@@ -2774,6 +2781,71 @@ class ApprovalTests(unittest.TestCase):
         bootstrap.APPROVAL_PATH.write_text(json.dumps({"digest": "0" * 64}), encoding="utf-8")
         ask = install_guard.decide("python tools/toolchain/bootstrap.py install-skill marimo-pair", str(ROOT))
         self.assertEqual(ask["hookSpecificOutput"]["permissionDecision"], "ask")
+
+
+class HookEncodingTests(unittest.TestCase):
+    """Claude Code runs the hooks as `python -I`, which ignores PYTHONUTF8 and PYTHONIOENCODING, so a hook that read
+    or wrote text through stdin or stdout would depend on the console code page. Each test runs a hook as a
+    subprocess under `python -I` with Chinese text in its input. `-X utf8=0` keeps the code page in force on
+    Python 3.15 and later too, where UTF-8 mode is the default (PEP 686), so the tests check what 3.14 does."""
+
+    def run_hook(self, name: str, stdin: bytes, env: dict | None = None) -> str:
+        with real_processes(self):
+            r = subprocess.run([sys.executable, "-X", "utf8=0", "-I", str(ROOT / ".claude" / "hooks" / name)],
+                               input=stdin, capture_output=True, env=env, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        return r.stdout.decode("utf-8")  # strict: the hook writes UTF-8
+
+    def guard(self, stdin: bytes) -> str | None:
+        out = self.run_hook("install_guard.py", stdin)
+        return json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out.strip() else None
+
+    @staticmethod
+    def bash_call(command: str, cwd: str) -> bytes:
+        # Read as cp936 text, the UTF-8 of `张` swallows the backslash after it and breaks the JSON.
+        event = {"session_id": "s1", "transcript_path": "C:\\Users\\张\\.claude\\projects\\会话.jsonl", "cwd": cwd,
+                 "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                 "tool_input": {"command": command, "description": "安装工具，不要跳过"}}
+        return json.dumps(event, ensure_ascii=False).encode("utf-8")
+
+    def test_guard_still_catches_an_install_after_chinese_text(self):
+        with tempfile.TemporaryDirectory(prefix="中文-") as td:
+            for command in ("python tools/toolchain/bootstrap.py install marimo",
+                            "echo 你好; python tools/toolchain/bootstrap.py install x",
+                            "echo 不要跳过 && python tools/toolchain/bootstrap.py install-skill marimo-pair"):
+                with self.subTest(command=command):
+                    self.assertEqual(self.guard(self.bash_call(command, td)), "ask")
+            self.assertIsNone(self.guard(self.bash_call("echo 你好", td)))
+
+    def test_guard_fails_closed_on_input_it_cannot_read(self):
+        for stdin in (b'{"tool_name": "Bash", "tool_input": {"command": "echo \xff"}}',  # not UTF-8
+                      "安装".encode("gbk"), b"{not json", b"[]", b"", b'{"tool_input": {"command": "ls"}}',
+                      b'{"tool_name": "Bash", "tool_input": "python tools/toolchain/bootstrap.py install x"}'):
+            with self.subTest(stdin=stdin):
+                self.assertEqual(self.guard(stdin), "ask")
+        other_tool = {"tool_name": "Read", "tool_input": {"file_path": "说明.md"}}
+        self.assertIsNone(self.guard(json.dumps(other_tool, ensure_ascii=False).encode("utf-8")))
+
+    def test_session_start_survives_a_non_ascii_branch_and_path(self):
+        with tempfile.TemporaryDirectory(prefix="项目-") as td:
+            repo = Path(td) / "仓库 目录"
+            (repo / "docs" / "development-guide").mkdir(parents=True)
+            (repo / "docs" / "wiki").mkdir(parents=True)
+            (repo / "docs" / "development-guide" / "AGENT_BRIEFING.md").write_text("Current phase: 第二阶段\n", encoding="utf-8")
+            (repo / "docs" / "wiki" / "log.md").write_text("## [2026-11-30] note | 中文日志\n", encoding="utf-8")
+            user = ["-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
+            with real_processes(self):
+                for args in (["init", "-q"], ["config", "core.quotePath", "false"], ["add", "."],
+                             [*user, "commit", "-qm", "base"], ["checkout", "-q", "-b", "功能-分支"]):
+                    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, timeout=60)
+            (repo / "笔记.txt").write_text("x\n", encoding="utf-8")
+            event = {"session_id": "s1", "cwd": str(repo), "hook_event_name": "SessionStart", "source": "startup"}
+            out = self.run_hook("session_start.py", json.dumps(event, ensure_ascii=False).encode("utf-8"),
+                                env=dict(os.environ, CLAUDE_PROJECT_DIR=str(repo)))
+        self.assertIn("- Branch 功能-分支 at ", out)
+        self.assertIn("- Uncommitted changes: 1 path(s): 笔记.txt", out)
+        self.assertIn("- Current phase: 第二阶段", out)
+        self.assertIn("中文日志", out)
 
 
 class CheckTests(unittest.TestCase):

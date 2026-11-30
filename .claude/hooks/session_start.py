@@ -3,6 +3,10 @@
 It reads only repository files, Git metadata and whether Codex credentials
 exist. It never calls models, installs tools, uses the network or reads
 personal data.
+
+It runs under `python -I`, which ignores PYTHONUTF8 and PYTHONIOENCODING, so it
+reads stdin and Git's output as bytes and writes UTF-8 bytes: a non-ASCII branch
+name, path or document line cannot depend on the console code page.
 """
 from __future__ import annotations
 
@@ -22,10 +26,12 @@ ROOT = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path(__file__).resolve().par
 
 
 def git(*args: str) -> str:
+    """Git's output decoded as UTF-8 (branch names and paths can be non-ASCII), or "" on failure."""
     try:
-        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, timeout=3).stdout.rstrip("\n")
+        out = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, timeout=3).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
+    return out.decode("utf-8", "replace").rstrip("\n")
 
 
 def current_phase() -> str:
@@ -34,13 +40,15 @@ def current_phase() -> str:
         m = re.search(r"^Current phase:\s*(.+)$", briefing.read_text(encoding="utf-8"), re.M)
     except OSError:
         return "unknown (briefing missing)"
+    except ValueError:  # not UTF-8
+        return "unknown (briefing unreadable)"
     return m.group(1).strip() if m else "unknown"
 
 
 def wiki_log_tail(n: int = 5) -> list[str]:
     try:
         lines = (ROOT / "docs" / "wiki" / "log.md").read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except (OSError, ValueError):
         return []
     return [l for l in lines if l.startswith("## [")][-n:]
 
@@ -132,10 +140,16 @@ def codex_login() -> str:
         return "unknown"
 
 
+def emit(text: str) -> None:
+    """The summary as UTF-8 bytes, whatever the console code page."""
+    sys.stdout.buffer.write((text + "\n").encode("utf-8", "replace"))
+    sys.stdout.flush()
+
+
 def main() -> int:
     try:
-        sys.stdin.read()
-    except OSError:
+        sys.stdin.buffer.read()  # drained as bytes and not used: decoding could fail on a non-ASCII path
+    except (OSError, ValueError, AttributeError):
         pass
     lines = ["Magic 600 Cell session summary (local, bounded):"]
     if struct.calcsize("P") * 8 != 64:
@@ -153,7 +167,7 @@ def main() -> int:
         lines.append("- Recent wiki log:")
         lines += [f"  {l[3:]}" for l in tail]
     lines.append("Read docs/wiki/index.md before substantive work.")
-    print("\n".join(lines))
+    emit("\n".join(lines))
     return 0
 
 

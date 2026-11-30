@@ -3,8 +3,15 @@
 An exact `python tools/toolchain/bootstrap.py install <id>`, `install --profile <p>`
 or `install-skill <id>` command, run from the project root, is allowed without a
 prompt when the digest of the installer and its lockfiles matches the owner's
-approval record. Otherwise it falls back to asking the owner. Every other command
-gets no decision from this hook.
+approval record. Otherwise it falls back to asking the owner. A command that runs
+the installer's `install` or `install-skill` in any other form (other arguments,
+another interpreter, inside a compound command) is asked as well. Every other
+command gets no decision from this hook.
+
+The hook fails closed: a call whose input it cannot decode or parse is asked. It
+runs under `python -I`, which ignores PYTHONUTF8 and PYTHONIOENCODING, so it reads
+stdin as bytes and decodes UTF-8, and writes UTF-8 bytes, whatever the console
+code page.
 
 The hook never imports or runs repository code: the digest is computed here, so
 an unapproved installer cannot execute before approval is checked. The digest
@@ -25,6 +32,13 @@ INSTALL_RE = re.compile(
     r"^python3? tools/toolchain/bootstrap\.py "
     r"(?:install (?:--profile )?[a-z0-9][a-z0-9-]{0,63}|install-skill [a-z0-9][a-z0-9-]{0,63})$"
 )
+# A run of the installer's install commands in any form, for example after `echo x;` or with extra arguments.
+INSTALLER_RUN_RE = re.compile(r"bootstrap\.py[\"']?\s+[\"']?install(?:-skill)?(?![\w-])")
+RULE = ("Installs run without a prompt only as an exact install command from the project root and only for the "
+        "owner-approved installer revision; the owner can review and run "
+        "`python tools/toolchain/bootstrap.py approve` in a terminal.")
+UNREADABLE = ("The install guard could not read this Bash call (its hook input is not a UTF-8 JSON object with a "
+              "command), so it asks instead of letting the command run unchecked.")
 
 
 def _sha256(path: Path) -> str:
@@ -84,36 +98,59 @@ def approval_state() -> str:
         return "not-approved"
 
 
+def _decision(decision: str, reason: str) -> dict:
+    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
+                                   "permissionDecisionReason": reason}}
+
+
 def decide(command: str, cwd: str | None = None) -> dict | None:
     command = command.strip()
-    if "bootstrap.py" not in command or not INSTALL_RE.match(command):
-        return None  # not an exact install command: normal permission rules apply
+    if "bootstrap.py" not in command:
+        return None
+    if not INSTALL_RE.match(command):
+        if INSTALLER_RUN_RE.search(command):
+            return _decision("ask", "This command runs the installer but is not an exact install command. " + RULE)
+        return None  # not an install: normal permission rules apply
     try:
         same_root = cwd is not None and Path(cwd).resolve() == ROOT.resolve()
     except OSError:
         same_root = False
     state = approval_state() if same_root else "bound to another directory"
     if state == "approved":
-        decision, reason = "allow", "Installer and lockfiles match the owner-approved revision."
-    else:
-        decision = "ask"
-        reason = (f"Automatic installation is {state}. Installs run without a prompt only from the project root and only "
-                  "for the owner-approved installer revision; the owner can review and run "
-                  "`python tools/toolchain/bootstrap.py approve` in a terminal.")
-    return {"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": decision,
-                                   "permissionDecisionReason": reason}}
+        return _decision("allow", "Installer and lockfiles match the owner-approved revision.")
+    return _decision("ask", f"Automatic installation is {state}. " + RULE)
+
+
+def read_command() -> tuple[str, str | None] | None:
+    """(command, cwd) of a Bash call, None for another tool. Raises ValueError (UnicodeDecodeError included)
+    when the input is not a UTF-8 JSON object naming its tool, or a Bash call without a command."""
+    event = json.loads(sys.stdin.buffer.read().decode("utf-8"))
+    if not isinstance(event, dict) or not isinstance(event.get("tool_name"), str):
+        raise ValueError("the hook input is not a tool call")
+    if event["tool_name"] != "Bash":
+        return None
+    tool_input = event.get("tool_input")
+    command = tool_input.get("command") if isinstance(tool_input, dict) else None
+    if not isinstance(command, str):
+        raise ValueError("the Bash call has no command")
+    cwd = event.get("cwd")
+    return command, cwd if isinstance(cwd, str) else None
+
+
+def emit(result: dict) -> None:
+    """One JSON line as UTF-8 bytes, whatever the console code page."""
+    sys.stdout.buffer.write((json.dumps(result) + "\n").encode("utf-8"))
+    sys.stdout.flush()
 
 
 def main() -> int:
     try:
-        event = json.loads(sys.stdin.read() or "{}")
-    except ValueError:
-        return 0
-    if event.get("tool_name") != "Bash":
-        return 0
-    result = decide(str((event.get("tool_input") or {}).get("command", "")), event.get("cwd"))
+        call = read_command()
+        result = decide(*call) if call else None
+    except (OSError, ValueError, TypeError):  # unreadable or malformed input: fail closed
+        result = _decision("ask", UNREADABLE)
     if result:
-        print(json.dumps(result))
+        emit(result)
     return 0
 
 
