@@ -5,30 +5,40 @@
 //! was lost. After a fault the child has been killed and reaped, and the next run starts a fresh one. Three threads
 //! per child keep the parent from ever blocking on it: one writes frames to its input, one reads frames from its
 //! output and one keeps the end of its standard error. The reader hands over at most [`READ_AHEAD`] frames before it
-//! waits, so a child that floods its output holds a bounded number of frames in the parent.
+//! waits, so a child that floods its output holds a bounded number of frames in the parent. The writer's queue holds
+//! at most [`INPUT_QUEUE`] frames and the parent never waits for room in it: a child that leaves its input unread
+//! while it keeps calling ends the run as a protocol fault when the queue is full, and a run gets at most one
+//! `cancel` frame, so cancels never fill it. The run's deadline is checked before every frame the parent takes, so a
+//! child that keeps sending cannot hold a run past it.
 //!
 //! Every forwarded call carries an id and the id of the last call whose answer the child received. The child is
 //! synchronous: it sends a new call only after the answer to the last one arrived, so a new call must acknowledge
 //! that answer and at most one answer is open. The parent keeps the open answer's bytes until the next call or the end
 //! of the run acknowledges it, and answers a repeated delivery of the open call, as first sent, from that record
-//! instead of calling the host again (KI.5). Anything else is a protocol fault: a new call that does not acknowledge
-//! the last answer, a repeated call with another request or acknowledgement, a call already acknowledged or a
-//! skipped id.
+//! instead of calling the host again (KI.5), at most [`MAX_REPEATS`] times. Anything else is a protocol fault: a new
+//! call that does not acknowledge the last answer, a repeated call with another request or acknowledgement, a call
+//! repeated more often, a call already acknowledged or a skipped id.
+//!
+//! The child keeps the host's refusal codes for its life within bounds of its own ([`INTERNED_CODES`] distinct codes
+//! of at most [`INTERNED_CODE_BYTES`] bytes). The parent counts the codes it sends, and a code beyond them ends the
+//! run as [`FaultKind::RefusalCodes`] before it is sent, where the child would exit.
 
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fmt;
 use std::io::{ErrorKind, Read};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use c600_run::interp::{self, Host};
 use c600_run::meter::{Interruption, Outcome};
 
-use crate::codec::Codes;
+use crate::child::{INTERNED_CODES, INTERNED_CODE_BYTES};
+use crate::codec::{Codes, STATIC_CODES};
 use crate::message::{self, Answer, Forwarded, ToParent, CONTRACT, IR};
 use crate::program::{Ended, Job, Refused, Stage};
 use crate::wire::{self, Enc, FrameError, MAX_FRAME, PROTOCOL};
@@ -45,6 +55,18 @@ pub const STDERR_TAIL: usize = 8 << 10;
 /// The frames the output reader hands over before it waits for the parent to take one. The child is synchronous,
 /// so one is enough.
 pub const READ_AHEAD: usize = 1;
+
+/// The frames the parent queues for the child's input besides the one its writer is writing. The child reads its
+/// input on a thread of its own and is synchronous, so a run, the open answer and a `cancel` of this run and of the
+/// last are the most it leaves waiting. A child that leaves its input unread while it keeps calling fills the queue,
+/// and the run ends as a [`FaultKind::Protocol`] fault instead of the queue growing by one answer per call; the parent
+/// never waits for room.
+pub const INPUT_QUEUE: usize = 8;
+
+/// The repeated deliveries of one call the parent answers from its KI.5 record. Over a pipe an answer is lost only
+/// with the process, so the child never repeats a call by itself; one more delivery is a [`FaultKind::Protocol`]
+/// fault, so a child that repeats a call without end cannot hold the run.
+pub const MAX_REPEATS: u32 = 4;
 
 /// How to start the runtime process.
 #[derive(Clone, Debug)]
@@ -77,10 +99,15 @@ pub enum FaultKind {
     Malformed,
     /// A frame whose length is above [`MAX_FRAME`].
     Oversized,
-    /// A message out of order: see the module documentation.
+    /// A message out of order, a call repeated more than [`MAX_REPEATS`] times, or a child that leaves
+    /// [`INPUT_QUEUE`] frames of its input unread: see the module documentation.
     Protocol,
     /// The run passed its wall-clock deadline.
     Deadline,
+    /// The host refused with a code the child cannot keep: one more distinct code than [`INTERNED_CODES`] over the
+    /// child's life, or a code longer than [`INTERNED_CODE_BYTES`] bytes. The run ends before the answer is sent,
+    /// where the child would exit.
+    RefusalCodes,
 }
 
 /// A terminal outcome for a run whose child was lost. The child has been killed and reaped.
@@ -127,27 +154,70 @@ enum Event {
     End(FrameError),
 }
 
-/// The child's input as [`Canceller`]s reach it. It is emptied when the process ends, so that no handle keeps the
-/// writer thread and the child's input open.
-type CancelInput = Arc<Mutex<Option<Sender<Vec<u8>>>>>;
+/// The child's input as [`Canceller`]s reach it, and the last run they sent a `cancel` for. The input is emptied when
+/// the process ends, so that no handle keeps the writer thread and the child's input open.
+struct CancelInput {
+    input: Option<SyncSender<Vec<u8>>>,
+    sent: u64,
+}
 
 /// One running child and its threads.
 struct Process {
     child: Arc<Mutex<Child>>,
     id: u32,
-    input: Sender<Vec<u8>>,
-    cancel_input: CancelInput,
+    input: SyncSender<Vec<u8>>,
+    cancel_input: Arc<Mutex<CancelInput>>,
     events: Receiver<Event>,
     stderr: Arc<Mutex<Vec<u8>>>,
     stderr_done: Receiver<()>,
     /// The run in progress, 0 between runs; [`Canceller`] reads it.
     current: Arc<AtomicU64>,
+    /// The refusal codes this child keeps.
+    interned: Interned,
 }
 
 type Failure = (FaultKind, String);
 
 fn failure(kind: FaultKind, detail: impl Into<String>) -> Failure {
     (kind, detail.into())
+}
+
+/// Queues a frame for the child's input without waiting for room: a full queue means the child leaves its input
+/// unread.
+fn queue(input: &SyncSender<Vec<u8>>, frame: Vec<u8>) -> Result<(), Failure> {
+    input.try_send(frame).map_err(|e| match e {
+        TrySendError::Full(_) => failure(
+            FaultKind::Protocol,
+            format!("the runtime does not read its input: {INPUT_QUEUE} frames wait for it"),
+        ),
+        TrySendError::Disconnected(_) => failure(FaultKind::Lost, "the runtime's input closed"),
+    })
+}
+
+/// The host refusal codes the child keeps for its life, as `child::intern` keeps them: every code outside
+/// [`STATIC_CODES`], at most [`INTERNED_CODES`] of at most [`INTERNED_CODE_BYTES`] bytes. The parent counts the codes
+/// it sends, so a code the child cannot keep ends the run as [`FaultKind::RefusalCodes`] before it is sent.
+#[derive(Default)]
+struct Interned(HashSet<String>);
+
+impl Interned {
+    fn admit(&mut self, code: &str) -> Result<(), Failure> {
+        if STATIC_CODES.contains(&code) || self.0.contains(code) {
+            return Ok(());
+        }
+        let detail = if code.len() > INTERNED_CODE_BYTES {
+            format!(
+                "the host refused with a code of {} bytes; the runtime keeps codes of at most {INTERNED_CODE_BYTES}",
+                code.len()
+            )
+        } else if self.0.len() >= INTERNED_CODES {
+            format!("the host refused with one more code than the {INTERNED_CODES} distinct codes the runtime keeps")
+        } else {
+            self.0.insert(code.to_string());
+            return Ok(());
+        };
+        Err(failure(FaultKind::RefusalCodes, detail))
+    }
 }
 
 fn spawn_thread(name: &str, f: impl FnOnce() + Send + 'static) -> bool {
@@ -175,19 +245,20 @@ impl Process {
             unreachable!("all three streams are piped");
         };
         let id = child.id();
-        let (input, frames) = mpsc::channel::<Vec<u8>>();
+        let (input, frames) = mpsc::sync_channel::<Vec<u8>>(INPUT_QUEUE);
         let (sender, events) = mpsc::sync_channel(READ_AHEAD);
         let tail = Arc::new(Mutex::new(Vec::new()));
         let (done, stderr_done) = mpsc::channel();
         let mut process = Process {
             child: Arc::new(Mutex::new(child)),
             id,
-            cancel_input: Arc::new(Mutex::new(Some(input.clone()))),
+            cancel_input: Arc::new(Mutex::new(CancelInput { input: Some(input.clone()), sent: 0 })),
             input,
             events,
             stderr: Arc::clone(&tail),
             stderr_done,
             current: Arc::new(AtomicU64::new(0)),
+            interned: Interned::default(),
         };
 
         let writer = spawn_thread("c600-runtime-writer", move || {
@@ -277,7 +348,7 @@ impl Process {
 
 impl Drop for Process {
     fn drop(&mut self) {
-        lock(&self.cancel_input).take();
+        lock(&self.cancel_input).input = None;
         let mut child = lock(&self.child);
         let _ = child.kill();
         let _ = child.wait();
@@ -313,22 +384,36 @@ impl Killer {
 /// code, as in process. A handle that outlives its child holds nothing of it.
 #[derive(Clone)]
 pub struct Canceller {
-    input: CancelInput,
+    input: Arc<Mutex<CancelInput>>,
     current: Arc<AtomicU64>,
 }
 
 impl Canceller {
-    /// Sends the interruption and returns at once: `true` when it went to a run in progress, `false` between runs
-    /// or after the child is gone, when it does nothing. A run is in progress from the moment its frame is queued
-    /// for the child, so the interruption always follows its run.
+    /// Sends the interruption and returns at once, never waiting for room in the child's input: `true` when the run
+    /// in progress has its interruption on the way, `false` between runs, after the child is gone or while the child
+    /// leaves [`INPUT_QUEUE`] frames of its input unread, when it does nothing. A run is in progress from the moment
+    /// its frame is queued for the child, so the interruption always follows its run. A run gets one `cancel` frame:
+    /// the child keeps a run's first interruption, so a later cancel of the same run sends nothing and returns `true`,
+    /// and cancels never fill the child's input.
     pub fn cancel(&self, why: Interruption) -> bool {
         let run = self.current.load(Ordering::SeqCst);
         if run == 0 {
             return false;
         }
+        let mut state = lock(&self.input);
+        let CancelInput { input: Some(input), sent } = &mut *state else {
+            return false;
+        };
+        if *sent == run {
+            return true;
+        }
         let mut e = Enc::new();
         message::encode_cancel(run, why, &mut e);
-        lock(&self.input).as_ref().is_some_and(|input| input.send(e.bytes).is_ok())
+        if input.try_send(e.bytes).is_err() {
+            return false;
+        }
+        *sent = run;
+        true
     }
 }
 
@@ -340,13 +425,15 @@ struct Record {
     open: Option<([u8; 32], Vec<u8>)>,
     /// The id of the last call answered, 0 before the first.
     last: u64,
+    /// The repeated deliveries of call `last` answered from the record, at most [`MAX_REPEATS`].
+    repeated: u32,
     /// Repeated deliveries answered from the record.
     repeats: u64,
 }
 
 impl Record {
     /// `None` for a new call, which must acknowledge the last answer; the recorded answer for a repeated delivery
-    /// of the open call, which carries its request and acknowledgement as first sent.
+    /// of the open call, which carries its request and acknowledgement as first sent, at most [`MAX_REPEATS`] times.
     fn admit(&mut self, call: u64, ack: u64, digest: &[u8; 32]) -> Result<Option<Vec<u8>>, Failure> {
         let protocol = |detail: String| Err(failure(FaultKind::Protocol, detail));
         if call == self.last.saturating_add(1) {
@@ -354,6 +441,7 @@ impl Record {
                 return protocol(format!("call {call} acknowledges call {ack}, not the last answer ({})", self.last));
             }
             self.open = None;
+            self.repeated = 0;
             return Ok(None);
         }
         if call < self.last || (call == self.last && ack == call) {
@@ -365,7 +453,14 @@ impl Record {
         match &self.open {
             Some((d, _)) if d != digest => protocol(format!("call {call} again with another request")),
             Some(_) if ack != call - 1 => protocol(format!("call {call} again with another acknowledgement ({ack})")),
-            Some((_, answer)) => Ok(Some(answer.clone())),
+            Some(_) if self.repeated >= MAX_REPEATS => {
+                protocol(format!("call {call} repeated more than {MAX_REPEATS} times"))
+            }
+            Some((_, answer)) => {
+                self.repeated += 1;
+                self.repeats += 1;
+                Ok(Some(answer.clone()))
+            }
             None => protocol(format!("call {call} again after its acknowledgement")),
         }
     }
@@ -468,8 +563,9 @@ impl Runtime {
 
     /// Runs `job` in the child and serves its host calls from `host`. `deadline` is the wall-clock safety stop of
     /// the run, measured from its start with host time included; it is not part of the deterministic key (DET.17).
-    /// The parent checks it only while it waits for the child's next message: a host call that blocks is not
-    /// interrupted, and a deadline it passes is noticed after it returns.
+    /// The parent checks it before it takes each message from the child, so a child that keeps sending cannot hold
+    /// the run past it: a host call that blocks is not interrupted, and a deadline it passes is noticed after it
+    /// returns, before the next message is handled.
     ///
     /// A job that cannot be sent never reaches the child: arguments without a canonical transfer form are refused
     /// at the start stage with `PS1:input.noncanonical_value`, and a job above the frame bound is refused at the
@@ -519,17 +615,19 @@ fn serve(
     started: Instant,
     deadline: Option<Duration>,
 ) -> Result<Ended, Failure> {
-    let send = |process: &Process, frame: Vec<u8>| {
-        process.input.send(frame).map_err(|_| failure(FaultKind::Lost, "the runtime's input closed"))
-    };
-    send(process, frame)?;
+    queue(&process.input, frame)?;
     // Published only once the run's frame is queued, so a cancel never overtakes its run on the way to the child.
     process.current.store(run, Ordering::SeqCst);
     let mut codes = Codes::default();
     loop {
+        // Checked on every turn, before the next frame is taken: frames that keep arriving cannot hold the run past
+        // its deadline.
         let event = match deadline {
             None => process.events.recv().map_err(|_| RecvTimeoutError::Disconnected),
-            Some(d) => process.events.recv_timeout(d.saturating_sub(started.elapsed())),
+            Some(d) => match d.checked_sub(started.elapsed()) {
+                Some(left) if !left.is_zero() => process.events.recv_timeout(left),
+                _ => Err(RecvTimeoutError::Timeout),
+            },
         };
         let frame = match event {
             Ok(Event::Frame(frame)) => frame,
@@ -557,14 +655,17 @@ fn serve(
                     return Err(failure(FaultKind::Protocol, format!("a call of run {r} during run {run}")));
                 }
                 if let Some(answer) = record.admit(call, ack, &digest)? {
-                    record.repeats += 1;
-                    send(process, answer)?;
+                    queue(&process.input, answer)?;
                     continue;
                 }
-                let answer = encode_answer(run, call, &serve_call(host, &forwarded, &mut codes));
+                let answer = serve_call(host, &forwarded, &mut codes);
+                if let Answer::Refused(code) = &answer {
+                    process.interned.admit(code)?;
+                }
+                let answer = encode_answer(run, call, &answer);
                 record.open = Some((digest, answer.clone()));
                 record.last = call;
-                send(process, answer)?;
+                queue(&process.input, answer)?;
             }
         }
     }

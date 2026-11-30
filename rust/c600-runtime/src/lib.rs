@@ -18,10 +18,10 @@
 //!   declassifiers, source-range flag), `answer` (tariff, value, delivered, or refusal code), `cancel` (run, why).
 //! - Values, types and summaries use [`codec`]'s canonical tagged encoding: exactly one encoding per value.
 //! - KI.5: a new call acknowledges the last answer; the parent answers a repeated delivery of the open call from its
-//!   record and never calls the host twice for it.
-//! - Faults ([`parent::FaultKind`]): `Spawn`, `Incompatible`, `Lost`, `Malformed`, `Oversized` and `Protocol` end the
-//!   job as `error` with `KN7:resource_limit.runtime_lost`; `Deadline` ends it as `cut_off` with
-//!   `KN7:resource_limit.safety_stop`. The child is killed and reaped, and the next run starts a fresh one.
+//!   record, at most [`parent::MAX_REPEATS`] times, and never calls the host twice for it.
+//! - Faults ([`parent::FaultKind`]): `Spawn`, `Incompatible`, `Lost`, `Malformed`, `Oversized`, `Protocol` and
+//!   `RefusalCodes` end the job as `error` with `KN7:resource_limit.runtime_lost`; `Deadline` ends it as `cut_off`
+//!   with `KN7:resource_limit.safety_stop`. The child is killed and reaped, and the next run starts a fresh one.
 //!
 //! # Drafts
 //!
@@ -44,11 +44,12 @@
 //!    the id of the last answer the child received. The child is synchronous, so a new call must acknowledge the
 //!    last answer and at most one answer is open: the parent keeps the open answer's bytes until the next call or the
 //!    `done` acknowledges it, and answers a repeated delivery of the open call, with its request and acknowledgement
-//!    as first sent, with identical bytes from that record. Anything else is a protocol fault: a new call that does
-//!    not acknowledge the last answer, a repeated id with another request or acknowledgement, an acknowledged id, a
-//!    skipped id, or a `done` that leaves the last answer unacknowledged. The child never repeats a call by itself:
-//!    over a pipe an answer is lost only with the process. The debug-only `duplicate` rehearsal exercises the repeat
-//!    path and `unacked` the acknowledgement rule.
+//!    as first sent, with identical bytes from that record, at most [`parent::MAX_REPEATS`] (4) times per call.
+//!    Anything else is a protocol fault: a new call that does not acknowledge the last answer, a repeated id with
+//!    another request or acknowledgement, a call repeated more often, an acknowledged id, a skipped id, or a `done`
+//!    that leaves the last answer unacknowledged. The child never repeats a call by itself: over a pipe an answer is
+//!    lost only with the process. The debug-only `duplicate` rehearsal exercises the repeat path, `repeat` its bound
+//!    and `unacked` the acknowledgement rule.
 //! 4. **Process-loss reclamation** (KI.15, "process-loss reclamation"; KN7.13; ONE.70): on any fault the parent
 //!    kills and reaps the child. The child owns no engine state, so everything it held ends with it; the child also
 //!    exits when its input closes. Missing and not built (RTE.21 placement only; no OS isolation was in scope): a
@@ -58,20 +59,25 @@
 //!    byte is allocated; [`codec::TYPE_DEPTH`] for transferred IR types; [`codec::COMPRESSED_LENGTH_BITS`] for the
 //!    lengths that a frame's compressed words derive together (draft 15); values decode without recursion; every
 //!    length is checked against the bytes left before allocation; [`parent::STDERR_TAIL`] bytes of standard error
-//!    are kept; the child keeps at most 1024 distinct host refusal codes of at most 256 bytes. A call above the frame
-//!    bound stops the run with `KN7:resource_limit.host_exhausted`, and so does an answer above it; a job above it is
-//!    refused at the start stage without a code; a result above it ends the child. The parent's output reader holds
-//!    at most [`parent::READ_AHEAD`] frames besides the one it reads, and the KI.5 record at most one answer (draft
-//!    3). Not bounded yet: the parent's queue of frames to the child, which grows by one answer per call or repeated
-//!    delivery while the child sends without reading its input; bounding it without blocking the parent needs a rule
-//!    for `cancel` and is deferred. Nor is the time the parent spends checking a decoded set's or map's order, which
-//!    compares elements outside any meter: a crafted frame costs time within the frame bound only.
+//!    are kept; the child keeps at most [`child::INTERNED_CODES`] (1024) distinct host refusal codes of at most
+//!    [`child::INTERNED_CODE_BYTES`] (256) bytes for its life, and the parent, which counts the codes it sends to
+//!    each child, ends the run as `RefusalCodes` before it sends one the child cannot keep, where the child would
+//!    exit. A call above the frame bound stops the run with `KN7:resource_limit.host_exhausted`, and so does an
+//!    answer above it; a job above it is refused at the start stage without a code; a result above it ends the child.
+//!    The parent's output reader holds at most [`parent::READ_AHEAD`] frames besides the one it reads, and the KI.5
+//!    record at most one answer (draft 3). The parent's queue of frames to the child's input holds at most
+//!    [`parent::INPUT_QUEUE`] (8) frames besides the one being written, and the parent never waits for room in it: a
+//!    child that leaves its input unread while it keeps calling ends the run as a `Protocol` fault once the queue is
+//!    full, and a run gets at most one `cancel` frame (draft 9). Not bounded yet: the time the parent spends checking
+//!    a decoded set's or map's order, which compares elements outside any meter: a crafted frame costs time within
+//!    the frame bound only.
 //! 6. **Fault codes** (KN7.13, ERR.19, CT-ERR-14; KN7.10, ERR.16, DET.17): a lost runtime is
 //!    `KN7:resource_limit.runtime_lost` with outcome `error`; a passed deadline is `KN7:resource_limit.safety_stop`
 //!    inside `cut_off`, measured from the start of the run with host time included and outside the deterministic
-//!    key. The parent checks the deadline only between messages, while it waits for the child: a host call that
-//!    blocks is not interrupted, and a deadline it passes is noticed only after it returns. A child that does not
-//!    start or names another protocol also ends as `runtime_lost`: no clause names a failure to start.
+//!    key. The parent checks the deadline before it takes each message from the child, so a child that keeps sending
+//!    cannot hold a run past it; a host call that blocks is not interrupted, and a deadline it passes is noticed only
+//!    after it returns. A child that does not start or names another protocol also ends as `runtime_lost`: no clause
+//!    names a failure to start. So does a run whose host refuses with a code the child cannot keep (draft 5).
 //! 7. **Values that cannot cross** (PS1, `PS1:input.noncanonical_value`): a host value without a canonical form is
 //!    answered as a refusal with that code; a call the child cannot encode stops the run with it; a job whose
 //!    arguments cannot be encoded is refused at the start stage with it. In process `Loaded::run` refuses with it
@@ -84,8 +90,10 @@
 //!    pending interruption, so a `cancel` that follows its run is never lost and an interruption the parent sends
 //!    before an answer is observed before that answer is used; a `cancel` for another run is ignored. The parent
 //!    makes a run visible to its [`parent::Canceller`]s only once the run's frame is queued, so a `cancel` always
-//!    follows its run. A canceller reports whether it reached a run in progress, and one that outlives its child
-//!    holds nothing of it.
+//!    follows its run. A run gets one `cancel` frame: the child keeps a run's first interruption, so a later cancel of
+//!    the same run sends nothing, and cancels never fill the child's input. A canceller never waits: it reports
+//!    whether the run in progress has its interruption on the way, and does nothing when the parent's queue to the
+//!    child is full (draft 5). One that outlives its child holds nothing of it.
 //! 10. **No authority on the wire** (KN5.15): no message has a field for a user-action token or any other
 //!     authority. [`message::SCHEMA`] lists every field, and `tests/protocol.rs` holds the encodings to it. A preview
 //!     a run proposes is confirmed outside the runtime, through the host.
