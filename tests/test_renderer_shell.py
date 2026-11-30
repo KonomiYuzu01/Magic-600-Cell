@@ -360,6 +360,34 @@ class ShellProject(unittest.TestCase):
         self.assertLess(process.index("var returned = EventLog.Now();"), process.index("if (code == HostLibrary.Ok)"))
         self.assertIn("_log?.Frame(frame, submitted, returned);", process)
 
+    def test_each_adopted_head_writes_a_tint_row_that_e2_skips(self):
+        """R5 row 4 (D02-18): the shell writes one "tint" row at each newly adopted revision, after its bind, while the
+        event log is on; E2's reader lists the row kind among the other rows, so its runs still read."""
+        sys.path.insert(0, str(ROOT / "tools" / "perf" / "c9"))
+        try:
+            import key_to_frame
+        finally:
+            sys.path.pop(0)
+        self.assertIn("tint", key_to_frame.OTHER_ROWS)
+        head = {"t": "run", "format": key_to_frame.LOG_FORMAT, "run_id": "r", "build_identity": "b",
+                "qpc_frequency": 10_000_000, "synthetic": False, "foreground_throughout": True, "correctness": "pass"}
+        rows = [head, {"t": "tint", "qpc": 5, "revision": 3, "mode": "contact", "bound": "deep-2-k1", "drawn": True}]
+        try:
+            key_to_frame.check_rows(rows)
+        except Exception as error:  # key_to_frame refuses a row kind it does not know
+            self.fail(f"E2 refuses the tint row: {error}")
+        tint = text(PROJECT / "D02" / "ShellTint.cs")
+        adopted = tint[tint.index("public static void Adopted(EventLog log, long revision)"):tint.index("public static int Tinted(")]
+        self.assertIn('json.WriteString("t", "tint");', adopted)
+        self.assertIn("var (outline, fill) = _drawn;", adopted)
+        self.assertIn("_drawn = (outline, fill);", tint[tint.index("private static void Draw()"):])
+        shell = text(PROJECT / "Shell.cs")
+        bind = shell[shell.index("if (D02.ShellJumble.On && _session && _adoptedRevision != _boundRevision)"):
+                     shell.index("Note(Mark.Bind);")]
+        self.assertEqual(bind.count("D02.ShellTint.Adopted(log, (long)_adoptedRevision);"), 1)
+        self.assertLess(bind.index('log.Steps("bind", asking, summed.ToArray());'),
+                        bind.index("D02.ShellTint.Adopted(log, (long)_adoptedRevision);"))
+
     def test_the_event_log_writes_the_rows_the_ui_skew_tool_reads(self):
         sys.path.insert(0, str(ROOT / "tools" / "perf" / "c9"))
         try:

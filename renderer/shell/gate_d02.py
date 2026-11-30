@@ -20,8 +20,9 @@ gate-vram.jsonl. Then tools/perf/d02/gate_row.py reads events.jsonl and the samp
 and gate.json in the run folder holds the line, the record and the row's validity. A row is invalid (exit 3, never a
 pass) when the window's pane count is not the row's, a row whose script sweeps committed no twist in the window, the
 window holds no VRAM sample (D02-15), a row that draws the contact tint (G1, G9, G8) shows it without its bound sample
-or legend at any dump from its selection through the last one, after the sweeps (D02-18), or G8's held deutan matrix
-is not the matrix the shell sent the core (D02-17; G8 runs with M600_D02_CORE_SIMULATION=1).
+or legend at any dump from its selection through the last one, after the sweeps (D02-18), or without a tint event row
+showing it drawn, with its bound sample and legend, at every head its sweeps adopted in the window (R5 row 4), or
+G8's held deutan matrix is not the matrix the shell sent the core (D02-17; G8 runs with M600_D02_CORE_SIMULATION=1).
 A failing row is recorded as it is and goes to the owner; it is never tuned away (docs/progress/1.0/adr-d02-gate-results.md).
 
 `--occlusion` (B24) opens the state at the default camera under both chart presets (ring sheet, then Hopf rings) and
@@ -79,7 +80,8 @@ FORMAT = "magic600-d02-gate-v1"
 # row names: `default` for Local's slice, the shell's limit 3.14 for Local's whole chain (G6's carries the sweeps,
 # G7's does not; LF2 set G7's).
 # "tint" (D02-18): the tint mode the row's script selects, which every dump from the selection through the last one
-# must show with its bound sample and legend (tint_problems). "simulation" and "env" (D02-17): the held simulation
+# must show with its bound sample and legend (tint_problems), and every head its sweeps adopt in the window shows
+# drawn (adoption_problems, R5 row 4). "simulation" and "env" (D02-17): the held simulation
 # whose matrix must reach the core, and the shell environment that sends it there (ShellStyle.CoreSimulation).
 ROWS = {
     "G1": {"sitting": 1, "state": "deep-2", "panes": 1, "sweeps": True, "tint": "contact",
@@ -252,6 +254,62 @@ def tint_problems(dumps: list[dict], row: str) -> list[str]:
     return [f"the {mode} tint did not hold across the sweeps at {len(lost)} dump(s): " + "; ".join(lost[:3])]
 
 
+def adoption_problems(rows: list[dict], row: str, start: int, end: int) -> list[str]:
+    """D02-18 and R5 row 4: why the row's tint was not drawn at every head its sweeps adopted (empty when it was, or
+    when the row names no tint). The shell writes one "tint" event row at each newly adopted revision
+    (ShellTint.Adopted): the mode, the bound sample, the head's digest and the bound style's, whether a per-piece tint
+    was drawn, its tinted piece count and whether each view's legend shows the drawn tint. Each committed twist in the
+    window [start, end] (QPC) needs the row of the revision its frame drew, and each such row and each tint row in the
+    window must show the row's mode drawn on the bound sample of that head, with Global's legend and, when the row
+    draws Local, Local's. A missing row is invalid, never a pass."""
+    spec = ROWS[row]
+    mode = spec.get("tint")
+    if mode is None:
+        return []
+    frames = {r["frame_id"]: r for r in rows if r.get("t") == "frame" and isinstance(r.get("frame_id"), int)}
+    tints: dict[int, dict] = {}
+    for r in rows:
+        if r.get("t") == "tint" and isinstance(r.get("revision"), int):
+            tints.setdefault(r["revision"], r)
+    asked: dict[int, dict] = {r["revision"]: r for r in tints.values()
+                              if isinstance(r.get("qpc"), int) and start <= r["qpc"] <= end}
+    missing = []
+    for key in rows:
+        if key.get("t") != "key" or key.get("frame_id") is None or not isinstance(key.get("qpc"), int):
+            continue
+        if not start <= key["qpc"] <= end:
+            continue
+        revision = frames.get(key["frame_id"], {}).get("engine_revision")
+        if not isinstance(revision, int) or revision not in tints:
+            missing.append(f"key {key.get('seq')} (frame {key['frame_id']}, revision {revision})")
+        else:
+            asked[revision] = tints[revision]
+    problems = []
+    if missing:
+        problems.append(f"no tint row for the head of {len(missing)} committed twist(s) in the window: "
+                        + "; ".join(missing[:3]))
+    if not asked:
+        problems.append("no tint row in the window: the tint at the sweeps' heads is unknown, never a pass")
+    lost = []
+    for revision in sorted(asked):
+        r = asked[revision]
+        tinted = r.get("tinted")
+        missed = [what for what, shown in (
+            (f"mode {mode}", r.get("mode") == mode),
+            ("bound sample", isinstance(r.get("bound"), str) and bool(r["bound"])),
+            ("style of this head", isinstance(r.get("head"), str) and bool(r["head"]) and r.get("style") == r["head"]),
+            ("per-piece tint drawn", r.get("drawn") is True),
+            ("tinted pieces", isinstance(tinted, int) and not isinstance(tinted, bool) and tinted > 0),
+            ("Global legend", r.get("global_legend") is True),
+            ("Local legend", spec["panes"] == 1 or r.get("local_legend") is True)) if not shown]
+        if missed:
+            lost.append(f"revision {revision} (bound {r.get('bound')!r}): no {', no '.join(missed)}")
+    if lost:
+        problems.append(f"the {mode} tint was not drawn at {len(lost)} adopted head(s) in the window: "
+                        + "; ".join(lost[:3]))
+    return problems
+
+
 def simulation_problems(dumps: list[dict], row: str) -> list[str]:
     """D02-17: why the row's held simulation did not reach the core (empty when it did, or when the row names none).
     Every dump after the hold step must report the simulation held, core_simulation true (the shell ran with
@@ -279,7 +337,8 @@ def simulation_problems(dumps: list[dict], row: str) -> list[str]:
 
 def window_checks(row: str, events: Path, result: dict, dumps: list[dict] | None = None) -> list[str]:
     """Why the run is not a valid run of this row (empty when it is). With the run's dumps, also the row's tint
-    (D02-18) and its held simulation (D02-17)."""
+    (D02-18) and its held simulation (D02-17). A sweeping row's tint at each head it adopts in the window comes from
+    the event log's tint rows (adoption_problems, R5 row 4)."""
     problems = []
     want = ROWS[row]["panes"]
     if result["panes"] != want or set(result["pane_counts"]) != {str(want)}:
@@ -296,6 +355,7 @@ def window_checks(row: str, events: Path, result: dict, dumps: list[dict] | None
         if not committed:
             problems.append("no twist committed in the window: the row's sweeps did not run (a blocked grip refuses them)")
         result["committed_twists"] = len(committed)
+        problems += adoption_problems(rows, row, start, end)
     if dumps is not None:
         problems += tint_problems(dumps, row) + simulation_problems(dumps, row)
     return problems
