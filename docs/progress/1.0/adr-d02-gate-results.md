@@ -114,6 +114,23 @@ window at 2560x1600, cap 91: G1 drew one pane in all 435 window frames and commi
   limit.
 - The three-pane rows (G10, G11) pass, so neither the split nor the antipode is withheld. G9 passes.
 
+## Rescore under the fixed checkers
+
+On 30 November 2026 the 27 November run folders were scored again, headless, with the checkers fixed for D02-12 to
+D02-18, D02-23 and D02-24: `python -B renderer/shell/gate_d02.py --row <id> --rescore <folder>` and
+`--occlusion --rescore <folder>`, on copies of the folders. Every run's id and build (`c9-product-1a6a967326354a35`)
+match its `launch.json`, its event log's run row and its dumps. The numbers did not move: every window holds a VRAM
+reading, and the interval across each window's start is one 16.67 ms refresh.
+
+| Row | Rescored | Why |
+|---|---|---|
+| G2, G5, G7, G10, G11 | pass, valid | unchanged |
+| G4, G6 | pass, valid | 57 twists committed in the window, no tint asked |
+| G3 | pass, valid, count only | the core draws no certificate glyph (D02-16): the row measured the count (462), not the glyphs; the glyph row (at least 1,654 points) waits for the owner |
+| G1, G9 | rerun | the contact tint is gone at the dump after the sweeps (revision 3393: no bound sample, no legend; D02-18) |
+| G8 | rerun | the tint, as G1; and every dump after the hold reads `core_simulation` false with the identity matrix (D02-17) |
+| Occlusion | valid | each preset's 336 clicks are the 24 x 14 grid's centres in order, under the chart Global's border names (D02-13); counts unchanged |
+
 ## Evidence kind
 
 - A result counts as gate evidence only from a run on the owner's RTX 4070 Laptop GPU, on the build named in its
