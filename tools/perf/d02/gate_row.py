@@ -18,6 +18,8 @@ against the renderer selection gate (docs/wiki/decisions/renderer-candidates.md)
   before it (the launch, the state's open, the views' setup and the first `--warmup` seconds of the row's motion) is
   dropped. The row scripts run their motion for warm-up plus window seconds (renderer/shell/gate_d02.py), so the
   window lies in the motion; a run whose presentations span less than warm-up plus window is refused.
+- Window (D02-14): its intervals are the ones that end in it, so the interval that crosses its start counts in the
+  99th percentile and the longest interval, and `fps_avg` is the window's presentations divided by `--seconds`.
 - Panes: the frame rows submitted in the window (a composite frame names `panes`; a one-view frame names none and
   counts as 1). The line prints the most panes seen; the record lists every count.
 - view_vertex_evals: the core's own pipeline statistics, from the gate fields of the frame rows (`core_frames_reported`,
@@ -26,11 +28,12 @@ against the renderer selection gate (docs/wiki/decisions/renderer-candidates.md)
 - Surface resizes (SF5): the shell's `surface` rows in the window, one per resize of the core's surface (each costs
   one long presented interval); the record gives the count, the line does not.
 - VRAM: the peak of `--vram`'s samples in the window, the shell process's dedicated GPU memory (the GPU Process Memory
-  counters' Dedicated Usage, the figure Task Manager shows), sampled from outside by gate_d02.py. Without samples it
-  prints `vram_gb=not_measured` and `pass` is computed on the rate and the 99th percentile only (the record says so).
+  counters' Dedicated Usage, the figure Task Manager shows), sampled from outside by gate_d02.py. Without a sample in
+  the window (D02-15) it prints `vram_gb=not_measured pass=false`: the measurement is incomplete, its rate and 99th
+  percentile stay in the record for diagnosis, and it is never a pass.
 
 A missing required field (no run row, no `qpc_frequency`, a presented row without `display_qpc`) refuses the row:
-exit 2 and no D02_GATE line. Exit 0 when the row passes, 1 when it fails.
+exit 2 and no D02_GATE line. Exit 0 when the row passes, 1 when it fails, 3 when it is incomplete.
 """
 from __future__ import annotations
 
@@ -39,6 +42,7 @@ import sys
 sys.dont_write_bytecode = True
 
 import argparse
+import bisect
 import json
 import math
 from pathlib import Path
@@ -142,12 +146,14 @@ def measure(rows: list[dict], seconds: float = DEFAULT_SECONDS, warmup: float = 
         raise Refused(f"the run presented {span:.1f} s, less than the warm-up {warmup:g} s plus the window {seconds:g} s")
     end = times[-1]
     start = end - round(seconds * freq)
-    window = [t for t in times if t >= start]
+    # D02-14: the window's intervals are the ones that end in it, so the interval that crosses its start (from the last
+    # presentation at or before the start) is one of them, and the rate is the window's presentations over its
+    # seconds. A stall across the start can no longer leave the window as a short run of fast frames.
+    window = times[bisect.bisect_right(times, start) - 1:]
     intervals = [(b - a) * 1000.0 / freq for a, b in zip(window, window[1:])]
     if not intervals:
         raise Refused("no frame intervals in the window")
-    covered = (window[-1] - window[0]) / freq
-    fps = (len(window) - 1) / covered if covered > 0 else 0.0
+    fps = len(intervals) / seconds
     p99 = percentile(intervals, 99.0)
     frames = [row for row in rows if row.get("t") == "frame" and isinstance(row.get("qpc"), int) and start <= row["qpc"] <= end]
     if not frames:
@@ -161,14 +167,18 @@ def measure(rows: list[dict], seconds: float = DEFAULT_SECONDS, warmup: float = 
     evals = vertex_evals(frames)
     peak = vram_peak(vram or [], start, end)
     vram_gb = None if peak is None else peak / GIB
-    passed = fps >= FPS_MIN and p99 <= P99_MAX_MS and (vram_gb is None or vram_gb <= VRAM_MAX_GB)
+    # D02-15: the gate's peak VRAM needs a reading in the window; without one the row is incomplete, never a pass.
+    complete = vram_gb is not None
+    passed = complete and fps >= FPS_MIN and p99 <= P99_MAX_MS and vram_gb <= VRAM_MAX_GB
     whole = vram_peak(vram or [], times[0], end)
     return {"format": FORMAT, "window_s": seconds, "warmup_s": warmup, "presented_span_s": round(span, 3),
-            "window_frames": len(window), "fps_avg": fps, "p99_ms": p99, "max_interval_ms": max(intervals),
+            "window_frames": len(intervals), "fps_avg": fps, "p99_ms": p99, "max_interval_ms": max(intervals),
+            "crossing_interval_ms": intervals[0],
             "panes": panes, "pane_counts": counts, "held_frames": held, "view_vertex_evals": evals,
             "surface_resizes": surface_resizes(rows, start, end), "vram_gb": vram_gb, "vram_gb_whole_run": None if whole is None else whole / GIB,
-            "vram_measured": peak is not None, "pass": passed,
-            "pass_basis": "fps, p99 and VRAM" if peak is not None else "fps and p99 only: VRAM not measured",
+            "vram_measured": complete, "complete": complete, "pass": passed,
+            "pass_basis": "fps, p99 and VRAM" if complete
+            else "incomplete: no VRAM sample in the window, so never a pass (fps and p99 kept for diagnosis)",
             "limits": {"fps_min": FPS_MIN, "p99_max_ms": P99_MAX_MS, "vram_max_gib": VRAM_MAX_GB}}
 
 
@@ -212,6 +222,8 @@ def main(argv: list[str] | None = None, out=print) -> int:
     if args.json is not None:
         args.json.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8", newline="\n")
     out(result["line"])
+    if not result["complete"]:
+        return 3
     return 0 if result["pass"] else 1
 
 

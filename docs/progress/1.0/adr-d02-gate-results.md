@@ -45,7 +45,7 @@ or rerun.
   owner's laptop). `--resolution WxH` overrides it. `gate.json` records the size and its source.
 - Foreground: by default the window never takes the foreground. `--foreground` is for the sitting with the owner
   present only: the window takes the foreground once at the start (one `SetForegroundWindow`, never topmost), and the
-  checks of the owner's window rule then ask only that it is never topmost. `gate.json` records which. Start such a run
+  checks of the owner's window rule then ask only that it is not topmost at any check. `gate.json` records which. Start such a run
   from a PowerShell in front on the desktop, or Windows refuses the foreground and the run is invalid.
 - Occlusion: a click step's fractions are of Global's opening as the shell lays it out at run time, so the grid
   (default: all of the opening) follows Global's pane. The record holds the opening the dumps report and the number of
@@ -99,8 +99,11 @@ window at 2560x1600, cap 91: G1 drew one pane in all 435 window frames and commi
 - The owner's RTX 4070 Laptop GPU, at the native 2560x1600 window. The owner turned the GPU overclock off at about 19:47
   UTC, before the first row.
 - Every row ran with `--foreground`, from a PowerShell in front, and every record holds `"foreground": true`. The
-  window was never topmost. As in every `--foreground` run, the window rule's dump reads `owner_acted` once the shell
-  holds the foreground and `d02-run.json` reads `foreground_kept: false`. Neither invalidates a run.
+  window was not topmost at any check: the outside check five seconds after the start, and the shell's own report in
+  every screen dump (D02-24). Nothing sampled the window style between those checks in this sitting, and a gate row's
+  sweeps write no dump. Since the fix, `d02_run.py` also samples it from outside every 0.5 s through the run
+  (`topmost_watch` in `d02-run.json`). As in every `--foreground` run, the window rule's dump reads `owner_acted` once
+  the shell holds the foreground and `d02-run.json` reads `foreground_kept: false`. Neither invalidates a run.
 - The rows ran back to back, with the run folders' start times in UTC: G1 19:48, G9 19:59, G2 20:11, G3 20:13 (sitting
   1); G4 20:15, G5 20:26, G6 20:37, G7 20:49, G10 21:00, G11 21:11, G8 21:22, occlusion 21:33 to 21:50 (sitting 2).
   Each `deep-2` row took about 11 minutes, mostly the reopen.
@@ -110,6 +113,23 @@ window at 2560x1600, cap 91: G1 drew one pane in all 435 window frames and commi
   refresh interval. The limits (30 fps, 33.3 ms) are met with room, and the peak VRAM is 0.27 to 0.31 GB of the 7.0 GiB
   limit.
 - The three-pane rows (G10, G11) pass, so neither the split nor the antipode is withheld. G9 passes.
+
+## Rescore under the fixed checkers
+
+On 30 November 2026 the 27 November run folders were scored again, headless, with the checkers fixed for D02-12 to
+D02-18, D02-23 and D02-24: `python -B renderer/shell/gate_d02.py --row <id> --rescore <folder>` and
+`--occlusion --rescore <folder>`, on copies of the folders. Every run's id and build (`c9-product-1a6a967326354a35`)
+match its `launch.json`, its event log's run row and its dumps. The numbers did not move: every window holds a VRAM
+reading, and the interval across each window's start is one 16.67 ms refresh.
+
+| Row | Rescored | Why |
+|---|---|---|
+| G2, G5, G7, G10, G11 | pass, valid | unchanged |
+| G4, G6 | pass, valid | 57 twists committed in the window, no tint asked |
+| G3 | pass, valid, count only | the core draws no certificate glyph (D02-16): the row measured the count (462), not the glyphs; the glyph row (at least 1,654 points) waits for the owner |
+| G1, G9 | rerun | the contact tint is gone at the dump after the sweeps (revision 3393: no bound sample, no legend; D02-18) |
+| G8 | rerun | the tint, as G1; and every dump after the hold reads `core_simulation` false with the identity matrix (D02-17) |
+| Occlusion | valid | each preset's 336 clicks are the 24 x 14 grid's centres in order, under the chart Global's border names (D02-13); counts unchanged |
 
 ## Evidence kind
 

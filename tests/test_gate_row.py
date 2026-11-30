@@ -39,6 +39,15 @@ def events(intervals_ms: list[float], panes: int = 2, evals: int | None = 1000, 
     return rows
 
 
+GIB_029 = round(0.29 * gate_row.GIB)  # the sitting's peak, 0.29 GiB
+
+
+def in_window_vram(rows: list[dict]) -> list[dict]:
+    """One gate-vram.jsonl sample (gate_d02.GpuMemory's shape) a second before the last presentation."""
+    end = max(row["display_qpc"] for row in rows if row["t"] == "presented")
+    return [{"qpc": end - FREQ, "dedicated_bytes": GIB_029, "luid": "0x00000000_0x0000E00E"}]
+
+
 class GateRowTest(unittest.TestCase):
     def test_percentile_nearest_rank(self):
         values = list(range(1, 101))
@@ -48,14 +57,59 @@ class GateRowTest(unittest.TestCase):
         self.assertEqual(gate_row.percentile([1, 2, 3, 40], 99), 40)
 
     def test_steady_run_passes(self):
-        result = gate_row.measure(events([1000 / 60] * 60 * 30), seconds=20, warmup=5)
+        rows = events([1000 / 60] * 60 * 30)
+        result = gate_row.measure(rows, seconds=20, warmup=5, vram=in_window_vram(rows))
         self.assertAlmostEqual(result["fps_avg"], 60.0, places=1)
         self.assertAlmostEqual(result["p99_ms"], 1000 / 60, places=2)
         self.assertEqual((result["panes"], result["view_vertex_evals"]), (2, 1000))
         self.assertTrue(result["pass"])
-        self.assertIsNone(result["vram_gb"])
-        self.assertIn("VRAM not measured", result["pass_basis"])
+        self.assertAlmostEqual(result["vram_gb"], 0.29)
         self.assertRegex(gate_row.line("G9", result), LINE)
+
+    def test_a_row_without_an_in_window_vram_reading_never_passes(self):
+        # D02-15: a steady 60 fps stream with no VRAM sample, or samples only outside the window, keeps its partial
+        # numbers for diagnosis but is incomplete: never a pass, and gate_row.py exits 3.
+        rows = events([1000 / 60] * 60 * 30)
+        end = max(row["display_qpc"] for row in rows if row["t"] == "presented")
+        for name, samples in (("no counter", None), ("outside the window", [{"qpc": end - FREQ * 25, "dedicated_bytes": GIB_029}])):
+            with self.subTest(samples=name):
+                result = gate_row.measure(rows, seconds=20, warmup=5, vram=samples)
+                self.assertAlmostEqual(result["fps_avg"], 60.0, places=1)
+                self.assertIsNone(result["vram_gb"])
+                self.assertFalse(result["complete"])
+                self.assertFalse(result["pass"])
+                self.assertIn("incomplete", result["pass_basis"])
+                self.assertIn("vram_gb=not_measured", gate_row.line("G9", result))
+        with workspace_fixture("d02-gate-test-") as folder:
+            path = folder / "events.jsonl"
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+            said: list[str] = []
+            self.assertEqual(gate_row.main(["--events", str(path), "--row", "G2", "--seconds", "20", "--warmup", "5"],
+                                           out=said.append), 3)
+            self.assertIn("pass=false", said[0])
+
+    def test_a_stall_across_the_window_start_counts(self):
+        # D02-14 (Astra's counterexample): at 60 Hz, presentations at ticks 0, 600 and every tick from 4141 to 4201 span
+        # warm-up plus 60 s, but only 61 presentations fall in the 60 s window, after a 3541-tick stall that crosses its
+        # start. The window's rate is its presentations over its 60 s, and the crossing interval is one of its intervals.
+        tick = 1000 / 60
+        rows = events([600 * tick, 3541 * tick] + [tick] * 60)
+        result = gate_row.measure(rows, seconds=60, warmup=10, vram=in_window_vram(rows))
+        self.assertEqual(result["window_frames"], 61)
+        self.assertAlmostEqual(result["fps_avg"], 61 / 60, places=3)
+        self.assertAlmostEqual(result["max_interval_ms"], 3541 * tick, places=1)
+        self.assertGreater(result["p99_ms"], gate_row.P99_MAX_MS)
+        self.assertFalse(result["pass"])
+        # A shorter stall across the start of an otherwise regular stream: the rate counts the window's presentations,
+        # not the span of the surviving ones, and the stall stays in the interval distribution.
+        for stall_s in (0.5, 2.0, 7.5):
+            with self.subTest(stall_s=stall_s):
+                before, after = round(10.5 * 60), round(60 * (60 - stall_s / 2))
+                rows = events([tick] * before + [stall_s * 1000] + [tick] * after)
+                result = gate_row.measure(rows, seconds=60, warmup=10, vram=in_window_vram(rows))
+                self.assertEqual(result["window_frames"], after + 1)
+                self.assertAlmostEqual(result["fps_avg"], (after + 1) / 60, places=3)
+                self.assertAlmostEqual(result["max_interval_ms"], stall_s * 1000, places=1)
 
     def test_surface_resizes_in_the_window_are_counted(self):
         # SF5 (27 Nov 2026): the shell's `surface` rows, one per resize of the core's surface; only the window's count.
@@ -71,10 +125,10 @@ class GateRowTest(unittest.TestCase):
     def test_warmup_is_dropped(self):
         # Ten slow seconds at 10 fps, then 30 fast seconds: the last 20 s see only the fast frames.
         rows = events([100.0] * 100 + [1000 / 60] * 60 * 30)
-        result = gate_row.measure(rows, seconds=20, warmup=10)
+        result = gate_row.measure(rows, seconds=20, warmup=10, vram=in_window_vram(rows))
         self.assertLess(result["p99_ms"], 17.0)
         self.assertTrue(result["pass"])
-        whole = gate_row.measure(rows, seconds=39, warmup=0)
+        whole = gate_row.measure(rows, seconds=39, warmup=0, vram=in_window_vram(rows))
         self.assertFalse(whole["pass"])
 
     def test_slow_tail_fails_on_p99(self):
@@ -119,10 +173,14 @@ class GateRowTest(unittest.TestCase):
     def test_main_prints_one_line_or_refuses(self):
         with workspace_fixture("d02-gate-test-") as folder:
             path = folder / "events.jsonl"
-            path.write_text("".join(json.dumps(r) + "\n" for r in events([1000 / 60] * 1500)), encoding="utf-8")
+            rows = events([1000 / 60] * 1500)
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+            (folder / "gate-vram.jsonl").write_text("".join(json.dumps(s) + "\n" for s in in_window_vram(rows)),
+                                                    encoding="utf-8")
             said: list[str] = []
             code = gate_row.main(["--events", str(path), "--row", "G2", "--seconds", "20", "--warmup", "2",
-                                  "--json", str(folder / "row.json")], out=said.append)
+                                  "--vram", str(folder / "gate-vram.jsonl"), "--json", str(folder / "row.json")],
+                                 out=said.append)
             self.assertEqual((code, len(said)), (0, 1))
             self.assertRegex(said[0], LINE)
             self.assertEqual(json.loads((folder / "row.json").read_text(encoding="utf-8"))["line"], said[0])
@@ -130,6 +188,16 @@ class GateRowTest(unittest.TestCase):
             code = gate_row.main(["--events", str(folder / "none.jsonl"), "--row", "G2"], out=said.append)
             self.assertEqual(code, 2)
             self.assertTrue(said[0].startswith("D02_GATE_REFUSED"))
+
+
+def pick(asked: int, hits: int = 0, misses: int = 0, stale: int = 0, dropped: int = 0, piece: int | None = None,
+         view: int = 1) -> dict:
+    """The pick object as ShellPick.Dump writes it into a screen dump: the selection (or null), the hover, and the
+    click counters asked, hits, misses, stale and dropped."""
+    selection = None if piece is None else {"piece": piece, "sticker": piece * 10, "slot": None, "lattice": False,
+                                            "view": view, "revision": 3}
+    return {"selection": selection, "hover": None, "asked": asked, "hits": hits, "misses": misses, "stale": stale,
+            "dropped": dropped}
 
 
 class GateScriptTest(unittest.TestCase):
@@ -195,6 +263,15 @@ class GateScriptTest(unittest.TestCase):
                 block = next(i for i, s in enumerate(steps) if "repeat" in s)
                 self.assertTrue(named < sets[0] < block, row)
 
+    def test_the_official_runner_calls_a_row_without_vram_invalid(self):
+        # D02-15: gate_d02's validity refuses a measurement with no VRAM sample in the window (exit 3, the row reruns).
+        rows = events([1000 / 60] * 60 * 30)
+        complete = gate_row.measure(rows, seconds=20, warmup=5, vram=in_window_vram(rows))
+        incomplete = gate_row.measure(rows, seconds=20, warmup=5, vram=None)
+        self.assertEqual(self.gate_d02.window_checks("G2", Path("unused"), complete), [])
+        self.assertEqual(len(self.gate_d02.window_checks("G2", Path("unused"), incomplete)), 1)
+        self.assertIn("VRAM", self.gate_d02.window_checks("G2", Path("unused"), incomplete)[0])
+
     def test_dedicated_peak_takes_the_busiest_adapter(self):
         items = [("pid_7_luid_0x00000000_0x0000AAAA_phys_0", 100), ("pid_7_luid_0x00000000_0x0000BBBB_phys_0", 900),
                  ("pid_7_luid_0x00000000_0x0000BBBB_phys_1", 50), ("pid_70_luid_0x00000000_0x0000BBBB_phys_0", 5000)]
@@ -202,17 +279,43 @@ class GateScriptTest(unittest.TestCase):
         self.assertIsNone(self.gate_d02.dedicated_peak(items, 8))
 
     def test_occlusion_counts_distinct_pieces_per_preset(self):
-        dumps = [{"do": "start"}, {"do": "command view.preset.global.ring_sheet"},
-                 {"do": "click 0.3 0.3"}, {"do": "wait 250 ms", "pick": {"selection": {"piece": 4, "sticker": 1}}},
-                 {"do": "click 0.4 0.3"}, {"do": "wait 250 ms", "pick": {"selection": {"piece": 4, "sticker": 2}}},
-                 {"do": "click 0.5 0.3"}, {"do": "wait 250 ms", "pick": {"selection": None}},
-                 {"do": "command view.preset.global.hopf_rings"},
-                 {"do": "click 0.3 0.3"}, {"do": "wait 250 ms", "pick": {"selection": {"piece": 9, "sticker": 3}}}]
+        dumps = [{"do": "start", "pick": pick(0)}, {"do": "command view.preset.global.ring_sheet", "pick": pick(0)},
+                 {"do": "click 0.3 0.3", "pick": pick(0)}, {"do": "wait 250 ms", "pick": pick(1, hits=1, piece=4)},
+                 {"do": "click 0.4 0.3", "pick": pick(1, hits=1, piece=4)},
+                 {"do": "wait 250 ms", "pick": pick(2, hits=2, piece=4)},
+                 {"do": "click 0.5 0.3", "pick": pick(2, hits=2, piece=4)},
+                 {"do": "wait 250 ms", "pick": pick(3, hits=2, misses=1)},
+                 {"do": "command view.preset.global.hopf_rings", "pick": pick(3, hits=2, misses=1)},
+                 {"do": "click 0.3 0.3", "pick": pick(3, hits=2, misses=1)},
+                 {"do": "wait 250 ms", "pick": pick(4, hits=3, misses=1, piece=9)}]
         found = self.gate_d02.count_picks(dumps)
         self.assertEqual((found["ring_sheet"]["clicks"], found["ring_sheet"]["hits"], found["ring_sheet"]["pieces"]), (3, 2, {4}))
         self.assertEqual(found["hopf_rings"]["pieces"], {9})
         script = self.gate_d02.occlusion_script("deep-2", (2, 3), (0.3, 0.25, 0.7, 0.75))
         self.assertEqual(sum(1 for s in script["steps"] if "click" in s), 12)
+
+    def test_a_retained_selection_never_counts_for_a_click(self):
+        # D02-12: Global piece 4 is selected; the next click's reply is stale, still pending, dropped (another view) or
+        # lost. The retained selection must not count as that click's hit, and the click is not placed.
+        frame = {"global_opening": [10, 20, 100, 50]}
+        held = pick(1, hits=1, piece=4)
+        for name, after in (("stale", pick(2, hits=1, stale=1, piece=4)), ("pending", pick(2, hits=1, piece=4)),
+                            ("dropped", pick(2, hits=1, dropped=1, piece=4)), ("asked twice", pick(3, hits=2, piece=4)),
+                            ("hit with no selection", pick(2, hits=2)), ("miss keeping one", pick(2, hits=1, misses=1, piece=4))):
+            with self.subTest(reply=name):
+                dumps = [{"do": "start", "frame": frame, "pick": pick(0)},
+                         {"do": "command view.preset.global.ring_sheet", "frame": frame, "pick": pick(0)},
+                         {"do": "click 0.25 0.5", "frame": frame, "pick": pick(0)},
+                         {"do": "wait 250 ms", "frame": frame, "pick": held},
+                         {"do": "click 0.75 0.5", "frame": frame, "pick": held},
+                         {"do": "wait 250 ms", "frame": frame, "pick": after}]
+                found = self.gate_d02.count_picks(dumps)["ring_sheet"]
+                self.assertEqual((found["clicks"], found["hits"], found["pieces"], found["unresolved"]), (2, 1, {4}, 1))
+                placed = self.gate_d02.opening_clicks(dumps)
+                self.assertEqual((placed["clicks"], placed["inside"]), (2, 1))
+        dumps[-1]["pick"] = pick(2, hits=2, piece=4)
+        self.assertEqual(self.gate_d02.count_picks(dumps)["ring_sheet"]["hits"], 2)
+        self.assertEqual(self.gate_d02.opening_clicks(dumps)["inside"], 2)
 
     def test_sweeping_rows_select_an_admissible_grip_cap(self):
         # B19: a sweeping row selects its grip cap before the repeat block; G1 hides Local there too.
@@ -244,52 +347,43 @@ class GateScriptTest(unittest.TestCase):
         self.assertEqual(native["resolution"], "2560x1600")
         self.assertIn("native", native["source"])
         # The dumps are the record (the shell writes no click row to events.jsonl): a click step is inside when its
-        # dump reports the opening, its fractions lie in [0, 1], the pick was asked once and a hit names Global.
+        # dump reports the opening, its fractions lie in [0, 1], the pick was asked once and completed as one hit on
+        # Global or one miss (D02-12).
         frame = {"global_opening": [10, 20, 100, 50]}
-        dumps = [{"do": "start", "frame": frame, "pick": {"asked": 0}},
-                 {"do": "click 0.05 0.1", "frame": frame, "pick": {"asked": 0}},
-                 {"do": "wait 250 ms", "frame": frame, "pick": {"asked": 1, "selection": {"piece": 4, "view": 1}}},
-                 {"do": "click 0.5 0.5", "frame": frame, "pick": {"asked": 1}},
-                 {"do": "wait 250 ms", "frame": frame, "pick": {"asked": 2, "selection": None}},
-                 {"do": "click 1.5 0.5", "frame": frame, "pick": {"asked": 2}},
-                 {"do": "wait 250 ms", "frame": frame, "pick": {"asked": 3}},
-                 {"do": "click 0.5 0.5", "frame": frame, "pick": {"asked": 3}},
-                 {"do": "wait 250 ms", "frame": frame, "pick": {"asked": 3}},
-                 {"do": "click 0.5 0.5", "frame": frame, "pick": {"asked": 3}},
-                 {"do": "wait 250 ms", "frame": frame, "pick": {"asked": 4, "selection": {"piece": 7, "view": 2}}},
-                 {"do": "click 0.5 0.5 in local", "frame": frame, "pick": {"asked": 4}},
-                 {"do": "wait 250 ms", "frame": {"global_opening": [10, 20, 90, 50]}, "pick": {"asked": 5}}]
+        dumps = [{"do": "start", "frame": frame, "pick": pick(0)},
+                 {"do": "click 0.05 0.1", "frame": frame, "pick": pick(0)},
+                 {"do": "wait 250 ms", "frame": frame, "pick": pick(1, hits=1, piece=4)},
+                 {"do": "click 0.5 0.5", "frame": frame, "pick": pick(1, hits=1, piece=4)},
+                 {"do": "wait 250 ms", "frame": frame, "pick": pick(2, hits=1, misses=1)},
+                 {"do": "click 1.5 0.5", "frame": frame, "pick": pick(2, hits=1, misses=1)},
+                 {"do": "wait 250 ms", "frame": frame, "pick": pick(3, hits=1, misses=2)},
+                 {"do": "click 0.5 0.5", "frame": frame, "pick": pick(3, hits=1, misses=2)},
+                 {"do": "wait 250 ms", "frame": frame, "pick": pick(3, hits=1, misses=2)},
+                 {"do": "click 0.5 0.5", "frame": frame, "pick": pick(3, hits=1, misses=2)},
+                 {"do": "wait 250 ms", "frame": frame, "pick": pick(4, hits=2, misses=2, piece=7, view=2)},
+                 {"do": "click 0.5 0.5 in local", "frame": frame, "pick": pick(4, hits=2, misses=2, piece=7, view=2)},
+                 {"do": "wait 250 ms", "frame": {"global_opening": [10, 20, 90, 50]},
+                  "pick": pick(5, hits=3, misses=2, piece=8, view=2)}]
         placed = self.gate_d02.opening_clicks(dumps)
         self.assertEqual((placed["global_opening"], placed["clicks"], placed["inside"], placed["moved"]),
                          ([10, 20, 90, 50], 5, 2, True))
         self.assertEqual(self.gate_d02.opening_clicks([{"do": "click 0.5 0.5"}])["global_opening"], None)
 
     def test_occlusion_rescore_keeps_the_first_record(self):
-        frame = {"global_opening": [10, 20, 100, 50]}
-        dumps = [{"do": "start", "frame": frame, "pick": {"asked": 0}}]
-        asked = 0
-        for preset in self.gate_d02.OCCLUSION_PRESETS:
-            dumps.append({"do": f"command view.preset.global.{preset}", "frame": frame, "pick": {"asked": asked}})
-            for _ in range(2):
-                dumps.append({"do": "click 0.25 0.5", "frame": frame, "pick": {"asked": asked}})
-                asked += 1
-                dumps.append({"do": "wait 250 ms", "frame": frame,
-                              "pick": {"asked": asked, "selection": {"piece": asked, "view": 1}}})
-        first = {"format": self.gate_d02.FORMAT, "state": "deep-2", "region": [0, 0, 1, 1], "window": {"resolution": "2x2"},
-                 "foreground": True, "run": {"code": 0, "mismatches": []}, "problems": ["0 of 0 clicks (of 4) landed"],
-                 "occlusion": [f"D02_OCCLUSION preset={p} grid=2x1 clicks=0" for p in self.gate_d02.OCCLUSION_PRESETS]}
+        # D02-13: a complete 2x1 grid (both centres under each preset, each preset drawn), as the shell dumps it.
+        from test_gate_d02_checks import first_occlusion_record, occlusion_dumps, write_occlusion_run
         with workspace_fixture("d02-gate-test-") as folder:
             out = folder / "occlusion"
-            out.mkdir()
-            (out / self.d02_run.SCREEN).write_text("".join(json.dumps(d) + "\n" for d in dumps), encoding="utf-8")
-            (out / self.gate_d02.RECORD).write_text(json.dumps(first), encoding="utf-8")
+            write_occlusion_run(out, occlusion_dumps())
+            first = json.loads((out / self.gate_d02.RECORD).read_text(encoding="utf-8"))
+            self.assertEqual(first, first_occlusion_record())
             shown = []
             self.assertEqual(self.gate_d02.rescore_occlusion(out, (2, 1), shown.append), 0)
             again = json.loads((out / self.gate_d02.RESCORED).read_text(encoding="utf-8"))
             self.assertEqual(json.loads((out / self.gate_d02.RECORD).read_text(encoding="utf-8")), first)
             self.assertEqual((again["problems"], again["placement"]["clicks"], again["placement"]["inside"]), ([], 4, 4))
             self.assertEqual(again["rescored"]["from"], self.gate_d02.RECORD)
-            self.assertTrue(all("clicks=2 hits=2 distinct_pieces=2" in line for line in shown[:2]))
+            self.assertTrue(all("clicks=2 hits=1 distinct_pieces=1" in line for line in shown[:2]))
             self.assertEqual(self.gate_d02.rescore_occlusion(out, (24, 14), shown.append), 2)
             self.assertEqual(self.gate_d02.main(["--list", "--rescore", str(out)]), 2)
 
