@@ -59,10 +59,15 @@ fn die(why: &str) -> ! {
     std::process::exit(PROTOCOL_EXIT)
 }
 
-/// Host refusal codes as the interpreter needs them, `&'static str`. Known codes are reused; at most
-/// [`INTERNED_CODES`] others are kept for the life of the process.
-const INTERNED_CODES: usize = 1024;
+/// The distinct host refusal codes outside the static ones that the child keeps for its life; the parent ends a run as
+/// `FaultKind::RefusalCodes` before it sends one more.
+pub const INTERNED_CODES: usize = 1024;
 
+/// The longest host refusal code the child keeps, in bytes.
+pub const INTERNED_CODE_BYTES: usize = 256;
+
+/// Host refusal codes as the interpreter needs them, `&'static str`. Known codes are reused; at most
+/// [`INTERNED_CODES`] others, of at most [`INTERNED_CODE_BYTES`] bytes, are kept for the life of the process.
 fn intern(code: &str) -> &'static str {
     if let Some(c) = STATIC_CODES.iter().copied().find(|c| *c == code) {
         return c;
@@ -72,7 +77,7 @@ fn intern(code: &str) -> &'static str {
     if let Some(c) = table.iter().copied().find(|c| *c == code) {
         return c;
     }
-    if table.len() >= INTERNED_CODES || code.len() > 256 {
+    if table.len() >= INTERNED_CODES || code.len() > INTERNED_CODE_BYTES {
         die("the parent sent more distinct refusal codes than the child keeps");
     }
     let leaked: &'static str = Box::leak(code.to_string().into_boxed_str());
@@ -225,6 +230,8 @@ pub fn main() {
     let reader = std::thread::Builder::new().name("c600-runtime-input".into()).spawn(move || {
         let mut input = io::stdin().lock();
         loop {
+            #[cfg(debug_assertions)]
+            rehearsal::hold_input();
             let frame = match wire::read_frame(&mut input) {
                 Ok(frame) => frame,
                 Err(FrameError::Closed) => std::process::exit(0),
@@ -285,6 +292,7 @@ pub fn main() {
 /// and ignores the variable.
 #[cfg(debug_assertions)]
 mod rehearsal {
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use c600_ir::Ty;
@@ -292,8 +300,23 @@ mod rehearsal {
 
     use super::{die, Answer, Call, Proxy};
     use crate::message;
+    use crate::parent::MAX_REPEATS;
     use crate::wire::{self, Enc, MAX_FRAME};
     use crate::FAULT_VARIABLE;
+
+    /// The new calls `flood` sends without reading an answer, far more than the parent's input queue and the pipe
+    /// to the child hold.
+    const FLOOD_CALLS: u64 = 100_000;
+
+    /// Set by `flood`: the input thread reads no more frames.
+    static UNREAD: AtomicBool = AtomicBool::new(false);
+
+    /// Called by the input thread before it reads a frame: once `flood` has started, it waits forever instead.
+    pub fn hold_input() {
+        if UNREAD.load(Ordering::SeqCst) {
+            wait_forever();
+        }
+    }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
     pub enum Kind {
@@ -322,6 +345,12 @@ mod rehearsal {
         /// Sends every new call with an acknowledgement of 0 from this point on, as a child that keeps no record of
         /// the answers it received.
         Unacked,
+        /// Stops reading its input and keeps sending new calls, each acknowledging the last as if its answer had
+        /// arrived, then exits with status 3.
+        Flood,
+        /// Sends the last answered call again, as first sent, one time more than the parent answers a repeated
+        /// delivery (KI.5), and waits for each answer.
+        Repeat,
     }
 
     #[derive(Clone, Copy, Debug)]
@@ -348,6 +377,8 @@ mod rehearsal {
             "stale" => Kind::Stale,
             "changed" => Kind::Changed,
             "unacked" => Kind::Unacked,
+            "flood" => Kind::Flood,
+            "repeat" => Kind::Repeat,
             _ => return None,
         };
         Some(Plan { kind, after: after.parse().ok()? })
@@ -419,6 +450,31 @@ mod rehearsal {
                     // The parent must refuse; it stops this process.
                     let _ = self.link.receive();
                     die("the parent answered a stale or changed call");
+                }
+                Kind::Flood => {
+                    UNREAD.store(true, Ordering::SeqCst);
+                    // The call about to go out (before the result, the last call), sent again and again under the
+                    // following ids.
+                    let bytes = match payload {
+                        [] => self.link.last_call.clone().map(|(_, _, bytes)| bytes),
+                        _ => Some(payload.to_vec()),
+                    };
+                    if let Some(mut bytes) = bytes {
+                        for call in id..id + FLOOD_CALLS {
+                            bytes[10..18].copy_from_slice(&call.to_le_bytes());
+                            bytes[18..26].copy_from_slice(&(call - 1).to_le_bytes());
+                            self.link.send(&bytes);
+                        }
+                    }
+                    std::process::exit(3);
+                }
+                Kind::Repeat => {
+                    let Some((last, _, bytes)) = self.link.last_call.clone() else { return };
+                    for _ in 0..=MAX_REPEATS {
+                        self.link.send(&bytes);
+                        let _ = self.await_answer(last);
+                    }
+                    die("the parent answered a call repeated more often than it answers repeats");
                 }
                 Kind::Duplicate | Kind::Unacked => {}
             }

@@ -108,6 +108,10 @@ owner acceptance process." Calling it a later phase does not bypass that process
 renderer is selected (RPI.60, RM.29 and chapter 10's open table) are read together with this record until a versioned
 change updates their wording.
 
+Revision R5 ([ADR-R01-R5](../../architecture/1.0/renderer/ADR-R01-R5-jumble-rows.md)), signed by the owner on 30
+November 2026, judges the five Jumble renderer rows against the unchanged gate and admits none. A row whose reruns meet
+the gate under its section 4 is admitted on the integrator's record there.
+
 ## Signature
 
 The owner signed on 16 November 2026, in chat in Chinese. The question was whether to sign the renderer selection now,

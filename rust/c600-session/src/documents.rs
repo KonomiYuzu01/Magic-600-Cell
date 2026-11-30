@@ -232,7 +232,10 @@ pub fn session_log(kernel: &Kernel, table: &Table, history: &History) -> Result<
                 let policy = t.policy.map_or(Value::Null, |p| text(c600_command::policy_name(p)));
                 workspace("policy", json::object([("policy", policy)]))
             }
-            TransactionKind::Crossing | TransactionKind::JumbleMove | TransactionKind::Exit => {
+            TransactionKind::Crossing
+            | TransactionKind::JumbleMove
+            | TransactionKind::JumbleWord
+            | TransactionKind::Exit => {
                 return Err(Error::new(
                     layer_code::ROW_NOT_BUILT,
                     "a session with Jumble on converts to no log (LP4-14: not built)",

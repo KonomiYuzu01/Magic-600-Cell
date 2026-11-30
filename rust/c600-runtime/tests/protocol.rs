@@ -19,17 +19,19 @@ use c600_ir::{Capability, EndTest, EndTestOutcome, ExactRole, QTy, Ty};
 use c600_run::approx::Approx;
 use c600_run::interp::{NoHost, Request, RowTariff, Run, Sink};
 use c600_run::menu::{menu_digests, ItemMatrix, MenuAlphabet, MenuError, MenuIdentity};
-use c600_run::meter::code::STEPS;
+use c600_run::meter::code::{NOT_GRANTED, STEPS};
 use c600_run::meter::{Amounts, ChildRecord, Interruption, Outcome, Position, SourceRange};
 use c600_run::rng::Cursor;
 use c600_run::trace::{Relation, RelationError, TraceKey, FULL_DISJOINT_SUPPORT};
 use c600_run::value::{Closure, Generator, Quad, Ratio, Value};
+use c600_runtime::child::{INTERNED_CODES, INTERNED_CODE_BYTES};
 use c600_runtime::codec::{self, Codes};
 use c600_runtime::message::{self, Answer, Call, ToChild, SCHEMA};
+use c600_runtime::parent::RUNTIME_LOST;
 use c600_runtime::wire::{self, Dec, Enc, FrameError, MAX_FRAME, PROTOCOL};
-use c600_runtime::{run_in_process, Ended, FaultKind, JobOptions, Refused, Stage, FAULT_VARIABLE};
+use c600_runtime::{run_in_process, Ended, Fault, FaultKind, JobOptions, Refused, Runtime, Stage, FAULT_VARIABLE};
 use num_bigint::{BigInt, Sign};
-use support::{assert_same_end, header, job, runtime, Session, WIDE};
+use support::{assert_same_end, header, job, ran, runtime, Session, WIDE};
 
 /// Words that would name an authority in a field: a user-action token, a confirmation or a credential.
 const AUTHORITY: [&str; 10] =
@@ -778,6 +780,85 @@ fn ki_5_a_new_call_must_acknowledge_the_last_answer() {
         assert_eq!(f.code(), c600_runtime::parent::RUNTIME_LOST);
         assert_eq!(session.log.len(), after, "unacked@{after}: the host saw the acknowledged calls only");
     }
+}
+
+/// KI.5: the parent answers at most `MAX_REPEATS` repeated deliveries of one call from its record. A child that
+/// repeats its answered call once more ends the run as a protocol fault, and the host saw the call once.
+#[cfg(debug_assertions)]
+#[test]
+fn ki_5_a_call_repeated_more_often_than_the_bound_is_a_protocol_fault() {
+    use c600_runtime::parent::MAX_REPEATS;
+    let mut rt = runtime();
+    rt.config_mut().env.push((FAULT_VARIABLE.into(), "repeat@1".into()));
+    let mut session = Session::default();
+    let f = rt.run(&work(), &mut session, None).expect_err("a fault");
+    assert_eq!(f.kind, FaultKind::Protocol, "{f}\n{}", f.stderr);
+    assert!(f.detail.contains("repeated more than"), "{f}");
+    assert_eq!(f.code(), RUNTIME_LOST);
+    assert_eq!((MAX_REPEATS, rt.repeats()), (4, 4), "four repeats were answered from the record");
+    assert_eq!(session.log.len(), 1, "the host saw the call once");
+}
+
+/// A host refusal code outside the static ones, numbered `n` and padded to at least `len` bytes, as the
+/// `&'static str` a host returns.
+fn refusal(n: usize, len: usize) -> &'static str {
+    let mut code = format!("TEST:host.refusal_{n}_");
+    while code.len() < len {
+        code.push('x');
+    }
+    Box::leak(code.into_boxed_str())
+}
+
+/// Runs the KI.5 work job against a session that refuses its first read with `code`.
+fn refused_with(rt: &mut Runtime, code: &'static str) -> Result<Ended, Fault> {
+    let mut session = Session { refuse: Some(code), ..Session::default() };
+    let end = rt.run(&work(), &mut session, None);
+    assert_eq!(session.log.len(), 2, "{code}: the host served the tariff and refused the read");
+    end
+}
+
+/// The run that the host refused with `code` ended with it as its stop code.
+fn stopped_with(end: Result<Ended, Fault>, code: &'static str) {
+    let end = end.unwrap_or_else(|f| panic!("{code}: {f}\n{}", f.stderr));
+    assert_eq!(ran(&end).summary.code, Some(code));
+}
+
+/// Resource bounds (crate draft 5): the child keeps host refusal codes of at most [`INTERNED_CODE_BYTES`] bytes. A
+/// code that long crosses; the parent ends the run as `RefusalCodes` (`runtime_lost`) before it sends a longer one,
+/// where the child would exit.
+#[test]
+fn a_refusal_code_longer_than_the_child_keeps_ends_the_run_before_it_is_sent() {
+    let mut rt = runtime();
+    let longest = refusal(0, INTERNED_CODE_BYTES);
+    assert_eq!(longest.len(), INTERNED_CODE_BYTES);
+    stopped_with(refused_with(&mut rt, longest), longest);
+    let longer = refusal(1, INTERNED_CODE_BYTES + 1);
+    assert_eq!(longer.len(), 257);
+    let f = refused_with(&mut rt, longer).expect_err("a fault");
+    assert_eq!(f.kind, FaultKind::RefusalCodes, "{f}\n{}", f.stderr);
+    assert_eq!((f.code(), f.outcome()), (RUNTIME_LOST, Outcome::Error));
+    assert!(rt.child_id().is_none(), "the faulted child is gone");
+}
+
+/// Resource bounds (crate draft 5): the child keeps [`INTERNED_CODES`] distinct host refusal codes for its life. As
+/// many runs, each refused with a code of its own, end with their codes on one child, and a code it keeps already and
+/// a static code still cross; the parent ends the run that would send one more distinct code as `RefusalCodes`
+/// before it is sent.
+#[test]
+fn the_child_keeps_1024_refusal_codes_and_the_parent_stops_at_the_next() {
+    assert_eq!(INTERNED_CODES, 1024);
+    let mut rt = runtime();
+    let codes: Vec<&'static str> = (0..=INTERNED_CODES).map(|n| refusal(n, 0)).collect();
+    for &code in &codes[..INTERNED_CODES] {
+        stopped_with(refused_with(&mut rt, code), code);
+    }
+    for code in [codes[0], NOT_GRANTED] {
+        stopped_with(refused_with(&mut rt, code), code);
+    }
+    assert_eq!(rt.spawns(), 1, "one child kept every code");
+    let f = refused_with(&mut rt, codes[INTERNED_CODES]).expect_err("a fault");
+    assert_eq!(f.kind, FaultKind::RefusalCodes, "{f}\n{}", f.stderr);
+    assert_eq!(f.code(), RUNTIME_LOST);
 }
 
 fn approx(precision: u32, negative: bool, mantissa: u128, exponent: i128) -> Value {

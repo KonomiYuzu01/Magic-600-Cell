@@ -54,15 +54,28 @@ class SelectChecksTests(unittest.TestCase):
     def test_heavy_checks_follow_their_area(self):
         def heavy(changed):
             return {c[0] for c in self.mode(changed)[2] if c[0] in rh.HEAVY_AREAS}
-        rust = {"tests/test_language_rust.py"} | {p for p in rh.HEAVY_AREAS if "rust_" in p or "command_route" in p}
-        j1 = set(rh.HEAVY_AREAS) - {"tests/test_language_rust.py", "tests/test_language_rust_checkers.py"}
+        ffi, core, looklab = "tests/test_render_ffi.py", "renderer/core/check_core.py", "tools/looklab/check.py"
+        rust = {"tests/test_language_rust.py", ffi}
+        rust |= {p for p in rh.HEAVY_AREAS if "rust_" in p or "command_route" in p}
+        j1 = set(rh.HEAVY_AREAS) - {"tests/test_language_rust.py", "tests/test_language_rust_checkers.py", ffi, core,
+                                    looklab}
         self.assertEqual(heavy(["rust/c600-kernel/src/lib.rs"]), rust)
         self.assertEqual(heavy(["research/jumbling/differential/x.py"]), j1)
         self.assertEqual(heavy(["docs/wiki/log.md", "core.py"]), j1)
-        self.assertEqual(heavy(["assets/census.json"]), j1)
+        self.assertEqual(heavy(["assets/census.json"]), j1 | {ffi, core, looklab})
+        self.assertEqual(heavy(["research/jumbling/fixtures/wj-S4.json"]), j1 | {ffi, core})
         self.assertEqual(heavy(["tests/test_jumbling_x1_witness.py"]), {"tests/test_jumbling_x1_witness.py"})
         self.assertEqual(heavy(["docs/progress/1.0/jumbling-midstage.md"]), {"tests/test_jumbling_word_check.py"})
         self.assertEqual(heavy(["rusty/a.rs", "core.pyx"]), set())
+        # The renderer's two native halves and LookLab follow their own trees and the inputs they read.
+        self.assertEqual(heavy(["renderer/bridge/host/src/lib.rs"]), {ffi})
+        self.assertEqual(heavy(["renderer/core/include/sa2_interop.h"]), {ffi, core})
+        self.assertEqual(heavy(["renderer/core/src/interop.cpp"]), {core})
+        self.assertEqual(heavy(["work/experiments/renderer-wj/ref_x.json"]), {core})
+        self.assertEqual(heavy(["work/experiments/renderer-sb/cameras.json"]), {core, looklab})
+        self.assertEqual(heavy(["tools/tastelab/page/geometry.js"]), {looklab})
+        self.assertEqual(heavy(["docs/progress/1.0/command-table.json"]), {looklab})
+        self.assertEqual(heavy(["renderer/shell/x.cs", "tools/looklabx/a.py", "renderer/corex/a.cpp"]), set())
 
     def test_heavy_checks_are_listed_and_not_light(self):
         listed = {check[0] for check in rh.CHECKS}
@@ -147,6 +160,16 @@ class ShardTests(unittest.TestCase):
                 own = int(re.search(r"^TIME_LIMIT_SECONDS = (\d+)$", text, re.M).group(1))
                 self.assertLess(own, limit)
                 self.assertLess(rh.SECONDS[path], own)
+
+    def test_looklab_runs_first_in_its_shard(self):
+        # LookLab's check fails if the checkout changes while it runs, so it comes first in the list and so first in
+        # its shard, before the cargo checks and the renderer core's build, which write into the checkout.
+        looklab = ["tools/looklab/check.py"]
+        self.assertEqual(rh.CHECKS[0], looklab)
+        for count in (1, 2, rh.FULL_SHARDS, 7):
+            with self.subTest(count=count):
+                homes = [part for part in rh.shards(rh.CHECKS, count) if looklab in part]
+                self.assertEqual([part[0] for part in homes], [looklab])
 
     def test_more_shards_than_checks_leave_empty_shards(self):
         parts = rh.shards([["tests/a.py"], ["tests/b.py"]], 3)
@@ -240,8 +263,10 @@ class FastTierTests(unittest.TestCase):
         budget = rh.FAST_BUDGET_SECONDS
         with mock.patch.dict(rh.SECONDS, {"tests/test_oracle.py": budget + 1, "tests/test_v02.py": budget}):
             _, _, checks, deferred = self.plan(["renderer/shell/x.cs"])
-        self.assertEqual(deferred, [["tests/test_oracle.py"]])
+        self.assertIn(["tests/test_oracle.py"], deferred)
+        self.assertNotIn(["tests/test_oracle.py"], checks)
         self.assertIn(["tests/test_v02.py"], checks)
+        self.assertNotIn(["tests/test_v02.py"], deferred)
         # A check with no recorded time stays in the fast tier.
         unrecorded = [c for c in rh.select_checks(["renderer/shell/x.cs"], set())[2] if c[0] not in rh.SECONDS]
         self.assertTrue(unrecorded)
@@ -253,7 +278,7 @@ class FastTierTests(unittest.TestCase):
         slow = {path: 10 * rh.FAST_BUDGET_SECONDS for path in rh.PER_CHANGE_CHECKS}
         with mock.patch.dict(rh.SECONDS, slow):
             _, _, checks, deferred = self.plan(["session.py"])
-        self.assertEqual(deferred, [])
+        self.assertEqual([c for c in deferred if c[0] in rh.PER_CHANGE_CHECKS], [])
         for path in rh.PER_CHANGE_CHECKS:
             self.assertIn([path], checks)
         for path in ("tests/test_core.py", "tests/test_reference_maps.py", "tests/test_crash.py",
@@ -271,10 +296,27 @@ class FastTierTests(unittest.TestCase):
         self.assertEqual((mode, deferred), ("docs-only", []))
         self.assertIs(checks, rh.LIGHT_CHECKS)
 
-    def test_a_python_change_defers_nothing_outside_the_heavy_areas(self):
+    def test_a_python_change_runs_the_checks_outside_the_heavy_areas_within_the_budget(self):
         mode, _, checks, deferred = self.plan(["session.py"])
-        self.assertEqual((mode, deferred), ("pr", []))
-        self.assertEqual(checks, [c for c in rh.CHECKS if c[0] not in rh.HEAVY_AREAS])
+        self.assertEqual(mode, "pr")
+        light = [c for c in rh.CHECKS if c[0] not in rh.HEAVY_AREAS]
+        self.assertEqual(deferred, [c for c in light if rh.SECONDS.get(c[0], 0) > rh.FAST_BUDGET_SECONDS])
+        self.assertEqual(checks, [c for c in light if c not in deferred])
+
+    def test_the_measured_times_move_two_checks_across_the_budget(self):
+        # The medians of the full runs on main of 27 to 30 November 2026: the source-route replay (LP3, 244 s) is the
+        # one check outside the heavy areas that waits for the full tier, and the jumbling command route (88 s) runs in
+        # the fast tier when its area changes.
+        self.assertEqual(self.plan(["session.py"])[3], [["tests/test_lp3_source_route.py"]])
+        _, _, checks, deferred = self.plan(["research/jumbling/differential/x.py"])
+        self.assertIn(["tests/test_jumbling_command_route.py"], checks)
+        self.assertIn(["tests/test_lp3_source_route.py"], deferred)
+        # The renderer core's self-test and the bridge tests fit the budget, LookLab's core check does not (estimates
+        # for the core and LookLab until a CI run measures them).
+        _, _, checks, deferred = self.plan(["assets/manifest.json"])
+        self.assertIn(["renderer/core/check_core.py"], checks)
+        self.assertIn(["tests/test_render_ffi.py"], checks)
+        self.assertIn(["tools/looklab/check.py"], deferred)
 
 
 class RustPackagesTests(unittest.TestCase):
@@ -394,6 +436,25 @@ class DispatchTierTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Deferred to the full tier: ", err)
         self.assertIn(f"tests/test_language_rust.py ({rh.SECONDS['tests/test_language_rust.py']} s)", err)
+
+
+class LookLabJobTests(unittest.TestCase):
+    """The Windows workflow's looklab job: LookLab's headless Godot lane on the pinned Godot, in the full tier."""
+
+    def test_the_job_downloads_the_godot_that_the_lockfile_pins(self):
+        tools = json.loads((ROOT / "tools/toolchain.lock.json").read_bytes())["tools"]
+        godot = next(tool for tool in tools if tool["id"] == "godot")
+        version = godot["version"]
+        workflow = (ROOT / ".github/workflows/windows-headless.yml").read_text(encoding="utf-8")
+        self.assertIn(f"/releases/download/{version}-stable/Godot_v{version}-stable_mono_win64.zip", workflow)
+        # The job reads the digest from the lockfile when it runs, so the two cannot drift apart.
+        self.assertIn('json.loads(pathlib.Path("tools/toolchain.lock.json").read_bytes())', workflow)
+        self.assertNotIn(godot["installer_sha256"], workflow)
+        # LookLab's lane runs exactly that build, headless, in the full tier only.
+        check = (ROOT / "tools/looklab/check.py").read_text(encoding="utf-8")
+        self.assertIn(f'GODOT_EXE = "Godot_v{version}-stable_mono_win64_console.exe"', check)
+        self.assertIn("run: python tools/looklab/check.py --godot\n", workflow)
+        self.assertIn("if: needs.plan.outputs.mode == 'full'\n", workflow)
 
 
 class TranscriptTests(unittest.TestCase):

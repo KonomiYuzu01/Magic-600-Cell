@@ -165,15 +165,16 @@ impl Fixture {
 
 /// CT-KN5-10 (whole): R-05 against the command layer, beside the session's rows in
 /// `c600-session/tests/conformance_rows.rs` and the layer's entry-point allowlist in `tests/kn5.rs`. With every orbit
-/// protected, each of the H-08 table's 215 rows (the 11 research panel rows of `command-rows-research.json` among them,
-/// which no host serves here, and the six document rows of `command-rows-lp4.json`, which need the host's document
-/// service) is delivered from the shell, with its token where it takes one, and on
-/// a run's channel, with arguments of the forms the layer knows. No delivery changes the labels' digest or the
-/// protected set. The table's `protection` gate names the six rows the restriction blocks: `operation.execute`,
+/// protected, each of the H-08 table's 216 rows (the 11 research panel rows of `command-rows-research.json` among them,
+/// which no host serves here, the six document rows of `command-rows-lp4.json`, which need the host's document
+/// service, and `command-rows-d02.json`'s word commit) is delivered from the shell, with its token where it takes one,
+/// and on a run's channel, with arguments of the forms the layer knows. No delivery changes the labels' digest or the
+/// protected set. The table's `protection` gate names the seven rows the restriction blocks: `operation.execute`,
 /// `operation.preview.commit` (the solver's own macro kept in a record) and `twist.apply` are refused with the
 /// protection code for a word that would move an orbit, `session.undo.partial` has
 /// no entry to step back inside at the start (its protection refusal is in `tests/partial_undo.rs`), and
-/// `session.practice` and `jumble.twist.menu` change nothing. Every path that releases protection asks for confirmation: a release by
+/// `session.practice`, `jumble.twist.menu` and `jumble.word.commit` (a word of letters the walk does not give, with
+/// Jumble on) change nothing. Every path that releases protection asks for confirmation: a release by
 /// `protection.orbit.set`, a weaker policy by `protection.policy.set`, and the undo of the change that protected the
 /// last orbit; a run reaches no commit row and no protection row. `jumble.on` crosses with the set kept, and the way
 /// back restores the labels. A row the layer does not build answers `row_not_built` and changes nothing, so a row built
@@ -194,6 +195,7 @@ fn every_table_row_from_the_shell_and_a_run_keeps_every_protected_orbit() {
         gated,
         [
             "jumble.twist.menu",
+            "jumble.word.commit",
             "operation.execute",
             "operation.preview.commit",
             "session.practice",
@@ -248,9 +250,10 @@ fn every_table_row_from_the_shell_and_a_run_keeps_every_protected_orbit() {
     assert!(matches!(started.status, Status::Running(_)), "the tool's row: {:?}", started.status);
     let runtime = Caller::Runtime { run: f.layer.take_program_job().expect("the tool's job").run() };
     let rows: Vec<Row> = f.layer.table().rows().filter(|row| row.overlay.is_none()).cloned().collect();
-    // 198 before LP5's 11 research panel rows of command-rows-research.json (owner, 23 November 2026, item 3.1), and
-    // 215 with `command-rows-lp4.json`'s six document rows (ADR-D01.84).
-    assert_eq!(rows.len(), 215);
+    // 198 before LP5's 11 research panel rows of command-rows-research.json (owner, 23 November 2026, item 3.1), 215
+    // with `command-rows-lp4.json`'s six document rows (ADR-D01.84), and 216 with `command-rows-d02.json`'s word
+    // commit.
+    assert_eq!(rows.len(), 216);
     let mut tally: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (n, row) in rows.iter().enumerate() {
         let args = formed(row, &f.layer.revision().to_json());
@@ -293,9 +296,9 @@ fn every_table_row_from_the_shell_and_a_run_keeps_every_protected_orbit() {
     for row in ["protection.orbit.set", "protection.policy.set"] {
         assert!(rows_of("run refused LG3:capability.not_granted").iter().any(|id| id == row), "{row}: {tally:?}");
     }
-    // The gated rows the walk could not commit: `session.practice` is not built, and `jumble.twist.menu` asks for a
-    // word the walk does not give.
-    for row in ["session.practice", "jumble.twist.menu"] {
+    // The gated rows the walk could not commit: `session.practice` is not built, and `jumble.twist.menu` and
+    // `jumble.word.commit` ask for letters the walk does not give.
+    for row in ["session.practice", "jumble.twist.menu", "jumble.word.commit"] {
         assert!(!tally.iter().any(|(key, ids)| key.starts_with("shell Committed") && ids.iter().any(|id| id == row)));
     }
     // Most rows are not built in the layer yet; each answers that and changes nothing.
