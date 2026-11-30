@@ -2,6 +2,15 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-11-30] decision | The release sprint
+The owner set the sprint to release 1.0 before 20 December 2026 and its rules ([decision](decisions/owner-decisions-2026-11-30-sprint.md)): the Codex minimum is lifted and Codex reviews only large content, once per item; Claude implements; Gemini assists within three budget pools; GCP runs heavy jobs on Spot instances; process chores are cut. The AGENTS.md and briefing pins are refreshed under FP.1.
+
+## [2026-11-28] decision | The chain's results count as passed; LP6 starts in parallel with the IR remainder
+The owner counted every result of the 28 November chain and the lattice replay as passed, recorded the rule that a test needing a fix and a rerun skips its dependents, and set LP6 to start in parallel with the IR line's remainder when ADR-D02 freezes ([decision](decisions/owner-decisions-2026-11-28.md)). The s1128 W3 summary entered `ACCEPTED_GATE_REFERENCES` in `tools/perf/c9/lx4.py`.
+
+## [2026-11-28] update | Owner-machine chain of 28 November 2026 and the lattice replay
+Recorded in [owner-sitting-2026-11-28-results](evidence/owner-sitting-2026-11-28-results.md): U4, U7 and U8 read met on the owner's RTX 4070 Laptop GPU, frames without a presented row fell from 13.3% to 0.07%, and CT-LB5-05's lattice replay passed in 28,802.7 s. The records are in `work/experiments/owner-sitting-20261128/`.
+
 ## [2026-11-27] decision | The gate's p99 bar of 33.3 ms is two refreshes
 The owner read the renderer gate's 33.3 ms bar as 1/30 s, so a 99th-percentile frame time of two refreshes of a 60 Hz display passes ([decision](decisions/owner-decisions-2026-11-27-gate-reading.md)).
 

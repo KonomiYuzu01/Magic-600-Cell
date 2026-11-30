@@ -9,8 +9,8 @@ supersedes: []
 claims:
   - {id: harness-results, evidence_kind: fixture, path: work/experiments/codex-mcp-isolation/results/summary.json, sha256: 58057406e7649bc34a4ebd3897f0a32559e2d64e3ce535cd8ce6b30d2ce6e077, checked_at: 2026-10-20}
   - {id: harness-method, evidence_kind: fixture, path: work/experiments/codex-mcp-isolation/README.md, sha256: f7dc1f476fdef6d73ca0cc82674b8d691cbed2c1af05d66059aec14bb8832a09, checked_at: 2026-10-20}
-  - {id: wrapper-disables-features, evidence_kind: source, path: tools/agents/codex_review.py, line: 85, sha256: cac3bf864d631334d0e360962ee8941c46fd24a98cd9c7759b022b28777641c4, checked_at: 2026-11-26}
-  - {id: tests-require-the-flags, evidence_kind: fixture, path: tests/test_codex_review.py, sha256: c7a122ec60bb73653d98b289e3cd5594de9d425ea73b3242802b7624094660ad, checked_at: 2026-11-22}
+  - {id: wrapper-disables-features, evidence_kind: source, path: tools/agents/codex_review.py, line: 87, sha256: 8b43fef3356cababde63753ec823ede9dec880b691cc909e89c4e8f8cfc2de89, checked_at: 2026-11-30}
+  - {id: tests-require-the-flags, evidence_kind: fixture, path: tests/test_codex_review.py, sha256: bd53cde44a043381d790d7fca81369b844b97c0e50c02689cce8d6ba054c8a61, checked_at: 2026-11-30}
 ---
 
 # Codex MCP isolation

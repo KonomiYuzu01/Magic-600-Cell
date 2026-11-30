@@ -3968,13 +3968,14 @@ LG4.12).
   apart (EV2.2). A stepped run's host is `ReadOnly`, which refuses every preview and sink with
   `EV2:capability.debug_write_forbidden` before the host behind it sees one. `words` resolves H7 references into
   literal and compressed words lazily, by occurrence path and offset (EV2.11). `Replayer::replay_run` preflights the
-  record's key (module digests, edition, IR and contract, identity, input, cost units), re-evaluates the computation
-  against the record's captured inputs, inspects its recorded effects without executing them (EV2.9 as the owner read
-  it on 23 November 2026), and compares the trace, outcome, code, stop, coverage, charges, rows, result bytes and output
-  (`EV2:evidence.replay_mismatch` with the field and position); a safety-stopped record is not run and stays incomplete.
-  `profile` is EV2.7's cost profile, equal across cached, uncached and slow runs, with elapsed time as display data
-  only. `journal` reads a host's query rows through the read-only `JournalRows` (EV2.8) and says whether a pinned input
-  is still the head (EV2.10). `checker` steps KN6.4's per-claim trace, bound to its certificate and checker digests.
+  record's key (module digests, edition, IR and contract, identity, trace relation, input, cost units), re-evaluates
+  the computation against the record's captured inputs, inspects its recorded effects without executing them (EV2.9 as
+  the owner read it on 23 November 2026), and compares the trace, outcome, code, stop, coverage, charges, rows, result
+  bytes and output (`EV2:evidence.replay_mismatch` with the field and position); a safety-stopped record is not run
+  and stays incomplete. `profile` is EV2.7's cost profile, equal across cached, uncached and slow runs, with elapsed
+  time as display data only. `journal` reads a host's query rows through the read-only `JournalRows` (EV2.8) and says
+  whether a pinned input is still the head (EV2.10). `checker` steps KN6.4's per-claim trace, bound to its certificate
+  and checker digests.
 - `c600-tools`' `debug` is the host's side: `Rows` serves `JournalRows` over `CommandLayer`'s reading methods,
   `bind_debug` is the debugger's route through `Modules::bind_pinned`, and `launch` steps a binding behind its boundary
   with the read-only host outside it; `target` names an executor without a step mapping for the runtime's process.
