@@ -721,6 +721,14 @@
           "wait_ms": 1000
         },
         {
+          "op": "preview.overlay.script.toggle",
+          "wait_ms": 300
+        },
+        {
+          "op": "preview.overlay.script.toggle",
+          "wait_ms": 300
+        },
+        {
           "op": "grip.select",
           "argument": "150",
           "wait_ms": 300
