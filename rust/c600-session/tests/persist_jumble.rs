@@ -1,7 +1,8 @@
 //! The session store's jumbling records: stored menu words ([`word::admit_in`], PS1.18 and PS1.21) and the episodes
-//! KN5's journal keeps ([`JournalStore`], PS1.40). CT-PS1-11 and CT-PS1-22, headless, with PHS.62 markers. The twist
-//! menu is the I_a fixture's (`research/jumbling/fixtures/wj-I_a.json`), as in c600-command's jumbling tests; Windows,
-//! display and performance parts are not run here.
+//! KN5's journal keeps ([`JournalStore`], PS1.40), with a menu word committed whole (`jumble.word.commit`, draft;
+//! ADR-D01.12). CT-PS1-11 and CT-PS1-22, headless, with PHS.62 markers. The twist menu is the I_a fixture's
+//! (`research/jumbling/fixtures/wj-I_a.json`), as in c600-command's jumbling tests; Windows, display and performance
+//! parts are not run here.
 
 mod common;
 mod persist_support;
@@ -14,9 +15,10 @@ use std::thread;
 use c600_command::layer::{JUMBLE_ON_MODE, MODE};
 use c600_command::{
     code, draft_args, CommandLayer, Completion, CompletionKind, Direction, Error, HeadlessFrames, Receipt, Secret,
-    Shell, Status, Table, JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, POLICY_ROW, TWIST_ROW,
+    Shell, Status, Table, JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW, POLICY_ROW, TWIST_ROW,
 };
 use c600_jumble::codes::MENU_WORD_NEEDS_JUMBLE_ON;
+use c600_jumble::levels::{self, Base};
 use c600_jumble::q5::transpose;
 use c600_jumble::rotation;
 use c600_jumble::twist::Menu;
@@ -24,7 +26,7 @@ use c600_jumble::Context;
 use c600_kernel::codes::IDENTITY_MISMATCH;
 use c600_kernel::json::{self, Value};
 use c600_kernel::request::{self as wire, Binding, MenuPin, Operation};
-use c600_kernel::ProtectedSet;
+use c600_kernel::{ProtectedSet, ProtectionMode};
 use c600_session::disk::{Disk, Fault, MemDisk};
 use c600_session::journal::{self, Tail};
 use c600_session::persist::codec::Json;
@@ -253,6 +255,32 @@ impl Fixture {
         self.crossing(JUMBLE_TWIST_ROW, args)
     }
 
+    /// `jumble.word.commit` for `letters` in order (draft; ADR-D01.12), naming the session's protected orbits and the
+    /// final poses the letters reach from the head, as the word's preview shows them.
+    fn word(&mut self, letters: &[Binding]) -> Receipt {
+        let ctx = ctx();
+        let head = self.layer.jumbled().expect("Jumble is on");
+        let resolve = |letter: &Binding| rotation::resolve(&ctx, Some(menu()), letter).expect("a menu letter").twist;
+        let twists: Vec<_> = letters.iter().map(resolve).collect();
+        let derived = levels::derive(&ctx, Base::Derived(head), head.identity(), &twists, ProtectionMode::Net, &[]);
+        let post = match derived {
+            Ok(Ok(levels::Derivation::Derived(derived))) => derived.digest(&ctx),
+            _ => panic!("the word does not derive from the head"),
+        };
+        let pressed = letters.iter().map(|binding| {
+            let Value::Object(mut letter) = binding.to_json() else { panic!("a binding is an object") };
+            let cap = letter.remove("cap").expect("a binding has a cap");
+            json::object([("cap", cap), ("letter", Value::Object(letter))])
+        });
+        let orbits = self.layer.protected().orbits().iter().map(|&orbit| Value::Int(orbit as i64)).collect();
+        let args = BTreeMap::from([
+            ("letters".to_owned(), Value::Array(pressed.collect())),
+            ("post".to_owned(), text(&post)),
+            ("orbits".to_owned(), Value::Array(orbits)),
+        ]);
+        self.crossing(JUMBLE_WORD_ROW, args)
+    }
+
     /// `twist.apply` for `binding`: with Jumble off, a retained commit.
     fn twist(&mut self, binding: &Binding) -> Receipt {
         let Value::Object(mut rotation) = binding.to_json() else { panic!("a binding is an object") };
@@ -452,6 +480,57 @@ fn ct_ps1_22_a_never_on_session_journals_no_jumbling_section() {
     assert_eq!(kept(&g.layer), before);
 }
 
+/// `jumble.word.commit` through the journal store (draft; ADR-D01.12, revision 6; ADR-D02's finding D02-01): the menu
+/// word the solver picked is one appended record, of kind `jumble_word`, whose `rotations` are its letters' rotation
+/// records in order, and it reaches the poses its letters reach as separate menu twists. A reopen under the I_a menu
+/// replays it; after the reopen one undo takes the whole word back and one redo applies it again, and a second reopen
+/// restores that.
+#[test]
+fn a_menu_word_journals_as_one_record_and_replays_on_reopen() {
+    let letters = [item(12), item(30), item(45)];
+    let poses = |layer: &CommandLayer<JournalStore>| layer.jumbled().map(|derived| derived.digest(&ctx()));
+    let apart = MemDisk::new();
+    let mut a = create(&apart, true);
+    assert!(committed(&a.enter()));
+    for letter in &letters {
+        assert!(committed(&a.menu_twist(letter)));
+    }
+    let separate = poses(&a.layer);
+    drop(a);
+
+    let disk = MemDisk::new();
+    let mut f = create(&disk, true);
+    assert!(committed(&f.enter()));
+    let start = poses(&f.layer);
+    assert_ne!(start, separate);
+    let writes = disk.writes();
+    let receipt = f.word(&letters);
+    assert!(committed(&receipt), "{:?}", receipt.status);
+    assert_eq!(disk.writes() - writes, 2, "one append and its sync");
+    assert_eq!(poses(&f.layer), separate, "the word reaches the poses its letters reach one by one");
+    let on = kept(&f.layer);
+    drop(f);
+    let held = records(&disk.durable("journal").expect("a journal"));
+    assert_eq!(held.iter().filter_map(kind).collect::<Vec<_>>(), ["crossing", "jumble_word"]);
+    let stored = held.last().and_then(|record| record.get("transaction")).expect("the word's transaction");
+    let resolve = |letter: &Binding| rotation::resolve(&ctx(), Some(menu()), letter).expect("a menu letter").to_json();
+    assert_eq!(stored.get("rotations"), Some(&Value::Array(letters.iter().map(resolve).collect())));
+    assert_eq!(stored.get("rotation"), None);
+
+    let mut g = reopen_pinned(&disk);
+    assert!(g.layer.recovery().is_none(), "{:?}", g.layer.recovery());
+    assert_eq!(kept(&g.layer), on);
+    assert!(committed(&g.step(Direction::Undo)));
+    assert_eq!(poses(&g.layer), start, "one undo takes the whole word back");
+    assert!(committed(&g.step(Direction::Redo)));
+    assert_eq!(poses(&g.layer), separate, "one redo applies it again");
+    let again = kept(&g.layer);
+    drop(g);
+    let h = reopen_pinned(&disk);
+    assert!(h.layer.recovery().is_none(), "{:?}", h.layer.recovery());
+    assert_eq!(kept(&h.layer), again);
+}
+
 /// How an append fails, and what the power loss after it keeps.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Cut {
@@ -511,6 +590,7 @@ type Step = (&'static str, usize, fn(&mut Fixture) -> Receipt);
 const ENTRY: Step = ("the entry", 0, |f| f.enter());
 const POSE_MOVE: Step = ("a jumble item as a pose move", 1, |f| f.menu_twist(&item(12)));
 const EXIT: Step = ("the exit", 2, |f| f.exit());
+const WORD: Step = ("a menu word committed whole", 1, |f| f.word(&[item(12), item(30), item(45)]));
 
 /// `step` on a clean disk: what the layer keeps before and after it, and the length of the frame it appends.
 fn clean((what, prefix, step): Step) -> (String, String, usize) {
@@ -600,5 +680,18 @@ fn ct_ps1_22_an_interrupted_crossing_recovers_on_or_at_the_last_committed_revisi
             scope.spawn(move || rolled_back(step));
             scope.spawn(move || unknown_fate(step));
         }
+    });
+}
+
+/// `jumble.word.commit` interrupted (draft; ADR-D01.12, revision 6): the word is one append, so a rolled-back append
+/// fails it whole and the same word sent again commits ([`rolled_back`]), and an append of unknown fate is settled by
+/// the reopen after the power loss: every letter is committed when the word's frame reached the disk whole, and none
+/// when any shorter tail did ([`unknown_fate`]). The disk is `MemDisk`, so a pass is no evidence of a real disk's
+/// behaviour in a crash.
+#[test]
+fn an_interrupted_menu_word_commits_every_letter_or_none() {
+    thread::scope(|scope| {
+        scope.spawn(|| rolled_back(WORD));
+        scope.spawn(|| unknown_fate(WORD));
     });
 }

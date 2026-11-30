@@ -80,7 +80,7 @@
 //! text settles it.
 //!
 //! - One session per layer, 600-cell-Full only. Of the jumbling rows, `jumble.on`'s entry from solved, `jumble.off`,
-//!   `jumble.twist.menu` and `jumble.repair.list` are built (below); the rest is refused with
+//!   `jumble.twist.menu`, `jumble.word.commit` and `jumble.repair.list` are built (below); the rest is refused with
 //!   `KN5:input.row_not_built`.
 //! - `WordRef` is an inline literal recipe in 0.4's JSON form, `{"recipe": [...]}`, and `ResolvedDraftRef` is
 //!   `{"record": name}`, a workspace record that holds a word's letters (M6's form) or a work sheet (below); a draft
@@ -302,6 +302,37 @@
 //!   - Drafts for LP3's amendment list (PHS.52): the `letter` form, the journal kind `jumble_move`, the chain bound
 //!     and the flat replay, the undo by the exact inverse, the identity item's code in both modes, and the order of
 //!     the checks.
+//! - `jumble.word.commit` ([`JUMBLE_WORD_ROW`]; ADR-D01.12, revision 6; ADR-D02's finding D02-01), a word of
+//!   pinned-menu items committed whole with Jumble on, such as the three-twist repair the solver picked from
+//!   `jumble.repair.list` (the 17 October exception). It is a delta of its own, `command-rows-d02.json`, after the
+//!   frozen jumbling delta.
+//!   - The argument form. `letters` is a non-empty list of `jumble.twist.menu`'s two arguments, `{"cap", "letter"}`,
+//!     in the order the word applies them. `revision` is KN0.2's `RevisionRef` of the head the word's preview was built
+//!     at. `post`, a `Digest<poses>`, is the final pose digest the preview showed: the jumbling engine's digest of the
+//!     derived value, the revision's digest after the commit. `orbits` is the protected set the preview was judged
+//!     under, as a list. The token binds all four.
+//!   - Every check comes before any write, in this order: the pinned menu (`KN5:input.row_not_built`); the forms
+//!     (`KN5:input.argument_form`); each letter's binding and its resolution at its cap, exactly as `jumble.twist.menu`
+//!     resolves its `letter` (`KN2:input.rotation_request_malformed`, `KN2:input.*`), never the menu's identity
+//!     (`KN2:input.recipe_shape`); Jumble on (`KN5:input.menu_word_needs_jumble_on`); the token, the commit lane and
+//!     the token's binding; the named revision and the token's revisions (`KN5:stale.revision_changed`); `orbits`
+//!     against the protected set, as sets (`KN5:stale.revision_changed`); the head hash
+//!     (`KN5:consistency.state_hash_mismatch`); the word's derivation, one `levels::derive_flat` of the whole word
+//!     from the head's value under the policy in force with the protected orbits' pieces pose-protected, as each
+//!     `jumble.twist.menu` move is derived (`KN2:protection.piece_would_move`, `KN2:input.word_blocked_prefix`); and
+//!     the final pose digest against `post` (`KN5:consistency.state_hash_mismatch`). A refusal leaves the state, the
+//!     journal and the revision unchanged.
+//!   - One durable transaction of the draft kind `jumble_word` ([`TransactionKind::JumbleWord`]), which carries the
+//!     letters' rotation records in order under `rotations`, a key only it has, and no `rotation`. Its literal is the
+//!     engine's `Digest<literal word>` of the whole word. Its node holds the word, so one undo applies the exact
+//!     inverses in reverse order and one redo the word again, each derived in one derivation when the menu holds
+//!     every step and replayed from solved otherwise; a reopen with [`CommandLayer::open_with_menu`] replays the
+//!     records in order and must reach the recorded poses. The journal query names the entry `pose`.
+//!   - The row runs only on the solver's action, through a user-action token; the runtime is refused it as every
+//!     commit row (KN5.15). It never picks, ranks or completes a word: the solver names every letter.
+//!   - Drafts for the next amendment list: the row and its argument types, the journal kind `jumble_word` and its
+//!     `rotations`, the code of a different protected set (`KN5:stale.revision_changed`) and of a word that does not
+//!     reach `post` (`KN5:consistency.state_hash_mismatch`), and the order of the checks.
 //! - `jumble.repair.list` ([`REPAIR_LIST_ROW`]; BND.2, the 17 October exception; JI.12, JI.33), the repair list at a
 //!   cap the solver names ([`repair`]; CT-LB3-05's and CT-BND-17's command-layer half).
 //!   - H-08's arguments: `cap` is a `CapId`, 0 to 599, and not optional, so an invocation without one is refused with
@@ -643,7 +674,7 @@ pub use filter::{FilterPreview, FilterPreviewDeps, ResolvedFilter, FILTER_PREVIE
 pub use frame::{FrameChain, FrameStamp, HeadlessFrames, PresentedFrame, ShownPreview};
 pub use grip::{SlotMap, GRIP_REBIND_ROW, SLOT_MAP_RECORD};
 pub use journal::{EntryKind, JournalEntry, JournalPage, JOURNAL_PAGE_LIMIT, JOURNAL_ROW};
-pub use jumble::{JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW};
+pub use jumble::{JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
 pub use keys::{BindingSpec, KeyMap};
 pub use layer::{
     rollback_step, Caller, Clock, CommandLayer, Invocation, JobOutput, MonotonicClock, Preview, PreviewState,

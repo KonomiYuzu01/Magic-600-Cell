@@ -42,6 +42,10 @@ pub const JUMBLE_OFF_ROW: &str = "jumble.off";
 /// with Jumble on.
 pub const JUMBLE_TWIST_ROW: &str = "jumble.twist.menu";
 
+/// The row that commits a word of pinned-menu items whole with Jumble on, such as a picked three-twist repair, as one
+/// durable action (ADR-D01.12, revision 6; ADR-D02's finding D02-01; draft).
+pub const JUMBLE_WORD_ROW: &str = "jumble.word.commit";
+
 /// The entrance of an entry from the solved witness: JI.27's `solved_witness`.
 const SOLVED_WITNESS: &str = "solved_witness";
 

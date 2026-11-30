@@ -2036,6 +2036,23 @@ run or not applicable is no pass (PHS.63).
   the menu pinned (`CommandLayer::open_with_menu`) replays it; a jumble move under another row, or a retained commit
   while Jumble is on, leaves the layer in read-only recovery. Tests: `c600-command/tests/jumble_twist_menu.rs` (the
   command layer's parts of CT-EV4-04, CT-ONE-03, CT-ONE-11, CT-JI-06 and CT-KN5-04).
+- `jumble.word.commit` (ADR-D01.12, revision 6; ADR-D02's finding D02-01; `command-rows-d02.json`; the drafts are in
+  the crate documentation), the word the solver picked with Jumble on, such as a three-twist repair from
+  `jumble.repair.list`, committed whole as one transaction. It takes `letters`, a non-empty list of
+  `jumble.twist.menu`'s `cap` and `letter` in order; `revision`, the head revision the word's preview was built at;
+  `post`, the final pose digest the preview showed; and `orbits`, the protected set it was judged under; with a token
+  that binds the state and protection revisions. Every check comes before any write: the pinned menu, the forms, each
+  letter's binding and resolution as `jumble.twist.menu` resolves it (never the identity item), Jumble on
+  (`KN5:input.menu_word_needs_jumble_on`), the token, the revision and the protected set
+  (`KN5:stale.revision_changed`), the head hash, the word's derivation from the head's poses in one
+  `levels::derive_flat` under the policy in force with the protected orbits' pieces pose-protected (Net judges the
+  word's end, Strict every letter: `KN2:protection.piece_would_move`, `KN2:input.word_blocked_prefix`) and the final
+  digest (`KN5:consistency.state_hash_mismatch`); a refusal changes nothing. The journal keeps the word as the action
+  kind `jumble_word` with its letters' rotation records in order (`Transaction::rotations`, a key only that kind has),
+  so older journals read unchanged. One undo applies the exact inverses in reverse order and one redo the word again,
+  and a reopen with the menu pinned replays the records in order. Under a store fault the word commits whole or not at
+  all. It runs only on the solver's action and never picks, ranks or completes a word. Tests:
+  `c600-command/tests/jumble_word_commit.rs`.
 - `jumble.off` (A5; ONE.54, ONE.80, ONE.81, JI.27, FP.31; the drafts are in the crate documentation), the exit from
   Jumble on at A5's label checkpoint. It needs the pinned twist menu (`KN5:input.row_not_built` without one) and takes
   `revision`, the current `RevisionRef`, with a token that binds the state and protection revisions; with Jumble off it

@@ -111,6 +111,7 @@
     "jumble.survey",
     "jumble.twist.append",
     "jumble.twist.menu",
+    "jumble.word.commit",
     "keyboard.disclosure.set",
     "keyboard.toggle",
     "keymap.edit",
