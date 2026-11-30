@@ -90,7 +90,7 @@ These are the per-commit checks; CI's fast tier runs on each pull request, and t
 ## 6. Team protocol quick reference
 
 - Codex minimum (owner, 14 November 2026; `AGENTS.md`): no Codex call except a gate ruling or one the owner asks for; a critical-path code change gets one read by a fresh Claude subagent on a smaller model; escalations and joint attacks go to the Fable solver and a fresh Claude subagent.
-- Gate rulings: `--model gpt-6-astra --effort ultra --gate day7-go-no-go|migration-format-freeze|architecture-freeze`. Every other Codex command, model, tier and round limit: `docs/development-guide/codex-protocol.md` "Quick reference".
+- Gate rulings: `--model gpt-6-astra` or `--model gpt-6.2-astra` (owner, 30 November 2026), each with `--effort ultra --gate day7-go-no-go|migration-format-freeze|architecture-freeze`. Every other Codex command, model, tier and round limit: `docs/development-guide/codex-protocol.md` "Quick reference".
 - Claude subscription is Max 5x: send broad read-only searches and routine diff reading to subagents, keep Opus for planning and integration, and keep reviews small, since Codex is at its minimum. When usage runs low, record progress and stop; never switch models to keep writing code.
 
 ## 7. Tools quick reference

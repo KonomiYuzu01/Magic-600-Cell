@@ -40,7 +40,7 @@ Use the `wiki` and `toolchain` skills for these steps, the `codex-dialogue` skil
 
 ## Calling Codex
 
-- Call Codex only as `AGENTS.md` "Codex minimum" allows, and only through the wrapper `tools/agents/codex_review.py`, which passes the model, the effort and the speed tier explicitly and rejects a run that differs from the request. Models: `gpt-6.1-sol` by default; `gpt-6-astra` when `AGENTS.md` assigns Astra, and always with `--gate`; `gpt-6.2-astra` and `gpt-6.2-sol` when the owner asks for them (owner, 19 November 2026).
+- Call Codex only as `AGENTS.md` "Codex minimum" allows, and only through the wrapper `tools/agents/codex_review.py`, which passes the model, the effort and the speed tier explicitly and rejects a run that differs from the request. Models: `gpt-6.1-sol` by default; `gpt-6-astra` when `AGENTS.md` assigns Astra; `gpt-6-astra` or `gpt-6.2-astra` with every `--gate` (owner, 30 November 2026); `gpt-6.2-astra` and `gpt-6.2-sol` when the owner asks for them (owner, 19 November 2026).
 - The commands for a plan check, a review and an implementation call, how to integrate and clean up a run, and why resume stays disabled: `docs/development-guide/codex-protocol.md` "Calling Codex from Claude Code".
 - `/codex:review` and `/codex:adversarial-review` are owner-invoked only, and the plugin's stop-time review gate stays off.
 

@@ -60,6 +60,8 @@ DEFAULT_EFFORT = "max"
 # "Max". Every other model defaults to max. The resolved effort is always passed to Codex explicitly.
 MODEL_DEFAULT_EFFORTS = {"gpt-6.2-astra": "xhigh", "gpt-6.2-sol": "max"}
 GATES = ("day7-go-no-go", "migration-format-freeze", "architecture-freeze")
+# Owner, 30 November 2026: a gate ruling runs on either Astra, still at --effort ultra and the standard tier.
+GATE_MODELS = ("gpt-6-astra", "gpt-6.2-astra")
 # Every run sets the tier explicitly so an inherited user preference cannot change it.
 SPEEDS = {"standard": "default", "fast": "fast"}
 HEADER_RE = {
@@ -624,8 +626,8 @@ def main(argv=None) -> int:
               "cost": {"status": "subscription", "usd": None}}
     called = False  # the ledger records model calls only, not requests refused before a call
     try:
-        if args.gate and args.model != "gpt-6-astra":
-            raise Refused("every --gate uses gpt-6-astra")
+        if args.gate and args.model not in GATE_MODELS:
+            raise Refused("every --gate uses Astra: " + " or ".join(GATE_MODELS))
         if args.gate and args.effort != "ultra":
             raise Refused("gate rulings use --effort ultra")
         if args.speed == "fast" and args.gate:
