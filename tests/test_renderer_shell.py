@@ -2202,7 +2202,7 @@ class D02Repair(unittest.TestCase):
             out[16]["status_patterns"] = {"sample": False, "statuses": {"preview": {"source": "fed", "count": moving}}}
             out[run.REPAIR_STEPS.index("wait 801 ms")].update(
                 repair={"focused": 10, "step": "Repair 2 of 3"}, overlay={"layer": "None", "outline_entries": 0},
-                lines=[["view:Local", "Repair 2 of 3 · moving set unavailable"]])
+                lines=[["view:Local", "Repair 2 of 3 · moving set not recorded in this sample, which keeps rows 1 to 9"]])
             out[run.REPAIR_STEPS.index("wait 802 ms")]["focus_layer"] = {"line": "moved unavailable for this sample"}
             out[-1]["focus_layer"] = {"line": f"{moving:,} of 177,120 pieces"}
             return out

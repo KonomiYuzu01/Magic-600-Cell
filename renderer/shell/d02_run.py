@@ -875,10 +875,11 @@ def expect_repair(dumps: list[dict], source: dict, state: str | None) -> list[st
     unavailable = dumps[REPAIR_STEPS.index("wait 801 ms")]
     overlay = unavailable.get("overlay", {})
     if (unavailable.get("repair", {}).get("focused") != 10
-            or "Repair 2 of 3 · moving set unavailable" not in texts(unavailable, "view:Local")
+            or "Repair 2 of 3 · moving set not recorded in this sample, which keeps rows 1 to 9"
+            not in texts(unavailable, "view:Local")
             or overlay.get("layer") != "None" or overlay.get("trace_cap") is not None
             or overlay.get("outline_entries") != 0):
-        problems.append("row 10 step 2 must show an unavailable moving set without an overlay")
+        problems.append("row 10 step 2 must say why its moving set is not recorded, without an overlay")
     if "moved unavailable" not in dumps[REPAIR_STEPS.index("wait 802 ms")].get("focus_layer", {}).get("line", ""):
         problems.append("the moved field accepted a repair step without a mask")
     if not dumps[-1].get("focus_layer", {}).get("line", "").startswith(f"{moving:,} of 177,120 pieces"):

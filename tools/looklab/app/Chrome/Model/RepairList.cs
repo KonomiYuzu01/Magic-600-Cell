@@ -167,9 +167,10 @@ public sealed class RepairListModel
 
 // A repair row's steps (ADR-D02.34): step k's moving set is the inside set at its prefix state, after steps 1 to k−1.
 // The sample records the letters and moving sets of its first rows. The steps follow the preview's step keys.
+// D02-CU-04: a row the sample has no sets for says so, with the rows it keeps, instead of a bare "unavailable".
 public sealed class RepairSteps
 {
-    public const string MovingUnavailable = "moving set unavailable";
+    public const string MovingUnavailable = "moving set not recorded in this sample";
     private readonly Dictionary<int, (IReadOnlyList<(int Cap, int Item)> Letters, IReadOnlyList<long> Moving)> steps = new();
 
     public static RepairSteps From(string record)
@@ -194,7 +195,17 @@ public sealed class RepairSteps
     }
 
     public string MovingWords(RepairRow row, int k) => Moving(row, k) is { Kind: NumeralKind.Value } n
-        ? "moving " + n.Value.ToString("N0", CultureInfo.InvariantCulture) : MovingUnavailable;
+        ? "moving " + n.Value.ToString("N0", CultureInfo.InvariantCulture) : MovingUnavailable + Kept();
+
+    // The rows whose sets the sample keeps: ", which keeps rows 1 to 9" when they run from 1, their count otherwise.
+    private string Kept()
+    {
+        if (steps.Count == 0) return ", which keeps no rows";
+        int last = steps.Keys.Max();
+        return last == steps.Count && steps.Keys.Min() == 1
+            ? ", which keeps rows 1 to " + last.ToString(CultureInfo.InvariantCulture)
+            : ", which keeps " + steps.Count.ToString(CultureInfo.InvariantCulture) + " rows";
+    }
 
     // The letters a row's steps play, as recorded; a two-twist row's identity z is not a step.
     public IReadOnlyList<(int Cap, int Item)> Letters(RepairRow row, int cap) =>
