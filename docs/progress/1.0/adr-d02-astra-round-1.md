@@ -57,7 +57,7 @@ build. Round 2 re-checks the fixes.
 | D02-13 | major | The rescore can validate an incomplete grid under the wrong preset. | As D02-12, with a per-preset grid check. |
 | D02-14 | major | A stall across the measurement boundary disappears from the frame rate. | Checker fix; recompute the rows from their saved frame records. |
 | D02-15 | major | A performance row can pass without a VRAM reading. | Checker fix: a row needs an in-window VRAM reading. Rows without one rerun. |
-| D02-16 | major | G3 measures the certificate count without drawing the glyphs. | G3 is recorded as count-only until a glyph-drawing step exists. The step is added and G3 reruns. |
+| D02-16 | major | G3 measures the certificate count without drawing the glyphs. | G3 is recorded as count-only, which ADR-D02.26 allows until the glyph row and the owner's acceptance exist. The core cannot draw the glyphs today. The glyphs, their gate row (at least 1,654 points, both views) and their acceptance go to K2's art round (owner, 30 November 2026, "G3字形测试按推荐来"). |
 | D02-17 | major | G8's documented command leaves the core simulation matrix off. | Set the core switch for G8, check the matrix, rerun G8. |
 | D02-18 | major | G1 and G9 can pass while the contact tint is gone. | Validity checks the tint across the sweep; G1 and G9 rerun. |
 | D02-19 | major | J1's 56-of-56 denominator omits a registered D02 command. | Fix round: count every registered section; J1 reruns. |

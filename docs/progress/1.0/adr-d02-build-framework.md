@@ -1895,6 +1895,15 @@ Each checkpoint is one read of the named diff range against the questions below,
     wires them, D02 keeps both refusals with CR-17:
     - D02-CU-07: a research run opens its derived state in a free view (ADR-D02.45);
     - D02-CU-08: the checker trace opens from Research (the debugger path).
+  - Also carried to K2 (owner, 30 November 2026, "G3字形测试按推荐来"): the certificate-point glyphs of ADR-D02.26.
+    - What moves: the below/above glyph pairs drawn in both views; their own gate row (at least 1,654 points for one
+      blocked grip, both views); and the owner's acceptance with the PHS.52 look-cost revision.
+    - Where they land: in K2's art round, as tier 2 content glyphs (owner, 25 November 2026), with the row measured in
+      that round's full frame-rate gate.
+    - Until then, as ADR-D02.26 says, the slice shows the points' count in their place, and D02's G3 row is recorded
+      as count-only.
+    - The core cannot draw these glyphs today: the product's interop has no call for them, and the core draws with its
+      overlay off.
   - K2's order (owner, 27 November 2026, final): the reduced Taste Lab and the owner's picks; A1 to A4 writes the art
     work's script and the list of data still to wire (from the picks and the art hooks of ADR-D02 and ADR-D03); after
     LP6's release, the complete greybox wiring; solver-agent run 1, smaller but an acceptance of the complete program
@@ -1928,6 +1937,8 @@ Each checkpoint is one read of the named diff range against the questions below,
     - D02-CU-07 and D02-CU-08: the owner chose to carry both to K2 with the CR-17 refusal (30 November 2026, "推到
       K2（推荐）"). They are listed under K2's greybox wiring above.
     - A line on D02-05: whether any J0 run's agents could read the product folder, and if so J0's rerun.
+    - D02-16, G3's glyphs: the owner took the recommended route (30 November 2026, "G3字形测试按推荐来"). G3 stays
+      count-only in D02. The glyphs, their gate row and their acceptance go to K2's art round, as listed above.
   - R5 was signed by the owner as drafted (30 November 2026). The top integrator admits D02's rerun rows on its record
     after the PresentMon sitting, with no per-row signature.
 
