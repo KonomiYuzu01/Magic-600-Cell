@@ -146,3 +146,114 @@ window at 2560x1600, cap 91: G1 drew one pane in all 435 window frames and commi
   row ran with `--foreground`.
 - **Fixtures.** Write each state's session fixture first (step 1 above). A deep fixture replays about 3,300 commits,
   and a deep state takes about four minutes to reopen in every row.
+
+## Rerun sitting plan
+
+**Status: planned, not run** (written 30 November 2026 in the fix round after Astra round 1). One owner sitting covers
+D02's reruns and R5's admission runs for its rows 1 to 4 (`docs/architecture/1.0/renderer/ADR-R01-R5-jumble-rows.md`,
+section 4). Row 5, the exposed-face tint, has no geometry to draw yet, so it has no run. The results of 27 November 2026
+above stay as they are; this sitting's records go into a new table.
+
+### How a run goes on the PresentMon route
+
+- `tools/perf/d02/presentmon_run.py` runs each row three times, each run cold: it waits until no product process runs
+  and 20 s have passed since the previous exit, and `startup.jsonl`'s cold flags must say so.
+- Before the launch it records the conditions (`pm-conditions.json`): the power source and mode, the GPUs as DXGI lists
+  them, the driver (nvidia-smi), the display's mode and refresh rate, the owner's declarations (overclock, frame
+  generation), the build identity and the run id. An nvidia-smi clock log runs every 5 s (`clocks.csv`).
+- PresentMon 2.6.0.0 starts before the shell (session `magic600-d02-capture`, by the product's process name), then the
+  row runs through `gate_d02.py`'s launcher and VRAM sampler. G8 and RPI79 run with the core simulation matrix
+  (`M600_D02_CORE_SIMULATION=1`, set by the runner).
+- After every run it reads the System log (nvlddmkm 14 and 153, Display 4101) and the Application log
+  (LiveKernelEvent) since the run started. At the first event the sitting stops (exit 6).
+- Trace: 192 s of motion, 12 s of warm-up and a 180 s window (the last 180 s before the last confirmed presentation).
+- `tools/perf/d02/presentmon_gate.py` scores the runs into `pm-row.json` and prints
+  `D02_PM_GATE row=<id> runs=<valid>/<n> fps_avg=<x> p99_ms=<y> vram_gb=<z> verdict=<met|not-met|insufficient|invalid>`.
+  - Frame times: PresentMon's time between the presents of the core's swap chain (the process and chain the shell's
+    run row names). The core's confirmed presentations stay beside them as a cross-check.
+  - Bars, for each run and for the three runs pooled: an average of at least 30 fps, a p99 of at most 33.4 ms (the
+    owner's reading of 33.3 ms as two 60 Hz refreshes; the literal 33.3 ms result is recorded too) and a peak VRAM in
+    the window of at most 7.0 GiB.
+  - A run is invalid without an in-window VRAM reading, off mains power, off the discrete GPU, below the native
+    resolution, without frame generation and overclock declared off, with a memory clock above the stock 8001 MHz in
+    its clock log, after a GPU driver event, when not cold, or when its window is not the row's workload (panes, twists
+    committed in the window, camera turns).
+  - A row is met only with three valid runs of one build that pass, alone and pooled. A short trace or another state
+    reads `insufficient`, never met.
+
+### Before the sitting
+
+1. Write the fixtures: `python -B renderer/shell/build_d02_fixtures.py --state deep-2`, then `--state wj-ia-300`.
+2. Build the product once, with group C1's checker fixes merged: `python -B renderer/shell/build_product.py`.
+3. `python -B tools/perf/d02/presentmon_run.py check` starts nothing and lists what is missing: PresentMon 2.6.0.0,
+   administrator rights, nvidia-smi, the build, the fixtures and the scripts.
+4. The integrator's dry run, not evidence: from an administrator PowerShell on the desktop,
+   `python -B tools/perf/d02/presentmon_run.py run --row G5S --short-trace --runs 1 --state wj-ia-300 --declare overclock=off --declare frame_generation=false`
+   (a 30 s trace at a quick state, about 2 minutes). It must print `runs=1/1` and `verdict=insufficient`: the run is
+   valid, and its record's reasons name only the dry run (`insufficient-runs`, `short-trace`, `state-overridden`).
+5. C1's rescore of the 27 November records settles two items:
+   - Occlusion, to be settled by the rescore: if the rescore leaves the occlusion run unsettled, it runs again at the
+     end, `python -B renderer/shell/gate_d02.py --occlusion --foreground --out work/gate-d02/occlusion` (about 17
+     minutes).
+   - Rows without an in-window VRAM reading: none known (R5's re-read found samples in every window). G1, G3, G8 and G9
+     rerun here in any case. A row of the old route that the rescore finds without one runs again with
+     `python -B renderer/shell/gate_d02.py --row <id> --foreground` (about 11 minutes at `deep-2`, 2 at `wj-ia-end`).
+
+### Pre-sitting checklist
+
+- [ ] Mains power: the charger in and the power mode at its best performance. Every run records the source and the
+      mode, and a run on battery is invalid.
+- [ ] The discrete GPU: the product opens on the RTX 4070 Laptop GPU. Every run checks the shell's VRAM adapter
+      against DXGI's discrete adapter.
+- [ ] Overclock off: the owner states it, and the runner records `--declare overclock=off`. No script or agent ever
+      changes it. The clock log must show no memory clock above the stock 8001 MHz.
+- [ ] Frame generation off. Vertical sync stays as the driver sets it; PresentMon records the sync interval.
+- [ ] The display at its native resolution (2560x1600); every run records the mode and the refresh rate.
+- [ ] A quiet machine: no other GPU work, no other product window, no build running.
+- [ ] An administrator PowerShell in front on the desktop (PresentMon's trace session and `--foreground` need it).
+- [ ] The System log read before the first run for nvlddmkm 14 and 153 and LiveKernelEvent. After every run the
+      runner reads it again, and the sitting stops at the first event. Read the log before anything else runs.
+
+### Run list, in order
+
+The D02 reruns come first, then R5's admission rows, the heaviest last. Minutes are for three cold runs, estimated
+from the pace of 27 November 2026 (a `deep-2` run spends about 10 minutes on the reopen and the close) plus the 192 s
+trace. `python -B tools/perf/d02/presentmon_run.py plan` prints this list and its total from the runner's constants.
+
+| # | Row | State | Panes | Workload (script) | Covers | Minutes | Command |
+|---|---|---|---|---|---|---|---|
+| 1 | G3 | `wj-ia-300` | 2 | the blocked grip with the most certificate points (`gate-g3`) | D02 rerun | 12.9 | `python -B tools/perf/d02/presentmon_run.py run --row G3 --foreground --declare overclock=off --declare frame_generation=false` |
+| 2 | G1 | `deep-2` | 1 | Local hidden, Global with the contact-class tint, twists swept (`gate-g1`) | D02 rerun; R5 row 4 | 41.1 | `python -B tools/perf/d02/presentmon_run.py run --row G1 --foreground --declare overclock=off --declare frame_generation=false` |
+| 3 | G9 | `deep-2` | 2 | G1 with Local shown (`gate-g9`) | D02 rerun; R5 row 4 | 41.1 | `python -B tools/perf/d02/presentmon_run.py run --row G9 --foreground --declare overclock=off --declare frame_generation=false` |
+| 4 | G8 | `deep-2` | 2 | the simulation matrix held on G9's views, with the core simulation matrix (`gate-g8`) | D02 rerun; R5 row 4 | 41.1 | `python -B tools/perf/d02/presentmon_run.py run --row G8 --foreground --declare overclock=off --declare frame_generation=false` |
+| 5 | G4 | `deep-2` | 2 | Global chain, Local slice, twists swept (`gate-g4`) | R5 row 2 | 41.1 | `python -B tools/perf/d02/presentmon_run.py run --row G4 --foreground --declare overclock=off --declare frame_generation=false` |
+| 6 | G6 | `deep-2` | 2 | Global ring sheet, Local chain carrying the sweeps (`gate-g6`) | R5 row 1 | 41.1 | `python -B tools/perf/d02/presentmon_run.py run --row G6 --foreground --declare overclock=off --declare frame_generation=false` |
+| 7 | G11S | `deep-2` | 3 | Global ring sheet, Local raw view with the antipode, twists swept (`gate-g11s`) | R5 rows 1 and 2 | 41.1 | `python -B tools/perf/d02/presentmon_run.py run --row G11S --foreground --declare overclock=off --declare frame_generation=false` |
+| 8 | G5S | `deep-2` | 2 | Global chain, Local raw view, twists swept, camera turning (`gate-g5s`) | R5 row 2 | 41.8 | `python -B tools/perf/d02/presentmon_run.py run --row G5S --foreground --declare overclock=off --declare frame_generation=false` |
+| 9 | G10S | `deep-2` | 3 | Global chain, Local slice with the split held, twists swept, camera turning (`gate-g10s`) | R5 row 2 | 41.8 | `python -B tools/perf/d02/presentmon_run.py run --row G10S --foreground --declare overclock=off --declare frame_generation=false` |
+| 10 | G7T | `deep-2` | 2 | Global Hopf rings, Local chain, twists swept, camera turning (`gate-g7t`) | R5 row 3 | 41.8 | `python -B tools/perf/d02/presentmon_run.py run --row G7T --foreground --declare overclock=off --declare frame_generation=false` |
+| 11 | RPI79 | `deep-2` | 3 | the advertised combination: Global Hopf rings turning, the contact-class tint, Local raw view with the antipode, the simulation matrix held, twists swept (`gate-rpi79`) | RPI.79; R5 rows 3 and 4 | 41.8 | `python -B tools/perf/d02/presentmon_run.py run --row RPI79 --foreground --declare overclock=off --declare frame_generation=false` |
+
+Total: about 427 minutes (7 h 07 min) for the eleven rows; with an occlusion rerun about 444 minutes (7 h 24 min).
+
+One command runs the eleven rows in this order and stops at the first GPU event:
+`python -B tools/perf/d02/presentmon_run.py sitting --foreground --declare overclock=off --declare frame_generation=false`.
+The rows can also be split across several sittings; each row's record stands alone.
+
+### What each need is covered by
+
+| Need | Rows |
+|---|---|
+| D02 reruns (Astra round 1: D02-14, D02-15, D02-18) | G1, G3, G8, G9; occlusion by C1's rescore; no row without an in-window VRAM reading is known |
+| R5 row 1, the ring sheet | G6, G11S |
+| R5 row 2, the slice and stereographic stages | G4 and G10S (the slice, G10S with the split held), G5S and G11S (the raw view, G11S with the antipode) |
+| R5 row 3, the Hopf rings | G7T, RPI79 |
+| R5 row 4, per-piece styles | G1 and G9 (the contact-class tint, with C1's D02-18 check of the tint across the sweep), G8 (B14's view style on the core simulation matrix), RPI79 |
+| R5 row 5, the exposed-face tint | none: no geometry yet |
+| RPI.79, an advertised combination in one run | RPI79 |
+
+Limits of the scripts: the product has no step that turns the camera continuously. The turning rows (G5S, G10S, G7T,
+RPI79) turn it with three 30 px left drags in Global per second, about 0.12 rad each, between the twists, and the route
+checks that the dumps count camera turns in the motion. Whether the core turns the Hopf rings with a drag is not yet
+shown (`ShellCamera.cs`: the core draws no layout yet); G7T's first dry run answers it. The chain rows G1, G9, G8 and
+G4 keep their scripts, which group C1 owns, and do not turn the camera.
