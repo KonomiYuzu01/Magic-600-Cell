@@ -490,5 +490,49 @@ class CountOnlyTest(unittest.TestCase):
             self.assertNotIn("count_only", json.loads((folder / "g2" / gate_d02.RESCORED).read_text(encoding="utf-8")))
 
 
+class TopmostWatchTest(unittest.TestCase):
+    """D02-24: d02_run samples the shell's window style from outside through the run, so a topmost transition that
+    begins and ends between two screen dumps (every dump reporting topmost false) is seen."""
+
+    def test_a_topmost_transition_between_dumps_is_seen(self):
+        asked = []
+
+        class Desktop:
+            def foreground(self):
+                return 5
+
+            def windows_of(self, pid):
+                return [77]
+
+            def topmost(self, window):
+                asked.append(window)
+                return len(asked) == 3  # after the start check, at one sample only
+
+        dumps = row_dumps("G2")
+        self.assertTrue(all(dump["window"]["topmost"] is False for dump in dumps))
+
+        def launcher(arguments, popen, out_stream):
+            out = Path(arguments[arguments.index("--out") + 1])
+            out.mkdir()
+            popen([sys.executable, "-c", "import time; time.sleep(0.8)"], cwd=str(out), env=None).wait()
+            (out / d02_run.SCREEN).write_text("".join(json.dumps(d) + "\n" for d in dumps), encoding="utf-8")
+            return 0
+
+        ticks = iter(range(10 ** 6))
+        with workspace_fixture("d02-gate-check-") as folder:
+            (folder / "wj-ia-end").mkdir()
+            (folder / "wj-ia-end" / "fixture.json").write_text("{}", encoding="utf-8")
+            with patch.object(d02_run, "FIXTURES", folder), patch.object(d02_run, "TOPMOST_PERIOD_S", 0.05):
+                code, record = d02_run.run("gate-g2", folder / "run", None, "wj-ia-end", desktop=Desktop(),
+                                           launcher=launcher, clock=lambda: next(ticks), sleep=lambda seconds: None)
+        watch = record["topmost_watch"]
+        self.assertGreaterEqual(watch["samples"], 3)
+        self.assertEqual(watch["topmost_samples"], 1)
+        self.assertTrue(record["topmost"])
+        self.assertEqual(code, 1)
+        self.assertTrue(any("WS_EX_TOPMOST" in problem and "sample" in problem for problem in record["mismatches"]),
+                        record["mismatches"])
+
+
 if __name__ == "__main__":
     unittest.main()

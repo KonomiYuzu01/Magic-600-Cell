@@ -3561,6 +3561,28 @@ class Desktop:
         return {"class": name.value, "shell": pid is not None and owner.value == pid, "topmost": self.topmost(window)}
 
 
+# D02-24: the period of the outside topmost sampling while the shell runs (one EnumWindows and one GetWindowLongPtr
+# per window each time). The dumps report the window rule only at their steps, and a gate row's sweeps write none.
+TOPMOST_PERIOD_S = 0.5
+
+
+def watch_topmost(desktop, pid: int, thread: threading.Thread) -> dict:
+    """Samples whether any of the shell's windows carries WS_EX_TOPMOST, every TOPMOST_PERIOD_S seconds until the
+    launch thread ends (or RUN_TIMEOUT_S passes), so a transition between two screen dumps is seen. A transition that
+    begins and ends between two samples can still pass unseen: the claim is "not topmost at any check"."""
+    period = TOPMOST_PERIOD_S
+    deadline = time.monotonic() + RUN_TIMEOUT_S
+    samples = topmost = 0
+    while thread.is_alive() and time.monotonic() < deadline:
+        thread.join(period)
+        if not thread.is_alive():
+            break
+        samples += 1
+        if any(desktop.topmost(window) for window in desktop.windows_of(pid)):
+            topmost += 1
+    return {"period_s": period, "samples": samples, "topmost_samples": topmost}
+
+
 def run(script: str, out: Path, build: Path | None, state: str | None, desktop=None, launcher=launch.main,
         clock=time.monotonic, sleep=time.sleep, path: Path | None = None, foreground=None) -> tuple[int, dict]:
     """Launches the run, watches the foreground, and compares the screens. Returns the exit code and the record.
@@ -3612,7 +3634,7 @@ def run(script: str, out: Path, build: Path | None, state: str | None, desktop=N
     thread.start()
     while "at" not in started and thread.is_alive():
         sleep(0.1)
-    after, topmost, seen = None, None, {}
+    after, topmost, seen, watch = None, None, {}, None
     describe = getattr(desktop, "describe", lambda window, pid: {})
     took = None
     if "at" in started:
@@ -3630,7 +3652,8 @@ def run(script: str, out: Path, build: Path | None, state: str | None, desktop=N
         topmost = any(desktop.topmost(window) for window in windows)
         seen = {"before": describe(before, pid), "after": describe(after, pid),
                 "shell_windows": [describe(window, pid) for window in windows]}
-    thread.join(RUN_TIMEOUT_S)
+        watch = watch_topmost(desktop, pid, thread)
+    thread.join(RUN_TIMEOUT_S if watch is None else 0)
     problems = []
     if thread.is_alive():
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(started["process"].pid)], capture_output=True)
@@ -3647,6 +3670,9 @@ def run(script: str, out: Path, build: Path | None, state: str | None, desktop=N
                         else "the shell did not start")
     if topmost:
         problems.append("the shell's window carries WS_EX_TOPMOST")
+    if watch and watch["topmost_samples"]:
+        problems.append(f"the shell's window carried WS_EX_TOPMOST at {watch['topmost_samples']} of "
+                        f"{watch['samples']} samples during the run")
     dumps = []
     screen = out / SCREEN
     if screen.is_file():
@@ -3661,7 +3687,8 @@ def run(script: str, out: Path, build: Path | None, state: str | None, desktop=N
     if script in FOLDER_CHECKS:
         problems += FOLDER_CHECKS[script](out)
     record = {"format": FORMAT, "script": script, "state": state, "steps": len(dumps), "mismatches": problems,
-              "foreground_kept": after is not None and after == before, "topmost": bool(topmost), "windows": seen,
+              "foreground_kept": after is not None and after == before,
+              "topmost": bool(topmost) or bool(watch and watch["topmost_samples"]), "topmost_watch": watch, "windows": seen,
               "foreground_taken": took if foreground is not None else None,
               "gave_back": max((dump.get("window", {}).get("gave_back", 0) for dump in dumps), default=0)}
     if out.is_dir():
