@@ -3205,6 +3205,48 @@ class D02TrackJ(unittest.TestCase):
             self.assertEqual((code, record["problems"]), (1, ["part: boundary: 1 screens carry no BoundaryLedger count"]))
             self.assertEqual(track.boundary([{"stage": {"unasked": 2}}, {"stage": {}}, {}]), (2, 2))
 
+    def test_j1_counts_every_draft_section_the_product_registers(self):
+        """D02-19: J1's rows are every row of every section of command-rows-d02.json, which the product registers
+        (commands by ShellJumble.AddRows, grip by GripFrame.AddDraftRows, preview by ShellPreview.AddRows). A session
+        that never types the preview overlay row, or a build whose palette has no route to it, fails J1 by its name."""
+        track = shell_module("track_j")
+        source = shell_module("d02_run").data()
+        drafts = json.loads(text(ROOT / "tools" / "looklab" / "data" / "design" / "command-rows-d02.json"))
+        sections = {name: rows for name, rows in drafts.items() if isinstance(rows, list)}
+        self.assertEqual(set(sections), {"commands", "grip", "preview"})
+        self.assertIn('GetProperty("preview")', text(PROJECT / "D02" / "ShellPreview.cs"))
+        self.assertIn("ShellPreview.AddRows(registry, folder)", text(PROJECT / "ShellChrome.cs"))
+        rows = track.operations(source["table"], source["rows"])
+        for name, section in sections.items():
+            self.assertLessEqual({row["id"] for row in section}, set(rows), name)
+        overlay = "preview.overlay.script.toggle"
+        named = track.labels(source["table"], source["rows"])
+        steps = [{"op": row} for row in rows if row != overlay]
+        session = {"format": track.FORMAT, "observation": [], "not_run": {},
+                   "parts": [{"name": "part", "state": "wj-ia-300", "resolution": "1280x720", "note": "a test",
+                              "steps": steps}]}
+
+        def player(part, out, build, scripts, not_run, unrouted=()):
+            script, ops = track.expand(part["steps"], not_run)
+            dumps = self.screens(track, script, ops, {}, named)
+            for op in (op for op in ops if op["row"] in unrouted):
+                for i in range(op["text"], op["enter"]):
+                    dumps[i]["lines"] = []
+            return dumps, ops, []
+
+        with workspace_fixture("d02-j1-sections-") as temp:
+            out = Path(temp)
+            code, record = track.j1(session, out / "untyped", None, player=player)
+            self.assertEqual((code, record["operations"], record["reached"]), (1, len(rows), len(rows) - 1))
+            self.assertEqual(record["problems"], [f"reach: {overlay} ({named[overlay]}): no step runs it"])
+            session["parts"][0]["steps"] = steps + [{"op": overlay}]
+            code, record = track.j1(session, out / "unrouted", None, player=lambda *a: player(*a, unrouted={overlay}))
+            self.assertEqual((code, len(record["problems"])), (1, 1))
+            self.assertTrue(record["problems"][0].startswith(f"part: {overlay}: "), record["problems"])
+            code, record = track.j1(session, out / "typed", None, player=player)
+            self.assertEqual((code, record["operations"], record["reached"], record["problems"]),
+                             (0, len(rows), len(rows), []))
+
 
 class D02TwistStallSF3(unittest.TestCase):
     """SF3 (27 Nov 2026): a binding change at a twist places the host's border rows and refreshes Local's sections once,

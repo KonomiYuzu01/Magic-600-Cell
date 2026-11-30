@@ -67,9 +67,12 @@ def load(path: Path):
 
 
 def data() -> dict:
-    """What the expectations are computed from: the draft rows, the table's rows and the sample states."""
+    """What the expectations are computed from: the draft rows, the table's rows and the sample states. The draft rows
+    are every row of every section of command-rows-d02.json, in the file's order, as the product registers them
+    (commands by ShellJumble.AddRows, grip by GripFrame.AddDraftRows, preview by ShellPreview.AddRows; Astra D02-19)."""
     drafts = load(DESIGN / "command-rows-d02.json")
-    return {"rows": drafts["commands"] + drafts.get("grip", []), "table": load(TABLE)["commands"],
+    rows = [row for section in drafts.values() if isinstance(section, list) for row in section]
+    return {"rows": rows, "table": load(TABLE)["commands"],
             "states": [state["state"] for state in load(SAMPLES / "states.json")["states"]]}
 
 
