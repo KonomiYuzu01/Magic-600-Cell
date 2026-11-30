@@ -23,6 +23,9 @@ internal static class ShellStatus
     }
 
     private static readonly HashSet<int>[] Marks = { new(), new(), new(), new() };
+    // D02-06: the one protection source. The pieces the palette's protection row marked, as the status drawing reads
+    // them at the adopted revision; the repair preview's commit check reads the same set.
+    internal static IEnumerable<int> ProtectedPieces => Marks.SelectMany(set => set);
     private static readonly HashSet<uint> Positions = new();
     private static HashSet<int> conflicts = new();
     private static readonly byte[] EmptyBytes = new byte[Pieces];

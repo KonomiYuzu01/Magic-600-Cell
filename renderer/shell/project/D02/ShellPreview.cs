@@ -15,7 +15,6 @@ namespace Magic600.Shell.D02
     {
         internal const string Pane = "preview", CommitRow = "operation.preview.commit", CancelRow = "operation.preview.cancel",
             ScrubRow = "view.preview.scrub", OpenRow = "view.preview.open", OverlayRow = "preview.overlay.script.toggle";
-        private const string TwistRow = "jumble.twist.menu";
         private const string SidePrefix = "preview.side.";
         private static ShellPreview? active;
 
@@ -39,6 +38,8 @@ namespace Magic600.Shell.D02
         private byte[]? overlay => preview.Overlay && Model.Pending is { Status: PreviewStatus.Ready } ? moved : null;
         private CommitResult? lastCommit;
         private sealed record CommitResult(int Letters, string Expected, string Actual, string? Error);
+        // D02-01: whether the session's palette offers the word commit, read at each build.
+        private bool wordCommit;
 
         private PreviewModel Model => preview.Model;
         internal bool Pending => Model.Pending != null;
@@ -60,7 +61,10 @@ namespace Magic600.Shell.D02
             this.motion = motion; this.committed = committed;
             bar.Model.Head = () => (int)revision();
             bar.Clock = Now;
-            preview = new RepairPreview(jumble.Stage, jumble.Ledger, bar.Model, Now, Build);
+            // D02-06: the preview checks the marks the palette's protection row sets and the status drawing draws.
+            // D02-01: a whole repair commits through the word commit only; without it Commit is off with its reason.
+            preview = new RepairPreview(jumble.Stage, jumble.Ledger, bar.Model, Now, Build,
+                protectedPieces: () => ShellStatus.ProtectedPieces, wordCommit: () => wordCommit ? null : WordCommit.Missing);
             panel = new PreviewPanel(Model, () => frame.Tokens, drawn: true);
             panel.Command += execute;
             Model.Changed += Changed;
@@ -119,6 +123,7 @@ namespace Magic600.Shell.D02
             lastCommit = null;
             beforeDigest = "";
             digests = Array.Empty<string>(); sweeps = Array.Empty<bool>();
+            wordCommit = library.Palette(host) == HostLibrary.Ok && WordCommit.Offered(library.Answer(host));
             int code = library.BuildPreview(host, letters);
             if (code != HostLibrary.Ok)
                 return new(0, "", Array.Empty<int>(), Array.Empty<OrbitEffect>(), "Protection follows the preview check.", 0, library.LastError(host));
@@ -137,8 +142,17 @@ namespace Magic600.Shell.D02
             }).ToArray();
             string protection = root.GetProperty("protection").GetString()!;
             if (sweeps.Contains(false)) protection += " · A sweep waits for the J03 plane.";
-            return new(root.GetProperty("id").GetUInt64(), root.GetProperty("after").GetString()!,
-                steps.Select(step => step.GetProperty("moved").GetInt32()).ToArray(), effects, protection, root.GetProperty("moved").GetInt32());
+            ulong previewId = root.GetProperty("id").GetUInt64();
+            string after = root.GetProperty("after").GetString()!;
+            int[] stepMoved = steps.Select(step => step.GetProperty("moved").GetInt32()).ToArray();
+            int total = root.GetProperty("moved").GetInt32();
+            string layerRevision = root.TryGetProperty("layer_revision", out var layer) ? layer.GetRawText() : "null";
+            int[] orbits = root.TryGetProperty("protected_orbits", out var held)
+                ? held.EnumerateArray().Select(orbit => orbit.GetInt32()).ToArray() : Array.Empty<int>();
+            // D02-06: the moved set the protection check reads, from the host's preview.
+            var mask = new byte[ShellStyle.PieceCount];
+            byte[]? movedMask = library.PreviewMoved(host, previewId, mask) == HostLibrary.Ok ? mask : null;
+            return new(previewId, after, stepMoved, effects, protection, total, MovedMask: movedMask, LayerRevision: layerRevision, ProtectedOrbits: orbits);
         }
 
         private void Open()
@@ -285,34 +299,12 @@ namespace Magic600.Shell.D02
             if (preview.CommitRefusal(asked) is { } refusal) { frame.Say(refusal, true); return; }
             var facts = preview.Facts!;
             var pending = Model.Pending!;
-            int done = 0;
-            string? error = null;
-            while (done < pending.Moves.Count)
-            {
-                int code = library.PreviewArgs(host, facts.Id, done);
-                if (code != HostLibrary.Ok)
-                {
-                    error = library.LastError(host);
-                    if (done == 0) { Model.MarkStale(error); frame.Say(error, true); return; }
-                    break;
-                }
-                string args = library.Answer(host);
-                code = library.Invoke(host, TwistRow, args, out _);
-                if (code != HostLibrary.Ok) { error = library.LastError(host); break; }
-                using var receipt = JsonDocument.Parse(library.Answer(host));
-                JsonElement status = receipt.RootElement.GetProperty("status");
-                if (status.GetProperty("name").GetString() != "committed")
-                {
-                    error = status.TryGetProperty("error", out var why) && why.TryGetProperty("detail", out var detail)
-                        ? detail.GetString() : "The twist did not commit.";
-                    break;
-                }
-                committed(pending.Moves[done], (ulong)pending.Head + (ulong)done + 1);
-                done++;
-            }
+            // D02-01: the whole word in one call of the word commit, every twist or none; never a twist at a time.
+            string? error = CommitWord(preview.CommitArgs());
+            int done = error == null ? pending.Moves.Count : 0;
+            if (error == null) committed(string.Join(" ", pending.Moves), (ulong)pending.Head + 1);
             string actual = HeadDigest();
-            if (done != pending.Moves.Count) error ??= "The repair stopped before all twists committed.";
-            else if (actual != facts.AfterDigest) error = "The committed digest differs from the preview.";
+            if (error == null && actual != facts.AfterDigest) error = "The committed digest differs from the preview.";
             lastCommit = new(done, facts.AfterDigest, actual, error);
             if (error != null)
             {
@@ -327,6 +319,20 @@ namespace Magic600.Shell.D02
             preview.Cancel();
         }
 
+        // D02-01: the Commit seam. One invocation of the word commit row with the arguments WordCommit.Args assembles
+        // (RepairPreview.CommitArgs); the receipt answers for the whole word. The answer is the refusal, or null.
+        private string? CommitWord(string? args)
+        {
+            if (!wordCommit) return WordCommit.Missing;
+            if (args == null) return "The preview has no word to commit.";
+            if (library.Invoke(host, WordCommit.Row, args, out _) != HostLibrary.Ok) return library.LastError(host);
+            using var receipt = JsonDocument.Parse(library.Answer(host));
+            JsonElement status = receipt.RootElement.GetProperty("status");
+            if (status.GetProperty("name").GetString() == "committed") return null;
+            return status.TryGetProperty("error", out var why) && why.TryGetProperty("detail", out var detail)
+                ? detail.GetString() ?? "The repair did not commit." : "The repair did not commit.";
+        }
+
         private string beforeDigest = "";
 
         internal static void Dump(Utf8JsonWriter json)
@@ -338,8 +344,13 @@ namespace Magic600.Shell.D02
             json.WriteBoolean("overlay", current.overlay != null);
             json.WriteString("side", current.comparison.ToString());
             json.WriteNumber("scrub", current.Model.Scrub);
+            // D02-01: whether the session's palette offered the word commit at the last build.
+            json.WriteBoolean("word_commit", current.wordCommit);
             if (pending != null)
             {
+                // D02-06: the protection line and the marked pieces the repair would move.
+                json.WriteString("protection", pending.Protection);
+                json.WriteNumber("conflicts", current.preview.Conflicts().Count);
                 json.WriteNumber("id", pending.Id);
                 json.WriteString("status", pending.Status.ToString().ToLowerInvariant());
                 json.WriteString("reason", current.Model.CommitRefusal(Now()));

@@ -130,6 +130,12 @@ public sealed class PreviewModel
     // The settle interval after the shown preview changed (ADR-D01.9) runs: a commit asked now is ignored.
     public bool Settling(double now) => Pending != null && now - shownAt < Settle;
 
+    // D02-01: a whole-only preview commits its whole word in one transaction, or nothing. The host answers why it cannot
+    // now (its command layer has no such commit, or a protection conflict), or null when it can. Without an answer the
+    // commit is refused; the preview stays readable either way.
+    public Func<string?>? WholeCommit { get; set; }
+    public const string NoWholeCommit = "a whole repair commits only as one transaction, and this session has no such commit";
+
     // Why the pending preview cannot be committed now, or null when it can.
     public string? CommitRefusal(double now)
     {
@@ -138,6 +144,7 @@ public sealed class PreviewModel
         if (Head != null && Pending.Head != Now) return HeadMoved;
         if (Scrub == 0 && !Pending.WholeOnly) return "the scrub is at the start; nothing would be committed";
         if (Settling(now)) return JustChanged;
+        if (Pending.WholeOnly && (WholeCommit == null ? NoWholeCommit : WholeCommit()) is string whole) return whole;
         return null;
     }
 

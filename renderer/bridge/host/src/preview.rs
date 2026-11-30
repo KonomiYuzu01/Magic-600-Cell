@@ -32,6 +32,8 @@ struct Preview {
     revision: u64,
     before: String,
     protected: Vec<usize>,
+    // The command layer's revision the preview was built at, as the menu row's arguments carry it (D02-01).
+    layer_revision: Value,
     steps: Vec<Step>,
     prefixes: Vec<PosedInput>,
     moved: Vec<u8>,
@@ -69,8 +71,12 @@ impl Preview {
         let mut prefixes = vec![posed(&state)?];
         let mut steps = Vec::with_capacity(letters.len());
         let mut moved = vec![0u8; PIECES];
+        let mut layer_revision = Value::Null;
         for &(cap, item) in letters {
             let args = turns.twist_args(cap, item)?;
+            if steps.is_empty() {
+                layer_revision = args.get("revision").cloned().unwrap_or(Value::Null);
+            }
             let resolved = rotation::resolve(&exact, state.menu(), &binding(&args, "letter")?)
                 .map_err(|error| format!("Twist {} does not resolve: {error:?}", steps.len() + 1))?;
             // The product commits one menu row per letter. Match each row's protection check at its prefix.
@@ -124,6 +130,7 @@ impl Preview {
             revision,
             before,
             protected,
+            layer_revision,
             steps,
             prefixes,
             moved,
@@ -165,13 +172,21 @@ impl Preview {
             ("moved", Value::Int(self.moved.iter().map(|&byte| i64::from(byte)).sum())),
             ("net", Value::Int(self.net as i64)),
             ("orbits", Value::Array(self.orbits.clone())),
+            // D02-06: this line speaks for the command layer's protected orbits only; the shell's marked pieces are
+            // checked against the moved set beside it, from the one source the views draw.
             (
                 "protection",
                 Value::String(
-                    if self.protected.is_empty() { "No protected orbits" } else { "Protected orbits unchanged" }
-                        .to_owned(),
+                    if self.protected.is_empty() {
+                        "No orbit protected in the command layer"
+                    } else {
+                        "Command-layer protected orbits unchanged"
+                    }
+                    .to_owned(),
                 ),
             ),
+            ("protected_orbits", Value::Array(self.protected.iter().map(|&orbit| Value::Int(orbit as i64)).collect())),
+            ("layer_revision", self.layer_revision.clone()),
         ])
     }
 }
@@ -319,6 +334,10 @@ pub unsafe extern "C" fn m6h_preview_build(handle: *mut ShellHost, letters: *con
         with_host(handle, |shell| {
             if letters.is_null() || count == 0 {
                 return Err(invalid("a preview needs at least one letter"));
+            }
+            // D02-02: the preview is a repair witness, c·x, d·y and c·z unless z is the identity.
+            if !(2..=3).contains(&count) {
+                return Err(invalid("a repair witness has two or three twists"));
             }
             shell.preview.clear(shell.revision)?;
             if shell.turns()?.puzzle() != crate::Puzzle::JumbleOn {

@@ -22,6 +22,49 @@ internal static partial class Program
         return RepairRequest.Session(states, cap, digest);
     }
 
+    // D02-01: a whole repair commits through the word commit only, in one call. While the session lacks the row, Commit
+    // is off with its reason and the preview stays readable (scrub, overlay, Escape).
+    private static void D02A1RepairCommitsAsOneTransaction()
+    {
+        double clock = 0;
+        bool offered = false;
+        var ledger = new BoundaryLedger();
+        var (list, steps) = RepairAt150(ledger);
+        var stage = new RepairStage(ledger, () => true);
+        var model = new PreviewModel { Head = () => 300 };
+        var preview = new RepairPreview(stage, ledger, model, () => clock,
+            word => PreviewFacts(7, word.Count) with { LayerRevision = "{\"epoch\":1,\"state\":300}", ProtectedOrbits = new[] { 4, 9 } },
+            wordCommit: () => offered ? null : WordCommit.Missing);
+        stage.Stage(list, list.Rows[1], steps, UserEvent.Key("2"), Origin.Solver);
+        clock = PreviewModel.Settle + 0.1;
+        var asked = UserEvent.Key("Ctrl+Enter");
+        Check(preview.CommitRefusal(asked) == WordCommit.Missing && model.CommitRefusal(clock) == WordCommit.Missing
+            && model.Take(clock) == null && model.Pending is { Status: PreviewStatus.Ready, WholeOnly: true },
+            "a whole repair could commit without the word commit");
+        preview.Scrub("back", UserEvent.Key("Left"));
+        preview.ToggleOverlay();
+        Check(model.Scrub == 2 && preview.Overlay && model.Pending != null, "the refused preview was not readable");
+        offered = true;
+        Check(preview.CommitRefusal(asked) == null, "the word commit did not open Commit");
+        using (JsonDocument call = JsonDocument.Parse(preview.CommitArgs()!))
+        {
+            JsonElement root = call.RootElement;
+            Equal(root.GetProperty("letters").GetRawText(), "[[150,1],[215,21],[150,1]]", "the word commit's letters");
+            Equal(root.GetProperty("revision").GetProperty("state").GetInt32(), 300, "the word commit's revision");
+            Equal(root.GetProperty("expected_digest").GetString(), "after", "the word commit's expected digest");
+            Equal(root.GetProperty("protected_orbits").GetRawText(), "[4,9]", "the word commit's protected orbits");
+        }
+        Check(WordCommit.Offered("{\"revision\":3,\"entries\":[{\"row\":\"jumble.twist.menu\"},{\"row\":\"jumble.word.commit\"}]}")
+            && !WordCommit.Offered("{\"revision\":3,\"entries\":[{\"row\":\"jumble.twist.menu\"}]}"), "the palette's word commit row was misread");
+        // A whole-only preview no host has answered for is refused, never committed by its letters.
+        var bare = new PreviewModel();
+        bare.Show(Origin.Solver, "w", "Repair list", new[] { "150·1", "91·50" }, PreviewStatus.Ready, null,
+            new[] { new OrbitEffect("Orbit 0", 1, 2) }, "ok", 0, wholeOnly: true);
+        Check(bare.CommitRefusal(10) == PreviewModel.NoWholeCommit && bare.Take(10) == null, "a whole-only preview committed without a word commit");
+        preview.Cancel();
+        Check(model.Pending == null && stage.Word.Letters.Count == 0 && preview.CommitArgs() == null, "Escape left the preview or its word");
+    }
+
     // D02-02: the staged letters are the picked tuple's witness. A step record that is short or spells other letters
     // refuses the pick with its reason and never lends its moving sets; a matching one stages the tuple.
     private static void D02A1WitnessComesFromThePickedTuple()
@@ -77,6 +120,36 @@ internal static partial class Program
             && model.Pending is { Id: 2 } p && p.Moves.SequenceEqual(alone.Word.Letters.Select(l => l.ToString())),
             "the second pick did not replace the first: " + stage.Word.Text());
         Check(stage.Records.Select(r => r.Row).SequenceEqual(new[] { 1, 2 }) && ledger.Count == 0, "each pick did not write its own record");
+    }
+
+    // D02-06: the preview's check reads the one protection source the palette writes and the status drawing reads. A
+    // marked piece the repair moves shows in the preview and turns Commit off; a mark it does not move does not.
+    private static void D02A1ProtectionConflictDisablesCommit()
+    {
+        double clock = 0;
+        var marked = new HashSet<int> { 1 };
+        byte[] mask = { 0, 1, 1, 0 };
+        var ledger = new BoundaryLedger();
+        var (list, steps) = RepairAt150(ledger);
+        var stage = new RepairStage(ledger, () => true);
+        var model = new PreviewModel { Head = () => 300 };
+        var preview = new RepairPreview(stage, ledger, model, () => clock, word => PreviewFacts(1, word.Count) with { MovedMask = mask },
+            protectedPieces: () => marked, wordCommit: () => null);
+        stage.Stage(list, list.Rows[1], steps, UserEvent.Key("2"), Origin.Solver);
+        clock = PreviewModel.Settle + 0.1;
+        var asked = UserEvent.Key("Ctrl+Enter");
+        Check(model.Pending is { Status: PreviewStatus.Ready } shown && shown.Protection == "Conflict: 1 protected piece would move · No protected orbits",
+            "the preview's protection line reads " + model.Pending?.Protection);
+        Check(preview.CommitRefusal(asked) == RepairPreview.ConflictReason(1) && model.Take(clock) == null, "a conflicting repair could commit");
+        var drawn = StatusPatterns.PreviewStatuses(mask.Length, marked, null, StatusPatterns.RepairFeed(model.Pending, 300, mask, null));
+        Check(drawn[StatusPatterns.Conflict - 1]!.SequenceEqual(preview.Conflicts()), "the drawing and the preview check disagree on the conflict");
+        // The source is read live: a mark the repair does not move keeps Commit on, and the next preview says so.
+        marked.Clear();
+        marked.Add(3);
+        Check(preview.CommitRefusal(asked) == null, "a mark the repair does not move kept Commit off");
+        stage.Stage(list, list.Rows[1], steps, UserEvent.Key("2"), Origin.Solver);
+        Equal(model.Pending?.Protection, "Marked protection unchanged (1 piece) · No protected orbits", "the protection line");
+        Check(ledger.Count == 0, "the preview counted an unasked act");
     }
 
     // D02-08: a live list answers the active request. A result for another cap, state, menu pin, menu, tie rule or

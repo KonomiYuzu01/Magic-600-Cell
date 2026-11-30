@@ -3410,6 +3410,15 @@ def expect_status_patterns(dumps: list[dict], source: dict, state: str | None) -
             or not live_preview_status(ready, "conflict") or conflict.get("global", 0) <= 0
             or not live_preview_status(ready, "preview")):
         problems.append("the live repair's protected movers did not break through Global's hiding focus layer")
+    # D02-06: the preview checks the marks the drawing draws; the conflict shows in the preview and turns Commit off.
+    repair = ready.get("preview", {})
+    moved_marks = repair.get("conflicts")
+    reason = f"{moved_marks:,} protected piece{'' if moved_marks == 1 else 's'} would move" if isinstance(moved_marks, int) else None
+    if (not isinstance(moved_marks, int) or moved_marks <= 0 or repair.get("reason") != reason
+            or not str(repair.get("protection", "")).startswith("Conflict: " + reason)
+            or (repair.get("bar") or {}).get("commit") is not False):
+        problems.append(f"the repair's protection conflict did not show in the preview and turn Commit off: "
+                        f"conflicts {moved_marks}, reason {repair.get('reason')!r}")
     _, prefix = by_step.get("wait 710 ms", ({}, {}))
     if not live_preview_status(prefix, "unchecked_prefix"):
         problems.append("the selected repair prefix had no live unchecked pattern")
@@ -3826,13 +3835,18 @@ ON_FIXTURE.add(GATE_OCCLUSION)
 PREVIEW_AT = {"base": 12, "staged": 14, "back": 16, "forward": 18, "overlay": 22, "overlay_off": 26,
               "start": 30, "cancel": 32, "refused": 37, "again": 38, "partial": 40, "commit": 42}
 SETTLE_REFUSAL = "the preview has just changed"
+# D02-01: Commit's reason while the session's command layer has no single-transaction word commit (WordCommit.Missing).
+WORD_COMMIT_MISSING = ("a whole repair commits in one transaction, and this session's command layer has no word commit "
+                       "(jumble.word.commit) yet")
 
 
 def expect_preview(dumps: list[dict], source: dict, state: str | None) -> list[str]:
     """A stage and a scrub draw a separate pose set. Cancelling keeps the head, and committing takes the whole word.
     Ctrl+Enter on a fresh preview is refused inside the settle interval (ADR-D01.9) with its reason said, while the
     commit bar reads settling with its lamp lit and Commit off (ADR-D01.66, rev4's ADR-D01.11); after the interval the
-    bar reads ready again."""
+    bar reads ready again. D02-01: the whole word commits in one call of the command layer's word commit; while the
+    session's palette has no such row, Commit stays off with that reason, the Ctrl+Enter is refused and said, and the
+    preview and the head are kept."""
     if len(dumps) <= max(PREVIEW_AT.values()):
         return [f"the preview script wrote {len(dumps)} screens"]
     if state != "wj-ia-300":
@@ -3898,11 +3912,16 @@ def expect_preview(dumps: list[dict], source: dict, state: str | None) -> list[s
     check(bar.get("status") == "settling" and bar.get("lamp") is True and bar.get("commit") is False
           and bar.get("commit_tip") == "Commit is off: " + SETTLE_REFUSAL,
           f"the commit bar did not show the settle interval: {bar}")
+    word_commit = staged.get("word_commit") is True
+    reason = None if word_commit else WORD_COMMIT_MISSING
     for name in ("staged", "again", "partial"):
         bar = previews[name].get("bar") or {}
-        check(previews[name].get("settling") is False and previews[name].get("reason") is None
-              and bar.get("status") == "ready" and bar.get("lamp") is False and bar.get("commit") is True,
-              f"{name}: the commit bar did not read ready after the settle interval: {bar}")
+        check(previews[name].get("word_commit") is word_commit and previews[name].get("settling") is False
+              and previews[name].get("reason") == reason and bar.get("status") == "ready" and bar.get("lamp") is False
+              and bar.get("commit") is word_commit
+              and (word_commit or bar.get("commit_tip") == "Commit is off: " + WORD_COMMIT_MISSING),
+              f"{name}: the commit bar did not read ready after the settle interval, with Commit "
+              f"{'on' if word_commit else 'off for the missing word commit'}: {bar}")
     for name, step in (("staged", letters), ("back", letters - 1), ("forward", letters), ("start", 0),
                        ("again", letters), ("partial", letters - 1)):
         preview = previews[name]
@@ -3915,13 +3934,25 @@ def expect_preview(dumps: list[dict], source: dict, state: str | None) -> list[s
         check(live_preview_status(screens[name], "unchecked_prefix"),
               f"{name}: the prefix did not feed the Unchecked prefix pattern")
     check(live_preview_status(screens["cancel"], "preview", 0), "a Preview pattern survived cancel")
-    for name in ("cancel", "commit"):
+    for name in ("cancel", "commit") if word_commit else ("cancel",):
         preview = previews[name]
         check(not preview.get("pane") and not preview.get("id") and not screens[name].get("stage", {}).get("spans")
               and not any(view.startswith("Preview ") for view in panes(preview)), f"{name}: a preview or a stage was left")
     committed = previews["commit"]
-    check(isinstance(revision, int) and committed.get("host", {}).get("head_revision") == revision + letters
-          and drawing(committed).get("revision") == revision + letters, "commit did not advance one revision per letter")
+    if not word_commit:
+        # D02-01: no word commit, so nothing commits a twist at a time: the refusal is said, the preview stays.
+        check(committed.get("id") == again.get("id") and committed.get("status") == "ready"
+              and committed.get("reason") == WORD_COMMIT_MISSING and committed.get("pane")
+              and screens["commit"].get("stage", {}).get("spans") == 1 and not committed.get("commit")
+              and committed.get("head") == head and committed.get("host", {}).get("head_revision") == revision,
+              "Ctrl+Enter without the word commit changed the head or dropped the preview")
+        check(any(line == WORD_COMMIT_MISSING or line.endswith(": " + WORD_COMMIT_MISSING)
+                  for line in texts(screens["commit"], "frame")), "the refused commit did not say its reason")
+        check(not any(dump.get("stage", {}).get("unasked") for dump in dumps), "the boundary ledger counted an unasked act")
+        return problems
+    head_revision = committed.get("host", {}).get("head_revision")
+    check(isinstance(revision, int) and isinstance(head_revision, int) and head_revision > revision
+          and drawing(committed).get("revision") == head_revision, "the word commit did not advance the head")
     record = committed.get("commit", {})
     check(record.get("letters") == letters and record.get("error") is None
           and committed.get("head", {}).get("digest") == record.get("actual") == record.get("expected") == again.get("after"),

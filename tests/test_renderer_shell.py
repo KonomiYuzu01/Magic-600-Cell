@@ -2269,6 +2269,27 @@ class D02Repair(unittest.TestCase):
         self.assertEqual(host_text.count('UserEvent.Key("palette Enter")'), 3)
         self.assertIn('case "filter.apply": Filter?.Apply(UserEvent.Key("palette Enter"));', host_text)
 
+    def test_a_whole_repair_commits_in_one_word_commit_call(self):
+        """D02-01: the product never commits a repair a twist at a time. Commit sends the whole word in one call of the
+        word commit row, with the arguments one model function assembles; without the row Commit is off with its
+        reason, which the preview script expects. D02-06: the preview's check reads the marks the status drawing reads."""
+        preview = text(PROJECT / "D02" / "ShellPreview.cs")
+        self.assertNotIn("jumble.twist.menu", preview)
+        self.assertNotIn("PreviewArgs(", preview)
+        self.assertEqual(preview.count("library.Invoke("), 1)
+        self.assertIn("library.Invoke(host, WordCommit.Row, args, out _)", preview)
+        self.assertIn("string? error = CommitWord(preview.CommitArgs());", preview)
+        self.assertIn("protectedPieces: () => ShellStatus.ProtectedPieces, wordCommit: () => wordCommit ? null : WordCommit.Missing", preview)
+        self.assertIn("wordCommit = library.Palette(host) == HostLibrary.Ok && WordCommit.Offered(library.Answer(host));", preview)
+        self.assertIn('json.WriteBoolean("word_commit", current.wordCommit);', preview)
+        model = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "RepairPreview.cs")
+        self.assertEqual(model.count("WordCommit.Args("), 1)
+        self.assertIn('public const string Row = "jumble.word.commit";', model)
+        run = shell_module("d02_run")
+        self.assertIn(f'public const string Missing = "{run.WORD_COMMIT_MISSING}";', model)
+        status = text(PROJECT / "D02" / "ShellStatus.cs")
+        self.assertIn("internal static IEnumerable<int> ProtectedPieces => Marks.SelectMany(set => set);", status)
+
     def test_the_live_repair_list_answers_the_active_request(self):
         """D02-08: the shell's list is the record's answer to the request for the named cap at the bound state; the
         host refuses a result for another cap, state, menu pin, tie rule or contract revision."""
