@@ -1443,12 +1443,15 @@ EVENT_CHECKS["hopf"] = check_hopf_events
 # (launch.py's --d02-data): a copy of Look Lab's samples beside an opening file that names the ring sheet. It was red
 # while the shell held the sheet back: the core built no Hopf table for a sheet named first (DXGI_ERROR_DEVICE_HUNG).
 def ring_sheet_data(out: Path) -> Path:
-    """Writes the ring-sheet run's data folder next to the run folder and answers it."""
+    """Writes the ring-sheet run's data folder next to the run folder and answers it. The samples are the product's:
+    Track J's harness-only files stay out, as build_shell.stage leaves them out (Astra D02-05)."""
     import shutil
+
+    import build_shell
     folder = out.parent / (out.name + "-data")
     if folder.exists():
         raise ValueError(f"the run's data folder {folder} exists already")
-    shutil.copytree(ROOT / "tools" / "looklab" / "data" / "samples", folder / "samples")
+    shutil.copytree(build_shell.SAMPLES, folder / "samples", ignore=build_shell.leave_out_harness_only)
     opening = json.loads(OPENING.read_text(encoding="utf-8"))
     opening["params"]["projection"] = "ringSheet"
     (folder / "opening.json").write_text(json.dumps(opening, indent=2) + "\n", encoding="utf-8", newline="\n")

@@ -48,6 +48,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import build_shell  # noqa: E402
 import d02_run  # noqa: E402
 
 ROOT = HERE.parents[1]
@@ -620,11 +621,11 @@ def plant_change(doc, change: dict) -> None:
 
 
 def plant(defect: dict, folder: Path, source: Path = DATA) -> list[str]:
-    """Copies the samples into folder/samples (without the defect lists and the sessions) and applies the defect's
-    changes; answers the sample files it changed. A clean run's defect has no change."""
+    """Copies the samples into folder/samples (without the defect lists and the sessions: build_shell.HARNESS_ONLY,
+    which the product build leaves out too) and applies the defect's changes; answers the sample files it changed. A
+    clean run's defect has no change."""
     samples = folder / "samples"
-    shutil.copytree(source, samples, ignore=shutil.ignore_patterns("defects*.json", "j0-session.json",
-                                                                   "j1-session.json"))
+    shutil.copytree(source, samples, ignore=build_shell.leave_out_harness_only)
     docs: dict[str, object] = {}
     root = samples.resolve()
     for change in defect["change"]:
