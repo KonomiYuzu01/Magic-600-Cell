@@ -581,6 +581,9 @@ public partial class Shell : Control
         else if (answer.Press == HostLibrary.PressOther)
         {
             _chrome?.Stepped(chord);
+            // An undo or redo also hands out a revision whose adoption is pending (the host defers its head as for a
+            // twist), so LF1's slice and status sends cover it: its first frame never draws without the status bytes.
+            if (answer.EngineRevision != 0) D02.ShellStyle.Committed(answer.EngineRevision);
         }
     }
 

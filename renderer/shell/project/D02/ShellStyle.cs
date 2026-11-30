@@ -116,11 +116,12 @@ public static class ShellStyle
 
     private static ulong _pending;
 
-    /// <summary>The revision handed out by a committed press, for the slice and status paths.</summary>
+    /// <summary>The revision handed out by a committed press, an undo or a redo, for the slice and status
+    /// paths.</summary>
     public static void Committed(ulong revision) => _pending = Math.Max(_pending, revision);
 
-    /// <summary>LF1: the revision a committed press handed out that a frame has not shown yet, else 0; the slice and
-    /// status channels are sent for it too.</summary>
+    /// <summary>LF1: the revision a committed press, an undo or a redo handed out that a frame has not shown yet,
+    /// else 0; the slice and status channels are sent for it too.</summary>
     public static ulong PendingAfter(ulong revision) => _pending > revision ? _pending : 0;
 
     /// <summary>Marks the style for sending again (the selection or hover changed).</summary>
