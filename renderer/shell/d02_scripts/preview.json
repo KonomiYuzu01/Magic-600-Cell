@@ -2,7 +2,7 @@
   "format": "magic600-d02-script/1",
   "name": "preview",
   "state": "wj-ia-300",
-  "note": "Hide all ordinary pieces in Global, then stage row 2 at cap 150. Check that the preview's collateral stays in outline through the overlay toggle. Scrub, cancel, restage, check the settle interval and commit the whole repair from a partial scrub.",
+  "note": "Hide all ordinary pieces in Global, then stage row 2 at cap 150. Check that the preview's collateral stays in outline through the overlay toggle. Scrub, cancel, restage, check the settle interval and commit the whole repair from a partial scrub, in one call of the word commit (D02-01); while the session has no word commit, the commit is refused with its reason and the preview and the head are kept.",
   "steps": [
     {"wait_ms": 2000},
     {"chord": "F1"},

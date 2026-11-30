@@ -44,7 +44,7 @@ internal static partial class Program
         var model = new PreviewModel { Head = () => head };
         var preview = new RepairPreview(stage, ledger, model, () => clock, word => refused
             ? PreviewFacts(0, word.Count) with { Refusal = "Twist 2 is blocked" }
-            : PreviewFacts(1, word.Count));
+            : PreviewFacts(1, word.Count), wordCommit: () => null);
         var asked = UserEvent.Key("Ctrl+Enter");
         void Stage() => stage.Stage(list, list.Rows[1], steps, UserEvent.Key("2"), Origin.Solver);
         Stage();

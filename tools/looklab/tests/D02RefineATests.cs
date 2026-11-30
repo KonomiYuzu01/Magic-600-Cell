@@ -50,11 +50,16 @@ internal static partial class Program
     private static void D02MissingRepairStepShowsUnavailable()
     {
         string record = RefineCap(150);
-        var row = RepairListModel.From(record, 300)!.Rows[9];
-        Equal(RepairSteps.From(record).MovingWords(row, 2), "moving set unavailable");
+        var list = RepairListModel.From(record, 300)!;
+        var row = list.Rows[9];
+        var steps = RepairSteps.From(record);
+        // D02-CU-04: the fault is in the data (the sample records the steps of rows 1 to 9 only); a row without its
+        // sets says why, and a recorded row's step gives its count.
+        Equal(steps.MovingWords(row, 2), "moving set not recorded in this sample, which keeps rows 1 to 9");
+        Equal(steps.MovingWords(list.Rows[1], 2), "moving 2,862");
         string label = RepairScrub.StepLabel(2, row.Steps);
         var view = JumbleOverlay.Of(150, record, OverlayPieces, row.Number, 2, label);
-        Equal(JumbleOverlay.Words(view, 0), label + " · moving set unavailable");
+        Equal(JumbleOverlay.Words(view, 0), label + " · moving set not recorded in this sample");
         Check(view.Layer == OverlayLayer.None && view.CutCandidates == null && view.Lines == null,
             "an unavailable step leaves neither a moving overlay nor a cap substitute");
     }

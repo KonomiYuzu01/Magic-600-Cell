@@ -1,13 +1,66 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
+using System.IO;
 using System.Linq;
+using System.Text;
+using System.Text.Json;
 
 namespace Magic600.Chrome;
 
+// MovedMask is the host's moved set, one byte per piece; LayerRevision is the command layer's revision the preview was
+// built at, as JSON; ProtectedOrbits are the command layer's protected orbits it was checked under.
 public sealed record RepairPreviewFacts(
     ulong Id, string AfterDigest, IReadOnlyList<int> MovedPerStep, IReadOnlyList<OrbitEffect> Effects,
-    string Protection, int Moved, string? Refusal = null);
+    string Protection, int Moved, string? Refusal = null, byte[]? MovedMask = null, string LayerRevision = "null",
+    IReadOnlyList<int>? ProtectedOrbits = null);
+
+// D02-01: the command layer's single-transaction word commit (row request to the top integrator). A whole repair
+// commits through it in one call, every twist or none; until the session's palette carries the row, Commit stays off
+// with Missing as its reason and the preview stays readable.
+public static class WordCommit
+{
+    public const string Row = "jumble.word.commit";
+    public const string Missing = "a whole repair commits in one transaction, and this session's command layer has no word commit (jumble.word.commit) yet";
+
+    // Whether a palette answer ({"entries": [{"row": ...}]}) carries the row.
+    public static bool Offered(string palette)
+    {
+        using JsonDocument document = JsonDocument.Parse(palette);
+        return document.RootElement.TryGetProperty("entries", out JsonElement entries) && entries.ValueKind == JsonValueKind.Array
+            && entries.EnumerateArray().Any(entry => entry.TryGetProperty("row", out JsonElement row) && row.ValueKind == JsonValueKind.String
+                && row.GetString() == Row);
+    }
+
+    // The row's arguments, assembled here only: the word's letters as [cap, item] pairs, the command layer's revision the
+    // preview was built at, the full-state digest expected after the whole word, and the protected orbits it was checked
+    // under. The exact format is the row's to confirm; a change belongs in this function alone.
+    public static string Args(IReadOnlyList<Letter> letters, string layerRevision, string expectedDigest, IReadOnlyList<int> protectedOrbits)
+    {
+        using var buffer = new MemoryStream();
+        using (var json = new Utf8JsonWriter(buffer))
+        {
+            json.WriteStartObject();
+            json.WriteStartArray("letters");
+            foreach (Letter letter in letters)
+            {
+                json.WriteStartArray();
+                json.WriteNumberValue(letter.Cap);
+                json.WriteNumberValue(letter.Item);
+                json.WriteEndArray();
+            }
+            json.WriteEndArray();
+            json.WritePropertyName("revision");
+            using (JsonDocument revision = JsonDocument.Parse(layerRevision)) revision.RootElement.WriteTo(json);
+            json.WriteString("expected_digest", expectedDigest);
+            json.WriteStartArray("protected_orbits");
+            foreach (int orbit in protectedOrbits) json.WriteNumberValue(orbit);
+            json.WriteEndArray();
+            json.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(buffer.ToArray());
+    }
+}
 
 // The product's staged word is the source of truth. Only a word edit rebuilds its preview.
 public sealed class RepairPreview
@@ -16,16 +69,48 @@ public sealed class RepairPreview
     private readonly BoundaryLedger ledger;
     private readonly Func<double> now;
     private readonly Func<IReadOnlyList<Letter>, RepairPreviewFacts> build;
+    // D02-06: the one protection source the palette's protection row writes and the status drawing reads: the marked
+    // pieces at the adopted revision. Null reads as none marked.
+    private readonly Func<IEnumerable<int>>? protectedPieces;
+    // D02-01: why the session cannot commit a whole word in one transaction now, or null when it can.
+    private readonly Func<string?>? wordCommit;
     public PreviewModel Model { get; }
     public RepairPreviewFacts? Facts { get; private set; }
+    // The letters the shown preview was built from.
+    public IReadOnlyList<Letter> Letters { get; private set; } = Array.Empty<Letter>();
     public bool Overlay { get; private set; }
 
     public RepairPreview(RepairStage stage, BoundaryLedger ledger, PreviewModel model, Func<double> now,
-        Func<IReadOnlyList<Letter>, RepairPreviewFacts> build)
+        Func<IReadOnlyList<Letter>, RepairPreviewFacts> build, Func<IEnumerable<int>>? protectedPieces = null, Func<string?>? wordCommit = null)
     {
         word = stage.Word; this.ledger = ledger; Model = model; this.now = now; this.build = build;
+        this.protectedPieces = protectedPieces; this.wordCommit = wordCommit;
         word.Changed += Rebuild;
         Model.SetSide(PreviewSide.After);
+        Model.WholeCommit = Gate;
+    }
+
+    // The protected pieces the shown preview moves, from the one protection source, read now.
+    public IReadOnlyList<int> Conflicts()
+    {
+        if (Facts?.MovedMask is not { } mask || protectedPieces?.Invoke() is not { } pieces) return Array.Empty<int>();
+        return pieces.Where(p => p >= 0 && p < mask.Length && mask[p] != 0).Distinct().OrderBy(p => p).ToArray();
+    }
+
+    public static string ConflictReason(int count) => count.ToString("N0", CultureInfo.InvariantCulture)
+        + (count == 1 ? " protected piece would move" : " protected pieces would move");
+
+    // D02-06: the protection line the preview shows, from the same source as the gate.
+    public static string ProtectionLine(string host, int conflicts, int marked) =>
+        conflicts > 0 ? "Conflict: " + ConflictReason(conflicts) + " · " + host
+        : marked > 0 ? "Marked protection unchanged (" + marked.ToString("N0", CultureInfo.InvariantCulture) + (marked == 1 ? " piece) · " : " pieces) · ") + host
+        : host;
+
+    // The commit gate of the whole-only preview: a protection conflict first, then the word commit's availability.
+    private string? Gate()
+    {
+        if (Conflicts() is { Count: > 0 } conflicts) return ConflictReason(conflicts.Count);
+        return wordCommit == null ? PreviewModel.NoWholeCommit : wordCommit();
     }
 
     private void Rebuild()
@@ -33,14 +118,18 @@ public sealed class RepairPreview
         if (word.Letters.Count == 0)
         {
             Facts = null;
+            Letters = Array.Empty<Letter>();
             Model.Discard();
             return;
         }
         string[] moves = word.Letters.Select(letter => letter.ToString()).ToArray();
+        Letters = word.Letters.ToArray();
         var facts = Facts = build(word.Letters);
+        int marked = protectedPieces?.Invoke().Distinct().Count() ?? 0;
+        string protection = ProtectionLine(facts.Protection, Conflicts().Count, marked);
         Model.Show(Origin.Solver, word.Text(), "Repair list", moves,
             facts.Refusal == null ? PreviewStatus.Ready : PreviewStatus.Refused, facts.Refusal,
-            facts.Effects, facts.Protection, now(), wholeOnly: true,
+            facts.Effects, protection, now(), wholeOnly: true,
             movedPerStep: facts.MovedPerStep, movedTotal: facts.Refusal == null ? facts.Moved : null);
     }
 
@@ -69,4 +158,9 @@ public sealed class RepairPreview
         if (refusal != null) return refusal;
         return ledger.Record("apply", "whole repair", asked) ? null : "Commit needs the solver's action.";
     }
+
+    // D02-01: the whole word's one commit call, as WordCommit.Args assembles it; null while nothing can commit.
+    public string? CommitArgs() => Facts is { Refusal: null } facts && Letters.Count > 0
+        ? WordCommit.Args(Letters, facts.LayerRevision, facts.AfterDigest, facts.ProtectedOrbits ?? Array.Empty<int>())
+        : null;
 }

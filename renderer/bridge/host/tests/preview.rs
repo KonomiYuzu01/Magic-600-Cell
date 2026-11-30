@@ -197,6 +197,11 @@ fn three_letters_preview_the_same_prefixes_as_the_menu_row() {
         let preview = run.answer();
         let id = preview.get("id").and_then(Value::as_i64).unwrap() as u64;
         assert_eq!(preview.get("before"), head.get("digest"));
+        // D02-01 and D02-06: the word commit's revision and protected orbits, and a protection line that names its source.
+        assert_eq!(preview.get("protected_orbits"), Some(&Value::Array(Vec::new())));
+        assert_eq!(preview.get("protection").and_then(Value::as_str), Some("No orbit protected in the command layer"));
+        let layer_revision = preview.get("layer_revision").cloned().expect("the preview's layer revision");
+        assert_ne!(layer_revision, Value::Null);
         assert_eq!(run.head(), head, "building the preview changed the head's digest or pieces");
         run.ok(m6h_preview_report(run.host));
         assert_eq!(run.answer().get("head_revision"), Some(&Value::Int(revision as i64)));
@@ -248,6 +253,9 @@ fn three_letters_preview_the_same_prefixes_as_the_menu_row() {
         for (step, expected) in control.committed().iter().enumerate() {
             run.ok(m6h_preview_args(run.host, second, step as u32));
             assert_eq!(&run.answer(), expected, "the preview's arguments differ from Turns::twist_letter");
+            if step == 0 {
+                assert_eq!(run.answer().get("revision"), Some(&layer_revision), "the preview's layer revision");
+            }
             let args = expected.canonical();
             let mut job = 0;
             run.ok(m6h_invoke(run.host, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job));
@@ -269,4 +277,27 @@ fn three_letters_preview_the_same_prefixes_as_the_menu_row() {
         assert!(read_text(off.host, m6h_last_error).contains("needs Jumble on"));
         assert_eq!(off.head(), off_head);
     }
+}
+
+// D02-02: the host builds a repair witness only, c·x, d·y and c·z unless z is the identity.
+#[test]
+fn a_preview_is_a_two_or_three_twist_witness() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let assets = repo.join("assets");
+    let menu = repo.join("research/jumbling/fixtures/wj-I_a.json");
+    let folder = fresh();
+    let (run, _) = Run::new(&assets, &menu, &folder.join("witness"), M6H_PUZZLE_JUMBLE_ON);
+    let head = run.head();
+    let pair = [[0u32, 1], [0, 2]];
+    // SAFETY: the live handle is exclusively used by this test, and each array matches its count.
+    unsafe {
+        for letters in [&[[0u32, 1]][..], &[[0, 1], [0, 2], [0, 3], [0, 4]][..]] {
+            assert_eq!(m6h_preview_build(run.host, letters.as_ptr(), letters.len() as u32), M6H_E_INVALID_ARGUMENT);
+            assert!(read_text(run.host, m6h_last_error).contains("two or three twists"));
+        }
+        run.ok(m6h_preview_build(run.host, pair.as_ptr(), pair.len() as u32));
+        assert_eq!(run.answer().get("steps").and_then(Value::as_array).map(<[Value]>::len), Some(2));
+        run.ok(m6h_preview_clear(run.host));
+    }
+    assert_eq!(run.head(), head);
 }

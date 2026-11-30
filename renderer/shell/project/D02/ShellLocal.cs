@@ -217,5 +217,13 @@ public static class ShellLocal
     /// in the session or, before any naming, the lowest-numbered cap; the default is drawn, never named. On the base
     /// puzzle the cap is cell 0 (step C-.40).
     /// </summary>
-    public static int? Frame(int? namedCap) => Plan.Follow(namedCap, ShellJumble.Host?.LocalCap.Shown, ShellPick.Selection?.Cell);
+    public static int? Frame(int? namedCap) => Plan.Follow(namedCap, ShellJumble.Host?.LocalCap.Shown, SelectedCell);
+
+    /// <summary>
+    /// D02-22: the selected sticker's cell at the adopted revision. While D02 binds each adopted revision, a selection
+    /// drawn at an earlier one gives no cell, so Local frames the current cap until a fresh pick, never the cell the
+    /// sticker left.
+    /// </summary>
+    private static int? SelectedCell => ShellPick.Selection is not { } picked ? null
+        : ShellJumble.On ? picked.CellAt((ulong)ShellJumble.Feed.State.Revision) : picked.Cell;
 }

@@ -2202,7 +2202,7 @@ class D02Repair(unittest.TestCase):
             out[16]["status_patterns"] = {"sample": False, "statuses": {"preview": {"source": "fed", "count": moving}}}
             out[run.REPAIR_STEPS.index("wait 801 ms")].update(
                 repair={"focused": 10, "step": "Repair 2 of 3"}, overlay={"layer": "None", "outline_entries": 0},
-                lines=[["view:Local", "Repair 2 of 3 · moving set unavailable"]])
+                lines=[["view:Local", "Repair 2 of 3 · moving set not recorded in this sample, which keeps rows 1 to 9"]])
             out[run.REPAIR_STEPS.index("wait 802 ms")]["focus_layer"] = {"line": "moved unavailable for this sample"}
             out[-1]["focus_layer"] = {"line": f"{moving:,} of 177,120 pieces"}
             return out
@@ -2233,13 +2233,18 @@ class D02Repair(unittest.TestCase):
             out[at["arrowed"]]["repair"] = {"rows": len(rows), "focused": 2, "picks": []}
             out[at["digit"]].update(repair={"picks": [2]}, stage={"spans": 1, "unasked": 0})
             out[at["digit"]]["status_patterns"] = {"sample": False, "statuses": {"preview": {"source": "fed", "count": 1}}}
-            out[at["staged"]].update(repair={"picks": [2, 1]}, stage={"spans": 2, "unasked": 0})
+            # D02-07: the second pick replaces the first; D02-02: the word is row 1's witness at cap 150.
+            out[at["staged"]].update(repair={"picks": [2, 1]}, stage={"spans": 1, "word": "[150·1 91·50 150·1]", "unasked": 0})
             for key in ("folded", "reopened"):
                 out[at[key]].update(repair={"focused": 0, "step": ""}, overlay={"layer": "CutTrace"})
             return out
         self.assertEqual(run.expect_repair_keys(dumps(), {}, "wj-ia-300"), [])
         self.assertEqual(len(run.expect_repair_keys(dumps(key_focus="Query"), {}, "wj-ia-300")), 1)
         self.assertEqual(len(run.expect_repair_keys(dumps(picks_early=(1,)), {}, "wj-ia-300")), 1)
+        appended = dumps()
+        appended[run.REPAIR_KEYS_AT["staged"]]["stage"] = {"spans": 2, "word": "[150·1 215·21 150·1] [150·1 91·50 150·1]",
+                                                           "unasked": 0}
+        self.assertEqual(len(run.expect_repair_keys(appended, {}, "wj-ia-300")), 1)
         wrong = dumps()
         wrong[run.REPAIR_KEYS_AT["reopened"]]["repair"]["focused"] = 2
         self.assertEqual(len(run.expect_repair_keys(wrong, {}, "wj-ia-300")), 1)
@@ -2263,6 +2268,36 @@ class D02Repair(unittest.TestCase):
         self.assertEqual(host_text.count("UserEvent."), 3)
         self.assertEqual(host_text.count('UserEvent.Key("palette Enter")'), 3)
         self.assertIn('case "filter.apply": Filter?.Apply(UserEvent.Key("palette Enter"));', host_text)
+
+    def test_a_whole_repair_commits_in_one_word_commit_call(self):
+        """D02-01: the product never commits a repair a twist at a time. Commit sends the whole word in one call of the
+        word commit row, with the arguments one model function assembles; without the row Commit is off with its
+        reason, which the preview script expects. D02-06: the preview's check reads the marks the status drawing reads."""
+        preview = text(PROJECT / "D02" / "ShellPreview.cs")
+        self.assertNotIn("jumble.twist.menu", preview)
+        self.assertNotIn("PreviewArgs(", preview)
+        self.assertEqual(preview.count("library.Invoke("), 1)
+        self.assertIn("library.Invoke(host, WordCommit.Row, args, out _)", preview)
+        self.assertIn("string? error = CommitWord(preview.CommitArgs());", preview)
+        self.assertIn("protectedPieces: () => ShellStatus.ProtectedPieces, wordCommit: () => wordCommit ? null : WordCommit.Missing", preview)
+        self.assertIn("wordCommit = library.Palette(host) == HostLibrary.Ok && WordCommit.Offered(library.Answer(host));", preview)
+        self.assertIn('json.WriteBoolean("word_commit", current.wordCommit);', preview)
+        model = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "RepairPreview.cs")
+        self.assertEqual(model.count("WordCommit.Args("), 1)
+        self.assertIn('public const string Row = "jumble.word.commit";', model)
+        run = shell_module("d02_run")
+        self.assertIn(f'public const string Missing = "{run.WORD_COMMIT_MISSING}";', model)
+        status = text(PROJECT / "D02" / "ShellStatus.cs")
+        self.assertIn("internal static IEnumerable<int> ProtectedPieces => Marks.SelectMany(set => set);", status)
+
+    def test_the_live_repair_list_answers_the_active_request(self):
+        """D02-08: the shell's list is the record's answer to the request for the named cap at the bound state; the
+        host refuses a result for another cap, state, menu pin, tie rule or contract revision."""
+        host = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Ui" / "JumbleHost.cs")
+        self.assertIn("RepairListModel.Answering(record, revision, RepairVariant, RequestSource is { } request ? request(requested) : null)", host)
+        self.assertNotIn("RepairListModel.From(", host)
+        self.assertIn("host.RequestSource = ShellJumble.Request;", text(PROJECT / "ShellChrome.cs"))
+        self.assertIn("RepairRequest.Session(states, cap, StateDigest)", text(PROJECT / "D02" / "ShellJumble.cs"))
 
     def test_every_staging_entry_admits_its_origin(self):
         """C2-6: the preview, the repair stage and typed twists take a required origin and admit it themselves, with

@@ -75,6 +75,16 @@ public sealed class StagedWord
         return span;
     }
 
+    // D02-07 (ADR-D02.33): a picked row is a fresh preview. The word becomes the row's sealed span alone, in one change,
+    // so a second pick replaces the pending repair and never appends to it.
+    internal SealedSpan Fresh(RepairRow row, IReadOnlyList<Letter> word)
+    {
+        letters.Clear(); spans.Clear();
+        var span = new SealedSpan(0, word.Count, row);
+        letters.AddRange(word); spans.Add(span); Safe.Raise(Changed);
+        return span;
+    }
+
     public void Clear()
     {
         if (letters.Count == 0) return;
@@ -171,8 +181,9 @@ public sealed class RepairStage
     // A prefix of the word would commit part of a sealed span: refused while one is staged.
     public string? PrefixRefusal(int scrub) => WholeOnly && scrub < Word.Letters.Count ? RepairListModel.WholeOnly : null;
 
-    // Stages a picked row: with no user event nothing is staged and the ledger counts it; a refused origin stages
-    // nothing either.
+    // Stages a picked row as a fresh preview (D02-07): with no user event nothing is staged and the ledger counts it; a
+    // refused origin stages nothing either. The staged letters are the picked tuple's witness (D02-02); a step record
+    // that spells anything else, or is short, refuses the pick with its reason.
     public SealedSpan? Stage(RepairListModel list, RepairRow row, RepairSteps steps, UserEvent? asked, Origin origin)
     {
         if (!ledger.Record("stage", "repair row " + row.Number + " at cap " + list.Cap, asked)) return null;
@@ -180,8 +191,13 @@ public sealed class RepairStage
         if (list.End != JobEnd.Completed || list.Error != null) return null;
         if (!Admitted(origin)) return null;
         if (!list.Rows.Contains(row)) throw new ArgumentException("the row is not in the list");
-        var word = steps.Letters(row, list.Cap).Select(l => new Letter(l.Cap, l.Item)).ToArray();
-        SealedSpan span = Word.Seal(row, word);
+        if (steps.Mismatch(row, list.Cap) is { } mismatch)
+        {
+            Refusal = "Refused: " + mismatch + "."; Safe.Raise(Changed);
+            return null;
+        }
+        var word = row.Witness(list.Cap).Select(l => new Letter(l.Cap, l.Item)).ToArray();
+        SealedSpan span = Word.Fresh(row, word);
         Coverage? c = list.Coverage;
         records.Add(new RepairPairRecord(list.Cap, list.Revision, row.Number, row.X, row.D, row.Y, row.Z, row.DeltaN, list.Pin, c?.Menu ?? "", c?.TieRule ?? "", asked!.Kind + " " + asked.Input));
         Safe.Raise(Changed);

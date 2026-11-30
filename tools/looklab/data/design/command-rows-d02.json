@@ -482,7 +482,7 @@
       "contexts": [
         "puzzle"
       ],
-      "note": "Marks the current pick as protected. Argument: orbit, position, identity or block. Use clear to remove every protection set here.",
+      "note": "Marks the current pick as protected. Argument: orbit, position, identity or block. Use clear to remove every protection set here. The views draw the mark, and a repair preview that would move a marked piece shows the conflict and cannot be committed. The command layer's protected orbits are unchanged.",
       "request": "ADR-D01.65"
     },
     {
