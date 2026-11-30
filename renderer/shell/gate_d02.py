@@ -330,6 +330,34 @@ def run_row(row: str, out: Path, seconds: float, warmup: float, state: str | Non
 
 
 GLOBAL_VIEW = 1  # HostLibrary.View: the view a pick reply names for Global
+PICK_COUNTERS = ("asked", "hits", "misses", "stale", "dropped")  # ShellPick.Dump's click counters
+
+
+def click_outcome(dumps: list[dict], index: int):
+    """D02-12: what the click step at `index` got, from the pick counters of the dump before the step and the dump
+    after its wait (ShellPick.Dump). Answers ("hit", piece), ("miss", None), or (None, why) when no completed reply is
+    attributable to this click: it must ask exactly one pick and complete exactly one hit or miss, with no stale or
+    dropped reply and none still pending or lost. A hit's piece is the selection the hit set, which must name Global;
+    a retained earlier selection never counts."""
+    before = (dumps[index - 1].get("pick") or {}) if index else {}
+    after = (dumps[index + 1].get("pick") or {}) if index + 1 < len(dumps) else {}
+    if index == 0 or any(not isinstance(p.get(k), int) for p in (before, after) for k in PICK_COUNTERS):
+        return None, "the dumps around the click carry no pick counters"
+    delta = {k: after[k] - before[k] for k in PICK_COUNTERS}
+    if delta["asked"] != 1:
+        return None, f"the click asked {delta['asked']} picks"
+    if delta["stale"] or delta["dropped"]:
+        return None, "the click's reply was stale or dropped"
+    if delta["hits"] + delta["misses"] != 1:
+        return None, "the click's reply is pending or lost"
+    selection = after.get("selection")
+    if delta["hits"] == 1:
+        if not isinstance(selection, dict) or selection.get("view") != GLOBAL_VIEW:
+            return None, "the hit set no Global selection"
+        return "hit", selection.get("piece")
+    if selection is not None:
+        return None, "the miss left a selection"
+    return "miss", None
 
 
 def opening_clicks(dumps: list[dict]) -> dict:
@@ -337,8 +365,9 @@ def opening_clicks(dumps: list[dict]) -> dict:
     ShellPick.ScriptClick resolves a click step's fractions against), and how many of the run's click steps landed
     inside it. The dumps are the record: the shell writes no click row to events.jsonl (its input echo writes
     input.jsonl, and only under M600_INPUT_ECHO, with a panel over the view). A click step is inside when its dump
-    reports the opening with a positive size, its fractions lie in [0, 1], the click reached the pick in the view under
-    it (pick.asked one more in the next dump than in the dump before the step) and a hit names Global."""
+    reports the opening with a positive size, its fractions lie in [0, 1] and the click got its own completed reply in
+    the view under it (click_outcome: one pick asked, one hit naming Global or one miss, nothing stale, dropped,
+    pending or lost)."""
     rects = []
     clicks = inside = 0
     for index, dump in enumerate(dumps):
@@ -353,11 +382,8 @@ def opening_clicks(dumps: list[dict]) -> dict:
             fx, fy = (float(v) for v in do.split()[1:3])
         except ValueError:
             continue
-        asked = ((dumps[index - 1].get("pick") or {}).get("asked", 0) if index else 0,
-                 ((dumps[index + 1] if index + 1 < len(dumps) else {}).get("pick") or {}).get("asked"))
-        hit = ((dumps[index + 1] if index + 1 < len(dumps) else {}).get("pick") or {}).get("selection")
         if (rect is not None and rect[2] > 0 and rect[3] > 0 and 0 <= fx <= 1 and 0 <= fy <= 1
-                and asked[1] == asked[0] + 1 and (hit is None or hit.get("view") == GLOBAL_VIEW)):
+                and click_outcome(dumps, index)[0] is not None):
             inside += 1
     if not rects:
         return {"global_opening": None, "clicks": clicks, "inside": 0}
@@ -386,21 +412,24 @@ def occlusion_script(state: str, grid: tuple[int, int], region: tuple[float, flo
 
 
 def count_picks(dumps: list[dict]) -> dict:
-    """Per preset: clicks, hits and distinct pieces, from the dump after each click's wait."""
+    """Per preset: clicks, hits, distinct pieces and unresolved clicks. A hit counts only when the click's own reply
+    completed as a hit (click_outcome, D02-12); a click with no attributable reply counts as unresolved, never as a
+    hit on the selection it left in place."""
     found: dict[str, dict] = {}
     preset = None
     for index, dump in enumerate(dumps):
         do = dump.get("do", "")
         if do.startswith("command view.preset.global."):
             preset = do.split("view.preset.global.")[1].split()[0]
-            found[preset] = {"clicks": 0, "hits": 0, "pieces": set()}
+            found[preset] = {"clicks": 0, "hits": 0, "pieces": set(), "unresolved": 0}
         elif do.startswith("click") and preset is not None:
             found[preset]["clicks"] += 1
-            after = dumps[index + 1] if index + 1 < len(dumps) else dump
-            selection = (after.get("pick") or {}).get("selection")
-            if selection is not None:
+            outcome, piece = click_outcome(dumps, index)
+            if outcome == "hit":
                 found[preset]["hits"] += 1
-                found[preset]["pieces"].add(selection["piece"])
+                found[preset]["pieces"].add(piece)
+            elif outcome is None:
+                found[preset]["unresolved"] += 1
     return found
 
 
@@ -426,7 +455,7 @@ def score_occlusion(out: Path, state: str, grid: tuple[int, int], region, window
     found = count_picks(dumps)
     lines = []
     for preset in OCCLUSION_PRESETS:
-        f = found.get(preset, {"clicks": 0, "hits": 0, "pieces": set()})
+        f = found.get(preset, {"clicks": 0, "hits": 0, "pieces": set(), "unresolved": 0})
         seen = len(f["pieces"])
         lines.append(f"D02_OCCLUSION preset={preset} grid={grid[0]}x{grid[1]} clicks={f['clicks']} hits={f['hits']} "
                      f"distinct_pieces={seen} pieces={pieces} seen_fraction={seen / pieces:.4f}")

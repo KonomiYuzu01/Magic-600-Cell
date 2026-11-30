@@ -132,6 +132,16 @@ class GateRowTest(unittest.TestCase):
             self.assertTrue(said[0].startswith("D02_GATE_REFUSED"))
 
 
+def pick(asked: int, hits: int = 0, misses: int = 0, stale: int = 0, dropped: int = 0, piece: int | None = None,
+         view: int = 1) -> dict:
+    """The pick object as ShellPick.Dump writes it into a screen dump: the selection (or null), the hover, and the
+    click counters asked, hits, misses, stale and dropped."""
+    selection = None if piece is None else {"piece": piece, "sticker": piece * 10, "slot": None, "lattice": False,
+                                            "view": view, "revision": 3}
+    return {"selection": selection, "hover": None, "asked": asked, "hits": hits, "misses": misses, "stale": stale,
+            "dropped": dropped}
+
+
 class GateScriptTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -202,17 +212,43 @@ class GateScriptTest(unittest.TestCase):
         self.assertIsNone(self.gate_d02.dedicated_peak(items, 8))
 
     def test_occlusion_counts_distinct_pieces_per_preset(self):
-        dumps = [{"do": "start"}, {"do": "command view.preset.global.ring_sheet"},
-                 {"do": "click 0.3 0.3"}, {"do": "wait 250 ms", "pick": {"selection": {"piece": 4, "sticker": 1}}},
-                 {"do": "click 0.4 0.3"}, {"do": "wait 250 ms", "pick": {"selection": {"piece": 4, "sticker": 2}}},
-                 {"do": "click 0.5 0.3"}, {"do": "wait 250 ms", "pick": {"selection": None}},
-                 {"do": "command view.preset.global.hopf_rings"},
-                 {"do": "click 0.3 0.3"}, {"do": "wait 250 ms", "pick": {"selection": {"piece": 9, "sticker": 3}}}]
+        dumps = [{"do": "start", "pick": pick(0)}, {"do": "command view.preset.global.ring_sheet", "pick": pick(0)},
+                 {"do": "click 0.3 0.3", "pick": pick(0)}, {"do": "wait 250 ms", "pick": pick(1, hits=1, piece=4)},
+                 {"do": "click 0.4 0.3", "pick": pick(1, hits=1, piece=4)},
+                 {"do": "wait 250 ms", "pick": pick(2, hits=2, piece=4)},
+                 {"do": "click 0.5 0.3", "pick": pick(2, hits=2, piece=4)},
+                 {"do": "wait 250 ms", "pick": pick(3, hits=2, misses=1)},
+                 {"do": "command view.preset.global.hopf_rings", "pick": pick(3, hits=2, misses=1)},
+                 {"do": "click 0.3 0.3", "pick": pick(3, hits=2, misses=1)},
+                 {"do": "wait 250 ms", "pick": pick(4, hits=3, misses=1, piece=9)}]
         found = self.gate_d02.count_picks(dumps)
         self.assertEqual((found["ring_sheet"]["clicks"], found["ring_sheet"]["hits"], found["ring_sheet"]["pieces"]), (3, 2, {4}))
         self.assertEqual(found["hopf_rings"]["pieces"], {9})
         script = self.gate_d02.occlusion_script("deep-2", (2, 3), (0.3, 0.25, 0.7, 0.75))
         self.assertEqual(sum(1 for s in script["steps"] if "click" in s), 12)
+
+    def test_a_retained_selection_never_counts_for_a_click(self):
+        # D02-12: Global piece 4 is selected; the next click's reply is stale, still pending, dropped (another view) or
+        # lost. The retained selection must not count as that click's hit, and the click is not placed.
+        frame = {"global_opening": [10, 20, 100, 50]}
+        held = pick(1, hits=1, piece=4)
+        for name, after in (("stale", pick(2, hits=1, stale=1, piece=4)), ("pending", pick(2, hits=1, piece=4)),
+                            ("dropped", pick(2, hits=1, dropped=1, piece=4)), ("asked twice", pick(3, hits=2, piece=4)),
+                            ("hit with no selection", pick(2, hits=2)), ("miss keeping one", pick(2, hits=1, misses=1, piece=4))):
+            with self.subTest(reply=name):
+                dumps = [{"do": "start", "frame": frame, "pick": pick(0)},
+                         {"do": "command view.preset.global.ring_sheet", "frame": frame, "pick": pick(0)},
+                         {"do": "click 0.25 0.5", "frame": frame, "pick": pick(0)},
+                         {"do": "wait 250 ms", "frame": frame, "pick": held},
+                         {"do": "click 0.75 0.5", "frame": frame, "pick": held},
+                         {"do": "wait 250 ms", "frame": frame, "pick": after}]
+                found = self.gate_d02.count_picks(dumps)["ring_sheet"]
+                self.assertEqual((found["clicks"], found["hits"], found["pieces"], found["unresolved"]), (2, 1, {4}, 1))
+                placed = self.gate_d02.opening_clicks(dumps)
+                self.assertEqual((placed["clicks"], placed["inside"]), (2, 1))
+        dumps[-1]["pick"] = pick(2, hits=2, piece=4)
+        self.assertEqual(self.gate_d02.count_picks(dumps)["ring_sheet"]["hits"], 2)
+        self.assertEqual(self.gate_d02.opening_clicks(dumps)["inside"], 2)
 
     def test_sweeping_rows_select_an_admissible_grip_cap(self):
         # B19: a sweeping row selects its grip cap before the repeat block; G1 hides Local there too.
@@ -244,21 +280,23 @@ class GateScriptTest(unittest.TestCase):
         self.assertEqual(native["resolution"], "2560x1600")
         self.assertIn("native", native["source"])
         # The dumps are the record (the shell writes no click row to events.jsonl): a click step is inside when its
-        # dump reports the opening, its fractions lie in [0, 1], the pick was asked once and a hit names Global.
+        # dump reports the opening, its fractions lie in [0, 1], the pick was asked once and completed as one hit on
+        # Global or one miss (D02-12).
         frame = {"global_opening": [10, 20, 100, 50]}
-        dumps = [{"do": "start", "frame": frame, "pick": {"asked": 0}},
-                 {"do": "click 0.05 0.1", "frame": frame, "pick": {"asked": 0}},
-                 {"do": "wait 250 ms", "frame": frame, "pick": {"asked": 1, "selection": {"piece": 4, "view": 1}}},
-                 {"do": "click 0.5 0.5", "frame": frame, "pick": {"asked": 1}},
-                 {"do": "wait 250 ms", "frame": frame, "pick": {"asked": 2, "selection": None}},
-                 {"do": "click 1.5 0.5", "frame": frame, "pick": {"asked": 2}},
-                 {"do": "wait 250 ms", "frame": frame, "pick": {"asked": 3}},
-                 {"do": "click 0.5 0.5", "frame": frame, "pick": {"asked": 3}},
-                 {"do": "wait 250 ms", "frame": frame, "pick": {"asked": 3}},
-                 {"do": "click 0.5 0.5", "frame": frame, "pick": {"asked": 3}},
-                 {"do": "wait 250 ms", "frame": frame, "pick": {"asked": 4, "selection": {"piece": 7, "view": 2}}},
-                 {"do": "click 0.5 0.5 in local", "frame": frame, "pick": {"asked": 4}},
-                 {"do": "wait 250 ms", "frame": {"global_opening": [10, 20, 90, 50]}, "pick": {"asked": 5}}]
+        dumps = [{"do": "start", "frame": frame, "pick": pick(0)},
+                 {"do": "click 0.05 0.1", "frame": frame, "pick": pick(0)},
+                 {"do": "wait 250 ms", "frame": frame, "pick": pick(1, hits=1, piece=4)},
+                 {"do": "click 0.5 0.5", "frame": frame, "pick": pick(1, hits=1, piece=4)},
+                 {"do": "wait 250 ms", "frame": frame, "pick": pick(2, hits=1, misses=1)},
+                 {"do": "click 1.5 0.5", "frame": frame, "pick": pick(2, hits=1, misses=1)},
+                 {"do": "wait 250 ms", "frame": frame, "pick": pick(3, hits=1, misses=2)},
+                 {"do": "click 0.5 0.5", "frame": frame, "pick": pick(3, hits=1, misses=2)},
+                 {"do": "wait 250 ms", "frame": frame, "pick": pick(3, hits=1, misses=2)},
+                 {"do": "click 0.5 0.5", "frame": frame, "pick": pick(3, hits=1, misses=2)},
+                 {"do": "wait 250 ms", "frame": frame, "pick": pick(4, hits=2, misses=2, piece=7, view=2)},
+                 {"do": "click 0.5 0.5 in local", "frame": frame, "pick": pick(4, hits=2, misses=2, piece=7, view=2)},
+                 {"do": "wait 250 ms", "frame": {"global_opening": [10, 20, 90, 50]},
+                  "pick": pick(5, hits=3, misses=2, piece=8, view=2)}]
         placed = self.gate_d02.opening_clicks(dumps)
         self.assertEqual((placed["global_opening"], placed["clicks"], placed["inside"], placed["moved"]),
                          ([10, 20, 90, 50], 5, 2, True))
@@ -266,15 +304,15 @@ class GateScriptTest(unittest.TestCase):
 
     def test_occlusion_rescore_keeps_the_first_record(self):
         frame = {"global_opening": [10, 20, 100, 50]}
-        dumps = [{"do": "start", "frame": frame, "pick": {"asked": 0}}]
+        dumps = [{"do": "start", "frame": frame, "pick": pick(0)}]
         asked = 0
         for preset in self.gate_d02.OCCLUSION_PRESETS:
-            dumps.append({"do": f"command view.preset.global.{preset}", "frame": frame, "pick": {"asked": asked}})
+            dumps.append({"do": f"command view.preset.global.{preset}", "frame": frame,
+                          "pick": pick(asked, hits=asked, piece=asked or None)})
             for _ in range(2):
-                dumps.append({"do": "click 0.25 0.5", "frame": frame, "pick": {"asked": asked}})
+                dumps.append({"do": "click 0.25 0.5", "frame": frame, "pick": pick(asked, hits=asked, piece=asked or None)})
                 asked += 1
-                dumps.append({"do": "wait 250 ms", "frame": frame,
-                              "pick": {"asked": asked, "selection": {"piece": asked, "view": 1}}})
+                dumps.append({"do": "wait 250 ms", "frame": frame, "pick": pick(asked, hits=asked, piece=asked)})
         first = {"format": self.gate_d02.FORMAT, "state": "deep-2", "region": [0, 0, 1, 1], "window": {"resolution": "2x2"},
                  "foreground": True, "run": {"code": 0, "mismatches": []}, "problems": ["0 of 0 clicks (of 4) landed"],
                  "occlusion": [f"D02_OCCLUSION preset={p} grid=2x1 clicks=0" for p in self.gate_d02.OCCLUSION_PRESETS]}
