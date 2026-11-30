@@ -185,6 +185,12 @@ public static class JumbleTint
     // asked for (a tint mode on, a cap named); a row asked for nothing goes, so only a choice changes the opening.
     public static bool BorderRowKept(bool asked, bool shown, string words) => words.Length > 0 || (shown && asked);
 
+    // D02-18: the legend's line while a mode is on and the head gives no per-piece tint to draw: no pose rows are bound
+    // for it (a twist or a repair reached a head the samples do not hold), or the bound pose ids are not this head's.
+    // It names the mode and why nothing is drawn, so the legend is never blank while the mode still reads.
+    public static string Unavailable(TintMode mode, bool styled) => mode == TintMode.None ? ""
+        : Title(mode) + " · not drawn at this head: " + (styled ? "its pose ids do not read" : "no pose rows are bound for it");
+
     // The legend as one line: the mode's name, then each entry with its count of pieces.
     public static string Line(TintMode mode, IReadOnlyList<TintLegendEntry> entries, bool graphed = true)
     {

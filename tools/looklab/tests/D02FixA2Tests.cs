@@ -140,6 +140,29 @@ internal static partial class Program
             "the Word panel passes the numerical condition as its reachability");
     }
 
+    // D02-18: while a mode is on, a head with no bound pose rows (a twist or a repair reached a state the samples do not
+    // hold) or pose ids not its own has a legend line saying the tint is not drawn there; the line is never blank.
+    private static void D02TintLegendNeverBlankWhileOn()
+    {
+        foreach (TintMode mode in new[] { TintMode.ContactClass, TintMode.Height, TintMode.OffLattice })
+            foreach (bool styled in new[] { false, true })
+            {
+                string line = JumbleTint.Unavailable(mode, styled);
+                Check(line.StartsWith(JumbleTint.Title(mode) + " · not drawn at this head: ", StringComparison.Ordinal), mode + ": the unavailable line reads " + line);
+                Check(JumbleTint.LegendKept(mode, false, line) && JumbleTint.LegendKept(mode, true, line), mode + ": the legend row goes at a head without pose rows");
+            }
+        Check(JumbleTint.Unavailable(TintMode.ContactClass, false) != JumbleTint.Unavailable(TintMode.ContactClass, true), "the two reasons read the same");
+        Equal(JumbleTint.Unavailable(TintMode.None, false), "", "no mode's line");
+        string legend = Read("app/Chrome/Ui/JumbleLegend.cs");
+        Check(!legend.Contains("Style == null ? \"\"", StringComparison.Ordinal) && legend.Contains("JumbleTint.Unavailable(mode, Style != null)", StringComparison.Ordinal),
+            "the legend's line is blank at a head with no pose rows");
+        // The legend reads what TintBytes draws: both stand on the bound pose ids.
+        Check(legend.Contains("TintLegend = PosesFit ?", StringComparison.Ordinal) && legend.Contains("TintLine = PosesFit ?", StringComparison.Ordinal)
+            && legend.Contains("if (mode == TintMode.None || Style is not { } style || !PosesFit) return (null, null);", StringComparison.Ordinal), "the legend and the tint bytes read different bindings");
+        // SF5 holds: a row with no entries drawn keeps its height.
+        Check(legend.Contains("CustomMinimumSize = new Vector2(0, !drawn ? Math.Max(CustomMinimumSize.Y, Size.Y) : 0);", StringComparison.Ordinal), "a row without entries drawn does not keep its height");
+    }
+
     // D02-25: a correction multiplicity is read as a long and bounded; a mark that would take a row past the bound is
     // refused and the set keeps its marks; the check widens before the absolute value, so no accepted mark throws.
     private static void D02CorrectionMultiplicityLimits()

@@ -381,6 +381,7 @@ internal static partial class Program
             ("D02OneClassAtIa40", D02OneClassAtIa40),
             ("D02FourStateSessionAgainstRecords", D02FourStateSessionAgainstRecords),
             ("D02LegendRowKeepsItsHeight", D02LegendRowKeepsItsHeight),
+            ("D02TintLegendNeverBlankWhileOn", D02TintLegendNeverBlankWhileOn),
             ("D02ClassStickyAcrossCommitUndoRedoBranchReopen", D02ClassStickyAcrossCommitUndoRedoBranchReopen),
             ("D02OverflowNeverReusesAcrossContact", D02OverflowNeverReusesAcrossContact),
             ("D02OffLatticeFromFlagNotHeights", D02OffLatticeFromFlagNotHeights),
