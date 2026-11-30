@@ -241,6 +241,20 @@ public static class ShellJumble
         return Kept(path, text => text, "record");
     }
 
+    /// <summary>
+    /// D02-08: the active repair request for a named cap: the head's state digest, the session's menu pin, menu and
+    /// contract revision (states.json), and the engine's tie rule. None while no sample is bound to the head.
+    /// </summary>
+    public static RepairRequest? Request(int cap)
+    {
+        if (Bound is null || StateDigest.Length == 0)
+        {
+            return null;
+        }
+        var states = Kept(Path.Combine(JumbleFolder(), "states.json"), text => text, "states");
+        return states is null ? null : RepairRequest.Session(states, cap, StateDigest);
+    }
+
     /// <summary>A named cap's completed covers answer (B11), from its record; none at a blocked cap or without one.</summary>
     public static CapCovers? Covers(int cap) => Record(cap) is { } record ? CapCovers.FromRecord(record) : null;
 

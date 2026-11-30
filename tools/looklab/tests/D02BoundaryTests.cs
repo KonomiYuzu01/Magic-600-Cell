@@ -35,7 +35,8 @@ internal static partial class Program
         Check(ledger.Count == 1, "the asked stage was counted as unasked");
     }
 
-    // A sealed span is removed whole and never edited; a prefix of it never commits.
+    // A sealed span is removed whole and never edited; a prefix of it never commits. A pick is a fresh preview
+    // (D02-07): what the word held before it goes.
     private static void D02SealedSpanRemovedWhole()
     {
         var ledger = new BoundaryLedger();
@@ -44,16 +45,16 @@ internal static partial class Program
         stage.Type(new Letter(91, 3), Origin.Solver);
         stage.Stage(list, list.Rows[0], steps, UserEvent.Key("1"), Origin.Solver);
         stage.Type(new Letter(91, 4), Origin.Solver);
-        Check(stage.Word.Text() == "91·3 [150·1 91·50 150·1] 91·4", "the word reads " + stage.Word.Text());
-        Check(!stage.Word.Edit(2, new Letter(91, 7)), "a letter inside the sealed span was edited");
-        Check(stage.Word.Edit(0, new Letter(91, 5)), "an ordinary letter could not be edited");
-        Check(stage.PrefixRefusal(2) == "Whole repair only" && stage.PrefixRefusal(5) == null, "a prefix through the span was admitted");
-        Check(stage.Remove(2) == 3, "removing inside the span did not remove three letters");
-        Check(stage.Word.Text() == "91·5 91·4" && stage.Word.Spans.Count == 0 && !stage.WholeOnly && stage.Bar == "", "the word after removal reads " + stage.Word.Text());
-        // Two spans: removing the first moves the second, which stays whole.
-        stage.Stage(list, list.Rows[0], steps, UserEvent.Key("1"), Origin.Solver);
-        stage.Stage(list, list.Rows[2], steps, UserEvent.Key("3"), Origin.Solver);
-        Check(stage.Word.Spans.Count == 2 && stage.Remove(3) == 3 && stage.Word.Spans.Single().Start == 2 && stage.Word.Spans.Single().Row == list.Rows[2], "the second span did not move whole");
+        Check(stage.Word.Text() == "[150·1 91·50 150·1] 91·4", "the word reads " + stage.Word.Text());
+        Check(!stage.Word.Edit(1, new Letter(91, 7)), "a letter inside the sealed span was edited");
+        Check(stage.Word.Edit(3, new Letter(91, 5)), "an ordinary letter could not be edited");
+        Check(stage.PrefixRefusal(2) == "Whole repair only" && stage.PrefixRefusal(4) == null, "a prefix through the span was admitted");
+        Check(stage.Remove(1) == 3, "removing inside the span did not remove three letters");
+        Check(stage.Word.Text() == "91·5" && stage.Word.Spans.Count == 0 && !stage.WholeOnly && stage.Bar == "", "the word after removal reads " + stage.Word.Text());
+        // Two spans in one word (an edited word, not a pick): removing the first moves the second, which stays whole.
+        stage.Word.Seal(list.Rows[0], list.Rows[0].Witness(150).Select(l => new Letter(l.Cap, l.Item)).ToArray());
+        stage.Word.Seal(list.Rows[2], list.Rows[2].Witness(150).Select(l => new Letter(l.Cap, l.Item)).ToArray());
+        Check(stage.Word.Spans.Count == 2 && stage.Remove(2) == 3 && stage.Word.Spans.Single().Start == 1 && stage.Word.Spans.Single().Row == list.Rows[2], "the second span did not move whole");
         Check(ledger.Count == 0, "the ledger counted an asked act");
     }
 
@@ -116,9 +117,12 @@ internal static partial class Program
         scrub.Show(list.Rows[list.Focused!.Value - 1]); scrub.Scrub("forward");
         stage.Stage(list, list.Enter(context)!, steps, UserEvent.Key("Enter"), Origin.Solver);
         stage.Stage(list, list.Digit(5, context)!, steps, UserEvent.Key("5"), Origin.Solver);
+        // D02-07: the second pick replaced the first; each pick wrote its record.
+        Check(stage.Word.Spans.Count == 1 && stage.Word.Spans[0].Row == list.Rows[4] && stage.Records.Count == 2,
+            "the scripted session staged " + stage.Word.Spans.Count + " spans");
         stage.Remove(0);
         Check(ledger.Count == 0 && ledger.Asked == 6, "the scripted session left " + ledger.Count + " unasked acts and " + ledger.Asked + " asked");
-        Check(stage.Word.Spans.Count == 1 && stage.Records.Count == 2, "the scripted session staged " + stage.Word.Spans.Count + " spans");
+        Check(stage.Word.Spans.Count == 0 && stage.Word.Letters.Count == 0, "removing the staged span left " + stage.Word.Text());
         list.Down();
         stage.Stage(list, list.Rows[0], steps, null, Origin.Solver);
         Check(ledger.Count == 2 && ledger.Unasked.Select(u => u.Kind).SequenceEqual(new[] { "focus", "stage" }), "unasked acts were not counted");

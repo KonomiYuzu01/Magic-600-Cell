@@ -1219,8 +1219,8 @@ EXPECT["two-views"] = expect_two_views
 def expect_repair_keys(dumps: list[dict], source: dict, state: str | None) -> list[str]:
     """B32 findings: the repair list's key route on wj-ia-300's fixture. `jumble.repair.focus` opens Local's Repair list
     and gives it the keys with the record's rows in its order, no row focused and nothing staged; two arrows down focus
-    row 2 and still stage nothing; the digit 2 stages row 2; `jumble.repair.stage 1` in the palette stages row 1. Every
-    act carries its key (no unasked act)."""
+    row 2 and still stage nothing; the digit 2 stages row 2; `jumble.repair.stage 1` in the palette stages row 1 in its
+    place (D02-07). Every act carries its key (no unasked act)."""
     if len(dumps) < max(REPAIR_KEYS_AT.values()) + 1:
         return [f"the shell wrote {len(dumps)} screens"]
     if state is None or not (SAMPLES / state / "cap-150.json").is_file():
@@ -1253,8 +1253,12 @@ def expect_repair_keys(dumps: list[dict], source: dict, state: str | None) -> li
         problems.append(f"the digit 2 gave picks {repair(digit).get('picks')} and {stage(digit).get('spans')} spans")
     if not live_preview_status(digit, "preview"):
         problems.append("staging by digit did not feed the Preview pattern")
-    if repair(staged).get("picks") != [2, 1] or stage(staged).get("spans") != 2:
-        problems.append(f"jumble.repair.stage 1 gave picks {repair(staged).get('picks')} and {stage(staged).get('spans')} spans")
+    # D02-07: a second pick replaces the pending repair; D02-02: the word is the picked tuple's witness at cap 150.
+    x, d, y, z = rows[0][:4]
+    witness = f"[150·{x} {d}·{y}" + (f" 150·{z}]" if z != 0 else "]")
+    if repair(staged).get("picks") != [2, 1] or stage(staged).get("spans") != 1 or stage(staged).get("word") != witness:
+        problems.append(f"jumble.repair.stage 1 gave picks {repair(staged).get('picks')}, {stage(staged).get('spans')} spans "
+                        f"and the word {stage(staged).get('word')!r}, not row 1 alone ({witness})")
     for name in ("folded", "reopened"):
         dump = dumps[REPAIR_KEYS_AT[name]]
         if (repair(dump).get("focused") != 0 or repair(dump).get("step") != ""

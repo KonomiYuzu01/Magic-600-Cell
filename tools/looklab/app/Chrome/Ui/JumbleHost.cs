@@ -90,6 +90,8 @@ public sealed partial class JumbleHost
     public CoversInspect Inspect { get; } = new();
     public Func<int, CapCovers?>? CoversSource { get; set; }
     public Func<int, string?>? RecordSource { get; set; }
+    // D02-08: the active repair request for a named cap at the bound state; a record without one is refused.
+    public Func<int, RepairRequest?>? RequestSource { get; set; }
     public PoseStyle? Style { get; private set; }
     public IReadOnlyList<FocusLayers> Layers { get; set; } = Array.Empty<FocusLayers>();
     private string? domainShown;
@@ -392,7 +394,9 @@ public sealed partial class JumbleHost
         string? record = cap is int c4 && RecordSource != null ? RecordSource(c4) : null;
         // The old control is still mounted and follows its list's focus while the scrub changes.
         Scrub.ClearFocus(Repair);
-        Repair = record != null ? RepairListModel.From(record, revision, RepairVariant) : null;
+        // D02-08: the result answers the active request (cap, state, menu pin, tie rule, contract) or it is refused.
+        Repair = record != null && cap is int requested
+            ? RepairListModel.Answering(record, revision, RepairVariant, RequestSource is { } request ? request(requested) : null) : null;
         if (Repair != null) Repair.Ledger = Ledger;
         RepairSteps = record != null ? RepairSteps.From(record) : new RepairSteps();
         Local.SetCount("repair_list", Repair?.Rows.Count ?? 0, unavailable ?? Repair?.SectionStatus);

@@ -14,6 +14,30 @@ public sealed record RepairRow(int Number, int X, int D, int Y, int Z, long Delt
     public const int Identity = 0;
     public bool TwoTwist => Z == Identity;
     public int Steps => TwoTwist ? 2 : 3;
+
+    // D02-02: the witness the picked tuple names at the named cap c, the only letters a pick may stage: c·x, d·y and,
+    // unless z is the identity, c·z.
+    public IReadOnlyList<(int Cap, int Item)> Witness(int cap) =>
+        TwoTwist ? new[] { (cap, X), (D, Y) } : new[] { (cap, X), (D, Y), (cap, Z) };
+}
+
+// D02-08: what the solver's repair list asks for: the named cap at the bound state (its full-state digest), under the
+// session's menu pin and identity, the pinned tie rule and the contract revision. A result made for anything else is
+// refused, never shown as a ready list.
+public sealed record RepairRequest(int Cap, string InputDigest, string Pin, string Menu, string TieRule, string Contract)
+{
+    // The pinned rule's tie order (rust/c600-jumble/src/observe/cuts.rs TIE_RULE).
+    public const string PinnedTieRule = "lowest value, then smaller pinned index";
+
+    // The request for the named cap at the head whose full-state digest is inputDigest, under the session's menu and
+    // engine as the samples' index (states.json, `magic600-d02-sample/1`) pins them.
+    public static RepairRequest Session(string states, int cap, string inputDigest)
+    {
+        using JsonDocument document = JsonDocument.Parse(states);
+        JsonElement root = document.RootElement, identity = root.GetProperty("menu").GetProperty("identity");
+        return new RepairRequest(cap, inputDigest, identity.GetProperty("menu_order").GetString() ?? "", identity.GetProperty("menu_id").GetString() ?? "",
+            PinnedTieRule, root.GetProperty("engine").GetProperty("contract_revision").GetString() ?? "");
+    }
 }
 
 // The repair list (ADR-D02.32, .34; build step B12), exactly as the 17 October exception allows: the rows in the
@@ -35,26 +59,53 @@ public sealed class RepairListModel
     // The pin the result ran under: the menu's order digest; the menu identity and the tie rule are in Coverage.
     public string Pin { get; }
     public int? Focused { get; private set; }
+    // The full-state digest the result ran on.
+    public string InputDigest { get; }
+    // D02-08: why the result does not answer the active request, or null when it does.
+    public string? Mismatch { get; }
     public event Action? Changed;
     // B13: every focus names the key that asked for it; one without counts on the boundary ledger.
     public BoundaryLedger? Ledger { get; set; }
 
-    private RepairListModel(int cap, int revision, JobEnd end, IReadOnlyList<RepairRow> rows, Coverage? coverage, string? reason, string pin)
+    private RepairListModel(int cap, int revision, JobEnd end, IReadOnlyList<RepairRow> rows, Coverage? coverage, string? reason, string pin,
+        string inputDigest, string? mismatch)
     {
         Cap = cap; Revision = revision; End = end; Rows = rows; Coverage = coverage; Reason = reason; Pin = pin;
+        InputDigest = inputDigest; Mismatch = mismatch;
     }
 
     // A repair-list result from a cap record (`magic600-d02-sample/1` cap-<id>.json), the named variant of the
     // sample's three (completed, cut_off, cancelled); null when the record has no such result. The rows keep the
-    // record's order.
-    public static RepairListModel? From(string record, int revision, string variant = "completed")
+    // record's order. This reading checks the rows only; a live list uses Answering.
+    public static RepairListModel? From(string record, int revision, string variant = "completed") => Load(record, revision, variant, null, false);
+
+    // D02-08: the result as the answer to the solver's active request. Without a request, or for anything else (another
+    // cap, state, menu pin, menu, tie rule or contract revision), the mismatch is the list's error: no row is pickable.
+    public static RepairListModel? Answering(string record, int revision, string variant, RepairRequest? request) =>
+        Load(record, revision, variant, request, true);
+
+    private static RepairListModel? Load(string record, int revision, string variant, RepairRequest? request, bool checkRequest)
     {
         using JsonDocument document = JsonDocument.Parse(record);
         if (!document.RootElement.TryGetProperty("repair_list", out JsonElement list) || !list.TryGetProperty(variant, out JsonElement result)) return null;
-        return Read(result, revision);
+        return checkRequest ? Read(result, revision, request ?? Unrequested) : Read(result, revision);
     }
 
-    public static RepairListModel Read(JsonElement result, int revision)
+    public const string NoRequest = "the repair result has no active request to answer";
+    // The request of a list read with none active: it matches no result.
+    private static readonly RepairRequest Unrequested = new(-1, "", "", "", "", "");
+
+    // D02-08: the first field where the result differs from the request, as the list's error; null when it answers it.
+    private static string? Differs(RepairRequest request, int cap, string inputDigest, string pin, string menu, string tieRule, string contract) =>
+        cap != request.Cap ? "the result is for cap " + cap.ToString(CultureInfo.InvariantCulture) + ", not the named cap " + request.Cap.ToString(CultureInfo.InvariantCulture)
+        : inputDigest != request.InputDigest ? "the result ran on another state (input digest " + Short(inputDigest) + ", the head is " + Short(request.InputDigest) + ")"
+        : pin != request.Pin ? "the result ran under another menu pin (" + Short(pin) + ", the session's is " + Short(request.Pin) + ")"
+        : menu != request.Menu ? "the result ran under another menu (" + Short(menu) + ", the session's is " + Short(request.Menu) + ")"
+        : tieRule != request.TieRule ? "the result ran under another tie rule (" + tieRule + ")"
+        : contract != request.Contract ? "the result ran under another contract revision (" + contract + ")"
+        : null;
+
+    public static RepairListModel Read(JsonElement result, int revision, RepairRequest? request = null)
     {
         JsonElement parameters = result.GetProperty("parameters");
         int cap = parameters.GetProperty("cap").GetInt32();
@@ -87,7 +138,15 @@ public sealed class RepairListModel
         string? reason = result.TryGetProperty("by", out JsonElement by) && by.ValueKind == JsonValueKind.String ? by.GetString()
             : result.TryGetProperty("message", out JsonElement m) && m.ValueKind == JsonValueKind.String ? m.GetString() : null;
         string pin = parameters.TryGetProperty("order_digest", out JsonElement o) ? o.GetString() ?? "" : "";
-        return new RepairListModel(cap, revision, end, rows, coverage, reason, pin);
+        string Text(JsonElement from, string name) => from.TryGetProperty(name, out JsonElement value) && value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
+        string input = Text(result, "input_digest");
+        // D02-08: the result answers the active request or it is refused; every row it lists lowers N (the 17 October
+        // exception lists only those).
+        string? mismatch = request == null ? null : ReferenceEquals(request, Unrequested) ? NoRequest
+            : Differs(request, cap, input, pin, Text(parameters, "menu_identity"), Text(parameters, "tie_rule"), Text(parameters, "contract_revision"));
+        if (mismatch == null && rows.FirstOrDefault(row => row.DeltaN >= 0) is { } flat)
+            mismatch = "row " + flat.Number.ToString(CultureInfo.InvariantCulture) + " does not lower N (ΔN " + Signed(flat.DeltaN) + ")";
+        return new RepairListModel(cap, revision, end, rows, coverage, reason, pin, input, mismatch);
     }
 
     // The 59 non-identity items of a cap's menu: a pair is (x, d) for each of them and each misaligned meeting cap.
@@ -122,8 +181,10 @@ public sealed class RepairListModel
     public string? SectionStatus => End == JobEnd.CutOff ? ResearchWords.CutOff
         : End == JobEnd.Cancelled || Error != null ? LocalAccordion.Unavailable : null;
 
-    // A completed result without coverage is an error (ADR-D02.32).
-    public string? Error => End == JobEnd.Completed && Coverage == null ? "a completed result without coverage"
+    // A completed result without coverage is an error (ADR-D02.32); so is a result that does not answer the active
+    // request, or lists a row that does not lower N (D02-08).
+    public string? Error => Mismatch != null ? Mismatch
+        : End == JobEnd.Completed && Coverage == null ? "a completed result without coverage"
         : End == JobEnd.Completed && Coverage!.Tried != Coverage.Total ? "a completed result that tried " + Coverage.Tried + " of " + Coverage.Total
         : End == JobEnd.Error ? Reason ?? "the job failed" : null;
 
@@ -171,31 +232,57 @@ public sealed class RepairListModel
 public sealed class RepairSteps
 {
     public const string MovingUnavailable = "moving set not recorded in this sample";
-    private readonly Dictionary<int, (IReadOnlyList<(int Cap, int Item)> Letters, IReadOnlyList<long> Moving)> steps = new();
+    private readonly Dictionary<int, (IReadOnlyList<(int Cap, int Item)> Letters, IReadOnlyList<long> Moving, long? DeltaN)> steps = new();
+    // The cap the record names, at which its rows' witnesses are spelled; -1 without one.
+    public int Cap { get; private set; } = -1;
 
     public static RepairSteps From(string record)
     {
         var result = new RepairSteps();
         using JsonDocument document = JsonDocument.Parse(record);
+        if (document.RootElement.TryGetProperty("cap", out JsonElement cap) && cap.ValueKind == JsonValueKind.Number) result.Cap = cap.GetInt32();
         if (!document.RootElement.TryGetProperty("repair_steps", out JsonElement all) || all.ValueKind != JsonValueKind.Array) return result;
         foreach (JsonElement step in all.EnumerateArray())
         {
             var letters = step.GetProperty("letters").EnumerateArray().Select(l => (l[0].GetInt32(), l[1].GetInt32())).ToArray();
             var moving = step.GetProperty("moving_sets").EnumerateArray().Select(s => s.GetProperty("count").GetInt64()).ToArray();
-            result.steps[step.GetProperty("row").GetInt32()] = (letters, moving);
+            long? deltaN = step.TryGetProperty("delta_N", out JsonElement d) && d.ValueKind == JsonValueKind.Number ? d.GetInt64() : null;
+            result.steps[step.GetProperty("row").GetInt32()] = (letters, moving, deltaN);
         }
         return result;
     }
 
-    // The moving-set count of step k of a row; pending in the sample data means no set is available to draw.
+    // D02-02: why a row's supplemental step record cannot stand beside the picked tuple, or null. The record must spell
+    // the tuple's witness letter for letter (a short or different record is refused), carry no more moving sets than
+    // steps, and, when it states ΔN, the row's ΔN. A row the record omits has nothing to check.
+    public string? Mismatch(RepairRow row, int cap)
+    {
+        if (!steps.TryGetValue(row.Number, out var s)) return null;
+        var witness = row.Witness(cap);
+        string Word(IEnumerable<(int Cap, int Item)> letters) => string.Join(" ", letters.Select(l => new Letter(l.Cap, l.Item)));
+        if (s.Letters.Count != witness.Count || !s.Letters.SequenceEqual(witness))
+            return "the step record of row " + row.Number.ToString(CultureInfo.InvariantCulture) + " spells " + Word(s.Letters)
+                + ", not the picked " + Word(witness);
+        if (s.Moving.Count > row.Steps)
+            return "the step record of row " + row.Number.ToString(CultureInfo.InvariantCulture) + " has " + s.Moving.Count.ToString(CultureInfo.InvariantCulture)
+                + " moving sets for " + row.Steps.ToString(CultureInfo.InvariantCulture) + " steps";
+        if (s.DeltaN is long deltaN && deltaN != row.DeltaN)
+            return "the step record of row " + row.Number.ToString(CultureInfo.InvariantCulture) + " gives ΔN " + deltaN.ToString(CultureInfo.InvariantCulture)
+                + ", not the row's " + row.DeltaN.ToString(CultureInfo.InvariantCulture);
+        return null;
+    }
+
+    // The moving-set count of step k of a row; pending in the sample data means no set is available to draw. A record
+    // that does not match the row's witness at the record's cap gives none (D02-02).
     public Numeral Moving(RepairRow row, int k)
     {
         if (k < 1 || k > row.Steps) throw new ArgumentOutOfRangeException(nameof(k));
-        return steps.TryGetValue(row.Number, out var s) && k <= s.Moving.Count ? Numeral.Of(s.Moving[k - 1]) : Numeral.Pending;
+        return Mismatch(row, Cap) == null && steps.TryGetValue(row.Number, out var s) && k <= s.Moving.Count ? Numeral.Of(s.Moving[k - 1]) : Numeral.Pending;
     }
 
     public string MovingWords(RepairRow row, int k) => Moving(row, k) is { Kind: NumeralKind.Value } n
-        ? "moving " + n.Value.ToString("N0", CultureInfo.InvariantCulture) : MovingUnavailable + Kept();
+        ? "moving " + n.Value.ToString("N0", CultureInfo.InvariantCulture)
+        : Mismatch(row, Cap) is { } why ? "moving set not shown: " + why : MovingUnavailable + Kept();
 
     // The rows whose sets the sample keeps: ", which keeps rows 1 to 9" when they run from 1, their count otherwise.
     private string Kept()
@@ -207,10 +294,9 @@ public sealed class RepairSteps
             : ", which keeps " + steps.Count.ToString(CultureInfo.InvariantCulture) + " rows";
     }
 
-    // The letters a row's steps play, as recorded; a two-twist row's identity z is not a step.
-    public IReadOnlyList<(int Cap, int Item)> Letters(RepairRow row, int cap) =>
-        steps.TryGetValue(row.Number, out var s) ? s.Letters.Take(row.Steps).ToArray()
-            : row.TwoTwist ? new[] { (cap, row.X), (row.D, row.Y) } : new[] { (cap, row.X), (row.D, row.Y), (cap, row.Z) };
+    // The letters a row's steps play: always the picked tuple's witness (D02-02), never the step record's; a two-twist
+    // row's identity z is not a step.
+    public IReadOnlyList<(int Cap, int Item)> Letters(RepairRow row, int cap) => row.Witness(cap);
 }
 
 // The step focus of a focused repair row: "Repair k of m", moved by the preview's scrub keys.

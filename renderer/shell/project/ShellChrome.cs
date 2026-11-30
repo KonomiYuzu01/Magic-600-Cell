@@ -584,6 +584,7 @@ public sealed class ShellChrome
             if (keyMap != null) keyMap.Seats = SeatKeys.Read(File.ReadAllText(Path.Combine(folder, "keymap.json")));
             host.CoversSource = ShellJumble.Covers;
             host.RecordSource = ShellJumble.Record;
+            host.RequestSource = ShellJumble.Request;
             ShellJumble.BindingChanged += () =>
             {
                 // SF3 (27 Nov 2026): each update is one part of the bind's "steps" row.
