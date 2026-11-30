@@ -26,6 +26,10 @@ public static class ShellPick
     {
         /// <summary>The cell the sticker occupies (ADR-D02: a cap is named by its cell), or none off the lattice.</summary>
         public int? Cell => Slot is uint slot ? (int)(slot / 433) : null;
+
+        /// <summary>D02-22: the cell at the given adopted revision. A pick drawn at another revision answers none, so Local
+        /// frames the current cap until a fresh pick, never the cell the sticker left.</summary>
+        public int? CellAt(ulong revision) => Revision == revision ? Cell : null;
     }
 
     /// <summary>The selection, or none.</summary>

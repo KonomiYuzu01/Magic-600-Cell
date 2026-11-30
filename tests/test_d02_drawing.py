@@ -803,8 +803,10 @@ class LocalReframes(unittest.TestCase):
         local = text(PROJECT / "D02" / "ShellLocal.cs")
         # Step C-.40: the rule is the shared library's LocalPlan, for both puzzles.
         self.assertIn("public static bool AutoFrame { get => Plan.AutoFrame; set => Plan.AutoFrame = value; }", local)
-        self.assertIn("public static int? Frame(int? namedCap) => Plan.Follow(namedCap, ShellJumble.Host?.LocalCap.Shown, ShellPick.Selection?.Cell);",
+        # D02-22: a selection drawn at another revision gives no cell, so Local frames the cap until a fresh pick.
+        self.assertIn("public static int? Frame(int? namedCap) => Plan.Follow(namedCap, ShellJumble.Host?.LocalCap.Shown, SelectedCell);",
                       local)
+        self.assertIn("ShellJumble.On ? picked.CellAt((ulong)ShellJumble.Feed.State.Revision) : picked.Cell;", local)
         plan = text(CHROME / "Model" / "LocalPlan.cs")
         self.assertIn("public bool AutoFrame { get; set; } = true;", plan)
         self.assertIn("BySelection = AutoFrame && selectionNewer && selected != null;", plan)
