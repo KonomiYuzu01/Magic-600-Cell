@@ -415,7 +415,9 @@ class ShellProject(unittest.TestCase):
         process = shell[shell.index("public override void _Process"):shell.index("private void OnFramePreDraw")]
         self.assertLess(process.index("_submittedThisFrame = null;"), process.index("library.Frame(_host, out var frame)"))
         close = shell[shell.index("private void CloseCore()"):]
-        self.assertLess(close.index("FramePostDraw -= OnFramePostDraw"), close.index("_log?.Dispose();"))
+        self.assertLess(close.index("StopFrameRows();"), close.index("_log?.Dispose();"))
+        stop = shell[shell.index("private void StopFrameRows()"):shell.index("private void CloseCore()")]
+        self.assertIn("FramePostDraw -= OnFramePostDraw", stop)
         # The core's diagnostic export is declared and resolved as optional.
         core = text(PROJECT / "CoreLibrary.cs")
         self.assertIn('public const string SwapChainCall = "sa2_surface_swap_chain";', core)
