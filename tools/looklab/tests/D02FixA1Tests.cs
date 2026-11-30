@@ -152,6 +152,31 @@ internal static partial class Program
         Check(ledger.Count == 0, "the preview counted an unasked act");
     }
 
+    // D02-06, the fix round's read (R-P1): when the host's moved set cannot be read, the check fails closed. With a
+    // marked piece, Commit is off with its reason and the protection line says the check could not run; with no mark,
+    // nothing can conflict and Commit follows the word commit's availability.
+    private static void D02A1UnreadMovedSetFailsClosed()
+    {
+        double clock = 0;
+        var marked = new HashSet<int> { 1 };
+        var ledger = new BoundaryLedger();
+        var (list, steps) = RepairAt150(ledger);
+        var stage = new RepairStage(ledger, () => true);
+        var model = new PreviewModel { Head = () => 300 };
+        var preview = new RepairPreview(stage, ledger, model, () => clock, word => PreviewFacts(1, word.Count) with { MovedMask = null },
+            protectedPieces: () => marked, wordCommit: () => null);
+        stage.Stage(list, list.Rows[1], steps, UserEvent.Key("2"), Origin.Solver);
+        clock = PreviewModel.Settle + 0.1;
+        var asked = UserEvent.Key("Ctrl+Enter");
+        Equal(preview.CommitRefusal(asked), RepairPreview.NoMovedSet, "Commit with an unread moved set and a marked piece");
+        Check(model.Take(clock) == null, "a repair whose moved set could not be read committed past a marked piece");
+        Equal(model.Pending?.Protection, "Protection unchecked: " + RepairPreview.NoMovedSet + " · No protected orbits",
+            "the protection line");
+        marked.Clear();
+        Check(preview.CommitRefusal(asked) == null, "with no marked piece the unread moved set still kept Commit off");
+        Check(ledger.Count == 0, "the preview counted an unasked act");
+    }
+
     // D02-08: a live list answers the active request. A result for another cap, state, menu pin, menu, tie rule or
     // contract revision is refused with its reason and exposes no pickable row, and so is a row that does not lower N.
     private static void D02A1RepairResultAnswersTheRequest()

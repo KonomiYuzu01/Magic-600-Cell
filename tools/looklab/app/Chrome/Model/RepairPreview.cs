@@ -100,16 +100,25 @@ public sealed class RepairPreview
     public static string ConflictReason(int count) => count.ToString("N0", CultureInfo.InvariantCulture)
         + (count == 1 ? " protected piece would move" : " protected pieces would move");
 
+    // The check fails closed (D02-06, the fix round's read R-P1): with a marked piece and no moved set from the host,
+    // the preview cannot show that the repair leaves the mark alone, so Commit stays off with this reason.
+    public const string NoMovedSet = "the moved set could not be read, so protection cannot be checked";
+
+    public bool ProtectionUnchecked() =>
+        Facts is { MovedMask: null } && protectedPieces?.Invoke() is { } pieces && pieces.Any(p => p >= 0);
+
     // D02-06: the protection line the preview shows, from the same source as the gate.
     public static string ProtectionLine(string host, int conflicts, int marked) =>
         conflicts > 0 ? "Conflict: " + ConflictReason(conflicts) + " · " + host
         : marked > 0 ? "Marked protection unchanged (" + marked.ToString("N0", CultureInfo.InvariantCulture) + (marked == 1 ? " piece) · " : " pieces) · ") + host
         : host;
 
-    // The commit gate of the whole-only preview: a protection conflict first, then the word commit's availability.
+    // The commit gate of the whole-only preview: a protection conflict or an unchecked mark first, then the word
+    // commit's availability.
     private string? Gate()
     {
         if (Conflicts() is { Count: > 0 } conflicts) return ConflictReason(conflicts.Count);
+        if (ProtectionUnchecked()) return NoMovedSet;
         return wordCommit == null ? PreviewModel.NoWholeCommit : wordCommit();
     }
 
@@ -126,7 +135,8 @@ public sealed class RepairPreview
         Letters = word.Letters.ToArray();
         var facts = Facts = build(word.Letters);
         int marked = protectedPieces?.Invoke().Distinct().Count() ?? 0;
-        string protection = ProtectionLine(facts.Protection, Conflicts().Count, marked);
+        string protection = ProtectionUnchecked() ? "Protection unchecked: " + NoMovedSet + " · " + facts.Protection
+            : ProtectionLine(facts.Protection, Conflicts().Count, marked);
         Model.Show(Origin.Solver, word.Text(), "Repair list", moves,
             facts.Refusal == null ? PreviewStatus.Ready : PreviewStatus.Refused, facts.Refusal,
             facts.Effects, protection, now(), wholeOnly: true,

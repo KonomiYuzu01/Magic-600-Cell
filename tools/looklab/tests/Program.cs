@@ -295,6 +295,7 @@ internal static partial class Program
             ("D02A1WitnessComesFromThePickedTuple", D02A1WitnessComesFromThePickedTuple),
             ("D02A1SecondPickReplacesThePendingRepair", D02A1SecondPickReplacesThePendingRepair),
             ("D02A1ProtectionConflictDisablesCommit", D02A1ProtectionConflictDisablesCommit),
+            ("D02A1UnreadMovedSetFailsClosed", D02A1UnreadMovedSetFailsClosed),
             ("D02A1RepairResultAnswersTheRequest", D02A1RepairResultAnswersTheRequest),
             ("D02PaneLayoutIsBoundingBox", D02PaneLayoutIsBoundingBox),
             ("D02PanesNeverOverlap", D02PanesNeverOverlap),
