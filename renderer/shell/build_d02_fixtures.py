@@ -11,10 +11,14 @@ host's fixture writer (`c600-shell-session-fixture --word FILE`,
 renderer/bridge/host) commits each letter as `jumble.twist.menu` through the command layer, runs the correctness
 control at the close, and reopens a copy once to time it. Its record names the head's digest and the two pose-array
 digests, and this script checks all three against the sample's `state.json`: a sample binds to a session by them
-(`ShellJumble.Bind`). A fixture whose digests differ is removed and the run fails.
+(`ShellJumble.Bind`). A fixture whose digests differ is not published and the run fails.
 
 Fixtures go to `work/build/d02-fixtures/<state>/` (ignored by Git): the fixture's `session/` and `fixture.json`, and
-`word.json` beside them. A state whose fixture is there and matches is kept. `index.json` lists each state's letters,
+`word.json` beside them. A state whose fixture is there and matches is kept. Otherwise the writer writes into a
+staging folder that this run makes under `.staging/` with a unique name; the fixture is checked there and only then
+published as `<state>/`. The copy it replaces is moved to `.retired/`, never deleted (clear it by hand), and a
+`<state>/` folder without a `fixture.json` is not this script's: the state is refused and the folder left as it is. A
+failure removes only the run's own staging folder (Astra D02-03). `index.json` lists each state's letters,
 digests, write time and reopen time (risk R2: a deep fixture replays about 3,300 commits). The writer is the bridge's
 release build (`cargo build --release -p c600-shell-host`, which `build_product.py` runs). The two correction states
 (`nu-c<id>`, B26) are on-zero's empty word plus their correction's letters as the samples' `corrections.json` holds
@@ -25,10 +29,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -37,6 +43,8 @@ WRITER = BRIDGE / "target" / "release" / "c600-shell-session-fixture.exe"
 ASSETS = ROOT / "assets"
 SAMPLES = ROOT / "tools" / "looklab" / "data" / "samples" / "jumble"
 OUT = ROOT / "work" / "build" / "d02-fixtures"
+# Under the fixtures folder: each run's own staging folders, and the published copies a run replaced.
+STAGING, RETIRED = ".staging", ".retired"
 FORMAT = "magic600-d02-fixtures/1"
 WORD_FORMAT = "magic600-d02-word/1"
 # The research records, as make_d02_samples.py names them.
@@ -120,37 +128,91 @@ def sample_digests(state: str) -> dict:
 
 def matches(record: dict, sample: dict) -> list[str]:
     """The digests in which a fixture's record differs from its sample's, by name."""
-    got = {"adapter": record.get("digest"), **record.get("state_digests", {})}
+    digests = record.get("state_digests", {})
+    got = {"adapter": record.get("digest"), **(digests if isinstance(digests, dict) else {})}
     return [name for name in ("adapter", "pose_ids_sha256", "pose_lattice_sha256") if got.get(name) != sample[name]]
 
 
+def read_record(path: Path) -> dict | None:
+    """A fixture.json as a dict, or None when it is missing or unreadable."""
+    try:
+        record = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError, UnicodeError):
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def own_folder(parent: Path, stem: str) -> Path:
+    """A new folder under `parent`, named uniquely by process and a random part, that this call made: mkdir refuses a
+    name that exists, so the folder is never another run's."""
+    parent.mkdir(parents=True, exist_ok=True)
+    while True:
+        folder = parent / f"{stem}-{os.getpid()}-{uuid.uuid4().hex[:12]}"
+        try:
+            folder.mkdir()
+            return folder
+        except FileExistsError:
+            continue
+
+
+def occupied(state: str, folder: Path) -> FixtureError:
+    return FixtureError(f"{state}: {folder} holds no fixture.json; it is not a fixture this script wrote, and it is "
+                        "left as it is")
+
+
+def publish(state: str, staged: Path, folder: Path, out: Path) -> None:
+    """Moves a checked fixture from its staging folder to `folder`. A fixture published there is first moved to
+    out/.retired/ (and back if the publish fails); a folder there without a fixture.json is refused."""
+    retired = None
+    if folder.exists():
+        if not (folder / "fixture.json").is_file():
+            raise occupied(state, folder)
+        retired = own_folder(out / RETIRED, state) / state
+        try:
+            folder.rename(retired)
+        except OSError as error:
+            raise FixtureError(f"{state}: the published fixture could not be set aside, so it stays: {error}") from None
+    try:
+        staged.rename(folder)
+    except OSError as error:
+        if retired is not None and not folder.exists():
+            retired.rename(folder)
+        raise FixtureError(f"{state}: the checked fixture could not be published: {error}") from None
+
+
 def write(writer: Path, state: str, letters: list[list[int]], out: Path, run=subprocess.run) -> dict:
-    """Writes one fixture and answers its index row; FixtureError when it fails or does not match."""
+    """Writes one fixture and answers its index row; FixtureError when it fails or does not match. The writer writes
+    into a staging folder this call makes; the fixture is checked there and only then published as out/<state>/. A
+    published fixture stays until its replacement is checked and is then kept under out/.retired/; a failure removes
+    only this call's staging folder."""
     folder = out / state
-    record_path = folder / "fixture.json"
     sample = sample_digests(state)
-    if record_path.is_file():
-        record = json.loads(record_path.read_text(encoding="utf-8"))
-        if not matches(record, sample) and record.get("word") == letters:
-            return {"state": state, "letters": len(letters), "kept": True}
-        shutil.rmtree(folder)
-    folder.parent.mkdir(parents=True, exist_ok=True)
-    word_path = out / f"{state}.word.json"
-    word_path.write_text(json.dumps({"format": WORD_FORMAT, "state": state, "letters": letters}) + "\n",
-                         encoding="utf-8")
-    started = time.perf_counter()
-    done = run([str(writer), "--assets", str(ASSETS), "--menu", str(MENU), "--out", str(folder),
-                "--word", str(word_path)], capture_output=True, text=True, timeout=3600)
-    seconds = time.perf_counter() - started
-    if done.returncode != 0:
-        shutil.rmtree(folder, ignore_errors=True)
-        raise FixtureError(f"{state}: the writer exited with {done.returncode}: {done.stderr.strip()[-600:]}")
-    shutil.move(str(word_path), str(folder / "word.json"))
-    record = json.loads(record_path.read_text(encoding="utf-8"))
-    differ = matches(record, sample)
-    if differ:
-        shutil.rmtree(folder)
-        raise FixtureError(f"{state}: the fixture's {', '.join(differ)} differ from the sample's")
+    if folder.exists() and not (folder / "fixture.json").is_file():
+        raise occupied(state, folder)
+    published = read_record(folder / "fixture.json")
+    if published is not None and not matches(published, sample) and published.get("word") == letters:
+        return {"state": state, "letters": len(letters), "kept": True}
+    stage = own_folder(out / STAGING, state)
+    try:
+        staged, word_path = stage / "fixture", stage / "word.json"
+        word_path.write_text(json.dumps({"format": WORD_FORMAT, "state": state, "letters": letters}) + "\n",
+                             encoding="utf-8", newline="\n")
+        started = time.perf_counter()
+        done = run([str(writer), "--assets", str(ASSETS), "--menu", str(MENU), "--out", str(staged),
+                    "--word", str(word_path)], capture_output=True, text=True, timeout=3600)
+        seconds = time.perf_counter() - started
+        if done.returncode != 0:
+            raise FixtureError(f"{state}: the writer exited with {done.returncode}: {done.stderr.strip()[-600:]}")
+        record = read_record(staged / "fixture.json")
+        if record is None:
+            raise FixtureError(f"{state}: the writer wrote no readable fixture.json")
+        differ = matches(record, sample)
+        if differ:
+            raise FixtureError(f"{state}: the fixture's {', '.join(differ)} differ from the sample's")
+        word_path.rename(staged / "word.json")
+        publish(state, staged, folder, out)
+    finally:
+        shutil.rmtree(stage, ignore_errors=True)
     reopen = [line[len(REOPEN):] for line in done.stdout.splitlines() if line.startswith(REOPEN)]
     return {"state": state, "letters": len(letters), "kept": False, "write_seconds": round(seconds, 1),
             "reopen_ms": int(reopen[-1]) if reopen else None, "digest": record["digest"]}

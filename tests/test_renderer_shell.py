@@ -1504,6 +1504,105 @@ class D02Fixtures(unittest.TestCase):
             self.assertFalse((out / "wj-ia-300").exists(), name)
             (out / "wj-ia-300").mkdir()
 
+    def good_record(self, state, letters):
+        sample = self.fixtures.sample_digests(state)
+        return {"digest": sample["adapter"], "word": letters,
+                "state_digests": {"digest": sample["adapter"], "pose_ids_sha256": sample["pose_ids_sha256"],
+                                  "pose_lattice_sha256": sample["pose_lattice_sha256"]}}
+
+    @staticmethod
+    def writer_like_the_host(record, during=None, code=0):
+        """A fake c600-shell-session-fixture: `during` runs first (another builder at work), then an existing --out is
+        refused as the host's writer refuses it (fixture.rs `start`); a failing writer leaves a partial folder."""
+        def run(command, **options):
+            folder = Path(command[command.index("--out") + 1])
+            if during is not None:
+                during()
+            if folder.exists():
+                return subprocess.CompletedProcess(command, 1, stdout="", stderr="the fixture folder already exists")
+            folder.mkdir(parents=True)
+            if code:
+                (folder / "partial").write_bytes(b"half a session")
+                return subprocess.CompletedProcess(command, code, stdout="", stderr="the control failed")
+            (folder / "session").mkdir()
+            (folder / "fixture.json").write_text(json.dumps(record), encoding="utf-8")
+            return subprocess.CompletedProcess(command, 0, stdout="reopen_ms: 7\n", stderr="")
+        return run
+
+    def test_a_write_never_removes_a_folder_it_did_not_make(self):
+        """D02-03: a writer's refusal, a failed replacement and a concurrent builder never cost a folder this run did not
+        make. The fixture is written in a staging folder of the run's own, checked there and only then published; the
+        copy it replaces is kept, and a failure removes only the run's own staging folder."""
+        state, letters = "wj-ia-300", [[57, 17]]
+        good = self.good_record(state, letters)
+        out = self.temp / "fixtures"
+        writer = Path("writer.exe")
+        # Another run's staging folder, which no run of this test made.
+        foreign = out / self.fixtures.STAGING / f"{state}-another-run"
+        foreign.mkdir(parents=True)
+        (foreign / "theirs").write_bytes(b"theirs")
+
+        def staging_is_clean():
+            self.assertEqual(sorted(p.name for p in (out / self.fixtures.STAGING).iterdir()), [foreign.name])
+            self.assertEqual((foreign / "theirs").read_bytes(), b"theirs")
+
+        # An occupied destination: unrelated files and no fixture.json. The writer is not run, and nothing is removed.
+        (out / state).mkdir()
+        sentinel = out / state / "sentinel.txt"
+        sentinel.write_bytes(b"not a fixture")
+        with self.assertRaises(self.fixtures.FixtureError):
+            self.fixtures.write(writer, state, letters, out, run=self.writer_like_the_host(good))
+        self.assertEqual(sentinel.read_bytes(), b"not a fixture")
+        staging_is_clean()
+        sentinel.unlink()
+        (out / state).rmdir()
+
+        # A published fixture of another word, then a replacement that fails in the writer or in the digest check:
+        # the published copy stays as it was.
+        self.fixtures.write(writer, state, [[1, 2]], out, run=self.writer_like_the_host(dict(good, word=[[1, 2]])))
+        published = (out / state / "fixture.json").read_bytes()
+        for failing in (self.writer_like_the_host(good, code=1),
+                        self.writer_like_the_host(dict(good, digest="0" * 64))):
+            with self.assertRaises(self.fixtures.FixtureError):
+                self.fixtures.write(writer, state, letters, out, run=failing)
+            self.assertEqual((out / state / "fixture.json").read_bytes(), published, "the last good copy stays")
+            staging_is_clean()
+
+        # A replacement that is checked is published, and the copy it replaces is kept, not deleted.
+        row = self.fixtures.write(writer, state, letters, out, run=self.writer_like_the_host(good))
+        self.assertFalse(row["kept"])
+        self.assertEqual(json.loads((out / state / "fixture.json").read_text(encoding="utf-8"))["word"], letters)
+        self.assertTrue((out / state / "word.json").is_file())
+        kept = list((out / self.fixtures.RETIRED).glob(f"*/{state}/fixture.json"))
+        self.assertEqual([path.read_bytes() for path in kept], [published])
+        staging_is_clean()
+
+        # A concurrent builder makes the destination while the writer runs: its files survive, ours are not published.
+        other = "wj-ia-420"
+        mine = self.good_record(other, letters)
+
+        def occupies():
+            (out / other).mkdir(exist_ok=True)
+            (out / other / "theirs.txt").write_bytes(b"another builder")
+        with self.assertRaises(self.fixtures.FixtureError):
+            self.fixtures.write(writer, other, letters, out, run=self.writer_like_the_host(mine, during=occupies))
+        self.assertEqual(sorted(p.name for p in (out / other).iterdir()), ["theirs.txt"])
+        staging_is_clean()
+        shutil.rmtree(out / other)
+
+        # A concurrent builder publishes a fixture while the writer runs: ours is published, and theirs is kept.
+        theirs = dict(mine, word=[[3, 4]])
+
+        def publishes():
+            (out / other / "session").mkdir(parents=True, exist_ok=True)
+            (out / other / "fixture.json").write_text(json.dumps(theirs), encoding="utf-8")
+        self.fixtures.write(writer, other, letters, out, run=self.writer_like_the_host(mine, during=publishes))
+        self.assertEqual(json.loads((out / other / "fixture.json").read_text(encoding="utf-8"))["word"], letters)
+        kept = [json.loads(path.read_text(encoding="utf-8"))["word"]
+                for path in (out / self.fixtures.RETIRED).glob(f"*/{other}/fixture.json")]
+        self.assertEqual(kept, [[[3, 4]]])
+        staging_is_clean()
+
     def test_the_watch_command_and_the_runner_open_a_written_fixture(self):
         watch = shell_module("watch_d02")
         run = shell_module("d02_run")
