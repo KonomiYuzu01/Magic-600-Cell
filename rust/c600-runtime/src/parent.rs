@@ -29,7 +29,6 @@ use std::fmt;
 use std::io::{ErrorKind, Read};
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -154,11 +153,56 @@ enum Event {
     End(FrameError),
 }
 
-/// The child's input as [`Canceller`]s reach it, and the last run they sent a `cancel` for. The input is emptied when
-/// the process ends, so that no handle keeps the writer thread and the child's input open.
+/// The child's input as [`Canceller`]s reach it, the run in progress and the last run they sent a `cancel` for. One
+/// lock guards all three: the parent begins and ends each run under it and a cancel reads the run under it, so a
+/// cancel acts wholly on one side of a run boundary. Runs begin in increasing order, so `sent` never moves back and a
+/// run gets at most one `cancel` frame. The input is emptied when the process ends, so that no handle keeps the writer
+/// thread and the child's input open.
 struct CancelInput {
     input: Option<SyncSender<Vec<u8>>>,
+    /// The run in progress, 0 between runs.
+    current: u64,
+    /// The last run a `cancel` was queued for, 0 before the first.
     sent: u64,
+}
+
+impl CancelInput {
+    fn new(input: SyncSender<Vec<u8>>) -> CancelInput {
+        CancelInput { input: Some(input), current: 0, sent: 0 }
+    }
+
+    /// Makes `run` the run in progress. Called once the run's frame is queued, so a cancel never overtakes its run on
+    /// the way to the child.
+    fn begin(&mut self, run: u64) {
+        debug_assert!(self.current == 0 && run > self.sent, "runs begin one at a time and in increasing order");
+        self.current = run;
+    }
+
+    /// Ends the run in progress: until the next run begins, a cancel sends nothing and reports `false`.
+    fn end(&mut self) {
+        self.current = 0;
+    }
+
+    /// [`Canceller::cancel`], under the lock.
+    fn cancel(&mut self, why: Interruption) -> bool {
+        let run = self.current;
+        let Some(input) = &self.input else {
+            return false;
+        };
+        if run == 0 {
+            return false;
+        }
+        if self.sent == run {
+            return true;
+        }
+        let mut e = Enc::new();
+        message::encode_cancel(run, why, &mut e);
+        if input.try_send(e.bytes).is_err() {
+            return false;
+        }
+        self.sent = run;
+        true
+    }
 }
 
 /// One running child and its threads.
@@ -166,12 +210,11 @@ struct Process {
     child: Arc<Mutex<Child>>,
     id: u32,
     input: SyncSender<Vec<u8>>,
+    /// The run in progress as [`Canceller`]s read it, with their way to the child's input.
     cancel_input: Arc<Mutex<CancelInput>>,
     events: Receiver<Event>,
     stderr: Arc<Mutex<Vec<u8>>>,
     stderr_done: Receiver<()>,
-    /// The run in progress, 0 between runs; [`Canceller`] reads it.
-    current: Arc<AtomicU64>,
     /// The refusal codes this child keeps.
     interned: Interned,
 }
@@ -252,12 +295,11 @@ impl Process {
         let mut process = Process {
             child: Arc::new(Mutex::new(child)),
             id,
-            cancel_input: Arc::new(Mutex::new(CancelInput { input: Some(input.clone()), sent: 0 })),
+            cancel_input: Arc::new(Mutex::new(CancelInput::new(input.clone()))),
             input,
             events,
             stderr: Arc::clone(&tail),
             stderr_done,
-            current: Arc::new(AtomicU64::new(0)),
             interned: Interned::default(),
         };
 
@@ -385,35 +427,20 @@ impl Killer {
 #[derive(Clone)]
 pub struct Canceller {
     input: Arc<Mutex<CancelInput>>,
-    current: Arc<AtomicU64>,
 }
 
 impl Canceller {
     /// Sends the interruption and returns at once, never waiting for room in the child's input: `true` when the run
     /// in progress has its interruption on the way, `false` between runs, after the child is gone or while the child
     /// leaves [`INPUT_QUEUE`] frames of its input unread, when it does nothing. A run is in progress from the moment
-    /// its frame is queued for the child, so the interruption always follows its run. A run gets one `cancel` frame:
-    /// the child keeps a run's first interruption, so a later cancel of the same run sends nothing and returns `true`,
-    /// and cancels never fill the child's input.
+    /// its frame is queued for the child until the parent has taken its end, so the interruption always follows its
+    /// run. The run in progress is read under the lock under which the parent begins and ends runs, so a cancel that
+    /// meets a run boundary acts on the run in progress at that moment or reports `false` between runs, and never
+    /// sends a `cancel` for a run whose end the parent has taken. A run gets one `cancel` frame: the child keeps a
+    /// run's first interruption, so a later cancel of the same run sends nothing and returns `true`, and cancels never
+    /// fill the child's input.
     pub fn cancel(&self, why: Interruption) -> bool {
-        let run = self.current.load(Ordering::SeqCst);
-        if run == 0 {
-            return false;
-        }
-        let mut state = lock(&self.input);
-        let CancelInput { input: Some(input), sent } = &mut *state else {
-            return false;
-        };
-        if *sent == run {
-            return true;
-        }
-        let mut e = Enc::new();
-        message::encode_cancel(run, why, &mut e);
-        if input.try_send(e.bytes).is_err() {
-            return false;
-        }
-        *sent = run;
-        true
+        lock(&self.input).cancel(why)
     }
 }
 
@@ -543,7 +570,7 @@ impl Runtime {
 
     /// A handle that interrupts the current child's run in progress.
     pub fn canceller(&self) -> Option<Canceller> {
-        self.process.as_ref().map(|p| Canceller { input: Arc::clone(&p.cancel_input), current: Arc::clone(&p.current) })
+        self.process.as_ref().map(|p| Canceller { input: Arc::clone(&p.cancel_input) })
     }
 
     /// The operating-system id of the current child.
@@ -594,7 +621,7 @@ impl Runtime {
         let mut process = self.process.take().expect("a started child");
         let mut record = Record::default();
         let result = serve(&mut process, run, e.bytes, host, &mut record, started, deadline);
-        process.current.store(0, Ordering::SeqCst);
+        lock(&process.cancel_input).end();
         self.repeats += record.repeats;
         match result {
             Ok(ended) => {
@@ -617,7 +644,7 @@ fn serve(
 ) -> Result<Ended, Failure> {
     queue(&process.input, frame)?;
     // Published only once the run's frame is queued, so a cancel never overtakes its run on the way to the child.
-    process.current.store(run, Ordering::SeqCst);
+    lock(&process.cancel_input).begin(run);
     let mut codes = Codes::default();
     loop {
         // Checked on every turn, before the next frame is taken: frames that keep arriving cannot hold the run past
@@ -668,5 +695,223 @@ fn serve(
                 queue(&process.input, answer)?;
             }
         }
+    }
+}
+
+/// DET.56, KN7.6: which run a cancel reaches and the `cancel` frames it queues, on an input the test reads in place of
+/// a child's. Runs begin and end as `serve` and `Runtime::run` begin and end them.
+#[cfg(test)]
+mod cancel_tests {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// A canceller on an input of `room` frames, which the test reads.
+    fn canceller(room: usize) -> (Canceller, Receiver<Vec<u8>>) {
+        let (input, frames) = mpsc::sync_channel(room);
+        (Canceller { input: Arc::new(Mutex::new(CancelInput::new(input))) }, frames)
+    }
+
+    fn begin(c: &Canceller, run: u64) {
+        lock(&c.input).begin(run);
+    }
+
+    fn end(c: &Canceller) {
+        lock(&c.input).end();
+    }
+
+    fn sent(c: &Canceller) -> u64 {
+        lock(&c.input).sent
+    }
+
+    /// The run a `cancel` frame names.
+    fn cancel_of(frame: &[u8]) -> u64 {
+        match message::decode_to_child(frame) {
+            Ok(message::ToChild::Cancel { run, .. }) => run,
+            other => panic!("not a cancel frame: {other:?}"),
+        }
+    }
+
+    /// The runs the queued `cancel` frames name, in queue order; reading them empties the queue.
+    fn cancelled(frames: &Receiver<Vec<u8>>) -> Vec<u64> {
+        frames.try_iter().map(|frame| cancel_of(&frame)).collect()
+    }
+
+    /// However often a run is cancelled, and from however many handles, one `cancel` frame is queued for it, and
+    /// every cancel reports the run's interruption on the way.
+    #[test]
+    fn repeated_cancels_of_one_run_queue_one_frame() {
+        let (c, frames) = canceller(INPUT_QUEUE);
+        begin(&c, 1);
+        for n in 0..1000 {
+            assert!(c.cancel(Interruption::ByUser), "cancel {n}");
+        }
+        assert_eq!(cancelled(&frames), [1]);
+        end(&c);
+
+        begin(&c, 2);
+        let threads: Vec<_> = (0..8)
+            .map(|t| {
+                let c = c.clone();
+                std::thread::spawn(move || {
+                    for n in 0..1000 {
+                        assert!(c.cancel(Interruption::ByUser), "thread {t}: cancel {n}");
+                    }
+                })
+            })
+            .collect();
+        for t in threads {
+            t.join().expect("a cancelling thread");
+        }
+        assert_eq!(cancelled(&frames), [2]);
+        assert_eq!(sent(&c), 2);
+    }
+
+    /// A cancel between runs, before the first or after a run's end, sends nothing and reports `false`: the next run
+    /// begins with nothing queued for it and, not cancelled, ends with nothing queued; a later run's own cancel
+    /// queues one frame, which names that run.
+    #[test]
+    fn a_cancel_after_the_end_of_a_run_reaches_no_run() {
+        let (c, frames) = canceller(INPUT_QUEUE);
+        assert!(!c.cancel(Interruption::ByUser), "before the first run");
+        begin(&c, 1);
+        assert!(c.cancel(Interruption::ByUser));
+        end(&c);
+        for n in 0..1000 {
+            assert!(!c.cancel(Interruption::ByUser), "cancel {n} after the end of run 1");
+        }
+        assert_eq!(cancelled(&frames), [1]);
+        assert_eq!(sent(&c), 1);
+
+        begin(&c, 2);
+        assert!(cancelled(&frames).is_empty(), "nothing reaches run 2");
+        end(&c);
+        assert!(!c.cancel(Interruption::ByUser), "after the end of run 2");
+        assert!(cancelled(&frames).is_empty(), "nothing reaches run 2");
+        assert_eq!(sent(&c), 1);
+
+        begin(&c, 3);
+        assert!(c.cancel(Interruption::ByUser));
+        end(&c);
+        assert_eq!(cancelled(&frames), [3]);
+        assert_eq!(sent(&c), 3);
+    }
+
+    /// `sent` names the last run a `cancel` was queued for and never moves back: neither a cancel between runs, nor a
+    /// run without a cancel, nor a repeated cancel of a run moves it, and a cancel of a later run moves it forward.
+    #[test]
+    fn the_last_cancelled_run_never_moves_back() {
+        let (c, frames) = canceller(INPUT_QUEUE);
+        let mut last = 0;
+        for run in 1..=12 {
+            assert!(!c.cancel(Interruption::ByUser), "before run {run}");
+            assert_eq!(sent(&c), last, "before run {run}");
+            begin(&c, run);
+            assert_eq!(sent(&c), last, "run {run} begins");
+            let cancelled_here = run % 3 != 0;
+            if cancelled_here {
+                assert!(c.cancel(Interruption::ByUser), "run {run}");
+                assert!(c.cancel(Interruption::ByUser), "run {run}, again");
+                last = run;
+            }
+            assert_eq!(sent(&c), last, "run {run}");
+            end(&c);
+            assert!(!c.cancel(Interruption::ByUser), "after run {run}");
+            assert_eq!(sent(&c), last, "after run {run}");
+            let expected = if cancelled_here { vec![run] } else { Vec::new() };
+            assert_eq!(cancelled(&frames), expected, "run {run}");
+        }
+    }
+
+    /// Cancels from several threads while runs begin and end, each run's frame queued before it begins as `serve`
+    /// queues it: every `cancel` frame lands between its run's frame and the run's end, no run gets two, and `sent`
+    /// is never seen to move back. The checks hold for every interleaving, so the test waits on no clock; every
+    /// other run waits until a cancel has reached it, so the test always has frames to check. The threads yield
+    /// between their attempts, so the runs keep moving on a machine with few cores.
+    #[test]
+    fn cancels_racing_run_boundaries_reach_only_the_run_in_progress() {
+        const RUNS: u64 = 2000;
+        const THREADS: usize = 4;
+        // Every message starts with the protocol version, so no message starts with this byte.
+        const MARK: u8 = 0xff;
+        let marker = |tag: u8, run: u64| {
+            let mut frame = vec![MARK, tag];
+            frame.extend_from_slice(&run.to_le_bytes());
+            frame
+        };
+
+        let (input, frames) = mpsc::sync_channel::<Vec<u8>>(INPUT_QUEUE);
+        let reader = std::thread::spawn(move || frames.into_iter().collect::<Vec<_>>());
+        let c = Canceller { input: Arc::new(Mutex::new(CancelInput::new(input.clone()))) };
+        let stop = Arc::new(AtomicBool::new(false));
+        let cancellers: Vec<_> = (0..THREADS)
+            .map(|_| {
+                let (c, stop) = (c.clone(), Arc::clone(&stop));
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::SeqCst) {
+                        c.cancel(Interruption::ByUser);
+                        std::thread::yield_now();
+                    }
+                })
+            })
+            .collect();
+        let watcher = {
+            let (c, stop) = (c.clone(), Arc::clone(&stop));
+            std::thread::spawn(move || {
+                let mut last = 0;
+                while !stop.load(Ordering::SeqCst) {
+                    let now = sent(&c);
+                    if now < last {
+                        return Some((last, now));
+                    }
+                    last = now;
+                    std::thread::yield_now();
+                }
+                None
+            })
+        };
+        for run in 1..=RUNS {
+            input.send(marker(b'R', run)).expect("the reader");
+            begin(&c, run);
+            if run % 2 == 1 {
+                while sent(&c) != run {
+                    std::thread::yield_now();
+                }
+            } else {
+                std::thread::yield_now();
+            }
+            end(&c);
+            input.send(marker(b'E', run)).expect("the reader");
+        }
+        stop.store(true, Ordering::SeqCst);
+        for t in cancellers {
+            t.join().expect("a cancelling thread");
+        }
+        assert_eq!(watcher.join().expect("the watcher"), None, "sent moved back");
+        // As when the process ends: no handle keeps the input open.
+        lock(&c.input).input = None;
+        drop(input);
+        let frames = reader.join().expect("the reader");
+
+        let mut open = None;
+        let mut reached = Vec::new();
+        for frame in &frames {
+            if let [MARK, tag, run @ ..] = frame.as_slice() {
+                let run = u64::from_le_bytes(run.try_into().expect("a marker's run"));
+                if *tag == b'R' {
+                    assert_eq!(open, None, "run {run} begins inside another");
+                    open = Some(run);
+                } else {
+                    assert_eq!(open, Some(run), "the end of run {run}");
+                    open = None;
+                }
+                continue;
+            }
+            let run = cancel_of(frame);
+            assert_eq!(open, Some(run), "a cancel of run {run} outside it");
+            assert_ne!(reached.last(), Some(&run), "a second cancel of run {run}");
+            reached.push(run);
+        }
+        assert_eq!(open, None);
+        assert!(reached.len() as u64 >= RUNS / 2, "{} runs cancelled", reached.len());
     }
 }
