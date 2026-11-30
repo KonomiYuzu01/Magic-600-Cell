@@ -1090,18 +1090,8 @@ class HookTests(unittest.TestCase):
         self.assertEqual(registered, hook.EVENTS)
         # A status line runs as a shell string: anchor it to the project, never to the session's cwd.
         self.assertEqual(settings["statusLine"], {
-            "type": "command", "command": 'python -I "${CLAUDE_PROJECT_DIR}/tools/workbench/statusline.py"',
+            "type": "command", "command": 'python "${CLAUDE_PROJECT_DIR}/tools/workbench/statusline.py"',
             "refreshInterval": 30})
-
-    def test_every_hook_and_the_status_line_run_isolated(self):
-        # `python -I` keeps PYTHON* variables, the user site and the script's own folder out of every hook (30 Nov 2026).
-        settings, _ = self.registrations()
-        for event, groups in settings["hooks"].items():
-            for group in groups:
-                for h in group["hooks"]:
-                    with self.subTest(event=event, args=h.get("args")):
-                        self.assertEqual((h["command"], (h.get("args") or [None])[0]), ("python", "-I"))
-        self.assertTrue(settings["statusLine"]["command"].startswith("python -I "))
 
 
     def run_registered(self, project: Path, payload: dict):

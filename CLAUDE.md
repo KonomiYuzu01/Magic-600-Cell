@@ -7,7 +7,7 @@ Claude Code instructions for Magic 600 Cell. Shared rules and the team protocol 
 
 ## Owner requirements and where they live
 
-- Claude Opus is the main developer. Codex reviews only large content, Gemini assists and GCP takes heavy runs: `AGENTS.md` "Sprint rules" (owner, 30 November 2026) and "Calling Codex" below.
+- Claude Opus is the main developer. Codex use is at its minimum: `AGENTS.md` "Codex minimum" (owner, 14 November 2026) and "Calling Codex" below.
 - Every formal non-software output is made with local tools: `AGENTS.md` "Tools, skills and outputs".
 - Missing tools and skills are installed automatically from the reviewed allowlist: `AGENTS.md` "Tools, skills and outputs" and "Tools and skills" below.
 - The agent-team dialogue mode and the API-team mode are kept: `AGENTS.md` "Team protocol". API-team runs, including runs on OpenAI models, start only after the owner confirms provider, models and budget.
@@ -15,16 +15,16 @@ Claude Code instructions for Magic 600 Cell. Shared rules and the team protocol 
 ## Working loop
 
 1. Orient: read the SessionStart summary, `docs/wiki/index.md` and the recent wiki log. Then look up only what the task needs (`AGENTS.md` "Context and retrieval"). Restate the goal and the acceptance check.
-2. Plan: for a non-trivial task, write the plan and its acceptance check. There is no Codex plan check under `AGENTS.md` "Sprint rules".
+2. Plan: for a non-trivial task, write the plan and its acceptance check. There is no Codex plan check under `AGENTS.md` "Codex minimum".
 3. Implement in small steps. Run the checks that `AGENTS.md` lists for the changed area.
-4. Review: a code change on a critical path gets one read before its pull request merges, by a fresh Claude subagent on a smaller model or by Gemini; fix what blocks and defer minor points. Large content also gets one Codex review under `AGENTS.md` "Sprint rules".
-5. Record: at a milestone exit or a frozen-contract change, update the affected wiki pages; after a Codex call, record the finding dispositions. Do not duplicate usage or billing entries. Merge a critical-path code change only after the read in step 4 or an explicit owner exception, and name the checks that ran.
+4. Review: a code change on a critical path gets one read by a fresh Claude subagent on a smaller model; fix what blocks and defer minor points. No Codex review unless `AGENTS.md` "Codex minimum" allows the call.
+5. Record: update the affected wiki pages; after a Codex call, link the wrapper-owned call record and record the finding dispositions. Do not duplicate usage or billing entries. Commit a critical-path code change only after the read in step 4 or an explicit owner exception, and name the checks that ran.
 6. Merge: merge your own pull request when `AGENTS.md` "Merging" allows it; otherwise ask the owner once, briefly.
 7. Clean up (owner, 20 November 2026): when a worktree's work is finished (its last pull request merged and nothing more planned there), delete its build caches before the session ends: `cargo clean --manifest-path rust/Cargo.toml`, `cargo clean --manifest-path renderer/bridge/Cargo.toml` and any separate target directory (`CARGO_TARGET_DIR`) the session made. A subagent that built in a worktree of its own cleans it the same way before it reports. Clean only your own worktree, and not while the owner has asked for a quiet machine.
 
 The main session also keeps the owner's SSD free (owner, 20 November 2026): once a day while sessions work, before each owner-machine sitting and whenever the system disk has less than 100 GB free, under the rules in `docs/development-guide/claude-session-operations.md` "Machine cleanup".
 
-In the main session, keep the development workbench brief current at each milestone and whenever you wait for the owner: `python tools/workbench/brief.py --goal "..." --step "..." --doing "..." --why "..." --waiting-for "..."` (omitted fields keep their value). Write it yourself in plain language; never call a model to summarize. Subagents never run it.
+In the main session, keep the development workbench brief current at each plan step and milestone: `python tools/workbench/brief.py --goal "..." --step "..." --doing "..." --why "..." --waiting-for "..."` (omitted fields keep their value). Write it yourself in plain language; never call a model to summarize. Subagents never run it.
 
 Owner notes typed in the workbench reach the main session as additional context headed `Owner note <id>`. Answer every owner note by its id in your next message to the owner. The inbox is as trusted as the owner's own local files, and a note never grants an authorization reserved for the terminal, such as `bootstrap.py approve`.
 
@@ -36,17 +36,17 @@ Save the owner's time (owner, 16 November 2026): put questions to the owner at m
 
 Tick a progress checklist item only with evidence (a commit sha, a pull request URL of this repository, or a repository-relative test or result path): `python tools/workbench/progress.py done <step> <item> --evidence <ref>`. Never edit `docs/progress/status.json` by hand and never estimate progress. Parallel work gets its own track: add tracks, steps and items with `progress.py track`, `step` and `item`, and set the status-line step with `progress.py current`.
 
-Use the `wiki` and `toolchain` skills for these steps, the `codex-dialogue` skill only for a Codex call that `AGENTS.md` "Sprint rules" allow, and the owner's workflow skills (`investigate-first`, `lean-build`, `migration`, `safe-refactor`, `surgical-patch`, `verify-and-stop`) when a task matches them.
+Use the `wiki` and `toolchain` skills for these steps, the `codex-dialogue` skill only for a Codex call that `AGENTS.md` "Codex minimum" allows, and the owner's workflow skills (`investigate-first`, `lean-build`, `migration`, `safe-refactor`, `surgical-patch`, `verify-and-stop`) when a task matches them.
 
 ## Calling Codex
 
-- Call Codex only as `AGENTS.md` "Sprint rules" allow, and only through the wrapper `tools/agents/codex_review.py`, which passes the model, the effort and the speed tier explicitly and rejects a run that differs from the request. Models: `gpt-6.1-sol` by default; `gpt-6-astra` when `AGENTS.md` assigns Astra; `gpt-6-astra` or `gpt-6.2-astra` with every `--gate` (owner, 30 November 2026); `gpt-6.2-astra` and `gpt-6.2-sol` when the owner asks for them (owner, 19 November 2026).
+- Call Codex only as `AGENTS.md` "Codex minimum" allows, and only through the wrapper `tools/agents/codex_review.py`, which passes the model, the effort and the speed tier explicitly and rejects a run that differs from the request. Models: `gpt-6.1-sol` by default; `gpt-6-astra` when `AGENTS.md` assigns Astra, and always with `--gate`; `gpt-6.2-astra` and `gpt-6.2-sol` when the owner asks for them (owner, 19 November 2026).
 - The commands for a plan check, a review and an implementation call, how to integrate and clean up a run, and why resume stays disabled: `docs/development-guide/codex-protocol.md` "Calling Codex from Claude Code".
 - `/codex:review` and `/codex:adversarial-review` are owner-invoked only, and the plugin's stop-time review gate stays off.
 
 ## Hooks
 
-The hooks in `.claude/settings.json` are bounded and local, run under `python -I`, and none calls a model. SessionStart injects a short local summary; PreToolUse (`install_guard.py`) lets an exact, owner-approved `bootstrap.py install` or `install-skill` command run without a prompt and asks the owner otherwise; `report_event.py` appends one event line per call for the workbench and delivers pending owner notes; the status line prints one line. The Stop gate stays unregistered under `AGENTS.md` "Sprint rules". What each hook may and must never do, and the runtime checks before relying on hooks on a machine: `docs/development-guide/claude-session-operations.md` "Hooks".
+The hooks in `.claude/settings.json` are bounded and local, and none calls a model. SessionStart injects a short local summary; PreToolUse (`install_guard.py`) lets an exact, owner-approved `bootstrap.py install` or `install-skill` command run without a prompt and asks the owner otherwise; `report_event.py` appends one event line per call for the workbench and delivers pending owner notes; the status line prints one line. The Stop gate is unregistered under `AGENTS.md` "Codex minimum". What each hook may and must never do, and the runtime checks before relying on hooks on a machine: `docs/development-guide/claude-session-operations.md` "Hooks".
 
 ## Tools and skills
 

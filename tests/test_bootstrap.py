@@ -2675,17 +2675,6 @@ class ApprovalTests(unittest.TestCase):
                 self.assertNotIn("from repo_digest", text)
                 self.assertNotIn("sys.path.insert", text)
 
-    def test_session_start_finds_python_tools_in_the_user_site(self):
-        # The hook runs under `python -I`, which hides the user site; a `pip --user` tool such as uv still counts.
-        import session_start  # noqa: PLC0415
-        with tempfile.TemporaryDirectory() as user_site:
-            Path(user_site, "m600_probe_pkg").mkdir()
-            Path(user_site, "m600_probe_pkg", "__init__.py").write_text("", encoding="utf-8")
-            with mock.patch.object(session_start.site, "getusersitepackages", return_value=user_site):
-                self.assertTrue(session_start.python_module_present("m600_probe_pkg"))
-                self.assertFalse(session_start.python_module_present("m600_no_such_module"))
-        self.assertTrue(session_start.python_module_present("json"))
-
     def test_guard_requires_the_project_root_as_cwd(self):
         bootstrap.APPROVAL_PATH.write_text(json.dumps({"digest": bootstrap.approval_digest()}), encoding="utf-8")
         cmd = "python tools/toolchain/bootstrap.py install marimo"

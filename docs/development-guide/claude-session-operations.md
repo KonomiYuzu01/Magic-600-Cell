@@ -15,10 +15,9 @@ The main session also keeps the owner's SSD free (owner, 20 November 2026). It c
 
 ## Hooks
 
-- Every hook and the status line run under `python -I`: no `PYTHON*` variables, user site or script folder on the import path.
 - SessionStart (`.claude/hooks/session_start.py`) injects a bounded local summary. It never calls models, installs tools, uses the network or reads personal data.
 - PreToolUse (`.claude/hooks/install_guard.py`) lets an exact `bootstrap.py install` or `install-skill` command, run from the project root, proceed without a prompt only when the installer, every script it runs and its lockfiles match the owner-approved revision; otherwise the command asks the owner. The hook never imports repository code.
-- Stop (`.claude/hooks/stop_gate.py`) is unregistered in `.claude/settings.json` since the Codex minimum of 14 November 2026 and stays so under `AGENTS.md` "Sprint rules" (owner, 30 November 2026), because it asks for a Codex review of every critical-path change; the script and `tests/test_stop_gate.py` stay so it can be registered again. Registered, it is the bounded completion gate:
+- Stop (`.claude/hooks/stop_gate.py`) is unregistered in `.claude/settings.json` under `AGENTS.md` "Codex minimum" (owner, 14 November 2026), because it asks for a Codex review of every critical-path change; the script and `tests/test_stop_gate.py` stay so it can be registered again. Registered, it is the bounded completion gate:
   - It permits at most two automatic continuations per session.
   - It never re-blocks when `stop_hook_active` is true.
   - It excludes generated review records from its candidate identity.

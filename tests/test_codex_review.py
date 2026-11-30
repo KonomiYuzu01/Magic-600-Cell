@@ -225,16 +225,10 @@ class CodexReviewTests(unittest.TestCase):
                 self.assertEqual(entry["requested"]["effort"], effort)
                 self.assertEqual(entry["resolved"]["effort"], effort)
 
-    def test_gates_run_on_either_astra(self):
-        for model in ("gpt-6-astra", "gpt-6.2-astra"):
-            with self.subTest(model=model):
-                code, _ = self.run_wrapper("pass", "--model", model, "--effort", "ultra", "--gate", "architecture-freeze")
-                self.assertEqual(code, 0)
-                entry = self.last_ledger()
-                self.assertEqual(entry["gate"], "architecture-freeze")
-                self.assertEqual(entry["requested"]["model"], model)
-                self.assertEqual(entry["requested"]["effort"], "ultra")
-                self.assertEqual(entry["resolved"]["effort"], "ultra")
+    def test_gates_stay_on_gpt_6_astra(self):
+        code, err = self.run_wrapper("pass", "--model", "gpt-6.2-astra", "--effort", "ultra", "--gate", "architecture-freeze")
+        self.assertEqual(code, 2)
+        self.assertIn("refused", err)
 
     def test_policy_refusals_are_not_ledgered_as_model_calls(self):
         code, _ = self.run_wrapper("pass", "--gate", "day7-go-no-go", "--effort", "ultra")  # gate without Astra
@@ -267,8 +261,6 @@ class CodexReviewTests(unittest.TestCase):
         cases = [
             ["--gate", "day7-go-no-go", "--effort", "ultra"],            # gate without Astra
             ["--model", "gpt-6-astra", "--gate", "day7-go-no-go"],       # gate below ultra
-            ["--model", "gpt-6.2-sol", "--effort", "ultra", "--gate", "day7-go-no-go"],  # gate on Sol
-            ["--model", "gpt-6.2-astra", "--gate", "day7-go-no-go"],     # gate at 6.2 Astra's default xhigh
             ["--model", "gpt-6-astra", "--effort", "ultra", "--gate", "day7-go-no-go", "--speed", "fast"],  # fast gate
             ["--timeout", "5"],
         ]

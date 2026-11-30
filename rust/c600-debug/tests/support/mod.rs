@@ -162,7 +162,7 @@ impl Host for Capturing<'_> {
     }
 }
 
-/// The key of a record of `m.<function>(args)` of `SOURCE` under `limits`, with no trace relation pinned.
+/// The key of a record of `m.<function>(args)` of `SOURCE` under `limits`.
 pub fn key(function: &str, args: Vec<Value>, limits: Amounts) -> ReproKey {
     ReproKey {
         sources: vec![ModuleRef { name: "m".into(), digest: sha256_hex(SOURCE.as_bytes()) }],
@@ -176,7 +176,6 @@ pub fn key(function: &str, args: Vec<Value>, limits: Amounts) -> ReproKey {
         seed: None,
         limits,
         cost_units: TEST_COST_UNITS.into(),
-        relation: None,
     }
 }
 

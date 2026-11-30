@@ -8,7 +8,6 @@
             "type": "command",
             "command": "python",
             "args": [
-              "-I",
               "${CLAUDE_PROJECT_DIR}/.claude/hooks/session_start.py"
             ],
             "timeout": 10
@@ -24,7 +23,6 @@
             "type": "command",
             "command": "python",
             "args": [
-              "-I",
               "${CLAUDE_PROJECT_DIR}/.claude/hooks/install_guard.py"
             ],
             "timeout": 10
@@ -188,7 +186,7 @@
   },
   "statusLine": {
     "type": "command",
-    "command": "python -I \"${CLAUDE_PROJECT_DIR}/tools/workbench/statusline.py\"",
+    "command": "python \"${CLAUDE_PROJECT_DIR}/tools/workbench/statusline.py\"",
     "refreshInterval": 30
   },
   "permissions": {

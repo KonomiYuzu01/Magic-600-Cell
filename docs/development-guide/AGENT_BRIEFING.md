@@ -25,7 +25,6 @@ Current phase: stage 2; the engineering line develops the project's own language
   - Stage 3 runs only the full-volume acceptance and bug fixes. Stage 4 makes the complete promotional film, then packages, overhauls the GitHub home page and releases.
   - December's API budget may be used. The cumulative ceiling's USD 300 step is still the owner's to set.
   - The research line's G0 stays an open question.
-- **30 November 2026, the sprint** (owner): 1.0 is released before 20 December 2026. The rules for the sprint, Codex, Gemini and GCP are in `AGENTS.md` "Sprint rules".
 - Stage 2.4 candidates and the renderer selection gate: `docs/wiki/decisions/renderer-candidates.md`. A renderer is selected only if it renders all 259,800 sticker slots at full detail with the most complex animation at an average of at least 30 fps and a 99th-percentile frame time of at most 33.3 ms (PresentMon, native resolution, no frame generation) on the owner's RTX 4070 Laptop GPU (8 GB, peak VRAM at most about 7 GB). NVIDIA-specific features are optional, off by default and never on the correctness path or the day-7 critical path.
 
 ## 2. Owner decisions in force (2026-09-29)
@@ -47,7 +46,7 @@ Full record: `docs/wiki/decisions/owner-decisions-2026-09-29.md`.
 
 ## 3. Critical paths
 
-Under `AGENTS.md` "Sprint rules" (owner, 30 November 2026) a code change here gets one read before its pull request merges, by a fresh Claude subagent on a smaller model or by Gemini. The machine-readable list is `tools/agents/critical_paths.json`; the Stop hook that reads it stays unregistered.
+Under `AGENTS.md` "Codex minimum" (owner, 14 November 2026) a code change here gets one read by a fresh Claude subagent on a smaller model before commit, and no Codex call. The machine-readable list is `tools/agents/critical_paths.json`; the Stop hook that reads it is unregistered until the owner lifts the minimum.
 
 - `core.py`, `session.py`, `session_lock.py`, `log_io.py`, `engine_process.py`, `server.py`
 - `work/experiments/magic600-04/adapter.py`
@@ -55,7 +54,6 @@ Under `AGENTS.md` "Sprint rules" (owner, 30 November 2026) a code change here ge
 - `AGENTS.md`, `CLAUDE.md`, `docs/development-guide/codex-protocol.md`, `docs/development-guide/claude-session-operations.md`, `.claude/settings.json`, `.claude/hooks/*`
 - `tools/agents/*`, `tools/toolchain/*`, `tools/toolchain.lock.json`, `tools/skills.lock.json`, `tools/skills/*`, `tools/repo_digest.py`
 - `tools/workbench/statusline.py` (Claude Code runs it in every session)
-- `rust/*`, `renderer/*` (the 1.0 code: every file in both trees)
 
 ## 4. Repository map
 
@@ -91,9 +89,9 @@ These are the per-commit checks; CI's fast tier runs on each pull request, and t
 
 ## 6. Team protocol quick reference
 
-- Sprint rules (owner, 30 November 2026; `AGENTS.md`): Codex reviews only large content, once per item; Claude implements; a critical-path code change gets one read per pull request by a fresh smaller Claude subagent or Gemini; Gemini works within its pools and GCP takes heavy runs; escalations and joint attacks go to the Fable solver and a fresh Claude subagent.
-- Gate rulings: `--model gpt-6-astra` or `--model gpt-6.2-astra` (owner, 30 November 2026), each with `--effort ultra --gate day7-go-no-go|migration-format-freeze|architecture-freeze`. Every other Codex command, model, tier and round limit: `docs/development-guide/codex-protocol.md` "Quick reference".
-- Claude subscription is Ultra: send broad read-only searches and routine diff reading to subagents, keep Opus for planning and integration, and keep reviews small. When usage runs low, record progress and stop; never switch models to keep writing code.
+- Codex minimum (owner, 14 November 2026; `AGENTS.md`): no Codex call except a gate ruling or one the owner asks for; a critical-path code change gets one read by a fresh Claude subagent on a smaller model; escalations and joint attacks go to the Fable solver and a fresh Claude subagent.
+- Gate rulings: `--model gpt-6-astra --effort ultra --gate day7-go-no-go|migration-format-freeze|architecture-freeze`. Every other Codex command, model, tier and round limit: `docs/development-guide/codex-protocol.md` "Quick reference".
+- Claude subscription is Max 5x: send broad read-only searches and routine diff reading to subagents, keep Opus for planning and integration, and keep reviews small, since Codex is at its minimum. When usage runs low, record progress and stop; never switch models to keep writing code.
 
 ## 7. Tools quick reference
 
@@ -117,5 +115,5 @@ These are the per-commit checks; CI's fast tier runs on each pull request, and t
 - Do not claim Windows/DirectX, input, long-session or performance results from headless runs.
 - Do not install from hooks or at application startup; do not install anything outside the verified allowlist.
 - Do not call `codex exec` directly for project work, rely on inherited model defaults, or use `resume`.
-- Do not merge a code change on a critical path without the read that the sprint rules require, or an explicit owner exception.
+- Do not commit a code change on a critical path without the fresh Claude subagent read that the Codex minimum requires, or an explicit owner exception.
 - Do not redistribute Microsoft Managed DirectX DLLs.

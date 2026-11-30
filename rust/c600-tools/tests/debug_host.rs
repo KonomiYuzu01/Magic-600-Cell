@@ -240,7 +240,6 @@ fn ct_ev2_01_debugger_operations_change_nothing_durable() {
             seed: None,
             limits: WIDE,
             cost_units: c600_debug::replay::TEST_COST_UNITS.into(),
-            relation: None,
         },
         events: Vec::new(),
         result: Recorded::safety_stopped(Amounts::default()),
