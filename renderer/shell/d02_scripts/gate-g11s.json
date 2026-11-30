@@ -1,0 +1,61 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "gate-g11s",
+  "state": "deep-2",
+  "resolution": "2000x1200",
+  "note": "A gate row of tools/perf/d02/presentmon_run.py (the PresentMon route, R5 section 4): the steps before the repeat block set the views; the block runs for the trace's 192 s (12 s of warm-up, a 180 s window) as quiet steps (d02_run.expand_repeat), and tools/perf/d02/presentmon_gate.py times the window from PresentMon. No step follows the block, so the window holds only the row's views. R5 rows 1 and 2, the ring sheet with the raw view and its antipode under twists (G11 with sweeps): Global on the ring sheet (which draws no sweep, ADR-D02.10), Local's raw view (Home) with the antipode chart beside it (End): three panes; the raw view sweeps the named cap's twists. Cap 2 is named and selected (grip.select) before the block, so K, the router's item 2, commits and sweeps the named cap's twists, cycling through the twist's powers; gate_d02.prepare moves the selection and the naming to an admissible cap of a dry run's state. A refused press sweeps nothing, which the route reports as an invalid run. The ring sheet does not turn with the camera, so the row turns none.",
+  "steps": [
+    {
+      "wait_ms": 4000
+    },
+    {
+      "command": "view.preset.global.ring_sheet"
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "chord": "Space"
+    },
+    {
+      "text": "> jumble.cap.name 2"
+    },
+    {
+      "chord": "Enter"
+    },
+    {
+      "wait_ms": 1200
+    },
+    {
+      "command": "grip.select",
+      "argument": "2"
+    },
+    {
+      "wait_ms": 1200
+    },
+    {
+      "chord": "Home"
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "chord": "End"
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "repeat": {
+        "steps": [
+          {
+            "chord": "K"
+          },
+          {
+            "wait_ms": 1000
+          }
+        ]
+      }
+    }
+  ]
+}
