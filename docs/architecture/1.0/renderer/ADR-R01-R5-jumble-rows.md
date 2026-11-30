@@ -1,6 +1,6 @@
 # ADR-R01 revision R5: the Jumble renderer rows
 
-Status: **Draft for the owner's signature**, written 30 November 2026. It revises
+Status: **Signed by the owner on 30 November 2026**, the day it was written. It revises
 [ADR-R01](ADR-R01-renderer-selection.md) under PHS.52
 ([chapter 12](../language/architecture/12-phases-and-conformance.md)), which ADR-R01's Consequences and the
 [freeze record](../../../wiki/decisions/renderer-freeze.md) ("Later changes") require for a renderer feature after the
@@ -8,7 +8,9 @@ conditional freeze. ADR-R01's decisions stand; its status block only links here.
 the [re-plan of 22 October 2026](../../../progress/1.0/replan-2026-10-22.md), the render contract revision for the
 freeze.
 
-Owner sign-off: (recorded by the integrator)
+Owner sign-off: signed as drafted, 30 November 2026. In the integrator's question card, in Chinese, the owner chose
+"sign as drafted (recommended)" (translated), which also settles the item at the end of section 5. Recorded by the
+integrator.
 
 **Result: no row is admitted.** R5 judges the five renderer rows that ADR-D02 waits for against the unchanged renderer
 gate, on the numbers of ADR-D02's two gate sittings of 27 November 2026 (build steps B19 and B24), all measured with
@@ -164,9 +166,9 @@ ADR-D02 rows and admit nothing here.
   versioned change (PHS.52); the data contract `magic600-jumbling-render/1` keeps its format.
 - Any stage or view ceiling (RPI.79). R5 moves no bar, no frame-time source and no run length.
 
-Open for the owner: whether a row whose reruns meet the unchanged gate under section 4 is admitted by the integrator's
-record in this file under this signature, as the freeze record's option A did for the W-J runs (recommended; a failing
-rerun returns to the owner), or whether each admission comes back for its own signature.
+Admission of reruns (settled with the signature, 30 November 2026): a row whose reruns meet the unchanged gate under
+section 4 is admitted by the integrator's record in this file under this signature, as the freeze record's option A did
+for the W-J runs. A failing rerun returns to the owner.
 
 ## 6. Evidence
 
