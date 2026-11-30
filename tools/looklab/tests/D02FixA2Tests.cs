@@ -9,6 +9,91 @@ using Magic600.Chrome;
 // log tab and crossing sentence, the tint legend at a head without pose rows, and the ν-correction multiplicity.
 internal static partial class Program
 {
+    // D02-10: the log tab's 35 residual levels in the rail's order, by the rail's own rule for the saved state, never
+    // ticks read from ν; a saved state whose residuals are unknown reads unavailable.
+    private static void D02LogTabShowsRailResidualLevels()
+    {
+        OrbitAtlas atlas = Atlas;
+        const string prefix = "Log tab: N = 0 · residual levels in rail order: ";
+        WordState solved = WordState.Read(Read("data/samples/jumble/on-zero/totals.json"));
+        foreach (bool byId in new[] { true, false })
+            Equal(WordLines.Log(solved, atlas, byId), "Log tab: N = 0 · no residual ticks", "the solved log tab");
+        // nu-c0 is at N = 0 on the lattice with a nonzero ν row; its residuals are not known, so it draws no ticks (the
+        // ν reading drew one per nonzero coordinate).
+        WordState nu = WordState.Read(Read("data/samples/jumble/nu-c0/totals.json"));
+        Check(nu.N == 0 && nu.OnLattice && nu.Nu!.Any(v => v != 0) && nu.Residuals == null, "nu-c0 is not at N = 0 with a nonzero ν row and unknown residuals");
+        Equal(WordLines.Log(nu, atlas, true), "Log tab: " + LogTabMark.UnavailableLine, "a saved state without residuals");
+        Equal(WordLines.Log(solved, null, true), "Log tab: " + LogTabMark.UnavailableLine, "a log tab without the atlas the rule reads");
+        Equal(WordLines.Log(WordState.Read(Read("data/samples/jumble/wj-ia-300/totals.json")), atlas, true), "Log tab: undefined band · N 98,048", "the off-lattice log tab");
+        Equal(WordLines.Log(null, atlas, true), "", "a log tab with no state");
+        // A saved state with one orbit half home and one of unknown residual: 35 ticks in the rail's order, each the
+        // rail's own cell for that state.
+        var residuals = Enumerable.Repeat(SavedResidual.Home, OrbitAtlas.Count).ToArray();
+        int pieces = atlas.Orbits[5].Pieces;
+        residuals[5] = new SavedResidual(Math.Max(1, pieces / 2), 0, 0, 0);
+        residuals[9] = new SavedResidual(null, 0, 0, 0);
+        var partial = new WordState(0, true, new int[NuConstants.Count], residuals);
+        var rail = new SolvingState("rail", "rail", atlas, -1, 0);
+        for (int o = 0; o < OrbitAtlas.Count; o++)
+            (rail.Residuals[o].NotHome, rail.Residuals[o].WrongBuffer, rail.Residuals[o].Orientation, rail.Residuals[o].UnknownFrames) =
+                (residuals[o].NotHome, residuals[o].WrongBuffer, residuals[o].Orientation, residuals[o].UnknownFrames);
+        foreach (bool byId in new[] { true, false })
+        {
+            IReadOnlyList<RailCell> cells = WordLines.SavedCells(residuals, atlas, byId)!;
+            IReadOnlyList<RailCell> drawn = OrbitRailModel.Cells(rail, byId);
+            Sequence(cells.Select(c => c.Orbit), OrbitRailModel.Order(atlas, byId), "the ticks are not in the rail's order");
+            Sequence(cells.Select(c => (c.Orbit, c.Level, c.Solved)), drawn.Select(c => (c.Orbit, c.Level, c.Solved)), "a tick differs from the rail's cell");
+            string line = WordLines.Log(partial, atlas, byId);
+            Check(line.StartsWith(prefix, StringComparison.Ordinal), "the log tab reads " + line);
+            string[] ticks = line[prefix.Length..].Split(' ');
+            Equal(ticks.Length, 2 * OrbitAtlas.Count, "the log tab's ticks");
+            for (int i = 0; i < OrbitAtlas.Count; i++)
+            {
+                RailCell c = drawn[i];
+                Equal(ticks[2 * i], OrbitAtlas.Name(c.Orbit), "tick " + i + "'s orbit");
+                Equal(ticks[2 * i + 1], c.Solved ? "solved" : c.Level is double level ? level.ToString("0.###", CultureInfo.InvariantCulture) : "unknown", "tick " + i + "'s level");
+            }
+            Check(ticks.Count(t => t == "solved") == OrbitAtlas.Count - 2 && ticks.Contains("unknown"), "the two unsolved orbits are not drawn");
+        }
+        // The ν row is no input: the same residuals with another ν row read the same.
+        var otherNu = partial with { Nu = Enumerable.Range(0, NuConstants.Count).Select(i => i % 2).ToArray() };
+        Equal(WordLines.Log(otherNu, atlas, true), WordLines.Log(partial, atlas, true), "the log tab reads ν");
+        bool refused = false;
+        try { WordLines.SavedCells(residuals.Take(OrbitAtlas.Count - 1).ToArray(), atlas, true); }
+        catch (ArgumentException) { refused = true; }
+        Check(refused, "a saved state with 34 residuals was read");
+        // The panel draws the line from the rail's atlas and order (the seed atlas in orbit-id order without a rail).
+        string panel = Read("app/Chrome/Ui/WordPanel.cs");
+        Check(panel.Contains("log.Text = WordLines.Log(at, railOf?.Atlas, railOf?.ById ?? true);", StringComparison.Ordinal) && !panel.Contains("LogTabMark.Of(l.N", StringComparison.Ordinal),
+            "the Word panel's log tab does not follow the rail's rule");
+        string host = Read("app/Chrome/Ui/JumbleHost.cs");
+        Check(host.Contains("(rail.Demo.Atlas, rail.ByOrbitId)", StringComparison.Ordinal) && host.Contains("rail.OrderChanged += Words.RailChanged;", StringComparison.Ordinal), "the log tab does not follow the rail's order");
+    }
+
+    // D02-11: the crossing sentence needs a verified reachability result for the state, passed apart from the numerical
+    // condition, and names it; with none it claims nothing.
+    private static void D02WordPanelCrossingNeedsReachabilityEvidence()
+    {
+        string zeros = "[" + string.Join(",", Enumerable.Repeat("0", NuConstants.Count)) + "]";
+        string Totals(string digest) => "{\"N\": 0, \"digest\": \"" + digest + "\", \"nu\": {\"result\": \"total\", \"nu\": " + zeros + "}}";
+        WordState unrecorded = WordState.Read(Totals(new string('a', 64)));
+        Check(unrecorded is { N: 0, OnLattice: true, Reach: null, Residuals: null }, "a state with no reachability record carries one");
+        Equal(WordLines.Crossing(unrecorded), "", "a state at N = 0 with ν = 0 and no reachability result claims the crossing");
+        Equal(WordLines.Crossing(unrecorded with { Reach = new Reachability(true, "a test record") }), JumbleWords.Crossing + " (reachable: a test record)", "the crossing with a verified result");
+        Equal(WordLines.Crossing(unrecorded with { Reach = new Reachability(false, "a test record") }), "", "the crossing with an unreachable result");
+        WordState solved = WordState.Read(Read("data/samples/jumble/on-zero/totals.json"));
+        Equal(WordLines.Crossing(solved), JumbleWords.Crossing + " (reachable: " + WordState.SolvedEvidence + ")", "the solved state's crossing");
+        // ν not zero, or off the lattice: none, whatever the record says.
+        var reachable = new Reachability(true, "a test record");
+        Equal(WordLines.Crossing(WordState.Read(Read("data/samples/jumble/nu-c0/totals.json")) with { Reach = reachable }), "", "the crossing at a nonzero ν row");
+        Equal(WordLines.Crossing(WordState.Read(Read("data/samples/jumble/wj-ia-300/totals.json")) with { Reach = reachable }), "", "the crossing off the lattice");
+        Equal(WordLines.Crossing(null), "", "the crossing with no state");
+        Check(JumbleWords.CrossingSentence(true, false) == null && JumbleWords.CrossingSentence(false, true) == null, "the sentence stands on one input");
+        string panel = Read("app/Chrome/Ui/WordPanel.cs");
+        Check(panel.Contains("crossing.Text = WordLines.Crossing(at);", StringComparison.Ordinal) && !panel.Contains("CrossingSentence(crosses, crosses)", StringComparison.Ordinal),
+            "the Word panel passes the numerical condition as its reachability");
+    }
+
     // D02-25: a correction multiplicity is read as a long and bounded; a mark that would take a row past the bound is
     // refused and the set keeps its marks; the check widens before the absolute value, so no accepted mark throws.
     private static void D02CorrectionMultiplicityLimits()

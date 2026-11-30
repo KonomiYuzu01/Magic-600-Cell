@@ -184,6 +184,9 @@ public static class ShellJumble
             value?.SetStateBound(() => Bound != null);
             if (value != null && SeedWord() is { } word)
             {
+                // D02-10: the log tab's levels read the seed atlas in orbit-id order until a rail gives its own.
+                var atlas = SeedAtlas();
+                value.Words.Rail = () => atlas is { } seed ? ((OrbitAtlas Atlas, bool ById)?)(seed, true) : null;
                 value.Words.Bind(word, done => StateAfter("s7001-" + done.ToString(CultureInfo.InvariantCulture)));
             }
         }
@@ -209,13 +212,18 @@ public static class ShellJumble
 
     private sealed record AfterRead(WordState State);
 
-    private static WordState ReadStateAfter(string text)
+    // D02-10, D02-11: N, the lattice flag and ν, with the evidence the totals give for the log tab's residual levels and
+    // the crossing sentence's reachability (WordState.Read: at the solved digest only; elsewhere none).
+    private static WordState ReadStateAfter(string text) => WordState.Read(text);
+
+    /// <summary>
+    /// D02-10: the seed atlas the build stages under sample-root (build_shell.py), whose orbit sizes the Word panel's
+    /// log tab reads where the frame has no rail; null where the build lacks it.
+    /// </summary>
+    public static OrbitAtlas? SeedAtlas()
     {
-        using var document = JsonDocument.Parse(text);
-        var nu = document.RootElement.GetProperty("nu");
-        var on = nu.GetProperty("result").GetString() != "undefined";
-        return new WordState(document.RootElement.GetProperty("N").GetInt64(), on,
-            on ? nu.GetProperty("nu").EnumerateArray().Select(v => v.GetInt32()).ToArray() : null);
+        var path = Path.Combine(ProjectSettings.GlobalizePath("res://sample-root"), "assets", "seed_atlas.json");
+        return File.Exists(path) ? OrbitAtlas.Parse(File.ReadAllText(path)) : null;
     }
 
     /// <summary>A named cap's twelve release checks (B10) from the bound sample's record of the cap; none without one.</summary>

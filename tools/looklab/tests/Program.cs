@@ -261,6 +261,8 @@ internal static partial class Program
             ("D02PlaybackStepsByPartThenTwist", D02PlaybackStepsByPartThenTwist),
             ("D02OffLatticeWordSignatureUndefined", D02OffLatticeWordSignatureUndefined),
             ("D02CrossingSentenceNeedsReachability", D02CrossingSentenceNeedsReachability),
+            ("D02LogTabShowsRailResidualLevels", D02LogTabShowsRailResidualLevels),
+            ("D02WordPanelCrossingNeedsReachabilityEvidence", D02WordPanelCrossingNeedsReachabilityEvidence),
             ("D02NuBandAlignsWith35Cells", D02NuBandAlignsWith35Cells),
             ("D02C5ValuesAreDialsNotBars", D02C5ValuesAreDialsNotBars),
             ("D02NuBandUndefinedOffLattice", D02NuBandUndefinedOffLattice),

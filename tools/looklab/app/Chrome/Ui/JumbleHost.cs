@@ -680,6 +680,13 @@ public sealed partial class JumbleHost
     {
         this.strip = strip; this.rail = rail;
         if (rail != null && GodotObject.IsInstanceValid(rail)) { rail.AddBand(NuStrip); rail.OrderChanged += BandNu; }
+        // D02-10: the Word panel's log tab reads the rail's atlas and order where the frame has a rail.
+        if (rail != null && GodotObject.IsInstanceValid(rail))
+        {
+            var before = Words.Rail;
+            Words.Rail = () => GodotObject.IsInstanceValid(rail) ? (rail.Demo.Atlas, rail.ByOrbitId) : before();
+            rail.OrderChanged += Words.RailChanged;
+        }
         BandNu();
         Follow(Source.State);
     }

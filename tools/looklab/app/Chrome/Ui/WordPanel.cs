@@ -6,9 +6,6 @@ using Godot;
 
 namespace Magic600.Chrome;
 
-// The state after a played part, from the samples: N, whether it is on the lattice, and its ν row there.
-public readonly record struct WordState(long N, bool OnLattice, IReadOnlyList<int>? Nu);
-
 // ADR-D02 build step B25 (ADR-D02.29, .31): a stored word, folded in word order with expanded lengths, played by part
 // and twist by twist inside an opened part. The commit bar's line gives its exact length and alphabet; the signature,
 // the log tab's mark and the crossing sentence follow the state the playback stands at. Right steps forward, Left
@@ -18,6 +15,10 @@ public sealed partial class WordPanel : VBoxContainer, IOwnKeys
     public const string PanelId = "jumble.word";
     public WordPlayback? Playback { get; private set; }
     private Func<int, WordState?> stateAfter = _ => null;
+    // D02-10: the atlas the log tab's levels read (the rail's rule needs each orbit's pieces) and the rail's order (by
+    // orbit id or not): the rail's own where the frame has one (JumbleHost.Solving), else the shell's seed atlas in
+    // orbit-id order, as the ν band does; none leaves the levels unavailable.
+    public Func<(OrbitAtlas Atlas, bool ById)?> Rail { get; set; } = () => null;
     private readonly VBoxContainer tree = new() { Name = "WordTree" };
     private readonly Label length = ChromeWidgets.Text("", "", true), counter = ChromeWidgets.Text("", "", true), state = ChromeWidgets.Text("", "MicroLabel", true),
         signature = ChromeWidgets.Text("", "MicroLabel", true), log = ChromeWidgets.Text("", "MicroLabel", true), crossing = ChromeWidgets.Text("", "", true);
@@ -71,6 +72,9 @@ public sealed partial class WordPanel : VBoxContainer, IOwnKeys
         ["crossing"] = crossing.Text, ["digest"] = Playback?.Digest ?? "",
     };
 
+    // The rail's order changed: the log tab's levels follow it.
+    public void RailChanged() => Refresh();
+
     private void Refresh()
     {
         if (!IsInstanceValid(this)) return;
@@ -94,9 +98,10 @@ public sealed partial class WordPanel : VBoxContainer, IOwnKeys
         string letters = play.ShowsLetters && play.Opened && play.Shown() is { Count: > 0 } shown ? " · " + string.Join(" ", shown) : "";
         state.Text = (at is { } s ? "N " + s.N.ToString("N0", CultureInfo.InvariantCulture) : "N pending") + " · state " + play.Digest[..Math.Min(12, play.Digest.Length)] + letters;
         signature.Text = WordSignature.Of(start?.OnLattice ?? false, end?.OnLattice ?? false, null, null, word.ExpandedLength, word.Alphabet).Line();
-        log.Text = at is { } l ? "Log tab: " + LogTabMark.Of(l.N, l.OnLattice ? l.Nu : null).Line() : "";
-        // The crossing sentence, with the reachability that makes it true shown beside it.
-        bool crosses = at is { OnLattice: true, Nu: { } nu } && nu.All(v => v == 0) && at.Value.N == 0;
-        crossing.Text = JumbleWords.CrossingSentence(crosses, crosses) is { } sentence ? sentence + " (reachable: N = 0 and ν = 0 here)" : "";
+        // D02-10: the log tab's 35 residual levels in the rail's order, by the rail's own rule for the saved state; D02-11:
+        // the crossing sentence only with the state's verified reachability result, named beside it.
+        var railOf = Rail();
+        log.Text = WordLines.Log(at, railOf?.Atlas, railOf?.ById ?? true);
+        crossing.Text = WordLines.Crossing(at);
     }
 }
