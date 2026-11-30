@@ -17,6 +17,7 @@ sys.dont_write_bytecode = True
 
 import argparse
 import datetime as dt
+import fnmatch
 import json
 import shutil
 import subprocess
@@ -31,6 +32,10 @@ CHROME = ROOT / "tools" / "looklab" / "app" / "Chrome"
 DESIGN = ROOT / "tools" / "looklab" / "data" / "design"
 # ADR-D02's sample data (B1), which the D02 surfaces read behind M600_D02=1; staged as samples/.
 SAMPLES = ROOT / "tools" / "looklab" / "data" / "samples"
+# Track J's harness-only files in that tree (the names track_j.plant leaves out of its planted copies): its defect lists
+# and its two sessions. They are never product data (Astra D02-05): stage() and d02_run's ring-sheet data folder leave
+# them out, and build_product refuses a build that holds one.
+HARNESS_ONLY = ("defects*.json", "j0-session.json", "j1-session.json")
 # The owner's opening look values, which the D02 view shape reads behind M600_D02=1; staged as look/opening.json.
 OPENING = ROOT / "tools" / "looklab" / "data" / "opening.json"
 # Local's own shape (B18c), which the D02 Local view reads behind M600_D02=1; staged as look/local-view.json.
@@ -61,16 +66,27 @@ def dotnet_version() -> str:
     return completed.stdout.strip() if completed.returncode == 0 else f"unavailable (exit {completed.returncode})"
 
 
+def harness_only(name: str) -> bool:
+    """Whether a file name is one of Track J's harness-only files (HARNESS_ONLY), in any case, as Windows names are."""
+    return any(fnmatch.fnmatchcase(name.lower(), pattern) for pattern in HARNESS_ONLY)
+
+
+def leave_out_harness_only(folder: str, names: list[str]) -> list[str]:
+    """A shutil.copytree ignore function: the names in `folder` that are Track J's harness-only files."""
+    return [name for name in names if harness_only(name)]
+
+
 def stage(project: Path) -> None:
     """Copy the shell project and the frame's sources into `project` (a new folder): the chrome library as Chrome/,
-    the design data with the command table as design/, ADR-D02's samples as samples/, the opening look values as
-    look/opening.json, and sample mode's wiring as Live/ with the files it reads under sample-root/."""
+    the design data with the command table as design/, ADR-D02's samples as samples/ (without Track J's harness-only
+    files), the opening look values as look/opening.json, and sample mode's wiring as Live/ with the files it reads
+    under sample-root/."""
     shutil.copytree(PROJECT, project, ignore=shutil.ignore_patterns(*prepare_host.EXCLUDED))
     shutil.copytree(CHROME, project / "Chrome", ignore=shutil.ignore_patterns(*prepare_host.EXCLUDED))
     shutil.copytree(DESIGN, project / "design")
     shutil.copy2(COMMANDS, project / "design" / "command-table.json")
     shutil.copy2(COMMANDS.parent / "glossary" / "terms.json", project / "design" / "glossary-terms.json")
-    shutil.copytree(SAMPLES, project / "samples")
+    shutil.copytree(SAMPLES, project / "samples", ignore=leave_out_harness_only)
     (project / "look").mkdir()
     shutil.copy2(OPENING, project / "look" / "opening.json")
     shutil.copy2(LOCAL_VIEW, project / "look" / "local-view.json")

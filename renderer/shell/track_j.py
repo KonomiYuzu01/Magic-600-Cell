@@ -48,6 +48,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 
+import build_shell  # noqa: E402
 import d02_run  # noqa: E402
 
 ROOT = HERE.parents[1]
@@ -454,6 +455,8 @@ PANEL = DATA / "research" / "panel.json"
 J0_FORMAT = "magic600-d02-j0-session/1"
 DEFECTS_FORMAT = "magic600-d02-defects/1"
 KEY_FORMAT = "magic600-d02-j0-key/1"
+# The integrator's check of the researcher's answers in its own words (score --checked).
+CHECKED_FORMAT = "magic600-d02-j0-checked/1"
 J0_RECORD = "track-j0.json"
 J0_REPORT = "track-j0.md"
 LEAST, SHARE = 20, 0.8
@@ -620,11 +623,11 @@ def plant_change(doc, change: dict) -> None:
 
 
 def plant(defect: dict, folder: Path, source: Path = DATA) -> list[str]:
-    """Copies the samples into folder/samples (without the defect lists and the sessions) and applies the defect's
-    changes; answers the sample files it changed. A clean run's defect has no change."""
+    """Copies the samples into folder/samples (without the defect lists and the sessions: build_shell.HARNESS_ONLY,
+    which the product build leaves out too) and applies the defect's changes; answers the sample files it changed. A
+    clean run's defect has no change."""
     samples = folder / "samples"
-    shutil.copytree(source, samples, ignore=shutil.ignore_patterns("defects*.json", "j0-session.json",
-                                                                   "j1-session.json"))
+    shutil.copytree(source, samples, ignore=build_shell.leave_out_harness_only)
     docs: dict[str, object] = {}
     root = samples.resolve()
     for change in defect["change"]:
@@ -1212,14 +1215,51 @@ def write_packet(root: Path, runs: dict[str, list[dict]], defects: list[dict], s
             "clean": sum(1 for v in key.values() if not v["broken"]), "defects_sha256": digest, "problems": problems}
 
 
+def j0_driver_problems(record: dict) -> list[str]:
+    """Why the driver's half of J0 fails, or nothing: at least LEAST planted, all nine seed 7001 words bound, and no
+    false alarm on the clean runs, run problem or packet problem. It is kept apart from the combined result."""
+    replayed, problems = record["replay"], []
+    if record["planted"] < LEAST:
+        problems.append(f"{record['planted']} planted, under {LEAST}")
+    if not (replayed["words"] == 9 and replayed["bound"] == 9 and not replayed["problems"]):
+        problems.append(f"the seed 7001 replay bound {replayed['bound']} of {replayed['words']} words")
+    for name, what in (("false_alarms", "false alarms on the clean runs"), ("run_problems", "run problems")):
+        if record[name]:
+            problems.append(what)
+    if record["packet"]["problems"]:
+        problems.append("packet problems")
+    return problems
+
+
+def j0_status(record: dict) -> str:
+    """J0's combined result (Astra D02-20). "fail" when the driver's half fails, the researcher's scored answers hold a
+    false alarm or go over section 7's cap, or its reach result is in and did not pass; "incomplete" while the
+    researcher's answers are not scored, an answer in its own words waits for the integrator's check, or the reach
+    result is not in (a reach result is {"passed": true or false, ...}); otherwise "pass" when caught_any is at least
+    SHARE of the planted defects, else "fail". A missing researcher record is never an empty pass."""
+    sub, reach = record.get("subagent"), record.get("reach")
+    if j0_driver_problems(record):
+        return "fail"
+    if sub is not None and (sub.get("false_alarms") or sub.get("over_cap")):
+        return "fail"
+    if reach is not None and not (isinstance(reach, dict) and reach.get("passed") is True):
+        return "fail"
+    if sub is None or sub.get("pending") or reach is None:
+        return "incomplete"
+    return "pass" if record["caught_any"] >= SHARE * record["planted"] else "fail"
+
+
 def j0_passed(record: dict) -> bool:
-    """J0's bar: enough planted and caught, the replay bound, and no false alarm (the driver's or the subagent's), run
-    problem, packet problem or subagent over section 7's cap."""
-    replayed, sub = record["replay"], record.get("subagent") or {}
-    return (record["planted"] >= LEAST and record["caught_any"] >= SHARE * record["planted"]
-            and replayed["words"] == 9 and replayed["bound"] == 9 and not replayed["problems"]
-            and not record["false_alarms"] and not record["run_problems"] and not record["packet"]["problems"]
-            and not sub.get("false_alarms") and not sub.get("over_cap"))
+    """J0's bar: the combined result passes (j0_status)."""
+    return j0_status(record) == "pass"
+
+
+def settle(record: dict) -> None:
+    """Writes the driver's half, the combined status and passed into the record."""
+    problems = j0_driver_problems(record)
+    record["driver"] = {"passed": not problems, "problems": problems}
+    record["status"] = j0_status(record)
+    record["passed"] = record["status"] == "pass"
 
 
 def j0(session: dict, defects: list[dict], out: Path, build: Path | None, player=play_j0, replayer=replay,
@@ -1277,7 +1317,7 @@ def j0(session: dict, defects: list[dict], out: Path, build: Path | None, player
               # The subagent's reach half (one key script over at most 30 display names) has no driver function yet.
               "reach": None}
     record["not_planted"] = [name for name, count in record["classes"].items() if not count]
-    record["passed"] = j0_passed(record)
+    settle(record)
     write_j0(root, record)
     return (0 if record["passed"] else 1), record
 
@@ -1310,12 +1350,36 @@ def load_answers(path: Path, runs: dict) -> tuple[dict, str]:
     return answers, hashlib.sha256(raw).hexdigest()
 
 
-def score(out: Path, answers_path: Path, effort_path: Path) -> tuple[int, dict]:
+def load_checked(path: Path, key_runs: dict, answers: dict) -> tuple[dict[str, bool], str]:
+    """The integrator's check of the answers in the researcher's own words (Astra D02-21), and the file's sha256:
+    {"format": CHECKED_FORMAT, "runs": {"run-NN": {"words": "...", "names_defect": true or false}}}. Each entry is a
+    faulted run whose defect's rule is outside the driver's and whose answer said broken in exactly those words of its
+    own; names_defect says whether the words name the defect's rule. Anything else is refused."""
+    raw = path.read_bytes()
+    doc = json.loads(raw.decode("utf-8"))
+    if not isinstance(doc, dict) or doc.get("format") != CHECKED_FORMAT or not isinstance(doc.get("runs"), dict):
+        raise ValueError(f"{path.name} is not a {CHECKED_FORMAT} file")
+    verdicts = {}
+    for run, entry in doc["runs"].items():
+        truth = key_runs.get(run)
+        if truth is None or not truth["broken"] or truth["rule"] in RULES:
+            raise ValueError(f"{path.name}: {run} is not a faulted run whose rule is outside the driver's")
+        if not isinstance(entry, dict) or not isinstance(entry.get("names_defect"), bool):
+            raise ValueError(f"{path.name}: {run}: names_defect must be true or false")
+        own = [rule for rule in answers[run].get("rules", []) if rule not in RULES]
+        if not answers[run]["broken"] or entry.get("words") not in own:
+            raise ValueError(f"{path.name}: {run}: the answer did not say broken in those words of its own")
+        verdicts[run] = entry["names_defect"]
+    return verdicts, hashlib.sha256(raw).hexdigest()
+
+
+def score(out: Path, answers_path: Path, effort_path: Path, checked_path: Path | None = None) -> tuple[int, dict]:
     """Scores the researcher subagent's answers against the sealed key and its effort against section 7's cap, and
     writes J0's record and report again. A faulted run is caught when the answer says broken and names the defect's
-    rule; for a rule outside the driver's, a rule in the subagent's own words, which the record keeps for the
-    integrator to read. A clean run said broken is a false alarm and fails J0, as does going over the cap. Each
-    earlier scoring stays in the record's history."""
+    rule. For a rule outside the driver's, an answer in the subagent's own words stays pending, and never counts as a
+    catch, until the integrator's check (`checked_path`, load_checked) says the words name the defect's rule; a pending
+    answer leaves J0 incomplete (Astra D02-21). A clean run said broken is a false alarm and fails J0, as does going
+    over the cap. Each earlier scoring stays in the record's history."""
     root = out / "j0"
     record = json.loads((root / J0_RECORD).read_text(encoding="utf-8"))
     key = json.loads((root / "sealed" / "key.json").read_text(encoding="utf-8"))
@@ -1323,40 +1387,59 @@ def score(out: Path, answers_path: Path, effort_path: Path) -> tuple[int, dict]:
         raise ValueError(f"{root / 'sealed' / 'key.json'} is not a {KEY_FORMAT} file")
     answers, digest = load_answers(answers_path, key["runs"])
     effort = load_effort(effort_path)
+    verdicts, checked_digest = load_checked(checked_path, key["runs"], answers) if checked_path else ({}, None)
     judged, false_alarms = {}, []
     for run, truth in key["runs"].items():
         broken, rules = answers[run]["broken"], answers[run].get("rules", [])
         if truth["broken"]:
             own = [rule for rule in rules if rule not in RULES]
-            named = truth["rule"] in rules if truth["rule"] in RULES else bool(own)
-            judged[truth["label"]] = {"run": run, "broken": broken, "caught": broken and named, "own_words": own}
+            pending = False
+            if truth["rule"] in RULES:
+                caught = broken and truth["rule"] in rules
+            elif broken and own:
+                caught, pending = verdicts.get(run) is True, run not in verdicts
+            else:
+                caught = False
+            judged[truth["label"]] = {"run": run, "broken": broken, "caught": caught, "pending": pending,
+                                      "own_words": own}
         elif broken:
             false_alarms.append(run)
     if record.get("subagent"):
         record.setdefault("history", []).append(record["subagent"])
     for row in record["defects"]:
         row["caught_subagent"] = judged[row["id"]]["caught"] if row["id"] in judged else None
+        row["pending_subagent"] = row["id"] in judged and judged[row["id"]]["pending"]
     record["caught_subagent"] = sum(1 for row in record["defects"] if row["caught_subagent"])
     record["caught_any"] = sum(1 for row in record["defects"] if row["caught_driver"] or row["caught_subagent"])
     record["subagent"] = {"answers": answers_path.name, "answers_sha256": digest, "effort": effort, "cap": CAP,
                           "over_cap": [f"{name} {effort[name]} over {CAP[name]}" for name in CAP
                                        if effort[name] > CAP[name]],
                           "faulted": len(judged), "caught": record["caught_subagent"],
-                          "wrong_rule": sum(1 for v in judged.values() if v["broken"] and not v["caught"]),
+                          "wrong_rule": sum(1 for v in judged.values()
+                                            if v["broken"] and not v["caught"] and not v["pending"]),
                           "missed": sum(1 for v in judged.values() if not v["broken"]),
                           "own_words": {v["run"]: v["own_words"] for v in judged.values() if v["own_words"]},
+                          "pending": sorted(v["run"] for v in judged.values() if v["pending"]),
+                          "checked": None if checked_path is None else
+                          {"file": checked_path.name, "sha256": checked_digest, "runs": verdicts},
                           "false_alarms": false_alarms}
-    record["passed"] = j0_passed(record)
+    settle(record)
     write_j0(root, record)
     return (0 if record["passed"] else 1), record
 
 
 def line_j0(record: dict) -> str:
+    """J0's result line: PASS, FAIL or INCOMPLETE (j0_status), the counts, and the driver's half on its own."""
     sub, reach = record["caught_subagent"], record.get("reach")
-    return (f"M600_D02_J0_{'PASS' if record['passed'] else 'FAIL'} planted={record['planted']} "
+    pending = len((record.get("subagent") or {}).get("pending") or [])
+    reached = "not_run" if reach is None else "pass" if isinstance(reach, dict) and reach.get("passed") is True \
+        else "fail"
+    return (f"M600_D02_J0_{j0_status(record).upper()} planted={record['planted']} "
             f"caught_driver={record['caught_driver']} caught_subagent={'not_run' if sub is None else sub} "
-            f"caught_any={record['caught_any']} replay={record['replay']['bound']}/{record['replay']['words']} "
-            f"not_planted={len(record['not_planted'])} reach={'not_run' if reach is None else reach}")
+            + (f"pending={pending} " if pending else "")
+            + f"caught_any={record['caught_any']} replay={record['replay']['bound']}/{record['replay']['words']} "
+            f"not_planted={len(record['not_planted'])} reach={reached} "
+            f"driver={'fail' if j0_driver_problems(record) else 'pass'}")
 
 
 def cell(text) -> str:
@@ -1375,8 +1458,14 @@ def write_j0(root: Path, record: dict) -> None:
              "all nine seed 7001 words bound, no problem on the two clean runs and no run problem. A defect is caught "
              "by the driver when one of its run's problems names the defect's rule; a defect whose rule is outside the "
              "driver's counts as planted, and only the researcher subagent can catch it. The subagent catches a "
-             "faulted run when it says broken and names the defect's rule; its false alarms on the clean runs, and "
-             "going over section 7's cap, fail J0 too. caught_any counts a defect the driver or the subagent caught.",
+             "faulted run when it says broken and names the defect's rule; an answer in its own words is pending "
+             "until the integrator's check says it names the defect's rule. Its false alarms on the clean runs, and "
+             "going over section 7's cap, fail J0 too. caught_any counts a defect the driver or the subagent caught. "
+             "J0 stays INCOMPLETE until the subagent's answers are scored with none pending and its reach result is "
+             "in: a missing result is never a pass.",
+             "",
+             f"The driver's half: {'pass' if not record['driver']['problems'] else 'fail'}"
+             + (f" ({'; '.join(record['driver']['problems'])})." if record["driver"]["problems"] else "."),
              "",
              "## Seed 7001 replay", "",
              f"The host's fixture writer executes {replayed['start']}'s word and each word after it; the state after "
@@ -1392,7 +1481,8 @@ def write_j0(root: Path, record: dict) -> None:
               "| --- | --- | --- | --- | --- | --- | --- | --- |"]
     for row in record["defects"]:
         others = [rule for rule in row["flagged"] if rule != row["rule"]]
-        subagent = "not in packet" if row["caught_subagent"] is None else "yes" if row["caught_subagent"] else "no"
+        subagent = "not in packet" if row["caught_subagent"] is None else "yes" if row["caught_subagent"] else \
+            "pending check" if row.get("pending_subagent") else "no"
         if sub is None:
             subagent = "not run"
         shown = "no screens" if not row["screens"] else "unknown" if row["visible"] is None else \
@@ -1438,7 +1528,17 @@ def write_j0(root: Path, record: dict) -> None:
                       f"{', '.join(sub['false_alarms']) or 'none'}. Effort: {effort['scripts']} scripts, "
                       f"{effort['dumps']} dumps, {effort['minutes']} minutes, {effort['words']} words, {cap}. "
                       f"Answers sha256 {sub['answers_sha256'][:12]}."]
-        lines += [f"- {run}, in its own words: {cell('; '.join(words))}" for run, words in sub["own_words"].items()]
+        verdicts = (sub.get("checked") or {}).get("runs", {})
+        pending = sub.get("pending") or []
+        lines += [f"- {run}, in its own words: {cell('; '.join(words))}"
+                  + (" (pending the integrator's check)" if run in pending else
+                     " (checked: names the defect's rule)" if verdicts.get(run) is True else
+                     " (checked: does not name the defect's rule)" if verdicts.get(run) is False else "")
+                  for run, words in sub["own_words"].items()]
+        if pending:
+            lines += ["", f"{len(pending)} answers in the subagent's own words are pending, so J0 is incomplete: check "
+                          "them with `--checked FILE` ({\"format\": \"" + CHECKED_FORMAT + "\", \"runs\": {\"run-NN\": "
+                          "{\"words\": \"...\", \"names_defect\": true}}})."]
         if record.get("history"):
             lines += ["", f"Earlier scorings: {len(record['history'])}, kept in the record's history."]
     (root / J0_REPORT).write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
@@ -1457,13 +1557,15 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--subagent", type=Path, help="the researcher subagent's answers (with --score)")
     parser.add_argument("--effort", type=Path, help="Opus's count of the subagent's scripts, dumps, minutes and words "
                                                      "(with --score)")
+    parser.add_argument("--checked", type=Path, help="the integrator's check of the answers in the subagent's own words "
+                                                      f"({CHECKED_FORMAT}, with --score)")
     args = parser.parse_args(argv)
     try:
         if args.score is not None:
             if args.subagent is None or args.effort is None:
                 print("track_j: --score needs --subagent and --effort")
                 return 2
-            code, record = score(args.score.resolve(), args.subagent, args.effort)
+            code, record = score(args.score.resolve(), args.subagent, args.effort, args.checked)
             print(line_j0(record))
             return code
         if not args.reduced or args.out is None:
