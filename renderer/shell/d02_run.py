@@ -659,7 +659,8 @@ def expect_name_cap(dumps: list[dict], source: dict, state: str | None) -> list[
     return problems
 
 
-# B10: a seat's twelve twists at the Q3.b rhythm (JumbleHost.SeatRhythm), each check three ticks long.
+# B10: a seat's twelve twists at the Q3.b rhythm (the shell driver's seat_rhythm step, D02-09), each check three
+# ticks long.
 SEAT_RHYTHM = [0, 1, 2, 6, 7, 12, 13, 14, 15, 20, 21, 22]
 CHECK_TICKS = 3
 
