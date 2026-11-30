@@ -282,6 +282,7 @@ internal static partial class Program
             ("D02TypedTwistsAreOrdinaryWord", D02TypedTwistsAreOrdinaryWord),
             ("D02ResearchOriginRefusedInSolvingSession", D02ResearchOriginRefusedInSolvingSession),
             ("D02BoundaryCountZeroOverScriptedSession", D02BoundaryCountZeroOverScriptedSession),
+            ("D02SolveRefusesResearchReference", D02SolveRefusesResearchReference),
             ("D02PreviewFollowsOnlyTheStagedWord", D02PreviewFollowsOnlyTheStagedWord),
             ("D02PreviewScrubCancelAndCommitRefusals", D02PreviewScrubCancelAndCommitRefusals),
             ("D02PreviewComparisonUsesFourPanes", D02PreviewComparisonUsesFourPanes),
