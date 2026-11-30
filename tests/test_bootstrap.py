@@ -707,6 +707,15 @@ class RefusalTests(unittest.TestCase):
         self.assertIn("--no-config", sync)
         self.assertEqual(sync[sync.index("--index-url") + 1], bootstrap.PYPI_INDEX)
 
+    def test_one_empty_npm_config_folder_per_run(self):
+        # P2-10: every install_env() call made a new temporary folder that nothing removed.
+        first, second = bootstrap.install_env(), bootstrap.install_env()
+        self.assertEqual(first["npm_config_userconfig"], second["npm_config_userconfig"])
+        folder = Path(first["npm_config_userconfig"]).parent
+        self.assertEqual(Path(second["npm_config_globalconfig"]).parent, folder)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["global", "user"])
+        self.assertEqual([(folder / name).read_bytes() for name in ("user", "global")], [b"", b""])
+
     def test_git_downloads_ignore_ambient_config_and_hooks(self):
         extra = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "url.https://mirror.invalid/.insteadOf",
                  "GIT_CONFIG_VALUE_0": "https://github.com/", "GIT_CONFIG_KEY_1": "core.hooksPath",
