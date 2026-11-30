@@ -790,6 +790,36 @@ internal sealed partial class D02Driver : Node
             var inLocal = step.TryGetProperty("in", out var view) && view.GetString() == "local";
             _doing = ShellPick.ScriptClick(inLocal ? _frame.LocalOpening : _frame.Opening, click, inLocal);
         }
+        else if (step.TryGetProperty("seat_rhythm", out var rhythm))
+        {
+            // D02-09: B10's Q3.b test stands in for the solver's twist keys. The held seat's twist k is released at the
+            // k-th of these ticks of the jobs' clock, counted from the next tick: faster than a check completes (three
+            // ticks), with a few pauses. The host itself releases nothing on a hold.
+            var ticks = rhythm.EnumerateArray().Select(entry => entry.GetInt64()).ToArray();
+            _doing = "seat rhythm " + string.Join(" ", ticks.Select(entry => entry.ToString(CultureInfo.InvariantCulture)));
+            if (ShellJumble.Host is { } seatHost)
+            {
+                var start = seatHost.Now + 1;
+                var released = 0;
+                void ReleaseDue(long now)
+                {
+                    while (released < ticks.Length && start + ticks[released] <= now)
+                    {
+                        released++;
+                        seatHost.ReleaseSeatTwist(released);
+                    }
+                    if (released >= ticks.Length)
+                    {
+                        seatHost.Ticked -= ReleaseDue;
+                    }
+                }
+                seatHost.Ticked += ReleaseDue;
+            }
+            else
+            {
+                _doing += " (no host)";
+            }
+        }
         else if (step.TryGetProperty("cancel_older", out _))
         {
             // B10's Q3.b check in the shell (C2-1): the jobs' clock is held, the whole screen is read, and the host

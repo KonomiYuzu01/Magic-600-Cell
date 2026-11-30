@@ -250,6 +250,7 @@ internal static partial class Program
             ("D02MeetingCapsAre80", D02MeetingCapsAre80),
             ("D02Q3bTwelveTwists", D02Q3bTwelveTwists),
             ("D02CancelledJobNeverCompletes", D02CancelledJobNeverCompletes),
+            ("D02SeatHoldMakesNoUnreleasedTrial", D02SeatHoldMakesNoUnreleasedTrial),
             ("D02C2SmallFixes", D02C2SmallFixes),
             ("D02FocusLayerValidatesWhole", D02FocusLayerValidatesWhole),
             ("D02FocusLayerCountsExact", D02FocusLayerCountsExact),

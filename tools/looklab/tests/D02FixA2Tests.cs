@@ -9,6 +9,52 @@ using Magic600.Chrome;
 // log tab and crossing sentence, the tint legend at a head without pose rows, and the ν-correction multiplicity.
 internal static partial class Program
 {
+    private static string Repo(string path) => File.ReadAllText(Path.Combine(Root, path.Replace('/', Path.DirectorySeparatorChar)));
+
+    // D02-09: holding a seat releases nothing. With no release by the solver no twist trial is made however many ticks
+    // pass; each release the solver makes is one trial. Q3.b's twelve-release rhythm is the shell's test driver's.
+    private static void D02SeatHoldMakesNoUnreleasedTrial()
+    {
+        var checks = TwistCheck.FromRecord(Read("data/samples/jumble/wj-ia-300/cap-150.json"));
+        var kept = new KeptChecks(new ReleaseRecord(), 150, 300);
+        var jobs = new SampleJobs(3);
+        var seat = new SeatHold();
+        seat.Hold(checks.Keys);
+        Check(seat.Held && seat.Keys.SequenceEqual(Enumerable.Range(1, 12)), "the held seat does not offer its twelve twists");
+        void Run(int ticks)
+        {
+            for (int t = 0; t < ticks; t++)
+                foreach (var (release, item) in jobs.Tick()) kept.Complete(release, checks[item]);
+        }
+        Run(40);
+        Check(kept.Released.Count == 0 && kept.Entries.Count == 0 && kept.Pending == null, "a held seat made a twist trial nobody released");
+        long? one = seat.Release(3, kept, jobs);
+        Check(one != null && kept.Released.SequenceEqual(new[] { one!.Value }) && kept.Pending == one, "the solver's release is not one trial");
+        Run(jobs.Ticks);
+        Check(kept.Entries.Count == 1 && kept.Entries[0] is CheckRow { Item: 3 } && kept.Pending == null, "the released twist's check did not complete");
+        Run(40);
+        Equal(kept.Released.Count, 1, "ticks after a release made more trials");
+        Check(seat.Release(99, kept, jobs) == null && seat.Release(2, null, jobs) == null && kept.Released.Count == 1, "a twist the seat does not hold, or one with no kept checks, was released");
+        seat.Clear();
+        Check(!seat.Held && seat.Release(4, kept, jobs) == null && kept.Released.Count == 1, "a seat no longer held still releases");
+        // The host's hold and tick make no release; the rhythm is the q3b script's driver step.
+        string host = Read("app/Chrome/Ui/JumbleHost.cs");
+        Check(!host.Contains("SeatRhythm", StringComparison.Ordinal) && !host.Contains("jobs.Request(", StringComparison.Ordinal), "the host holds the Q3.b rhythm or requests checks itself");
+        string HostBody(string signature)
+        {
+            int at = host.IndexOf(signature, StringComparison.Ordinal);
+            Check(at >= 0, "JumbleHost has no " + signature);
+            return host[at..host.IndexOf("\n    }\n", at, StringComparison.Ordinal)];
+        }
+        Check(HostBody("public void HoldSeat()").Contains("seat.Hold(results.Keys);", StringComparison.Ordinal) && !HostBody("public void HoldSeat()").Contains("Release", StringComparison.Ordinal), "HoldSeat releases a twist");
+        Check(!HostBody("public void Tick()").Contains("Release(", StringComparison.Ordinal) && HostBody("public void Tick()").Contains("Safe.Raise(Ticked, jobs.Now);", StringComparison.Ordinal), "a tick releases a twist");
+        Check(host.Contains("public bool ReleaseSeatTwist(int item) => seat.Release(item, Checks, jobs) != null;", StringComparison.Ordinal), "the solver's release does not go through the held seat");
+        string driver = Repo("renderer/shell/project/D02/ShellJumble.cs");
+        Check(driver.Contains("step.TryGetProperty(\"seat_rhythm\", out var rhythm)", StringComparison.Ordinal) && driver.Contains("seatHost.ReleaseSeatTwist(released);", StringComparison.Ordinal),
+            "the shell's driver does not stand in for the solver's releases");
+        Check(Repo("renderer/shell/d02_scripts/q3b.json").Contains("\"seat_rhythm\"", StringComparison.Ordinal), "the q3b script does not release the twists itself");
+    }
+
     // D02-10: the log tab's 35 residual levels in the rail's order, by the rail's own rule for the saved state, never
     // ticks read from ν; a saved state whose residuals are unknown reads unavailable.
     private static void D02LogTabShowsRailResidualLevels()

@@ -114,9 +114,9 @@ public sealed partial class JumbleHost
     private readonly ReleaseRecord releases = new();
     private readonly SampleJobs jobs = new(3);
     private IReadOnlyDictionary<int, TwistCheck> results = new Dictionary<int, TwistCheck>();
-    private readonly List<(long Tick, int Item)> seat = new();
-    // A seat's twelve twists at the rhythm of B10's Q3.b test: faster than a check (three ticks), with a few pauses.
-    public static readonly IReadOnlyList<int> SeatRhythm = Array.AsReadOnly(new[] { 0, 1, 2, 6, 7, 12, 13, 14, 15, 20, 21, 22 });
+    // D02-09: the held seat's twist keys; a twist check is requested only for a twist the solver releases. Q3.b's
+    // twelve-release rhythm lives in the shell's test driver (the q3b script's seat_rhythm step), never here.
+    private readonly SeatHold seat = new();
     // The facts changed: the host draws its view marks again (Marks).
     public event Action? Changed;
     private readonly ChromeFrame frame;
@@ -555,15 +555,22 @@ public sealed partial class JumbleHost
         return Whole(parts[1]) is int step && step >= 1 && step <= Repair.Rows[row - 1].Steps ? (row, step) : null;
     }
 
-    // B10's stand-in for holding seat 1 and pressing its twelve twist keys (CR-19 routes the chords): the twelve
-    // releases at the Q3.b rhythm, from the next tick. The Twist check section opens to show them.
+    // B10's stand-in for holding seat 1 (CR-19 routes the chords), D02-09: the hold makes the seat's twelve twists
+    // releasable and opens the Twist check section; it creates no twist trial. Each check follows a release the solver
+    // makes (ReleaseSeatTwist: CR-19's chord, or the shell's test driver standing in for the solver's keys).
     public void HoldSeat()
     {
         if (Checks == null) return;
-        seat.Clear();
-        for (int i = 0; i < SeatRhythm.Count; i++) seat.Add((jobs.Now + 1 + SeatRhythm[i], i + 1));
+        seat.Hold(results.Keys);
         if (Local.Open != "twist_check") Local.Toggle("twist_check");
     }
+
+    // The solver releases one twist of the held seat: one release, one requested check. Answers whether it was made.
+    public bool ReleaseSeatTwist(int item) => seat.Release(item, Checks, jobs) != null;
+
+    // The sample jobs' clock, and each tick after its due checks completed (a test driver times its releases on it).
+    public long Now => jobs.Now;
+    public event Action<long>? Ticked;
 
     // The slice's release joins the same list as the seat releases, at the named cap and its current revision.
     public string? CheckSliceTwist(NamedTwist twist, ulong revision, Func<TwistCheck?> check)
@@ -601,18 +608,14 @@ public sealed partial class JumbleHost
         return older.Length;
     }
 
-    // One tick of the sample jobs' clock: due checks complete (only the latest is taken), then due releases are made.
+    // One tick of the sample jobs' clock: due checks complete (only the latest is taken). D02-09: the tick makes no
+    // release; listeners hear the tick after the completions.
     public void Tick()
     {
         if (Paused) return;
         foreach (var (release, item) in jobs.Tick())
             if (Checks != null && results.TryGetValue(item, out TwistCheck? check)) Checks.Complete(release, check);
-        foreach (var (_, item) in seat.Where(s => s.Tick == jobs.Now).ToArray())
-        {
-            if (Checks == null) break;
-            jobs.Request(Checks.Release(item), item);
-        }
-        seat.RemoveAll(s => s.Tick <= jobs.Now);
+        Safe.Raise(Ticked, jobs.Now);
     }
 
     public IReadOnlyList<ReadoutSlot> Totals => totals;
