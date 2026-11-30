@@ -39,6 +39,15 @@ def events(intervals_ms: list[float], panes: int = 2, evals: int | None = 1000, 
     return rows
 
 
+GIB_029 = round(0.29 * gate_row.GIB)  # the sitting's peak, 0.29 GiB
+
+
+def in_window_vram(rows: list[dict]) -> list[dict]:
+    """One gate-vram.jsonl sample (gate_d02.GpuMemory's shape) a second before the last presentation."""
+    end = max(row["display_qpc"] for row in rows if row["t"] == "presented")
+    return [{"qpc": end - FREQ, "dedicated_bytes": GIB_029, "luid": "0x00000000_0x0000E00E"}]
+
+
 class GateRowTest(unittest.TestCase):
     def test_percentile_nearest_rank(self):
         values = list(range(1, 101))
@@ -48,14 +57,59 @@ class GateRowTest(unittest.TestCase):
         self.assertEqual(gate_row.percentile([1, 2, 3, 40], 99), 40)
 
     def test_steady_run_passes(self):
-        result = gate_row.measure(events([1000 / 60] * 60 * 30), seconds=20, warmup=5)
+        rows = events([1000 / 60] * 60 * 30)
+        result = gate_row.measure(rows, seconds=20, warmup=5, vram=in_window_vram(rows))
         self.assertAlmostEqual(result["fps_avg"], 60.0, places=1)
         self.assertAlmostEqual(result["p99_ms"], 1000 / 60, places=2)
         self.assertEqual((result["panes"], result["view_vertex_evals"]), (2, 1000))
         self.assertTrue(result["pass"])
-        self.assertIsNone(result["vram_gb"])
-        self.assertIn("VRAM not measured", result["pass_basis"])
+        self.assertAlmostEqual(result["vram_gb"], 0.29)
         self.assertRegex(gate_row.line("G9", result), LINE)
+
+    def test_a_row_without_an_in_window_vram_reading_never_passes(self):
+        # D02-15: a steady 60 fps stream with no VRAM sample, or samples only outside the window, keeps its partial
+        # numbers for diagnosis but is incomplete: never a pass, and gate_row.py exits 3.
+        rows = events([1000 / 60] * 60 * 30)
+        end = max(row["display_qpc"] for row in rows if row["t"] == "presented")
+        for name, samples in (("no counter", None), ("outside the window", [{"qpc": end - FREQ * 25, "dedicated_bytes": GIB_029}])):
+            with self.subTest(samples=name):
+                result = gate_row.measure(rows, seconds=20, warmup=5, vram=samples)
+                self.assertAlmostEqual(result["fps_avg"], 60.0, places=1)
+                self.assertIsNone(result["vram_gb"])
+                self.assertFalse(result["complete"])
+                self.assertFalse(result["pass"])
+                self.assertIn("incomplete", result["pass_basis"])
+                self.assertIn("vram_gb=not_measured", gate_row.line("G9", result))
+        with workspace_fixture("d02-gate-test-") as folder:
+            path = folder / "events.jsonl"
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+            said: list[str] = []
+            self.assertEqual(gate_row.main(["--events", str(path), "--row", "G2", "--seconds", "20", "--warmup", "5"],
+                                           out=said.append), 3)
+            self.assertIn("pass=false", said[0])
+
+    def test_a_stall_across_the_window_start_counts(self):
+        # D02-14 (Astra's counterexample): at 60 Hz, presentations at ticks 0, 600 and every tick from 4141 to 4201 span
+        # warm-up plus 60 s, but only 61 presentations fall in the 60 s window, after a 3541-tick stall that crosses its
+        # start. The window's rate is its presentations over its 60 s, and the crossing interval is one of its intervals.
+        tick = 1000 / 60
+        rows = events([600 * tick, 3541 * tick] + [tick] * 60)
+        result = gate_row.measure(rows, seconds=60, warmup=10, vram=in_window_vram(rows))
+        self.assertEqual(result["window_frames"], 61)
+        self.assertAlmostEqual(result["fps_avg"], 61 / 60, places=3)
+        self.assertAlmostEqual(result["max_interval_ms"], 3541 * tick, places=1)
+        self.assertGreater(result["p99_ms"], gate_row.P99_MAX_MS)
+        self.assertFalse(result["pass"])
+        # A shorter stall across the start of an otherwise regular stream: the rate counts the window's presentations,
+        # not the span of the surviving ones, and the stall stays in the interval distribution.
+        for stall_s in (0.5, 2.0, 7.5):
+            with self.subTest(stall_s=stall_s):
+                before, after = round(10.5 * 60), round(60 * (60 - stall_s / 2))
+                rows = events([tick] * before + [stall_s * 1000] + [tick] * after)
+                result = gate_row.measure(rows, seconds=60, warmup=10, vram=in_window_vram(rows))
+                self.assertEqual(result["window_frames"], after + 1)
+                self.assertAlmostEqual(result["fps_avg"], (after + 1) / 60, places=3)
+                self.assertAlmostEqual(result["max_interval_ms"], stall_s * 1000, places=1)
 
     def test_surface_resizes_in_the_window_are_counted(self):
         # SF5 (27 Nov 2026): the shell's `surface` rows, one per resize of the core's surface; only the window's count.
@@ -71,10 +125,10 @@ class GateRowTest(unittest.TestCase):
     def test_warmup_is_dropped(self):
         # Ten slow seconds at 10 fps, then 30 fast seconds: the last 20 s see only the fast frames.
         rows = events([100.0] * 100 + [1000 / 60] * 60 * 30)
-        result = gate_row.measure(rows, seconds=20, warmup=10)
+        result = gate_row.measure(rows, seconds=20, warmup=10, vram=in_window_vram(rows))
         self.assertLess(result["p99_ms"], 17.0)
         self.assertTrue(result["pass"])
-        whole = gate_row.measure(rows, seconds=39, warmup=0)
+        whole = gate_row.measure(rows, seconds=39, warmup=0, vram=in_window_vram(rows))
         self.assertFalse(whole["pass"])
 
     def test_slow_tail_fails_on_p99(self):
@@ -119,10 +173,14 @@ class GateRowTest(unittest.TestCase):
     def test_main_prints_one_line_or_refuses(self):
         with workspace_fixture("d02-gate-test-") as folder:
             path = folder / "events.jsonl"
-            path.write_text("".join(json.dumps(r) + "\n" for r in events([1000 / 60] * 1500)), encoding="utf-8")
+            rows = events([1000 / 60] * 1500)
+            path.write_text("".join(json.dumps(r) + "\n" for r in rows), encoding="utf-8")
+            (folder / "gate-vram.jsonl").write_text("".join(json.dumps(s) + "\n" for s in in_window_vram(rows)),
+                                                    encoding="utf-8")
             said: list[str] = []
             code = gate_row.main(["--events", str(path), "--row", "G2", "--seconds", "20", "--warmup", "2",
-                                  "--json", str(folder / "row.json")], out=said.append)
+                                  "--vram", str(folder / "gate-vram.jsonl"), "--json", str(folder / "row.json")],
+                                 out=said.append)
             self.assertEqual((code, len(said)), (0, 1))
             self.assertRegex(said[0], LINE)
             self.assertEqual(json.loads((folder / "row.json").read_text(encoding="utf-8"))["line"], said[0])
@@ -204,6 +262,15 @@ class GateScriptTest(unittest.TestCase):
                 named = next(i for i, s in enumerate(steps) if str(s.get("text", "")).startswith("> jumble.cap.name "))
                 block = next(i for i, s in enumerate(steps) if "repeat" in s)
                 self.assertTrue(named < sets[0] < block, row)
+
+    def test_the_official_runner_calls_a_row_without_vram_invalid(self):
+        # D02-15: gate_d02's validity refuses a measurement with no VRAM sample in the window (exit 3, the row reruns).
+        rows = events([1000 / 60] * 60 * 30)
+        complete = gate_row.measure(rows, seconds=20, warmup=5, vram=in_window_vram(rows))
+        incomplete = gate_row.measure(rows, seconds=20, warmup=5, vram=None)
+        self.assertEqual(self.gate_d02.window_checks("G2", Path("unused"), complete), [])
+        self.assertEqual(len(self.gate_d02.window_checks("G2", Path("unused"), incomplete)), 1)
+        self.assertIn("VRAM", self.gate_d02.window_checks("G2", Path("unused"), incomplete)[0])
 
     def test_dedicated_peak_takes_the_busiest_adapter(self):
         items = [("pid_7_luid_0x00000000_0x0000AAAA_phys_0", 100), ("pid_7_luid_0x00000000_0x0000BBBB_phys_0", 900),

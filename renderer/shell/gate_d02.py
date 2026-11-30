@@ -191,6 +191,8 @@ def window_checks(row: str, events: Path, result: dict) -> list[str]:
     want = ROWS[row]["panes"]
     if result["panes"] != want or set(result["pane_counts"]) != {str(want)}:
         problems.append(f"row {row} draws {want} pane(s); the window's frames drew {result['pane_counts']}")
+    if not result.get("complete"):
+        problems.append("no VRAM sample in the window: the measurement is incomplete, never a pass (D02-15)")
     if ROWS[row]["sweeps"]:
         rows = gate_row.read_rows(events)
         freq = gate_row.frequency(rows)
