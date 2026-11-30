@@ -1936,7 +1936,15 @@ Each checkpoint is one read of the named diff range against the questions below,
       readable and its Commit is disabled.
     - D02-CU-07 and D02-CU-08: the owner chose to carry both to K2 with the CR-17 refusal (30 November 2026, "推到
       K2（推荐）"). They are listed under K2's greybox wiring above.
-    - A line on D02-05: whether any J0 run's agents could read the product folder, and if so J0's rerun.
+    - D02-05 and J0 (checked 30 November 2026): J0 is not void. Its one researcher pass (27 November 2026,
+      `work/adr-d02/track-j/researcher-pass-20261127/`) made 29 tool calls, and every one read only the packet, the
+      rule files its brief allowed, or its own diff of the packet; none opened the product folder, the samples, the
+      code or any `defects.json`. J0's driver runs read the build through the product, which reads no defect list.
+      Rescored with the fixed scorer (D02-20, D02-21) and the integrator's check of the one answer in the
+      researcher's own words (run-04, which names fable-08's rule): planted 20, caught by the driver 17, by the
+      researcher 8, by either 18 (90%), replay 9/9, driver half pass, no false alarm. The plan's J0 bar (at least 80%
+      caught, seed 7001 replayed) is met. The record still reads INCOMPLETE because section 7's reach half (one key
+      script over at most 30 display names) has no driver function in this build: open for the top integrator.
     - D02-16, G3's glyphs: the owner took the recommended route (30 November 2026, "G3字形测试按推荐来"). G3 stays
       count-only in D02. The glyphs, their gate row and their acceptance go to K2's art round, as listed above.
   - R5 was signed by the owner as drafted (30 November 2026). The top integrator admits D02's rerun rows on its record

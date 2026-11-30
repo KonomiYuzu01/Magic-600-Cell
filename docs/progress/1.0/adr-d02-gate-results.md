@@ -198,8 +198,12 @@ above stay as they are; this sitting's records go into a new table.
     resolution, without frame generation and overclock declared off, with a memory clock above the stock 8001 MHz in
     its clock log, after a GPU driver event, when not cold, or when its window is not the row's workload (panes, twists
     committed in the window, camera turns).
+  - G1, G9, G8 and RPI79 also apply `gate_d02.py`'s tint checks: the contact tint held in the dumps and drawn at
+    every head the sweeps adopt in the window (R5 row 4). G8 and RPI79 also check that the held deutan matrix reached
+    the core.
   - A row is met only with three valid runs of one build that pass, alone and pooled. A short trace or another state
-    reads `insufficient`, never met.
+    reads `insufficient`, never met. A row is judged on its own runs: a folder or run id given twice, a fourth folder
+    or an invalid run makes it invalid, and no run is left out.
 
 ### Before the sitting
 
