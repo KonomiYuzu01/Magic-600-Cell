@@ -1,5 +1,5 @@
 {
-  "description": "Gemini API tasks, models, prices and spend limits for tools/agents/gemini_call.py. Owner, 30 November 2026: only gemini-4-carbon and gemini-4-neon are called, every request sets thinking level HIGH, and each task names its pool and model. Prices are the Paid Tier, Standard table, USD per 1M tokens; output prices include thinking tokens. A price list holds one entry per period; an entry applies from its 'from' day to its 'until' day, both inclusive (UTC), and a missing bound is open. The saved pages do not say that maxOutputTokens bounds thinking tokens, so the pre-call worst case adds the model's thinking_allowance_tokens at the output price; the ledger holds the actual cost.",
+  "description": "Gemini API tasks, models, prices and spend limits for tools/agents/gemini_call.py. Owner, 30 November 2026: only gemini-4-carbon and gemini-4-neon are called, every request sets thinking level HIGH, and each task names its pool and model: routine critical-path reads (code-read) run on gemini-4-neon, and gemini-4-carbon is kept for large content (deep-read: a line's finished candidate, a freeze, a core interface), debug and solver-assist. Prices are the Paid Tier, Standard table, USD per 1M tokens; output prices include thinking tokens. A price list holds one entry per period; an entry applies from its 'from' day to its 'until' day, both inclusive (UTC), and a missing bound is open. Input that hit the implicit cache (cachedContentTokenCount) bills at cached_input_fraction of the input price. The saved pages do not say that maxOutputTokens bounds thinking tokens, so the pre-call worst case adds the model's thinking_allowance_tokens at the output price and prices all input, the output that each later long-decode request resends included, at the full input price; the ledger holds the actual cost.",
   "source": {
     "read_on": "2026-11-30",
     "models_page": "https://ai.google.dev/gemini-api/docs/models (301 to https://aistudio.google.com/docs/models)",
@@ -9,12 +9,14 @@
       "https://aistudio.google.com/api-reference/generate-content/generate-content",
       "https://aistudio.google.com/api-reference/tokens/count-tokens"
     ],
-    "notes": "Neither model's Standard table shows a long-context tier. Context caching is implicit only for the Gemini 4 models; cached tokens are priced here at the full input price, an upper bound. thinkingLevel takes MINIMAL, LOW, MEDIUM, HIGH or XHIGH."
+    "long_decode_page": "https://ai.google.dev/gemini-api/docs/generate-content/long-decode (301 to https://aistudio.google.com/docs/long-decode?generate-content=true)",
+    "notes": "Neither model's Standard table shows a long-context tier. Context caching is implicit only for the Gemini 4 models; input that hits the cache, a long decode's repeated hop input included, costs 5% of the standard input price (long_decode_page), which cached_input_fraction holds. thinkingLevel takes MINIMAL, LOW, MEDIUM, HIGH or XHIGH."
   },
   "endpoint": "https://generativelanguage.googleapis.com/v1beta/models/{model}:{method}",
   "key_header": "x-goog-api-key",
   "key_env": "GEMINI_API_KEY",
   "usd_per_gbp": {"usd": 94, "gbp": 71, "note": "owner's figures: GBP = USD / (94/71)"},
+  "cached_input_fraction": 0.05,
   "pools_gbp": {"review": 25, "solver": 35, "stage4": 11},
   "models": {
     "gemini-4-carbon": {"thinking_level": "HIGH", "thinking_allowance_tokens": 32768, "prices": [
@@ -26,7 +28,8 @@
     ]}
   },
   "tasks": {
-    "code-read": {"pool": "review", "model": "gemini-4-carbon"},
+    "code-read": {"pool": "review", "model": "gemini-4-neon"},
+    "deep-read": {"pool": "review", "model": "gemini-4-carbon"},
     "debug": {"pool": "review", "model": "gemini-4-carbon"},
     "ui-check": {"pool": "review", "model": "gemini-4-neon"},
     "text-check": {"pool": "review", "model": "gemini-4-neon"},

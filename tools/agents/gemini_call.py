@@ -3,9 +3,13 @@
   python tools/agents/gemini_call.py --task code-read --prompt-file <path> [--file <path> ...]
       [--allow-ignored <path> ...] [--out <file>] [--max-output-tokens N] [--hard-cap-gbp X] [--dry-run]
 
-tools/agents/gemini_models.json maps each task to its pool and model (owner, 30 November 2026) and holds each model's
-thinking level, which every request sets explicitly, its dated USD prices (a call is priced on its UTC day), the
-exchange rate and the GBP pools. The key is read from GEMINI_API_KEY only when a request is made and travels only in
+tools/agents/gemini_models.json maps each task to its pool and model (owner, 30 November 2026). The review pool runs
+code-read (routine critical-path reads), ui-check and text-check on gemini-4-neon, and deep-read (large content: a
+line's finished candidate, a freeze, a core interface) and debug on gemini-4-carbon; the solver pool runs
+solver-assist on gemini-4-carbon and stage3-batch on gemini-4-neon; the stage4 pool runs stage4-copy on gemini-4-neon.
+The file also holds each model's thinking level (HIGH for both), which every request sets explicitly, its dated USD
+prices (a call is priced on its UTC day), the share of the input price that cached input bills at, the exchange rate
+and the GBP pools. The key is read from GEMINI_API_KEY only when a request is made and travels only in
 the x-goog-api-key header: never in a URL, the ledger or any output, and error text is scrubbed of it.
 
 Files, the prompt file included, are paths relative to the checkout root and inside it. Always refused: anything
@@ -14,19 +18,24 @@ under work/loop-memory/ or .git, and any path with a part matching *.db, *.sqlit
 Images (png, jpeg, webp, heic, heif, gif, avif) go as base64 inline data; any other file must be UTF-8 text.
 
 Spend: countTokens counts the input first, and the call is refused when its worst case exceeds the pool's cap minus
-its ledger total and its open reservations, or the hard cap. That pre-call check is an estimate: the input, plus
---max-output-tokens and the model's thinking allowance at the output price, a margin: maxOutputTokens bounds
-thinking and answer together (on 30 November 2026 a code read's High thinking took 32,765 of 32,768 tokens and
-left a 3-token answer), so the default leaves room for an answer, and an answer cut off at the limit ends with exit
-code 11. A request that stops at the model's per-request cap (32,768 tokens for gemini-4-carbon without streaming)
-ends with finishReason CONTINUATION and a continuationToken; the call then resends the same request with that
-token (the API's long decode, https://ai.google.dev/gemini-api/docs/generate-content/long-decode) until the
-answer ends, at most ceil(maxOutputTokens / 32768) requests, each billed with its prompt again and counted that
-many times in the worst case. The ledger, work/loop-memory/ledgers/gemini-spend.jsonl in the main checkout
-(shared by every worktree, so the pools hold across sessions), holds the actual cost from the reported usage
-(thinking tokens bill as output) and the file paths, never their contents; a request that may have been billed
-without a readable usage block is recorded at its worst case. A dry run makes every local check, prints the files
-and a worst case at one input token per request byte, and sends nothing.
+its ledger total and its open reservations, or the hard cap. That pre-call check is an estimate: all input at the
+full input price, plus --max-output-tokens and the model's thinking allowance at the output price, a margin:
+maxOutputTokens bounds thinking and answer together (on 30 November 2026 a code read's High thinking took 32,765 of
+32,768 tokens and left a 3-token answer), so the default leaves room for an answer, and an answer cut off at the
+limit ends with exit code 11. A request that stops at the model's per-request cap (32,768 tokens for gemini-4-carbon
+without streaming) ends with finishReason CONTINUATION and a continuationToken; the call then resends the same
+request with that token (the API's long decode, https://ai.google.dev/gemini-api/docs/generate-content/long-decode)
+until the answer ends, at most ceil(maxOutputTokens / 32768) requests. Each later request resends the prompt and
+the output so far and is billed for them again, so the worst case counts the prompt once per possible request plus
+32768 tokens per earlier request. The ledger, work/loop-memory/ledgers/gemini-spend.jsonl in the main checkout
+(shared by every worktree, so the pools hold across sessions), holds each request's actual cost from its reported
+usage and the file paths, never their contents. Thinking tokens bill as output. Input that hit the implicit cache
+(cachedContentTokenCount, as a long decode's repeated hop input does) bills at cached_input_fraction of the input
+price (5%: the long-decode page says cached input costs 5% of the standard input price), and the rest of the input
+(promptTokenCount less the cached count, never below zero, plus toolUsePromptTokenCount) at the full input price. A
+request that may have been billed without a readable usage block is recorded at the call's worst case less what its
+earlier requests cost, never below zero. A dry run makes every local check, prints the files and a worst case at one
+input token per request byte, and sends nothing.
 
 Concurrent calls (other worktrees, sessions or loop threads) reserve their budget before they generate (AGENTS.md:
 reserve budget before concurrent paid calls). Under an exclusive OS lock on gemini-spend.lock next to the ledger
@@ -38,8 +47,11 @@ request's cost is not in the ledger (interrupted, or the ledger could not be wri
 so the pool keeps counting its worst case until a release line is added by hand. A lock still held after LOCK_WAIT
 seconds (two minutes) refuses the call with exit code 10 before anything is generated.
 
---out is checked before anything is sent: an existing directory, or a path whose folder cannot be created, is
-refused with exit code 2. Without --out the answer goes to stdout as UTF-8 bytes, whatever the console code page.
+--out is checked before anything is sent. A call creates its folder and opens the file for append, which creates it
+empty when it is missing, and closes it again; an existing directory, a folder that cannot be created or a file that
+cannot be opened for append is refused with exit code 2. A dry run creates no file or folder and only checks that no
+file stands where a folder has to be. Without --out the answer goes to stdout as UTF-8 bytes, whatever the console
+code page.
 
 Loop code calls call(task, prompt=..., files=[...], hard_cap_gbp=<its cap minus its spend so far>); each result
 carries its "gbp", and a refusal or failure raises GeminiError, whose .code is the CLI exit code.
@@ -154,6 +166,28 @@ def cost(cfg: dict, price: dict, input_tokens: int, output_tokens: int) -> tuple
     """USD and GBP for input and output tokens at a day's prices."""
     usd = (input_tokens * price["input"] + output_tokens * price["output"]) / 1_000_000
     return usd, usd * cfg["usd_per_gbp"]["gbp"] / cfg["usd_per_gbp"]["usd"]
+
+
+def cached_fraction(cfg: dict) -> float:
+    """The share of the input price that input from the implicit cache bills at: cached_input_fraction, 0.05 after the
+    long-decode page. Anything but a number from 0 to 1 refuses the call before anything is sent."""
+    fraction = cfg.get("cached_input_fraction")
+    if type(fraction) not in (int, float) or not 0 <= fraction <= 1:  # written so that a NaN refuses too
+        raise GeminiError(EXIT_CONFIG, f"cached_input_fraction in {CONFIG.name} is not a number from 0 to 1")
+    return fraction
+
+
+def hop_cost(cfg: dict, price: dict, tokens: dict, fraction: float) -> tuple[float, float]:
+    """USD and GBP for one request's reported usage. The input that hit the implicit cache (cachedContentTokenCount,
+    a part of promptTokenCount) bills at `fraction` of the input price and the rest of the input at the full price; a
+    cached count above the prompt count leaves no uncached prompt tokens, never a negative number of them. Thinking
+    tokens bill as output, whether their own count or only the total reports them."""
+    prompt, cached = tokens["promptTokenCount"], tokens["cachedContentTokenCount"]
+    tool = tokens["toolUsePromptTokenCount"]
+    billed_in = max(0, prompt - cached) + tool + cached * fraction
+    billed_out = max(tokens["candidatesTokenCount"] + tokens["thoughtsTokenCount"],
+                     tokens["totalTokenCount"] - prompt - tool)
+    return cost(cfg, price, billed_in, billed_out)
 
 
 def relative(given: str) -> str | None:
@@ -358,6 +392,13 @@ def hops_for(max_output_tokens: int) -> int:
     return max(1, -(-max_output_tokens // HOP_TOKENS))
 
 
+def hop_input_bound(prompt_tokens: int, max_output_tokens: int) -> int:
+    """Input tokens over every possible hop: each later hop resends the prompt and the output so far (at most
+    HOP_TOKENS per earlier hop), as the long-decode page says and the ledger shows."""
+    hops = hops_for(max_output_tokens)
+    return prompt_tokens * hops + HOP_TOKENS * hops * (hops - 1) // 2
+
+
 def answer_text(response: dict) -> tuple[str, str | None]:
     """The answer without thought parts, and why generation stopped."""
     first = (response.get("candidates") or [{}])[0]
@@ -374,6 +415,7 @@ def call(task: str, prompt: str | None = None, files=(), *, prompt_file: str | N
     pool, model, entry = route(cfg, task)
     started = now()
     price = prices(cfg, model, started.date())
+    fraction = cached_fraction(cfg)
     if (prompt is None) == (prompt_file is None):
         raise GeminiError(EXIT_USAGE, "give the prompt either as text or as a prompt file")
     if type(max_output_tokens) is not int or max_output_tokens < 1:
@@ -397,7 +439,7 @@ def call(task: str, prompt: str | None = None, files=(), *, prompt_file: str | N
         left = cfg["pools_gbp"][pool] - pool_spent(pool)
     summary = {"task": task, "model": model, "pool": pool, "thinking_level": level, "files": sent}
     if dry_run:  # no count without sending: one token per byte of the request bounds the input
-        input_bound = len(json.dumps(contents)) * hops_for(max_output_tokens)
+        input_bound = hop_input_bound(len(json.dumps(contents)), max_output_tokens)
         worst_usd, worst_gbp = cost(cfg, price, input_bound, output_bound)
         return {**summary, "dry_run": True, "input_bound_tokens": input_bound, "output_bound_tokens": output_bound,
                 "worst_case_usd": worst_usd, "worst_case_gbp": worst_gbp, "pool_left_gbp": left}
@@ -405,9 +447,10 @@ def call(task: str, prompt: str | None = None, files=(), *, prompt_file: str | N
     counted = post(model, "countTokens", {"contents": contents}).get("totalTokens")
     if type(counted) is not int:
         raise GeminiError(EXIT_API, "countTokens gave no totalTokens; nothing was generated")
-    worst_usd, worst_gbp = cost(cfg, price, counted * hops_for(max_output_tokens), output_bound)
+    worst_usd, worst_gbp = cost(cfg, price, hop_input_bound(counted, max_output_tokens), output_bound)
     record = {"time": started.isoformat(timespec="seconds"), **summary, "price_day": started.date().isoformat(),
-              "usd_per_1m": {"input": price["input"], "output": price["output"]}, "counted_input_tokens": counted,
+              "usd_per_1m": {"input": price["input"], "cached_input": price["input"] * fraction,
+                             "output": price["output"]}, "counted_input_tokens": counted,
               "max_output_tokens": max_output_tokens, "thinking_allowance_tokens": entry["thinking_allowance_tokens"],
               "worst_case_gbp": worst_gbp}
     # The pool is checked again with every open reservation taken off, and this call's worst case reserved, before
@@ -423,30 +466,29 @@ def call(task: str, prompt: str | None = None, files=(), *, prompt_file: str | N
     unrecorded = False  # a generateContent request is out and the ledger does not hold its cost yet
     try:
         for hop in range(1, hops_for(max_output_tokens) + 1):
+            # A request whose cost is not known records the worst case less what the earlier hops cost; never below
+            # zero, as they may have cost more than the worst case, and with no service tier.
+            rest_usd, rest_gbp = max(0.0, worst_usd - paid_usd), max(0.0, worst_gbp - paid_gbp)
             unrecorded = True
             try:
                 response = post(model, "generateContent", body)
             except GeminiError as exc:
                 if exc.cost_unknown:
                     write_ledger({**record, "hop": hop, "outcome": "no readable answer; worst case recorded",
-                                  "tokens": None, "service_tier": None, "usd": worst_usd - paid_usd,
-                                  "gbp": worst_gbp - paid_gbp})
+                                  "tokens": None, "service_tier": None, "usd": rest_usd, "gbp": rest_gbp})
                 unrecorded = False  # recorded at its worst case, or an error answer, which is not billed
                 raise
             usage = response.get("usageMetadata")
             try:
                 tokens = {field: int(usage.get(field) or 0) for field in USAGE_FIELDS}
-                billed_in = tokens["promptTokenCount"] + tokens["toolUsePromptTokenCount"]
-                billed_out = max(tokens["candidatesTokenCount"] + tokens["thoughtsTokenCount"],
-                                 tokens["totalTokenCount"] - billed_in)
-                (hop_usd, hop_gbp), outcome = cost(cfg, price, billed_in, billed_out), "ok"
-                tier = usage.get("serviceTier")
+                (hop_usd, hop_gbp), outcome = hop_cost(cfg, price, tokens, fraction), "ok"
+                hop_tier = tier = usage.get("serviceTier")
                 for field in USAGE_FIELDS:  # an earlier hop without usage ended the loop, so totals is a dict here
                     totals[field] += tokens[field]
             except (AttributeError, TypeError, ValueError):  # no usable usage block
-                tokens, hop_usd, hop_gbp, totals = None, worst_usd - paid_usd, worst_gbp - paid_gbp, None
+                tokens, hop_tier, hop_usd, hop_gbp, totals = None, None, rest_usd, rest_gbp, None
                 outcome = "usage missing; worst case recorded"
-            write_ledger({**record, "hop": hop, "outcome": outcome, "tokens": tokens, "service_tier": tier,
+            write_ledger({**record, "hop": hop, "outcome": outcome, "tokens": tokens, "service_tier": hop_tier,
                           "usd": hop_usd, "gbp": hop_gbp})
             unrecorded = False
             paid_usd, paid_gbp = paid_usd + hop_usd, paid_gbp + hop_gbp
@@ -470,19 +512,55 @@ def call(task: str, prompt: str | None = None, files=(), *, prompt_file: str | N
 
 def out_problem(out: Path, create: bool) -> str | None:
     """Why the answer could not be written to --out, found before anything is sent; None when it can. A call creates
-    the folder now; a dry run creates nothing and only checks that no file stands where a folder has to be."""
-    if out.is_dir():
-        return "is a directory"
-    if create:
-        try:
-            out.parent.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            return f"its folder cannot be created ({exc.strerror or type(exc).__name__})"
-        return None
-    folder = out.parent
-    while not folder.exists() and folder != folder.parent:
-        folder = folder.parent
-    return None if folder.is_dir() else "its folder cannot be created (a file stands in its path)"
+    the folder and opens the file for append (which creates it empty when it is missing, and keeps what an existing
+    one holds) and closes it again; a dry run creates nothing and only checks that no file stands where a folder has
+    to be, not permissions (from Python 3.14 a folder it may not search reads as missing). A path that cannot even be
+    checked (no permission on a folder, a name too long) is a problem too."""
+    try:
+        if out.is_dir():
+            return "is a directory"
+        if not create:
+            folder = out.parent
+            while not folder.exists() and folder != folder.parent:
+                folder = folder.parent
+            return None if folder.is_dir() else "its folder cannot be created (a file stands in its path)"
+    except OSError as exc:
+        return f"it cannot be checked ({exc.strerror or type(exc).__name__})"
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return f"its folder cannot be created ({exc.strerror or type(exc).__name__})"
+    try:
+        with out.open("ab"):
+            pass
+    except OSError as exc:
+        return f"it cannot be opened for append ({exc.strerror or type(exc).__name__})"
+    return None
+
+
+def names_input(out: Path, inputs: list[str]) -> bool:
+    """Whether --out names one of the files to send (given relative to the checkout root), which the answer would
+    overwrite, or which the check above would create empty and then send: the same path, or, once both exist, the
+    same file under another name (a link, or other letter case on a disk that ignores case). Each input is checked on
+    its own, so one that cannot be resolved does not hide a later match."""
+    for given in inputs:
+        with contextlib.suppress(OSError, ValueError):
+            path = ROOT / given
+            if os.path.normcase(str(out.resolve())) == os.path.normcase(str(path.resolve())):
+                return True
+            if out.exists() and path.exists() and os.path.samefile(out, path):
+                return True
+    return False
+
+
+def discard_if_empty(path: Path | None) -> None:
+    """Remove the --out file this call created when the call ends with no answer, so no empty answer is left. Only a
+    path that did not exist at all before the call is passed here, so a link that was there is never removed."""
+    if path is None:
+        return
+    with contextlib.suppress(OSError):
+        if path.is_file() and path.stat().st_size == 0:
+            path.unlink()
 
 
 def write_stdout(text: str) -> None:
@@ -508,16 +586,25 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--hard-cap-gbp", type=float, help="refuse when this call's worst case exceeds it")
     parser.add_argument("--dry-run", action="store_true", help="make the local checks and estimate; send nothing")
     args = parser.parse_args(argv)
+    created = None  # the --out file this call creates, removed again if the call ends with no answer
     if args.out is not None:
+        # lexists: a link whose target is missing still counts as there, so it is never removed.
+        fresh = not args.dry_run and not os.path.lexists(args.out)
         problem = out_problem(args.out, create=not args.dry_run)
+        if problem is None and names_input(args.out, [args.prompt_file, *args.file]):
+            problem = "it names a file to send"
         if problem:
+            if fresh:
+                discard_if_empty(args.out)
             print(f"gemini_call: --out {args.out}: {problem}; nothing was sent", file=sys.stderr)
             return EXIT_USAGE
+        created = args.out if fresh else None
     try:
         result = call(args.task, files=args.file, prompt_file=args.prompt_file, dry_run=args.dry_run,
                       max_output_tokens=args.max_output_tokens, hard_cap_gbp=args.hard_cap_gbp,
                       allow_ignored=args.allow_ignored)
     except GeminiError as exc:
+        discard_if_empty(created)
         print(f"gemini_call: {exc}", file=sys.stderr)
         return exc.code
     head = f"task {result['task']}: {result['model']} at thinking level {result['thinking_level']}, pool {result['pool']}"
