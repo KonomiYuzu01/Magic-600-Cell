@@ -9,7 +9,7 @@ use c600_check::{
 };
 use c600_digest::sha256_hex;
 use c600_ir::build::*;
-use c600_ir::{Expr, Program, ReceiptField, Ty};
+use c600_ir::{ChildCaps, Expr, Lit, Program, ReceiptField, Ty};
 use support::tool;
 
 const TABLE_DIGEST: &str = "81f51f5d602ae791466f7724f53a4b10e08d2b80182c176abe23f7c32a14ca06";
@@ -118,17 +118,26 @@ fn b1_loader_refuses_malformed_tables() {
         (r#""policy_table": 1,"#, r#""policy_table": 1, "extra": [],"#, "table.extra"),
         (r#""flow_rule": "on","#, "", "table.flow_rule"),
         (r#""policy_table": 1,"#, r#""policy_table": 1, "policy_\u0074able": 1,"#, "table.policy_table"),
+        (
+            r#""form": "capability_separation","#,
+            r#""form": "capability_separation", "form": "capability_separation","#,
+            "table.form: duplicate key",
+        ),
         (r#""policy_table": 1"#, r#""policy_table": -1"#, "table.policy_table"),
         (r#""policy_table": 1"#, r#""policy_table": 1.0"#, "table.policy_table"),
         (r#""policy_table": 1"#, r#""policy_table": 1e0"#, "table.policy_table"),
         (r#""policy_table": 1"#, r#""policy_table": 01"#, "table.policy_table"),
+        (r#""policy_table": 1"#, r#""policy_table": 18446744073709551616"#, "number too large"),
         (r#""form": "capability_separation""#, r#""form": "flow_labels""#, "table.form"),
+        (r#""form": "capability_separation""#, r#""form": "\udc00""#, "invalid Unicode code point"),
         (r#""flow_rule": "on""#, r#""flow_rule": "off""#, "table.flow_rule"),
         (r#""stop_rule": "capability_separation""#, r#""stop_rule": "other""#, "table.stop_rule"),
         (r#""own""#, r#""imported""#, "table.admitted"),
         (r#""forked_built_in""#, r#""own""#, "table.admitted"),
         (r#""repair_pair""#, r#""unknown_id""#, "table.declassifiers"),
         (r#""preview": "refused""#, r#""preview": "admitted_class""#, "table.capabilities[3].preview"),
+        (r#""display": "nothing_after_state_read""#, r#""display": "unchecked""#, "table.capabilities[3].display"),
+        (r#""display": "unchecked""#, r#""display": "nothing_after_state_read""#, "table.capabilities[1].display"),
         ("    \"own\",\n", "", "table.capabilities[1].preview"),
         (r#""class": "unknown""#, r#""class": "imported""#, "table.capabilities[4].class"),
         ("\n}\n", "\n}{}\n", "trailing data"),
@@ -146,6 +155,19 @@ fn b1_loader_refuses_malformed_tables() {
         let error = PolicyTable::load(bytes, BASE_TIER_V1).unwrap_err();
         assert!(error.0.starts_with("table: "), "{error}");
     }
+    let nested = format!("{}0{}\n", "[".repeat(33), "]".repeat(33));
+    let error = PolicyTable::load(nested.as_bytes(), BASE_TIER_V1).unwrap_err();
+    assert!(error.0.contains("JSON is nested too deeply"), "{error}");
+}
+
+#[test]
+fn b1_loader_requires_exactly_one_lf_after_the_json_value() {
+    for input in ["{}\n \n", "{} \n", "{}\t\n", "{}\n\n"] {
+        let error = PolicyTable::load(input.as_bytes(), BASE_TIER_V1).unwrap_err();
+        assert!(error.0.contains("expected one final LF"), "{input:?}: {error}");
+    }
+    let with_tab = table_text().replacen("{\n", "{\t\n", 1);
+    assert!(PolicyTable::load(with_tab.as_bytes(), BASE_TIER_V1).is_ok());
 }
 
 #[test]
@@ -163,6 +185,8 @@ fn b1_loader_refuses_malformed_base_tier_entries() {
         (base.replacen(&format!("\"clauses\": [{clauses}]"), "\"clauses\": []", 1), "clauses", "at least one"),
         (base.replacen(r#""facts": "state-dependent""#, r#""facts": "unknown""#, 1), "facts", "unknown facts"),
         (base.replacen(first, &format!("{first}\n    }},\n{first}"), 1), "entry", "duplicate"),
+        (base.replacen(r#""row": "effect""#, r#""row": "positions""#, 1), ".row", r#"duplicate Row("positions")"#),
+        (base.replacen(r#""policy_table": 1"#, r#""policy_table": 2"#, 1), "policy_table", "differs"),
         (base.replacen(r#""kind": "function""#, r#""kind": "other""#, 1), "kind", "expected function or row"),
         (base.replacen(r#""kind": "function""#, r#""kind": "function", "extra": 1"#, 1), "extra", "unknown key"),
         (base.replacen(source, r#""source": "rust/../completion.6cs:4","#, 1), "source", "relative"),
@@ -318,6 +342,7 @@ fn b1_an_out_entry_is_refused_by_the_base_tier() {
     for (body, function) in [
         (call_in("linalg", "solve_f2", vec![]), "linalg.solve_f2"),
         (discarded_solve_ref(), "linalg.solve_f2"),
+        (call_value(Expr::FnRef { module: Some("linalg".into()), name: "solve_f2".into() }, vec![]), "linalg.solve_f2"),
         (call_in("linalg", "additional", vec![]), "linalg.additional"),
     ] {
         let program = linalg_tool(body);
@@ -348,6 +373,85 @@ fn b1_a_row_outside_the_base_tier_is_refused() {
     assert_eq!(run.codes(), [NOT_GRANTED], "{run:#?}");
     assert_eq!(run.diagnostics[0].path, "entry");
     assert!(run.diagnostics[0].note.contains("derive"));
+}
+
+/// OV-5, BND.64, BND.67: the base-tier walk reaches reads inside expression bodies.
+#[test]
+fn b1_the_base_tier_checks_rows_inside_expression_bodies() {
+    let table = PolicyTable::v1().unwrap();
+    let ty = exact(Ty::Nat);
+    let caps = ChildCaps { steps: Some(100), kernel_cost: None, memory: None, output: None };
+    let cases = [
+        ("closure", closure(vec![], ty.clone(), row("derive"))),
+        ("match arm", match_(nat(0), vec![(Lit::Nat("0".into()), row("derive"))], nat(1))),
+        ("child body", child(caps, ty.clone(), row("derive"), None, nat(1))),
+        ("repeat body", repeat(nat(1), nat(0), "acc", ty, row("derive"))),
+    ];
+    for (what, body) in cases {
+        let run = admit_tool(&table, &command_tool(body), AuthorClass::Own, &[]);
+        assert_eq!(run.codes(), [NOT_GRANTED], "{what}: {run:#?}");
+        assert!(run.diagnostics[0].note.contains("read row `derive`"), "{what}: {run:#?}");
+    }
+}
+
+/// OV-5, BND.64, BND.67: an unqualified call resolves in each caller's module.
+#[test]
+fn b1_the_base_tier_resolves_local_calls_in_shipped_modules() {
+    let table = PolicyTable::v1().unwrap();
+    let mut program = command_tool(call_in("protection", "position_lock", vec![]));
+    program.modules.extend([
+        module(
+            "protection",
+            vec![helper("position_lock", vec![], exact(Ty::Nat), call_in("linalg", "rank_f2", vec![])).exported()],
+        ),
+        module(
+            "linalg",
+            vec![
+                helper("rank_f2", vec![], exact(Ty::Nat), call("solve_f2", vec![])).exported(),
+                helper("solve_f2", vec![], exact(Ty::Nat), nat(0)).exported(),
+            ],
+        ),
+    ]);
+    let run = admit_tool(&table, &program, AuthorClass::Own, &["protection", "linalg"]);
+    assert_eq!(run.codes(), [NOT_GRANTED], "{run:#?}");
+    assert!(run.diagnostics[0].note.contains("`linalg.solve_f2`"), "{run:#?}");
+}
+
+/// OV-5, BND.64, BND.67: self-recursion and mutual recursion terminate in the base-tier walk.
+#[test]
+fn b1_the_base_tier_checks_rows_through_recursive_calls() {
+    let table = PolicyTable::v1().unwrap();
+    let entry = || command_tool(call("first", vec![]));
+    let read_and_call = |next| let_("fact", row("derive"), call(next, vec![]));
+    let mut recursive = entry();
+    recursive.modules[0].functions.push(helper("first", vec![], exact(Ty::Nat), read_and_call("first")));
+    let mut mutual = entry();
+    mutual.modules[0].functions.extend([
+        helper("first", vec![], exact(Ty::Nat), call("second", vec![])),
+        helper("second", vec![], exact(Ty::Nat), read_and_call("first")),
+    ]);
+    for (what, program) in [("recursive", recursive), ("mutual", mutual)] {
+        let run = admit_tool(&table, &program, AuthorClass::Own, &[]);
+        assert_eq!(run.codes(), [NOT_GRANTED], "{what}: {run:#?}");
+        assert!(run.diagnostics[0].note.contains("read row `derive`"), "{what}: {run:#?}");
+    }
+}
+
+/// OV-5, BND.64, BND.67: a shipped entry's private helper is still checked for rows.
+#[test]
+fn b1_the_base_tier_checks_rows_in_private_shipped_helpers() {
+    let table = PolicyTable::v1().unwrap();
+    let mut program = command_tool(call_in("linalg", "rank_f2", vec![]));
+    program.modules.push(module(
+        "linalg",
+        vec![
+            helper("rank_f2", vec![], exact(Ty::Nat), call("fact", vec![])).exported(),
+            helper("fact", vec![], exact(Ty::Nat), row("derive")),
+        ],
+    ));
+    let run = admit_tool(&table, &program, AuthorClass::Own, &["linalg"]);
+    assert_eq!(run.codes(), [NOT_GRANTED], "{run:#?}");
+    assert!(run.diagnostics[0].note.contains("read row `derive`"), "{run:#?}");
 }
 
 #[test]

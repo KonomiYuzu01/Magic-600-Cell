@@ -277,11 +277,12 @@ fn load_capabilities(
                 ("refused", false) => PreviewRule::Refused,
                 _ => return Err(error(&row.field("preview"), "expected a preview rule that agrees with admitted")),
             };
-            let display = match row.text("display")?.as_str() {
-                "unchecked" => DisplayRule::Unchecked,
-                "nothing_after_state_read" => DisplayRule::NothingAfterStateRead,
-                _ => return Err(error(&row.field("display"), "unsupported display rule")),
+            let (display_text, display) = if matches!(class, AuthorClass::Own | AuthorClass::ForkedBuiltIn) {
+                ("unchecked", DisplayRule::Unchecked)
+            } else {
+                ("nothing_after_state_read", DisplayRule::NothingAfterStateRead)
             };
+            row.expect_text("display", display_text)?;
             (Reads::BaseTier, preview, display)
         };
         row.finish()?;
@@ -370,6 +371,8 @@ fn valid_source(source: &str) -> bool {
 
 /// Check a solving-profile tool under OV-5. The host vouches for `shipped` module names by source digest.
 /// Built-in tools use [`crate::admit_built_in`] with their reviewed class rows.
+/// A reachable call to a missing function returns `Err`, as does a missing entry summary. The caller treats either
+/// error as a refusal.
 pub fn admit_under(
     table: &PolicyTable,
     program: &Program,
@@ -629,15 +632,14 @@ impl<'a> Parser<'a> {
         if bytes.starts_with(b"\xef\xbb\xbf") || bytes.contains(&b'\r') {
             return Err(error(field, "expected UTF-8 without BOM or CR bytes"));
         }
-        if !bytes.ends_with(b"\n") || bytes.ends_with(b"\n\n") {
-            return Err(error(field, "expected one final LF"));
-        }
         let input = std::str::from_utf8(bytes).map_err(|e| error(field, e))?;
         let mut parser = Self { input, pos: 0 };
         let value = parser.value(field, 0)?;
-        parser.whitespace();
-        if parser.pos != input.len() {
-            return Err(error(field, format_args!("trailing data at byte {}", parser.pos)));
+        if &input[parser.pos..] != "\n" {
+            return Err(error(
+                field,
+                format_args!("expected one final LF with no trailing data at byte {}", parser.pos),
+            ));
         }
         Ok(value)
     }

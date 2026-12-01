@@ -14,9 +14,10 @@
 //! - in tool authoring and research, records each proposal as a capture and asks the engine for nothing, so no preview
 //!   and no token exist (BND.60).
 //!
-//! What a run's capability set allows is the checker's (`c600-check::admit`); the adapter does not check grants again.
-//! The flow rule stays off (BND.41): `read_state` feeds records only, and `LG3:capability.flow_refused` is never raised
-//! (CT-BND-24).
+//! [`Boundary::under`] applies policy table version 1 (OV-5). The interim reading stays the default until the hosts
+//! switch. The checker owns the separation check (`c600-check::admit_under` under version 1). The boundary raises no
+//! flow refusal (CT-BND-24). Recording the admitted-class declassifier awaits an FP.17 `declassified` format for
+//! the class and policy identity.
 //!
 //! M3 drafts, which freeze with the IR and the command table:
 //!
@@ -26,7 +27,9 @@
 //! - Records are per run, as capability separation records them: everything a run stores or proposes cites every
 //!   block the run has taken in so far, in first-read order. `read_state` is `yes` when the admitted entry holds a
 //!   state read, when the run read a snapshot, or when a part does not record `read_state: no`. A part that records
-//!   `not_recorded` or does not read therefore joins as `yes`: FP.17 never infers `no`.
+//!   `not_recorded` or is unreadable therefore joins as `yes`: FP.17 never infers `no`. Under version 1, a keyed read
+//!   of a state-independent row leaves `read_state` as it was, and a solving run of a withheld class that read the
+//!   state is refused at `publish_view`.
 //! - The IR draft has one construct for snapshot and workspace reads. The adapter serves a name it stores as a
 //!   workspace record and passes any other read to the engine as a snapshot read.
 //! - Admission checks each block's format first and refuses with `PS1:capability.provenance_incompatible` a block
@@ -37,7 +40,8 @@
 //!   solver's own pick under BND.55, which stays open until the joint setting, so the interim admits none (LP2 draft;
 //!   it fails closed). A pick from a fixed entry, such as a built-in setup search or repair list, passes, and admission
 //!   follows the listed entry's block in `parts` (BND.85, CT-BND-29). Then it refuses with
-//!   `LG3:capability.not_granted` author `unknown`, research output and a solver-authored program's output.
+//!   `LG3:capability.not_granted` author `unknown`, research output and program output excluded by the policy. Under
+//!   version 1 the admitted-class declassifier applies to each block regardless of its `read_state`.
 //! - The engine's preview call does not take the block yet (KN5.9); the shell record keeps it beside the answer.
 //! - A menu-word proposal ([`Request::ProposeMenu`], LB1.8) is admitted, answered and captured as a literal-word one;
 //!   its shell record and capture hold the menu word in `menu` and leave `word` empty.
@@ -104,11 +108,39 @@ pub struct Pins {
     pub checkers: Vec<Pin>,
 }
 
+/// Policy table version 1 as the boundary applies it (OV-5): plain data a host fills from
+/// `c600_check::PolicyTable`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct BoundaryPolicy {
+    /// The policy identity, the digest of the shipped table (BND.27, BND.28).
+    pub identity: String,
+    /// Author class names whose program words pass the admitted-class declassifier (OV-5 `admitted`).
+    pub admitted: BTreeSet<String>,
+    /// Author class names whose run publishes nothing after a state read (OV-5 `display`).
+    pub withheld: BTreeSet<String>,
+    /// Rows ruled `in` with state-independent facts (OV-5's static facts).
+    pub state_independent_rows: BTreeSet<String>,
+}
+
 /// Preview admission in a solving session (BND.61, BND.84, BND.85). It reads the stored blocks of the word and of
 /// every part, recursively and in listed order, and performs no flow analysis. A refusal names the first block that
 /// fails; the command layer gives the same answer at `operation.preview`.
 pub fn admit_preview(block: &[u8], store: &Store, pins: &Pins) -> Result<(), Refusal> {
-    let mut pending = admit_one(block, store, pins, "the word's block")?;
+    admit_preview_with_policy(block, store, pins, None)
+}
+
+/// Preview admission with OV-5's admitted-class declassifier for the word's block and each part.
+pub fn admit_preview_under(block: &[u8], store: &Store, pins: &Pins, policy: &BoundaryPolicy) -> Result<(), Refusal> {
+    admit_preview_with_policy(block, store, pins, Some(policy))
+}
+
+fn admit_preview_with_policy(
+    block: &[u8],
+    store: &Store,
+    pins: &Pins,
+    policy: Option<&BoundaryPolicy>,
+) -> Result<(), Refusal> {
+    let mut pending = admit_one(block, store, pins, "the word's block", policy)?;
     pending.reverse();
     let mut seen = BTreeSet::new();
     while let Some(digest) = pending.pop() {
@@ -120,14 +152,20 @@ pub fn admit_preview(block: &[u8], store: &Store, pins: &Pins) -> Result<(), Ref
             let detail = format!("{what} has no stored content and reads unknown (BND.21, BND.85)");
             return Err(Refusal { code: NOT_GRANTED, detail });
         };
-        let mut parts = admit_one(bytes, store, pins, &what)?;
+        let mut parts = admit_one(bytes, store, pins, &what, policy)?;
         parts.reverse();
         pending.extend(parts);
     }
     Ok(())
 }
 
-fn admit_one(bytes: &[u8], store: &Store, pins: &Pins, what: &str) -> Result<Vec<[u8; 32]>, Refusal> {
+fn admit_one(
+    bytes: &[u8],
+    store: &Store,
+    pins: &Pins,
+    what: &str,
+    policy: Option<&BoundaryPolicy>,
+) -> Result<Vec<[u8; 32]>, Refusal> {
     let refuse = |code: &'static str, why: &str| Err(Refusal { code, detail: format!("{what} {why}") });
     let Ok(b) = provenance::read(bytes) else {
         return refuse(INCOMPATIBLE, "does not read as an FP.17 block and reads unknown (BND.21)");
@@ -169,7 +207,8 @@ fn admit_one(bytes: &[u8], store: &Store, pins: &Pins, what: &str) -> Result<Vec
     if field::profile(&b) == "research" {
         return refuse(NOT_GRANTED, "is research output (BND.61)");
     }
-    if field::producer(&b) == "program" && author != "built_in" {
+    if field::producer(&b) == "program" && author != "built_in" && !policy.is_some_and(|p| p.admitted.contains(author))
+    {
         return refuse(NOT_GRANTED, &format!("is the output of a solver-authored module, author `{author}` (BND.84)"));
     }
     Ok(field::parts(&b))
@@ -227,6 +266,7 @@ pub struct Boundary<'a> {
     engine: &'a mut dyn Host,
     store: &'a mut Store,
     context: Context,
+    policy: Option<BoundaryPolicy>,
     parts: Vec<[u8; 32]>,
     reads_state: bool,
     proposals: u64,
@@ -242,6 +282,7 @@ impl<'a> Boundary<'a> {
             store,
             reads_state: context.reads_state,
             context,
+            policy: None,
             parts: Vec::new(),
             proposals: 0,
             shell: Vec::new(),
@@ -251,6 +292,12 @@ impl<'a> Boundary<'a> {
             boundary.join(input);
         }
         boundary
+    }
+
+    /// Applies OV-5's policy table to this run.
+    pub fn under(mut self, policy: BoundaryPolicy) -> Self {
+        self.policy = Some(policy);
+        self
     }
 
     /// The canonical block of what the run stores or proposes now (BND.22, BND.24).
@@ -275,7 +322,11 @@ impl<'a> Boundary<'a> {
         let digest = self.store.keep(&block);
         let (word, target) = (word.to_vec(), target.to_string());
         if self.context.producer.profile == Profile::Solving {
-            let answer = match admit_preview(&block, self.store, &self.context.pins) {
+            let admission = match &self.policy {
+                Some(policy) => admit_preview_under(&block, self.store, &self.context.pins, policy),
+                None => admit_preview(&block, self.store, &self.context.pins),
+            };
+            let answer = match admission {
                 Err(refusal) => Answer::Refused(refusal),
                 Ok(()) => match self.engine.perform(request) {
                     Ok(receipt) => Answer::Previewed(receipt),
@@ -308,9 +359,10 @@ impl Host for Boundary<'_> {
                 };
                 return Ok(self.propose(request, &[], Some(word), target));
             }
-            // An engine row for an argument is state-derived data whatever the program stores (LG3.13).
-            Request::SnapshotWith { .. } => {
-                self.reads_state = true;
+            Request::SnapshotWith { query, .. } => {
+                if !self.policy.as_ref().is_some_and(|p| p.state_independent_rows.contains(*query)) {
+                    self.reads_state = true;
+                }
                 return self.engine.perform(request);
             }
             _ => return self.engine.perform(request),
@@ -330,6 +382,16 @@ impl Host for Boundary<'_> {
         let place = match sink {
             Sink::Workspace { record, .. } => Place::Workspace(record.to_string()),
             Sink::File { path } => Place::File(path.to_string()),
+            Sink::View
+                if self.context.producer.profile == Profile::Solving
+                    && self.reads_state
+                    && self
+                        .policy
+                        .as_ref()
+                        .is_some_and(|p| p.withheld.contains(self.context.producer.author.name())) =>
+            {
+                return Err(NOT_GRANTED);
+            }
             _ => return self.engine.sink(sink, value, bytes),
         };
         let block = self.block();
