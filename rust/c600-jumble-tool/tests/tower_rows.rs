@@ -225,11 +225,14 @@ fn kernel_rows(run: &Run) -> Vec<&Row> {
     run.summary.rows.iter().filter(|row| row.at.ends_with("#kernel")).collect()
 }
 
-/// CT-LG2-07 (part: the run-time half on the jumbling puzzle's host; not run: the source half, T1b). CT-LG2-01
-/// (part: matches over every constructor of the jumbling host's reachability claims; not run: the source half,
-/// T1b; the interpreter's and the checker's halves are `c600-run/tests/tower.rs` and `c600-check/tests/tower.rs`).
+/// CT-LG2-07 (part: the run-time half on the jumbling puzzle's host; the source half is
+/// `c600-syntax/tests/conformance_lg2.rs`).
+/// CT-LG2-01 (part: matches over every constructor of the jumbling host's reachability claims; the source half is
+/// `c600-syntax/tests/conformance_lg2.rs`, the interpreter's and the checker's halves `c600-run/tests/tower.rs` and
+/// `c600-check/tests/tower.rs`).
 /// CT-LG2-02 (part: the jumbling host's half: 600-cell-Full's snapshot is not granted and the sticker class, which this
-/// edition keys nowhere, is not held; not run: the source half, T1b). Raw pose data enters only through `import`
+/// edition keys nowhere, is not held; the source half is `c600-syntax/tests/conformance_lg2.rs`).
+/// Raw pose data enters only through `import`
 /// (KN2.14): a table the host gave, read as a `PoseTable` handle, with a claim the program states, open or promised,
 /// becomes a state of the base's identity that compares at the poses with the state a derivation reaches; its claim
 /// stays what was stated and a derivation from it carries the claim along. A witnessed, refuted or by-theorem claim is
@@ -321,9 +324,11 @@ fn ct_lg2_07_raw_poses_enter_by_import_and_derived_states_keep_their_identity() 
     assert_eq!(kernel_rows(&r).last().map(|row| row.kernel_cost), Some(0), "refused at the tariff");
 }
 
-/// CT-LG2-03 (part: the jumbling host's half: a read of labels off the lattice returns `partial`; not run: the
-/// source half, T1b, and no typed lift of labels to poses, a static rule). CT-LG2-09 (part: the run-time half on the
-/// jumbling puzzle's host; not run: the source half, T1b). Labels off the lattice are read as `partial`, never as
+/// CT-LG2-03 (part: the jumbling host's half: a read of labels off the lattice returns `partial`; the source half is
+/// `c600-syntax/tests/conformance_lg2.rs`; the static rule against a lift runs in `c600-check/tests/tower.rs` and
+/// `c600-syntax`'s `ct_lg2_03_*`).
+/// CT-LG2-09 (part: the run-time half on the jumbling puzzle's host; the source half is
+/// `c600-syntax/tests/conformance_lg2.rs`). Labels off the lattice are read as `partial`, never as
 /// an unknown or a guess: after the walk's first twist, which is not retained, the labels' projection is the covered
 /// part with the engine's off count, and a comparison of the labels with solved is partial with the counts of both
 /// sides added. The poses' projection stays total.
@@ -364,8 +369,9 @@ fn ct_lg2_09_labels_off_the_lattice_are_partial() {
     assert_eq!(nat_of(&r), missing.off as u64, "solved misses nothing");
 }
 
-/// CT-LG2-10 (part: the run-time half on the jumbling puzzle's host; not run: the source half, T1b, and a fixture
-/// of equal labels with unequal poses). Each goal is checked at its own level with the host's certificate, which
+/// CT-LG2-10 (part: the run-time half on the jumbling puzzle's host; the source half is
+/// `c600-syntax/tests/conformance_lg2.rs`, and the fixture of equal labels with unequal poses is
+/// `ct_lg2_10_goals.rs`). Each goal is checked at its own level with the host's certificate, which
 /// `imply` takes along LG2.11's edges: at solved the exact pose, the sticker test, the lattice placement, the low
 /// height at bound 0, the retained checkpoint and the label checkpoint all hold, and the exact pose implies the sticker
 /// test and the low height, the label checkpoint the lattice placement. Off the lattice the exact pose, the lattice
@@ -434,7 +440,8 @@ fn ct_lg2_10_goals_are_checked_at_their_level_and_imply_along_the_edges() {
     }
 }
 
-/// CT-LG2-11 (part: the run-time half on the jumbling puzzle's host; not run: the source half, T1b). `derive`
+/// CT-LG2-11 (part: the run-time half on the jumbling puzzle's host; the source half is
+/// `c600-syntax/tests/conformance_lg2.rs`). `derive`
 /// takes a menu word's literal letters (LG2.17) and answers a refusal as a result, `refused({ prefix, outcome, code
 /// })`: a letter blocked after the walk is refused at its own prefix as `blocked` with `KN2:input.word_blocked_prefix`;
 /// with every piece protected a Net word is refused as a whole (the prefix is its length) and a Strict word at its
@@ -513,6 +520,7 @@ fn observed(run: &Run) -> (Option<Vec<u8>>, Vec<Row>, Amounts) {
 /// evicted before every row (each base recomputed from its stored derivation), a store where another run holds the
 /// same value, and a command layer's store at its head: the result bytes, every declared charge and the used amounts
 /// are equal, and the pose digest is the engine's for the walk's six records.
+/// CT-LG4-04 (part: cache hits and eviction change no charge, on the value store).
 #[test]
 fn ct_det_08_jumbling_values_cold_warm_evicted_and_shared_charge_alike() {
     let mut rows = Rows::on(engine(), Base::Snapshot(solved()));

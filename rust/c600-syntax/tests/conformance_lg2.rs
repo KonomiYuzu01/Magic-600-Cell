@@ -1,7 +1,8 @@
 //! Conformance tests for chapter 02's LG2 rows in source (LP2): CT-LG2-01 to CT-LG2-11 and CT-LG2-13, each naming
 //! the part it runs. The IR-level cases are `c600-check`'s (the identity tower's in its `tower.rs`); the run-time
 //! halves of CT-LG2-05, CT-LG2-08, CT-LG2-11 and CT-LG2-13 are in `c600-run`'s `conformance_lg2.rs`, and the identity
-//! tower's run-time halves wait for T1c's values and host rows.
+//! tower's run-time halves are `c600-run/tests/tower.rs`, with the host rows in `c600-tools` and `c600-jumble-tool`
+//! `tests/tower_rows.rs`.
 //!
 //! The identity tower and the domain families (T1 drafts until the IR freeze, PHS.49) are written in source as types
 //! with static indices (`State<Jumbling>`, `Digest<Full, labels>`, `Verdict<Jumbling, labels, sticker_test>`), kernel
@@ -371,8 +372,9 @@ fn ct_lg2_01_a_match_accounts_for_every_alternative() {
 }
 
 /// CT-LG2-01 (part: the source half of the constructor matches and of the puzzle, level and unit indices through
-/// generics; the IR half is `c600-check`'s `tower.rs`; not run: the run-time half (T1c)). A case accounts for every
-/// constructor of a declared or built-in sum type, and generics keep every puzzle, level and unit index.
+/// generics; the IR half is `c600-check`'s `tower.rs`, the run-time half `c600-run/tests/tower.rs`, with the host
+/// rows in `c600-jumble-tool/tests/tower_rows.rs`). A case accounts for every constructor of a declared or built-in
+/// sum type, and generics keep every puzzle, level and unit index.
 #[test]
 fn ct_lg2_01_cases_cover_every_constructor_in_source() {
     let shape_fn =
@@ -449,8 +451,9 @@ fn ct_lg2_01_cases_cover_every_constructor_in_source() {
 }
 
 /// CT-LG2-01 (part: precision, exactness, unit, effect and capability requirements through generic substitution and
-/// inference; the puzzle, level and unit indices are `ct_lg2_01_cases_cover_every_constructor_in_source`; not run:
-/// the run-time half (T1c)).
+/// inference; the puzzle, level and unit indices are `ct_lg2_01_cases_cover_every_constructor_in_source`; the
+/// run-time half of CT-LG2-01 is `c600-run/tests/tower.rs`, with the host rows in
+/// `c600-jumble-tool/tests/tower_rows.rs`).
 #[test]
 fn ct_lg2_01_generics_and_inference_keep_precision_unit_and_effect() {
     // Precision: substitution keeps P24, which does not fit a P53 result.
@@ -483,7 +486,8 @@ fn ct_lg2_01_generics_and_inference_keep_precision_unit_and_effect() {
     assert!(run(&Grant::of(&[Capability::File])).is_admitted());
 }
 
-/// CT-LG2-02 (part: the source half; the IR half is `c600-check`'s `tower.rs`; not run: the run-time half (T1c)). An
+/// CT-LG2-02 (part: the source half; the IR half is `c600-check`'s `tower.rs`, the run-time half
+/// `c600-run/tests/tower.rs`, with the host rows in `c600-tools` and `c600-jumble-tool` `tests/tower_rows.rs`). An
 /// identity of one puzzle never stands for the other's, and a pose, a sticker-class value, a label digest and a
 /// pose-table index are four types.
 #[test]
@@ -548,8 +552,9 @@ fn ct_lg2_02_identities_keep_their_puzzle_and_kind() {
     assert!(check(&lowered.program).unwrap().is_admitted(), "{:#?}", check(&lowered.program).unwrap().diagnostics);
 }
 
-/// CT-LG2-03 (part: the source half; the IR half is `c600-check`'s `tower.rs`; not run: the run-time half (T1c),
-/// where a read of labels off the lattice returns `partial` or `undefined`). A projection's partial result is cased,
+/// CT-LG2-03 (part: the source half; the IR half is `c600-check`'s `tower.rs`, the run-time half
+/// `c600-run/tests/tower.rs`, with the host rows, where a read of labels off the lattice returns `partial`, in
+/// `c600-jumble-tool/tests/tower_rows.rs`). A projection's partial result is cased,
 /// nothing lifts a coarser level to a finer one, and a class is no equality.
 #[test]
 fn ct_lg2_03_projection_is_partial_and_nothing_lifts() {
@@ -684,8 +689,9 @@ fn ct_lg2_06_a_clock_reading_is_no_deterministic_budget() {
     assert!(codes(shown).is_empty(), "a display result shows a clock reading");
 }
 
-/// CT-LG2-06 (part: the source half of the puzzle and unit indices; the IR half is `c600-check`'s `tower.rs`; not run:
-/// the run-time half (T1c); the budget half is `ct_lg2_06_a_budget_mixes_with_integers_only` and the seconds half
+/// CT-LG2-06 (part: the source half of the puzzle and unit indices; the IR half is `c600-check`'s `tower.rs`, the
+/// run-time half `c600-run/tests/tower.rs`, and no kernel row returns a cost (`c600_ir::KernelOp`), so no host row
+/// has a half; the budget half is `ct_lg2_06_a_budget_mixes_with_integers_only` and the seconds half
 /// `ct_lg2_06_a_clock_reading_is_no_deterministic_budget`). Costs add, order and compare only with costs of their
 /// puzzle and unit.
 #[test]
@@ -723,7 +729,8 @@ fn ct_lg2_06_costs_keep_their_puzzle_and_unit() {
     assert!(refused_at_lowering("fn f(c: Cost<Full>) -> Nat effects [] {\n    return 1;\n}\n").contains("cost unit"));
 }
 
-/// CT-LG2-07 (part: the source half; the IR half is `c600-check`'s `tower.rs`; not run: the run-time half (T1c)). Raw
+/// CT-LG2-07 (part: the source half; the IR half is `c600-check`'s `tower.rs`, the run-time half
+/// `c600-run/tests/tower.rs`, with the host rows in `c600-tools` and `c600-jumble-tool` `tests/tower_rows.rs`). Raw
 /// pose data enters as a state only through `import` with a reachability claim, and a jumbling claim is no claim
 /// about 600-cell-Full.
 #[test]
@@ -784,8 +791,9 @@ fn sticker_verdict() -> Ty {
 }
 
 /// CT-LG2-09 (part: the source half; the IR half is `c600-check`'s `tower.rs`; LB3.2's end tests' verdicts (LP2
-/// draft) run unknown that never passes as false in `end_tests.rs`; not run: the run-time half (T1c)). Unknown never
-/// passes as false, an off-lattice projection never passes as unknown, and a goal never weakens its level.
+/// draft) run unknown that never passes as false in `end_tests.rs`; the run-time half is `c600-run/tests/tower.rs`,
+/// with the host rows in `c600-tools` and `c600-jumble-tool` `tests/tower_rows.rs`). Unknown never passes as
+/// false, an off-lattice projection never passes as unknown, and a goal never weakens its level.
 #[test]
 fn ct_lg2_09_unknown_is_no_false_and_goals_keep_their_level() {
     let v = sticker_verdict();
@@ -845,9 +853,11 @@ fn implied(puzzle: Puzzle, from: Goal, to: Goal) -> Vec<&'static str> {
     codes(&f(&[("h", &Ty::Holds(puzzle, from))], &Ty::Holds(puzzle, to), "", &body))
 }
 
-/// CT-LG2-10 (part: the source half; the IR half is `c600-check`'s `tower.rs`; not run: the run-time half (T1c), with
-/// the goal fixtures). `imply` follows LG2.11's sourced chain and checkpoint implications and nothing else; equal
-/// labels do not require equal poses, and a label checkpoint supplies no retained word.
+/// CT-LG2-10 (part: the source half; the IR half is `c600-check`'s `tower.rs`, the run-time half
+/// `c600-run/tests/tower.rs`, with the host rows and their goal fixtures in `c600-tools` and `c600-jumble-tool`
+/// `tests/tower_rows.rs` and `c600-jumble-tool/tests/ct_lg2_10_goals.rs`). `imply` follows LG2.11's sourced chain
+/// and checkpoint implications and nothing else; equal labels do not require equal poses, and a label checkpoint
+/// supplies no retained word.
 #[test]
 fn ct_lg2_10_imply_follows_the_sourced_chain() {
     use Goal::*;
@@ -914,9 +924,10 @@ fn ct_lg2_10_imply_follows_the_sourced_chain() {
 }
 
 /// CT-LG2-11 (part: the source half of the derivation binding and of the key's puzzle; the IR half is `c600-check`'s
-/// `tower.rs`; not run: the run-time half (T1c), and an execution binding, which no program has (a program cannot
-/// execute)). A derivation takes a literal word of its puzzle's alphabet, never a word equality key, and keys of two
-/// puzzles do not compare.
+/// `tower.rs`, the run-time half `c600-run/tests/tower.rs`, with the host rows in `c600-tools` and
+/// `c600-jumble-tool` `tests/tower_rows.rs`; not run: an execution binding, which no program has (LG3.4), the
+/// freeze card's reading). A derivation takes a literal word of its puzzle's alphabet, never a word equality key,
+/// and keys of two puzzles do not compare.
 #[test]
 fn ct_lg2_11_derive_takes_literal_words_only() {
     let derive = |of: Puzzle, w: &Ty| {

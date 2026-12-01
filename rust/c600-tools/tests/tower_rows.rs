@@ -139,10 +139,11 @@ fn kernel_rows(run: &Run) -> Vec<&Row> {
     run.summary.rows.iter().filter(|row| row.at.ends_with("#kernel")).collect()
 }
 
-/// CT-LG2-07 (part: the run-time half on 600-cell-Full's host; not run: the jumbling host's import, in
-/// `c600-jumble-tool/tests/tower_rows.rs`, and the source half, T1b). CT-LG2-02 (part: 600-cell-Full's host's half: the
-/// jumbling puzzle's snapshot and import are not granted; not run: the jumbling host's half, in
-/// `c600-jumble-tool/tests/tower_rows.rs`, and the source half, T1b). A derived state keeps its base's identity and
+/// CT-LG2-07 (part: the run-time half on 600-cell-Full's host; the jumbling host's import is in
+/// `c600-jumble-tool/tests/tower_rows.rs` and the source half is `c600-syntax/tests/conformance_lg2.rs`).
+/// CT-LG2-02 (part: 600-cell-Full's host's half: the jumbling puzzle's snapshot and import are not granted; the
+/// jumbling host's half is in `c600-jumble-tool/tests/tower_rows.rs` and the source half is
+/// `c600-syntax/tests/conformance_lg2.rs`). A derived state keeps its base's identity and
 /// level: `derive` answers a `State<Full>` handle that projects totally at the labels and the position and compares
 /// with its base at the same level, and its labels digest is the kernel's derivation of the same literal letters. The
 /// host refuses `import`, the jumbling puzzle's row (KN2.14), and the jumbling snapshot, as not granted.
@@ -199,8 +200,9 @@ fn ct_lg2_07_a_full_derived_state_keeps_its_base_identity_and_level() {
     }
 }
 
-/// CT-LG2-11 (part: the run-time half on 600-cell-Full's host; not run: the jumbling host's, in
-/// `c600-jumble-tool/tests/tower_rows.rs`, and the source half, T1b). `derive` takes a Full word's literal letters and
+/// CT-LG2-11 (part: the run-time half on 600-cell-Full's host; the jumbling host's is in
+/// `c600-jumble-tool/tests/tower_rows.rs` and the source half is `c600-syntax/tests/conformance_lg2.rs`). `derive`
+/// takes a Full word's literal letters and
 /// derives them under the session's protection: with every orbit protected the word is refused as a result,
 /// `refused({ prefix, outcome, code })` with the whole word's length under Net, `KN2:protection.orbit_would_move`, and
 /// no value is kept; the same word with no protected orbit derives. Its tariff is the `replay` row's for its letters.
@@ -235,8 +237,9 @@ fn ct_lg2_11_a_full_derivation_takes_literal_letters_and_refuses_as_a_result() {
     assert_eq!(open.values().len(), 1);
 }
 
-/// CT-LG2-09 and CT-LG2-10 (part: 600-cell-Full's host's half of the verdicts; not run: the jumbling host's
-/// goals and off-lattice reads, in `c600-jumble-tool/tests/tower_rows.rs`, and the source half, T1b). 600-cell-Full
+/// CT-LG2-09 and CT-LG2-10 (part: 600-cell-Full's host's half of the verdicts; the jumbling host's goals and
+/// off-lattice reads are in `c600-jumble-tool/tests/tower_rows.rs` and `c600-jumble-tool/tests/ct_lg2_10_goals.rs`,
+/// and the source half is `c600-syntax/tests/conformance_lg2.rs`). 600-cell-Full
 /// holds the sticker test at the labels: `check` answers `yes` with its certificate at solved and `no` on a derived
 /// scrambled state, never `unknown`; the verdict carries the labels level, which the interpreter checks against the
 /// declared type.
@@ -308,6 +311,7 @@ fn observed(run: &Run) -> (Option<Vec<u8>>, Vec<Row>, Amounts) {
 /// store evicted before every kernel row (each base recomputed from its stored derivation), a store where another
 /// run holds the same values, and a fresh session: the result bytes, every declared charge and the used amounts are
 /// equal. Two live aliases of one stored value are each charged their full logical size (DET.24).
+/// CT-LG4-04 (part: cache hits and eviction change no charge, on the value store).
 #[test]
 fn ct_det_08_full_values_cold_warm_evicted_and_shared_charge_alike() {
     let mut first = layer(&[]);

@@ -169,8 +169,9 @@ fn completed(run: &Run) {
 }
 
 /// CT-LG2-01 (part: the interpreter's half; the kernel host rows over c600-jumble and c600-kernel run in
-/// `c600-jumble-tool/tests/tower_rows.rs` (T2); not run: the source half (T1b)). A case takes every constructor of a
-/// declared type to its arm and binds its payloads, `_` binds nothing, and the default arm takes a constructor no arm
+/// `c600-jumble-tool/tests/tower_rows.rs` (T2); the source half is `c600-syntax/tests/conformance_lg2.rs`). A case
+/// takes every constructor of a declared type to its arm and binds its payloads, `_` binds nothing, and the default
+/// arm takes a constructor no arm
 /// names, whether the case borrows its scrutinee through a parameter or owns a construction. An owned scrutinee's bound
 /// payloads are charged in `branch` and released by the arm's `scope_exit`; a binder returned whole moves out. A
 /// constructor no arm and no default takes, and a pattern of the wrong arity, stop with `LG4:input.ir_rejected`; a
@@ -242,7 +243,8 @@ fn ct_lg2_01_a_case_takes_every_constructor_its_payloads_and_the_default() {
 }
 
 /// CT-LG2-09 (part: the interpreter's half; the kernel host rows over c600-jumble and c600-kernel run in
-/// `c600-tools/tests/tower_rows.rs` and `c600-jumble-tool/tests/tower_rows.rs` (T2); not run: the source half (T1b)).
+/// `c600-tools/tests/tower_rows.rs` and `c600-jumble-tool/tests/tower_rows.rs` (T2); the source half is
+/// `c600-syntax/tests/conformance_lg2.rs`).
 /// Unknown never passes as false: a verdict's default arm takes `unknown` alone, after arms for `yes` and `no`, and a
 /// case whose default would take `unknown` together with another constructor stops with `LG4:input.ir_rejected` before
 /// its step.
@@ -271,8 +273,9 @@ fn certified(puzzle: Puzzle, goal: Goal, bound: Option<Expr>, then: Expr) -> Exp
 }
 
 /// CT-LG2-10 (part: the interpreter's half; the kernel host rows over c600-jumble and c600-kernel and their goals run
-/// in `c600-tools/tests/tower_rows.rs` and `c600-jumble-tool/tests/tower_rows.rs` (T2); not run: the source half (T1b)
-/// and a goal fixture of equal labels with unequal poses). `imply` takes a host's certificate along LG2.11's edges
+/// in `c600-tools/tests/tower_rows.rs` and `c600-jumble-tool/tests/tower_rows.rs` (T2), and a goal fixture of equal
+/// labels with unequal poses in `c600-jumble-tool/tests/ct_lg2_10_goals.rs`; the source half is
+/// `c600-syntax/tests/conformance_lg2.rs`). `imply` takes a host's certificate along LG2.11's edges
 /// only, as one pure step whose memory is the new certificate's size: exact pose to sticker test and on to low height,
 /// label checkpoint to lattice placement. No edge enters the retained checkpoint, sticker test to label checkpoint is
 /// no edge, and the lattice placement is not defined on 600-cell-Full: each stops with `LG4:input.ir_rejected` before
@@ -350,8 +353,9 @@ fn ct_lg2_10_imply_follows_the_edges_and_keeps_the_bound() {
     }
 }
 
-/// CT-LG2-06 (part: the interpreter's half; not run: the source half (T1b), the budget and seconds clauses and the
-/// kernel host rows over c600-jumble and c600-kernel (T2)). Costs of one puzzle and unit add, order and compare as
+/// CT-LG2-06 (part: the interpreter's half; the source half, with the budget and seconds clauses, is
+/// `c600-syntax/tests/conformance_lg2.rs`, the IR half `c600-check/tests/tower.rs`; no kernel row returns a cost
+/// (`c600_ir::KernelOp`), so no host row has a half). Costs of one puzzle and unit add, order and compare as
 /// their counts do, a cost's count is an exact `Nat`, and a count becomes a cost for no kernel units; costs of two
 /// units or two puzzles, and a negative count, stop with `LG4:input.ir_rejected`.
 #[test]
@@ -502,7 +506,8 @@ impl Host for Replacing {
 }
 
 /// CT-LG2-02 (part: the interpreter's half; the kernel host rows over c600-jumble and c600-kernel run in
-/// `c600-tools/tests/tower_rows.rs` and `c600-jumble-tool/tests/tower_rows.rs` (T2); not run: the source half (T1b)).
+/// `c600-tools/tests/tower_rows.rs` and `c600-jumble-tool/tests/tower_rows.rs` (T2); the source half is
+/// `c600-syntax/tests/conformance_lg2.rs`).
 /// An identity of one puzzle never stands for the other's: a comparison of two puzzles' states and a goal checked on a
 /// puzzle it is not defined on stop with `KN1:input.identity_mismatch` after the row's step, without asking the host,
 /// and a host answer of the other puzzle's type is refused.
@@ -547,8 +552,9 @@ fn ct_lg2_02_states_of_two_puzzles_never_meet() {
 }
 
 /// CT-LG2-03 (part: the interpreter's half; the kernel host rows over c600-jumble and c600-kernel, where a read of
-/// labels off the lattice returns `partial`, run in `c600-jumble-tool/tests/tower_rows.rs` (T2); not run: the source
-/// half (T1b)). A projection to a level its puzzle does not hold stops with `KN1:input.level_not_held` after the row's
+/// labels off the lattice returns `partial`, run in `c600-jumble-tool/tests/tower_rows.rs` (T2); the source half is
+/// `c600-syntax/tests/conformance_lg2.rs`). A projection to a level its puzzle does not hold stops with
+/// `KN1:input.level_not_held` after the row's
 /// step, without asking the host: 600-cell-Full holds the labels and the position only.
 #[test]
 fn ct_lg2_03_a_projection_needs_a_level_the_puzzle_holds() {
@@ -567,7 +573,8 @@ fn ct_lg2_03_a_projection_needs_a_level_the_puzzle_holds() {
 }
 
 /// CT-LG2-07 (part: the interpreter's half; the kernel host rows over c600-jumble and c600-kernel run in
-/// `c600-tools/tests/tower_rows.rs` and `c600-jumble-tool/tests/tower_rows.rs` (T2); not run: the source half (T1b)).
+/// `c600-tools/tests/tower_rows.rs` and `c600-jumble-tool/tests/tower_rows.rs` (T2); the source half is
+/// `c600-syntax/tests/conformance_lg2.rs`).
 /// Raw pose data enters as a state only through `import` with the jumbling puzzle's reachability claim: a claim about
 /// 600-cell-Full stops with `KN1:input.identity_mismatch` without asking the host, and an import without a claim is
 /// refused when loaded.
@@ -593,8 +600,9 @@ fn ct_lg2_07_an_import_takes_the_jumbling_claim() {
 }
 
 /// CT-LG2-11 (part: the interpreter's half; the kernel host rows over c600-jumble and c600-kernel run in
-/// `c600-tools/tests/tower_rows.rs` and `c600-jumble-tool/tests/tower_rows.rs` (T2); not run: the source half (T1b)). A
-/// derivation's request carries literal letters only: the word crosses as the program wrote it, never as a key. A word
+/// `c600-tools/tests/tower_rows.rs` and `c600-jumble-tool/tests/tower_rows.rs` (T2); the source half is
+/// `c600-syntax/tests/conformance_lg2.rs`). A derivation's request carries literal letters only: the word crosses as
+/// the program wrote it, never as a key. A word
 /// equality key in its place stops with `LG4:input.ir_rejected` before the row, and a Full word for the jumbling
 /// puzzle's state with `KN1:input.identity_mismatch`, neither asking the host to derive.
 #[test]

@@ -207,9 +207,10 @@ fn lane_full(receipts: &[Receipt]) -> usize {
 }
 
 /// CT-DET-12 (part: one-job admission is atomic: eight concurrent submissions to a one-job lane admit one and refuse
-/// seven, a held key starts nothing more, and the program lane never passes its capacity; not run: the other jobs'
-/// scheduling varied around a fixed run, which `a_fixed_run_keeps_*` runs, child completion order, which DET.60 fixes
-/// to invocation order (a reading for the freeze card), and the runtime process's scheduling).
+/// seven, a held key starts nothing more, and the program lane never passes its capacity; the other jobs' scheduling
+/// varied around a fixed run is `a_fixed_run_keeps_*`, the runtime process's scheduling
+/// `c600-runtime/tests/ct_det_12_scheduling.rs`; not run: child completion order, which DET.60 fixes to invocation
+/// order (a reading for the freeze card)).
 /// CT-KN7-05 (whole), R-16: concurrent invocations and a held key cannot pass a one-job limit, and the program lane
 /// admits no more than its declared capacity. A held key's repeats either carry the first command ID and get its
 /// receipt, or carry new ones and find the lane full.
@@ -282,8 +283,9 @@ fn endless(session: &c600_session::Session, tag: &str, lane: Lane, count: usize)
 /// off by its kernel cost each keep their exact outcome, stop step, charges, covered inputs and value in five
 /// schedules of other jobs around them: endless jobs running beside them, jobs cut off by a budget before and after
 /// them, jobs cancelled while they run, a race of concurrent submissions, and the same jobs after a reopen; one-job
-/// admission stays atomic in `concurrent_submissions_cannot_pass_a_lane_limit`; not run: child completion order,
-/// which DET.60 fixes to invocation order (a reading for the freeze card), and the runtime process's scheduling).
+/// admission stays atomic in `concurrent_submissions_cannot_pass_a_lane_limit`, and the runtime process's scheduling
+/// runs in `c600-runtime/tests/ct_det_12_scheduling.rs`; not run: child completion order, which DET.60 fixes to
+/// invocation order (a reading for the freeze card)).
 #[test]
 fn a_fixed_run_keeps_its_payload_and_coverage_whatever_runs_around_it() {
     let (session, disk) = session_with(Options { program_capacity: 12 });

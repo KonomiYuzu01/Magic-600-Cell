@@ -1138,9 +1138,10 @@ fn ct_one_28_a_wordless_import_reads_compares_and_derives() {
 }
 
 /// CT-LG2-07 (part: the jumbled puzzle's engine half, where a raw table enters only by `import` with a claim that is
-/// not witnessed and with validation, and a jumbling witness does not assert retained reachability; not run: the
-/// language's state types and their static guard, which wait in c600-syntax for the domain families, and
-/// 600-cell-Full's import, which c600-kernel does not build). A journal with a jumble twist witnesses its state but is
+/// not witnessed and with validation, and a jumbling witness does not assert retained reachability; the static
+/// guard runs in `c600-check/tests/tower.rs` and `c600-syntax/tests/conformance_lg2.rs`, the host rows in both
+/// `tower_rows.rs`, where 600-cell-Full's host refuses `import` (KN2.14)). A journal with a jumble twist witnesses
+/// its state but is
 /// no retained word: a value derived from it by retained letters keeps a witnessed claim that is not retained and
 /// answers unknown at the label checkpoint, while the same configuration derived from solved by retained letters
 /// answers yes.

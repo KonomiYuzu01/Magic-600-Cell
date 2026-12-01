@@ -775,9 +775,9 @@ fn ct_det_11_children_and_recursion_cannot_mint_allowance() {
 }
 
 /// CT-DET-12 (part: concurrent RT1 runs in one process sharing one loaded program; the atomic admission of a one-job
-/// lane and the session's other jobs varied around a fixed run are in `c600-session/tests/jobs.rs`; not run: the
-/// runtime process's scheduling around a fixed run, and child completion order, which DET.60 fixes to invocation
-/// order (a reading for the freeze card)): runs with fixed inputs
+/// lane and the session's other jobs varied around a fixed run are in `c600-session/tests/jobs.rs`, the runtime
+/// process's scheduling around a fixed run in `c600-runtime/tests/ct_det_12_scheduling.rs`; not run: child
+/// completion order, which DET.60 fixes to invocation order (a reading for the freeze card)): runs with fixed inputs
 /// keep their exact payloads, charges and cut-offs whatever other runs are scheduled beside them, cancelled ones
 /// included.
 #[test]
@@ -819,9 +819,9 @@ fn ct_det_12_concurrent_runs_keep_payloads_and_budget_coverage() {
     }
 }
 
-/// CT-DET-13 (part: RT1's outcomes and, in `c600-session/tests/persist_run.rs`, the claims a run record makes; not run:
-/// an empty completed enumeration read as a complete record, the record of a host error, and the wall-clock safety
-/// stop of the runtime process feeding a record): a completed run with an empty result, a
+/// CT-DET-13 (part: RT1's outcomes; the record's readings run in `c600-session/tests/persist_run.rs` (`ct_det_13_*`)
+/// and the fault mapping in `c600-runtime/tests/fault_records.rs`; not run: a record written from a real runtime
+/// process's fault, which no product executor writes yet): a completed run with an empty result, a
 /// deterministic cut-off, a host error, a cancellation and a refusal before the run (not run) stay distinct, and only
 /// the completed run has a result.
 #[test]
