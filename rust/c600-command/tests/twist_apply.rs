@@ -261,7 +261,8 @@ impl Fixture {
 }
 
 /// CT-LG2-16 (part: a menu drag resolves through KN3.8's kernel call into the journaled rotation, and the twist
-/// commits the retained word of its menu item; not run: the language half, because the IR has no rotation request).
+/// commits the retained word of its menu item; not run here: the language half, which `c600-run`'s `rotation.rs` and
+/// `c600-jumble-tool`'s `rotation_rows.rs` run (T3)).
 /// CT-EV4-04 (part: the twist leg in the command layer, a twist admitted and committed once with no preview and no
 /// job; not run here: held-key repeats, which run in `c600-input/tests/repeat.rs`), CT-ONE-03 (part: a live twist
 /// commits with no preview object), CT-BND-19 (part: the layer holds nothing for a twist before its press commits,
@@ -416,8 +417,8 @@ fn input_refusals_change_nothing() {
 
 /// CT-ERR-16 (part: the receipt half: a twist's rotation refusal carries its typed failed fact (ERR.8) in the receipt's
 /// error, read by code and fact and never by message (ERR.6): a malformed binding names its field, a binding to another
-/// order names the digest that differs, and a search bound beyond the limit names N and D; each changes nothing, and the
-/// corrected request then commits (`after_user_change`); not run: the jumbling-side refusals, which
+/// order names the digest that differs, and a search bound beyond the limit names N and D; each changes nothing, and
+/// the corrected request then commits (`after_user_change`); not run: the jumbling-side refusals, which
 /// `c600-jumble/tests/kn3.rs` runs)
 #[test]
 fn a_rotation_refusal_carries_its_fact_and_a_corrected_request_commits() {

@@ -173,7 +173,8 @@ fn free_mode_chooses_the_nearest_grid_point_exactly() {
 /// (9 − 3√5)/2, and the H(1,2,3) drag picks 25 alone at (45 − 15√5)/14; the reversed menu keeps its set digest,
 /// changes its order digest to 1a87a420…, refuses old bindings and old M requests with
 /// `KN2:input.menu_binding_mismatch`, and its drag picks the smallest new index 16, the old 43) and CT-LG2-16 (part:
-/// a menu drag resolves through the kernel call and records its choice; not run: the language half).
+/// a menu drag resolves through the kernel call and records its choice; not run here: the language half, which
+/// `c600-run`'s `rotation.rs` and `c600-jumble-tool`'s `rotation_rows.rs` run (T3)).
 #[test]
 fn a_drag_scores_the_pinned_order_and_reversing_the_menu_rebinds_it() {
     let ctx = ctx();
@@ -336,7 +337,8 @@ fn replay_uses_the_recorded_rotation_without_the_chooser() {
 /// CT-LG2-16 (part: on 600-cell-Full every item of the pinned menu at cap 0, requested by M, either dispatches to the
 /// retained word of its A4 element, which M4's kernel reads and derives, or refuses with
 /// `KN5:input.menu_word_needs_jumble_on`; a free resolution refuses there; the command layer's dispatch, which consumes
-/// this word, is in `c600-command`'s `twist_apply.rs` and `jumble_twist_menu.rs`; not run: the language half).
+/// this word, is in `c600-command`'s `twist_apply.rs` and `jumble_twist_menu.rs`; not run here: the language half,
+/// which `c600-run`'s `rotation.rs` and `c600-jumble-tool`'s `rotation_rows.rs` run (T3)).
 #[test]
 fn on_600_cell_full_retained_items_dispatch_and_jumble_items_refuse() {
     let ctx = ctx();

@@ -10,7 +10,8 @@
 //! a retained item to its retained word (JI.35).
 //!
 //! Requests have no constructor besides [`Request::decode`]: no float, text helper or cast makes one, and a drag is
-//! chosen only by [`resolve`], which records its choice (CT-LG2-16, kernel half).
+//! chosen only by [`resolve`], which records its choice (CT-LG2-16, kernel half; a program's `resolve` row calls it
+//! through the jumbling host, `c600-jumble-tool`'s `rows/tower.rs`, T3).
 //!
 //! # Drafts (LP2)
 //!
@@ -602,8 +603,9 @@ mod tests {
     /// CT-KN3-04 (part: canonical C, H and M requests decode exactly and re-encode to the same bytes; malformed,
     /// noncanonical and oversize bytes refuse with `KN2:input.rotation_request_malformed`, C=(2^1024+1,0,0)
     /// included; not run here: free mode and the bindings, which `tests/kn3.rs` runs) and CT-LG2-16 (part: the
-    /// kernel admits no approximate spelling, so no float, exponent, NaN or infinity becomes a request; not run: the
-    /// language half, programs' opaque host values, literals and casts, which the runtime owns).
+    /// kernel admits no approximate spelling, so no float, exponent, NaN or infinity becomes a request; not run here:
+    /// the language half, programs' opaque host values, literals and casts, which `c600-check`'s `tower.rs`,
+    /// `c600-syntax`'s `conformance_lg2.rs` and `c600-run`'s `rotation.rs` run (T3)).
     #[test]
     fn requests_decode_exactly_and_refuse_every_other_spelling() {
         let pow1024 = BigInt::one() << 1024usize;
