@@ -48,7 +48,8 @@ brief, and `python tools/tastelab/rounds.py` prints the round's progress.
 
 - The round file, the ratings, the cards and the brief stay in `work/loop-memory/tastelab/`, which Git ignores. They
   are never committed, published or uploaded, and no API sees them.
-- Whether K2's art script may read the brief is the owner's decision.
+- K2's art script may read the brief (owner, 1 December 2026). The rule above still holds for the brief and for
+  everything else here.
 
 ## Not in this step
 
