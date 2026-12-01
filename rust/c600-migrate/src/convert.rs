@@ -4,6 +4,7 @@
 //! `checkpoints`, `twist_keys`, `command_keys`, `raw_copy` and `logs`. Individual outcomes use
 //! `checkpoint:<name>`, `preferences:<key>` and `workspace:<key>`. Preference and workspace outcomes
 //! cover both current and captured preferences. If a key is recorded anywhere, its reported status is recorded.
+//! Unknown metadata and tables are reported as `meta.<key>` and `table:<name>`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -82,7 +83,7 @@ impl Converted<'_> {
 }
 
 /// Convert only the staged bytes. Selected log names are basenames. When raw carriage is enabled, the caller
-/// supplies the merged SQLite image. The same image can be supplied for attribution with carriage disabled.
+/// supplies the merged SQLite image. Any supplied image, including one used only for attribution, must match it.
 pub fn convert<'a>(
     database: &'a [u8],
     wal: Option<&[u8]>,
@@ -94,24 +95,29 @@ pub fn convert<'a>(
     replay: &'a dyn Replay,
 ) -> Result<Converted<'a>, Refusal> {
     require(!options.raw_copy || raw_copy.is_some(), FORMAT)?;
+    let db = sqlite(Database::open(database, wal))?;
+    if let Some(raw) = raw_copy {
+        require(raw == db.image().as_slice(), FORMAT)?;
+    }
     let source = raw_copy.unwrap_or(database);
     let raw_copy = raw_copy.filter(|_| options.raw_copy);
     let logs = log_members(options.include_logs, selected_logs)?;
     let model_id = replay.model_id();
 
-    let db = sqlite(Database::open(database, wal))?;
-    check_schema(&db)?;
+    let mut report = Report::new(options);
+    check_schema(&db, &mut report)?;
     let meta = metadata(&db)?;
     require(meta.get("model").is_some_and(|saved| saved == model_id), FORMAT)?;
-    let head_id = meta.get("head").and_then(|head| head.parse::<i64>().ok()).ok_or_else(replay_refusal)?;
+    let head_text = meta.get("head").ok_or_else(replay_refusal)?;
+    let head_id = head_text.parse::<i64>().map_err(|_| replay_refusal())?;
+    require(head_text == &head_id.to_string(), CHECKPOINT_REPLAY)?;
     let mut history = History::new(&db, replay)?;
     let head = history.verify(head_id, 0).map_err(|failure| failure.refusal)?;
     let mut replayed_letters = head.letters;
     let mut ordered_events = head.chain.clone();
     let mut covered: BTreeSet<_> = head.chain.iter().copied().collect();
 
-    let mut report = Report::new(options);
-    report.event_metadata(&meta, history.rows.len() > 1);
+    report.event_metadata(&meta, history.rows.len() > 1)?;
     let defaults = parse_prefs(DEFAULT_PREFS)?;
     let prefs_contract = pin("retained-0.4", digest_ref("source", LEGACY_SESSION));
     let mut records = Records::new(model_id);
@@ -123,6 +129,9 @@ pub fn convert<'a>(
         Preferences::convert(current_prefs, &defaults["rules"], &mut report)?.store(&mut records, &prefs_contract)?;
 
     let mut snapshots = Vec::new();
+    let mut offered_label_bytes = head.labels.len() as u128;
+    // Session, migration, head path, head checkpoint and head labels are required members.
+    let fixed_members = 5 + raw_copy.is_some() as u128 + logs.len() as u128;
     for (name, values) in snapshot_rows(&db)? {
         let [_, Sql::Integer(id), Sql::Blob(compressed), Sql::Text(hash), Sql::Text(prefs), _] = values.as_slice()
         else {
@@ -139,20 +148,26 @@ pub fn convert<'a>(
                 other_path = history.verify(*id, replayed_letters)?;
                 &other_path
             };
-            if path.labels != labels {
-                return Err(PathFailure::replay("Captured labels differ from the replay."));
-            }
             charge("archive_replay", replayed_letters + path.letters)
                 .map_err(|refusal| PathFailure { refusal, reason: "Archive replay exceeds its limit." })?;
             replayed_letters += path.letters;
+            if path.labels != labels {
+                return Err(PathFailure::replay("Captured labels differ from the replay."));
+            }
             ordered_events.extend(path.chain.iter().copied().filter(|id| covered.insert(*id)));
             Ok(labels)
         })();
         let item = format!("checkpoint:{name}");
         match result {
             Ok(labels) => {
+                offered_label_bytes += labels.len() as u128;
+                charge("bundle_decoded", offered_label_bytes)?;
+                let prefs = preferences.store(&mut records, &prefs_contract)?;
+                // Each offered snapshot adds a checkpoint record and a labels member.
+                let members = fixed_members + records.bytes.len() as u128 + 2 * (snapshots.len() as u128 + 1);
+                charge("bundle_members", members)?;
                 report.add(item, "converted", "Verified the checkpoint path and captured labels.");
-                snapshots.push((name, *id, labels, preferences.store(&mut records, &prefs_contract)?));
+                snapshots.push((name, *id, labels, prefs));
             }
             Err(failure) => {
                 if !options.raw_copy
@@ -166,7 +181,9 @@ pub fn convert<'a>(
         }
     }
     if covered.len() + 1 < history.rows.len() {
-        report.unmapped.insert("events:unoffered", "Events outside the verified head and offered checkpoint paths.");
+        report
+            .unmapped
+            .insert("events:unoffered".to_owned(), "Events outside the verified head and offered checkpoint paths.");
     }
     charge("archive_events", ordered_events.len() as u128)?;
     let recipe_contract = pin("retained-0.4", digest_ref("source", LEGACY_CORE));
@@ -234,7 +251,7 @@ pub fn convert<'a>(
                         .unmapped
                         .into_iter()
                         .map(|(item, reason)| {
-                            Json::object([("item", Json::text(item)), ("reason", Json::text(reason))])
+                            Json::object([("item", Json::Text(item)), ("reason", Json::text(reason))])
                         })
                         .collect(),
                 ),
@@ -306,7 +323,7 @@ fn sqlite<T>(result: Result<T, crate::sqlite::SqliteError>) -> Result<T, Refusal
     result.map_err(|_| Refusal::new(FORMAT))
 }
 
-fn check_schema(db: &Database<'_>) -> Result<(), Refusal> {
+fn check_schema(db: &Database<'_>, report: &mut Report) -> Result<(), Refusal> {
     // SQLite removes "IF NOT EXISTS" when it stores 0.4's CREATE statements.
     let tables = sqlite(db.tables())?;
     for (name, definition) in [
@@ -337,6 +354,11 @@ fn check_schema(db: &Database<'_>) -> Result<(), Refusal> {
             }),
             FORMAT,
         )?;
+    }
+    for table in tables {
+        if table.kind == "table" && !matches!(table.name.as_str(), "meta" | "events" | "snapshots") {
+            report.record_unknown(format!("table:{}", table.name), "This table has no typed conversion.")?;
+        }
     }
     Ok(())
 }
@@ -373,7 +395,10 @@ fn log_members<'a>(include: bool, selected: &[(&str, &'a [u8])]) -> Result<Vec<(
         .iter()
         .map(|&(name, bytes)| {
             require(
-                !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', ':', '\0']) && seen.insert(name),
+                !matches!(name, "" | ".")
+                    && !name.contains("..")
+                    && !name.contains(['/', '\\', ':', '\0'])
+                    && seen.insert(name),
                 FORMAT,
             )?;
             Ok((format!("logs/{name}"), bytes))
@@ -425,6 +450,9 @@ impl<'a> History<'a> {
         let mut seen = BTreeSet::new();
         let mut id = head;
         while id != 0 {
+            if id < 0 {
+                return Err(PathFailure::replay("An event on the checkpoint path has a negative ID."));
+            }
             if !seen.insert(id) {
                 return Err(PathFailure::replay("The checkpoint path has a parent cycle."));
             }
@@ -637,7 +665,7 @@ impl Preferences {
         let mut entries = Vec::new();
         for (name, value) in prefs {
             if name == "camera" {
-                report.unmapped.insert("preferences:camera", CAMERA_REASON);
+                report.unmapped.insert("preferences:camera".to_owned(), CAMERA_REASON);
                 report.add("preferences:camera", "recorded", CAMERA_REASON);
                 continue;
             }
@@ -751,7 +779,7 @@ fn typed_inspection(value: &json::Value) -> bool {
 struct Report {
     raw_copy: bool,
     outcomes: BTreeMap<String, (&'static str, &'static str)>,
-    unmapped: BTreeMap<&'static str, &'static str>,
+    unmapped: BTreeMap<String, &'static str>,
 }
 
 impl Report {
@@ -792,29 +820,48 @@ impl Report {
         }
     }
 
-    fn event_metadata(&mut self, meta: &BTreeMap<String, String>, events: bool) {
+    fn record_unknown(&mut self, item: String, reason: &'static str) -> Result<(), Refusal> {
+        require(self.raw_copy, FORMAT)?;
+        self.add(item.clone(), "recorded", reason);
+        self.unmapped.insert(item, reason);
+        Ok(())
+    }
+
+    fn event_metadata(&mut self, meta: &BTreeMap<String, String>, events: bool) -> Result<(), Refusal> {
         if events {
-            self.unmapped.extend([
-                ("events.created", "Legacy event timestamps."),
-                ("events.note", "Legacy event notes."),
-                ("events.assistance", "Legacy event assistance labels."),
-                ("events.stars", "Legacy event star counts."),
-                ("events.total_primitives", "Legacy cumulative primitive counts."),
-                ("events.total_stars", "Legacy cumulative star counts."),
-                ("events.depth", "Legacy event depths."),
-                ("events.certificate", "Legacy certificate IDs only."),
-            ]);
+            self.unmapped.extend(
+                [
+                    ("events.created", "Legacy event timestamps."),
+                    ("events.note", "Legacy event notes."),
+                    ("events.assistance", "Legacy event assistance labels."),
+                    ("events.stars", "Legacy event star counts."),
+                    ("events.total_primitives", "Legacy cumulative primitive counts."),
+                    ("events.total_stars", "Legacy cumulative star counts."),
+                    ("events.depth", "Legacy event depths."),
+                    ("events.certificate", "Legacy certificate IDs only."),
+                ]
+                .map(|(item, reason)| (item.to_owned(), reason)),
+            );
         }
-        self.unmapped.insert("snapshots.created", "Legacy checkpoint timestamps.");
-        if meta.contains_key("magic600_session_attempt_v1") {
-            self.unmapped.insert("meta.magic600_session_attempt_v1", "Legacy attempt and timer meanings.");
+        self.unmapped.insert("snapshots.created".to_owned(), "Legacy checkpoint timestamps.");
+        for key in meta.keys() {
+            let (item, reason) = match key.as_str() {
+                "model" | "head" | "prefs" => continue,
+                "magic600_session_attempt_v1" => {
+                    ("meta.magic600_session_attempt_v1", "Legacy attempt and timer meanings.")
+                }
+                key if key.starts_with("redo:") => ("meta.redo:*", "Legacy redo selections."),
+                key if key.starts_with("event:") && key.ends_with(":workflow") => {
+                    ("meta.event:*:workflow", "Legacy event workflow metadata.")
+                }
+                _ => {
+                    self.record_unknown(format!("meta.{key}"), "This metadata key has no typed conversion.")?;
+                    continue;
+                }
+            };
+            self.unmapped.insert(item.to_owned(), reason);
         }
-        if meta.keys().any(|key| key.starts_with("redo:")) {
-            self.unmapped.insert("meta.redo:*", "Legacy redo selections.");
-        }
-        if meta.keys().any(|key| key.starts_with("event:") && key.ends_with(":workflow")) {
-            self.unmapped.insert("meta.event:*:workflow", "Legacy event workflow metadata.");
-        }
+        Ok(())
     }
 }
 

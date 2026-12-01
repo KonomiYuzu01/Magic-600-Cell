@@ -1,6 +1,6 @@
 """Generate the LP6 I2a databases with the retained 0.4 Session.
 
-Run with python -B rust/c600-migrate/fixtures/legacy/make_fixtures.py.
+Run with python -B rust/c600-migrate/fixtures/legacy/make_fixtures.py [case ...].
 """
 
 from contextlib import closing
@@ -55,6 +55,11 @@ def linear(session):
     session.checkpoint("mid")
     commit(session, word(11, -601), word(3))
     session.checkpoint("at head")
+
+
+def wal_only(session):
+    commit(session, word(1, 601), {"kind": "star", "orbit": 33, "node": 0})
+    session.save_prefs({"focus_color": 17})
 
 
 def abandoned_branch(session):
@@ -112,16 +117,24 @@ def workspace(session):
     )
 
 
-def create(run, model, name, populate):
+def create(run, model, name, populate, *, keep_wal=False):
     directory = run / name
+    source = directory / "session.sqlite3"
+    wal = source.with_name(source.name + "-wal")
+    destination = run / f"{name}.sqlite3"
     with patch("session.time.time", side_effect=count(1_700_000_000.125, 0.125)):
         with closing(Session(model, directory)) as session:
+            if keep_wal:
+                assert tuple(session.db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()) == (0, 0, 0)
+                session.db.execute("PRAGMA wal_autocheckpoint=0")
             populate(session)
             head_hash = session.st.hash
-    source = directory / "session.sqlite3"
-    assert not source.with_name("session.sqlite3-wal").exists()
-    destination = run / f"{name}.sqlite3"
-    shutil.copyfile(source, destination)
+            if keep_wal:
+                shutil.copyfile(source, destination)
+                shutil.copyfile(wal, destination.with_name(destination.name + "-wal"))
+    if not keep_wal:
+        assert not wal.exists()
+        shutil.copyfile(source, destination)
     return head_hash
 
 
@@ -176,32 +189,47 @@ def check_private_bytes(path, run, temp):
 
 
 def main():
+    cases = {
+        "fresh": fresh,
+        "linear": linear,
+        "abandoned-branch": abandoned_branch,
+        "preferences": preferences,
+        "workspace": workspace,
+        "wal-only": wal_only,
+    }
+    variants = {
+        "exchanged-labels": ("abandoned-branch", exchange_labels),
+        "corrupt-head": ("linear", lambda db: corrupt_post(db, 1)),
+        "corrupt-abandoned": ("abandoned-branch", lambda db: corrupt_post(db, 2)),
+        "invalid-protection": ("preferences", invalid_protection),
+        "unknown-preference": ("fresh", unknown_preference),
+        "model-mismatch": ("fresh", wrong_model),
+        "too-many-steps": ("linear", too_many_steps),
+    }
+    selected = dict.fromkeys(sys.argv[1:] or [*cases, *variants])
+    unknown = selected.keys() - cases.keys() - variants.keys()
+    if unknown:
+        raise SystemExit(f"Unknown fixture names: {', '.join(sorted(unknown))}")
+
     temp = Path(tempfile.gettempdir()).resolve()
     run = temp / f"c600-lp6-i2a-fixtures-{uuid4().hex}"
     run.mkdir()
     try:
         model = Model()
-        for name, populate in (
-            ("fresh", fresh),
-            ("linear", linear),
-            ("abandoned-branch", abandoned_branch),
-            ("preferences", preferences),
-            ("workspace", workspace),
-        ):
-            print(f"{name}: {create(run, model, name, populate)}")
-        variant(run, "abandoned-branch", "exchanged-labels", exchange_labels)
-        variant(run, "linear", "corrupt-head", lambda db: corrupt_post(db, 1))
-        variant(run, "abandoned-branch", "corrupt-abandoned", lambda db: corrupt_post(db, 2))
-        variant(run, "preferences", "invalid-protection", invalid_protection)
-        variant(run, "fresh", "unknown-preference", unknown_preference)
-        variant(run, "fresh", "model-mismatch", wrong_model)
-        variant(run, "linear", "too-many-steps", too_many_steps)
-        databases = sorted(run.glob("*.sqlite3"))
-        for path in databases:
+        bases = dict.fromkeys(variants[name][0] if name in variants else name for name in selected)
+        for name in bases:
+            print(f"{name}: {create(run, model, name, cases[name], keep_wal=name == 'wal-only')}")
+        for name, (base, edit) in variants.items():
+            if name in selected:
+                variant(run, base, name, edit)
+        captures = [run / f"{name}.sqlite3" for name in selected]
+        if "wal-only" in selected:
+            captures.append(run / "wal-only.sqlite3-wal")
+        for path in captures:
             check_private_bytes(path, run, temp)
-        for path in databases:
+        for path in captures:
             # Committed as .bin: the repository ignores *.sqlite3 so that no user database is ever staged.
-            shutil.copyfile(path, FIXTURES / (path.stem + ".bin"))
+            shutil.copyfile(path, FIXTURES / (path.name.replace(".sqlite3", "") + ".bin"))
     finally:
         if run.resolve() == run and run.parent == temp:
             shutil.rmtree(run)

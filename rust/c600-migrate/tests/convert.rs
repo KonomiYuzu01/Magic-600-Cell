@@ -2,19 +2,35 @@
 mod common;
 
 use std::collections::BTreeSet;
+use std::fs;
+use std::path::PathBuf;
+use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::OnceLock;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use c600_digest::sha256_hex;
-use c600_migrate::convert::convert;
-use c600_migrate::package::{self, Options, Producer, ValidatedPackage};
+use c600_migrate::convert::{convert, Converted};
+use c600_migrate::package::{self, Options, Producer, Replay, ReplayedPath, ValidatedPackage, CHECKPOINT_REPLAY};
+use c600_migrate::sqlite::{Database, Value as Sql};
 use c600_migrate::zip;
-use c600_session::persist::codec::{parse, Json};
+use c600_session::persist::codec::{digest_ref, parse, Json};
+use c600_session::persist::{
+    codes::{FORMAT, SIZE},
+    Refusal,
+};
 
 use common::{get, list, model, ref_sha, text};
 
+const FRESH: &[u8] = include_bytes!("../fixtures/legacy/fresh.bin");
+const ABANDONED: &[u8] = include_bytes!("../fixtures/legacy/abandoned-branch.bin");
+const WAL_MAIN: &[u8] = include_bytes!("../fixtures/legacy/wal-only.bin");
+const WAL: &[u8] = include_bytes!("../fixtures/legacy/wal-only-wal.bin");
+const WAL_HEAD_HASH: &str = "567a53e062709e53178306a476baa52378a2a231a69ff053a0c43708850be38c";
 const CASES: &[(&str, &[u8])] = &[
-    ("fresh", include_bytes!("../fixtures/legacy/fresh.bin")),
+    ("fresh", FRESH),
     ("linear", include_bytes!("../fixtures/legacy/linear.bin")),
-    ("abandoned-branch", include_bytes!("../fixtures/legacy/abandoned-branch.bin")),
+    ("abandoned-branch", ABANDONED),
     ("preferences", include_bytes!("../fixtures/legacy/preferences.bin")),
     ("workspace", include_bytes!("../fixtures/legacy/workspace.bin")),
     ("exchanged-labels", include_bytes!("../fixtures/legacy/exchanged-labels.bin")),
@@ -27,8 +43,13 @@ const CASES: &[(&str, &[u8])] = &[
 ];
 const CREATED: &str = "2026-11-30T00:00:00Z";
 
-fn producer(source_sha256: &str) -> Producer<'_> {
-    Producer { name: "LP6 fixture converter", version: "1", source_sha256 }
+fn producer() -> Producer<'static> {
+    static SOURCE: OnceLock<String> = OnceLock::new();
+    Producer {
+        name: "LP6 fixture converter",
+        version: "1",
+        source_sha256: SOURCE.get_or_init(|| sha256_hex(b"LP6 convert test producer")),
+    }
 }
 
 fn payload<'a>(package: &'a ValidatedPackage<'_>, reference: &Json) -> &'a Json {
@@ -39,27 +60,69 @@ fn preference<'a>(prefs: &'a Json, name: &str) -> &'a Json {
     list(get(prefs, "entries")).iter().find(|entry| text(entry, "name") == name).unwrap()
 }
 
+fn session<'a>(package: &'a ValidatedPackage<'_>) -> &'a Json {
+    &package.records[package.conversion_target_sha256.as_deref().unwrap()]
+}
+
+fn convert_fixture(database: &[u8], raw_copy: bool) -> Result<Converted<'_>, Refusal> {
+    convert(
+        database,
+        None,
+        raw_copy.then_some(database),
+        &[],
+        Options { raw_copy, include_logs: false },
+        producer(),
+        CREATED,
+        model(),
+    )
+}
+
+fn edited_database(database: &[u8], sql: &str) -> Vec<u8> {
+    struct Scratch(PathBuf);
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+    let id = NEXT.fetch_add(1, Ordering::Relaxed);
+    let root = std::env::temp_dir().join(format!("c600-lp6-i2a-{}-{now}-{id}", std::process::id()));
+    fs::create_dir(&root).unwrap();
+    let scratch = Scratch(root);
+    let path = scratch.0.join("session.sqlite3");
+    fs::write(&path, database).unwrap();
+    let output = Command::new("python")
+        .args([
+            "-B",
+            "-c",
+            "import sqlite3, sys\ndb = sqlite3.connect(sys.argv[1])\ndb.executescript(sys.argv[2])\ndb.close()",
+        ])
+        .arg(&path)
+        .arg(sql)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(!scratch.0.join("session.sqlite3-wal").exists());
+    fs::read(path).unwrap()
+}
+
+fn assert_recorded(conversion: &Converted<'_>, item: &str) {
+    assert!(conversion.outcomes.iter().any(|outcome| outcome.item == item && outcome.status == "recorded"), "{item}");
+}
+
 #[test]
 fn legacy_fixtures_match_their_expected_outcomes() {
     let expected_all = parse(include_bytes!("../fixtures/legacy/expected.json")).unwrap();
     let Json::Object(cases) = &expected_all else { panic!("expected a fixture map") };
     assert_eq!(cases.len(), CASES.len());
 
-    let producer_sha = sha256_hex(b"LP6 convert test producer");
     for &(case, database) in CASES {
         for raw_copy in [false, true] {
             let context = format!("{case} raw_copy={raw_copy}");
             let expected = get(get(&expected_all, case), if raw_copy { "true" } else { "false" });
-            let conversion = convert(
-                database,
-                None,
-                raw_copy.then_some(database),
-                &[],
-                Options { raw_copy, include_logs: false },
-                producer(&producer_sha),
-                CREATED,
-                model(),
-            );
+            let conversion = convert_fixture(database, raw_copy);
             if let Some(code) = expected.get("refusal").and_then(Json::as_text) {
                 assert_eq!(
                     conversion.err().unwrap_or_else(|| panic!("{context}: expected refusal")).code,
@@ -218,30 +281,321 @@ fn check_preferences(package: &ValidatedPackage<'_>, session: &Json) {
 }
 
 #[test]
-fn carries_only_selected_log_bytes_and_the_supplied_raw_image() {
-    let database = CASES[0].1;
-    let raw = b"Opaque staged raw image";
+fn carries_only_selected_log_bytes_and_the_matching_raw_image() {
     let selected: &[(&str, &[u8])] = &[("saved.c600", b"Selected legacy log")];
-    let producer_sha = sha256_hex(b"LP6 convert test producer");
     for include_logs in [false, true] {
         let conversion = convert(
-            database,
+            FRESH,
             None,
-            Some(raw),
+            Some(FRESH),
             selected,
             Options { raw_copy: true, include_logs },
-            producer(&producer_sha),
+            producer(),
             CREATED,
             model(),
         )
         .unwrap();
         let archive = conversion.with_content(package::write).unwrap();
         let members = zip::read(&archive).unwrap();
-        assert!(members.contains(&("raw/session.sqlite3", raw.as_slice())));
+        assert!(members.contains(&("raw/session.sqlite3", FRESH)));
         assert_eq!(members.contains(&("logs/saved.c600", selected[0].1)), include_logs);
 
         let package = package::read(&archive, model()).unwrap();
         let report = payload(&package, get(&package.manifest, "conversion"));
-        assert_eq!(text(get(get(report, "source"), "bytes"), "sha256"), sha256_hex(raw));
+        assert_eq!(text(get(get(report, "source"), "bytes"), "sha256"), sha256_hex(FRESH));
+    }
+}
+
+#[test]
+fn i2_raw_image_must_match_the_staged_database() {
+    let merged = Database::open(WAL_MAIN, Some(WAL)).unwrap().image();
+    let mut flipped = merged.clone();
+    flipped[0] ^= 1;
+    for raw_copy in [false, true] {
+        let convert_with = |raw| {
+            convert(
+                WAL_MAIN,
+                Some(WAL),
+                Some(raw),
+                &[],
+                Options { raw_copy, include_logs: false },
+                producer(),
+                CREATED,
+                model(),
+            )
+        };
+        let conversion = convert_with(&merged).unwrap();
+        let archive = conversion.with_content(package::write).unwrap();
+        let package = package::read(&archive, model()).unwrap();
+        let report = payload(&package, get(&package.manifest, "conversion"));
+        assert_eq!(get(get(report, "source"), "bytes"), &digest_ref("bytes", &merged));
+        let members = zip::read(&archive).unwrap();
+        assert_eq!(
+            members.iter().find(|(name, _)| *name == "raw/session.sqlite3").map(|(_, raw)| *raw),
+            raw_copy.then_some(merged.as_slice())
+        );
+        for wrong_image in [flipped.as_slice(), WAL_MAIN] {
+            assert_eq!(convert_with(wrong_image).err().expect("expected raw image mismatch").code, FORMAT);
+        }
+    }
+}
+
+#[test]
+fn i2_wal_only_commit_supplies_the_head_and_preferences() {
+    for (wal, head, focus) in [(None, "", Json::Null), (Some(WAL), "1", Json::Int(17))] {
+        let conversion = convert(
+            WAL_MAIN,
+            wal,
+            None,
+            &[],
+            Options { raw_copy: false, include_logs: false },
+            producer(),
+            CREATED,
+            model(),
+        )
+        .unwrap();
+        let archive = conversion.with_content(package::write).unwrap();
+        let package = package::read(&archive, model()).unwrap();
+        assert_eq!(package.checkpoints[0].head_event_id, head);
+        let prefs = payload(&package, get(session(&package), "preferences"));
+        assert_eq!(get(preference(prefs, "focus_color"), "value"), &focus);
+        let report = payload(&package, get(&package.manifest, "conversion"));
+        let inputs: Vec<_> = std::iter::once(WAL_MAIN).chain(wal).map(|bytes| digest_ref("bytes", bytes)).collect();
+        assert_eq!(get(report, "inputs"), &Json::List(inputs));
+        if wal.is_some() {
+            assert_eq!(package.checkpoints[0].state_sha256, WAL_HEAD_HASH);
+        }
+    }
+}
+
+#[test]
+fn i2_head_id_requires_canonical_decimal_text() {
+    for head in ["+3", "03", "-0"] {
+        let sql = format!("UPDATE meta SET value='{head}' WHERE key='head'");
+        let database = edited_database(ABANDONED, &sql);
+        let refusal = convert_fixture(&database, false).err().expect("expected head refusal");
+        assert_eq!(refusal.code, CHECKPOINT_REPLAY, "{head}");
+    }
+}
+
+#[test]
+fn i2_negative_event_ids_and_parents_fail_the_affected_paths() {
+    let database =
+        edited_database(ABANDONED, "UPDATE events SET id=-1 WHERE id=1; UPDATE events SET parent=-1 WHERE parent=1;");
+    for raw_copy in [false, true] {
+        let refusal = convert_fixture(&database, raw_copy).err().expect("expected live path refusal");
+        assert_eq!(refusal.code, CHECKPOINT_REPLAY);
+    }
+
+    let database =
+        edited_database(ABANDONED, "UPDATE events SET id=-2 WHERE id=2; UPDATE snapshots SET head=-2 WHERE name='b';");
+    let refusal = convert_fixture(&database, false).err().expect("expected checkpoint path refusal");
+    assert_eq!(refusal.code, CHECKPOINT_REPLAY);
+    let conversion = convert_fixture(&database, true).unwrap();
+    assert_branch_unoffered(&conversion);
+}
+
+#[test]
+fn i2_mismatched_checkpoint_labels_still_charge_archive_replay() {
+    const EXPANSION: usize = 3_000_000;
+    struct BudgetReplay;
+    impl Replay for BudgetReplay {
+        fn model_id(&self) -> &str {
+            model().model_id()
+        }
+
+        fn expand_recipe(&self, steps: &Json) -> Result<Vec<i32>, Refusal> {
+            let word = model().expand_recipe(steps)?;
+            Ok(if word == [43] { vec![43; EXPANSION] } else { word })
+        }
+
+        fn replay(&self, recipe_events: &[&[i32]]) -> Result<ReplayedPath, Refusal> {
+            // Use the real boundary witness without executing the synthetic expansion.
+            let words: Vec<_> =
+                recipe_events.iter().map(|&word| if word.len() == EXPANSION { &word[..1] } else { word }).collect();
+            model().replay(&words)
+        }
+    }
+
+    let sql = format!(
+        "UPDATE events SET primitive_count='{EXPANSION}' WHERE id=2;
+         WITH RECURSIVE copies(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM copies WHERE n<33)
+         INSERT INTO snapshots SELECT printf('mismatch-%02d', n), 2, labels, hash, prefs, created
+         FROM snapshots CROSS JOIN copies WHERE name='Solved root';"
+    );
+    let database = edited_database(ABANDONED, &sql);
+    let refusal = convert(
+        &database,
+        None,
+        Some(&database),
+        &[],
+        Options { raw_copy: true, include_logs: false },
+        producer(),
+        CREATED,
+        &BudgetReplay,
+    )
+    .err()
+    .expect("expected archive replay limit");
+    assert_eq!(refusal.code, SIZE);
+    let limit = refusal.limit.unwrap();
+    assert_eq!(limit.row, "archive_replay");
+    assert_eq!(limit.attempted, "102000078");
+}
+
+#[test]
+fn i2_unknown_meta_and_extra_tables_need_raw_copy() {
+    for (sql, item) in [
+        ("INSERT INTO meta VALUES ('future_session', 'future data')", "meta.future_session"),
+        (
+            "CREATE TABLE future_notes(note TEXT); INSERT INTO future_notes VALUES ('future data');",
+            "table:future_notes",
+        ),
+    ] {
+        let database = edited_database(FRESH, sql);
+        assert_eq!(convert_fixture(&database, false).err().expect("expected unknown-data refusal").code, FORMAT);
+        let conversion = convert_fixture(&database, true).unwrap();
+        assert_recorded(&conversion, item);
+        let archive = conversion.with_content(package::write).unwrap();
+        let package = package::read(&archive, model()).unwrap();
+        assert_unmapped(session(&package), item);
+    }
+}
+
+#[test]
+fn i2_bad_zlib_stream_adler_or_hash_leaves_checkpoint_unoffered() {
+    let zlib_reason = "Captured checkpoint labels have an invalid zlib stream or length.";
+    for (edit, reason) in [
+        ("labels=x'785e0700000001'", zlib_reason),
+        (
+            "labels=CAST(substr(labels,1,length(labels)-1) ||
+             CASE WHEN substr(labels,-1)=x'00' THEN x'01' ELSE x'00' END AS BLOB)",
+            zlib_reason,
+        ),
+        ("hash=printf('%064d', 0)", "Captured labels differ from the saved checkpoint hash."),
+    ] {
+        let database = edited_database(FRESH, &format!("UPDATE snapshots SET {edit} WHERE name='Solved root'"));
+        let refusal = convert_fixture(&database, false).err().expect("expected checkpoint label refusal");
+        assert_eq!(refusal.code, CHECKPOINT_REPLAY, "{edit}");
+        let conversion = convert_fixture(&database, true).unwrap();
+        let outcome = conversion.outcomes.iter().find(|outcome| outcome.item == "checkpoint:Solved root").unwrap();
+        assert_eq!((outcome.status, outcome.reason), ("recorded", reason), "{edit}");
+        let archive = conversion.with_content(package::write).unwrap();
+        let package = package::read(&archive, model()).unwrap();
+        assert!(list(get(session(&package), "checkpoints")).is_empty(), "{edit}");
+    }
+}
+
+#[test]
+fn i2_invalid_known_preferences_are_recorded_only_with_raw_copy() {
+    for (sql, captured) in [
+        (r#"INSERT INTO meta VALUES ('prefs', '{"orbit":999}')"#, false),
+        (r#"UPDATE snapshots SET prefs=replace(prefs, '"orbit":33', '"orbit":999') WHERE name='Solved root'"#, true),
+    ] {
+        let database = edited_database(FRESH, sql);
+        assert_eq!(convert_fixture(&database, false).err().expect("expected invalid-preference refusal").code, FORMAT);
+        let conversion = convert_fixture(&database, true).unwrap();
+        assert_recorded(&conversion, "preferences:orbit");
+        let archive = conversion.with_content(package::write).unwrap();
+        let package = package::read(&archive, model()).unwrap();
+        let session = session(&package);
+        let owner = if captured { payload(&package, &list(get(session, "checkpoints"))[0]) } else { session };
+        let entry = preference(payload(&package, get(owner, "preferences")), "orbit");
+        assert_eq!(text(entry, "outcome"), "recorded");
+        assert_eq!(get(entry, "value"), &Json::Null);
+        assert_eq!(get(entry, "source"), &digest_ref("bytes", b"999"));
+    }
+}
+
+#[test]
+fn i2_redo_metadata_remains_unmapped_without_raw_copy() {
+    let db = Database::open(ABANDONED, None).unwrap();
+    assert!(db
+        .rows("meta")
+        .unwrap()
+        .iter()
+        .any(|row| row.values == [Sql::Text("redo:1".into()), Sql::Text("2".into())]));
+    let conversion = convert_fixture(ABANDONED, false).unwrap();
+    let archive = conversion.with_content(package::write).unwrap();
+    let package = package::read(&archive, model()).unwrap();
+    assert_unmapped(session(&package), "meta.redo:*");
+    assert!(conversion.outcomes.iter().all(|outcome| !outcome.item.starts_with("meta.redo:")));
+}
+
+#[test]
+fn i2_log_name_containing_dot_dot_is_refused() {
+    let refusal = convert(
+        FRESH,
+        None,
+        None,
+        &[("saved..c600", b"Selected legacy log")],
+        Options { raw_copy: false, include_logs: true },
+        producer(),
+        CREATED,
+        model(),
+    )
+    .err()
+    .expect("expected log name refusal");
+    assert_eq!(refusal.code, FORMAT);
+}
+
+#[test]
+fn i2_star_step_without_sign_replays_with_positive_sign() {
+    let merged = Database::open(WAL_MAIN, Some(WAL)).unwrap().image();
+    let database = edited_database(&merged, r#"UPDATE events SET recipe=replace(recipe, ',"sign":1', '') WHERE id=1"#);
+    let rows = Database::open(&database, None).unwrap().rows("events").unwrap();
+    let Sql::Text(recipe) = &rows.iter().find(|row| row.rowid == 1).unwrap().values[2] else { panic!("recipe text") };
+    assert!(!recipe.contains("sign"));
+    let conversion = convert_fixture(&database, false).unwrap();
+    let archive = conversion.with_content(package::write).unwrap();
+    let package = package::read(&archive, model()).unwrap();
+    let head = payload(&package, get(session(&package), "head"));
+    let path = payload(&package, get(head, "path"));
+    let event = &list(get(path, "events"))[0];
+    let recipe = payload(&package, get(event, "value"));
+    let star = &list(get(recipe, "steps"))[1];
+    assert_eq!(text(star, "kind"), "star");
+    assert_eq!(get(star, "sign"), &Json::Int(1));
+    assert_eq!(package.checkpoints[0].state_sha256, WAL_HEAD_HASH);
+}
+
+#[test]
+fn i2_unoffered_checkpoint_events_are_reported_and_absent_from_offered_paths() {
+    let database = include_bytes!("../fixtures/legacy/corrupt-abandoned.bin");
+    let conversion = convert_fixture(database, true).unwrap();
+    assert_branch_unoffered(&conversion);
+}
+
+#[test]
+fn i2_checkpoint_recipe_size_refusal_leaves_its_branch_unoffered() {
+    let steps = [r#"{"kind":"word","moves":[1]}"#; 257].join(",");
+    let sql = format!("UPDATE events SET recipe='[{steps}]' WHERE id=2");
+    let database = edited_database(ABANDONED, &sql);
+    let refusal = convert_fixture(&database, false).err().expect("expected checkpoint recipe limit");
+    assert_eq!(refusal.code, SIZE);
+    let limit = refusal.limit.unwrap();
+    assert_eq!(limit.row, "recipe_steps");
+    assert_eq!(limit.attempted, "257");
+    let conversion = convert_fixture(&database, true).unwrap();
+    assert_branch_unoffered(&conversion);
+}
+
+fn assert_unmapped(session: &Json, item: &str) {
+    assert_eq!(list(get(session, "unmapped")).iter().filter(|entry| text(entry, "item") == item).count(), 1, "{item}");
+}
+
+fn assert_branch_unoffered(conversion: &Converted<'_>) {
+    assert_recorded(conversion, "checkpoint:b");
+    assert_recorded(conversion, "checkpoints");
+    let archive = conversion.with_content(package::write).unwrap();
+    let package = package::read(&archive, model()).unwrap();
+    let session = session(&package);
+    assert_unmapped(session, "events:unoffered");
+    let offered = list(get(session, "checkpoints"));
+    let names: Vec<_> = offered.iter().map(|reference| text(payload(&package, reference), "name")).collect();
+    assert_eq!(names, ["Solved root", "d"]);
+    for reference in std::iter::once(get(session, "head")).chain(offered) {
+        let path = payload(&package, get(payload(&package, reference), "path"));
+        let ids: Vec<_> = list(get(path, "events")).iter().map(|event| text(event, "id")).collect();
+        assert_eq!(ids, ["1", "3", "4"]);
     }
 }
