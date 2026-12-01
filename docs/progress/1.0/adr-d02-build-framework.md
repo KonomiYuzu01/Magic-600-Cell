@@ -1946,8 +1946,9 @@ Each checkpoint is one read of the named diff range against the questions below,
       Rescored with the fixed scorer (D02-20, D02-21) and the integrator's check of the one answer in the
       researcher's own words (run-04, which names fable-08's rule): planted 20, caught by the driver 17, by the
       researcher 8, by either 18 (90%), replay 9/9, driver half pass, no false alarm. The plan's J0 bar (at least 80%
-      caught, seed 7001 replayed) is met. The record still reads INCOMPLETE because section 7's reach half (one key
-      script over at most 30 display names) has no driver function in this build: open for the top integrator.
+      caught, seed 7001 replayed) is met. Section 7's reach half (one key script over at most 30 display names) has
+      no driver function in this build. J0 is accepted on the find half, and the reach half stays open (1 December
+      2026: the top integrator's fallback, since the owner froze D02 on this build without further runs).
     - D02-16, G3's glyphs: the owner took the recommended route (30 November 2026, "G3字形测试按推荐来"). G3 stays
       count-only in D02. The glyphs, their gate row and their acceptance go to K2's art round, as listed above.
   - R5 was signed by the owner as drafted (30 November 2026). The top integrator admits D02's rerun rows on its record
