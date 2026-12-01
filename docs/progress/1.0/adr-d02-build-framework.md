@@ -1930,10 +1930,13 @@ Each checkpoint is one read of the named diff range against the questions below,
     D02's gate reruns and R5's admission runs, PresentMon-based under R5 section 4. The freeze package goes to the owner
     after that.
   - This card adds three items:
-    - D02-01's command-layer row: the top integrator adds `jumble.word.commit` to c600-command in this sprint. It
-      rechecks the letters, the preview revision, the expected final full-state digest and the protected orbits, then
-      commits every twist in one session transaction, or none. Until the row is on main, the live repair preview stays
-      readable and its Commit is disabled.
+    - D02-01's command-layer row: the top integrator added `jumble.word.commit` to c600-command (PR 458, fe5fa701, 30
+      November 2026), and this branch merged it. The preview's Commit sends the whole word in one call: each letter as
+      the menu twist row's cap and letter, the layer revision the preview was built at, the word's final pose digest
+      and the protected orbits. The row rechecks them and commits every twist in one session transaction, or none.
+      The word is one engine revision and one undo step, so History shows one entry per word (the fix round's R-P2
+      question), and the host's close control replays the word's letters as one revision. While a session's palette
+      lacks the row, Commit stays off with its reason and the preview stays readable.
     - D02-CU-07 and D02-CU-08: the owner chose to carry both to K2 with the CR-17 refusal (30 November 2026, "推到
       K2（推荐）"). They are listed under K2's greybox wiring above.
     - D02-05 and J0 (checked 30 November 2026): J0 is not void. Its one researcher pass (27 November 2026,
