@@ -162,3 +162,16 @@ K2 picks them up as follows:
 - Two implementation packets for the ten code findings were written for Codex Sol on 1 December and stopped after 11
   minutes, once the owner's carry to K2 was confirmed. They stay in the integrator's review store
   (`work/reviews/packets/d02-fix-p.md` and `d02-fix-c.md`, ignored by Git), and K2 reruns them on its own base.
+
+### Other K2 inputs from D02's freeze
+- `renderer/shell/gate_d02.py`'s `gated_launcher` takes the environment as a positional argument while `launch.py`
+  passes it as a keyword, so every gate row through it raises a `TypeError` before the shell starts (found by the
+  art-capacity probe, `art-capacity-probe.md` section 8). It is fixed with the PresentMon tools, before the next
+  sitting that scores D02's rows.
+- D02 grew three Look Lab screens past the A5 sweep's growth guards: script from 151 to about 215 words, analyse from
+  151 to 215 and gallery from 195 to 270. Pull request 460 raises the guards to the new counts, and K2's fewer-words
+  item (owner, 27 November 2026) takes the cut.
+- The art-capacity probe's code stays unmerged for K2 (owner, 1 December 2026: "只给报告，代码以后K2要用", only the
+  report goes in and K2 uses the code later). It is commit `03d77b4a` on the branch
+  `claude/art-capacity-probe-b0cef1`, which stays on origin until K2 takes it; its two presets, `graphite-art` and
+  `paper-art`, would show to users.
