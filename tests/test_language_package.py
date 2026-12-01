@@ -1,5 +1,7 @@
 """Source checks for the LP6 language product's shipping inventory."""
 
+from contextlib import redirect_stderr
+from io import StringIO
 import json
 from pathlib import Path, PurePosixPath
 import runpy
@@ -7,6 +9,7 @@ import shutil
 import tempfile
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 
@@ -56,8 +59,11 @@ class InventoryRejectionTests(unittest.TestCase):
             self.write(f"rust/{name}/Cargo.toml", f'[package]\nname = "{name}"\nversion = "0.0.0"\n')
             self.write(f"rust/{name}/src/lib.rs", "")
         self.library = "rust/c600-library/src"
-        self.write(f"{self.library}/lib.rs", 'const SOURCE: &str = include_str!("research_demo.6cs");\n')
+        self.embedded = "docs/embedded.txt"
+        self.write(f"{self.library}/lib.rs", 'const SOURCE: &str = include_str!("research_demo.6cs");\n'
+                   f'const EMBEDDED: &str = include_str!("../../../{self.embedded}");\n')
         self.write(f"{self.library}/research_demo.6cs", "demo\n")
+        self.write(self.embedded, "embedded\n")
         self.write("rust/c600-checkers/src/archive/mod.rs", "pub mod s14;\nfn registry() { [s14::SUBCHECKERS]; }\n")
         self.write("rust/c600-checkers/src/archive/s14/mod.rs",
                    "static SUBCHECKERS: &[&SubChecker] = &[&demo::SUB];\n")
@@ -97,16 +103,79 @@ fn supported(header: &Json) -> bool { header.get("version") == Some(&Json::Int(7
         return (f'\n[[package]]\nname = "{name}"\nversion = "{version}"\n'
                 f'source = "{package.REGISTRY}"\nchecksum = "{"a" * 64}"\n')
 
+    def run_cli(self, *args):
+        errors = StringIO()
+        with patch.dict(package.main.__globals__, ROOT=self.root), redirect_stderr(errors):
+            status = package.main(args)
+        return status, errors.getvalue()
+
+    def assert_cli_error(self, message, *args):
+        status, error = self.run_cli(*args)
+        self.assertEqual(status, 1, error)
+        self.assertIn(message, error)
+
+    def build_record(self, edit=None):
+        artifacts = []
+        for name, member in self.inventory["members"].items():
+            artifact = self.write(f"target/{name}.rlib", "artifact\n")
+            artifacts.append(json.dumps({
+                "reason": "compiler-artifact",
+                "manifest_path": str(self.root / member["path"] / "Cargo.toml"),
+                "target": {"kind": ["lib"], "name": name},
+                "filenames": [str(artifact)],
+            }))
+        responses = {("git", "rev-parse"): "fixture-commit",
+                     ("git", "--no-optional-locks"): " M rust/c600-session/src/lib.rs",
+                     ("rustc", "-vV"): "host: fixture-target",
+                     ("cargo", "-V"): "cargo fixture"}
+
+        def command_output(_root, *command):
+            if command[:2] == ("cargo", "build"):
+                if edit is not None:
+                    self.write(*edit)
+                return "\n".join(artifacts)
+            return responses[command[:2]]
+
+        record = self.root / "record.json"
+        with patch.dict(package.build.__globals__, command_output=command_output):
+            package.build(self.root, self.root / "target", record)
+        return record
+
     def test_undeclared_compiled_in_file(self):
         self.write(f"{self.library}/new.bin", "more\n")
         self.write(f"{self.library}/extra.rs", 'const FILE: &[u8] = include_bytes![/* path */ r#"new.bin"#,];\n')
+        self.assert_cli_error("language inventory is out of date", "inventory", "--check")
         with self.assertRaisesRegex(package.PackageError, r"undeclared compiled-in file: .*new\.bin"):
             package.check_inventory(self.root)
 
-    def test_stale_compiled_in_digest(self):
-        self.write(f"{self.library}/research_demo.6cs", "edited\n")
-        with self.assertRaisesRegex(package.PackageError, r"stale digest .*research_demo\.6cs"):
+    def test_new_member_rejects_old_inventory(self):
+        members = [*self.inventory["members"], "c600-new"]
+        self.write("rust/Cargo.toml", "[workspace]\nmembers = " + json.dumps(members) + "\n")
+        self.write("rust/c600-new/Cargo.toml", '[package]\nname = "c600-new"\nversion = "0.0.0"\n')
+        self.write("rust/c600-new/src/lib.rs", "")
+        self.assert_cli_error("language inventory is out of date", "inventory", "--check")
+        with self.assertRaisesRegex(package.PackageError, r"language inventory is out of date \(members\)"):
             package.check_inventory(self.root)
+
+    def test_stale_compiled_in_digest(self):
+        record = self.build_record()
+        path = f"{self.library}/research_demo.6cs"
+        self.write(path, "edited\n")
+        self.assertEqual(self.run_cli("inventory", "--check"), (0, ""))
+        self.assert_cli_error(f"stale digest for compiled-in file: {path}", "check", "--record", str(record))
+
+    def test_stale_member_source_digest(self):
+        record = self.build_record()
+        self.write("rust/c600-session/src/lib.rs", "// edited\n")
+        self.assertEqual(self.run_cli("inventory", "--check"), (0, ""))
+        self.assert_cli_error("stale member source digest: c600-session", "check", "--record", str(record))
+
+    def test_build_rejects_changed_inputs(self):
+        for path in ("rust/c600-session/src/lib.rs", self.embedded):
+            with self.subTest(path=path):
+                with self.assertRaisesRegex(package.PackageError, "checkout changed while building"):
+                    self.build_record(edit=(path, "// edited\n"))
+                self.assertFalse((self.root / "record.json").exists())
 
     def test_fifth_external_crate(self):
         self.write(package.LOCK, self.lock + self.lock_entry("extra", "1.2.3"))
@@ -140,15 +209,13 @@ fn supported(header: &Json) -> bool { header.get("version") == Some(&Json::Int(7
         ])
 
     def test_record_requires_current_inventory_and_lock_digests(self):
-        record = {"inventory_sha256": package.sha256(self.root / package.INVENTORY),
-                  "lock_sha256": package.sha256(self.root / package.LOCK), "files": []}
-        path = self.write("record.json", json.dumps(record))
-        package.check_inventory(self.root, path)
-        for field in ("inventory_sha256", "lock_sha256"):
+        path = self.build_record()
+        record = json.loads(path.read_bytes())
+        self.assertEqual(self.run_cli("check", "--record", str(path)), (0, ""))
+        for field, relative in (("inventory_sha256", package.INVENTORY), ("lock_sha256", package.LOCK)):
             with self.subTest(field=field):
                 self.write("record.json", json.dumps({**record, field: "0" * 64}))
-                with self.assertRaisesRegex(package.PackageError, f"stale {field}"):
-                    package.check_inventory(self.root, path)
+                self.assert_cli_error(f"stale {field}: {relative}", "check", "--record", str(path))
 
 
 if __name__ == "__main__":

@@ -260,8 +260,7 @@ def derive_inventory(root):
                                 "reason": reason or f"Runs {name}'s product functionality."}
         members[name] = {"path": crate_path, "role": "tool" if tool else "product",
                          "reason": tool or " ".join(package.get("description", "Language product crate.").split()),
-                         "source_sha256": source_digest(crate, paths), "binaries": binaries,
-                         "library": library_path}
+                         "binaries": binaries, "library": library_path}
         if tool:
             continue
         for source in paths:
@@ -270,6 +269,8 @@ def derive_inventory(root):
             if source not in product_sources and not source.is_relative_to(crate / "src"):
                 continue
             for path in includes(root, source):
+                if not (root / path).is_file():
+                    raise PackageError(f"missing compiled-in file: {path}")
                 tag = "research-library" if name == "c600-library" and Path(path).match("research_*.6cs") else name
                 compiled.add((path, tag))
         if name == "c600-library":
@@ -285,12 +286,22 @@ def derive_inventory(root):
     return {
         "schema_version": 1,
         "members": members,
-        "compiled_files": [{"path": path, "tag": tag, "sha256": sha256(root / path)} for path, tag in sorted(compiled)],
+        "compiled_files": [{"path": path, "tag": tag} for path, tag in sorted(compiled)],
         "runtime_files": runtime_files(root),
         "research_archive_checkers": archive_checkers(root),
         "external_crates": sorted(external, key=lambda entry: (entry["name"], entry["version"])),
         "editions": editions(root),
     }
+
+
+def source_inputs(root, inventory):
+    members = {}
+    for name, member in inventory["members"].items():
+        crate = root / member["path"]
+        members[name] = source_digest(crate, member_files(crate))
+    return {"member_sources": members,
+            "compiled_files": [{**entry, "sha256": sha256(root / entry["path"])}
+                               for entry in inventory["compiled_files"]]}
 
 
 def check_inventory(root, record=None):
@@ -308,13 +319,11 @@ def check_inventory(root, record=None):
         if entry["source"] != REGISTRY or not re.fullmatch(r"[0-9a-f]{64}", entry["checksum"] or ""):
             raise PackageError(f"invalid lock source or checksum for {entry['name']}")
 
-    compiled = {(entry["path"], entry["tag"]): entry["sha256"] for entry in declared["compiled_files"]}
+    compiled = {(entry["path"], entry["tag"]) for entry in declared["compiled_files"]}
     for entry in current["compiled_files"]:
         key = (entry["path"], entry["tag"])
         if key not in compiled:
             raise PackageError(f"undeclared compiled-in file: {entry['path']} ({entry['tag']})")
-        if compiled[key] != entry["sha256"]:
-            raise PackageError(f"stale digest for compiled-in file: {entry['path']}")
     if contents != canonical(current):
         fields = ", ".join(key for key in current if declared.get(key) != current[key])
         raise PackageError(f"language inventory is out of date ({fields or 'canonical JSON'}); run inventory")
@@ -325,6 +334,23 @@ def check_inventory(root, record=None):
         for field, path in (("inventory_sha256", INVENTORY), ("lock_sha256", LOCK)):
             if data.get(field) != sha256(root / path):
                 raise PackageError(f"build record has a stale {field}: {path}")
+        expected = source_inputs(root, current)
+        pending_compiled = {(entry["path"], entry["tag"]): entry["sha256"] for entry in expected["compiled_files"]}
+        for entry in data.get("compiled_files", []):
+            path, tag = entry["path"], entry["tag"]
+            key = (path, tag)
+            if key not in pending_compiled or entry.get("sha256") != pending_compiled.pop(key):
+                raise PackageError(f"build record has a stale digest for compiled-in file: {path} ({tag})")
+        if pending_compiled:
+            path, tag = next(iter(pending_compiled))
+            raise PackageError(f"build record lacks a digest for compiled-in file: {path} ({tag})")
+        current_sources = expected["member_sources"]
+        recorded_sources = data.get("member_sources", {})
+        if not isinstance(recorded_sources, dict):
+            raise PackageError("build record member_sources must be an object")
+        for name in sorted(current_sources.keys() | recorded_sources.keys()):
+            if name not in current_sources or recorded_sources.get(name) != current_sources[name]:
+                raise PackageError(f"build record has a stale member source digest: {name}")
     return current
 
 
@@ -332,16 +358,17 @@ def command_output(root, *command):
     return subprocess.check_output(command, cwd=root, text=True, encoding="utf-8").rstrip("\n")
 
 
-def build_inputs(root):
+def build_inputs(root, inventory):
     return {"commit": command_output(root, "git", "rev-parse", "HEAD"),
             "clean": not command_output(root, "git", "--no-optional-locks", "status", "--porcelain=v1",
                                         "--untracked-files=normal"),
-            "inventory_sha256": sha256(root / INVENTORY), "lock_sha256": sha256(root / LOCK)}
+            "inventory_sha256": sha256(root / INVENTORY), "lock_sha256": sha256(root / LOCK),
+            **source_inputs(root, inventory)}
 
 
 def build(root, target_dir, out):
     inventory = check_inventory(root)
-    inputs = build_inputs(root)
+    inputs = build_inputs(root, inventory)
     rust = root / "rust"
     rustc = command_output(rust, "rustc", "-vV")
     cargo = command_output(rust, "cargo", "-V")
@@ -393,7 +420,7 @@ def build(root, target_dir, out):
     if seen_libraries != libraries or seen_binaries != binaries:
         missing = (libraries - seen_libraries) | {f"{crate}/{binary}" for crate, binary in binaries - seen_binaries}
         raise PackageError("Cargo did not report product artifacts for " + ", ".join(sorted(missing)))
-    if build_inputs(root) != inputs or check_inventory(root) != inventory:
+    if build_inputs(root, inventory) != inputs or check_inventory(root) != inventory:
         raise PackageError("checkout changed while building the language product")
 
     out.write_bytes(canonical({"schema_version": 1, **inputs, "rustc": rustc, "cargo": cargo,
