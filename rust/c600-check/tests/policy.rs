@@ -1,0 +1,426 @@
+mod support;
+
+use std::collections::BTreeSet;
+use std::str;
+
+use c600_check::{
+    admit_built_in, admit_under, Admission, AuthorClass, DisplayRule, Facts, Grant, Policy, PolicyError, PolicyTable,
+    PreviewRule, Reads, Ruling, Separation, TierItem, BASE_TIER_V1, EFFECT_UNDECLARED, NOT_GRANTED, TABLE_V1,
+};
+use c600_digest::sha256_hex;
+use c600_ir::build::*;
+use c600_ir::{Expr, Program, ReceiptField, Ty};
+use support::tool;
+
+const TABLE_DIGEST: &str = "81f51f5d602ae791466f7724f53a4b10e08d2b80182c176abe23f7c32a14ca06";
+const BASE_DIGEST: &str = "d66a1a7117f2b7da997fbc845de60ebc9bf0d7ddaf559e2fb89ed69699c2d053";
+const TOOL_CLASSES: [AuthorClass; 4] =
+    [AuthorClass::Own, AuthorClass::ForkedBuiltIn, AuthorClass::Imported, AuthorClass::Unknown];
+
+fn table_text() -> &'static str {
+    str::from_utf8(TABLE_V1).unwrap()
+}
+
+fn repin(tier: &[u8]) -> Result<PolicyTable, PolicyError> {
+    let table = table_text().replace(BASE_DIGEST, &sha256_hex(tier));
+    PolicyTable::load(table.as_bytes(), tier)
+}
+
+#[test]
+fn b1_shipped_table_loads_and_its_identity_is_the_digest_of_its_bytes() {
+    let table = PolicyTable::v1().unwrap();
+    assert_eq!(table.identity(), sha256_hex(TABLE_V1));
+    assert_eq!(table.identity(), TABLE_DIGEST);
+    assert_eq!(table.version(), 1);
+    assert_eq!(table.admitted(), &BTreeSet::from([AuthorClass::Own, AuthorClass::ForkedBuiltIn]));
+    let fixed = ["setup_search_named_target", "repair_pair", "solver_pick", "admitted_class"];
+    assert_eq!(table.declassifiers(), &fixed.map(str::to_string).into_iter().collect());
+    assert_eq!(table.policy(), Policy::enabling(&fixed));
+
+    let names = ["built_in", "own", "forked_built_in", "imported", "unknown"];
+    assert_eq!(AuthorClass::ALL.map(AuthorClass::name), names);
+    for (name, class) in names.into_iter().zip(AuthorClass::ALL) {
+        assert_eq!(AuthorClass::from_name(name), Some(class));
+        let row = table.capability(class);
+        assert_eq!(row.class, class);
+        let rules = match class {
+            AuthorClass::BuiltIn => (Reads::ClassRows, PreviewRule::NamedWordAndExceptions, DisplayRule::Rule6),
+            AuthorClass::Own | AuthorClass::ForkedBuiltIn => {
+                (Reads::BaseTier, PreviewRule::AdmittedClass, DisplayRule::Unchecked)
+            }
+            AuthorClass::Imported | AuthorClass::Unknown => {
+                (Reads::BaseTier, PreviewRule::Refused, DisplayRule::NothingAfterStateRead)
+            }
+        };
+        assert_eq!((row.reads, row.preview, row.display), rules);
+    }
+
+    let reordered = table_text().replacen(
+        "  \"policy_table\": 1,\n  \"form\": \"capability_separation\",",
+        "  \"form\": \"capability_separation\",\n  \"policy_table\": 1,",
+        1,
+    );
+    let reordered_table = PolicyTable::load(reordered.as_bytes(), BASE_TIER_V1).unwrap();
+    assert_ne!(reordered_table.identity(), table.identity());
+    assert_eq!(reordered_table.identity(), sha256_hex(reordered.as_bytes()));
+    assert_eq!(reordered_table.admitted(), table.admitted());
+}
+
+#[test]
+fn b1_shipped_files_are_lf_utf8_without_bom() {
+    for (bytes, size) in [(TABLE_V1, 1457), (BASE_TIER_V1, 46767)] {
+        assert_eq!(bytes.len(), size);
+        assert!(str::from_utf8(bytes).is_ok());
+        assert!(!bytes.starts_with(b"\xef\xbb\xbf"));
+        assert!(!bytes.contains(&b'\r'));
+        assert!(bytes.ends_with(b"\n") && !bytes.ends_with(b"\n\n"));
+    }
+}
+
+#[test]
+fn b1_the_table_pins_the_base_tier_digest() {
+    let table = PolicyTable::v1().unwrap();
+    assert_eq!(table.base_tier_sha256(), BASE_DIGEST);
+    assert_eq!(table.base_tier_sha256(), sha256_hex(BASE_TIER_V1));
+    let original = str::from_utf8(BASE_TIER_V1).unwrap();
+    let bytes = original.replacen("nonempty", "Nonempty", 1);
+    let error = PolicyTable::load(TABLE_V1, bytes.as_bytes()).unwrap_err();
+    assert!(error.0.contains("transparent.sha256"), "{error}");
+
+    let escaped = original.replacen("true ↔", r"true \u2194 \uD83D\uDCDA", 1);
+    let repinned = repin(escaped.as_bytes()).unwrap();
+    let first = &repinned.base_tier()[0];
+    assert!(first.lean.contains("true ↔ 📚"), "{}", first.lean);
+    assert!(first.lean.contains("ℓ h = h"), "{}", first.lean);
+}
+
+#[test]
+fn b0_every_entry_is_ruled_with_reason_and_clauses() {
+    let table = PolicyTable::v1().unwrap();
+    let tier = table.base_tier();
+    assert_eq!(tier.len(), 49);
+    assert_eq!(tier.iter().filter(|entry| entry.ruling == Ruling::In).count(), 47);
+    let mut out = BTreeSet::new();
+    for item in tier {
+        assert!(!item.reason.is_empty() && !item.clauses.is_empty(), "{item:?}");
+        if item.ruling == Ruling::Out {
+            let TierItem::Function { module, entry } = &item.item else { panic!("unexpected out ruling {item:?}") };
+            out.insert((module.as_str(), entry.as_str()));
+        }
+    }
+    assert_eq!(out, BTreeSet::from([("linalg", "solve_f2"), ("linalg", "solve_f5")]));
+}
+
+#[test]
+fn b1_loader_refuses_malformed_tables() {
+    let table = table_text();
+    let cases = [
+        (r#""policy_table": 1,"#, r#""policy_table": 1, "extra": [],"#, "table.extra"),
+        (r#""flow_rule": "on","#, "", "table.flow_rule"),
+        (r#""policy_table": 1,"#, r#""policy_table": 1, "policy_\u0074able": 1,"#, "table.policy_table"),
+        (r#""policy_table": 1"#, r#""policy_table": -1"#, "table.policy_table"),
+        (r#""policy_table": 1"#, r#""policy_table": 1.0"#, "table.policy_table"),
+        (r#""policy_table": 1"#, r#""policy_table": 1e0"#, "table.policy_table"),
+        (r#""policy_table": 1"#, r#""policy_table": 01"#, "table.policy_table"),
+        (r#""form": "capability_separation""#, r#""form": "flow_labels""#, "table.form"),
+        (r#""flow_rule": "on""#, r#""flow_rule": "off""#, "table.flow_rule"),
+        (r#""stop_rule": "capability_separation""#, r#""stop_rule": "other""#, "table.stop_rule"),
+        (r#""own""#, r#""imported""#, "table.admitted"),
+        (r#""forked_built_in""#, r#""own""#, "table.admitted"),
+        (r#""repair_pair""#, r#""unknown_id""#, "table.declassifiers"),
+        (r#""preview": "refused""#, r#""preview": "admitted_class""#, "table.capabilities[3].preview"),
+        ("    \"own\",\n", "", "table.capabilities[1].preview"),
+        (r#""class": "unknown""#, r#""class": "imported""#, "table.capabilities[4].class"),
+        ("\n}\n", "\n}{}\n", "trailing data"),
+        ("\n", "\r\n", "CR"),
+        ("{\n", "\u{feff}{\n", "BOM"),
+    ];
+    for (original, replacement, field) in cases {
+        let changed = table.replacen(original, replacement, 1);
+        assert_ne!(changed, table);
+        let error = PolicyTable::load(changed.as_bytes(), BASE_TIER_V1).unwrap_err();
+        assert!(error.0.contains(field), "{replacement:?}: {error}");
+    }
+    let double_lf = format!("{table}\n");
+    for bytes in [table.trim_end().as_bytes(), double_lf.as_bytes(), b"\xff\n"] {
+        let error = PolicyTable::load(bytes, BASE_TIER_V1).unwrap_err();
+        assert!(error.0.starts_with("table: "), "{error}");
+    }
+}
+
+#[test]
+fn b1_loader_refuses_malformed_base_tier_entries() {
+    let base = str::from_utf8(BASE_TIER_V1).unwrap();
+    let first = base.split_once("  \"entries\": [\n").unwrap().1.split_once("\n    },").unwrap().0;
+    let reason = first.lines().find(|line| line.starts_with("      \"reason\":")).unwrap();
+    let clauses = first.split_once("\"clauses\": [").unwrap().1.split_once(']').unwrap().0;
+    let source = first.lines().find(|line| line.starts_with("      \"source\":")).unwrap();
+    let cases = [
+        (base.replacen("      \"ruling\": \"in\",\n", "", 1), "ruling", "unruled"),
+        (base.replacen(r#""ruling": "in""#, r#""ruling": "pending""#, 1), "ruling", "unruled"),
+        (base.replacen(r#""ruling": "in""#, r#""ruling": null"#, 1), "ruling", "unruled"),
+        (base.replacen(reason, r#"      "reason": "","#, 1), "reason", "non-empty"),
+        (base.replacen(&format!("\"clauses\": [{clauses}]"), "\"clauses\": []", 1), "clauses", "at least one"),
+        (base.replacen(r#""facts": "state-dependent""#, r#""facts": "unknown""#, 1), "facts", "unknown facts"),
+        (base.replacen(first, &format!("{first}\n    }},\n{first}"), 1), "entry", "duplicate"),
+        (base.replacen(r#""kind": "function""#, r#""kind": "other""#, 1), "kind", "expected function or row"),
+        (base.replacen(r#""kind": "function""#, r#""kind": "function", "extra": 1"#, 1), "extra", "unknown key"),
+        (base.replacen(source, r#""source": "rust/../completion.6cs:4","#, 1), "source", "relative"),
+        (base.replacen(source, r#""source": "rust\\completion.6cs:4","#, 1), "source", "relative"),
+        (base.replacen(source, r#""source": "rust/completion.6cs","#, 1), "source", "relative"),
+        (base.replacen(source, r#""source": "rust/completion.6cs:04","#, 1), "source", "positive line"),
+        (base.replacen(reason, r#""reason": "\uD83D\u0000","#, 1), "reason", "surrogate"),
+        (base.replacen(reason, "\"reason\": \"invalid\ttext\",", 1), "reason", "control byte"),
+    ];
+    for (changed, field, problem) in cases {
+        assert_ne!(changed, base);
+        let error = repin(changed.as_bytes()).unwrap_err();
+        assert!(error.0.contains(field) && error.0.contains(problem), "{field}, {problem}: {error}");
+    }
+}
+
+fn preview() -> Expr {
+    propose(word(&[4]), target("t"))
+}
+
+fn row(query: &str) -> Expr {
+    read_snapshot_with(query, nat(1), exact(Ty::Nat))
+}
+
+fn preview_after(read: Expr) -> Expr {
+    let_("fact", read, preview())
+}
+
+fn command_tool(body: Expr) -> Program {
+    tool(vec![command("go", vec![], exact(Ty::Unit), let_("result", body, unit()))])
+}
+
+fn workspace_helper() -> Program {
+    tool(vec![helper("go", vec![], exact(Ty::Unit), write_workspace("kept", exact(Ty::Nat), nat(1)))])
+}
+
+fn linalg_tool(body: Expr) -> Program {
+    let number = |name| helper(name, vec![], exact(Ty::Nat), nat(0)).exported();
+    let discard = helper(
+        "discard",
+        vec![param("f", exact(fn_ty(vec![], exact(Ty::Nat), bound(&[], &[]))))],
+        exact(Ty::Unit),
+        unit(),
+    );
+    let mut program = command_tool(body);
+    program.modules[0].functions.push(discard);
+    program.modules.push(module("linalg", vec![number("rank_f2"), number("solve_f2"), number("additional")]));
+    program
+}
+
+fn discarded_solve_ref() -> Expr {
+    call("discard", vec![Expr::FnRef { module: Some("linalg".into()), name: "solve_f2".into() }])
+}
+
+fn admit_tool(table: &PolicyTable, program: &Program, author: AuthorClass, shipped: &[&str]) -> Admission {
+    let shipped = shipped.iter().map(|name| name.to_string()).collect();
+    let admission = admit_under(table, program, "tool", "go", author, &Grant::none(), &shipped).unwrap();
+    assert!(admission.diagnostics.iter().all(|d| !d.code.ends_with("flow_refused")), "{admission:#?}");
+    admission
+}
+
+#[test]
+fn b1_own_and_forked_previews_pass_through_the_admitted_class() {
+    let table = PolicyTable::v1().unwrap();
+    let program = command_tool(preview());
+    for author in [AuthorClass::Own, AuthorClass::ForkedBuiltIn] {
+        assert_eq!(table.capability(author).preview, PreviewRule::AdmittedClass);
+        let run = admit_tool(&table, &program, author, &[]);
+        assert!(run.is_admitted(), "{run:#?}");
+        assert_eq!(run.separation, Separation { reads_state: false, prepares_previews: true });
+    }
+
+    let restricted = table_text().replacen("    \"own\",\n", "", 1).replacen(
+        r#""preview": "admitted_class""#,
+        r#""preview": "refused""#,
+        1,
+    );
+    let restricted_table = PolicyTable::load(restricted.as_bytes(), BASE_TIER_V1).unwrap();
+    assert_eq!(admit_tool(&restricted_table, &program, AuthorClass::Own, &[]).codes(), [NOT_GRANTED]);
+}
+
+#[test]
+fn b1_imported_and_unknown_prepare_no_preview() {
+    let table = PolicyTable::v1().unwrap();
+    let program = command_tool(preview());
+    for author in [AuthorClass::Imported, AuthorClass::Unknown] {
+        let run = admit_tool(&table, &program, author, &[]);
+        assert_eq!(run.codes(), [NOT_GRANTED], "{run:#?}");
+        assert_eq!(run.separation, Separation { reads_state: false, prepares_previews: true });
+        assert_eq!(run.diagnostics[0].path, "entry");
+        assert!(run.diagnostics[0].note.contains("prepares no preview"));
+    }
+}
+
+#[test]
+fn b1_a_previewing_run_reads_no_state_dependent_fact() {
+    let table = PolicyTable::v1().unwrap();
+    let mut by_function = command_tool(preview_after(call_in("protection", "position_lock", vec![])));
+    // The ruling counts as a state read even when this synthetic body reads no row.
+    by_function
+        .modules
+        .push(module("protection", vec![helper("position_lock", vec![], exact(Ty::Nat), nat(1)).exported()]));
+    let declassified = Expr::Declassified { id: "admitted_class".into(), ty: Ty::Nat };
+    for program in [
+        command_tool(preview_after(row("positions"))),
+        by_function,
+        command_tool(preview_after(declassified)),
+        command_tool(read_receipt(preview(), ReceiptField::N)),
+    ] {
+        let run = admit_tool(&table, &program, AuthorClass::Own, &["protection"]);
+        assert_eq!(run.codes(), [NOT_GRANTED], "{run:#?}");
+        assert_eq!(run.separation, Separation { reads_state: true, prepares_previews: true });
+        assert!(run.diagnostics[0].note.contains("LG3.13"));
+    }
+}
+
+#[test]
+fn b1_state_independent_rows_are_read_by_any_run() {
+    let table = PolicyTable::v1().unwrap();
+    assert!(table.state_independent_rows().contains("effect"));
+    assert_eq!(table.tier_row("effect").unwrap().facts, Facts::StateIndependent);
+    let program = command_tool(row("effect"));
+    for author in TOOL_CLASSES {
+        let run = admit_tool(&table, &program, author, &[]);
+        assert!(run.is_admitted(), "{run:#?}");
+        assert_eq!(run.separation, Separation::default());
+    }
+    let previewing = command_tool(preview_after(row("effect")));
+    let run = admit_tool(&table, &previewing, AuthorClass::Own, &[]);
+    assert!(run.is_admitted(), "{run:#?}");
+    assert_eq!(run.separation, Separation { reads_state: false, prepares_previews: true });
+}
+
+#[test]
+fn b1_a_read_without_argument_counts_as_a_state_read() {
+    let table = PolicyTable::v1().unwrap();
+    for query in ["effect", "saved"] {
+        let program = command_tool(preview_after(read_snapshot(query, exact(Ty::Nat))));
+        let run = admit_tool(&table, &program, AuthorClass::Own, &[]);
+        assert_eq!(run.codes(), [NOT_GRANTED], "{run:#?}");
+        assert_eq!(run.separation, Separation { reads_state: true, prepares_previews: true });
+        assert!(run.diagnostics[0].note.contains("LG3.13"));
+    }
+}
+
+#[test]
+fn b1_an_out_entry_is_refused_by_the_base_tier() {
+    let table = PolicyTable::v1().unwrap();
+    assert_eq!(table.tier_function("linalg", "solve_f2").unwrap().ruling, Ruling::Out);
+    let allowed = linalg_tool(call_in("linalg", "rank_f2", vec![]));
+    let run = admit_tool(&table, &allowed, AuthorClass::Own, &["linalg"]);
+    assert!(run.is_admitted(), "{run:#?}");
+    for (body, function) in [
+        (call_in("linalg", "solve_f2", vec![]), "linalg.solve_f2"),
+        (discarded_solve_ref(), "linalg.solve_f2"),
+        (call_in("linalg", "additional", vec![]), "linalg.additional"),
+    ] {
+        let program = linalg_tool(body);
+        let run = admit_tool(&table, &program, AuthorClass::Own, &["linalg"]);
+        assert_eq!(run.codes(), [NOT_GRANTED], "{run:#?}");
+        assert_eq!(run.diagnostics[0].path, "entry");
+        assert!(run.diagnostics[0].note.contains(function), "{run:#?}");
+        let unshipped = admit_tool(&table, &program, AuthorClass::Own, &[]);
+        assert!(unshipped.is_admitted(), "{unshipped:#?}");
+    }
+
+    let both = linalg_tool(let_(
+        "first",
+        call_in("linalg", "solve_f2", vec![]),
+        let_("second", call_in("linalg", "additional", vec![]), discarded_solve_ref()),
+    ));
+    let run = admit_tool(&table, &both, AuthorClass::Own, &["linalg"]);
+    assert_eq!(run.codes(), [NOT_GRANTED, NOT_GRANTED], "{run:#?}");
+    assert!(run.diagnostics[0].note.contains("linalg.additional"));
+    assert!(run.diagnostics[1].note.contains("linalg.solve_f2"));
+}
+
+#[test]
+fn b1_a_row_outside_the_base_tier_is_refused() {
+    let table = PolicyTable::v1().unwrap();
+    let program = command_tool(let_("first", row("derive"), row("derive")));
+    let run = admit_tool(&table, &program, AuthorClass::Own, &[]);
+    assert_eq!(run.codes(), [NOT_GRANTED], "{run:#?}");
+    assert_eq!(run.diagnostics[0].path, "entry");
+    assert!(run.diagnostics[0].note.contains("derive"));
+}
+
+#[test]
+fn b1_imported_runs_that_read_state_publish_nothing() {
+    let table = PolicyTable::v1().unwrap();
+    let state = command_tool(publish_view(row("positions")));
+    for author in [AuthorClass::Imported, AuthorClass::Unknown] {
+        let run = admit_tool(&table, &state, author, &[]);
+        assert_eq!(run.codes(), [NOT_GRANTED], "{run:#?}");
+        assert!(run.diagnostics[0].note.contains("publishes nothing"));
+    }
+    for author in [AuthorClass::Own, AuthorClass::ForkedBuiltIn] {
+        let run = admit_tool(&table, &state, author, &[]);
+        assert!(run.is_admitted(), "{run:#?}");
+    }
+    let independent = command_tool(publish_view(row("effect")));
+    let run = admit_tool(&table, &independent, AuthorClass::Imported, &[]);
+    assert!(run.is_admitted(), "{run:#?}");
+    assert!(!run.separation.reads_state);
+}
+
+#[test]
+fn b1_reads_without_preview_are_admitted_for_every_class() {
+    let table = PolicyTable::v1().unwrap();
+    let program = command_tool(row("positions"));
+    for author in TOOL_CLASSES {
+        let run = admit_tool(&table, &program, author, &[]);
+        assert!(run.is_admitted(), "{run:#?}");
+        assert_eq!(run.separation, Separation { reads_state: true, prepares_previews: false });
+        assert!(run.open_cells.is_empty());
+    }
+}
+
+#[test]
+fn b1_built_in_authors_are_admitted_elsewhere() {
+    let table = PolicyTable::v1().unwrap();
+    let program = tool(vec![command("go", vec![], exact(Ty::Unit), unit()).exported()]);
+    let none = BTreeSet::new();
+    let error = admit_under(&table, &program, "tool", "go", AuthorClass::BuiltIn, &Grant::none(), &none).unwrap_err();
+    assert!(error.0.contains("admit_built_in"), "{error}");
+    let class_rows = BTreeSet::new();
+    let built_in = admit_built_in(&program, "tool", "go", &class_rows, &Grant::none(), &table.policy()).unwrap();
+    assert!(built_in.is_admitted(), "{built_in:#?}");
+}
+
+#[test]
+fn b1_a_helper_workspace_change_stays_undeclared() {
+    let table = PolicyTable::v1().unwrap();
+    let run = admit_tool(&table, &workspace_helper(), AuthorClass::Own, &[]);
+    assert_eq!(run.codes(), [EFFECT_UNDECLARED], "{run:#?}");
+    assert_eq!(run.diagnostics[0].path, "entry");
+}
+
+#[test]
+fn ct_bnd_24_v1_emits_no_flow_refusal() {
+    let table = PolicyTable::v1().unwrap();
+    let programs = [
+        command_tool(preview()),
+        command_tool(preview_after(row("positions"))),
+        command_tool(preview_after(row("effect"))),
+        command_tool(preview_after(read_snapshot("saved", exact(Ty::Nat)))),
+        command_tool(read_receipt(preview(), ReceiptField::N)),
+        command_tool(preview_after(Expr::Declassified { id: "admitted_class".into(), ty: Ty::Nat })),
+        linalg_tool(discarded_solve_ref()),
+        command_tool(row("derive")),
+        command_tool(publish_view(row("positions"))),
+        command_tool(row("positions")),
+        workspace_helper(),
+    ];
+    for program in &programs {
+        for author in TOOL_CLASSES {
+            // The shared helper checks the codes here and in every admission case above.
+            admit_tool(&table, program, author, &["linalg"]);
+        }
+    }
+}

@@ -1,9 +1,8 @@
 //! The 600 Cell Script checker over the typed IR draft `c600-ir-draft-1` (LP2, milestone M1).
 //!
 //! The checker implements form 1 of the exactness contract (LG2.19, LG2.20, LG2.22), effect inference and the view
-//! rules (LG3.1, LG3.2, LG3.4 to LG3.6), and capabilities, grants and capability separation (LG3.8, LG3.9, LG3.13)
-//! with chapter 07's interim grant table. It reports chapter 02's frozen codes and, by the owner's decision below,
-//! chapter 13's `LG3:capability.ambient_read`, and no others.
+//! rules (LG3.1, LG3.2, LG3.4 to LG3.6), and capabilities, grants and capability separation (LG3.8, LG3.9, LG3.13).
+//! It reports chapter 02's frozen codes and, by the owner's decision below, chapter 13's `LG3:capability.ambient_read`.
 //!
 //! - Owner decisions of 16 November 2026 under PHS.52 (`docs/wiki/decisions/owner-decisions-2026-11-16-phs52.md`): a
 //!   clock or a network capability, and a file capability where the entry may read a file, that the run does not hold
@@ -25,8 +24,10 @@
 //!   end test's row declared `Bool`, and a match whose `_` arm takes `unestablished` together with another outcome are
 //!   `LG2:type.verdict_required`. A read of an end test's row declared as any other type, another test's verdict
 //!   included, is `LG2:type.mismatch`.
-//! - The flow rule (BND.33) stays off until LQ2 sets it, so the checker never emits `LG3:capability.flow_refused`
-//!   (CT-BND-24, CT-ERR-15). [`separation`] computes how capability separation sees a program (BND.41).
+//! - [`PolicyTable`] loads OV-5's policy table version 1 and its base tier. [`admit_under`] applies version 1 to
+//!   own, forked, imported and unknown tools in the solving profile and reports a capability separation refusal
+//!   with [`NOT_GRANTED`]. The interim [`Policy`] and [`admit`] serve records that name the interim table and hosts
+//!   that still use it. Tool authoring and research use [`admit`] with [`PolicyTable::policy`] (BND.60).
 //! - Static success never replaces the engine's run-time checks (LG3.10).
 
 #![forbid(unsafe_code)]
@@ -64,8 +65,13 @@ pub const AMBIENT_READ: &str = "LG3:capability.ambient_read";
 /// `LG4:input.ir_version_unsupported` (LG4.1).
 pub const IR_VERSION_UNSUPPORTED: &str = "LG4:input.ir_version_unsupported";
 
+mod policy;
 mod stage;
 
+pub use policy::{
+    admit_under, AuthorClass, CapabilityRow, DisplayRule, Facts, PolicyError, PolicyTable, PreviewRule, Reads, Ruling,
+    TierEntry, TierItem, BASE_TIER_V1, TABLE_V1,
+};
 pub use stage::{admit_stage, CheckedStage, StageAdmission, StageLimits, STAGE_RULE_VIOLATION};
 
 /// Never granted in 1.0, whatever a manifest requests (LG3.8, LG3.9).

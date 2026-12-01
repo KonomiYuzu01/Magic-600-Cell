@@ -1,0 +1,816 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+
+use c600_digest::sha256_hex;
+use c600_ir::{Callee, Effect, Expr, FnKind, Function, Program};
+
+use super::{
+    check, entry_fn, stage_entry, Admission, Diagnostic, Grant, IrError, Policy, Separation, StateRead,
+    EFFECT_UNDECLARED, IR_VERSION_UNSUPPORTED, NEVER_GRANTED, NOT_GRANTED,
+};
+
+pub const TABLE_V1: &[u8] = include_bytes!("../policy/table-v1.json");
+pub const BASE_TIER_V1: &[u8] = include_bytes!("../policy/base-tier-v1.json");
+
+const DECLASSIFIERS: [&str; 4] = ["setup_search_named_target", "repair_pair", "solver_pick", "admitted_class"];
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct PolicyError(pub String);
+
+impl fmt::Display for PolicyError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for PolicyError {}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AuthorClass {
+    BuiltIn,
+    Own,
+    ForkedBuiltIn,
+    Imported,
+    Unknown,
+}
+
+impl AuthorClass {
+    pub const ALL: [Self; 5] = [Self::BuiltIn, Self::Own, Self::ForkedBuiltIn, Self::Imported, Self::Unknown];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::BuiltIn => "built_in",
+            Self::Own => "own",
+            Self::ForkedBuiltIn => "forked_built_in",
+            Self::Imported => "imported",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|class| class.name() == name)
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Facts {
+    None,
+    StateIndependent,
+    StateDependent,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ruling {
+    In,
+    Out,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TierItem {
+    Function { module: String, entry: String },
+    Row(String),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TierEntry {
+    pub item: TierItem,
+    pub source: String,
+    pub definition: String,
+    pub facts: Facts,
+    pub ruling: Ruling,
+    pub clauses: Vec<String>,
+    pub reason: String,
+    pub lean: String,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reads {
+    ClassRows,
+    BaseTier,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewRule {
+    NamedWordAndExceptions,
+    AdmittedClass,
+    Refused,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DisplayRule {
+    Rule6,
+    Unchecked,
+    NothingAfterStateRead,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct CapabilityRow {
+    pub class: AuthorClass,
+    pub reads: Reads,
+    pub preview: PreviewRule,
+    pub display: DisplayRule,
+}
+
+/// OV-5's policy data, identified by the digest of the original table bytes (BND.27, BND.28).
+#[derive(Debug)]
+pub struct PolicyTable {
+    identity: String,
+    version: u64,
+    admitted: BTreeSet<AuthorClass>,
+    declassifiers: BTreeSet<String>,
+    capabilities: BTreeMap<AuthorClass, CapabilityRow>,
+    base_tier: Vec<TierEntry>,
+    base_tier_sha256: String,
+}
+
+impl PolicyTable {
+    pub fn load(table: &[u8], base_tier: &[u8]) -> Result<Self, PolicyError> {
+        let mut root = Parser::parse(table, "table")?.object("table")?;
+        let version = root.integer("policy_table")?;
+        if version != 1 {
+            return Err(error("table.policy_table", "unsupported version"));
+        }
+        root.expect_text("form", "capability_separation")?;
+        root.expect_text("flow_rule", "on")?;
+        root.expect_text("stop_rule", "capability_separation")?;
+
+        let mut admitted = BTreeSet::new();
+        for name in root.texts("admitted")? {
+            match AuthorClass::from_name(&name) {
+                Some(class @ (AuthorClass::Own | AuthorClass::ForkedBuiltIn)) => {
+                    admitted.insert(class);
+                }
+                _ => return Err(error("table.admitted", format_args!("cannot admit `{name}`"))),
+            }
+        }
+        let declassifiers: BTreeSet<_> = root.texts("declassifiers")?.into_iter().collect();
+        if let Some(id) = declassifiers.iter().find(|id| !DECLASSIFIERS.contains(&id.as_str())) {
+            return Err(error("table.declassifiers", format_args!("unknown declassifier `{id}`")));
+        }
+
+        let mut transparent = root.take("transparent")?.object("table.transparent")?;
+        transparent.expect_text("list", "base-tier-v1.json")?;
+        let base_tier_sha256 = transparent.text("sha256")?;
+        transparent.finish()?;
+        if base_tier_sha256.len() != 64 || !base_tier_sha256.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+            return Err(error("table.transparent.sha256", "expected 64 lowercase hexadecimal digits"));
+        }
+        if base_tier_sha256 != sha256_hex(base_tier) {
+            return Err(error("table.transparent.sha256", "base-tier digest mismatch"));
+        }
+
+        let capabilities = load_capabilities(root.array("capabilities")?, &admitted)?;
+        let mut sinks = root.take("sinks")?.object("table.sinks")?;
+        let expected_sinks: [(&str, &[&str]); 2] = [
+            ("preview", &["preview_word", "preview_target"]),
+            ("store_block", &["draft", "workspace", "file", "record"]),
+        ];
+        for (field, expected) in expected_sinks {
+            if sinks.texts(field)?.as_slice() != expected {
+                return Err(error(&sinks.field(field), format_args!("expected {expected:?}")));
+            }
+        }
+        sinks.finish()?;
+        root.finish()?;
+
+        Ok(Self {
+            identity: sha256_hex(table),
+            version,
+            admitted,
+            declassifiers,
+            capabilities,
+            base_tier: load_base_tier(base_tier, version)?,
+            base_tier_sha256,
+        })
+    }
+
+    pub fn v1() -> Result<Self, PolicyError> {
+        Self::load(TABLE_V1, BASE_TIER_V1)
+    }
+
+    pub fn identity(&self) -> &str {
+        &self.identity
+    }
+
+    pub fn version(&self) -> u64 {
+        self.version
+    }
+
+    pub fn admitted(&self) -> &BTreeSet<AuthorClass> {
+        &self.admitted
+    }
+
+    pub fn declassifiers(&self) -> &BTreeSet<String> {
+        &self.declassifiers
+    }
+
+    /// The declassifier view used by the built-in, tool-authoring and research admission paths.
+    pub fn policy(&self) -> Policy {
+        Policy::enabling(&self.declassifiers.iter().map(String::as_str).collect::<Vec<_>>())
+    }
+
+    pub fn capability(&self, class: AuthorClass) -> &CapabilityRow {
+        // Loading requires exactly one row per author class.
+        &self.capabilities[&class]
+    }
+
+    pub fn base_tier(&self) -> &[TierEntry] {
+        &self.base_tier
+    }
+
+    pub fn base_tier_sha256(&self) -> &str {
+        &self.base_tier_sha256
+    }
+
+    pub fn tier_function(&self, module: &str, entry: &str) -> Option<&TierEntry> {
+        self.base_tier
+            .iter()
+            .find(|item| matches!(&item.item, TierItem::Function { module: m, entry: e } if m == module && e == entry))
+    }
+
+    pub fn tier_row(&self, row: &str) -> Option<&TierEntry> {
+        self.base_tier.iter().find(|item| matches!(&item.item, TierItem::Row(name) if name == row))
+    }
+
+    pub fn admits_function(&self, module: &str, entry: &str) -> bool {
+        self.tier_function(module, entry).is_some_and(|item| item.ruling == Ruling::In)
+    }
+
+    pub fn admits_row(&self, row: &str) -> bool {
+        self.tier_row(row).is_some_and(|item| item.ruling == Ruling::In)
+    }
+
+    pub fn state_independent_rows(&self) -> BTreeSet<String> {
+        self.base_tier
+            .iter()
+            .filter_map(|entry| match &entry.item {
+                TierItem::Row(row) if entry.ruling == Ruling::In && entry.facts == Facts::StateIndependent => {
+                    Some(row.clone())
+                }
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+fn load_capabilities(
+    rows: Vec<Json>,
+    admitted: &BTreeSet<AuthorClass>,
+) -> Result<BTreeMap<AuthorClass, CapabilityRow>, PolicyError> {
+    let mut capabilities = BTreeMap::new();
+    for (index, row) in rows.into_iter().enumerate() {
+        let field = format!("table.capabilities[{index}]");
+        let mut row = row.object(&field)?;
+        row.expect_text("profile", "solving")?;
+        let name = row.text("class")?;
+        let class = AuthorClass::from_name(&name)
+            .ok_or_else(|| error(&row.field("class"), format_args!("unknown class `{name}`")))?;
+        let (reads, preview, display) = if class == AuthorClass::BuiltIn {
+            row.expect_text("reads", "class_rows")?;
+            row.expect_text("preview", "named_word_and_exceptions")?;
+            row.expect_text("display", "rule_6")?;
+            (Reads::ClassRows, PreviewRule::NamedWordAndExceptions, DisplayRule::Rule6)
+        } else {
+            row.expect_text("reads", "base_tier")?;
+            let preview = match (row.text("preview")?.as_str(), admitted.contains(&class)) {
+                ("admitted_class", true) => PreviewRule::AdmittedClass,
+                ("refused", false) => PreviewRule::Refused,
+                _ => return Err(error(&row.field("preview"), "expected a preview rule that agrees with admitted")),
+            };
+            let display = match row.text("display")?.as_str() {
+                "unchecked" => DisplayRule::Unchecked,
+                "nothing_after_state_read" => DisplayRule::NothingAfterStateRead,
+                _ => return Err(error(&row.field("display"), "unsupported display rule")),
+            };
+            (Reads::BaseTier, preview, display)
+        };
+        row.finish()?;
+        if capabilities.insert(class, CapabilityRow { class, reads, preview, display }).is_some() {
+            return Err(error(&format!("{field}.class"), format_args!("duplicate class `{name}`")));
+        }
+    }
+    if capabilities.len() != AuthorClass::ALL.len() {
+        return Err(error("table.capabilities", "expected one row for every author class"));
+    }
+    Ok(capabilities)
+}
+
+fn load_base_tier(bytes: &[u8], version: u64) -> Result<Vec<TierEntry>, PolicyError> {
+    let mut root = Parser::parse(bytes, "base_tier")?.object("base_tier")?;
+    if root.integer("policy_table")? != version {
+        return Err(error("base_tier.policy_table", "version differs from the table"));
+    }
+    let entries = root.array("entries")?;
+    root.finish()?;
+    if entries.is_empty() {
+        return Err(error("base_tier.entries", "expected at least one entry"));
+    }
+    let entries: Vec<_> = entries
+        .into_iter()
+        .enumerate()
+        .map(|(index, entry)| load_tier_entry(entry, &format!("base_tier.entries[{index}]")))
+        .collect::<Result<_, _>>()?;
+    let mut seen = BTreeSet::new();
+    for (index, entry) in entries.iter().enumerate() {
+        if !seen.insert(&entry.item) {
+            let field = match entry.item {
+                TierItem::Function { .. } => "entry",
+                TierItem::Row(_) => "row",
+            };
+            return Err(error(
+                &format!("base_tier.entries[{index}].{field}"),
+                format_args!("duplicate {:?}", entry.item),
+            ));
+        }
+    }
+    Ok(entries)
+}
+
+fn load_tier_entry(value: Json, field: &str) -> Result<TierEntry, PolicyError> {
+    let mut entry = value.object(field)?;
+    let item = match entry.text("kind")?.as_str() {
+        "function" => TierItem::Function { module: entry.text("module")?, entry: entry.text("entry")? },
+        "row" => TierItem::Row(entry.text("row")?),
+        _ => return Err(error(&entry.field("kind"), "expected function or row")),
+    };
+    let ruling = match entry.fields.remove("ruling") {
+        Some(Json::Text(text)) if text == "in" => Ruling::In,
+        Some(Json::Text(text)) if text == "out" => Ruling::Out,
+        _ => return Err(error(&entry.field("ruling"), "unruled entry, expected in or out")),
+    };
+    let facts = match entry.text("facts")?.as_str() {
+        "none" => Facts::None,
+        "state-independent" => Facts::StateIndependent,
+        "state-dependent" => Facts::StateDependent,
+        _ => return Err(error(&entry.field("facts"), "unknown facts")),
+    };
+    let source = entry.text("source")?;
+    if !valid_source(&source) {
+        return Err(error(&entry.field("source"), "expected a relative slash-separated path and a positive line"));
+    }
+    let clauses = entry.texts("clauses")?;
+    if clauses.is_empty() {
+        return Err(error(&entry.field("clauses"), "expected at least one clause"));
+    }
+    let definition = entry.text("definition")?;
+    let reason = entry.text("reason")?;
+    let lean = entry.text("lean")?;
+    entry.finish()?;
+    Ok(TierEntry { item, source, definition, facts, ruling, clauses, reason, lean })
+}
+
+fn valid_source(source: &str) -> bool {
+    source.rsplit_once(':').is_some_and(|(path, line)| {
+        !path.contains(['\\', ':'])
+            && path.split('/').all(|segment| !matches!(segment, "" | "." | ".."))
+            && matches!(line.as_bytes().first(), Some(b'1'..=b'9'))
+            && line.bytes().all(|byte| byte.is_ascii_digit())
+    })
+}
+
+/// Check a solving-profile tool under OV-5. The host vouches for `shipped` module names by source digest.
+/// Built-in tools use [`crate::admit_built_in`] with their reviewed class rows.
+pub fn admit_under(
+    table: &PolicyTable,
+    program: &Program,
+    module: &str,
+    function: &str,
+    author: AuthorClass,
+    grant: &Grant,
+    shipped: &BTreeSet<String>,
+) -> Result<Admission, IrError> {
+    if author == AuthorClass::BuiltIn {
+        return Err(IrError("a built-in tool is admitted by admit_built_in".into()));
+    }
+    let report = check(program)?;
+    if report.diagnostics.iter().any(|d| d.code == IR_VERSION_UNSUPPORTED) {
+        return Ok(Admission {
+            diagnostics: report.diagnostics,
+            separation: Separation::default(),
+            open_cells: Vec::new(),
+        });
+    }
+    let summary = report
+        .summary(module, function)
+        .cloned()
+        .ok_or_else(|| IrError(format!("no function `{module}.{function}`")))?;
+    let mut diagnostics = report.diagnostics;
+    diagnostics.extend(stage_entry(program, module, function));
+    let mut refuse = |code, note| {
+        diagnostics.push(Diagnostic {
+            code,
+            module: module.to_string(),
+            function: function.to_string(),
+            path: "entry".into(),
+            value_type: None,
+            display_control: false,
+            qualifier_erasure: false,
+            mismatch: None,
+            note,
+        });
+    };
+    for cap in &summary.capabilities {
+        let note = if NEVER_GRANTED.contains(cap) {
+            format!("{cap:?} access is never granted in 1.0 (LG3.8)")
+        } else if !grant.capabilities.contains(cap) {
+            format!("the run grants no {cap:?} capability; a declaration or an import supplies none (LG3.9)")
+        } else {
+            continue;
+        };
+        refuse(summary.ungranted(*cap), note);
+    }
+
+    let reached = Reachable::from_entry(program, module, function)?;
+    for (&(m, name), f) in &reached.functions {
+        if shipped.contains(m) && (f.exported || (m, name) == (module, function)) && !table.admits_function(m, name) {
+            refuse(NOT_GRANTED, format!("`{m}.{name}` is outside the admitted base tier (OV-5, BND.64, BND.67)"));
+        }
+    }
+    for &row in &reached.rows {
+        if !table.admits_row(row) {
+            refuse(NOT_GRANTED, format!("read row `{row}` is outside the admitted base tier (OV-5, BND.64, BND.67)"));
+        }
+    }
+    let entry =
+        entry_fn(program, module, function).ok_or_else(|| IrError(format!("no function `{module}.{function}`")))?;
+    if entry.kind == FnKind::Helper && summary.effects.contains(&Effect::ChangeWorkspace) {
+        refuse(
+            EFFECT_UNDECLARED,
+            "the entry is no command, and a workspace change occurs only inside a command the solver invokes (LG3.5)"
+                .into(),
+        );
+    }
+
+    let unknown = !summary.unresolved.is_empty() || !summary.vars.is_empty();
+    let independent = table.state_independent_rows();
+    let separation = Separation {
+        prepares_previews: unknown || summary.effects.contains(&Effect::PreparePreview),
+        reads_state: unknown
+            || summary
+                .state_reads
+                .iter()
+                .any(|read| matches!(read, StateRead::Outcome | StateRead::Callable | StateRead::Declassifier(_)))
+            || !reached.workspace_reads.is_empty()
+            || reached.rows.iter().any(|&row| !independent.contains(row))
+            || reached.functions.keys().any(|&(m, name)| {
+                table
+                    .tier_function(m, name)
+                    .is_some_and(|entry| entry.ruling == Ruling::In && entry.facts == Facts::StateDependent)
+            }),
+    };
+    let capability = table.capability(author);
+    if separation.prepares_previews {
+        if capability.preview == PreviewRule::Refused {
+            refuse(
+                NOT_GRANTED,
+                format!(
+                    "a tool of class `{}` prepares no preview in a solving session (BND.84, BND.21, OV-5)",
+                    author.name()
+                ),
+            );
+        } else if separation.reads_state {
+            refuse(
+                NOT_GRANTED,
+                "a program in the solving profile reads state-derived data or prepares previews, never both \
+                 (LG3.13, BND.39, OV-5)"
+                    .into(),
+            );
+        }
+    }
+    if capability.display == DisplayRule::NothingAfterStateRead
+        && separation.reads_state
+        && summary.effects.contains(&Effect::ChangeView)
+    {
+        refuse(
+            NOT_GRANTED,
+            format!(
+                "a tool of class `{}` that read the state publishes nothing in a solving session (OV-5)",
+                author.name()
+            ),
+        );
+    }
+    Ok(Admission { diagnostics, separation, open_cells: Vec::new() })
+}
+
+#[derive(Default)]
+struct Reachable<'a> {
+    functions: BTreeMap<(&'a str, &'a str), &'a Function>,
+    rows: BTreeSet<&'a str>,
+    workspace_reads: BTreeSet<&'a str>,
+}
+
+impl<'a> Reachable<'a> {
+    fn from_entry(program: &'a Program, module: &'a str, function: &'a str) -> Result<Self, IrError> {
+        let mut reached = Self::default();
+        let mut pending = vec![(module, function)];
+        while let Some((module, name)) = pending.pop() {
+            if reached.functions.contains_key(&(module, name)) {
+                continue;
+            }
+            let f = entry_fn(program, module, name).ok_or_else(|| IrError(format!("no function `{module}.{name}`")))?;
+            reached.functions.insert((module, name), f);
+            let mut expressions = vec![&f.body];
+            while let Some(expr) = expressions.pop() {
+                match expr {
+                    Expr::Call { callee: Callee::Fn { module: called, name }, .. }
+                    | Expr::FnRef { module: called, name } => pending.push((called.as_deref().unwrap_or(module), name)),
+                    Expr::ReadSnapshotWith { query, .. } => {
+                        reached.rows.insert(query);
+                    }
+                    Expr::ReadSnapshot { query, .. } => {
+                        reached.workspace_reads.insert(query);
+                    }
+                    _ => {}
+                }
+                expressions.extend(expr.children());
+            }
+        }
+        Ok(reached)
+    }
+}
+
+fn error(field: &str, message: impl fmt::Display) -> PolicyError {
+    PolicyError(format!("{field}: {message}"))
+}
+
+enum Json {
+    Integer(u64),
+    Text(String),
+    Array(Vec<Json>),
+    Object(BTreeMap<String, Json>),
+    Literal,
+}
+
+impl Json {
+    fn object(self, field: &str) -> Result<Object<'_>, PolicyError> {
+        match self {
+            Self::Object(fields) => Ok(Object { field, fields }),
+            _ => Err(error(field, "expected an object")),
+        }
+    }
+
+    fn text(self, field: &str) -> Result<String, PolicyError> {
+        match self {
+            Self::Text(text) if !text.is_empty() => Ok(text),
+            _ => Err(error(field, "expected non-empty text")),
+        }
+    }
+}
+
+struct Object<'a> {
+    field: &'a str,
+    fields: BTreeMap<String, Json>,
+}
+
+impl Object<'_> {
+    fn field(&self, key: &str) -> String {
+        format!("{}.{key}", self.field)
+    }
+
+    fn take(&mut self, key: &str) -> Result<Json, PolicyError> {
+        self.fields.remove(key).ok_or_else(|| error(&self.field(key), "missing key"))
+    }
+
+    fn finish(self) -> Result<(), PolicyError> {
+        if let Some(key) = self.fields.keys().next() {
+            return Err(error(&self.field(key), "unknown key"));
+        }
+        Ok(())
+    }
+
+    fn integer(&mut self, key: &str) -> Result<u64, PolicyError> {
+        match self.take(key)? {
+            Json::Integer(number) => Ok(number),
+            _ => Err(error(&self.field(key), "expected a non-negative integer")),
+        }
+    }
+
+    fn text(&mut self, key: &str) -> Result<String, PolicyError> {
+        self.take(key)?.text(&self.field(key))
+    }
+
+    fn expect_text(&mut self, key: &str, expected: &str) -> Result<(), PolicyError> {
+        if !matches!(self.take(key)?, Json::Text(text) if text == expected) {
+            return Err(error(&self.field(key), format_args!("unsupported value, expected `{expected}`")));
+        }
+        Ok(())
+    }
+
+    fn array(&mut self, key: &str) -> Result<Vec<Json>, PolicyError> {
+        match self.take(key)? {
+            Json::Array(items) => Ok(items),
+            _ => Err(error(&self.field(key), "expected an array")),
+        }
+    }
+
+    fn texts(&mut self, key: &str) -> Result<Vec<String>, PolicyError> {
+        let field = self.field(key);
+        let texts: Vec<_> = self
+            .array(key)?
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| item.text(&format!("{field}[{index}]")))
+            .collect::<Result<_, _>>()?;
+        if texts.iter().collect::<BTreeSet<_>>().len() != texts.len() {
+            return Err(error(&field, "duplicate value"));
+        }
+        Ok(texts)
+    }
+}
+
+// JSON reading follows the LP1 vector reader, with field paths and stricter input checks for policy files.
+struct Parser<'a> {
+    input: &'a str,
+    pos: usize,
+}
+
+impl<'a> Parser<'a> {
+    fn parse(bytes: &'a [u8], field: &str) -> Result<Json, PolicyError> {
+        if bytes.starts_with(b"\xef\xbb\xbf") || bytes.contains(&b'\r') {
+            return Err(error(field, "expected UTF-8 without BOM or CR bytes"));
+        }
+        if !bytes.ends_with(b"\n") || bytes.ends_with(b"\n\n") {
+            return Err(error(field, "expected one final LF"));
+        }
+        let input = std::str::from_utf8(bytes).map_err(|e| error(field, e))?;
+        let mut parser = Self { input, pos: 0 };
+        let value = parser.value(field, 0)?;
+        parser.whitespace();
+        if parser.pos != input.len() {
+            return Err(error(field, format_args!("trailing data at byte {}", parser.pos)));
+        }
+        Ok(value)
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.input.as_bytes().get(self.pos).copied()
+    }
+
+    fn whitespace(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\t' | b'\n')) {
+            self.pos += 1;
+        }
+    }
+
+    fn take(&mut self, byte: u8) -> bool {
+        if self.peek() != Some(byte) {
+            return false;
+        }
+        self.pos += 1;
+        true
+    }
+
+    fn expect(&mut self, byte: u8, field: &str) -> Result<(), PolicyError> {
+        if self.take(byte) {
+            Ok(())
+        } else {
+            Err(error(field, format_args!("expected `{}` at byte {}", char::from(byte), self.pos)))
+        }
+    }
+
+    fn value(&mut self, field: &str, depth: usize) -> Result<Json, PolicyError> {
+        // The policy schemas are shallow. Bound recursion on malformed nested input.
+        if depth > 32 {
+            return Err(error(field, "JSON is nested too deeply"));
+        }
+        self.whitespace();
+        match self.peek() {
+            Some(b'{') => self.object(field, depth),
+            Some(b'[') => self.array(field, depth),
+            Some(b'"') => self.string(field).map(Json::Text),
+            Some(b'0'..=b'9') => self.integer(field).map(Json::Integer),
+            Some(b't') => self.literal("true", field),
+            Some(b'f') => self.literal("false", field),
+            Some(b'n') => self.literal("null", field),
+            _ => Err(error(field, format_args!("expected a JSON value at byte {}", self.pos))),
+        }
+    }
+
+    fn literal(&mut self, literal: &str, field: &str) -> Result<Json, PolicyError> {
+        if self.input.as_bytes()[self.pos..].starts_with(literal.as_bytes()) {
+            self.pos += literal.len();
+            Ok(Json::Literal)
+        } else {
+            Err(error(field, format_args!("invalid literal at byte {}", self.pos)))
+        }
+    }
+
+    fn integer(&mut self, field: &str) -> Result<u64, PolicyError> {
+        let start = self.pos;
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.pos += 1;
+        }
+        let digits = &self.input[start..self.pos];
+        if (digits.starts_with('0') && digits.len() > 1) || matches!(self.peek(), Some(b'.' | b'e' | b'E')) {
+            return Err(error(field, "expected a non-negative JSON integer"));
+        }
+        digits.parse().map_err(|e| error(field, e))
+    }
+
+    fn array(&mut self, field: &str, depth: usize) -> Result<Json, PolicyError> {
+        self.expect(b'[', field)?;
+        self.whitespace();
+        let mut items = Vec::new();
+        if !self.take(b']') {
+            loop {
+                let item = format!("{field}[{}]", items.len());
+                items.push(self.value(&item, depth + 1)?);
+                self.whitespace();
+                if self.take(b']') {
+                    break;
+                }
+                self.expect(b',', &item)?;
+            }
+        }
+        Ok(Json::Array(items))
+    }
+
+    fn object(&mut self, field: &str, depth: usize) -> Result<Json, PolicyError> {
+        self.expect(b'{', field)?;
+        self.whitespace();
+        let mut fields = BTreeMap::new();
+        if !self.take(b'}') {
+            loop {
+                self.whitespace();
+                let key = self.string(field)?;
+                let key_field = format!("{field}.{key}");
+                if fields.contains_key(&key) {
+                    return Err(error(&key_field, "duplicate key"));
+                }
+                self.whitespace();
+                self.expect(b':', &key_field)?;
+                fields.insert(key, self.value(&key_field, depth + 1)?);
+                self.whitespace();
+                if self.take(b'}') {
+                    break;
+                }
+                self.expect(b',', &key_field)?;
+            }
+        }
+        Ok(Json::Object(fields))
+    }
+
+    fn string(&mut self, field: &str) -> Result<String, PolicyError> {
+        self.expect(b'"', field)?;
+        let mut out = String::new();
+        loop {
+            let start = self.pos;
+            while !matches!(self.peek(), None | Some(b'"' | b'\\' | 0..=0x1f)) {
+                self.pos += 1;
+            }
+            // An ASCII quote, backslash or control byte never splits a UTF-8 sequence.
+            out.push_str(&self.input[start..self.pos]);
+            match self.peek() {
+                Some(b'"') => {
+                    self.pos += 1;
+                    return Ok(out);
+                }
+                Some(b'\\') => {
+                    self.pos += 1;
+                    let escaped = self.peek().ok_or_else(|| error(field, "unterminated escape"))?;
+                    self.pos += 1;
+                    out.push(match escaped {
+                        b'"' => '"',
+                        b'\\' => '\\',
+                        b'/' => '/',
+                        b'b' => '\u{8}',
+                        b'f' => '\u{c}',
+                        b'n' => '\n',
+                        b'r' => '\r',
+                        b't' => '\t',
+                        b'u' => self.unicode_escape(field)?,
+                        _ => return Err(error(field, "invalid string escape")),
+                    });
+                }
+                Some(_) => return Err(error(field, "unescaped control byte in a string")),
+                None => return Err(error(field, "unterminated string")),
+            }
+        }
+    }
+
+    fn unicode_escape(&mut self, field: &str) -> Result<char, PolicyError> {
+        let high = self.hex4(field)?;
+        let code = if (0xd800..0xdc00).contains(&high) {
+            self.expect(b'\\', field)?;
+            self.expect(b'u', field)?;
+            let low = self.hex4(field)?;
+            if !(0xdc00..0xe000).contains(&low) {
+                return Err(error(field, "unpaired surrogate"));
+            }
+            0x10000 + ((high - 0xd800) << 10) + (low - 0xdc00)
+        } else {
+            high
+        };
+        char::from_u32(code).ok_or_else(|| error(field, "invalid Unicode code point"))
+    }
+
+    fn hex4(&mut self, field: &str) -> Result<u32, PolicyError> {
+        let digits = self
+            .input
+            .get(self.pos..self.pos + 4)
+            .filter(|digits| digits.bytes().all(|b| b.is_ascii_hexdigit()))
+            .ok_or_else(|| error(field, "expected four hexadecimal digits after \\u"))?;
+        self.pos += 4;
+        u32::from_str_radix(digits, 16).map_err(|e| error(field, e))
+    }
+}
