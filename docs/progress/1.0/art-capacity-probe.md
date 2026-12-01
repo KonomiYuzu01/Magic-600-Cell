@@ -261,6 +261,9 @@ integrator takes what the owner wants into D02's follow-up. Merging it would bri
 
 This report stands without the code: its measurements name the build, the state and the commands that made them.
 
+The owner's decision (1 December 2026): "只给报告，代码以后K2要用" - only this report goes in, and K2 uses the code
+later. The branch stays on origin until then.
+
 ## 8. Found on the way (D02, not changed here)
 
 - `renderer/shell/gate_d02.py:211`: `gated_launcher`'s inner `gated(args, cwd, env_in, **options)` takes the

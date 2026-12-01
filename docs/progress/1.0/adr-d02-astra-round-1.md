@@ -171,5 +171,7 @@ K2 picks them up as follows:
 - D02 grew three Look Lab screens past the A5 sweep's growth guards: script from 151 to about 215 words, analyse from
   151 to 215 and gallery from 195 to 270. Pull request 460 raises the guards to the new counts, and K2's fewer-words
   item (owner, 27 November 2026) takes the cut.
-- The art-capacity probe's code (branch `claude/art-capacity-probe-b0cef1`) is not merged: its two presets would show
-  to users, which is the owner's call, so K2's art line decides on it with the owner.
+- The art-capacity probe's code stays unmerged for K2 (owner, 1 December 2026: "只给报告，代码以后K2要用", only the
+  report goes in and K2 uses the code later). It is commit `03d77b4a` on the branch
+  `claude/art-capacity-probe-b0cef1`, which stays on origin until K2 takes it; its two presets, `graphite-art` and
+  `paper-art`, would show to users.
