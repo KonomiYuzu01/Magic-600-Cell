@@ -72,11 +72,14 @@ As built in `c600-ir`, checked by `c600-check` and run by `c600-run` (the plan's
   `c600_command::values::ValueStore`, one per engine epoch, keyed by their derivation (the base by `RevisionRef` or
   digest, never by handle; the literal word's digest; the protection policy and the digest of the protected set) or,
   for an import, by the digests of the table and the claim. A value may be evicted and recomputed with the same result
-  and charge (KN2.15, DET.16); a handle of an ended epoch is `KN2:stale.epoch_changed`; a revision base resolves only
-  while it is the layer's head, otherwise `KN2:stale.value_unavailable`.
+  and charge (KN2.15, DET.16); a handle of an ended epoch is `KN2:stale.epoch_changed`. A root already in the store serves its derivations for the
+  rest of its epoch, until it is evicted; a revision base absent from the store is recovered only while it is the
+  layer's head, otherwise `KN2:stale.value_unavailable`.
 - **Records and refusals.** A run record's `Ending::Fault` and `run::Fault` for a runtime fault with no summary; an
-  empty completed enumeration reads complete; the record pins the generator's algorithm and a 32-byte sealed seed
-  (`PS2:input.persistence_version` for another algorithm, `LG4:input.generator_input` for a missing or short seed); a
+  empty completed enumeration reads complete; reading a record refuses a seed of another generator algorithm
+  (`PS2:input.persistence_version`) and a randomness grant without a sealed seed (`LG4:input.generator_input`); the
+  record names each seed by its digest, and reproduction fetches the bytes, refuses a seed other than 32 bytes
+  (`LG4:input.generator_input`) and leaves a run whose seed is unavailable not run (`LG4:input.repro_input_missing`); a
   run checks the module approval's identity and pinned menu against the session's before it starts
   (`KN1:input.identity_mismatch`); the three rotation refusals carry ERR.8's typed fact.
 - **Boundary.** A kernel row is a state read for capability separation, statically and at run time; `derive` is a row
@@ -132,11 +135,81 @@ Each item freezes at its draft value as built unless the owner picks otherwise:
 | The draft codes | Every chapter 13 code marked draft that the candidate emits | `tests/test_error_registry.py` |
 | DET.65's amendment candidates | `generator-nested-same-name`; `text-comparison` (its rows charge memory 0, while an `exact_less` row reserves its `Bool`'s byte); `abstract-trace-charges` | `c600-run/tests/det65_programs.rs` |
 
-### 1.6 H-08's `reads` amendment (CM.18)
+### 1.6 H-08's amendment: the kernel rows (beside CM.18's `reads`)
 
-H-08's `reads` froze at LP3 without the tower's rows. Proposed as one amendment to `command-table.json`'s `reads`,
-in CM.18's row form, written after the signature (the frozen H-08 files are not edited before it). The kernel rows
-are a second read form beside `read_snapshot<T>(...)`: the reserved calls of section 1.1.
+H-08's `reads` froze at LP3 without the tower's rows. CM.18's row form does not fit them: a read is
+`read_snapshot<T>("<id>")` with a record answer, `fields: all` or `subset`, and one level per puzzle under KN2.4,
+while a kernel row is a typed call whose index is a level or a goal and whose answer is a tower type. The amendment
+therefore adds a second top-level list, `kernel_rows`, beside `reads`, with its own row form, written into
+`command-table.json` by `build_command_table.py` after the signature (the frozen H-08 files are not edited before it).
+
+**Row form.** Each row has exactly `id`, `grant`, `index`, `puzzles`, `arguments`, `answer`, `tariff`, `bound`,
+`codes`, `clauses` and `note`, and optionally `extra_arguments`:
+
+- `grant` is `read`, `derive` or `resolve`: the class row a profile grants (`derive` and `resolve` only for their own
+  rows, BND.57).
+- `index` is `puzzle`, `level`, `goal` or `none`: what the call's type arguments name beyond the puzzle.
+- `puzzles` maps each puzzle the row serves (`Full`, `jumbling`) to the index values it admits: for `level`, levels
+  the puzzle holds (KN1.7: Full `labels` and `position`, jumbling all eight); for `goal`, goals defined on the puzzle
+  (LG2.10: Full `sticker_test` only); otherwise an empty list. A puzzle not listed refuses the row with
+  `LG3:capability.not_granted`.
+- `arguments` and `answer` are IR type templates over `P` (the puzzle), `L` (the level) and `G` (the goal);
+  `arguments` may map each listed puzzle to its own list. A placeholder in `answer` is bound by the index (`L` for
+  `level`; `G`, and `L` as `G`'s level, for `goal`) or by an argument's template. `extra_arguments` maps an index
+  value to further arguments (`low_height` takes its `Nat` bound, LG2.20).
+- `tariff` and `bound` give each listed puzzle's draft price and result bound in bytes; `codes` are chapter 13 codes
+  the row emits besides the interpreter's own (section 1.2); `clauses` and `note` as in CM.18.
+- IDs are unique and collide with no command, service or read.
+
+A complete example, `project`:
+
+```json
+{
+  "id": "project",
+  "grant": "read",
+  "index": "level",
+  "puzzles": {
+    "Full": [
+      "labels",
+      "position"
+    ],
+    "jumbling": [
+      "poses",
+      "sticker_class",
+      "labels",
+      "region_class",
+      "position",
+      "coset",
+      "tree_data",
+      "shape"
+    ]
+  },
+  "arguments": [
+    "State<P>"
+  ],
+  "answer": "Partial<LevelValue<P,L>>",
+  "tariff": {
+    "Full": "259800",
+    "jumbling": "177120 per pass, one pass"
+  },
+  "bound": {
+    "Full": 2097152,
+    "jumbling": 16777216
+  },
+  "codes": [
+    "KN1:input.level_not_held"
+  ],
+  "clauses": [
+    "KN1.9",
+    "LG2.3",
+    "LG2.9"
+  ],
+  "note": "off the lattice the answer is partial with the off count, never unknown"
+}
+```
+
+All nine rows in this form are in appendix A; each satisfies the rules above, checked against the IR's level and goal
+tables, chapter 13's codes and the stored table's IDs. In words:
 
 | Row | Puzzle | Level | Argument | Answer | Tariff (draft) | Codes |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -217,3 +290,316 @@ the store work, the post-freeze on-screen line, LP6) and are not this freeze's.
   indices as a `Word` (`c600-jumble-tool/src/jumble_checker.6cs`); moving them to `MenuWord` parameters lets both
   executors refuse letter 0 at the start (recommended, a separate task); widening the wire to admit 0 would break
   chapter 01's generator table and PS1.22.
+
+## Appendix A. The kernel rows in the amendment's form
+
+```json
+[
+  {
+    "id": "snapshot",
+    "grant": "read",
+    "index": "puzzle",
+    "puzzles": {
+      "Full": [],
+      "jumbling": []
+    },
+    "arguments": [],
+    "answer": "State<P>",
+    "tariff": {
+      "Full": "0",
+      "jumbling": "0"
+    },
+    "bound": {
+      "Full": 2097152,
+      "jumbling": 16777216
+    },
+    "codes": [
+      "LG3:capability.not_granted",
+      "KN5:input.retained_tool_needs_jumble_off"
+    ],
+    "clauses": [
+      "KN2.2",
+      "LG2.8"
+    ],
+    "note": "the state at the run's revision; the mode is the puzzle's"
+  },
+  {
+    "id": "project",
+    "grant": "read",
+    "index": "level",
+    "puzzles": {
+      "Full": [
+        "labels",
+        "position"
+      ],
+      "jumbling": [
+        "poses",
+        "sticker_class",
+        "labels",
+        "region_class",
+        "position",
+        "coset",
+        "tree_data",
+        "shape"
+      ]
+    },
+    "arguments": [
+      "State<P>"
+    ],
+    "answer": "Partial<LevelValue<P,L>>",
+    "tariff": {
+      "Full": "259800",
+      "jumbling": "177120 per pass, one pass"
+    },
+    "bound": {
+      "Full": 2097152,
+      "jumbling": 16777216
+    },
+    "codes": [
+      "KN1:input.level_not_held"
+    ],
+    "clauses": [
+      "KN1.9",
+      "LG2.3",
+      "LG2.9"
+    ],
+    "note": "off the lattice the answer is partial with the off count, never unknown"
+  },
+  {
+    "id": "digest",
+    "grant": "read",
+    "index": "none",
+    "puzzles": {
+      "Full": [],
+      "jumbling": []
+    },
+    "arguments": [
+      "LevelValue<P,L>"
+    ],
+    "answer": "Digest<P,L>",
+    "tariff": {
+      "Full": "259800",
+      "jumbling": "177120 per pass, one pass"
+    },
+    "bound": {
+      "Full": 2097152,
+      "jumbling": 16777216
+    },
+    "codes": [],
+    "clauses": [
+      "KN1.8"
+    ],
+    "note": "L is the argument's level"
+  },
+  {
+    "id": "compare",
+    "grant": "read",
+    "index": "level",
+    "puzzles": {
+      "Full": [
+        "labels",
+        "position"
+      ],
+      "jumbling": [
+        "poses",
+        "sticker_class",
+        "labels",
+        "region_class",
+        "position",
+        "coset",
+        "tree_data",
+        "shape"
+      ]
+    },
+    "arguments": [
+      "State<P>",
+      "State<P>"
+    ],
+    "answer": "Partial<Verdict<P,L>>",
+    "tariff": {
+      "Full": "519600",
+      "jumbling": "177120 per pass, two passes"
+    },
+    "bound": {
+      "Full": 2097152,
+      "jumbling": 16777216
+    },
+    "codes": [
+      "KN1:input.identity_mismatch",
+      "KN1:input.level_not_held"
+    ],
+    "clauses": [
+      "ONE.25"
+    ],
+    "note": ""
+  },
+  {
+    "id": "derive",
+    "grant": "derive",
+    "index": "none",
+    "puzzles": {
+      "Full": [],
+      "jumbling": []
+    },
+    "arguments": {
+      "Full": [
+        "State<P>",
+        "Word"
+      ],
+      "jumbling": [
+        "State<P>",
+        "MenuWord"
+      ]
+    },
+    "answer": "Derivation<P>",
+    "tariff": {
+      "Full": "the replay read's tariff",
+      "jumbling": "177120 per pass, one pass per letter"
+    },
+    "bound": {
+      "Full": 2097152,
+      "jumbling": 16777216
+    },
+    "codes": [
+      "KN2:stale.epoch_changed",
+      "KN2:stale.value_unavailable"
+    ],
+    "clauses": [
+      "KN2.11",
+      "ONE.20",
+      "ONE.21",
+      "ONE.22"
+    ],
+    "note": "derived(State<P>) or refused with the first refused prefix, its outcome, code and certificates"
+  },
+  {
+    "id": "import",
+    "grant": "read",
+    "index": "none",
+    "puzzles": {
+      "jumbling": []
+    },
+    "arguments": [
+      "PoseTable",
+      "Reachability<P>"
+    ],
+    "answer": "State<P>",
+    "tariff": {
+      "jumbling": "177120 per pass, one pass"
+    },
+    "bound": {
+      "jumbling": 16777216
+    },
+    "codes": [
+      "KN5:input.argument_form"
+    ],
+    "clauses": [
+      "KN2.14",
+      "ONE.27"
+    ],
+    "note": "the claim is open or promised, which the host checks"
+  },
+  {
+    "id": "reachability",
+    "grant": "read",
+    "index": "none",
+    "puzzles": {
+      "Full": [],
+      "jumbling": []
+    },
+    "arguments": [
+      "State<P>"
+    ],
+    "answer": "Reachability<P>",
+    "tariff": {
+      "Full": "0",
+      "jumbling": "0"
+    },
+    "bound": {
+      "Full": 2097152,
+      "jumbling": 16777216
+    },
+    "codes": [],
+    "clauses": [
+      "KN2.13",
+      "ONE.28"
+    ],
+    "note": ""
+  },
+  {
+    "id": "check",
+    "grant": "read",
+    "index": "goal",
+    "puzzles": {
+      "Full": [
+        "sticker_test"
+      ],
+      "jumbling": [
+        "exact_pose",
+        "sticker_test",
+        "lattice_placement",
+        "low_height",
+        "retained_checkpoint",
+        "label_checkpoint"
+      ]
+    },
+    "arguments": [
+      "State<P>"
+    ],
+    "extra_arguments": {
+      "low_height": [
+        "Nat"
+      ]
+    },
+    "answer": "Verdict<P,L,G>",
+    "tariff": {
+      "Full": "259800",
+      "jumbling": "177120 per pass, one pass (label_checkpoint two)"
+    },
+    "bound": {
+      "Full": 2097152,
+      "jumbling": 16777216
+    },
+    "codes": [
+      "KN1:input.identity_mismatch"
+    ],
+    "clauses": [
+      "LG2.10",
+      "LG2.11",
+      "LG2.20"
+    ],
+    "note": "L is G's level; yes carries Holds<P,G>"
+  },
+  {
+    "id": "resolve",
+    "grant": "resolve",
+    "index": "none",
+    "puzzles": {
+      "jumbling": []
+    },
+    "arguments": [
+      "RotationRequest"
+    ],
+    "answer": "MenuWord",
+    "tariff": {
+      "jumbling": "177120 per pass, one pass per item of the current state's pinned menu (at least one)"
+    },
+    "bound": {
+      "jumbling": 16777216
+    },
+    "codes": [
+      "KN2:input.rotation_request_malformed",
+      "KN2:input.menu_binding_mismatch",
+      "KN2:input.twist_off_menu",
+      "KN2:resource_limit.rotation_search_bound"
+    ],
+    "clauses": [
+      "LG2.4",
+      "KN3.7",
+      "KN3.8",
+      "KN3.9"
+    ],
+    "note": "one letter [cap, index]; the host records the kernel's resolution for replay"
+  }
+]
+```
