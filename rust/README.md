@@ -43,6 +43,7 @@ runs on its own interpreter over the typed IR (route RT1, LQ9). The frozen archi
 | `c600-checkers` | KN6's independent checkers as kernel code: one per certificate kind, the research-archive kind as a family of sub-checkers with their own identities and mutation gates (LP5, R2 to R6; scaffold) |
 | `c600-archive` | PS3's research archive import and exchange: the versioned import table, records with no format key, manifest and member checks, the import report, the typed claim bindings and the check-bundle export; it executes nothing (LP5, R0 and R1; scaffold) |
 | `c600-research` | The research host: research overlay rows and host reads, the KN6 check job adapter, reproducible research jobs on engine-owned branches, the obligation export row and the research output panel's rows (LP5, R8 to R10; scaffold) |
+| `c600-migrate` | Path B, the importer of a 0.4 session (PS3.1 to PS3.9): the locked copy under 0.4's lock, guard and watch, a read-only SQLite and WAL reader over the copy, conversion of every PS3.3 target, FP.24's package written and read back from its bytes alone, replay with the kernel and publication through the session store (LP6; scaffold) |
 
 The checker depends on the IR crate only, and the syntax crate on the IR and digest crates; the syntax crate's tests
 also run the checker. The interpreter depends on the IR and digest crates and the big-integer crates, not on the
