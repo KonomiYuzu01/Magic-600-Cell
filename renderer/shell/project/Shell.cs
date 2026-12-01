@@ -334,7 +334,7 @@ public partial class Shell : Control
         // The core opens Godot's own adapter, not DXGI's first hardware adapter (C9 U4).
         var device = RenderingServer.GetRenderingDevice()
             ?? throw new InvalidOperationException("the shell needs Godot's rendering device");
-        var adapter = CoreSurface.AdapterLuid(device.GetDriverResource(RenderingDevice.DriverResource.PhysicalDevice, default, 0));
+        var adapter = device.GetDriverResource(RenderingDevice.DriverResource.PhysicalDevice, default, 0);
         var surface = _surface = CoreSurface.Open(coreLibrary, adapter, (ulong)hwnd, 0, 0, (uint)_size.X, (uint)_size.Y);
         var preload = _preload;
         _preload = IntPtr.Zero;

@@ -28,6 +28,18 @@ It prints `M600_D02_J1_PASS operations=<k> reached=<k> boundary=0 observation=<n
 `M600_D02_J1_FAIL ...` with the problems, and writes track-j.json in the out folder. Each part's run folder holds the
 shell's screen dumps and logs. A run opens a window on the GPU for each part (machine mark W): never during a
 quiet-machine hold, and leave the window alone while it plays. Exit 0 on a pass, 1 on a failure, 2 for a usage error.
+
+J0's reach half (section 7) runs apart, with no model call:
+
+  python -B renderer/shell/track_j.py --draw-names NAMES.json --j0 J0_OUT
+  python -B renderer/shell/track_j.py --reach SCRIPT.json --names NAMES.json --out NEW_FOLDER --j0 J0_OUT [--build DIR]
+
+The first draws at most 30 display names from the rows J1's session runs on one sample state and keeps the file's
+sha256 in J0's record. The researcher subagent writes one key script for them, {"steps": [...]} of chord, text, hold,
+release and wait_ms steps; the second plays it once in the product shell, prints `M600_D02_J0_REACH_PASS names=<n>
+reached=<n> ...` or `..._FAIL` with each missed name's reason, writes the result into J0's record as its reach half
+(one script and one revision; the attempt is opened before the window) and prints J0's line again. With --trial
+instead of --j0, a draw or a run tests the driver and counts for no J0 record.
 """
 from __future__ import annotations
 
@@ -43,6 +55,7 @@ import random
 import re
 import secrets
 import shutil
+from collections import Counter
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -1235,16 +1248,18 @@ def j0_status(record: dict) -> str:
     """J0's combined result (Astra D02-20). "fail" when the driver's half fails, the researcher's scored answers hold a
     false alarm or go over section 7's cap, or its reach result is in and did not pass; "incomplete" while the
     researcher's answers are not scored, an answer in its own words waits for the integrator's check, or the reach
-    result is not in (a reach result is {"passed": true or false, ...}); otherwise "pass" when caught_any is at least
-    SHARE of the planted defects, else "fail". A missing researcher record is never an empty pass."""
+    result is not in (a reach result is {"passed": true or false, ...}; one that failed with its revision still open,
+    "revision_open": true, is not in yet); otherwise "pass" when caught_any is at least SHARE of the planted defects,
+    else "fail". A missing researcher record is never an empty pass."""
     sub, reach = record.get("subagent"), record.get("reach")
+    open_revision = isinstance(reach, dict) and reach.get("passed") is not True and reach.get("revision_open") is True
     if j0_driver_problems(record):
         return "fail"
     if sub is not None and (sub.get("false_alarms") or sub.get("over_cap")):
         return "fail"
-    if reach is not None and not (isinstance(reach, dict) and reach.get("passed") is True):
+    if reach is not None and not open_revision and not (isinstance(reach, dict) and reach.get("passed") is True):
         return "fail"
-    if sub is None or sub.get("pending") or reach is None:
+    if sub is None or sub.get("pending") or reach is None or open_revision:
         return "incomplete"
     return "pass" if record["caught_any"] >= SHARE * record["planted"] else "fail"
 
@@ -1314,7 +1329,8 @@ def j0(session: dict, defects: list[dict], out: Path, build: Path | None, player
               "classes": {name: sum(1 for row in rows if row["class"] == name) for name in CLASSES},
               "not_plantable": NOT_PLANTABLE, "false_alarms": false_alarms, "run_problems": run_problems,
               "packet": packet, "subagent": None,
-              # The subagent's reach half (one key script over at most 30 display names) has no driver function yet.
+              # The subagent's reach half (one key script over at most 30 display names) is played apart: --draw-names
+              # with --j0, then --reach with --j0 (attach_reach).
               "reach": None}
     record["not_planted"] = [name for name, count in record["classes"].items() if not count]
     settle(record)
@@ -1428,12 +1444,351 @@ def score(out: Path, answers_path: Path, effort_path: Path, checked_path: Path |
     return (0 if record["passed"] else 1), record
 
 
+# J0's reach half (section 7): the researcher subagent writes one key script that reaches every operation in a list of
+# at most 30 display names, with one revision allowed after its first dumps come back. The names are drawn from the
+# rows that J1's session runs on one sample state; the script is played once in the product shell, in sample mode on
+# that state's fixture, and scored from its screen dumps. Nothing here calls a model.
+REACH_NAMES_FORMAT = "magic600-d02-j0-reach-names/1"
+REACH_FORMAT = "magic600-d02-j0-reach-v1"
+REACH_SCRIPT = "j0-reach"
+REACH_RECORD = "track-j0-reach.json"
+REACH_NAMES = 30
+REACH_ATTEMPTS = 2  # one script and one revision
+REACH_KINDS = ("chord", "text", "wait_ms", "hold", "release")
+# The shell plays a script within d02_run.RUN_TIMEOUT_S: J1's longest part plays 437 steps in it.
+REACH_STEPS, REACH_WAIT_MS = 400, 120_000
+ENTER = {"Enter", "KpEnter"}
+# Keys that move the caret or the selection in the palette's query without changing its text.
+STILL = {"Up", "Down", "Left", "Right", "Home", "End", "Shift", "Ctrl", "Alt"}
+COUNT = re.compile(r"^(\d+) commands\b")
+
+
+def reach_rows(session: dict, source: dict) -> tuple[dict, list[str]]:
+    """The part of J1's session that runs the most rows, and those rows in the order it first types them: rows J1
+    counts (operations), off its not_run list, typed at least once with no refusal expected."""
+    counted = set(operations(source["table"], source["rows"]))
+    not_run = session.get("not_run", {})
+
+    def ran(part: dict) -> list[str]:
+        found: list[str] = []
+        for step in part["steps"]:
+            row = step.get("op")
+            if row in counted and row not in not_run and step.get("refused") is None and row not in found:
+                found.append(row)
+        return found
+    part = max(session["parts"], key=lambda p: len(ran(p)))
+    return part, ran(part)
+
+
+def draw_names(session: dict, source: dict, nonce: str | None = None, relabel: dict[str, str] | None = None) -> dict:
+    """The reach half's names: at most REACH_NAMES display names, drawn by a seed from a nonce out of the rows J1 runs
+    on one state (reach_rows), each shown by one row alone; sorted, so the list keeps no route order."""
+    part, rows = reach_rows(session, source)
+    named = labels(source["table"], source["rows"], relabel)
+    counts = Counter(named.values())
+    unique = [row for row in rows if counts[named[row]] == 1]
+    nonce = secrets.token_hex(16) if nonce is None else nonce
+    rng = random.Random(int(hashlib.sha256(f"reach:{part['state']}:{nonce}".encode("utf-8")).hexdigest()[:16], 16))
+    chosen = rng.sample(unique, min(REACH_NAMES, len(unique)))
+    return {"format": REACH_NAMES_FORMAT, "state": part["state"], "resolution": part["resolution"], "nonce": nonce,
+            "names": sorted(named[row] for row in chosen)}
+
+
+def load_reach_names(path: Path) -> tuple[dict, str]:
+    """A reach names file and its sha256: a sample state, a resolution and 1 to REACH_NAMES distinct display names."""
+    raw = path.read_bytes()
+    doc = json.loads(raw.decode("utf-8"))
+    if not isinstance(doc, dict) or doc.get("format") != REACH_NAMES_FORMAT:
+        raise ValueError(f"{path.name} is not a {REACH_NAMES_FORMAT} file")
+    names = doc.get("names")
+    if not isinstance(names, list) or not 0 < len(names) <= REACH_NAMES or len(set(names)) != len(names) \
+            or not all(isinstance(name, str) and name.strip() == name and name for name in names):
+        raise ValueError(f"{path.name}: names must be 1 to {REACH_NAMES} distinct display names")
+    if doc.get("state") not in d02_run.data()["states"]:
+        raise ValueError(f"{path.name}: no sample state named {doc.get('state')}")
+    if not isinstance(doc.get("resolution"), str):
+        raise ValueError(f"{path.name}: resolution must be WIDTHxHEIGHT")
+    return doc, hashlib.sha256(raw).hexdigest()
+
+
+def load_reach_script(path: Path, names: dict) -> tuple[list[dict], str]:
+    """The researcher's key script and its sha256: {"steps": [...]} (with an optional note, and the names' state if it
+    names one), each step one of chord, text, hold, release (a key's name or the text typed) or wait_ms (milliseconds),
+    as the packet's steps.json shows them; at most REACH_STEPS steps and REACH_WAIT_MS of waits. A click, a command, an
+    open or an op step is refused: the reach half counts routes by keys alone."""
+    raw = path.read_bytes()
+    doc = json.loads(raw.decode("utf-8"))
+    if not isinstance(doc, dict) or not isinstance(doc.get("steps"), list) or set(doc) - {"steps", "note", "state"}:
+        raise ValueError(f"{path.name}: a key script is {{\"steps\": [...]}} with an optional note and state")
+    if doc.get("state", names["state"]) != names["state"]:
+        raise ValueError(f"{path.name}: the script names state {doc['state']}, the names {names['state']}")
+    steps = doc["steps"]
+    for n, step in enumerate(steps, 1):
+        kind = next(iter(step), None) if isinstance(step, dict) and len(step) == 1 else None
+        if kind not in REACH_KINDS:
+            raise ValueError(f"{path.name}: step {n} is not one of {', '.join(REACH_KINDS)}: {step}")
+        value = step[kind]
+        good = (isinstance(value, int) and not isinstance(value, bool) and value >= 0) if kind == "wait_ms" \
+            else isinstance(value, str) and value != ""
+        if not good:
+            raise ValueError(f"{path.name}: step {n}: {kind} needs " +
+                             ("a whole number of milliseconds" if kind == "wait_ms" else "a key's name or text"))
+    if not steps or len(steps) > REACH_STEPS:
+        raise ValueError(f"{path.name}: a key script has 1 to {REACH_STEPS} steps, not {len(steps)}")
+    waited = sum(step.get("wait_ms", 0) for step in steps)
+    if waited > REACH_WAIT_MS:
+        raise ValueError(f"{path.name}: the waits add up to {waited} ms, over {REACH_WAIT_MS}")
+    return steps, hashlib.sha256(raw).hexdigest()
+
+
+def reach_names(dumps: list[dict], steps: list[dict], names: list[str],
+                known: set[str]) -> tuple[dict[str, int], dict[str, str]]:
+    """Which names the played script reached, at which step, and why each other name was not.
+
+    The screens say which row an Enter ran only through the palette, so a name is reached at a step that presses Enter
+    in the palette (dump k - 1 is the screen before step k, dump k the one after) when:
+    - the palette lists that row alone ("1 commands") for a query the script typed after opening the palette with a key
+      (the query's line is the first palette line, as the script typed it), and the query is no typed line with "(",
+      which CommandPalette.Accept runs as a script line, not as the row;
+    - the row's line is the name, or the name with ": " and its argument where that line is not another row's own label
+      (`known`: "Global chart: Hopf rings" is its own row, never "Global chart" with an argument);
+    - its help line names no unavailable reason (CommandPalette.Accept keeps an unavailable row on screen);
+    - the palette is closed after the Enter, which it is only after running the row;
+    - the error lamp counts no new error or failure until the palette opens again (or the run ends), as J1 reads it.
+    A name run from a list of several rows, by a key bound to it or by a typed script line is not counted: the dumps
+    do not say which row ran."""
+    if len(dumps) != len(steps) + 1:
+        raise ValueError(f"{len(dumps)} screens for {len(steps)} steps: a played script has one screen more")
+    reached: dict[str, int] = {}
+    why: dict[str, str] = {}
+    query: str | None = None  # the palette's query as typed; None while closed or when the screen's text is not known
+    for k, step in enumerate(steps, 1):
+        was, now = palette(dumps[k - 1]), palette(dumps[k])
+        key = step.get("chord")
+        if not was:
+            query = "" if now and key is not None else None
+            continue
+        if key in ENTER:
+            judged = judge_enter(dumps, k, was, query, names, known)
+            if judged is not None:
+                name, problem = judged
+                if problem is None:
+                    reached.setdefault(name, k)
+                elif name not in reached:
+                    why[name] = f"step {k}: {problem}"
+        if not now:
+            query = None
+        elif "text" in step:
+            query = None if query is None else query + step["text"]
+        elif key == "Backspace":
+            query = None if query is None else query[:-1]
+        elif key in ("Up", "Down") and palette_count(was) == 0:
+            query = None  # in typed mode with no row, Up and Down recall an earlier line
+        elif (key is not None and key not in STILL | ENTER) or step.get("hold", step.get("release")) not in STILL | {None}:
+            query = None
+    missed = {name: why.get(name, "no Enter in the palette ran it") for name in names if name not in reached}
+    return reached, missed
+
+
+def palette_count(lines: list[str]) -> int | None:
+    found = [int(match[1]) for match in map(COUNT.match, lines) if match]
+    return found[-1] if found else None
+
+
+def judge_enter(dumps: list[dict], k: int, was: list[str], query: str | None, names: list[str],
+                known: set[str]) -> tuple[str, str | None] | None:
+    """The listed name an Enter at step k ran, with None, or with why it does not count; None when the palette's
+    rows show none of the names (another row, or a typed script line)."""
+    at = next((i for i, text in enumerate(was) if COUNT.match(text)), None)
+    if at is None or at < 1:
+        return None  # no row count, or no help line above it: not the palette's row list
+    shown = int(COUNT.match(was[at])[1])
+    first = 1 if query else 0
+    lines = was[first:at - 1]
+    hits = [name for name in names
+            if any(line == name or (line.startswith(name + ": ") and line not in known) for line in lines)]
+    if not hits or not shown:
+        return None
+    name = max(hits, key=lambda n: (n in lines, len(n)))
+    if query is None:
+        return name, "Enter in a palette whose query the script did not type after opening the palette with a key"
+    if query and was[0] != query:
+        return name, f"the palette's query reads {was[0]!r}, not the typed {query!r}"
+    if query.startswith(">") and "(" in query:
+        return name, "a typed line with \"(\" runs as a script line, not as the row"
+    if shown > 1:
+        return name, f"the palette listed {shown} rows; an Enter counts only when it lists the row alone"
+    help_line = was[at - 1]
+    if help_line.startswith(UNAVAILABLE):
+        return name, f"the palette refuses it: {help_line.split(chr(10))[0][len(UNAVAILABLE):]}"
+    if palette(dumps[k]):
+        return name, "Enter left the palette open"
+    until = next((j - 1 for j in range(k + 1, len(dumps)) if palette(dumps[j]) and not palette(dumps[j - 1])),
+                 len(dumps) - 1)
+    before, after = failures(dumps[k - 1]), failures(dumps[until])
+    if after != before:
+        return name, (f"the error lamp counted {after[0] - before[0]} new errors and {after[1] - before[1]} new "
+                      f"failures: {dumps[until].get('errors', {}).get('last', '')}")
+    return name, None
+
+
+def play_reach(names: dict, steps: list[dict], out: Path, build: Path | None) -> tuple[list[dict], list[str]]:
+    """Plays the key script once in a fresh product shell, in sample mode on the names' state's fixture, reading the
+    repository's samples; answers its dumps and the run's problems (the window's checks, the steps written)."""
+    d02_run.EXPECT[REACH_SCRIPT] = lambda dumps, source, state: []
+    d02_run.ON_FIXTURE.add(REACH_SCRIPT)
+    d02_run.IN_SAMPLE_MODE.add(REACH_SCRIPT)
+    path = out / "script.json"
+    path.write_text(json.dumps({"format": "magic600-d02-script/1", "name": REACH_SCRIPT,
+                                "resolution": names["resolution"], "note": "J0's reach half: the researcher's key script",
+                                "steps": steps}, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+    code, record = d02_run.run(REACH_SCRIPT, out / "run", build, names["state"], path=path)
+    screen_file = out / "run" / d02_run.SCREEN
+    dumps = [json.loads(line) for line in screen_file.read_text(encoding="utf-8").splitlines() if line.strip()] \
+        if screen_file.is_file() else []
+    problems = list(record["mismatches"])
+    wanted = ["start"] + [expected_do(step) for step in steps]
+    done = [dump["do"] for dump in dumps]
+    if dumps and done != wanted:
+        first = next((i for i, (a, b) in enumerate(zip(done, wanted)) if a != b), min(len(done), len(wanted)))
+        problems.append(f"the shell wrote {len(done)} steps for the script's {len(wanted)}; at step {first} it did "
+                        f"{done[first] if first < len(done) else 'nothing'!r}, not "
+                        f"{wanted[first] if first < len(wanted) else 'nothing'!r}")
+        dumps = []
+    if not dumps and not problems:
+        problems.append("the shell wrote no screens")
+    return dumps, problems
+
+
+def reach_fixture(names: dict) -> None:
+    """Refuses, before any folder or window, a state whose session fixture is not written (d02_run.run needs it)."""
+    if not (d02_run.FIXTURES / names["state"] / "fixture.json").is_file():
+        raise ValueError(f"no session fixture of {names['state']}: renderer/shell/build_d02_fixtures.py --state "
+                         f"{names['state']}")
+
+
+def run_reach(names: dict, names_sha: str, script: Path, out: Path, build: Path | None,
+              player=None, trial: bool = False) -> tuple[int, dict]:
+    """J0's reach half: checks the key script, plays it once (play_reach unless a player is given) and scores it. It
+    passes when every name is reached, the run has no problem and the Jumble host's BoundaryLedger counts no unasked
+    act. A trial run tests the driver and counts for no J0 record. Writes track-j0-reach.json."""
+    steps, script_sha = load_reach_script(script, names)
+    if player is None:
+        reach_fixture(names)
+    out.mkdir(parents=True)
+    dumps, problems = (player or play_reach)(names, steps, out, build)
+    unasked = 0
+    if dumps and len(dumps) != len(steps) + 1:
+        problems.append(f"the run wrote {len(dumps)} screens for the script's {len(steps)} steps")
+        dumps = []
+    if dumps:
+        unasked, unread = boundary(dumps)
+        if unread:
+            problems.append(f"boundary: {unread} screens carry no BoundaryLedger count")
+        if unasked:
+            problems.append(f"boundary: the Jumble host's BoundaryLedger counted {unasked} unasked acts")
+        source = d02_run.data()
+        reached, missed = reach_names(dumps, steps, names["names"],
+                                      set(labels(source["table"], source["rows"]).values()))
+    else:
+        reached, missed = {}, {name: "the run wrote no screens" for name in names["names"]}
+    launched = out / "run" / "launch.json"  # launch.py's record of the run: the build it started
+    build_identity = json.loads(launched.read_text(encoding="utf-8")).get("build_identity") \
+        if launched.is_file() else None
+    record = {"format": REACH_FORMAT, "passed": not problems and not missed, "trial": trial, "build": build_identity,
+              "state": names["state"],
+              "names": len(names["names"]), "reached": len(reached), "steps": len(steps), "boundary": unasked,
+              "reached_at": reached, "missed": missed, "problems": problems, "names_sha256": names_sha,
+              "script": script.name, "script_sha256": script_sha}
+    (out / REACH_RECORD).write_text(json.dumps(record, indent=2, ensure_ascii=False) + "\n", encoding="utf-8",
+                                    newline="\n")
+    return (0 if record["passed"] else 1), record
+
+
+def line_reach(record: dict) -> str:
+    return (f"M600_D02_J0_REACH_{'PASS' if record['passed'] else 'FAIL'} names={record['names']} "
+            f"reached={record['reached']} steps={record['steps']} boundary={record['boundary']} "
+            f"problems={len(record['problems'])}" + (" trial" if record.get("trial") else ""))
+
+
+def load_j0_record(out: Path) -> dict:
+    return json.loads((out / "j0" / J0_RECORD).read_text(encoding="utf-8"))
+
+
+def record_names(out: Path, file: str, sha: str, count: int) -> None:
+    """Keeps the drawn names' file name and sha256 in J0's record, once: a reach result attaches only with them."""
+    record = load_j0_record(out)
+    if record.get("reach_names"):
+        raise ValueError(f"J0's record already holds drawn names ({record['reach_names']['file']})")
+    record["reach_names"] = {"file": file, "sha256": sha, "names": count}
+    write_j0(out / "j0", record)
+
+
+def reach_attempt(out: Path, names_sha: str) -> int:
+    """The number of the next reach attempt on J0's record, or a refusal: the names must be the ones drawn for it,
+    and section 7 allows one script and one revision, none after a pass."""
+    record = load_j0_record(out)
+    drawn = record.get("reach_names")
+    if not drawn:
+        raise ValueError("J0's record holds no drawn names: draw them with --draw-names FILE --j0 OUT first")
+    if drawn["sha256"] != names_sha:
+        raise ValueError(f"the names are not the ones drawn for this J0 run ({drawn['file']})")
+    attempts = record.get("reach_attempts", [])
+    if attempts and attempts[-1]["passed"]:
+        raise ValueError(f"the reach half passed at attempt {len(attempts)}; nothing to revise")
+    if len(attempts) >= REACH_ATTEMPTS:
+        raise ValueError(f"section 7 allows one script and one revision: {len(attempts)} attempts are in")
+    return len(attempts) + 1
+
+
+def keep_attempt(out: Path, summary: dict) -> dict:
+    """Puts an attempt's summary into J0's record as its reach half (replacing the open attempt of the same number),
+    settles the combined status and writes the record and the report again. A failed attempt leaves its revision open
+    while section 7 allows one."""
+    record = load_j0_record(out)
+    summary = dict(summary, revision_open=summary["passed"] is not True and summary["attempt"] < REACH_ATTEMPTS)
+    attempts = [a for a in record.get("reach_attempts", []) if a["attempt"] != summary["attempt"]]
+    record["reach_attempts"] = attempts + [summary]
+    record["reach"] = summary
+    settle(record)
+    write_j0(out / "j0", record)
+    return record
+
+
+def begin_reach(out: Path, names_sha: str, folder: str) -> int:
+    """Opens the next attempt in J0's record before the window starts, as a failed attempt that did not finish: a run
+    that ends without a result still spends its attempt. Answers the attempt's number."""
+    attempt = reach_attempt(out, names_sha)
+    drawn = load_j0_record(out)["reach_names"]
+    keep_attempt(out, {"passed": False, "attempt": attempt, "names": drawn["names"], "reached": 0, "missed": {},
+                       "problems": ["the run did not finish: no result was attached"], "boundary": 0, "steps": 0,
+                       "script_sha256": None, "build": None, "folder": folder, "open": True})
+    return attempt
+
+
+def attach_reach(out: Path, reach: dict, folder: str, attempt: int) -> dict:
+    """Writes a reach result into J0's record as the open attempt's result, keeping every attempt. Only the run that
+    attempt was opened for attaches (its folder), and never a trial."""
+    record = load_j0_record(out)
+    last = (record.get("reach_attempts") or [{}])[-1]
+    if last.get("attempt") != attempt or not last.get("open") or last.get("folder") != folder:
+        raise ValueError(f"J0's record has no open reach attempt {attempt} for {folder}")
+    if reach.get("trial"):
+        raise ValueError("a trial run counts for no J0 record")
+    if reach["names_sha256"] != record["reach_names"]["sha256"]:
+        raise ValueError("the result's names are not the ones drawn for this J0 run")
+    return keep_attempt(out, {"passed": reach["passed"], "attempt": attempt, "names": reach["names"],
+                              "reached": reach["reached"], "missed": reach["missed"], "problems": reach["problems"],
+                              "boundary": reach["boundary"], "steps": reach["steps"],
+                              "script_sha256": reach["script_sha256"], "build": reach.get("build"), "folder": folder})
+
+
 def line_j0(record: dict) -> str:
     """J0's result line: PASS, FAIL or INCOMPLETE (j0_status), the counts, and the driver's half on its own."""
     sub, reach = record["caught_subagent"], record.get("reach")
     pending = len((record.get("subagent") or {}).get("pending") or [])
     reached = "not_run" if reach is None else "pass" if isinstance(reach, dict) and reach.get("passed") is True \
-        else "fail"
+        else "revision" if isinstance(reach, dict) and reach.get("revision_open") is True else "fail"
     return (f"M600_D02_J0_{j0_status(record).upper()} planted={record['planted']} "
             f"caught_driver={record['caught_driver']} caught_subagent={'not_run' if sub is None else sub} "
             + (f"pending={pending} " if pending else "")
@@ -1517,9 +1872,28 @@ def write_j0(root: Path, record: dict) -> None:
               "count of its effort ({\"scripts\": n, \"dumps\": n, \"minutes\": n, \"words\": n}) are scored with "
               "`python renderer/shell/track_j.py --score OUT --subagent ANSWERS --effort EFFORT`."]
     lines += [f"- {cell(problem)}" for problem in packet["problems"]]
-    if record.get("reach") is None:
-        lines += ["", "The subagent's reach half (one key script over at most 30 display names, one revision) has no "
-                      "driver function in this build: reach=not_run."]
+    reach = record.get("reach")
+    if reach is None:
+        drawn = record.get("reach_names")
+        lines += ["", "## The reach half", "",
+                  "The subagent's reach half (one key script over at most 30 display names, one revision) has not run: "
+                  "reach=not_run. "
+                  + (f"Its {drawn['names']} names are drawn ({drawn['file']}, sha256 {drawn['sha256'][:12]}); " if drawn
+                     else "Draw its names with `--draw-names FILE --j0 OUT`, ")
+                  + "play the subagent's script with `--reach SCRIPT --names FILE --j0 OUT --out NEW_FOLDER`."]
+    else:
+        lines += ["", "## The reach half", "",
+                  f"Attempt {reach['attempt']} of {REACH_ATTEMPTS} ({reach['folder']}, build "
+                  f"{reach.get('build') or 'unknown'}): "
+                  f"{'pass' if reach['passed'] else 'fail, its revision open' if reach.get('revision_open') else 'fail'}"
+                  f", {reach['reached']} of {reach['names']} names reached in "
+                  f"{reach['steps']} key steps, BoundaryLedger {reach['boundary']}. A name is reached when the palette "
+                  "lists its row alone for a query the script typed, runs it on Enter and the error lamp counts no new "
+                  "failure."]
+        lines += [f"- missed {cell(name)}: {cell(why)}" for name, why in list(reach["missed"].items())[:12]]
+        lines += [f"- {cell(problem)}" for problem in reach["problems"][:6]]
+        if len(record.get("reach_attempts", [])) > 1:
+            lines += ["", f"Earlier attempts: {len(record['reach_attempts']) - 1}, kept in the record."]
     if sub is not None:
         effort = sub["effort"]
         cap = f"over section 7's cap ({'; '.join(sub['over_cap'])})" if sub["over_cap"] else "within section 7's cap"
@@ -1559,8 +1933,59 @@ def main(argv: list[str] | None = None) -> int:
                                                      "(with --score)")
     parser.add_argument("--checked", type=Path, help="the integrator's check of the answers in the subagent's own words "
                                                       f"({CHECKED_FORMAT}, with --score)")
+    parser.add_argument("--draw-names", type=Path, help="J0's reach half: draw its display names into this new file")
+    parser.add_argument("--reach", type=Path, help="J0's reach half: the subagent's key script, played once "
+                                                   "(with --names and --out)")
+    parser.add_argument("--names", type=Path, help="the reach half's names file (with --reach)")
+    parser.add_argument("--j0", type=Path, help="a J0 out folder whose record keeps the drawn names (with --draw-names) "
+                                                "or takes the reach result (with --reach)")
+    parser.add_argument("--trial", action="store_true", help="a draw or a reach run that tests the driver and counts "
+                                                             "for no J0 record (instead of --j0)")
     args = parser.parse_args(argv)
     try:
+        if (args.draw_names is not None or args.reach is not None) and (args.j0 is None) == (not args.trial):
+            print("track_j: --draw-names and --reach take --j0 J0_OUT (the attempt counts for J0) or --trial (it "
+                  "counts for nothing), not both")
+            return 2
+        if args.draw_names is not None:
+            if args.draw_names.exists():
+                print(f"track_j: {args.draw_names} exists; name a new file")
+                return 2
+            names = draw_names(load_session(), d02_run.data())
+            body = (json.dumps(names, indent=1, ensure_ascii=False) + "\n").encode("utf-8")
+            sha = hashlib.sha256(body).hexdigest()
+            if args.j0 is not None and load_j0_record(args.j0.resolve()).get("reach_names"):
+                print("track_j: J0's record already holds drawn names")
+                return 2
+            args.draw_names.write_bytes(body)
+            if args.j0 is not None:
+                record_names(args.j0.resolve(), args.draw_names.name, sha, len(names["names"]))
+            print(f"M600_D02_J0_REACH_NAMES names={len(names['names'])} state={names['state']} sha256={sha}"
+                  + (" trial" if args.trial else ""))
+            return 0
+        if args.reach is not None:
+            if args.names is None or args.out is None:
+                print("track_j: --reach needs --names and --out")
+                return 2
+            out = args.out.resolve()
+            if out.exists():
+                print(f"track_j: {out} exists; name a new folder")
+                return 2
+            names, names_sha = load_reach_names(args.names)
+            load_reach_script(args.reach, names)
+            reach_fixture(names)
+            # Refusals come before the window, and an attempt for J0 is opened before it: a run that ends without a
+            # result still spends its attempt.
+            attempt = begin_reach(args.j0.resolve(), names_sha, out.name) if args.j0 is not None else None
+            code, record = run_reach(names, names_sha, args.reach, out, args.build, trial=args.trial)
+            print(line_reach(record))
+            for name, why in record["missed"].items():
+                print(f"  missed {name}: {why}"[:300])
+            for problem in record["problems"]:
+                print("  " + problem[:300])
+            if attempt is not None:
+                print(line_j0(attach_reach(args.j0.resolve(), record, out.name, attempt)))
+            return code
         if args.score is not None:
             if args.subagent is None or args.effort is None:
                 print("track_j: --score needs --subagent and --effort")
@@ -1569,7 +1994,8 @@ def main(argv: list[str] | None = None) -> int:
             print(line_j0(record))
             return code
         if not args.reduced or args.out is None:
-            print("track_j: name --reduced and --out (or --score OUT --subagent ANSWERS --effort EFFORT)")
+            print("track_j: name --reduced and --out (or --score OUT --subagent ANSWERS --effort EFFORT, --draw-names "
+                  "FILE, or --reach SCRIPT --names FILE --out NEW_FOLDER)")
             return 2
         out = args.out.resolve()
         if out.exists():

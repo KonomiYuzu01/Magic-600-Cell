@@ -2,6 +2,8 @@
 #include "scene_record.h"
 #include "product.h"
 #include "stage_rules.h"
+#include <dxgi1_6.h>
+#include <wrl/client.h>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -10,6 +12,7 @@
 #include <limits>
 #include <memory>
 #include <sstream>
+#include <thread>
 
 namespace sa2test {
 void run_colours(Suite& suite, const Options& options);
@@ -165,7 +168,7 @@ void run_cpu(Suite& suite, const Options& options) {
             "sa2_surface_detach", "sa2_surface_swap_chain", "sa2_view_shape_set", "sa2_style_set", "sa2_view_style_set", "sa2_frame_submit_panes", "sa2_frame_panes",
             "sa2_view_focus_set", "sa2_view_layout_set", "sa2_transform_set", "sa2_sticker_colours_set", "sa2_scene_look_set",
             "sa2_charts_set", "sa2_preview_poses_set", "sa2_preview_transform_set",
-            "sa2_status_style_set", "sa2_status_drawn"};
+            "sa2_status_style_set", "sa2_status_drawn", "sa2_adapter_luid"};
         // The header declares 19 functions (the packet's count of 21 is not
         // reflected in ABI v1). Test every declared name without inventing ABI.
         bool found = true;
@@ -222,6 +225,18 @@ void run_cpu(Suite& suite, const Options& options) {
         buffer.fill('#');
         expect(sa2_last_error(nullptr, buffer.data(), 8) == SA2_OK, "size-8 last_error failed");
         expect(std::string(buffer.data()) == "sa2_det" && buffer[7] == 0 && buffer[8] == '#', "size-8 last_error truncation incorrect");
+        // Outside a context the last error is the calling thread's own: another thread's failure neither replaces
+        // this thread's error nor reads it.
+        std::string other;
+        std::thread([&other] {
+            std::array<char, 64> text{};
+            if (sa2_drain(nullptr, 0) == SA2_E_INVALID_ARGUMENT && sa2_last_error(nullptr, text.data(), uint32_t(text.size())) == SA2_OK)
+                other = text.data();
+        }).join();
+        expect(other.starts_with("sa2_drain:"), "a thread did not read its own last error");
+        buffer.fill('#');
+        expect(sa2_last_error(nullptr, buffer.data(), 8) == SA2_OK && std::string(buffer.data()) == "sa2_det",
+            "another thread's failure replaced this thread's last error");
     });
     suite.check("crc", [] {
         constexpr uint8_t input[] = {'1','2','3','4','5','6','7','8','9'};
@@ -1499,6 +1514,22 @@ void run_cpu(Suite& suite, const Options& options) {
         uint64_t chain = 1;
         invalid(sa2_surface_swap_chain(nullptr, &chain), "sa2_surface_swap_chain");
         expect(chain == 0, "sa2_surface_swap_chain left its output set on failure");
+        // C9 U4: a host's adapter LUID through QueryInterface and GetDesc, here on the WARP adapter (no device, no GPU work).
+        uint64_t luid = 1;
+        invalid(sa2_adapter_luid(0, &luid), "sa2_adapter_luid");
+        expect(luid == 0, "a refused sa2_adapter_luid left its output set");
+        Microsoft::WRL::ComPtr<IDXGIFactory4> factory;
+        Microsoft::WRL::ComPtr<IDXGIAdapter1> warp;
+        expect(SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))) && SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))),
+            "could not enumerate the WARP adapter");
+        const auto adapter = uint64_t(reinterpret_cast<uintptr_t>(warp.Get()));
+        invalid(sa2_adapter_luid(adapter, nullptr), "sa2_adapter_luid");
+        invalid(sa2_adapter_luid(uint64_t(reinterpret_cast<uintptr_t>(factory.Get())), &luid), "sa2_adapter_luid"); // not an adapter
+        DXGI_ADAPTER_DESC1 desc{};
+        expect(SUCCEEDED(warp->GetDesc1(&desc)), "IDXGIAdapter1::GetDesc1 failed");
+        const auto expected = (uint64_t(uint32_t(desc.AdapterLuid.HighPart)) << 32) | desc.AdapterLuid.LowPart;
+        expect(sa2_adapter_luid(adapter, &luid) == SA2_OK && luid == expected && luid != 0,
+            "sa2_adapter_luid did not return the adapter's LUID in sa2_create's form");
         auto frame = frame_input(1, 1);
         frame.target = SA2_TARGET_SURFACE;
         sa2::validate_frame_input(&frame);
@@ -1764,6 +1795,35 @@ void run_cpu(Suite& suite, const Options& options) {
         bool missing = false;
         try { st::compose(st::CoreKind, {}, {"G", "D", "S"}); } catch (const std::runtime_error&) { missing = true; }
         expect(missing, "draw.hlsl without its include line was composed");
+        // C9, 1 Dec 2026: a name in a comment declares no buffer, and a stage text that could change the core's code it
+        // is composed with is refused before DXC runs (isolation_refusal), with the reason as the composition error.
+        const std::string commented = "// m600_fragment_arrays\nx /* m600_fragment_arrays */\n";
+        expect(st::compose(SA2_STAGE_FRAGMENT, commented, core) == "#define M600_STAGE_FRAGMENT 1\n#line 1 \"stage.hlsl\"\n" + commented
+            + "#line 1 \"geometry.hlsl\"\nG\n#line 1 \"draw.hlsl\"\n// draw\n\nD\n#line 1 \"stages.hlsl\"\nS\n", "a name in a comment declared the arrays buffer");
+        const st::CoreSources named{"G\n", "// draw\n#include \"geometry.hlsl\"\nD",
+            "#ifndef M600_VERTEX_ARRAYS_DECLARED\n#endif\nRWByteAddressBuffer m600FrameOut : register(u3);\nvoid m600_store(uint i) {}\n"
+            "uint m600_vertex(); // m600_vertex_arrays\n"};
+        const std::string entry = "uint m600_vertex(float x, float y, float z, float w, float t, out float3 position) {\n"
+                                  "    position = float3(x, y, z);\n    return 0u;\n}\n";
+        for (const std::string& fine : {entry,
+                 "// #define m600FrameOut 1 \"it's\" C:\\dir ?? RWByteAddressBuffer _Pragma\n" + entry + "/* # ' \" %: \\ m600_store */\n",
+                 "struct m600_r0 { float m_a; };\nstatic const float RWeight = asfloat(0x7FC00000u) + 1e5;\n" + entry,
+                 "StructuredBuffer<float> m600_vertex_arrays : register(t20);\n" + entry})
+            expect(st::isolation_refusal(fine, named).empty() && !st::compose(SA2_STAGE_VERTEX, fine, named).empty(),
+                "a stage text that only adds declarations was refused");
+        const std::string refused[] = {"#define x 1\n", "  #  pragma pack_matrix(row_major)\n", "%:define x 1\n", "float a; \\\nfloat b;",
+            "// c \\\nfloat b;", "x \\ \t\n", "x\\", "?\?=define x 1\n", "// a ?\?/\nfloat b;", "/* open", "x /* a */ /* b",
+            "static const string s = \"a\";", "uint c = 'a';", "float m600\\u0046rameOut;", "_Pragma(x)", "__pragma(pack_matrix(row_major))",
+            "RWByteAddressBuffer b : register(u3);", "AppendStructuredBuffer<uint> a;", "ConsumeStructuredBuffer<uint> a;",
+            "RasterizerOrderedBuffer<uint> r;", "RWTexture2D<float4> t;", "// note\rRWByteAddressBuffer b;\n",
+            "void f() { m600FrameOut.Store(8, 1u); }", "void m600_store(int i) {}", "uint x = M600_VERTEX_ARRAYS_DECLARED;"};
+        for (size_t i = 0; i < std::size(refused); ++i) {
+            const auto reason = st::isolation_refusal(refused[i], named);
+            std::string thrown;
+            try { st::compose(SA2_STAGE_VERTEX, refused[i], named); } catch (const std::invalid_argument& error) { thrown = error.what(); }
+            if (reason.empty() || thrown != reason)
+                throw std::runtime_error("refused stage text " + std::to_string(i) + " was composed or refused for another reason");
+        }
         // The record fits its buffer: the error is cut at a character boundary.
         Json record(Json::Object{});
         record["format"] = st::RecordFormat;

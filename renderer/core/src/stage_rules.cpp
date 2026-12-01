@@ -3,6 +3,8 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <optional>
+#include <set>
 #include <stdexcept>
 
 namespace sa2::stages {
@@ -35,6 +37,50 @@ size_t sequence(const unsigned char* text, size_t size) {
 
 bool identifier_char(char c) {
     return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_';
+}
+
+// Calls f with every maximal run of identifier characters in text that starts with a letter or '_', so a number such as
+// 0x7FC00000u or 1e5 is never read as a name.
+template<class F> void each_name(std::string_view text, F f) {
+    for (size_t at = 0; at < text.size();) {
+        if (!identifier_char(text[at])) {
+            ++at;
+            continue;
+        }
+        size_t end = at;
+        while (end < text.size() && identifier_char(text[end])) ++end;
+        if (text[at] < '0' || text[at] > '9') f(text.substr(at, end - at));
+        at = end;
+    }
+}
+
+// The stage text as DXC reads it without its comments, each replaced by one space, or nothing for a block comment that
+// does not end. The caller refuses line splices and the backslash trigraph first, so a line comment ends at the first
+// '\n' or '\r' (DXC's lexer ends it at either) and nothing can join a comment to the next line.
+std::optional<std::string> without_comments(std::string_view text) {
+    std::string out;
+    out.reserve(text.size());
+    for (size_t at = 0; at < text.size();) {
+        if (text.substr(at, 2) == "//") {
+            at = std::min(text.find_first_of("\r\n", at), text.size());
+            out += ' ';
+        } else if (text.substr(at, 2) == "/*") {
+            const size_t end = text.find("*/", at + 2);
+            if (end == std::string_view::npos) return std::nullopt;
+            at = end + 2;
+            out += ' ';
+        } else {
+            out += text[at++];
+        }
+    }
+    return out;
+}
+
+// A UAV type: a stage that declares one could bind it to a register the core writes, such as the frame row that
+// RPI.72's decision reads (u3).
+bool writable_resource(std::string_view name) {
+    return (name.size() > 2 && name.starts_with("RW") && name[2] >= 'A' && name[2] <= 'Z') || name.starts_with("RasterizerOrdered")
+        || name == "AppendStructuredBuffer" || name == "ConsumeStructuredBuffer";
 }
 
 void append(std::string& out, const char* name, std::string_view text) {
@@ -106,18 +152,52 @@ bool names_identifier(std::string_view text, std::string_view identifier) {
     return false;
 }
 
+std::string isolation_refusal(std::string_view stage, const CoreSources& core) {
+    for (size_t at = stage.find('\\'); at != std::string_view::npos; at = stage.find('\\', at + 1)) {
+        const size_t next = stage.find_first_not_of(" \t\v\f", at + 1);
+        if (next == std::string_view::npos || stage[next] == '\n' || stage[next] == '\r')
+            return "the stage text has a line splice (a backslash that ends a line)";
+    }
+    if (stage.find("?\?=") != std::string_view::npos || stage.find("?\?/") != std::string_view::npos)
+        return "the stage text has the trigraph for # or for a backslash";
+    const auto code = without_comments(stage);
+    if (!code) return "the stage text has a /* comment that does not end";
+    if (code->find('#') != std::string::npos || code->find("%:") != std::string::npos)
+        return "the stage text has a preprocessor directive (# or %: outside a comment)";
+    if (code->find_first_of("\"'") != std::string::npos) return "the stage text has a string or character literal";
+    if (code->find('\\') != std::string::npos) return "the stage text has a backslash outside a comment";
+    // The m600 and M600 names of the core's sources (stages.hlsl's resources, root constants, functions and guards); of
+    // these the stage text may name only the entries and the arrays buffers.
+    std::set<std::string, std::less<>> reserved;
+    for (const auto text : {core.geometry, core.draw, core.stages})
+        each_name(text, [&](std::string_view name) {
+            if (name.starts_with("m600") || name.starts_with("M600")) reserved.emplace(name);
+        });
+    for (const auto contract : {"m600_vertex", "m600_fragment", "m600_vertex_arrays", "m600_fragment_arrays"}) reserved.erase(contract);
+    std::string refusal;
+    each_name(*code, [&](std::string_view name) {
+        if (!refusal.empty()) return;
+        if (name == "_Pragma" || name == "__pragma") refusal = "the stage text uses the pragma operator " + std::string(name);
+        else if (writable_resource(name)) refusal = "the stage text names the writable resource type " + std::string(name);
+        else if (reserved.contains(name)) refusal = "the stage text names the core identifier " + std::string(name);
+    });
+    return refusal;
+}
+
 std::string compose(uint32_t kind, std::string_view stage, const CoreSources& core) {
     std::string out;
     if (kind == SA2_STAGE_VERTEX) out += "#define M600_STAGE_VERTEX 1\n";
     else if (kind == SA2_STAGE_FRAGMENT) out += "#define M600_STAGE_FRAGMENT 1\n";
     else if (kind != CoreKind) throw std::invalid_argument("unknown stage kind");
     if (kind != CoreKind) {
+        if (const auto refusal = isolation_refusal(stage, core); !refusal.empty()) throw std::invalid_argument(refusal);
+        const auto code = *without_comments(stage); // a name in a comment declares no buffer
         append(out, "stage.hlsl", stage);
         constexpr std::pair<const char*, const char*> guards[] = {
             {"m600_vertex_arrays", "M600_VERTEX_ARRAYS_DECLARED"},
             {"m600_fragment_arrays", "M600_FRAGMENT_ARRAYS_DECLARED"}};
         for (const auto& [name, guard] : guards) {
-            if (!names_identifier(stage, name)) continue;
+            if (!names_identifier(code, name)) continue;
             out += "#ifndef ";
             out += guard;
             out += "\n#define ";

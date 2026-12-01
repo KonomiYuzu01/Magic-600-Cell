@@ -134,8 +134,8 @@ SA2_API uint32_t sa2_abi_version(void);
 
 /*
  * Copies the last error description, NUL-terminated and truncated to
- * buffer_size, for ctx, or the DLL's last error outside a context when ctx is
- * NULL (for example after a failed sa2_attach).
+ * buffer_size, for ctx, or the calling thread's last error outside a context
+ * when ctx is NULL (for example after a failed sa2_attach on that thread).
  */
 SA2_API int32_t sa2_last_error(sa2_context* ctx, char* buffer, uint32_t buffer_size);
 
@@ -854,6 +854,19 @@ SA2_API int32_t sa2_device_status(sa2_context* ctx, int32_t* out_removed_reason)
  */
 SA2_API int32_t sa2_create(uint64_t adapter_luid, const sa2_config* config, sa2_context** out);
 
+/* Writes to *out_luid, in sa2_create's form ((HighPart << 32) | LowPart), the
+ * LUID of the adapter whose interface pointer is adapter, read through
+ * QueryInterface for IDXGIAdapter and IDXGIAdapter::GetDesc (C9 U4, no ABI
+ * change). A host passes Godot's PhysicalDevice driver resource, so that
+ * sa2_create opens Godot's own GPU, and never reads the adapter's vtable or
+ * DXGI_ADAPTER_DESC itself. No device and no GPU work; no reference is kept.
+ * A NULL out_luid, a zero adapter or one that does not answer QueryInterface
+ * for IDXGIAdapter: SA2_E_INVALID_ARGUMENT; a failed GetDesc: SA2_E_D3D12.
+ * *out_luid is 0 after a failure, which sets the calling thread's
+ * sa2_last_error(NULL).
+ */
+SA2_API int32_t sa2_adapter_luid(uint64_t adapter, uint64_t* out_luid);
+
 /* Attaches the surface. It creates a DirectComposition device, a target for
  * hwnd with CreateTargetForHwnd(hwnd, FALSE), beneath the host's topmost
  * target, one visual at (x, y) in the window's client pixels, and a
@@ -970,7 +983,15 @@ SA2_API int32_t sa2_surface_detach(sa2_context* ctx);
  * composed source defines M600_VERTEX_ARRAYS_DECLARED (or
  * M600_FRAGMENT_ARRAYS_DECLARED) after the stage text, and the core's own
  * declaration sits under #ifndef of that guard. A stage that names the buffer
- * declares it itself, with the register above.
+ * declares it itself, with the register above; a name in a comment does not
+ * count. The stage text may only add declarations (C9, 1 December 2026): a
+ * pass source cannot be composed from text with a line splice or the trigraph
+ * for # or for a backslash anywhere, a block comment that does not end, or,
+ * outside comments, # or %:, a string or character literal, a backslash,
+ * _Pragma or __pragma, a writable resource type (RW..., AppendStructuredBuffer,
+ * ConsumeStructuredBuffer, RasterizerOrdered...) or a name of the core's
+ * sources that begins m600 or M600 (such as m600FrameOut) other than the two
+ * entries and the two array buffers.
  *
  * sa2_stage_compile composes the pass source (the kind's define, the stage
  * text, the guards, then the core's geometry.hlsl, draw.hlsl and stages.hlsl,

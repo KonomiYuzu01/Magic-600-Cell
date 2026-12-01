@@ -4,6 +4,8 @@ The first of the two Astra rounds that come before D02's freeze. The owner asked
 "Refinement, after C6, then the freeze", in `docs/progress/1.0/adr-d02-build-framework.md`. Round 1 reviews the whole
 build. Round 2 re-checks the fixes.
 
+**Status (1 December 2026): D02 is frozen (pull request 446, `5263798a`). The freeze review's open findings go to K2; see "The freeze review" below.**
+
 **Status (27 November 2026, 23:10 UTC): round 1 done. D02's freeze is held.**
 - Part 1 found 5 blockers, 16 majors and 4 minors.
 - Part 2 confirmed 7 of them in the product window and found 8 new majors.
@@ -119,3 +121,44 @@ Across every view-only replay, the revision and digest stayed put.
   stay under review until the fix round.
 - **Row request**: D02-01 needs a command-layer row for the single-transaction commit of a whole-only word. It goes
   to the top integrator.
+
+## The freeze review (1 December 2026)
+- Wrapper call `20261201T003857Z-cb79e95b` (its record is under `work/reviews/`, ignored by Git): gpt-6.2-astra at
+  effort xhigh, fast tier, read-only sandbox, head `8ad261f6`, static only. The record is valid; verdict `findings`.
+- Scope: round 1's blockers and majors, the fix round's 44 commits and the invariants. Of round 1's 29 blockers and
+  majors, 21 are fixed, 3 are deferred by the owner (D02-16, D02-CU-07, D02-CU-08) and 5 are not fixed; the fix round
+  added 7 majors and 2 minors. `assets/manifest.json` kept the same Git blob, and the reviewer found no change to the
+  full-profile mechanics, piece labels or the OV-5 policy, and no path that picks and commits a repair by itself.
+- The owner froze D02 without a further fix round and carried every open item to K2, beside D02-CU-07 and D02-CU-08
+  (1 December 2026: on D02-CU-04, "推到K2，直接冻结D02"; on the other eleven, "剩下11个也推到K2，直接合并446"). Pull
+  request 446's description records this as the owner's exception to the review rule for the twelve blockers and
+  majors.
+
+| ID | Severity | Open point |
+|---|---|---|
+| D02-05 | blocker | Packaging is repaired, but J0's historical isolation is unverified. |
+| D02-08 | major | The repair request takes its menu pin from the sample index, not from the active session. |
+| D02-12 | major | An older completed pick ticket can still count for the current click. |
+| D02-18 | major | The tint event can report bytes that the core never drew. |
+| D02-CU-04 | major | Only the first nine repair rows have inspectable moving sets. |
+| D02-NEW-01 | major | PresentMon can award the ring-sheet gate using slice captures. |
+| D02-NEW-02 | major | A camera turn during warm-up satisfies the measured turning workload. |
+| D02-NEW-03 | major | PresentMon accepts missing measurements for required R5 conditions. |
+| D02-NEW-04 | major | The new G3 evidence record describes a glyph workload. |
+| D02-NEW-05 | major | Changing a protection mark leaves the preview's protection text stale. |
+| D02-NEW-06 | major | The repair outline bypasses the new witness validation. |
+| D02-NEW-07 | major | A J0 free-text judgment can award credit for a different defect. |
+| D02-22 | minor | Stale-cell handling is corrected in source but has no regression test. |
+| D02-NEW-08 | minor | The first rejected repair pick hides its refusal message. |
+| D02-NEW-09 | minor | The sitting runner can exit successfully after failing to save its row record. |
+
+K2 picks them up as follows:
+- Each fix comes with a test that reproduces the reviewer's counterexample.
+- D02-05: later J0 runs get an enforced filesystem restriction. Until then, J0's find half rests on the audit of the
+  researcher's actual reads.
+- D02-CU-04: K2's greybox computes each focused step's moving set live, as for D02-CU-07 and D02-CU-08.
+- D02-NEW-01 to D02-NEW-04 and D02-NEW-09 (the PresentMon tools and the sitting runner) are fixed before the next
+  sitting that scores D02's rows.
+- Two implementation packets for the ten code findings were written for Codex Sol on 1 December and stopped after 11
+  minutes, once the owner's carry to K2 was confirmed. They stay in the integrator's review store
+  (`work/reviews/packets/d02-fix-p.md` and `d02-fix-c.md`, ignored by Git), and K2 reruns them on its own base.

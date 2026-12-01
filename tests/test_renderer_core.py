@@ -286,6 +286,8 @@ ABI10 = {
     "SA2_API int32_t sa2_preview_transform_set(sa2_context* ctx, uint64_t revision, const float plane_u[4], const float plane_v[4], float angle, const uint8_t* moving_mask, uint32_t moving_count, float phase);",
     "SA2_API int32_t sa2_status_style_set(sa2_context* ctx, const sa2_status_style* style);",
     "SA2_API int32_t sa2_status_drawn(sa2_context* ctx, uint32_t pane, uint32_t* words, uint32_t count);",
+    # 1 December 2026, appended inside ABI 10: a host adapter's LUID for the shell's adapter check.
+    "SA2_API int32_t sa2_adapter_luid(uint64_t adapter, uint64_t* out_luid);",
 }
 ABI10_DEFINES = {"SA2_LAYOUT_CHAIN": "0u", "SA2_LAYOUT_HOPF_RINGS": "1u", "SA2_LAYOUT_RING_SHEET": "2u", "SA2_HOPF_RINGS": "20u",
                  "SA2_STYLE_HIDE_MARKED": "3u", "SA2_STYLE_HIDE_UNMARKED": "4u", "SA2_STYLE_ERROR": "0x10u",

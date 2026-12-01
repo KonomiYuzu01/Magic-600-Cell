@@ -3221,6 +3221,289 @@ class D02TrackJ0(unittest.TestCase):
                              ["caught_subagent"], 2)
 
 
+class D02TrackJ0Reach(unittest.TestCase):
+    """Section 7's reach half: the researcher writes one key script over at most 30 display names, drawn from the rows
+    J1 runs on one state; the driver plays it once and counts a name only when the palette lists its row alone for a
+    query the script typed, runs it on Enter and counts no new failure. The result is J0's reach half."""
+
+    COUNT_TAIL = " commands   ↑↓ choose   Enter run   right-click or Shift+F10: pin, alias, bind   Esc close"
+
+    @classmethod
+    def palette_lines(cls, track, query, rows, help_text="the row's help"):
+        lines = ([query] if query else []) + [word for row in rows for word in (row, "jumble")]
+        return [[track.PALETTE, line] for line in lines + [help_text, f"{len(rows)}{cls.COUNT_TAIL}"]]
+
+    @staticmethod
+    def screen(do="start", lines=()):
+        return {"do": do, "lines": list(lines), "errors": {"count": 0, "failures": 0, "last": ""}, "stage": {"unasked": 0}}
+
+    def fake_shell(self, track, rows_for):
+        """A player whose palette opens on Space, takes typed text, runs the row on Enter when rows_for(query) lists
+        it alone and available (else stays open) and closes on Escape."""
+        def player(names, steps, out, build):
+            dumps, query = [self.screen()], None
+            for step in steps:
+                key = step.get("chord")
+                if key == "Space" and query is None:
+                    query = ""
+                elif "text" in step and query is not None:
+                    query += step["text"]
+                elif key == "Escape":
+                    query = None
+                elif key == "Enter" and query is not None:
+                    rows, refusal = rows_for(query)
+                    query = None if len(rows) == 1 and refusal is None else query
+                if query is None:
+                    lines = []
+                else:
+                    rows, refusal = rows_for(query)
+                    lines = self.palette_lines(track, query, rows, "the row's help" if refusal is None
+                                               else track.UNAVAILABLE + refusal + "\nthe row's help")
+                dumps.append(self.screen(track.expected_do(step), lines))
+            return dumps, []
+        return player
+
+    def test_names_are_drawn_from_the_rows_j1_runs_on_one_state(self):
+        track = shell_module("track_j")
+        source = shell_module("d02_run").data()
+        session = track.load_session()
+        part, rows = track.reach_rows(session, source)
+        named = track.labels(source["table"], source["rows"])
+        drawn = track.draw_names(session, source, nonce="n1")
+        self.assertEqual(drawn, track.draw_names(session, source, nonce="n1"), "a nonce fixes the draw")
+        self.assertNotEqual(drawn["names"], track.draw_names(session, source, nonce="n2")["names"])
+        self.assertEqual((drawn["state"], drawn["resolution"], len(drawn["names"])),
+                         (part["state"], part["resolution"], track.REACH_NAMES))
+        self.assertEqual(drawn["names"], sorted(set(drawn["names"])), "sorted and distinct: no route order")
+        self.assertLessEqual(set(drawn["names"]), {named[row] for row in rows})
+        self.assertFalse({named[row] for row in session["not_run"] if row in named} & set(drawn["names"]))
+        self.assertTrue(all(list(named.values()).count(name) == 1 for name in drawn["names"]), "one row per name")
+        with workspace_fixture("d02-j0-names-") as temp:
+            path = Path(temp) / "names.json"
+            path.write_text(json.dumps(drawn), encoding="utf-8")
+            doc, sha = track.load_reach_names(path)
+            self.assertEqual((doc, sha), (drawn, hashlib.sha256(path.read_bytes()).hexdigest()))
+            for change in ({"names": drawn["names"] + ["One more"]}, {"names": []}, {"names": ["Name a cap"] * 2},
+                           {"names": [" Name a cap"]}, {"format": "another"}, {"state": "no-such-state"},
+                           {"resolution": None}):
+                path.write_text(json.dumps(dict(drawn, **change)), encoding="utf-8")
+                with self.assertRaises(ValueError, msg=change):
+                    track.load_reach_names(path)
+
+    def test_the_example_is_a_valid_reach_input(self):
+        """The fixed example of the driver's first product run (renderer/shell/j0_reach/) loads, names rows J1 runs on
+        its state, and types only key steps."""
+        track = shell_module("track_j")
+        source = shell_module("d02_run").data()
+        names, _ = track.load_reach_names(SHELL / "j0_reach" / "example-names.json")
+        steps, _ = track.load_reach_script(SHELL / "j0_reach" / "example-script.json", names)
+        part, rows = track.reach_rows(track.load_session(), source)
+        named = track.labels(source["table"], source["rows"])
+        self.assertEqual(names["state"], part["state"])
+        self.assertLessEqual(set(names["names"]), {named[row] for row in rows})
+        self.assertEqual(sum(1 for step in steps if step.get("chord") == "Enter"), len(names["names"]))
+
+    def test_a_key_script_takes_key_steps_only(self):
+        track = shell_module("track_j")
+        names = {"state": "wj-ia-300"}
+        good = [{"chord": "Space"}, {"text": "> jumble.cap.name 150"}, {"chord": "Enter"}, {"wait_ms": 500},
+                {"hold": "Down"}, {"release": "Down"}]
+        with workspace_fixture("d02-j0-script-") as temp:
+            path = Path(temp) / "script.json"
+
+            def load(doc):
+                path.write_text(json.dumps(doc), encoding="utf-8")
+                return track.load_reach_script(path, names)
+            steps, sha = load({"steps": good, "note": "mine", "state": "wj-ia-300"})
+            self.assertEqual((steps, sha), (good, hashlib.sha256(path.read_bytes()).hexdigest()))
+            for doc in ({"steps": [{"click": [0.5, 0.5]}]}, {"steps": [{"command": "jumble.cap.name"}]},
+                        {"steps": [{"open": "repair"}]}, {"steps": [{"op": "jumble.cap.name"}]},
+                        {"steps": [{"chord": "F1", "wait_ms": 5}]}, {"steps": [{"text": ""}]},
+                        {"steps": [{"wait_ms": True}]}, {"steps": [{"wait_ms": -1}]}, {"steps": [{"chord": 3}]},
+                        {"steps": []}, {"steps": [{"wait_ms": 1}] * (track.REACH_STEPS + 1)},
+                        {"steps": [{"wait_ms": track.REACH_WAIT_MS + 1}]}, {"steps": good, "state": "wj-ia-end"},
+                        {"steps": good, "argument": "x"}, good):
+                with self.assertRaises(ValueError, msg=doc):
+                    load(doc)
+
+    def test_a_name_counts_only_when_the_palette_lists_its_row_alone(self):
+        track = shell_module("track_j")
+        steps = [{"chord": "Space"}, {"text": "> jumble.cap.name 150"}, {"chord": "Enter"},
+                 {"chord": "Space"}, {"text": "tint"}, {"chord": "Enter"},
+                 {"chord": "Space"}, {"text": "> jumble.cap.unname"}, {"chord": "Enter"}, {"chord": "Escape"},
+                 {"chord": "Space"}, {"text": "> view.preset.global.hopf_rings"}, {"chord": "Enter"},
+                 {"chord": "Space"}, {"text": "> research.runs"}, {"chord": "Enter"}, {"wait_ms": 100}]
+        all_rows = self.palette_lines(track, "", ["Undo", "Redo"])
+        screens = {1: all_rows, 2: self.palette_lines(track, "> jumble.cap.name 150", ["Name a cap: 150"]),
+                   4: all_rows, 5: self.palette_lines(track, "tint", ["Tint mode", "Cap map: set threshold"]),
+                   7: all_rows,
+                   8: self.palette_lines(track, "> jumble.cap.unname", ["Un-name the cap"],
+                                         track.UNAVAILABLE + "no cap is named\nthe row's help"),
+                   11: all_rows, 12: self.palette_lines(track, "> view.preset.global.hopf_rings",
+                                                        ["Global chart: Hopf rings"]),
+                   14: all_rows, 15: self.palette_lines(track, "> research.runs", ["Read research runs"])}
+        screens[9] = screens[8]
+
+        def played(changes=None):
+            dumps = [self.screen()] + [self.screen(track.expected_do(step), screens.get(n, []))
+                                       for n, step in enumerate(steps, 1)]
+            for n, change in (changes or {}).items():
+                dumps[n].update(change)
+            return dumps
+        names = ["Name a cap", "Tint mode", "Un-name the cap", "Global chart", "Read research runs"]
+        known = {"Name a cap", "Tint mode", "Un-name the cap", "Global chart", "Global chart: Hopf rings",
+                 "Read research runs", "Cap map: set threshold", "Undo", "Redo"}
+        failed = {"errors": {"count": 1, "failures": 1, "last": "a row threw"}}
+        reached, missed = track.reach_names(played({17: failed}), steps, names, known)
+        self.assertEqual(reached, {"Name a cap": 3})
+        self.assertEqual(missed, {
+            "Tint mode": "step 6: the palette listed 2 rows; an Enter counts only when it lists the row alone",
+            "Un-name the cap": "step 9: the palette refuses it: no cap is named",
+            "Global chart": "no Enter in the palette ran it",
+            "Read research runs": "step 16: the error lamp counted 1 new errors and 1 new failures: a row threw"})
+        reached, _ = track.reach_names(played(), steps, names, known)
+        self.assertEqual(reached, {"Name a cap": 3, "Read research runs": 16}, "no failure: the row ran")
+        reached, _ = track.reach_names(played(), steps, names, set())
+        self.assertIn("Global chart", reached, "without the known labels the Hopf rings row reads as Global chart")
+        # A typed line with "(" runs as a script line (CommandPalette.Accept), even with one row listed.
+        call = {2: {"lines": self.palette_lines(track, "> jumble.cap.name 150 (", ["Name a cap: 150 ("])}}
+        called = [steps[0], {"text": "> jumble.cap.name 150 ("}] + steps[2:]
+        self.assertEqual(track.reach_names(played(call), called, names, known)[1]["Name a cap"],
+                         "step 3: a typed line with \"(\" runs as a script line, not as the row")
+        with self.assertRaises(ValueError):
+            track.reach_names(played()[:-1], steps, names, known)
+        # The query line must be what the script typed after opening the palette with a key, and Enter must close it.
+        typo = {2: {"lines": self.palette_lines(track, "> jumble.cap.nam 150", ["Name a cap: 150"])}}
+        self.assertIn("not the typed", track.reach_names(played(typo), steps, names, known)[1]["Name a cap"])
+        stays = {3: {"lines": screens[2]}}
+        self.assertEqual(track.reach_names(played(stays), steps, names, known)[1]["Name a cap"],
+                         "step 3: Enter left the palette open")
+        by_text = [{"text": " "}] + steps[1:]
+        self.assertIn("did not type after opening",
+                      track.reach_names(played(), by_text, names, known)[1]["Name a cap"])
+        pasted = steps[:1] + [{"chord": "Ctrl+V"}] + steps[2:]
+        self.assertIn("did not type after opening",
+                      track.reach_names(played(), pasted, names, known)[1]["Name a cap"],
+                      "a key that may edit the query leaves it unknown")
+
+    def test_the_reach_half_plays_once_and_feeds_j0(self):
+        track = shell_module("track_j")
+        session = {"format": track.J0_FORMAT, "state": "wj-ia-300", "resolution": "1280x720",
+                   "steps": [{"wait_ms": 10}], "checks": [{"rule": "digest"}]}
+        defects = [{"id": "opus-01", "by": "Opus", "class": track.CLASSES[0], "rule": "digest",
+                    "change": [{"file": "jumble/wj-ia-300/cap-150.json", "op": "set", "value": 1,
+                                "path": ["repair_list", "n"]}]}]
+
+        def plant(defect, folder, source=None):
+            (folder / "samples").mkdir(parents=True)
+            return []
+
+        def rows_for(query):
+            if query == "> jumble.cap.name 150":
+                return ["Name a cap: 150"], None
+            if query == "> jumble.cap.name":
+                return ["Name a cap"], "name a cap by its number"
+            return ["Undo", "Redo"], None
+
+        def broken(names, steps, out, build):
+            raise OSError("the shell stopped")
+
+        with workspace_fixture("d02-j0-reach-") as temp, \
+                unittest.mock.patch.dict(track.J0_CHECKS, {"digest": lambda dumps, ops, entry, state: []}), \
+                unittest.mock.patch.object(track, "plant", plant), \
+                unittest.mock.patch.object(track, "reach_fixture", lambda names: None), \
+                unittest.mock.patch.object(track, "play_reach", self.fake_shell(track, rows_for)):
+            out = Path(temp)
+            for name in ("j", "k"):
+                track.j0(session, defects, out / name, None,
+                         player=lambda *a: ([{"do": "start"}, {"do": "wait 10 ms"}], []),
+                         replayer=lambda root, writer: {"bound": 9, "words": 9, "start": "s", "rows": [],
+                                                        "problems": []},
+                         nonce="n1")
+            names = out / "names.json"
+            names.write_text(json.dumps({"format": track.REACH_NAMES_FORMAT, "state": "wj-ia-300",
+                                         "resolution": "1280x720", "names": ["Name a cap"]}), encoding="utf-8")
+            sha = hashlib.sha256(names.read_bytes()).hexdigest()
+
+            def script(argument):
+                path = out / f"script-{argument or 'none'}.json"
+                typed = "> jumble.cap.name" + (f" {argument}" if argument else "")
+                path.write_text(json.dumps({"steps": [{"chord": "Space"}, {"text": typed}, {"chord": "Enter"},
+                                                      {"wait_ms": 300}]}), encoding="utf-8")
+                return str(path)
+
+            def reach(argument, folder, *mode, j0="j"):
+                mode = mode or ("--j0", str(out / j0))
+                return track.main(["--reach", script(argument), "--names", str(names), "--out", str(out / folder),
+                                   *mode])
+            self.assertEqual(reach("150", "neither", "--build", str(out)), 2, "--j0 or --trial")
+            self.assertEqual(reach("150", "both", "--trial", "--j0", str(out / "j")), 2)
+            self.assertEqual(reach("150", "trial", "--trial"), 0, "a trial runs on its own and counts for no J0")
+            trial = json.loads((out / "trial" / track.REACH_RECORD).read_text(encoding="utf-8"))
+            self.assertEqual((trial["passed"], trial["trial"], trial["reached_at"], trial["names_sha256"]),
+                             (True, True, {"Name a cap": 3}, sha))
+            self.assertTrue(track.line_reach(trial).endswith(" trial"))
+            self.assertEqual(reach("150", "undrawn"), 2, "J0 takes a result only for names drawn for it")
+            self.assertFalse((out / "undrawn").exists(), "refused before the run")
+            track.record_names(out / "j", names.name, sha, 1)
+            with self.assertRaises(ValueError):
+                track.record_names(out / "j", names.name, sha, 1)
+            self.assertEqual(reach(None, "first"), 1)
+            record = track.load_j0_record(out / "j")
+            self.assertEqual((record["reach"]["passed"], record["reach"]["attempt"], record["reach"]["missed"],
+                              record["reach"]["revision_open"]),
+                             (False, 1, {"Name a cap": "step 3: the palette refuses it: name a cap by its number"}, True))
+            self.assertIn(" reach=revision ", track.line_j0(record), "a failed first script leaves its revision open")
+            self.assertEqual(reach("150", "second"), 0)
+            record = track.load_j0_record(out / "j")
+            self.assertEqual((record["reach"]["passed"], record["reach"]["attempt"], len(record["reach_attempts"])),
+                             (True, 2, 2))
+            self.assertIn(" reach=pass ", track.line_j0(record))
+            report = (out / "j" / "j0" / track.J0_REPORT).read_text(encoding="utf-8")
+            self.assertIn("Attempt 2 of 2 (second, build unknown): pass, 1 of 1 names reached", report)
+            self.assertIsNone(record["reach"]["build"], "the fake player writes no launch record")
+            self.assertEqual(reach("150", "third"), 2, "nothing to revise after a pass")
+            with self.assertRaisesRegex(ValueError, "not the ones drawn"):
+                track.reach_attempt(out / "j", "0" * 64)
+            # An attempt is opened before the window: a run that ends without a result still spends it.
+            track.record_names(out / "k", names.name, sha, 1)
+            with unittest.mock.patch.object(track, "play_reach", broken):
+                self.assertEqual(reach("150", "k1", j0="k"), 2)
+                record = track.load_j0_record(out / "k")
+                self.assertEqual((record["reach"]["attempt"], record["reach"]["passed"], record["reach"]["problems"]),
+                                 (1, False, ["the run did not finish: no result was attached"]))
+                self.assertIn(" reach=revision ", track.line_j0(record))
+                self.assertEqual(reach("150", "k2", j0="k"), 2)
+            record = track.load_j0_record(out / "k")
+            self.assertEqual((record["reach"]["attempt"], record["reach"]["revision_open"]), (2, False))
+            self.assertIn(" reach=fail ", track.line_j0(record))
+            self.assertEqual(reach("150", "k3", j0="k"), 2, "one script and one revision")
+            self.assertFalse((out / "k3").exists())
+            for result, folder in ((trial, "late"), (trial, "k2"), (dict(trial, trial=False), "late")):
+                with self.assertRaises(ValueError, msg=folder):
+                    track.attach_reach(out / "k", result, folder, 2)
+            # --draw-names writes a new file of drawn names, and keeps its sha256 in J0's record only once.
+            self.assertEqual(track.main(["--draw-names", str(out / "drawn.json")]), 2, "--j0 or --trial")
+            self.assertEqual(track.main(["--draw-names", str(out / "drawn.json"), "--trial"]), 0)
+            drawn, _ = track.load_reach_names(out / "drawn.json")
+            self.assertEqual(len(drawn["names"]), track.REACH_NAMES)
+            self.assertEqual(track.main(["--draw-names", str(out / "drawn.json"), "--trial"]), 2)
+            self.assertEqual(track.main(["--draw-names", str(out / "again.json"), "--j0", str(out / "j")]), 2)
+            self.assertFalse((out / "again.json").exists())
+
+    def test_a_failed_reach_with_its_revision_open_leaves_j0_incomplete(self):
+        track = shell_module("track_j")
+        record = {"planted": 20, "caught_driver": 16, "caught_subagent": 2, "caught_any": 18,
+                  "replay": {"bound": 9, "words": 9, "problems": []}, "false_alarms": [], "run_problems": {},
+                  "packet": {"problems": []}, "not_planted": [],
+                  "subagent": {"false_alarms": [], "over_cap": [], "pending": []}}
+        for reach, status, shown in (({"passed": False, "revision_open": True}, "incomplete", "revision"),
+                                     ({"passed": False, "revision_open": False}, "fail", "fail"),
+                                     ({"passed": False}, "fail", "fail"), ({"passed": True}, "pass", "pass")):
+            self.assertEqual(track.j0_status(dict(record, reach=reach)), status, reach)
+            self.assertIn(f" reach={shown} ", track.line_j0(dict(record, reach=reach)))
+
+
 class D02SceneLook(unittest.TestCase):
     def test_the_scene_look_expectation_checks_changes_without_touching_state_or_style(self):
         run = shell_module("d02_run")
