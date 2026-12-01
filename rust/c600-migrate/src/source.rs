@@ -17,6 +17,7 @@ const WAL: &str = "session.sqlite3-wal";
 const LOCK: &str = "engine.lock";
 const MAX_ENTRIES: usize = 4_096;
 const MAX_DEPTH: usize = 16;
+const SOURCE_UNVERIFIED: &str = "PS3:input.source_preservation_unverified";
 
 pub struct SourceRequest {
     pub folder: PathBuf,
@@ -32,7 +33,7 @@ pub struct Refusal {
 
 impl Refusal {
     fn unverified(reason: impl Into<String>) -> Self {
-        Self { code: "PS3:input.source_preservation_unverified", reason: reason.into() }
+        Self { code: SOURCE_UNVERIFIED, reason: reason.into() }
     }
 
     fn locked(reason: &str) -> Self {
@@ -167,11 +168,14 @@ fn snapshot_children(folder: &Path, relative: &OsStr, depth: usize, entries: &mu
             return Err(Refusal::unverified("The source snapshot exceeds its entry or depth limit."));
         }
         let child = child.map_err(list_error)?;
+        let child_name = child.file_name();
+        let child_name =
+            child_name.to_str().ok_or_else(|| Refusal::unverified("A source entry name is not valid UTF-8."))?;
         let mut name = relative.to_os_string();
         if !name.is_empty() {
             name.push("/");
         }
-        name.push(child.file_name());
+        name.push(child_name);
         let path = child.path();
         let metadata = inspect(&path)?;
         let descend = metadata.directory && !metadata.link;
@@ -204,7 +208,7 @@ fn verify_opened_file(path: &Path, file: &File, expected: &EntryMetadata) -> Res
         if !named.regular || named.link || named.id != entry.id {
             return Err(mismatch());
         }
-    } else if entry.attributes != expected.attributes {
+    } else if entry.attributes != expected.attributes || entry.created != expected.created {
         return Err(mismatch());
     }
     Ok(())
@@ -370,6 +374,9 @@ fn copy_logs(staging: &Path, selected: &[PathBuf]) -> Result<Vec<StagedLog>, Ref
     let mut logs = Vec::new();
     for log in selected {
         let name = log.file_name().ok_or_else(|| Refusal::unverified("A selected log has no file name."))?;
+        if name.to_str().is_none() {
+            return Err(Refusal::unverified("A selected log basename is not valid UTF-8."));
+        }
         let path = folder.join(name);
         if path.parent() != Some(folder.as_path()) || !fs::metadata(log).is_ok_and(|metadata| metadata.is_file()) {
             return Err(Refusal::unverified("A selected log is not a regular file with a usable name."));
@@ -455,5 +462,5 @@ fn diff_snapshots(before: &Snapshot, after: &Snapshot) -> Vec<String> {
 }
 
 fn display_name(name: &OsStr) -> String {
-    name.to_string_lossy().escape_debug().to_string()
+    name.to_str().expect("snapshot names are valid UTF-8").escape_debug().to_string()
 }

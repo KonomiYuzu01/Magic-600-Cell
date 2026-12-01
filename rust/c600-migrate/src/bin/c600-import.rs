@@ -1,4 +1,7 @@
 //! Command-line entry point for the path B importer.
+//!
+//! Exit codes are 0 for publication, 1 for refusal or confirmed non-publication, 2 for invalid arguments,
+//! 3 for an unknown publication outcome, and 4 for publication with a failed report write.
 
 #![forbid(unsafe_code)]
 
@@ -11,21 +14,22 @@ use std::process::{self, ExitCode};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use c600_digest::{hex, sha256_hex, Sha256};
-use c600_migrate::convert::convert;
+use c600_migrate::convert::convert_reporting;
 use c600_migrate::package::{self, Options, Producer, Replay};
 use c600_migrate::publish::{publish, reconcile, PublishError, UNKNOWN_OUTCOME};
 use c600_migrate::replay::KernelReplay;
 use c600_migrate::report::{ImportResult, PackageInfo, Report, Stage};
 use c600_migrate::source::{self, Refusal, SourceRequest, Staged};
 use c600_migrate::sqlite::{Database, Value};
-use c600_platform::legacy::directory_watch;
+use c600_platform::legacy::{directory_watch, entry_metadata, DirectoryWatch};
 use c600_session::code;
 use c600_session::disk::{Disk, FsDisk};
 use c600_session::persist::{codes::FORMAT, migrate::Publisher};
 
 const SOURCE_UNVERIFIED: &str = "PS3:input.source_preservation_unverified";
 const USAGE: &str = "Usage: c600-import --source <folder> --destination <folder> --assets <folder> \
-                    [--no-raw-copy] [--log <file>]... [--report <new file>]";
+                    [--no-raw-copy] [--log <file>]... [--report <new file>]\n\
+                    Exit 4 means the import published but the requested report was not written.";
 
 struct Arguments {
     source: PathBuf,
@@ -72,14 +76,24 @@ impl Arguments {
         let (Some(source), Some(destination), Some(assets)) = (source, destination, assets) else {
             return Err("The source, destination and assets options are required.");
         };
+        let source_folder = fs::canonicalize(&source).ok();
+        let destination_ancestor = existing_output_ancestor(&destination)?;
+        if source_folder.as_ref().is_some_and(|source| destination_ancestor.starts_with(source)) {
+            return Err("The destination must be outside the legacy session folder.");
+        }
         if let Some(path) = &report {
+            let report_ancestor = existing_output_ancestor(path)?;
+            if source_folder.as_ref().is_some_and(|source| report_ancestor.starts_with(source)) {
+                return Err("The report file must be outside the legacy session folder.");
+            }
             match fs::symlink_metadata(path) {
                 Ok(_) => return Err("The report file already exists."),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(_) => return Err("The report path could not be checked."),
             }
-            if inside_directory(path, &source) {
-                return Err("The report file must be outside the legacy session folder.");
+            let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            if !parent.is_dir() {
+                return Err("The report file's parent directory must exist.");
             }
         }
         let options = Options { raw_copy, include_logs: !logs.is_empty() };
@@ -87,16 +101,30 @@ impl Arguments {
     }
 }
 
-/// Check the physical location of an output even when its final components have yet to be created.
-fn inside_directory(path: &Path, directory: &Path) -> bool {
-    let (Ok(path), Ok(directory)) = (path::absolute(path), fs::canonicalize(directory)) else { return false };
-    path.ancestors()
-        .find_map(|ancestor| fs::canonicalize(ancestor).ok())
-        .is_some_and(|ancestor| ancestor.starts_with(&directory))
+/// Inspect ancestors before following any redirects, including a dangling final link.
+fn existing_output_ancestor(path: &Path) -> Result<PathBuf, &'static str> {
+    const UNCHECKED: &str = "An output path could not be checked.";
+    let absolute = path::absolute(path).map_err(|_| UNCHECKED)?;
+    let path: PathBuf = absolute.components().collect();
+    let ancestors: Vec<_> = path.ancestors().collect();
+    let mut existing = None;
+    for ancestor in ancestors.into_iter().rev() {
+        match entry_metadata(ancestor) {
+            Ok(entry) if entry.link => return Err("Output paths must not traverse a link or reparse point."),
+            Ok(_) => existing = Some(ancestor),
+            Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory) => break,
+            Err(_) => return Err(UNCHECKED),
+        }
+    }
+    fs::canonicalize(existing.ok_or(UNCHECKED)?).map_err(|_| UNCHECKED)
 }
 
 fn refusal(code: &'static str, reason: &str) -> Refusal {
     Refusal { code, reason: reason.to_owned() }
+}
+
+fn storage_reason(operation: &str, error: &io::Error) -> String {
+    format!("{operation} failed ({:?}).", error.kind())
 }
 
 /// The source stage cleans up its own failures. This guard owns the folder after a successful stage.
@@ -186,8 +214,10 @@ fn build_package(
         .logs
         .iter()
         .map(|log| {
-            let name =
-                log.name.to_str().ok_or_else(|| refusal(FORMAT, "A selected log basename is not valid UTF-8."))?;
+            let name = log
+                .name
+                .to_str()
+                .ok_or_else(|| refusal(SOURCE_UNVERIFIED, "A selected log basename is not valid UTF-8."))?;
             Ok((name, read_staged(&log.path)?))
         })
         .collect::<Result<Vec<_>, Refusal>>()?;
@@ -199,23 +229,36 @@ fn build_package(
         .image();
     let source_sha256 = producer_sha256();
     let producer = Producer { name: "c600-import", version: env!("CARGO_PKG_VERSION"), source_sha256: &source_sha256 };
-    let converted =
-        convert(&database, wal.as_deref(), Some(&raw_copy), &logs, report.options, producer, created_utc, replay)
-            .map_err(|error| refusal(error.code, "The staged session could not be converted."))?;
+    let (converted, outcomes) = convert_reporting(
+        &database,
+        wal.as_deref(),
+        Some(&raw_copy),
+        &logs,
+        report.options,
+        producer,
+        created_utc,
+        replay,
+    );
+    report.outcomes = outcomes;
+    let converted = converted.map_err(|error| refusal(error.code, "The staged session could not be converted."))?;
 
     report.stage = Stage::Package;
-    let bytes = converted.with_content(package::write);
-    report.outcomes = converted.outcomes;
-    bytes.map_err(|error| refusal(error.code, "The migration package could not be built."))
+    converted
+        .with_content(package::write)
+        .map_err(|error| refusal(error.code, "The migration package could not be built."))
 }
 
-fn import(args: &Arguments, report: &mut Report) -> Result<(), Refusal> {
+fn import(
+    args: &Arguments,
+    report: &mut Report,
+    open_watch: impl FnOnce() -> Option<Box<dyn DirectoryWatch>>,
+) -> Result<(), Refusal> {
     report.stage = Stage::Assets;
     let replay = KernelReplay::load(&args.assets)
         .map_err(|error| refusal(error.code, "The retained model assets could not be loaded."))?;
 
     report.stage = Stage::Watch;
-    let mut watch = directory_watch()
+    let mut watch = open_watch()
         .ok_or_else(|| refusal(SOURCE_UNVERIFIED, "This system has no directory watch for the import yet."))?;
 
     report.stage = Stage::Source;
@@ -236,38 +279,47 @@ fn import(args: &Arguments, report: &mut Report) -> Result<(), Refusal> {
     report.package = Some(PackageInfo { size: bytes.len(), sha256: sha256.clone() });
 
     report.stage = Stage::Lock;
-    if inside_directory(&args.destination, &args.source) {
-        return Err(refusal(SOURCE_UNVERIFIED, "The destination must be outside the legacy session folder."));
-    }
     let mut disk = FsDisk::new(&args.destination)
-        .map_err(|_| refusal(code::DISK_FULL, "The destination store could not be opened."))?;
+        .map_err(|error| refusal(code::DISK_FULL, &storage_reason("Opening the destination store", &error)))?;
     disk.lock().map_err(|error| match error.kind() {
         io::ErrorKind::WouldBlock => {
             refusal(code::SESSION_LOCKED, "Another opener holds the destination session lock.")
         }
-        _ => refusal(code::DISK_FULL, "The destination session lock could not be opened."),
+        _ => refusal(code::DISK_FULL, &storage_reason("Acquiring the destination session lock", &error)),
     })?;
 
     report.stage = Stage::Publication;
     let compact = created_utc.replace(['-', ':', '.'], "");
     let id = format!("import-{compact}-{}", &sha256[..12]);
-    report.generation_id = Some(id.clone());
     let mut publisher = Publisher::new(disk);
-    let published = match publish(&mut publisher, &id, &bytes, &replay) {
-        Ok(_) => Ok(true),
+    let published = publish(&mut publisher, &id, &bytes, &replay).map(|_| ());
+    report_publication(report, &id, published, || reconcile(&mut publisher, &id, &bytes));
+    Ok(())
+}
+
+fn report_publication(
+    report: &mut Report,
+    id: &str,
+    publication: Result<(), PublishError>,
+    readback: impl FnOnce() -> Result<bool, PublishError>,
+) {
+    let published = match publication {
+        Ok(()) => Ok(true),
         Err(PublishError::Refused(error)) => {
-            return Err(refusal(error.code, "The package or destination failed validation for publication."));
+            report.code = Some(error.code);
+            report.reason = Some("The package or destination failed validation for publication.".into());
+            return;
         }
-        Err(PublishError::NotPublished(_)) => {
-            report.code = Some(code::DISK_FULL);
+        Err(PublishError::NotPublished(error)) => {
+            eprintln!("{}", storage_reason("Publishing the destination generation", &error));
             Ok(false)
         }
-        Err(PublishError::UnknownOutcome) => reconcile(&mut publisher, &id, &bytes),
+        Err(PublishError::UnknownOutcome) => readback(),
     };
     report.result = match published {
         Ok(true) => ImportResult::Published,
         Ok(false) => {
-            report.reason = Some("The active generation stayed the same. You can retry the import.".into());
+            report.reason = Some("The previous generation stays active. It is safe to retry the import.".into());
             ImportResult::NotPublished
         }
         Err(_) => {
@@ -276,31 +328,230 @@ fn import(args: &Arguments, report: &mut Report) -> Result<(), Refusal> {
             ImportResult::Unknown
         }
     };
-    Ok(())
+    if matches!(report.result, ImportResult::Published | ImportResult::Unknown) {
+        report.generation_id = Some(id.to_owned());
+    }
 }
 
-fn main() -> ExitCode {
-    let args = match Arguments::parse(env::args_os().skip(1)) {
-        Ok(args) => args,
-        Err(reason) => {
-            eprintln!("{reason}\n{USAGE}");
-            return ExitCode::from(2);
-        }
-    };
-    let mut report = Report::new(args.options);
-    if let Err(error) = import(&args, &mut report) {
-        report.code = Some(error.code);
-        report.reason = Some(error.reason);
-    }
-    if let Some(path) = args.report {
-        if File::create_new(path).and_then(|mut file| file.write_all(&report.to_json())).is_err() {
-            eprintln!("The import report could not be written.");
+fn write_report(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
+    let mut file = File::create_new(path)?;
+    let result = write(&mut file);
+    drop(file);
+    if result.is_err() {
+        if let Err(error) = fs::remove_file(path) {
+            eprintln!("{}", storage_reason("Removing the partial report", &error));
         }
     }
-    let _ = io::stdout().write_all(report.summary().as_bytes());
-    ExitCode::from(match report.result {
+    result
+}
+
+fn exit_code(result: ImportResult, report_written: bool) -> u8 {
+    match result {
+        ImportResult::Published if !report_written => 4,
         ImportResult::Published => 0,
         ImportResult::Refused | ImportResult::NotPublished => 1,
         ImportResult::Unknown => 3,
-    })
+    }
+}
+
+fn run(args: Arguments, open_watch: impl FnOnce() -> Option<Box<dyn DirectoryWatch>>, stdout: &mut impl Write) -> u8 {
+    let mut report = Report::new(args.options);
+    if let Err(error) = import(&args, &mut report, open_watch) {
+        report.code = Some(error.code);
+        report.reason = Some(error.reason);
+    }
+    let mut report_written = true;
+    if let Some(path) = args.report {
+        if let Err(error) = write_report(&path, |file| file.write_all(&report.to_json())) {
+            eprintln!("{}", storage_reason("Writing the import report", &error));
+            report_written = false;
+        }
+    }
+    let _ = stdout.write_all(report.summary().as_bytes());
+    exit_code(report.result, report_written)
+}
+
+fn main() -> ExitCode {
+    match Arguments::parse(env::args_os().skip(1)) {
+        Ok(args) => ExitCode::from(run(args, directory_watch, &mut io::stdout())),
+        Err(reason) => {
+            eprintln!("Import refused at the arguments stage.\n{FORMAT} {reason}\n{USAGE}");
+            ExitCode::from(2)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::BTreeMap;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use c600_platform::legacy::EntryMetadata;
+    use c600_session::persist::codec::{read_canonical, Json};
+
+    const OPTIONS: Options = Options { raw_copy: true, include_logs: false };
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new() -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+            let index = NEXT.fetch_add(1, Ordering::Relaxed);
+            let root = env::temp_dir().join(format!("c600-lp6-cli-{}-{now}-{index}", process::id()));
+            fs::create_dir(&root).unwrap();
+            Self(root)
+        }
+
+        fn make_source(&self) {
+            let source = self.0.join("source");
+            fs::create_dir(&source).unwrap();
+            fs::write(source.join("session.sqlite3"), include_bytes!("../../fixtures/legacy/fresh.bin")).unwrap();
+            fs::write(source.join("engine.lock"), []).unwrap();
+        }
+
+        fn args(&self, name: &str) -> Arguments {
+            Arguments {
+                source: self.0.join("source"),
+                destination: self.0.join(name),
+                assets: Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets"),
+                report: Some(self.0.join(format!("{name}.json"))),
+                logs: Vec::new(),
+                options: OPTIONS,
+            }
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            fs::remove_dir_all(&self.0).unwrap();
+        }
+    }
+
+    fn source_state(source: &Path) -> (EntryMetadata, BTreeMap<OsString, (EntryMetadata, Vec<u8>)>) {
+        let entries = fs::read_dir(source)
+            .unwrap()
+            .map(|entry| {
+                let entry = entry.unwrap();
+                let path = entry.path();
+                (entry.file_name(), (entry_metadata(&path).unwrap(), fs::read(&path).unwrap()))
+            })
+            .collect();
+        (entry_metadata(source).unwrap(), entries)
+    }
+
+    #[test]
+    fn x1_no_watch_refuses_with_the_platform_watch_disabled() {
+        if directory_watch().is_none() {
+            return; // On this platform the integration test runs the real binary.
+        }
+        let scratch = Scratch::new();
+        scratch.make_source();
+        let args = scratch.args("no-watch");
+        let source = args.source.clone();
+        let before = source_state(&source);
+        let destination = args.destination.clone();
+        let path = args.report.clone().unwrap();
+        let mut summary = Vec::new();
+        assert_eq!(run(args, || None, &mut summary), 1);
+        let report = read_canonical(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(report.get("result"), Some(&Json::text("refused")));
+        assert_eq!(report.get("stage"), Some(&Json::text("watch")));
+        assert_eq!(report.get("code"), Some(&Json::text(SOURCE_UNVERIFIED)));
+        assert!(String::from_utf8(summary).unwrap().contains("Conversion did not run."));
+        assert!(!destination.exists());
+        assert_eq!(source_state(&source), before);
+    }
+
+    fn publication_report(
+        publication: Result<(), PublishError>,
+        readback: impl FnOnce() -> Result<bool, PublishError>,
+    ) -> Report {
+        let mut report = Report::new(OPTIONS);
+        report.stage = Stage::Publication;
+        report_publication(&mut report, "candidate", publication, readback);
+        report
+    }
+
+    #[test]
+    fn x1_publication_results_map_to_exit_codes_and_reconcile_only_when_unknown() {
+        for (publication, readback, result, code, exit) in [
+            (Ok(()), None, ImportResult::Published, None, 0),
+            (
+                Err(PublishError::Refused(c600_session::persist::Refusal::new(FORMAT))),
+                None,
+                ImportResult::Refused,
+                Some(FORMAT),
+                1,
+            ),
+            (
+                Err(PublishError::NotPublished(io::ErrorKind::StorageFull.into())),
+                None,
+                ImportResult::NotPublished,
+                None,
+                1,
+            ),
+            (Err(PublishError::UnknownOutcome), Some(Ok(true)), ImportResult::Published, None, 0),
+            (Err(PublishError::UnknownOutcome), Some(Ok(false)), ImportResult::NotPublished, None, 1),
+            (
+                Err(PublishError::UnknownOutcome),
+                Some(Err(PublishError::UnknownOutcome)),
+                ImportResult::Unknown,
+                Some(UNKNOWN_OUTCOME),
+                3,
+            ),
+        ] {
+            let should_readback = readback.is_some();
+            let mut readback_called = false;
+            let report = publication_report(publication, || {
+                readback_called = true;
+                readback.expect("unexpected reconciliation")
+            });
+            assert_eq!(readback_called, should_readback);
+            assert_eq!((report.result, report.code, exit_code(report.result, true)), (result, code, exit));
+            let id = matches!(result, ImportResult::Published | ImportResult::Unknown).then_some("candidate");
+            assert_eq!(report.generation_id.as_deref(), id);
+            assert_eq!(report.summary().lines().any(|line| line == "Generation candidate."), id.is_some());
+        }
+    }
+
+    #[test]
+    fn x5_both_not_published_routes_report_alike() {
+        let direct = publication_report(Err(PublishError::NotPublished(io::ErrorKind::StorageFull.into())), || {
+            panic!("a definite non-publication does not require readback")
+        });
+        let readback = publication_report(Err(PublishError::UnknownOutcome), || Ok(false));
+        assert_eq!(direct.to_json(), readback.to_json());
+        assert_eq!(direct.summary(), readback.summary());
+        assert_eq!(direct.code, None);
+        let reason = direct.reason.unwrap();
+        assert!(reason.contains("previous generation stays active") && reason.contains("safe to retry"));
+    }
+
+    #[test]
+    fn x5_a_refused_summary_omits_the_candidate_generation() {
+        let mut report =
+            publication_report(Err(PublishError::Refused(c600_session::persist::Refusal::new(FORMAT))), || {
+                panic!("a refusal does not require readback")
+            });
+        report.generation_id = Some("candidate".into());
+        assert!(!report.summary().contains("Generation candidate."));
+    }
+
+    #[test]
+    fn x3_partial_report_is_removed_after_a_write_failure() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("partial-report.json");
+        let error = write_report(&path, |file| {
+            file.write_all(b"partial report")?;
+            Err(io::ErrorKind::WriteZero.into())
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::WriteZero);
+        assert!(!path.exists());
+        assert_eq!(exit_code(ImportResult::Published, false), 4);
+        assert_eq!(exit_code(ImportResult::Refused, false), 1);
+        assert_eq!(exit_code(ImportResult::Unknown, false), 3);
+    }
 }

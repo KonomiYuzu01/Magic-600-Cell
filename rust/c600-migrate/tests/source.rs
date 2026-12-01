@@ -688,6 +688,31 @@ fn i1_refuses_last_write_changes_after_the_first_snapshot() {
     }
 }
 
+#[cfg(windows)]
+#[test]
+fn s1_refuses_creation_time_changes_after_the_first_snapshot() {
+    use std::fs::FileTimes;
+    use std::os::windows::fs::FileTimesExt;
+
+    for name in [DB, LOCK] {
+        let fixture = Fixture::new();
+        let path = fixture.source(name);
+        let before = entry_metadata(&path).unwrap();
+        assert_open_refused_after_snapshot(&fixture, || {
+            File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_times(FileTimes::new().set_created(UNIX_EPOCH + Duration::from_secs(1_600_000_000)))
+                .unwrap();
+            let mut after = entry_metadata(&path).unwrap();
+            assert_ne!(after.created, before.created);
+            after.created = before.created;
+            assert_eq!(after, before);
+        });
+    }
+}
+
 #[test]
 fn i1_refuses_same_size_replacements_after_the_first_snapshot() {
     for (name, bytes) in [(DB, DB_BYTES), (WAL, WAL_BYTES), (LOCK, b"0"), ("sub/extra", b"extra")] {
@@ -730,4 +755,40 @@ fn i1_refuses_link_swaps_after_the_first_snapshot() {
             fs::rename(&link, &path).unwrap();
         });
     }
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn x6_refuses_non_utf8_source_entries_and_selected_logs_at_staging() {
+    #[cfg(unix)]
+    let name = {
+        use std::os::unix::ffi::OsStringExt;
+        std::ffi::OsString::from_vec(vec![b'x', 0xff])
+    };
+    #[cfg(windows)]
+    let name = {
+        use std::os::windows::ffi::OsStringExt;
+        std::ffi::OsString::from_wide(&[b'x' as u16, 0xd800])
+    };
+    assert!(name.to_str().is_none());
+
+    let mut fixture = Fixture::new();
+    let entry = fixture.request.folder.join(&name);
+    fs::write(&entry, b"source with non-UTF-8 name").unwrap();
+    let before = fixture.state();
+    let refusal =
+        stage(&fixture.request, &mut TestWatch::default(), &mut (), &mut |_, _| panic!("model check ran")).unwrap_err();
+    assert_eq!(refusal.code, UNVERIFIED);
+    assert_eq!(refusal.reason, "A source entry name is not valid UTF-8.");
+    fixture.assert_refused(&before);
+
+    let log = fixture.root.join(name);
+    fs::rename(entry, &log).unwrap();
+    fixture.request.logs = vec![log];
+    let before = fixture.state();
+    let refusal =
+        stage(&fixture.request, &mut TestWatch::default(), &mut (), &mut |_, _| panic!("model check ran")).unwrap_err();
+    assert_eq!(refusal.code, UNVERIFIED);
+    assert_eq!(refusal.reason, "A selected log basename is not valid UTF-8.");
+    fixture.assert_refused(&before);
 }

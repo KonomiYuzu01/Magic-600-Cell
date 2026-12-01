@@ -19,6 +19,7 @@ import re
 import shutil
 import sys
 import tempfile
+import tomllib
 import unittest
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -272,12 +273,18 @@ def workspace_members(rust: Path = RUST) -> list[str]:
 
 
 def crate_sources(crate: Path, *, all_targets: bool = False) -> list[Path]:
-    """Read src/ and build.rs, with tests, benches and examples for the unsafe-code boundary."""
+    """Find source files, including explicit Cargo target paths for the unsafe-code boundary."""
     dirs = ("src", "tests", "benches", "examples") if all_targets else ("src",)
-    found = sorted(path for directory in dirs for path in (crate / directory).rglob("*.rs"))
+    found = {path for directory in dirs for path in (crate / directory).rglob("*.rs")}
     if (crate / "build.rs").is_file():
-        found.append(crate / "build.rs")
-    return found
+        found.add(crate / "build.rs")
+    if all_targets:
+        manifest = tomllib.loads((crate / "Cargo.toml").read_text(encoding="utf-8"))
+        targets = [manifest.get("lib", {})]
+        for kind in ("bin", "test", "bench", "example"):
+            targets.extend(manifest.get(kind, []))
+        found.update(crate / target["path"] for target in targets if "path" in target)
+    return sorted(found)
 
 
 def lexed_sources(rust: Path = RUST, *, all_targets: bool = False) -> dict[str, Lexed]:
@@ -857,8 +864,6 @@ class ScanTests(unittest.TestCase):
         for path, producers in {**KN6_CHECKERS, **KN6_REPORT_READERS}.items():
             self.assertEqual(rust_import_problems(ROOT.joinpath(*Path(path).parts[:2]), producers), [])
 
-        import tomllib
-
         def normal_dependencies(crate: Path, rust: Path = RUST) -> dict[str, Path | None]:
             """A crate's normal dependencies ([dependencies] and every [target.*.dependencies], not dev or build), by
             the name the code uses and the package it names, with the folder of each path dependency; an entry
@@ -1015,12 +1020,18 @@ class ScanTests(unittest.TestCase):
         with scratch_workspace() as root:
             rust = root / "rust"
             write(rust / "Cargo.toml", 'members = ["app"]\n')
+            write(rust / "app/Cargo.toml", '[lib]\npath = "elsewhere/library.rs"\n' + "".join(
+                f'[[{kind}]]\nname = "extra-{kind}"\npath = "elsewhere/{kind}.rs"\n'
+                for kind in ("bin", "test", "bench", "example")
+            ))
             controls = {
                 "src/bin/tool.rs": ('extern "C" fn f() {}', ["extern declaration"]),
                 "tests/nested/test.rs": ('unsafe extern "C" { fn f(); }', ["unsafe keyword", "extern declaration"]),
                 "benches/bench.rs": ("extern fn f() {}", ["extern declaration"]),
                 "examples/example.rs": ('extern "C" { fn f(); }', ["extern declaration"]),
                 "build.rs": ("unsafe fn f() {}", ["unsafe keyword"]),
+                **{f"elsewhere/{kind}.rs": ("unsafe fn f() {}", ["unsafe keyword"])
+                   for kind in ("library", "bin", "test", "bench", "example")},
             }
             for path, (snippet, _) in controls.items():
                 write(rust / "app" / path, snippet)

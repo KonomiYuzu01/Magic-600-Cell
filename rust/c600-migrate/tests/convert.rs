@@ -10,11 +10,11 @@ use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use c600_digest::sha256_hex;
-use c600_migrate::convert::{convert, Converted};
+use c600_migrate::convert::{convert, convert_reporting, Converted, Outcome};
 use c600_migrate::package::{self, Options, Producer, Replay, ReplayedPath, ValidatedPackage, CHECKPOINT_REPLAY};
 use c600_migrate::sqlite::{Database, Value as Sql};
 use c600_migrate::zip;
-use c600_session::persist::codec::{digest_ref, parse, Json};
+use c600_session::persist::codec::{bounds, digest_ref, parse, Json};
 use c600_session::persist::{
     codes::{FORMAT, SIZE},
     Refusal,
@@ -396,7 +396,7 @@ fn i2_negative_event_ids_and_parents_fail_the_affected_paths() {
 }
 
 #[test]
-fn i2_mismatched_checkpoint_labels_still_charge_archive_replay() {
+fn c4_live_head_snapshot_does_not_add_replay_letters_to_unoffered_paths() {
     const EXPANSION: usize = 3_000_000;
     struct BudgetReplay;
     impl Replay for BudgetReplay {
@@ -439,7 +439,72 @@ fn i2_mismatched_checkpoint_labels_still_charge_archive_replay() {
     assert_eq!(refusal.code, SIZE);
     let limit = refusal.limit.unwrap();
     assert_eq!(limit.row, "archive_replay");
-    assert_eq!(limit.attempted, "102000078");
+    // One five-letter live head and 34 attempted branch paths of 3,000,002 letters each.
+    assert_eq!(limit.attempted, "102000073");
+}
+
+#[test]
+fn c1_bundle_members_are_charged_before_offering_the_crossing_snapshot() {
+    let max = bounds("bundle_members").1;
+    // Selected logs, one head label and two current preference records fill the member budget.
+    let names: Vec<_> = (0..max - 3).map(|n| format!("log-{n}")).collect();
+    let logs: Vec<_> = names.iter().map(|name| (name.as_str(), b"".as_slice())).collect();
+    let (result, outcomes) = convert_reporting(
+        FRESH,
+        None,
+        None,
+        &logs,
+        Options { raw_copy: false, include_logs: true },
+        producer(),
+        CREATED,
+        model(),
+    );
+    let refusal = result.err().expect("expected member limit");
+    assert_eq!(refusal.code, SIZE);
+    let limit = refusal.limit.unwrap();
+    assert_eq!((limit.row, limit.max), ("bundle_members", max));
+    assert_eq!(limit.attempted, "60001");
+    let checkpoints: Vec<_> = outcomes.iter().filter(|outcome| outcome.item.starts_with("checkpoint:")).collect();
+    assert_eq!(checkpoints.len(), 1);
+    assert_eq!((checkpoints[0].item.as_str(), checkpoints[0].status), ("checkpoint:Solved root", "refused"));
+}
+
+fn convert_with_outcomes(database: &[u8], raw_copy: bool) -> (Result<Converted<'_>, Refusal>, Vec<Outcome>) {
+    convert_reporting(
+        database,
+        None,
+        raw_copy.then_some(database),
+        &[],
+        Options { raw_copy, include_logs: false },
+        producer(),
+        CREATED,
+        model(),
+    )
+}
+
+#[test]
+fn c6_refusal_reports_the_protection_or_unknown_preference_target() {
+    for (database, raw_copy, item, reason) in [
+        (
+            include_bytes!("../fixtures/legacy/invalid-protection.bin").as_slice(),
+            false,
+            "protection",
+            "The exact protected orbit sets could not be converted.",
+        ),
+        (
+            include_bytes!("../fixtures/legacy/unknown-preference.bin").as_slice(),
+            false,
+            "preferences:future_panel",
+            "This preference has no valid typed conversion.",
+        ),
+    ] {
+        let (result, outcomes) = convert_with_outcomes(database, raw_copy);
+        assert_eq!(result.err().expect("expected conversion refusal").code, FORMAT);
+        let expected = Outcome { item: item.to_owned(), status: "refused", reason };
+        assert_eq!(outcomes.iter().filter(|outcome| outcome.status == "refused").collect::<Vec<_>>(), [&expected]);
+        assert!(outcomes.iter().any(|outcome| outcome.item == "head" && outcome.status == "converted"));
+        assert!(outcomes.iter().all(|outcome| outcome.item != "checkpoints"));
+    }
 }
 
 #[test]
@@ -458,6 +523,43 @@ fn i2_unknown_meta_and_extra_tables_need_raw_copy() {
         let archive = conversion.with_content(package::write).unwrap();
         let package = package::read(&archive, model()).unwrap();
         assert_unmapped(session(&package), item);
+    }
+}
+
+#[test]
+fn c5_unknown_views_and_triggers_require_raw_copy() {
+    for (sql, item) in [
+        ("CREATE VIEW future_view AS SELECT value FROM meta;", "view:future_view"),
+        ("CREATE TRIGGER future_trigger AFTER INSERT ON meta BEGIN SELECT 1; END;", "trigger:future_trigger"),
+    ] {
+        let database = edited_database(FRESH, sql);
+        let (result, outcomes) = convert_with_outcomes(&database, false);
+        assert_eq!(result.err().expect("expected unknown-schema refusal").code, FORMAT);
+        assert!(outcomes.iter().any(|outcome| outcome.item == item && outcome.status == "refused"));
+        let converted = convert_fixture(&database, true).unwrap();
+        assert_recorded(&converted, item);
+        let archive = converted.with_content(package::write).unwrap();
+        let package = package::read(&archive, model()).unwrap();
+        assert_unmapped(session(&package), item);
+    }
+}
+
+#[test]
+fn c5_internal_sqlite_tables_do_not_require_raw_copy() {
+    let database = edited_database(
+        FRESH,
+        "CREATE TABLE temporary_legacy(id INTEGER PRIMARY KEY AUTOINCREMENT);
+         INSERT INTO temporary_legacy DEFAULT VALUES;
+         DROP TABLE temporary_legacy;
+         ANALYZE;",
+    );
+    let schema = Database::open(&database, None).unwrap().tables().unwrap();
+    for name in ["sqlite_sequence", "sqlite_stat1"] {
+        assert!(schema.iter().any(|entry| entry.kind == "table" && entry.name == name), "{name}");
+    }
+    for raw_copy in [false, true] {
+        let conversion = convert_fixture(&database, raw_copy).unwrap();
+        assert!(conversion.outcomes.iter().all(|outcome| !outcome.item.starts_with("table:sqlite_")));
     }
 }
 

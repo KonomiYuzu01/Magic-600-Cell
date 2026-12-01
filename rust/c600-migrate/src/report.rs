@@ -87,12 +87,13 @@ impl Report {
     }
 
     pub fn to_json(&self) -> Vec<u8> {
-        let source_files = self.source_files.iter().map(|file| {
-            Json::object([
-                ("name", Json::text(&file.name.to_string_lossy())),
+        let source_files = self.source_files.iter().filter_map(|file| {
+            let name = file.name.to_str()?;
+            Some(Json::object([
+                ("name", Json::text(name)),
                 ("sha256", Json::text(&file.sha256)),
                 ("size", nat_text(u128::from(file.size))),
-            ])
+            ]))
         });
         let outcomes = self.outcomes.iter().map(|outcome| {
             Json::object([
@@ -132,7 +133,11 @@ impl Report {
             ImportResult::NotPublished => "Import did not publish.\n".to_owned(),
             ImportResult::Unknown => "The publication outcome is unknown.\n".to_owned(),
         };
-        if let Some(id) = &self.generation_id {
+        if let Some(id) = self
+            .generation_id
+            .as_ref()
+            .filter(|_| matches!(self.result, ImportResult::Published | ImportResult::Unknown))
+        {
             let _ = writeln!(summary, "Generation {id}.");
         }
         if let Some(reason) = &self.reason {

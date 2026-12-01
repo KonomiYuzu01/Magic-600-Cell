@@ -233,6 +233,16 @@ fn f17_reconcile_refuses_reused_id_for_different_bytes() {
 }
 
 #[test]
+fn p1_reconcile_checks_package_digest_when_the_active_id_matches() {
+    let original = archive("fresh-session");
+    let different = archive("abandoned-branch");
+    let mut publisher = Publisher::new(MemoryDisk::default());
+    publish(&mut publisher, "x", &original, model()).unwrap();
+    assert!(reconcile(&mut publisher, "x", &original).unwrap());
+    assert!(!reconcile(&mut publisher, "x", &different).unwrap());
+}
+
+#[test]
 fn ps3_9_second_import_keeps_the_previous_generation_available() {
     let (mut publisher, first) = first_generation();
     let records = records_of(&mut publisher, &first).unwrap();
