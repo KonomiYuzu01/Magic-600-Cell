@@ -1160,10 +1160,13 @@ three separate marks in three fixed places (solved, lock, Next); the working orb
   counts the words of the labels, buttons and empty fields shown in the window and fails over the limit in the same
   file. Counts on 22 November 2026: solve 129, script 99, analyse 160, reference 96, gallery 141. Counts on 23
   November 2026, with the Library dock and History in the right dock: solve 140, script 151, analyse 151,
-  reference 184, gallery 195 (limits 155, 165, 175, 200, 215). A screen is counted after the sweep's first press in
-  it, so the count includes what earlier presses left open (strip problems, History rows).
-- Time: the sweep presses about 760 buttons and takes about 230 seconds; it has its own 400-second limit in
-  `lane_a5.py`. On main at 7a8c4cca it already ran past the general 120-second limit.
+  reference 184, gallery 195 (limits 155, 165, 175, 200, 215). Counts on 1 December 2026, after the ADR-D02 build
+  (PR 446): solve 142, script 213 and 220 in two sweeps, analyse 215, reference 179, gallery 270. The owner raised
+  the three screens over their limits rather than leave the lane failing: limits 155, 235, 230, 200, 290. Cutting
+  those words is K2's fewer-words item. A screen is counted after the sweep's first press in it, so the count
+  includes what earlier presses left open (strip problems, History rows).
+- Time: the sweep presses about 760 buttons and takes about 230 seconds; it has its own 900-second limit in
+  `lane_a5.py`, set on 1 December 2026 after runs of 411 and 423 seconds on slow CI runners. On main at 7a8c4cca it already ran past the general 120-second limit.
 - Limits of the checks: the word limits are those counts with a margin, kept so that a screen does not grow
   unnoticed; they are not the owner's text budgets for trial content. Text an instrument draws itself (rail ids,
   keycaps) and tooltips are not counted. The reach check reads source text: a control whose handler acts without
