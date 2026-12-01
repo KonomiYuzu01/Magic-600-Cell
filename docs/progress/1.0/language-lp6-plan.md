@@ -29,7 +29,6 @@ section 5.
 | Packaging: traceable product build, declared files and dependencies, recovery and edition compatibility | PHS.34, PHS.58; LB5.1; EV5.17; RTE.70 | CT-EV5-07, CT-LB5-12 | K0, K1 |
 | Boundary policy as decided: policy table version 1 with the base tier | OV-5; BND.23, BND.27, BND.35, BND.53, BND.55, BND.57, BND.59, BND.61, BND.64, BND.67, BND.84, BND.85 | CT-BND-16, CT-BND-21; CT-BND-26 to CT-BND-28 change with it | B0 to B4 |
 | Complete documentation: shipped modules, principle records, errors, glossary, supported data and migration outcomes | PHS.34; EV5; chapter 13's catalogue | none indexed; the docs checks of LP4 extend | D0 (milestone 2) |
-| Owner-machine gates on the release candidate | PHS.35 row 2; renderer gate; charter E2, E3, E4, E7 | CT-ONE-27 (human) | G0 (stage 3) |
 
 Section 15.7 indexes 13 tests in LP6: 12 source and 1 human. Each counts as run only when its whole definition runs
 (PHS.62). Beside them, the narrow Lean line starts with LP6 (owner, 26 November 2026), for the proofs the 1.0
@@ -47,7 +46,7 @@ LP6's acceptance is the owner's sign-off. These checks supply its inputs; none d
 | Import coverage and preservation ready for sign-off | I0 to I7; CT-PS3-01 to CT-PS3-06, CT-PS3-11, CT-PS3-12 | Synthetic 0.4 sessions made by the retained `session.py` run through the importer: recipe equality, every offered checkpoint path, protection, preferences, key conversions, source preservation and transactional recovery. Each package the importer writes is also read by the format packet's frozen reference reader (`path_b_read`). The fixture matrix runs headless with the platform double; the lock, guard, watch and publication path also run on Windows |
 | Packaging traceable | K0, K1; CT-EV5-07, CT-LB5-12 | A build from a clean checkout with `--locked --offline` gives a build record whose declared files, digests, dependencies and editions a checker verifies; the inventory holds the research library and archive checkers and nothing from the theory book, proofs or stage research records |
 | Boundary policy as decided | B0 to B4; CT-BND-16, CT-BND-21, CT-BND-26 to CT-BND-28 | Policy table version 1 is the shipped table and its digest is the policy identity; the base tier is an enumerated list, each entry with the mathematician's ruling; `own` and `forked_built_in` words reach a solving preview through the admitted-class declassifier, and `imported`, `unknown` and research words do not |
-| Product gates ready for sign-off | G0; CT-ONE-27 | The unrelaxed renderer gate, charter E2 and the applicable E3, E4 and E7 and human checks on the matching release candidate; unrun or failed requirements stay visible |
+| Product gates ready for sign-off | Not an LP6 item (owner, 1 December 2026): the owner-machine gates and CT-ONE-27 run in stage 3's full acceptance on K2's release candidate | The unrelaxed renderer gate, charter E2 and the applicable E3, E4 and E7 and human checks on the matching release candidate; unrun or failed requirements stay visible |
 | Owner accepts the product | All | The product inventory, the acceptance and evidence record, the joint policy and the open issues, after PHS.5's explanations; the owner's decision is recorded |
 
 ## 3. Starting point
@@ -148,7 +147,6 @@ LP6's acceptance is the owner's sign-off. These checks supply its inputs; none d
 | B3 | Labels and `AssistanceSummary` (BND.35) | `c600-command` | CT-BND-21 |
 | B4 | The practice copy is a solving session; a completing preview is not excluded | `c600-command` | cases in CT-BND-26 to CT-BND-28 |
 | D0 | Complete documentation | docs and `c600-docs` | milestone 2 |
-| G0 | Owner-machine gates | release candidate | stage 3 |
 
 ## 6. The base tier
 
@@ -170,25 +168,25 @@ milestone 1:  plan -> L0
               K0 -> K1
               B0 -> B1 -> B2 -> B3 -> B4
 Lean:         L1, L2 after milestone 1's importer; L3 after B0's rulings (own pull request)
-milestone 2:  IR freeze card -> D0 -> Astra review of the candidate -> language-product freeze
-stage 3:      K2's wired release candidate -> G0 -> owner sign-off
+milestone 2:  IR freeze card -> D0 -> Astra review of the candidate -> language-product freeze -> LP6 exit
 ```
 
 - **Milestone 1** (this pull request): the plan, L0, the importer, packaging and policy table version 1. The owner's
   order puts the importer, packaging and the OV-5 policy first (28 November 2026). I0, I1, I3 and K0 run first as
   parallel Codex Sol implement runs with disjoint files (selection 11), then I2, I4 to I6 and B1 to B4; the line main
   integrates. Runs start inside Codex's five-hour window; Codex credits are used only with the owner's yes.
-- **Lean**: L1 and L2 follow milestone 1's importer, L3 follows B0's rulings, in a pull request of their own.
+- **Lean**: L1 and L2 follow milestone 1's importer, L3 follows B0's rulings, in a pull request of their own that
+  lands by milestone 2; if it cannot, the top integrator hears so before milestone 2.
 - **Milestone 2**: LP6's documents and the language-product freeze wait for the IR line's freeze card (owner,
   28 November 2026). The freeze then lets K2 wire the language product in (owner, 26 November 2026).
-- **Stage 3**: the product gates run on the release candidate that K2 wires, with the full regression, and the
-  owner signs off (PHS.35).
+- **The line ends at milestone 2** (owner, 1 December 2026: "第3阶段不放在LP6，里程碑2之后语言线就结束"). LP6 and the
+  language line exit at the language-product freeze, and section 12's exit record is written then. The product
+  gates (the owner-machine gates and CT-ONE-27) run in stage 3's full acceptance on the release candidate that K2
+  wires, outside LP6.
 
 ## 8. What stays open after milestone 1
 
-- The Windows directory watch, until the owner answers section 11; until then a real run on Windows refuses before
-  the lock with a stated reason, and the fixture matrix runs with the double.
-- LP6's documents (milestone 2) and the product gates with the owner's sign-off (stage 3).
+- LP6's documents and the language-product freeze (milestone 2).
 - CT-LG3-06 and CT-LG3-07, which wait for BND.37's class review (OV-5).
 - Research conjectures, unsupported future editions and features outside the cut stay listed at exit, never passed
   (PHS.37).
@@ -198,8 +196,9 @@ stage 3:      K2's wired release candidate -> G0 -> owner sign-off
 No frozen text is edited.
 
 - **Reading A (where LP6 exits).** PHS.35's product gates need the whole product, which K2 wires after LP6. This plan
-  reads the language-product freeze (milestone 2) as LP6's delivery for K2's start (owner, 26 November 2026), and
-  completes LP6's exit record with the product gates and the owner's sign-off in stage 3.
+  reads the language-product freeze (milestone 2) as LP6's delivery for K2's start (owner, 26 November 2026).
+  Resolved by the owner on 1 December 2026: LP6 and the language line exit at milestone 2, and the product gates run
+  in stage 3's full acceptance, outside LP6.
 - **Reading B (LQ2's last sentence in PHS.58).** PHS.58 still calls the shipped exposure of the research profile an
   LQ2 question, while chapter 07's BND.74 records it as answered (owner, 6 November 2026: LQ1, LQ16, decision 9), and
   the owner's LQ2 decision of 26 November 2026 settled the rest. This plan reads the research profile as shipped and
@@ -231,7 +230,7 @@ Agent-days of model work, rough; owner hours apart. They bind nothing (PHS.1).
 | Total | 17.3 |
 
 With four pieces in parallel, milestone 1 is about five working days. Owner time: one answer in milestone 1
-(section 11, a few minutes); the product gates and the sign-off in stage 3.
+(section 11, a few minutes, answered); the language-product freeze at milestone 2.
 
 ## 11. Owner decisions
 
@@ -243,6 +242,10 @@ One question in milestone 1, put through the top integrator with the recommended
   exempts exactly those calls, as CT-RPI-20 already allows a Windows ABI there. Alternative: the Godot shell watches
   the folder with .NET's `FileSystemWatcher` and passes the result to the importer, which splits the importer across
   two languages and waits for K2's wiring.
+- Answered by the owner on 1 December 2026 ("开例外"): the recommended option, with P1-7a joined. Only
+  `c600-platform` may hold unsafe code and Windows calls, and only for the directory watch (handle open,
+  `ReadDirectoryChangesW`, cancel, close) and the Job Object (create, set kill-on-close, assign the process, close);
+  `tests/test_language_scans.py` enforces the exact call list with a planted control per kind.
 
 ## 12. Exit record
 
