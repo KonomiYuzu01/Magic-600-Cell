@@ -10,6 +10,8 @@
 
 #![forbid(unsafe_code)]
 
+pub mod legacy;
+
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::Path;

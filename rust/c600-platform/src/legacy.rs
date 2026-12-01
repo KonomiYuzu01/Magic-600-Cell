@@ -1,0 +1,124 @@
+//! Read-only platform operations for the path B source stage (PS3.1, PS3.2).
+
+use std::fs::{self, File, Metadata, OpenOptions};
+use std::io;
+use std::path::Path;
+
+/// Opens the existing `engine.lock` for the caller to lock with `File::try_lock`.
+/// On Windows this shares read and write access, denies delete sharing, and opens a reparse point itself.
+///
+/// The std lock covers the whole file. It conflicts with 0.4's byte-zero lock and on Windows also prevents
+/// a starting 0.4 engine from appending its byte. Locking only byte zero awaits approval for a Windows API call.
+pub fn open_legacy_lock(path: &Path) -> io::Result<File> {
+    open_read_only(path, true)
+}
+
+/// Opens an existing file. On Windows this opens a reparse point itself and shares only read access.
+/// A conflicting writable open fails with a sharing violation. Elsewhere this is an ordinary read-only open.
+pub fn open_guarded(path: &Path) -> io::Result<File> {
+    open_read_only(path, false)
+}
+
+/// Whether a Windows open failed with `ERROR_SHARING_VIOLATION`.
+pub fn is_sharing_violation(error: &io::Error) -> bool {
+    cfg!(windows) && error.raw_os_error() == Some(32)
+}
+
+fn open_read_only(path: &Path, share_writes: bool) -> io::Result<File> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    set_legacy_open_options(&mut options, share_writes);
+    options.open(path)
+}
+
+#[cfg(windows)]
+fn set_legacy_open_options(options: &mut OpenOptions, share_writes: bool) {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let share = if share_writes { FILE_SHARE_READ | FILE_SHARE_WRITE } else { FILE_SHARE_READ };
+    options.share_mode(share).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+}
+
+#[cfg(not(windows))]
+fn set_legacy_open_options(_: &mut OpenOptions, _: bool) {}
+
+/// Directory entry metadata for preservation checks. Times are in nanoseconds from the platform's epoch.
+/// `id`, where available, is the device and inode. Last access time is deliberately excluded.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct EntryMetadata {
+    pub size: u64,
+    pub directory: bool,
+    pub link: bool,
+    pub regular: bool,
+    pub attributes: Option<u32>,
+    pub created: Option<i128>,
+    pub written: Option<i128>,
+    pub changed: Option<i128>,
+    pub id: Option<(u64, u64)>,
+    pub links: Option<u64>,
+}
+
+/// Records metadata for the entry itself. Windows reparse points are marked as links.
+pub fn entry_metadata(path: &Path) -> io::Result<EntryMetadata> {
+    let metadata = fs::symlink_metadata(path)?;
+    let mut entry = EntryMetadata {
+        size: metadata.len(),
+        directory: metadata.is_dir(),
+        link: metadata.is_symlink(),
+        regular: metadata.is_file(),
+        ..EntryMetadata::default()
+    };
+    set_platform_metadata(&metadata, &mut entry);
+    Ok(entry)
+}
+
+#[cfg(windows)]
+fn set_platform_metadata(metadata: &Metadata, entry: &mut EntryMetadata) {
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let attributes = metadata.file_attributes();
+    entry.link |= attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0;
+    entry.regular &= !entry.link;
+    entry.attributes = Some(attributes);
+    entry.created = Some(i128::from(metadata.creation_time()) * 100);
+    entry.written = Some(i128::from(metadata.last_write_time()) * 100);
+}
+
+#[cfg(unix)]
+fn set_platform_metadata(metadata: &Metadata, entry: &mut EntryMetadata) {
+    use std::os::unix::fs::MetadataExt;
+
+    let nanos = |secs: i64, fraction: i64| i128::from(secs) * 1_000_000_000 + i128::from(fraction);
+    entry.attributes = Some(metadata.mode());
+    entry.written = Some(nanos(metadata.mtime(), metadata.mtime_nsec()));
+    entry.changed = Some(nanos(metadata.ctime(), metadata.ctime_nsec()));
+    entry.id = Some((metadata.dev(), metadata.ino()));
+    entry.links = Some(metadata.nlink());
+}
+
+#[cfg(not(any(windows, unix)))]
+fn set_platform_metadata(_: &Metadata, _: &mut EntryMetadata) {}
+
+#[derive(Debug, Default)]
+pub struct WatchReport {
+    /// True when coverage began at `arm` and continued through the drain without a gap.
+    pub armed: bool,
+    pub events: Vec<String>,
+    pub overflows: u32,
+    pub errors: Vec<String>,
+}
+
+/// A recursive watch spanning the first snapshot through the release of the source handles.
+pub trait DirectoryWatch {
+    fn arm(&mut self, dir: &Path) -> io::Result<()>;
+    fn stop_and_drain(&mut self) -> WatchReport;
+}
+
+/// Returns `None` until the Windows directory watch is approved and implemented.
+pub fn directory_watch() -> Option<Box<dyn DirectoryWatch>> {
+    None
+}
