@@ -21,6 +21,8 @@ type Letter = (u32, u64);
 
 struct Step {
     letter: Letter,
+    // The menu row's `letter` for this step (KN3.7's binding without its cap), which the word commit names (D02-01).
+    binding: Value,
     digest: String,
     moved: usize,
     moving: Vec<u8>,
@@ -77,9 +79,11 @@ impl Preview {
             if steps.is_empty() {
                 layer_revision = args.get("revision").cloned().unwrap_or(Value::Null);
             }
+            let letter_binding = args.get("letter").cloned().unwrap_or(Value::Null);
             let resolved = rotation::resolve(&exact, state.menu(), &binding(&args, "letter")?)
                 .map_err(|error| format!("Twist {} does not resolve: {error:?}", steps.len() + 1))?;
-            // The product commits one menu row per letter. Match each row's protection check at its prefix.
+            // Each prefix is checked as one menu row would check it, which is stricter than the word commit's check
+            // of the word at its end (Net): a word that passes here passes there.
             let outcome = state
                 .apply(&exact, &resolved.twist, None, &guard)
                 .map_err(|error| format!("Twist {} failed: {error:?}", steps.len() + 1))?;
@@ -98,7 +102,12 @@ impl Preview {
                 moving[piece as usize] = 1;
             }
             steps.push(Step {
-                letter: (cap, item), digest: state.digest(&exact), moved: outcome.inside.len(), moving, sweep: plane,
+                letter: (cap, item),
+                binding: letter_binding,
+                digest: state.digest(&exact),
+                moved: outcome.inside.len(),
+                moving,
+                sweep: plane,
             });
             prefixes.push(posed(&state)?);
         }
@@ -157,6 +166,7 @@ impl Preview {
                 json::object([
                     ("cap", Value::Int(i64::from(step.letter.0))),
                     ("item", Value::Int(step.letter.1 as i64)),
+                    ("letter", step.binding.clone()),
                     ("digest", Value::String(step.digest.clone())),
                     ("moved", Value::Int(step.moved as i64)),
                     ("sweep", Value::Bool(step.sweep.is_some())),

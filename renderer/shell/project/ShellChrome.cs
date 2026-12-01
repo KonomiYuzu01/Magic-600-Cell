@@ -809,10 +809,13 @@ public sealed class ShellChrome
         return true;
     }
 
-    private void CommitPreviewLetter(string move, ulong revision)
+    // D02-01: a repair word commits as one engine revision and one undo step, so it is one History entry that lists its
+    // letters in order.
+    private void CommitPreviewLetter(string word, ulong revision)
     {
-        var name = $"Twist {move}";
-        Moves.Commit("hand", name, DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture), $"{name} at revision {revision}", new[] { move });
+        var moves = word.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        var name = moves.Length == 1 ? $"Twist {word}" : $"Repair {word}";
+        Moves.Commit("hand", name, DateTime.Now.ToString("HH:mm", CultureInfo.InvariantCulture), $"{name} at revision {revision}", moves);
     }
 
     /// <summary>A key name of the key map ("L", "Shift+L") as the router's physical chord ("KeyL", "Shift+KeyL").</summary>

@@ -3878,9 +3878,9 @@ def expect_preview(dumps: list[dict], source: dict, state: str | None) -> list[s
     """A stage and a scrub draw a separate pose set. Cancelling keeps the head, and committing takes the whole word.
     Ctrl+Enter on a fresh preview is refused inside the settle interval (ADR-D01.9) with its reason said, while the
     commit bar reads settling with its lamp lit and Commit off (ADR-D01.66, rev4's ADR-D01.11); after the interval the
-    bar reads ready again. D02-01: the whole word commits in one call of the command layer's word commit; while the
-    session's palette has no such row, Commit stays off with that reason, the Ctrl+Enter is refused and said, and the
-    preview and the head are kept."""
+    bar reads ready again. D02-01: the whole word commits in one call of the command layer's word commit, as one engine
+    revision and one History entry; while the session's palette has no such row, Commit stays off with that reason, the
+    Ctrl+Enter is refused and said, and the preview and the head are kept."""
     if len(dumps) <= max(PREVIEW_AT.values()):
         return [f"the preview script wrote {len(dumps)} screens"]
     if state != "wj-ia-300":
@@ -3985,8 +3985,12 @@ def expect_preview(dumps: list[dict], source: dict, state: str | None) -> list[s
         check(not any(dump.get("stage", {}).get("unasked") for dump in dumps), "the boundary ledger counted an unasked act")
         return problems
     head_revision = committed.get("host", {}).get("head_revision")
-    check(isinstance(revision, int) and isinstance(head_revision, int) and head_revision > revision
-          and drawing(committed).get("revision") == head_revision, "the word commit did not advance the head")
+    check(isinstance(revision, int) and isinstance(head_revision, int) and head_revision == revision + 1
+          and drawing(committed).get("revision") == head_revision,
+          f"the word commit did not advance the head by one revision: {revision} to {head_revision}")
+    entries = [screens[name].get("research", {}).get("history_entries") for name in ("again", "commit")]
+    check(isinstance(entries[0], int) and entries[1] == entries[0] + 1,
+          f"the word commit did not add one History entry: {entries[0]} to {entries[1]}")
     record = committed.get("commit", {})
     check(record.get("letters") == letters and record.get("error") is None
           and committed.get("head", {}).get("digest") == record.get("actual") == record.get("expected") == again.get("after"),

@@ -90,6 +90,8 @@ public static class ShellResearch
         // C5-9: the sample chip's words, which name Research among the parts holding sample data.
         json.WriteString("chip", _frame != null && GodotObject.IsInstanceValid(_frame.BarTools)
             && _frame.BarTools.GetNodeOrNull<Control>("SampleChip") is { } chip ? chip.TooltipText : "");
+        // History's entries, with or without the sample (D02-01: a committed repair word adds one).
+        json.WriteNumber("history_entries", _history());
         if (Model is { } model)
         {
             json.WriteString("evidence", model.Evidence);
@@ -111,11 +113,10 @@ public static class ShellResearch
                 json.WriteString(reference, name);
             }
             json.WriteEndObject();
-            // B29: the declaration, the runs this session started, their reproductions, History's entries (a research
-            // run never adds one), the open run's CR-17 reasons and the frame's last notice.
+            // B29: the declaration, the runs this session started, their reproductions, the open run's CR-17 reasons
+            // and the frame's last notice (History's entries are written above; a research run never adds one).
             json.WriteString("declared", model.DeclaredLine());
             json.WriteString("start", model.Unavailable(ResearchRows.Start, null) ?? "ready");
-            json.WriteNumber("history_entries", _history());
             json.WriteString("notice", _frame != null && GodotObject.IsInstanceValid(_frame.Notice) ? _frame.Notice.Text : "");
             json.WriteStartArray("started");
             foreach (var run in model.Started)

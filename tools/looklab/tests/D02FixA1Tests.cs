@@ -22,8 +22,9 @@ internal static partial class Program
         return RepairRequest.Session(states, cap, digest);
     }
 
-    // D02-01: a whole repair commits through the word commit only, in one call. While the session lacks the row, Commit
-    // is off with its reason and the preview stays readable (scrub, overlay, Escape).
+    // D02-01: a whole repair commits through the word commit only, in one call, in `jumble.word.commit`'s argument form.
+    // While the session lacks the row, Commit is off with its reason and the preview stays readable (scrub, overlay,
+    // Escape); a preview without one menu letter per step has no commit call.
     private static void D02A1RepairCommitsAsOneTransaction()
     {
         double clock = 0;
@@ -33,7 +34,8 @@ internal static partial class Program
         var stage = new RepairStage(ledger, () => true);
         var model = new PreviewModel { Head = () => 300 };
         var preview = new RepairPreview(stage, ledger, model, () => clock,
-            word => PreviewFacts(7, word.Count) with { LayerRevision = "{\"epoch\":1,\"state\":300}", ProtectedOrbits = new[] { 4, 9 } },
+            word => PreviewFacts(7, word.Count) with { LayerRevision = "{\"epoch\":1,\"state\":300}", ProtectedOrbits = new[] { 4, 9 },
+                MenuLetters = word.Select(l => "{\"menu\":{\"order\":" + l.Item + "}}").ToArray() },
             wordCommit: () => offered ? null : WordCommit.Missing);
         stage.Stage(list, list.Rows[1], steps, UserEvent.Key("2"), Origin.Solver);
         clock = PreviewModel.Settle + 0.1;
@@ -49,11 +51,23 @@ internal static partial class Program
         using (JsonDocument call = JsonDocument.Parse(preview.CommitArgs()!))
         {
             JsonElement root = call.RootElement;
-            Equal(root.GetProperty("letters").GetRawText(), "[[150,1],[215,21],[150,1]]", "the word commit's letters");
+            Equal(root.GetProperty("letters").GetRawText(),
+                "[{\"cap\":150,\"letter\":{\"menu\":{\"order\":1}}},{\"cap\":215,\"letter\":{\"menu\":{\"order\":21}}},"
+                + "{\"cap\":150,\"letter\":{\"menu\":{\"order\":1}}}]", "the word commit's letters");
             Equal(root.GetProperty("revision").GetProperty("state").GetInt32(), 300, "the word commit's revision");
-            Equal(root.GetProperty("expected_digest").GetString(), "after", "the word commit's expected digest");
-            Equal(root.GetProperty("protected_orbits").GetRawText(), "[4,9]", "the word commit's protected orbits");
+            Equal(root.GetProperty("post").GetString(), "after", "the word commit's final pose digest");
+            Equal(root.GetProperty("orbits").GetRawText(), "[4,9]", "the word commit's protected orbits");
+            Equal(string.Join(",", root.EnumerateObject().Select(field => field.Name)), "letters,revision,post,orbits", "the word commit's fields");
         }
+        bool threw = false;
+        try { WordCommit.Args(new[] { new Letter(150, 1) }, Array.Empty<string>(), "null", "after", Array.Empty<int>()); }
+        catch (ArgumentException) { threw = true; }
+        Check(threw, "a word commit was assembled without one menu letter per letter");
+        var unbound = new RepairStage(ledger, () => true);
+        var unboundPreview = new RepairPreview(unbound, ledger, new PreviewModel { Head = () => 300 }, () => clock,
+            word => PreviewFacts(7, word.Count), wordCommit: () => null);
+        unbound.Stage(list, list.Rows[1], steps, UserEvent.Key("2"), Origin.Solver);
+        Check(unboundPreview.CommitArgs() == null, "a preview without its steps' menu letters had a commit call");
         Check(WordCommit.Offered("{\"revision\":3,\"entries\":[{\"row\":\"jumble.twist.menu\"},{\"row\":\"jumble.word.commit\"}]}")
             && !WordCommit.Offered("{\"revision\":3,\"entries\":[{\"row\":\"jumble.twist.menu\"}]}"), "the palette's word commit row was misread");
         // A whole-only preview no host has answered for is refused, never committed by its letters.

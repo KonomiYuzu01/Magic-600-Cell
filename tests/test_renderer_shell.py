@@ -2432,7 +2432,8 @@ class D02Repair(unittest.TestCase):
 
     def test_a_whole_repair_commits_in_one_word_commit_call(self):
         """D02-01: the product never commits a repair a twist at a time. Commit sends the whole word in one call of the
-        word commit row, with the arguments one model function assembles; without the row Commit is off with its
+        word commit row, with the arguments one model function assembles in the row's form; the word is one engine
+        revision, so LF1's pending sends cover it and History gets one entry; without the row Commit is off with its
         reason, which the preview script expects. D02-06: the preview's check reads the marks the status drawing reads."""
         preview = text(PROJECT / "D02" / "ShellPreview.cs")
         self.assertNotIn("jumble.twist.menu", preview)
@@ -2443,9 +2444,13 @@ class D02Repair(unittest.TestCase):
         self.assertIn("protectedPieces: () => ShellStatus.ProtectedPieces, wordCommit: () => wordCommit ? null : WordCommit.Missing", preview)
         self.assertIn("wordCommit = library.Palette(host) == HostLibrary.Ok && WordCommit.Offered(library.Answer(host));", preview)
         self.assertIn('json.WriteBoolean("word_commit", current.wordCommit);', preview)
+        self.assertIn("committed(string.Join(\" \", pending.Moves), revision);\n                ShellStyle.Committed(revision);", preview)
         model = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "RepairPreview.cs")
         self.assertEqual(model.count("WordCommit.Args("), 1)
         self.assertIn('public const string Row = "jumble.word.commit";', model)
+        for field in ('json.WriteNumber("cap", letters[i].Cap);', 'json.WritePropertyName("letter");',
+                      'json.WritePropertyName("revision");', 'json.WriteString("post", post);', 'json.WriteStartArray("orbits");'):
+            self.assertIn(field, model)
         run = shell_module("d02_run")
         self.assertIn(f'public const string Missing = "{run.WORD_COMMIT_MISSING}";', model)
         status = text(PROJECT / "D02" / "ShellStatus.cs")

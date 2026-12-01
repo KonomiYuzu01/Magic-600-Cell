@@ -2644,7 +2644,9 @@ pub unsafe extern "C" fn m6h_invoke(
                 out_job.write(job);
             }
             shell.answer = receipt.to_json().canonical();
-            if row == c600_command::JUMBLE_TWIST_ROW && matches!(receipt.status, c600_command::Status::Committed(_)) {
+            // A menu twist and a whole word (D02-01) each hand out the next engine revision for adoption.
+            let moves = row == c600_command::JUMBLE_TWIST_ROW || row == c600_command::JUMBLE_WORD_ROW;
+            if moves && matches!(receipt.status, c600_command::Status::Committed(_)) {
                 let head = shell.turns()?.head().map_err(|e| (M6H_E_SESSION, e))?;
                 shell.defer(head)?;
             }

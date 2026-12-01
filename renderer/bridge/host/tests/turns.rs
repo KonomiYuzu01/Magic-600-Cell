@@ -703,6 +703,48 @@ fn kernel() -> Arc<Kernel> {
     Arc::new(Kernel::load(&assets()).expect("the model"))
 }
 
+/// ADR-D02 finding D02-01: a whole word commits through `jumble.word.commit` as one engine revision. The host keeps
+/// it as one committed entry, and the control at the close replays its letters in order and passes.
+#[test]
+fn a_word_commit_is_one_revision_and_the_control_replays_its_letters() {
+    let letters = [(0u32, 1u64), (0, 2), (0, 3)];
+    let (mut control, control_folder) = jumble_on("word-control");
+    for &(cap, item) in &letters {
+        control.twist_letter(cap, item).expect("the letter commits");
+    }
+    let post = control.head().expect("the head").digest();
+    let word: Vec<Value> = control
+        .committed()
+        .iter()
+        .map(|args| {
+            json::object([
+                ("cap", args.get("cap").cloned().expect("the cap")),
+                ("letter", args.get("letter").cloned().expect("the letter")),
+            ])
+        })
+        .collect();
+    control.check(None);
+    let (mut turns, folder) = jumble_on("word-commit");
+    let args = json::object([
+        ("letters", Value::Array(word)),
+        ("revision", turns.revision_ref().expect("the revision")),
+        ("post", Value::String(post.clone())),
+        ("orbits", Value::Array(Vec::new())),
+    ]);
+    let receipt = turns.invoke("jumble.word.commit", args).expect("the row is sent");
+    assert_eq!(receipt.status.name(), "committed", "{}", receipt.to_json().canonical());
+    assert_eq!(turns.head().expect("the head").digest(), post, "the word reached the three twists' poses");
+    assert_eq!(turns.presses(), (1, 0), "one committed entry for the whole word");
+    let record = turns.check(Some((Puzzle::JumbleOn.opened_at() + 1, post.clone())));
+    assert_eq!(record.get("pass"), Some(&Value::Bool(true)), "{}", record.canonical());
+    assert_eq!((int(&record, "committed"), int(&record, "other_changes")), (Some(1), Some(0)));
+    for key in ["live", "reopened", "replayed", "expected_shown"] {
+        assert_eq!(record.get(key).and_then(Value::as_str), Some(post.as_str()), "{key}");
+    }
+    let _ = std::fs::remove_dir_all(&folder);
+    let _ = std::fs::remove_dir_all(&control_folder);
+}
+
 /// A new jumble-on session's turns in a fresh folder.
 fn jumble_on(name: &str) -> (Turns, String) {
     let folder = fresh(name);

@@ -149,10 +149,14 @@ namespace Magic600.Shell.D02
             string layerRevision = root.TryGetProperty("layer_revision", out var layer) ? layer.GetRawText() : "null";
             int[] orbits = root.TryGetProperty("protected_orbits", out var held)
                 ? held.EnumerateArray().Select(orbit => orbit.GetInt32()).ToArray() : Array.Empty<int>();
+            // D02-01: each step's menu row letter, which the word commit names as the menu twist row would.
+            string[]? menuLetters = steps.All(step => step.TryGetProperty("letter", out var bound) && bound.ValueKind == JsonValueKind.Object)
+                ? steps.Select(step => step.GetProperty("letter").GetRawText()).ToArray() : null;
             // D02-06: the moved set the protection check reads, from the host's preview.
             var mask = new byte[ShellStyle.PieceCount];
             byte[]? movedMask = library.PreviewMoved(host, previewId, mask) == HostLibrary.Ok ? mask : null;
-            return new(previewId, after, stepMoved, effects, protection, total, MovedMask: movedMask, LayerRevision: layerRevision, ProtectedOrbits: orbits);
+            return new(previewId, after, stepMoved, effects, protection, total, MovedMask: movedMask, LayerRevision: layerRevision,
+                ProtectedOrbits: orbits, MenuLetters: menuLetters);
         }
 
         private void Open()
@@ -286,6 +290,11 @@ namespace Magic600.Shell.D02
 
         private string HeadDigest() => ReadAnswer(library.StateDigest, root => root.GetProperty("digest").GetString()!) ?? "";
 
+        // The engine revision the host handed out last (the preview report's head_revision), or null.
+        private ulong? HeadRevision() =>
+            ulong.TryParse(ReadAnswer(library.PreviewReport, root => root.GetProperty("head_revision").GetRawText()),
+                NumberStyles.None, CultureInfo.InvariantCulture, out ulong head) ? head : null;
+
         private T? ReadAnswer<T>(Func<IntPtr, int> call, Func<JsonElement, T> read) where T : class
         {
             if (call(host) != HostLibrary.Ok) return null;
@@ -302,7 +311,14 @@ namespace Magic600.Shell.D02
             // D02-01: the whole word in one call of the word commit, every twist or none; never a twist at a time.
             string? error = CommitWord(preview.CommitArgs());
             int done = error == null ? pending.Moves.Count : 0;
-            if (error == null) committed(string.Join(" ", pending.Moves), (ulong)pending.Head + 1);
+            if (error == null)
+            {
+                // The word is one engine revision, which the host defers for adoption as it does a twist's: one History
+                // entry, and LF1's slice and status sends cover its first frame.
+                ulong revision = HeadRevision() ?? (ulong)pending.Head + 1;
+                committed(string.Join(" ", pending.Moves), revision);
+                ShellStyle.Committed(revision);
+            }
             string actual = HeadDigest();
             if (error == null && actual != facts.AfterDigest) error = "The committed digest differs from the preview.";
             lastCommit = new(done, facts.AfterDigest, actual, error);

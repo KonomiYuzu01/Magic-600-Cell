@@ -9,15 +9,16 @@ using System.Text.Json;
 namespace Magic600.Chrome;
 
 // MovedMask is the host's moved set, one byte per piece; LayerRevision is the command layer's revision the preview was
-// built at, as JSON; ProtectedOrbits are the command layer's protected orbits it was checked under.
+// built at, as JSON; ProtectedOrbits are the command layer's protected orbits it was checked under; MenuLetters are the
+// steps' menu row letters (`jumble.twist.menu`'s `letter`), as JSON, one per step.
 public sealed record RepairPreviewFacts(
     ulong Id, string AfterDigest, IReadOnlyList<int> MovedPerStep, IReadOnlyList<OrbitEffect> Effects,
     string Protection, int Moved, string? Refusal = null, byte[]? MovedMask = null, string LayerRevision = "null",
-    IReadOnlyList<int>? ProtectedOrbits = null);
+    IReadOnlyList<int>? ProtectedOrbits = null, IReadOnlyList<string>? MenuLetters = null);
 
-// D02-01: the command layer's single-transaction word commit (row request to the top integrator). A whole repair
-// commits through it in one call, every twist or none; until the session's palette carries the row, Commit stays off
-// with Missing as its reason and the preview stays readable.
+// D02-01: the command layer's single-transaction word commit (`jumble.word.commit`, on main since PR 458). A whole
+// repair commits through it in one call, every twist or none, as one engine revision and one undo step; while the
+// session's palette lacks the row, Commit stays off with Missing as its reason and the preview stays readable.
 public static class WordCommit
 {
     public const string Row = "jumble.word.commit";
@@ -32,28 +33,31 @@ public static class WordCommit
                 && row.GetString() == Row);
     }
 
-    // The row's arguments, assembled here only: the word's letters as [cap, item] pairs, the command layer's revision the
-    // preview was built at, the full-state digest expected after the whole word, and the protected orbits it was checked
-    // under. The exact format is the row's to confirm; a change belongs in this function alone.
-    public static string Args(IReadOnlyList<Letter> letters, string layerRevision, string expectedDigest, IReadOnlyList<int> protectedOrbits)
+    // The row's arguments, assembled here only: each letter as `jumble.twist.menu`'s `cap` and `letter` (the menu row's
+    // letter the preview step carries), the command layer's revision the preview was built at, the word's final pose
+    // digest (`post`), and the protected orbits it was judged under (`orbits`). The token is the shell's to add.
+    public static string Args(IReadOnlyList<Letter> letters, IReadOnlyList<string> menuLetters, string layerRevision, string post,
+        IReadOnlyList<int> protectedOrbits)
     {
+        if (menuLetters.Count != letters.Count) throw new ArgumentException("one menu letter per letter", nameof(menuLetters));
         using var buffer = new MemoryStream();
         using (var json = new Utf8JsonWriter(buffer))
         {
             json.WriteStartObject();
             json.WriteStartArray("letters");
-            foreach (Letter letter in letters)
+            for (int i = 0; i < letters.Count; i++)
             {
-                json.WriteStartArray();
-                json.WriteNumberValue(letter.Cap);
-                json.WriteNumberValue(letter.Item);
-                json.WriteEndArray();
+                json.WriteStartObject();
+                json.WriteNumber("cap", letters[i].Cap);
+                json.WritePropertyName("letter");
+                using (JsonDocument letter = JsonDocument.Parse(menuLetters[i])) letter.RootElement.WriteTo(json);
+                json.WriteEndObject();
             }
             json.WriteEndArray();
             json.WritePropertyName("revision");
             using (JsonDocument revision = JsonDocument.Parse(layerRevision)) revision.RootElement.WriteTo(json);
-            json.WriteString("expected_digest", expectedDigest);
-            json.WriteStartArray("protected_orbits");
+            json.WriteString("post", post);
+            json.WriteStartArray("orbits");
             foreach (int orbit in protectedOrbits) json.WriteNumberValue(orbit);
             json.WriteEndArray();
             json.WriteEndObject();
@@ -169,8 +173,9 @@ public sealed class RepairPreview
         return ledger.Record("apply", "whole repair", asked) ? null : "Commit needs the solver's action.";
     }
 
-    // D02-01: the whole word's one commit call, as WordCommit.Args assembles it; null while nothing can commit.
-    public string? CommitArgs() => Facts is { Refusal: null } facts && Letters.Count > 0
-        ? WordCommit.Args(Letters, facts.LayerRevision, facts.AfterDigest, facts.ProtectedOrbits ?? Array.Empty<int>())
+    // D02-01: the whole word's one commit call, as WordCommit.Args assembles it; null while nothing can commit (no
+    // word, a refused preview, or a preview without one menu letter per step).
+    public string? CommitArgs() => Facts is { Refusal: null, MenuLetters: { } menu } facts && Letters.Count > 0 && menu.Count == Letters.Count
+        ? WordCommit.Args(Letters, menu, facts.LayerRevision, facts.AfterDigest, facts.ProtectedOrbits ?? Array.Empty<int>())
         : null;
 }

@@ -58,7 +58,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use c600_command::{
     CommandLayer, Error as LayerError, Kind, Overlay, PresentedFrame, PreviewState, ProgramJob, Receipt, Registration,
-    Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, TWIST_ROW,
+    Secret, Shell, Status, Table, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW, TWIST_ROW,
 };
 use c600_command::receipt::Revision;
 use c600_digest::sha256_hex;
@@ -291,10 +291,21 @@ pub(crate) fn binding(args: &Value, field: &str) -> Result<Binding, String> {
 
 // The last committed press already carries the absolute cap and the canonical menu request.
 fn last_twist(args: &Value) -> Option<Value> {
+    // A word commit's entry (D02-01) names its last letter.
+    let args = letters_of(args).last().copied()?;
     let cap = args.get("cap")?.clone();
     let request = args.get("letter")?.get("request")?.as_str()?.strip_suffix('\n')?;
     let item = request.rsplit_once('|')?.1.parse().ok()?;
     Some(json::object([("cap", cap), ("item", Value::Int(item))]))
+}
+
+/// The letters of one committed entry in order: a word commit's `letters`, each `{cap, letter}` (D02-01), or the entry
+/// itself for one twist.
+fn letters_of(entry: &Value) -> Vec<&Value> {
+    match entry.get("letters").and_then(Value::as_array) {
+        Some(letters) => letters.iter().collect(),
+        None => vec![entry],
+    }
 }
 
 /// The layer's head digest (KN0.2): the pose digest its revision names with Jumble on, the labels' with Jumble off.
@@ -612,9 +623,16 @@ impl Turns {
         (self.committed.len() as u64, self.refused)
     }
 
-    /// The arguments of every committed press, in order, a reopened fixture's first.
+    /// The arguments of every committed press, in order, a reopened fixture's first. Each entry is one engine
+    /// revision: a menu twist's arguments, or a whole word's (`jumble.word.commit`, D02-01), whose `letters` the
+    /// control replays in order.
     pub fn committed(&self) -> &[Value] {
         &self.committed
+    }
+
+    /// The command layer's revision (KN0.2's `RevisionRef`), as a row's `revision` argument names it.
+    pub fn revision_ref(&self) -> Result<Value, String> {
+        Ok(self.layer.as_ref().ok_or("the session is closed")?.revision().to_json())
     }
 
     fn build_grip(&self, cap: usize) -> Result<Grip, String> {
@@ -956,7 +974,8 @@ impl Turns {
     /// ([`Turns::take_job`]).
     pub fn invoke(&mut self, row: &str, args: Value) -> Result<Receipt, String> {
         let layer = self.layer.as_mut().ok_or("the session is closed")?;
-        let press = (row == JUMBLE_TWIST_ROW).then(|| args.clone());
+        // A word commit is one revision with its letters in order (D02-01); the control replays it as one entry.
+        let press = (row == JUMBLE_TWIST_ROW || row == JUMBLE_WORD_ROW).then(|| args.clone());
         let receipt = self.shell.invoke(layer, row, args).map_err(|error| format!("{}: {}", error.code, error.detail))?;
         if matches!(receipt.status, Status::Committed(_)) {
             if let Some(press) = press {
@@ -1130,14 +1149,16 @@ impl Turns {
         let mut state = State::new(Some(pinned.clone()));
         let mut digests = vec![self.kernel.solved().digest().to_owned(), state.digest(&self.exact)];
         let field = self.puzzle.binding_field();
-        for args in &self.committed {
-            let resolution = rotation::resolve(&self.exact, Some(&*pinned), &binding(args, field)?)
-                .map_err(|refusal| format!("a press does not resolve: {refusal:?}"))?;
-            let outcome = state
-                .apply(&self.exact, &resolution.twist, None, &[])
-                .map_err(|error| format!("the jumbling engine failed: {error:?}"))?;
-            if outcome.status != Admissibility::Admissible {
-                return Err(format!("a press is {} in the replay", outcome.status.as_str()));
+        for entry in &self.committed {
+            for args in letters_of(entry) {
+                let resolution = rotation::resolve(&self.exact, Some(&*pinned), &binding(args, field)?)
+                    .map_err(|refusal| format!("a press does not resolve: {refusal:?}"))?;
+                let outcome = state
+                    .apply(&self.exact, &resolution.twist, None, &[])
+                    .map_err(|error| format!("the jumbling engine failed: {error:?}"))?;
+                if outcome.status != Admissibility::Admissible {
+                    return Err(format!("a press is {} in the replay", outcome.status.as_str()));
+                }
             }
             digests.push(state.digest(&self.exact));
         }

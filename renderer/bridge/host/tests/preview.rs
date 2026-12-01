@@ -301,3 +301,67 @@ fn a_preview_is_a_two_or_three_twist_witness() {
     }
     assert_eq!(run.head(), head);
 }
+
+// D02-01: each step carries its menu row's letter, so the shell names the whole word in one call of the word commit,
+// which commits it as one engine revision; the same call again is refused and changes nothing.
+#[test]
+fn a_preview_commits_whole_as_one_word() {
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let assets = repo.join("assets");
+    let menu = repo.join("research/jumbling/fixtures/wj-I_a.json");
+    let folder = fresh();
+    let (run, revision) = Run::new(&assets, &menu, &folder.join("word"), M6H_PUZZLE_JUMBLE_ON);
+    let head = run.head();
+    let letters = [[0u32, 1], [0, 2], [0, 3]];
+    let kernel = Arc::new(Kernel::load(&assets).expect("the shipped model"));
+    let mut control = Turns::open(kernel, &assets, &folder.join("control"), &menu, Puzzle::JumbleOn).unwrap();
+    for [cap, item] in letters {
+        control.twist_letter(cap, u64::from(item)).unwrap();
+    }
+    // SAFETY: the live handle is exclusively used by this test, and each array and buffer matches its length.
+    unsafe {
+        run.ok(m6h_preview_build(run.host, letters.as_ptr(), letters.len() as u32));
+        let preview = run.answer();
+        let steps = preview.get("steps").and_then(Value::as_array).unwrap().clone();
+        let mut word = Vec::new();
+        for (step, expected) in steps.iter().zip(control.committed()) {
+            assert_eq!(step.get("letter"), expected.get("letter"), "a step's letter differs from the menu row's");
+            word.push(json::object([
+                ("cap", step.get("cap").cloned().unwrap()),
+                ("letter", step.get("letter").cloned().unwrap()),
+            ]));
+        }
+        assert_eq!(word.len(), letters.len());
+        let args = json::object([
+            ("letters", Value::Array(word)),
+            ("revision", preview.get("layer_revision").cloned().unwrap()),
+            ("post", preview.get("after").cloned().unwrap()),
+            ("orbits", preview.get("protected_orbits").cloned().unwrap()),
+        ])
+        .canonical();
+        let row = b"jumble.word.commit";
+        let mut job = 0;
+        run.ok(m6h_invoke(run.host, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job));
+        let receipt = run.answer();
+        let status = |receipt: &Value| {
+            receipt.get("status").and_then(|s| s.get("name")).and_then(Value::as_str).map(str::to_owned)
+        };
+        assert_eq!(status(&receipt).as_deref(), Some("committed"), "{receipt:?}");
+        let after = run.head();
+        assert_ne!(after, head);
+        assert_eq!(after.get("digest"), preview.get("after"));
+        let Head::Jumbled(exact, state) = control.head().unwrap() else { panic!("Jumble on") };
+        assert_eq!(after.get("digest").and_then(Value::as_str), Some(state.digest(&exact).as_str()));
+        run.ok(m6h_preview_report(run.host));
+        assert_eq!(run.answer().get("head_revision"), Some(&Value::Int(revision as i64 + 1)), "one revision");
+
+        // The same word names a revision that is no longer the head's: refused, and nothing changes.
+        let code = m6h_invoke(run.host, row.as_ptr(), row.len(), args.as_ptr(), args.len(), &mut job);
+        if code == M6H_OK {
+            assert_ne!(status(&run.answer()).as_deref(), Some("committed"));
+        }
+        assert_eq!(run.head(), after);
+        run.ok(m6h_preview_report(run.host));
+        assert_eq!(run.answer().get("head_revision"), Some(&Value::Int(revision as i64 + 1)));
+    }
+}

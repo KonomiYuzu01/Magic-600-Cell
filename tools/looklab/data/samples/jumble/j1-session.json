@@ -78,6 +78,10 @@
       "palette": "not in this build yet",
       "why": "a K2 server row: the D02 shell has no handler for it yet"
     },
+    "jumble.word.commit": {
+      "palette": "not in this build yet",
+      "why": "D02-01: the repair preview's Commit sends it with the whole word; the palette has no handler for it, and J1 makes no commit (the preview script commits a word)"
+    },
     "research.check.report": {
       "palette": "not in this build yet",
       "why": "a K2 server row: the D02 shell has no handler for it yet"
@@ -594,6 +598,10 @@
         },
         {
           "op": "jumble.checkpoint.check",
+          "wait_ms": 200
+        },
+        {
+          "op": "jumble.word.commit",
           "wait_ms": 200
         },
         {
