@@ -762,6 +762,55 @@ class GeminiCallTests(unittest.TestCase):
         self.assertFalse((self.repo / "dry").exists())
         self.assertEqual(self.api.requests, [])
 
+    def test_an_out_path_that_names_a_file_to_send_is_refused(self):
+        # The answer would overwrite the input; a missing input would be created empty by the check and then sent.
+        for argv in (("--prompt-file", "prompt.md", "--out", str(self.repo / "prompt.md")),
+                     ("--prompt-file", "prompt.md", "--file", "notes.md", "--out", str(self.repo / "notes.md")),
+                     ("--prompt-file", "missing.md", "--out", str(self.repo / "missing.md"))):
+            with self.subTest(argv=argv[1::2]):
+                code, _, err = self.run_cli("--task", "code-read", *argv)
+                self.assertEqual(code, gemini_call.EXIT_USAGE, err)
+                self.assertIn("it names a file to send; nothing was sent", err)
+        self.assertFalse((self.repo / "missing.md").exists())
+        self.assertEqual((self.repo / "prompt.md").read_bytes(), FILES["prompt.md"])
+        self.assertEqual(self.api.requests, [])
+        self.assertEqual((self.entries(), self.reservations()), ([], []))
+
+    def test_a_call_that_ends_with_no_answer_leaves_no_empty_out_file(self):
+        out = self.repo / "fresh" / "answer.md"
+        error = urllib.error.HTTPError("https://x", 400, "Bad Request", {}, io.BytesIO(b"refused"))
+        self.addCleanup(error.close)
+        for name, extra, expected in (("a denied file", ("--file", "work/loop-memory/notes.md"), gemini_call.EXIT_DENIED),
+                                      ("an API error", (), gemini_call.EXIT_API)):
+            with self.subTest(name):
+                if expected == gemini_call.EXIT_API:
+                    self.api = FakeAPI(error=error)
+                code, _, err = self.cli(*extra, "--out", str(out))
+                self.assertEqual(code, expected, err)
+                self.assertFalse(out.exists())
+        # A file that was there before the call stays, even an empty one.
+        out.write_bytes(b"")
+        self.assertEqual(self.cli("--out", str(out))[0], gemini_call.EXIT_API)
+        self.assertTrue(out.is_file())
+
+    def test_an_out_path_that_cannot_be_checked_is_refused_before_any_request(self):
+        # Before Python 3.14, Path.is_dir raised PermissionError for a folder without search permission.
+        real_is_dir = Path.is_dir
+
+        def is_dir(path, *args, **kwargs):
+            if path.name == "answer.md":
+                raise PermissionError(13, "Permission denied")
+            return real_is_dir(path, *args, **kwargs)
+
+        with mock.patch.object(Path, "is_dir", is_dir):
+            for dry in ((), ("--dry-run",)):
+                with self.subTest(dry=dry):
+                    code, _, err = self.cli("--out", str(self.repo / "answer.md"), *dry)
+                    self.assertEqual(code, gemini_call.EXIT_USAGE, err)
+                    self.assertIn("it cannot be checked (Permission denied); nothing was sent", err)
+        self.assertFalse((self.repo / "answer.md").exists())
+        self.assertEqual(self.api.requests, [])
+
     def test_the_key_is_scrubbed_before_the_error_text_is_cut(self):
         # The key starts ten characters before the 2000-character cut, which would otherwise keep "test-key-9".
         body = ("x" * 1990 + KEY + "y" * 100).encode("utf-8")

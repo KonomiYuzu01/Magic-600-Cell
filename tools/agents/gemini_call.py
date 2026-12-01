@@ -514,24 +514,46 @@ def out_problem(out: Path, create: bool) -> str | None:
     """Why the answer could not be written to --out, found before anything is sent; None when it can. A call creates
     the folder and opens the file for append (which creates it empty when it is missing, and keeps what an existing
     one holds) and closes it again; a dry run creates nothing and only checks that no file stands where a folder has
-    to be."""
-    if out.is_dir():
-        return "is a directory"
-    if create:
-        try:
-            out.parent.mkdir(parents=True, exist_ok=True)
-        except OSError as exc:
-            return f"its folder cannot be created ({exc.strerror or type(exc).__name__})"
-        try:
-            with out.open("ab"):
-                pass
-        except OSError as exc:
-            return f"it cannot be opened for append ({exc.strerror or type(exc).__name__})"
-        return None
-    folder = out.parent
-    while not folder.exists() and folder != folder.parent:
-        folder = folder.parent
-    return None if folder.is_dir() else "its folder cannot be created (a file stands in its path)"
+    to be. A path that cannot even be checked (no permission on a folder, a name too long) is a problem too."""
+    try:
+        if out.is_dir():
+            return "is a directory"
+        if not create:
+            folder = out.parent
+            while not folder.exists() and folder != folder.parent:
+                folder = folder.parent
+            return None if folder.is_dir() else "its folder cannot be created (a file stands in its path)"
+    except OSError as exc:
+        return f"it cannot be checked ({exc.strerror or type(exc).__name__})"
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+    except OSError as exc:
+        return f"its folder cannot be created ({exc.strerror or type(exc).__name__})"
+    try:
+        with out.open("ab"):
+            pass
+    except OSError as exc:
+        return f"it cannot be opened for append ({exc.strerror or type(exc).__name__})"
+    return None
+
+
+def names_input(out: Path, inputs: list[str]) -> bool:
+    """Whether --out names one of the files to send (given relative to the checkout root), which the answer would
+    overwrite, or which the check above would create empty and then send."""
+    try:
+        target = os.path.normcase(str(out.resolve()))
+        return any(os.path.normcase(str((ROOT / given).resolve())) == target for given in inputs)
+    except (OSError, ValueError):
+        return False
+
+
+def discard_if_empty(path: Path | None) -> None:
+    """Remove the --out file this call created when the call ends with no answer, so no empty answer is left."""
+    if path is None:
+        return
+    with contextlib.suppress(OSError):
+        if path.is_file() and path.stat().st_size == 0:
+            path.unlink()
 
 
 def write_stdout(text: str) -> None:
@@ -557,16 +579,26 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--hard-cap-gbp", type=float, help="refuse when this call's worst case exceeds it")
     parser.add_argument("--dry-run", action="store_true", help="make the local checks and estimate; send nothing")
     args = parser.parse_args(argv)
+    created = None  # the --out file this call creates, removed again if the call ends with no answer
     if args.out is not None:
+        if names_input(args.out, [args.prompt_file, *args.file]):
+            print(f"gemini_call: --out {args.out}: it names a file to send; nothing was sent", file=sys.stderr)
+            return EXIT_USAGE
+        try:
+            fresh = not args.dry_run and not args.out.exists()
+        except OSError:
+            fresh = False
         problem = out_problem(args.out, create=not args.dry_run)
         if problem:
             print(f"gemini_call: --out {args.out}: {problem}; nothing was sent", file=sys.stderr)
             return EXIT_USAGE
+        created = args.out if fresh else None
     try:
         result = call(args.task, files=args.file, prompt_file=args.prompt_file, dry_run=args.dry_run,
                       max_output_tokens=args.max_output_tokens, hard_cap_gbp=args.hard_cap_gbp,
                       allow_ignored=args.allow_ignored)
     except GeminiError as exc:
+        discard_if_empty(created)
         print(f"gemini_call: {exc}", file=sys.stderr)
         return exc.code
     head = f"task {result['task']}: {result['model']} at thinking level {result['thinking_level']}, pool {result['pool']}"
