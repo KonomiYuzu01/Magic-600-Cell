@@ -13,12 +13,19 @@
 //! - [`sqlite`]: a read-only reader of the SQLite 3 file format and its WAL, over the staged copy only.
 //! - [`zip`]: the stored ZIP framing of FP.24's package.
 //! - [`package`]: FP.24's package writer and its reader from the package bytes alone.
+//! - [`convert`]: the conversion of the staged 0.4 database into the package's logical content and its FP.29
+//!   migration record (PS3.3 to PS3.7).
+//! - [`replay`]: the kernel-backed [`package::Replay`] on the retained Full model (PS3.4, PS3.5, PS3.8).
+//! - [`publish`]: FP.28's publication of a validated package through the session store's publisher (PS3.9).
 //!
 //! The crate adds no external crate (RTE.70).
 
 #![forbid(unsafe_code)]
 
+pub mod convert;
 pub mod package;
+pub mod publish;
+pub mod replay;
 pub mod source;
 pub mod sqlite;
 pub mod zip;
