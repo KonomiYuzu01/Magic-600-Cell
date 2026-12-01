@@ -32,8 +32,11 @@ section 5.
 | Owner-machine gates on the release candidate | PHS.35 row 2; renderer gate; charter E2, E3, E4, E7 | CT-ONE-27 (human) | G0 (stage 3) |
 
 Section 15.7 indexes 13 tests in LP6: 12 source and 1 human. Each counts as run only when its whole definition runs
-(PHS.62). Beside them, the narrow Lean line starts with LP6 (owner, 26 November 2026): its first item is external
-review finding P1-8, sort tracking and operator signatures in the proof-obligation translator (piece L0).
+(PHS.62). Beside them, the narrow Lean line starts with LP6 (owner, 26 November 2026), for the proofs the 1.0
+product's correctness relies on. Its first item is external review finding P1-8, sort tracking and operator signatures
+in the proof-obligation translator (piece L0). Its other items are the decision's three examples: the floor
+N_c ≥ |In_c − Out_c| that LQ2's base tier uses (L1), the facts behind the repair list of 17 October 2026 (L2), and the
+base-tier entries whose ruling rests on a proof (L3).
 
 ## 2. Acceptance (PHS.35)
 
@@ -113,14 +116,21 @@ LP6's acceptance is the owner's sign-off. These checks supply its inputs; none d
 10. **Reviews.** Every `rust/` change is on a critical path and gets one read by a fresh Claude subagent on a smaller
     model before its pull request merges, given the diff and the acceptance check. Codex reviews the line's finished
     candidate once, on `gpt-6.2-astra`, before the language-product freeze (milestone 2).
-11. **One pull request per milestone**, kept apart as commits; subagent pieces run in their own worktrees cut from the
-    line branch, and only the line main merges them into it.
+11. **One pull request per milestone**, kept apart as commits. Under the owner's split of 1 December 2026 the pieces
+    are implemented by Codex Sol (`gpt-6.2-sol`) in implement runs from private clones of the line branch; Gemini
+    takes reads and debugging; the line main plans, writes the packets, reviews and applies the patches, builds, runs
+    the checks and integrates. A run's sandbox has no network and builds only outside its worktree, so the line main
+    rebuilds every applied patch. The Lean items run in Claude Code as the 26 November decision says: an implement
+    run has no prebuilt Mathlib, so it cannot check a proof.
 
 ## 5. Pieces
 
 | Piece | What | Files | Tests |
 | --- | --- | --- | --- |
 | L0 | P1-8: sorts tracked through binders; `eq`, `le`, `lt` and every `sym` and `pred` argument and result checked against a signature set that states the prelude's declarations | `c600-evidence/src/obligation/mod.rs`, `obligation/signatures-draft-1.json` | `c600-evidence/tests/obligation.rs`; the format packet's vectors unchanged |
+| L1 | Lean proof of the floor N_c ≥ \|In_c − Out_c\| as the base tier reads it | `research/lean/full600-theory/` | `lake build` with no `sorry` and standard axioms only |
+| L2 | Lean proofs of the facts behind the repair list of 17 October 2026 | the same project | the same |
+| L3 | Lean proofs for the base-tier entries whose ruling (B0) rests on a stated fact | the same project | the same |
 | I0 | SQLite and WAL reader over the staged copy | `c600-migrate/src/sqlite.rs`, small fixtures and their generator | reader tests, WAL-only commit, torn and bad-checksum frames, overflow pages |
 | I1 | Source stage: discover, snapshot, read-only lock, guarded byte copy, verify; platform interface for the watch | `c600-migrate/src/source.rs`, `c600-platform` | CT-PS3-01 (F4, F15, F16, F18, F20, F21 with the double); Windows run of lock, guard and watch |
 | I2 | Conversion of every PS3.3 target and the FP.29 migration record | `c600-migrate/src/convert/` | CT-PS3-04, CT-PS3-05, CT-PS3-06 |
@@ -158,14 +168,16 @@ milestone 1:  plan -> L0
               I3 --------------------|
               K0 -> K1
               B0 -> B1 -> B2 -> B3 -> B4
+Lean:         L1, L2 after milestone 1's importer; L3 after B0's rulings (own pull request)
 milestone 2:  IR freeze card -> D0 -> Astra review of the candidate -> language-product freeze
 stage 3:      K2's wired release candidate -> G0 -> owner sign-off
 ```
 
 - **Milestone 1** (this pull request): the plan, L0, the importer, packaging and policy table version 1. The owner's
-  order puts the importer, packaging and the OV-5 policy first (28 November 2026). I0, I3, K0 and B0 run in parallel
-  in subagent worktrees with disjoint files; the line main writes I1, I2 and B1 and integrates. At most four sessions
-  run at once.
+  order puts the importer, packaging and the OV-5 policy first (28 November 2026). I0, I1, I3 and K0 run first as
+  parallel Codex Sol implement runs with disjoint files (selection 11), then I2, I4 to I6 and B1 to B4; the line main
+  integrates. Runs start inside Codex's five-hour window; Codex credits are used only with the owner's yes.
+- **Lean**: L1 and L2 follow milestone 1's importer, L3 follows B0's rulings, in a pull request of their own.
 - **Milestone 2**: LP6's documents and the language-product freeze wait for the IR line's freeze card (owner,
   28 November 2026). The freeze then lets K2 wire the language product in (owner, 26 November 2026).
 - **Stage 3**: the product gates run on the release candidate that K2 wires, with the full regression, and the
@@ -214,7 +226,8 @@ Agent-days of model work, rough; owner hours apart. They bind nothing (PHS.1).
 | K0, K1 packaging | 1 |
 | B0 to B4 policy table version 1 | 3 |
 | D0 documents (milestone 2) | 2 |
-| Total | 14.3 |
+| L1 to L3 narrow Lean line (L3 depends on B0's rulings) | 3 |
+| Total | 17.3 |
 
 With four pieces in parallel, milestone 1 is about five working days. Owner time: one answer in milestone 1
 (section 11, a few minutes); the product gates and the sign-off in stage 3.
