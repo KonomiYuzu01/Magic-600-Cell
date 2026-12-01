@@ -19,7 +19,7 @@ use std::time::Duration;
 
 use c600_run::meter::Outcome;
 use c600_run::value::Value;
-use c600_runtime::parent::{RUNTIME_LOST, SAFETY_STOP};
+use c600_runtime::parent::{INPUT_QUEUE, RUNTIME_LOST, SAFETY_STOP};
 use c600_runtime::{run_in_process, Fault, FaultKind, Job, JobOptions, Runtime, FAULT_VARIABLE};
 use support::{assert_same_end, header, job, output, runtime, Session, Token, WIDE};
 
@@ -204,6 +204,53 @@ fn rehearsal_child_hangs_past_the_deadline() {
     let (fault, session, rt) = rehearse("hang@2", Some(Duration::from_secs(2)));
     assert_eq!(fault.kind, FaultKind::Deadline, "{fault}");
     assert_eq!((fault.code(), fault.outcome()), (SAFETY_STOP, Outcome::CutOff));
+    recovers(rt, session);
+}
+
+/// The new calls the `flood` rehearsal sends before it exits (`FLOOD_CALLS` in the child).
+const FLOOD_CALLS: usize = 100_000;
+
+/// Rehearsal: from its fourth call on, the child leaves its input unread and keeps sending new calls, each
+/// acknowledging the last. The parent never waits for room in the child's input: once [`INPUT_QUEUE`] answers wait in
+/// its queue, the run ends as a protocol fault, long before the flood ends.
+#[test]
+fn rehearsal_child_leaves_its_input_unread() {
+    let (fault, session, rt) = rehearse("flood@3", None);
+    assert_eq!(fault.kind, FaultKind::Protocol, "{fault}\n{}", fault.stderr);
+    assert!(fault.detail.contains("does not read its input"), "{fault}");
+    assert_eq!((fault.code(), fault.outcome()), (RUNTIME_LOST, Outcome::Error));
+    let served = session.log.len();
+    assert!(served > 3 + INPUT_QUEUE, "the queue filled with the flood's answers: {served} calls served");
+    assert!(served < FLOOD_CALLS / 10, "the flood ended the run long before its end: {served} calls served");
+    recovers(rt, session);
+}
+
+/// Rehearsal: the same flood, with a deadline that the run's second `perform` sleeps past. The parent checks the
+/// deadline before it takes each frame, so the calls waiting behind that `perform` cannot hold the run past it: the
+/// run is cut off with the four calls served before the deadline (ERR.16). The deadline is a timeout of the
+/// rehearsal, not a measurement.
+#[test]
+fn rehearsal_a_flood_cannot_hold_the_run_past_its_deadline() {
+    const DEADLINE: Duration = Duration::from_secs(1);
+    let mut rt = runtime();
+    rt.config_mut().env.push((FAULT_VARIABLE.into(), "flood@3".into()));
+    rt.start().unwrap();
+    let mut session = Session::default();
+    let before = kept(&session);
+    let mut performs = 0;
+    session.on_perform = Some(Box::new(move || {
+        performs += 1;
+        if performs == 2 {
+            std::thread::sleep(DEADLINE);
+        }
+    }));
+    let fault = rt.run(&work(), &mut session, Some(DEADLINE)).expect_err("a fault");
+    assert_eq!(fault.kind, FaultKind::Deadline, "{fault}\n{}", fault.stderr);
+    assert_eq!((fault.code(), fault.outcome()), (SAFETY_STOP, Outcome::CutOff));
+    session.on_perform = None;
+    assert_kept(&session, &before);
+    assert_eq!(session.log.len(), 4, "the host served the calls before the deadline and nothing after");
+    assert!(rt.child_id().is_none(), "the faulted child is gone");
     recovers(rt, session);
 }
 

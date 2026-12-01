@@ -5,6 +5,10 @@ valid Codex review covers the current candidate. It never calls models,
 installs tools, runs tests or changes Git, and it never blocks when
 stop_hook_active is true. Anything it cannot decide in time is reported as
 inconclusive and the stop is allowed; that never authorizes a commit.
+
+Like every hook here it reads stdin as UTF-8 bytes and writes UTF-8 bytes, so a
+run under `python -I` (which ignores PYTHONUTF8 and PYTHONIOENCODING) does not
+depend on the console code page.
 """
 from __future__ import annotations
 
@@ -137,7 +141,8 @@ class BadState(Exception):
 
 def emit(payload: dict | None) -> int:
     if payload:
-        print(json.dumps(payload))
+        sys.stdout.buffer.write((json.dumps(payload) + "\n").encode("utf-8"))
+        sys.stdout.flush()
     return 0
 
 
@@ -226,8 +231,8 @@ def main() -> int:
     started = time.monotonic()
     deadline = started + BUDGET_SECONDS
     try:
-        event = json.loads(sys.stdin.read() or "{}")
-    except ValueError:
+        event = json.loads(sys.stdin.buffer.read().decode("utf-8") or "{}")
+    except (OSError, ValueError):  # ValueError includes UnicodeDecodeError
         return emit({"systemMessage": "stop gate: inconclusive (unreadable hook input)"})
     if not isinstance(event, dict):
         return emit({"systemMessage": "stop gate: inconclusive (hook input is not an object)"})

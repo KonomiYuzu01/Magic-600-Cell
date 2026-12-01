@@ -259,6 +259,26 @@ class StopGateTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0)
         self.assertIn("inconclusive", json.loads(r.stdout)["systemMessage"])
 
+    def test_chinese_input_is_read_under_isolated_mode(self):
+        # Hooks run as `python -I`, which ignores PYTHONUTF8 and PYTHONIOENCODING: UTF-8 input must not depend on
+        # the console code page, so Chinese text is read, not reported as unreadable. `-X utf8=0` keeps the code
+        # page in force on Python 3.15 and later, where UTF-8 mode is the default (PEP 686). Read as cp936 text,
+        # the UTF-8 of `张` swallows the backslash after it and breaks the JSON.
+        env = dict(os.environ, CLAUDE_PROJECT_DIR=str(self.repo))
+        event = {"session_id": "s1", "transcript_path": "C:\\Users\\张\\.claude\\projects\\会话.jsonl",
+                 "last_assistant_message": "你好，世界：不要跳过检查"}
+
+        def run():
+            r = subprocess.run([sys.executable, "-X", "utf8=0", "-I", str(HOOK)],
+                               input=json.dumps(event, ensure_ascii=False).encode("utf-8"),
+                               capture_output=True, env=env, timeout=20)
+            self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+            return r.stdout.decode("utf-8")
+
+        self.assertEqual(run().strip(), "")  # no critical change: the stop is allowed
+        (self.repo / "core.py").write_text("x = 2\n")
+        self.assertEqual(json.loads(run())["decision"], "block")
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

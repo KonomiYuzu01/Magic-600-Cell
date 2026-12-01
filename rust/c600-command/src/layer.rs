@@ -75,10 +75,19 @@
 //! ([`TransactionKind::JumbleMove`]): a node of the move tree that holds the item's exact twist, derived in the
 //! jumbling engine from the head's value under the policy in force, with the engine's pieces that carry the
 //! protected orbits as pose-protected pieces (finding B5, the owner's reading of 18 November 2026): a pose move that
-//! would move one is the engine's `KN2:protection.piece_would_move`. The engine nests each derivation's
-//! evidence in the next, so after 64 chained moves the layer replays the jumbling journal flat from solved instead. An
-//! undo applies the exact inverse twist when the menu holds it and replays the journal otherwise, a redo applies the
-//! twist again, and each must reach the move's recorded poses.
+//! would move one is the engine's `KN2:protection.piece_would_move`. Each derivation keeps the head's flat
+//! reachability claim flat (`levels::derive_flat`), so a move costs the same however long the session, and a reopen
+//! replays the stored moves in time linear in their number. An undo applies the exact inverse twist when the menu
+//! holds it and replays the journal otherwise, a redo applies the twist again, and each must reach the move's recorded
+//! poses.
+//!
+//! `jumble.word.commit` ([`JUMBLE_WORD_ROW`]; ADR-D01.12, revision 6; ADR-D02's finding D02-01; draft) commits the word
+//! the solver picked with Jumble on, such as a three-twist repair from `jumble.repair.list`, whole. Each letter is
+//! `jumble.twist.menu`'s `cap` and `letter`, resolved against the pinned menu as that row resolves it, and the word is
+//! derived from the head's value under the protection in force in one derivation. Its `revision`, `orbits` and `post`
+//! must be the head revision, the protected set and the word's final pose digest. Every check comes before the one
+//! durable transaction, journaled as `jumble_word` ([`TransactionKind::JumbleWord`]) with the letters' rotation records
+//! in order; its node holds the whole word, so one undo takes it back and one redo applies it again.
 //!
 //! `jumble.off` ([`JUMBLE_OFF_ROW`]) is A5's exit (ONE.54, JI.27; draft): a crossing commit from Jumble on back to
 //! Jumble off, allowed exactly at A5's label checkpoint ([`jumble::exit`]): every piece on the lattice, every centre in
@@ -122,7 +131,7 @@ use crate::forms;
 use crate::frame::{FrameChain, FrameStamp, PresentedFrame, ShownPreview};
 use crate::grip::{slot_map_digest, SlotMap, GRIP_PREFIX, GRIP_REBIND_ROW, SLOT_MAP_PROVENANCE, SLOT_MAP_RECORD};
 use crate::journal::{self, EntryKind, JournalEntry, JournalPage, JOURNAL_PAGE_LIMIT};
-use crate::jumble::{self, JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW};
+use crate::jumble::{self, JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_ROW};
 use crate::macros::{macro_record, menu_codes, Alphabet, Macro, MACRO_PREFIX, MACRO_PROVENANCE, MACRO_SAVE_ROW};
 use crate::palette::FIND_ROW;
 use crate::receipt::{
@@ -218,11 +227,6 @@ pub const ONE_KEY_ROW: &str = "operation.preview.commit";
 const SOLVER_COMMAND_CHECK: bool = true;
 /// A star certificate failure has no registered code yet (draft).
 pub const CERTIFICATE: &str = "KN2:consistency.star_certificate";
-
-/// The number of pose moves derived in a chain before the layer replays the jumbling journal flat from solved (draft).
-/// The jumbling engine nests each derivation's reachability evidence in the next, and a chain of some hundreds of
-/// derivations overflows a thread's stack when its value is cloned or dropped.
-const POSE_CHAIN: usize = 64;
 
 /// Who invokes.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -498,8 +502,9 @@ struct Node {
     parent: u64,
     /// A commit's retained recipe; `None` for the start, a crossing, a pose move and an exit.
     recipe: Option<Recipe>,
-    /// A pose move's exact twist (draft); `None` for every other node.
-    twist: Option<Twist>,
+    /// A pose move's exact twist, or a word commit's exact twists in the order they apply (draft); empty for every
+    /// other node.
+    twists: Vec<Twist>,
     /// An exit's mark: the SHA-256 of its exit record's canonical JSON, the value an `exit_root` entry names
     /// ([`jumble::exit_root_record`]); `None` for every other node. A crossing is the node with none of the three,
     /// which is not the start. The journal query reads the node's kind from these alone ([`CommandLayer::journal`]),
@@ -548,8 +553,8 @@ enum Change {
         identity: IdentityBlock,
         record: Value,
     },
-    /// A pose move with Jumble on (`jumble.twist.menu`; draft): the head before it and its own node, which holds the
-    /// move's twist.
+    /// A pose move with Jumble on (`jumble.twist.menu`) or a word commit (`jumble.word.commit`; draft): the head before
+    /// it and its own node, which holds the move's twist or the word's twists.
     Pose {
         before: u64,
         after: u64,
@@ -653,13 +658,13 @@ enum Explorer {
     Run,
 }
 
-/// The jumbling engine's value at the head while Jumble is on, with its pose digest.
+/// The jumbling engine's value at the head while Jumble is on, with its pose digest. Its reachability claim is flat
+/// (`levels::derive_flat`): it names solved and the whole word from solved, so it keeps a fixed size however long the
+/// session.
 #[derive(Clone, Debug)]
 struct Jumbled {
     derived: Derived,
     digest: String,
-    /// How many pose moves were derived in a chain since the value was last replayed from solved ([`POSE_CHAIN`]).
-    depth: usize,
 }
 
 /// What an exit's undo restores and its redo checks: the head's poses before the exit, the retained state the entry
@@ -1005,7 +1010,7 @@ impl<S: Store> CommandLayer<S> {
         let start = Node {
             parent: 0,
             recipe: None,
-            twist: None,
+            twists: Vec::new(),
             exit: None,
             partial: None,
             digest: initial.digest().to_owned(),
@@ -1397,6 +1402,37 @@ impl<S: Store> CommandLayer<S> {
                 }
                 self.plan_pose(meta, twist, record.clone())?
             }
+            // A word commit replays its recorded exact twists in order, each an item of the pinned menu other than its
+            // identity, from the head's poses under the protection in force at its place in the journal, as the live
+            // row derives it; neither the producer nor the chooser runs again (KN3.9). Only the solver's own action
+            // commits a word (KN5.15).
+            TransactionKind::JumbleWord => {
+                if stored.row != JUMBLE_WORD_ROW || self.jumbled.is_none() {
+                    return Err(broken("a word commit is not a menu word of `jumble.word.commit` with Jumble on"));
+                }
+                if !matches!(stored.caller, Caller::Shell) {
+                    return Err(unadmitted("a word commit whose caller is not the shell"));
+                }
+                let Some(twists) = &self.twists else {
+                    return Err(broken("a word commit replays only under its twist menu"));
+                };
+                if stored.rotations.is_empty() {
+                    return Err(broken("a word commit names no rotation"));
+                }
+                let mut word = Vec::with_capacity(stored.rotations.len());
+                for record in &stored.rotations {
+                    let twist = rotation::replay(&twists.context, record)
+                        .map_err(|error| broken(&format!("a rotation record does not replay: {error}")))?;
+                    if !twists.menu.contains(&twists.context, &twist) {
+                        return Err(broken("a recorded rotation is not an item of the pinned menu"));
+                    }
+                    if *twist.matrix == identity4() {
+                        return Err(unadmitted("a word commit with the menu's identity item"));
+                    }
+                    word.push(twist);
+                }
+                self.plan_word(meta, word, stored.rotations.clone())?
+            }
             // An exit checks A5's label checkpoint again at the replayed poses, and its record must be the one the
             // check makes ([`agrees`]).
             TransactionKind::Exit => {
@@ -1652,15 +1688,15 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// The journal entry of the move tree's node `order`, which the tree holds. Its kind follows from the node alone:
-    /// the start is node 0, a commit keeps its recipe, a pose move its twist and an exit its mark, and a crossing is
-    /// the node with none of them.
+    /// the start is node 0, a commit keeps its recipe, a pose move its twist and a word commit its twists (both
+    /// `pose`), an exit its mark, and a crossing is the node with none of them.
     fn journal_entry(&self, order: u64) -> JournalEntry {
         let node = &self.nodes[&order];
         let kind = if order == 0 {
             EntryKind::Start
         } else if node.recipe.is_some() {
             EntryKind::Commit
-        } else if node.twist.is_some() {
+        } else if !node.twists.is_empty() {
             EntryKind::Pose
         } else if node.exit.is_some() {
             EntryKind::Exit
@@ -2655,6 +2691,18 @@ impl<S: Store> CommandLayer<S> {
                 (Some(_), true) => Err(Error::new(code::COMMIT_IN_FLIGHT, "another commit is in flight")),
                 (Some(_), false) => Ok(()),
             },
+            // A word commits with Jumble on only (ADR-D01.12, revision 6).
+            JUMBLE_WORD_ROW => match (&self.twists, self.commit_held, &self.jumbled) {
+                (None, _, _) => Err(Error::new(
+                    code::ROW_NOT_BUILT,
+                    format!("`{JUMBLE_WORD_ROW}` needs the host's pinned twist menu"),
+                )),
+                (Some(_), true, _) => Err(Error::new(code::COMMIT_IN_FLIGHT, "another commit is in flight")),
+                (Some(_), false, None) => {
+                    Err(Error::new(MENU_WORD_NEEDS_JUMBLE_ON, "a menu word commits with Jumble on"))
+                }
+                (Some(_), false, Some(_)) => Ok(()),
+            },
             REPAIR_LIST_ROW => {
                 self.jumble_mode(REPAIR_LIST_ROW)?;
                 self.exclusive_free()
@@ -2929,6 +2977,7 @@ impl<S: Store> CommandLayer<S> {
             JUMBLE_ON_ROW => self.jumble_on(caller, invocation, request, &row),
             JUMBLE_OFF_ROW => self.jumble_off(caller, invocation, request, &row),
             JUMBLE_TWIST_ROW => self.twist_menu(caller, invocation, request, &row),
+            JUMBLE_WORD_ROW => self.word_commit(caller, invocation, request, &row),
             REPAIR_LIST_ROW => self.admit_repair(caller, invocation),
             VIEW_OPEN_ROW | VIEW_CLOSE_ROW => self.view_row(caller, invocation, &row, args),
             FIND_ROW => self.find_row(caller, &row, args),
@@ -3493,8 +3542,15 @@ impl<S: Store> CommandLayer<S> {
             _ => None,
         };
         let kept = Some(recipe.clone());
-        let node =
-            Node { parent: self.head, recipe: kept, twist: None, exit: None, partial, digest: post.clone(), depth };
+        let node = Node {
+            parent: self.head,
+            recipe: kept,
+            twists: Vec::new(),
+            exit: None,
+            partial,
+            digest: post.clone(),
+            depth,
+        };
         let transaction = Transaction {
             kind: TransactionKind::Commit,
             event,
@@ -3517,6 +3573,7 @@ impl<S: Store> CommandLayer<S> {
             policy: None,
             records: Vec::new(),
             rotation: None,
+            rotations: Vec::new(),
             crossing: None,
             blocks: Vec::new(),
             budget: None,
@@ -3991,6 +4048,7 @@ impl<S: Store> CommandLayer<S> {
             policy: None,
             records: Vec::new(),
             rotation: None,
+            rotations: Vec::new(),
             crossing: None,
             blocks: Vec::new(),
             budget: None,
@@ -4075,13 +4133,13 @@ impl<S: Store> CommandLayer<S> {
                             let detail = "the pinned twist menu is not the one the crossing was made under";
                             return Err(Error::new(c600_kernel::codes::IDENTITY_MISMATCH, detail));
                         }
-                        let (entry, depth) = self.entry_at_head(twists)?;
+                        let entry = self.entry_at_head(twists)?;
                         if entry.digest != self.nodes[&to].digest || entry.record != record {
                             let detail = "the witness does not reach the crossing's recorded poses and record";
                             return Err(Error::new(code::STATE_HASH_MISMATCH, detail));
                         }
                         let digest = entry.digest.clone();
-                        let jumbled = Jumbled { derived: entry.derived, digest: entry.digest, depth };
+                        let jumbled = Jumbled { derived: entry.derived, digest: entry.digest };
                         (JUMBLE_ON_MODE, digest, Side::On(jumbled))
                     }
                 };
@@ -4092,9 +4150,10 @@ impl<S: Store> CommandLayer<S> {
                 transaction.revision.digest = digest;
                 Ok(Adoption { transaction, state: None, protected: None, head: to, tree, preview: None, side })
             }
-            // A pose move (JI.27; draft): an undo applies the exact inverse of the move's twist, a redo the twist
-            // again, from the head's value ([`CommandLayer::pose_value`]); each must reach its target's recorded poses.
-            // The literal is the step's.
+            // A pose move or a word commit (JI.27; draft): an undo applies the exact inverses of the action's twists
+            // in reverse order, a redo the twists again in order, derived from the head's value in one derivation
+            // ([`CommandLayer::pose_word`]) when the menu holds every step; each must reach its target's recorded
+            // poses. So one undo takes a whole word back and one redo applies it again. The literal is the steps'.
             Change::Pose { before, after } => {
                 let (from, to) = if direction == Direction::Undo { (after, before) } else { (before, after) };
                 if self.jumbled.is_none() || self.head != from || self.state_digest() != self.nodes[&from].digest {
@@ -4105,22 +4164,30 @@ impl<S: Store> CommandLayer<S> {
                     let detail = format!("`{JUMBLE_TWIST_ROW}` needs the host's pinned twist menu");
                     return Err(Error::new(code::ROW_NOT_BUILT, detail));
                 };
-                let twist = self.nodes[&after].twist.clone().expect("a pose move's node holds its twist");
-                let step = match direction {
-                    Direction::Undo => {
-                        let inverse = Twist::new(&twists.context, twist.grip, transpose(&twist.matrix));
-                        let detail = |error| format!("the move's exact inverse: {error}");
-                        inverse.map_err(|error| Error::new(code::STATE_HASH_MISMATCH, detail(error)))?
-                    }
-                    Direction::Redo => twist,
+                let word = &self.nodes[&after].twists;
+                assert!(!word.is_empty(), "a pose action's node holds its twists");
+                let steps = match direction {
+                    Direction::Undo => word
+                        .iter()
+                        .rev()
+                        .map(|twist| {
+                            Twist::new(&twists.context, twist.grip, transpose(&twist.matrix)).map_err(|error| {
+                                Error::new(code::STATE_HASH_MISMATCH, format!("the move's exact inverse: {error}"))
+                            })
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                    Direction::Redo => word.clone(),
                 };
-                let held = twists.menu.contains(&twists.context, &step).then_some(&step);
-                let jumbled = self.pose_value(held, || self.jumble_journal(to))?;
+                let jumbled = if steps.iter().all(|step| twists.menu.contains(&twists.context, step)) {
+                    self.pose_word(&steps)?
+                } else {
+                    self.replayed_poses(to)?
+                };
                 if jumbled.digest != self.nodes[&to].digest {
                     let detail = "the step does not reach the move's recorded poses";
                     return Err(Error::new(code::STATE_HASH_MISMATCH, detail));
                 }
-                transaction.literal = levels::word_digest(std::slice::from_ref(&step));
+                transaction.literal = levels::word_digest(&steps);
                 transaction.post = jumbled.digest.clone();
                 transaction.revision.head = format!("e{to}");
                 transaction.revision.state += 1;
@@ -4382,6 +4449,7 @@ impl<S: Store> CommandLayer<S> {
             policy: None,
             records: Vec::new(),
             rotation: None,
+            rotations: Vec::new(),
             crossing: None,
             blocks: Vec::new(),
             budget: None,
@@ -4444,6 +4512,7 @@ impl<S: Store> CommandLayer<S> {
             policy: Some(policy),
             records: Vec::new(),
             rotation: None,
+            rotations: Vec::new(),
             crossing: None,
             blocks: Vec::new(),
             budget: None,
@@ -4526,6 +4595,7 @@ impl<S: Store> CommandLayer<S> {
             policy: None,
             records,
             rotation: None,
+            rotations: Vec::new(),
             crossing: None,
             blocks: Vec::new(),
             budget,
@@ -4606,6 +4676,7 @@ impl<S: Store> CommandLayer<S> {
             policy: None,
             records: Vec::new(),
             rotation: None,
+            rotations: Vec::new(),
             crossing: None,
             blocks: Vec::new(),
             budget: None,
@@ -5197,7 +5268,7 @@ impl<S: Store> CommandLayer<S> {
         if self.current.digest() != self.nodes[&self.head].digest {
             return Err(Error::new(code::STATE_HASH_MISMATCH, "the head hash differs from the head's recorded state"));
         }
-        let (entry, chain) = self.entry_at_head(twists)?;
+        let entry = self.entry_at_head(twists)?;
         let order = self.order + 1;
         let event = format!("e{order}");
         let revision = Revision {
@@ -5211,7 +5282,7 @@ impl<S: Store> CommandLayer<S> {
         let node = Node {
             parent: self.head,
             recipe: None,
-            twist: None,
+            twists: Vec::new(),
             exit: None,
             partial: None,
             digest: entry.digest.clone(),
@@ -5239,6 +5310,7 @@ impl<S: Store> CommandLayer<S> {
             policy: None,
             records: Vec::new(),
             rotation: None,
+            rotations: Vec::new(),
             crossing: Some(entry.record.clone()),
             blocks: Vec::new(),
             budget: None,
@@ -5246,35 +5318,22 @@ impl<S: Store> CommandLayer<S> {
         let (identity, record) = (entry.identity, entry.record);
         let change = Change::Crossing { before: self.head, after: order, identity, record };
         let tree = Tree::Push { node: Some((order, node)), change };
-        let side = Side::On(Jumbled { derived: entry.derived, digest: entry.digest, depth: chain });
+        let side = Side::On(Jumbled { derived: entry.derived, digest: entry.digest });
         Ok(Adoption { transaction, state: None, protected: None, head: order, tree, preview: None, side })
     }
 
-    /// The entry at the head with Jumble off (JI.25 to JI.27; draft), with the chain depth of its value: from the
-    /// active exit's root ([`CommandLayer::active_exit`], [`jumble::replay_from_exit`]) when there is one, and
-    /// otherwise from the solved witness ([`jumble::replay_from_solved`]), whose value is replayed from solved. A
-    /// non-empty suffix nests one more derivation on the exit's poses, so after [`POSE_CHAIN`] chained derivations the
-    /// value is the jumbling journal to the head replayed flat from solved ([`jumble::replay_poses`]), which must reach
-    /// the same poses.
-    fn entry_at_head(&self, twists: &Twists) -> Result<(jumble::Entry, usize), Error> {
+    /// The entry at the head with Jumble off (JI.25 to JI.27; draft): from the active exit's root
+    /// ([`CommandLayer::active_exit`], [`jumble::replay_from_exit`]) when there is one, and otherwise from the solved
+    /// witness ([`jumble::replay_from_solved`]), whose value is replayed from solved. Either value's claim is flat, so
+    /// a suffix derived on the exit's poses keeps it of fixed size however many crossings the session makes.
+    fn entry_at_head(&self, twists: &Twists) -> Result<jumble::Entry, Error> {
         let labels = self.current.digest();
         let Some((exit, point, suffix)) = self.active_exit()? else {
             let letters = self.solved_witness()?;
-            return Ok((jumble::replay_from_solved(twists, &letters, labels)?, 0));
+            return jumble::replay_from_solved(twists, &letters, labels);
         };
         let (root, crossing) = (&point.poses.derived, format!("e{exit}"));
-        let mut entry = jumble::replay_from_exit(twists, root, &point.record, &crossing, &suffix, labels)?;
-        let chain = point.poses.depth + usize::from(!suffix.is_empty());
-        if chain < POSE_CHAIN {
-            return Ok((entry, chain));
-        }
-        let (derived, digest) = jumble::replay_poses(twists, &self.jumble_journal(self.head)?)?;
-        if digest != entry.digest {
-            let detail = "the jumbling journal's replay from solved does not reach the exit root's replay";
-            return Err(Error::new(code::STATE_HASH_MISMATCH, detail));
-        }
-        entry.derived = derived;
-        Ok((entry, 0))
+        jumble::replay_from_exit(twists, root, &point.record, &crossing, &suffix, labels)
     }
 
     /// The active exit at the head with Jumble off (JI.26; draft): the exit that the path from the head reaches through
@@ -5388,7 +5447,7 @@ impl<S: Store> CommandLayer<S> {
         let node = Node {
             parent: self.head,
             recipe: None,
-            twist: None,
+            twists: Vec::new(),
             exit: mark,
             partial: None,
             digest: post.clone(),
@@ -5416,6 +5475,7 @@ impl<S: Store> CommandLayer<S> {
             policy: None,
             records: Vec::new(),
             rotation: None,
+            rotations: Vec::new(),
             crossing: Some(exit.record.clone()),
             blocks: Vec::new(),
             budget: None,
@@ -5436,7 +5496,7 @@ impl<S: Store> CommandLayer<S> {
         };
         // With Jumble on the head's path climbs through pose moves to the entry.
         let mut entry = self.head;
-        while self.nodes[&entry].twist.is_some() {
+        while !self.nodes[&entry].twists.is_empty() {
             entry = self.nodes[&entry].parent;
         }
         if entry == 0 || self.nodes[&entry].recipe.is_some() {
@@ -5514,20 +5574,130 @@ impl<S: Store> CommandLayer<S> {
         self.transact(adoption)
     }
 
-    /// A pose move with Jumble on (FP.31's `jumble_move`, JI.27; draft): the head hash, then `twist`, an item of the
-    /// pinned menu, derived from the head's value ([`CommandLayer::pose_value`]). The move is a new node under the head
-    /// that holds the twist and has the new pose digest; the state revision advances and the revision's digest is the
-    /// new pose digest, while the mode, the retained state, the protected set and the policy stay. `rotation` is the
-    /// move's rotation record, which the journal keeps.
+    // ----- jumble.word.commit -----
+
+    /// `jumble.word.commit` (ADR-D01.12, revision 6; ADR-D02's finding D02-01; draft): the word the solver picked, such
+    /// as a three-twist repair from `jumble.repair.list`, committed whole with Jumble on as one durable transaction.
+    /// Every check comes before any write, and a refusal leaves the state, the journal and the revision as they were.
+    ///
+    /// - Before the token is spent: the pinned menu (`KN5:input.row_not_built`); the forms of `revision`, KN0.2's
+    ///   `RevisionRef`, of `post`, a text, and of `orbits`, a list of naturals (`KN5:input.argument_form`);
+    ///   `letters`, a non-empty list of objects of exactly `jumble.twist.menu`'s `cap` and `letter`
+    ///   (`KN5:input.argument_form`), each of which binds and resolves against the pinned menu at its cap as
+    ///   `jumble.twist.menu` resolves it (`KN2:input.rotation_request_malformed`, `KN2:input.*`) and is not the menu's
+    ///   identity (`KN2:input.recipe_shape`); then Jumble on (`KN5:input.menu_word_needs_jumble_on`).
+    /// - Then the commit steps: the token, the commit lane and the token's binding; the named revision and the token's
+    ///   state and protection revisions (`KN5:stale.revision_changed`); `orbits`, as a set, against the session's
+    ///   protected set (`KN5:stale.revision_changed`); the head hash (`KN5:consistency.state_hash_mismatch`); the word,
+    ///   derived from the head's value under the protection in force as `jumble.twist.menu` derives a move
+    ///   ([`CommandLayer::pose_word`]: `KN2:protection.piece_would_move`, `KN2:input.word_blocked_prefix`); and its
+    ///   final pose digest against `post` (`KN5:consistency.state_hash_mismatch`).
+    /// - One durable transaction, `jumble_word`, with the letters' rotation records in order
+    ///   ([`CommandLayer::plan_word`]); the adoption ends the pending preview and the jobs that read the replaced
+    ///   revision, except file jobs (LI.32). One undo takes the whole word back and one redo applies it again.
+    ///
+    /// The row runs only on the solver's action, with a user-action token: the runtime is refused every commit row
+    /// (KN5.15). It never picks, ranks or completes a word.
+    fn word_commit(
+        &mut self,
+        caller: &Caller,
+        invocation: &Invocation,
+        request: &str,
+        row: &Row,
+    ) -> Result<(Option<u64>, Status), Error> {
+        let Some(twists) = &self.twists else {
+            return refused(code::ROW_NOT_BUILT, format!("`{JUMBLE_WORD_ROW}` needs the host's pinned twist menu"));
+        };
+        let args = invocation.args.as_object().expect("the dispatch checked that the arguments are an object");
+        forms::check_forms(row, args)?;
+        let Some(post) = args.get("post").and_then(Value::as_str) else {
+            return refused(code::ARGUMENT_FORM, "`post` is the word's final pose digest");
+        };
+        let orbits = args.get("orbits").and_then(Value::as_array).and_then(|orbits| {
+            orbits
+                .iter()
+                .map(|orbit| orbit.as_i64().and_then(|n| usize::try_from(n).ok()))
+                .collect::<Option<BTreeSet<_>>>()
+        });
+        let Some(orbits) = orbits else {
+            return refused(code::ARGUMENT_FORM, "`orbits` is a list of orbits");
+        };
+        let Some(letters) = args.get("letters").and_then(Value::as_array).filter(|letters| !letters.is_empty()) else {
+            return refused(code::ARGUMENT_FORM, "`letters` is a non-empty list of menu letters with their caps");
+        };
+        let (mut word, mut rotations) = (Vec::with_capacity(letters.len()), Vec::with_capacity(letters.len()));
+        for letter in letters {
+            let fits = letter
+                .as_object()
+                .is_some_and(|fields| fields.len() == 2 && fields.contains_key("cap") && fields.contains_key("letter"));
+            if !fits {
+                return refused(code::ARGUMENT_FORM, "a letter is exactly `jumble.twist.menu`'s `cap` and `letter`");
+            }
+            let binding = twist::binding_at(letter, "letter")?;
+            let resolution = rotation::resolve(&twists.context, Some(&*twists.menu), &binding)?;
+            if *resolution.twist.matrix == identity4() {
+                return refused(c600_kernel::codes::RECIPE_SHAPE, "the menu's identity item moves no piece");
+            }
+            rotations.push(resolution.to_json());
+            word.push(resolution.twist);
+        }
+        if self.jumbled.is_none() {
+            return refused(MENU_WORD_NEEDS_JUMBLE_ON, "a menu word commits with Jumble on");
+        }
+        let token = self.authenticate(invocation)?;
+        self.commit_lane()?;
+        self.bound(&token, invocation)?;
+        forms::check_revisions(row, args, &self.revision)?;
+        if token.revision != Some((self.revision.state, self.revision.protection)) {
+            return refused(code::REVISION_CHANGED, "the token's state or protection revision changed");
+        }
+        if orbits != self.protected.orbits().iter().copied().collect::<BTreeSet<_>>() {
+            return refused(code::REVISION_CHANGED, "the protected orbits are not the ones the word was judged under");
+        }
+        if self.state_digest() != self.nodes[&self.head].digest {
+            return refused(code::STATE_HASH_MISMATCH, "the head hash differs from the head's recorded state");
+        }
+        let adoption = self.plan_word(Meta::of(caller, invocation, request), word, rotations)?;
+        if adoption.transaction.post != post {
+            return refused(code::STATE_HASH_MISMATCH, "the word does not reach the expected final poses");
+        }
+        self.transact(adoption)
+    }
+
+    /// A pose move with Jumble on (FP.31's `jumble_move`, JI.27; draft): [`CommandLayer::plan_poses`] for `twist`, an
+    /// item of the pinned menu, with `rotation`, the move's rotation record, which the journal keeps.
     fn plan_pose(&self, meta: Meta, twist: Twist, rotation: Value) -> Result<Adoption, Error> {
+        self.plan_poses(meta, vec![twist], Some(rotation), Vec::new())
+    }
+
+    /// A word commit with Jumble on (`jumble_word`; ADR-D01.12, revision 6; draft): [`CommandLayer::plan_poses`] for
+    /// `word`, items of the pinned menu in the order they apply, with `rotations`, their rotation records in that
+    /// order, which the journal keeps.
+    fn plan_word(&self, meta: Meta, word: Vec<Twist>, rotations: Vec<Value>) -> Result<Adoption, Error> {
+        self.plan_poses(meta, word, None, rotations)
+    }
+
+    /// A pose action with Jumble on (JI.27; draft): the head hash, then `word` derived from the head's value in one
+    /// derivation ([`CommandLayer::pose_word`]). The action is a new node under the head that holds the word's twists
+    /// and has the new pose digest; the state revision advances and the revision's digest is the new pose digest, while
+    /// the mode, the retained state, the protected set and the policy stay. Its literal is the engine's
+    /// `Digest<literal word>` of the word, and its `pre` and `post` are pose digests. A move, one twist with its
+    /// `rotation`, journals as `jumble_move`; a word with its `rotations` as `jumble_word`.
+    fn plan_poses(
+        &self,
+        meta: Meta,
+        word: Vec<Twist>,
+        rotation: Option<Value>,
+        rotations: Vec<Value>,
+    ) -> Result<Adoption, Error> {
         if self.state_digest() != self.nodes[&self.head].digest {
             return Err(Error::new(code::STATE_HASH_MISMATCH, "the head hash differs from the head's recorded state"));
         }
-        let jumbled = self.pose_value(Some(&twist), || {
-            let mut word = self.jumble_journal(self.head)?;
-            word.push(twist.clone());
-            Ok(word)
-        })?;
+        let jumbled = self.pose_word(&word)?;
+        let kind = match rotation {
+            Some(_) => TransactionKind::JumbleMove,
+            None => TransactionKind::JumbleWord,
+        };
         let order = self.order + 1;
         let event = format!("e{order}");
         let revision = Revision {
@@ -5536,13 +5706,12 @@ impl<S: Store> CommandLayer<S> {
             digest: jumbled.digest.clone(),
             ..self.revision.clone()
         };
-        let literal = levels::word_digest(std::slice::from_ref(&twist));
+        let literal = levels::word_digest(&word);
         let depth = self.nodes[&self.head].depth + 1;
         let digest = jumbled.digest.clone();
-        let node =
-            Node { parent: self.head, recipe: None, twist: Some(twist), exit: None, partial: None, digest, depth };
+        let node = Node { parent: self.head, recipe: None, twists: word, exit: None, partial: None, digest, depth };
         let transaction = Transaction {
-            kind: TransactionKind::JumbleMove,
+            kind,
             event,
             order,
             target: None,
@@ -5562,7 +5731,8 @@ impl<S: Store> CommandLayer<S> {
             record: None,
             policy: None,
             records: Vec::new(),
-            rotation: Some(rotation),
+            rotation,
+            rotations,
             crossing: None,
             blocks: Vec::new(),
             budget: None,
@@ -5573,63 +5743,56 @@ impl<S: Store> CommandLayer<S> {
         Ok(Adoption { transaction, state: None, protected: None, head: order, tree, preview: None, side })
     }
 
-    /// The jumbling engine's value after one step from the head's value with Jumble on (draft). `step`, an item of the
-    /// pinned menu, is derived from the head's value under the policy in force, with the pieces that carry the
-    /// protected orbits as pose-protected pieces ([`jumble::protected_pieces`]; finding B5, the owner's reading of 18
-    /// November 2026). The verdict is the engine's own at the pose level, so no label verdict crosses into Jumble
-    /// (chapter 03, KN1.11). A step that would move such a piece is refused with `KN2:protection.piece_would_move`,
-    /// and a blocked step with the engine's code (`KN2:input.word_blocked_prefix`). The engine nests each derivation's
-    /// evidence in the next, so the chain is bounded: after [`POSE_CHAIN`] chained steps, or with no step (an undo
-    /// whose exact inverse the menu does not hold), the value is `journal`, the whole jumbling journal to the step's
-    /// end, replayed flat from solved ([`jumble::replay_poses`]), which must reach the step's poses. Such an undo has
-    /// no verdict and needs none: every protection change made after the move it takes back is undone before it, so the
-    /// protection in force is the one the move was judged under, and the inverse moves only the pieces the move moved.
-    /// A reopen replays a stored pose move through this step too, so one that would move a protected piece leaves the
-    /// layer in read-only recovery before it with the engine's code.
-    fn pose_value(
-        &self,
-        step: Option<&Twist>,
-        journal: impl FnOnce() -> Result<Vec<Twist>, Error>,
-    ) -> Result<Jumbled, Error> {
+    /// The jumbling engine's value after `word` from the head's value with Jumble on (draft). `word`, items of the
+    /// pinned menu, is derived from the head's value in one derivation under the policy in force, with the pieces that
+    /// carry the protected orbits as pose-protected pieces ([`jumble::protected_pieces`]; finding B5, the owner's
+    /// reading of 18 November 2026): Strict judges every letter, Net the word's end. The verdict is the engine's own at
+    /// the pose level, so no label verdict crosses into Jumble (chapter 03, KN1.11). A word that would move such a
+    /// piece is refused with `KN2:protection.piece_would_move`, and a blocked letter with the engine's code
+    /// (`KN2:input.word_blocked_prefix`). The derivation keeps the head's flat claim flat (`levels::derive_flat`): its
+    /// evidence names solved and the whole word from solved, never the head's claim, so a step costs the same however
+    /// long the session. A reopen replays a stored pose move or word commit through this derivation too, so one that
+    /// would move a protected piece leaves the layer in read-only recovery before it with the engine's code.
+    fn pose_word(&self, word: &[Twist]) -> Result<Jumbled, Error> {
         let (Some(twists), Some(head)) = (&self.twists, &self.jumbled) else {
             let detail = "a pose move needs Jumble on under the pinned twist menu";
             return Err(Error::new(code::STATE_HASH_MISMATCH, detail));
         };
         let ctx = &*twists.context;
-        let chained = match step {
-            None => None,
-            Some(twist) => {
-                let (base, identity) = (Base::Derived(&head.derived), head.derived.identity());
-                let protect = jumble::protected_pieces(twists, self.protected.orbits());
-                let derivation =
-                    levels::derive(ctx, base, identity, std::slice::from_ref(twist), self.policy, &protect);
-                let engine = |error| Error::new(code::STATE_HASH_MISMATCH, format!("the jumbling engine: {error}"));
-                match derivation.map_err(engine)? {
-                    Err(refusal) => return Err(refusal.into()),
-                    Ok(levels::Derivation::Refused(refused)) => return Err(refused.refusal.into()),
-                    Ok(levels::Derivation::Derived(derived)) => {
-                        let digest = derived.digest(ctx);
-                        if head.depth + 1 < POSE_CHAIN {
-                            return Ok(Jumbled { derived, digest, depth: head.depth + 1 });
-                        }
-                        Some(digest)
-                    }
-                }
+        let (base, identity) = (Base::Derived(&head.derived), head.derived.identity());
+        let protect = jumble::protected_pieces(twists, self.protected.orbits());
+        let derivation = levels::derive_flat(ctx, base, identity, word, self.policy, &protect);
+        let engine = |error| Error::new(code::STATE_HASH_MISMATCH, format!("the jumbling engine: {error}"));
+        match derivation.map_err(engine)? {
+            Err(refusal) => Err(refusal.into()),
+            Ok(levels::Derivation::Refused(refused)) => Err(refused.refusal.into()),
+            Ok(levels::Derivation::Derived(derived)) => {
+                let digest = derived.digest(ctx);
+                Ok(Jumbled { derived, digest })
             }
-        };
-        let (derived, digest) = jumble::replay_poses(twists, &journal()?)?;
-        if chained.is_some_and(|chained| chained != digest) {
-            let detail = "the jumbling journal's replay from solved does not reach the chained poses";
-            return Err(Error::new(code::STATE_HASH_MISMATCH, detail));
         }
-        Ok(Jumbled { derived, digest, depth: 0 })
+    }
+
+    /// The jumbling engine's value at node `to` for an undo whose exact inverse the menu does not hold (draft): the
+    /// jumbling journal to `to` replayed from solved ([`jumble::replay_poses`]), whose claim is flat. Such an undo has
+    /// no verdict and needs none: every protection change made after the move it takes back is undone before it, so the
+    /// protection in force is the one the move was judged under, and the inverse moves only the pieces the move moved.
+    /// A menu record must be inverse-closed (`Menu::from_record`), so a menu the layer pins holds every inverse and
+    /// this replay, linear in the journal, runs for none of its moves.
+    fn replayed_poses(&self, to: u64) -> Result<Jumbled, Error> {
+        let Some(twists) = &self.twists else {
+            let detail = "a pose move needs Jumble on under the pinned twist menu";
+            return Err(Error::new(code::STATE_HASH_MISMATCH, detail));
+        };
+        let (derived, digest) = jumble::replay_poses(twists, &self.jumble_journal(to)?)?;
+        Ok(Jumbled { derived, digest })
     }
 
     /// The jumbling journal from solved to node `to` (draft): along the move tree's path from the start, the primitive
-    /// letters of every retained commit and the twist of every pose move; an entry and an exit move no piece. The
-    /// start must be solved, as a crossing's witness needs (JI.25). The journal runs on through an exit: the exit's
-    /// labels are its poses' labels, and a retained commit after it moves those poses as it moves the labels, so the
-    /// journal replays from solved to poses whose labels are the retained state's.
+    /// letters of every retained commit, the twist of every pose move and the twists of every word commit, in order;
+    /// an entry and an exit move no piece. The start must be solved, as a crossing's witness needs (JI.25). The journal
+    /// runs on through an exit: the exit's labels are its poses' labels, and a retained commit after it moves those
+    /// poses as it moves the labels, so the journal replays from solved to poses whose labels are the retained state's.
     fn jumble_journal(&self, to: u64) -> Result<Vec<Twist>, Error> {
         let mismatch = |detail: String| Error::new(code::STATE_HASH_MISMATCH, detail);
         let Some(twists) = &self.twists else {
@@ -5654,7 +5817,7 @@ impl<S: Store> CommandLayer<S> {
                     word.push(primitive.map_err(|error| mismatch(format!("the jumbling engine: {error}")))?);
                 }
             }
-            word.extend(node.twist.clone());
+            word.extend(node.twists.iter().cloned());
         }
         Ok(word)
     }
@@ -6058,5 +6221,89 @@ mod tests {
         layer.finish_program_job(outer.job, Ok(Value::Null)).expect("reported");
         assert!(!layer.inside_solver_command(&outer.run()));
         assert!(!layer.inside_solver_command(&inner.run()));
+    }
+
+    /// An undo of a pose move whose exact inverse the pinned menu does not hold (draft) adopts the jumbling journal's
+    /// replay from solved to its target ([`CommandLayer::replayed_poses`]), where an undo by the inverse derives one
+    /// step from the head's value ([`CommandLayer::pose_word`]). A menu record must be inverse-closed, so no row
+    /// reaches that branch; here it is taken after the first seventy and the first 320 records of the I_a fixture's
+    /// jumbling journal, pressed as pose moves past the old chain bound of 64: at every target of the seventy, and at
+    /// the solved root, moves 64, 65 and 300 and the head of the 320. Each replay has the chained value's pose digest
+    /// and the same flat claim. Seventy undos through the row, by the inverse, reach the same poses again, each with
+    /// the flat claim of its path from solved: the moves, then the inverse of each move undone so far. (A replay of a
+    /// jumbled word costs some milliseconds a letter, so the longer chain replays at those points only.)
+    #[test]
+    fn an_undo_without_an_exact_inverse_reaches_the_chained_poses() {
+        use c600_kernel::request::{self as wire, Binding as Press, MenuPin, Operation};
+        const SET: &str = "fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c";
+        const ORDER: &str = "5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c";
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let ctx = Arc::new(Context::load(&root.join("assets")).expect("the exact model loads"));
+        let fixture = std::fs::read(root.join("research/jumbling/fixtures/wj-I_a.json")).expect("the I_a fixture");
+        let fixture = json::parse(&fixture).expect("the I_a fixture is JSON");
+        let records = fixture.get("journal").and_then(|journal| journal.get("records")).and_then(Value::as_array);
+        let records = records.expect("the fixture's journal");
+        for n in [70, 320] {
+            let (mut layer, mut shell) = layer();
+            let menu = Menu::from_record(&ctx, fixture.get("menu").expect("a menu")).expect("the pinned I_a menu");
+            let (mut presses, mut steps) = (Vec::new(), Vec::new());
+            for record in &records[..n] {
+                let twist = Twist::from_record(&ctx, record).expect("a journal twist");
+                steps.push(twist.clone());
+                let items = menu.for_cap(&ctx, twist.grip).expect("the menu at the grip");
+                let index = items.iter().position(|item| item.matrix == twist.matrix).expect("an item of the menu");
+                presses.push(Press {
+                    request: wire::menu_request(SET, ORDER, index as u64),
+                    cap: twist.grip as u32,
+                    operation: Operation::MenuDirect,
+                    menu: Some(MenuPin { set: SET.to_owned(), order: ORDER.to_owned() }),
+                });
+            }
+            layer.pin_menu(ctx.clone(), menu).unwrap();
+            let revision = layer.revision().to_json();
+            let entered = shell.invoke(&mut layer, JUMBLE_ON_ROW, json::object([("revision", revision)])).unwrap();
+            assert!(matches!(entered.status, Status::Committed(_)), "{n}: {:?}", entered.status);
+
+            // Each node with its chained value's pose digest and claim.
+            let value = |layer: &CommandLayer| {
+                let jumbled = layer.jumbled.as_ref().expect("Jumble is on");
+                (layer.head, jumbled.digest.clone(), jumbled.derived.reachability().clone())
+            };
+            let mut chain = vec![value(&layer)];
+            for (index, press) in presses.iter().enumerate() {
+                let Value::Object(mut letter) = press.to_json() else { panic!("a binding is an object") };
+                let cap = letter.remove("cap").expect("a binding has a cap");
+                let revision = layer.revision().to_json();
+                let args = json::object([("cap", cap), ("letter", Value::Object(letter)), ("revision", revision)]);
+                let receipt = shell.invoke(&mut layer, JUMBLE_TWIST_ROW, args).unwrap();
+                assert!(matches!(receipt.status, Status::Committed(_)), "{n}: move {index}: {:?}", receipt.status);
+                chain.push(value(&layer));
+            }
+
+            let targets: Vec<usize> = if n == 70 { (0..=n).collect() } else { vec![0, 64, 65, 300, n] };
+            for k in targets {
+                let (node, digest, claim) = &chain[k];
+                let replayed = layer.replayed_poses(*node).expect("the journal replays from solved");
+                assert_eq!(&replayed.digest, digest, "{n}: the replay to move {k}");
+                assert_eq!(replayed.derived.reachability(), claim, "{n}: the claim at move {k}");
+            }
+            // Seventy undos, to `low`; the path's claim at the first, at the old bound and at the last.
+            let low = n - 70;
+            for (k, (node, digest, _)) in chain.iter().enumerate().rev().skip(1).take(70) {
+                let hint = layer.undo_hint(Direction::Undo).expect("an eligible undo");
+                let undone =
+                    shell.invoke(&mut layer, "session.undo", json::object([("hint", hint.to_json())])).unwrap();
+                assert!(matches!(undone.status, Status::Committed(_)), "{n}: the undo to {k}: {:?}", undone.status);
+                let head = layer.jumbled.as_ref().expect("Jumble is on");
+                assert_eq!((layer.head, &head.digest), (*node, digest), "{n}: the undo to move {k}");
+                let undone = &steps[k];
+                steps.push(Twist::new(&ctx, undone.grip, transpose(&undone.matrix)).expect("the exact inverse"));
+                if [n - 1, 64, 63, low].contains(&k) {
+                    let twists = layer.twists.as_ref().expect("the pinned menu");
+                    let (path, _) = jumble::replay_poses(twists, &steps).expect("the path replays from solved");
+                    assert_eq!(head.derived.reachability(), path.reachability(), "{n}: the undo's claim at move {k}");
+                }
+            }
+        }
     }
 }

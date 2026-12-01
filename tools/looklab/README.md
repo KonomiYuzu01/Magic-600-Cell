@@ -659,9 +659,10 @@ are retained, and paths through links are refused.
 `python tools/looklab/check.py --godot` adds three headless result lines: exact
 metrics for the fixed docked layout and 14-step piece-operation flow, refusal
 of an unreachable final command, and exact catalogue coverage in all eight
-contexts on all four layouts: `layouts=4 contexts=32 commands=215 placements=348` (215 with LP5's research
-delta, `docs/progress/1.0/command-rows-research.json`, and LP4's document rows,
-`docs/progress/1.0/command-rows-lp4.json`, whose rows are hidden in context `any`).
+contexts on all four layouts: `layouts=4 contexts=32 commands=216 placements=348` (216 with LP5's research
+delta, `docs/progress/1.0/command-rows-research.json`, LP4's document rows,
+`docs/progress/1.0/command-rows-lp4.json`, whose rows are hidden in context `any`,
+and ADR-D02's word commit, `docs/progress/1.0/command-rows-d02.json`, hidden in context `puzzle`).
 The harness also requires the refusal-handler and
 catalogue-filter faults to fail their own checks. Core tests cover all six
 flows on all four layouts, progression, refusal/reset, JSON precision and scoped

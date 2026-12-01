@@ -1,15 +1,38 @@
 # Headless checks on GitHub-hosted Windows runners (owner decision, 3 October 2026:
 # docs/wiki/decisions/owner-decisions-2026-10-03.md). A pass is not Windows/DirectX,
 # input, long-session or performance evidence; those checks still run on the owner's
-# machine. The runners have no personal data and get no secrets.
+# machine. The runners have no personal data and get no secrets. Besides the pinned
+# CPython and NumPy, some checks use the runner's own tools: Rust for the cargo checks,
+# Visual Studio's C++ tools and the Windows SDK's dxc for the renderer core's CPU self-test,
+# which creates no D3D12 device, and the .NET SDK and Node.js for LookLab. No workflow pins
+# a .NET SDK, so LookLab builds with the runner's default one; the jobs print its version.
 #
-# The plan job chooses the mode (tools/ci/run_headless.py): a pull request that changes
-# only Markdown in the documentation trees runs the light checks in one shard; any other
-# pull request runs every check except the heavy ones outside its changed area (owner,
-# 19 November 2026); every push to main and the nightly run run all checks. Checks run in
-# time-balanced parallel shards. The headless job passes only when the plan and every
-# shard passed. Checkouts are blob-less partial clones with the full history: a test that
-# reads an old file version fetches that blob on demand from the public repository.
+# CI has two tiers (owner, 26 November 2026); the plan job chooses the checks with
+# tools/ci/run_headless.py.
+# - The fast tier runs on every pull request and should finish in about 10 to 15 minutes.
+#   A pull request that changes only Markdown in the documentation trees runs the light
+#   checks in one shard. Any other pull request runs the checks of its changed area
+#   (owner, 19 November 2026), without the ones recorded at over 180 seconds on this
+#   runner (FAST_BUDGET_SECONDS), which wait for the full tier. The mechanics,
+#   persistence, process-ownership and agent-rules checks run whenever the change selects
+#   them, however long they take.
+# - The full tier runs every check. It runs on every push to main, every night, for a pull
+#   request that changes the CI itself, and on a manual run with the tier input `full`
+#   (the default), so an author can run it on a branch. Nobody waits for it. A manual run
+#   with the tier `fast` selects the checks from the branch's diff against main.
+# Checks run in time-balanced parallel shards. Checkouts are blob-less partial clones with
+# the full history: a test that reads an old file version fetches that blob on demand from
+# the public repository.
+#
+# The looklab job runs LookLab's headless Godot lane (tools/looklab/check.py --godot) in the
+# full tier only, because it takes longer than the fast tier's budget. It downloads the
+# Godot 4.7.2 .NET build that the godot entry of tools/toolchain.lock.json pins (that
+# entry's winget installer) and unpacks it only when its SHA-256 matches the entry. Every
+# Godot run of the lane passes --headless, so no window opens and nothing renders on a GPU;
+# the graphics lanes stay on the owner's machine. Until an intermittent .NET exit crash in
+# its A5 fault runs is fixed, the lane's failure leaves a warning instead of failing the job
+# (see the job). The headless job passes only when the plan, every shard and, when it runs,
+# the looklab job passed.
 name: Windows headless checks
 
 on:
@@ -19,6 +42,12 @@ on:
   schedule:
     - cron: "17 18 * * *" # nightly full run on main
   workflow_dispatch:
+    inputs:
+      tier:
+        description: "full runs every check; fast runs the checks of the branch's changes against main"
+        type: choice
+        options: [full, fast]
+        default: full
 
 permissions:
   contents: read
@@ -47,6 +76,7 @@ jobs:
         id: plan
         env:
           RUN_HEADLESS_BASE: ${{ github.event.pull_request.base.sha }}
+          RUN_HEADLESS_TIER: ${{ inputs.tier }} # empty except on a manual run
         run: python3 tools/ci/run_headless.py --plan-github >> "$GITHUB_OUTPUT"
 
   shard:
@@ -76,28 +106,111 @@ jobs:
         run: |
           python -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r tools/python/engine.txt
 
-      - name: Print the interpreter identity
+      - name: Print the toolchain identity
         run: |
           python -c "import numpy,platform,struct;print('numpy',numpy.__version__,platform.python_implementation().lower(),platform.python_version(),struct.calcsize('P')*8)"
+          dotnet --version
 
       - name: Run the headless checks of this shard
         # The default temp path keeps its 8.3 short name (RUNNER~1) on purpose: the tests
-        # must pass under it. The shard recomputes the mode from the same diff and fails if it
-        # differs from the plan's.
+        # must pass under it. The shard recomputes the mode from the same diff and tier and
+        # fails if it differs from the plan's.
         env:
           RUN_HEADLESS_BASE: ${{ github.event.pull_request.base.sha }}
+          RUN_HEADLESS_TIER: ${{ inputs.tier }}
         run: python tools/ci/run_headless.py --shard ${{ matrix.shard }}/${{ needs.plan.outputs.count }} --expect-mode ${{ needs.plan.outputs.mode }}
 
+  looklab:
+    needs: plan
+    # The full tier only: the lane took 475 s on the owner's machine on 30 November 2026, far
+    # over the fast tier's 180 s per check (FAST_BUDGET_SECONDS in tools/ci/run_headless.py).
+    if: needs.plan.outputs.mode == 'full'
+    name: LookLab Godot lane (headless)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    env:
+      # The environment tools/ci/run_headless.py gives each check on the shards.
+      PYTHONDONTWRITEBYTECODE: "1"
+      PYTHONUTF8: "1"
+    steps:
+      - name: Check out the exact committed bytes
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up the pinned CPython
+        uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.14.7"
+          architecture: x64
+
+      - name: Install the pinned engine environment (hash-checked wheels only)
+        run: |
+          python -m pip install --disable-pip-version-check --no-deps --only-binary=:all: --require-hashes -r tools/python/engine.txt
+
+      - name: Print the toolchain identity
+        run: |
+          python -c "import numpy,platform,struct;print('numpy',numpy.__version__,platform.python_implementation().lower(),platform.python_version(),struct.calcsize('P')*8)"
+          dotnet --version
+          node --version
+
+      - name: Download the pinned Godot and check its SHA-256
+        # The godot entry of tools/toolchain.lock.json pins winget's installer of Godot 4.7.2
+        # .NET, which is this zip. Nothing is unpacked unless the entry's version and SHA-256
+        # match it.
+        shell: python
+        env:
+          GODOT_URL: https://github.com/godotengine/godot/releases/download/4.7.2-stable/Godot_v4.7.2-stable_mono_win64.zip
+        run: |
+          import hashlib, json, os, pathlib, urllib.request, zipfile
+          tools = json.loads(pathlib.Path("tools/toolchain.lock.json").read_bytes())["tools"]
+          entry = next(tool for tool in tools if tool["id"] == "godot")
+          url, version, pinned = os.environ["GODOT_URL"], entry["version"], entry["installer_sha256"]
+          if f"/download/{version}-stable/" not in url:
+              raise SystemExit(f"tools/toolchain.lock.json pins Godot {version}, not {url}")
+          folder = pathlib.Path(os.environ["RUNNER_TEMP"], "godot")
+          folder.mkdir()
+          archive = folder / "godot.zip"
+          urllib.request.urlretrieve(url, archive)
+          with archive.open("rb") as stream:
+              digest = hashlib.file_digest(stream, "sha256").hexdigest()
+          if digest != pinned:
+              raise SystemExit(f"{url}: SHA-256 {digest}, but tools/toolchain.lock.json pins {pinned}")
+          print(f"Godot {version}: SHA-256 {digest} matches tools/toolchain.lock.json", flush=True)
+          with zipfile.ZipFile(archive) as zipped:
+              zipped.extractall(folder)
+          consoles = sorted(folder.glob(f"*/Godot_v{version}-stable_mono_win64_console.exe"))
+          if len(consoles) != 1:
+              raise SystemExit(f"expected one Godot console executable in the zip, found {len(consoles)}")
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as env:
+              env.write(f"LOOKLAB_GODOT={consoles[0]}\n")
+
+      - name: Run LookLab's core check and its headless Godot lane
+        # Every Godot run of the lane passes --headless: no window opens and nothing renders on a
+        # GPU, so a pass is headless evidence, not Windows/DirectX evidence. The graphics lanes
+        # (--godot-gpu, --stills) run only on the owner's machine. Until the intermittent crash of
+        # Godot's .NET runtime on exit in the A5 fault runs is fixed (FATAL at csharp_script.cpp:1220,
+        # 0xC000001D, in 2 of 3 runs on the owner's machine on 30 November 2026), a failure here
+        # leaves a warning and does not fail the job; the shards still gate LookLab's core check.
+        id: lane
+        continue-on-error: true
+        run: python tools/looklab/check.py --godot
+
+      - name: Warn when the Godot lane failed
+        if: steps.lane.outcome == 'failure'
+        run: echo "::warning title=LookLab Godot lane::tools/looklab/check.py --godot failed (see the step above). The lane does not gate until the .NET exit crash in the A5 fault runs is fixed."
+
   headless:
-    needs: [plan, shard]
+    needs: [plan, shard, looklab]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      - name: Require the plan and every shard to pass
+      - name: Require the plan, every shard and the LookLab lane to pass
         env:
           PLAN: ${{ needs.plan.result }}
           SHARDS: ${{ needs.shard.result }}
+          LOOKLAB: ${{ needs.looklab.result }} # skipped outside the full tier
         run: |
-          echo "plan: $PLAN, shards: $SHARDS"
-          test "$PLAN" = success && test "$SHARDS" = success
+          echo "plan: $PLAN, shards: $SHARDS, looklab: $LOOKLAB"
+          test "$PLAN" = success && test "$SHARDS" = success && { test "$LOOKLAB" = success || test "$LOOKLAB" = skipped; }

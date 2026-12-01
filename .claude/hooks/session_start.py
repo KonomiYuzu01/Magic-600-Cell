@@ -3,14 +3,20 @@
 It reads only repository files, Git metadata and whether Codex credentials
 exist. It never calls models, installs tools, uses the network or reads
 personal data.
+
+It runs under `python -I`, which ignores PYTHONUTF8 and PYTHONIOENCODING, so it
+reads stdin and Git's output as bytes and writes UTF-8 bytes: a non-ASCII branch
+name, path or document line cannot depend on the console code page.
 """
 from __future__ import annotations
 
+import importlib.machinery
 import importlib.util
 import json
 import os
 import re
 import shutil
+import site
 import struct
 import subprocess
 import sys
@@ -20,10 +26,12 @@ ROOT = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path(__file__).resolve().par
 
 
 def git(*args: str) -> str:
+    """Git's output decoded as UTF-8 (branch names and paths can be non-ASCII), or "" on failure."""
     try:
-        return subprocess.run(["git", *args], cwd=ROOT, capture_output=True, text=True, timeout=3).stdout.rstrip("\n")
+        out = subprocess.run(["git", *args], cwd=ROOT, capture_output=True, timeout=3).stdout
     except (OSError, subprocess.SubprocessError):
         return ""
+    return out.decode("utf-8", "replace").rstrip("\n")
 
 
 def current_phase() -> str:
@@ -32,13 +40,15 @@ def current_phase() -> str:
         m = re.search(r"^Current phase:\s*(.+)$", briefing.read_text(encoding="utf-8"), re.M)
     except OSError:
         return "unknown (briefing missing)"
+    except ValueError:  # not UTF-8
+        return "unknown (briefing unreadable)"
     return m.group(1).strip() if m else "unknown"
 
 
 def wiki_log_tail(n: int = 5) -> list[str]:
     try:
         lines = (ROOT / "docs" / "wiki" / "log.md").read_text(encoding="utf-8").splitlines()
-    except OSError:
+    except (OSError, ValueError):
         return []
     return [l for l in lines if l.startswith("## [")][-n:]
 
@@ -63,6 +73,15 @@ def open_findings() -> list[str]:
     return out
 
 
+def python_module_present(module: str) -> bool:
+    """The hook runs under `python -I`, which hides the user site where `pip --user` puts tools
+    such as uv, so look there as well. Nothing is imported or run."""
+    if importlib.util.find_spec(module) is not None:
+        return True
+    user_site = site.getusersitepackages()
+    return isinstance(user_site, str) and importlib.machinery.PathFinder.find_spec(module, [user_site]) is not None
+
+
 def missing_tools() -> str:
     """Presence of planning tools from the lockfile data only; repository code is never imported or run."""
     try:
@@ -77,7 +96,7 @@ def missing_tools() -> str:
                 continue
             name = probe[0]
             if name == "{python}":
-                found = len(probe) < 3 or probe[1] != "-m" or importlib.util.find_spec(probe[2]) is not None
+                found = len(probe) < 3 or probe[1] != "-m" or python_module_present(probe[2])
             elif name.startswith(("{venv}/", "{prefix}/")):
                 base = (ROOT / e["venv"] / bindir if name.startswith("{venv}/") else ROOT / e["prefix"]) / name.split("/", 1)[1]
                 found = any(base.with_name(base.name + s).is_file() for s in suffixes)
@@ -121,10 +140,16 @@ def codex_login() -> str:
         return "unknown"
 
 
+def emit(text: str) -> None:
+    """The summary as UTF-8 bytes, whatever the console code page."""
+    sys.stdout.buffer.write((text + "\n").encode("utf-8", "replace"))
+    sys.stdout.flush()
+
+
 def main() -> int:
     try:
-        sys.stdin.read()
-    except OSError:
+        sys.stdin.buffer.read()  # drained as bytes and not used: decoding could fail on a non-ASCII path
+    except (OSError, ValueError, AttributeError):
         pass
     lines = ["Magic 600 Cell session summary (local, bounded):"]
     if struct.calcsize("P") * 8 != 64:
@@ -142,7 +167,7 @@ def main() -> int:
         lines.append("- Recent wiki log:")
         lines += [f"  {l[3:]}" for l in tail]
     lines.append("Read docs/wiki/index.md before substantive work.")
-    print("\n".join(lines))
+    emit("\n".join(lines))
     return 0
 
 

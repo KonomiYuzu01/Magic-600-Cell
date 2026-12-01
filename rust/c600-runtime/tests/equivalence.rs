@@ -377,6 +377,60 @@ fn an_interruption_from_inside_a_host_call_stops_at_the_same_operation() {
     assert_eq!(rt.spawns(), 1);
 }
 
+/// DET.56, KN7.6: a run gets one `cancel` frame however often it is cancelled, since the child keeps a run's first
+/// interruption, so cancels never fill the child's input: 10,000 cancels from inside one host call all reach the run,
+/// which ends cancelled. The next run on the same child gets a `cancel` of its own, and the one after it, not
+/// cancelled, completes.
+#[test]
+fn ten_thousand_cancels_inside_one_host_call_all_reach_the_run() {
+    let source = format!("{}{SNAPSHOT}", header(""));
+    let j = job(&source, "main", vec![], JobOptions::new(WIDE));
+    let mut rt = runtime();
+    rt.start().unwrap();
+    for round in 0..2 {
+        let canceller = rt.canceller().unwrap();
+        let cancels = move || {
+            for n in 0..10_000 {
+                assert!(canceller.cancel(Interruption::ByUser), "round {round}: cancel {n} did not reach the run");
+            }
+        };
+        let mut session = Session { on_perform: Some(Box::new(cancels)), ..Session::default() };
+        let end = rt.run(&j, &mut session, None).unwrap_or_else(|f| panic!("round {round}: {f}"));
+        let summary = &ran(&end).summary;
+        assert_eq!((summary.outcome, summary.code), (Outcome::Cancelled, Some(CANCELLED_BY_USER)), "round {round}");
+    }
+    let end = rt.run(&j, &mut Session::default(), None).unwrap_or_else(|f| panic!("{f}"));
+    assert_eq!(output(&end), "{\"int\":\"43\"}\n");
+    assert_eq!(rt.spawns(), 1);
+}
+
+/// DET.56, KN7.6: a cancel after the end of a run reaches no run: it reports `false` and sends nothing, so the next
+/// run on the same child completes, and a cancel of the run after that still reaches it.
+#[test]
+fn a_cancel_after_the_end_of_a_run_reaches_no_run() {
+    let source = format!("{}{SNAPSHOT}", header(""));
+    let j = job(&source, "main", vec![], JobOptions::new(WIDE));
+    let mut rt = runtime();
+    rt.start().unwrap();
+    let canceller = rt.canceller().unwrap();
+    for round in 0..2 {
+        let c = canceller.clone();
+        let mut session = Session {
+            on_perform: Some(Box::new(move || assert!(c.cancel(Interruption::ByUser), "a run in progress"))),
+            ..Session::default()
+        };
+        let end = rt.run(&j, &mut session, None).unwrap_or_else(|f| panic!("round {round}: {f}"));
+        let summary = &ran(&end).summary;
+        assert_eq!((summary.outcome, summary.code), (Outcome::Cancelled, Some(CANCELLED_BY_USER)), "round {round}");
+        for n in 0..1000 {
+            assert!(!canceller.cancel(Interruption::ByUser), "round {round}: cancel {n} after the end of the run");
+        }
+        let end = rt.run(&j, &mut Session::default(), None).unwrap_or_else(|f| panic!("round {round}: {f}"));
+        assert_eq!(output(&end), "{\"int\":\"43\"}\n", "round {round}");
+    }
+    assert_eq!(rt.spawns(), 1);
+}
+
 /// A long pure job: it makes no host call, so only an interruption ends it before its safety stop.
 const SPIN: &str = "fn spin(n: Nat, top: Nat) -> Nat effects [] {\n    \
     return match exact_less(n, top) {\n        \

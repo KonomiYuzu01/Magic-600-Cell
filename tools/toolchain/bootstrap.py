@@ -17,6 +17,7 @@ Zip archive installs do the same with the standard library's zipfile.
 from __future__ import annotations
 
 import argparse
+import atexit
 import hashlib
 import http.client
 import importlib.util
@@ -581,13 +582,25 @@ def probe_env() -> dict:
     return {k: v for k, v in os.environ.items() if k.upper() not in _INJECT}
 
 
+_EMPTY_NPM_CONFIG: list[Path] = []  # this run's one folder of empty npm config files
+
+
+def empty_npm_config() -> Path:
+    """One folder of empty npm user and global config files per run, removed at exit; npm refuses one file for both."""
+    if not _EMPTY_NPM_CONFIG:
+        folder = Path(tempfile.mkdtemp(prefix="magic600-npmrc-"))
+        atexit.register(shutil.rmtree, folder, ignore_errors=True)
+        for name in ("user", "global"):
+            (folder / name).write_text("", encoding="utf-8")
+        _EMPTY_NPM_CONFIG.append(folder)
+    return _EMPTY_NPM_CONFIG[0]
+
+
 def install_env() -> dict:
     """Environment for package managers: only allowlisted transport settings survive; user config files are ignored."""
     env = {k: v for k, v in os.environ.items()
            if k.upper() not in _INJECT and (not _PM_PREFIX_RE.match(k) or k.upper() in _PM_KEEP)}
-    empty = Path(tempfile.mkdtemp(prefix="magic600-npmrc-"))  # npm refuses one file for both user and global config
-    for name in ("user", "global"):
-        (empty / name).write_text("", encoding="utf-8")
+    empty = empty_npm_config()
     env.update({
         "PIP_CONFIG_FILE": os.devnull,
         "UV_NO_CONFIG": "1",

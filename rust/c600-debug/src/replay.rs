@@ -2,18 +2,22 @@
 //! evidence_references }`.
 //!
 //! [`Replayer::replay_run`] first preflights the record's [`ReproKey`]: every module by its source digest, the edition,
-//! the IR version and execution contract, the identity block, the input's level, the cost units, the seed and the
-//! budgets, before anything is evaluated (EV2.3). A module is found by its digest only, so a file of the same name with
-//! other bytes is never a replacement: a missing digest is `EV2:input.replay_dependency_missing` naming it, and another
-//! model, menu identity, menu order or contract revision is `KN1:input.identity_mismatch` with the expected and the
-//! available identity and the first field that differs. A refused preflight evaluates nothing, and the record stays as
-//! it was, inspectable as recorded evidence without a replay claim.
+//! the IR version and execution contract, the identity block, the trace relation the run pinned, the input's level,
+//! the cost units, the seed and the budgets, before anything is evaluated (EV2.3). A module is found by its digest
+//! only, so a file of the same name with other bytes is never a replacement: a missing digest is
+//! `EV2:input.replay_dependency_missing` naming it, and another model, menu identity, menu order or contract revision
+//! is `KN1:input.identity_mismatch` with the expected and the available identity and the first field that differs. A
+//! trace relation is found by its header only, which names its digest, so another relation never replaces it: a
+//! relation the replayer does not hold is `EV2:input.replay_dependency_missing` naming its contract and digest, and a
+//! run that pinned none replays with none (LB1.10). A refused preflight evaluates nothing, and the record stays as it
+//! was, inspectable as recorded evidence without a replay claim.
 //!
-//! The replay then re-evaluates the record's entry on RT1 under the key's budgets and cost units. Its host is the
-//! record's own trace ([`Event`]): every read is answered from the inputs the record captured, every tariff is the
-//! recorded one, and every preview and sink is compared with the recorded effect at the same trace position and never
-//! executed (EV2.9, owner, 23 November 2026). No live host exists on this path, so an effect the record does not hold
-//! is `EV2:capability.debug_write_forbidden` and nothing is written; the replay grants no ambient file or clock.
+//! The replay then re-evaluates the record's entry on RT1 under the key's budgets, cost units and trace relation, so
+//! its trace keys are admitted and priced as in the recorded run. Its host is the record's own trace ([`Event`]): every
+//! read is answered from the inputs the record captured, every tariff is the recorded one, and every preview and sink
+//! is compared with the recorded effect at the same trace position and never executed (EV2.9, owner, 23 November
+//! 2026). No live host exists on this path, so an effect the record does not hold is
+//! `EV2:capability.debug_write_forbidden` and nothing is written; the replay grants no ambient file or clock.
 //!
 //! The comparison covers the trace position by position, then the outcome, code and stop, the coverage, the meter's
 //! use, child scopes and rows, the result's canonical bytes and the output bytes (EV2.4). The first difference is
@@ -34,12 +38,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
-use c600_digest::sha256_hex;
+use c600_digest::{hex, sha256_hex};
 use c600_ir::ExactRole;
 use c600_run::encode::encode;
 use c600_run::interp::{load, Host, Options, Request, RowTariff, Run, Sink};
 use c600_run::menu::MenuAlphabet;
 use c600_run::meter::{Amounts, ChildRecord, DraftTariffs, Outcome, Position, Row, Tariffs};
+use c600_run::trace::{Relation, TraceHeader};
 use c600_run::value::{equal, Value};
 use c600_syntax::{lower, parse, EDITION};
 
@@ -76,6 +81,9 @@ pub struct ReproKey {
     pub limits: Amounts,
     /// The name of the cost units the run was charged in.
     pub cost_units: String,
+    /// The trace relation the run pinned for its trace keys (`c600_run::interp::Options::relation`; LB1.10, LP2
+    /// draft), by its header, which names its contract and digest; `None` when the run pinned none.
+    pub relation: Option<TraceHeader>,
 }
 
 /// A host request as a record holds it. A kernel row of the identity tower (T1 draft) is held by its row, its arguments
@@ -404,13 +412,16 @@ impl Host for Replaying<'_> {
 }
 
 /// A replayer: the module bytes it holds by digest, the identity block available to it, the editions and cost units it
-/// supports, and the menu alphabet for a jumbling identity.
+/// supports, the menu alphabet for a jumbling identity, and the trace relation it can pin.
 pub struct Replayer {
     modules: BTreeMap<String, Arc<[u8]>>,
     pub identity: Identity,
     pub editions: BTreeSet<String>,
     pub cost_units: BTreeMap<String, (Tariffs, DraftTariffs)>,
     pub menu: Option<Arc<MenuAlphabet>>,
+    /// The trace relation a host built for the pinned model, as it does for a run (LB1.10): a replay pins it only for a
+    /// record whose run pinned a relation with its header.
+    pub relation: Option<Arc<Relation>>,
 }
 
 /// The name of the test cost units, the contract vectors' unmeasured values.
@@ -448,7 +459,8 @@ fn shown(value: &Option<Value>) -> String {
 }
 
 impl Replayer {
-    /// A replayer for `identity`, holding no module, reading this parser's edition, with the test cost units.
+    /// A replayer for `identity`, holding no module, reading this parser's edition, with the test cost units, and no menu
+    /// alphabet or trace relation.
     pub fn new(identity: Identity) -> Replayer {
         Replayer {
             modules: BTreeMap::new(),
@@ -456,6 +468,7 @@ impl Replayer {
             editions: BTreeSet::from([EDITION.to_owned()]),
             cost_units: BTreeMap::from([(TEST_COST_UNITS.to_owned(), (Tariffs::TEST, DraftTariffs::TEST))]),
             menu: None,
+            relation: None,
         }
     }
 
@@ -466,8 +479,12 @@ impl Replayer {
         digest
     }
 
-    /// EV2.3's preflight: every module's bytes by digest, and the cost units, or the first blocker.
-    fn preflight(&self, key: &ReproKey) -> Result<(Vec<Arc<[u8]>>, Tariffs, DraftTariffs), DebugError> {
+    /// EV2.3's preflight: every module's bytes by digest, the cost units and the trace relation the run pinned, or the
+    /// first blocker.
+    fn preflight(
+        &self,
+        key: &ReproKey,
+    ) -> Result<(Vec<Arc<[u8]>>, Tariffs, DraftTariffs, Option<&Relation>), DebugError> {
         let mut files = Vec::new();
         for module in &key.sources {
             let bytes = self.modules.get(&module.digest).ok_or_else(|| {
@@ -499,6 +516,22 @@ impl Replayer {
         if key.input.identity.menu.is_some() && self.menu.is_none() {
             return Err(missing("the record's menu alphabet is not held (EV2.3)".into()));
         }
+        // The run's trace relation, found by its header only: another relation, even of the same model, can key and
+        // price the same words otherwise (LB1.10). A run that pinned none replays with none.
+        let relation = key
+            .relation
+            .as_ref()
+            .map(|header| {
+                self.relation.as_deref().filter(|held| held.header() == header).ok_or_else(|| {
+                    missing(format!(
+                        "the record's trace relation {} with digest {} is not held; no other relation replaces it \
+                         (EV2.3, LB1.10)",
+                        header.contract,
+                        hex(&header.digest)
+                    ))
+                })
+            })
+            .transpose()?;
         if !matches!(key.input.level.as_str(), "labels" | "poses") || key.input.digest.is_empty() {
             return Err(missing(format!(
                 "the record's input {}:{} names no level-qualified digest (EV2.3)",
@@ -509,7 +542,7 @@ impl Replayer {
             .cost_units
             .get(&key.cost_units)
             .ok_or_else(|| missing(format!("cost units {} are not held (EV2.3)", key.cost_units)))?;
-        Ok((files, tariffs, draft))
+        Ok((files, tariffs, draft, relation))
     }
 
     /// `replay_run(record)` (EV2.3, EV2.4, EV2.9; see the module's description). A preflight blocker is the error; a
@@ -529,7 +562,7 @@ impl Replayer {
                 kind: Kind::NotRun,
             });
         }
-        let (files, tariffs, draft) = self.preflight(key)?;
+        let (files, tariffs, draft, relation) = self.preflight(key)?;
         let parsed: Vec<_> = files.iter().map(|b| parse(b)).collect();
         if let Some((m, _)) = key.sources.iter().zip(&parsed).find(|(_, f)| !f.diagnostics.is_empty()) {
             return Err(missing(format!("module {} ({}) does not parse under its edition (EV2.3)", m.name, m.digest)));
@@ -548,7 +581,7 @@ impl Replayer {
             cancel: None,
             sources: Some(&executed),
             menu: self.menu.as_deref(),
-            relation: None,
+            relation,
         };
         let mut host = Replaying::new(&record.events);
         let run = loaded

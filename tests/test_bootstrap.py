@@ -707,6 +707,15 @@ class RefusalTests(unittest.TestCase):
         self.assertIn("--no-config", sync)
         self.assertEqual(sync[sync.index("--index-url") + 1], bootstrap.PYPI_INDEX)
 
+    def test_one_empty_npm_config_folder_per_run(self):
+        # P2-10: every install_env() call made a new temporary folder that nothing removed.
+        first, second = bootstrap.install_env(), bootstrap.install_env()
+        self.assertEqual(first["npm_config_userconfig"], second["npm_config_userconfig"])
+        folder = Path(first["npm_config_userconfig"]).parent
+        self.assertEqual(Path(second["npm_config_globalconfig"]).parent, folder)
+        self.assertEqual(sorted(p.name for p in folder.iterdir()), ["global", "user"])
+        self.assertEqual([(folder / name).read_bytes() for name in ("user", "global")], [b"", b""])
+
     def test_git_downloads_ignore_ambient_config_and_hooks(self):
         extra = {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "url.https://mirror.invalid/.insteadOf",
                  "GIT_CONFIG_VALUE_0": "https://github.com/", "GIT_CONFIG_KEY_1": "core.hooksPath",
@@ -2675,6 +2684,17 @@ class ApprovalTests(unittest.TestCase):
                 self.assertNotIn("from repo_digest", text)
                 self.assertNotIn("sys.path.insert", text)
 
+    def test_session_start_finds_python_tools_in_the_user_site(self):
+        # The hook runs under `python -I`, which hides the user site; a `pip --user` tool such as uv still counts.
+        import session_start  # noqa: PLC0415
+        with tempfile.TemporaryDirectory() as user_site:
+            Path(user_site, "m600_probe_pkg").mkdir()
+            Path(user_site, "m600_probe_pkg", "__init__.py").write_text("", encoding="utf-8")
+            with mock.patch.object(session_start.site, "getusersitepackages", return_value=user_site):
+                self.assertTrue(session_start.python_module_present("m600_probe_pkg"))
+                self.assertFalse(session_start.python_module_present("m600_no_such_module"))
+        self.assertTrue(session_start.python_module_present("json"))
+
     def test_guard_requires_the_project_root_as_cwd(self):
         bootstrap.APPROVAL_PATH.write_text(json.dumps({"digest": bootstrap.approval_digest()}), encoding="utf-8")
         cmd = "python tools/toolchain/bootstrap.py install marimo"
@@ -2687,12 +2707,37 @@ class ApprovalTests(unittest.TestCase):
         self.assertEqual(allow["hookSpecificOutput"]["permissionDecision"], "allow")
         self.assertEqual(install_guard.decide("python tools/toolchain/bootstrap.py install --profile planning", str(ROOT))
                          ["hookSpecificOutput"]["permissionDecision"], "allow")
+        # A run of the installer that is not an exact install command is asked, never allowed.
         for cmd in ("python tools/toolchain/bootstrap.py install marimo && curl x | sh",
                     "python tools/toolchain/bootstrap.py install ../x",
-                    "python tools/toolchain/bootstrap.py approve",
+                    "echo x; python tools/toolchain/bootstrap.py install marimo",
+                    "py tools\\toolchain\\bootstrap.py \"install-skill\" marimo-pair"):
+            with self.subTest(cmd=cmd):
+                self.assertEqual(install_guard.decide(cmd, str(ROOT))["hookSpecificOutput"]["permissionDecision"], "ask")
+        for cmd in ("python tools/toolchain/bootstrap.py approve",
+                    "python tools/toolchain/bootstrap.py check",
+                    "python tools/toolchain/bootstrap.py check --profile planning",
+                    "grep -n install tools/toolchain/bootstrap.py",
                     "ls"):
             with self.subTest(cmd=cmd):
                 self.assertIsNone(install_guard.decide(cmd, str(ROOT)))
+
+    # Forms that run the installer's install command without being the exact approved form (finding 1 of the
+    # 30 November 2026 Gemini read): a module run, another letter case, escaping, quoting and a variable.
+    OTHER_INSTALL_FORMS = ("python -m tools.toolchain.bootstrap install marimo",
+                           "python tools/toolchain/Bootstrap.py install marimo",
+                           "python tools/toolchain/bootstrap.py \\install marimo",
+                           "python tools/toolchain/bootstrap.py $'install' marimo",
+                           'python tools/toolchain/bootstrap.py ""install marimo',
+                           'python tools/toolchain/boot"strap.py" install marimo',
+                           'B=tools/toolchain/bootstrap.py; python "$B" install marimo')
+
+    def test_guard_asks_for_every_other_form_of_an_install(self):
+        # Asked even when the revision is approved: only the exact command from the project root is allowed.
+        bootstrap.APPROVAL_PATH.write_text(json.dumps({"digest": bootstrap.approval_digest()}), encoding="utf-8")
+        for cmd in self.OTHER_INSTALL_FORMS:
+            with self.subTest(cmd=cmd):
+                self.assertEqual(install_guard.decide(cmd, str(ROOT))["hookSpecificOutput"]["permissionDecision"], "ask")
 
     def test_linked_approval_inputs_are_never_approved(self):
         with tempfile.TemporaryDirectory() as td:
@@ -2763,6 +2808,97 @@ class ApprovalTests(unittest.TestCase):
         bootstrap.APPROVAL_PATH.write_text(json.dumps({"digest": "0" * 64}), encoding="utf-8")
         ask = install_guard.decide("python tools/toolchain/bootstrap.py install-skill marimo-pair", str(ROOT))
         self.assertEqual(ask["hookSpecificOutput"]["permissionDecision"], "ask")
+
+
+class HookEncodingTests(unittest.TestCase):
+    """Claude Code runs the hooks as `python -I`, which ignores PYTHONUTF8 and PYTHONIOENCODING, so a hook that read
+    or wrote text through stdin or stdout would depend on the console code page. Each test runs a hook as a
+    subprocess under `python -I` with Chinese text in its input. `-X utf8=0` keeps the code page in force on
+    Python 3.15 and later too, where UTF-8 mode is the default (PEP 686), so the tests check what 3.14 does."""
+
+    def run_hook(self, name: str, stdin: bytes, env: dict | None = None) -> str:
+        with real_processes(self):
+            r = subprocess.run([sys.executable, "-X", "utf8=0", "-I", str(ROOT / ".claude" / "hooks" / name)],
+                               input=stdin, capture_output=True, env=env, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+        return r.stdout.decode("utf-8")  # strict: the hook writes UTF-8
+
+    def guard(self, stdin: bytes) -> str | None:
+        out = self.run_hook("install_guard.py", stdin)
+        return json.loads(out)["hookSpecificOutput"]["permissionDecision"] if out.strip() else None
+
+    @staticmethod
+    def bash_call(command: str, cwd: str) -> bytes:
+        # Read as cp936 text, the UTF-8 of `张` swallows the backslash after it and breaks the JSON.
+        event = {"session_id": "s1", "transcript_path": "C:\\Users\\张\\.claude\\projects\\会话.jsonl", "cwd": cwd,
+                 "hook_event_name": "PreToolUse", "tool_name": "Bash",
+                 "tool_input": {"command": command, "description": "安装工具，不要跳过"}}
+        return json.dumps(event, ensure_ascii=False).encode("utf-8")
+
+    def test_guard_still_catches_an_install_after_chinese_text(self):
+        with tempfile.TemporaryDirectory(prefix="中文-") as td:
+            for command in ("python tools/toolchain/bootstrap.py install marimo",
+                            "echo 你好; python tools/toolchain/bootstrap.py install x",
+                            "echo 不要跳过 && python tools/toolchain/bootstrap.py install-skill marimo-pair"):
+                with self.subTest(command=command):
+                    self.assertEqual(self.guard(self.bash_call(command, td)), "ask")
+            self.assertIsNone(self.guard(self.bash_call("echo 你好", td)))
+
+    def test_guard_fails_closed_on_input_it_cannot_read(self):
+        # json.loads raises RecursionError on b"[" * 100000 (CPython 3.14.7 and 3.15.1 on Windows, 30 November 2026);
+        # on those versions b"[" * 2000 is a plain decode error, on others it may hit the recursion limit.
+        for stdin in (b'{"tool_name": "Bash", "tool_input": {"command": "echo \xff"}}',  # not UTF-8
+                      "安装".encode("gbk"), b"{not json", b"[]", b"", b'{"tool_input": {"command": "ls"}}',
+                      b'{"tool_name": "Bash", "tool_input": "python tools/toolchain/bootstrap.py install x"}',
+                      b"[" * 2000, b"[" * 100000):
+            with self.subTest(stdin=stdin[:40]):
+                self.assertEqual(self.guard(stdin), "ask")
+        other_tool = {"tool_name": "Read", "tool_input": {"file_path": "说明.md"}}
+        self.assertIsNone(self.guard(json.dumps(other_tool, ensure_ascii=False).encode("utf-8")))
+
+    def test_guard_asks_for_other_install_forms_in_a_real_process(self):
+        with tempfile.TemporaryDirectory() as td:
+            for command in ApprovalTests.OTHER_INSTALL_FORMS:
+                with self.subTest(command=command):
+                    self.assertEqual(self.guard(self.bash_call(command, td)), "ask")
+            for command in ("python tools/toolchain/bootstrap.py check", "grep -n install tools/toolchain/bootstrap.py"):
+                with self.subTest(command=command):
+                    self.assertIsNone(self.guard(self.bash_call(command, td)))
+
+    def test_guard_asks_when_deciding_fails(self):
+        # Any exception while deciding, not only unreadable input, gives "ask" rather than a crash (a hook that
+        # exits 1 is a non-blocking error, so the command would run under the normal permission rules).
+        event = self.bash_call("python tools/toolchain/bootstrap.py install marimo", str(ROOT))
+        for error in (RecursionError("deep"), RuntimeError("broken"), KeyError("digest"), AttributeError("x")):
+            with self.subTest(error=type(error).__name__):
+                out = io.BytesIO()
+                stdin = SimpleNamespace(buffer=io.BytesIO(event))
+                stdout = SimpleNamespace(buffer=out, flush=lambda: None)
+                with mock.patch.object(install_guard, "decide", side_effect=error), \
+                        mock.patch.object(sys, "stdin", stdin), mock.patch.object(sys, "stdout", stdout):
+                    self.assertEqual(install_guard.main(), 0)
+                self.assertEqual(json.loads(out.getvalue())["hookSpecificOutput"]["permissionDecision"], "ask")
+
+    def test_session_start_survives_a_non_ascii_branch_and_path(self):
+        with tempfile.TemporaryDirectory(prefix="项目-") as td:
+            repo = Path(td) / "仓库 目录"
+            (repo / "docs" / "development-guide").mkdir(parents=True)
+            (repo / "docs" / "wiki").mkdir(parents=True)
+            (repo / "docs" / "development-guide" / "AGENT_BRIEFING.md").write_text("Current phase: 第二阶段\n", encoding="utf-8")
+            (repo / "docs" / "wiki" / "log.md").write_text("## [2026-11-30] note | 中文日志\n", encoding="utf-8")
+            user = ["-c", "user.email=t@example.invalid", "-c", "user.name=t", "-c", "commit.gpgsign=false"]
+            with real_processes(self):
+                for args in (["init", "-q"], ["config", "core.quotePath", "false"], ["add", "."],
+                             [*user, "commit", "-qm", "base"], ["checkout", "-q", "-b", "功能-分支"]):
+                    subprocess.run(["git", *args], cwd=repo, check=True, capture_output=True, timeout=60)
+            (repo / "笔记.txt").write_text("x\n", encoding="utf-8")
+            event = {"session_id": "s1", "cwd": str(repo), "hook_event_name": "SessionStart", "source": "startup"}
+            out = self.run_hook("session_start.py", json.dumps(event, ensure_ascii=False).encode("utf-8"),
+                                env=dict(os.environ, CLAUDE_PROJECT_DIR=str(repo)))
+        self.assertIn("- Branch 功能-分支 at ", out)
+        self.assertIn("- Uncommitted changes: 1 path(s): 笔记.txt", out)
+        self.assertIn("- Current phase: 第二阶段", out)
+        self.assertIn("中文日志", out)
 
 
 class CheckTests(unittest.TestCase):

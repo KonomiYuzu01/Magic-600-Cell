@@ -42,8 +42,10 @@ class CommandTableTests(unittest.TestCase):
         # LP5's research panel rows, the fifth delta (owner, 23 November 2026, item 3.1).
         cls.research = builder.load(HERE / "command-rows-research.json")
         cls.lp4 = builder.load(HERE / "command-rows-lp4.json")
+        # ADR-D02's word commit, the last delta (finding D02-01; ADR-D01.12, revision 6).
+        cls.d02 = builder.load(HERE / "command-rows-d02.json")
         cls.table = builder.build_table(
-            delta=[cls.delta, cls.language, cls.design, cls.commit, cls.research, cls.lp4])
+            delta=[cls.delta, cls.language, cls.design, cls.commit, cls.research, cls.lp4, cls.d02])
         cls.by_id = {r["id"]: r for r in cls.table["commands"]}
 
     def build(self, **overrides):
@@ -456,7 +458,7 @@ class CommandTableTests(unittest.TestCase):
 
     def test_each_delta_row_rejects_each_missing_or_optional_required_argument(self):
         required = builder.DELTA_REQUIRED_ARGUMENTS
-        deltas = (self.delta, self.language, self.design, self.commit, self.lp4)
+        deltas = (self.delta, self.language, self.design, self.commit, self.lp4, self.d02)
         self.assertEqual(set(required), {r["id"] for part in deltas for group in ("add", "amend") for r in part[group]})
         for position, part in enumerate(deltas):
             for group in ("add", "amend"):
@@ -512,9 +514,10 @@ class CommandTableTests(unittest.TestCase):
         # item 3) and its commit rows (item 4), which also make work.layout.set and work.layout.reset workspace rows,
         # plus LP5's 11 research panel rows of command-rows-research.json (owner, 23 November 2026, item 3.1): six
         # queries, three file rows and two workspace rows; then LP4's six document rows in command-rows-lp4.json
-        # (ADR-D01.84): two app, three file and one query row.
-        self.assertEqual(len(self.table["commands"]), 215)
-        self.assertEqual((counts["workspace"], counts["view"], counts["commit"]), (85, 47, 19))
+        # (ADR-D01.84): two app, three file and one query row; then ADR-D02's commit row, jumble.word.commit, in
+        # command-rows-d02.json.
+        self.assertEqual(len(self.table["commands"]), 216)
+        self.assertEqual((counts["workspace"], counts["view"], counts["commit"]), (85, 47, 20))
         self.assertEqual((counts["query"], counts["file"], counts["app"]), (45, 12, 7))
         for name in ("twist.apply", "jumble.twist.menu"):
             row = self.by_id[name]
@@ -591,11 +594,11 @@ class CommandTableTests(unittest.TestCase):
         self.assertFalse({"arrangement.apply", "view.back", "view.forward"} & self.by_id.keys())
         self.assertEqual({r["id"] for r in self.table["commands"] if r["id"].endswith((".undo", ".redo"))},
                          builder.UNDO_ROWS | builder.LAYOUT_UNDO_ROWS)
-        # The research delta, command-rows-research.json, comes after the commit delta (item 3.1), and LP4's
-        # command-rows-lp4.json comes last.
+        # The research delta, command-rows-research.json, comes after the commit delta (item 3.1), then LP4's
+        # command-rows-lp4.json and ADR-D02's command-rows-d02.json.
         self.assertEqual(builder.DELTA_FILES[2:],
                          ("command-rows-design.json", "command-rows-commit.json", "command-rows-research.json",
-                          "command-rows-lp4.json"))
+                          "command-rows-lp4.json", "command-rows-d02.json"))
         mutant = deepcopy(self.design)
         next(r for r in mutant["add"] if r["id"] == "explore.set")["kind"] = "commit"
         with self.assertRaisesRegex(builder.TableError, "commit requires commit lane"):
@@ -837,7 +840,8 @@ class CommandTableTests(unittest.TestCase):
     def test_lp4_document_rows_name_adr_d01_84_and_the_log_rows_follow_adr_d01_82(self):
         # LP4-14 (owner decisions of 23 November 2026): the six document rows are ordinary additions in the last delta,
         # command-rows-lp4.json, each with ADR-D01.84 as its source; the three log rows are amended under ADR-D01.82.
-        self.assertEqual(builder.DELTA_FILES[-1], "command-rows-lp4.json")
+        # Only ADR-D02's delta comes after it.
+        self.assertEqual(builder.DELTA_FILES[-2:], ("command-rows-lp4.json", "command-rows-d02.json"))
         expected = {
             "file.document.new": ("app", "none", False, {"kind": "log | script"}),
             "file.document.open": ("file", "none", False, {"file": "FileRef"}),
@@ -878,6 +882,24 @@ class CommandTableTests(unittest.TestCase):
         with self.assertRaisesRegex(builder.TableError, "incompatible amendment"):
             self.build(delta=[self.delta, self.language, self.design, self.commit, mutant],
                        draft_without_jumbling=False)
+
+    def test_d02_word_commit_row(self):
+        # ADR-D02 finding D02-01 and ADR-D01.12 (revision 6): the word the solver picked commits whole, as one journal
+        # transaction on the solver's action, with every recheck before any write. It is the last delta's only row.
+        self.assertEqual(builder.DELTA_FILES[-1], "command-rows-d02.json")
+        self.assertEqual(([r["id"] for r in self.d02["add"]], self.d02["amend"]), (["jumble.word.commit"], []))
+        row, menu = self.by_id["jumble.word.commit"], self.by_id["jumble.twist.menu"]
+        self.assertEqual((row["kind"], row["lane"], row["preview"], row["undo"], row["job"], row["repeat"]),
+                         ("commit", "commit", "none", "journal", False, False))
+        self.assertEqual((row["gates"], row["contexts"]), (menu["gates"], ["puzzle"]))
+        self.assertEqual(row["arguments"], {"letters": "List<(CapId,PinnedMenuLetter)>", "revision": "RevisionRef",
+                                            "post": "Digest<poses>", "orbits": "OrbitIds", "token": "UserActionToken"})
+        self.assertEqual((row["inventory"], row["disposition"], row["key_0_4"], row["slot_map"], row["decisions"]),
+                         ([], [], None, "preserve", []))
+        for words in ("D02-01", "ADR-D01 revision 6", "ADR-D01.12"):
+            self.assertIn(words, row["source"])
+        for words in ("one journal transaction", "jumble_word", "changes nothing", "never picks, ranks or completes"):
+            self.assertIn(words, row["note"])
 
     def test_markdown_describes_the_final_table_and_layer_path(self):
         text = (HERE / "command-table.md").read_text(encoding="utf-8")

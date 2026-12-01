@@ -60,6 +60,8 @@ DEFAULT_EFFORT = "max"
 # "Max". Every other model defaults to max. The resolved effort is always passed to Codex explicitly.
 MODEL_DEFAULT_EFFORTS = {"gpt-6.2-astra": "xhigh", "gpt-6.2-sol": "max"}
 GATES = ("day7-go-no-go", "migration-format-freeze", "architecture-freeze")
+# Owner, 30 November 2026: a gate ruling runs on either Astra, still at --effort ultra and the standard tier.
+GATE_MODELS = ("gpt-6-astra", "gpt-6.2-astra")
 # Every run sets the tier explicitly so an inherited user preference cannot change it.
 SPEEDS = {"standard": "default", "fast": "fast"}
 HEADER_RE = {
@@ -76,7 +78,7 @@ SUBSCRIPTION_OVERRIDES = ["-c", 'model_provider="openai"', "-c", 'forced_login_m
 # sandbox backend must then be named, or Codex falls back to a mode that rejects every command, even file reads.
 # The unelevated backend needs no administrator setup; it enforces filesystem boundaries but not a network firewall.
 USER_CONFIG_ISOLATION = ["--ignore-user-config"] + (["-c", 'windows.sandbox="unelevated"'] if os.name == "nt" else [])
-# The user config is not the only source of MCP servers. Codex 0.159 turns these features on by default: with a ChatGPT
+# The user config is not the only source of MCP servers. Codex 0.171 turns these features on by default: with a ChatGPT
 # sign-in, `plugins` loads the plugins installed on the account (listed by the ChatGPT backend and cached under
 # CODEX_HOME/plugins) and starts their MCP servers outside the sandbox; `apps` connects the hosted ChatGPT connector
 # MCP endpoint; `skill_mcp_dependency_install` adds the MCP servers that a mentioned skill declares. Disabling
@@ -624,8 +626,8 @@ def main(argv=None) -> int:
               "cost": {"status": "subscription", "usd": None}}
     called = False  # the ledger records model calls only, not requests refused before a call
     try:
-        if args.gate and args.model != "gpt-6-astra":
-            raise Refused("every --gate uses gpt-6-astra")
+        if args.gate and args.model not in GATE_MODELS:
+            raise Refused("every --gate uses Astra: " + " or ".join(GATE_MODELS))
         if args.gate and args.effort != "ultra":
             raise Refused("gate rulings use --effort ultra")
         if args.speed == "fast" and args.gate:

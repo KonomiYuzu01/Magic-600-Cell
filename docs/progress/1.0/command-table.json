@@ -8816,6 +8816,37 @@
    },
    "slot_map": "preserve",
    "decisions": []
+  },
+  {
+   "id": "jumble.word.commit",
+   "label": "Commit menu word",
+   "kind": "commit",
+   "inventory": [],
+   "gates": [
+    "model_match",
+    "protection"
+   ],
+   "lane": "commit",
+   "preview": "none",
+   "undo": "journal",
+   "contexts": [
+    "puzzle"
+   ],
+   "repeat": false,
+   "job": false,
+   "key_0_4": null,
+   "disposition": [],
+   "note": "The word the solver picked, such as a three-twist repair from jumble.repair.list, commits whole as one journal transaction, jumble_word, which one undo takes back (ADR-D01.12, revision 6). Before any write it rechecks that Jumble is on, that revision is the head revision, that each letter resolves at its cap as jumble.twist.menu resolves it, that orbits is the session's protected set and the word moves none of it under the policy in force, and that the final state's pose digest equals post; a failure changes nothing. It runs only on the solver's action and never picks, ranks or completes a word.",
+   "source": "ADR-D02 finding D02-01 (a whole-only repair committed as separate twists); ADR-D01 revision 6, ADR-D01.12",
+   "arguments": {
+    "letters": "List<(CapId,PinnedMenuLetter)>",
+    "revision": "RevisionRef",
+    "post": "Digest<poses>",
+    "orbits": "OrbitIds",
+    "token": "UserActionToken"
+   },
+   "slot_map": "preserve",
+   "decisions": []
   }
  ],
  "services": [

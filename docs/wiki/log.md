@@ -2,6 +2,42 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-11-30] decision | Routine code reads on Gemini 4 Neon
+After the first Carbon reads, the owner put routine critical-path reads on Gemini 4 Neon at High; Carbon keeps large content under the `deep-read` task ([decision](decisions/owner-decisions-2026-11-30-sprint.md)). The wrapper's worst case now counts the output that each later long-decode request resends.
+
+## [2026-11-30] decision | Gemini 4 Neon and Carbon at High
+The owner chose Gemini 4 Neon and Gemini 4 Carbon, both at thinking level High ([decision](decisions/owner-decisions-2026-11-30-sprint.md)). `tools/agents/gemini_call.py` routes each task to its pool and model and keeps one spend ledger for every worktree.
+
+## [2026-11-30] decision | R5 signed; D02-CU-07 and D02-CU-08 go to K2
+The owner signed [ADR-R01 revision R5](../architecture/1.0/renderer/ADR-R01-R5-jumble-rows.md) as drafted: no Jumble renderer row is admitted yet, and a row whose PresentMon reruns meet the gate is admitted on the integrator's record. The owner also carried D02-CU-07 and D02-CU-08 to K2 with the CR-17 refusal ([decision](decisions/owner-decisions-2026-11-30-sprint.md)).
+
+## [2026-11-30] decision | The release sprint
+The owner set the sprint to release 1.0 before 20 December 2026 and its rules ([decision](decisions/owner-decisions-2026-11-30-sprint.md)): the Codex minimum is lifted and Codex reviews only large content, once per item; Claude implements; Gemini assists within three budget pools; GCP runs heavy jobs on Spot instances; process chores are cut. The AGENTS.md and briefing pins are refreshed under FP.1.
+
+## [2026-11-28] decision | The chain's results count as passed; LP6 starts in parallel with the IR remainder
+The owner counted every result of the 28 November chain and the lattice replay as passed, recorded the rule that a test needing a fix and a rerun skips its dependents, and set LP6 to start in parallel with the IR line's remainder when ADR-D02 freezes ([decision](decisions/owner-decisions-2026-11-28.md)). The s1128 W3 summary entered `ACCEPTED_GATE_REFERENCES` in `tools/perf/c9/lx4.py`.
+
+## [2026-11-28] update | Owner-machine chain of 28 November 2026 and the lattice replay
+Recorded in [owner-sitting-2026-11-28-results](evidence/owner-sitting-2026-11-28-results.md): U4, U7 and U8 read met on the owner's RTX 4070 Laptop GPU, frames without a presented row fell from 13.3% to 0.07%, and CT-LB5-05's lattice replay passed in 28,802.7 s. The records are in `work/experiments/owner-sitting-20261128/`.
+
+## [2026-11-26] update | Codex CLI pinned to 0.171.0
+The server refused gpt-6.2-sol and gpt-6.2-astra to codex-cli 0.159.0 on a ChatGPT sign-in, so the pin moved to 0.171.0 at the owner's request. The [MCP isolation evidence](evidence/codex-mcp-isolation.md) records what was checked on 0.171.0 and that its harness rerun is still owed.
+
+## [2026-11-26] decision | Context and test tiers
+The owner set how agents use context and how tests are tiered ([decision](decisions/owner-decisions-2026-11-26-context-and-test-tiers.md)): the always-loaded rule files keep only the hard rules, the current state and a map, and the suspended Codex protocol, Claude's hooks and machine cleanup, and the briefing's dated history move unchanged into guides loaded on demand; a commit runs only its area's fast checks, a step its own end-to-end script once, a pull request CI's fast tier, and the full regression runs in CI's full tier and together in stage 3.
+
+## [2026-11-26] decision | The order of work to the 1.0 release
+The owner set the release target, before 2027 and preferably by 20 December 2026, and the order from ADR-D02 to the release, with K2 after ADR-D03 and LP6 ([decision](decisions/owner-decisions-2026-11-26-release-order.md)): the fine work of freeze rounds 3 and 4 moves into stage 2's K2 art line, stage 3 runs only the full-volume acceptance and bug fixes, and stage 4 makes the promotional film before packaging and release. The research line's G0 stays an open question ([decision](decisions/owner-decisions-2026-11-26-research-goal.md)).
+
+## [2026-11-26] decision | The research line's goal is a proof of coverage; Lean starts with LP6
+The owner set the jumbling research line's final goal as a proof that every configuration that can arise is covered, with no scramble test, said that ADR-D02's 12c is a product target unrelated to the research line, and placed a narrow Lean line for the product's correctness proofs with LP6 ([decision](decisions/owner-decisions-2026-11-26-research-goal.md)). The research stays stopped.
+
+## [2026-11-26] decision | The log flow joins stage 2's acceptance; LP6 waits for ADR-D03 and K2
+The owner added the log and document flow as the sixth flow of stage 2's usable acceptance and set LP6's start for when the ADR-D03 and K2 lines start ([decision](decisions/owner-decisions-2026-11-26-log-flow.md)). The backend parts the flow still needs are indexed with K2's greybox stage.
+
+## [2026-11-26] decision | LQ2's joint setting: BS2 and policy table version 1
+The owner took every recommended option at LQ2's joint setting ([decision](decisions/owner-decisions-2026-11-26-lq2.md)): BS2, the flow rule on with `own` and `forked_built_in` admitted, and the eight open questions of BND.74 answered. Overlay OV-5 in [the overlay register](../progress/1.0/language-overlays.md) records policy table version 1; LP6 implements it, and LP6's start conditions are met.
+
 ## [2026-11-26] decision | LP4 human tests: M24 counts, no rerun, the line ends
 The owner let the mathematician's post-run ruling M24 count, set no rerun after the fixes, and closed the human-test line with its results pull request ([decision](decisions/owner-decisions-2026-11-26-human-tests.md)). `jumble_checker` and `representations` take the record fixes M25 and M30.
 

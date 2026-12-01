@@ -155,9 +155,9 @@ fn the_stored_table_reads() {
     let table = Table::h08();
     // 193 at PR 415, plus ADR-D01's layout.undo, layout.redo, session.undo.partial, operation.preview.commit and
     // session.rollback (owner, 22 November 2026, item 4), plus LP5's 11 research panel rows of
-    // command-rows-research.json (owner, 23 November 2026, item 3.1), and 215 with `command-rows-lp4.json`'s six
-    // document rows (ADR-D01.84).
-    assert_eq!(table.rows().count(), 215);
+    // command-rows-research.json (owner, 23 November 2026, item 3.1), 215 with `command-rows-lp4.json`'s six
+    // document rows (ADR-D01.84), and 216 with `command-rows-d02.json`'s `jumble.word.commit` (ADR-D01.12, revision 6).
+    assert_eq!(table.rows().count(), 216);
     let execute = table.row("operation.execute").unwrap();
     assert_eq!((execute.kind, execute.lane, execute.preview), (Kind::Commit, Lane::Commit, PreviewRule::Required));
     assert!(execute.has_gate("fresh_preview") && execute.has_gate("protection") && execute.takes_token());
@@ -165,7 +165,7 @@ fn the_stored_table_reads() {
     assert_eq!((preview.kind, preview.lane, preview.job), (Kind::Query, Lane::Exclusive, true));
     assert_eq!(table.row("session.undo").unwrap().action_guard.as_deref(), Some("action_hint"));
     assert!(table.services().iter().any(|s| s == "kernel.undo_hint"));
-    assert_eq!(table.rows().filter(|row| row.kind == Kind::Commit).count(), 19);
+    assert_eq!(table.rows().filter(|row| row.kind == Kind::Commit).count(), 20);
 }
 
 /// CT-ONE-01 (part: the command layer's H-08 rows, with the overlay rows that
@@ -196,15 +196,23 @@ fn no_row_takes_a_state_or_a_digest_to_adopt() {
         "CapId",
         "CheckedFileRef",
         "CheckpointRef",
+        // `jumble.word.commit`'s `post` (`command-rows-d02.json`, ADR-D01.12, revision 6): the final pose digest the
+        // word's preview showed. The layer derives the word itself and only compares its digest with this one, so the
+        // row adopts no state or digest it is given; a mismatch refuses.
+        "Digest<poses>",
         // An open document's id (`command-rows-lp4.json`, ADR-D01.84).
         "DocumentRef",
         "ExactRotationRef",
         "FixtureRef",
         "JobId",
         "JournalHeadRef",
+        // `jumble.word.commit`'s letters, each `jumble.twist.menu`'s cap and pinned-menu letter, in order.
+        "List<(CapId,PinnedMenuLetter)>",
         "Nat",
         // session.rollback's step i of k and its gesture, which only the layer fills (ADR-D01.15).
         "Nat?",
+        // `jumble.word.commit`'s `orbits`: the protected set its preview was judged under, compared with the session's.
+        "OrbitIds",
         "PinnedMenuLetter",
         "PracticeSessionRef",
         "PreviewId",
@@ -254,8 +262,9 @@ fn no_row_takes_a_state_or_a_digest_to_adopt() {
     // session.undo.partial, which takes an entry, a move and a token, and operation.preview.commit, which takes a
     // record draft and a token, and session.rollback, which takes the shared undo rows' arguments and the gesture and
     // step the layer fills. 26 with `command-rows-lp4.json`'s two app rows, `file.document.new` and
-    // `file.document.close` (ADR-D01.84).
-    assert_eq!(changing, 26);
+    // `file.document.close` (ADR-D01.84), and 27 with `command-rows-d02.json`'s `jumble.word.commit`, which takes
+    // letters, a revision, the expected final pose digest, the protected orbits and a token.
+    assert_eq!(changing, 27);
 }
 
 /// CT-KN5-07 (whole): registering an overlay row of kind `commit` or `app` is refused, as is an overlay row that takes
@@ -827,8 +836,9 @@ fn the_runtime_reaches_at_most_a_preview() {
     let rows: Vec<String> =
         f.layer.table().rows().filter(|r| matches!(r.kind, Kind::Commit | Kind::App)).map(|r| r.id.clone()).collect();
     // 22 before ADR-D01's operation.preview.commit and session.rollback (owner, 22 November 2026, item 4); 26 with
-    // `command-rows-lp4.json`'s app rows `file.document.new` and `file.document.close` (ADR-D01.84).
-    assert_eq!(rows.len(), 26);
+    // `command-rows-lp4.json`'s app rows `file.document.new` and `file.document.close` (ADR-D01.84); 27 with
+    // `command-rows-d02.json`'s `jumble.word.commit`.
+    assert_eq!(rows.len(), 27);
     for row in rows {
         let receipt = f.layer.invoke(&runtime, call(&format!("rt/{row}"), &row, json::object([])));
         assert_eq!(code_of(&receipt), code::COMMIT_ROW_REFUSED, "{row}");
