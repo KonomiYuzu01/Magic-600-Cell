@@ -55,14 +55,18 @@ class SelectChecksTests(unittest.TestCase):
         def heavy(changed):
             return {c[0] for c in self.mode(changed)[2] if c[0] in rh.HEAVY_AREAS}
         ffi, core, looklab = "tests/test_render_ffi.py", "renderer/core/check_core.py", "tools/looklab/check.py"
-        rust = {"tests/test_language_rust.py", ffi}
+        path_b = "tests/test_path_b_import.py"
+        rust = {"tests/test_language_rust.py", ffi, path_b}
         rust |= {p for p in rh.HEAVY_AREAS if "rust_" in p or "command_route" in p}
         j1 = set(rh.HEAVY_AREAS) - {"tests/test_language_rust.py", "tests/test_language_rust_checkers.py", ffi, core,
-                                    looklab}
+                                    looklab, path_b}
         self.assertEqual(heavy(["rust/c600-kernel/src/lib.rs"]), rust)
         self.assertEqual(heavy(["research/jumbling/differential/x.py"]), j1)
-        self.assertEqual(heavy(["docs/wiki/log.md", "core.py"]), j1)
-        self.assertEqual(heavy(["assets/census.json"]), j1 | {ffi, core, looklab})
+        self.assertEqual(heavy(["docs/wiki/log.md", "core.py"]), j1 | {path_b})
+        self.assertEqual(heavy(["assets/census.json"]), j1 | {ffi, core, looklab, path_b})
+        # The path B driver also follows the 0.4 engine's session modules and the frozen reader.
+        self.assertEqual(heavy(["session.py"]), {path_b})
+        self.assertEqual(heavy(["docs/architecture/1.0/language/format-packet/check_vectors.py"]), {path_b})
         self.assertEqual(heavy(["research/jumbling/fixtures/wj-S4.json"]), j1 | {ffi, core})
         self.assertEqual(heavy(["tests/test_jumbling_x1_witness.py"]), {"tests/test_jumbling_x1_witness.py"})
         self.assertEqual(heavy(["docs/progress/1.0/jumbling-midstage.md"]), {"tests/test_jumbling_word_check.py"})
@@ -297,7 +301,8 @@ class FastTierTests(unittest.TestCase):
         self.assertIs(checks, rh.LIGHT_CHECKS)
 
     def test_a_python_change_runs_the_checks_outside_the_heavy_areas_within_the_budget(self):
-        mode, _, checks, deferred = self.plan(["session.py"])
+        # server.py is outside every heavy area (session.py is in the path B driver's).
+        mode, _, checks, deferred = self.plan(["server.py"])
         self.assertEqual(mode, "pr")
         light = [c for c in rh.CHECKS if c[0] not in rh.HEAVY_AREAS]
         self.assertEqual(deferred, [c for c in light if rh.SECONDS.get(c[0], 0) > rh.FAST_BUDGET_SECONDS])

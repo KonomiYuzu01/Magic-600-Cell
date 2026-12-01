@@ -164,6 +164,9 @@ CHECKS += LANGUAGE_DOCS_CHECKS + [
     ["tests/test_language_scans.py"],
     # LP5's archive import (R0): the Git-blob corpus granted to the c600-archive importer (PS3.10 to PS3.17).
     ["tests/test_lp5_archive.py"],
+    # LP6's path B importer end to end (I7): sessions that the 0.4 engine writes, imported by a debug build of
+    # c600-import and read back with the frozen reader (F1 to F16, CT-PS3-01 to CT-PS3-06, PS3.9).
+    ["tests/test_path_b_import.py"],
     # LP5's fourth acceptance item: every research input of LP5's acceptance tests is archived and unchanged.
     ["tests/test_lp5_acceptance_inputs.py"],
     ["tests/test_source_checkout.py"],
@@ -246,6 +249,10 @@ HEAVY_AREAS: dict[str, tuple[str, ...]] = {
     "tests/test_jumbling_word_check.py": _J1 + ("docs/progress/1.0/jumbling-midstage.md",),
     "tests/test_language_rust.py": _RUST,
     "tests/test_language_rust_checkers.py": _RUST,
+    # LP6's path B driver: the importer in the Rust workspace, the 0.4 engine and model that write its sessions, and
+    # the frozen reader that reads the packages back.
+    "tests/test_path_b_import.py": _RUST + ("assets/", "core.py", "session.py", "session_lock.py", "log_io.py",
+                                            "docs/architecture/1.0/language/format-packet/"),
     **{f"tests/test_jumbling_{name}.py": _RUST + _J1 for name in (
         "rust_candidate", "command_route", "rust_attacks", "rust_m8_observations", "rust_m8_levels",
         "rust_nu", "rust_corrections")},
@@ -374,6 +381,8 @@ SECONDS = {
     "tests/test_jumbling_rust_nu.py": 80,  # an estimate: about 40 s locally with a warm release build
     "tests/test_jumbling_rust_corrections.py": 300,  # an estimate: about 165 s locally with a warm release build
     "tests/test_lp5_archive.py": 150,  # an estimate: about 90 s locally with a warm release build
+    # An estimate: three times its 44 s on the owner's machine with a cold debug build on 1 December 2026.
+    "tests/test_path_b_import.py": 135,
     "tests/test_render_ffi.py": 172,  # median
     # Estimates until a CI run measures them: three times their time on the owner's machine on 30 November 2026, the
     # ratio test_render_ffi.py showed that day (58 s there, a median of 172 s on the runner). The core's self-test took
