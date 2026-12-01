@@ -7,7 +7,7 @@
     "exact_completion"
   ],
   "level": "L4",
-  "review": "Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean; no finding. The leaf specifications and test paths are engineering bindings and were not part of the review. On 1 December 2026 the hand-written parts were re-bound to the P2-10(b) rewrite and await the mathematician's re-review (EV5.1).",
+  "review": "Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean; no finding. The leaf specifications and test paths are engineering bindings and were not part of the review. On 1 December 2026 the hand-written parts were re-bound to the P2-10(b) rewrite and await the mathematician's re-review (EV5.1). Re-reviewed by the mathematician on 1 December 2026 (EV5.1) at 65063828: `homes_in_order` computes the same predicate as the former `flatten` comparison, order and the empty list included; the reason, its terms, the prerequisites and the positions leaf specification were corrected, and the step map, givens, steps, failure example and what an answer does not mean stand.",
   "binding": {
     "source_sha256": "7b7f95bab0c5782f4469a9c6a0f5a864736bef6e79d1a7b9ed648312a174c7ea",
     "closure_sha256": "59b31f5953afaf0bd6165f07cfd0e7f074e2883f60c8ec5a91abb735493a07f8",
@@ -116,11 +116,13 @@
     },
     "reason": {
       "statement": "in the solved state every slot holds its own label",
-      "idea": "After each successful row check, the supplied slots used so far equal the home-slot lists of the pieces checked, joined in order, and each checked piece is in its home slots. The row checks must use the whole supplied list. Completion requires those checks, at least one piece, and each supplied slot holding its own label at the head, as in the solved puzzle.",
+      "idea": "Taking the named pieces in order, a piece passes exactly when each of its stickers sits in its own home slot and its home slots are, in order, the next unused slots of the supplied list. All pieces pass and use the whole list exactly when the list is their home slots joined in the order named. The answer is true exactly when, in addition, at least one piece is named and each supplied slot holds its own label at the revision read. In the solved state every slot holds its own label, so there every nonempty list of pieces given with its home slots answers true.",
       "terms": [
         "piece",
         "home",
-        "label"
+        "label",
+        "sticker-slot",
+        "revision"
       ]
     },
     "failure": [
@@ -169,14 +171,16 @@
       "terms": [
         "piece",
         "home",
-        "label"
+        "label",
+        "sticker-slot",
+        "revision"
       ],
       "records": []
     },
     "leaf_specs": [
       {
         "leaf": "kernel:read_snapshot(positions)",
-        "spec": "Each named piece's orbit, home slots, current slots and position, read at the head.",
+        "spec": "One row per named piece, in the order named and with repeats: its orbit, its home slots, the slots that hold its stickers listed in the order of its home slots, and its position, read at the head.",
         "test": "rust/c600-tools/tests/positions_row.rs::a_library_entry_reads_identities_slots_and_orientations"
       },
       {
