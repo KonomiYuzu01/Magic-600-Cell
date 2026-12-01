@@ -7,12 +7,12 @@
     "exact_completion"
   ],
   "level": "L4",
-  "review": "Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean; no finding. The leaf specifications and test paths are engineering bindings and were not part of the review.",
+  "review": "Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean; no finding. The leaf specifications and test paths are engineering bindings and were not part of the review. On 1 December 2026 the hand-written parts were re-bound to the P2-10(b) rewrite and await the mathematician's re-review (EV5.1).",
   "binding": {
-    "source_sha256": "5cb30cd6d27207f32019df503311af3d24440bf909e6f5f6002190f2f808e8de",
-    "closure_sha256": "3ca8d110883490fbf48423b2c1d4857e8f962bb72adb6c90023e6ca85b4052d3",
+    "source_sha256": "7b7f95bab0c5782f4469a9c6a0f5a864736bef6e79d1a7b9ed648312a174c7ea",
+    "closure_sha256": "59b31f5953afaf0bd6165f07cfd0e7f074e2883f60c8ec5a91abb735493a07f8",
     "model_identity": "{\"contract_rev\":null,\"menu_id\":null,\"menu_order\":null,\"model_id\":\"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9\",\"puzzle\":\"full\"}",
-    "decomposition_sha256": "e84b312d958ffd49dacd162103ff5a91ef39d8d2ea48037b034e5dadce44f82d",
+    "decomposition_sha256": "7be88b082341c87848a1b88a7944105c210801f5c76dccd647cec4fdfa074cf0",
     "statements": [
       "in the solved state every slot holds its own label"
     ]
@@ -73,7 +73,7 @@
       {
         "claim": "complete",
         "value": true,
-        "from_step": 2
+        "from_step": 3
       }
     ],
     "fixture": "rust/c600-docs/tests/ct_lb6_01.rs::fixture_completion"
@@ -87,6 +87,11 @@
           "step": "step 1"
         },
         {
+          "node": "completion.homes_in_order",
+          "statement": "in the solved state every slot holds its own label",
+          "step": "step 1"
+        },
+        {
           "node": "kernel:read_snapshot(labels)",
           "statement": "in the solved state every slot holds its own label",
           "step": "step 2"
@@ -94,26 +99,24 @@
         {
           "node": "completion.exact_completion",
           "statement": "in the solved state every slot holds its own label",
-          "step": "step 2"
+          "step": "step 3"
         }
       ],
       "unmapped_nodes": [
         "base:And",
-        "base:Concat",
         "base:ExactAdd",
         "base:ExactEq",
         "base:ExactLess",
         "base:Index",
         "base:Length",
-        "base:Push",
-        "base:Repeat",
-        "completion.flatten"
+        "base:Not",
+        "base:Repeat"
       ],
       "unmapped_steps": []
     },
     "reason": {
       "statement": "in the solved state every slot holds its own label",
-      "idea": "A piece is done when each of its stickers sits in its own home slot; in the solved puzzle that holds for every piece.",
+      "idea": "After each successful row check, the supplied slots used so far equal the home-slot lists of the pieces checked, joined in order, and each checked piece is in its home slots. The row checks must use the whole supplied list. Completion requires those checks, at least one piece, and each supplied slot holding its own label at the head, as in the solved puzzle.",
       "terms": [
         "piece",
         "home",
@@ -136,6 +139,13 @@
         "leaf": "kernel:read_snapshot(positions)"
       },
       {
+        "name": "piece 0's current slots",
+        "value": [
+          0
+        ],
+        "leaf": "kernel:read_snapshot(positions)"
+      },
+      {
         "name": "the label at slot 0",
         "value": 0,
         "leaf": "kernel:read_snapshot(labels)"
@@ -143,11 +153,15 @@
     ],
     "steps": [
       {
-        "check": "At solved, piece 0's one sticker sits in its home slot 0.",
+        "check": "Piece 0's one home slot fits the supplied list [0]. Its current slots [0] equal its home slots [0], and its home slot 0 matches the next supplied slot 0. This uses all the supplied slots.",
         "result": true
       },
       {
-        "check": "Slot 0 holds label 0, piece 0's own, so piece 0 is complete: true.",
+        "check": "At the head, slot 0 holds label 0, so the labels [0] equal the supplied slot list [0].",
+        "result": true
+      },
+      {
+        "check": "The piece list [0] is nonempty and both checks pass, so piece 0 is complete.",
         "result": true
       }
     ],
