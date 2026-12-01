@@ -394,9 +394,10 @@ that line; none is decided here.
 
 - **B-1, the first macro (LV7, LV8).** A novice has no macro yet. The shipped seeds are a static table whose standing
   for a tool is an open edge (07-boundary BND.66 [O]), and the language path's S4 fixture reads a seed's formula.
-  Proposed reading: the seed table stays reference the learner opens, like the technical report; no card, fixture
-  or check places a seed into a draft or the Library; a seed the learner types or records themselves counts as their
-  own macro for LV7's check and reward occasion 1. This is the owner's question (section 10).
+  The owner's reading for this sequence (1 December 2026, "Yes, it counts"): the seed table stays reference the
+  learner opens, like the technical report; no card, fixture or check places a seed into a draft or the Library; a
+  seed the learner types or records themselves counts as their own macro for LV7's check and reward occasion 1.
+  BND.66 itself stays open for the joint setting; this reading covers only the learning sequence.
 - **B-2, recommendations.** The command table keeps a `view.recommendations` row ("ranking only"). No level uses it,
   and no card names the next Target, the next orbit or a macro: ADR-D01.78 cut candidate lists with reasons and
   likely-use scoring, and ADR-D01.67 keeps the list of unfinished positions neutral.
@@ -440,8 +441,8 @@ plant a UX defect. ADR-D03's A1 decides the profiles; this table is a proposal.
 
 ## 10. What this record does not decide
 
-- The boundary reading of B-1. Recommended: a seed the learner types or records counts as their own macro, and no
-  level ever places one.
+- BND.66 for a solver's own tool (the joint setting). B-1's reading for the learning sequence is the owner's
+  (section 7).
 - The new slot names of section 6 (owner, at K2's card).
 - The profiles of section 8 (ADR-D03's A1).
 - The keys themselves: the default keymap is drafted from Hyperspeedcube's notes (ADR-D01.21); this document names
