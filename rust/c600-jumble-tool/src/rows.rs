@@ -120,7 +120,7 @@ use std::sync::Arc;
 use c600_check::TYPE_MISMATCH;
 use c600_command::{code, CommandLayer, Store};
 use c600_ir::{EndTestOutcome, QTy, Ty};
-use c600_jumble::codes::{IDENTITY_MISMATCH, MENU_BINDING_MISMATCH, MENU_WORD_NEEDS_JUMBLE_ON, NAMED_OBJECT_INVALID};
+use c600_jumble::codes::{IDENTITY_MISMATCH, MENU_BINDING_MISMATCH, NAMED_OBJECT_INVALID};
 use c600_jumble::corrections;
 use c600_jumble::levels::{self, Base, Derivation, Level, Partial, Verdict, Witness};
 use c600_jumble::model::{NP, POLES};
@@ -241,14 +241,9 @@ pub struct Rows<'a> {
 impl<'a> Rows<'a> {
     /// The rows at `layer`'s head with Jumble on, under the engine `ctx` the layer's menu is pinned with. With Jumble
     /// off every read refuses with `KN5:input.menu_word_needs_jumble_on`; under another engine than the head's
-    /// identity, with `KN1:input.identity_mismatch`.
+    /// identity, with `KN1:input.identity_mismatch`. Derivations use the layer's protection (T2 draft, Astra IR-04).
     pub fn at_head<S: Store>(ctx: &'a Context, layer: &'a CommandLayer<S>) -> Rows<'a> {
-        let at = match layer.jumbled() {
-            None => At::Refused(MENU_WORD_NEEDS_JUMBLE_ON),
-            Some(head) if ctx.identity(head.state().menu()) != *head.identity() => At::Refused(IDENTITY_MISMATCH),
-            Some(head) => At::Base(Base::Derived(head)),
-        };
-        Rows::new(ctx, at)
+        Rows::layer_head(ctx, layer.jumbled(), layer.revision(), layer.policy(), layer.tower_protected_pieces())
     }
 
     /// The rows on a witnessed base: a snapshot or a derived value.

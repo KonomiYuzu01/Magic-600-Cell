@@ -22,8 +22,8 @@
 //! - `import(t, r)`: not granted (`LG3:capability.not_granted`): a raw pose table is the jumbling puzzle's (KN2.14).
 //! - `resolve(r)` (T3 draft): not granted (`LG3:capability.not_granted`): a rotation request binds a jumbling menu
 //!   (KN3.7), which 600-cell-Full has not; the jumbling host (`c600-jumble-tool`) resolves it.
-//! - `reachability(s)`: `witnessed`, since every 600-cell-Full word is legal and the root is a revision the journal
-//!   reached: the evidence names the revision, or the base's digest and the word's digest.
+//! - `reachability(s)`: `witnessed` when a legal Full word from solved is verified, otherwise `open`. The evidence
+//!   names the revision, or the base's digest and the word's digest. A derivation keeps its base's claim.
 //! - `check(sticker_test, s)`: `yes(Holds)` when every slot has its home label, whose subject is `Digest<labels>`;
 //!   otherwise `no` with the count of slots that differ.
 //!
@@ -121,7 +121,7 @@ pub(super) fn perform<S: Store>(
                 head: revision.head.clone(),
                 digest: revision.digest.clone(),
             };
-            let root = Arc::new(Stored::Full(bridge.layer.snapshot().clone()));
+            let root = Arc::new(full_head(bridge));
             let values = bridge.layer.values_mut();
             values.insert_root(key.clone(), root);
             let id = values.handle(Named::Root(key))?;
@@ -139,14 +139,15 @@ pub(super) fn perform<S: Store>(
         (KernelOp::Digest, [v]) => {
             let Named::Level { of, level, .. } = named(bridge, v)? else { return Err(code::ARGUMENT_FORM) };
             let level = Level::of_name(level.name()).ok_or(code::ARGUMENT_FORM)?;
-            let state = full(&resolve(bridge, &of)?)?;
-            let hex = level_digest(bridge, &state, level)?;
+            let stored = resolve(bridge, &of)?;
+            let (state, _) = full(&stored)?;
+            let hex = level_digest(bridge, state, level)?;
             Value::digest(Puzzle::Full, level, &hex).ok_or(code::STATE_HASH_MISMATCH)
         }
         (KernelOp::Compare(level), [a, b]) => {
             let (a, b) = (named(bridge, a)?, named(bridge, b)?);
-            let (a, b) = (full(&resolve(bridge, &a)?)?, full(&resolve(bridge, &b)?)?);
-            let (da, db) = (level_digest(bridge, &a, level)?, level_digest(bridge, &b, level)?);
+            let (a, b) = (resolve(bridge, &a)?, resolve(bridge, &b)?);
+            let (da, db) = (level_digest(bridge, full(&a)?.0, level)?, level_digest(bridge, full(&b)?.0, level)?);
             let evidence = json::object([
                 ("level", Json::String(level.name().into())),
                 ("a", Json::String(da.clone())),
@@ -159,7 +160,10 @@ pub(super) fn perform<S: Store>(
         }
         (KernelOp::Derive, [s, Value::Word(word)]) => derive(bridge, s, word),
         (KernelOp::Reachability, [s]) => {
-            let evidence = match named(bridge, s)? {
+            let target = named(bridge, s)?;
+            let stored = resolve(bridge, &target)?;
+            let (_, witnessed) = full(&stored)?;
+            let evidence = match target {
                 Named::Root(BaseKey::Revision { session, head, digest }) => json::object([
                     ("from", Json::String("revision".into())),
                     ("session", Json::String(session)),
@@ -167,15 +171,17 @@ pub(super) fn perform<S: Store>(
                     ("digest", Json::String(digest)),
                 ]),
                 Named::Value(key) => {
-                    let Some(Recipe::Derive { letters: Letters::Full(letters), .. }) =
+                    let Some(Recipe::Derive { base, letters: Letters::Full(letters), .. }) =
                         bridge.layer.values().recipe(&key).cloned()
                     else {
                         return Err(code::ARGUMENT_FORM);
                     };
-                    let base = match &key {
-                        ValueKey::Derived { base: BaseKey::Revision { digest, .. }, .. }
-                        | ValueKey::Derived { base: BaseKey::Digest(digest), .. } => digest.clone(),
-                        ValueKey::Imported { .. } => return Err(code::ARGUMENT_FORM),
+                    let base = match base {
+                        Source::Root(BaseKey::Revision { digest, .. }) => digest,
+                        Source::Value { key, .. } => {
+                            bridge.layer.values().digest(&key).ok_or(code::ARGUMENT_FORM)?.to_owned()
+                        }
+                        _ => return Err(code::ARGUMENT_FORM),
                     };
                     json::object([
                         ("base", Json::String(base)),
@@ -186,10 +192,13 @@ pub(super) fn perform<S: Store>(
                 _ => return Err(code::ARGUMENT_FORM),
             };
             let evidence = evidence_handle(bridge, evidence)?;
-            Ok(Value::sum(SumTy::Reachability(Puzzle::Full), "witnessed", vec![evidence]))
+            let claim = if witnessed { "witnessed" } else { "open" };
+            Ok(Value::sum(SumTy::Reachability(Puzzle::Full), claim, vec![evidence]))
         }
         (KernelOp::Check(Goal::StickerTest), [s]) => {
-            let state = full(&resolve(bridge, &named(bridge, s)?)?)?;
+            let target = named(bridge, s)?;
+            let stored = resolve(bridge, &target)?;
+            let (state, _) = full(&stored)?;
             let displaced = state.labels().iter().enumerate().filter(|(slot, &label)| *slot as i64 != label as i64);
             let displaced = displaced.count();
             let ty = SumTy::Verdict(Puzzle::Full, Level::Labels, Some(Goal::StickerTest));
@@ -215,10 +224,15 @@ fn named<S: Store>(bridge: &Bridge<'_, S>, arg: &Value) -> Result<Named, &'stati
     }
 }
 
-/// A 600-cell-Full state the store holds.
-fn full(stored: &Arc<Stored>) -> Result<Snapshot, &'static str> {
-    match &**stored {
-        Stored::Full(state) => Ok(state.clone()),
+/// The Full head and the claim its recorded lineage verifies (draft, Astra IR-05).
+fn full_head<S: Store>(bridge: &Bridge<'_, S>) -> Stored {
+    Stored::Full { state: bridge.layer.snapshot().clone(), witnessed: bridge.layer.full_head_witnessed() }
+}
+
+/// A 600-cell-Full state the store holds, and its reachability premise.
+fn full(stored: &Stored) -> Result<(&Snapshot, bool), &'static str> {
+    match stored {
+        Stored::Full { state, witnessed } => Ok((state, *witnessed)),
         _ => Err(code::ARGUMENT_FORM),
     }
 }
@@ -278,7 +292,7 @@ fn base<S: Store>(bridge: &mut Bridge<'_, S>, source: &Source) -> Result<Arc<Sto
             if !current || bridge.layer.jumbled().is_some() {
                 return Err(VALUE_UNAVAILABLE);
             }
-            let root = Arc::new(Stored::Full(bridge.layer.snapshot().clone()));
+            let root = Arc::new(full_head(bridge));
             Ok(bridge.layer.values_mut().insert_root(key.clone(), root))
         }
         Source::Value { key, recipe } => stored(bridge, key, recipe),
@@ -303,11 +317,12 @@ pub fn recompute<S: Store>(bridge: &mut Bridge<'_, S>, recipe: &Recipe) -> Resul
     let Recipe::Derive { base: source, letters: Letters::Full(letters), policy, protect } = recipe else {
         return Err(code::ARGUMENT_FORM);
     };
-    let start = full(&base(bridge, source)?)?;
-    match derived(bridge, &start, letters, *policy, protect)? {
+    let stored = base(bridge, source)?;
+    let (start, witnessed) = full(&stored)?;
+    match derived(bridge, start, letters, *policy, protect)? {
         Ok(state) => {
             let digest = state.digest().to_owned();
-            Ok((Arc::new(Stored::Full(state)), digest))
+            Ok((Arc::new(Stored::Full { state, witnessed }), digest))
         }
         Err(_) => Err(code::STATE_HASH_MISMATCH),
     }
@@ -348,9 +363,8 @@ fn derive<S: Store>(bridge: &mut Bridge<'_, S>, s: &Value, word: &Arc<[i32]>) ->
         Named::Root(key) => (Source::Root(key.clone()), key.clone()),
         Named::Value(key) => {
             resolve(bridge, &of)?;
-            let digest = bridge.layer.values().digest(key).ok_or(code::ARGUMENT_FORM)?.to_owned();
             let recipe = Arc::new(bridge.layer.values().recipe(key).ok_or(code::ARGUMENT_FORM)?.clone());
-            (Source::Value { key: key.clone(), recipe }, BaseKey::Digest(digest))
+            (Source::Value { key: key.clone(), recipe }, BaseKey::Value(key.identity_digest()))
         }
         _ => return Err(code::ARGUMENT_FORM),
     };
@@ -366,12 +380,14 @@ fn derive<S: Store>(bridge: &mut Bridge<'_, S>, s: &Value, word: &Arc<[i32]>) ->
         Lookup::Miss => None,
     };
     if held.is_none() {
-        let start = full(&base(bridge, &source)?)?;
+        let stored = base(bridge, &source)?;
+        let (start, witnessed) = full(&stored)?;
         let Recipe::Derive { letters: Letters::Full(letters), policy, protect, .. } = &recipe else { unreachable!() };
-        match derived(bridge, &start, letters, *policy, protect)? {
+        match derived(bridge, start, letters, *policy, protect)? {
             Ok(state) => {
                 let digest = state.digest().to_owned();
-                bridge.layer.values_mut().insert(key.clone(), recipe, Arc::new(Stored::Full(state)), digest)?;
+                let value = Arc::new(Stored::Full { state, witnessed });
+                bridge.layer.values_mut().insert(key.clone(), recipe, value, digest)?;
             }
             Err((prefix, code)) => {
                 let refused = Value::record(vec![

@@ -8,9 +8,10 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
 
 use c600_command::values::{BaseKey, Recipe, Source, ValueKey};
-use c600_command::{code, CommandLayer, Secret, Table};
+use c600_command::{code, draft_args, CommandLayer, HeadlessFrames, Secret, Shell, Status, Table};
 use c600_ir::build::{case, exact, field, helper, kernel, let_, module, nat, pat, program, read_snapshot, var, word};
 use c600_ir::{Expr, Goal, KernelOp, Level, Program, Puzzle, QTy, Ty};
+use c600_kernel::json::{self, Value as Json};
 use c600_kernel::{Derivation, Kernel, ProtectedSet, Snapshot, ORBITS};
 use c600_run::interp::{load, Host, Options, Request, RowTariff, Run, Sink};
 use c600_run::meter::code::NOT_GRANTED;
@@ -137,6 +138,79 @@ fn nat_of(run: &Run) -> u64 {
 
 fn kernel_rows(run: &Run) -> Vec<&Row> {
     run.summary.rows.iter().filter(|row| row.at.ends_with("#kernel")).collect()
+}
+
+/// Astra IR-05 (draft): a verified Full replay keeps its witness; validating a label permutation supplies none.
+#[test]
+fn ir_05_full_reachability_follows_the_verified_genesis() {
+    let check = |layer: &mut CommandLayer, expected: u64| {
+        let kind = |s| {
+            let reach = kernel(KernelOp::Reachability, vec![s], q(Ty::Reachability(FULL)));
+            case(reach, vec![(pat("witnessed", &["_"]), nat(1)), (pat("open", &["_"]), nat(0))], None)
+        };
+        for body in [kind(snapshot()), derived(derive(snapshot(), word(&W2)), "d", kind(var("d")))] {
+            let r = run(layer, Ty::Nat, body);
+            completed(&r);
+            assert_eq!(nat_of(&r), expected);
+        }
+    };
+
+    let mut witnessed = layer(&[]);
+    check(&mut witnessed, 1);
+    let mut shell = Shell::new(Secret::fixed([5; 32]), "shell");
+    let recipe = json::parse(format!(r#"[{{"kind":"word","moves":{W1:?}}}]"#).as_bytes()).unwrap();
+    let receipt = shell.invoke(&mut witnessed, "operation.preview", draft_args(&recipe)).unwrap();
+    let Status::Running(id) = receipt.status else { panic!("the preview was not admitted") };
+    assert_eq!(witnessed.run_jobs(), 1);
+    HeadlessFrames::new().present(&mut shell, &mut witnessed, id).unwrap();
+    let args = json::object([("preview", Json::Int(id as i64))]);
+    let receipt = shell.invoke(&mut witnessed, "operation.execute", args).unwrap();
+    assert!(matches!(receipt.status, Status::Committed(_)));
+    let reopen = |layer: CommandLayer| {
+        CommandLayer::open(kernel_model(), Table::h08(), Secret::fixed([6; 32]), layer.store().clone()).unwrap()
+    };
+    let mut replayed = reopen(witnessed);
+    assert_eq!(replayed.snapshot().digest(), derived_state(&kernel_model().solved(), &W1).digest());
+    check(&mut replayed, 1);
+
+    let k = kernel_model();
+    let pieces = k.positions(&k.solved(), &(0..433).collect::<Vec<i64>>()).unwrap();
+    let piece = pieces.iter().find(|piece| piece.home.len() > 1).unwrap();
+    let other = pieces.iter().find(|other| other.piece != piece.piece).unwrap();
+    let mut labels = k.solved().labels().to_vec();
+    labels.swap(piece.home[0] as usize, other.home[0] as usize);
+    let initial = k.state_from_labels(labels).expect("the labels form a permutation");
+    assert_eq!(k.positions(&initial, &[piece.piece as i64]).unwrap()[0].position, None);
+    let mut labels_only = CommandLayer::new(
+        k, Table::h08(), Secret::fixed([5; 32]), Default::default(), "labels", initial, ProtectedSet::none(),
+    );
+    check(&mut labels_only, 0);
+    check(&mut reopen(labels_only), 0);
+}
+
+/// Astra IR-11 (draft): reopening a session ends its old handles before and after their allocation index is reused.
+#[test]
+fn ir_11_a_reopened_layer_refuses_the_ended_epochs_handle() {
+    let mut layer = layer(&[]);
+    let mut bridge = Bridge::new(&mut layer, "old");
+    let ty = q(Ty::State(FULL));
+    let snapshot = Request::Kernel { op: KernelOp::Snapshot(FULL), args: &[], ty: &ty };
+    let old = bridge.perform(&snapshot).unwrap();
+    let epoch = layer.revision().epoch;
+    let mut reopened =
+        CommandLayer::open(kernel_model(), Table::h08(), Secret::fixed([6; 32]), layer.store().clone()).unwrap();
+    assert_ne!(reopened.revision().epoch, epoch);
+
+    let mut bridge = Bridge::new(&mut reopened, "reopened");
+    let ty = q(Ty::Partial(Box::new(q(Ty::LevelValue(FULL, Level::Labels)))));
+    let op = KernelOp::Project(Level::Labels);
+    let stale = Request::Kernel { op, args: std::slice::from_ref(&old), ty: &ty };
+    let before_reuse = bridge.tariff(&stale).err();
+    let new = bridge.perform(&snapshot).unwrap();
+    let (Value::Handle(old_handle), Value::Handle(new_handle)) = (&old, &new) else { panic!("state handles") };
+    assert_eq!(old_handle.id() as u32, new_handle.id() as u32, "the allocation index was reused");
+    assert_eq!((before_reuse, bridge.tariff(&stale).err()), (Some(code::EPOCH_CHANGED), Some(code::EPOCH_CHANGED)));
+    assert!(bridge.perform(&Request::Kernel { op, args: std::slice::from_ref(&new), ty: &ty }).is_ok());
 }
 
 /// CT-LG2-07 (part: the run-time half on 600-cell-Full's host; the jumbling host's import is in
@@ -448,13 +522,15 @@ fn ct_one_21_derived_values_end_at_a_restart_and_their_derivations_recompute() {
         completed(&r);
         r.output.unwrap()
     };
-    let chain_key = layer.values().keys().find(|k| matches!(k, ValueKey::Derived { base: BaseKey::Digest(_), .. }));
+    // Astra IR-01: a chained derivation names the base's key, including its lineage.
+    let chain_key = layer.values().keys().find(|k| matches!(k, ValueKey::Derived { base: BaseKey::Value(_), .. }));
     let chain_recipe = layer.values().recipe(chain_key.expect("W2's entry")).cloned().unwrap();
 
     layer.restart(Secret::fixed([6; 32]));
     assert_ne!(layer.revision().epoch, revision.epoch, "a new epoch");
     assert!(layer.values().is_empty(), "the value store is not durable");
-    assert_eq!(layer.values().ordinal(), 2);
+    // Astra IR-11: the value store tracks the actual engine epoch.
+    assert_eq!(layer.values().ordinal(), layer.revision().epoch);
     assert!(!layer.values().holds(&key), "the derived value is gone");
 
     // The old handle refuses at the row's tariff.

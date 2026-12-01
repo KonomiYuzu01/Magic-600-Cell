@@ -8,8 +8,8 @@
 //! # Rows
 //!
 //! - `snapshot<Jumbling>()`: the rows' base as a state handle, kept in the store as a root under the layer's revision
-//!   (session, head event and digest) at a layer's head, or under its pose digest apart from one. Jumble off refuses it
-//!   as every row is refused there; a state with no witnessed claim ([`Rows::at_state`]) has no snapshot to give.
+//!   (session, head event and digest) at a layer's head, or by its identity and claim apart from one. Jumble off
+//!   refuses every row; a state without a witnessed claim ([`Rows::at_state`]) has no snapshot to give.
 //! - `project(s, L)`: KN1.9's projection (`levels::project`): `total` of the level value as a handle, `partial` of the
 //!   covered part with the off count, the uncovered slots or chambers and the collisions, or `undefined` with the
 //!   reason; never `unknown` (LG2.3, LG2.9).
@@ -25,15 +25,14 @@
 //!   protection refusal (draft), and no value is made.
 //! - `import(t, r)`: KN2.14 (`levels::import`): the raw table read under the base's menu with the claim `r`, which must
 //!   be open or promised (`KN5:input.argument_form` at the tariff otherwise); the value is kept under the digests of
-//!   the table and the claim.
+//!   its identity block, the table and the claim. The recipe retains the menu for recomputation.
 //! - `reachability(s)`: the state's claim (KN2.13), its kind with its evidence.
 //! - `check(g, s)`: the goal at its own level (LG2.10), `yes` with the goal's certificate, whose subject is the
-//!   state's digest at that level: the exact pose (every piece at its solved pose); the sticker test
-//!   (`levels::sticker_test`); the lattice placement (no piece off the lattice); the low height (the state's
-//!   `max_left_height` at most the bound); the retained checkpoint (on the lattice, every centre in its own chamber,
-//!   and the state's own claim witnessed by a retained word: the bridge reads the claim and builds no witness, so
-//!   without one the verdict is unknown); the label checkpoint (as the `label_checkpoint` row answers it, ν from the
-//!   ν row when needed).
+//!   state's store identity and reachability premise. The goal observes its own level: exact pose (every piece at its
+//!   solved pose), sticker test (`levels::sticker_test`), lattice placement (no piece off the lattice), and low height
+//!   (`max_left_height` at most the bound). The retained checkpoint needs the lattice, every centre in its own chamber,
+//!   and the state's own claim witnessed by a retained word. The verdict is unknown without that claim. The label
+//!   checkpoint follows the `label_checkpoint` row and takes ν from the ν row when needed.
 //! - A snapshot read declared `PoseTable` of a table the host gave the bridge ([`Rows::with_pose_table`]) gives that
 //!   raw table as a handle (draft): data only, never a state (LG2.7).
 //! - `resolve(r)` (T3 draft; CT-LG2-16's language half): KN3.8's resolution of the rotation request's binding
@@ -58,10 +57,11 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use c600_command::store::identity_json;
 use c600_command::values::{
-    protection_key, BaseKey, Letters, Level as LevelKey, Lookup, Named, Recipe, Source, Stored, ValueKey,
+    protection_key, BaseKey, ImportPin, Letters, Level as LevelKey, Lookup, Named, Recipe, Source, Stored, ValueKey,
 };
-use c600_command::{code, CommandLayer, Store, TowerAtHead, ValueStore};
+use c600_command::{code, CommandLayer, Revision, Store, TowerAtHead, ValueStore};
 use c600_ir::{Goal, KernelOp, Level, Puzzle, RotationOp, Ty};
 use c600_jumble::codes::{IDENTITY_MISMATCH, MENU_WORD_NEEDS_JUMBLE_ON};
 use c600_jumble::levels::{
@@ -72,8 +72,9 @@ use c600_jumble::observe::heights;
 use c600_jumble::rotation::{self, Choice};
 use c600_jumble::state::{Pose, State};
 use c600_jumble::{nu, Context};
-use c600_kernel::json::Value as Json;
+use c600_kernel::json::{self, Value as Json};
 use c600_kernel::request::{Binding, MenuPin, Operation};
+use c600_kernel::ProtectionMode;
 use c600_run::interp::{code::LEVEL_NOT_HELD, Request, RowTariff};
 use c600_run::meter::code::NOT_GRANTED;
 use c600_run::rotation::RotationRequest;
@@ -132,6 +133,19 @@ impl<'a> Rows<'a> {
     /// pieces (T2 draft).
     pub fn tower_at_head<S: Store>(ctx: &'a Context, layer: &'a mut CommandLayer<S>) -> Rows<'a> {
         let TowerAtHead { head, revision, policy, protect, values } = layer.tower_at_head();
+        let mut rows = Rows::layer_head(ctx, head, revision, policy, protect);
+        rows.tower.layer = Some(values);
+        rows
+    }
+
+    /// A live head's read context, shared by both head constructors (T2 draft, Astra IR-04).
+    pub(super) fn layer_head(
+        ctx: &'a Context,
+        head: Option<&'a levels::Derived>,
+        revision: &Revision,
+        policy: ProtectionMode,
+        protect: Vec<u32>,
+    ) -> Rows<'a> {
         let at = match head {
             None => At::Refused(MENU_WORD_NEEDS_JUMBLE_ON),
             Some(head) if ctx.identity(head.state().menu()) != *head.identity() => At::Refused(IDENTITY_MISMATCH),
@@ -143,7 +157,7 @@ impl<'a> Rows<'a> {
             digest: revision.digest.clone(),
         };
         let mut rows = Rows::new(ctx, at);
-        rows.tower.layer = Some(values);
+        rows.tower.own = ValueStore::new(revision.epoch);
         rows.tower.root = Some(root);
         rows.tower.policy = policy;
         rows.tower.protect = protect;
@@ -157,11 +171,13 @@ impl<'a> Rows<'a> {
         self
     }
 
-    /// These rows with the protection policy `policy` and the pose-protected pieces `pieces` for `derive` (T2 draft);
-    /// apart from a layer the rows derive under Net with no protected piece.
+    /// Standalone rows with `policy` and the pose-protected `pieces` for `derive` (T2 draft); a live head uses the
+    /// layer's policy and protected pieces.
     pub fn with_protection(mut self, policy: c600_kernel::ProtectionMode, pieces: Vec<u32>) -> Rows<'a> {
-        self.tower.policy = policy;
-        self.tower.protect = pieces;
+        if self.tower.root.is_none() {
+            self.tower.policy = policy;
+            self.tower.protect = pieces;
+        }
         self
     }
 
@@ -322,7 +338,7 @@ fn parts(stored: &Stored) -> Result<(&State, &Reachability), &'static str> {
     match stored {
         Stored::JumblingSnapshot(snapshot) => Ok((snapshot.state(), snapshot.reachability())),
         Stored::Jumbling(derived) => Ok((derived.state(), derived.reachability())),
-        Stored::Full(_) => Err(code::ARGUMENT_FORM),
+        Stored::Full { .. } => Err(code::ARGUMENT_FORM),
     }
 }
 
@@ -336,12 +352,20 @@ fn base_root(rows: &Rows<'_>) -> Result<Stored, &'static str> {
     }
 }
 
-/// The root key of the rows' base: the layer's revision, or the base's pose digest.
+/// The root key of the rows' base: the layer's revision, or a digest of the standalone base and its claim (draft).
 fn root_key(rows: &Rows<'_>) -> Result<BaseKey, &'static str> {
     if let Some(key) = &rows.tower.root {
         return Ok(key.clone());
     }
-    Ok(BaseKey::Digest(rows.state()?.digest(rows.ctx)))
+    let record = match rows.base()? {
+        Base::Snapshot(snapshot) => json::object([
+            ("identity", identity_json(&rows.ctx.identity(snapshot.state().menu()))),
+            ("poses", Json::String(snapshot.state().digest(rows.ctx))),
+            ("reachability", snapshot.reachability().to_json()),
+        ]),
+        Base::Derived(value) => value.to_json(rows.ctx),
+    };
+    Ok(BaseKey::Digest(c600_digest::sha256_hex(record.canonical().as_bytes())))
 }
 
 /// The state a handle target names: a root, or a stored value, recomputed from its recipe when it was evicted.
@@ -402,8 +426,8 @@ fn recompute(rows: &mut Rows<'_>, recipe: &Recipe) -> Result<(Arc<Stored>, Strin
                 Err(_) => Err(code::STATE_HASH_MISMATCH),
             }
         }
-        Recipe::Import { table, kind, evidence } => {
-            let value = imported(rows, table, kind, evidence)?;
+        Recipe::Import { pin, table, kind, evidence } => {
+            let value = imported(rows.ctx, pin, table, kind, evidence)?;
             let digest = value.digest(rows.ctx);
             Ok((Arc::new(Stored::Jumbling(value)), digest))
         }
@@ -439,14 +463,17 @@ fn derived(
     }
 }
 
-/// `levels::import` of a raw table under the base's menu with a stated claim.
-fn imported(rows: &Rows<'_>, table: &Json, kind: &str, evidence: &Json) -> Result<levels::Derived, &'static str> {
-    let ctx = rows.ctx;
-    let menu = rows.state()?.menu_arc();
+/// `levels::import` of a raw table under its recorded menu with a stated claim (draft).
+fn imported(
+    ctx: &Context,
+    pin: &ImportPin,
+    table: &Json,
+    kind: &str,
+    evidence: &Json,
+) -> Result<levels::Derived, &'static str> {
     let kind = ReachKind::parse(kind).ok_or(code::ARGUMENT_FORM)?;
     let claim = Reachability::stated(kind, evidence.clone()).ok_or(code::ARGUMENT_FORM)?;
-    let identity = ctx.identity(menu.as_deref());
-    match levels::import(ctx, menu, table, &identity, claim) {
+    match levels::import(ctx, pin.menu.clone(), table, &pin.identity, claim) {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(refusal)) => Err(refusal.code),
         Err(_) => Err(code::ARGUMENT_FORM),
@@ -555,11 +582,13 @@ fn kernel(rows: &mut Rows<'_>, op: KernelOp, args: &[Value]) -> Result<Value, &'
             };
             let kind = claim.ctor().to_owned();
             let claim_text = format!("{kind}\n{}", ev.canonical());
+            let pin = ImportPin::new(ctx, rows.state()?.menu_arc());
             let key = ValueKey::Imported {
+                identity: pin.digest(),
                 table: c600_digest::sha256_hex(table.canonical().as_bytes()),
                 claim: c600_digest::sha256_hex(claim_text.as_bytes()),
             };
-            let recipe = Recipe::Import { table, kind, evidence: ev };
+            let recipe = Recipe::Import { pin, table, kind, evidence: ev };
             let stored = match rows.tower.values().lookup(&key) {
                 Lookup::Hit(value) => value,
                 Lookup::Evicted(_) => resolve(rows, &Named::Value(key.clone()))?,
@@ -580,7 +609,7 @@ fn kernel(rows: &mut Rows<'_>, op: KernelOp, args: &[Value]) -> Result<Value, &'
         (KernelOp::Check(goal), [s, rest @ ..]) => {
             let target = named(rows, s)?;
             let stored = resolve(rows, &target)?;
-            check(rows, goal, &stored, rest)
+            check(rows, goal, &target, &stored, rest)
         }
         (KernelOp::Resolve, [Value::RotationRequest(request)]) => resolve_request(rows, request),
         _ => Err(code::ARGUMENT_FORM),
@@ -620,9 +649,8 @@ fn derive(rows: &mut Rows<'_>, s: &Value, word: &MenuWord) -> Result<Value, &'st
     let (src, base_key) = match &of {
         Named::Root(key) => (Source::Root(key.clone()), key.clone()),
         Named::Value(key) => {
-            let digest = rows.tower.values_ref().digest(key).ok_or(code::ARGUMENT_FORM)?.to_owned();
             let recipe = Arc::new(rows.tower.values_ref().recipe(key).ok_or(code::ARGUMENT_FORM)?.clone());
-            (Source::Value { key: key.clone(), recipe }, BaseKey::Digest(digest))
+            (Source::Value { key: key.clone(), recipe }, BaseKey::Value(key.identity_digest()))
         }
         _ => return Err(code::ARGUMENT_FORM),
     };
@@ -669,35 +697,52 @@ fn derive(rows: &mut Rows<'_>, s: &Value, word: &MenuWord) -> Result<Value, &'st
 
 /// `check(goal, s)` at the goal's own level (LG2.10): `yes` with the goal's certificate, `no` with evidence, `unknown`
 /// with a reason.
-fn check(rows: &mut Rows<'_>, goal: Goal, stored: &Stored, rest: &[Value]) -> Result<Value, &'static str> {
+fn check(
+    rows: &mut Rows<'_>,
+    goal: Goal,
+    target: &Named,
+    stored: &Stored,
+    rest: &[Value],
+) -> Result<Value, &'static str> {
     let ctx = rows.ctx;
     let (state, reach) = parts(stored)?;
     let ty = SumTy::Verdict(Puzzle::Jumbling, goal.level(), Some(goal));
     let pose_digest = state.digest(ctx);
-    let subject = |level: Level, hex: &str| Digest::new(Puzzle::Jumbling, level, hex).ok_or(code::STATE_HASH_MISMATCH);
-    let certificate = |hex: &str| -> Result<Holds, &'static str> {
-        Holds::new(goal, subject(goal.level(), hex)?, None).ok_or(code::STATE_HASH_MISMATCH)
+    let certificate = |bound| -> Result<Holds, &'static str> {
+        let key = match target {
+            Named::Root(key) => key.identity_digest(),
+            Named::Value(key) => key.identity_digest(),
+            _ => return Err(code::ARGUMENT_FORM),
+        };
+        // Astra IR-13 (draft): `imply` preserves this subject. The level's observed digest belongs to the check.
+        let record = json::object([
+            ("state", Json::String(key)),
+            ("identity", identity_json(&ctx.identity(state.menu()))),
+            ("reachability", reach.to_json()),
+        ]);
+        let hex = c600_digest::sha256_hex(record.canonical().as_bytes());
+        let subject = Digest::new(Puzzle::Jumbling, Level::Poses, &hex).ok_or(code::STATE_HASH_MISMATCH)?;
+        Holds::new(goal, subject, bound).ok_or(code::STATE_HASH_MISMATCH)
     };
     let off = state.off_lattice_count();
     let found = match goal {
         Goal::ExactPose => {
             let differ = state.pose_ids().iter().filter(|&&id| state.poses()[id as usize] != Pose::K(0)).count();
             if differ == 0 {
-                return verdict(rows, ty, &Verdict::Yes(Json::Null), Some(certificate(&pose_digest)?));
+                return verdict(rows, ty, &Verdict::Yes(Json::Null), Some(certificate(None)?));
             }
             Verdict::No(fact("pose_differs", vec![("pieces", Json::Int(differ as i64))]))
         }
         Goal::StickerTest => {
             let found = levels::sticker_test(ctx, state).map_err(engine)?;
-            if let Verdict::Yes(ev) = &found {
-                let hex = ev.get("labels_digest").and_then(Json::as_str).ok_or(code::STATE_HASH_MISMATCH)?;
-                return verdict(rows, ty, &found, Some(certificate(hex)?));
+            if matches!(found, Verdict::Yes(_)) {
+                return verdict(rows, ty, &found, Some(certificate(None)?));
             }
             found
         }
         Goal::LatticePlacement => {
             if off == 0 {
-                return verdict(rows, ty, &Verdict::Yes(Json::Null), Some(certificate(&pose_digest)?));
+                return verdict(rows, ty, &Verdict::Yes(Json::Null), Some(certificate(None)?));
             }
             Verdict::No(fact("off_lattice", vec![("off", Json::Int(off as i64))]))
         }
@@ -707,8 +752,7 @@ fn check(rows: &mut Rows<'_>, goal: Goal, stored: &Stored, rest: &[Value]) -> Re
             let max = all.get("max_left_height").and_then(Json::as_i64).ok_or(code::STATE_HASH_MISMATCH)?;
             // A bound beyond `i64` is above every height; the interpreter refuses a negative one before the row.
             if i64::try_from(&**bound).map_or(true, |bound| max <= bound) {
-                let subject = subject(goal.level(), &pose_digest)?;
-                let holds = Holds::new(goal, subject, Some((**bound).clone())).ok_or(code::STATE_HASH_MISMATCH)?;
+                let holds = certificate(Some((**bound).clone()))?;
                 return verdict(rows, ty, &Verdict::Yes(Json::Null), Some(holds));
             }
             let bound = Json::String(bound.to_string());
@@ -722,7 +766,7 @@ fn check(rows: &mut Rows<'_>, goal: Goal, stored: &Stored, rest: &[Value]) -> Re
                 let ids = Json::Array(centres.iter().map(|&p| Json::Int(i64::from(p))).collect());
                 Verdict::No(fact("centre_displaced", vec![("centres", ids)]))
             } else if reach.retained() && reach.at() == Some(pose_digest.as_str()) {
-                return verdict(rows, ty, &Verdict::Yes(Json::Null), Some(certificate(&pose_digest)?));
+                return verdict(rows, ty, &Verdict::Yes(Json::Null), Some(certificate(None)?));
             } else {
                 Verdict::Unknown("no retained witness word of this state is held".into())
             }
@@ -736,9 +780,8 @@ fn check(rows: &mut Rows<'_>, goal: Goal, stored: &Stored, rest: &[Value]) -> Re
                     found = checkpoint(Some(&row.values()[..]))?;
                 }
             }
-            if let Verdict::Yes(ev) = &found {
-                let hex = ev.get("labels_digest").and_then(Json::as_str).ok_or(code::STATE_HASH_MISMATCH)?;
-                return verdict(rows, ty, &found, Some(certificate(hex)?));
+            if matches!(found, Verdict::Yes(_)) {
+                return verdict(rows, ty, &found, Some(certificate(None)?));
             }
             found
         }

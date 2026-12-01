@@ -1314,7 +1314,7 @@ fn ct_lb3_06_peak_excursion_tameness_and_the_step_flag_are_recomputed_separately
 struct Checker {
     state: State,
     menu: Arc<Menu>,
-    proposed: Vec<Vec<i32>>,
+    proposed: Vec<Vec<[u32; 2]>>,
     checks: Vec<Result<Value, WordError>>,
 }
 
@@ -1325,11 +1325,14 @@ impl Host for Checker {
 
     fn perform(&mut self, request: &Request) -> Result<c600_run::value::Value, &'static str> {
         match request {
-            Request::Propose { word, .. } => {
-                let word = word.to_vec();
-                let check = word::letters(ctx(), &self.menu, &word)
-                    .map(|letters| checked(&self.state, &letters, None, word.first().map(|&cap| cap as usize)));
-                self.proposed.push(word);
+            Request::ProposeMenu { letters, menu, .. } => {
+                let identity = word::menu_identity(&ctx().identity(Some(&self.menu)));
+                assert_eq!(*menu, &identity);
+                let flat: Vec<i32> = letters.iter().flatten().map(|&i| i as i32).collect();
+                let cap = letters.first().map(|&[cap, _]| cap as usize);
+                let check = word::letters(ctx(), &self.menu, &flat)
+                    .map(|letters| checked(&self.state, &letters, None, cap));
+                self.proposed.push(letters.to_vec());
                 self.checks.push(check);
                 Ok(c600_run::value::Value::receipt(vec![("id", c600_run::value::Value::text("preview-1"))]))
             }
@@ -1382,8 +1385,8 @@ const LEAKS: [&str; 9] = ["recommend", "suggest", "next", "skip", "best", "rank"
 /// and survey rows' "no all-items outcome table", which `tests/ct_lb3_07.rs` runs).
 ///
 /// A run of each entry proposes the word the solver named once, as given; read as literal letters, the kernel's check
-/// answers for that word: its digest and length are the named word's, the cap is the named cap (cap 0 for the word,
-/// cap 7 for the twist), and the state is unchanged. The answer holds scalars, piece-ID lists and height counts only:
+/// answers for that word (P2-10 (a), draft `MenuWord`): the digest, length and cap belong to the named word (cap 0)
+/// or twist (cap 7). The state is unchanged. The answer holds scalars, piece-ID lists and height counts only:
 /// no word, no letter list and no table of outcomes, and no field's name is a recommendation, a next cap, a ranking
 /// or a correction (a check of names, not of values). A refused word and the empty word have the same fields: a
 /// refusal adds nothing, and with no cap named the cap and u fields are null. A word that is no sequence of letters is
@@ -1402,11 +1405,13 @@ fn ct_lb3_07_a_named_word_check_answers_only_its_named_word() {
     let start = fixture.solved();
     let digest = start.digest(ctx);
     let mut answers = Vec::new();
+    let alphabet = Alphabet::of(ctx, &fixture.menu).unwrap().pinned().unwrap();
     for (entry, pairs) in [(CHECK_WORD, &named[..]), (CHECK_TWIST, &twist[..])] {
-        let word = word::word_of(pairs);
+        let word: Vec<[u32; 2]> = pairs.iter().map(|&[cap, item]| [cap as u32, item as u32]).collect();
         let mut host =
             Checker { state: start.clone(), menu: fixture.menu.clone(), proposed: Vec::new(), checks: Vec::new() };
-        let ran = tool(entry).expect("the entry loads").run(&word, "c8", "base", &mut host, &mut Store::default());
+        let loaded = tool(entry).expect("the entry loads");
+        let ran = loaded.run_menu(&word, &alphabet, "c8", "base", &mut host, &mut Store::default());
         assert_eq!(ran.expect("the run starts").shell.len(), 1, "{entry}: one proposal");
         assert_eq!(host.proposed, [word.clone()], "{entry}: the named word, once, as given");
         assert_eq!(host.state.digest(ctx), digest, "{entry}: a check changes nothing");
@@ -1492,15 +1497,16 @@ fn ct_lb3_07_no_correction_combination_or_recommendation_leaks() {
     let value = nu_of(&base);
     assert_eq!(&value, catalogue.lookup(2).expect("a shipped id").row());
 
-    // The solver's selection, by id: the entry proposes the named correction's literal word once, as given.
+    // P2-10 (a): the entry proposes the solver's named correction as a literal menu word, once and as given.
     let letters = catalogue.lookup(2).expect("a shipped id").letters();
-    let named: Vec<[i32; 2]> = letters.iter().map(|&(cap, item)| [i32::from(cap), i32::from(item)]).collect();
-    let word = word::word_of(&named);
+    let named: Vec<[u32; 2]> = letters.iter().map(|&(cap, item)| [u32::from(cap), u32::from(item)]).collect();
+    let alphabet = Alphabet::of(ctx, &fixture.menu).unwrap().pinned().unwrap();
     let mut host =
         Checker { state: start.clone(), menu: fixture.menu.clone(), proposed: Vec::new(), checks: Vec::new() };
-    let ran = tool(CHECK_WORD).expect("the entry loads").run(&word, "c8", "base", &mut host, &mut Store::default());
+    let loaded = tool(CHECK_WORD).expect("the entry loads");
+    let ran = loaded.run_menu(&named, &alphabet, "c8", "base", &mut host, &mut Store::default());
     assert_eq!(ran.expect("the run starts").shell.len(), 1, "one proposal");
-    assert_eq!(host.proposed, [word.clone()], "the named word, once, as given");
+    assert_eq!(host.proposed, [named.clone()], "the named word, once, as given");
     assert_eq!(host.state.digest(ctx), digest, "a check changes nothing");
     let check = host.checks.pop().expect("one check").expect("the word is letters of the menu");
     assert_eq!((int(&check, "letters"), flag(&check, "admissible")), (named.len() as i64, Some(true)));

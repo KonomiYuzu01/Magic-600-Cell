@@ -10,11 +10,11 @@ mod common;
 
 use std::sync::{Arc, OnceLock};
 
-use c600_command::values::{BaseKey, Recipe, Source, ValueKey};
+use c600_command::values::{BaseKey, Named, Recipe, Source, ValueKey};
 use c600_command::{code, Secret};
 use c600_ir::build::{
     case, construct, exact, field, helper, imply, kernel, let_, menu_word, module, nat, pat, program, read_snapshot,
-    var, word,
+    record, var, word,
 };
 use c600_ir::{Expr, Goal, KernelOp, Level, Program, Puzzle, QTy, Ty};
 use c600_jumble::codes::{PIECE_WOULD_MOVE, WORD_BLOCKED_PREFIX};
@@ -25,13 +25,13 @@ use c600_jumble::twist::{Menu, Twist};
 use c600_jumble_tool::rows::{state_size, Rows, VALUE_UNAVAILABLE};
 use c600_jumble_tool::word::Alphabet;
 use c600_kernel::json::Value as Json;
-use c600_kernel::ProtectionMode;
+use c600_kernel::{ProtectionMode, ORBITS};
 use c600_run::interp::code::{IDENTITY_MISMATCH, LEVEL_NOT_HELD};
 use c600_run::interp::{load, Host, Options, Request, RowTariff, Run, Sink};
 use c600_run::menu::MenuAlphabet;
 use c600_run::meter::code::NOT_GRANTED;
 use c600_run::meter::{Amounts, Outcome, Row};
-use c600_run::tower::HandleTy;
+use c600_run::tower::{Handle, HandleTy, Holds, SumTy};
 use c600_run::value::Value;
 
 use common::{engine, Fixture, Session};
@@ -223,6 +223,172 @@ fn output(run: &Run) -> String {
 
 fn kernel_rows(run: &Run) -> Vec<&Row> {
     run.summary.rows.iter().filter(|row| row.at.ends_with("#kernel")).collect()
+}
+
+/// Runs one tower row and checks its host tariff (draft).
+fn tower_value(rows: &mut Rows<'_>, op: KernelOp, args: &[Value], ty: Ty) -> Value {
+    let ty = q(ty);
+    let request = Request::Kernel { op, args, ty: &ty };
+    rows.tariff(&request).unwrap();
+    rows.perform(&request).unwrap()
+}
+
+/// Imports the solved table with the same open claim on every host (draft).
+fn import_solved(rows: &mut Rows<'_>) -> Value {
+    let table = Arc::new(table_of(solved().state()));
+    let table_size = table.canonical().len() as u128;
+    let id = rows.values().handle(Named::PoseTable(table)).unwrap();
+    let poses = Value::handle(Handle::new(HandleTy::PoseTable, id, table_size));
+    let id = rows.values().handle(Named::Evidence(Arc::new(Json::Null))).unwrap();
+    let evidence = Value::handle(Handle::new(HandleTy::Evidence, id, 4));
+    let claim = Value::sum(SumTy::Reachability(J), "open", vec![evidence]);
+    tower_value(rows, KernelOp::Import, &[poses, claim], Ty::State(J))
+}
+
+/// Astra IR-01 (draft): the same poses and suffix keep each base's reachability through hits and eviction.
+#[test]
+fn ir_01_equal_poses_with_different_lineage_keep_their_own_claim() {
+    let rows = || Rows::on(engine(), Base::Snapshot(solved())).with_pose_table("walk", table_of(walked(WALK).state()));
+    let result = Ty::Record(vec![("claim".into(), q(Ty::Nat)), ("poses".into(), q(Ty::Digest(J, Level::Poses)))]);
+    let body = |imported| {
+        let extend = |base| {
+            derived(
+                derive(base, mw(&letters(&twists()[WALK..WALK + MORE]))),
+                "end",
+                record(vec![
+                    ("claim", kind_of(reach(var("end")))),
+                    ("poses", state_digest(var("end"), Level::Poses)),
+                ]),
+            )
+        };
+        if imported {
+            restated("open", |claim| extend(import(table("walk"), claim)))
+        } else {
+            derived(derive(snapshot(), mw(&letters(&twists()[..WALK]))), "base", extend(var("base")))
+        }
+    };
+    let observe = |host: &mut Rows<'_>, imported| {
+        let r = run_on(host, result.clone(), body(imported));
+        let observation = observed(&r);
+        let Some(Value::Record(value)) = r.value else { panic!("the claim and pose digest") };
+        let Some(Value::Int(claim)) = value.get("claim") else { panic!("the claim's kind") };
+        assert_eq!(u64::try_from(&**claim).unwrap(), if imported { 4 } else { 0 });
+        observation
+    };
+    let cold = [observe(&mut rows(), false), observe(&mut rows(), true)];
+    for [first, second] in [[false, true], [true, false]] {
+        let mut host = rows();
+        for imported in [first, second] {
+            assert_eq!(observe(&mut host, imported), cold[imported as usize]);
+        }
+        assert!(host.values().evict(None) > 0);
+        for imported in [first, second] {
+            assert_eq!(observe(&mut host, imported), cold[imported as usize]);
+        }
+    }
+}
+
+/// Astra IR-04 (draft): both live head hosts enforce a Strict refusal at the first protected prefix.
+#[test]
+fn ir_04_both_head_constructors_use_strict_protection() {
+    let orbits: Vec<i64> = (0..ORBITS as i64).collect();
+    let mut session = Session::entered_protecting(&Fixture::load("I_a"), &orbits);
+    assert!(common::completed(&session.set_policy("strict")));
+    let walk = letters(&twists()[..WALK]);
+    let check = |rows: &mut Rows<'_>| {
+        let result = Ty::Record(vec![("code".into(), q(Ty::Text)), ("prefix".into(), q(Ty::Nat))]);
+        let body = case(
+            derive(snapshot(), mw(&walk)),
+            vec![(
+                pat("refused", &["r"]),
+                record(vec![("code", field(var("r"), "code")), ("prefix", field(var("r"), "prefix"))]),
+            )],
+            None,
+        );
+        let out = output(&run_on(rows, result, body));
+        assert!(out.contains(PIECE_WOULD_MOVE) && out.contains("\"prefix\":{\"int\":\"1\"}"), "{out}");
+    };
+    check(&mut Rows::at_head(engine(), &session.layer));
+    check(&mut Rows::tower_at_head(engine(), &mut session.layer));
+}
+
+/// Astra IR-06 (draft): repinning keeps each import's menu, including when an older import is evicted.
+#[test]
+fn ir_06_imports_keep_their_menu_across_repins_and_eviction() {
+    let mut session = Session::entered(&Fixture::load("I_a"));
+    let a = import_solved(&mut Rows::tower_at_head(engine(), &mut session.layer));
+
+    assert!(common::committed(&session.off()));
+    // The exit's poses are pinned to I_a. Return to the solved branch before entering under S4.
+    assert!(common::committed(&session.undo()));
+    assert!(common::committed(&session.undo()));
+    assert_eq!(session.layer.revision().head, "e0");
+    let menu_b = Fixture::load("S4").menu();
+    let alphabet_b = Alphabet::of(engine(), &menu_b).unwrap().pinned().unwrap();
+    assert_ne!(alphabet().shared_identity(), alphabet_b.shared_identity());
+    session.layer.pin_menu(common::shared_engine().clone(), menu_b).unwrap();
+    assert!(common::committed(&session.on()));
+
+    let mut rows = Rows::tower_at_head(engine(), &mut session.layer);
+    let b = import_solved(&mut rows);
+    let check_menu = |rows: &mut Rows<'_>, state: &Value, menu: &MenuAlphabet| {
+        let word = Value::menu_word(menu.shared_identity(), &[]).unwrap();
+        let value = tower_value(rows, KernelOp::Derive, &[state.clone(), word], Ty::Derivation(J));
+        let Value::Sum(value) = value else { panic!("a derivation sum") };
+        assert_eq!(value.ctor(), "derived");
+    };
+    check_menu(&mut rows, &b, &alphabet_b);
+    assert!(rows.values().evict(None) > 0);
+    check_menu(&mut rows, &a, alphabet());
+    check_menu(&mut rows, &b, &alphabet_b);
+    let b_again = import_solved(&mut rows);
+    check_menu(&mut rows, &b_again, &alphabet_b);
+}
+
+/// Astra IR-13 (draft): direct and implied certificates bind the state and its claim, even at equal labels.
+#[test]
+fn ir_13_goal_certificates_keep_the_state_subject_through_implication() {
+    use Goal::{ExactPose, LabelCheckpoint, StickerTest};
+    let mut rows = Rows::on(engine(), Base::Snapshot(solved()));
+    let root = tower_value(&mut rows, KernelOp::Snapshot(J), &[], Ty::State(J));
+    let open = import_solved(&mut rows);
+    let check = |rows: &mut Rows<'_>, state: &Value, goal: Goal| {
+        let ty = Ty::Verdict(J, goal.level(), Some(goal));
+        tower_value(rows, KernelOp::Check(goal), std::slice::from_ref(state), ty)
+    };
+    let holds = |value: Value| -> Arc<Holds> {
+        let Value::Sum(verdict) = value else { panic!("a verdict") };
+        assert_eq!(verdict.ctor(), "yes");
+        let [Value::Holds(holds)] = verdict.payload() else { panic!("a certificate") };
+        holds.clone()
+    };
+    let sticker = holds(check(&mut rows, &root, StickerTest));
+    let exact = holds(check(&mut rows, &root, ExactPose));
+    let checkpoint = holds(check(&mut rows, &root, LabelCheckpoint));
+    assert_eq!(exact.implied(StickerTest, None), Ok((*sticker).clone()));
+    assert_eq!(checkpoint.subject(), sticker.subject());
+
+    let open_sticker = holds(check(&mut rows, &open, StickerTest));
+    let open_exact = holds(check(&mut rows, &open, ExactPose));
+    assert_eq!(open_exact.implied(StickerTest, None), Ok((*open_sticker).clone()));
+    assert_ne!(checkpoint.subject(), open_sticker.subject());
+    let labels = |rows: &mut Rows<'_>, state: &Value| {
+        let level = Level::Labels;
+        let ty = Ty::Partial(Box::new(q(Ty::LevelValue(J, level))));
+        let projected = tower_value(rows, KernelOp::Project(level), std::slice::from_ref(state), ty);
+        let Value::Sum(projected) = projected else { panic!("a projection") };
+        assert_eq!(projected.ctor(), "total");
+        let value = tower_value(rows, KernelOp::Digest, projected.payload(), Ty::Digest(J, level));
+        let Value::Digest(digest) = value else { panic!("a labels digest") };
+        digest.hex().to_owned()
+    };
+    let observed = labels(&mut rows, &root);
+    assert_eq!(observed, labels(&mut rows, &open));
+    assert_ne!(sticker.subject().hex(), observed.as_str());
+    let Value::Sum(verdict) = check(&mut rows, &open, LabelCheckpoint) else { panic!("a verdict") };
+    assert_eq!(verdict.ctor(), "unknown");
+    assert!(rows.values().evict(None) > 0);
+    assert_eq!(holds(check(&mut rows, &open, StickerTest)), open_sticker);
 }
 
 /// CT-LG2-07 (part: the run-time half on the jumbling puzzle's host; the source half is
@@ -638,14 +804,16 @@ fn ct_one_21_jumbling_values_end_at_a_restart_and_their_derivations_recompute() 
         let mut rows = Rows::tower_at_head(engine(), &mut session.layer);
         output(&run_on(&mut rows, Ty::Digest(J, Level::Poses), chain))
     };
+    // Astra IR-01: a chained derivation names the base's key, including its lineage.
     let chain_key =
-        session.layer.values().keys().find(|k| matches!(k, ValueKey::Derived { base: BaseKey::Digest(_), .. }));
+        session.layer.values().keys().find(|k| matches!(k, ValueKey::Derived { base: BaseKey::Value(_), .. }));
     let chain_recipe = session.layer.values().recipe(chain_key.expect("the second word's entry")).cloned().unwrap();
 
     session.layer.restart(Secret::fixed([12; 32]));
     assert_ne!(session.layer.revision().epoch, revision.epoch);
     assert!(session.layer.values().is_empty(), "the value store is not durable");
-    assert_eq!(session.layer.values().ordinal(), 2);
+    // Astra IR-11: the value store tracks the actual engine epoch.
+    assert_eq!(session.layer.values().ordinal(), session.layer.revision().epoch);
     assert!(!session.layer.values().holds(&key), "the derived value is gone");
 
     let r = {

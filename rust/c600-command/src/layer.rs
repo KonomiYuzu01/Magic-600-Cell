@@ -513,6 +513,8 @@ struct Node {
     /// A partial undo's place (ADR-D01.15; draft): the action order of the journal entry it steps back inside and how
     /// many of that entry's literal moves stay applied; `None` for every other node.
     partial: Option<(u64, usize)>,
+    /// Whether this Full node has a verified legal word from solved (draft, Astra IR-05).
+    full_witnessed: bool,
     digest: String,
     depth: u64,
 }
@@ -1007,12 +1009,16 @@ impl<S: Store> CommandLayer<S> {
         protected: ProtectedSet,
     ) -> CommandLayer<S> {
         let identity = digest(&identity_json(&kernel.identity()));
+        let solved = kernel.solved();
+        let full_witnessed = initial.model_id() == solved.model_id() && initial.digest() == solved.digest();
+        let values = ValueStore::new(revision.epoch);
         let start = Node {
             parent: 0,
             recipe: None,
             twists: Vec::new(),
             exit: None,
             partial: None,
+            full_witnessed,
             digest: initial.digest().to_owned(),
             depth: 0,
         };
@@ -1075,7 +1081,7 @@ impl<S: Store> CommandLayer<S> {
             generation: 0,
             rec: playback::Rec::default(),
             docs: documents::Docs::default(),
-            values: ValueStore::default(),
+            values,
         }
     }
 
@@ -1458,6 +1464,7 @@ impl<S: Store> CommandLayer<S> {
         let epoch = fresh_epoch(&self.epochs);
         self.epochs.insert(epoch);
         self.revision.epoch = epoch;
+        self.values = ValueStore::new(epoch);
         let fate = self.store.begin_epoch(epoch);
         self.settle_fate(fate, "the new epoch");
     }
@@ -1555,6 +1562,13 @@ impl<S: Store> CommandLayer<S> {
         &self.current
     }
 
+    /// Whether the Full head has a verified witness from solved (draft, Astra IR-05).
+    /// A label-only genesis supplies no witness, and a retained replay keeps its base's claim.
+    pub fn full_head_witnessed(&self) -> bool {
+        let head = &self.nodes[&self.head];
+        head.full_witnessed && head.digest == self.current.digest()
+    }
+
     /// The jumbling engine's value at the head with Jumble on, under the pinned menu; `None` with Jumble off (draft).
     pub fn jumbled(&self) -> Option<&Derived> {
         self.jumbled.as_ref().map(|jumbled| &jumbled.derived)
@@ -1576,10 +1590,7 @@ impl<S: Store> CommandLayer<S> {
     /// move judges them, [`jumble::protected_pieces`]; none without a pin), and the epoch's value store, borrowed
     /// together.
     pub fn tower_at_head(&mut self) -> TowerAtHead<'_> {
-        let protect = match &self.twists {
-            Some(twists) => jumble::protected_pieces(twists, self.protected.orbits()),
-            None => Vec::new(),
-        };
+        let protect = self.tower_protected_pieces();
         TowerAtHead {
             head: self.jumbled.as_ref().map(|jumbled| &jumbled.derived),
             revision: &self.revision,
@@ -1587,6 +1598,11 @@ impl<S: Store> CommandLayer<S> {
             protect,
             values: &mut self.values,
         }
+    }
+
+    /// The pieces protected by the layer's orbits under its pinned menu (T2 draft, Astra IR-04).
+    pub fn tower_protected_pieces(&self) -> Vec<u32> {
+        self.twists.as_ref().map_or_else(Vec::new, |twists| jumble::protected_pieces(twists, self.protected.orbits()))
     }
 
     /// KN2.4's `positions` row at the head (draft; CT-LB2-04): where each named piece's stickers are, as
@@ -2450,8 +2466,6 @@ impl<S: Store> CommandLayer<S> {
             }
         }
         self.next_epoch();
-        // The value store is not durable: its values and handles end with the epoch (ONE.70; T2 draft).
-        self.values = self.values.next();
         self.end_plays();
         self.generation += 1;
     }
@@ -3548,6 +3562,7 @@ impl<S: Store> CommandLayer<S> {
             twists: Vec::new(),
             exit: None,
             partial,
+            full_witnessed: self.full_head_witnessed(),
             digest: post.clone(),
             depth,
         };
@@ -5285,6 +5300,7 @@ impl<S: Store> CommandLayer<S> {
             twists: Vec::new(),
             exit: None,
             partial: None,
+            full_witnessed: false,
             digest: entry.digest.clone(),
             depth,
         };
@@ -5444,12 +5460,15 @@ impl<S: Store> CommandLayer<S> {
         };
         let depth = self.nodes[&self.head].depth + 1;
         let mark = Some(digest(&exit.record));
+        // A retained journal or identity labels supply a Full witness. A label checkpoint alone supplies a theorem.
+        let full_witnessed = head.derived.reachability().retained() || post == self.kernel.solved().digest();
         let node = Node {
             parent: self.head,
             recipe: None,
             twists: Vec::new(),
             exit: mark,
             partial: None,
+            full_witnessed,
             digest: post.clone(),
             depth,
         };
@@ -5709,7 +5728,16 @@ impl<S: Store> CommandLayer<S> {
         let literal = levels::word_digest(&word);
         let depth = self.nodes[&self.head].depth + 1;
         let digest = jumbled.digest.clone();
-        let node = Node { parent: self.head, recipe: None, twists: word, exit: None, partial: None, digest, depth };
+        let node = Node {
+            parent: self.head,
+            recipe: None,
+            twists: word,
+            exit: None,
+            partial: None,
+            full_witnessed: false,
+            digest,
+            depth,
+        };
         let transaction = Transaction {
             kind,
             event,

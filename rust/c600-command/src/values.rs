@@ -3,19 +3,19 @@
 //! store per engine epoch ([`crate::layer::CommandLayer::values`]), and the host handles that name them.
 //!
 //! - **Entries** are keyed by their derivation ([`ValueKey`], ONE.21): a derived value by its base, named by its
-//!   revision (KN0.2's `RevisionRef`: session, head event and digest) or by the base value's digest and never by a
-//!   handle, by the `Digest<literal word>` of its word, and by the protection it was derived under; an imported value
-//!   by the digests of its raw table and of its claim. Each entry keeps its stored derivation ([`Recipe`]): the base,
-//!   the literal letters and the protection, or the raw table and the claim. The value itself may be evicted
+//!   revision (KN0.2's `RevisionRef`: session, head event and digest) or by the digest of the base value's own key,
+//!   by the `Digest<literal word>` of its word, and by the protection it was derived under. An imported value is
+//!   keyed by its identity block, raw table and claim. Each entry keeps its stored derivation ([`Recipe`]): the base,
+//!   literal letters and protection, or the pinned menu, raw table and claim. The value itself may be evicted
 //!   ([`ValueStore::evict`]); the entry, its recipe and its value's digest stay, so a host recomputes the same value
 //!   from them (KN2.15).
 //! - **Roots** are the snapshots the runs read, by revision or by digest. They are no derived values (KN2.12), so the
 //!   store never evicts them.
 //! - **Handles** ([`Named`]) name a root, an entry, a level value of one, a piece of evidence or a raw pose table. A
-//!   handle's id names the epoch and the handle: its high 32 bits are the store's ordinal in its layer (1 for the first
-//!   epoch, one more at each restart) and its low 32 bits the handle's index. A handle of an ended epoch is refused
-//!   with `KN2:stale.epoch_changed` ([`ValueStore::named`]); the stored derivation it named still recomputes the same
-//!   value in the new epoch's store. A handle the store never issued is `KN5:input.argument_form`.
+//!   handle's id names the epoch and the handle: its high 32 bits are the engine epoch's handle tag and its low 32
+//!   bits are the handle's index. Tags are unique within the engine's session history. An ended epoch's handle is
+//!   refused with `KN2:stale.epoch_changed` ([`ValueStore::named`]); the stored derivation it named still recomputes
+//!   the same value in the new epoch's store. An unissued index in the current epoch is `KN5:input.argument_form`.
 //! - The store is not durable (ONE.30, ONE.70): an engine restart replaces it, and every value and handle ends with it.
 //!
 //! The store computes nothing. A host computes a value and puts it in ([`ValueStore::insert`]); on a later lookup it
@@ -29,10 +29,13 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use c600_jumble::levels::{self, Base};
-use c600_kernel::json::Value;
-use c600_kernel::{ProtectionMode, Snapshot};
+use c600_jumble::twist::Menu;
+use c600_jumble::Context;
+use c600_kernel::json::{self, Value};
+use c600_kernel::{IdentityBlock, ProtectionMode, Snapshot};
 
 use crate::receipt::code;
+use crate::store::identity_json;
 
 /// KN1.7's levels, as the jumbling engine names them: the level of a level value's handle.
 pub use c600_jumble::levels::Level;
@@ -40,7 +43,8 @@ pub use c600_jumble::levels::Level;
 /// A state the store holds: a 600-cell-Full label state, or a jumbling snapshot or derived value.
 #[derive(Clone, Debug)]
 pub enum Stored {
-    Full(Snapshot),
+    /// A Full label state with the claim of its verified Full lineage (draft, Astra IR-05).
+    Full { state: Snapshot, witnessed: bool },
     JumblingSnapshot(levels::Snapshot),
     Jumbling(levels::Derived),
 }
@@ -49,7 +53,7 @@ impl Stored {
     /// The jumbling base of a derivation from this state; `None` for a 600-cell-Full state.
     pub fn base(&self) -> Option<Base<'_>> {
         match self {
-            Stored::Full(_) => None,
+            Stored::Full { .. } => None,
             Stored::JumblingSnapshot(snapshot) => Some(Base::Snapshot(snapshot)),
             Stored::Jumbling(derived) => Some(Base::Derived(derived)),
         }
@@ -57,11 +61,32 @@ impl Stored {
 }
 
 /// The base of a derivation as its key names it (ONE.21): a revision (`RevisionRef`'s session, head event and digest;
-/// a different epoch does not change it, ONE.17) or a value's digest. Never a handle.
+/// a different epoch does not change it, ONE.17), a standalone root's identity digest, or a value's key digest.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BaseKey {
     Revision { session: String, head: String, digest: String },
     Digest(String),
+    /// The base value's full store key, by [`ValueKey::identity_digest`] (draft, Astra IR-01).
+    Value(String),
+}
+
+impl BaseKey {
+    /// SHA-256 of this root's canonical key (draft, Astra IR-13).
+    pub fn identity_digest(&self) -> String {
+        c600_digest::sha256_hex(self.identity_record().canonical().as_bytes())
+    }
+
+    /// The tagged fields of the canonical base key (draft).
+    fn identity_record(&self) -> Value {
+        let text = |s: &str| Value::String(s.to_owned());
+        Value::Array(match self {
+            BaseKey::Revision { session, head, digest } => {
+                vec![text("revision"), text(session), text(head), text(digest)]
+            }
+            BaseKey::Digest(digest) => vec![text("root"), text(digest)],
+            BaseKey::Value(digest) => vec![text("value"), text(digest)],
+        })
+    }
 }
 
 /// The key of a stored value (ONE.21; draft).
@@ -69,8 +94,24 @@ pub enum BaseKey {
 pub enum ValueKey {
     /// A derived value: its base, the `Digest<literal word>` of its word and its protection ([`protection_key`]).
     Derived { base: BaseKey, word: String, protection: String },
-    /// An imported value (KN2.14): the SHA-256 of its raw table's canonical JSON and of its claim's.
-    Imported { table: String, claim: String },
+    /// An imported value (KN2.14): the digests of its identity block, raw table and stated claim (draft).
+    Imported { identity: String, table: String, claim: String },
+}
+
+impl ValueKey {
+    /// SHA-256 of this value's canonical key, including the base's identity and lineage (draft, Astra IR-01).
+    pub fn identity_digest(&self) -> String {
+        let text = |s: &str| Value::String(s.to_owned());
+        let record = Value::Array(match self {
+            ValueKey::Derived { base, word, protection } => {
+                vec![text("derived"), base.identity_record(), text(word), text(protection)]
+            }
+            ValueKey::Imported { identity, table, claim } => {
+                vec![text("imported"), text(identity), text(table), text(claim)]
+            }
+        });
+        c600_digest::sha256_hex(record.canonical().as_bytes())
+    }
 }
 
 /// The literal letters of a stored derivation: 600-cell-Full's signed generators, or the jumbling puzzle's menu letters
@@ -103,14 +144,47 @@ pub enum Source {
     Value { key: ValueKey, recipe: Arc<Recipe> },
 }
 
+/// The identity block and menu retained by an import recipe (draft, Astra IR-06).
+#[derive(Clone)]
+pub struct ImportPin {
+    pub identity: IdentityBlock,
+    pub menu: Option<Arc<Menu>>,
+}
+
+impl ImportPin {
+    /// Captures an import's original model and menu, including free mode (draft).
+    pub fn new(ctx: &Context, menu: Option<Arc<Menu>>) -> Self {
+        let identity = ctx.identity(menu.as_deref());
+        Self { identity, menu }
+    }
+
+    /// The identity block's canonical digest (draft).
+    pub fn digest(&self) -> String {
+        let record = identity_json(&self.identity);
+        c600_digest::sha256_hex(record.canonical().as_bytes())
+    }
+}
+
+impl std::fmt::Debug for ImportPin {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ImportPin").field(&self.identity).finish()
+    }
+}
+
+impl PartialEq for ImportPin {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity == other.identity
+    }
+}
+
 /// A stored derivation (ONE.21, ONE.30; draft): what recomputes a value without a handle.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Recipe {
     /// KN2.11's derivation: the base, the literal letters, and the protection policy and protected set in force (the
     /// orbits for 600-cell-Full, the pieces for the jumbling puzzle).
     Derive { base: Source, letters: Letters, policy: ProtectionMode, protect: Vec<usize> },
-    /// KN2.14's import under the base's menu: the raw table and the claim's kind and evidence.
-    Import { table: Arc<Value>, kind: String, evidence: Arc<Value> },
+    /// KN2.14's import with its recorded identity and menu, raw table and stated claim (draft).
+    Import { pin: ImportPin, table: Arc<Value>, kind: String, evidence: Arc<Value> },
 }
 
 /// The protection part of a derivation's key (draft): the policy's name and the SHA-256 of the protected set's ids
@@ -171,11 +245,16 @@ struct Entry {
 /// The value store of one engine epoch (draft; see the module).
 #[derive(Debug)]
 pub struct ValueStore {
-    ordinal: u32,
+    ordinal: u64,
     roots: BTreeMap<BaseKey, Arc<Stored>>,
     entries: BTreeMap<ValueKey, Entry>,
     handles: Vec<Named>,
     counts: Counts,
+}
+
+/// The engine epoch's tag in a 64-bit handle ID (draft, Astra IR-11). The layer never reuses a tag in a session.
+pub(crate) fn epoch_tag(epoch: u64) -> u32 {
+    epoch as u32
 }
 
 impl Default for ValueStore {
@@ -185,8 +264,8 @@ impl Default for ValueStore {
 }
 
 impl ValueStore {
-    /// An empty store for the epoch of ordinal `ordinal` (1 for a layer's first epoch).
-    pub fn new(ordinal: u32) -> ValueStore {
+    /// An empty store for the engine epoch `ordinal` (1 for a layer's first epoch).
+    pub fn new(ordinal: u64) -> ValueStore {
         ValueStore {
             ordinal,
             roots: BTreeMap::new(),
@@ -196,13 +275,8 @@ impl ValueStore {
         }
     }
 
-    /// The store of the next epoch: empty, with the next ordinal (a restart, ONE.70).
-    pub fn next(&self) -> ValueStore {
-        ValueStore::new(self.ordinal.saturating_add(1))
-    }
-
-    /// The epoch's ordinal in its layer.
-    pub fn ordinal(&self) -> u32 {
+    /// The store's full engine epoch.
+    pub fn ordinal(&self) -> u64 {
         self.ordinal
     }
 
@@ -211,20 +285,16 @@ impl ValueStore {
     pub fn handle(&mut self, named: Named) -> Result<u64, &'static str> {
         let index = u32::try_from(self.handles.len()).map_err(|_| HOST_EXHAUSTED)?;
         self.handles.push(named);
-        Ok(u64::from(self.ordinal) << 32 | u64::from(index))
+        Ok(u64::from(epoch_tag(self.ordinal)) << 32 | u64::from(index))
     }
 
-    /// What handle `id` names. A handle of an earlier epoch is `KN2:stale.epoch_changed`; one this store never issued
-    /// is `KN5:input.argument_form`.
+    /// What handle `id` names. A different epoch is `KN2:stale.epoch_changed`; an unissued index in the current
+    /// epoch is `KN5:input.argument_form`.
     pub fn named(&self, id: u64) -> Result<&Named, &'static str> {
-        let ordinal = (id >> 32) as u32;
-        if ordinal < self.ordinal {
+        if (id >> 32) as u32 != epoch_tag(self.ordinal) {
             return Err(code::EPOCH_CHANGED);
         }
-        if ordinal != self.ordinal {
-            return Err(code::ARGUMENT_FORM);
-        }
-        self.handles.get((id & u64::from(u32::MAX)) as usize).ok_or(code::ARGUMENT_FORM)
+        self.handles.get(id as u32 as usize).ok_or(code::ARGUMENT_FORM)
     }
 
     /// The root snapshot `key`, if a run read it in this epoch.
@@ -359,17 +429,17 @@ mod tests {
         c600_jumble::Context::load(&assets).expect("the jumbling model loads")
     }
 
+    /// Astra IR-11 (draft): handle validity follows the engine epoch, including epochs out of numerical order.
     #[test]
     fn handles_name_their_epoch_and_end_with_it() {
-        let mut store = ValueStore::new(1);
+        let mut store = ValueStore::new((1 << 40) | 7);
         let id = store.handle(Named::Value(key("w"))).unwrap();
         assert_eq!(store.named(id), Ok(&Named::Value(key("w"))));
-        let next = store.next();
+        let next = ValueStore::new(2);
         assert_eq!(next.ordinal(), 2);
         assert!(next.is_empty());
         assert_eq!(next.named(id), Err(code::EPOCH_CHANGED));
         assert_eq!(store.named(id + 1), Err(code::ARGUMENT_FORM), "never issued");
-        assert_eq!(store.named(id | 7 << 32), Err(code::ARGUMENT_FORM), "a later epoch's");
     }
 
     #[test]
