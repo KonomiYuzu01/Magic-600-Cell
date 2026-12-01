@@ -326,9 +326,17 @@ class HarnessTests(unittest.TestCase):
             code, message = 0, "LOOKLAB_SMOKE_PASS\n" + leftover * 3
             with self.assertRaisesRegex(check.CheckFailure, r"left 3 wrapper\(s\).*exit 0\)"):
                 check.godot_run("fake", self.folder, self.folder, {}, ["--headless"])
+            # An app quit that could not stop collections has not guarded its exit.
+            code, message = 0, "LOOKLAB_SMOKE_PASS\nERROR: Look Lab could not stop collections for its exit\n"
+            with self.assertRaisesRegex(check.CheckFailure, "could not stop collections"):
+                check.godot_run("fake", self.folder, self.folder, {}, ["--headless"])
+            # The editor import quits through the editor, so only its exit code counts.
+            code, message = 0, leftover
+            check.godot_run("fake", self.folder, self.folder, {}, ["--headless", "--import"])
             # Any other wrong exit names its code, in NTSTATUS form for a crash, and how much was printed.
             code, message = 3221225501, "LOOKLAB_FAIL a5-bad-data-shown: shown\n"
-            with self.assertRaisesRegex(check.CheckFailure, r"a5-bad-data-shown \(exit 3221225501 \(0xC000001D\), 6 output lines\)"):
+            lines = len(self.reports()) + 1
+            with self.assertRaisesRegex(check.CheckFailure, rf"a5-bad-data-shown \(exit 3221225501 \(0xC000001D\), {lines} output lines\)"):
                 check.godot_run("fake", self.folder, self.folder, {}, ["--headless"], expected_failure="a5-bad-data-shown")
             with self.assertRaisesRegex(check.CheckFailure, r"^Godot exited 3221225501 \(0xC000001D\)$"):
                 check.godot_run("fake", self.folder, self.folder, {}, ["--headless"])
@@ -355,7 +363,8 @@ class HarnessTests(unittest.TestCase):
         self.assertLess(check.IMPORT_DIRECTORY_TIMEOUT, check.GODOT_TIMEOUT)
 
     def test_every_app_quit_goes_through_shutdown(self):
-        # A direct SceneTree.Quit would skip Shutdown.Quit, which keeps the exit clear of the .NET finalizer.
+        # A direct SceneTree.Quit would skip Shutdown.Quit, which keeps the exit clear of the .NET finalizer. The two
+        # GDScript directory guards quit before any C# of the lab has run, so only C# is scanned.
         app = Path(check.ROOT) / check.LAB / "app"
         direct = [f"{path.relative_to(app).as_posix()}: {line.strip()}" for path in sorted(app.rglob("*.cs"))
                   if path.name != "Shutdown.cs" and not {"bin", "obj", ".godot"} & set(path.relative_to(app).parts)

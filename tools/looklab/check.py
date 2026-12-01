@@ -23,9 +23,11 @@ GODOT_TIMEOUT = 120
 # App runs report their directories from an autoload as they start.
 DIRECTORY_TIMEOUT = 20
 # The editor import reports only when the editor loads its plugins: after it has started .NET, generated its theme
-# and help cache in the run's fresh config folders and scanned the staged project: 7 to 20 s on the owner's laptop
-# on 1 December 2026, over 20 s on a cold windows-2025 runner on 30 November. Provisional until measured there.
-IMPORT_DIRECTORY_TIMEOUT = 100
+# and help cache in the run's fresh config folders and scanned the staged project. From the start of the process:
+# 5.5 s and 6.7 s on two cold windows-2025 runners and 2.7 to 20.0 s on the owner's laptop, the slowest while other
+# sessions built (1 December 2026); one cold runner on 30 November had not finished after 20.5 s. App runs report
+# within 0.7 s. The import's limit is four times the slowest finished report, inside the run's own GODOT_TIMEOUT.
+IMPORT_DIRECTORY_TIMEOUT = 90
 DIRECTORIES = {"user", "config", "data", "cache"}
 
 
@@ -352,8 +354,10 @@ def finalizer_leftovers(output):
     Godot 4.7 disposes the C# wrappers that are still alive when it shuts C# down. One that a collection has
     already found unreachable waits for the .NET finalizer thread instead; Godot names it "Leaked unsafe
     reference", and when the finalizer reaches it after C# is gone the engine stops with FATAL at
-    csharp_script.cpp:1220 and exit code 0xC000001D. app/Platform/Shutdown.cs keeps every quit clear of this."""
-    return [line for line in output.splitlines() if line.startswith(("ERROR: Leaked unsafe reference", "ERROR: FATAL"))]
+    csharp_script.cpp:1220 and exit code 0xC000001D. app/Platform/Shutdown.cs keeps every app quit clear of this
+    and reports when it could not."""
+    return [line for line in output.splitlines() if line.startswith(
+        ("ERROR: Leaked unsafe reference", "ERROR: FATAL", "ERROR: Look Lab could not stop collections"))]
 
 
 def godot_run(godot, stage, temporary, env, arguments, *, graphics=False, expected_failure=None, timeout=GODOT_TIMEOUT):
@@ -361,7 +365,8 @@ def godot_run(godot, stage, temporary, env, arguments, *, graphics=False, expect
     guard = DirectoryGuard(temporary, IMPORT_DIRECTORY_TIMEOUT if "--import" in arguments else DIRECTORY_TIMEOUT)
     run = run_process(command, cwd=stage, env=env, timeout=timeout, guard=guard)
     print(run.stdout, end="")
-    leftovers = finalizer_leftovers(run.stdout)
+    # The editor import quits through the editor, not the app's Shutdown; a crash there still fails by its exit code.
+    leftovers = [] if "--import" in arguments else finalizer_leftovers(run.stdout)
     if leftovers:
         raise CheckFailure(f"Godot's C# shutdown left {len(leftovers)} wrapper(s) to the .NET finalizer, which can crash "
                            f"the exit (exit {exit_text(run.returncode)}): {leftovers[0]}")

@@ -4,7 +4,7 @@ using Godot;
 
 namespace LookLab.App.Platform;
 
-// Every Look Lab quit goes through Shutdown.Quit; tests/harness_test.py refuses any other call to Quit.
+// Every Look Lab quit goes through Shutdown.Quit; tests/harness_test.py refuses any other call to Quit in C#.
 //
 // Godot 4.7 disposes the C# wrappers of engine objects that are still alive when it shuts C# down
 // (CSharpLanguage::finalize). A wrapper that the lab dropped earlier, such as a StyleBox, Theme, Image or
@@ -16,20 +16,29 @@ namespace LookLab.App.Platform;
 //
 // So a quit runs every pending finalizer while the engine is up, then allows no collection until the process ends.
 // With no collection nothing new reaches the finalizer queue, and every wrapper still left, reachable or not, is
-// one that Godot's own shutdown disposes. check.py fails any Godot run that reports a wrapper left over.
+// one that Godot's own shutdown disposes. check.py fails an app run that reports a wrapper left over, or Unguarded.
 public static class Shutdown
 {
+    public const string Unguarded = "Look Lab could not stop collections for its exit";
+
     // The rest of the frame, the scene teardown and Godot's disposal of the remaining wrappers allocate far less.
     private const long Allowance = 64L << 20;
 
     public static void Quit(SceneTree tree, int code = 0)
     {
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        if (GCSettings.LatencyMode != GCLatencyMode.NoGCRegion && !GC.TryStartNoGCRegion(Allowance))
-            GD.PushError("Look Lab could not stop collections for its exit");
-        // Starting the region may have collected once more.
-        GC.WaitForPendingFinalizers();
+        try
+        {
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            if (GCSettings.LatencyMode != GCLatencyMode.NoGCRegion && !GC.TryStartNoGCRegion(Allowance))
+                GD.PushError(Unguarded);
+            // Starting the region may have collected once more.
+            GC.WaitForPendingFinalizers();
+        }
+        catch (Exception ex) when (ex is ArgumentOutOfRangeException or InvalidOperationException)
+        {
+            GD.PushError(Unguarded + ": " + ex.Message);
+        }
         tree.Quit(code);
     }
 }

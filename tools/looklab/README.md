@@ -82,8 +82,8 @@ proceeding. The harness checks that real Godot AppData top-level names and
 modification times are unchanged and that no real user-data directory has the
 run's name. It removes the staging folder and verifies the checkout, including
 ignored files. Build/core processes have 180-second limits, Godot imports and
-probes 120 seconds (the A5 sweep 400 seconds), version probes 15 seconds, and the directory handshake
-20 seconds, or 100 seconds for the editor import, which reports only after the editor has
+probes 120 seconds (the A5 sweep 900 seconds), version probes 15 seconds, and the directory handshake
+20 seconds, or 90 seconds for the editor import, which reports only after the editor has
 started .NET, built its theme and help cache in the fresh config folders and scanned the project. Each
 Godot run prints how long its report and its exit took. Interactive runs have a two-hour limit. Expiry
 ends the process tree with `taskkill /T /F` on Windows and fails the run.
