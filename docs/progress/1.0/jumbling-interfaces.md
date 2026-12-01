@@ -80,8 +80,9 @@ ENG-0J revision 2. It supplies four portable layer contracts and the H2 command 
   section 2; coincident geometry does not merge different domains. `seam_facts(all)` enumerates every occupied-side
   pair and includes off-grip hyperplanes. `SeamTotals` contains `total_N`, `on_grip_mismatches`,
   `off_grip_mismatches`, and exact coverage. A mismatched pair contributes one. Total N is the complete count,
-  not the sum of displayed N_c. Named-cap scope returns that cap's cells and N_c, with total_N undefined unless a
-  completed all-scope result at the same input is joined. Interrupted enumeration has no total_N. For a supplied
+  not the sum of displayed N_c. Named-cap scope returns that cap's cells and N_c, with total_N pending unless a
+  completed all-scope result at the same input is joined. Interrupted enumeration leaves total_N incomplete, never a
+  count (ADR-D01 revision 6, J-3: undefined is kept for inputs that are not defined). For a supplied
   complete table with one on-grip and two off-grip mismatch entries, total_N is 3, not 1. At solved it is 0.
 - **JI.9 [D]** `UnitTable` lists every exact-pose group of the requested off pieces in canonical piece-ID order,
   with its members, pose key, domain, heights and branch. It carries no preferred group. A caller may name a
