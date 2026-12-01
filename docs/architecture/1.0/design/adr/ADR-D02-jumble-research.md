@@ -471,8 +471,9 @@ integrator for these rows and file changes. Existing rows are used as they are: 
 - The base puzzle's target belongs to ADR-D03's Track B, not to this record: an upper bound of 3,000 hours of real time
   for a true expert's one full solve without jumbling (owner, 26 November 2026; the reading of "real time" is recorded
   in the decision page).
-- The `jumbling-interfaces.md` wording that calls a total N with missing coverage "undefined" conflicts with revision
-  6's J-3; ADR-D02.22 follows J-3, and the conflict is recorded, not resolved, here.
+- `jumbling-interfaces.md` now uses revision 6's J-3 terms for a total N with missing coverage: pending until the
+  all-scope result completes, and incomplete after a cut-off (external review P2-11, 1 December 2026). ADR-D02.22
+  follows J-3.
 
 ## Data still owed
 
