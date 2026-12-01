@@ -3,7 +3,8 @@
 //!
 //! - [`load`] checks the IR identity and the program's names, and compiles every function body into a table of nodes:
 //!   names become frame slots and closure captures, and each code unit gets its frame layout (DET.57). It refuses
-//!   IR that it cannot run with `LG4:input.ir_rejected`. It does not re-run the checker; an operand of the wrong type
+//!   IR that it cannot run with `LG4:input.ir_rejected`, and so a type that a run would hand its host nested deeper
+//!   than [`crate::transfer::TYPE_DEPTH`] (P2-10 (a)). It does not re-run the checker; an operand of the wrong type
 //!   that reaches an operation stops the run with `LG4:input.ir_rejected` at that operation.
 //! - [`Loaded::run`] evaluates with an explicit work stack, so deep recursion ends at a budget and never overflows the
 //!   host stack (CT-DET-20). Before each charge it observes a pending interruption (DET.56).
@@ -73,6 +74,12 @@
 //! host's answer that holds a key under another header, or letters that are not the key of their trace, stops the run
 //! after its row. Each has the code `LB1:input.key_contract_mismatch`. A trace key has no canonical form, so no
 //! argument or result holds one ([`crate::trace`]).
+//!
+//! A host's answer, a read's or a proposal's receipt, that holds a word, a word key or a Full trace key with a letter
+//! outside 1 to 1200, or compressed words whose derived lengths pass [`crate::transfer::COMPRESSED_LENGTH_BITS`]
+//! together, stops the run after its row with `PS1:input.noncanonical_value`, before the answer's size and the
+//! checks above: the runtime's parent cannot send that answer to its child, whose run stops there with the same code
+//! (P2-10 (a); [`crate::transfer`]).
 //!
 //! # Drafts (M2)
 //!
@@ -602,6 +609,16 @@ fn rejected(detail: impl Into<String>) -> Refusal {
     refuse(code::IR_REJECTED, detail)
 }
 
+/// A type that a run hands its host crosses to the runtime's own process only to [`crate::transfer::TYPE_DEPTH`]
+/// levels, so a program that declares a deeper one is refused here, in both executors alike (P2-10 (a); LP2-style
+/// draft).
+fn host_type(ty: &Ty, row: &str) -> Result<(), Refusal> {
+    if crate::transfer::type_within_depth(ty) {
+        return Ok(());
+    }
+    Err(rejected(format!("the type of {row} is nested deeper than {} levels", crate::transfer::TYPE_DEPTH)))
+}
+
 /// The argument count of a kernel row (T1 draft): `check` of the low-height goal takes its bound too.
 fn kernel_arity(op: KernelOp) -> usize {
     match op {
@@ -1017,8 +1034,12 @@ impl Compiler {
                 kids(steps, expr.children());
                 kind
             }
-            Expr::ReadSnapshot { query, ty } => Kind::ReadSnapshot { query: query.clone(), ty: ty.clone() },
+            Expr::ReadSnapshot { query, ty } => {
+                host_type(&ty.ty, "a snapshot read")?;
+                Kind::ReadSnapshot { query: query.clone(), ty: ty.clone() }
+            }
             Expr::ReadSnapshotWith { query, ty, .. } => {
+                host_type(&ty.ty, "a snapshot read")?;
                 kids(steps, expr.children());
                 Kind::ReadSnapshotWith { query: query.clone(), ty: ty.clone() }
             }
@@ -1027,6 +1048,7 @@ impl Compiler {
                 Kind::PublishView
             }
             Expr::WriteWorkspace { record, ty, .. } => {
+                host_type(&ty.ty, "a workspace write")?;
                 kids(steps, expr.children());
                 Kind::WriteWorkspace { record: record.clone(), ty: ty.clone() }
             }
@@ -1083,6 +1105,7 @@ impl Compiler {
                 if n != args.len() {
                     return Err(rejected(format!("the kernel row `{}` takes {n} arguments", op.row())));
                 }
+                host_type(&ty.ty, "a kernel row")?;
                 kids(steps, expr.children());
                 Kind::Kernel { op: *op, ty: ty.clone() }
             }
@@ -1095,8 +1118,14 @@ impl Compiler {
                 Kind::UseExact(*role)
             }
             Expr::Accounting(a) => Kind::Accounting(*a),
-            Expr::Declassified { id, ty } => Kind::Declassified { id: id.clone(), ty: ty.clone() },
-            Expr::FileRead { path, ty } => Kind::FileRead { path: path.clone(), ty: ty.clone() },
+            Expr::Declassified { id, ty } => {
+                host_type(ty, "a declassified read")?;
+                Kind::Declassified { id: id.clone(), ty: ty.clone() }
+            }
+            Expr::FileRead { path, ty } => {
+                host_type(ty, "a file read")?;
+                Kind::FileRead { path: path.clone(), ty: ty.clone() }
+            }
             Expr::FileWrite { path, .. } => {
                 kids(steps, expr.children());
                 Kind::FileWrite { path: path.clone() }
@@ -3112,6 +3141,11 @@ impl<'a> Machine<'a> {
             Ok(v) => v,
             Err(c) => return Err(self.fail(Some(n), op, c)),
         };
+        // An answer outside the transfer bounds stops here, as the parent's refusal of it stops the run in the
+        // runtime's own process (P2-10 (a)).
+        if crate::transfer::check_answer(&value).is_err() {
+            return Err(self.fail(Some(n), op, code::NONCANONICAL_VALUE));
+        }
         if value.size() > tariff.result_bound {
             return Err(self.fail(Some(n), op, code::HOST_EXHAUSTED));
         }
@@ -3215,6 +3249,10 @@ impl<'a> Machine<'a> {
         };
         self.charge(Some(n), "invoke", tariff.kernel_cost, tariff.result_bound, bytes.len() as u128)?;
         let receipt = match self.host.perform(&request) {
+            // As a read's answer, P2-10 (a).
+            Ok(r) if crate::transfer::check_answer(&r).is_err() => {
+                return Err(self.fail(Some(n), "invoke", code::NONCANONICAL_VALUE))
+            }
             Ok(r @ Value::Receipt(_)) if r.size() <= tariff.result_bound => r,
             Ok(_) => return Err(self.fail(Some(n), "invoke", code::HOST_EXHAUSTED)),
             Err(c) => return Err(self.fail(Some(n), "invoke", c)),

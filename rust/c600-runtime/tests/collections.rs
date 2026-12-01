@@ -5,7 +5,8 @@
 //! that is not freely reduced are refused on both sides. A compressed word crosses as its parts (crate draft 15): it
 //! round-trips with one encoding, and as an answer the run in the child equals the run in process. A part list that
 //! `from_parts` refuses and compressed words above the bound on a payload's derived lengths are refused on both sides;
-//! above that bound, an answer stops the child's run only. Source and synthetic evidence only.
+//! above that bound, an answer stops both runs (P2-10 (a); `tests/transfer_bounds.rs`). Source and synthetic evidence
+//! only.
 
 mod support;
 
@@ -19,7 +20,7 @@ use c600_run::meter::Outcome;
 use c600_run::value::{entry, Compressed, List, Part, Ratio, Value};
 use c600_runtime::codec::{self, Unencodable, COMPRESSED_LENGTH_BITS};
 use c600_runtime::wire::{Dec, Enc};
-use c600_runtime::{run_in_process, Ended, JobOptions, Runtime, Stage};
+use c600_runtime::{Ended, JobOptions, Runtime, Stage};
 use num_bigint::BigInt;
 use num_traits::{One, ToPrimitive, Zero};
 use support::{compare, header, job, ran, runtime, Session, WIDE};
@@ -591,7 +592,7 @@ fn field<'a>(v: &'a Value, name: &str) -> &'a Value {
 /// as its answer. Each end equals the run in process, and each value the one built here. A word key has no output
 /// form (LG2.13), so neither executor takes it as an argument or a result: it crosses as a host's answer and comes
 /// back as a comparison. A compressed word has none either: it crosses as an answer and comes back as its length,
-/// except above the bound on its derived lengths, where the child's run stops at the read (crate draft 15).
+/// except above the bound on its derived lengths, where both runs stop at the read (crate draft 15; P2-10 (a)).
 #[test]
 fn collections_cross_the_process_unchanged() {
     let mut rt = runtime();
@@ -650,20 +651,14 @@ fn collections_cross_the_process_unchanged() {
     let (end, _) =
         compare(&mut rt, &size, |s: &mut Session| s.snapshots.push(("compressed", tariff, compressed.clone())));
     assert_same(ran(&end).value.as_ref().expect("a value"), &Value::int(2));
-    // Above the bound on its derived lengths, the answer reaches the run in process, while the parent answers the
-    // child's call with `PS1:input.noncanonical_value`: a known difference (crate draft 15).
+    // Above the bound on its derived lengths, the answer stops both runs after the read's row with
+    // `PS1:input.noncanonical_value`. P2-10 (a): it used to reach the run in process, while the parent answered the
+    // child's call with that code, a known difference (crate draft 15) that this test pinned.
     let over = Value::Compressed(doublings(16_383));
     // The result bound must cover the word's logical size, which counts every part's stored length (LP2's pull request
     // 186), about 17 MB here. One as large as `WIDE`'s memory budget would cut the read off before its answer.
     let wide = RowTariff { kernel_cost: 5, result_bound: 1 << 30 };
-    let session = || {
-        let mut s = Session::default();
-        s.snapshots.push(("compressed", wide, over.clone()));
-        s
-    };
-    let here = run_in_process(&size, &mut session(), None);
-    assert_same(ran(&here).value.as_ref().expect("a value"), &Value::Int(Arc::new(BigInt::one() << 16_383u32)));
-    let there = rt.run(&size, &mut session(), None).unwrap_or_else(|f| panic!("{f}"));
+    let (there, _) = compare(&mut rt, &size, |s: &mut Session| s.snapshots.push(("compressed", wide, over.clone())));
     let summary = &ran(&there).summary;
     assert_eq!((summary.outcome, summary.code), (Outcome::Error, Some(NONCANONICAL_VALUE)));
 }

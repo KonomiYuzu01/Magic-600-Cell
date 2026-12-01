@@ -20,6 +20,8 @@
 //!   (EV2.12; LP4-5).
 //! - [`tower`] holds the identity tower's run-time values: canonical IDs, digests, costs, certificates, sum values and
 //!   the handles of the values a host makes (T1c; T1 drafts).
+//! - [`transfer`] holds the bounds a value or a type meets to cross between RT1's executors, which the runtime's
+//!   codec and this interpreter share (P2-10 (a); LP2-style drafts).
 
 #![forbid(unsafe_code)]
 
@@ -36,4 +38,5 @@ pub mod rng;
 pub mod step;
 pub mod tower;
 pub mod trace;
+pub mod transfer;
 pub mod value;

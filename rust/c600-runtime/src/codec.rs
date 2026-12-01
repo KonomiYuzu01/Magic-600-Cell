@@ -60,8 +60,9 @@ use crate::wire::{Dec, Enc, Malformed, MAX_FRAME};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Unencodable(pub &'static str);
 
-/// The deepest IR type the encoding carries. Types come from checked signatures, so the bound is generous.
-pub const TYPE_DEPTH: usize = 64;
+/// The deepest IR type the encoding carries, shared with the interpreter (`c600_run::transfer`, P2-10 (a)): `load`
+/// refuses a program whose host rows declare a deeper type, so only a frame this codec did not write carries one.
+pub use c600_run::transfer::TYPE_DEPTH;
 
 mod tag {
     pub const UNIT: u8 = 0;
@@ -657,8 +658,9 @@ fn canonical_approx(x: &Approx) -> bool {
     x.mantissa >= 1u128 << (p - 1) && (p >= 128 || x.mantissa < 1u128 << p)
 }
 
+/// Letters of magnitude 1 to 1200, as the interpreter holds a host's answer to them (`c600_run::transfer`).
 fn canonical_word(letters: &[i32]) -> bool {
-    letters.iter().all(|l| (1..=1200).contains(&l.unsigned_abs()))
+    c600_run::transfer::canonical_letters(letters)
 }
 
 /// LG2.18: no letter is followed by its inverse. It never overflows, so a letter out of range reaches its own refusal.
@@ -713,40 +715,13 @@ fn decode_letters(d: &mut Dec) -> Result<Vec<i32>, Malformed> {
 }
 
 /// The most bits that the derived part lengths of all the compressed words in one payload may take together: as many
-/// as one frame holds (C3 draft 15). `Compressed::from_parts` derives a length for every part, and a chain of n
-/// doublings derives about n²/2 bits in all, so both sides count them in the payload's encoder or decoder before a
-/// word is rebuilt: compressed words above the bound are refused when encoded and when decoded. The bound counts bits:
-/// a length is stored in whole 64-bit limbs, which adds at most one limb per part, and a part takes at least 9 bytes
-/// of the payload. The interpreter builds words without this bound.
-pub const COMPRESSED_LENGTH_BITS: u64 = 8 * MAX_FRAME as u64;
+/// as one frame holds (C3 draft 15). Both sides count them part by part (`c600_run::transfer::LengthBits`) in the
+/// payload's encoder or decoder before a word is rebuilt, so compressed words above the bound are refused when encoded
+/// and when decoded. The bound is the interpreter's too (P2-10 (a)): a host's answer above it stops the run in process
+/// as the parent's refusal stops the child's.
+pub use c600_run::transfer::COMPRESSED_LENGTH_BITS;
 
-/// The bits of one compressed word's derived lengths, part by part: a leaf's length has its letter count's bits, and
-/// a concatenation's at most one more than its larger operand's.
-#[derive(Default)]
-struct LengthBits {
-    bits: Vec<u32>,
-}
-
-impl LengthBits {
-    /// Adds the next part's bits to `total`, the payload's running count. It refuses a concatenation of a part not
-    /// before it, as `from_parts` does, and a count above [`COMPRESSED_LENGTH_BITS`]; no part's bits can then
-    /// overflow.
-    fn push(&mut self, part: &Part, total: &mut u64) -> Result<(), &'static str> {
-        let bits = match part {
-            Part::Leaf(l) => usize::BITS - l.len().leading_zeros(),
-            Part::Concat(i, j) => match (self.bits.get(*i), self.bits.get(*j)) {
-                (Some(a), Some(b)) => 1 + *a.max(b),
-                _ => return Err("a concatenation of a part not before it"),
-            },
-        };
-        *total += u64::from(bits);
-        if *total > COMPRESSED_LENGTH_BITS {
-            return Err("compressed words above the transfer bound");
-        }
-        self.bits.push(bits);
-        Ok(())
-    }
-}
+const _: () = assert!(COMPRESSED_LENGTH_BITS == 8 * MAX_FRAME as u64, "the bound is one frame's bits");
 
 enum Item<'a> {
     Value(&'a Value),
@@ -999,12 +974,12 @@ pub fn encode_value(value: &Value, e: &mut Enc) -> Result<(), Unencodable> {
                 }
             }
             // A built word's parts are as `from_parts` takes them, except for letters, which `leaf` does not check, and
-            // the bound, which the interpreter does not apply.
+            // the bound, which the interpreter applies to a host's answer only (P2-10 (a)).
             Value::Compressed(c) => {
                 let parts = c.part_list();
                 e.u8(tag::COMPRESSED);
                 e.count(parts.len());
-                let mut bound = LengthBits::default();
+                let mut bound = c600_run::transfer::LengthBits::default();
                 for part in parts {
                     bound.push(part, &mut e.derived_bits).map_err(Unencodable)?;
                     match part {
@@ -1241,7 +1216,7 @@ pub fn decode_value(d: &mut Dec) -> Result<Value, Malformed> {
                 // A part takes at least its tag and a letter count or a part number.
                 let n = d.count(9)?;
                 let mut parts = Vec::with_capacity(n.min(64));
-                let mut bound = LengthBits::default();
+                let mut bound = c600_run::transfer::LengthBits::default();
                 for _ in 0..n {
                     let part = match d.u8()? {
                         part_tag::LEAF => Part::Leaf(decode_letters(d)?.into()),

@@ -343,7 +343,7 @@ impl Compressed {
         for (k, part) in parts.iter().enumerate() {
             match part {
                 Part::Leaf(l) => {
-                    if l.iter().any(|x| *x == 0 || x.unsigned_abs() > 1200) {
+                    if !crate::transfer::canonical_letters(l) {
                         return Err("a letter outside 1 to 1200");
                     }
                     empty.push(l.is_empty());
@@ -1516,7 +1516,7 @@ pub fn literal(lit: &c600_ir::Lit) -> Option<Value> {
         }
         Lit::Text(s) => Value::text(s),
         Lit::Word(letters) => {
-            if letters.iter().any(|l| *l == 0 || l.unsigned_abs() > 1200) {
+            if !crate::transfer::canonical_letters(letters) {
                 return None;
             }
             Value::word(letters)

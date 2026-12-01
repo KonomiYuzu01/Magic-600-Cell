@@ -506,7 +506,9 @@ The syntax details below are drafts, settled under the plan's section 8. They fr
   counts, and `output-retained-at-cutoff`'s one-byte denied unit gets two bytes of kernel-cost headroom, since no
   `c600-json-1` unit is shorter than three bytes.
 - `load` checks the IR identity and the program's names, arities, literals and precisions
-  (`LG4:input.ir_version_unsupported`, `LG4:input.ir_rejected`). `Loaded::run` evaluates with an explicit work stack:
+  (`LG4:input.ir_version_unsupported`, `LG4:input.ir_rejected`), and refuses with `LG4:input.ir_rejected` a host row
+  (a snapshot read, a declassifier, a file read, a workspace write, a kernel row) whose type is nested deeper than
+  `c600_run::transfer::TYPE_DEPTH` (64), which the runtime's codec shares (P2-10 (a)). `Loaded::run` evaluates with an explicit work stack:
   one charge row per operation (DET.55), interruption observed before each operation (DET.56), aliases and owners
   (DET.58), each output unit as one fused row of encoding work, buffer and bytes (DET.56, DET.59), a preview
   request's priced `encode` pass before `invoke`, the generator `sha256-counter-draft-1` (DET.61) and `display_if`
@@ -603,8 +605,13 @@ The syntax details below are drafts, settled under the plan's section 8. They fr
   magnitude 1 to 1200 (chapter 01), and a literal with another letter is refused. No alphabet has a letter of
   magnitude above 1200, so a word with one, also inside an aggregate, has no canonical form, and `Loaded::run` refuses
   an argument that holds one with `PS1:input.noncanonical_value` before the run starts (`c600-run/tests/interp.rs`).
-  A letter of 0 still runs: the kernel refuses it as a generator when it acts, and `c600-jumble-tool` reads a `Word`
-  as flattened grip and item indices, which start at 0, until it takes menu words (an LP2 draft, below).
+  A host's answer, a read's or a receipt, that holds a word, a word key, a Full trace key or a compressed word's leaf
+  with a letter outside 1 to 1200, 0 included, stops the run after its row with `PS1:input.noncanonical_value`, as
+  the runtime's parent stops the child's (`c600_run::transfer::check_answer`, which the codec shares; P2-10 (a)). As
+  an argument a letter of 0 still runs: the kernel refuses it as a generator when it acts, and `c600-jumble-tool`
+  reads a `Word` as flattened grip and item indices, which start at 0, until it takes menu words (an LP2 draft,
+  below). The parent refuses such an argument at the start stage, so there the two executors still differ (P2-10
+  (a), open; `c600-runtime/tests/transfer_bounds.rs`).
 - Drafts, which freeze with the IR (PHS.49): operation names, the stop locator, the frame layout (parameters,
   captures, `let` and loop slots and operand temporaries; a body's own result has no slot), a value's canonical byte
   length as retained metadata (so an output unit is one fused row), the receipt request record, the JSON form of a
@@ -2385,9 +2392,12 @@ run or not applicable is no pass (PHS.63).
   the run checks its header against its pinned menu. A generator (LP2's draft, DET.61) stays in its run: it has no
   value tag, a value that holds one is refused whole, and its type crosses as type tag 27 (value and type tags are
   separate spaces; type tag 26 is F2 and F5's type, below). The lengths that a frame's compressed words derive are
-  bounded together by one frame's bits, so one word of up to 16,382 doublings of a letter crosses.
-  Above the bound a host's answer reaches the run in process but stops the child's run with
-  `PS1:input.noncanonical_value`, a known difference (crate draft 15).
+  bounded together by one frame's bits, so one word of up to 16,382 doublings of a letter crosses. The codec's three
+  bounds are the interpreter's too (`c600_run::transfer`; external review finding P2-10 (a)), so both executors
+  refuse alike: a host row's type nested deeper than 64 levels at the load stage with `LG4:input.ir_rejected`, and a
+  host's answer above the compressed-word bound, or with a word letter outside 1 to 1200, after its row with
+  `PS1:input.noncanonical_value` (crate drafts 7, 14 and 15; `tests/transfer_bounds.rs`). An argument with a letter
+  of 0 still runs in process only.
 - LP2's draft F2 and F5: an element crosses as value tag 24, its field's byte (0 for F2, 1 for F5) and its residue's
   byte, and the field types as type tag 26 and the field's byte. An unknown field byte or a residue at or above the
   prime is refused on both sides. As an argument an element reaches the child, which refuses it as the run in process

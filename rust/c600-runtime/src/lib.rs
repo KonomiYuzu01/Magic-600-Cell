@@ -81,7 +81,10 @@
 //! 7. **Values that cannot cross** (PS1, `PS1:input.noncanonical_value`): a host value without a canonical form is
 //!    answered as a refusal with that code; a call the child cannot encode stops the run with it; a job whose
 //!    arguments cannot be encoded is refused at the start stage with it. In process `Loaded::run` refuses with it
-//!    the arguments it has no form for; a word letter of 0 has a form in process but none on the wire.
+//!    the arguments it has no form for, and a host's answer with a word letter outside 1 to 1200, or with compressed
+//!    words above draft 15's bound, stops the run with it after its row, where the parent's refusal stops the child's
+//!    (`c600_run::transfer::check_answer`; P2-10 (a)). A word letter of 0 in an argument has a form in process but
+//!    none on the wire, so there the two executors still differ (P2-10 (a), open).
 //! 8. **Stop codes** (KN7, ERR chapter 13): a host refusal crosses as text. The child interns it as the
 //!    `&'static str` the interpreter needs; the parent resolves a summary's codes against the meter's and the
 //!    interpreter's static codes and the codes its host returned during the run, and any other code is malformed.
@@ -107,22 +110,26 @@
 //! 13. **Closing the output** (rehearsal limit): the standard library has no safe way to close standard output while
 //!     the process lives, so the `close` rehearsal exits with status 0 before the result and `truncate` writes part
 //!     of a frame and exits.
-//! 14. **Type depth** (KI.15, "canonical transfer encoding"; ONE.69; a known difference): an IR type crosses only to
+//! 14. **Type depth** (KI.15, "canonical transfer encoding"; ONE.69; P2-10 (a)): an IR type crosses only to
 //!     [`codec::TYPE_DEPTH`] (64) levels, because the parent decodes types into `c600_ir::Ty`, which is cloned,
-//!     compared, printed and dropped recursively. A request whose type is nested deeper has no transfer encoding: in
-//!     the child the call stops the run with `PS1:input.noncanonical_value`, while in process the same call reaches
-//!     the host. The two executors differ there until the checker bounds type depth.
-//! 15. **Compressed words** (KI.15, "canonical transfer encoding"; LG2.16; LP2's pull request 185; a known difference
-//!     above a bound): a compressed word crosses as its parts in order, as `c600_run::value::Compressed::part_list`
+//!     compared, printed and dropped recursively. The bound is `c600_run::transfer::TYPE_DEPTH`, which the
+//!     interpreter shares: `c600_run::interp::load` refuses a program whose host rows (a snapshot read, a
+//!     declassifier, a file read, a workspace write, a kernel row) declare a deeper type with
+//!     `LG4:input.ir_rejected`, so both executors refuse it at the load stage and no call of a loaded program lacks a
+//!     transfer form. The codec keeps the bound both ways for a frame it did not write.
+//! 15. **Compressed words** (KI.15, "canonical transfer encoding"; LG2.16; LP2's pull request 185; P2-10 (a)): a
+//!     compressed word crosses as its parts in order, as `c600_run::value::Compressed::part_list`
 //!     gives them: a leaf as its letters, a concatenation as its two part numbers. The receiver rebuilds the word with
 //!     the checked `Compressed::from_parts`, which derives the lengths, heights and logical size again. Compressed
 //!     words compare by their parts, so equal words have equal bytes. `from_parts` derives a length for every part,
 //!     and a chain of n doublings derives about n²/2 bits, so both sides first bound the derived lengths' bits of
 //!     all the compressed words in a frame together by [`codec::COMPRESSED_LENGTH_BITS`], a frame's bits: one word
 //!     of up to 16,382 doublings of a letter crosses in a frame, or two of up to 11,583. Compressed words above the
-//!     bound are refused when encoded, and a frame that carries them is malformed. The interpreter builds words
-//!     without that bound, so above it the two executors differ: as a host's answer such words reach the run in
-//!     process, while the parent answers the child's call with `PS1:input.noncanonical_value` (draft 7). Both
+//!     bound are refused when encoded, and a frame that carries them is malformed. The bound is
+//!     `c600_run::transfer::COMPRESSED_LENGTH_BITS`, which the interpreter shares: a host's answer above it stops the
+//!     run after its row with `PS1:input.noncanonical_value` in both executors, in process by
+//!     `c600_run::transfer::check_answer` and in the child by the parent's refusal (draft 7). A word a run builds is
+//!     not bounded, since it never crosses: it has no output form and no checked host row takes one. Both
 //!     executors refuse a compressed word as an argument at the start stage, since it has no DET.59 output form,
 //!     and so no run returns or outputs one; the parent sends one within the bound, and the child refuses it with
 //!     the same detail as `Loaded::run`.

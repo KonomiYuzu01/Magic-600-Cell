@@ -399,8 +399,11 @@ fn a_host_answer_holds_trace_keys_only_under_the_pinned_relation() {
     let unordered = foreign(Arc::new(r.header().clone()), &[2, 1]);
     assert!(check_keys(&unordered, Some(&r)).unwrap_err().contains("not the key"));
     stopped(&run(unordered, &pinned(&r)), KEY_CONTRACT_MISMATCH);
-    // A letter outside the alphabet is not the key of any trace.
-    stopped(&run(foreign(Arc::new(r.header().clone()), &[0]), &pinned(&r)), KEY_CONTRACT_MISMATCH);
+    // A letter outside the alphabet is not the key of any trace. A letter outside 1 to 1200 has no transfer form
+    // either, and that check comes first: P2-10 (a) stops the run after the row with `PS1:input.noncanonical_value`,
+    // as the runtime's parent stops the child's (`c600_run::transfer::check_answer`); it used to stop here with the
+    // key contract's code.
+    stopped(&run(foreign(Arc::new(r.header().clone()), &[0]), &pinned(&r)), NONCANONICAL_VALUE);
     // Any trace key where the run pins no relation.
     assert!(check_keys(&key(&r, &[1]), None).is_err());
     stopped(&run(key(&r, &[2, 3, 1]), &Options::new(WIDE)), KEY_CONTRACT_MISMATCH);
