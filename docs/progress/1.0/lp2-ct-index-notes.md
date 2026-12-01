@@ -33,6 +33,12 @@ From that change on, the tool prints 128 whole (34 by union), 7 not applicable, 
 `0260e6b1` it still prints LP2's exit count: 126 whole (32 by union), 7 not applicable, 8 waiting and 107 indexed
 elsewhere.
 
+The IR line ([freeze packet](language-ir-freeze-packet.md), section 4) moves the 19 IDs that reading 14 indexed with
+the IR's freeze: 14 run whole, 12 of them by union; the RT2 and RT3 halves of CT-DET-06 and CT-DET-29 are not
+applicable (reading 1), their RT1 halves running whole by union; and CT-LG2-11, CT-DET-12 and CT-DET-28 wait for the
+freeze card's readings. On its candidate the tool prints 143 whole (46 by union), 9 not applicable, 11 waiting and 85
+indexed elsewhere.
+
 | ID | note kind | text |
 | --- | --- | --- |
 | CT-LG2-04 | whole by union | the `mismatch.rs` and `exactness.rs` tests together run the whole definition (`rust/README.md`, the count line) |
@@ -92,7 +98,6 @@ elsewhere.
 | CT-LG2-10 | whole by union | the chain and the absent lifts in `c600-check/tests/tower.rs` and `c600-syntax/tests/conformance_lg2.rs`, the goal rows in `c600-run/tests/tower.rs` and both hosts' `tests/tower_rows.rs`, and equal labels with unequal poses on the jumbling host in `c600-jumble-tool/tests/ct_lg2_10_goals.rs` together run the whole definition (`rust/README.md`, the IR line's section) |
 | CT-LG2-11 | waiting | derivation, protection and proposal bindings refuse a word equality key (`c600-check/tests/tower.rs` and `mismatch.rs`, `c600-syntax/tests/conformance_lg2.rs`, `c600-run/tests/snapshot_arg.rs` and `conformance_lg2.rs`, and both hosts' `tests/tower_rows.rs`); the execution binding waits for the IR freeze card's reading that a program has no execution binding (LG3.4), so `derive` is its one replay ([IR freeze packet](language-ir-freeze-packet.md), section 3) |
 | CT-LG2-15 | indexed elsewhere | indexed with LP3's host, shell, display and renderer (reading 9) (owner, 22 November 2026, item 8) |
-| CT-LG2-16 | indexed elsewhere | indexed with the IR's freeze, where the missing constructs land (reading 14) (owner, 22 November 2026, item 8) |
 | CT-LG3-05 | indexed elsewhere | indexed in LP5 with its checkers, KN6.1's five kinds (reading 7) (owner, 22 November 2026, item 8) |
 | CT-LG3-06 | waiting | waits for LQ2's joint setting (BND.41's flow rule, BND.55's label rule) and the built-in tool class review (BND.37), and runs when they land (reading 5) (owner, 22 November 2026, item 8) |
 | CT-LG3-07 | waiting | waits for LQ2's joint setting (BND.41's flow rule, BND.55's label rule) and the built-in tool class review (BND.37), and runs when they land (reading 5) (owner, 22 November 2026, item 8) |

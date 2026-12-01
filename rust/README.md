@@ -1607,7 +1607,9 @@ run or not applicable is no pass (PHS.63).
   reading 18's undo fix (pull request 416, in LP3's pull request 417) makes CT-LG3-03 and CT-LB7-01 whole by union,
   and the owner's exit sign-off of the same day moves reading 17's owner-machine halves to the post-freeze on-screen
   line (its reading (a)): the tool now prints 128 whole (34 by union), 7 not applicable, 8 waiting and 105 indexed
-  elsewhere, and on `0260e6b1` still the exit count.
+  elsewhere, and on `0260e6b1` still the exit count. The IR line (section "Status of the IR line") moves the 19 IDs
+  of reading 14: on its candidate the tool prints 143 whole (46 by union), 9 not applicable, 11 waiting and 85
+  indexed elsewhere.
 - The headless Linux legs of CT-DET-02, CT-DET-15 and CT-PS1-01 run in the Linux Rust job
   (`.github/workflows/linux-rust.yml`, owner decision of 16 November 2026), against the same pinned bytes as the
   Windows shards, so CT-PS1-01 is whole. The Python comparisons with J1 run there too, in the J1 job (PHS.19's
@@ -4738,6 +4740,19 @@ freeze (PHS.49).
 - Modules (M1 to M3): a run refuses an approval whose session or menu identity differs
   (`KN1:input.identity_mismatch`); an optional manifest extension supplies no evidence (CT-LG5-07's evidence half);
   the three KN2 rotation-request refusals carry a typed failed fact (CT-ERR-16).
+- Rotation requests (T3): the opaque exact type `RotationRequest` (jumbling only), the literal
+  `rotation<menu_direct|menu_drag>(cap, "line")` bound to the run's pinned menu, and the `resolve(r)` kernel row, which
+  the jumbling host answers with a one-letter `MenuWord` through KN3.8's resolver and records in
+  `Rows::resolutions()`; the Full bridge refuses it. `resolve` is a class row of its own (`Row::Resolve`), apart from
+  the reads and `derive` (BND.57). Codec: value tag 35, type tag 49, kernel operation 8. Tests:
+  `c600-run/tests/rotation.rs`, `c600-jumble-tool/tests/rotation_rows.rs`; CT-LG2-16 whole.
+- One set of transfer limits for both executors (external review P2-10 (a)): `c600-run/src/transfer.rs` holds the
+  type depth, the letter range and the compressed words' length bits, which the codec uses; `load` refuses a deeper
+  host-row type, and a host answer outside them stops the run at its row as the runtime's own process does
+  (`c600-runtime/tests/transfer_bounds.rs`). A run argument with letter 0 still differs (the jumbling tool's 0-based
+  entries); the freeze packet lists it as open.
+- Conformance halves: CT-LG2-10's equal labels with unequal poses (`c600-jumble-tool/tests/ct_lg2_10_goals.rs`) and
+  CT-DET-12's scheduling in the runtime's own process (`c600-runtime/tests/ct_det_12_scheduling.rs`).
 - Not built: form 2 (LG2.21), proposed as not in 1.0 on the freeze card; LQ2's policy table (OV-5), which is LP6's.
   The freeze card also carries the renames, the settle list, H-08's `reads` amendment and the readings for the IDs that
   do not run whole.
