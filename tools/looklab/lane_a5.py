@@ -1,9 +1,11 @@
 """A5 design-system build: headless checks on the staged project and its directory guard."""
 import re
 
-# The sweep presses every visible button in every workspace (about 760 presses, about 230 seconds on the
-# owner's machine on 23 November 2026), so it has a longer limit than the other Godot runs.
-SWEEP_TIMEOUT = 400
+# The sweep presses every visible button in every workspace (about 760 presses), so it has a longer limit than the
+# other Godot runs. It took about 230 s on the owner's machine on 23 November 2026, 269 s there and 277 s on a fast
+# windows-2025 runner on 1 December; a runner that took 1.6 to 1.8 times as long for every other Godot run of the
+# lane passed 400 s, so the limit is twice its expected 480 s or so.
+SWEEP_TIMEOUT = 900
 
 
 CHECKS = (

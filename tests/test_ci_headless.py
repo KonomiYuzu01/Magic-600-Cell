@@ -456,6 +456,16 @@ class LookLabJobTests(unittest.TestCase):
         self.assertIn("run: python tools/looklab/check.py --godot\n", workflow)
         self.assertIn("if: needs.plan.outputs.mode == 'full'\n", workflow)
 
+    def test_the_godot_lane_gates(self):
+        # The lane's failure fails the looklab job, and so the headless job: nothing turns it into a warning.
+        workflow = (ROOT / ".github/workflows/windows-headless.yml").read_text(encoding="utf-8")
+        job = workflow[workflow.index("\n  looklab:\n"):workflow.index("\n  headless:\n")]
+        self.assertNotIn("continue-on-error", job)
+        self.assertNotIn("::warning", job)
+        self.assertNotIn("steps.lane.outcome", job)
+        self.assertIn("needs: [plan, shard, looklab]", workflow)
+        self.assertIn('test "$LOOKLAB" = success || test "$LOOKLAB" = skipped', workflow)
+
 
 class TranscriptTests(unittest.TestCase):
     """tools/ci/transcripts.py: what the cross-platform job keeps and how it compares two systems' folders."""

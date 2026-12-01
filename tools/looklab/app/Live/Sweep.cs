@@ -56,7 +56,7 @@ internal static class Sweep
             Trace("step " + step);
             if (ChromeErrors.Count > 0) throw new Exception((fault.Length > 0 ? fault : Mode) + $": {ChromeErrors.Count} error(s) after {step}; the first: {ChromeErrors.All[0].Split('\n')[0]}");
         }
-        tree.Root.Size = new Vector2I(1600, 900); await Frames(3);
+        tree.Root.Size = LiveChecks.Desktop; await Frames(3);
         Trace("window " + session.GetViewport().GetVisibleRect() + " frame " + session.Frame.GetGlobalRect());
         ChromeFrame frame = session.Frame; LabKit kit = LabFrame.KitOf(frame); SampleInspect inspect = LabFrame.InspectOf(frame);
         if (fault == "a5-missing-token") frame.Tokens.C("no.such.token");

@@ -5,6 +5,7 @@ using System.Text.Json;
 using System.Threading.Tasks;
 using Godot;
 using LookLab.Core;
+using LookLab.App.Platform;
 
 namespace LookLab.App.LL3;
 
@@ -19,7 +20,7 @@ internal static class ModeChecks
         if (mode == "swipe-check") Swipe(host, app, root, Path.Combine(scratch, "ll3-swipe"), fault);
         else if (mode == "compare-check") Compare(host, app, root, fault);
         else await Capture(host, app, Path.Combine(scratch, "ll3-capture"), fault);
-        host.GetTree().Quit();
+        Shutdown.Quit(host.GetTree());
         return true;
     }
 

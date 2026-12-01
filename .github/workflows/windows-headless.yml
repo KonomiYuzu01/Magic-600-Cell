@@ -29,10 +29,8 @@
 # Godot 4.7.2 .NET build that the godot entry of tools/toolchain.lock.json pins (that
 # entry's winget installer) and unpacks it only when its SHA-256 matches the entry. Every
 # Godot run of the lane passes --headless, so no window opens and nothing renders on a GPU;
-# the graphics lanes stay on the owner's machine. Until an intermittent .NET exit crash in
-# its A5 fault runs is fixed, the lane's failure leaves a warning instead of failing the job
-# (see the job). The headless job passes only when the plan, every shard and, when it runs,
-# the looklab job passed.
+# the graphics lanes stay on the owner's machine. The headless job passes only when the plan,
+# every shard and, when it runs, the looklab job passed.
 name: Windows headless checks
 
 on:
@@ -188,17 +186,8 @@ jobs:
       - name: Run LookLab's core check and its headless Godot lane
         # Every Godot run of the lane passes --headless: no window opens and nothing renders on a
         # GPU, so a pass is headless evidence, not Windows/DirectX evidence. The graphics lanes
-        # (--godot-gpu, --stills) run only on the owner's machine. Until the intermittent crash of
-        # Godot's .NET runtime on exit in the A5 fault runs is fixed (FATAL at csharp_script.cpp:1220,
-        # 0xC000001D, in 2 of 3 runs on the owner's machine on 30 November 2026), a failure here
-        # leaves a warning and does not fail the job; the shards still gate LookLab's core check.
-        id: lane
-        continue-on-error: true
+        # (--godot-gpu, --stills) run only on the owner's machine.
         run: python tools/looklab/check.py --godot
-
-      - name: Warn when the Godot lane failed
-        if: steps.lane.outcome == 'failure'
-        run: echo "::warning title=LookLab Godot lane::tools/looklab/check.py --godot failed (see the step above). The lane does not gate until the .NET exit crash in the A5 fault runs is fixed."
 
   headless:
     needs: [plan, shard, looklab]

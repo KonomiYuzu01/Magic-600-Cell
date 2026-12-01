@@ -5,6 +5,7 @@ using System.Linq;
 using Godot;
 using LookLab.Core;
 using Magic600.Chrome;
+using LookLab.App.Platform;
 
 namespace LookLab.App.Live;
 
@@ -158,7 +159,7 @@ internal sealed partial class LiveSession : Control
     public void Closing(bool quit)
     {
         if (IsInstanceValid(App)) Keep();
-        if (quit) { ChromeErrors.Remove(); GetTree().Quit(); }
+        if (quit) { ChromeErrors.Remove(); Shutdown.Quit(GetTree()); }
     }
 }
 
@@ -166,9 +167,14 @@ internal static class LiveChecks
 {
     public static bool Handles(string mode) => mode == "a5-live";
 
+    // The A5 checks and the sweep judge the lab in a desktop window. The headless window is the project's 640 by 360,
+    // and below ChromeFrame.RightDockBelow (1600) and LeftDockBelow the side docks fold to their rails.
+    public static readonly Vector2I Desktop = new(1600, 900);
+
     // One rebuild that keeps the view, one refused rebuild that keeps the lab, and a restart from the kept file.
     public static void Run(Node host, string root, string scratch, string fault)
     {
+        host.GetTree().Root.Size = Desktop;
         string folder = Path.Combine(scratch, "a5-live");
         // Each run starts from no kept view, so a fault is judged by its own check and not by an earlier run's file.
         if (Directory.Exists(folder)) Directory.Delete(folder, true);
@@ -299,7 +305,7 @@ internal static class LiveChecks
         // Commands: a key opens the palette; it filters by what is typed, orders by pins and use only, refuses an
         // unavailable row with its reason, runs a typed command, and single keys act without it.
         var palette = (CommandPalette)frame.Overlays.FindChild("CommandPalette", true, false);
-        Require(frame.Press("F1") && palette.IsOpen && palette.Rows.Count >= 198 && !frame.Press("R"), fault, "the palette did not open with every command");
+        Require(frame.Press("Space") && palette.IsOpen && palette.Rows.Count >= 198 && !frame.Press("R"), fault, "the palette did not open with every command");
         palette.Type("workspace"); int found = palette.Rows.Count;
         Require(found > 3 && found < 30 && palette.Rows.All(r => (r.Label + r.Command).Contains("workspace", StringComparison.OrdinalIgnoreCase)), fault, "the palette did not filter");
         PaletteRow last = palette.Rows[^1]; palette.TogglePin(found - 1);
@@ -311,7 +317,7 @@ internal static class LiveChecks
         Require(held, fault, "an unavailable command ran from the palette");
         palette.Type("> workspace.set layout:analyse");
         Require(palette.Rows.Count == 1 && palette.Accept() && !palette.IsOpen && frame.Workspace == "analyse", fault, "the typed command did not run");
-        frame.Press("F1"); palette.Type("");
+        frame.Press("Space"); palette.Type("");
         Require(palette.Rows[0].Command == "workspace.set" && palette.Rows[0].Argument == "layout:analyse" && palette.Rows[0].Keys == "3", fault, "the used row is not first with its key");
         Require(frame.Press("Escape") && !palette.IsOpen && frame.Press("1") && frame.Workspace == "solve", fault, "single keys did not act");
         string theme = frame.Tokens.Theme.Id;
@@ -320,7 +326,7 @@ internal static class LiveChecks
         // The shortcut sheet lists every binding of the keymap; while it is open only closing keys act.
         var sheet = (ShortcutSheet)frame.Overlays.FindChild("ShortcutSheet", true, false);
         Require(frame.Press("Shift+Slash") && sheet.IsOpen && sheet.Shown == frame.Keys!.Bindings.Count && sheet.Shown > 15, fault, "the shortcut sheet does not list the keymap");
-        Require(!frame.Press("2") && frame.Workspace == "solve" && frame.Press("F1") && palette.IsOpen && !sheet.IsOpen, fault, "two overlays were open, or a key acted under one");
+        Require(!frame.Press("2") && frame.Workspace == "solve" && frame.Press("Space") && palette.IsOpen && !sheet.IsOpen, fault, "two overlays were open, or a key acted under one");
         Require(frame.Press("Shift+Slash") && sheet.IsOpen && !palette.IsOpen && frame.Press("Escape") && frame.OpenOverlay == null, fault, "Esc did not close the sheet");
         frame.Flush();
         Button second = frame.FindChildren("*", "Button", true, false).Cast<Button>().Single(b => b.HasMeta("workspace") && b.GetMeta("workspace").AsString() == "script");
