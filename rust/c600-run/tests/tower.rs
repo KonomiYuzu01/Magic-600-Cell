@@ -272,6 +272,20 @@ fn certified(puzzle: Puzzle, goal: Goal, bound: Option<Expr>, then: Expr) -> Exp
     case(verdict, vec![(pat("yes", &["h"]), then), (pat("no", &["_"]), nat(0)), (pat("unknown", &["_"]), nat(0))], None)
 }
 
+/// Astra IR-09: a literal match on a type variable refuses a verdict before choosing a branch.
+#[test]
+fn a_generic_literal_match_cannot_discard_unknown() {
+    let source = b"edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+        fn choose<T>(v: T) -> Bool effects [] {\n    return match v {\n        _ => false;\n    };\n}\n\n\
+        export fn f() -> Bool effects [] {\n    \
+        return choose(unknown<Verdict<Full, labels>>(\"no evidence\"));\n}\n";
+    let p = c600_syntax::lower(&[c600_syntax::parse(source)]).unwrap().program;
+    assert!(c600_check::check(&p).unwrap().is_admitted());
+    let r = run_on(&p, &mut TowerHost::default());
+    assert_eq!(r.summary.code, Some(c600_run::interp::code::VERDICT_REQUIRED));
+    assert!(rows(&r, "branch").is_empty());
+}
+
 /// CT-LG2-10 (part: the interpreter's half; the kernel host rows over c600-jumble and c600-kernel and their goals run
 /// in `c600-tools/tests/tower_rows.rs` and `c600-jumble-tool/tests/tower_rows.rs` (T2), and a goal fixture of equal
 /// labels with unequal poses in `c600-jumble-tool/tests/ct_lg2_10_goals.rs`; the source half is

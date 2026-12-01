@@ -28,6 +28,15 @@ use crate::encode::string;
 /// `KN2:input.menu_binding_mismatch`: a rotation request literal in a run that pins no menu (KN3.7, KN3.8).
 pub const MENU_BINDING_MISMATCH: &str = "KN2:input.menu_binding_mismatch";
 
+/// ERR.8's typed rotation refusal context at the host boundary (IR-15 draft).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum FailedFact {
+    MalformedField { field: String },
+    MenuBinding { source: String, differs: String, expected: Option<String>, held: Option<String> },
+    SearchBound { n: String, d: String, limit: u128 },
+    SearchBoundNat { field: String, digits: usize },
+}
+
 /// The bytes a digest of the binding counts in the logical size: 64 lowercase hexadecimal digits (KN3.7).
 const DIGEST_SIZE: u128 = 64;
 

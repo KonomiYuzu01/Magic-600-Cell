@@ -13,18 +13,26 @@
 //! - [`canonical_letters`]: a Full word's letters are generators, of magnitude 1 to [`FULL_GENERATORS`] (chapter 01;
 //!   PS1.22's word step excludes zero). A host's answer that holds a word, a word key, a Full trace key or a
 //!   compressed word's leaf with another letter stops the run after its row with `PS1:input.noncanonical_value`
-//!   ([`check_answer`]), where the parent's refusal of the same answer stops the child's run. A run's argument is not
-//!   held to it: `Loaded::run` still takes a letter of 0, which `c600-jumble-tool`'s entries read as a grip or item
-//!   index, while the parent refuses such an argument at the start stage (P2-10 (a), open).
+//!   ([`check_answer`]), where the parent's refusal of the same answer stops the child's run. Captured arguments
+//!   meet the same letter bound at start (IR-17 draft).
 //! - [`COMPRESSED_LENGTH_BITS`]: the bits that the derived part lengths of all the compressed words in one payload
 //!   take together ([`LengthBits`]). A host's answer whose compressed words take more stops the run as a letter out of
 //!   range does. A word a run builds is not bounded: it never crosses, since it has no output form and no checked host
 //!   row takes one.
+//! - [`MAX_FRAME`]: the complete encoded answer must fit one frame, including its message header (IR-16 draft).
 
 use c600_ir::Ty;
+use num_bigint::BigInt;
 
+use crate::interp::code::{HOST_EXHAUSTED, NONCANONICAL_VALUE};
+use crate::menu::MenuIdentity;
+use crate::menu_key::WORD_KEY;
+use crate::tower::{HandleTy, SumTy};
 use crate::trace::FULL_GENERATORS;
 use crate::value::{Part, Value};
+
+/// The largest payload a transfer frame may carry, excluding the four-byte length prefix (IR-16 draft).
+pub const MAX_FRAME: usize = 16 << 20;
 
 /// The deepest type that crosses between the executors: a type's own level is 0, and a record's fields, a function's
 /// parameters and result, a collection's elements, a map's keys and values and a partial result's payload are one
@@ -70,7 +78,7 @@ pub fn canonical_letters(letters: &[i32]) -> bool {
 /// the bound are refused when encoded and when decoded. The bound counts bits: a length is stored in whole 64-bit
 /// limbs, which adds at most one limb per part, and a part takes at least 9 bytes of the payload. By this count one
 /// word of up to 16,382 doublings of a letter crosses, or two of up to 11,583.
-pub const COMPRESSED_LENGTH_BITS: u64 = 8 * (16 << 20);
+pub const COMPRESSED_LENGTH_BITS: u64 = 8 * MAX_FRAME as u64;
 
 /// The bits of one compressed word's derived lengths, part by part: a leaf's length has its letter count's bits, and
 /// a concatenation's at most one more than its larger operand's.
@@ -100,37 +108,122 @@ impl LengthBits {
     }
 }
 
-/// Whether a host's answer meets the letter bound and the compressed-word bound, as the codec holds a payload to
-/// them: every word, Full word key, Full trace key and compressed word's leaf has [`canonical_letters`], and the
-/// compressed words' derived lengths take at most [`COMPRESSED_LENGTH_BITS`] together. It walks records, receipts,
-/// closures' captures, lists, sets, maps and sum values' payloads with an explicit stack. Every other part of the
-/// codec's canonical form is outside this check.
-pub fn check_answer(value: &Value) -> Result<(), &'static str> {
-    const OUTSIDE: &str = "a letter outside 1 to 1200";
+/// The encoded payload size of a host answer including its header, or the stop code when a transfer bound is
+/// exceeded (IR-16 draft). The layout follows the runtime's value codec and counts bytes without encoding them.
+pub fn check_answer(value: &Value) -> Result<usize, &'static str> {
+    let text = |s: &str| 8 + s.len() as u128;
+    let integer = |n: &BigInt| 9 + u128::from(n.bits().div_ceil(8));
+    let identity = |menu: &MenuIdentity| menu.fields().iter().map(|(_, s)| text(s)).sum::<u128>();
+    let word = |letters: &[i32]| {
+        if canonical_letters(letters) { Ok(8 + 4 * letters.len() as u128) } else { Err(NONCANONICAL_VALUE) }
+    };
+    // Protocol and message kind, two u64 IDs, and the value answer tag.
+    let mut bytes = 2 + 8 + 8 + 1;
     let mut total = 0u64;
     let mut stack = vec![value];
     while let Some(v) = stack.pop() {
-        match v {
-            Value::Word(letters) | Value::WordEqualityKey(letters) if !canonical_letters(letters) => {
-                return Err(OUTSIDE)
-            }
-            // A menu key's letters are menu letters, which the codec bounds as a menu word's; `letters` gives none.
-            Value::TraceEqualityKey(k) if !canonical_letters(k.letters()) => return Err(OUTSIDE),
-            Value::Compressed(c) => {
-                let mut bound = LengthBits::default();
-                for part in c.part_list() {
-                    bound.push(part, &mut total)?;
-                    if matches!(part, Part::Leaf(l) if !canonical_letters(l)) {
-                        return Err(OUTSIDE);
+        // Every value starts with its tag. Each arm counts the remaining fields.
+        bytes += 1 + match v {
+            Value::Unit => 0,
+            Value::Bool(_) | Value::ApproxBool(_) => 1,
+            Value::Int(n) => integer(n),
+            Value::Rat(r) => integer(&r.num) + integer(&r.den),
+            Value::Q5(q) => integer(&q.a) + integer(&q.b) + integer(&q.d),
+            Value::Approx(_) => 4 + 1 + 16 + 16,
+            Value::Text(t) | Value::Target(t) | Value::Tag(t) | Value::Colour(t) => text(t.as_str()),
+            Value::Bytes(b) => 8 + b.len() as u128,
+            Value::Word(l) | Value::WordEqualityKey(l) => word(l)?,
+            Value::MenuWord(w) => identity(w.identity()) + 8 + 8 * w.letters().len() as u128,
+            Value::TraceEqualityKey(k) => {
+                let h = k.header();
+                let common = text(&h.puzzle) + text(&h.model_id) + text(&h.key) + text(&h.contract) + 4 + 8 + 32;
+                match &h.menu {
+                    None => common + word(k.letters())?,
+                    Some(m) => {
+                        common + text(&m.menu_id) + text(&m.menu_order) + text(&m.contract_rev)
+                            + 4 + 8 + 8 * k.menu_letters().len() as u128
                     }
                 }
             }
-            Value::Record(r) | Value::Receipt(r) => stack.extend(r.fields().iter().map(|(_, field)| field)),
-            Value::Closure(c) => stack.extend(c.captures()),
-            Value::List(l) | Value::Set(l) | Value::Map(l) => stack.extend(l.items()),
-            Value::Sum(s) => stack.extend(s.payload()),
-            _ => {}
+            Value::MenuWordKey(k) => {
+                let mut len = identity(k.identity()) + text(WORD_KEY) + 4 + 4 + 8;
+                for token in k.tokens() {
+                    len += 4;
+                    for q in token.product.iter().flatten() {
+                        len += integer(&q.a) + integer(&q.b) + integer(&q.d);
+                    }
+                }
+                len
+            }
+            Value::Field(..) | Value::EndTest(..) => 2,
+            Value::Id(..) => 2 + 4,
+            Value::PoseTableIndex(_) => 4,
+            Value::Digest(d) => 2 + text(d.hex()),
+            Value::Cost(_, _, n) => 2 + integer(n),
+            Value::Holds(h) => 1 + 2 + text(h.subject().hex()) + 1 + h.bound().map_or(0, integer),
+            Value::Handle(h) => {
+                let indices = match h.ty() {
+                    HandleTy::State(_) => 1,
+                    HandleTy::LevelValue(..) => 2,
+                    _ => 0,
+                };
+                1 + indices + 8 + 16 + 1 + h.key().map_or(0, text)
+            }
+            Value::RotationRequest(r) => {
+                let (set, order) = r.menu().ok_or(NONCANONICAL_VALUE)?;
+                1 + 4 + text(r.line()) + text(set) + text(order)
+            }
+            Value::Record(r) | Value::Receipt(r) => {
+                stack.extend(r.fields().iter().map(|(_, field)| field));
+                8 + r.fields().iter().map(|(name, _)| text(name.as_str())).sum::<u128>()
+            }
+            Value::Closure(c) => {
+                stack.extend(c.captures());
+                8 + 8
+            }
+            Value::Fn(_) => 8,
+            Value::List(l) | Value::Set(l) => {
+                stack.extend(l.items());
+                8
+            }
+            Value::Map(m) => {
+                for entry in m.items() {
+                    let Value::Record(r) = entry else { return Err(NONCANONICAL_VALUE) };
+                    let [(k, key), (v, value)] = r.fields() else { return Err(NONCANONICAL_VALUE) };
+                    if k.as_str() != "key" || v.as_str() != "value" {
+                        return Err(NONCANONICAL_VALUE);
+                    }
+                    stack.extend([key, value]);
+                }
+                8
+            }
+            Value::Sum(s) => {
+                stack.extend(s.payload());
+                let indices = match s.ty() {
+                    SumTy::Verdict(_, _, goal) => 3 + u128::from(goal.is_some()),
+                    SumTy::Partial => 0,
+                    SumTy::Reachability(_) | SumTy::Derivation(_) => 1,
+                    SumTy::Named { module, name } => text(module) + text(name),
+                };
+                1 + indices + text(s.ctor()) + 8
+            }
+            Value::Compressed(c) => {
+                let mut len = 8;
+                let mut bound = LengthBits::default();
+                for part in c.part_list() {
+                    bound.push(part, &mut total).map_err(|_| NONCANONICAL_VALUE)?;
+                    len += match part {
+                        Part::Leaf(l) => 1 + word(l)?,
+                        Part::Concat(..) => 1 + 8 + 8,
+                    };
+                }
+                len
+            }
+            Value::Generator(_) | Value::WordStream(_) => return Err(NONCANONICAL_VALUE),
+        };
+        if bytes > MAX_FRAME as u128 {
+            return Err(HOST_EXHAUSTED);
         }
     }
-    Ok(())
+    Ok(bytes as usize)
 }

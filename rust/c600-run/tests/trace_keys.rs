@@ -9,7 +9,7 @@ mod conformance;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use c600_run::interp::code::{INCOMPATIBLE_ALPHABET, NONCANONICAL_VALUE};
+use c600_run::interp::code::NONCANONICAL_VALUE;
 use c600_run::interp::{Host, NoHost, Options, Request, RowTariff, Run, Sink};
 use c600_run::meter::code::NOT_GRANTED;
 use c600_run::meter::Outcome;
@@ -313,8 +313,9 @@ fn a_trace_key_is_priced_by_its_scan_and_needs_the_pinned_relation() {
     let unpinned = unpinned.unwrap();
     stopped(&unpinned, KEY_CONTRACT_MISMATCH);
     assert!(unpinned.value.is_none());
-    let zero = loaded.run("m", "traces", vec![Value::word(&[1, 0]), Value::word(&w)], &mut NoHost, &options).unwrap();
-    stopped(&zero, INCOMPATIBLE_ALPHABET);
+    // Astra IR-17: a zero letter is refused at start before trace key evaluation.
+    let zero = loaded.run("m", "traces", vec![Value::word(&[1, 0]), Value::word(&w)], &mut NoHost, &options);
+    assert_eq!(zero.err().expect("a start refusal").code, NONCANONICAL_VALUE);
 }
 
 const ARGS: &str = "export fn same(k: TraceEqualityKey) -> Bool effects [] {\n    return exact_eq(k, k);\n}\n\n\

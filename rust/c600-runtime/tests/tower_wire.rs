@@ -44,6 +44,23 @@ fn handle(ty: HandleTy, id: u64) -> Value {
     Value::handle(Handle::new(ty, id, 64))
 }
 
+/// Astra IR-14: the refusal record's certificates use the existing evidence-handle transfer form on both puzzles.
+#[test]
+fn derivation_refusals_transfer_their_evidence() {
+    for puzzle in Puzzle::ALL {
+        let payload = Value::record(vec![
+            ("prefix", Value::int(1)),
+            ("outcome", Value::text("protected")),
+            ("code", Value::text("KN2:protection.orbit_would_move")),
+            ("certificates", handle(HandleTy::Evidence, 7)),
+        ]);
+        let refusal = Value::sum(SumTy::Derivation(puzzle), "refused", vec![payload]);
+        let bytes = round_trip(&refusal);
+        let back = codec::value_from_bytes(&bytes).unwrap();
+        assert!(c600_run::tower::fits(&back, &Ty::Derivation(puzzle)));
+    }
+}
+
 /// One value of every tower form: every ID kind on both puzzles, digests, costs of every unit, certificates with and
 /// without a bound, every handle type, a keyed pose, and every constructor of every built-in sum type and of a
 /// declared one.

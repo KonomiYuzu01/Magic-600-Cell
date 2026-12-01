@@ -4,11 +4,7 @@
 //! - Strings escape `"` and `\`, use `\b \t \n \f \r`, and write other controls below U+0020 as lowercase `\u00xx`.
 //! - Exact numbers are `{"int":"…"}`, `{"rat":["n","d"]}` and `{"q5":["a","b","d"]}`; an approximation is
 //!   `{"f64":"<16 lowercase hex digits>"}`.
-//! - A word is an array of its signed letters, each of magnitude at most 1200; a word with a larger letter has no form.
-//!   No letter of either alphabet is larger (chapter 01): a 600-cell-Full generator is ±1 to ±1200, and a jumbling
-//!   menu letter's grip and item are indices below 600. A letter of 0 is not a generator, but it keeps its form here:
-//!   `c600-jumble-tool` reads a `Word` as flattened `[grip, item]` indices, which start at 0, and the kernel refuses
-//!   a generator of 0 when it acts. This JSON form is an M2 draft; LG2.18's word keys stay open.
+//! - A Full word is an array of its signed generators, each of magnitude 1 to 1200 (chapter 01, IR-17 draft).
 //! - A menu word (LB1.8; LP2 draft) is `{"letters":[[cap,item],…],"menu":{…}}`: its letters, each a pair of indices
 //!   below 600, and its alphabet's identity block with its five fields under their names, so a stored or crossing
 //!   word names its menu. A menu word whose block is empty names no alphabet and has no form.
@@ -122,11 +118,8 @@ pub fn encode(value: &Value, out: &mut Vec<u8>) -> Result<(), Noncanonical> {
                 exact("f64", &[format!("{bits:016x}")], out);
             }
             Value::Text(t) | Value::Target(t) | Value::Tag(t) | Value::Colour(t) => string(t.as_str(), out),
-            // No alphabet has a letter of magnitude above 1200 (chapter 01). A literal is checked when it is read;
-            // this check refuses a word built outside a run, so it never enters one as an argument, where inverses
-            // negate letters.
             Value::Word(w) => {
-                if w.iter().any(|l| l.unsigned_abs() > 1200) {
+                if !crate::transfer::canonical_letters(w) {
                     return Err(Noncanonical);
                 }
                 out.push(b'[');
@@ -224,6 +217,9 @@ pub fn encode(value: &Value, out: &mut Vec<u8>) -> Result<(), Noncanonical> {
                 out.push(b'}');
             }
             Value::Cost(puzzle, unit, count) => {
+                if count.sign() == num_bigint::Sign::Minus {
+                    return Err(Noncanonical);
+                }
                 out.extend_from_slice(b"{\"cost\":{\"count\":");
                 exact("int", &[count.to_str_radix(10)], out);
                 out.extend_from_slice(b",\"puzzle\":");

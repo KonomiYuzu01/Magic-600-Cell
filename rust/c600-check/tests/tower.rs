@@ -365,9 +365,9 @@ fn ct_lg2_07_raw_pose_data_is_no_state() {
     assert_eq!(claim_of(Jumbling, Full), [TYPE_MISMATCH]);
     let snapshot = kernel(KernelOp::Snapshot(Full), vec![], exact(state(Full)));
     assert_eq!(alone(vec![], state(Full), snapshot), [] as [&str; 0]);
-    // A program constructs a claim from evidence it was given, never the evidence, a certificate or a derivation.
+    // Astra IR-07: only the host establishes witnessed reachability.
     let witnessed = construct(Ty::Reachability(Jumbling), "witnessed", vec![var("e")]);
-    assert_eq!(alone(vec![p("e", Ty::Evidence)], Ty::Reachability(Jumbling), witnessed), [] as [&str; 0]);
+    assert_eq!(alone(vec![p("e", Ty::Evidence)], Ty::Reachability(Jumbling), witnessed), [TYPE_MISMATCH]);
     assert_eq!(alone(vec![], Ty::Evidence, construct(Ty::Evidence, "evidence", vec![])), [TYPE_MISMATCH]);
     let holds = Ty::Holds(Jumbling, Goal::ExactPose);
     assert_eq!(alone(vec![], holds.clone(), construct(holds, "holds", vec![])), [TYPE_MISMATCH]);
@@ -540,6 +540,41 @@ fn ct_lg2_11_derive_takes_literal_words_only() {
     assert_eq!(every_way(&Ty::WordEqualityKey(Jumbling), &Ty::WordEqualityKey(Full)), [IDENTITY_MISMATCH]);
     assert_eq!(compared(&Ty::WordEqualityKey(Full), &Ty::WordEqualityKey(Jumbling)), [IDENTITY_MISMATCH]);
     assert_eq!(compared(&Ty::WordEqualityKey(Full), &Ty::WordEqualityKey(Full)), [] as [&str; 0]);
+}
+
+/// Astra IR-08: a kernel call's written result type must itself be a valid goal-indexed type.
+#[test]
+fn a_kernel_row_cannot_declare_a_verdict_at_the_wrong_level() {
+    let claimed = Ty::Verdict(Jumbling, Level::Labels, Some(Goal::ExactPose));
+    let row = kernel(KernelOp::Check(Goal::ExactPose), vec![var("s")], exact(claimed));
+    assert_eq!(alone(vec![p("s", state(Jumbling))], Ty::Nat, let_("v", row, nat(0))), [LEVEL_MISMATCH]);
+}
+
+/// Astra IR-03: a built-in inspector can derive the solver's word through a helper, but never its inverse.
+#[test]
+fn built_in_derives_only_the_solver_named_word() {
+    let derive = |w| {
+        let row = kernel(KernelOp::Derive, vec![var("s"), w], exact(Ty::Derivation(Full)));
+        let_("d", row, nat(1))
+    };
+    let inspect = helper("inspect", vec![p("s", state(Full)), p("w", Ty::Word)], exact(Ty::Nat), derive(var("w")));
+    let invoke = |w| call("inspect", vec![var("s"), w]);
+    let allowed = BTreeSet::from([Row::Read("derive".into()), Row::Read("snapshot".into())]);
+    let admission = |body, rows| {
+        let body = let_("s", kernel(KernelOp::Snapshot(Full), vec![], exact(state(Full))), body);
+        let entry = helper("go", vec![p("w", Ty::Word)], exact(Ty::Nat), body).exported();
+        let program = tool(vec![inspect.clone(), entry]);
+        admit_built_in(&program, "tool", "go", rows, &Grant::none(), &Policy::interim()).unwrap().codes()
+    };
+    let inverse = || prim(Prim::Inverse, vec![var("w")]);
+    assert!(admission(derive(var("w")), &allowed).is_empty());
+    assert!(admission(invoke(var("w")), &allowed).is_empty());
+    assert_eq!(admission(derive(inverse()), &allowed), [NOT_GRANTED]);
+    assert_eq!(admission(invoke(inverse()), &allowed), [NOT_GRANTED]);
+    let reads = BTreeSet::from([Row::Read("snapshot".into())]);
+    assert_eq!(admission(invoke(var("w")), &reads), [NOT_GRANTED]);
+    let exception = BTreeSet::from([Row::Read("snapshot".into()), Row::RepairList("derive".into())]);
+    assert_eq!(admission(invoke(var("w")), &exception), [NOT_GRANTED]);
 }
 
 /// CT-LG2-06 (part: the IR half of the puzzle and unit indices; the source half is `c600-syntax`'s

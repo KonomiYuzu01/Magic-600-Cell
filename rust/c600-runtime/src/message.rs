@@ -12,6 +12,7 @@ use c600_check::Profile;
 use c600_digest::sha256;
 use c600_run::interp::{Request, RowTariff, Run, Sink};
 use c600_run::meter::{Interruption, Summary};
+use c600_run::rotation::FailedFact;
 use c600_run::value::Value;
 
 use crate::codec::{self, Codes, OwnedRequest, OwnedSink, Unencodable};
@@ -96,7 +97,15 @@ pub const SCHEMA: [MessageSchema; 6] = [
     MessageSchema {
         name: "answer",
         kind: kind::ANSWER,
-        fields: &["run", "call", "answer.tariff", "answer.value", "answer.delivered", "answer.refused.code"],
+        fields: &[
+            "run",
+            "call",
+            "answer.tariff",
+            "answer.value",
+            "answer.delivered",
+            "answer.refused.code",
+            "answer.refused_with_fact",
+        ],
     },
     MessageSchema { name: "cancel", kind: kind::CANCEL, fields: &["run", "why"] },
     MessageSchema { name: "hello", kind: kind::HELLO, fields: &["protocol", "ir", "contract"] },
@@ -225,6 +234,8 @@ pub enum Answer {
     Delivered,
     /// The host's refusal code.
     Refused(String),
+    /// The host's refusal with typed ERR.8 context (IR-15 draft).
+    RefusedWithFact { code: String, fact: FailedFact },
 }
 
 /// A message the child reads.
@@ -344,6 +355,12 @@ pub fn encode_answer(run: u64, call: u64, answer: &Answer, e: &mut Enc) -> Resul
             e.u8(3);
             e.text(code);
         }
+        Answer::RefusedWithFact { code, fact } => {
+            e.field("answer.refused_with_fact");
+            e.u8(4);
+            e.text(code);
+            codec::encode_failed_fact(fact, e);
+        }
     }
     Ok(())
 }
@@ -444,6 +461,7 @@ pub fn decode_to_child(bytes: &[u8]) -> Result<ToChild, Malformed> {
                 1 => Answer::Value(codec::decode_value(&mut d)?),
                 2 => Answer::Delivered,
                 3 => Answer::Refused(d.text()?.to_string()),
+                4 => Answer::RefusedWithFact { code: d.text()?.to_string(), fact: codec::decode_failed_fact(&mut d)? },
                 _ => return Err(Malformed::new("an unknown answer")),
             };
             ToChild::Answer { run, call, answer }

@@ -236,9 +236,13 @@ pub enum Row {
 
 /// Whether the rows a built-in tool's class lists cover a row an entry may use (BND.57): the row itself, or for a read
 /// of a query, the derived-state row of one of the two exceptions on that query ([`Row::RepairList`],
-/// [`Row::SetupSearch`]). [`admit_built_in`] applies it to the entry's rows.
+/// [`Row::SetupSearch`]). The explicit `derive` row needs its own grant (IR-03 draft).
+/// [`admit_built_in`] applies this to the entry's rows.
 pub fn class_covers(class_rows: &BTreeSet<Row>, row: &Row) -> bool {
     let Row::Read(query) = row else { return class_rows.contains(row) };
+    if query == KernelOp::Derive.name() {
+        return class_rows.contains(row);
+    }
     let exceptions = [Row::RepairList(query.clone()), Row::SetupSearch(query.clone())];
     class_rows.contains(row) || exceptions.iter().any(|x| class_rows.contains(x))
 }
@@ -764,6 +768,13 @@ pub fn admit_built_in(
     }
     let words: BTreeSet<&str> =
         f.params.iter().filter(|p| matches!(p.ty.ty, Ty::Word | Ty::MenuWord)).map(|p| p.name.as_str()).collect();
+    if summary.rows.contains(&Row::Read(KernelOp::Derive.row())) && unnamed_derivation(program, module, f, &words) {
+        refuse(
+            NOT_GRANTED,
+            "entry",
+            "a built-in tool derives only a word the solver named to the entry (BND.57)".into(),
+        );
+    }
     let params: BTreeSet<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
     let delivered = deliveries(&f.body, &params, &exceptions);
     for (path, note) in delivered.refusals {
@@ -862,15 +873,71 @@ impl Unnamed {
     }
 }
 
+/// Whether an operand is a solver-named word passed as given (IR-03 draft).
+fn named_word(e: &Expr, words: &BTreeSet<&str>, bound: &[String]) -> bool {
+    matches!(e, Expr::Var(v) if words.contains(v.as_str()) && !bound.contains(v))
+}
+
+/// Whether a derive takes an unnamed word (IR-03 draft). Direct calls pass provenance along unshadowed arguments.
+/// A function used as a value has no proven argument provenance. Check each reachable call context once.
+fn unnamed_derivation<'p>(program: &'p Program, module: &'p str, f: &'p Function, words: &BTreeSet<&'p str>) -> bool {
+    type Call<'a> = (&'a str, &'a Function, BTreeSet<&'a str>);
+    fn walk<'p>(
+        program: &'p Program,
+        module: &'p str,
+        e: &'p Expr,
+        words: &BTreeSet<&str>,
+        bound: &mut Vec<String>,
+        pending: &mut Vec<Call<'p>>,
+    ) -> bool {
+        let callee = match e {
+            Expr::Kernel { op: KernelOp::Derive, args, .. }
+                if !args.get(1).is_some_and(|word| named_word(word, words, bound)) =>
+            {
+                return true;
+            }
+            Expr::Call { callee: Callee::Fn { module, name }, args } => Some((module, name, args.as_slice())),
+            Expr::FnRef { module, name } => Some((module, name, &[][..])),
+            _ => None,
+        };
+        if let Some((target, name, args)) = callee {
+            let target = target.as_deref().unwrap_or(module);
+            if let Some(f) = entry_fn(program, target, name) {
+                let words = args.iter().zip(&f.params).filter_map(|(a, p)| {
+                    named_word(a, words, bound).then_some(p.name.as_str())
+                });
+                pending.push((target, f, words.collect()));
+            }
+        }
+        for (i, child) in e.children().into_iter().enumerate() {
+            let depth = bound.len();
+            bound.extend(child_binders(e, i));
+            let unnamed = walk(program, module, child, words, bound, pending);
+            bound.truncate(depth);
+            if unnamed {
+                return true;
+            }
+        }
+        false
+    }
+    let mut pending = vec![(module, f, words.clone())];
+    let mut checked = BTreeSet::new();
+    while let Some((module, f, words)) = pending.pop() {
+        if checked.insert((module, f.name.as_str(), words.clone()))
+            && walk(program, module, &f.body, &words, &mut Vec::new(), &mut pending)
+        {
+            return true;
+        }
+    }
+    false
+}
+
 /// The proposals, word-carrying workspace writes, views and snapshot reads in `body` that `named` does not allow, with
 /// their paths, in body order. A word the solver named is one of `named.words` as given, a parameter that no `let` or
 /// closure parameter shadows; a write may also store a read through a declassifier the policy enables, and a view may
 /// publish an exception's value as read. A read's argument may be one of `named.params` as given, a literal, or a
 /// record or a collection built from those alone; a read of an exception's query is [`deliveries`]' to check.
 fn unnamed(body: &Expr, named: &Named) -> Vec<(String, Unnamed)> {
-    fn word(e: &Expr, named: &Named, bound: &[String]) -> bool {
-        matches!(e, Expr::Var(v) if named.words.contains(v.as_str()) && !bound.contains(v))
-    }
     fn given(e: &Expr, named: &Named, bound: &[String]) -> bool {
         match e {
             Expr::Lit(_) => true,
@@ -882,13 +949,13 @@ fn unnamed(body: &Expr, named: &Named) -> Vec<(String, Unnamed)> {
     }
     fn walk(e: &Expr, named: &Named, path: &mut Vec<u32>, bound: &mut Vec<String>, out: &mut Vec<(String, Unnamed)>) {
         let found = match e {
-            Expr::Propose { word: w, .. } if !word(w, named, bound) => Some(Unnamed::Preview),
+            Expr::Propose { word: w, .. } if !named_word(w, &named.words, bound) => Some(Unnamed::Preview),
             Expr::WriteWorkspace { ty, value, .. } if carries_word(&ty.ty) => {
                 let declassified = matches!(&**value, Expr::Declassified { id, .. }
                     if named.policy.enabled_declassifiers.contains(id));
-                (!word(value, named, bound) && !declassified).then_some(Unnamed::Write)
+                (!named_word(value, &named.words, bound) && !declassified).then_some(Unnamed::Write)
             }
-            Expr::PublishView { value } if !named.views.is_empty() && !word(value, named, bound) => {
+            Expr::PublishView { value } if !named.views.is_empty() && !named_word(value, &named.words, bound) => {
                 let at = path_text(path);
                 (named.views.contains(&at) && !named.delivered.contains(&at)).then_some(Unnamed::View)
             }
@@ -2315,30 +2382,51 @@ fn has_var(ty: &Ty) -> bool {
     }
 }
 
-/// The types an expression writes at any depth: closures' signatures, collections', reads', writes', constructions',
-/// kernel rows' and unresolved callees' declared types.
-fn expr_types<'e>(e: &'e Expr, out: &mut Vec<&'e Ty>) {
+/// The types written on one IR node (IR-08 draft). The same sites are checked for named types and goal indices.
+fn written_types(e: &Expr) -> Vec<&Ty> {
     match e {
-        Expr::Closure { params, result, .. } => {
-            out.extend(params.iter().map(|p| &p.ty.ty));
-            out.push(&result.ty);
-        }
+        Expr::Closure { params, result, .. } => params.iter().map(|p| &p.ty.ty).chain([&result.ty]).collect(),
         Expr::Collection { ty, .. }
         | Expr::Declassified { ty, .. }
         | Expr::FileRead { ty, .. }
-        | Expr::Construct { ty, .. } => out.push(ty),
+        | Expr::Construct { ty, .. } => vec![ty],
         Expr::ReadSnapshot { ty, .. }
         | Expr::ReadSnapshotWith { ty, .. }
         | Expr::WriteWorkspace { ty, .. }
         | Expr::Kernel { ty, .. }
         | Expr::Child { result: ty, .. }
-        | Expr::Repeat { result: ty, .. } => out.push(&ty.ty),
-        Expr::Call { callee: Callee::Unresolved { result, .. }, .. } => out.push(&result.ty),
-        _ => {}
+        | Expr::Repeat { result: ty, .. } => vec![&ty.ty],
+        Expr::Call { callee: Callee::Unresolved { result, .. }, .. } => vec![&result.ty],
+        _ => Vec::new(),
     }
+}
+
+/// The types an expression and its children write in the IR.
+fn expr_types<'e>(e: &'e Expr, out: &mut Vec<&'e Ty>) {
+    out.extend(written_types(e));
     for child in e.children() {
         expr_types(child, out);
     }
+}
+
+/// An ill-indexed goal type, including one in a signature, field or payload (LG2.10, IR-08 draft).
+fn goal_index_error(ty: &Ty) -> Option<(&'static str, String)> {
+    let (puzzle, goal, level) = match ty {
+        Ty::Verdict(p, l, Some(g)) => (*p, *g, Some(*l)),
+        Ty::Holds(p, g) => (*p, *g, None),
+        Ty::Fn(f) => return f.params.iter().chain([&f.result]).find_map(|q| goal_index_error(&q.ty)),
+        Ty::Record(fields) => return fields.iter().find_map(|(_, q)| goal_index_error(&q.ty)),
+        other => return other.parts().into_iter().find_map(|q| goal_index_error(&q.ty)),
+    };
+    if !goal.puzzles().contains(&puzzle) {
+        let note = format!("the goal `{}` is not defined on {} (LG2.10)", goal.name(), puzzle.name());
+        return Some((IDENTITY_MISMATCH, note));
+    }
+    if let Some(level) = level.filter(|l| *l != goal.level()) {
+        let note = format!("the goal `{}` reads {}, not {} (LG2.10)", goal.name(), goal.level().name(), level.name());
+        return Some((LEVEL_MISMATCH, note));
+    }
+    None
 }
 
 /// The names a `case` arm's pattern binds: its binders other than `_`.
@@ -2512,20 +2600,13 @@ struct Conflict {
     supplied: Ty,
 }
 
-/// The value of a call. A generic result keeps the qualifier, callable and fields of every argument bound to its
-/// type variable; a display instance, a display-qualified callable and a callee whose body selects its result under
-/// approximate control (`control`) give a display-qualified result (LG2.19, LG2.20). Values of incompatible types
-/// bound to one type variable are a [`Conflict`] (the checker does not unify type variables, M1).
-fn result_val(result: &QTy, params: &[QTy], vals: &[Val], callee: Qual, control: bool) -> Result<Val, Conflict> {
-    let own = match &result.ty {
-        Ty::Var(name) => Some(name.as_str()),
-        _ => None,
-    };
+/// The value bound to a result's type variable, including one in a payload (IR-02 draft).
+fn result_binding(name: &str, params: &[QTy], vals: &[Val]) -> Result<Option<Val>, Conflict> {
     let mut returned: Option<Val> = None;
     for (arg, (p, v)) in params.iter().zip(vals).enumerate() {
         let mut bound = Vec::new();
         bindings(p, v, &mut bound);
-        for (var, b) in bound.into_iter().filter(|(n, _)| Some(n.as_str()) == own) {
+        for (var, b) in bound.into_iter().filter(|(n, _)| n == name) {
             returned = Some(match returned {
                 None => b,
                 Some(r) => {
@@ -2540,7 +2621,18 @@ fn result_val(result: &QTy, params: &[QTy], vals: &[Val], callee: Qual, control:
             });
         }
     }
-    let mut v = returned.unwrap_or_else(|| instantiated(result, params, vals));
+    Ok(returned)
+}
+
+/// The value of a call. A generic result keeps the qualifier, callable and fields of every argument bound to its
+/// type variables; a display instance, a display-qualified callable and a callee whose body selects its result
+/// under approximate control (`control`) give a display-qualified result (LG2.19, LG2.20).
+fn result_val(result: &QTy, params: &[QTy], vals: &[Val], callee: Qual, control: bool) -> Result<Val, Conflict> {
+    let own = match &result.ty {
+        Ty::Var(name) => Some(name.as_str()),
+        _ => None,
+    };
+    let mut v = instantiated(result, params, vals)?;
     if is_unknown(&v.ty) {
         return Ok(v);
     }
@@ -2554,10 +2646,10 @@ fn result_val(result: &QTy, params: &[QTy], vals: &[Val], callee: Qual, control:
     Ok(v)
 }
 
-/// A value of the declared type `q` that a call returns: each callable in it, itself or in a record field, needs its
-/// bound with the call's effect variables instantiated (LG3.2).
-fn instantiated(q: &QTy, params: &[QTy], vals: &[Val]) -> Val {
-    match &q.ty {
+/// A call's result, with type variables and callable bounds instantiated through its fields and payloads (LG3.2).
+fn instantiated(q: &QTy, params: &[QTy], vals: &[Val]) -> Result<Val, Conflict> {
+    Ok(match &q.ty {
+        Ty::Var(name) => result_binding(name, params, vals)?.unwrap_or_else(|| Val::declared(q)),
         Ty::Fn(f) => {
             let mut callable = substitute(&Summary::of_fn(f), params, vals);
             callable.control = f.control;
@@ -2570,7 +2662,7 @@ fn instantiated(q: &QTy, params: &[QTy], vals: &[Val]) -> Val {
             Val { ty, qual: declared_qual(q), callable: Some(callable), fields: None }
         }
         Ty::Record(fields) => {
-            let field_vals: Vec<Val> = fields.iter().map(|(_, f)| instantiated(f, params, vals)).collect();
+            let field_vals = fields.iter().map(|(_, f)| instantiated(f, params, vals)).collect::<Result<Vec<_>, _>>()?;
             let tys = fields
                 .iter()
                 .zip(&field_vals)
@@ -2578,8 +2670,20 @@ fn instantiated(q: &QTy, params: &[QTy], vals: &[Val]) -> Val {
                 .collect();
             Val { ty: Ty::Record(tys), qual: declared_qual(q), callable: None, fields: Some(field_vals) }
         }
-        _ => Val::declared(q),
-    }
+        ty => {
+            let parts = ty.parts();
+            if parts.is_empty() {
+                Val::declared(q)
+            } else {
+                let parts = parts.into_iter().map(|part| {
+                    let v = instantiated(part, params, vals)?;
+                    Ok(QTy { ty: v.ty, display: part.display || v.qual != Qual::Exact })
+                });
+                let ty = ty.with_parts(parts.collect::<Result<Vec<_>, Conflict>>()?);
+                Val::declared(&QTy { ty, display: q.display })
+            }
+        }
+    })
 }
 
 /// The named functions that the callables in a value, itself or in a record field at any depth, may call (LG2.20).
@@ -2595,7 +2699,7 @@ fn reached(v: &Val, out: &mut BTreeSet<(String, String)>) {
 }
 
 /// The callee's needs with its effect variables replaced by the needs of the callables passed for them, as
-/// arguments or record fields at any depth (LG3.2).
+/// arguments, fields or payloads at any depth (LG3.2).
 fn substitute(callee: &Summary, params: &[QTy], vals: &[Val]) -> Summary {
     fn bind(slot: &QTy, v: &Val, var: &str, out: &mut Summary, bound_here: &mut bool) {
         match &slot.ty {
@@ -2611,6 +2715,11 @@ fn substitute(callee: &Summary, params: &[QTy], vals: &[Val]) -> Summary {
             Ty::Record(fields) => {
                 for (i, (_, f)) in fields.iter().enumerate() {
                     bind(f, &v.field(i), var, out, bound_here);
+                }
+            }
+            ty if ty.same_shape(&v.ty) => {
+                for (i, part) in ty.parts().into_iter().enumerate() {
+                    bind(part, &v.element(i), var, out, bound_here);
                 }
             }
             _ => {}
@@ -2751,6 +2860,28 @@ impl<'p> Checker<'p> {
         self.emitting = true;
         let program = self.program;
         for (mi, module) in program.modules.iter().enumerate() {
+            for decl in &module.types {
+                for ctor in &decl.ctors {
+                    for payload in &ctor.payload {
+                        if let Some((code, note)) = goal_index_error(&payload.ty) {
+                            self.found.push(Found {
+                                key: (mi, None, Vec::new()),
+                                diagnostic: Diagnostic {
+                                    code,
+                                    module: module.name.clone(),
+                                    function: String::new(),
+                                    path: "type".into(),
+                                    value_type: None,
+                                    display_control: false,
+                                    qualifier_erasure: false,
+                                    mismatch: None,
+                                    note: format!("the payload of `{}`: {note}", ctor.name),
+                                },
+                            });
+                        }
+                    }
+                }
+            }
             // A stage's manifest is the stage checker's: it refuses every capability there, once.
             let never = if module.stage().is_some() { [].as_slice() } else { NEVER_GRANTED.as_slice() };
             for &cap in never {
@@ -2974,6 +3105,15 @@ impl<'p> Checker<'p> {
     /// outcome: unknown never reads as no, or as yes (LG2.9; LP2 draft). A type variable may stand for a verdict, so a
     /// match of one with an outcome's tag among its patterns is held to the same rule.
     fn verdict_default_arm(&mut self, scrutinee: &Ty, arms: &[(Lit, Expr)]) {
+        if matches!(scrutinee, Ty::Verdict(..)) {
+            self.record(
+                VERDICT_REQUIRED,
+                None,
+                None,
+                "a literal match cannot distinguish a verdict's outcomes; use constructor patterns (LG2.9)".into(),
+            );
+            return;
+        }
         let outcome = |lit: &Lit| match lit {
             Lit::Tag(t) => EndTestOutcome::of_tag(t),
             _ => None,
@@ -3231,14 +3371,19 @@ impl<'p> Checker<'p> {
         self.qualifiers(slot, v, what, own);
     }
 
-    /// Every callable in the value, itself or in a record field at any depth, stays within its slot's bound. An
-    /// argument's effect variables are the callee's own and take whatever the callable needs; in a result or a stored
-    /// field they are the enclosing function's and bound the callable like any effect (LG3.2).
+    /// Every callable in the value, including in a field or payload, stays within its slot's bound. An argument's
+    /// effect variables belong to the callee and take whatever the callable needs. A result, stored field or
+    /// constructor's effect variables belong to the enclosing function and bound the callable like any effect (LG3.2).
+    /// Declared sum payloads use this same check at construction. Their declarations are monomorphic and cannot
+    /// contain a callable ([`declared_types`]).
     fn callables(&mut self, slot: &QTy, v: &Val, what: &str, own: bool) {
         if is_unknown(&v.ty) {
             return;
         }
         match &slot.ty {
+            Ty::Var(_) if own && !is_unknown(&slot.ty) && holds_callable(&v.ty) => {
+                self.effect(format!("{what}: a concrete callable cannot enter an abstract type slot (LG3.2)"));
+            }
             Ty::Fn(fty) => match &v.callable {
                 None => self.effect(format!("{what}: an unknown callable is neither exact nor pure (LG2.19, LG3.2)")),
                 // A bound admits no exact sink: whoever calls the callable may do so under approximate control
@@ -3254,6 +3399,11 @@ impl<'p> Checker<'p> {
             Ty::Record(fields) => {
                 for (i, (name, f)) in fields.iter().enumerate() {
                     self.callables(f, &v.field(i), &format!("{what}, field `{name}`"), own);
+                }
+            }
+            ty if ty.same_shape(&v.ty) => {
+                for (i, part) in ty.parts().into_iter().enumerate() {
+                    self.callables(part, &v.element(i), what, own);
                 }
             }
             _ => {}
@@ -3437,6 +3587,11 @@ impl<'p> Checker<'p> {
         let f = &module.functions[fi];
         self.cur = (mi, fi);
         self.path.clear();
+        let mut signature = f.params.iter().map(|p| &p.ty.ty).chain([&f.result.ty]);
+        if let Some((code, note)) = signature.find_map(goal_index_error) {
+            self.record(code, None, None, note);
+            return Ok((Summary::default(), false));
+        }
         if module.stage().is_some() {
             // The stage checker alone checks a stage module (`stage.rs`); no program reaches one.
             return Ok((Summary::default(), false));
@@ -3509,6 +3664,10 @@ impl<'p> Checker<'p> {
     }
 
     fn expr(&mut self, e: &'p Expr, env: &mut Env) -> Result<(Val, Summary), IrError> {
+        if let Some((code, note)) = written_types(e).into_iter().find_map(goal_index_error) {
+            self.record(code, None, None, note);
+            return Ok((Val::unknown(), Summary::default()));
+        }
         match e {
             // An approximate literal is display data from the start, like an explicit conversion (LG1.7, LG2.19).
             Expr::Lit(Lit::Approx { precision, .. }) => {
@@ -4268,9 +4427,8 @@ impl<'p> Checker<'p> {
     // The identity tower's rules (T1 draft) live apart from `expr`, as the end-test rules do, to keep its frame small.
 
     /// A value of the sum type `ty` by its constructor `ctor` from the payload `vals` (LG2.1; T1 draft). A program
-    /// constructs a verdict, a partial result, a reachability claim and a declared sum type's value; it can only pass
-    /// on the evidence it was given, so evidence and a certificate have no constructor, and only the host makes a
-    /// derivation. Each refusal is `LG2:type.mismatch`, and the value continues as unknown.
+    /// constructs an unknown verdict, a partial result, a reachability claim or a declared sum type's value. It can
+    /// only forward host evidence and its conclusions. Each refusal is `LG2:type.mismatch` (IR-07 draft).
     fn construct(&mut self, ty: &Ty, ctor: &str, vals: &[Val]) -> Val {
         let refuse = |c: &mut Self, why: String| {
             let mismatch = Mismatch { expected: "a sum type a program constructs".into(), supplied: type_text(ty) };
@@ -4286,8 +4444,8 @@ impl<'p> Checker<'p> {
                 );
                 return refuse(self, why);
             }
-            Ty::Derivation(_) => {
-                let why = "only the host makes a derivation, through `derive` (KN2.11, ONE.20)".to_string();
+            ty if ty.host_only_ctor(ctor) => {
+                let why = format!("only the host constructs `{ctor}` of {} (KN0.5, KN2.11, KN2.13)", type_text(ty));
                 return refuse(self, why);
             }
             other => match self.ctors_of(other) {
@@ -4322,7 +4480,10 @@ impl<'p> Checker<'p> {
         for (i, (slot, v)) in payload.iter().zip(vals).enumerate() {
             let what = format!("payload {i} of `{ctor}`");
             if fits(&slot.ty, &v.ty) {
-                self.at(i, |c| c.slot(slot, v, &what, false));
+                self.at(i, |c| {
+                    c.callables(slot, v, &what, true);
+                    c.qualifiers(slot, v, &what, false);
+                });
             } else {
                 self.at(i, |c| c.misfit_slot(&slot.ty, v, &what));
             }

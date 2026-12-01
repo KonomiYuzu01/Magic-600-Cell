@@ -22,6 +22,7 @@ use c600_run::menu::{menu_digests, ItemMatrix, MenuAlphabet, MenuError, MenuIden
 use c600_run::meter::code::{NOT_GRANTED, STEPS};
 use c600_run::meter::{Amounts, ChildRecord, Interruption, Outcome, Position, SourceRange};
 use c600_run::rng::Cursor;
+use c600_run::rotation::FailedFact;
 use c600_run::tower::{Handle, HandleTy};
 use c600_run::trace::{Relation, RelationError, TraceKey, FULL_DISJOINT_SUPPORT};
 use c600_run::value::{Closure, Generator, Quad, Ratio, Value};
@@ -114,6 +115,10 @@ fn samples() -> Vec<Enc> {
         Answer::Value(Value::int(3)),
         Answer::Delivered,
         Answer::Refused("X:y.z".into()),
+        Answer::RefusedWithFact {
+            code: "KN2:input.rotation_request_malformed".into(),
+            fact: FailedFact::MalformedField { field: "request.token.0".into() },
+        },
     ] {
         out.push(recorded(|e| message::encode_answer(1, 1, &a, e).unwrap()));
     }
@@ -1164,6 +1169,7 @@ fn summaries_round_trip_and_unknown_codes_are_refused() {
         phase: "steps",
         scope: "root".into(),
         source: Some(SourceRange { digest: "ab".repeat(32), start: 1, end: 5 }),
+        failed_fact: None,
     };
     summary.stop = Some(stop.clone());
     summary.children.push(ChildRecord {

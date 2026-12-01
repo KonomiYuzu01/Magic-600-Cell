@@ -305,7 +305,7 @@ fn a_fixed_run_keeps_its_payload_and_coverage_whatever_runs_around_it() {
         "a completed run has a value"
     );
     let tiny = || budgeted("count", vec![Value::int(20)], Amounts { steps: 50, ..WIDE });
-    let check = |session: &c600_session::Session, schedule: &str, which: usize, result: &JobResult| {
+    let check = |_session: &c600_session::Session, schedule: &str, which: usize, result: &JobResult| {
         assert_eq!(fingerprint(result), baseline[which], "{schedule}, run {which}");
     };
 

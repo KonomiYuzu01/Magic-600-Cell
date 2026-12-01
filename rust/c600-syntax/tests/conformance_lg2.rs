@@ -765,8 +765,10 @@ fn ct_lg2_07_raw_pose_data_is_no_state() {
     assert_eq!(claim_of(Jumbling, Full), [IDENTITY_MISMATCH]);
     admitted(&f(&[], &Ty::State(Full), "snapshot", "snapshot<Full>()"));
     assert_eq!(codes(&f(&[], &Ty::State(Full), "snapshot", "snapshot<Jumbling>()")), [IDENTITY_MISMATCH]);
-    // A program constructs a claim from evidence it was given, never the evidence, a certificate or a derivation.
-    admitted(&f(&[("e", &Ty::Evidence)], &claim, "", "witnessed<Reachability<Jumbling>>(e)"));
+    // Astra IR-07: the host establishes witnessed reachability and checks open or promised claims at import.
+    assert_eq!(codes(&f(&[("e", &Ty::Evidence)], &claim, "", "witnessed<Reachability<Jumbling>>(e)")), [TYPE_MISMATCH]);
+    admitted(&import(&Ty::Evidence, "import(t, open<Reachability<Jumbling>>(r))"));
+    admitted(&import(&Ty::Evidence, "import(t, promised<Reachability<Jumbling>>(r))"));
     assert_eq!(codes(&f(&[], &Ty::Evidence, "", "yes<Evidence>()")), [TYPE_MISMATCH]);
     let holds = Ty::Holds(Jumbling, Goal::ExactPose);
     assert_eq!(codes(&f(&[], &holds, "", "yes<Holds<Jumbling, exact_pose>>()")), [TYPE_MISMATCH]);
@@ -795,6 +797,55 @@ fn ct_lg2_08_fixture_menu_letters_and_mode_types_do_not_lower() {
 /// A verdict of the jumbling puzzle at the labels, of `check<sticker_test>(s)`.
 fn sticker_verdict() -> Ty {
     Ty::Verdict(Jumbling, Level::Labels, Some(Goal::StickerTest))
+}
+
+/// Astra IR-07: an evidence-bearing verdict can be forwarded but its evidence cannot be used to reverse it.
+#[test]
+fn a_program_cannot_reverse_a_host_verdict() {
+    let full = Ty::Verdict(Full, Level::Labels, None);
+    admitted(&f(&[("v", &full)], &full, "", "v"));
+    let poses = Ty::Verdict(Jumbling, Level::Poses, None);
+    let body = |op: &str| {
+        format!(
+            "match v {{\n        yes(_) => unknown<Verdict<Jumbling, poses>>(\"no evidence\");\n        \
+             no(e) => {op}<Verdict<Jumbling, poses>>(e);\n        \
+             unknown(r) => unknown<Verdict<Jumbling, poses>>(r);\n    }}"
+        )
+    };
+    for op in ["yes", "no"] {
+        assert_eq!(codes(&f(&[("v", &full)], &poses, "", &body(op))), [TYPE_MISMATCH]);
+    }
+}
+
+/// Astra IR-08: goal indices are checked in signatures and constructors even when the type is nested or unused.
+#[test]
+fn written_goal_types_keep_their_puzzle_and_level() {
+    let wrong_level = Ty::Verdict(Jumbling, Level::Labels, Some(Goal::ExactPose));
+    let wrong_puzzle = Ty::Verdict(Full, Level::Poses, Some(Goal::ExactPose));
+    let wrong_holds = Ty::Holds(Full, Goal::ExactPose);
+    for (ty, code) in [
+        (wrong_level, LEVEL_MISMATCH),
+        (wrong_puzzle, IDENTITY_MISMATCH),
+        (wrong_holds, IDENTITY_MISMATCH),
+    ] {
+        assert_eq!(codes(&f(&[("v", &partial(ty))], &Ty::Nat, "", "0")), [code]);
+    }
+    let code = codes(
+        "fn f(h: Holds<Jumbling, exact_pose>) -> Nat effects [] {\n    \
+         let v = yes<Verdict<Jumbling, labels, exact_pose>>(h);\n    return 0;\n}\n",
+    );
+    assert_eq!(code, [LEVEL_MISMATCH]);
+    assert_eq!(
+        codes("type Claim {\n    claim(Holds<Full, exact_pose>);\n}\n\nfn f() -> Nat effects [] {\n    return 0;\n}\n"),
+        [IDENTITY_MISMATCH]
+    );
+}
+
+/// Astra IR-09: a wildcard-only literal match still has to account for a verdict's unknown outcome.
+#[test]
+fn a_literal_match_cannot_discard_unknown() {
+    let body = "match unknown<Verdict<Full, labels>>(\"no evidence\") {\n        _ => false;\n    }";
+    assert_eq!(at(&f(&[], &Ty::Bool, "", body)), (VERDICT_REQUIRED, "root".into()));
 }
 
 /// CT-LG2-09 (part: the source half; the IR half is `c600-check`'s `tower.rs`; LB3.2's end tests' verdicts (LP2

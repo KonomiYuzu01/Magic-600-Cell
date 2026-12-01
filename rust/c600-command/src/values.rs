@@ -31,7 +31,7 @@ use std::sync::Arc;
 use c600_jumble::levels::{self, Base};
 use c600_jumble::twist::Menu;
 use c600_jumble::Context;
-use c600_kernel::json::{self, Value};
+use c600_kernel::json::Value;
 use c600_kernel::{IdentityBlock, ProtectionMode, Snapshot};
 
 use crate::receipt::code;

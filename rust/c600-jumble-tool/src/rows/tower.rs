@@ -436,7 +436,7 @@ fn recompute(rows: &mut Rows<'_>, recipe: &Recipe) -> Result<(Arc<Stored>, Strin
 }
 
 /// `levels::derive` of the letters `[cap, item]` from `start` under its own identity block: the derived value, or a
-/// refusal's first refused prefix (the word's length under Net), outcome and code.
+/// refusal's first refused prefix (the word's length under Net), outcome, code and evidence (IR-14 draft).
 #[allow(clippy::type_complexity)]
 fn derived(
     rows: &Rows<'_>,
@@ -444,7 +444,7 @@ fn derived(
     letters: &[[u32; 2]],
     policy: c600_kernel::ProtectionMode,
     protect: &[u32],
-) -> Result<Result<levels::Derived, (u64, &'static str, &'static str)>, &'static str> {
+) -> Result<Result<levels::Derived, (u64, &'static str, &'static str, Json)>, &'static str> {
     let ctx = rows.ctx;
     let base = start.base().ok_or(code::ARGUMENT_FORM)?;
     let (state, _) = parts(start)?;
@@ -458,7 +458,13 @@ fn derived(
         Ok(Derivation::Derived(value)) => Ok(Ok(value)),
         Ok(Derivation::Refused(refused)) => {
             let prefix = refused.first_refused_prefix.unwrap_or(letters.len() as u64);
-            Ok(Err((prefix, refused.outcome.as_str(), refused.refusal.code)))
+            let evidence = c600_kernel::json::object([
+                ("base", Json::String(refused.base)),
+                ("word", Json::String(refused.word)),
+                ("prefix", Json::Int(prefix as i64)),
+                ("certificates", Json::Array(refused.certificates)),
+            ]);
+            Ok(Err((prefix, refused.outcome.as_str(), refused.refusal.code, evidence)))
         }
     }
 }
@@ -628,7 +634,23 @@ fn resolve_request(rows: &mut Rows<'_>, request: &RotationRequest) -> Result<Val
     };
     let menu = request.menu().map(|(set, order)| MenuPin { set: set.to_owned(), order: order.to_owned() });
     let binding = Binding { request: request.line().as_bytes().to_vec(), cap: request.cap(), operation, menu };
-    let resolution = rotation::resolve(ctx, state.menu(), &binding).map_err(|refusal| refusal.code)?;
+    let resolution = rotation::resolve(ctx, state.menu(), &binding).map_err(|refusal| {
+        use c600_kernel::request::Fact;
+        use c600_run::rotation::FailedFact;
+        let fact = match refusal.fact {
+            Some(Fact::MalformedField { field }) => FailedFact::MalformedField { field },
+            Some(Fact::MenuBinding { source, differs, expected, held }) => FailedFact::MenuBinding {
+                source: source.into(),
+                differs: differs.name().into(),
+                expected,
+                held,
+            },
+            Some(Fact::SearchBound { n, d, limit }) => FailedFact::SearchBound { n, d, limit },
+            Some(Fact::SearchBoundNat { field, digits }) => FailedFact::SearchBoundNat { field: field.into(), digits },
+            None => return refusal.code,
+        };
+        c600_run::interp::refuse_with_fact(refusal.code, fact)
+    })?;
     let index = match resolution.choice {
         Choice::MenuDirect { index } | Choice::MenuDrag { index, .. } => index,
         // A menu binding is never resolved in free mode.
@@ -681,11 +703,12 @@ fn derive(rows: &mut Rows<'_>, s: &Value, word: &MenuWord) -> Result<Value, &'st
                 let digest = value.digest(ctx);
                 rows.tower.values().insert(key.clone(), recipe, Arc::new(Stored::Jumbling(value)), digest)?
             }
-            Err((prefix, outcome, code)) => {
+            Err((prefix, outcome, code, certificates)) => {
                 let refused = Value::record(vec![
                     ("prefix", Value::int(prefix)),
                     ("outcome", Value::text(outcome)),
                     ("code", Value::text(code)),
+                    ("certificates", evidence(rows, certificates)?),
                 ]);
                 return Ok(Value::sum(ty, "refused", vec![refused]));
             }

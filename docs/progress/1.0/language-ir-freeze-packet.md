@@ -26,7 +26,7 @@ the line added. Each parses, lowers, checks and formats canonically and idempote
 | Kernel rows without one | `digest(v)`, `derive(s, w)`, `import(t, r)`, `reachability(s)` | `Expr::Kernel` |
 | Certificates and costs | `imply<G>(h)`, `imply<low_height>(h, bound)`, `to_cost<P,U>(n)`, `cost_value(c)` | `Prim::Imply`, `Prim::ToCost`, `Prim::CostValue` |
 | Sum type declarations | `type Shape {`, then one constructor per line (`circle(Nat);`, `empty();`), then `}`, at column 1; `export type` | `TypeDecl` |
-| Constructors | declared: `circle(3)`, `m.circle(3)` from an imported module; built-in, with their type as the one type argument: `yes<Verdict<Jumbling,labels>>(e)`, `unknown<Verdict<Full,labels>>("reason")`, `total<Partial<Nat>>(x)`, `witnessed<Reachability<Jumbling>>(e)`; never evidence, a certificate or a derivation (`yes<Evidence>()`, `derived<Derivation<Jumbling>>(s)` are `LG2:type.mismatch`) | `Expr::Construct` |
+| Constructors | declared: `circle(3)`, `m.circle(3)` from an imported module; built-in, with their type as the one type argument: `unknown<Verdict<Full,labels>>("reason")`, `total<Partial<Nat>>(x)`, and the `open` and `promised` claims `import` takes. The evidence-bearing constructors `yes`, `no` and `witnessed` are the host's (Astra IR-07): a program forwards a host-made verdict or claim and never builds one, nor evidence, a certificate or a derivation (`yes<Verdict<Jumbling,labels>>(e)`, `yes<Evidence>()` and `derived<Derivation<Jumbling>>(s)` are `LG2:type.mismatch`) | `Expr::Construct` |
 | Constructor matches | `match v { yes(e) => ...; no(e) => ...; unknown(r) => ...; }`, binders a name or `_`, an optional last `_` arm | `Expr::Case` |
 | Rotation requests (T3) | the type `RotationRequest` (jumbling only, opaque and exact); the literal `rotation<menu_direct>(cap, "line")` or `rotation<menu_drag>(cap, "line")`, the cap a natural literal and the line a string literal; `resolve(r)`, a `MenuWord` of one letter | `Ty::RotationRequest`, `Expr::Kernel` with `KernelOp::Resolve` |
 
@@ -51,7 +51,12 @@ As built in `c600-ir`, checked by `c600-check` and run by `c600-run` (the plan's
 - **Checker codes**, all registered in chapter 13: `LG2:type.identity_mismatch`, `level_mismatch` (a `Partial` used as
   a total value included), `cost_unit_mix` (a bare count where a cost is expected included), `reachability_missing`,
   `mode_mismatch`, `verdict_required`, `word_key_not_executable`, `mismatch`; `imply` follows LG2.11's edges only, and
-  sticker test ⇒ label checkpoint goes through `check<label_checkpoint>`, which reads the state's own claim.
+  sticker test ⇒ label checkpoint goes through `check<label_checkpoint>`, which reads the state's own claim. A
+  goal-indexed type is checked wherever it is written: `Verdict<P,L,G>` needs `L` to be `G`'s level and `G` defined
+  on `P` (IR-08). A callable keeps its effects through `Partial` and sum payloads and through generic substitution
+  (IR-02). A literal `match` on a verdict that lets `unknown` read as `no` is `LG2:type.verdict_required`, statically
+  and, for a generic scrutinee, at run time (IR-09). A built-in tool derives only a word the solver named, passed
+  through direct helper calls; a computed word is `LG3:capability.not_granted` (IR-03, BND.57).
 - **Values** (T1c, `c600-run/src/tower.rs`): canonical IDs (4 bytes), digests (hex length / 2), costs (the count's
   integer size), sum values (a 4-byte tag, 8 per variable payload, the payloads), certificates, and host handles whose
   logical size the host declares. Canonical forms exist for IDs, digests, costs and `Partial`; none for a pose-table
@@ -66,12 +71,21 @@ As built in `c600-ir`, checked by `c600-check` and run by `c600-run` (the plan's
 - **Wire** (`c600-runtime/src/codec.rs`, appended, nothing renumbered): value tags 28 to 34 (ID, pose-table index,
   digest, cost, sum, certificate, handle), type tags 32 to 48, request tag 7 (kernel rows), and the earlier 30 and 31
   for the jumbling word key and the control-bit function type; for rotation requests (T3), value tag 35, type tag 49,
-  kernel operation 8 and class row 9.
+  kernel operation 8 and class row 9. The child's protocol byte is 2: its answers gain `RefusedWithFact` (tag 4), and
+  a stop may carry ERR.8's typed fact (IR-15).
+- **Start and answers, the same in both executors.** Each start argument is checked against its entry's declared
+  type, indices included, and against the value domain (a cost's count is never negative, a word's letters are 1
+  to 1,200), before the first step, with `PS1:input.noncanonical_value` (IR-10, IR-17). A host answer whose encoded
+  size, header included, exceeds the 16 MiB frame stops the run at its row with
+  `KN7:resource_limit.host_exhausted` (IR-16). A refused derivation carries the kernel's certificates as
+  `Evidence` bound to the base, the word and the refused prefix (IR-14, KN2.11, ONE.20). A bound module's run uses
+  one `MenuAlphabet` for its approval check and for its rotation literals (IR-12).
 - **Hosts** (T2): every kernel row is served by `c600-jumble-tool`'s rows (jumbling) and `c600-tools`' bridge
   (600-cell-Full), each with a declared tariff (section 1.6). Derived and imported states live in
-  `c600_command::values::ValueStore`, one per engine epoch, keyed by their derivation (the base by `RevisionRef` or
-  digest, never by handle; the literal word's digest; the protection policy and the digest of the protected set) or,
-  for an import, by the digests of the table and the claim. A value may be evicted and recomputed with the same result
+  `c600_command::values::ValueStore`, one per engine epoch, keyed by their derivation (the base by its own store key: a
+  root by `RevisionRef` or digest with its claim, a derived or imported base by its key, never by handle; the literal
+  word's digest; the protection policy and the digest of the protected set) or, for an import, by the digests of the
+  table and the claim with the model and menu identity. A value may be evicted and recomputed with the same result
   and charge (KN2.15, DET.16); a handle of an ended epoch is `KN2:stale.epoch_changed`. A root already in the store serves its derivations for the
   rest of its epoch, until it is evicted; a revision base absent from the store is recovered only while it is the
   layer's head, otherwise `KN2:stale.value_unavailable`.
@@ -82,6 +96,14 @@ As built in `c600-ir`, checked by `c600-check` and run by `c600-run` (the plan's
   (`LG4:input.generator_input`) and leaves a run whose seed is unavailable not run (`LG4:input.repro_input_missing`); a
   run checks the module approval's identity and pinned menu against the session's before it starts
   (`KN1:input.identity_mismatch`); the three rotation refusals carry ERR.8's typed fact.
+- **Keys, epochs and claims on the hosts** (Astra IR-01, IR-04 to IR-06, IR-11, IR-13). A derivation is keyed by its
+  base's own store key, which carries the base's identity, claim and lineage, so a cache hit never lends one base's
+  claim to another; an import's key and recipe keep the model and the menu it was built under. The store binds the
+  engine's epoch at creation, restart and reopen, so an ended epoch's handle is `KN2:stale.epoch_changed` even
+  after its index is reused. Every head constructor takes the layer's protection settings. A Full snapshot is
+  `witnessed` only from a verified genesis (solved, or a journal replayed from solved); a genesis admitted only as a
+  label permutation stays `open`, with every derivation from it. A certificate names the certified state's stable
+  subject (store key, model and menu, reachability premise) apart from the observed level digest.
 - **Boundary.** A kernel row is a state read for capability separation, statically and at run time; `derive` is a row
   of its own, so a profile can deny it apart from the reads (BND.57; LQ2's policy is LP6's).
 - **Rotation requests** (T3, `c600-run/src/rotation.rs`, the host in `c600-jumble-tool/src/rows.rs`): a value holds
@@ -99,7 +121,8 @@ As built in `c600-ir`, checked by `c600-check` and run by `c600-run` (the plan's
   that holds a letter outside 1 to 1,200 or whose compressed words exceed the frame's length bits stops the run at
   that row with `PS1:input.noncanonical_value`, as the runtime's own process does. The compressed bound counts per
   answer; words a run builds never cross and are not bounded. Tests: `c600-runtime/tests/transfer_bounds.rs` runs
-  each limit in process and in the child.
+  each limit in process and in the child. The jumbling checker's entries take pinned `MenuWord` arguments, so no
+  entry needs a letter 0 (P2-10 (a), Option A).
 
 ### 1.3 The executor contract
 
@@ -217,7 +240,7 @@ tables, chapter 13's codes and the stored table's IDs. In words:
 | `project` | both | `L` | a state | `Partial<LevelValue<P,L>>` | Full 259,800; jumbling one pass of 177,120 | `KN1:input.level_not_held` |
 | `digest` | both | `L` | a level value | `Digest<P,L>` | Full 259,800; jumbling one pass | |
 | `compare` | both | `L` | two states | `Partial<Verdict<P,L>>` | Full 2 × 259,800; jumbling two passes | `KN1:input.identity_mismatch`, `KN1:input.level_not_held` |
-| `derive` | both | the base's | a state and a literal `Word` (Full) or `MenuWord` (jumbling) | `Derivation<P>`: `derived(State<P>)` or `refused(prefix, outcome, code)` | Full the `replay` row's; jumbling one pass per letter | `KN2:stale.epoch_changed`, `KN2:stale.value_unavailable` |
+| `derive` | both | the base's | a state and a literal `Word` (Full) or `MenuWord` (jumbling) | `Derivation<P>`: `derived(State<P>)` or `refused(prefix, outcome, code, certificates)` | Full the `replay` row's; jumbling one pass per letter | `KN2:stale.epoch_changed`, `KN2:stale.value_unavailable` |
 | `import` | jumbling | `poses` | a `PoseTable` and an `open` or `promised` claim | `State<Jumbling>` | one pass | `KN5:input.argument_form`; Full: `LG3:capability.not_granted` |
 | `reachability` | both | none | a state | `Reachability<P>` | 0 | |
 | `check` | both | the goal's | a state, and a bound for `low_height` | `Verdict<P,L,G>` with `Holds<P,G>` as `yes`'s evidence | Full 259,800; jumbling one pass (label checkpoint two) | `KN1:input.identity_mismatch` for a goal not defined on the puzzle |
@@ -253,7 +276,7 @@ count rests on:
 
 | Record | IDs |
 | --- | --- |
-| A program may build a verdict or a reachability claim from evidence the host gave it, and nothing else: no premise reads a program-built value (`Holds`, evidence and derivations have no constructor a program can call; `import` takes only `open` or `promised`, which the host checks; sticker test ⇒ label checkpoint reads the state's own claim) | CT-LG2-07, CT-LG2-10 |
+| A program builds no evidence-bearing value: `yes`, `no`, `witnessed`, `Holds`, evidence and derivations are the host's; a program forwards them, builds `unknown`, and builds the `open` or `promised` claim `import` takes, which the host checks; sticker test ⇒ label checkpoint reads the state's own claim (Astra IR-07) | CT-LG2-07, CT-LG2-10 |
 | 1.0 has no module signature: the frozen format carries none (FP.10), an optional manifest extension grants nothing and a required one is refused | CT-LG5-07 |
 | LG5.5's and KN1.4's "refused or recorded": the candidate refuses, at verification and at the run, and keeps no recorded state | CT-LG5-04 |
 | 1.0's host keeps no row-answer cache (owner, 20 November 2026, item 1); the session's derived-query cache and the value store are what CT-DET-08's caches mean | CT-LG4-04, CT-DET-08 |
@@ -285,11 +308,17 @@ the store work, the post-freeze on-screen line, LP6) and are not this freeze's.
 - The post-freeze on-screen line's owner-machine halves (the exit sign-off's reading (a)).
 - RT2 and RT3: not applicable while RT1 is the only admitted route (reading 1).
 - LG2.18's word-key contract (PHS.55).
-- A run argument holding letter 0 still runs in process and is refused by the runtime's own process (P2-10 (a)'s
-  last difference, recorded by a test in `transfer_bounds.rs`). The jumbling tool's entries take 0-based cap and item
-  indices as a `Word` (`c600-jumble-tool/src/jumble_checker.6cs`); moving them to `MenuWord` parameters lets both
-  executors refuse letter 0 at the start (recommended, a separate task); widening the wire to admit 0 would break
-  chapter 01's generator table and PS1.22.
+
+## 6. The review round
+
+One independent review of the candidate at `3a4518fb` (gpt-6.2-astra, call `20261201T014140Z-4b4e2e58`, read-only)
+reported 20 findings, five of them blockers. Every one is fixed on the candidate:
+
+| Findings | Disposition |
+| --- | --- |
+| IR-01, IR-04, IR-05, IR-06, IR-11, IR-13 (hosts, value store, claims) | Fixed, each with a regression test (implement run `20261201T015806Z-5210780a`, gpt-6.2-sol, reviewed and applied by the integrator) |
+| IR-02, IR-03, IR-07 to IR-10, IR-12, IR-14 to IR-17 (checker, interpreter, executors, modules) | Fixed, each with a regression test (implement run `20261201T015803Z-61b9afe8`, gpt-6.2-sol, reviewed and applied by the integrator) |
+| IR-18, IR-19, IR-20 (the card's text) | Fixed in this packet: section 1.6's row form and appendix A, section 1.2's revision-base lifetime and seed checks |
 
 ## Appendix A. The kernel rows in the amendment's form
 

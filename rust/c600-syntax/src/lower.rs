@@ -158,8 +158,8 @@ const BUILTINS: [&str; 100] = [
 const INDEXED: [&str; 7] = ["snapshot", "project", "compare", "check", "imply", "to_cost", "rotation"];
 
 /// The constructors of the built-in sum types `Verdict`, `Partial`, `Reachability` and `Derivation` (T1 drafts). A
-/// call names its type as a type argument, since lowering cannot infer the indices (`yes<Verdict<Full, labels>>(e)`);
-/// a pattern names the constructor alone. They are no reserved names: a program may still bind `total` or `open`.
+/// call names its type as a type argument, since lowering cannot infer the indices. A pattern names only the
+/// constructor. These are no reserved names: a program may still bind `total` or `open`.
 const CONSTRUCTORS: [&str; 13] = [
     "yes",
     "no",

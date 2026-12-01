@@ -83,9 +83,10 @@
 //!    arguments cannot be encoded is refused at the start stage with it. In process `Loaded::run` refuses with it
 //!    the arguments it has no form for, and a host's answer with a word letter outside 1 to 1200, or with compressed
 //!    words above draft 15's bound, stops the run with it after its row, where the parent's refusal stops the child's
-//!    (`c600_run::transfer::check_answer`; P2-10 (a)). A word letter of 0 in an argument has a form in process but
-//!    none on the wire, so there the two executors still differ (P2-10 (a), open).
-//! 8. **Stop codes** (KN7, ERR chapter 13): a host refusal crosses as text. The child interns it as the
+//!    (`c600_run::transfer::check_answer`; P2-10 (a)). Both executors refuse zero word letters and negative costs at
+//!    start (IR-17 draft). An encoded host answer above the frame limit stops both with `host_exhausted` (IR-16 draft).
+//! 8. **Stop codes** (KN7, ERR chapter 13): a host refusal crosses as text with its ERR.8 fact when supplied
+//!    (IR-15 draft). The child interns the code as the
 //!    `&'static str` the interpreter needs; the parent resolves a summary's codes against the meter's and the
 //!    interpreter's static codes and the codes its host returned during the run, and any other code is malformed.
 //! 9. **Cancellation** (DET.56, KN7.6): `cancel` names the run. The child's input thread records each run's number

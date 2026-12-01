@@ -279,7 +279,7 @@ fn ct_lg2_07_a_full_derived_state_keeps_its_base_identity_and_level() {
 /// `c600-jumble-tool/tests/tower_rows.rs` and the source half is `c600-syntax/tests/conformance_lg2.rs`). `derive`
 /// takes a Full word's literal letters and
 /// derives them under the session's protection: with every orbit protected the word is refused as a result,
-/// `refused({ prefix, outcome, code })` with the whole word's length under Net, `KN2:protection.orbit_would_move`, and
+/// `refused` with the whole word's length under Net, `KN2:protection.orbit_would_move`, and
 /// no value is kept; the same word with no protected orbit derives. Its tariff is the `replay` row's for its letters.
 #[test]
 fn ct_lg2_11_a_full_derivation_takes_literal_letters_and_refuses_as_a_result() {
@@ -287,7 +287,11 @@ fn ct_lg2_11_a_full_derivation_takes_literal_letters_and_refuses_as_a_result() {
     let mut protected = layer(&all);
     let refused =
         Ty::Record(vec![("prefix".into(), q(Ty::Nat)), ("outcome".into(), q(Ty::Text)), ("code".into(), q(Ty::Text))]);
-    let body = case(derive(snapshot(), word(&W1)), vec![(pat("refused", &["r"]), var("r"))], None);
+    // Astra IR-14: the refusal also holds opaque evidence, so publish just its scalar fields.
+    let summary = c600_ir::build::record(
+        ["prefix", "outcome", "code"].into_iter().map(|name| (name, field(var("r"), name))).collect(),
+    );
+    let body = case(derive(snapshot(), word(&W1)), vec![(pat("refused", &["r"]), summary)], None);
     let r = run(&mut protected, refused.clone(), body);
     completed(&r);
     let out = String::from_utf8(r.output.clone().unwrap()).unwrap();
@@ -476,6 +480,55 @@ impl Host for Keeping<'_> {
     fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
         self.bridge.sink(sink, value, bytes)
     }
+}
+
+/// Astra IR-14: a Strict Full derivation returns the kernel's certificates bound to its first refused prefix.
+#[test]
+fn a_strict_full_refusal_keeps_the_kernel_certificates() {
+    use c600_command::{values::Named, Shell, POLICY_ROW};
+    use c600_kernel::json::{self, Value as Json};
+    let mut layer = layer(&[0]);
+    let strict = json::object([("confirm", Json::Bool(true)), ("policy", Json::String("strict".into()))]);
+    Shell::new(Secret::fixed([5; 32]), "tower-strict").invoke(&mut layer, POLICY_ROW, strict).unwrap();
+    assert_eq!(layer.policy(), c600_kernel::ProtectionMode::Strict);
+    let kernel = kernel_model();
+    let word_i64: Vec<_> = W1.into_iter().map(i64::from).collect();
+    let recipe = kernel.word(&word_i64).unwrap();
+    let expected = kernel.derive_strict(layer.snapshot(), &recipe, layer.protected()).unwrap();
+    let Derivation::Refused(expected) = expected else { panic!("Strict protection should block the first letter") };
+    assert_eq!(expected.first_refused_prefix, Some(1));
+
+    let (r, kept) = {
+        let mut host = Keeping { bridge: Bridge::new(&mut layer, "strict"), kept: Vec::new() };
+        let body = case(
+            derive(snapshot(), word(&W1)),
+            vec![(pat("refused", &["r"]), field(var("r"), "prefix")), (pat("derived", &["_"]), nat(0))],
+            None,
+        );
+        (run_on(&mut host, Ty::Nat, body), host.kept)
+    };
+    assert_eq!(nat_of(&r), 1);
+    let Value::Sum(refused) = &kept[1] else { panic!("{:?}", kept[1]) };
+    let [Value::Record(payload)] = refused.payload() else { panic!("{refused:?}") };
+    let Some(Value::Handle(evidence)) = payload.get("certificates") else { panic!("{payload:?}") };
+    assert_eq!(evidence.ty(), HandleTy::Evidence);
+    let Named::Evidence(fact) = layer.values().named(evidence.id()).unwrap() else { panic!("missing evidence") };
+    let certificates = expected.certificates.iter().map(|c| {
+        json::object([
+            ("orbit", Json::Int(c.orbit as i64)),
+            ("source", Json::Int(i64::from(c.source))),
+            ("destination", Json::Int(i64::from(c.destination))),
+        ])
+    });
+    assert_eq!(
+        **fact,
+        json::object([
+            ("base", Json::String(expected.base)),
+            ("word", Json::String(expected.word)),
+            ("prefix", Json::Int(1)),
+            ("certificates", Json::Array(certificates.collect())),
+        ])
+    );
 }
 
 /// CT-ONE-21 (part: the value store's half, ONE.70's "handles and derived values" on 600-cell-Full's host; not run:

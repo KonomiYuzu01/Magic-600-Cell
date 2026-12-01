@@ -15,7 +15,7 @@ use std::sync::Arc;
 
 use c600_run::boundary::{Answer, Boundary, Capture, Context, Pins, Shown, Store};
 use c600_run::interp::{self, Host, Loaded, Options, Request, RowTariff, Run, Sink};
-use c600_run::menu::MenuIdentity;
+use c600_run::menu::{MenuAlphabet, MenuIdentity};
 use c600_run::provenance::{self, field, hex, Json, Producer};
 use c600_run::value::{MenuWord, Value};
 
@@ -61,13 +61,11 @@ pub struct RunRequest<'a> {
     pub options: Options<'a>,
 }
 
-/// The context of one run without its executor's options: the session's identity, the identity of the menu alphabet
-/// the executor pins (none when it pins none), the run's name and base revision, the stored blocks of the entry's
-/// arguments, and the pins the policy in force can read. [`Ready::run_with`] takes it. The executor's menu is named
-/// here because `run_with` cannot see the executor's options (CT-LG5-04; LP2 draft).
+/// The session identity, pinned alphabet, run name and base revision, the entry arguments' blocks and the policy's
+/// pins (CT-LG5-04, IR-12 draft). [`Ready::run_with`] checks the same alphabet the executor uses.
 pub struct RunContext<'a> {
     pub session: &'a Identity,
-    pub menu: Option<&'a MenuIdentity>,
+    pub menu: Option<&'a MenuAlphabet>,
     pub run: &'a str,
     pub base: &'a str,
     pub inputs: Vec<Vec<u8>>,
@@ -131,7 +129,7 @@ impl Ready {
     pub fn run(&self, request: RunRequest, engine: &mut dyn Host, store: &mut Store) -> Result<Outcome, Refusal> {
         let RunRequest { session, run, base, args, inputs, pins, options } = request;
         let (module, function) = (&self.approval.entry.module, &self.approval.entry.function);
-        let menu = options.menu.map(|m| m.identity());
+        let menu = options.menu;
         let context = RunContext { session, menu, run, base, inputs, pins };
         let execute = |host: &mut dyn Host| self.loaded.run(module, function, args, host, &options);
         self.run_with(context, engine, store, execute).map_err(|halt| match halt {
@@ -152,7 +150,7 @@ impl Ready {
         store: &mut Store,
         execute: impl FnOnce(&mut dyn Host) -> Result<Run, E>,
     ) -> Result<Outcome, Halt<E>> {
-        self.admit_identity(context.session, context.menu).map_err(Halt::Refused)?;
+        self.admit_identity(context.session, context.menu.map(MenuAlphabet::identity)).map_err(Halt::Refused)?;
         let a = &self.approval;
         let producer = Producer {
             contract: a.contract.clone(),

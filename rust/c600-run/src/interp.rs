@@ -170,6 +170,8 @@ pub mod code {
     pub const IDENTITY_MISMATCH: &str = "KN1:input.identity_mismatch";
     /// A rotation request literal in a run that pins no menu (KN3.7, KN3.8; T3 draft).
     pub use crate::rotation::MENU_BINDING_MISMATCH;
+    /// A generic literal match whose scrutinee is a tower verdict (LG2.9, IR-09 draft).
+    pub const VERDICT_REQUIRED: &str = "LG2:type.verdict_required";
 }
 
 /// A refusal before any operation is metered.
@@ -267,6 +269,44 @@ pub trait Host {
     fn perform(&mut self, request: &Request) -> Result<Value, &'static str>;
     /// Delivers an admitted value: published or written bytes, or an exact value to its sink.
     fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str>;
+}
+
+/// A host's refusal with its optional ERR.8 context (IR-15 draft).
+pub struct HostRefusal {
+    pub code: &'static str,
+    pub failed_fact: Option<crate::rotation::FailedFact>,
+}
+
+thread_local! {
+    /// The fact reported during the current synchronous host call, if a caller is collecting it (IR-15 draft).
+    static HOST_FACT: std::cell::Cell<Option<Option<HostRefusal>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Reports an ERR.8 fact and returns its refusal code through the existing host interface (IR-15 draft).
+/// The fact is scoped to the current host call and accompanies only a matching returned refusal.
+pub fn refuse_with_fact(code: &'static str, fact: crate::rotation::FailedFact) -> &'static str {
+    if HOST_FACT.take().is_some() {
+        HOST_FACT.set(Some(Some(HostRefusal { code, failed_fact: Some(fact) })));
+    }
+    code
+}
+
+/// Performs a synchronous host call and collects its optional refusal fact (IR-15 draft).
+pub fn perform_with_fact(host: &mut dyn Host, request: &Request) -> Result<Value, HostRefusal> {
+    /// Restores the enclosing call's fact, including through reentrant calls or unwinding (IR-15 draft).
+    struct Restore(Option<Option<HostRefusal>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            HOST_FACT.set(self.0.take());
+        }
+    }
+    let _restore = Restore(HOST_FACT.replace(Some(None)));
+    host.perform(request).map_err(|code| {
+        HOST_FACT.take().flatten().filter(|reported| reported.code == code).unwrap_or(HostRefusal {
+            code,
+            failed_fact: None,
+        })
+    })
 }
 
 /// A host that grants nothing, for pure programs.
@@ -507,7 +547,7 @@ struct FunctionInfo {
     label: String,
     code: usize,
     kind: FnKind,
-    params: usize,
+    params: Vec<Ty>,
 }
 
 /// A program ready to run.
@@ -671,7 +711,7 @@ pub fn load(program: &ir::Program) -> Result<Loaded, Refusal> {
                 label: format!("{}.{}", m.name, f.name),
                 code: 0,
                 kind: f.kind,
-                params: f.params.len(),
+                params: f.params.iter().map(|p| p.ty.ty.clone()).collect(),
             });
         }
     }
@@ -756,8 +796,8 @@ impl Compiler {
     /// that is no sum type, such as evidence or a certificate, has no constructor.
     fn sum_ctor(&self, ty: &Ty, ctor: &str) -> Result<(SumTy, usize), Refusal> {
         let sum = SumTy::of(ty).ok_or_else(|| rejected(format!("a construction of {ty:?}, which is no sum type")))?;
-        if let SumTy::Derivation(_) = sum {
-            return Err(rejected("a derivation comes from the host only (KN2.11)"));
+        if ty.host_only_ctor(ctor) {
+            return Err(rejected(format!("only the host constructs {ctor} of {ty:?}")));
         }
         let arity = match &sum {
             SumTy::Named { module, name } => self
@@ -940,10 +980,10 @@ impl Compiler {
             Expr::Call { callee, args } => match callee {
                 Callee::Fn { module, name } => {
                     let f = self.resolve_fn(mi, module, name, exported)?;
-                    if self.loaded.functions[f].params != args.len() {
+                    if self.loaded.functions[f].params.len() != args.len() {
                         return Err(rejected(format!(
                             "{} takes {} arguments",
-                            self.loaded.functions[f].label, self.loaded.functions[f].params
+                            self.loaded.functions[f].label, self.loaded.functions[f].params.len()
                         )));
                     }
                     kids(steps, expr.children());
@@ -1524,6 +1564,13 @@ impl<'a> Machine<'a> {
         self.meter.error(code, &at, source.as_ref())
     }
 
+    /// A host stop carries the fact reported by that call (IR-15 draft).
+    fn host_failure(&self, n: NodeId, op: &str, refusal: HostRefusal) -> Stop {
+        let mut stop = self.fail(Some(n), op, refusal.code);
+        stop.position.failed_fact = refusal.failed_fact;
+        stop
+    }
+
     fn own(&mut self, size: u128) -> Vec<OwnerId> {
         vec![self.meter.own(size)]
     }
@@ -1876,6 +1923,9 @@ impl<'a> Machine<'a> {
                 node.kids[if *b { 1 } else { 2 }]
             }
             (Kind::Match(arms), v) => {
+                if matches!(v, Value::Sum(sum) if matches!(sum.ty(), SumTy::Verdict(..))) {
+                    return Err(self.fail(Some(n), "branch", code::VERDICT_REQUIRED));
+                }
                 // A match on an end test's verdict names `unestablished` in an arm of its own, or both established
                 // outcomes, so its `_` arm never takes unknown together with yes or no (LG2.9; LP2 draft). The checker
                 // refuses such a match on a verdict's type; behind a type variable, the run refuses it here.
@@ -3150,15 +3200,10 @@ impl<'a> Machine<'a> {
             }
         };
         self.charge(Some(n), op, tariff.kernel_cost, tariff.result_bound, sent)?;
-        let value = match self.host.perform(&request) {
-            Ok(v) => v,
-            Err(c) => return Err(self.fail(Some(n), op, c)),
-        };
+        let value = perform_with_fact(self.host, &request).map_err(|refusal| self.host_failure(n, op, refusal))?;
         // An answer outside the transfer bounds stops here, as the parent's refusal of it stops the run in the
         // runtime's own process (P2-10 (a)).
-        if crate::transfer::check_answer(&value).is_err() {
-            return Err(self.fail(Some(n), op, code::NONCANONICAL_VALUE));
-        }
+        crate::transfer::check_answer(&value).map_err(|code| self.fail(Some(n), op, code))?;
         if value.size() > tariff.result_bound {
             return Err(self.fail(Some(n), op, code::HOST_EXHAUSTED));
         }
@@ -3261,15 +3306,12 @@ impl<'a> Machine<'a> {
             }
         };
         self.charge(Some(n), "invoke", tariff.kernel_cost, tariff.result_bound, bytes.len() as u128)?;
-        let receipt = match self.host.perform(&request) {
-            // As a read's answer, P2-10 (a).
-            Ok(r) if crate::transfer::check_answer(&r).is_err() => {
-                return Err(self.fail(Some(n), "invoke", code::NONCANONICAL_VALUE))
-            }
-            Ok(r @ Value::Receipt(_)) if r.size() <= tariff.result_bound => r,
-            Ok(_) => return Err(self.fail(Some(n), "invoke", code::HOST_EXHAUSTED)),
-            Err(c) => return Err(self.fail(Some(n), "invoke", c)),
-        };
+        let receipt =
+            perform_with_fact(self.host, &request).map_err(|refusal| self.host_failure(n, "invoke", refusal))?;
+        crate::transfer::check_answer(&receipt).map_err(|code| self.fail(Some(n), "invoke", code))?;
+        if !matches!(receipt, Value::Receipt(_)) || receipt.size() > tariff.result_bound {
+            return Err(self.fail(Some(n), "invoke", code::HOST_EXHAUSTED));
+        }
         self.settle(tariff.result_bound, receipt);
         let receipt = self.values.pop().expect("the receipt");
         self.meter.drop_owner(buffer, true);
@@ -3453,7 +3495,7 @@ fn pattern_matches(v: &Value, pattern: &Value) -> bool {
 
 impl Loaded {
     /// Runs `module.function` with the given arguments. The arguments are captured input: each must have a canonical
-    /// form, which prices its `read` (DET.57).
+    /// form, which prices its `read` (DET.57), and fit its declared parameter type (IR-10 draft).
     pub fn run(
         &self,
         module: &str,
@@ -3494,14 +3536,18 @@ impl Loaded {
     ) -> Result<Run, Refusal> {
         let f =
             self.function(module, function).ok_or_else(|| rejected(format!("unknown entry {module}.{function}")))?;
-        if self.functions[f].params != args.len() {
-            return Err(rejected(format!("{module}.{function} takes {} arguments", self.functions[f].params)));
+        let params = &self.functions[f].params;
+        if params.len() != args.len() {
+            return Err(rejected(format!("{module}.{function} takes {} arguments", params.len())));
         }
         let mut input = Vec::new();
-        for value in args {
+        for (index, (value, ty)) in args.into_iter().zip(params).enumerate() {
             let mut bytes = Vec::new();
             if encode::encode(&value, &mut bytes).is_err() {
                 return Err(refuse(code::NONCANONICAL_VALUE, "an argument has no canonical form"));
+            }
+            if !tower::fits(&value, ty) {
+                return Err(refuse(code::NONCANONICAL_VALUE, format!("argument {index} does not match {ty:?}")));
             }
             if let Err(why) = menu::check_words(&value, options.menu) {
                 return Err(refuse(code::INCOMPATIBLE_ALPHABET, format!("an argument: {why}")));

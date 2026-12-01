@@ -375,7 +375,8 @@ pub enum Ty {
     /// An exact nonnegative cost of a puzzle in one unit (LG2.6).
     Cost(Puzzle, CostUnit),
     /// The result of `derive` (KN2.11, ONE.20 to ONE.22), the built-in sum type `derived(State<P>)` or
-    /// `refused({ prefix: Nat, outcome: Text, code: Text })`. Only the host constructs one.
+    /// `refused({ prefix: Nat, outcome: Text, code: Text, certificates: Evidence })` (IR-14 draft). The evidence is
+    /// bound to the refused prefix. Only the host constructs a derivation.
     Derivation(Puzzle),
     /// A sum type that the module `module` declares (LG2.1), resolved by its [`TypeDecl`].
     Named {
@@ -865,6 +866,12 @@ impl Ty {
         Ty::Record(vec![("off".into(), nat()), ("uncovered".into(), nat()), ("collisions".into(), nat())])
     }
 
+    /// Whether a sum constructor is reserved to the host (IR-07 draft).
+    pub fn host_only_ctor(&self, ctor: &str) -> bool {
+        matches!((self, ctor), (Ty::Verdict(..), "yes" | "no") | (Ty::Reachability(_), "witnessed"))
+            || matches!(self, Ty::Derivation(_))
+    }
+
     /// The constructors and payload types of a built-in sum type (T1 draft): `Verdict`, `Partial`, `Reachability` and
     /// `Derivation`. `None` for every other type; a declared sum type's are its [`TypeDecl`]'s.
     pub fn builtin_ctors(&self) -> Option<Vec<(&'static str, Vec<QTy>)>> {
@@ -888,6 +895,7 @@ impl Ty {
                     ("prefix".into(), q(Ty::Nat)),
                     ("outcome".into(), q(Ty::Text)),
                     ("code".into(), q(Ty::Text)),
+                    ("certificates".into(), q(Ty::Evidence)),
                 ]);
                 vec![("derived", vec![q(Ty::State(*p))]), ("refused", vec![q(refused)])]
             }
@@ -1343,8 +1351,8 @@ pub enum Expr {
         body: Box<Expr>,
     },
     /// A value of the sum type `ty` made by its constructor `ctor` from the payload `args` (LG2.1; T1 draft). A
-    /// program makes `Verdict`, `Partial`, `Reachability` and declared values; `Evidence`, `Holds` and `Derivation`
-    /// come from the host only.
+    /// program makes partial results, unknown verdicts, reachability claims and declared values. Evidence,
+    /// certificates, established verdicts, witnessed reachability and derivations come from the host.
     Construct {
         ty: Ty,
         ctor: String,

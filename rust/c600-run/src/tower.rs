@@ -408,7 +408,7 @@ impl Value {
     }
 }
 
-/// Whether a host's answer has the declared type `ty` (T1 draft): the shape a kernel row's result must have, with
+/// Whether a host answer or start argument has the declared type `ty` (T1 and IR-10 drafts), with
 /// every puzzle, level, goal and unit index, each constructor of a built-in sum type with its payloads, each record
 /// field by name in order and each collection element. A declared sum type is checked by its type only, since its
 /// declaration is the program's; a type variable takes any value. The check descends one type level per call, so
@@ -432,6 +432,7 @@ pub fn fits(value: &Value, ty: &Ty) -> bool {
         | (Ty::WordEqualityKey(Puzzle::Jumbling), Value::MenuWordKey(_))
         | (Ty::CompressedWord, Value::Compressed(_))
         | (Ty::MenuWord, Value::MenuWord(_))
+        | (Ty::RotationRequest, Value::RotationRequest(_))
         | (Ty::TraceEqualityKey, Value::TraceEqualityKey(_))
         | (Ty::Generator, Value::Generator(_))
         | (Ty::Bytes, Value::Bytes(_))

@@ -329,14 +329,15 @@ pub fn recompute<S: Store>(bridge: &mut Bridge<'_, S>, recipe: &Recipe) -> Resul
 }
 
 /// The kernel's derivation of `letters` from `start` under `policy` and the orbits `protect`: the derived state, or
-/// the refusal's first refused prefix (the word's length under Net) and code.
+/// the refusal's first refused prefix (the word's length under Net), code and the evidence for that prefix (IR-14).
+#[allow(clippy::type_complexity)]
 fn derived<S: Store>(
     bridge: &Bridge<'_, S>,
     start: &Snapshot,
     letters: &[i32],
     policy: ProtectionMode,
     protect: &[usize],
-) -> Result<Result<Snapshot, (u64, &'static str)>, &'static str> {
+) -> Result<Result<Snapshot, (u64, &'static str, Json)>, &'static str> {
     let kernel = bridge.layer.kernel();
     let word: Vec<i64> = letters.iter().map(|&l| i64::from(l)).collect();
     let recipe = kernel.word(&word).map_err(|refusal| refusal.code)?;
@@ -352,7 +353,23 @@ fn derived<S: Store>(
     };
     Ok(match derivation.map_err(error)? {
         Derivation::Derived(d) => Ok(d.state),
-        Derivation::Refused(r) => Err((r.first_refused_prefix.unwrap_or(letters.len() as u64), r.refusal.code)),
+        Derivation::Refused(r) => {
+            let prefix = r.first_refused_prefix.unwrap_or(letters.len() as u64);
+            let certificates = r.certificates.into_iter().map(|c| {
+                json::object([
+                    ("orbit", Json::Int(c.orbit as i64)),
+                    ("source", Json::Int(i64::from(c.source))),
+                    ("destination", Json::Int(i64::from(c.destination))),
+                ])
+            });
+            let evidence = json::object([
+                ("base", Json::String(r.base)),
+                ("word", Json::String(r.word)),
+                ("prefix", Json::Int(prefix as i64)),
+                ("certificates", Json::Array(certificates.collect())),
+            ]);
+            Err((prefix, r.refusal.code, evidence))
+        }
     })
 }
 
@@ -389,11 +406,12 @@ fn derive<S: Store>(bridge: &mut Bridge<'_, S>, s: &Value, word: &Arc<[i32]>) ->
                 let value = Arc::new(Stored::Full { state, witnessed });
                 bridge.layer.values_mut().insert(key.clone(), recipe, value, digest)?;
             }
-            Err((prefix, code)) => {
+            Err((prefix, code, evidence)) => {
                 let refused = Value::record(vec![
                     ("prefix", Value::int(prefix)),
                     ("outcome", Value::text("protected")),
                     ("code", Value::text(code)),
+                    ("certificates", evidence_handle(bridge, evidence)?),
                 ]);
                 return Ok(Value::sum(ty, "refused", vec![refused]));
             }

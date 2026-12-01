@@ -4749,8 +4749,16 @@ freeze (PHS.49).
 - One set of transfer limits for both executors (external review P2-10 (a)): `c600-run/src/transfer.rs` holds the
   type depth, the letter range and the compressed words' length bits, which the codec uses; `load` refuses a deeper
   host-row type, and a host answer outside them stops the run at its row as the runtime's own process does
-  (`c600-runtime/tests/transfer_bounds.rs`). A run argument with letter 0 still differs (the jumbling tool's 0-based
-  entries); the freeze packet lists it as open.
+  (`c600-runtime/tests/transfer_bounds.rs`). Both executors also check each start argument against its entry's
+  declared type and the value domain (no negative cost, letters 1 to 1,200), and an answer's whole encoded size
+  against the frame; the jumbling checker's entries take pinned `MenuWord` arguments instead of 0-based words.
+- The review round's fixes (gpt-6.2-astra review `20261201T014140Z-4b4e2e58`, 20 findings, all fixed): derivations
+  keyed by their base's own store key, imports by their model and menu, the value store by the engine's epoch; Full
+  reachability `witnessed` only from a verified genesis; certificates with the certified state's subject; refused
+  derivations with their certificates; host-only `yes`, `no` and `witnessed`; goal-indexed types checked where
+  written; callables' effects kept through `Partial` and sums; literal matches on verdicts covered; built-in tools
+  deriving only solver-named words; one menu pin per bound module run; ERR.8's typed fact on a language run's stop.
+  The freeze packet's section 6 maps each finding to its tests.
 - Conformance halves: CT-LG2-10's equal labels with unequal poses (`c600-jumble-tool/tests/ct_lg2_10_goals.rs`) and
   CT-DET-12's scheduling in the runtime's own process (`c600-runtime/tests/ct_det_12_scheduling.rs`).
 - Not built: form 2 (LG2.21), proposed as not in 1.0 on the freeze card; LQ2's policy table (OV-5), which is LP6's.

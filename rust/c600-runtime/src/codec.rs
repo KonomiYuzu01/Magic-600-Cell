@@ -51,7 +51,7 @@ use c600_run::menu_key::{MenuWordKey, Token, WORD_KEY};
 use c600_run::meter::{
     self, Amounts, ChildRecord, DraftTariffs, Interruption, Outcome, Position, Row, SourceRange, Summary, Tariffs,
 };
-use c600_run::rotation::RotationRequest;
+use c600_run::rotation::{FailedFact, RotationRequest};
 use c600_run::tower::{Digest, Handle, HandleTy, Holds, IdKind, Sum, SumTy};
 use c600_run::trace::{MenuHeader, Relation, TraceHeader, TraceKey, JUMBLE_LOCALITY};
 use c600_run::value::{entry, value_order, Closure, Compressed, List, Part, Quad, Ratio, Record, Text, Value};
@@ -2130,7 +2130,7 @@ pub const PHASES: [&str; 6] = ["steps", "kernel_cost", "memory", "output", "effe
 /// The stop codes the meter and the interpreter raise themselves. A host adds its own refusal codes. LP2's menu words
 /// (LB1.8; draft) add the code of a letter outside the pinned menu, and its trace keys (LB1.10; draft) the code of a
 /// key under another header than the pinned relation's.
-pub const STATIC_CODES: [&str; 17] = [
+pub const STATIC_CODES: [&str; 18] = [
     meter::code::STEPS,
     meter::code::KERNEL_COST,
     meter::code::MEMORY,
@@ -2148,6 +2148,7 @@ pub const STATIC_CODES: [&str; 17] = [
     interp::code::HOST_EXHAUSTED,
     interp::code::INCOMPATIBLE_ALPHABET,
     interp::code::KEY_CONTRACT_MISMATCH,
+    interp::code::VERDICT_REQUIRED,
 ];
 
 /// The stop codes a summary from the child may name: the static ones and the codes this run's host returned. A code
@@ -2170,6 +2171,56 @@ impl Codes {
     }
 }
 
+/// Writes ERR.8's typed rotation refusal context (IR-15 draft).
+pub(crate) fn encode_failed_fact(fact: &FailedFact, e: &mut Enc) {
+    match fact {
+        FailedFact::MalformedField { field } => {
+            e.u8(0);
+            e.text(field);
+        }
+        FailedFact::MenuBinding { source, differs, expected, held } => {
+            e.u8(1);
+            e.text(source);
+            e.text(differs);
+            for field in [expected, held] {
+                e.bool(field.is_some());
+                if let Some(field) = field {
+                    e.text(field);
+                }
+            }
+        }
+        FailedFact::SearchBound { n, d, limit } => {
+            e.u8(2);
+            e.text(n);
+            e.text(d);
+            e.u128(*limit);
+        }
+        FailedFact::SearchBoundNat { field, digits } => {
+            e.u8(3);
+            e.text(field);
+            e.count(*digits);
+        }
+    }
+}
+
+/// Reads ERR.8's typed rotation refusal context (IR-15 draft).
+pub(crate) fn decode_failed_fact(d: &mut Dec) -> Result<FailedFact, Malformed> {
+    Ok(match d.u8()? {
+        0 => FailedFact::MalformedField { field: d.text()?.to_string() },
+        1 => {
+            let source = d.text()?.to_string();
+            let differs = d.text()?.to_string();
+            let mut digest = || -> Result<Option<String>, Malformed> {
+                if d.bool()? { Ok(Some(d.text()?.to_string())) } else { Ok(None) }
+            };
+            FailedFact::MenuBinding { source, differs, expected: digest()?, held: digest()? }
+        }
+        2 => FailedFact::SearchBound { n: d.text()?.to_string(), d: d.text()?.to_string(), limit: d.u128()? },
+        3 => FailedFact::SearchBoundNat { field: d.text()?.to_string(), digits: d.usize()? },
+        _ => return Err(Malformed::new("an unknown failed fact")),
+    })
+}
+
 fn encode_position(p: &Position, e: &mut Enc) {
     e.text(&p.at);
     e.text(p.phase);
@@ -2183,6 +2234,10 @@ fn encode_position(p: &Position, e: &mut Enc) {
             e.u64(s.end as u64);
         }
     }
+    e.bool(p.failed_fact.is_some());
+    if let Some(fact) = &p.failed_fact {
+        encode_failed_fact(fact, e);
+    }
 }
 
 fn decode_position(d: &mut Dec) -> Result<Position, Malformed> {
@@ -2195,7 +2250,8 @@ fn decode_position(d: &mut Dec) -> Result<Position, Malformed> {
         1 => Some(SourceRange { digest: d.text()?.to_string(), start: d.usize()?, end: d.usize()? }),
         _ => return Err(Malformed::new("an option flag other than 0 or 1")),
     };
-    Ok(Position { at, phase, scope, source })
+    let failed_fact = if d.bool()? { Some(decode_failed_fact(d)?) } else { None };
+    Ok(Position { at, phase, scope, source, failed_fact })
 }
 
 fn encode_code(code: Option<&'static str>, e: &mut Enc) {
