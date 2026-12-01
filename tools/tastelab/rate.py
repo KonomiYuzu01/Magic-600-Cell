@@ -12,6 +12,13 @@ plateau is weak. After every 100 ratings the proposed search terms appear as
 checkboxes; ticked terms become accepted proposals that `fetch.py --proposals`
 fetches. The next images preload, so each verdict shows the next image promptly.
 
+    python tools/tastelab/rate.py --round [--data DIR]
+
+The reduced round (owner, 1 December 2026; `rounds.py`): about 250 class A and 250
+class B images, each shown until it has a verdict in this round; the header counts the
+round, and no search terms are proposed. C opens the Nexus cards (`cards.py`) of the
+images liked in the round; Escape returns to rating.
+
 The controller owns the UI-thread Store. Training uses a detached snapshot in
 its worker; completions return to the UI thread. Images may be class A or class
 B and every display and verdict rechecks removal and blocking. Nothing is
@@ -34,7 +41,7 @@ from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from PySide6.QtQuickControls2 import QQuickStyle
 
-from tastelab import common, learn
+from tastelab import cards as nexus, common, learn, rounds
 
 QML_DIR = Path(__file__).resolve().parent / "qml"
 REMOVE_TEXT = "Press Delete again to remove this image for good."
@@ -48,14 +55,17 @@ class RateController(QObject):
     removeChanged = Signal()
     proposalsChanged = Signal()
     messageChanged = Signal()
+    cardsChanged = Signal()
     _finished = Signal(object)
 
     def __init__(self, store, model, selector, *, session: str, plan=None,
                  probe_vectors=None, proposals_due=learn.proposals_due,
-                 propose=learn.propose_terms, run_async=None, parent=None):
+                 propose=learn.propose_terms, run_async=None, round_progress=None, cards=None, parent=None):
         super().__init__(parent)
         self.store, self.model, self.selector = store, model, selector
         self.session = session
+        self._round_progress, self._cards, self._cards_open = round_progress, cards, False
+        self._round = round_progress() if round_progress else None
         self.plan, self.probe_vectors = plan, probe_vectors or {}
         self._proposals_due, self._propose = proposals_due, propose
         self._run_async = run_async
@@ -110,6 +120,10 @@ class RateController(QObject):
 
     @Property(str, notify=headerChanged)
     def headerText(self):
+        if self._round is not None:
+            r = self._round
+            return (f"Reduced round {r['done']} of {r['total']} · class A {r['A']['done']}/{r['A']['total']}"
+                    f" · class B {r['B']['done']}/{r['B']['total']} · Loved {r['love']} · AUC {self.aucText}")
         text = f"Today {self.today} · Total {self.total} · Loved {self._counts['love']} · AUC {self.aucText}"
         if self.stable:
             text += " · stable: you can stop for today (or continue)"
@@ -136,6 +150,38 @@ class RateController(QObject):
     @Property(str, notify=messageChanged)
     def message(self):
         return self._message
+
+    @Property(bool, constant=True)
+    def roundMode(self):
+        return self._round_progress is not None
+
+    @Property(str, notify=imageChanged)
+    def emptyText(self):
+        if self.roundMode:
+            return "The reduced round is complete: every image has a verdict. Press C to make Nexus cards."
+        return "No images to rate. Run fetch.py and embed.py first."
+
+    @Property(str, constant=True)
+    def keysText(self):
+        text = "Right like, Up love, Left dislike, Down skip, N note, Backspace undo · Delete twice removes"
+        return text + " · C Nexus cards" if self._cards is not None else text
+
+    @Property(bool, notify=cardsChanged)
+    def cardsOpen(self):
+        return self._cards_open
+
+    @Slot()
+    def openCards(self):
+        if self._cards is not None and not self._cards_open:
+            self._cards.refresh()
+            self._cards_open = True
+            self.cardsChanged.emit()
+
+    @Slot()
+    def closeCards(self):
+        if self._cards_open:
+            self._cards_open = False
+            self.cardsChanged.emit()
 
     def _say(self, text):
         self._message = text
@@ -181,6 +227,7 @@ class RateController(QObject):
 
     def _refresh_header(self, state=None):
         self._counts = self.store.counts()
+        self._round = self._round_progress() if self._round_progress else None
         self._state = state if state is not None else self.model.state()
         self.headerChanged.emit()
 
@@ -296,6 +343,9 @@ class RateController(QObject):
                 self._show(sha)
                 self._changed_ratings()
             return True
+        if key == Qt.Key_C and self._cards is not None:
+            self.openCards()
+            return True
         if key == Qt.Key_N:
             if self._current:
                 self._note_editing = True
@@ -346,8 +396,154 @@ class RateController(QObject):
         QCoreApplication.sendPostedEvents(self, QEvent.Type.MetaCall)
 
 
-def load_ui(engine: QQmlApplicationEngine, controller: RateController) -> bool:
+class CardsController(QObject):
+    """The Nexus cards of a round: the images liked in it (loved first) and one card per image, saved at once."""
+    itemsChanged = Signal()
+    currentChanged = Signal()
+    messageChanged = Signal()
+
+    def __init__(self, store, root, rnd, parent=None):
+        super().__init__(parent)
+        self.store, self.root, self.round = store, root, rnd
+        self._cards = nexus.load(root)
+        self._items, self._current, self._message = [], -1, ""
+
+    @staticmethod
+    def _url(path):
+        return QUrl.fromLocalFile(str(path.resolve())).toString()
+
+    def _say(self, text):
+        self._message = text
+        self.messageChanged.emit()
+
+    @Slot()
+    def refresh(self):
+        keep = self.currentSha
+        self._items = [dict(sha=sha, loved=loved, tier=self.store.image(sha).tier,
+                            url=self._url(self.store.thumb_path(sha)), hasCard=sha in self._cards)
+                       for sha, loved in rounds.chosen(self.store, self.round)]
+        shas = [item["sha"] for item in self._items]
+        self._current = shas.index(keep) if keep in shas else (0 if shas else -1)
+        self.itemsChanged.emit()
+        self.currentChanged.emit()
+
+    @Property("QVariantList", notify=itemsChanged)
+    def items(self):
+        return self._items
+
+    @Property(str, notify=itemsChanged)
+    def headerText(self):
+        loved = sum(item["loved"] for item in self._items)
+        return (f"Nexus cards: {len(self._cards)} made · {len(self._items)} images liked in the round "
+                f"({loved} loved)")
+
+    @Property(int, notify=currentChanged)
+    def current(self):
+        return self._current
+
+    @Property(str, notify=currentChanged)
+    def currentSha(self):
+        return self._items[self._current]["sha"] if 0 <= self._current < len(self._items) else ""
+
+    def _card(self):
+        return self._cards.get(self.currentSha)
+
+    @Property(str, notify=currentChanged)
+    def currentUrl(self):
+        sha = self.currentSha
+        return self._url(self.store.display_path(sha)) if sha else ""
+
+    @Property(str, notify=currentChanged)
+    def currentCaption(self):
+        meta = self.store.image(self.currentSha) if self.currentSha else None
+        return " · ".join((meta.source, meta.licence, f"tier {meta.tier}", meta.title or "")) if meta else ""
+
+    @Property(bool, notify=currentChanged)
+    def hasCard(self):
+        return self._card() is not None
+
+    @Property(str, notify=currentChanged)
+    def interest(self):
+        card = self._card()
+        return card.interest if card else ""
+
+    @Property(int, notify=currentChanged)
+    def bridgeIndex(self):
+        card = self._card()
+        return nexus.BRIDGES.index(card.bridge) if card else -1
+
+    @Property(int, notify=currentChanged)
+    def placeIndex(self):
+        card = self._card()
+        return nexus.PLACES.index(card.place) if card else -1
+
+    @Property(str, notify=currentChanged)
+    def cardNote(self):
+        card = self._card()
+        return card.note if card else ""
+
+    @Property("QVariantList", constant=True)
+    def bridgeLabels(self):
+        return [nexus.BRIDGE_LABELS[b] for b in nexus.BRIDGES]
+
+    @Property("QVariantList", constant=True)
+    def placeLabels(self):
+        return [nexus.PLACE_LABELS[p] for p in nexus.PLACES]
+
+    @Property(str, notify=messageChanged)
+    def message(self):
+        return self._message
+
+    @Slot(int)
+    def select(self, index):
+        if 0 <= index < len(self._items) and index != self._current:
+            self._current = index
+            self._say("")
+            self.currentChanged.emit()
+
+    def _store_cards(self, cards):
+        nexus.save(self.root, cards)
+        self._cards = cards
+        nexus.write_brief(self.store, self.root, cards)
+        for item in self._items:
+            item["hasCard"] = item["sha"] in cards
+        self.itemsChanged.emit()
+        self.currentChanged.emit()
+
+    @Slot(str, int, int, str, result=bool)
+    def save(self, interest, bridge, place, note):
+        sha = self.currentSha
+        if not sha:
+            return False
+        try:
+            card = nexus.make(sha, interest, nexus.BRIDGES[bridge] if 0 <= bridge < len(nexus.BRIDGES) else None,
+                              nexus.PLACES[place] if 0 <= place < len(nexus.PLACES) else None, note)
+            self._store_cards({**self._cards, sha: card})
+        except ValueError as exc:
+            self._say(f"Not saved: {exc}.")
+            return False
+        except (OSError, common.Refused) as exc:
+            self._say(f"Not saved: the cards file could not be written ({type(exc).__name__}).")
+            return False
+        self._say("Card saved.")
+        return True
+
+    @Slot()
+    def remove(self):
+        sha = self.currentSha
+        if sha in self._cards:
+            try:
+                self._store_cards({k: v for k, v in self._cards.items() if k != sha})
+            except (OSError, common.Refused) as exc:
+                self._say(f"Not deleted: the cards file could not be written ({type(exc).__name__}).")
+                return
+            self._say("Card deleted.")
+
+
+def load_ui(engine: QQmlApplicationEngine, controller: RateController, cards: CardsController | None = None) -> bool:
     engine.rootContext().setContextProperty("rate", controller)
+    if cards is not None:
+        engine.rootContext().setContextProperty("cards", cards)
     engine.load(QUrl.fromLocalFile(str(QML_DIR / "Rate.qml")))
     return bool(engine.rootObjects())
 
@@ -357,13 +553,21 @@ def main(argv=None) -> int:
 
     parser = argparse.ArgumentParser(description="Taste Lab rating window")
     parser.add_argument("--data", metavar="DIR", help="private Taste Lab data folder")
+    parser.add_argument("--round", action="store_true",
+                        help="rate the reduced round (about 250 class A and 250 class B images) and make Nexus cards")
     args = parser.parse_args(argv)
     try:
         root = common.data_root(args.data)
         with store.Store(root) as db:
             plan = seeds.load(seeds.ensure(root))
             model = learn.TasteModel(db, embed.MODEL_ID)
-            selector = learn.Selector(db, model, plan)
+            if args.round:
+                rnd = rounds.ensure(db, root, embed.MODEL_ID)
+                selector = rounds.RoundSelector(db, rnd)
+                extra = dict(round_progress=lambda: rounds.progress(db, rnd), proposals_due=lambda _store: False)
+            else:
+                rnd, extra = None, {}
+                selector = learn.Selector(db, model, plan)
             probes = seeds.load_probes(seeds.ensure(root, seeds.PROBES_FILE, seeds.PROBES_DEFAULT))
             blobs = db.text_embeddings(embed.MODEL_ID, [probes.phrase(t) for t in probes.terms])
             vectors = {t: embed.from_blobs([blobs[probes.phrase(t)]], len(blobs[probes.phrase(t)]) // 4)[0]
@@ -373,10 +577,11 @@ def main(argv=None) -> int:
             app = QGuiApplication.instance() or QGuiApplication(sys.argv[:1])
             app.setApplicationName("Taste Lab")
             engine = QQmlApplicationEngine()
+            cards = CardsController(db, root, rnd, parent=engine) if rnd is not None else None
             controller = RateController(db, model, selector, session=session, plan=plan,
-                                        probe_vectors=vectors, parent=engine)
+                                        probe_vectors=vectors, cards=cards, parent=engine, **extra)
             try:
-                if not load_ui(engine, controller):
+                if not load_ui(engine, controller, cards):
                     return 1
                 return app.exec()
             finally:

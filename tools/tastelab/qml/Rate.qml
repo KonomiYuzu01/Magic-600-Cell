@@ -85,7 +85,7 @@ ApplicationWindow {
                     anchors.centerIn: parent
                     width: Math.min(parent.width, 560)
                     visible: rate.empty
-                    text: "No images to rate. Run fetch.py and embed.py first."
+                    text: rate.emptyText
                     textFormat: Text.PlainText
                     wrapMode: Text.WordWrap
                     horizontalAlignment: Text.AlignHCenter
@@ -131,7 +131,7 @@ ApplicationWindow {
 
             Label {
                 Layout.fillWidth: true
-                text: "Right like, Up love, Left dislike, Down skip, N note, Backspace undo · Delete twice removes"
+                text: rate.keysText
                 textFormat: Text.PlainText
                 color: "#aaaaaa"
                 font.pixelSize: 12
@@ -211,8 +211,20 @@ ApplicationWindow {
         }
     }
 
+    Loader {
+        id: cardsLoader
+        objectName: "cardsLoader"
+        anchors.fill: parent
+        active: rate.cardsOpen
+        source: "Cards.qml"
+        onLoaded: item.forceActiveFocus()
+    }
+
     Connections {
         target: rate
+        function onCardsChanged() {
+            if (!rate.cardsOpen) ratingFocus.forceActiveFocus()
+        }
         function onNoteChanged() {
             if (rate.noteEditing && rate.proposals.length === 0)
                 noteField.forceActiveFocus()
