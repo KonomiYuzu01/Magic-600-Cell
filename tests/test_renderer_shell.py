@@ -3363,8 +3363,15 @@ class D02TrackJ0Reach(unittest.TestCase):
             "Read research runs": "step 16: the error lamp counted 1 new errors and 1 new failures: a row threw"})
         reached, _ = track.reach_names(played(), steps, names, known)
         self.assertEqual(reached, {"Name a cap": 3, "Read research runs": 16}, "no failure: the row ran")
-        reached, _ = track.reach_names(played(), steps, names)
+        reached, _ = track.reach_names(played(), steps, names, set())
         self.assertIn("Global chart", reached, "without the known labels the Hopf rings row reads as Global chart")
+        # A typed line with "(" runs as a script line (CommandPalette.Accept), even with one row listed.
+        call = {2: {"lines": self.palette_lines(track, "> jumble.cap.name 150 (", ["Name a cap: 150 ("])}}
+        called = [steps[0], {"text": "> jumble.cap.name 150 ("}] + steps[2:]
+        self.assertEqual(track.reach_names(played(call), called, names, known)[1]["Name a cap"],
+                         "step 3: a typed line with \"(\" runs as a script line, not as the row")
+        with self.assertRaises(ValueError):
+            track.reach_names(played()[:-1], steps, names, known)
         # The query line must be what the script typed after opening the palette with a key, and Enter must close it.
         typo = {2: {"lines": self.palette_lines(track, "> jumble.cap.nam 150", ["Name a cap: 150"])}}
         self.assertIn("not the typed", track.reach_names(played(typo), steps, names, known)[1]["Name a cap"])
@@ -3398,15 +3405,21 @@ class D02TrackJ0Reach(unittest.TestCase):
                 return ["Name a cap"], "name a cap by its number"
             return ["Undo", "Redo"], None
 
+        def broken(names, steps, out, build):
+            raise OSError("the shell stopped")
+
         with workspace_fixture("d02-j0-reach-") as temp, \
                 unittest.mock.patch.dict(track.J0_CHECKS, {"digest": lambda dumps, ops, entry, state: []}), \
                 unittest.mock.patch.object(track, "plant", plant), \
+                unittest.mock.patch.object(track, "reach_fixture", lambda names: None), \
                 unittest.mock.patch.object(track, "play_reach", self.fake_shell(track, rows_for)):
             out = Path(temp)
-            track.j0(session, defects, out / "j", None,
-                     player=lambda *a: ([{"do": "start"}, {"do": "wait 10 ms"}], []),
-                     replayer=lambda root, writer: {"bound": 9, "words": 9, "start": "s", "rows": [], "problems": []},
-                     nonce="n1")
+            for name in ("j", "k"):
+                track.j0(session, defects, out / name, None,
+                         player=lambda *a: ([{"do": "start"}, {"do": "wait 10 ms"}], []),
+                         replayer=lambda root, writer: {"bound": 9, "words": 9, "start": "s", "rows": [],
+                                                        "problems": []},
+                         nonce="n1")
             names = out / "names.json"
             names.write_text(json.dumps({"format": track.REACH_NAMES_FORMAT, "state": "wj-ia-300",
                                          "resolution": "1280x720", "names": ["Name a cap"]}), encoding="utf-8")
@@ -3419,12 +3432,17 @@ class D02TrackJ0Reach(unittest.TestCase):
                                                       {"wait_ms": 300}]}), encoding="utf-8")
                 return str(path)
 
-            def reach(argument, folder, j0=True):
-                return track.main(["--reach", script(argument), "--names", str(names), "--out", str(out / folder)]
-                                  + (["--j0", str(out / "j")] if j0 else []))
-            self.assertEqual(reach("150", "loose", j0=False), 0, "without --j0 the reach half runs on its own")
-            loose = json.loads((out / "loose" / track.REACH_RECORD).read_text(encoding="utf-8"))
-            self.assertEqual((loose["passed"], loose["reached_at"], loose["names_sha256"]), (True, {"Name a cap": 3}, sha))
+            def reach(argument, folder, *mode, j0="j"):
+                mode = mode or ("--j0", str(out / j0))
+                return track.main(["--reach", script(argument), "--names", str(names), "--out", str(out / folder),
+                                   *mode])
+            self.assertEqual(reach("150", "neither", "--build", str(out)), 2, "--j0 or --trial")
+            self.assertEqual(reach("150", "both", "--trial", "--j0", str(out / "j")), 2)
+            self.assertEqual(reach("150", "trial", "--trial"), 0, "a trial runs on its own and counts for no J0")
+            trial = json.loads((out / "trial" / track.REACH_RECORD).read_text(encoding="utf-8"))
+            self.assertEqual((trial["passed"], trial["trial"], trial["reached_at"], trial["names_sha256"]),
+                             (True, True, {"Name a cap": 3}, sha))
+            self.assertTrue(track.line_reach(trial).endswith(" trial"))
             self.assertEqual(reach("150", "undrawn"), 2, "J0 takes a result only for names drawn for it")
             self.assertFalse((out / "undrawn").exists(), "refused before the run")
             track.record_names(out / "j", names.name, sha, 1)
@@ -3432,30 +3450,58 @@ class D02TrackJ0Reach(unittest.TestCase):
                 track.record_names(out / "j", names.name, sha, 1)
             self.assertEqual(reach(None, "first"), 1)
             record = track.load_j0_record(out / "j")
-            self.assertEqual((record["reach"]["passed"], record["reach"]["attempt"], record["reach"]["missed"]),
-                             (False, 1, {"Name a cap": "step 3: the palette refuses it: name a cap by its number"}))
-            self.assertIn(" reach=fail ", track.line_j0(record))
+            self.assertEqual((record["reach"]["passed"], record["reach"]["attempt"], record["reach"]["missed"],
+                              record["reach"]["revision_open"]),
+                             (False, 1, {"Name a cap": "step 3: the palette refuses it: name a cap by its number"}, True))
+            self.assertIn(" reach=revision ", track.line_j0(record), "a failed first script leaves its revision open")
             self.assertEqual(reach("150", "second"), 0)
             record = track.load_j0_record(out / "j")
             self.assertEqual((record["reach"]["passed"], record["reach"]["attempt"], len(record["reach_attempts"])),
                              (True, 2, 2))
             self.assertIn(" reach=pass ", track.line_j0(record))
             report = (out / "j" / "j0" / track.J0_REPORT).read_text(encoding="utf-8")
-            self.assertIn("Attempt 2 of 2 (second): pass, 1 of 1 names reached", report)
+            self.assertIn("Attempt 2 of 2 (second, build unknown): pass, 1 of 1 names reached", report)
+            self.assertIsNone(record["reach"]["build"], "the fake player writes no launch record")
             self.assertEqual(reach("150", "third"), 2, "nothing to revise after a pass")
-            record["reach_attempts"][-1]["passed"] = False
-            (out / "j" / "j0" / track.J0_RECORD).write_text(json.dumps(record), encoding="utf-8")
-            with self.assertRaisesRegex(ValueError, "one script and one revision"):
-                track.reach_attempt(out / "j", sha)
             with self.assertRaisesRegex(ValueError, "not the ones drawn"):
                 track.reach_attempt(out / "j", "0" * 64)
+            # An attempt is opened before the window: a run that ends without a result still spends it.
+            track.record_names(out / "k", names.name, sha, 1)
+            with unittest.mock.patch.object(track, "play_reach", broken):
+                self.assertEqual(reach("150", "k1", j0="k"), 2)
+                record = track.load_j0_record(out / "k")
+                self.assertEqual((record["reach"]["attempt"], record["reach"]["passed"], record["reach"]["problems"]),
+                                 (1, False, ["the run did not finish: no result was attached"]))
+                self.assertIn(" reach=revision ", track.line_j0(record))
+                self.assertEqual(reach("150", "k2", j0="k"), 2)
+            record = track.load_j0_record(out / "k")
+            self.assertEqual((record["reach"]["attempt"], record["reach"]["revision_open"]), (2, False))
+            self.assertIn(" reach=fail ", track.line_j0(record))
+            self.assertEqual(reach("150", "k3", j0="k"), 2, "one script and one revision")
+            self.assertFalse((out / "k3").exists())
+            for result, folder in ((trial, "late"), (trial, "k2"), (dict(trial, trial=False), "late")):
+                with self.assertRaises(ValueError, msg=folder):
+                    track.attach_reach(out / "k", result, folder, 2)
             # --draw-names writes a new file of drawn names, and keeps its sha256 in J0's record only once.
-            self.assertEqual(track.main(["--draw-names", str(out / "drawn.json")]), 0)
+            self.assertEqual(track.main(["--draw-names", str(out / "drawn.json")]), 2, "--j0 or --trial")
+            self.assertEqual(track.main(["--draw-names", str(out / "drawn.json"), "--trial"]), 0)
             drawn, _ = track.load_reach_names(out / "drawn.json")
             self.assertEqual(len(drawn["names"]), track.REACH_NAMES)
-            self.assertEqual(track.main(["--draw-names", str(out / "drawn.json")]), 2)
+            self.assertEqual(track.main(["--draw-names", str(out / "drawn.json"), "--trial"]), 2)
             self.assertEqual(track.main(["--draw-names", str(out / "again.json"), "--j0", str(out / "j")]), 2)
             self.assertFalse((out / "again.json").exists())
+
+    def test_a_failed_reach_with_its_revision_open_leaves_j0_incomplete(self):
+        track = shell_module("track_j")
+        record = {"planted": 20, "caught_driver": 16, "caught_subagent": 2, "caught_any": 18,
+                  "replay": {"bound": 9, "words": 9, "problems": []}, "false_alarms": [], "run_problems": {},
+                  "packet": {"problems": []}, "not_planted": [],
+                  "subagent": {"false_alarms": [], "over_cap": [], "pending": []}}
+        for reach, status, shown in (({"passed": False, "revision_open": True}, "incomplete", "revision"),
+                                     ({"passed": False, "revision_open": False}, "fail", "fail"),
+                                     ({"passed": False}, "fail", "fail"), ({"passed": True}, "pass", "pass")):
+            self.assertEqual(track.j0_status(dict(record, reach=reach)), status, reach)
+            self.assertIn(f" reach={shown} ", track.line_j0(dict(record, reach=reach)))
 
 
 class D02SceneLook(unittest.TestCase):
