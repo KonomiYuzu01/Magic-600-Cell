@@ -2,16 +2,22 @@
 //! level, goal and cost-unit indices, the built-in and declared sum types, the kernel rows and `imply`, checked on
 //! hand-built IR. Each conformance row's source half is `c600-syntax`'s `conformance_lg2.rs`, and its run-time half
 //! is `c600-run/tests/tower.rs`, with the kernel host rows, where a row has one, in `c600-tools` and
-//! `c600-jumble-tool` `tests/tower_rows.rs`.
+//! `c600-jumble-tool` `tests/tower_rows.rs`. The rotation requests at the end are T3's (CT-LG2-16's language half).
 
 mod support;
 
+use std::collections::BTreeSet;
+
+use c600_check::{admit_built_in, class_covers, separation, Grant, Policy, Row, INCOMPATIBLE_ALPHABET, NOT_GRANTED};
 use c600_check::{
     check, COST_UNIT_MIX, EXACTNESS_VIOLATION, IDENTITY_MISMATCH, LEVEL_MISMATCH, MODE_MISMATCH, REACHABILITY_MISSING,
     TYPE_MISMATCH, VERDICT_REQUIRED, WORD_KEY_NOT_EXECUTABLE,
 };
 use c600_ir::build::*;
-use c600_ir::{CostUnit, ExactRole, Expr, Function, Goal, KernelOp, Level, Param, Prim, Program, Puzzle, Ty, TypeDecl};
+use c600_ir::{
+    CostUnit, Effect, ExactRole, Expr, Function, Goal, KernelOp, Level, Param, Prim, Program, Puzzle, RotationOp, Ty,
+    TypeDecl,
+};
 use support::{codes, mismatch, only, report, tool};
 
 use Puzzle::{Full, Jumbling};
@@ -628,4 +634,117 @@ fn tower_keys_and_portable_data() {
         assert!(set_of(ty.clone()).is_err(), "{ty:?}");
         assert_eq!(goal(ty.clone()), [TYPE_MISMATCH], "{ty:?}");
     }
+}
+
+// Rotation requests (T3 drafts until the IR freeze, PHS.49): CT-LG2-16's language half. The source half is
+// `c600-syntax`'s `conformance_lg2.rs`, the run-time half `c600-run`'s `rotation.rs`, and the jumbling host's
+// resolution against the kernel `c600-jumble-tool`'s `rotation_rows.rs`.
+
+/// A request line the kernel reads: the half-turn about the axis (1, 0, 0) in A1's frame.
+const LINE: &str = "LX9B1|H|1:0|0:0|0:0\n";
+
+fn literal(operation: RotationOp) -> Expr {
+    rotation(operation, 0, LINE)
+}
+
+/// The exact types a request is never converted from or to: text, bytes, a number and a record. An approximation is
+/// below, from `to_approx`.
+fn not_requests() -> Vec<Ty> {
+    let fields = vec![("cap".to_string(), exact(Ty::Nat)), ("request".to_string(), exact(Ty::Text))];
+    vec![Ty::Text, Ty::Bytes, Ty::Nat, Ty::Int, Ty::Record(fields)]
+}
+
+/// CT-LG2-16 (part: the IR half of the language's rotation requests, on hand-built IR; not run: chapter 07's grant
+/// table row for `resolve`, which the integrator writes, and a journal entry of a resolution in the command layer,
+/// which waits for a preview that carries one): a `RotationRequest` comes only from the host, as an argument, or
+/// from an exact literal with its operation, cap and line; only `resolve` reads it, and its answer is a menu word.
+/// Nothing approximate, no text, bytes, number or record is a request, as `resolve`'s argument, as an argument, as a
+/// result or through a generic, and a request is none of those either.
+#[test]
+fn ct_lg2_16_a_rotation_request_is_exact_and_opaque() {
+    let r = || vec![p("r", Ty::RotationRequest)];
+    for op in RotationOp::ALL {
+        assert_eq!(alone(vec![], Ty::MenuWord, resolve(literal(op))), [] as [&str; 0], "{op:?}");
+        assert_eq!(alone(vec![], Ty::RotationRequest, literal(op)), [] as [&str; 0], "{op:?}");
+    }
+    assert_eq!(alone(r(), Ty::MenuWord, resolve(var("r"))), [] as [&str; 0]);
+    // A host's request passes through a helper and the generic `id` unchanged.
+    let t = || exact(Ty::Var("T".into()));
+    let id = helper("id", vec![param("x", t())], t(), var("x"));
+    let through = f(r(), Ty::MenuWord, resolve(call("id", vec![var("r")])));
+    assert_eq!(codes(&tool(vec![id, through])), [] as [&str; 0]);
+    let pass = helper("pass", r(), exact(Ty::RotationRequest), var("r"));
+    let through = f(r(), Ty::MenuWord, resolve(call("pass", vec![var("r")])));
+    assert_eq!(codes(&tool(vec![pass, through])), [] as [&str; 0]);
+    assert_eq!(every_way(&Ty::RotationRequest, &Ty::RotationRequest), [] as [&str; 0]);
+    // The answer is a letter of the pinned menu alphabet, never a Full word.
+    assert_eq!(alone(r(), Ty::Word, resolve(var("r"))), [INCOMPATIBLE_ALPHABET]);
+    // `resolve` takes one argument.
+    let two = Expr::Kernel { op: KernelOp::Resolve, args: vec![var("r"), var("r")], ty: exact(Ty::Var("_".into())) };
+    assert!(check(&tool(vec![f(r(), Ty::MenuWord, two)])).is_err());
+    for ty in not_requests() {
+        assert_eq!(alone(vec![p("a", ty.clone())], Ty::MenuWord, resolve(var("a"))), [TYPE_MISMATCH], "{ty:?}");
+        assert_eq!(every_way(&Ty::RotationRequest, &ty), [TYPE_MISMATCH], "{ty:?} into a request");
+        assert_eq!(every_way(&ty, &Ty::RotationRequest), [TYPE_MISMATCH], "a request into {ty:?}");
+    }
+    // An approximation is no request, directly, through a helper's parameter or through `id`: as for a state, the
+    // types differ, so the code is the mismatch's.
+    let n = || vec![p("n", Ty::Nat)];
+    let approx = || to_approx(var("n"));
+    assert_eq!(alone(n(), Ty::MenuWord, resolve(approx())), [TYPE_MISMATCH]);
+    let g = helper("g", r(), exact(Ty::MenuWord), resolve(var("r")));
+    let via = f(n(), Ty::MenuWord, call("g", vec![approx()]));
+    assert_eq!(codes(&tool(vec![g, via])), [TYPE_MISMATCH]);
+    let id = helper("id", vec![param("x", t())], t(), var("x"));
+    let via = f(n(), Ty::MenuWord, resolve(call("id", vec![approx()])));
+    assert_eq!(codes(&tool(vec![id, via])), [TYPE_MISMATCH]);
+    // ... and a request is no approximation or exact number.
+    assert_eq!(alone(r(), Ty::Unit, let_("x", to_approx(var("r")), unit())), [TYPE_MISMATCH]);
+    assert_eq!(alone(r(), Ty::Int, prim(Prim::ToExact, vec![var("r")])), [TYPE_MISMATCH]);
+    // A menu word is no request either: a letter does not resolve again.
+    assert_eq!(alone(vec![p("w", Ty::MenuWord)], Ty::MenuWord, resolve(var("w"))), [TYPE_MISMATCH]);
+}
+
+/// CT-LG2-16 (part: a request is opaque, with no exact equality, key, goal or evidence; not run: the run-time half,
+/// `c600-run`'s `rotation.rs`).
+#[test]
+fn ct_lg2_16_a_rotation_request_has_no_equality_key_or_goal() {
+    let r = || vec![p("r", Ty::RotationRequest)];
+    assert_eq!(compared(&Ty::RotationRequest, &Ty::RotationRequest), [TYPE_MISMATCH]);
+    let body = set(exact(Ty::RotationRequest), vec![var("r")]);
+    assert!(check(&tool(vec![f(r(), Ty::Set(Box::new(exact(Ty::RotationRequest))), body)])).is_err());
+    for role in [ExactRole::Goal, ExactRole::Evidence] {
+        assert_eq!(alone(r(), Ty::Unit, use_exact(role, var("r"))), [TYPE_MISMATCH], "{role:?}");
+    }
+}
+
+/// CT-LG2-16 (part: `resolve` is a row of its own kind, which a class lists by itself and capability separation counts
+/// as a state read; not run: chapter 07's grant table row, which the integrator writes): an entry that resolves
+/// uses [`Row::Resolve`] only, no read row or exception covers it, and it covers no read or `derive`.
+#[test]
+fn ct_lg2_16_resolve_is_a_row_of_its_own_kind() {
+    // The letter stays in the run: an entry that reads state hands no derived word out (LB3.5).
+    let body = let_("w", resolve(var("r")), unit());
+    let entry = tool(vec![helper("go", vec![p("r", Ty::RotationRequest)], exact(Ty::Unit), body).exported()]);
+    let summary = report(&entry).summary("tool", "go").cloned().expect("the entry");
+    assert_eq!(summary.rows, BTreeSet::from([Row::Resolve]));
+    assert!(summary.effects.contains(&Effect::ReadSnapshot));
+    assert!(separation(&summary, &Policy::interim()).reads_state);
+    let admitted = |class: &[Row]| {
+        let class: BTreeSet<Row> = class.iter().cloned().collect();
+        let a = admit_built_in(&entry, "tool", "go", &class, &Grant::none(), &Policy::interim()).unwrap();
+        a.diagnostics.iter().map(|d| (d.code, d.path.clone())).collect::<Vec<_>>()
+    };
+    let refused = vec![(NOT_GRANTED, "entry".to_string())];
+    assert_eq!(admitted(&[Row::Resolve]), []);
+    assert_eq!(admitted(&[]), refused);
+    let reads = [Row::Read("derive".into()), Row::Read("snapshot:jumbling".into()), Row::Read("resolve".into())];
+    assert_eq!(admitted(&reads), refused);
+    for exception in [Row::RepairList("resolve".into()), Row::SetupSearch("resolve".into())] {
+        assert_eq!(admitted(&[exception.clone()]), refused, "{exception:?}");
+    }
+    // A class that lists `resolve` covers no read and no `derive`.
+    let class = BTreeSet::from([Row::Resolve]);
+    assert!(!class_covers(&class, &Row::Read("derive".into())));
+    assert!(!class_covers(&class, &Row::Read("resolve".into())));
 }

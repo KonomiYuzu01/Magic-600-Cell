@@ -191,10 +191,11 @@ fn ct_lg2_07_a_full_derived_state_keeps_its_base_identity_and_level() {
         completed(&r);
         assert_eq!(nat_of(&r), 1, "{level:?}");
     }
-    // The jumbling puzzle's rows are not granted on this host.
+    // The jumbling puzzle's rows are not granted on this host, and nor is `resolve` (T3 draft): a rotation request
+    // binds a jumbling menu.
     let mut bridge = Bridge::new(&mut layer, "tower");
     let ty = q(Ty::State(Puzzle::Jumbling));
-    for op in [KernelOp::Import, KernelOp::Snapshot(Puzzle::Jumbling)] {
+    for op in [KernelOp::Import, KernelOp::Snapshot(Puzzle::Jumbling), KernelOp::Resolve] {
         let request = Request::Kernel { op, args: &[], ty: &ty };
         assert_eq!(bridge.tariff(&request).err(), Some(NOT_GRANTED), "{op:?}");
     }

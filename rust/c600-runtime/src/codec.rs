@@ -30,6 +30,10 @@
 //! host's id, the declared logical size and a pose's exact key. A handle's id crosses here only, between a run and its
 //! own host, and never enters a canonical form. The tower's types take type tags 32 to 48, and a kernel row is request
 //! 7: its operation, its argument values and its declared type. Each is refused outside its form on both sides.
+//!
+//! A rotation request (T3 draft; value tag 35, type tag 49) crosses as its operation's byte, its cap, its request line
+//! and its menu's set and order digests; one that names no menu, a literal no run has read, is refused. `resolve` is
+//! kernel row 8 and its class row 9.
 
 use std::cmp::Ordering;
 use std::collections::BTreeSet;
@@ -38,7 +42,7 @@ use std::sync::Arc;
 use c600_check::Row as ClassRow;
 use c600_ir::{
     Capability, CostUnit, Effect, EffectBound, EndTest, EndTestOutcome, ExactRole, Field, FnTy, Goal, KernelOp, Level,
-    Puzzle, QTy, Ty,
+    Puzzle, QTy, RotationOp, Ty,
 };
 use c600_run::approx::{self, Approx};
 use c600_run::interp::{self, Request, RowTariff, Sink};
@@ -47,6 +51,7 @@ use c600_run::menu_key::{MenuWordKey, Token, WORD_KEY};
 use c600_run::meter::{
     self, Amounts, ChildRecord, DraftTariffs, Interruption, Outcome, Position, Row, SourceRange, Summary, Tariffs,
 };
+use c600_run::rotation::RotationRequest;
 use c600_run::tower::{Digest, Handle, HandleTy, Holds, IdKind, Sum, SumTy};
 use c600_run::trace::{MenuHeader, Relation, TraceHeader, TraceKey, JUMBLE_LOCALITY};
 use c600_run::value::{entry, value_order, Closure, Compressed, List, Part, Quad, Ratio, Record, Text, Value};
@@ -128,6 +133,18 @@ mod tag {
     /// A handle as its type with its indices (`encode_handle_ty`), the host's id, the declared logical size and a
     /// pose's key, a flag and a text.
     pub const HANDLE: u8 = 34;
+    /// A rotation request (T3 draft) as its operation's byte, its cap, its line and its menu's set and order digests;
+    /// one that names no menu is refused.
+    pub const ROTATION_REQUEST: u8 = 35;
+}
+
+/// A rotation request's operation byte (T3 draft): its position in [`RotationOp::ALL`].
+fn rotation_op_byte(op: RotationOp) -> u8 {
+    RotationOp::ALL.iter().position(|o| *o == op).expect("an operation") as u8
+}
+
+fn rotation_op_from(b: u8) -> Result<RotationOp, Malformed> {
+    RotationOp::ALL.get(usize::from(b)).copied().ok_or_else(|| Malformed::new("an unknown rotation operation"))
 }
 
 /// The identity tower's index bytes (T1 drafts): each index's position in its type's declared order.
@@ -268,7 +285,7 @@ fn sum_form(t: &SumTy, ctor: &str, payloads: usize) -> Result<(), &'static str> 
 }
 
 /// A kernel row's operation (T1 draft): 0 `snapshot` and its puzzle, 1 `project` and its level, 2 `digest`, 3
-/// `compare` and its level, 4 `derive`, 5 `import`, 6 `reachability`, 7 `check` and its goal.
+/// `compare` and its level, 4 `derive`, 5 `import`, 6 `reachability`, 7 `check` and its goal; 8 `resolve` (T3 draft).
 fn encode_kernel_op(op: KernelOp, e: &mut Enc) {
     match op {
         KernelOp::Snapshot(p) => {
@@ -291,6 +308,7 @@ fn encode_kernel_op(op: KernelOp, e: &mut Enc) {
             e.u8(7);
             e.u8(goal_byte(g));
         }
+        KernelOp::Resolve => e.u8(8),
     }
 }
 
@@ -304,6 +322,7 @@ fn decode_kernel_op(d: &mut Dec) -> Result<KernelOp, Malformed> {
         5 => KernelOp::Import,
         6 => KernelOp::Reachability,
         7 => KernelOp::Check(goal_from(d.u8()?)?),
+        8 => KernelOp::Resolve,
         _ => return Err(Malformed::new("an unknown kernel row")),
     })
 }
@@ -898,6 +917,15 @@ pub fn encode_value(value: &Value, e: &mut Enc) -> Result<(), Unencodable> {
                     }
                 }
             }
+            Value::RotationRequest(r) => {
+                let (set, order) = r.menu().ok_or(Unencodable("a rotation request that names no menu"))?;
+                e.u8(tag::ROTATION_REQUEST);
+                e.u8(rotation_op_byte(r.operation()));
+                e.u32(r.cap());
+                e.text(r.line());
+                e.text(set);
+                e.text(order);
+            }
             Value::Sum(s) => {
                 sum_form(s.ty(), s.ctor(), s.payload().len()).map_err(Unencodable)?;
                 e.u8(tag::SUM);
@@ -1165,6 +1193,14 @@ pub fn decode_value(d: &mut Dec) -> Result<Value, Malformed> {
                 };
                 Value::Handle(Arc::new(handle))
             }
+            tag::ROTATION_REQUEST => {
+                let operation = rotation_op_from(d.u8()?)?;
+                let cap = d.u32()?;
+                let line = d.text()?;
+                let set = d.text()?;
+                let order = d.text()?;
+                Value::RotationRequest(Arc::new(RotationRequest::new(operation, cap, line, set, order)))
+            }
             tag::SUM => {
                 let ty = decode_sum_ty(d)?;
                 let ctor = text_value(d)?;
@@ -1368,6 +1404,7 @@ pub fn encode_row(row: &ClassRow, e: &mut Enc) {
         ClassRow::Unknown => (6, None),
         ClassRow::RepairList(query) => (7, Some(query)),
         ClassRow::SetupSearch(query) => (8, Some(query)),
+        ClassRow::Resolve => (9, None),
     };
     e.u8(tag);
     if let Some(text) = text {
@@ -1386,6 +1423,7 @@ pub fn decode_row(d: &mut Dec) -> Result<ClassRow, Malformed> {
         6 => ClassRow::Unknown,
         7 => ClassRow::RepairList(d.text()?.to_string()),
         8 => ClassRow::SetupSearch(d.text()?.to_string()),
+        9 => ClassRow::Resolve,
         _ => return Err(Malformed::new("an unknown class row")),
     })
 }
@@ -1616,6 +1654,7 @@ fn ty(t: &Ty, e: &mut Enc, depth: usize) -> Result<(), Unencodable> {
             e.text(module);
             e.text(name);
         }
+        Ty::RotationRequest => e.u8(49),
     }
     Ok(())
 }
@@ -1721,6 +1760,7 @@ fn decode_ty_at(d: &mut Dec, depth: usize) -> Result<Ty, Malformed> {
         46 => Ty::Cost(puzzle_from(d.u8()?)?, unit_from(d.u8()?)?),
         47 => Ty::Derivation(puzzle_from(d.u8()?)?),
         48 => Ty::Named { module: d.text()?.to_string(), name: d.text()?.to_string() },
+        49 => Ty::RotationRequest,
         _ => return Err(Malformed::new("an unknown type tag")),
     })
 }

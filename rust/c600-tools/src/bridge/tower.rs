@@ -20,6 +20,8 @@
 //!   refused prefix under Strict and the whole word's length under Net, which judges only the whole word (draft), and
 //!   no value is made.
 //! - `import(t, r)`: not granted (`LG3:capability.not_granted`): a raw pose table is the jumbling puzzle's (KN2.14).
+//! - `resolve(r)` (T3 draft): not granted (`LG3:capability.not_granted`): a rotation request binds a jumbling menu
+//!   (KN3.7), which 600-cell-Full has not; the jumbling host (`c600-jumble-tool`) resolves it.
 //! - `reachability(s)`: `witnessed`, since every 600-cell-Full word is legal and the root is a revision the journal
 //!   reached: the evidence names the revision, or the base's digest and the word's digest.
 //! - `check(sticker_test, s)`: `yes(Holds)` when every slot has its home label, whose subject is `Digest<labels>`;
@@ -93,7 +95,7 @@ pub(super) fn tariff<S: Store>(
             }
             0
         }
-        KernelOp::Snapshot(Puzzle::Jumbling) | KernelOp::Import => return Err(NOT_GRANTED),
+        KernelOp::Snapshot(Puzzle::Jumbling) | KernelOp::Import | KernelOp::Resolve => return Err(NOT_GRANTED),
         KernelOp::Project(_) | KernelOp::Digest | KernelOp::Check(_) => slots,
         KernelOp::Compare(_) => 2 * slots,
         KernelOp::Derive => match args {

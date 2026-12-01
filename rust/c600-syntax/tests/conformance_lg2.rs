@@ -1,4 +1,5 @@
-//! Conformance tests for chapter 02's LG2 rows in source (LP2): CT-LG2-01 to CT-LG2-11 and CT-LG2-13, each naming
+//! Conformance tests for chapter 02's LG2 rows in source (LP2): CT-LG2-01 to CT-LG2-11, CT-LG2-13 and CT-LG2-16's
+//! language half (T3's rotation requests), each naming
 //! the part it runs. The IR-level cases are `c600-check`'s (the identity tower's in its `tower.rs`); the run-time
 //! halves of CT-LG2-05, CT-LG2-08, CT-LG2-11 and CT-LG2-13 are in `c600-run`'s `conformance_lg2.rs`, and the identity
 //! tower's run-time halves are `c600-run/tests/tower.rs`, with the host rows in `c600-tools` and `c600-jumble-tool`
@@ -21,7 +22,7 @@ use c600_check::{
     COST_UNIT_MIX, IDENTITY_MISMATCH, LEVEL_MISMATCH, MODE_MISMATCH, REACHABILITY_MISSING, VERDICT_REQUIRED,
     WORD_KEY_NOT_EXECUTABLE,
 };
-use c600_ir::{Capability, CostUnit, Expr as Ir, Goal, Level, Prim, Puzzle, QTy, ReachKind, Ty};
+use c600_ir::{Capability, CostUnit, Expr as Ir, Goal, Level, Lit, Prim, Puzzle, QTy, ReachKind, RotationOp, Ty};
 use c600_syntax::{format, lower, parse, LowerError, Lowered};
 
 use Puzzle::{Full, Jumbling};
@@ -124,6 +125,10 @@ fn src(ty: &Ty) -> String {
         Ty::Int => "Int".into(),
         Ty::Word => "Word".into(),
         Ty::MenuWord => "MenuWord".into(),
+        Ty::Text => "Text".into(),
+        Ty::Bytes => "Bytes".into(),
+        Ty::Approx(p) => format!("Approx<P{p}>"),
+        Ty::RotationRequest => "RotationRequest".into(),
         Ty::List(e) => format!("List<{}>", q(e)),
         Ty::Record(fields) => {
             let fields: Vec<String> = fields.iter().map(|(n, t)| format!("{n}: {}", q(t))).collect();
@@ -238,6 +243,8 @@ fn base_types_only(ty: &Ty) -> bool {
         | Ty::Cost(..)
         | Ty::Derivation(_)
         | Ty::Named { .. } => false,
+        // A rotation request (T3 draft): its source forms are `ct_lg2_16_*` below.
+        Ty::RotationRequest => false,
     }
 }
 
@@ -1167,4 +1174,107 @@ fn ct_lg2_13_an_inverse_pair_is_not_the_empty_word() {
         })
         .collect();
     assert!(words.contains(&vec![1, -1]) && words.contains(&vec![]), "{words:?}");
+}
+
+// Rotation requests (T3 drafts until the IR freeze, PHS.49): CT-LG2-16's language half in source. The IR half is
+// `c600-check`'s `tower.rs`, the run-time half `c600-run`'s `rotation.rs`, and the jumbling host's resolution against
+// the kernel `c600-jumble-tool`'s `rotation_rows.rs`.
+
+/// A literal request line in source, with its escaped line feed: the half-turn about (1, 0, 0) in A1's frame.
+const LINE: &str = "\"LX9B1|H|1:0|0:0|0:0\\n\"";
+
+/// CT-LG2-16 (part: the source half of the language's rotation requests; not run: chapter 07's grant table row for
+/// `resolve` and a journal entry of a resolution in the command layer): a request is written only as an exact
+/// literal, `rotation<menu_direct>(cap, "line")` or `rotation<menu_drag>(cap, "line")`, with a natural literal cap and
+/// a string literal line, or taken as a `RotationRequest` from the host; `resolve(r)` answers a menu word. Nothing
+/// approximate, no text, bytes, number or record is a request, as `resolve`'s argument, as an argument, as a result
+/// or through a generic, and a request is none of those either.
+#[test]
+fn ct_lg2_16_rotation_requests_in_source() {
+    for op in ["menu_direct", "menu_drag"] {
+        let literal = format!("rotation<{op}>(17, {LINE})");
+        admitted(&f(&[], &Ty::MenuWord, "snapshot", &format!("resolve({literal})")));
+        admitted(&f(&[], &Ty::RotationRequest, "", &literal));
+        let lowered = lowered(&tool(&f(&[], &Ty::RotationRequest, "", &literal))).unwrap();
+        let operation = RotationOp::of_name(op).unwrap();
+        let line = "LX9B1|H|1:0|0:0|0:0\n".to_string();
+        assert!(expressions(&lowered)
+            .iter()
+            .any(|e| matches!(e, Ir::Lit(Lit::Rotation { operation: o, cap: 17, line: l })
+            if *o == operation && *l == line)));
+    }
+    let r = [("r", &Ty::RotationRequest)];
+    admitted(&f(&r, &Ty::MenuWord, "snapshot", "resolve(r)"));
+    admitted(&format!("{ID}{}", f(&r, &Ty::MenuWord, "snapshot", "resolve(id(r))")));
+    assert_eq!(every_way(&Ty::RotationRequest, &Ty::RotationRequest), NONE);
+    // The answer is a menu letter, never a Full word, and `resolve` declares a state read.
+    assert_eq!(codes(&f(&r, &Ty::Word, "snapshot", "resolve(r)")), [INCOMPATIBLE_ALPHABET]);
+    assert_eq!(codes(&f(&r, &Ty::MenuWord, "", "resolve(r)")), [EFFECT_UNDECLARED]);
+    // No conversion in or out.
+    let fields = vec![("cap".to_string(), exact(Ty::Nat)), ("request".to_string(), exact(Ty::Text))];
+    for ty in [Ty::Text, Ty::Bytes, Ty::Nat, Ty::Int, Ty::Record(fields)] {
+        assert_eq!(codes(&f(&[("a", &ty)], &Ty::MenuWord, "snapshot", "resolve(a)")), [TYPE_MISMATCH], "{ty:?}");
+        assert_eq!(every_way(&Ty::RotationRequest, &ty), [TYPE_MISMATCH], "{ty:?} into a request");
+        assert_eq!(every_way(&ty, &Ty::RotationRequest), [TYPE_MISMATCH], "a request into {ty:?}");
+    }
+    // An approximation is no request, as an argument, a result or through a generic; at a kernel row an
+    // approximate parameter is also an effect under approximate control, so the row's mismatch comes with those.
+    assert_eq!(every_way(&Ty::RotationRequest, &Ty::Approx(53)), [TYPE_MISMATCH]);
+    let approximate = codes(&f(&[("a", &Ty::Approx(53))], &Ty::MenuWord, "snapshot", "resolve(a)"));
+    assert!(approximate.contains(&TYPE_MISMATCH), "{approximate:?}");
+    let n = [("n", &Ty::Nat)];
+    assert_eq!(codes(&f(&n, &Ty::MenuWord, "snapshot", "resolve(approx53(n))")), [TYPE_MISMATCH]);
+    assert_eq!(
+        codes(&format!("{ID}{}", f(&n, &Ty::MenuWord, "snapshot", "resolve(id(approx53(n)))"))),
+        [TYPE_MISMATCH]
+    );
+    for argument in [LINE, "17", "approx53(17)", "record { cap = 17, request = \"x\" }", "menu[2:5]"] {
+        let body = format!("resolve({argument})");
+        assert_eq!(codes(&f(&[], &Ty::MenuWord, "snapshot", &body)), [TYPE_MISMATCH], "{argument}");
+    }
+    assert_eq!(codes(&f(&r, &Ty::Text, "", "r")), [TYPE_MISMATCH]);
+    assert_eq!(codes(&f(&r, &Ty::Approx(53), "", "approx53(r)")), [TYPE_MISMATCH]);
+    // No exact equality, as for a receipt.
+    assert_eq!(compared(&Ty::RotationRequest, &Ty::RotationRequest), [TYPE_MISMATCH]);
+}
+
+/// CT-LG2-16 (part: a request literal's cap and line are literals, and its operation is a type argument: no computed
+/// cap, line or operation lowers, and no free-mode request exists in the language).
+#[test]
+fn ct_lg2_16_a_request_literal_takes_literals_only() {
+    let p = [("n", &Ty::Nat), ("t", &Ty::Text)];
+    for (body, said) in [
+        (format!("rotation<menu_direct>(n, {LINE})"), "natural literal"),
+        ("rotation<menu_direct>(17, t)".to_string(), "string literal"),
+        (format!("rotation<menu_direct>(exact_add(1, 1), {LINE})"), "natural literal"),
+    ] {
+        let message = refused_at_lowering(&f(&p, &Ty::RotationRequest, "", &body));
+        assert!(message.contains(said), "{body}: {message}");
+    }
+    for body in [
+        format!("rotation(17, {LINE})"),
+        format!("rotation<free>(17, {LINE})"),
+        format!("rotation<menu_direct, menu_drag>(17, {LINE})"),
+        format!("rotation<menu_direct>(17)"),
+        format!("rotation<menu_direct>({LINE})"),
+    ] {
+        refused_at_lowering(&f(&[], &Ty::RotationRequest, "", &body));
+    }
+    let r = [("r", &Ty::RotationRequest)];
+    refused_at_lowering(&f(&r, &Ty::MenuWord, "snapshot", "resolve<menu_direct>(r)"));
+    refused_at_lowering(&f(&r, &Ty::MenuWord, "snapshot", "resolve(r, r)"));
+}
+
+/// CT-LG1-03 (part: a rotation request's source forms (T3 drafts) keep the canonical layout).
+#[test]
+fn ct_lg1_03_a_rotation_request_formats_canonically() {
+    let source = tool(&f(&[], &Ty::MenuWord, "snapshot", &format!("resolve(rotation<menu_drag>(17, {LINE}))")));
+    let canonical = format(&parse(source.as_bytes())).expect("a complete parse formats");
+    assert!(canonical.contains(&format!("resolve(rotation<menu_drag>(17, {LINE}))")), "{canonical}");
+    let spaced = canonical.replace("<menu_drag>(17, ", "< menu_drag >( 17 ,");
+    assert_ne!(spaced, canonical);
+    let reparsed = parse(spaced.as_bytes());
+    assert!(reparsed.diagnostics.is_empty(), "{:#?}", reparsed.diagnostics);
+    assert_eq!(format(&reparsed).as_deref(), Some(canonical.as_str()));
+    assert_eq!(lowered(&spaced).unwrap().program, lowered(&canonical).unwrap().program);
 }

@@ -35,6 +35,7 @@ pub mod menu_key;
 pub mod meter;
 pub mod provenance;
 pub mod rng;
+pub mod rotation;
 pub mod step;
 pub mod tower;
 pub mod trace;

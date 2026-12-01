@@ -36,11 +36,19 @@
 //!   ν row when needed).
 //! - A snapshot read declared `PoseTable` of a table the host gave the bridge ([`Rows::with_pose_table`]) gives that
 //!   raw table as a handle (draft): data only, never a state (LG2.7).
+//! - `resolve(r)` (T3 draft; CT-LG2-16's language half): KN3.8's resolution of the rotation request's binding
+//!   (`rotation::resolve`) under the state's pinned menu: the kernel decodes the line, checks the binding's digests
+//!   and an M line's own, and chooses a direct member or a drag's nearest item, the smallest index among ties. The
+//!   answer is the one letter `[cap, index]` of the state's menu, which a program can only propose (LG3.4). The bridge
+//!   keeps each resolution's record ([`Rows::resolutions`], `Resolution::to_json`) for replay (KN3.9). A refusal is
+//!   the kernel's code with nothing chosen and nothing recorded: `KN2:input.rotation_request_malformed`,
+//!   `KN2:input.menu_binding_mismatch` (free mode, or another menu set or order) or `KN2:input.twist_off_menu`.
 //!
 //! # Tariffs (draft; one unit per piece for each pass over a state, as the bridge's other rows)
 //!
 //! `snapshot`, `reachability` and a pose table's read 0; `project`, `digest`, `import` and `check` one pass (the label
-//! checkpoint two, the labels and ν, as its row); `compare` two; `derive` one for each letter. The result bound of
+//! checkpoint two, the labels and ν, as its row); `compare` two; `derive` one for each letter; `resolve` one for each
+//! item of the state's pinned menu, the chooser's comparisons at the cap, and one in free mode. The result bound of
 //! every row is [`RESULT_BOUND`]. A hit in the store, a miss and a recomputation after an eviction are charged alike,
 //! and each handle declares its value's logical size (KN7.9, DET.24, [`state_size`], [`level_size`]); evidence and a
 //! raw table declare their canonical JSON's length.
@@ -54,18 +62,21 @@ use c600_command::values::{
     protection_key, BaseKey, Letters, Level as LevelKey, Lookup, Named, Recipe, Source, Stored, ValueKey,
 };
 use c600_command::{code, CommandLayer, Store, TowerAtHead, ValueStore};
-use c600_ir::{Goal, KernelOp, Level, Puzzle, Ty};
+use c600_ir::{Goal, KernelOp, Level, Puzzle, RotationOp, Ty};
 use c600_jumble::codes::{IDENTITY_MISMATCH, MENU_WORD_NEEDS_JUMBLE_ON};
 use c600_jumble::levels::{
     self, Base, Comparison, Derivation, LevelValue, Missing, Partial, Projection, ReachKind, Reachability, Verdict,
 };
 use c600_jumble::model::NP;
 use c600_jumble::observe::heights;
+use c600_jumble::rotation::{self, Choice};
 use c600_jumble::state::{Pose, State};
 use c600_jumble::{nu, Context};
 use c600_kernel::json::Value as Json;
+use c600_kernel::request::{Binding, MenuPin, Operation};
 use c600_run::interp::{code::LEVEL_NOT_HELD, Request, RowTariff};
 use c600_run::meter::code::NOT_GRANTED;
+use c600_run::rotation::RotationRequest;
 use c600_run::tower::{Digest, Handle, HandleTy, Holds, SumTy};
 use c600_run::value::{MenuWord, Value};
 
@@ -236,6 +247,11 @@ fn kernel_tariff(rows: &mut Rows<'_>, op: KernelOp, args: &[Value]) -> Result<Ro
         KernelOp::Reachability => 0,
         KernelOp::Check(Goal::LabelCheckpoint) => 2,
         KernelOp::Check(_) => 1,
+        // The chooser compares the request with each item of the pinned menu at the cap (T3 draft).
+        KernelOp::Resolve => match args {
+            [Value::RotationRequest(_)] => rows.state()?.menu().map_or(1, |menu| menu.items.len().max(1) as u128),
+            _ => return Err(code::ARGUMENT_FORM),
+        },
     };
     Ok(RowTariff { kernel_cost: (NP as u128).saturating_mul(passes), result_bound: RESULT_BOUND })
 }
@@ -566,8 +582,34 @@ fn kernel(rows: &mut Rows<'_>, op: KernelOp, args: &[Value]) -> Result<Value, &'
             let stored = resolve(rows, &target)?;
             check(rows, goal, &stored, rest)
         }
+        (KernelOp::Resolve, [Value::RotationRequest(request)]) => resolve_request(rows, request),
         _ => Err(code::ARGUMENT_FORM),
     }
+}
+
+/// `resolve(r)` (T3 draft): the request's KN3.7 binding resolved by the kernel under the state's pinned menu (KN3.8),
+/// its record kept for replay (KN3.9), and the chosen member as one letter `[cap, index]` of the state's menu. A
+/// refusal is the kernel's code, with nothing chosen and nothing kept.
+fn resolve_request(rows: &mut Rows<'_>, request: &RotationRequest) -> Result<Value, &'static str> {
+    let ctx = rows.ctx;
+    let state = rows.state()?;
+    let operation = match request.operation() {
+        RotationOp::MenuDirect => Operation::MenuDirect,
+        RotationOp::MenuDrag => Operation::MenuDrag,
+    };
+    let menu = request.menu().map(|(set, order)| MenuPin { set: set.to_owned(), order: order.to_owned() });
+    let binding = Binding { request: request.line().as_bytes().to_vec(), cap: request.cap(), operation, menu };
+    let resolution = rotation::resolve(ctx, state.menu(), &binding).map_err(|refusal| refusal.code)?;
+    let index = match resolution.choice {
+        Choice::MenuDirect { index } | Choice::MenuDrag { index, .. } => index,
+        // A menu binding is never resolved in free mode.
+        Choice::Free { .. } => return Err(code::STATE_HASH_MISMATCH),
+    };
+    let index = u32::try_from(index).map_err(|_| code::STATE_HASH_MISMATCH)?;
+    let identity = Arc::new(menu_identity(&ctx.identity(state.menu())));
+    let word = MenuWord::new(identity, &[[request.cap(), index]]).ok_or(code::STATE_HASH_MISMATCH)?;
+    rows.resolutions.push(resolution.to_json());
+    Ok(Value::MenuWord(Arc::new(word)))
 }
 
 /// `derive(s, w)`: a hit, a miss or a recomputation of the stored value, or a refusal as a result.

@@ -382,6 +382,13 @@ pub enum Ty {
         module: String,
         name: String,
     },
+    /// A rotation request of the jumbling puzzle (LG2.4's [D] sentence on amendment A6; KN3.4, KN3.7, KN3.8; T3 draft
+    /// until the IR freeze, PHS.49): one KN3.7 binding, the request line's bytes, the cap, a menu operation and the
+    /// pinned menu's two digests. It is opaque and exact, as a receipt is: a program gets one from the host (an
+    /// argument or a host row) or writes a [`Lit::Rotation`], and no operation makes one from an approximate value,
+    /// text, bytes, a number or a record, through a helper or a generic either. Only [`KernelOp::Resolve`] reads it.
+    /// It has no display text, no exact equality and no key order, and no goal or evidence takes one.
+    RotationRequest,
 }
 
 /// The two puzzles of KN0.1 (T1 draft until the IR freeze, PHS.49): 600-cell-Full and the jumbling puzzle.
@@ -660,6 +667,10 @@ pub enum KernelOp {
     Reachability,
     /// `check(g, s)`: LG2.10's goal at its own level.
     Check(Goal),
+    /// `resolve(r)`: KN3.8's kernel resolution of a [`Ty::RotationRequest`] under the run's pinned menu, a one-letter
+    /// `MenuWord` `[cap, index]` (LG2.4, KN3.9; T3 draft). It is a row of its own kind, apart from the reads and from
+    /// `derive`, so a host or a class grants it alone (BND.57); its exact result is the host's record for replay.
+    Resolve,
 }
 
 impl KernelOp {
@@ -674,6 +685,7 @@ impl KernelOp {
             KernelOp::Import => "import",
             KernelOp::Reachability => "reachability",
             KernelOp::Check(_) => "check",
+            KernelOp::Resolve => "resolve",
         }
     }
 
@@ -970,6 +982,41 @@ pub enum Lit {
     MenuWord(Vec<[u32; 2]>),
     /// A literal of captured bytes (LP2 draft; DET.62), written `bytes("<hex>")` with two hex digits per byte.
     Bytes(Vec<u8>),
+    /// An exact rotation request literal (T3 draft; LG2.4, KN3.7): the menu operation, the cap and the request line,
+    /// written `rotation<menu_direct>(17, "LX9B1|C|1:1|0:0|0:0\n")`. The line is the literal's own text, never
+    /// computed; the kernel decodes it at resolution and refuses a malformed line with
+    /// `KN2:input.rotation_request_malformed`. The literal binds the menu the run pins (KN3.8), so a run that pins none
+    /// stops at it.
+    Rotation {
+        operation: RotationOp,
+        cap: u32,
+        line: String,
+    },
+}
+
+/// The operation of a rotation request (KN3.7's `operation`; T3 draft): a direct menu request, which names a member,
+/// or a menu drag, which the kernel resolves to the nearest item in the pinned order. KN3.7's free mode picks a grid
+/// rotation off the menu, so it gives no menu letter and the language has no free request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum RotationOp {
+    MenuDirect,
+    MenuDrag,
+}
+
+impl RotationOp {
+    pub const ALL: [RotationOp; 2] = [RotationOp::MenuDirect, RotationOp::MenuDrag];
+
+    /// The operation's name, in source (a type argument) and in KN3.7's binding (`kind`).
+    pub fn name(self) -> &'static str {
+        match self {
+            RotationOp::MenuDirect => "menu_direct",
+            RotationOp::MenuDrag => "menu_drag",
+        }
+    }
+
+    pub fn of_name(name: &str) -> Option<RotationOp> {
+        RotationOp::ALL.into_iter().find(|op| op.name() == name)
+    }
 }
 
 /// The bound of a menu letter's indices (LB1.8; LP2 draft): a cap is a pole index of the jumbling model, which has 600
@@ -1463,6 +1510,14 @@ pub mod build {
     /// A literal of captured bytes (LP2 draft; DET.62).
     pub fn bytes(data: &[u8]) -> Expr {
         Expr::Lit(Lit::Bytes(data.to_vec()))
+    }
+    /// An exact rotation request literal (T3 draft; LG2.4, KN3.7).
+    pub fn rotation(operation: RotationOp, cap: u32, line: &str) -> Expr {
+        Expr::Lit(Lit::Rotation { operation, cap, line: line.into() })
+    }
+    /// `resolve(r)`, declared with the type lowering gives a kernel row, the unknown `_` (T3 draft).
+    pub fn resolve(r: Expr) -> Expr {
+        Expr::Kernel { op: KernelOp::Resolve, args: vec![r], ty: QTy { ty: Ty::Var("_".into()), display: false } }
     }
     /// `text_decode(b)` (LP2 draft; DET.62).
     pub fn text_decode(b: Expr) -> Expr {
