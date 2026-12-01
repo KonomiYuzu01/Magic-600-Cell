@@ -54,13 +54,14 @@ public sealed class CoreLibrary : IDisposable
     };
 
     /// <summary>
-    /// The calls the shell makes itself on route B, accepted for now by the owner on 18 Nov 2026, pending three owner-machine checks: it creates the context on the
-    /// core's own device, loads the scene, attaches, moves and resizes the surface beneath its window, drains, and
+    /// The calls the shell makes itself on route B, accepted for now by the owner on 18 Nov 2026, pending three owner-machine checks: it reads Godot's adapter LUID
+    /// (sa2_adapter_luid, added to ABI 5 without a version change), creates the context on the core's own device, loads the scene, attaches, moves and resizes the surface beneath its window, drains, and
     /// takes everything down again. They are not in the bridge's table. tests/test_renderer_shell.py checks that the
     /// header declares each one.
     /// </summary>
     public static readonly IReadOnlyList<string> ShellCalls = new[]
     {
+        "sa2_adapter_luid",
         "sa2_create",
         "sa2_scene_load",
         "sa2_surface_attach",

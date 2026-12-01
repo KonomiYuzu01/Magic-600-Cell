@@ -25,7 +25,9 @@ using Clock = std::chrono::steady_clock;
 
 namespace {
 using sa2::Failure;
-std::string global_error;
+// The last error of a call without a context, per thread: invoke writes it and sa2_last_error(NULL) reads it on the
+// calling thread, so concurrent context-free calls from several threads never share or race on it.
+thread_local std::string global_error;
 std::string hr_text(const char* call, HRESULT hr) {
     std::ostringstream text;
     text << call << " failed: HRESULT 0x" << std::hex << std::setw(8) << std::setfill('0') << static_cast<unsigned long>(hr);
@@ -1108,6 +1110,20 @@ int32_t sa2_probe(uint64_t device, uint64_t queue, uint64_t adapter, sa2_device_
         if (SUCCEEDED(version_hr)) result.umd_version = static_cast<uint64_t>(version.QuadPart);
         else if (FAILED(d->GetDeviceRemovedReason())) check_hr(d.Get(), version_hr, "CheckInterfaceSupport(IDXGIDevice)");
         *out = result;
+        return SA2_OK;
+    });
+}
+
+// C9 U4 (no ABI change): the LUID of the host's adapter, for sa2_create, through QueryInterface and
+// IDXGIAdapter::GetDesc, so a host never indexes the adapter's vtable or DXGI_ADAPTER_DESC itself.
+int32_t sa2_adapter_luid(uint64_t adapter, uint64_t* out_luid) {
+    if (out_luid) *out_luid = 0;
+    return invoke(nullptr, "sa2_adapter_luid", [&] {
+        require(out_luid != nullptr, "null LUID output");
+        const auto handle = interface_handle<IDXGIAdapter>(adapter);
+        DXGI_ADAPTER_DESC desc{};
+        check_hr(nullptr, handle->GetDesc(&desc), "IDXGIAdapter::GetDesc");
+        *out_luid = luid_value(desc.AdapterLuid);
         return SA2_OK;
     });
 }
