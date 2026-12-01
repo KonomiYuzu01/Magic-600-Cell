@@ -1,0 +1,113 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "gate-rpi79",
+  "state": "deep-2",
+  "resolution": "2000x1200",
+  "note": "A gate row of tools/perf/d02/presentmon_run.py (the PresentMon route, R5 section 4): the steps before the repeat block set the views; the block runs for the trace's 192 s (12 s of warm-up, a 180 s window) as quiet steps (d02_run.expand_repeat), and tools/perf/d02/presentmon_gate.py times the window from PresentMon. No step follows the block, so the window holds only the row's views. RPI.79, the advertised combination of views in one run (R5 section 4, item 5), the heaviest the product offers at once: Global on the Hopf rings, turning with the camera; Local's raw view of the named cap with the antipode chart (Home, End): three panes at full detail; the contact-class tint (R5 row 4's per-pose tint channel) and the simulation matrix held (tuning.simulate.hold deutan, B14's view style; presentmon_run.py sets M600_D02_CORE_SIMULATION=1 for this row, as for G8), not released before the quit; the raw view sweeps the named cap's twists. The ring sheet's three-view case is G11S. The tuning panel opens after Home and End, so those keys reach the router; G8 shows that K still does with the panel open. Cap 2 is named and selected (grip.select) before the block, so K, the router's item 2, commits and sweeps the named cap's twists, cycling through the twist's powers; gate_d02.prepare moves the selection and the naming to an admissible cap of a dry run's state. A refused press sweeps nothing, which the route reports as an invalid run. The camera turns through the motion: three left drags of 30 px in Global's opening per second (0.004 rad per pixel, ShellCamera: the 4D camera's x-w turn and the layout spin), between the twists; the product has no continuous camera turn step, so the turn advances in steps of 0.12 rad every 250 ms.",
+  "steps": [
+    {
+      "wait_ms": 4000
+    },
+    {
+      "command": "view.preset.global.hopf_rings"
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "chord": "Space"
+    },
+    {
+      "text": "> jumble.tint.mode contact"
+    },
+    {
+      "chord": "Enter"
+    },
+    {
+      "wait_ms": 1200
+    },
+    {
+      "chord": "Space"
+    },
+    {
+      "text": "> jumble.cap.name 2"
+    },
+    {
+      "chord": "Enter"
+    },
+    {
+      "wait_ms": 1200
+    },
+    {
+      "command": "grip.select",
+      "argument": "2"
+    },
+    {
+      "wait_ms": 1200
+    },
+    {
+      "chord": "Home"
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "chord": "End"
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "command": "tuning.open"
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "command": "tuning.simulate.hold",
+      "argument": "deutan"
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "repeat": {
+        "steps": [
+          {
+            "chord": "K"
+          },
+          {
+            "wait_ms": 250
+          },
+          {
+            "drag": [
+              30,
+              0
+            ]
+          },
+          {
+            "wait_ms": 250
+          },
+          {
+            "drag": [
+              30,
+              0
+            ]
+          },
+          {
+            "wait_ms": 250
+          },
+          {
+            "drag": [
+              30,
+              0
+            ]
+          },
+          {
+            "wait_ms": 250
+          }
+        ]
+      }
+    }
+  ]
+}

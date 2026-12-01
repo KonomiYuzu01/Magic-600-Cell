@@ -10,7 +10,8 @@ A product build holds ten parts, each built from this checkout:
   release build, which the shell's editor panel loads only with `launch.py --editor`;
 - `runtime/c600-runtime.exe`: the language runtime's process (`rust/c600-runtime`, route RT1), a release build, which
   the host starts (charter E3, a draft);
-- `shell/`: the Godot .NET shell (`build_shell.py`);
+- `shell/`: the Godot .NET shell (`build_shell.py`), whose samples leave out Track J's harness-only files: `record()`
+  and `verify()` refuse a build that holds one (Astra D02-05);
 - `assets/`: a copy of the shipped model's tracked files, which the host loads;
 - `menu/`: a copy of the twist menu that the turns' session pins (charter E2, a draft);
 - `session-fixture/`: charter E3's existing session (a draft): the host's `c600-shell-session-fixture` writes a
@@ -168,7 +169,16 @@ def identity(digests: dict[str, str]) -> str:
     return "c9-product-" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 
 
+def refuse_harness_only(paths: list[str]) -> None:
+    """ProductError when a build-relative path names one of Track J's harness-only files (build_shell.HARNESS_ONLY):
+    its defect lists and sessions are never product data (Astra D02-05)."""
+    found = sorted(path for path in paths if build_shell.harness_only(Path(path).name))
+    if found:
+        raise ProductError(f"the build holds Track J's harness-only files, which are never product data: {found}")
+
+
 def record(build: Path, executable: Path, head: str, dirty: bool) -> dict:
+    refuse_harness_only([path.relative_to(build).as_posix() for path in part_paths(build).values()])
     parts = {name: {"path": path.relative_to(build).as_posix(), "sha256": prepare_host.sha256(path)}
              for name, path in sorted(part_paths(build).items())}
     shaders = [name for name in parts if name.startswith("core:") and name.endswith(".dxil")]
@@ -210,6 +220,8 @@ def verify(build: Path) -> dict:
         raise ProductError(f"{RECORD} unreadable: {error}") from None
     if not isinstance(product, dict) or product.get("format") != FORMAT or not isinstance(product.get("parts"), dict):
         raise ProductError(f"{RECORD} is not {FORMAT}")
+    refuse_harness_only([str(part.get("path", "")) for part in product["parts"].values() if isinstance(part, dict)]
+                        + [path.relative_to(build).as_posix() for path in part_paths(build).values()])
     expected = {name: build / part["path"] for name, part in product["parts"].items()}
     if set(expected) != set(part_paths(build)):
         raise ProductError("the build's files differ from the parts product.json names")

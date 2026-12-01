@@ -1,0 +1,99 @@
+using System;
+using System.Collections.Generic;
+
+namespace Magic600.Chrome;
+
+// D02-CU-05 and D02-CU-06 (Astra round 1): the frame always fits its window. Nothing a pane or a dock holds may widen
+// or lengthen the frame past the client area; what does not fit scrolls inside its own part, and each locked view
+// keeps a visible opening of at least MinSlotHeight.
+public static class FrameFit
+{
+    // A main view's least width; its footer scrolls inside it rather than widen the pair.
+    public const int MinViewWidth = 200;
+    // A free pane's least width beside the pair (a peer pane, a preview); its contents scroll inside it.
+    public const int FreePaneMinWidth = 200;
+    // A main view's least opening height: the drawing the views reserve (ViewPanes.MainSlotMinHeight).
+    public const int MinSlotHeight = ViewPanes.MainSlotMinHeight;
+    // The most of the window's height the bottom dock's open panel takes; it gives way to the views first.
+    public const double BottomDockShare = .25;
+    // The share of the centre column's height the pair would like: the strips and the bottom dock give way towards
+    // their floors before the pair goes below it, so the views stay large in a low window.
+    public const double PairShare = .4;
+
+    // One part of a column: the height it would like and the least it can take (a scrolling part's floor).
+    public readonly record struct Part(int Natural, int Floor);
+
+    /// <summary>
+    /// The heights of a column's parts in `height` whole pixels. Every part but `main` takes its natural height
+    /// while the column has room; when it has not, those parts give way towards their floors in proportion to what
+    /// each can give, so the main part keeps the natural height it would like, and never less than its floor. The
+    /// main part (or, with `main` -1, nothing) takes what is left. The heights add up to at most `height` unless the
+    /// floors alone exceed it.
+    /// </summary>
+    public static int[] Heights(IReadOnlyList<Part> parts, int main, int height)
+    {
+        var heights = new int[parts.Count];
+        bool hasMain = main >= 0 && main < parts.Count;
+        int wanted = 0, give = 0, mainFloor = hasMain ? Math.Max(0, parts[main].Floor) : 0;
+        int mainWant = hasMain ? Math.Max(mainFloor, parts[main].Natural) : 0;
+        for (int i = 0; i < parts.Count; i++)
+        {
+            if (i == main) continue;
+            int floor = Math.Max(0, parts[i].Floor), natural = Math.Max(floor, parts[i].Natural);
+            wanted += natural; give += natural - floor;
+        }
+        int deficit = Math.Max(0, wanted + mainWant - Math.Max(0, height));
+        // The share each part gives up: whole pixels, the remainder taken from the first parts that can still give.
+        double factor = give > 0 ? Math.Min(1.0, (double)deficit / give) : 0;
+        int taken = 0;
+        for (int i = 0; i < parts.Count; i++)
+        {
+            if (i == main) continue;
+            int floor = Math.Max(0, parts[i].Floor), natural = Math.Max(floor, parts[i].Natural);
+            int cut = (int)Math.Floor((natural - floor) * factor);
+            heights[i] = natural - cut; taken += cut;
+        }
+        int owed = Math.Min(deficit, give) - taken;
+        for (int i = 0; i < parts.Count && owed > 0; i++)
+        {
+            if (i == main) continue;
+            int spare = heights[i] - Math.Max(0, parts[i].Floor), cut = Math.Min(spare, owed);
+            heights[i] -= cut; owed -= cut;
+        }
+        if (hasMain)
+        {
+            int used = 0;
+            for (int i = 0; i < parts.Count; i++) if (i != main) used += heights[i];
+            heights[main] = Math.Max(mainFloor, height - used);
+        }
+        return heights;
+    }
+
+    // The bottom dock's open panel: its token height, at most BottomDockShare of a known window height.
+    public static int BottomDockBody(int tokenHeight, float windowHeight) =>
+        windowHeight > 0 ? (int)Math.Min(tokenHeight, Math.Floor(windowHeight * BottomDockShare)) : tokenHeight;
+
+    /// <summary>
+    /// D02-CU-03: where a script's drawing over a view may go: the view's drawn opening inside its slot, in the slot's
+    /// own pixels, or the whole slot when the view has no separate opening (Look Lab's own views; Global, whose slot is
+    /// its opening). Null when the opening is closed or lies outside the slot: then the script draws nothing there.
+    /// A mark in normalised coordinates of the area stays over the view's picture and off its controls.
+    /// </summary>
+    public static PaneRect? AnnotationArea(PaneRect slot, PaneRect? opening)
+    {
+        if (slot.IsEmpty) return null;
+        if (opening is not { } open) return new PaneRect(0, 0, slot.Width, slot.Height);
+        int x = Math.Max(slot.X, open.X), y = Math.Max(slot.Y, open.Y);
+        int right = Math.Min(slot.Right, open.Right), bottom = Math.Min(slot.Bottom, open.Bottom);
+        return right > x && bottom > y ? new PaneRect(x - slot.X, y - slot.Y, right - x, bottom - y) : null;
+    }
+
+    // A free pane's drawn opening clipped to the part of the pane that is shown (its scroll's visible rectangle), so
+    // the frame's ground never opens outside the pane; null when nothing of it is shown.
+    public static PaneRect? Clip(PaneRect opening, PaneRect shown)
+    {
+        int x = Math.Max(opening.X, shown.X), y = Math.Max(opening.Y, shown.Y);
+        int right = Math.Min(opening.Right, shown.Right), bottom = Math.Min(opening.Bottom, shown.Bottom);
+        return right > x && bottom > y ? new PaneRect(x, y, right - x, bottom - y) : null;
+    }
+}

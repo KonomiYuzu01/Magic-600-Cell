@@ -1,0 +1,23 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "layout-1280-repair",
+  "state": "wj-ia-300",
+  "resolution": "1280x720",
+  "note": "D02-CU-06 (Astra round 1), the session's own frame at 1280x720 on wj-ia-300's session fixture: staging a repair under the open Focus layer editor keeps the right dock inside the client area. Cap 150 is named, a height filter is previewed and applied, which opens the Focus layer editor in the right dock, F10 puts Global in its layer mode, and jumble.repair.focus with the digit 2 stages repair row 2 beside the pair; Escape cancels it. At each checked step the top bar, both docks, the bottom dock, Global, Local and Global's opening lie wholly inside the window, Global's opening is at least the core's 128 px on each side, Local is at least 0.2 of the pair, and the right dock shows its panel; the staged repair's pane is drawn, and gone after the cancel. renderer/shell/d02_layout.py --script layout-1280-repair plays it.",
+  "steps": [
+    {"wait_ms": 4000},
+    {"command": "jumble.cap.name", "argument": "150"},
+    {"wait_ms": 1503},
+    {"command": "filter.preview", "argument": "height >= 1000"},
+    {"command": "filter.apply"},
+    {"chord": "F10"},
+    {"wait_ms": 1004},
+    {"command": "jumble.repair.focus"},
+    {"wait_ms": 1005},
+    {"text": "2"},
+    {"wait_ms": 1806},
+    {"chord": "Escape"},
+    {"wait_ms": 1007},
+    {"wait_ms": 3000}
+  ]
+}
