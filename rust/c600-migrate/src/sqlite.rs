@@ -5,10 +5,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Mutex;
 
 const DATABASE_HEADER: usize = 100;
 const WAL_HEADER: usize = 32;
 const FRAME_HEADER: usize = 24;
+const MISSING_PAGE: SqliteError = SqliteError("SQLite page is missing from the main file and committed WAL");
+const REUSED_PAGE: SqliteError = SqliteError("Cycle or reused page in SQLite table or overflow chain");
 
 /// A static reason why SQLite data was refused.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,6 +64,9 @@ pub struct Database<'a> {
     page_size: usize,
     usable: usize,
     page_count: u32,
+    has_commit: bool,
+    // Each walked page belongs to the schema (owner 0) or to a specific schema entry.
+    page_owners: Mutex<BTreeMap<u32, usize>>,
 }
 
 impl<'a> Database<'a> {
@@ -90,7 +96,15 @@ impl<'a> Database<'a> {
             }
         };
 
-        let db = Self { main, wal_pages, page_size, usable, page_count };
+        let db = Self {
+            main,
+            wal_pages,
+            page_size,
+            usable,
+            page_count,
+            has_commit: commit.is_some(),
+            page_owners: Mutex::default(),
+        };
         let page_one = db.page(1)?;
         if let Some(page) = db.wal_pages.get(&1) {
             if layout(page)? != (page_size, usable) {
@@ -106,20 +120,49 @@ impl<'a> Database<'a> {
         if be32(page_one, 44) > 4 {
             return Err(SqliteError("Unsupported SQLite schema format version"));
         }
+        if page_count > physical_pages
+            && db.wal_pages.range((physical_pages + 1)..).count() != (page_count - physical_pages) as usize
+        {
+            return Err(MISSING_PAGE);
+        }
         Ok(db)
+    }
+
+    /// Return the complete main file with the last committed WAL transaction checkpointed.
+    pub fn image(&self) -> Vec<u8> {
+        if !self.has_commit {
+            return self.main.to_vec();
+        }
+        let size = self.page_count as usize * self.page_size;
+        let mut image = self.main[..self.main.len().min(size)].to_vec();
+        image.resize(size, 0);
+        for (&number, page) in &self.wal_pages {
+            let start = (number - 1) as usize * self.page_size;
+            image[start..start + self.page_size].copy_from_slice(page);
+        }
+        image
     }
 
     /// List the schema entries in schema rowid order, including index entries.
     pub fn tables(&self) -> Result<Vec<Table>, SqliteError> {
-        self.table_rows(1)?.into_iter().map(|row| schema_entry(row.values)).collect()
+        let tables =
+            self.table_rows(1, 0)?.into_iter().map(|row| schema_entry(row.values)).collect::<Result<Vec<_>, _>>()?;
+        let mut owners = self.page_owners.lock().unwrap();
+        for (index, table) in tables.iter().enumerate() {
+            if let Some(root @ 2..) = table.root_page {
+                owners.entry(root).or_insert(index + 1);
+            }
+        }
+        Ok(tables)
     }
 
     /// Read a rowid table by its exact name in the schema and return its records in signed rowid order.
     pub fn rows(&self, table: &str) -> Result<Vec<Row>, SqliteError> {
-        let entry = self
+        let (index, entry) = self
             .tables()?
             .into_iter()
-            .find(|entry| entry.name == table && entry.kind != "trigger")
+            .enumerate()
+            .find(|(_, entry)| entry.name == table && entry.kind != "trigger")
             .ok_or(SqliteError("SQLite table not found"))?;
         match entry.kind.as_str() {
             "table" => {}
@@ -128,11 +171,10 @@ impl<'a> Database<'a> {
             _ => return Err(SqliteError("Unsupported SQLite schema object type")),
         }
         let root = match entry.root_page {
-            Some(1) => return Err(SqliteError("Invalid SQLite table root page")),
-            Some(root) if root > 1 => root,
+            Some(root) if root != 0 => root,
             _ => return Err(SqliteError("SQLite virtual tables are unsupported")),
         };
-        self.table_rows(root)
+        self.table_rows(root, index + 1)
     }
 
     fn page(&self, number: u32) -> Result<&'a [u8], SqliteError> {
@@ -141,24 +183,12 @@ impl<'a> Database<'a> {
         }
         let page = match self.wal_pages.get(&number) {
             Some(page) => page,
-            None => self
-                .main
-                .chunks_exact(self.page_size)
-                .nth((number - 1) as usize)
-                .ok_or(SqliteError("SQLite page is missing from the main file and committed WAL"))?,
+            None => self.main.chunks_exact(self.page_size).nth((number - 1) as usize).ok_or(MISSING_PAGE)?,
         };
         Ok(&page[..self.usable])
     }
 
-    fn visit_page(&self, number: u32, visited: &mut BTreeSet<u32>) -> Result<&'a [u8], SqliteError> {
-        let page = self.page(number)?;
-        if !visited.insert(number) {
-            return Err(SqliteError("Cycle or reused page in SQLite table or overflow chain"));
-        }
-        Ok(page)
-    }
-
-    fn table_rows(&self, root: u32) -> Result<Vec<Row>, SqliteError> {
+    fn table_rows(&self, root: u32, owner: usize) -> Result<Vec<Row>, SqliteError> {
         // A separator is an inclusive upper bound on the rowids in its left child.
         struct Branch {
             page: u32,
@@ -166,12 +196,20 @@ impl<'a> Database<'a> {
             through: Option<i64>,
         }
 
-        let mut pending = vec![Branch { page: root, after: None, through: None }];
+        let mut owners = self.page_owners.lock().unwrap();
         let mut visited = BTreeSet::new();
+        let mut visit = |number| {
+            let page = self.page(number)?;
+            if owners.get(&number).is_some_and(|&previous| previous != owner) || !visited.insert(number) {
+                return Err(REUSED_PAGE);
+            }
+            Ok(page)
+        };
+        let mut pending = vec![Branch { page: root, after: None, through: None }];
         let mut occupied = vec![false; self.usable];
         let mut rows = Vec::new();
         while let Some(branch) = pending.pop() {
-            let page = self.visit_page(branch.page, &mut visited)?;
+            let page = visit(branch.page)?;
             let header = if branch.page == 1 { DATABASE_HEADER } else { 0 };
             let right = match page[header] {
                 0x0d => None,
@@ -220,7 +258,7 @@ impl<'a> Database<'a> {
                     };
                     claim_cell(&mut occupied, offset, page.len() - cell.len())?;
                     let values = match next {
-                        Some(next) => record(&self.overflow_payload(local, payload_size, next, &mut visited)?)?,
+                        Some(next) => record(&self.overflow_payload(local, payload_size, next, &mut visit)?)?,
                         None => record(local)?,
                     };
                     rows.push(Row { rowid, values });
@@ -232,6 +270,8 @@ impl<'a> Database<'a> {
                 pending[first_child..].reverse();
             }
         }
+        // Re-reading a table is allowed. A failed walk cannot claim any new pages.
+        owners.extend(visited.into_iter().map(|page| (page, owner)));
         Ok(rows)
     }
 
@@ -240,11 +280,11 @@ impl<'a> Database<'a> {
         local: &[u8],
         size: usize,
         mut next: u32,
-        visited: &mut BTreeSet<u32>,
+        visit: &mut impl FnMut(u32) -> Result<&'a [u8], SqliteError>,
     ) -> Result<Vec<u8>, SqliteError> {
         let mut payload = local.to_vec();
         while payload.len() < size {
-            let page = self.visit_page(next, visited)?;
+            let page = visit(next)?;
             next = be32(page, 0);
             let len = (size - payload.len()).min(page.len() - 4);
             payload.extend_from_slice(&page[4..4 + len]);

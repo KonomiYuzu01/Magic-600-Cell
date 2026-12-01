@@ -10,6 +10,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use c600_digest::sha256_hex;
 use c600_migrate::source::{stage, Barrier, Hooks, Refusal, SourceRequest};
 use c600_platform::legacy::{entry_metadata, open_legacy_lock, DirectoryWatch, EntryMetadata, WatchReport};
+use c600_session::persist::codes::FORMAT;
 
 const DB: &str = "session.sqlite3";
 const WAL: &str = "session.sqlite3-wal";
@@ -212,16 +213,16 @@ fn ct_ps3_01_f15_refuses_a_write_time_difference() {
         &fixture.request,
         &mut watch,
         &mut At(|barrier| {
-            if barrier == Barrier::AfterFirstSnapshot {
-                let path = fixture.source(DB);
+            if barrier == Barrier::AfterLock {
+                let path = fixture.source(LOCK);
                 File::options()
                     .write(true)
                     .open(&path)
                     .unwrap()
                     .set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
                     .unwrap();
-                expected.get_mut(Path::new(DB)).unwrap().0 = entry_metadata(&path).unwrap();
-                report.borrow_mut().events.push("session.sqlite3 modified".into());
+                expected.get_mut(Path::new(LOCK)).unwrap().0 = entry_metadata(&path).unwrap();
+                report.borrow_mut().events.push("engine.lock modified".into());
             }
         }),
         &mut accept_model,
@@ -229,7 +230,7 @@ fn ct_ps3_01_f15_refuses_a_write_time_difference() {
     .unwrap_err();
     assert_eq!(refusal.code, UNVERIFIED);
     assert!(refusal.reason.starts_with("event, snapshot-diff"));
-    assert!(refusal.reason.contains("session.sqlite3:written"));
+    assert!(refusal.reason.contains("engine.lock:written"));
     assert!(!refusal.reason.contains("digest-diff"));
     fixture.assert_refused(&expected);
 }
@@ -469,4 +470,249 @@ fn ct_ps3_01_rejects_a_staged_byte_change_and_duplicate_logs() {
     assert_eq!(refusal.code, UNVERIFIED);
     assert!(refusal.reason.contains("duplicate file names"));
     fixture.assert_refused(&before);
+}
+
+fn prepare_nonregular_entry(fixture: &Fixture, name: &str) -> PathBuf {
+    let path = fixture.source(name);
+    if matches!(name, DB | LOCK) {
+        fs::remove_file(&path).unwrap();
+    } else if name == "sub/extra" {
+        fs::create_dir(path.parent().unwrap()).unwrap();
+    }
+    path
+}
+
+fn assert_nonregular_entry_refused(fixture: &Fixture, name: &str) {
+    let before = fixture.state();
+    let refusal =
+        stage(&fixture.request, &mut TestWatch::default(), &mut (), &mut |_, _| panic!("model check ran")).unwrap_err();
+    let expected = match name {
+        DB => FORMAT,
+        LOCK => BUSY,
+        _ => UNVERIFIED,
+    };
+    assert_eq!(refusal.code, expected, "{name}");
+    fixture.assert_refused(&before);
+}
+
+#[cfg(any(unix, windows))]
+fn make_file_link(target: &Path, link: &Path) -> bool {
+    #[cfg(unix)]
+    let result = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let result = std::os::windows::fs::symlink_file(target, link);
+    if cfg!(windows) && result.as_ref().err().and_then(io::Error::raw_os_error) == Some(1314) {
+        eprintln!("Skipping link case because this Windows process lacks symlink privilege (1314).");
+        return false;
+    }
+    result.unwrap();
+    true
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn i1_refuses_links_at_the_database_wal_lock_and_nested_entry() {
+    for name in [DB, WAL, LOCK, "sub/extra"] {
+        let fixture = Fixture::new();
+        let target = fixture.root.join("target");
+        fs::write(&target, b"synthetic target").unwrap();
+        let path = prepare_nonregular_entry(&fixture, name);
+        if !make_file_link(&target, &path) {
+            return;
+        }
+        assert_nonregular_entry_refused(&fixture, name);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn i1_refuses_special_files_at_the_database_wal_lock_and_nested_entry() {
+    for name in [DB, WAL, LOCK, "sub/extra"] {
+        let fixture = Fixture::new();
+        let path = prepare_nonregular_entry(&fixture, name);
+        let _socket = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        assert_nonregular_entry_refused(&fixture, name);
+    }
+}
+
+#[test]
+fn i1_snapshot_allows_4096_entries_and_refuses_one_more() {
+    let fixture = Fixture::new();
+    for index in 0..4093 {
+        File::create_new(fixture.source(&format!("entry-{index}"))).unwrap();
+    }
+    stage(&fixture.request, &mut TestWatch::default(), &mut (), &mut accept_model).unwrap();
+    fs::remove_file(fixture.request.staging.join("copy.sqlite3")).unwrap();
+    fs::remove_dir(&fixture.request.staging).unwrap();
+
+    File::create_new(fixture.source("one-too-many")).unwrap();
+    let refusal =
+        stage(&fixture.request, &mut TestWatch::default(), &mut (), &mut |_, _| panic!("model check ran")).unwrap_err();
+    assert_eq!(refusal.code, UNVERIFIED);
+    assert!(refusal.reason.contains("entry or depth limit"));
+    assert!(!fixture.request.staging.exists());
+}
+
+#[test]
+fn i1_snapshot_allows_depth_sixteen_and_refuses_one_more() {
+    let fixture = Fixture::new();
+    let mut parent = fixture.request.folder.clone();
+    for _ in 0..16 {
+        parent.push("d");
+        fs::create_dir(&parent).unwrap();
+    }
+    stage(&fixture.request, &mut TestWatch::default(), &mut (), &mut accept_model).unwrap();
+    fs::remove_file(fixture.request.staging.join("copy.sqlite3")).unwrap();
+    fs::remove_dir(&fixture.request.staging).unwrap();
+
+    File::create_new(parent.join("too-deep")).unwrap();
+    let refusal =
+        stage(&fixture.request, &mut TestWatch::default(), &mut (), &mut |_, _| panic!("model check ran")).unwrap_err();
+    assert_eq!(refusal.code, UNVERIFIED);
+    assert!(refusal.reason.contains("entry or depth limit"));
+    assert!(!fixture.request.staging.exists());
+}
+
+#[test]
+fn i1_existing_staging_is_refused_and_preserved() {
+    let fixture = Fixture::new();
+    fs::create_dir(&fixture.request.staging).unwrap();
+    let sentinel = fixture.request.staging.join("keep");
+    fs::write(&sentinel, b"another staging attempt owns this file").unwrap();
+    let before = fixture.state();
+    let mut watch = TestWatch::default();
+    let refusal = stage(&fixture.request, &mut watch, &mut (), &mut |_, _| panic!("model check ran")).unwrap_err();
+    assert_eq!(refusal.code, UNVERIFIED);
+    assert_eq!(refusal.reason, "A new staging folder could not be created.");
+    assert!(watch.folder.is_none());
+    assert_eq!(fs::read(sentinel).unwrap(), b"another staging attempt owns this file");
+    assert_eq!(fixture.state(), before);
+}
+
+#[test]
+fn i1_missing_staging_parent_is_refused() {
+    let mut fixture = Fixture::new();
+    let parent = fixture.root.join("missing");
+    fixture.request.staging = parent.join("stage");
+    let before = fixture.state();
+    let mut watch = TestWatch::default();
+    let refusal = stage(&fixture.request, &mut watch, &mut (), &mut |_, _| panic!("model check ran")).unwrap_err();
+    assert_eq!(refusal.code, UNVERIFIED);
+    assert_eq!(refusal.reason, "The staging parent could not be opened.");
+    assert!(watch.folder.is_none());
+    assert!(!parent.exists());
+    fixture.assert_refused(&before);
+}
+
+#[test]
+fn i1_staged_wal_digest_mismatch_is_refused() {
+    let fixture = Fixture::new();
+    fs::write(fixture.source(WAL), WAL_BYTES).unwrap();
+    let before = fixture.state();
+    let refusal = stage(
+        &fixture.request,
+        &mut TestWatch::default(),
+        &mut At(|barrier| {
+            if barrier == Barrier::AfterCopy {
+                fs::write(fixture.request.staging.join("copy.sqlite3-wal"), b"altered staged WAL bytes").unwrap();
+            }
+        }),
+        &mut |_, _| panic!("model check ran"),
+    )
+    .unwrap_err();
+    assert_eq!(refusal.code, UNVERIFIED);
+    assert!(refusal.reason.contains("copy digest differs"));
+    fixture.assert_refused(&before);
+}
+
+#[test]
+fn i1_missing_invalid_and_directory_log_paths_are_refused() {
+    let mut fixture = Fixture::new();
+    let directory = fixture.root.join("logs-folder");
+    fs::create_dir(&directory).unwrap();
+    let before = fixture.state();
+    for (log, reason) in [
+        (fixture.root.join("absent.log"), "A selected log is not a regular file with a usable name."),
+        (PathBuf::new(), "A selected log has no file name."),
+        (directory, "A selected log is not a regular file with a usable name."),
+    ] {
+        fixture.request.logs = vec![log];
+        let refusal =
+            stage(&fixture.request, &mut TestWatch::default(), &mut (), &mut |_, _| panic!("model check ran"))
+                .unwrap_err();
+        assert_eq!(refusal.code, UNVERIFIED);
+        assert_eq!(refusal.reason, reason);
+        fixture.assert_refused(&before);
+    }
+}
+
+fn assert_swap_refused(fixture: &Fixture, swap: impl FnOnce()) {
+    let mut swap = Some(swap);
+    let staging = fixture.request.staging.clone();
+    let mut watch = TestWatch {
+        on_drain: Some(Box::new(move || {
+            assert!(staging.is_dir());
+            assert!(!staging.join("copy.sqlite3").exists());
+        })),
+        ..TestWatch::default()
+    };
+    let refusal = stage(
+        &fixture.request,
+        &mut watch,
+        &mut At(|barrier| {
+            assert_eq!(barrier, Barrier::AfterFirstSnapshot);
+            swap.take().unwrap()();
+        }),
+        &mut |_, _| panic!("model check ran"),
+    )
+    .unwrap_err();
+    assert!(swap.is_none(), "the swap ran after the snapshot");
+    assert_eq!(refusal.code, UNVERIFIED);
+    assert!(refusal.reason.contains("opened source file does not match"));
+    assert_eq!(watch.drains, 1);
+    assert!(!fixture.request.staging.exists());
+}
+
+#[test]
+fn i1_refuses_same_size_replacements_after_the_first_snapshot() {
+    for (name, bytes) in [(DB, DB_BYTES), (WAL, WAL_BYTES), (LOCK, b"0"), ("sub/extra", b"extra")] {
+        let fixture = Fixture::new();
+        let path = fixture.source(name);
+        if name == "sub/extra" {
+            fs::create_dir(path.parent().unwrap()).unwrap();
+        }
+        if matches!(name, WAL | "sub/extra") {
+            fs::write(&path, bytes).unwrap();
+        }
+        let replacement = fixture.root.join("replacement");
+        fs::write(&replacement, vec![b'x'; bytes.len()]).unwrap();
+        let modified = if cfg!(unix) {
+            fs::metadata(&path).unwrap().modified().unwrap()
+        } else {
+            UNIX_EPOCH + Duration::from_secs(1_600_000_000)
+        };
+        File::options().write(true).open(&replacement).unwrap().set_modified(modified).unwrap();
+        assert_swap_refused(&fixture, || {
+            fs::rename(&path, fixture.root.join("original")).unwrap();
+            fs::rename(&replacement, &path).unwrap();
+        });
+    }
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn i1_refuses_link_swaps_after_the_first_snapshot() {
+    for name in [DB, LOCK] {
+        let fixture = Fixture::new();
+        let backup = fixture.root.join("original");
+        let link = fixture.root.join("link");
+        if !make_file_link(&backup, &link) {
+            return;
+        }
+        assert_swap_refused(&fixture, || {
+            let path = fixture.source(name);
+            fs::rename(&path, &backup).unwrap();
+            fs::rename(&link, &path).unwrap();
+        });
+    }
 }

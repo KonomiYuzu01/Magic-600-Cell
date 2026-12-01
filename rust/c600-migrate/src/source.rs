@@ -186,6 +186,39 @@ fn inspect(path: &Path) -> Result<EntryMetadata, Refusal> {
     entry_metadata(path).map_err(|_| Refusal::unverified("Source entry metadata could not be read."))
 }
 
+fn verify_opened_file(path: &Path, file: &File, expected: &EntryMetadata) -> Result<(), Refusal> {
+    let mismatch = || Refusal::unverified("An opened source file does not match the first snapshot.");
+    let metadata = file.metadata().map_err(|_| mismatch())?;
+    if !metadata.is_file() || metadata.len() != expected.size {
+        return Err(mismatch());
+    }
+    let entry = entry_metadata(path).map_err(|_| mismatch())?;
+    if !entry.regular || entry.link {
+        return Err(mismatch());
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+
+        let id = Some((metadata.dev(), metadata.ino()));
+        if id != expected.id || id != entry.id {
+            return Err(mismatch());
+        }
+    }
+    #[cfg(not(unix))]
+    if let Some(written) = expected.written {
+        use std::time::{Duration, UNIX_EPOCH};
+
+        // The legacy platform snapshot stores Windows file times in nanoseconds since 1601.
+        let file_time_epoch = UNIX_EPOCH - Duration::from_secs(11_644_473_600);
+        let modified = metadata.modified().ok().and_then(|time| time.duration_since(file_time_epoch).ok());
+        if modified.map(|time| time.as_nanos() as i128) != Some(written) || entry.attributes != expected.attributes {
+            return Err(mismatch());
+        }
+    }
+    Ok(())
+}
+
 fn guard(folder: &Path, entries: &Snapshot) -> Result<Guards, Refusal> {
     if !entries.get(OsStr::new(LOCK)).is_some_and(|metadata| metadata.regular) {
         return Err(Refusal::locked("An existing, regular engine.lock file is required."));
@@ -203,26 +236,30 @@ fn guard(folder: &Path, entries: &Snapshot) -> Result<Guards, Refusal> {
         if metadata.directory || name == LOCK {
             continue;
         }
-        let handle = open_guarded(&folder.join(name)).map_err(|error| {
+        let path = folder.join(name);
+        let handle = open_guarded(&path).map_err(|error| {
             if is_sharing_violation(&error) {
                 Refusal::locked("A source file is in use. Close Magic 600 Cell 0.4 first.")
             } else {
                 Refusal::unverified("A read-only source guard could not be opened.")
             }
         })?;
+        verify_opened_file(&path, &handle, metadata)?;
         files.insert(name.clone(), handle);
     }
     Ok(files)
 }
 
-fn acquire_lock(folder: &Path) -> Result<File, Refusal> {
-    let lock = open_legacy_lock(&folder.join(LOCK)).map_err(|error| {
+fn acquire_lock(folder: &Path, expected: &EntryMetadata) -> Result<File, Refusal> {
+    let path = folder.join(LOCK);
+    let lock = open_legacy_lock(&path).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             Refusal::locked("The required engine.lock file is missing.")
         } else {
             Refusal::locked("The existing engine.lock file could not be opened read-only.")
         }
     })?;
+    verify_opened_file(&path, &lock, expected)?;
     lock.try_lock().map_err(|error| match error {
         TryLockError::WouldBlock => Refusal::locked("Close Magic 600 Cell 0.4 first."),
         TryLockError::Error(_) => Refusal::locked("The existing engine.lock could not be locked."),
@@ -240,7 +277,7 @@ fn collect(
     let first = snapshot(folder)?;
     hooks.at(Barrier::AfterFirstSnapshot);
     let mut guards = guard(folder, &first)?;
-    let mut lock = acquire_lock(folder)?;
+    let mut lock = acquire_lock(folder, &first[OsStr::new(LOCK)])?;
     hooks.at(Barrier::AfterLock);
 
     let collected: Result<_, Refusal> = (|| {

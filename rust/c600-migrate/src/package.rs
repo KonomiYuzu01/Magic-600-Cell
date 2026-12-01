@@ -475,7 +475,7 @@ fn visit_path(value: &Json, path: &str, visit: &mut impl FnMut(&Json) -> Result<
 
 enum Edge {
     Named(String),
-    Ref { digest: Option<String>, format: String, shaped: bool },
+    Ref { digest: Option<String>, format: String, version: Json, shaped: bool },
 }
 
 fn edge(reference: &Json) -> Result<Edge, Refusal> {
@@ -483,6 +483,7 @@ fn edge(reference: &Json) -> Result<Edge, Refusal> {
     Ok(Edge::Ref {
         digest: record_digest(reference).map(str::to_owned),
         format: text(reference, "format")?.to_owned(),
+        version: field(reference, "version")?.clone(),
         shaped: ref_shape(reference),
     })
 }
@@ -500,7 +501,7 @@ fn check_closure(index: &Members<'_>, conversion: &Json, model_id: &str) -> Resu
     while let Some(next) = pending.pop() {
         let (key, expected) = match next? {
             Edge::Named(key) => (key, None),
-            Edge::Ref { digest: Some(key), format, shaped } => (key, Some((format, shaped))),
+            Edge::Ref { digest: Some(key), format, version, shaped } => (key, Some((format, version, shaped))),
             Edge::Ref { digest: None, .. } => {
                 links_match = false;
                 continue;
@@ -535,9 +536,9 @@ fn check_closure(index: &Members<'_>, conversion: &Json, model_id: &str) -> Resu
                 slot.insert(value)
             }
         };
-        if let Some((format, shaped)) = expected {
+        if let Some((format, version, shaped)) = expected {
             // The pair of the target has been dispatched. Defer shape and equality until all pairs are checked.
-            links_match &= shaped && text(value, "format")? == format;
+            links_match &= shaped && text(value, "format")? == format && field(value, "version")? == &version;
         }
     }
 
@@ -564,7 +565,6 @@ fn check_closure(index: &Members<'_>, conversion: &Json, model_id: &str) -> Resu
         require(field(value, "identity")? == &identity && matches!(field(value, "payload")?, Json::Object(_)), FORMAT)?;
     }
     require(links_match, FORMAT)?;
-    require(records.len() == index.records.len(), FORMAT)?;
     for (&name, key) in &index.named {
         if let Some(format) = workspace_format(name) {
             require(text(&records[key], "format")? == format, FORMAT)?;
@@ -578,7 +578,7 @@ fn target<'a>(records: &'a BTreeMap<String, Json>, reference: &Json) -> Result<(
     records.get_key_value(key).map(|(sha, value)| (sha.as_str(), value)).ok_or_else(|| Refusal::new(FORMAT))
 }
 
-fn check_blobs(index: &Members<'_>, records: &BTreeMap<String, Json>) -> Result<(), Refusal> {
+fn check_blobs(index: &Members<'_>, records: &BTreeMap<String, Json>) -> Result<bool, Refusal> {
     let mut decoded_bytes = index.decoded_bytes;
     let mut used = BTreeSet::new();
     let mut decoded = BTreeMap::new();
@@ -617,7 +617,7 @@ fn check_blobs(index: &Members<'_>, records: &BTreeMap<String, Json>) -> Result<
         }
     }
     charge("bundle_decoded", decoded_bytes)?;
-    require(used.len() == index.blobs.len(), FORMAT)
+    Ok(used.len() == index.blobs.len())
 }
 
 fn validate<'a>(
@@ -636,9 +636,11 @@ fn validate<'a>(
     }
     let conversion_ref = field(&manifest, "conversion")?;
     let records = check_closure(&index, conversion_ref, model_id)?;
-    check_blobs(&index, &records)?;
+    let label_refs = checkpoint_label_refs(&records)?;
+    let blobs_used = check_blobs(&index, &records)?;
 
     let session = named_record(&index, &records, SESSION)?;
+    let main_path = named_record(&index, &records, PATHS)?;
     require(
         text(session, "format")? == "c600-session-record"
             && exact_fields(
@@ -647,8 +649,10 @@ fn validate<'a>(
             ),
         FORMAT,
     )?;
-    let main_path = path_payload(named_record(&index, &records, PATHS)?)?;
-    let (checkpoints, replayed_letters) = check_checkpoints(&manifest, session, main_path, &index, &records, replay)?;
+    let states = checkpoint_labels(session, &index, &label_refs)?;
+    require(records.len() == index.records.len() && blobs_used, FORMAT)?;
+    let main_path = path_payload(main_path)?;
+    let (checkpoints, replayed_letters) = check_checkpoints(&manifest, states, main_path, &index, &records, replay)?;
     let session_preferences_sha256 = preferences(&records, field(session, "preferences")?)?.to_owned();
     let (_, conversion) = target(&records, conversion_ref)?;
     require(text(conversion, "format")? == "c600-migration", FORMAT)?;
@@ -685,28 +689,42 @@ fn preferences<'a>(records: &'a BTreeMap<String, Json>, reference: &Json) -> Res
     Ok(sha)
 }
 
+fn checkpoint_label_refs(records: &BTreeMap<String, Json>) -> Result<BTreeMap<&str, (&Json, &Json)>, Refusal> {
+    let mut label_refs = BTreeMap::new();
+    for (sha, record) in records {
+        if text(record, "format")? == "c600-checkpoint" {
+            let payload = field(record, "payload")?;
+            let reference = field(field(payload, "state")?, "data")?;
+            require(exact_fields(reference, &BLOB_FIELDS), FORMAT)?;
+            label_refs.insert(sha.as_str(), (payload, reference));
+        }
+    }
+    Ok(label_refs)
+}
+
 fn checkpoint_labels<'a, 'b>(
     session: &Json,
     index: &Members<'a>,
-    records: &'b BTreeMap<String, Json>,
+    label_refs: &BTreeMap<&str, (&'b Json, &Json)>,
 ) -> Result<Vec<(&'b Json, &'a [u8])>, Refusal> {
     let refs = std::iter::once(field(session, "head")?).chain(list(field(session, "checkpoints")?)?);
-    let mut states = Vec::new();
     let mut offered = BTreeSet::new();
-    for (index_in_session, reference) in refs.enumerate() {
-        let (sha, record) = target(records, reference)?;
-        require(text(record, "format")? == "c600-checkpoint" && offered.insert(sha), FORMAT)?;
+    let refs = refs
+        .map(|reference| {
+            let sha = record_digest(reference).ok_or_else(|| Refusal::new(FORMAT))?;
+            require(offered.insert(sha), FORMAT)?;
+            label_refs.get(sha).copied().ok_or_else(|| Refusal::new(FORMAT))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    require(refs.len() == label_refs.len(), FORMAT)?;
+    let mut states = Vec::new();
+    for (index_in_session, (payload, reference)) in refs.into_iter().enumerate() {
         let tag = if index_in_session == 0 { "head".to_owned() } else { (index_in_session - 1).to_string() };
         let raw = *index.labels.get(label_member(&tag).as_str()).ok_or_else(|| Refusal::new(FORMAT))?;
-        let payload = field(record, "payload")?;
-        let reference = field(field(payload, "state")?, "data")?;
-        require(exact_fields(reference, &BLOB_FIELDS), FORMAT)?;
         require(reference == &blob(raw), DIGEST)?;
         states.push((payload, raw));
     }
-    let checkpoint_count =
-        records.values().filter(|value| value.get("format").and_then(Json::as_text) == Some("c600-checkpoint")).count();
-    require(states.len() == index.labels.len() && states.len() == checkpoint_count, FORMAT)?;
+    require(states.len() == index.labels.len(), FORMAT)?;
     Ok(states)
 }
 
@@ -729,13 +747,12 @@ fn event_index(events: &Json) -> Result<BTreeMap<&str, &Json>, Refusal> {
 
 fn check_checkpoints<'a>(
     manifest: &Json,
-    session: &Json,
+    states: Vec<(&Json, &'a [u8])>,
     main_path: &Json,
     index: &Members<'a>,
     records: &BTreeMap<String, Json>,
     replay: Option<&dyn Replay>,
 ) -> Result<(Vec<Checkpoint<'a>>, u128), Refusal> {
-    let states = checkpoint_labels(session, index, records)?;
     let root = field(main_path, "root")?;
     let events = field(main_path, "events")?;
     require(root == &Json::Null, FORMAT)?;
