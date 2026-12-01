@@ -1,18 +1,16 @@
 //! In-memory port of the frozen Python path_b_package fixture builder.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
 use std::path::Path;
 use std::sync::OnceLock;
 
 use c600_digest::sha256_hex;
-use c600_kernel::{json, Derivation, Kernel, ProtectedSet};
-use c600_migrate::package::{self, Options, PackageContent, Producer, Replay, ReplayedPath, CHECKPOINT_REPLAY};
+use c600_migrate::package::{self, Options, PackageContent, Producer, Replay, ReplayedPath};
+use c600_migrate::replay::KernelReplay;
 use c600_migrate::zip;
 use c600_session::persist::codec::{
     blob, canonical, digest_ref, nat_text, pack_gzip, parse, sha_of, Json, GZIP_PROFILE,
 };
-use c600_session::persist::codes::CANON;
 use c600_session::persist::{record, Refusal};
 
 const VECTORS: &[u8] = include_bytes!("../../../../docs/architecture/1.0/language/format-packet/vectors.json");
@@ -52,48 +50,27 @@ pub fn provenance() -> &'static Json {
     get(get(get(VALUES.get_or_init(|| parse(EXAMPLES).unwrap()), "records"), "manual_capability"), "provenance")
 }
 
-pub struct ModelReplay {
-    kernel: Kernel,
-    model_id: String,
-}
+pub struct ModelReplay(KernelReplay);
 
 pub fn model() -> &'static ModelReplay {
     static MODEL: OnceLock<ModelReplay> = OnceLock::new();
     MODEL.get_or_init(|| {
         let assets = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets");
-        let kernel = Kernel::load(&assets).unwrap();
-        let model_id = kernel.identity().model_id;
-        ModelReplay { kernel, model_id }
+        ModelReplay(KernelReplay::load(&assets).unwrap())
     })
 }
 
 impl Replay for ModelReplay {
     fn model_id(&self) -> &str {
-        &self.model_id
+        self.0.model_id()
     }
 
     fn expand_recipe(&self, steps: &Json) -> Result<Vec<i32>, Refusal> {
-        let steps = json::parse(&canonical(steps)).map_err(|_| Refusal::new(CANON))?;
-        let recipe = self.kernel.recipe(&steps).map_err(|_| Refusal::new(CANON))?;
-        let chunks = self.kernel.chunks(&recipe, NonZeroUsize::new(65_536).unwrap()).unwrap();
-        Ok(chunks.flat_map(|chunk| chunk.letters).collect())
+        self.0.expand_recipe(steps)
     }
 
     fn replay(&self, recipe_events: &[&[i32]]) -> Result<ReplayedPath, Refusal> {
-        let mut state = self.kernel.solved();
-        let mut boundary_sha256 = vec![state.digest().to_owned()];
-        let protected = ProtectedSet::none();
-        for &word in recipe_events {
-            let mut replay = self.kernel.replay(&state, &protected).map_err(|_| Refusal::new(CHECKPOINT_REPLAY))?;
-            let word: Vec<_> = word.iter().map(|&m| i64::from(m)).collect();
-            replay.push(&word).map_err(|_| Refusal::new(CHECKPOINT_REPLAY))?;
-            let Derivation::Derived(derived) = replay.finish() else {
-                return Err(Refusal::new(CHECKPOINT_REPLAY));
-            };
-            state = derived.state;
-            boundary_sha256.push(state.digest().to_owned());
-        }
-        Ok(ReplayedPath { labels: state.labels().to_vec(), boundary_sha256 })
+        self.0.replay(recipe_events)
     }
 }
 
