@@ -228,6 +228,10 @@ pub enum Row {
     /// The derived-state row of the setup-search exception (BND.1; LP2 draft): the setups that keep the buffers fixed,
     /// for a target the solver names, read as the engine row `query` for the target. As [`Row::RepairList`].
     SetupSearch(String),
+    /// KN3.8's resolution of a rotation request, `resolve` (T3 draft): a row of its own kind, apart from the read rows
+    /// and from `derive`, so a class lists it by itself and no read row or exception covers it (BND.57). Chapter 07's
+    /// grant table has no row for it yet.
+    Resolve,
 }
 
 /// Whether the rows a built-in tool's class lists cover a row an entry may use (BND.57): the row itself, or for a read
@@ -1336,8 +1340,10 @@ fn carries_word(ty: &Ty) -> bool {
         Ty::Record(fields) => fields.iter().any(|(_, f)| carries_word(&f.ty)),
         Ty::Fn(f) => carries_word(&f.result.ty) || f.params.iter().any(|p| carries_word(&p.ty)),
         Ty::List(_) | Ty::Set(_) | Ty::Map(..) | Ty::Partial(_) => ty.parts().into_iter().any(|e| carries_word(&e.ty)),
-        // The identity tower's types hold no letters: a derivation holds a state, not its word (T1 drafts).
-        Ty::Piece(_)
+        // The identity tower's types hold no letters: a derivation holds a state, not its word (T1 drafts). A rotation
+        // request holds a request line, not a letter: only `resolve` gives one (T3 draft).
+        Ty::RotationRequest
+        | Ty::Piece(_)
         | Ty::Sticker(_)
         | Ty::Slot(_)
         | Ty::Pose
@@ -1424,6 +1430,7 @@ pub fn type_name(ty: &Ty) -> String {
         Ty::Cost(..) => "Cost".into(),
         Ty::Derivation(_) => "Derivation".into(),
         Ty::Named { name, .. } => name.clone(),
+        Ty::RotationRequest => "RotationRequest".into(),
     }
 }
 
@@ -1740,7 +1747,8 @@ fn key_type(q: &QTy) -> bool {
             | Ty::Generator
             | Ty::Bytes
             | Ty::WordStream
-            | Ty::EndTest(_) => false,
+            | Ty::EndTest(_)
+            | Ty::RotationRequest => false,
             Ty::PoseTableIndex
             | Ty::LevelValue(..)
             | Ty::State(_)
@@ -1787,15 +1795,15 @@ const HOST_VALUES: &str = "portable data without Pose, PoseTableIndex, State, Le
 
 /// What a goal or an evidence sink takes, in a mismatch's `expected`.
 const PORTABLE: &str =
-    "a type without Fn, Receipt, WordEqualityKey, TraceEqualityKey, CompressedWord, Generator, F2, F5 \
-     or a type variable";
+    "a type without Fn, Receipt, WordEqualityKey, TraceEqualityKey, CompressedWord, Generator, F2, F5, \
+     RotationRequest or a type variable";
 
 /// Whether a goal or an evidence sink takes a value of this type (owner decision of 16 November 2026 under PHS.52):
 /// portable data with a canonical encoding, so no callable, receipt, word equality key (LG2.13), trace equality key
-/// (LB1.10), compressed word (DET.59), generator (DET.61) or F2 or F5 element (FP.6 has no form for one; a program
-/// passes its `residue`) at any depth, and no type variable, which may stand for one of them (the checker does not
-/// unify type variables, M1). An unknown type fits. Whether an approximate value may enter is the exactness rules'
-/// question (LG2.22).
+/// (LB1.10), compressed word (DET.59), generator (DET.61), F2 or F5 element (FP.6 has no form for one; a program
+/// passes its `residue`) or rotation request (T3 draft: the host records its resolution) at any depth, and no type
+/// variable, which may stand for one of them (the checker does not unify type variables, M1). An unknown type fits.
+/// Whether an approximate value may enter is the exactness rules' question (LG2.22).
 fn portable(ty: &Ty) -> bool {
     match ty {
         _ if is_unknown(ty) => true,
@@ -1806,6 +1814,9 @@ fn portable(ty: &Ty) -> bool {
         Ty::Generator | Ty::Field(_) | Ty::Bytes => false,
         // A word stream stays in its run, as a generator does (DET.63; LP2 draft): a program passes its digest.
         Ty::WordStream => false,
+        // A rotation request is opaque, as a receipt is (T3 draft): the host records its resolution; it is no goal or
+        // evidence the program supplies.
+        Ty::RotationRequest => false,
         _ if is_host_value(ty) => false,
         Ty::Record(fields) => fields.iter().all(|(_, f)| portable(&f.ty)),
         other => other.parts().into_iter().all(|e| portable(&e.ty)),
@@ -2089,6 +2100,7 @@ fn lit_type(lit: &Lit) -> Ty {
         Lit::Colour(_) => Ty::Colour,
         Lit::MenuWord(_) => Ty::MenuWord,
         Lit::Bytes(_) => Ty::Bytes,
+        Lit::Rotation { .. } => Ty::RotationRequest,
     }
 }
 
@@ -4225,10 +4237,12 @@ impl<'p> Checker<'p> {
         self.bare(&ty.ty, false, "a kernel row")?;
         let (vals, mut s) = self.operands(args, env)?;
         // Every row of the identity tower is a snapshot read of its own row, so capability separation and the built-in
-        // column count it (BND.39, BND.57; T1 draft).
+        // column count it (BND.39, BND.57; T1 draft). `resolve` is a kernel call of the same effect family (LG3.1) that
+        // reads the state's pinned menu, so capability separation counts it as a state read too; its row is a kind of
+        // its own, [`Row::Resolve`], which no read row covers, so a class grants it alone (T3 draft).
         let mut own = needs(&[Effect::ReadSnapshot], &[]);
         own.state_reads.insert(StateRead::Snapshot);
-        own.rows.insert(Row::Read(op.row()));
+        own.rows.insert(if op == KernelOp::Resolve { Row::Resolve } else { Row::Read(op.row()) });
         self.operation(&mut s, own, &format!("the kernel row `{}`", op.row()));
         let v = match self.kernel(op, &vals)? {
             // A declared unknown type, the one lowering gives since it does not type the arguments, takes the type
@@ -4447,7 +4461,7 @@ impl<'p> Checker<'p> {
     fn kernel(&mut self, op: KernelOp, vals: &[Val]) -> Result<Option<Ty>, IrError> {
         let arity = match op {
             KernelOp::Snapshot(_) => 0,
-            KernelOp::Project(_) | KernelOp::Digest | KernelOp::Reachability => 1,
+            KernelOp::Project(_) | KernelOp::Digest | KernelOp::Reachability | KernelOp::Resolve => 1,
             KernelOp::Compare(_) | KernelOp::Derive | KernelOp::Import => 2,
             KernelOp::Check(g) => 1 + usize::from(g.takes_bound()),
         };
@@ -4601,6 +4615,18 @@ impl<'p> Checker<'p> {
                     Some(p) => Some(Ty::Verdict(p, goal.level(), Some(goal))),
                     None => None,
                 }
+            }
+            // KN3.8's resolution of a rotation request (T3 draft): it takes a request only, which only the host or an
+            // exact literal makes, so nothing approximate, no text, bytes, number or record resolves (LG2.4). The
+            // letter is one of the run's pinned menu alphabet.
+            KernelOp::Resolve => {
+                let r = &vals[0];
+                if fits(&Ty::RotationRequest, &r.ty) {
+                    self.at(0, |c| c.exact_use(Site::Boundary, r, &what(0)));
+                } else {
+                    self.at(0, |c| c.misfit_slot(&Ty::RotationRequest, r, &what(0)));
+                }
+                Some(Ty::MenuWord)
             }
         })
     }
@@ -4834,8 +4860,8 @@ impl<'p> Checker<'p> {
                 if let Some(i) = vals.iter().position(|v| holds_unequal(&v.ty)) {
                     let note =
                         "an operand of an exact equality, which a state, a level value, a pose table, evidence, a \
-                                certificate, a claim, a derivation, a partial result or a declared sum type does not \
-                                have (compare states at a level with `compare`)";
+                                certificate, a claim, a derivation, a partial result, a declared sum type or a \
+                                rotation request does not have (compare states at a level with `compare`)";
                     self.at(i, |c| c.misfit("a type with an exact equality", &vals[i], note));
                     return Ok(Val::exact(Ty::Bool));
                 }
@@ -5235,8 +5261,8 @@ impl<'p> Checker<'p> {
 }
 
 /// Whether a type is or holds a value with no exact equality of the identity tower (T1 draft): a state, a level value,
-/// a pose table, evidence, a certificate, a claim, a derivation, a partial result or a declared sum type. A verdict
-/// has none either, which [`holds_verdict`] reports with its own code.
+/// a pose table, evidence, a certificate, a claim, a derivation, a partial result or a declared sum type, and an opaque
+/// rotation request (T3 draft). A verdict has none either, which [`holds_verdict`] reports with its own code.
 fn holds_unequal(ty: &Ty) -> bool {
     match ty {
         Ty::State(_)
@@ -5247,7 +5273,8 @@ fn holds_unequal(ty: &Ty) -> bool {
         | Ty::Derivation(_)
         | Ty::Reachability(_)
         | Ty::Partial(_)
-        | Ty::Named { .. } => true,
+        | Ty::Named { .. }
+        | Ty::RotationRequest => true,
         Ty::Record(fields) => fields.iter().any(|(_, f)| holds_unequal(&f.ty)),
         other => other.parts().into_iter().any(|e| holds_unequal(&e.ty)),
     }

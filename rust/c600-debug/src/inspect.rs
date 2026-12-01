@@ -220,6 +220,7 @@ pub fn type_name(value: &Value) -> String {
             SumTy::Derivation(p) => format!("Derivation<{}>", p.name()),
             SumTy::Named { module, name } => format!("{module}.{name}"),
         },
+        Value::RotationRequest(_) => "RotationRequest".into(),
     }
 }
 

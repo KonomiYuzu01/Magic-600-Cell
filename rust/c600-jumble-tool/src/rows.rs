@@ -234,6 +234,8 @@ pub struct Rows<'a> {
     drafts: Vec<Vec<(u32, i64)>>,
     /// The identity tower's kernel rows (T2 draft; [`tower`]): their value store, root key, protection and raw tables.
     tower: tower::Tower<'a>,
+    /// The record of each rotation request the run resolved (T3 draft; [`Rows::resolutions`]).
+    resolutions: Vec<Value>,
 }
 
 impl<'a> Rows<'a> {
@@ -260,7 +262,7 @@ impl<'a> Rows<'a> {
     }
 
     fn new(ctx: &'a Context, at: At<'a>) -> Rows<'a> {
-        Rows { ctx, at, asked: Vec::new(), drafts: Vec::new(), tower: tower::Tower::default() }
+        Rows { ctx, at, asked: Vec::new(), drafts: Vec::new(), tower: tower::Tower::default(), resolutions: Vec::new() }
     }
 
     /// The names of the rows the run read, in order, one for each read the bridge answered or refused after its charge.
@@ -271,6 +273,14 @@ impl<'a> Rows<'a> {
     /// Each drafted set the run asked `correction_set_check` to check, as drafted, in order.
     pub fn drafts(&self) -> &[Vec<(u32, i64)>] {
         &self.drafts
+    }
+
+    /// The record of each rotation request the run resolved with `resolve`, in order (T3 draft): KN3.8's
+    /// `Resolution::to_json`, the binding, the request digest, the choice with a drag's ties and distance, the cap and
+    /// the exact matrix, which `c600_jumble::rotation::replay` reads back without the chooser (KN3.9). A refused
+    /// request leaves none. The host keeps them: the IR has no journal of its own for a resolution (draft).
+    pub fn resolutions(&self) -> &[Value] {
+        &self.resolutions
     }
 
     fn state(&self) -> Result<&'a State, &'static str> {

@@ -354,7 +354,8 @@ fn the_built_in_column_is_a_strict_trailing_field() {
             tail(&|e: &mut Enc| {
                 e.u8(1);
                 e.count(1);
-                e.u8(9);
+                // Row 9 is T3's `resolve`.
+                e.u8(10);
             }),
             "an unknown class row",
         ),

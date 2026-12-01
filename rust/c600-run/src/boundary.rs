@@ -313,7 +313,11 @@ impl Host for Boundary<'_> {
                 self.reads_state = true;
                 return self.engine.perform(request);
             }
-            // A kernel row of the identity tower reads state, as the checker counts it (T1 draft).
+            // A kernel row of the identity tower reads state, as the checker counts it (T1 draft). `resolve` (T3
+            // draft) arrives as `Request::Kernel` with `KernelOp::Resolve`, a request kind of its own: it reads the
+            // state's pinned menu, so it counts as a state read here, while the engine, the profile's host, grants or
+            // refuses it by its operation alone, apart from the reads and from `derive` (BND.57). The checker's
+            // `Row::Resolve` lets a class deny it before the run.
             Request::Kernel { .. } => {
                 self.reads_state = true;
                 return self.engine.perform(request);

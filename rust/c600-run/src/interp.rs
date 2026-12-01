@@ -52,6 +52,8 @@
 //! | `imply` (T1 draft) | one step `imply`, no kernel units, that reserves the certificate; an edge outside LG2.11's chain or a goal the certificate's puzzle does not have stops with `LG4:input.ir_rejected`, and a negative low-height bound, or a low-height certificate taken to another bound, with `LG4:input.pointwise_failed`, both before the step |
 //! | `to_cost`, `cost_value`, and `exact_add`, `exact_less`, `exact_eq` of costs (T1 drafts) | one step each: `to_cost` and `cost_value` reserve the count and cost no kernel units; a sum, an order or an equality of two costs of one puzzle and unit is priced by the integer rows, as of their counts. Costs of two puzzles or units, and a negative count, stop with `LG4:input.ir_rejected` |
 //! | kernel row of the identity tower (T1 draft) | `kernel` with the host row's tariff and result bound, as a snapshot read is: [`Request::Kernel`] carries the row's operation, its argument values and its declared type, so a host can grant `derive` apart from the reads (BND.57); `derive`'s word is its literal letters. An argument of the wrong kind stops with `LG4:input.ir_rejected` and a negative bound with `LG4:input.pointwise_failed` before the step; a level the state's puzzle does not hold (`KN1:input.level_not_held`), and states, a claim or a word of two puzzles (`KN1:input.identity_mismatch`), stop after the step, as a refused tariff does. An answer over its bound stops with `KN7:resource_limit.host_exhausted`, and one that does not have the declared type ([`crate::tower::fits`]) with `LG4:input.ir_rejected`, after the row |
+//! | rotation request literal (T3 draft) | `value`, as a literal, with the request's size ([`crate::rotation`]); it binds the run's pinned menu's set and order digests (KN3.8), and a run that pins none stops with `KN2:input.menu_binding_mismatch` before the step (KN3.7). The line is not decoded here |
+//! | `resolve` (T3 draft) | `kernel` with the host row's tariff and result bound, as a kernel row of the identity tower is: [`Request::Kernel`] with [`KernelOp::Resolve`], a request kind of its own, so a host grants it apart from the reads and from `derive` (BND.57). The host resolves the binding under its state's pinned menu (KN3.8) and records the exact result for replay (KN3.9); every refusal is the kernel's code, after the step, with nothing chosen. The answer is one letter `[cap, index]` of the run's pinned alphabet: a `MenuWord`, checked as every host answer is |
 //!
 //! A sum value, a certificate and a handle other than a pose's have no exact equality and are no key (T1 drafts): an
 //! equality of values that hold one, and a set element, map key or probe that holds one, stop the run with
@@ -159,6 +161,8 @@ pub mod code {
     pub const LEVEL_NOT_HELD: &str = "KN1:input.level_not_held";
     /// A kernel row given states, a claim or a word of two puzzles (KN1.4, ONE.22, ONE.25; T1 draft).
     pub const IDENTITY_MISMATCH: &str = "KN1:input.identity_mismatch";
+    /// A rotation request literal in a run that pins no menu (KN3.7, KN3.8; T3 draft).
+    pub use crate::rotation::MENU_BINDING_MISMATCH;
 }
 
 /// A refusal before any operation is metered.
@@ -221,8 +225,9 @@ pub enum Request<'a> {
     },
     /// A host row of the identity tower (T1 draft; [`KernelOp`]): its operation, its argument values in order and its
     /// declared result type. Each operation is a request kind of its own, so a host can grant `derive` apart from the
-    /// reads (BND.57). The arguments are the run's values as they are: a state, a level value, a pose table or evidence
-    /// crosses as its host's handle, and `derive`'s word as its literal letters (a `Word` or a `MenuWord`, never a key).
+    /// reads (BND.57), and `resolve` apart from both (T3 draft). The arguments are the run's values as they are: a
+    /// state, a level value, a pose table or evidence crosses as its host's handle, `derive`'s word as its literal
+    /// letters (a `Word` or a `MenuWord`, never a key), and `resolve`'s request as its binding.
     Kernel {
         op: KernelOp,
         args: &'a [Value],
@@ -606,7 +611,7 @@ fn rejected(detail: impl Into<String>) -> Refusal {
 fn kernel_arity(op: KernelOp) -> usize {
     match op {
         KernelOp::Snapshot(_) => 0,
-        KernelOp::Project(_) | KernelOp::Digest | KernelOp::Reachability => 1,
+        KernelOp::Project(_) | KernelOp::Digest | KernelOp::Reachability | KernelOp::Resolve => 1,
         KernelOp::Compare(_) | KernelOp::Derive | KernelOp::Import => 2,
         KernelOp::Check(goal) => 1 + usize::from(goal.takes_bound()),
     }
@@ -1625,13 +1630,21 @@ impl<'a> Machine<'a> {
         match &node.kind {
             Kind::Lit(v) => {
                 // A menu-word literal takes the run's pinned alphabet; a letter outside it, or no alphabet, stops the
-                // run before the step (LB1.8).
+                // run before the step (LB1.8). A rotation request literal binds the menu the run pins (KN3.8; T3
+                // draft); a run that pins none is free mode, which pins no menu, and stops before the step (KN3.7).
                 let v = match v {
                     Value::MenuWord(w) => match self.menu {
                         Some(menu) if w.letters().iter().all(|&l| menu.holds(l)) => {
                             Value::MenuWord(Arc::new(w.named(menu.shared_identity().clone())))
                         }
                         _ => return Err(self.fail(Some(n), "value", code::INCOMPATIBLE_ALPHABET)),
+                    },
+                    Value::RotationRequest(r) => match self.menu {
+                        Some(menu) => {
+                            let identity = menu.shared_identity();
+                            Value::RotationRequest(Arc::new(r.pinned(&identity.menu_id, &identity.menu_order)))
+                        }
+                        None => return Err(self.fail(Some(n), "value", code::MENU_BINDING_MISMATCH)),
                     },
                     v => v.clone(),
                 };
@@ -3324,8 +3337,9 @@ enum KernelRefusal {
 /// The run-time checks of a kernel row's arguments (T1 draft): each argument's kind, a level the state's puzzle holds
 /// (KN1.7, ONE.25), one puzzle for both states of a comparison and for a derivation's state and word (ONE.22: Jumble
 /// off, a `Word`, for 600-cell-Full, on, a `MenuWord`, for the jumbling puzzle), a jumbling claim for an import, a goal
-/// defined on the state's puzzle, and a natural bound. `derive`'s word is literal letters, never a key. It gives the
-/// type the row returns for these arguments, the checker's (`c600-check`'s `kernel`).
+/// defined on the state's puzzle, a natural bound, and a rotation request for `resolve` (T3 draft). `derive`'s word is
+/// literal letters, never a key. It gives the type the row returns for these arguments, the checker's (`c600-check`'s
+/// `kernel`): `resolve` gives a `MenuWord`.
 fn kernel_args(op: KernelOp, args: &[Value]) -> Result<Ty, KernelRefusal> {
     use KernelRefusal::*;
     let state = |v: &Value| match v {
@@ -3367,6 +3381,8 @@ fn kernel_args(op: KernelOp, args: &[Value]) -> Result<Ty, KernelRefusal> {
             _ => Err(Mistyped),
         },
         (KernelOp::Reachability, [s]) => state(s).map(Ty::Reachability),
+        // KN3.8's resolution gives one letter of the run's pinned menu alphabet (T3 draft).
+        (KernelOp::Resolve, [Value::RotationRequest(_)]) => Ok(Ty::MenuWord),
         (KernelOp::Check(goal), [s, rest @ ..]) => {
             let p = state(s)?;
             match (goal.takes_bound(), rest) {

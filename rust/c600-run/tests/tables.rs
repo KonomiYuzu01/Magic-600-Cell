@@ -215,6 +215,7 @@ fn holds(ty: &Ty) -> &'static str {
         Ty::Pose | Ty::LevelValue(..) | Ty::State(_) | Ty::PoseTable | Ty::Evidence => TOWER_HANDLE,
         Ty::Reachability(_) | Ty::Verdict(..) | Ty::Partial(_) | Ty::Derivation(_) | Ty::Named { .. } => TOWER_SUM,
         Ty::Holds(..) => TOWER_HOLDS,
+        Ty::RotationRequest => ROTATION_REQUEST,
     }
 }
 
@@ -225,6 +226,9 @@ const TOWER_HANDLE: &str = "a handle the kernel host made, which crosses only ba
                             never published, stored, keyed or compared by its id";
 const TOWER_SUM: &str = "a constructor's name with its payload values";
 const TOWER_HOLDS: &str = "a goal's certificate on a digest, which no operation adopts";
+/// What a rotation request holds (T3 draft).
+const ROTATION_REQUEST: &str = "a rotation request's binding, its line, cap, operation and the set and order digests \
+                                that name its menu, not a state; only `resolve` reads it, and no operation adopts it";
 
 /// Every run-time value, as [`holds`] lists types.
 fn value_holds(v: &Value) -> &'static str {
@@ -251,6 +255,7 @@ fn value_holds(v: &Value) -> &'static str {
         Value::Handle(_) => TOWER_HANDLE,
         Value::Sum(_) => TOWER_SUM,
         Value::Holds(_) => TOWER_HOLDS,
+        Value::RotationRequest(_) => ROTATION_REQUEST,
     }
 }
 
@@ -568,8 +573,12 @@ fn ct_one_01_no_operation_takes_a_state_or_a_digest_to_adopt() {
     assert_eq!(row(&propose(Expr::Lit(Lit::Word(vec![1])), target("t"))).2, ["word", "target"]);
     let kernel = c600_ir::build::kernel(KernelOp::Snapshot(Puzzle::Full), vec![], exact(Ty::State(Puzzle::Full)));
     assert_eq!(row(&kernel).1, Kind::StateRead);
-    let tower =
-        [Ty::State(Puzzle::Full), Ty::Digest(Puzzle::Full, Level::Labels), Ty::Holds(Puzzle::Full, Goal::ExactPose)];
+    let tower = [
+        Ty::State(Puzzle::Full),
+        Ty::Digest(Puzzle::Full, Level::Labels),
+        Ty::Holds(Puzzle::Full, Goal::ExactPose),
+        Ty::RotationRequest,
+    ];
     assert!(tower.iter().all(|t| ["adopts", "crosses only back"].iter().any(|w| holds(t).contains(w))));
 
     for (author, profile) in CLASSES {

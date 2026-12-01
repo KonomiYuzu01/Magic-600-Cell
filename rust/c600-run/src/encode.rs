@@ -22,6 +22,8 @@
 //!   `{"cost":{"count":{"int":"N"},"puzzle":"<P>","unit":"<U>"}}` and a partial result `{"<constructor>":[payload, …]}`.
 //!   A pose-table index, every other sum value, a certificate and a handle have no form: they are never published or
 //!   stored.
+//! - A rotation request (T3 draft; [`crate::rotation`]) is `{"rotation_request":<binding>}`, KN3.7's canonical FP.5
+//!   binding object; a literal that no run has bound to its pinned menu has no form.
 //!
 //! The encoder walks with an explicit stack, so a deep value cannot overflow the host stack.
 
@@ -32,8 +34,8 @@ use crate::value::{entry_key, value_order, Text, Value};
 
 /// Why a value has no canonical form: a closure, a function, a receipt, a word equality key, a compressed word, an F2
 /// or F5 element, an approximation that is not exactly a binary64 number, a word with a letter of magnitude above
-/// 1200, a menu word that names no alphabet, a record with a repeated key, a set or map out of canonical key order, or
-/// a host value of the identity tower (T1 drafts).
+/// 1200, a menu word that names no alphabet, a record with a repeated key, a set or map out of canonical key order, a
+/// host value of the identity tower (T1 drafts), or a rotation request that names no menu (T3 draft).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Noncanonical;
 
@@ -229,6 +231,12 @@ pub fn encode(value: &Value, out: &mut Vec<u8>) -> Result<(), Noncanonical> {
                 out.extend_from_slice(b",\"unit\":");
                 string(unit.name(), out);
                 out.extend_from_slice(b"}}");
+            }
+            // A rotation request is KN3.7's binding object; one that names no menu has no form (T3 draft).
+            Value::RotationRequest(r) => {
+                if !r.encode(out) {
+                    return Err(Noncanonical);
+                }
             }
             Value::Sum(s) if s.portable() => {
                 out.push(b'{');

@@ -6,13 +6,15 @@
 //! order, a digest that is not lowercase hex bytes, a certificate whose bound or puzzle does not fit its goal and a key
 //! on a handle that is no pose. A handle crosses with its id so that the run hands it back to the host that made it;
 //! the run never publishes, stores, keys or compares it by that id (`c600-run/tests/tower.rs`). Source and synthetic
-//! evidence only.
+//! evidence only. A rotation request (T3 draft) appends value tag 35, type tag 49, kernel row 8 and class row 9.
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use c600_ir::{CostUnit, Goal, KernelOp, Level, Puzzle, QTy, Ty};
+use c600_check::Row;
+use c600_ir::{CostUnit, Goal, KernelOp, Level, Puzzle, QTy, RotationOp, Ty};
 use c600_run::interp::Request;
+use c600_run::rotation::RotationRequest;
 use c600_run::tower::{Digest, Handle, HandleTy, Holds, IdKind, SumTy};
 use c600_run::value::Value;
 use c600_runtime::codec;
@@ -395,10 +397,10 @@ fn kernel_requests_round_trip_and_an_unknown_row_is_refused() {
         }
         assert!(seen.insert(e.bytes), "{op:?} shares an encoding");
     }
-    // The row byte after the request tag: 8 is no row.
+    // The row byte after the request tag: 9 is no row (8 is T3's `resolve`).
     let mut unknown = Enc::new();
     unknown.u8(7);
-    unknown.u8(8);
+    unknown.u8(9);
     unknown.count(0);
     codec::encode_qty(&qty, &mut unknown).unwrap();
     assert!(codec::decode_request(&mut Dec::new(&unknown.bytes)).is_err());
@@ -406,4 +408,59 @@ fn kernel_requests_round_trip_and_an_unknown_row_is_refused() {
     let bad = [Value::Cost(Puzzle::Full, CostUnit::Generator, Arc::new(BigInt::from(-1)))];
     let r = Request::Kernel { op: KernelOp::Digest, args: &bad, ty: &qty };
     assert!(codec::encode_request(&r, &mut Enc::new()).is_err());
+}
+
+/// CT-LG2-16 (part: a rotation request (T3 draft) crosses between a run and its host in an appended form, renumbering
+/// none: value tag 35, its operation's byte, cap, line and menu digests; type tag 49; `resolve` as kernel row 8; and
+/// its class row as row 9. Every form round-trips with one encoding; a cut form, an unknown operation and a literal
+/// that no run bound are refused).
+#[test]
+fn rotation_requests_cross_with_one_encoding() {
+    let (set, order) = ("a".repeat(64), "b".repeat(64));
+    let request = |op: RotationOp| {
+        Value::RotationRequest(Arc::new(RotationRequest::new(op, 599, "LX9B1|H|1:0|0:0|0:0\n", &set, &order)))
+    };
+    let mut seen = BTreeSet::new();
+    for op in RotationOp::ALL {
+        let bytes = round_trip(&request(op));
+        assert_eq!(bytes[0], 35, "{op:?}");
+        for cut in 0..bytes.len() {
+            assert!(codec::value_from_bytes(&bytes[..cut]).is_err(), "{op:?} cut at {cut}");
+        }
+        assert!(seen.insert(bytes), "{op:?} shares an encoding");
+    }
+    let unbound = RotationRequest::literal(RotationOp::MenuDirect, 0, "LX9B1|H|1:0|0:0|0:0\n");
+    assert!(codec::value_bytes(&Value::RotationRequest(Arc::new(unbound))).is_err());
+    let unknown_operation = decoded(|e| {
+        e.u8(35);
+        e.u8(2);
+        e.u32(0);
+        for text in ["LX9B1|H|1:0|0:0|0:0\n", &set, &order] {
+            e.text(text);
+        }
+    });
+    assert!(unknown_operation.is_err());
+
+    let mut e = Enc::new();
+    codec::encode_ty(&Ty::RotationRequest, &mut e).unwrap();
+    assert_eq!(e.bytes, [49]);
+    assert_eq!(codec::decode_ty(&mut Dec::new(&e.bytes)).unwrap(), Ty::RotationRequest);
+
+    let qty = QTy { ty: Ty::MenuWord, display: false };
+    let args = [request(RotationOp::MenuDrag)];
+    let r = Request::Kernel { op: KernelOp::Resolve, args: &args, ty: &qty };
+    let mut e = Enc::new();
+    codec::encode_request(&r, &mut e).unwrap();
+    assert_eq!(e.bytes[..2], [7, 8]);
+    let mut d = Dec::new(&e.bytes);
+    let owned = codec::decode_request(&mut d).unwrap();
+    d.end().unwrap();
+    let mut again = Enc::new();
+    codec::encode_request(&owned.as_request(), &mut again).unwrap();
+    assert_eq!(again.bytes, e.bytes);
+
+    let mut e = Enc::new();
+    codec::encode_row(&Row::Resolve, &mut e);
+    assert_eq!(e.bytes, [9]);
+    assert_eq!(codec::decode_row(&mut Dec::new(&e.bytes)).unwrap(), Row::Resolve);
 }

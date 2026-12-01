@@ -20,7 +20,7 @@ use c600_ir::Expr as Ir;
 use c600_ir::{
     Accounting, Callee, Capability, ChildCaps, CostUnit, Effect, EffectBound, EndTest, ExactRole, Field, FnKind, FnTy,
     Function, Goal, KernelOp, Level, Lit, Module, ModuleKind, Order, Param, Prim, Program, Puzzle, QTy, ReceiptField,
-    StageDecl, StageKind, StageOp, Ty,
+    RotationOp, StageDecl, StageKind, StageOp, Ty,
 };
 
 use crate::ast::*;
@@ -30,7 +30,7 @@ use crate::Span;
 const KEYWORDS: [&str; 10] = ["fn", "let", "return", "match", "true", "false", "q5", "word", "menu", "_"];
 
 /// The IR's operations, called like functions. A program cannot bind these names either.
-const BUILTINS: [&str; 99] = [
+const BUILTINS: [&str; 100] = [
     "if",
     "display_if",
     "exact_add",
@@ -145,14 +145,17 @@ const BUILTINS: [&str; 99] = [
     "import",
     "reachability",
     "cost_value",
+    // KN3.8's resolution of a rotation request (T3 draft), a kernel row without a static index.
+    "resolve",
 ];
 
 /// The identity tower's operations whose static index is a type argument (T1 drafts): the kernel rows
 /// `snapshot<Full>()`, `project<labels>(s)`, `compare<labels>(a, b)` and `check<exact_pose>(s)`, LG2.11's
-/// `imply<sticker_test>(h)` and LG2.6's `to_cost<Full, generator>(n)`. Like the built-in constructors they are no
-/// reserved names: a call with type arguments names the operation, since a function takes none, and a program may
-/// still bind `check` or `compare`.
-const INDEXED: [&str; 6] = ["snapshot", "project", "compare", "check", "imply", "to_cost"];
+/// `imply<sticker_test>(h)` and LG2.6's `to_cost<Full, generator>(n)`, and the rotation request literal
+/// `rotation<menu_direct>(cap, "line")` (T3 draft), whose operation is its static part. Like the built-in constructors
+/// they are no reserved names: a call with type arguments names the operation, since a function takes none, and a
+/// program may still bind `check`, `compare` or `rotation`.
+const INDEXED: [&str; 7] = ["snapshot", "project", "compare", "check", "imply", "to_cost", "rotation"];
 
 /// The constructors of the built-in sum types `Verdict`, `Partial`, `Reachability` and `Derivation` (T1 drafts). A
 /// call names its type as a type argument, since lowering cannot infer the indices (`yes<Verdict<Full, labels>>(e)`);
@@ -200,7 +203,7 @@ const ORDERS: [&str; 2] = ["ascending", "descending"];
 /// The effect names of an `effects` list (LG3.1). `file` and `random` also name their capability (LG3.8).
 const EFFECTS: [&str; 5] = ["snapshot", "view", "workspace", "preview", "budget"];
 
-const BASE_TYPES: [&str; 30] = [
+const BASE_TYPES: [&str; 31] = [
     "Unit",
     "Bool",
     "Nat",
@@ -236,6 +239,8 @@ const BASE_TYPES: [&str; 30] = [
     "PoseTableIndex",
     "PoseTable",
     "Evidence",
+    // A rotation request (T3 draft).
+    "RotationRequest",
 ];
 
 fn reserved(name: &str) -> bool {
@@ -270,12 +275,14 @@ pub fn type_constructors() -> &'static [&'static str] {
 }
 
 /// The static indices of the identity tower's types and kernel rows, written as type arguments (T1 drafts; the IR's
-/// own names): the puzzles `Full` and `Jumbling`, KN1.7's levels, LG2.10's goals and LG2.6's cost units.
+/// own names): the puzzles `Full` and `Jumbling`, KN1.7's levels, LG2.10's goals and LG2.6's cost units; and a
+/// rotation request literal's menu operations `menu_direct` and `menu_drag` (T3 draft).
 pub fn type_indices() -> Vec<&'static str> {
     let mut out: Vec<&'static str> = Puzzle::ALL.iter().map(|p| p.name()).collect();
     out.extend(Level::ALL.iter().map(|l| l.name()));
     out.extend(Goal::ALL.iter().map(|g| g.name()));
     out.extend(CostUnit::ALL.iter().map(|u| u.name()));
+    out.extend(RotationOp::ALL.iter().map(|o| o.name()));
     out
 }
 
@@ -342,7 +349,8 @@ fn key_type(q: &QTy) -> bool {
             | Ty::Receipt
             | Ty::Var(_)
             | Ty::CompressedWord
-            | Ty::EndTest(_) => false,
+            | Ty::EndTest(_)
+            | Ty::RotationRequest => false,
             Ty::Record(fields) => fields.iter().all(|(_, f)| key_type(f)),
             other => other.elements().into_iter().all(key_type),
         }
@@ -1248,11 +1256,16 @@ impl Body<'_> {
             "project" | "compare" => "one type argument, a level, such as `labels` or `poses`",
             "check" | "imply" => "one type argument, a goal, such as `exact_pose` or `sticker_test`",
             "to_cost" => "two type arguments, a puzzle and a cost unit, as in `to_cost<Full, generator>(n)`",
-            "digest" | "derive" | "import" | "reachability" | "cost_value" => "no type argument",
+            "rotation" => {
+                "one type argument, a menu operation (`menu_direct` or `menu_drag`), and two arguments, the cap as a \
+                 natural literal and the request line as a string literal, as in \
+                 `rotation<menu_direct>(17, \"LX9B1|C|1:1|0:0|0:0\\n\")`"
+            }
+            "digest" | "derive" | "import" | "reachability" | "cost_value" | "resolve" => "no type argument",
             _ => return Ok(None),
         };
         let wanted = match op {
-            "snapshot" | "project" | "compare" | "check" | "imply" => 1,
+            "snapshot" | "project" | "compare" | "check" | "imply" | "rotation" => 1,
             "to_cost" => 2,
             _ => 0,
         };
@@ -1274,6 +1287,26 @@ impl Body<'_> {
             "derive" => KernelOp::Derive,
             "import" => KernelOp::Import,
             "reachability" => KernelOp::Reachability,
+            "resolve" => KernelOp::Resolve,
+            "rotation" => {
+                // An exact literal (T3 draft; LG2.4, KN3.7): the operation, the cap and the line are all written here,
+                // so no computed text, number or approximate value becomes a request. The kernel decodes the line.
+                let operation = index(0).and_then(RotationOp::of_name).ok_or_else(refuse)?;
+                if args.len() != 2 {
+                    return Err(refuse());
+                }
+                let cap = match &args[0].kind {
+                    ExprKind::Int(n) => n.parse::<u32>().ok(),
+                    _ => None,
+                };
+                let cap =
+                    cap.ok_or_else(|| self.err(args[0].loc.0, "`rotation` takes the cap as a natural literal"))?;
+                let line = match &args[1].kind {
+                    ExprKind::Text(line) => line.clone(),
+                    _ => return Err(self.err(args[1].loc.0, "`rotation` takes the request line as a string literal")),
+                };
+                return Ok(Some(Ir::Lit(Lit::Rotation { operation, cap, line })));
+            }
             "imply" => {
                 // To the low-height goal, `imply` takes the bound too (LG2.10, LG2.20).
                 let goal = index(0).and_then(Goal::of_name).ok_or_else(refuse)?;
@@ -1293,7 +1326,7 @@ impl Body<'_> {
         };
         let arity = match row {
             KernelOp::Snapshot(_) => 0,
-            KernelOp::Project(_) | KernelOp::Digest | KernelOp::Reachability => 1,
+            KernelOp::Project(_) | KernelOp::Digest | KernelOp::Reachability | KernelOp::Resolve => 1,
             KernelOp::Compare(_) | KernelOp::Derive => 2,
             // To the low-height goal, `check` takes the bound too (LG2.10).
             KernelOp::Check(goal) => 1 + usize::from(goal.takes_bound()),
@@ -1620,6 +1653,7 @@ impl Body<'_> {
                             "PoseTableIndex" => Ty::PoseTableIndex,
                             "PoseTable" => Ty::PoseTable,
                             "Evidence" => Ty::Evidence,
+                            "RotationRequest" => Ty::RotationRequest,
                             _ => match EndTest::of_type_name(n) {
                                 Some(test) => Ty::EndTest(test),
                                 None => Ty::Var(n.into()),
@@ -1809,7 +1843,9 @@ mod tests {
         assert!(constructors().iter().all(|n| !reserved(n)));
         assert!(INDEXED.iter().all(|n| !reserved(n) && !CONSTRUCTORS.contains(n)));
         let indices = type_indices();
-        assert_eq!(indices.len(), Puzzle::ALL.len() + Level::ALL.len() + Goal::ALL.len() + CostUnit::ALL.len());
+        let count =
+            Puzzle::ALL.len() + Level::ALL.len() + Goal::ALL.len() + CostUnit::ALL.len() + RotationOp::ALL.len();
+        assert_eq!(indices.len(), count);
         let mut distinct = indices.clone();
         distinct.sort_unstable();
         distinct.dedup();
@@ -1851,6 +1887,7 @@ mod tests {
                 "derive" | "import" => format!("{op}(1, 2)"),
                 "check" | "imply" => format!("{op}<exact_pose>(1)"),
                 "to_cost" => format!("{op}<Full, generator>(1)"),
+                "rotation" => format!("{op}<menu_drag>(0, \"LX9B1|H|1:0|0:0|0:0\\n\")"),
                 _ => format!("{op}(1)"),
             };
             // A stage operation lowers only in a stage module.

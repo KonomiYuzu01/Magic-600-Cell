@@ -17,6 +17,7 @@ use crate::menu::{MenuIdentity, MENU_INDEX_LIMIT};
 use crate::menu_key::MenuWordKey;
 use crate::meter::{integer_size, DraftTariffs, IntOp, Tariffs, GENERATOR_SIZE};
 use crate::rng::Cursor;
+use crate::rotation::RotationRequest;
 use crate::tower::{Digest, Handle, Holds, IdKind, Sum};
 use crate::trace::{tokens_order, TraceKey};
 
@@ -96,6 +97,8 @@ pub enum Value {
     Holds(Arc<Holds>),
     /// An opaque value a host made and keeps: a state, a level value, a pose table, evidence or a pose.
     Handle(Arc<Handle>),
+    /// A rotation request (T3 draft; [`crate::rotation`]): one KN3.7 binding, which only `resolve` reads.
+    RotationRequest(Arc<RotationRequest>),
 }
 
 /// A completed word stream (DET.63, KN2.10, LG4.6; LP2 draft): the exact length its chunks covered and the literal
@@ -586,6 +589,7 @@ fn kind(v: &Value) -> u8 {
         Value::Sum(_) => 31,
         Value::Holds(_) => 32,
         Value::Handle(_) => 33,
+        Value::RotationRequest(_) => 34,
     }
 }
 
@@ -1030,6 +1034,7 @@ impl Value {
             Value::Sum(s) => s.size(),
             Value::Holds(h) => h.size(),
             Value::Handle(h) => h.size(),
+            Value::RotationRequest(r) => r.size(),
         }
     }
 
@@ -1079,7 +1084,8 @@ impl Value {
     /// behind a type variable.
     pub fn holds_unequal(&self) -> bool {
         match self {
-            Value::Sum(_) | Value::Holds(_) => true,
+            // A rotation request is opaque (T3 draft): no equality and no key, as the checker's rule says.
+            Value::Sum(_) | Value::Holds(_) | Value::RotationRequest(_) => true,
             Value::Handle(h) => h.key().is_none(),
             Value::Record(r) => r.fields().iter().any(|(_, v)| v.holds_unequal()),
             Value::List(l) | Value::Set(l) | Value::Map(l) => l.items().iter().any(Value::holds_unequal),
@@ -1127,6 +1133,8 @@ impl Value {
             | Value::WordStream(_) => 0,
             // A pose-table index is per revision, and a certificate and a handle are host values (T1 drafts).
             Value::PoseTableIndex(_) | Value::Holds(_) | Value::Handle(_) => 0,
+            // KN3.7's binding object (T3 draft; `crate::rotation`).
+            Value::RotationRequest(r) => r.bound(),
         }
     }
 }
@@ -1527,6 +1535,10 @@ pub fn literal(lit: &c600_ir::Lit) -> Option<Value> {
         // A menu-word literal names no alphabet until a run reads it with its pinned one (LP2 draft).
         Lit::MenuWord(letters) => Value::menu_word(&Arc::default(), letters)?,
         Lit::Bytes(data) => Value::Bytes(data.as_slice().into()),
+        // A rotation request literal names no menu until a run reads it with its pinned one (T3 draft).
+        Lit::Rotation { operation, cap, line } => {
+            Value::RotationRequest(Arc::new(RotationRequest::literal(*operation, *cap, line)))
+        }
     })
 }
 
