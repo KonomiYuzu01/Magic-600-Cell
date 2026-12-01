@@ -31,14 +31,15 @@ quiet-machine hold, and leave the window alone while it plays. Exit 0 on a pass,
 
 J0's reach half (section 7) runs apart, with no model call:
 
-  python -B renderer/shell/track_j.py --draw-names NAMES.json [--j0 J0_OUT]
-  python -B renderer/shell/track_j.py --reach SCRIPT.json --names NAMES.json --out NEW_FOLDER [--j0 J0_OUT] [--build DIR]
+  python -B renderer/shell/track_j.py --draw-names NAMES.json --j0 J0_OUT
+  python -B renderer/shell/track_j.py --reach SCRIPT.json --names NAMES.json --out NEW_FOLDER --j0 J0_OUT [--build DIR]
 
-The first draws at most 30 display names from the rows J1's session runs on one sample state (and, with --j0, keeps
-the file's sha256 in J0's record). The researcher subagent writes one key script for them, {"steps": [...]} of chord,
-text, hold, release and wait_ms steps; the second plays it once in the product shell and prints
-`M600_D02_J0_REACH_PASS names=<n> reached=<n> ...` or `..._FAIL` with each missed name's reason, and with --j0 writes
-the result into J0's record as its reach half (one revision allowed) and prints J0's line again.
+The first draws at most 30 display names from the rows J1's session runs on one sample state and keeps the file's
+sha256 in J0's record. The researcher subagent writes one key script for them, {"steps": [...]} of chord, text, hold,
+release and wait_ms steps; the second plays it once in the product shell, prints `M600_D02_J0_REACH_PASS names=<n>
+reached=<n> ...` or `..._FAIL` with each missed name's reason, writes the result into J0's record as its reach half
+(one script and one revision; the attempt is opened before the window) and prints J0's line again. With --trial
+instead of --j0, a draw or a run tests the driver and counts for no J0 record.
 """
 from __future__ import annotations
 
@@ -1247,16 +1248,18 @@ def j0_status(record: dict) -> str:
     """J0's combined result (Astra D02-20). "fail" when the driver's half fails, the researcher's scored answers hold a
     false alarm or go over section 7's cap, or its reach result is in and did not pass; "incomplete" while the
     researcher's answers are not scored, an answer in its own words waits for the integrator's check, or the reach
-    result is not in (a reach result is {"passed": true or false, ...}); otherwise "pass" when caught_any is at least
-    SHARE of the planted defects, else "fail". A missing researcher record is never an empty pass."""
+    result is not in (a reach result is {"passed": true or false, ...}; one that failed with its revision still open,
+    "revision_open": true, is not in yet); otherwise "pass" when caught_any is at least SHARE of the planted defects,
+    else "fail". A missing researcher record is never an empty pass."""
     sub, reach = record.get("subagent"), record.get("reach")
+    open_revision = isinstance(reach, dict) and reach.get("passed") is not True and reach.get("revision_open") is True
     if j0_driver_problems(record):
         return "fail"
     if sub is not None and (sub.get("false_alarms") or sub.get("over_cap")):
         return "fail"
-    if reach is not None and not (isinstance(reach, dict) and reach.get("passed") is True):
+    if reach is not None and not open_revision and not (isinstance(reach, dict) and reach.get("passed") is True):
         return "fail"
-    if sub is None or sub.get("pending") or reach is None:
+    if sub is None or sub.get("pending") or reach is None or open_revision:
         return "incomplete"
     return "pass" if record["caught_any"] >= SHARE * record["planted"] else "fail"
 
@@ -1539,20 +1542,23 @@ def load_reach_script(path: Path, names: dict) -> tuple[list[dict], str]:
 
 
 def reach_names(dumps: list[dict], steps: list[dict], names: list[str],
-                known: set[str] = frozenset()) -> tuple[dict[str, int], dict[str, str]]:
+                known: set[str]) -> tuple[dict[str, int], dict[str, str]]:
     """Which names the played script reached, at which step, and why each other name was not.
 
     The screens say which row an Enter ran only through the palette, so a name is reached at a step that presses Enter
     in the palette (dump k - 1 is the screen before step k, dump k the one after) when:
     - the palette lists that row alone ("1 commands") for a query the script typed after opening the palette with a key
-      (the query's line is the first palette line, as the script typed it);
+      (the query's line is the first palette line, as the script typed it), and the query is no typed line with "(",
+      which CommandPalette.Accept runs as a script line, not as the row;
     - the row's line is the name, or the name with ": " and its argument where that line is not another row's own label
       (`known`: "Global chart: Hopf rings" is its own row, never "Global chart" with an argument);
     - its help line names no unavailable reason (CommandPalette.Accept keeps an unavailable row on screen);
     - the palette is closed after the Enter, which it is only after running the row;
-    - the error lamp counts no new error or failure until the palette opens again (or the run ends).
+    - the error lamp counts no new error or failure until the palette opens again (or the run ends), as J1 reads it.
     A name run from a list of several rows, by a key bound to it or by a typed script line is not counted: the dumps
     do not say which row ran."""
+    if len(dumps) != len(steps) + 1:
+        raise ValueError(f"{len(dumps)} screens for {len(steps)} steps: a played script has one screen more")
     reached: dict[str, int] = {}
     why: dict[str, str] = {}
     query: str | None = None  # the palette's query as typed; None while closed or when the screen's text is not known
@@ -1590,13 +1596,15 @@ def palette_count(lines: list[str]) -> int | None:
 
 
 def judge_enter(dumps: list[dict], k: int, was: list[str], query: str | None, names: list[str],
-                known: set[str] = frozenset()) -> tuple[str, str | None] | None:
+                known: set[str]) -> tuple[str, str | None] | None:
     """The listed name an Enter at step k ran, with None, or with why it does not count; None when the palette's
     rows show none of the names (another row, or a typed script line)."""
     at = next((i for i, text in enumerate(was) if COUNT.match(text)), None)
-    shown = int(COUNT.match(was[at])[1]) if at else 0
+    if at is None or at < 1:
+        return None  # no row count, or no help line above it: not the palette's row list
+    shown = int(COUNT.match(was[at])[1])
     first = 1 if query else 0
-    lines = was[first:at - 1] if at else []
+    lines = was[first:at - 1]
     hits = [name for name in names
             if any(line == name or (line.startswith(name + ": ") and line not in known) for line in lines)]
     if not hits or not shown:
@@ -1606,6 +1614,8 @@ def judge_enter(dumps: list[dict], k: int, was: list[str], query: str | None, na
         return name, "Enter in a palette whose query the script did not type after opening the palette with a key"
     if query and was[0] != query:
         return name, f"the palette's query reads {was[0]!r}, not the typed {query!r}"
+    if query.startswith(">") and "(" in query:
+        return name, "a typed line with \"(\" runs as a script line, not as the row"
     if shown > 1:
         return name, f"the palette listed {shown} rows; an Enter counts only when it lists the row alone"
     help_line = was[at - 1]
@@ -1650,15 +1660,27 @@ def play_reach(names: dict, steps: list[dict], out: Path, build: Path | None) ->
     return dumps, problems
 
 
+def reach_fixture(names: dict) -> None:
+    """Refuses, before any folder or window, a state whose session fixture is not written (d02_run.run needs it)."""
+    if not (d02_run.FIXTURES / names["state"] / "fixture.json").is_file():
+        raise ValueError(f"no session fixture of {names['state']}: renderer/shell/build_d02_fixtures.py --state "
+                         f"{names['state']}")
+
+
 def run_reach(names: dict, names_sha: str, script: Path, out: Path, build: Path | None,
-              player=None) -> tuple[int, dict]:
+              player=None, trial: bool = False) -> tuple[int, dict]:
     """J0's reach half: checks the key script, plays it once (play_reach unless a player is given) and scores it. It
     passes when every name is reached, the run has no problem and the Jumble host's BoundaryLedger counts no unasked
-    act. Writes track-j0-reach.json."""
+    act. A trial run tests the driver and counts for no J0 record. Writes track-j0-reach.json."""
     steps, script_sha = load_reach_script(script, names)
+    if player is None:
+        reach_fixture(names)
     out.mkdir(parents=True)
     dumps, problems = (player or play_reach)(names, steps, out, build)
     unasked = 0
+    if dumps and len(dumps) != len(steps) + 1:
+        problems.append(f"the run wrote {len(dumps)} screens for the script's {len(steps)} steps")
+        dumps = []
     if dumps:
         unasked, unread = boundary(dumps)
         if unread:
@@ -1670,7 +1692,11 @@ def run_reach(names: dict, names_sha: str, script: Path, out: Path, build: Path 
                                       set(labels(source["table"], source["rows"]).values()))
     else:
         reached, missed = {}, {name: "the run wrote no screens" for name in names["names"]}
-    record = {"format": REACH_FORMAT, "passed": not problems and not missed, "state": names["state"],
+    launched = out / "run" / "launch.json"  # launch.py's record of the run: the build it started
+    build_identity = json.loads(launched.read_text(encoding="utf-8")).get("build_identity") \
+        if launched.is_file() else None
+    record = {"format": REACH_FORMAT, "passed": not problems and not missed, "trial": trial, "build": build_identity,
+              "state": names["state"],
               "names": len(names["names"]), "reached": len(reached), "steps": len(steps), "boundary": unasked,
               "reached_at": reached, "missed": missed, "problems": problems, "names_sha256": names_sha,
               "script": script.name, "script_sha256": script_sha}
@@ -1682,7 +1708,7 @@ def run_reach(names: dict, names_sha: str, script: Path, out: Path, build: Path 
 def line_reach(record: dict) -> str:
     return (f"M600_D02_J0_REACH_{'PASS' if record['passed'] else 'FAIL'} names={record['names']} "
             f"reached={record['reached']} steps={record['steps']} boundary={record['boundary']} "
-            f"problems={len(record['problems'])}")
+            f"problems={len(record['problems'])}" + (" trial" if record.get("trial") else ""))
 
 
 def load_j0_record(out: Path) -> dict:
@@ -1715,19 +1741,46 @@ def reach_attempt(out: Path, names_sha: str) -> int:
     return len(attempts) + 1
 
 
-def attach_reach(out: Path, reach: dict, folder: str) -> dict:
-    """Writes a reach result into J0's record as its reach half, keeps every attempt, settles the combined status
-    and writes the record and the report again."""
-    attempt = reach_attempt(out, reach["names_sha256"])
+def keep_attempt(out: Path, summary: dict) -> dict:
+    """Puts an attempt's summary into J0's record as its reach half (replacing the open attempt of the same number),
+    settles the combined status and writes the record and the report again. A failed attempt leaves its revision open
+    while section 7 allows one."""
     record = load_j0_record(out)
-    summary = {"passed": reach["passed"], "attempt": attempt, "names": reach["names"], "reached": reach["reached"],
-               "missed": reach["missed"], "problems": reach["problems"], "boundary": reach["boundary"],
-               "steps": reach["steps"], "script_sha256": reach["script_sha256"], "folder": folder}
-    record["reach_attempts"] = record.get("reach_attempts", []) + [summary]
+    summary = dict(summary, revision_open=summary["passed"] is not True and summary["attempt"] < REACH_ATTEMPTS)
+    attempts = [a for a in record.get("reach_attempts", []) if a["attempt"] != summary["attempt"]]
+    record["reach_attempts"] = attempts + [summary]
     record["reach"] = summary
     settle(record)
     write_j0(out / "j0", record)
     return record
+
+
+def begin_reach(out: Path, names_sha: str, folder: str) -> int:
+    """Opens the next attempt in J0's record before the window starts, as a failed attempt that did not finish: a run
+    that ends without a result still spends its attempt. Answers the attempt's number."""
+    attempt = reach_attempt(out, names_sha)
+    drawn = load_j0_record(out)["reach_names"]
+    keep_attempt(out, {"passed": False, "attempt": attempt, "names": drawn["names"], "reached": 0, "missed": {},
+                       "problems": ["the run did not finish: no result was attached"], "boundary": 0, "steps": 0,
+                       "script_sha256": None, "build": None, "folder": folder, "open": True})
+    return attempt
+
+
+def attach_reach(out: Path, reach: dict, folder: str, attempt: int) -> dict:
+    """Writes a reach result into J0's record as the open attempt's result, keeping every attempt. Only the run that
+    attempt was opened for attaches (its folder), and never a trial."""
+    record = load_j0_record(out)
+    last = (record.get("reach_attempts") or [{}])[-1]
+    if last.get("attempt") != attempt or not last.get("open") or last.get("folder") != folder:
+        raise ValueError(f"J0's record has no open reach attempt {attempt} for {folder}")
+    if reach.get("trial"):
+        raise ValueError("a trial run counts for no J0 record")
+    if reach["names_sha256"] != record["reach_names"]["sha256"]:
+        raise ValueError("the result's names are not the ones drawn for this J0 run")
+    return keep_attempt(out, {"passed": reach["passed"], "attempt": attempt, "names": reach["names"],
+                              "reached": reach["reached"], "missed": reach["missed"], "problems": reach["problems"],
+                              "boundary": reach["boundary"], "steps": reach["steps"],
+                              "script_sha256": reach["script_sha256"], "build": reach.get("build"), "folder": folder})
 
 
 def line_j0(record: dict) -> str:
@@ -1735,7 +1788,7 @@ def line_j0(record: dict) -> str:
     sub, reach = record["caught_subagent"], record.get("reach")
     pending = len((record.get("subagent") or {}).get("pending") or [])
     reached = "not_run" if reach is None else "pass" if isinstance(reach, dict) and reach.get("passed") is True \
-        else "fail"
+        else "revision" if isinstance(reach, dict) and reach.get("revision_open") is True else "fail"
     return (f"M600_D02_J0_{j0_status(record).upper()} planted={record['planted']} "
             f"caught_driver={record['caught_driver']} caught_subagent={'not_run' if sub is None else sub} "
             + (f"pending={pending} " if pending else "")
@@ -1830,8 +1883,10 @@ def write_j0(root: Path, record: dict) -> None:
                   + "play the subagent's script with `--reach SCRIPT --names FILE --j0 OUT --out NEW_FOLDER`."]
     else:
         lines += ["", "## The reach half", "",
-                  f"Attempt {reach['attempt']} of {REACH_ATTEMPTS} ({reach['folder']}): "
-                  f"{'pass' if reach['passed'] else 'fail'}, {reach['reached']} of {reach['names']} names reached in "
+                  f"Attempt {reach['attempt']} of {REACH_ATTEMPTS} ({reach['folder']}, build "
+                  f"{reach.get('build') or 'unknown'}): "
+                  f"{'pass' if reach['passed'] else 'fail, its revision open' if reach.get('revision_open') else 'fail'}"
+                  f", {reach['reached']} of {reach['names']} names reached in "
                   f"{reach['steps']} key steps, BoundaryLedger {reach['boundary']}. A name is reached when the palette "
                   "lists its row alone for a query the script typed, runs it on Enter and the error lamp counts no new "
                   "failure."]
@@ -1884,8 +1939,14 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--names", type=Path, help="the reach half's names file (with --reach)")
     parser.add_argument("--j0", type=Path, help="a J0 out folder whose record keeps the drawn names (with --draw-names) "
                                                 "or takes the reach result (with --reach)")
+    parser.add_argument("--trial", action="store_true", help="a draw or a reach run that tests the driver and counts "
+                                                             "for no J0 record (instead of --j0)")
     args = parser.parse_args(argv)
     try:
+        if (args.draw_names is not None or args.reach is not None) and (args.j0 is None) == (not args.trial):
+            print("track_j: --draw-names and --reach take --j0 J0_OUT (the attempt counts for J0) or --trial (it "
+                  "counts for nothing), not both")
+            return 2
         if args.draw_names is not None:
             if args.draw_names.exists():
                 print(f"track_j: {args.draw_names} exists; name a new file")
@@ -1899,7 +1960,8 @@ def main(argv: list[str] | None = None) -> int:
             args.draw_names.write_bytes(body)
             if args.j0 is not None:
                 record_names(args.j0.resolve(), args.draw_names.name, sha, len(names["names"]))
-            print(f"M600_D02_J0_REACH_NAMES names={len(names['names'])} state={names['state']} sha256={sha}")
+            print(f"M600_D02_J0_REACH_NAMES names={len(names['names'])} state={names['state']} sha256={sha}"
+                  + (" trial" if args.trial else ""))
             return 0
         if args.reach is not None:
             if args.names is None or args.out is None:
@@ -1910,16 +1972,19 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"track_j: {out} exists; name a new folder")
                 return 2
             names, names_sha = load_reach_names(args.names)
-            if args.j0 is not None:
-                reach_attempt(args.j0.resolve(), names_sha)  # refuses before the run, not after it
-            code, record = run_reach(names, names_sha, args.reach, out, args.build)
+            load_reach_script(args.reach, names)
+            reach_fixture(names)
+            # Refusals come before the window, and an attempt for J0 is opened before it: a run that ends without a
+            # result still spends its attempt.
+            attempt = begin_reach(args.j0.resolve(), names_sha, out.name) if args.j0 is not None else None
+            code, record = run_reach(names, names_sha, args.reach, out, args.build, trial=args.trial)
             print(line_reach(record))
             for name, why in record["missed"].items():
                 print(f"  missed {name}: {why}"[:300])
             for problem in record["problems"]:
                 print("  " + problem[:300])
-            if args.j0 is not None:
-                print(line_j0(attach_reach(args.j0.resolve(), record, out.name)))
+            if attempt is not None:
+                print(line_j0(attach_reach(args.j0.resolve(), record, out.name, attempt)))
             return code
         if args.score is not None:
             if args.subagent is None or args.effort is None:
