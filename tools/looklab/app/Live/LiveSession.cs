@@ -5,6 +5,7 @@ using System.Linq;
 using Godot;
 using LookLab.Core;
 using Magic600.Chrome;
+using LookLab.App.Platform;
 
 namespace LookLab.App.Live;
 
@@ -167,7 +168,7 @@ internal sealed partial class LiveSession : Control
     public void Closing(bool quit)
     {
         if (IsInstanceValid(App)) Keep();
-        if (quit) { LabErrors.Remove(); GetTree().Quit(); }
+        if (quit) { LabErrors.Remove(); Shutdown.Quit(GetTree()); }
     }
 }
 

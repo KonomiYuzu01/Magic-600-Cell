@@ -5,6 +5,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -307,6 +308,61 @@ class HarnessTests(unittest.TestCase):
             code, message = 1, "LOOKLAB_FAIL float-offset: mismatch"
             check.godot_run("fake", self.folder, self.folder, {}, [], graphics=True, expected_failure="float-offset")
 
+    def test_finalizer_leftovers_and_crash_exit_fail_with_their_code(self):
+        good_dirs = "".join(self.reports())
+        leftover = "ERROR: Leaked unsafe reference to object: <StyleBoxFlat#-9223371989677218016>\n"
+        fatal = 'ERROR: FATAL: Condition "csharp_lang && !csharp_lang->script_bindings.is_empty()" is true.\n'
+
+        def run(command, **kwargs):
+            for line in good_dirs.splitlines():
+                kwargs["guard"].line(line)
+            return subprocess.CompletedProcess(command, code, good_dirs + message)
+
+        with patch.object(check, "run_process", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+            # A wrapper left to the .NET finalizer fails the run even when the fault and the exit code look right.
+            for code, message in ((1, "LOOKLAB_FAIL a5-unavailable-ran: ran\n" + leftover), (3221225501, "LOOKLAB_FAIL a5-unavailable-ran: ran\n" + fatal)):
+                with self.assertRaisesRegex(check.CheckFailure, r"left 1 wrapper\(s\) to the \.NET finalizer"):
+                    check.godot_run("fake", self.folder, self.folder, {}, ["--headless"], expected_failure="a5-unavailable-ran")
+            code, message = 0, "LOOKLAB_SMOKE_PASS\n" + leftover * 3
+            with self.assertRaisesRegex(check.CheckFailure, r"left 3 wrapper\(s\).*exit 0\)"):
+                check.godot_run("fake", self.folder, self.folder, {}, ["--headless"])
+            # Any other wrong exit names its code, in NTSTATUS form for a crash, and how much was printed.
+            code, message = 3221225501, "LOOKLAB_FAIL a5-bad-data-shown: shown\n"
+            with self.assertRaisesRegex(check.CheckFailure, r"a5-bad-data-shown \(exit 3221225501 \(0xC000001D\), 6 output lines\)"):
+                check.godot_run("fake", self.folder, self.folder, {}, ["--headless"], expected_failure="a5-bad-data-shown")
+            with self.assertRaisesRegex(check.CheckFailure, r"^Godot exited 3221225501 \(0xC000001D\)$"):
+                check.godot_run("fake", self.folder, self.folder, {}, ["--headless"])
+            code, message = 0, "LOOKLAB_SMOKE_PASS\n"
+            check.godot_run("fake", self.folder, self.folder, {}, ["--headless"])
+        self.assertEqual(check.exit_text(1), "1")
+        self.assertEqual(check.exit_text(-1073741795), "-1073741795 (0xC000001D)")
+
+    def test_import_alone_waits_longer_for_its_directory_report(self):
+        deadlines = {}
+
+        def run(command, **kwargs):
+            deadlines[tuple(command[3:])] = kwargs["guard"].deadline
+            for line in self.reports():
+                kwargs["guard"].line(line)
+            return subprocess.CompletedProcess(command, 0, "")
+
+        with patch.object(check, "run_process", side_effect=run), contextlib.redirect_stdout(io.StringIO()):
+            check.godot_run("fake", self.folder, self.folder, {}, ["--headless", "--import"])
+            check.godot_run("fake", self.folder, self.folder, {}, ["--headless", "--", "root", "scratch", "smoke"])
+        self.assertEqual(deadlines, {("--headless", "--import"): check.IMPORT_DIRECTORY_TIMEOUT,
+                                     ("--headless", "--", "root", "scratch", "smoke"): check.DIRECTORY_TIMEOUT})
+        self.assertLess(check.DIRECTORY_TIMEOUT, check.IMPORT_DIRECTORY_TIMEOUT)
+        self.assertLess(check.IMPORT_DIRECTORY_TIMEOUT, check.GODOT_TIMEOUT)
+
+    def test_every_app_quit_goes_through_shutdown(self):
+        # A direct SceneTree.Quit would skip Shutdown.Quit, which keeps the exit clear of the .NET finalizer.
+        app = Path(check.ROOT) / check.LAB / "app"
+        direct = [f"{path.relative_to(app).as_posix()}: {line.strip()}" for path in sorted(app.rglob("*.cs"))
+                  if path.name != "Shutdown.cs" and not {"bin", "obj", ".godot"} & set(path.relative_to(app).parts)
+                  for line in path.read_text(encoding="utf-8").splitlines() if re.search(r"(?<!Shutdown)\.Quit\(", line)]
+        self.assertEqual(direct, [])
+        self.assertGreater(sum(path.read_text(encoding="utf-8").count("Shutdown.Quit(") for path in app.rglob("*.cs")), 10)
+
     def test_lane_routing_and_exit_codes(self):
         with patch.object(check, "core_check") as core, patch.object(check, "godot_lane") as lane, patch.object(check, "snapshot", return_value={}), contextlib.redirect_stdout(io.StringIO()):
             for mode in ("--godot", "--godot-gpu", "--run"):
@@ -391,6 +447,14 @@ class HarnessTests(unittest.TestCase):
             kill.side_effect = lambda process, env: (process.kill(), process.wait())
             with self.assertRaisesRegex(check.CheckFailure, "outside"):
                 check.run_process([sys.executable, "-B", "-c", unsafe], cwd=self.folder, env=check.scoped_env(), timeout=10, guard=check.DirectoryGuard(self.folder))
+            kill.assert_called_once()
+
+    def test_live_guard_deadline_is_the_guards_own(self):
+        silent = "import time; time.sleep(60)"
+        with contextlib.redirect_stdout(io.StringIO()), patch.object(check, "end_tree") as kill:
+            kill.side_effect = lambda process, env: (process.kill(), process.wait())
+            with self.assertRaisesRegex(check.CheckFailure, r"^Godot did not complete its directory report within 1s$"):
+                check.run_process([sys.executable, "-B", "-c", silent], cwd=self.folder, env=check.scoped_env(), timeout=10, guard=check.DirectoryGuard(self.folder, 1))
             kill.assert_called_once()
 
 

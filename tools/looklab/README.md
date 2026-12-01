@@ -83,8 +83,16 @@ modification times are unchanged and that no real user-data directory has the
 run's name. It removes the staging folder and verifies the checkout, including
 ignored files. Build/core processes have 180-second limits, Godot imports and
 probes 120 seconds (the A5 sweep 400 seconds), version probes 15 seconds, and the directory handshake
-20 seconds. Interactive runs have a two-hour limit. Expiry ends the process
-tree with `taskkill /T /F` on Windows and fails the run.
+20 seconds, or 100 seconds for the editor import, which reports only after the editor has
+started .NET, built its theme and help cache in the fresh config folders and scanned the project. Each
+Godot run prints how long its report and its exit took. Interactive runs have a two-hour limit. Expiry
+ends the process tree with `taskkill /T /F` on Windows and fails the run.
+
+Every quit in the app goes through `app/Platform/Shutdown.cs`: it runs the pending .NET finalizers while
+the engine is up and then allows no collection until the process ends. Otherwise a C# wrapper the lab
+dropped earlier can reach the finalizer after Godot has shut C# down, and Godot stops with FATAL at
+`csharp_script.cpp:1220` and exit code 0xC000001D. A Godot run that reports such a wrapper
+("Leaked unsafe reference") or a FATAL fails, and a wrong exit names its code.
 
 The viewport is always full detail: an unindexed base triangle list of 30,480
 vertices is instanced 600 times. Three rows of each 4D cell frame occupy the

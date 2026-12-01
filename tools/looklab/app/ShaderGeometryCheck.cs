@@ -8,6 +8,7 @@ using System.Threading.Tasks;
 using Godot;
 using LookLab.Core;
 using FileAccess = Godot.FileAccess;
+using LookLab.App.Platform;
 
 namespace LookLab.App;
 
@@ -100,7 +101,7 @@ internal static class ShaderGeometryCheck
         GD.Print($"LOOKLAB_GEOMETRY_PASS cases={cases} samples={samples} framed=1 target=RGBA32F tolerance=1e-4+1e-4*abs(expected)");
         view.SetViewFrame(FocusFrame.Neutral);
         LayoutCases(view, source, structure, fault);
-        host.GetTree().Quit();
+        Shutdown.Quit(host.GetTree());
     }
 
     private static void LayoutCases(LookViewport view, ShaderSource source, StructureValues structure, string fault)
