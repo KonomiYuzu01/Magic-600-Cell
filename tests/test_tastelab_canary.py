@@ -21,7 +21,7 @@ try:
     import numpy as np
     from PIL import Image
     from threadpoolctl import threadpool_limits
-    from tastelab import common, embed, fetch, learn, mapping, screen, seeds, sources, store
+    from tastelab import common, embed, fetch, learn, mapping, rounds, screen, seeds, sources, store
     HAVE_ENV = True
 except ImportError:
     HAVE_ENV = False
@@ -179,6 +179,22 @@ class CanaryTests(unittest.TestCase):
             self.assertEqual(report["private_loved"], 8)
             self.assertTrue({r["sha256"] for r in report["loved"]} <= set(a))
             self.assertEqual(len(report["loved"]), 30)
+
+    def test_reduced_round_clusters_class_a_only_and_samples_class_b_without_a_fit(self):
+        a, b = self.mixed()
+        fits = []
+        original_cluster = learn.KMeans.fit
+
+        def clusters(estimator, X, *args, **kwargs):
+            fits.append(len(X))
+            self.assert_no_canary(X, "reduced round clusters")
+            return original_cluster(estimator, X, *args, **kwargs)
+
+        with mock.patch.object(learn.KMeans, "fit", clusters):
+            rnd = rounds.build(self.db, MODEL, n=5)
+        self.assertEqual(fits, [len(a) + 1])
+        self.assertEqual(Counter(m.tier for m in rnd.members), Counter({"A": 5, "B": 5}))
+        self.assertLessEqual({m.sha256 for m in rnd.members if m.tier == "B"}, set(b))
 
     def test_class_b_ratings_never_advance_proposal_cadence_or_rank_categories(self):
         for _ in range(100):

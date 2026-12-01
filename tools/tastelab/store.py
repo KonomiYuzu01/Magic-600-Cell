@@ -538,6 +538,18 @@ class Store:
     def rated(self) -> set[str]:
         return {r[0] for r in self.db.execute("SELECT DISTINCT sha256 FROM ratings WHERE undone=0")}
 
+    def last_rating_id(self) -> int:
+        """The id of the newest rating row, undone or not; 0 for none (a round counts ratings after it)."""
+        return self.db.execute("SELECT COALESCE(MAX(id), 0) FROM ratings").fetchone()[0]
+
+    def ratings_since(self, after_id: int) -> list[Rating]:
+        """Like `ratings`, but only from rating rows with an id above `after_id`."""
+        rows = self.db.execute("""
+            SELECT r.id, r.sha256, r.verdict, r.note, r.ts, r.session, r.love FROM ratings r
+            JOIN (SELECT sha256, MAX(id) AS id FROM ratings WHERE undone=0 AND id>? GROUP BY sha256) last ON last.id = r.id
+            ORDER BY r.id""", (after_id,))
+        return [Rating(**dict(r, love=bool(r["love"]))) for r in rows]
+
     def counts(self, day: str | None = None) -> dict[str, int]:
         """Rating counts: effective likes, dislikes and skips, their total, and ratings given on `day` (local)."""
         day = day or common.local_day()
