@@ -8,6 +8,8 @@
 //! `docs/progress/1.0/language-lp6-plan.md`.
 //!
 //! Modules:
+//! - [`source`]: the source stage: discovery, the directory watch and snapshots, the write guard, the read-only lock
+//!   of `engine.lock`, the locked byte copy and the preservation decision (PS3.1, PS3.2).
 //! - [`sqlite`]: a read-only reader of the SQLite 3 file format and its WAL, over the staged copy only.
 //! - [`zip`]: the stored ZIP framing of FP.24's package.
 //! - [`package`]: FP.24's package writer and its reader from the package bytes alone.
@@ -17,5 +19,6 @@
 #![forbid(unsafe_code)]
 
 pub mod package;
+pub mod source;
 pub mod sqlite;
 pub mod zip;
