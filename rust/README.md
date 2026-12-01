@@ -1451,8 +1451,10 @@ The syntax details below are drafts, settled under the plan's section 8. They fr
   and never activates (`record`); FP.13's flat menu words with their chunks, annotations and X3's expansion bound
   (`word`); FP.19's facts envelope, read into `c600-evidence`'s graph, with the display word for each recorded
   function edition (`facts`); FP.29's migration record, the function-edition change and FP.28's publication, which
-  validates a whole generation before it writes anything, writes it durably and only then appends the active pointer
-  (`migrate`); 0.4's preview certificate as a recorded claim (`legacy`, PS3.7); and the run record (`run`, PS1.31):
+  validates a whole generation before it writes anything, writes it durably and only then appends the active pointer,
+  and `Publisher::imported_head`, which verifies the active checkpoint against the retained archive and gives the
+  snapshot where a live session's undo starts and stops (PS3.8, CT-PS3-12, F19) (`migrate`); 0.4's preview
+  certificate as a recorded claim (`legacy`, PS3.7); and the run record (`run`, PS1.31):
   chapter 09's `ReproKey` with every DET.1 field, the consulted inputs captured by digest before the key is sealed,
   the grants, the profile and the policy identity, and the exact payload. A run record reads DET.30's coverage, counts
   a published witness once a check record confirms it (KN7.4), and admits a reproduction before execution, which

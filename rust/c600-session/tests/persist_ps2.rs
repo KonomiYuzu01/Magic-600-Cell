@@ -8,6 +8,7 @@
 //! Evidence kind: source and fixture. One run covers one platform. Nothing here is Windows/DirectX evidence or a
 //! power-loss proof (FP.28: publication metadata does not prove power-loss safety).
 
+mod common;
 mod persist_support;
 
 use std::cell::{Cell, RefCell};
@@ -896,4 +897,18 @@ fn ct_ps2_05_newer_or_unreadable_records_never_activate_in_part() {
     let stored = facts::admit(payload_of(&record)).expect("admitted for the archive");
     let functions = Functions::new().with(old, Edition::draft_1());
     assert_eq!(facts::derive(&stored, &unknown, &functions), vec![("R".to_string(), Derived::NoVerdict)]);
+}
+
+#[test]
+fn ps3_8_no_publication_has_no_imported_head() {
+    let mut publisher = Publisher::new(MemDisk::new());
+    let head = publisher.imported_head(&common::kernel(), &|_| panic!("there is no source archive"));
+    assert!(matches!(head, Ok(None)), "{}", status(&head));
+}
+
+#[test]
+fn ps3_8_a_head_that_is_not_a_checkpoint_is_refused() {
+    let (disk, _) = first_generation(&source_word(&ji23()));
+    let head = Publisher::new(disk).imported_head(&common::kernel(), &|_| panic!("the head is a word"));
+    assert_eq!(status(&head), FORMAT);
 }

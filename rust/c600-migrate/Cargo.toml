@@ -10,3 +10,7 @@ c600-digest = { path = "../c600-digest" }
 c600-kernel = { path = "../c600-kernel" }
 c600-platform = { path = "../c600-platform" }
 c600-session = { path = "../c600-session" }
+
+[dev-dependencies]
+c600-command = { path = "../c600-command" }
+c600-session = { path = "../c600-session", features = ["mem-disk"] }
