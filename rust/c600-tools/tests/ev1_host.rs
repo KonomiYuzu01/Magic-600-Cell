@@ -25,16 +25,19 @@ use c600_command::{
 };
 use c600_digest::{sha256, sha256_hex};
 use c600_input::{default_specs, BindingSpec, Context, KeyEvent, KeyMap, Layout, Router, RoutingClass, Slot};
+use c600_ir::{CostUnit, Level, Puzzle};
 use c600_kernel::json::{self, Value as Json};
 use c600_module::code::{MODULE_NOT_CHECKED, STALE_ACTIVATION_BASE};
 use c600_module::{resolve, Candidate, Dependency, Entry, Files, Identity, Manifest, Modules};
 use c600_run::boundary::Store;
 use c600_run::interp::{Host, Request, RowTariff, Sink};
+use c600_run::menu::{MenuAlphabet, MenuIdentity};
 use c600_run::meter::code::NOT_GRANTED;
 use c600_run::provenance::{hex, Author, Pin, Profile};
+use c600_run::tower::{IdKind, SumTy};
 use c600_run::value::Value;
 use c600_tools::modules::{bind_job, bind_view_source, run_bound_in_process, ActiveVersions, ModuleRun};
-use c600_tools::process::{ProcessHost, IN_PROCESS, PROCESS};
+use c600_tools::process::{Cause, ProcessHost, IN_PROCESS, PROCESS};
 use c600_tools::views::{model_revision, ModelViews};
 use c600_view as view;
 
@@ -75,6 +78,11 @@ struct Version {
 }
 
 fn version_of(n: i64, body: &str) -> Version {
+    version_for(n, body, Identity::full())
+}
+
+/// The version fixture with an explicit model identity (IR-12 draft).
+fn version_for(n: i64, body: &str, identity: Identity) -> Version {
     let dep = module("helper", &[], &format!("export fn value() -> Int effects [] {{\n    return {n};\n}}\n"));
     let root = module("m", &[("helper", &dep)], body);
     let manifest = Manifest {
@@ -85,7 +93,7 @@ fn version_of(n: i64, body: &str) -> Version {
         capabilities: vec![],
         boundary: None,
         principle: None,
-        supports: vec![Identity::full()],
+        supports: vec![identity],
     }
     .bytes();
     let files = Files::new().with("src/root.6cs", root.as_bytes()).with("src/dep.6cs", dep.as_bytes());
@@ -113,8 +121,13 @@ impl Version {
 }
 
 fn modules() -> Modules {
+    modules_for(Identity::full())
+}
+
+/// The module-set fixture under an explicit model identity (IR-12 draft).
+fn modules_for(identity: Identity) -> Modules {
     let contract = Pin::of("fixture-1", b"p3 fixture capability contract 1\n");
-    Modules::new(Identity::full(), contract, Pin::of("m1-draft", b"c600-check fixture\n"), Grant::none())
+    Modules::new(identity, contract, Pin::of("m1-draft", b"c600-check fixture\n"), Grant::none())
 }
 
 fn check(modules: &Modules, v: &Version) -> Result<Candidate, c600_module::Refusal> {
@@ -132,6 +145,123 @@ fn check(modules: &Modules, v: &Version) -> Result<Candidate, c600_module::Refus
 fn activate(modules: &Modules, c: &Candidate) {
     let active = modules.active("m");
     modules.activate_module("m", active, c.digest, c.reference).unwrap_or_else(|r| panic!("{r:?}"));
+}
+
+/// Runs a test invocation through the selected approved-module executor (IR-10/IR-12 draft).
+fn run_approved(
+    host: &str,
+    process: &mut ProcessHost,
+    binding: &c600_module::Binding,
+    run: &ModuleRun,
+) -> Result<c600_module::BoundRun, c600_tools::process::Stopped> {
+    let (mut engine, mut store) = (Probe::default(), Store::default());
+    match host {
+        IN_PROCESS => run_bound_in_process(binding, run, &mut engine, &mut store),
+        _ => process.run_bound(binding, run, &mut engine, &mut store),
+    }
+}
+
+/// Astra IR-10: approved entries refuse wrong puzzle indices at start, including levels and units inside payloads.
+#[test]
+fn bound_entry_validates_argument_indices_at_start() {
+    let version = version_of(
+        0,
+        "export fn go(p: Piece<Full>, d: List<Partial<Digest<Full, labels>>>, c: Cost<Full, generator>) \
+         -> Piece<Full> effects [] {\n    return p;\n}\n",
+    );
+    let modules = modules();
+    activate(&modules, &check(&modules, &version).unwrap());
+    let binding = modules.bind("m", "go").unwrap();
+    let mut process = process_host();
+    let piece = |p| Value::id(IdKind::Piece, p, 1);
+    let digest = |l| {
+        let d = Value::digest(Puzzle::Full, l, "f00d").unwrap();
+        Value::list(vec![Value::sum(SumTy::Partial, "total", vec![d])])
+    };
+    let cost = |u| Value::cost(Puzzle::Full, u, 1).unwrap();
+    for (args, valid) in [
+        (vec![piece(Puzzle::Full), digest(Level::Labels), cost(CostUnit::Generator)], true),
+        (vec![piece(Puzzle::Jumbling), digest(Level::Labels), cost(CostUnit::Generator)], false),
+        (vec![piece(Puzzle::Full), digest(Level::Position), cost(CostUnit::Generator)], false),
+        (vec![piece(Puzzle::Full), digest(Level::Labels), cost(CostUnit::UiAction)], false),
+    ] {
+        let run = ModuleRun {
+            session: Identity::full(),
+            menu: None,
+            run: "argument-indices".into(),
+            base: "fixture".into(),
+            args,
+            inputs: vec![],
+            limits: c600_run::meter::Amounts { steps: 1000, kernel_cost: 1000, memory: 1000, output: 1000 },
+        };
+        for host in HOSTS {
+            let ran = run_approved(host, &mut process, &binding, &run);
+            if valid {
+                let out = ran.unwrap().outcome.run.output.unwrap();
+                assert_eq!(&out, b"{\"piece\":{\"index\":1,\"puzzle\":\"Full\"}}\n");
+            } else {
+                let Err(stopped) = ran else { panic!("{host}: an ill-indexed argument ran") };
+                let Cause::Refused(r) = stopped.cause else { panic!("{stopped:?}") };
+                assert_eq!(r.stage, c600_runtime::Stage::Start);
+                assert_eq!(r.codes, [c600_run::interp::code::NONCANONICAL_VALUE]);
+            }
+        }
+    }
+}
+
+/// Astra IR-12: both bound executors check the run's menu order and bind a rotation literal to that same alphabet.
+#[test]
+fn bound_entry_uses_the_same_menu_for_admission_and_rotation_literals() {
+    let menu = MenuIdentity {
+        puzzle: "jumbling".into(),
+        model_id: "23".repeat(32),
+        menu_id: "45".repeat(32),
+        menu_order: "67".repeat(32),
+        contract_rev: "fixture".into(),
+    };
+    let identity = Identity::from_json(&c600_run::provenance::Json::object(
+        menu.fields().map(|(name, value)| (name, c600_run::provenance::Json::text(value))),
+    ))
+    .unwrap();
+    let version = version_for(
+        0,
+        "export fn go() -> RotationRequest effects [] {\n    \
+         return rotation<menu_direct>(0, \"LX9B1|H|1:0|0:0|0:0\\n\");\n}\n",
+        identity.clone(),
+    );
+    let modules = modules_for(identity.clone());
+    activate(&modules, &check(&modules, &version).unwrap());
+    let binding = modules.bind("m", "go").unwrap();
+    let mut process = process_host();
+    let different = MenuIdentity { menu_order: "89".repeat(32), ..menu.clone() };
+    let mut run = ModuleRun {
+        session: identity,
+        menu: Some(MenuAlphabet::new(different, 4, vec![0, 2, 1]).unwrap()),
+        run: "menu-pin".into(),
+        base: "fixture".into(),
+        args: vec![],
+        inputs: vec![],
+        limits: c600_run::meter::Amounts { steps: 1000, kernel_cost: 1000, memory: 1000, output: 1000 },
+    };
+    let refused = |host, process: &mut ProcessHost| {
+        let Err(stopped) = run_approved(host, process, &binding, &run) else { panic!("{host}: mismatching menu ran") };
+        let Cause::Refused(r) = stopped.cause else { panic!("{stopped:?}") };
+        r
+    };
+    let here = refused(IN_PROCESS, &mut process);
+    let there = refused(PROCESS, &mut process);
+    assert_eq!(here, there);
+    assert_eq!(here.stage, c600_runtime::Stage::Start);
+    assert_eq!(here.codes, [c600_module::code::IDENTITY_MISMATCH]);
+
+    run.menu = Some(MenuAlphabet::new(menu.clone(), 4, vec![0, 2, 1]).unwrap());
+    let output = |host, process: &mut ProcessHost| {
+        run_approved(host, process, &binding, &run).unwrap().outcome.run.output.unwrap()
+    };
+    let here = output(IN_PROCESS, &mut process);
+    assert_eq!(here, output(PROCESS, &mut process));
+    let text = std::str::from_utf8(&here).unwrap();
+    assert!(text.contains(&menu.menu_id) && text.contains(&menu.menu_order), "{text}");
 }
 
 // ----- the engine side and the session
@@ -214,7 +344,7 @@ fn serve(
             return Err(error);
         }
     };
-    let run = ModuleRun::of_job(&job, vec![]);
+    let run = ModuleRun::of_job(&job, vec![], binding.approval().identity.clone());
     let mut store = Store::default();
     let ran = match host {
         IN_PROCESS => run_bound_in_process(&binding, &run, engine, &mut store),
@@ -376,7 +506,16 @@ fn debug(
     let executor = if process { Executor::Unmapped("c600-runtime process".into()) } else { Executor::Evaluator };
     let target = c600_tools::debug::target(&binding, input, executor);
     let wide = c600_run::meter::Amounts { steps: 1 << 30, kernel_cost: 1 << 30, memory: 1 << 30, output: 1 << 30 };
-    let run = ModuleRun { run: "debug-1".into(), base: "e0".into(), args: vec![], inputs: vec![], limits: wide };
+    let session = binding.approval().identity.clone();
+    let run = ModuleRun {
+        session,
+        menu: None,
+        run: "debug-1".into(),
+        base: "e0".into(),
+        args: vec![],
+        inputs: vec![],
+        limits: wide,
+    };
     let launch = c600_tools::debug::launch(binding, run, Box::new(Served), Store::default());
     let mut debugger = Debugger::new();
     let mut at = debugger.open("d", target.clone(), launch).unwrap();

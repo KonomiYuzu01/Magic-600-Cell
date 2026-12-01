@@ -22,6 +22,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use c600_digest::sha256_hex;
 use c600_kernel::{IdentityBlock, Puzzle};
 use c600_run::encode::encode;
+use c600_run::meter::code::GENERATOR_INPUT;
 use c600_run::meter::{Amounts, ChildRecord, Position, Summary};
 use c600_run::provenance::{Pin, Profile};
 use c600_run::value::Value;
@@ -39,6 +40,11 @@ pub const KEY_VERSION: &str = "c600-repro-key-draft-1";
 pub const POLICY_VERSION: &str = "c600-policy-draft-1";
 /// DET.4's consulted inputs, which a key names by captured digest.
 pub const CAPTURED_KINDS: [&str; 5] = ["file", "workspace", "protection", "pick", "provenance"];
+/// The generator a seed names: DET.61's counter-addressed `sha256-counter-draft-1`, the only algorithm identity this
+/// draft reads (DET.12; an LP2 draft until the IR freeze, PHS.49).
+pub const GENERATOR: &str = "sha256-counter-draft-1";
+/// The length of a sealed seed in bytes (DET.61): `rng_init` refuses any other.
+pub const SEED_LEN: usize = 32;
 /// The capabilities a grant can name in 1.0: network, process and session-file access are never granted (DET.42).
 pub const GRANT_KINDS: [&str; 3] = ["file", "clock", "randomness"];
 
@@ -49,6 +55,8 @@ pub mod codes {
     pub const GRANT_MISMATCH: &str = "LG3:capability.grant_mismatch";
     pub const REPRODUCIBILITY: &str = "LG4:evidence.reproducibility_mismatch";
     pub const SAFETY_STOP: &str = "KN7:resource_limit.safety_stop";
+    /// A runtime that died or broke its protocol (KN7.13, DET.43): an `error` outcome with no summary.
+    pub const RUNTIME_LOST: &str = "KN7:resource_limit.runtime_lost";
 }
 
 const PAYLOAD: [&str; 7] = ["key", "key_version", "key_digest", "result", "safety_stop", "continues", "checks"];
@@ -137,17 +145,58 @@ pub struct Record {
     pub provenance: Json,
 }
 
-/// How a run ended: the interpreter's terminal record, or a wall-clock safety stop that left none (KN7.10).
+/// How a run ended: the interpreter's terminal record, or a stop by the host side that left none: a wall-clock safety
+/// stop (KN7.10) or a runtime fault (KN7.13).
 #[derive(Clone, Copy, Debug)]
 pub enum Ending<'a> {
-    Run { summary: &'a Summary, output: Option<&'a [u8]> },
+    Run {
+        summary: &'a Summary,
+        output: Option<&'a [u8]>,
+    },
     SafetyStop,
+    /// A runtime fault that left no summary (DET.17, DET.43; an LP2 draft until the IR freeze, PHS.49): an `error`
+    /// outcome with the fault's stop code and no boundary or counters. Like any error it reads open and supports no
+    /// negative claim (DET.30), and reproduction answers `not run`.
+    Fault {
+        code: &'a str,
+    },
+}
+
+/// What the runtime's caller reports when a run left no summary, as a plain value so that this crate keeps no edge to
+/// `c600-runtime`: the caller fills it from the runtime's own fault (its `FaultKind::Deadline` is [`Fault::Deadline`],
+/// every other kind is [`Fault::RuntimeLost`]) and measures the elapsed time (an LP2 draft until the IR freeze).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fault {
+    /// The run passed its wall-clock deadline after this many milliseconds: a safety stop (KN7.10, ERR.16).
+    Deadline { elapsed_ms: u128 },
+    /// The runtime process was lost: an error (KN7.13, ERR.19).
+    RuntimeLost,
+}
+
+impl Fault {
+    /// The ending to hand to [`exact`].
+    pub fn ending(self) -> Ending<'static> {
+        match self {
+            Fault::Deadline { .. } => Ending::SafetyStop,
+            Fault::RuntimeLost => Ending::Fault { code: codes::RUNTIME_LOST },
+        }
+    }
+
+    /// The value for [`Record::safety_stop`]: the elapsed time of a deadline, and nothing for a lost runtime.
+    pub fn safety_stop(self) -> Option<u128> {
+        match self {
+            Fault::Deadline { elapsed_ms } => Some(elapsed_ms),
+            Fault::RuntimeLost => None,
+        }
+    }
 }
 
 /// DET.30's coverage of a run record.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Coverage {
-    /// The run completed: its answer covers its declared set, and an empty answer reads `Empty`.
+    /// The run completed: its answer covers its declared set. An empty answer (an empty list or set as the value) is a
+    /// complete enumeration that found nothing and keeps this reading, so it may deny (DET.30's `Empty`); the answer's
+    /// bytes are in [`Record::value`], and this draft has no separate variant.
     Complete,
     /// A deterministic budget ended the run: its covered set, the outputs published before the stop boundary, is kept
     /// and the unexamined part is open. Without a checked witness it reads `not found within budget`.
@@ -251,13 +300,22 @@ pub fn policy_identity(declassifiers: &[&str]) -> Pin {
 
 /// DET.6's exact payload: the outcome, its stop code and deterministic stop boundary, the used counters, the child
 /// ledger, the returned value's bytes and the values published before the stop, by digest. Meter rows and live
-/// counters are host diagnostics and stay out. A safety stop has no boundary and no counters.
+/// counters are host diagnostics and stay out. A safety stop and a runtime fault have no boundary and no counters.
 pub fn exact(ending: &Ending, published: &[Vec<u8>]) -> Json {
     let outputs = Json::List(published.iter().map(|bytes| digest_ref("bytes", bytes)).collect());
     match ending {
         Ending::SafetyStop => Json::object([
             ("outcome", Json::text("cut_off")),
             ("code", Json::text(codes::SAFETY_STOP)),
+            ("stop", Json::Null),
+            ("used", Json::Null),
+            ("children", Json::List(Vec::new())),
+            ("value", Json::Null),
+            ("outputs", outputs),
+        ]),
+        Ending::Fault { code } => Json::object([
+            ("outcome", Json::text("error")),
+            ("code", Json::text(code)),
             ("stop", Json::Null),
             ("used", Json::Null),
             ("children", Json::List(Vec::new())),
@@ -357,7 +415,11 @@ pub fn reproduce(
             inputs.modules.insert(name.as_str(), fetch(sha256)?);
         }
         for seed in &key.seeds {
-            inputs.seeds.push(fetch(&seed.sha256)?);
+            let bytes = fetch(&seed.sha256)?;
+            if bytes.len() != SEED_LEN {
+                return Err(Reproduction::Refused(GENERATOR_INPUT.into()));
+            }
+            inputs.seeds.push(bytes);
         }
         for captured in &parameters.captured {
             inputs.captured.insert((captured.kind.as_str(), captured.name.as_str()), fetch(&captured.sha256)?);
@@ -492,6 +554,9 @@ impl Key {
         let modules_once = modules.windows(2).all(|pair| pair[0] != pair[1]);
         let sets = once(list(p, "grants")?) && once(list(value, "checkers")?);
         require(named_once && modules_once && sets, FORMAT)?;
+        // DET.11: a randomness grant needs a sealed seed; no seed comes from host entropy or a clock during execution.
+        let draws = key.parameters.grants.iter().any(|grant| grant.kind == "randomness");
+        require(!draws || !key.seeds.is_empty(), GENERATOR_INPUT)?;
         Ok(key)
     }
 
@@ -668,12 +733,16 @@ impl Seed {
         ])
     }
 
+    /// Reads a sealed seed; its generator must be the one this draft pins, [`GENERATOR`]: another algorithm identity
+    /// cannot reinterpret saved seeds (DET.12), so it is refused as another version of the draft.
     fn read(value: &Json) -> Result<Seed, Refusal> {
         require(has_exactly(value, &["seed", "path", "algorithm"]), FORMAT)?;
         let path = list(value, "path")?;
         let path = path.iter().map(|s| s.as_text().map(str::to_owned).ok_or(Refusal::new(FORMAT)));
         let path = path.collect::<Result<_, _>>()?;
-        Ok(Seed { sha256: sha(value.get("seed"), "bytes")?, path, algorithm: text(value, "algorithm")? })
+        let algorithm = text(value, "algorithm")?;
+        require(algorithm == GENERATOR, VERSION)?;
+        Ok(Seed { sha256: sha(value.get("seed"), "bytes")?, path, algorithm })
     }
 }
 
