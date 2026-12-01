@@ -106,7 +106,8 @@ the state is `wj-ia-300` from its session fixture, and each run is a fresh produ
 player (`d02_run.py`), started only when no other Godot process ran. The Windows System log had no nvlddmkm 14 or 153,
 Display 4101 or LiveKernelEvent after any run.
 
-Commands, per run (the folders and logs are under the git-ignored `work/art-probe/`):
+Commands, per run (the folders and logs are under the git-ignored `work/art-probe/`; the main checkout keeps this probe's copy in
+`work/d02-followups/art-probe/`):
 
 ```
 python tools/perf/d02/art_probe.py colours --out work/art-probe/colours.json
