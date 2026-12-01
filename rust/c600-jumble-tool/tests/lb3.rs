@@ -1330,8 +1330,8 @@ impl Host for Checker {
                 assert_eq!(*menu, &identity);
                 let flat: Vec<i32> = letters.iter().flatten().map(|&i| i as i32).collect();
                 let cap = letters.first().map(|&[cap, _]| cap as usize);
-                let check = word::letters(ctx(), &self.menu, &flat)
-                    .map(|letters| checked(&self.state, &letters, None, cap));
+                let check =
+                    word::letters(ctx(), &self.menu, &flat).map(|letters| checked(&self.state, &letters, None, cap));
                 self.proposed.push(letters.to_vec());
                 self.checks.push(check);
                 Ok(c600_run::value::Value::receipt(vec![("id", c600_run::value::Value::text("preview-1"))]))

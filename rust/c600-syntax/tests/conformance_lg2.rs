@@ -823,11 +823,9 @@ fn written_goal_types_keep_their_puzzle_and_level() {
     let wrong_level = Ty::Verdict(Jumbling, Level::Labels, Some(Goal::ExactPose));
     let wrong_puzzle = Ty::Verdict(Full, Level::Poses, Some(Goal::ExactPose));
     let wrong_holds = Ty::Holds(Full, Goal::ExactPose);
-    for (ty, code) in [
-        (wrong_level, LEVEL_MISMATCH),
-        (wrong_puzzle, IDENTITY_MISMATCH),
-        (wrong_holds, IDENTITY_MISMATCH),
-    ] {
+    for (ty, code) in
+        [(wrong_level, LEVEL_MISMATCH), (wrong_puzzle, IDENTITY_MISMATCH), (wrong_holds, IDENTITY_MISMATCH)]
+    {
         assert_eq!(codes(&f(&[("v", &partial(ty))], &Ty::Nat, "", "0")), [code]);
     }
     let code = codes(

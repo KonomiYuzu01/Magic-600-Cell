@@ -182,7 +182,13 @@ fn ir_05_full_reachability_follows_the_verified_genesis() {
     let initial = k.state_from_labels(labels).expect("the labels form a permutation");
     assert_eq!(k.positions(&initial, &[piece.piece as i64]).unwrap()[0].position, None);
     let mut labels_only = CommandLayer::new(
-        k, Table::h08(), Secret::fixed([5; 32]), Default::default(), "labels", initial, ProtectedSet::none(),
+        k,
+        Table::h08(),
+        Secret::fixed([5; 32]),
+        Default::default(),
+        "labels",
+        initial,
+        ProtectedSet::none(),
     );
     check(&mut labels_only, 0);
     check(&mut reopen(labels_only), 0);

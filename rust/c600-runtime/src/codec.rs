@@ -2211,7 +2211,11 @@ pub(crate) fn decode_failed_fact(d: &mut Dec) -> Result<FailedFact, Malformed> {
             let source = d.text()?.to_string();
             let differs = d.text()?.to_string();
             let mut digest = || -> Result<Option<String>, Malformed> {
-                if d.bool()? { Ok(Some(d.text()?.to_string())) } else { Ok(None) }
+                if d.bool()? {
+                    Ok(Some(d.text()?.to_string()))
+                } else {
+                    Ok(None)
+                }
             };
             FailedFact::MenuBinding { source, differs, expected: digest()?, held: digest()? }
         }

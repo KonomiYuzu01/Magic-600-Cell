@@ -903,9 +903,10 @@ fn unnamed_derivation<'p>(program: &'p Program, module: &'p str, f: &'p Function
         if let Some((target, name, args)) = callee {
             let target = target.as_deref().unwrap_or(module);
             if let Some(f) = entry_fn(program, target, name) {
-                let words = args.iter().zip(&f.params).filter_map(|(a, p)| {
-                    named_word(a, words, bound).then_some(p.name.as_str())
-                });
+                let words = args
+                    .iter()
+                    .zip(&f.params)
+                    .filter_map(|(a, p)| named_word(a, words, bound).then_some(p.name.as_str()));
                 pending.push((target, f, words.collect()));
             }
         }
@@ -2662,7 +2663,8 @@ fn instantiated(q: &QTy, params: &[QTy], vals: &[Val]) -> Result<Val, Conflict> 
             Val { ty, qual: declared_qual(q), callable: Some(callable), fields: None }
         }
         Ty::Record(fields) => {
-            let field_vals = fields.iter().map(|(_, f)| instantiated(f, params, vals)).collect::<Result<Vec<_>, _>>()?;
+            let field_vals =
+                fields.iter().map(|(_, f)| instantiated(f, params, vals)).collect::<Result<Vec<_>, _>>()?;
             let tys = fields
                 .iter()
                 .zip(&field_vals)

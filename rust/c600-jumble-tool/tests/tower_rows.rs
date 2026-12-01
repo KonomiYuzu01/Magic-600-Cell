@@ -255,10 +255,7 @@ fn ir_01_equal_poses_with_different_lineage_keep_their_own_claim() {
             derived(
                 derive(base, mw(&letters(&twists()[WALK..WALK + MORE]))),
                 "end",
-                record(vec![
-                    ("claim", kind_of(reach(var("end")))),
-                    ("poses", state_digest(var("end"), Level::Poses)),
-                ]),
+                record(vec![("claim", kind_of(reach(var("end")))), ("poses", state_digest(var("end"), Level::Poses))]),
             )
         };
         if imported {
@@ -448,7 +445,12 @@ fn ct_lg2_07_raw_poses_enter_by_import_and_derived_states_keep_their_identity() 
         assert_eq!(nat_of(&r), if kind == "open" { 4 } else { 2 }, "{kind}");
     }
 
-    for kind in ["witnessed", "refuted", "by_theorem"] {
+    // Astra IR-07: a program never builds a witnessed claim, so that program does not load.
+    match load(&prog(Ty::Nat, restated("witnessed", |claim| let_("i", import(table("walk"), claim), nat(0))))) {
+        Ok(_) => panic!("a program-built witnessed claim loads"),
+        Err(refusal) => assert!(format!("{refusal:?}").contains("only the host constructs"), "{refusal:?}"),
+    }
+    for kind in ["refuted", "by_theorem"] {
         let mut host = rows();
         let body = restated(kind, |claim| let_("i", import(table("walk"), claim), nat(0)));
         let r = run_on(&mut host, Ty::Nat, body);
@@ -620,7 +622,12 @@ fn ct_lg2_11_a_derivation_takes_menu_letters_and_refuses_as_a_result() {
     walk.push(blocked_at(walked(WALK).state()));
     let refused =
         Ty::Record(vec![("prefix".into(), q(Ty::Nat)), ("outcome".into(), q(Ty::Text)), ("code".into(), q(Ty::Text))]);
-    let as_refusal = |w: &[[u32; 2]]| case(derive(snapshot(), mw(w)), vec![(pat("refused", &["r"]), var("r"))], None);
+    // Astra IR-14: the refusal also holds opaque evidence, so publish just its scalar fields.
+    let as_refusal = |w: &[[u32; 2]]| {
+        let summary =
+            record(["prefix", "outcome", "code"].into_iter().map(|name| (name, field(var("r"), name))).collect());
+        case(derive(snapshot(), mw(w)), vec![(pat("refused", &["r"]), summary)], None)
+    };
     let mut host = Rows::on(engine(), Base::Snapshot(solved()));
     let r = run_on(&mut host, refused.clone(), as_refusal(&walk));
     let out = output(&r);

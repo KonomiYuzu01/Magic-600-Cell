@@ -219,8 +219,7 @@ fn a_host_answer_past_the_frame_bound_stops_both_runs_at_its_row() {
     let read = job(&source, "size", vec![], JobOptions::new(WIDE));
     for n in [last - 1, last, last + 1] {
         let word = Value::Word(vec![1; n].into());
-        let (end, session) =
-            compare(&mut rt, &read, |s: &mut Session| s.snapshots.push(("w", tariff, word.clone())));
+        let (end, session) = compare(&mut rt, &read, |s: &mut Session| s.snapshots.push(("w", tariff, word.clone())));
         assert_eq!(session.log.len(), 2);
         if n <= last {
             assert_eq!(output(&end), format!("{{\"int\":\"{n}\"}}\n"));
@@ -240,11 +239,8 @@ fn answer_size_counts_the_codec_layout() {
     use c600_runtime::{message, wire::Enc};
     let partial = Value::sum(SumTy::Partial, "total", vec![doublings(4)]);
     let map = Value::map(vec![(Value::int(0), partial), (Value::int(-300), Value::word(&[1, -2]))]);
-    let answer = Value::record(vec![
-        ("map", map),
-        ("bytes", Value::Bytes(vec![0, 1, 2].into())),
-        ("text", Value::text("λ")),
-    ]);
+    let answer =
+        Value::record(vec![("map", map), ("bytes", Value::Bytes(vec![0, 1, 2].into())), ("text", Value::text("λ"))]);
     let size = c600_run::transfer::check_answer(&answer).unwrap();
     let mut encoder = Enc::new();
     message::encode_answer(1, 1, &message::Answer::Value(answer), &mut encoder).unwrap();
@@ -291,10 +287,8 @@ fn source_resolve_keeps_the_failed_fact_in_both_executors() {
         contract_rev: "fixture".into(),
     };
     let wrong_order = "78".repeat(32);
-    let options = JobOptions {
-        menu: Some(MenuAlphabet::new(menu.clone(), 4, vec![0, 2, 1]).unwrap()),
-        ..JobOptions::new(WIDE)
-    };
+    let options =
+        JobOptions { menu: Some(MenuAlphabet::new(menu.clone(), 4, vec![0, 2, 1]).unwrap()), ..JobOptions::new(WIDE) };
     let mut rt = runtime();
     let cases = [
         (

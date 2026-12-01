@@ -302,10 +302,11 @@ pub fn perform_with_fact(host: &mut dyn Host, request: &Request) -> Result<Value
     }
     let _restore = Restore(HOST_FACT.replace(Some(None)));
     host.perform(request).map_err(|code| {
-        HOST_FACT.take().flatten().filter(|reported| reported.code == code).unwrap_or(HostRefusal {
-            code,
-            failed_fact: None,
-        })
+        HOST_FACT
+            .take()
+            .flatten()
+            .filter(|reported| reported.code == code)
+            .unwrap_or(HostRefusal { code, failed_fact: None })
     })
 }
 
@@ -983,7 +984,8 @@ impl Compiler {
                     if self.loaded.functions[f].params.len() != args.len() {
                         return Err(rejected(format!(
                             "{} takes {} arguments",
-                            self.loaded.functions[f].label, self.loaded.functions[f].params.len()
+                            self.loaded.functions[f].label,
+                            self.loaded.functions[f].params.len()
                         )));
                     }
                     kids(steps, expr.children());

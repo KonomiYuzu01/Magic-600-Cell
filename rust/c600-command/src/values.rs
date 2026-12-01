@@ -44,7 +44,10 @@ pub use c600_jumble::levels::Level;
 #[derive(Clone, Debug)]
 pub enum Stored {
     /// A Full label state with the claim of its verified Full lineage (draft, Astra IR-05).
-    Full { state: Snapshot, witnessed: bool },
+    Full {
+        state: Snapshot,
+        witnessed: bool,
+    },
     JumblingSnapshot(levels::Snapshot),
     Jumbling(levels::Derived),
 }
@@ -64,7 +67,11 @@ impl Stored {
 /// a different epoch does not change it, ONE.17), a standalone root's identity digest, or a value's key digest.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BaseKey {
-    Revision { session: String, head: String, digest: String },
+    Revision {
+        session: String,
+        head: String,
+        digest: String,
+    },
     Digest(String),
     /// The base value's full store key, by [`ValueKey::identity_digest`] (draft, Astra IR-01).
     Value(String),

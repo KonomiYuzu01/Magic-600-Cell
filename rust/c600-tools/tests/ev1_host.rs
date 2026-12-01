@@ -198,7 +198,7 @@ fn bound_entry_validates_argument_indices_at_start() {
             let ran = run_approved(host, &mut process, &binding, &run);
             if valid {
                 let out = ran.unwrap().outcome.run.output.unwrap();
-                assert_eq!(&out, b"{\"piece\":{\"index\":1,\"puzzle\":\"full\"}}\n");
+                assert_eq!(&out, b"{\"piece\":{\"index\":1,\"puzzle\":\"Full\"}}\n");
             } else {
                 let Err(stopped) = ran else { panic!("{host}: an ill-indexed argument ran") };
                 let Cause::Refused(r) = stopped.cause else { panic!("{stopped:?}") };

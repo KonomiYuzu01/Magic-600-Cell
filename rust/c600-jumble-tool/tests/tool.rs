@@ -57,9 +57,7 @@ impl Host for Counting {
                 self.proposed.push(letters.to_vec());
                 Ok(Value::receipt(vec![("id", Value::text("preview-1"))]))
             }
-            Request::Propose { .. } => {
-                Ok(Value::receipt(vec![("id", Value::text("preview-1"))]))
-            }
+            Request::Propose { .. } => Ok(Value::receipt(vec![("id", Value::text("preview-1"))])),
             _ => Ok(Value::word(&[3, 17])),
         }
     }

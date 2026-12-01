@@ -15,6 +15,7 @@ use c600_digest::sha256;
 use c600_kernel::{codes, Kernel, ProtectedSet, SLOTS};
 use c600_run::boundary::{Boundary, Context, Store};
 use c600_run::encode::encode;
+use c600_run::interp::code::NONCANONICAL_VALUE;
 use c600_run::interp::{load, Host, Loaded, Options, Request, Run};
 use c600_run::meter::code::NOT_GRANTED;
 use c600_run::meter::{Amounts, Outcome};
@@ -60,6 +61,12 @@ const SOURCE: &str = "edition \"6cs-draft-1\";\nmodule judge requires [];\n\n\
     primitive_count: Nat, refused_prefix: Int }>(\"protection\", w);\n}\n\n\
     export fn colours(w: Word) -> record { checked: Nat } effects [snapshot] {\n    \
     return read_snapshot<record { checked: Nat }>(\"colours\", w);\n}\n\n\
+    export fn unserved(check: record { lock: record { kind: Text, labels: List<Nat>, slots: List<Nat> }, mode: Text, \
+    recipe: Word }) -> record { checked: Nat } effects [snapshot] {\n    \
+    return read_snapshot<record { checked: Nat }>(\"colours\", check);\n}\n\n\
+    export fn unserved_within(check: record { limit: Int, lock: record { kind: Text, labels: List<Int>, slots: \
+    List<Int> }, mode: Text, recipe: Word }) -> record { checked: Nat } effects [snapshot] {\n    \
+    return read_snapshot<record { checked: Nat }>(\"colours\", check);\n}\n\n\
     export fn capture_and_check(slots: List<Nat>, recipe: Word) -> record { checked: Nat, conflicts: List<Nat>, \
     expansion_sha256: Text, level: Text, primitive_count: Nat, refused_prefix: Int } effects [snapshot] {\n    \
     let lock = record { kind = \"position\", labels = read_snapshot<List<Nat>>(\"labels\", slots), slots = slots };\n    \
@@ -125,6 +132,18 @@ fn run(layer: &mut CommandLayer, entry: &str, arg: Value) -> Run {
     run
 }
 
+/// The code with which the start refuses a run of `entry` on `arg`, before any row (Astra IR-10).
+fn refused_at_start(layer: &mut CommandLayer, entry: &str, arg: Value) -> String {
+    let context = context(layer, entry);
+    let mut bridge = Bridge::new(layer, "judge");
+    let mut store = Store::default();
+    let mut boundary = Boundary::new(&mut bridge, &mut store, context);
+    match loaded().run(MODULE, entry, vec![arg], &mut boundary, &Options::new(LIMITS)) {
+        Ok(run) => panic!("{entry}: the run started: {:?}", run.summary.code),
+        Err(refusal) => refusal.code.to_string(),
+    }
+}
+
 /// The kernel cost of a read of `entry` on `arg` that stops with `expected`.
 fn refused(layer: &mut CommandLayer, entry: &str, arg: &Value, expected: &str) -> u128 {
     let read = run(layer, entry, arg.clone());
@@ -185,8 +204,9 @@ fn a_library_entry_reads_a_verdict() {
 
 /// The row's refusals (LP2 draft, recorded in `c600_tools::kernel_rows`). A declared type the row does not answer (a
 /// field missing, `level` among them, or `refused_prefix` declared `Nat`) is `LG2:type.mismatch`, and an argument of another form (a word; a mode other than `net` and `strict`; a limit with
-/// Net or a negative one; a lock whose lists differ in length or that has no kind) is `KN5:input.argument_form`: each
-/// before the row runs, so the read costs what a read of a row the bridge does not serve costs with the same argument.
+/// Net or a negative one; a lock whose lists differ in length) is `KN5:input.argument_form`: each before the row runs,
+/// so the read costs what a read of a row the bridge does not serve costs with the same argument. A lock with no kind does not match the
+/// entry's declared type, so the run is refused at its start with `PS1:input.noncanonical_value` (Astra IR-10).
 /// A slot or a label outside 0 to 259,799 is `KN2:input.named_object_invalid`, and a recipe the kernel refuses stops
 /// with the kernel's code, each charged the row's tariff. A refused read changes nothing.
 #[test]
@@ -195,27 +215,28 @@ fn the_row_refuses_what_it_does_not_answer() {
     let before = (layer.revision().clone(), layer.store().log.len());
     let held = || lock(&[0, 1], &[0, 1]);
     let no_kind = Value::record(vec![("labels", nats(&[0])), ("slots", nats(&[0]))]);
-    for (entry, arg, code) in [
-        ("short", check(held(), "net", &[1], None), TYPE_MISMATCH),
-        ("no_level", check(held(), "net", &[1], None), TYPE_MISMATCH),
-        ("nat_prefix", check(held(), "net", &[1], None), TYPE_MISMATCH),
-        ("of_word", Value::word(&[1]), code::ARGUMENT_FORM),
-        ("verdict", check(held(), "both", &[1], None), code::ARGUMENT_FORM),
-        ("within", check(held(), "net", &[1], Some(3)), code::ARGUMENT_FORM),
-        ("within", check(held(), "strict", &[1], Some(-1)), code::ARGUMENT_FORM),
-        ("verdict", check(lock(&[0, 1], &[0]), "net", &[1], None), code::ARGUMENT_FORM),
-        ("verdict", check(no_kind, "net", &[1], None), code::ARGUMENT_FORM),
+    // The unserved read takes the same argument through an entry that declares its type (Astra IR-10).
+    for (entry, unserved, arg, code) in [
+        ("short", "unserved", check(held(), "net", &[1], None), TYPE_MISMATCH),
+        ("no_level", "unserved", check(held(), "net", &[1], None), TYPE_MISMATCH),
+        ("nat_prefix", "unserved", check(held(), "net", &[1], None), TYPE_MISMATCH),
+        ("of_word", "colours", Value::word(&[1]), code::ARGUMENT_FORM),
+        ("verdict", "unserved", check(held(), "both", &[1], None), code::ARGUMENT_FORM),
+        ("within", "unserved_within", check(held(), "net", &[1], Some(3)), code::ARGUMENT_FORM),
+        ("within", "unserved_within", check(held(), "strict", &[1], Some(-1)), code::ARGUMENT_FORM),
+        ("verdict", "unserved", check(lock(&[0, 1], &[0]), "net", &[1], None), code::ARGUMENT_FORM),
     ] {
         let cost = refused(&mut layer, entry, &arg, code);
-        assert_eq!(cost, refused(&mut layer, "colours", &arg, NOT_GRANTED), "{entry}: refused before the row runs");
+        assert_eq!(cost, refused(&mut layer, unserved, &arg, NOT_GRANTED), "{entry}: refused before the row runs");
     }
+    assert_eq!(refused_at_start(&mut layer, "verdict", check(no_kind, "net", &[1], None)), NONCANONICAL_VALUE);
     let charged = |primitives: usize, strict: bool| protection_tariff(2, primitives, strict).kernel_cost;
     for (arg, expected, cost) in [
         (check(lock(&[SLOTS as i64, 1], &[0, 1]), "net", &[1], None), codes::NAMED_OBJECT_INVALID, charged(1, false)),
         (check(lock(&[0, 1], &[0, SLOTS as i64]), "strict", &[1], None), codes::NAMED_OBJECT_INVALID, charged(1, true)),
     ] {
         let used = refused(&mut layer, "verdict", &arg, expected);
-        assert_eq!(used, refused(&mut layer, "colours", &arg, NOT_GRANTED) + cost, "{arg:?}: charged");
+        assert_eq!(used, refused(&mut layer, "unserved", &arg, NOT_GRANTED) + cost, "{arg:?}: charged");
     }
     assert_eq!((layer.revision().clone(), layer.store().log.len()), before);
 }

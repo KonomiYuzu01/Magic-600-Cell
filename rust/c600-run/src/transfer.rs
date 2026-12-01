@@ -115,7 +115,11 @@ pub fn check_answer(value: &Value) -> Result<usize, &'static str> {
     let integer = |n: &BigInt| 9 + u128::from(n.bits().div_ceil(8));
     let identity = |menu: &MenuIdentity| menu.fields().iter().map(|(_, s)| text(s)).sum::<u128>();
     let word = |letters: &[i32]| {
-        if canonical_letters(letters) { Ok(8 + 4 * letters.len() as u128) } else { Err(NONCANONICAL_VALUE) }
+        if canonical_letters(letters) {
+            Ok(8 + 4 * letters.len() as u128)
+        } else {
+            Err(NONCANONICAL_VALUE)
+        }
     };
     // Protocol and message kind, two u64 IDs, and the value answer tag.
     let mut bytes = 2 + 8 + 8 + 1;
@@ -140,8 +144,13 @@ pub fn check_answer(value: &Value) -> Result<usize, &'static str> {
                 match &h.menu {
                     None => common + word(k.letters())?,
                     Some(m) => {
-                        common + text(&m.menu_id) + text(&m.menu_order) + text(&m.contract_rev)
-                            + 4 + 8 + 8 * k.menu_letters().len() as u128
+                        common
+                            + text(&m.menu_id)
+                            + text(&m.menu_order)
+                            + text(&m.contract_rev)
+                            + 4
+                            + 8
+                            + 8 * k.menu_letters().len() as u128
                     }
                 }
             }

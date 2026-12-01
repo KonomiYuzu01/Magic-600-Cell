@@ -639,12 +639,9 @@ fn resolve_request(rows: &mut Rows<'_>, request: &RotationRequest) -> Result<Val
         use c600_run::rotation::FailedFact;
         let fact = match refusal.fact {
             Some(Fact::MalformedField { field }) => FailedFact::MalformedField { field },
-            Some(Fact::MenuBinding { source, differs, expected, held }) => FailedFact::MenuBinding {
-                source: source.into(),
-                differs: differs.name().into(),
-                expected,
-                held,
-            },
+            Some(Fact::MenuBinding { source, differs, expected, held }) => {
+                FailedFact::MenuBinding { source: source.into(), differs: differs.name().into(), expected, held }
+            }
             Some(Fact::SearchBound { n, d, limit }) => FailedFact::SearchBound { n, d, limit },
             Some(Fact::SearchBoundNat { field, digits }) => FailedFact::SearchBoundNat { field: field.into(), digits },
             None => return refusal.code,

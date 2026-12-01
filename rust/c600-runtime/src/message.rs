@@ -235,7 +235,10 @@ pub enum Answer {
     /// The host's refusal code.
     Refused(String),
     /// The host's refusal with typed ERR.8 context (IR-15 draft).
-    RefusedWithFact { code: String, fact: FailedFact },
+    RefusedWithFact {
+        code: String,
+        fact: FailedFact,
+    },
 }
 
 /// A message the child reads.
