@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-01] decision | ADR-D02 frozen
+The owner froze ADR-D02 as it stands; pull request 446 merged as `5263798a` ([decision](decisions/owner-decisions-2026-12-01-d02-freeze.md)). The freeze review's open findings are answered after the merge: D02-CU-04 goes to K2, D02-05 becomes a record correction and the other ten are fixed in a follow-up pull request.
+
 ## [2026-11-30] decision | Routine code reads on Gemini 4 Neon
 After the first Carbon reads, the owner put routine critical-path reads on Gemini 4 Neon at High; Carbon keeps large content under the `deep-read` task ([decision](decisions/owner-decisions-2026-11-30-sprint.md)). The wrapper's worst case now counts the output that each later long-decode request resends.
 
