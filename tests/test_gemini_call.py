@@ -772,9 +772,30 @@ class GeminiCallTests(unittest.TestCase):
                 self.assertEqual(code, gemini_call.EXIT_USAGE, err)
                 self.assertIn("it names a file to send; nothing was sent", err)
         self.assertFalse((self.repo / "missing.md").exists())
+        # The same file under another name: a hard link to the prompt.
+        alias = self.repo / "alias.md"
+        try:
+            os.link(self.repo / "prompt.md", alias)
+        except OSError:
+            self.skipTest("this file system has no hard links")
+        code, _, err = self.cli("--out", str(alias))
+        self.assertEqual(code, gemini_call.EXIT_USAGE, err)
+        self.assertIn("it names a file to send; nothing was sent", err)
         self.assertEqual((self.repo / "prompt.md").read_bytes(), FILES["prompt.md"])
         self.assertEqual(self.api.requests, [])
         self.assertEqual((self.entries(), self.reservations()), ([], []))
+
+    def test_a_link_at_out_that_was_there_before_the_call_is_never_removed(self):
+        # A link whose target is missing: the append check creates the target through it, and a failed call must not
+        # take the link for a file it created.
+        link = self.repo / "link.md"
+        try:
+            os.symlink(self.repo / "target.md", link)
+        except (OSError, NotImplementedError):
+            self.skipTest("this user cannot create symbolic links")
+        del os.environ[gemini_call.KEY_ENV]
+        self.assertEqual(self.cli("--out", str(link))[0], gemini_call.EXIT_NO_KEY)
+        self.assertTrue(os.path.islink(link))
 
     def test_a_call_that_ends_with_no_answer_leaves_no_empty_out_file(self):
         out = self.repo / "fresh" / "answer.md"

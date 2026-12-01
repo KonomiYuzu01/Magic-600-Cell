@@ -514,7 +514,8 @@ def out_problem(out: Path, create: bool) -> str | None:
     """Why the answer could not be written to --out, found before anything is sent; None when it can. A call creates
     the folder and opens the file for append (which creates it empty when it is missing, and keeps what an existing
     one holds) and closes it again; a dry run creates nothing and only checks that no file stands where a folder has
-    to be. A path that cannot even be checked (no permission on a folder, a name too long) is a problem too."""
+    to be, not permissions (from Python 3.14 a folder it may not search reads as missing). A path that cannot even be
+    checked (no permission on a folder, a name too long) is a problem too."""
     try:
         if out.is_dir():
             return "is a directory"
@@ -539,16 +540,22 @@ def out_problem(out: Path, create: bool) -> str | None:
 
 def names_input(out: Path, inputs: list[str]) -> bool:
     """Whether --out names one of the files to send (given relative to the checkout root), which the answer would
-    overwrite, or which the check above would create empty and then send."""
-    try:
-        target = os.path.normcase(str(out.resolve()))
-        return any(os.path.normcase(str((ROOT / given).resolve())) == target for given in inputs)
-    except (OSError, ValueError):
-        return False
+    overwrite, or which the check above would create empty and then send: the same path, or, once both exist, the
+    same file under another name (a link, or other letter case on a disk that ignores case). Each input is checked on
+    its own, so one that cannot be resolved does not hide a later match."""
+    for given in inputs:
+        with contextlib.suppress(OSError, ValueError):
+            path = ROOT / given
+            if os.path.normcase(str(out.resolve())) == os.path.normcase(str(path.resolve())):
+                return True
+            if out.exists() and path.exists() and os.path.samefile(out, path):
+                return True
+    return False
 
 
 def discard_if_empty(path: Path | None) -> None:
-    """Remove the --out file this call created when the call ends with no answer, so no empty answer is left."""
+    """Remove the --out file this call created when the call ends with no answer, so no empty answer is left. Only a
+    path that did not exist at all before the call is passed here, so a link that was there is never removed."""
     if path is None:
         return
     with contextlib.suppress(OSError):
@@ -581,15 +588,14 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     created = None  # the --out file this call creates, removed again if the call ends with no answer
     if args.out is not None:
-        if names_input(args.out, [args.prompt_file, *args.file]):
-            print(f"gemini_call: --out {args.out}: it names a file to send; nothing was sent", file=sys.stderr)
-            return EXIT_USAGE
-        try:
-            fresh = not args.dry_run and not args.out.exists()
-        except OSError:
-            fresh = False
+        # lexists: a link whose target is missing still counts as there, so it is never removed.
+        fresh = not args.dry_run and not os.path.lexists(args.out)
         problem = out_problem(args.out, create=not args.dry_run)
+        if problem is None and names_input(args.out, [args.prompt_file, *args.file]):
+            problem = "it names a file to send"
         if problem:
+            if fresh:
+                discard_if_empty(args.out)
             print(f"gemini_call: --out {args.out}: {problem}; nothing was sent", file=sys.stderr)
             return EXIT_USAGE
         created = args.out if fresh else None
