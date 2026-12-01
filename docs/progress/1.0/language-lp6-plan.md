@@ -131,6 +131,7 @@ LP6's acceptance is the owner's sign-off. These checks supply its inputs; none d
 | L1 | Lean proof of the floor N_c ≥ \|In_c − Out_c\| as the base tier reads it | `research/lean/full600-theory/` | `lake build` with no `sorry` and standard axioms only |
 | L2 | Lean proofs of the facts behind the repair list of 17 October 2026 | the same project | the same |
 | L3 | Lean proofs for the base-tier entries whose ruling (B0) rests on a stated fact | the same project | the same |
+| P2-10b | External review P2-10, part b (30 November 2026): `flatten` in the exact-completion module becomes linear | `c600-library/src/completion.6cs` | the completion tests; a cost test in `c600-tools/tests/exact_completion.rs` |
 | I0 | SQLite and WAL reader over the staged copy | `c600-migrate/src/sqlite.rs`, small fixtures and their generator | reader tests, WAL-only commit, torn and bad-checksum frames, overflow pages |
 | I1 | Source stage: discover, snapshot, read-only lock, guarded byte copy, verify; platform interface for the watch | `c600-migrate/src/source.rs`, `c600-platform` | CT-PS3-01 (F4, F15, F16, F18, F20, F21 with the double); Windows run of lock, guard and watch |
 | I2 | Conversion of every PS3.3 target and the FP.29 migration record | `c600-migrate/src/convert/` | CT-PS3-04, CT-PS3-05, CT-PS3-06 |
