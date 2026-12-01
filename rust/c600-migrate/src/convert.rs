@@ -1,2 +1,933 @@
-//! The conversion of the staged 0.4 database into the package's logical content (PS3.3 to PS3.7; piece I2 of
-//! the LP6 plan).
+//! Conversion of staged 0.4 session bytes (PS3.3–PS3.7, FP.24–FP.29).
+//!
+//! Stable report items are `head`, `recipes`, `macro_sets`, `protection`, `filters`, `preferences`,
+//! `checkpoints`, `twist_keys`, `command_keys`, `raw_copy` and `logs`. Individual outcomes use
+//! `checkpoint:<name>`, `preferences:<key>` and `workspace:<key>`. Preference and workspace outcomes
+//! cover both current and captured preferences. If a key is recorded anywhere, its reported status is recorded.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use c600_digest::{hex, sha256_hex, Sha256};
+use c600_kernel::{archive::inflate, json, IdentityBlock, GENERATORS, ORBITS, PIECES, SLOTS};
+use c600_session::persist::codec::{blob, canonical, charge, digest_ref, nat_text, parse, sha_of, Json};
+use c600_session::persist::codes::{CANON, DIGEST, FORMAT};
+use c600_session::persist::{record, Refusal};
+
+use crate::package::{Options, PackageContent, Producer, Replay, CHECKPOINT_REPLAY};
+use crate::sqlite::{Database, Value as Sql};
+use crate::zip::{require, Member};
+
+const SESSION: &str = "session/record.json";
+const PATHS: &str = "session/checkpoint-paths.json";
+const LEGACY_CORE: &[u8] = include_bytes!("../../../core.py");
+const LEGACY_SESSION: &[u8] = include_bytes!("../../../session.py");
+const FORMAT_PACKET: &[u8] = include_bytes!("../../../docs/architecture/1.0/language/format-packet/README.md");
+const DEFAULT_PREFS: &str = r#"{"orbit":33,"rules":[{"expr":"all","style":"solid"}],"pin_safety":true,"protected":[],"selected":null,"inspection":null,"focus_color":null,"view":{"native_hide_frame":true,"native_adaptive_motion":true}}"#;
+const CAMERA_REASON: &str = "The legacy display camera has no typed conversion.";
+const WORKSPACE_REASON: &str = "This workspace section is retained in the raw database.";
+
+#[derive(Debug, PartialEq, Eq)]
+pub struct Outcome {
+    pub item: String,
+    /// An accepted conversion can report `converted` or `recorded`.
+    pub status: &'static str,
+    pub reason: &'static str,
+}
+
+/// Owns the converted records and labels so the package writer can borrow them as `PackageContent`.
+pub struct Converted<'a> {
+    pub outcomes: Vec<Outcome>,
+    producer: Producer<'a>,
+    model_id: &'a str,
+    created_utc: &'a str,
+    options: Options,
+    raw_copy: Option<&'a [u8]>,
+    logs: Vec<(String, &'a [u8])>,
+    head_event_id: String,
+    head_labels: Vec<u8>,
+    checkpoint_labels: Vec<Vec<u8>>,
+    records: BTreeMap<String, Vec<u8>>,
+    session_sha: String,
+    path_sha: String,
+    conversion: Json,
+}
+
+impl Converted<'_> {
+    /// Borrow the content for a consumer such as `converted.with_content(package::write)`.
+    pub fn with_content<T>(&self, consume: impl FnOnce(&PackageContent<'_>) -> T) -> T {
+        let records: Vec<_> = self.records.values().map(Vec::as_slice).collect();
+        let checkpoint_labels: Vec<_> = self.checkpoint_labels.iter().map(Vec::as_slice).collect();
+        let logs: Vec<Member<'_>> = self.logs.iter().map(|(name, bytes)| (name.as_str(), *bytes)).collect();
+        consume(&PackageContent {
+            producer: Producer {
+                name: self.producer.name,
+                version: self.producer.version,
+                source_sha256: self.producer.source_sha256,
+            },
+            model_id: self.model_id,
+            created_utc: self.created_utc,
+            head_event_id: &self.head_event_id,
+            head_labels: &self.head_labels,
+            checkpoint_labels: &checkpoint_labels,
+            records: &records,
+            named_records: &[(SESSION, &self.session_sha), (PATHS, &self.path_sha)],
+            blobs: &[],
+            retained_workspace: &[],
+            raw_copy: self.raw_copy,
+            logs: &logs,
+            options: self.options,
+            conversion: &self.conversion,
+        })
+    }
+}
+
+/// Convert only the staged bytes. Selected log names are basenames. When raw carriage is enabled, the caller
+/// supplies the merged SQLite image. The same image can be supplied for attribution with carriage disabled.
+pub fn convert<'a>(
+    database: &'a [u8],
+    wal: Option<&[u8]>,
+    raw_copy: Option<&'a [u8]>,
+    selected_logs: &[(&str, &'a [u8])],
+    options: Options,
+    producer: Producer<'a>,
+    created_utc: &'a str,
+    replay: &'a dyn Replay,
+) -> Result<Converted<'a>, Refusal> {
+    require(!options.raw_copy || raw_copy.is_some(), FORMAT)?;
+    let source = raw_copy.unwrap_or(database);
+    let raw_copy = raw_copy.filter(|_| options.raw_copy);
+    let logs = log_members(options.include_logs, selected_logs)?;
+    let model_id = replay.model_id();
+
+    let db = sqlite(Database::open(database, wal))?;
+    check_schema(&db)?;
+    let meta = metadata(&db)?;
+    require(meta.get("model").is_some_and(|saved| saved == model_id), FORMAT)?;
+    let head_id = meta.get("head").and_then(|head| head.parse::<i64>().ok()).ok_or_else(replay_refusal)?;
+    let mut history = History::new(&db, replay)?;
+    let head = history.verify(head_id, 0).map_err(|failure| failure.refusal)?;
+    let mut replayed_letters = head.letters;
+    let mut ordered_events = head.chain.clone();
+    let mut covered: BTreeSet<_> = head.chain.iter().copied().collect();
+
+    let mut report = Report::new(options);
+    report.event_metadata(&meta, history.rows.len() > 1);
+    let defaults = parse_prefs(DEFAULT_PREFS)?;
+    let prefs_contract = pin("retained-0.4", digest_ref("source", LEGACY_SESSION));
+    let mut records = Records::new(model_id);
+    let mut current_prefs = defaults.clone();
+    if let Some(raw) = meta.get("prefs") {
+        current_prefs.extend(parse_prefs(raw)?);
+    }
+    let preferences =
+        Preferences::convert(current_prefs, &defaults["rules"], &mut report)?.store(&mut records, &prefs_contract)?;
+
+    let mut snapshots = Vec::new();
+    for (name, values) in snapshot_rows(&db)? {
+        let [_, Sql::Integer(id), Sql::Blob(compressed), Sql::Text(hash), Sql::Text(prefs), _] = values.as_slice()
+        else {
+            return Err(Refusal::new(FORMAT));
+        };
+        // A checkpoint with a bad path can stay in the raw copy, but its protection rules still have to translate.
+        let preferences = Preferences::convert(parse_prefs(prefs)?, &defaults["rules"], &mut report)?;
+        let result = (|| {
+            let labels = snapshot_labels(compressed, hash)?;
+            let other_path;
+            let path = if *id == head_id {
+                &head
+            } else {
+                other_path = history.verify(*id, replayed_letters)?;
+                &other_path
+            };
+            if path.labels != labels {
+                return Err(PathFailure::replay("Captured labels differ from the replay."));
+            }
+            charge("archive_replay", replayed_letters + path.letters)
+                .map_err(|refusal| PathFailure { refusal, reason: "Archive replay exceeds its limit." })?;
+            replayed_letters += path.letters;
+            ordered_events.extend(path.chain.iter().copied().filter(|id| covered.insert(*id)));
+            Ok(labels)
+        })();
+        let item = format!("checkpoint:{name}");
+        match result {
+            Ok(labels) => {
+                report.add(item, "converted", "Verified the checkpoint path and captured labels.");
+                snapshots.push((name, *id, labels, preferences.store(&mut records, &prefs_contract)?));
+            }
+            Err(failure) => {
+                if !options.raw_copy
+                    || failure.refusal.limit.as_ref().is_some_and(|limit| limit.row == "archive_replay")
+                {
+                    return Err(failure.refusal);
+                }
+                report.add(item, "recorded", failure.reason);
+                report.add("checkpoints", "recorded", "Unverified checkpoints are retained in the raw database.");
+            }
+        }
+    }
+    if covered.len() + 1 < history.rows.len() {
+        report.unmapped.insert("events:unoffered", "Events outside the verified head and offered checkpoint paths.");
+    }
+    charge("archive_events", ordered_events.len() as u128)?;
+    let recipe_contract = pin("retained-0.4", digest_ref("source", LEGACY_CORE));
+    let events = ordered_events
+        .into_iter()
+        .map(|id| history.events.remove(&id).unwrap().store(id, &mut records, &recipe_contract))
+        .collect::<Result<Vec<_>, _>>()?;
+    let events = Json::List(events);
+
+    let head_event_id = event_id(head_id);
+    let head_path = store_path(&mut records, &head_event_id, &events)?;
+    let mut paths = BTreeMap::from([(head_id, head_path.clone())]);
+    let source_digest = digest_ref("bytes", source);
+    let assistance = imported_assistance(&source_digest);
+    let head_checkpoint = store_checkpoint(
+        &mut records,
+        "head",
+        "Current state",
+        &head.labels,
+        head_path.clone(),
+        preferences.clone(),
+        &assistance,
+    )?;
+    let mut checkpoint_refs = Vec::new();
+    let mut checkpoint_labels = Vec::new();
+    for (name, id, labels, prefs) in snapshots {
+        let path = match paths.entry(id) {
+            std::collections::btree_map::Entry::Occupied(path) => path.into_mut(),
+            std::collections::btree_map::Entry::Vacant(path) => {
+                path.insert(store_path(&mut records, &event_id(id), &events)?)
+            }
+        };
+        checkpoint_refs.push(store_checkpoint(
+            &mut records,
+            &format!("snapshot:{name}"),
+            &name,
+            &labels,
+            path.clone(),
+            prefs,
+            &assistance,
+        )?);
+        checkpoint_labels.push(labels);
+    }
+
+    let mut semantic_changes = vec![Json::text("Live undo begins at the imported head (PS3.8).")];
+    if report.unmapped.contains_key("meta.magic600_session_attempt_v1") {
+        semantic_changes.push(Json::text("Legacy attempt and timer meanings are recorded as unmapped metadata."));
+    }
+    if report.unmapped.contains_key("preferences:camera") {
+        semantic_changes.push(Json::text("The legacy camera pose remains display-only source data."));
+    }
+    let session = records.keep(
+        Json::object([
+            ("format", Json::text("c600-session-record")),
+            ("version", Json::Int(1)),
+            ("head", head_checkpoint),
+            ("checkpoints", Json::List(checkpoint_refs)),
+            ("preferences", preferences),
+            ("attempt", Json::Null),
+            ("timer", Json::Null),
+            (
+                "unmapped",
+                Json::List(
+                    report
+                        .unmapped
+                        .into_iter()
+                        .map(|(item, reason)| {
+                            Json::object([("item", Json::text(item)), ("reason", Json::text(reason))])
+                        })
+                        .collect(),
+                ),
+            ),
+        ]),
+        true,
+    )?;
+    let outcomes: Vec<_> =
+        report.outcomes.into_iter().map(|(item, (status, reason))| Outcome { item, status, reason }).collect();
+    let mut inputs = vec![digest_ref("bytes", database)];
+    if let Some(wal) = wal.filter(|bytes| !bytes.is_empty()) {
+        inputs.push(digest_ref("bytes", wal));
+    }
+    inputs.extend(logs.iter().map(|(_, bytes)| digest_ref("bytes", bytes)));
+    let conversion = records.wire(
+        "migration",
+        Json::object([
+            (
+                "source",
+                Json::object([
+                    ("format", Json::text("magic600-0.4-session")),
+                    ("version", Json::Int(1)),
+                    ("edition", Json::Null),
+                    ("bytes", source_digest),
+                ]),
+            ),
+            ("target", session.clone()),
+            ("converter", pin(producer.version, digest_hex("source", producer.source_sha256))),
+            ("inputs", Json::List(inputs)),
+            (
+                "outcomes",
+                Json::List(
+                    outcomes
+                        .iter()
+                        .map(|outcome| {
+                            Json::object([
+                                ("item", Json::text(&outcome.item)),
+                                ("status", Json::text(outcome.status)),
+                                ("reason", Json::text(outcome.reason)),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ),
+            ("checks", Json::List(Vec::new())),
+            ("semantic_changes", Json::List(semantic_changes)),
+        ]),
+    )?;
+
+    Ok(Converted {
+        outcomes,
+        producer,
+        model_id,
+        created_utc,
+        options,
+        raw_copy,
+        logs,
+        head_event_id,
+        head_labels: head.labels,
+        checkpoint_labels,
+        records: records.bytes,
+        session_sha: reference_sha(&session).to_owned(),
+        path_sha: reference_sha(&head_path).to_owned(),
+        conversion,
+    })
+}
+
+fn sqlite<T>(result: Result<T, crate::sqlite::SqliteError>) -> Result<T, Refusal> {
+    result.map_err(|_| Refusal::new(FORMAT))
+}
+
+fn check_schema(db: &Database<'_>) -> Result<(), Refusal> {
+    // SQLite removes "IF NOT EXISTS" when it stores 0.4's CREATE statements.
+    let tables = sqlite(db.tables())?;
+    for (name, definition) in [
+        ("meta", "CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)"),
+        (
+            "events",
+            concat!(
+                "CREATE TABLE events(id INTEGER PRIMARY KEY,parent INTEGER,recipe TEXT NOT NULL,pre TEXT NOT NULL,",
+                "post TEXT NOT NULL,certificate TEXT NOT NULL,primitive_count TEXT NOT NULL,stars INTEGER NOT NULL,",
+                "total_primitives TEXT NOT NULL,total_stars INTEGER NOT NULL,depth INTEGER NOT NULL,",
+                "created REAL NOT NULL,note TEXT NOT NULL,assistance TEXT NOT NULL)"
+            ),
+        ),
+        (
+            "snapshots",
+            concat!(
+                "CREATE TABLE snapshots(name TEXT PRIMARY KEY,head INTEGER NOT NULL,labels BLOB NOT NULL,",
+                "hash TEXT NOT NULL,prefs TEXT NOT NULL,created REAL NOT NULL)"
+            ),
+        ),
+    ] {
+        require(
+            tables.iter().any(|table| {
+                table.kind == "table"
+                    && table.name == name
+                    && table.table_name == name
+                    && table.sql.as_deref() == Some(definition)
+            }),
+            FORMAT,
+        )?;
+    }
+    Ok(())
+}
+
+fn metadata(db: &Database<'_>) -> Result<BTreeMap<String, String>, Refusal> {
+    let mut meta = BTreeMap::new();
+    for row in sqlite(db.rows("meta"))? {
+        let [Sql::Text(key), Sql::Text(value)] = row.values.as_slice() else {
+            return Err(Refusal::new(FORMAT));
+        };
+        require(meta.insert(key.clone(), value.clone()).is_none(), FORMAT)?;
+    }
+    Ok(meta)
+}
+
+fn snapshot_rows(db: &Database<'_>) -> Result<BTreeMap<String, Vec<Sql>>, Refusal> {
+    let mut snapshots = BTreeMap::new();
+    for row in sqlite(db.rows("snapshots"))? {
+        let Some(Sql::Text(name)) = row.values.first() else {
+            return Err(Refusal::new(FORMAT));
+        };
+        require(snapshots.insert(name.clone(), row.values).is_none(), FORMAT)?;
+    }
+    Ok(snapshots)
+}
+
+fn log_members<'a>(include: bool, selected: &[(&str, &'a [u8])]) -> Result<Vec<(String, &'a [u8])>, Refusal> {
+    if !include {
+        return Ok(Vec::new());
+    }
+    require(!selected.is_empty(), FORMAT)?;
+    let mut seen = BTreeSet::new();
+    selected
+        .iter()
+        .map(|&(name, bytes)| {
+            require(
+                !matches!(name, "" | "." | "..") && !name.contains(['/', '\\', ':', '\0']) && seen.insert(name),
+                FORMAT,
+            )?;
+            Ok((format!("logs/{name}"), bytes))
+        })
+        .collect()
+}
+
+struct History<'a> {
+    replay: &'a dyn Replay,
+    rows: BTreeMap<i64, Vec<Sql>>,
+    events: BTreeMap<i64, Event>,
+}
+
+struct VerifiedPath {
+    chain: Vec<i64>,
+    labels: Vec<u8>,
+    letters: u128,
+}
+
+struct PathFailure {
+    refusal: Refusal,
+    reason: &'static str,
+}
+
+fn replay_refusal() -> Refusal {
+    Refusal::new(CHECKPOINT_REPLAY)
+}
+
+impl PathFailure {
+    fn replay(reason: &'static str) -> Self {
+        Self { refusal: replay_refusal(), reason }
+    }
+}
+
+impl<'a> History<'a> {
+    fn new(db: &Database<'_>, replay: &'a dyn Replay) -> Result<Self, Refusal> {
+        let rows: BTreeMap<_, _> = sqlite(db.rows("events"))?.into_iter().map(|row| (row.rowid, row.values)).collect();
+        let Some([Sql::Null, Sql::Null, Sql::Text(recipe), Sql::Text(_), Sql::Text(_), ..]) =
+            rows.get(&0).map(Vec::as_slice)
+        else {
+            return Err(replay_refusal());
+        };
+        require(parse(recipe.as_bytes()) == Some(Json::List(Vec::new())), CHECKPOINT_REPLAY)?;
+        Ok(Self { replay, rows, events: BTreeMap::new() })
+    }
+
+    fn verify(&mut self, head: i64, replayed_letters: u128) -> Result<VerifiedPath, PathFailure> {
+        let mut chain = Vec::new();
+        let mut seen = BTreeSet::new();
+        let mut id = head;
+        while id != 0 {
+            if !seen.insert(id) {
+                return Err(PathFailure::replay("The checkpoint path has a parent cycle."));
+            }
+            let Some(row) = self.rows.get(&id) else {
+                return Err(PathFailure::replay("An event on the checkpoint path is missing."));
+            };
+            let Some(Sql::Integer(parent)) = row.get(1) else {
+                return Err(PathFailure::replay("An event on the checkpoint path has an invalid parent."));
+            };
+            chain.push(id);
+            id = *parent;
+        }
+        chain.reverse();
+
+        let mut letters = 0;
+        for &id in &chain {
+            let event = match self.events.entry(id) {
+                std::collections::btree_map::Entry::Occupied(event) => event.into_mut(),
+                std::collections::btree_map::Entry::Vacant(event) => {
+                    event.insert(Event::expand(&self.rows[&id], self.replay).map_err(|refusal| PathFailure {
+                        refusal,
+                        reason: "An event recipe on the checkpoint path failed validation.",
+                    })?)
+                }
+            };
+            letters += event.word.len() as u128;
+            charge("archive_replay", replayed_letters + letters)
+                .map_err(|refusal| PathFailure { refusal, reason: "Archive replay exceeds its limit." })?;
+        }
+        let words: Vec<_> = chain.iter().map(|id| self.events[id].word.as_slice()).collect();
+        // 0.4 has no separate live label array on disk. Its solved root and journal hashes establish the head
+        // witness. Snapshots, including one at the live head, are checked independently against that witness.
+        let state =
+            self.replay.replay(&words).map_err(|_| PathFailure::replay("The checkpoint path failed replay."))?;
+        let boundaries = &state.boundary_sha256;
+        let root = &self.rows[&0];
+        if boundaries.len() != chain.len() + 1
+            || root[3] != Sql::Text(boundaries[0].clone())
+            || root[4] != Sql::Text(boundaries[0].clone())
+            || chain.iter().zip(boundaries.windows(2)).any(|(id, pair)| {
+                let event = &self.events[id];
+                event.pre != pair[0] || event.post != pair[1]
+            })
+        {
+            return Err(PathFailure::replay("Event boundary hashes differ from the replay."));
+        }
+        let labels: Vec<_> = state.labels.iter().flat_map(|label| label.to_le_bytes()).collect();
+        if labels.len() != 4 * SLOTS || boundaries.last() != Some(&sha256_hex(&labels)) {
+            return Err(PathFailure::replay("The replay did not produce the complete state at the recorded boundary."));
+        }
+        Ok(VerifiedPath { chain, labels, letters })
+    }
+}
+
+struct Event {
+    parent: i64,
+    pre: String,
+    post: String,
+    steps: Json,
+    word: Vec<i32>,
+}
+
+impl Event {
+    fn expand(row: &[Sql], replay: &dyn Replay) -> Result<Self, Refusal> {
+        let [Sql::Null, Sql::Integer(parent), Sql::Text(recipe), Sql::Text(pre), Sql::Text(post), _, Sql::Text(count), ..] =
+            row
+        else {
+            return Err(Refusal::new(FORMAT));
+        };
+        require(row.len() == 14, FORMAT)?;
+        charge("record_decoded", recipe.len() as u128)?;
+        let steps = recipe_steps(recipe)?;
+        let word = replay.expand_recipe(&steps)?;
+        charge("recipe_primitives", word.len() as u128)?;
+        require(count == &word.len().to_string(), DIGEST)?;
+        Ok(Self { parent: *parent, pre: pre.clone(), post: post.clone(), steps, word })
+    }
+
+    fn store(self, id: i64, records: &mut Records, contract: &Json) -> Result<Json, Refusal> {
+        let mut hash = Sha256::new();
+        for letter in &self.word {
+            hash.update(&letter.to_le_bytes());
+        }
+        let recipe = records.wire(
+            "recipe",
+            Json::object([
+                ("steps", self.steps),
+                ("primitive_count", nat_text(self.word.len() as u128)),
+                ("expansion", digest_hex("recipe_expansion", &hex(&hash.finish()))),
+                ("contract", contract.clone()),
+            ]),
+        )?;
+        Ok(Json::object([
+            ("id", Json::Text(id.to_string())),
+            ("parent", if self.parent == 0 { Json::Null } else { Json::Text(self.parent.to_string()) }),
+            ("value", recipe),
+            ("pre", digest_hex("labels", &self.pre)),
+            ("post", digest_hex("labels", &self.post)),
+            ("preferences", Json::Null),
+        ]))
+    }
+}
+
+fn recipe_steps(recipe: &str) -> Result<Json, Refusal> {
+    let Some(Json::List(mut steps)) = parse(recipe.as_bytes()) else {
+        return Err(Refusal::new(CANON));
+    };
+    charge("recipe_steps", steps.len() as u128)?;
+    let mut letters = 0;
+    for step in &mut steps {
+        let Json::Object(fields) = step else { return Err(Refusal::new(FORMAT)) };
+        match fields.get("kind").and_then(Json::as_text) {
+            Some("word") if fields.len() == 2 => {
+                let Some(Json::List(moves)) = fields.get("moves") else { return Err(Refusal::new(FORMAT)) };
+                charge("recipe_word_letters", moves.len() as u128)?;
+                require(
+                    moves
+                        .iter()
+                        .all(|m| matches!(m, Json::Int(n) if (1..=GENERATORS as u64).contains(&n.unsigned_abs()))),
+                    CANON,
+                )?;
+                letters += moves.len() as u128;
+                charge("recipe_primitives", letters)?;
+            }
+            Some("star") => {
+                require(fields.keys().all(|k| matches!(k.as_str(), "kind" | "orbit" | "node" | "sign")), FORMAT)?;
+                require(
+                    matches!(fields.get("orbit"), Some(Json::Int(o)) if (0..ORBITS as i64).contains(o))
+                        && matches!(fields.get("node"), Some(Json::Int(n)) if *n >= 0)
+                        && matches!(fields.get("sign"), None | Some(Json::Int(-1 | 1))),
+                    CANON,
+                )?;
+                fields.entry("sign".to_owned()).or_insert(Json::Int(1));
+            }
+            _ => return Err(Refusal::new(FORMAT)),
+        }
+    }
+    Ok(Json::List(steps))
+}
+
+fn snapshot_labels(compressed: &[u8], hash: &str) -> Result<Vec<u8>, PathFailure> {
+    let invalid = || PathFailure::replay("Captured checkpoint labels have an invalid zlib stream or length.");
+    let [cmf, flags, body @ .., a, b, c, d] = compressed else { return Err(invalid()) };
+    if cmf & 15 != 8 || cmf >> 4 > 7 || u16::from_be_bytes([*cmf, *flags]) % 31 != 0 || flags & 32 != 0 {
+        return Err(invalid());
+    }
+    let (labels, consumed) = inflate(body, 4 * SLOTS).map_err(|_| invalid())?;
+    if consumed != body.len() || labels.len() != 4 * SLOTS {
+        return Err(invalid());
+    }
+    // The zlib wrapper stores Adler-32 over the decoded bytes.
+    let (low, high) = labels.iter().fold((1u32, 0u32), |(low, high), &byte| {
+        let low = (low + u32::from(byte)) % 65_521;
+        (low, (high + low) % 65_521)
+    });
+    if (high << 16 | low) != u32::from_be_bytes([*a, *b, *c, *d]) {
+        return Err(invalid());
+    }
+    if sha256_hex(&labels) != hash {
+        return Err(PathFailure::replay("Captured labels differ from the saved checkpoint hash."));
+    }
+    Ok(labels)
+}
+
+type LegacyPrefs = BTreeMap<String, json::Value>;
+
+fn parse_prefs(raw: &str) -> Result<LegacyPrefs, Refusal> {
+    charge("legacy_prefs_chars", raw.chars().count() as u128)?;
+    match json::parse(raw.as_bytes()) {
+        Ok(json::Value::Object(prefs)) => Ok(prefs),
+        // An unreadable preference object cannot establish the protection set.
+        _ => Err(Refusal::new(FORMAT)),
+    }
+}
+
+struct Preferences {
+    orbits: BTreeSet<i64>,
+    entries: Vec<Json>,
+}
+
+impl Preferences {
+    fn convert(mut prefs: LegacyPrefs, default_rules: &json::Value, report: &mut Report) -> Result<Self, Refusal> {
+        use json::Value;
+
+        let orbits = match prefs.remove("protected") {
+            None => BTreeSet::new(),
+            Some(Value::Array(members)) => members
+                .iter()
+                .map(|member| {
+                    member.as_i64().filter(|o| (0..ORBITS as i64).contains(o)).ok_or_else(|| Refusal::new(FORMAT))
+                })
+                .collect::<Result<_, _>>()?,
+            _ => return Err(Refusal::new(FORMAT)),
+        };
+        if let Some(workspace) = prefs.get("layout").and_then(|layout| layout.get("magic600_experiment")) {
+            // A workspace can hold live position locks alongside non-mechanical layout data. FP.14 v1 has only orbits.
+            let locks = |block: &Value| {
+                block
+                    .get("block")
+                    .and_then(|block| block.get("protected"))
+                    .is_some_and(|value| !matches!(value, Value::Array(members) if members.is_empty()))
+            };
+            let saved_locks = workspace
+                .get("contexts")
+                .and_then(Value::as_object)
+                .is_some_and(|contexts| contexts.values().any(locks));
+            require(!locks(workspace) && !saved_locks, FORMAT)?;
+        }
+
+        let mut entries = Vec::new();
+        for (name, value) in prefs {
+            if name == "camera" {
+                report.unmapped.insert("preferences:camera", CAMERA_REASON);
+                report.add("preferences:camera", "recorded", CAMERA_REASON);
+                continue;
+            }
+            if name == "rules" && &value == default_rules {
+                report.add("preferences:rules", "converted", "The built-in filter is implicit.");
+                continue;
+            }
+            if let Some(targets) = workspace_targets(&name) {
+                require(report.raw_copy, FORMAT)?;
+                report.add(format!("workspace:{name}"), "recorded", WORKSPACE_REASON);
+                for &target in targets {
+                    report.add(target, "recorded", WORKSPACE_REASON);
+                }
+                continue;
+            }
+            let source = value.canonical();
+            let (value, status, reason) = if typed_preference(&name, &value) {
+                (parse(source.as_bytes()).ok_or_else(|| Refusal::new(CANON))?, "converted", "Retained the typed value.")
+            } else {
+                require(report.raw_copy, FORMAT)?;
+                report.add("preferences", "recorded", "Unsupported preferences are retained in the raw database.");
+                (Json::Null, "recorded", "This preference has no valid typed conversion.")
+            };
+            report.add(format!("preferences:{name}"), status, reason);
+            entries.push(Json::object([
+                ("name", Json::Text(name)),
+                ("value", value),
+                ("outcome", Json::text(status)),
+                ("source", digest_ref("bytes", source.as_bytes())),
+            ]));
+        }
+        Ok(Self { orbits, entries })
+    }
+
+    fn store(self, records: &mut Records, contract: &Json) -> Result<Json, Refusal> {
+        let members = self
+            .orbits
+            .into_iter()
+            .map(|id| Json::object([("kind", Json::text("orbit")), ("id", Json::Int(id))]))
+            .collect();
+        let protection = records.wire(
+            "protection-set",
+            Json::object([
+                ("level", Json::text("labels")),
+                ("members", Json::List(members)),
+                ("mode", Json::text("net")),
+                ("contract", contract.clone()),
+                ("origin", Json::Null),
+            ]),
+        )?;
+        records.wire(
+            "preferences",
+            Json::object([
+                ("contract", contract.clone()),
+                ("entries", Json::List(self.entries)),
+                ("protection", protection),
+                ("conversion", Json::Null),
+            ]),
+        )
+    }
+}
+
+fn workspace_targets(name: &str) -> Option<&'static [&'static str]> {
+    Some(match name {
+        "macro_library" => &["macro_sets"],
+        "keybinds" => &["twist_keys", "command_keys"],
+        "rules" | "named_sets" | "filter_sequence" | "sequence_index" => &["filters"],
+        "layout" => &["macro_sets", "filters", "twist_keys", "command_keys", "preferences"],
+        "presets" | "bookmarks" | "assistance_profile" | "input_profile" => &["preferences"],
+        _ => return None,
+    })
+}
+
+fn typed_preference(name: &str, value: &json::Value) -> bool {
+    use json::Value;
+    match name {
+        "orbit" => matches!(value, Value::Int(n) if (0..ORBITS as i64).contains(n)),
+        "pin_safety" => matches!(value, Value::Bool(_)),
+        "selected" => value == &Value::Null || matches!(value, Value::Int(n) if (0..PIECES as i64).contains(n)),
+        "focus_color" => matches!(value, Value::Null | Value::Int(1..=600)),
+        "view" => value.as_object().is_some_and(|view| {
+            view.iter().all(|(key, entry)| {
+                matches!(key.as_str(), "native_hide_frame" | "native_adaptive_motion")
+                    && matches!(entry, Value::Bool(_))
+            })
+        }),
+        "inspection" => value == &Value::Null || typed_inspection(value),
+        _ => false,
+    }
+}
+
+fn typed_inspection(value: &json::Value) -> bool {
+    let Some(fields) = value.as_object() else { return false };
+    let target = match value.get("kind").and_then(json::Value::as_str) {
+        Some("home-centers") => "identity",
+        Some("required-piece") if value.get("target_position") == value.get("source_position") => "target_position",
+        _ => return false,
+    };
+    fields.len() == 6
+        && [("source_position", PIECES), (target, PIECES), ("clicked_slot", SLOTS), ("clicked_label", SLOTS)]
+            .into_iter()
+            .all(|(key, limit)| {
+                value.get(key).and_then(json::Value::as_i64).is_some_and(|n| (0..limit as i64).contains(&n))
+            })
+        && value
+            .get("source_state")
+            .and_then(json::Value::as_str)
+            .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)))
+}
+
+struct Report {
+    raw_copy: bool,
+    outcomes: BTreeMap<String, (&'static str, &'static str)>,
+    unmapped: BTreeMap<&'static str, &'static str>,
+}
+
+impl Report {
+    fn new(options: Options) -> Self {
+        let mut report = Self { raw_copy: options.raw_copy, outcomes: BTreeMap::new(), unmapped: BTreeMap::new() };
+        for (item, reason) in [
+            ("head", "Verified the live head from the solved root and the journal."),
+            ("recipes", "Retained the recipes on verified paths in execution order."),
+            ("macro_sets", "Empty macro library."),
+            ("protection", "Retained the exact protected orbit sets."),
+            ("filters", "Built-in filter defaults."),
+            ("preferences", "Retained the typed session and captured preferences."),
+            ("checkpoints", "Checked each saved checkpoint against its own path."),
+            ("twist_keys", "Empty twist key map."),
+            ("command_keys", "Empty command key map."),
+        ] {
+            report.add(item, "converted", reason);
+        }
+        for (item, include, present, absent) in [
+            ("raw_copy", options.raw_copy, "Retained the supplied SQLite image.", "Raw database carriage disabled."),
+            ("logs", options.include_logs, "Retained the selected log bytes.", "Log carriage disabled."),
+        ] {
+            if include {
+                report.add(item, "recorded", present);
+            } else {
+                report.add(item, "converted", absent);
+            }
+        }
+        report
+    }
+
+    fn add(&mut self, item: impl Into<String>, status: &'static str, reason: &'static str) {
+        let item = item.into();
+        if status == "recorded" {
+            self.outcomes.insert(item, (status, reason));
+        } else {
+            self.outcomes.entry(item).or_insert((status, reason));
+        }
+    }
+
+    fn event_metadata(&mut self, meta: &BTreeMap<String, String>, events: bool) {
+        if events {
+            self.unmapped.extend([
+                ("events.created", "Legacy event timestamps."),
+                ("events.note", "Legacy event notes."),
+                ("events.assistance", "Legacy event assistance labels."),
+                ("events.stars", "Legacy event star counts."),
+                ("events.total_primitives", "Legacy cumulative primitive counts."),
+                ("events.total_stars", "Legacy cumulative star counts."),
+                ("events.depth", "Legacy event depths."),
+                ("events.certificate", "Legacy certificate IDs only."),
+            ]);
+        }
+        self.unmapped.insert("snapshots.created", "Legacy checkpoint timestamps.");
+        if meta.contains_key("magic600_session_attempt_v1") {
+            self.unmapped.insert("meta.magic600_session_attempt_v1", "Legacy attempt and timer meanings.");
+        }
+        if meta.keys().any(|key| key.starts_with("redo:")) {
+            self.unmapped.insert("meta.redo:*", "Legacy redo selections.");
+        }
+        if meta.keys().any(|key| key.starts_with("event:") && key.ends_with(":workflow")) {
+            self.unmapped.insert("meta.event:*:workflow", "Legacy event workflow metadata.");
+        }
+    }
+}
+
+struct Records {
+    identity: Json,
+    bytes: BTreeMap<String, Vec<u8>>,
+}
+
+impl Records {
+    fn new(model_id: &str) -> Self {
+        Self { identity: record::identity_json(&IdentityBlock::full(model_id)), bytes: BTreeMap::new() }
+    }
+
+    fn keep(&mut self, value: Json, session: bool) -> Result<Json, Refusal> {
+        let bytes = if session { canonical(&value) } else { record::write_record(&value)? };
+        let reference = record::reference(&value);
+        self.bytes.entry(reference_sha(&reference).to_owned()).or_insert(bytes);
+        Ok(reference)
+    }
+
+    fn wire(&mut self, kind: &str, payload: Json) -> Result<Json, Refusal> {
+        self.keep(
+            Json::object([
+                ("format", Json::Text(record::ident(kind))),
+                ("version", Json::Int(1)),
+                ("identity", self.identity.clone()),
+                ("payload", payload),
+                ("provenance", Json::Null),
+            ]),
+            false,
+        )
+    }
+}
+
+fn reference_sha(reference: &Json) -> &str {
+    sha_of(reference.get("content").unwrap()).unwrap()
+}
+
+fn event_id(id: i64) -> String {
+    if id == 0 {
+        String::new()
+    } else {
+        id.to_string()
+    }
+}
+
+fn digest_hex(role: &str, sha: &str) -> Json {
+    Json::object([("role", Json::text(role)), ("sha256", Json::text(sha))])
+}
+
+fn pin(version: &str, source: Json) -> Json {
+    Json::object([("version", Json::text(version)), ("source", source)])
+}
+
+fn store_path(records: &mut Records, head: &str, events: &Json) -> Result<Json, Refusal> {
+    records.wire(
+        "replay-path",
+        Json::object([("root", Json::Null), ("head", Json::text(head)), ("events", events.clone())]),
+    )
+}
+
+fn store_checkpoint(
+    records: &mut Records,
+    id: &str,
+    name: &str,
+    labels: &[u8],
+    path: Json,
+    preferences: Json,
+    assistance: &Json,
+) -> Result<Json, Refusal> {
+    records.wire(
+        "checkpoint",
+        Json::object([
+            ("id", Json::text(id)),
+            ("name", Json::text(name)),
+            ("mode", Json::text("jumble_off")),
+            ("state", Json::object([("digest", digest_ref("labels", labels)), ("data", blob(labels))])),
+            ("root", Json::object([("kind", Json::text("solved"))])),
+            ("path", path),
+            ("preferences", preferences),
+            ("episode", Json::Null),
+            ("exit", Json::Null),
+            ("assistance", assistance.clone()),
+        ]),
+    )
+}
+
+fn imported_assistance(source: &Json) -> Json {
+    // FP.17's imported capability form, with unavailable legacy dependency history explicitly recorded.
+    Json::object([
+        (
+            "block",
+            Json::object([
+                ("version", Json::Int(1)),
+                ("form", Json::text("capability_separation")),
+                ("contract", pin("FP.17", digest_ref("source", FORMAT_PACKET))),
+                ("checker", Json::Null),
+            ]),
+        ),
+        ("author", Json::text("imported")),
+        ("producer", Json::object([("kind", Json::text("import")), ("origin", source.clone())])),
+        ("profile", Json::text("none")),
+        ("depends", Json::object([("kind", Json::text("not_recorded"))])),
+        ("parts", Json::List(Vec::new())),
+        ("pick", Json::Null),
+        ("declassified", Json::List(Vec::new())),
+        (
+            "legacy",
+            Json::object([
+                ("source", source.clone()),
+                ("labels", Json::List(Vec::new())),
+                ("missing", Json::List(vec![Json::text("producing_run"), Json::text("dependency_history")])),
+            ]),
+        ),
+    ])
+}
