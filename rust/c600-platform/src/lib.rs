@@ -6,11 +6,20 @@
 //! Its first interface is the session lock file's open (the owner's reading of finding E1 of the KN5 boundary
 //! attack, 18 November 2026, `docs/wiki/decisions/owner-decisions-2026-11-18.md`; the layer-boundary change approved
 //! under PHS.52). Its second, under process ownership, keeps a console program that a caller starts from opening a
-//! console window of its own ([`no_console_window`]), for the language runtime's child. It uses std only.
+//! console window of its own ([`no_console_window`]), for the language runtime's child. The Windows directory
+//! watch and child job use the six kernel32 calls approved by the owner on 1 December 2026.
 
-#![forbid(unsafe_code)]
+#![deny(unsafe_code)]
 
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod ffi;
+mod job;
 pub mod legacy;
+#[cfg(windows)]
+mod watch;
+
+pub use job::ChildJob;
 
 use std::fs::{File, OpenOptions};
 use std::io;

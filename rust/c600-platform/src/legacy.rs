@@ -118,7 +118,14 @@ pub trait DirectoryWatch {
     fn stop_and_drain(&mut self) -> WatchReport;
 }
 
-/// Returns `None` until the Windows directory watch is approved and implemented.
+/// Returns a recursive directory watch on Windows.
+#[cfg(windows)]
+pub fn directory_watch() -> Option<Box<dyn DirectoryWatch>> {
+    Some(Box::new(crate::watch::Watch::default()))
+}
+
+/// Directory watching for source preservation is unavailable on this platform.
+#[cfg(not(windows))]
 pub fn directory_watch() -> Option<Box<dyn DirectoryWatch>> {
     None
 }

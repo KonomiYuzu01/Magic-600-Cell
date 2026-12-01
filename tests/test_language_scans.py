@@ -1,5 +1,5 @@
 """Source scans of the language workspace for LP2: the emitted-code halves of CT-ERR-01 to CT-ERR-17, CT-BND-24,
-CT-KN6-02 and CT-RPI-20.
+CT-KN6-02, CT-RPI-01 and CT-RPI-20.
 
 The scans read the Rust workspace in place (`rust/Cargo.toml`'s members; `rust/vendor` and `target` only where a
 dependency is inspected) and the Python tools that compare a producer's output. Chapter 13's registry comes from
@@ -33,6 +33,13 @@ TOOLS = ROOT / "tools"
 # file's open (the owner's reading of finding E1 of the KN5 boundary attack, 18 November 2026,
 # docs/wiki/decisions/owner-decisions-2026-11-18.md; the layer-boundary change approved under PHS.52).
 PLATFORM_LAYER: frozenset[str] = frozenset({"c600-platform"})
+# The owner said "开例外" on 1 December 2026 for the directory watch and child job.
+PLATFORM_FFI = "rust/c600-platform/src/ffi.rs"
+PLATFORM_CALLS: frozenset[str] = frozenset({
+    "ReadDirectoryChangesW", "GetOverlappedResult", "CancelIoEx",
+    "CreateJobObjectW", "SetInformationJobObject", "AssignProcessToJobObject",
+})
+LX2_DEVICE = "rust/c600-lx2/src/bin/c600-lx2-child.rs"
 # KN6 checkers, by the source path that defines KN6.1's interface, with the producer modules they must not import
 # (KN6.2). The scan reads every source of that path's crate, so a stage's archive sub-checker (LP5 pieces R3 to R6,
 # `src/archive/sNN/`) is scanned without a new entry. LP5's c600-checkers may reach only the exact engines
@@ -227,6 +234,87 @@ def lexed_sources(rust: Path = RUST) -> dict[str, Lexed]:
     root = rust.parent
     return {path.relative_to(root).as_posix(): lex_rust(path.read_text(encoding="utf-8"))
             for member in workspace_members(rust) for path in crate_sources(rust / member)}
+
+
+def unsafe_problems(sources: dict[str, Lexed], ffi=PLATFORM_FFI, calls=PLATFORM_CALLS) -> list[str]:
+    """CT-RPI-01's product-source boundary and the exact Windows FFI allowance."""
+    problems: list[str] = []
+    ffi_root = ffi.rsplit("/", 1)[0] + "/lib.rs"
+    for path, source in sources.items():
+        bare = source.bare
+
+        def report(kind: str, offset: int = 0) -> None:
+            problems.append(f"{path}:{line_of(bare, offset)}: {kind}")
+
+        if re.fullmatch(r"rust/[^/]+/src/lib\.rs", path):
+            forbid = re.search(r"#\s*!\s*\[\s*forbid\s*\([^)]*\bunsafe_code\b", bare)
+            if path == ffi_root:
+                if not re.search(r"#\s*!\s*\[\s*deny\s*\([^)]*\bunsafe_code\b", bare):
+                    report("missing deny(unsafe_code)")
+                if forbid:
+                    report("forbid(unsafe_code) in the FFI crate root", forbid.start())
+            elif not forbid:
+                report("missing forbid(unsafe_code)")
+
+        allowed = None
+        if path == ffi_root:
+            allowed = re.search(r"#\s*\[\s*cfg\s*\(\s*windows\s*\)\s*\]\s*"
+                                r"#\s*\[\s*(?P<allow>allow)\s*\(\s*unsafe_code\s*\)\s*\]\s*mod\s+ffi\s*;", bare)
+        for match in re.finditer(r"\ballow\s*\([^)]*\bunsafe_code\b", bare):
+            if allowed is None or match.start() != allowed.start("allow"):
+                report("allow(unsafe_code) outside mod ffi", match.start())
+
+        externs = list(re.finditer(r'\bextern\s*(?=["{]|r#*")(?P<abi>(?:r#*)?"\s*"#*)?\s*(?P<block>\{)?', bare))
+        if path != ffi:
+            if path != LX2_DEVICE:
+                for match in re.finditer(r"\bunsafe\b", bare):
+                    report("unsafe keyword", match.start())
+                for match in externs:
+                    report("extern declaration", match.start())
+            continue
+
+        links = 0
+        for attr in re.finditer(r"#\s*!?\s*\[([^]]*)\]", bare):
+            for name in re.finditer(r"\b(?:link_name|link_ordinal|no_mangle|export_name)\b", attr[1]):
+                report(f"forbidden {name[0]} attribute", attr.start(1) + name.start())
+            for link in re.finditer(r"\blink\s*\(([^)]*)\)", attr[1]):
+                start, end = (attr.start(1) + pos for pos in link.span(1))
+                links += 1
+                if not re.fullmatch(r'\s*name\s*=\s*"kernel32"\s*', source.code[start:end]):
+                    report("link must name kernel32", start)
+        if links != 1:
+            report("expected one kernel32 link")
+
+        blocks = [match for match in externs if match["block"]]
+        if len(blocks) != 1:
+            report("expected one extern block")
+        for match in externs:
+            if match["abi"] is None or source.code[slice(*match.span("abi"))] != '"system"':
+                report('extern ABI must be "system"', match.start())
+
+        declared = set()
+        for block in blocks:
+            start = end = block.end()
+            depth = 1
+            while depth and end < len(bare):
+                depth += {"{": 1, "}": -1}.get(bare[end], 0)
+                end += 1
+            if depth:
+                report("unclosed extern block", block.start())
+                continue
+            body = bare[start:end - 1]
+            for match in re.finditer(r"\bstatic\s+(?:mut\s+)?\w+", body):
+                report("static in extern block", start + match.start())
+            for match in re.finditer(r"\bfn\s+(?:r#)?([^\W\d]\w*)", body):
+                name = match[1]
+                if name not in calls:
+                    report(f"unlisted call {name}", start + match.start())
+                elif name in declared:
+                    report(f"duplicate call {name}", start + match.start())
+                declared.add(name)
+        for missing in sorted(calls - declared):
+            report(f"missing call {missing}", blocks[0].start() if blocks else 0)
+    return problems
 
 
 def reservation_lines(sources: dict[str, Lexed]) -> dict[tuple[str, int], str]:
@@ -798,6 +886,54 @@ class ScanTests(unittest.TestCase):
                              [f"tools/oracle/{name}.py" for name in ("dynamic_check", "path_check", "relative_check",
                                                                      "sibling_check", "static_check")])
             self.assertEqual(checker_inventory({}, root / "tools"), {"tools/oracle/declared.py"})
+
+    def test_ct_rpi_01_unsafe_only_in_the_platform_ffi(self):
+        """CT-RPI-01's source scan confines unsafe code and the six foreign declarations to the approved file."""
+        self.assertIn(PLATFORM_FFI, self.sources)
+        self.assertEqual(unsafe_problems(self.sources), [])
+
+        tables = (RUST / "c600-run/tests/tables.rs").read_text(encoding="utf-8")
+        listing = re.search(r'(?ms)^const PLATFORM_CALLS: \[&str; 6\] = \[(.*?)\];', tables)
+        self.assertIsNotNone(listing)
+        self.assertEqual(sorted(re.findall(r'"([^"]+)"', listing[1])), sorted(PLATFORM_CALLS))
+
+        forbid = "#![forbid(unsafe_code)]\n"
+        platform_root = "rust/c600-platform/src/lib.rs"
+        platform = "#![deny(unsafe_code)]\n#[cfg(windows)]\n#[allow(unsafe_code)]\nmod ffi;\n"
+        ffi = ('#[link(name = "kernel32")]\nextern "system" {\n'
+               + "".join(f"    fn {call}();\n" for call in sorted(PLATFORM_CALLS)) + "}\n")
+        first_call = sorted(PLATFORM_CALLS)[0]
+        clean = planted(forbid + '/* unsafe { } */\nconst TEXT: &str = r#"extern "C" { unsafe }"#;\n')
+        clean_ffi = planted(platform, platform_root) | planted(ffi, PLATFORM_FFI)
+        for kind, dirty, twin in (
+            ("unsafe keyword", planted(forbid + "unsafe fn f() {}"), clean),
+            ("extern declaration", planted(forbid + 'extern "C" { fn f(); }'), clean),
+            ("extern declaration", planted(forbid + "extern\n{ fn f(); }"), clean),
+            ("missing forbid(unsafe_code)", planted("fn f() {}"), clean),
+            ("unsafe keyword", planted("unsafe fn f() {}", "rust/c600-platform/src/watch.rs"),
+             planted("fn f() {}", "rust/c600-platform/src/watch.rs")),
+            ("allow(unsafe_code) outside mod ffi", clean_ffi | planted(platform + "#[allow(unsafe_code)]\nfn f() {}",
+                                                                      platform_root), clean_ffi),
+            ("unlisted call GetTickCount", clean_ffi | planted(ffi.replace("}", "    fn GetTickCount();\n}"),
+                                                               PLATFORM_FFI), clean_ffi),
+            (f"missing call {first_call}", clean_ffi | planted(ffi.replace(f"    fn {first_call}();\n", ""),
+                                                               PLATFORM_FFI), clean_ffi),
+            ("link must name kernel32", clean_ffi | planted(ffi.replace("kernel32", "user32"), PLATFORM_FFI),
+             clean_ffi),
+            ('extern ABI must be "system"', clean_ffi | planted(ffi.replace('"system"', '"C"'), PLATFORM_FFI),
+             clean_ffi),
+            ("expected one extern block", clean_ffi | planted(ffi + 'extern "system" {}\n', PLATFORM_FFI),
+             clean_ffi),
+            ("static in extern block", clean_ffi | planted(ffi.replace("}", "    static VALUE: u32;\n}"),
+                                                            PLATFORM_FFI), clean_ffi),
+        ):
+            with self.subTest(kind=kind):
+                self.assertEqual(unsafe_problems(twin), [])
+                self.assertEqual([problem.rsplit(": ", 1)[1] for problem in unsafe_problems(dirty)], [kind])
+        for attr in ('link_name = "other"', "link_ordinal(1)", "unsafe(no_mangle)", 'unsafe(export_name = "other")'):
+            name = re.search(r"link_name|link_ordinal|no_mangle|export_name", attr)[0]
+            dirty = clean_ffi | planted(ffi.replace("    fn", f"    #[{attr}]\n    fn", 1), PLATFORM_FFI)
+            self.assertEqual([p.rsplit(": ", 1)[1] for p in unsafe_problems(dirty)], [f"forbidden {name} attribute"])
 
     def test_ct_rpi_20_windows_apis_only_behind_platform_interfaces(self):
         """CT-RPI-20 (part: the dependency and Windows-API half; not run: one portable HLSL source per stage, since no

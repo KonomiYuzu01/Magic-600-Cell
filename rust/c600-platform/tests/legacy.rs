@@ -82,6 +82,6 @@ fn legacy_guard_blocks_writable_opens_on_windows() {
 }
 
 #[test]
-fn legacy_directory_watch_is_unavailable() {
-    assert!(directory_watch().is_none());
+fn legacy_directory_watch_is_available_on_windows() {
+    assert_eq!(directory_watch().is_some(), cfg!(windows));
 }

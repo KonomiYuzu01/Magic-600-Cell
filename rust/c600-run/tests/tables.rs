@@ -580,15 +580,31 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
 }
 
 /// LX-2's fault-injection device (option (a), top integrator, 18 November 2026): a measurement binary built from
-/// product source and never shipped, and the one source file allowed to hold unsafe code (its global allocator). No
-/// package depends on `c600-lx2`; `c600-lx2/tests/device.rs` checks that.
+/// product source and never shipped, with an unsafe global allocator. No package depends on `c600-lx2`;
+/// `c600-lx2/tests/device.rs` checks that.
 const DEVICE: &str = "c600-lx2/src/bin/c600-lx2-child.rs";
+
+const PLATFORM_ROOT: &str = "c600-platform/src/lib.rs";
+const PLATFORM_FFI: &str = "c600-platform/src/ffi.rs";
+const PLATFORM_CALLS: [&str; 6] = [
+    "ReadDirectoryChangesW",
+    "GetOverlappedResult",
+    "CancelIoEx",
+    "CreateJobObjectW",
+    "SetInformationJobObject",
+    "AssignProcessToJobObject",
+];
 
 /// The lines of the product's sources that are not whole-line comments, by file. LX-2's device is not product source.
 fn code_lines() -> Vec<(PathBuf, usize, String)> {
     let mut files = Vec::new();
     for member in members() {
-        sources(&Path::new(RUST).join(&member).join("src"), &mut files);
+        let root = Path::new(RUST).join(member);
+        sources(&root.join("src"), &mut files);
+        let build = root.join("build.rs");
+        if build.is_file() {
+            files.push(build);
+        }
     }
     assert!(Path::new(RUST).join(DEVICE).is_file(), "the device moved; update DEVICE");
     files.retain(|file| !file.ends_with(DEVICE));
@@ -602,6 +618,30 @@ fn code_lines() -> Vec<(PathBuf, usize, String)> {
         }
     }
     out
+}
+
+fn rust_words(text: &str) -> impl Iterator<Item = &str> {
+    text.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|word| !word.is_empty())
+}
+
+fn assert_platform_calls() {
+    let ffi = std::fs::read_to_string(Path::new(RUST).join(PLATFORM_FFI)).unwrap();
+    let ffi = ffi.lines().map(|line| line.split("//").next().unwrap().trim()).collect::<Vec<_>>().join("\n");
+    let (header, block) = ffi.split_once("extern \"system\" {\n").expect("the platform's system ABI block");
+    assert!(header.trim_end().ends_with("#[link(name = \"kernel32\")]"));
+    for word in ["extern", "link"] {
+        assert_eq!(rust_words(&ffi).filter(|token| *token == word).count(), 1, "{word}");
+    }
+    let forbidden = ["link_name", "link_ordinal", "no_mangle", "export_name", "unsafe_code"];
+    assert!(!rust_words(&ffi).any(|word| forbidden.contains(&word)));
+    let (block, _) = block.split_once("\n}").expect("end of the platform's extern block");
+    let words: Vec<_> = rust_words(block).collect();
+    assert!(!words.contains(&"static"));
+    let mut declared: Vec<_> = words.windows(2).filter_map(|pair| (pair[0] == "fn").then_some(pair[1])).collect();
+    let mut approved = PLATFORM_CALLS;
+    declared.sort_unstable();
+    approved.sort_unstable();
+    assert_eq!(declared, approved);
 }
 
 /// The packages of `Cargo.lock`: name, version and whether a registry supplies it.
@@ -633,10 +673,11 @@ fn handing(output: Expr) -> Program {
 /// canonical bytes and an exact role only, as their typed enumeration shows; no IR type or run-time value is a
 /// handle; a function of the program never reaches a view, workspace, file or exact sink, since the canonical encoding
 /// refuses it before the host is asked (the exact sink since the owner decision of 16 November 2026 under PHS.52).
-/// Every package in `Cargo.lock` is a workspace member or one of the four approved numeric crates, so no renderer,
-/// graphics or windowing crate is linked; every member forbids unsafe code and no product source holds an `unsafe`
-/// block or an `extern` declaration, so nothing calls a foreign renderer API. LX-2's fault-injection device
-/// ([`DEVICE`]) is measurement tooling, not product source.
+/// Every package in `Cargo.lock` is a workspace member or one of the four approved numeric crates. CT-RPI-01
+/// forbids unsafe code and foreign declarations outside the owner's exception ("开例外", 1 December 2026).
+/// Under that exception, `c600-platform` denies unsafe code at its root and permits it in one Windows module
+/// for the watch and job. That module declares exactly the six named kernel32 calls. LX-2's fault-injection device
+/// ([`DEVICE`]) is measurement tooling.
 #[test]
 fn ct_rpi_01_no_renderer_call_handle_or_callback_crosses_the_boundary() {
     let approved = [("autocfg", "1.5.1"), ("num-bigint", "0.5.1"), ("num-integer", "0.1.47"), ("num-traits", "0.2.19")];
@@ -650,12 +691,30 @@ fn ct_rpi_01_no_renderer_call_handle_or_callback_crosses_the_boundary() {
     }
     for member in &members {
         let root = std::fs::read_to_string(Path::new(RUST).join(member).join("src/lib.rs")).unwrap();
-        assert!(root.contains("#![forbid(unsafe_code)]"), "{member}");
+        let forbids = root.lines().any(|line| line.trim() == "#![forbid(unsafe_code)]");
+        if member == "c600-platform" {
+            assert!(!forbids && root.lines().any(|line| line.trim() == "#![deny(unsafe_code)]"), "{member}");
+            assert!(root.contains("\n#[cfg(windows)]\n#[allow(unsafe_code)]\nmod ffi;\n"));
+            assert_eq!(root.matches("#[allow(unsafe_code)]").count(), 1);
+        } else {
+            assert!(forbids, "{member}");
+        }
     }
     for (file, line, text) in code_lines() {
-        let code = text.replace("#![forbid(unsafe_code)]", "");
-        assert!(!code.contains("unsafe") && !code.contains("extern \""), "{}:{line}: {text}", file.display());
+        let code = text.trim();
+        if file.ends_with(PLATFORM_FFI)
+            || (file.ends_with(PLATFORM_ROOT) && ["#![deny(unsafe_code)]", "#[allow(unsafe_code)]"].contains(&code))
+            || code == "#![forbid(unsafe_code)]"
+        {
+            continue;
+        }
+        assert!(
+            !code.contains("unsafe") && !rust_words(code).any(|word| word == "extern"),
+            "{}:{line}: {text}",
+            file.display()
+        );
     }
+    assert_platform_calls();
 
     let qty = QTy { ty: Ty::Word, display: false };
     let requests = [

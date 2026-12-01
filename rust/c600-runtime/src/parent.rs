@@ -208,6 +208,7 @@ impl CancelInput {
 /// One running child and its threads.
 struct Process {
     child: Arc<Mutex<Child>>,
+    _job: c600_platform::ChildJob,
     id: u32,
     input: SyncSender<Vec<u8>>,
     /// The run in progress as [`Canceller`]s read it, with their way to the child's input.
@@ -282,6 +283,19 @@ impl Process {
             exit: None,
             stderr: String::new(),
         })?;
+        let job = match c600_platform::ChildJob::contain(&child) {
+            Ok(job) => job,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Fault {
+                    kind: FaultKind::Spawn,
+                    detail: format!("the runtime's child could not be put in its job: {}", e.kind()),
+                    exit: None,
+                    stderr: String::new(),
+                });
+            }
+        };
         let (Some(mut stdin), Some(mut stdout), Some(mut stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
@@ -294,6 +308,7 @@ impl Process {
         let (done, stderr_done) = mpsc::channel();
         let mut process = Process {
             child: Arc::new(Mutex::new(child)),
+            _job: job,
             id,
             cancel_input: Arc::new(Mutex::new(CancelInput::new(input.clone()))),
             input,
