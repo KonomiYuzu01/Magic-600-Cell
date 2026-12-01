@@ -63,7 +63,15 @@ pub struct EntryMetadata {
 
 /// Records metadata for the entry itself. Windows reparse points are marked as links.
 pub fn entry_metadata(path: &Path) -> io::Result<EntryMetadata> {
-    let metadata = fs::symlink_metadata(path)?;
+    Ok(describe_entry(&fs::symlink_metadata(path)?))
+}
+
+/// Records metadata from an open file in the same units as [`entry_metadata`].
+pub fn handle_metadata(file: &File) -> io::Result<EntryMetadata> {
+    Ok(describe_entry(&file.metadata()?))
+}
+
+fn describe_entry(metadata: &Metadata) -> EntryMetadata {
     let mut entry = EntryMetadata {
         size: metadata.len(),
         directory: metadata.is_dir(),
@@ -71,8 +79,8 @@ pub fn entry_metadata(path: &Path) -> io::Result<EntryMetadata> {
         regular: metadata.is_file(),
         ..EntryMetadata::default()
     };
-    set_platform_metadata(&metadata, &mut entry);
-    Ok(entry)
+    set_platform_metadata(metadata, &mut entry);
+    entry
 }
 
 #[cfg(windows)]

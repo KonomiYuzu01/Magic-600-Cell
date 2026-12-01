@@ -16,10 +16,14 @@ import ast
 import bisect
 import dataclasses
 import re
+import shutil
 import sys
 import tempfile
 import unittest
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from uuid import uuid4
 
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -40,6 +44,51 @@ PLATFORM_CALLS: frozenset[str] = frozenset({
     "CreateJobObjectW", "SetInformationJobObject", "AssignProcessToJobObject",
 })
 LX2_DEVICE = "rust/c600-lx2/src/bin/c600-lx2-child.rs"
+# Existing explicit test modules, pinned by the source and the literal target.
+ALLOWED_PATH_ATTRIBUTES: dict[tuple[str, str], str] = {
+    ("rust/c600-build/tests/builder.rs", "../../c600-run/tests/conformance/mod.rs"):
+        "Shares the conformance helpers with the run tests.",
+    ("rust/c600-checkers/tests/kn6_r4.rs", "kn6/common.rs"): "Shares KN6 test helpers.",
+    ("rust/c600-checkers/tests/kn6_s14.rs", "kn6/common.rs"): "Shares KN6 test helpers.",
+    ("rust/c600-checkers/tests/kn6_s19.rs", "kn6/common.rs"): "Shares KN6 test helpers.",
+    ("rust/c600-checkers/tests/kn6_stop.rs", "kn6/common.rs"): "Shares KN6 test helpers.",
+    ("rust/c600-checkers/tests/s18.rs", "kn6/common.rs"): "Shares KN6 test helpers.",
+    ("rust/c600-research/tests/lp5_exit_sweep.rs", "lp5_exit/matching.rs"): "LP5 exit sweep matching module.",
+    ("rust/c600-research/tests/lp5_exit_sweep.rs", "lp5_exit/roles.rs"): "LP5 exit sweep roles module.",
+    ("rust/c600-research/tests/lp5_exit_sweep.rs", "lp5_exit/support.rs"): "LP5 exit sweep helpers.",
+    ("rust/c600-research/tests/lp5_exit_sweep.rs", "lp5_exit/sweep.rs"): "LP5 exit sweep test cases.",
+    ("rust/c600-research/tests/r8.rs", "r8/common.rs"): "R8 test helpers.",
+    ("rust/c600-research/tests/r8.rs", "r8/ct_det_01.rs"): "R8 CT-DET-01 cases.",
+    ("rust/c600-research/tests/r8.rs", "r8/ct_det_02.rs"): "R8 CT-DET-02 cases.",
+    ("rust/c600-research/tests/r8.rs", "r8/ct_det_11.rs"): "R8 CT-DET-11 cases.",
+    ("rust/c600-research/tests/r8.rs", "r8/ct_det_24.rs"): "R8 CT-DET-24 cases.",
+    ("rust/c600-research/tests/r8.rs", "r8/ct_evd_30.rs"): "R8 CT-EVD-30 cases.",
+    ("rust/c600-research/tests/r8.rs", "r8/ct_lg3_05.rs"): "R8 CT-LG3-05 cases.",
+    ("rust/c600-research/tests/r8.rs", "r8/ct_lg5_02.rs"): "R8 CT-LG5-02 cases.",
+    ("rust/c600-research/tests/r8.rs", "r8/stop.rs"): "R8 stop cases.",
+    ("rust/c600-run/tests/canonical_ps1.rs", "../../c600-check/tests/support/json.rs"):
+        "Shares the JSON vector reader.",
+    ("rust/c600-run/tests/canonical_ps1.rs", "../../c600-kernel/src/archive.rs"):
+        "Exercises the retained gzip decoder.",
+    ("rust/c600-run/tests/canonical_ps1.rs", "../../c600-kernel/src/json.rs"):
+        "Exercises the retained JSON reader.",
+    ("rust/c600-run/tests/det65_programs.rs", "../../c600-check/tests/support/json.rs"):
+        "Shares the JSON vector reader.",
+    ("rust/c600-run/tests/traces.rs", "../../c600-check/tests/support/json.rs"):
+        "Shares the JSON vector reader.",
+    ("rust/c600-runtime/tests/ct_rte_04.rs", "../../c600-check/tests/support/json.rs"):
+        "Shares the JSON vector reader.",
+    ("rust/c600-session/tests/persist_support/mod.rs", "../../../c600-check/tests/support/json.rs"):
+        "Shares the JSON vector reader.",
+    ("rust/c600-syntax/tests/lowering.rs", "../../c600-check/tests/support/mod.rs"):
+        "Shares the check test helpers for lowering vectors.",
+    ("rust/c600-syntax/tests/syntax.rs", "../../c600-check/tests/support/mod.rs"):
+        "Shares the check test helpers for syntax vectors.",
+}
+PATH_ATTRIBUTE = re.compile(r"#\s*!?\s*\[\s*(?:(?:r#)?path\b|cfg_attr\s*\([^]]*?\b(?:r#)?path\s*=)")
+PATH_TARGET = re.compile(r'#\s*\[\s*path\s*=\s*"([^"]+)"\s*\]')
+INCLUDE_MACRO = re.compile(r"\binclude\s*!\s*[\[({]")
+EXTERN_DECLARATION = re.compile(r'\bextern\s*(?P<abi>(?:r#*)?"\s*"#*)?\s*(?:(?P<block>\{)|fn\b)')
 # KN6 checkers, by the source path that defines KN6.1's interface, with the producer modules they must not import
 # (KN6.2). The scan reads every source of that path's crate, so a stage's archive sub-checker (LP5 pieces R3 to R6,
 # `src/archive/sNN/`) is scanned without a new entry. LP5's c600-checkers may reach only the exact engines
@@ -222,29 +271,41 @@ def workspace_members(rust: Path = RUST) -> list[str]:
     return re.findall(r'"([^"]+)"', match.group(1))
 
 
-def crate_sources(crate: Path) -> list[Path]:
-    """A crate's product sources: src/ (with src/bin) and a build script; never its tests, benches or examples."""
-    found = sorted((crate / "src").rglob("*.rs"))
+def crate_sources(crate: Path, *, all_targets: bool = False) -> list[Path]:
+    """Read src/ and build.rs, with tests, benches and examples for the unsafe-code boundary."""
+    dirs = ("src", "tests", "benches", "examples") if all_targets else ("src",)
+    found = sorted(path for directory in dirs for path in (crate / directory).rglob("*.rs"))
     if (crate / "build.rs").is_file():
         found.append(crate / "build.rs")
     return found
 
 
-def lexed_sources(rust: Path = RUST) -> dict[str, Lexed]:
+def lexed_sources(rust: Path = RUST, *, all_targets: bool = False) -> dict[str, Lexed]:
     root = rust.parent
     return {path.relative_to(root).as_posix(): lex_rust(path.read_text(encoding="utf-8"))
-            for member in workspace_members(rust) for path in crate_sources(rust / member)}
+            for member in workspace_members(rust) for path in crate_sources(rust / member, all_targets=all_targets)}
 
 
 def unsafe_problems(sources: dict[str, Lexed], ffi=PLATFORM_FFI, calls=PLATFORM_CALLS) -> list[str]:
-    """CT-RPI-01's product-source boundary and the exact Windows FFI allowance."""
+    """CT-RPI-01's workspace source boundary and the exact Windows FFI allowance."""
     problems: list[str] = []
     ffi_root = ffi.rsplit("/", 1)[0] + "/lib.rs"
+    remaining_paths = set(ALLOWED_PATH_ATTRIBUTES)
     for path, source in sources.items():
         bare = source.bare
 
         def report(kind: str, offset: int = 0) -> None:
             problems.append(f"{path}:{line_of(bare, offset)}: {kind}")
+
+        for attr in PATH_ATTRIBUTE.finditer(bare):
+            target = PATH_TARGET.match(source.code, attr.start())
+            key = (path, target[1] if target else "")
+            if key in remaining_paths:
+                remaining_paths.remove(key)
+            else:
+                report("#[path] attribute", attr.start())
+        for match in INCLUDE_MACRO.finditer(bare):
+            report("include! macro", match.start())
 
         if re.fullmatch(r"rust/[^/]+/src/lib\.rs", path):
             forbid = re.search(r"#\s*!\s*\[\s*forbid\s*\([^)]*\bunsafe_code\b", bare)
@@ -264,13 +325,13 @@ def unsafe_problems(sources: dict[str, Lexed], ffi=PLATFORM_FFI, calls=PLATFORM_
             if allowed is None or match.start() != allowed.start("allow"):
                 report("allow(unsafe_code) outside mod ffi", match.start())
 
-        externs = list(re.finditer(r'\bextern\s*(?=["{]|r#*")(?P<abi>(?:r#*)?"\s*"#*)?\s*(?P<block>\{)?', bare))
+        externs = list(EXTERN_DECLARATION.finditer(bare))
         if path != ffi:
             if path != LX2_DEVICE:
                 for match in re.finditer(r"\bunsafe\b", bare):
                     report("unsafe keyword", match.start())
-                for match in externs:
-                    report("extern declaration", match.start())
+            for match in externs:
+                report("extern declaration", match.start())
             continue
 
         links = 0
@@ -286,7 +347,7 @@ def unsafe_problems(sources: dict[str, Lexed], ffi=PLATFORM_FFI, calls=PLATFORM_
             report("expected one kernel32 link")
 
         blocks = [match for match in externs if match["block"]]
-        if len(blocks) != 1:
+        if len(blocks) != 1 or len(externs) != 1:
             report("expected one extern block")
         for match in externs:
             if match["abi"] is None or source.code[slice(*match.span("abi"))] != '"system"':
@@ -600,6 +661,18 @@ def write(path: Path, text: str) -> None:
     path.write_bytes(text.encode("utf-8"))
 
 
+@contextmanager
+def scratch_workspace() -> Iterator[Path]:
+    temp = Path(tempfile.gettempdir()).resolve()
+    scratch = temp / f"cx-lp6-scans-{uuid4().hex}"
+    scratch.mkdir()
+    try:
+        yield scratch
+    finally:
+        if scratch.resolve().parent == temp:
+            shutil.rmtree(scratch)
+
+
 class ScanTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -833,8 +906,7 @@ class ScanTests(unittest.TestCase):
         self.assertTrue({"json", "zlib"} <= names, names)
         make_cases = python_imports(ROOT / "tools/oracle/make_cases.py")
         self.assertTrue(imports_module(make_cases, "core") and imports_module(make_cases, "session"))
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
+        with scratch_workspace() as root:
             write(root / "rust/producer/Cargo.toml", '[package]\nname = "producer"\n')
             write(root / "rust/producer/src/search.rs", "pub fn best() {}\n")
             write(root / "rust/checker/Cargo.toml",
@@ -890,7 +962,7 @@ class ScanTests(unittest.TestCase):
     def test_ct_rpi_01_unsafe_only_in_the_platform_ffi(self):
         """CT-RPI-01's source scan confines unsafe code and the six foreign declarations to the approved file."""
         self.assertIn(PLATFORM_FFI, self.sources)
-        self.assertEqual(unsafe_problems(self.sources), [])
+        self.assertEqual(unsafe_problems(lexed_sources(all_targets=True)), [])
 
         tables = (RUST / "c600-run/tests/tables.rs").read_text(encoding="utf-8")
         listing = re.search(r'(?ms)^const PLATFORM_CALLS: \[&str; 6\] = \[(.*?)\];', tables)
@@ -903,10 +975,12 @@ class ScanTests(unittest.TestCase):
         ffi = ('#[link(name = "kernel32")]\nextern "system" {\n'
                + "".join(f"    fn {call}();\n" for call in sorted(PLATFORM_CALLS)) + "}\n")
         first_call = sorted(PLATFORM_CALLS)[0]
-        clean = planted(forbid + '/* unsafe { } */\nconst TEXT: &str = r#"extern "C" { unsafe }"#;\n')
+        clean = planted(forbid + '/* unsafe { } */\nconst TEXT: &str = r#"extern "C" { unsafe }"#;\nextern crate core;')
         clean_ffi = planted(platform, platform_root) | planted(ffi, PLATFORM_FFI)
         for kind, dirty, twin in (
             ("unsafe keyword", planted(forbid + "unsafe fn f() {}"), clean),
+            ("extern declaration", planted(forbid + "extern fn f() {}"), clean),
+            ("extern declaration", planted(forbid + 'extern "C" fn f() {}'), clean),
             ("extern declaration", planted(forbid + 'extern "C" { fn f(); }'), clean),
             ("extern declaration", planted(forbid + "extern\n{ fn f(); }"), clean),
             ("missing forbid(unsafe_code)", planted("fn f() {}"), clean),
@@ -924,6 +998,8 @@ class ScanTests(unittest.TestCase):
              clean_ffi),
             ("expected one extern block", clean_ffi | planted(ffi + 'extern "system" {}\n', PLATFORM_FFI),
              clean_ffi),
+            ("expected one extern block", clean_ffi | planted(ffi + 'extern "system" fn f() {}\n', PLATFORM_FFI),
+             clean_ffi),
             ("static in extern block", clean_ffi | planted(ffi.replace("}", "    static VALUE: u32;\n}"),
                                                             PLATFORM_FFI), clean_ffi),
         ):
@@ -934,6 +1010,40 @@ class ScanTests(unittest.TestCase):
             name = re.search(r"link_name|link_ordinal|no_mangle|export_name", attr)[0]
             dirty = clean_ffi | planted(ffi.replace("    fn", f"    #[{attr}]\n    fn", 1), PLATFORM_FFI)
             self.assertEqual([p.rsplit(": ", 1)[1] for p in unsafe_problems(dirty)], [f"forbidden {name} attribute"])
+
+    def test_ct_rpi_01_scans_every_cargo_target(self):
+        with scratch_workspace() as root:
+            rust = root / "rust"
+            write(rust / "Cargo.toml", 'members = ["app"]\n')
+            controls = {
+                "src/bin/tool.rs": ('extern "C" fn f() {}', ["extern declaration"]),
+                "tests/nested/test.rs": ('unsafe extern "C" { fn f(); }', ["unsafe keyword", "extern declaration"]),
+                "benches/bench.rs": ("extern fn f() {}", ["extern declaration"]),
+                "examples/example.rs": ('extern "C" { fn f(); }', ["extern declaration"]),
+                "build.rs": ("unsafe fn f() {}", ["unsafe keyword"]),
+            }
+            for path, (snippet, _) in controls.items():
+                write(rust / "app" / path, snippet)
+            self.assertCountEqual(
+                unsafe_problems(lexed_sources(rust, all_targets=True)),
+                [f"rust/app/{path}:1: {kind}" for path, (_, kinds) in controls.items() for kind in kinds],
+            )
+
+    def test_ct_rpi_01_refuses_unlisted_source_inclusions(self):
+        path = "rust/c600-checkers/tests/kn6_r4.rs"
+        approved = '#[path = "kn6/common.rs"]\nmod common;\n'
+        self.assertEqual(unsafe_problems(planted(approved, path)), [])
+        self.assertEqual(unsafe_problems(planted(approved * 2, path)), [f"{path}:3: #[path] attribute"])
+        quoted = 'const TEXT: &str = r#"#[path = "elsewhere.rs"] include!("elsewhere.rs")"#;'
+        self.assertEqual(unsafe_problems(planted(quoted, path)), [])
+        for snippet, kind in (
+            ('#[path = "../elsewhere.rs"]\nmod linked;', "#[path] attribute"),
+            ('#[cfg_attr(unix, path = "../elsewhere.rs")]\nmod linked;', "#[path] attribute"),
+            ('include!("../elsewhere.rs");', "include! macro"),
+            ('include! {"../elsewhere.rs"}', "include! macro"),
+        ):
+            with self.subTest(snippet=snippet):
+                self.assertEqual(unsafe_problems(planted(snippet, path)), [f"{path}:1: {kind}"])
 
     def test_ct_rpi_20_windows_apis_only_behind_platform_interfaces(self):
         """CT-RPI-20 (part: the dependency and Windows-API half; not run: one portable HLSL source per stage, since no
@@ -955,8 +1065,8 @@ class ScanTests(unittest.TestCase):
         self.assertTrue(all((RUST / member / "Cargo.toml").is_file() for member in members), members)
         self.assertGreaterEqual(sum(len(lexed.code) for lexed in self.sources.values()), 100_000)
         self.assertEqual(shader_sources(), [], "write CT-RPI-20's HLSL half before product shader sources land")
-        with tempfile.TemporaryDirectory() as tmp:
-            rust = Path(tmp) / "rust"
+        with scratch_workspace() as root:
+            rust = root / "rust"
             write(rust / "Cargo.toml", 'members = ["app", "plat"]\n')
             write(rust / "Cargo.lock", '[[package]]\nname = "app"\n\n[[package]]\nname = "windows-sys"\n')
             write(rust / "app/Cargo.toml", '[package]\nname = "app"\n\n[dependencies]\nwinapi = "0.3"\n\n'

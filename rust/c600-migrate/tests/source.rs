@@ -646,8 +646,8 @@ fn i1_missing_invalid_and_directory_log_paths_are_refused() {
     }
 }
 
-fn assert_swap_refused(fixture: &Fixture, swap: impl FnOnce()) {
-    let mut swap = Some(swap);
+fn assert_open_refused_after_snapshot(fixture: &Fixture, change: impl FnOnce()) {
+    let mut change = Some(change);
     let staging = fixture.request.staging.clone();
     let mut watch = TestWatch {
         on_drain: Some(Box::new(move || {
@@ -661,16 +661,31 @@ fn assert_swap_refused(fixture: &Fixture, swap: impl FnOnce()) {
         &mut watch,
         &mut At(|barrier| {
             assert_eq!(barrier, Barrier::AfterFirstSnapshot);
-            swap.take().unwrap()();
+            change.take().unwrap()();
         }),
         &mut |_, _| panic!("model check ran"),
     )
     .unwrap_err();
-    assert!(swap.is_none(), "the swap ran after the snapshot");
+    assert!(change.is_none(), "the change ran after the snapshot");
     assert_eq!(refusal.code, UNVERIFIED);
     assert!(refusal.reason.contains("opened source file does not match"));
     assert_eq!(watch.drains, 1);
     assert!(!fixture.request.staging.exists());
+}
+
+#[test]
+fn i1_refuses_last_write_changes_after_the_first_snapshot() {
+    for name in [DB, LOCK] {
+        let fixture = Fixture::new();
+        assert_open_refused_after_snapshot(&fixture, || {
+            File::options()
+                .write(true)
+                .open(fixture.source(name))
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(1_600_000_000))
+                .unwrap();
+        });
+    }
 }
 
 #[test]
@@ -692,7 +707,7 @@ fn i1_refuses_same_size_replacements_after_the_first_snapshot() {
             UNIX_EPOCH + Duration::from_secs(1_600_000_000)
         };
         File::options().write(true).open(&replacement).unwrap().set_modified(modified).unwrap();
-        assert_swap_refused(&fixture, || {
+        assert_open_refused_after_snapshot(&fixture, || {
             fs::rename(&path, fixture.root.join("original")).unwrap();
             fs::rename(&replacement, &path).unwrap();
         });
@@ -709,7 +724,7 @@ fn i1_refuses_link_swaps_after_the_first_snapshot() {
         if !make_file_link(&backup, &link) {
             return;
         }
-        assert_swap_refused(&fixture, || {
+        assert_open_refused_after_snapshot(&fixture, || {
             let path = fixture.source(name);
             fs::rename(&path, &backup).unwrap();
             fs::rename(&link, &path).unwrap();

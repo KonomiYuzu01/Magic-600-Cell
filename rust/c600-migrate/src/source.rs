@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 
 use c600_digest::{hex, sha256, Sha256};
 use c600_platform::legacy::{
-    entry_metadata, is_sharing_violation, open_guarded, open_legacy_lock, DirectoryWatch, EntryMetadata, WatchReport,
+    entry_metadata, handle_metadata, is_sharing_violation, open_guarded, open_legacy_lock, DirectoryWatch,
+    EntryMetadata, WatchReport,
 };
 
 const DATABASE: &str = "session.sqlite3";
@@ -188,33 +189,23 @@ fn inspect(path: &Path) -> Result<EntryMetadata, Refusal> {
 
 fn verify_opened_file(path: &Path, file: &File, expected: &EntryMetadata) -> Result<(), Refusal> {
     let mismatch = || Refusal::unverified("An opened source file does not match the first snapshot.");
-    let metadata = file.metadata().map_err(|_| mismatch())?;
-    if !metadata.is_file() || metadata.len() != expected.size {
-        return Err(mismatch());
-    }
-    let entry = entry_metadata(path).map_err(|_| mismatch())?;
-    if !entry.regular || entry.link {
-        return Err(mismatch());
-    }
-    #[cfg(unix)]
+    let entry = handle_metadata(file).map_err(|_| mismatch())?;
+    if !entry.regular
+        || entry.link
+        || entry.size != expected.size
+        || entry.written != expected.written
+        || entry.id != expected.id
     {
-        use std::os::unix::fs::MetadataExt;
-
-        let id = Some((metadata.dev(), metadata.ino()));
-        if id != expected.id || id != entry.id {
-            return Err(mismatch());
-        }
+        return Err(mismatch());
     }
-    #[cfg(not(unix))]
-    if let Some(written) = expected.written {
-        use std::time::{Duration, UNIX_EPOCH};
-
-        // The legacy platform snapshot stores Windows file times in nanoseconds since 1601.
-        let file_time_epoch = UNIX_EPOCH - Duration::from_secs(11_644_473_600);
-        let modified = metadata.modified().ok().and_then(|time| time.duration_since(file_time_epoch).ok());
-        if modified.map(|time| time.as_nanos() as i128) != Some(written) || entry.attributes != expected.attributes {
+    if cfg!(unix) {
+        // A Unix open can follow a symlink, so also verify the directory entry.
+        let named = entry_metadata(path).map_err(|_| mismatch())?;
+        if !named.regular || named.link || named.id != entry.id {
             return Err(mismatch());
         }
+    } else if entry.attributes != expected.attributes {
+        return Err(mismatch());
     }
     Ok(())
 }

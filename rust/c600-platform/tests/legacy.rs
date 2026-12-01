@@ -4,7 +4,9 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use c600_platform::legacy::{directory_watch, entry_metadata, is_sharing_violation, open_guarded, open_legacy_lock};
+use c600_platform::legacy::{
+    directory_watch, entry_metadata, handle_metadata, is_sharing_violation, open_guarded, open_legacy_lock,
+};
 
 struct Fixture(PathBuf);
 
@@ -45,6 +47,42 @@ fn legacy_handles_open_existing_files_read_only() {
     assert_eq!(entry_metadata(&path).unwrap(), before);
     assert_eq!(entry_metadata(&fixture.0).unwrap(), parent);
     assert_eq!(fs::read(&path).unwrap(), b"0");
+}
+
+#[test]
+fn legacy_handle_metadata_matches_path_metadata() {
+    let fixture = Fixture::new();
+    let path = fixture.0.join("engine.lock");
+    fs::write(&path, b"0").unwrap();
+    let expected = entry_metadata(&path).unwrap();
+    for open in [open_legacy_lock, open_guarded] {
+        let file = open(&path).unwrap();
+        assert_eq!(handle_metadata(&file).unwrap(), expected);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn legacy_guard_metadata_reports_a_reparse_point() {
+    use std::os::windows::fs::symlink_file;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let fixture = Fixture::new();
+    let target = fixture.0.join("target");
+    fs::write(&target, b"synthetic").unwrap();
+    let path = fixture.0.join("link");
+    let result = symlink_file(&target, &path);
+    if result.as_ref().err().and_then(io::Error::raw_os_error) == Some(1314) {
+        eprintln!("Skipping reparse point case because this Windows process lacks symlink privilege (1314).");
+        return;
+    }
+    result.unwrap();
+
+    let file = open_guarded(&path).unwrap();
+    let metadata = handle_metadata(&file).unwrap();
+    assert!(metadata.link);
+    assert!(!metadata.regular);
+    assert_ne!(metadata.attributes.unwrap() & FILE_ATTRIBUTE_REPARSE_POINT, 0);
 }
 
 #[test]

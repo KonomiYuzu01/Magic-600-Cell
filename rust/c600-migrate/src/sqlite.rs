@@ -86,14 +86,11 @@ impl<'a> Database<'a> {
         let page_count = if let Some(count) = commit {
             count
         } else {
-            let declared = be32(main, 28);
-            if declared == 0 || be32(main, 24) != be32(main, 92) {
-                physical_pages
-            } else if declared > physical_pages {
+            let declared = header_page_count(main).unwrap_or(physical_pages);
+            if declared > physical_pages {
                 return Err(SqliteError("SQLite database size exceeds the main file"));
-            } else {
-                declared
             }
+            declared
         };
 
         let db = Self {
@@ -110,6 +107,9 @@ impl<'a> Database<'a> {
             if layout(page)? != (page_size, usable) {
                 return Err(SqliteError("SQLite WAL page one changes the page layout"));
             }
+        }
+        if db.has_commit && header_page_count(page_one).is_some_and(|declared| declared != page_count) {
+            return Err(SqliteError("SQLite WAL page count disagrees with the database header"));
         }
         match be32(page_one, 56) {
             1 => {}
@@ -319,6 +319,11 @@ fn layout(bytes: &[u8]) -> Result<(usize, usize), SqliteError> {
         return Err(SqliteError("SQLite usable page size is too small"));
     }
     Ok((page_size, usable))
+}
+
+fn header_page_count(page_one: &[u8]) -> Option<u32> {
+    let declared = be32(page_one, 28);
+    (declared != 0 && be32(page_one, 24) == be32(page_one, 92)).then_some(declared)
 }
 
 type WalPages<'a> = BTreeMap<u32, &'a [u8]>;

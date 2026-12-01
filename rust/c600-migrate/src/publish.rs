@@ -2,7 +2,7 @@
 //! plan).
 
 use c600_session::disk::Disk;
-use c600_session::persist::codec::{canonical, content_ref, digest_ref, sha_of, Json};
+use c600_session::persist::codec::{canonical, content_ref, digest_ref, read_canonical, sha_of, Json};
 use c600_session::persist::codes::FORMAT;
 use c600_session::persist::migrate::{self, Package, Publisher};
 use c600_session::persist::{record, Refusal};
@@ -13,7 +13,7 @@ use crate::zip::require;
 pub use c600_session::persist::migrate::{PublishError, UNKNOWN_OUTCOME};
 
 /// Validates and replays the package before publishing a fresh generation under `id`.
-/// Reconcile an unknown outcome with that same ID before retrying.
+/// Reconcile an unknown outcome with the same ID and package bytes before retrying.
 pub fn publish<D: Disk>(
     publisher: &mut Publisher<D>,
     id: &str,
@@ -27,11 +27,25 @@ pub fn publish<D: Disk>(
     })
 }
 
-/// Reads back the validated active generation and compares its ID to the attempted publication's unique ID.
+/// Reads back the validated active generation and checks its ID and original package digest.
 /// A failed readback leaves the outcome unknown.
-pub fn reconcile<D: Disk>(publisher: &mut Publisher<D>, id: &str) -> Result<bool, PublishError> {
+pub fn reconcile<D: Disk>(publisher: &mut Publisher<D>, id: &str, bytes: &[u8]) -> Result<bool, PublishError> {
     let active = publisher.active().map_err(|_| PublishError::UnknownOutcome)?;
-    Ok(active.as_ref().and_then(|meta| meta.get("id")).and_then(Json::as_text) == Some(id))
+    let Some(meta) = active.filter(|meta| meta.get("id").and_then(Json::as_text) == Some(id)) else {
+        return Ok(false);
+    };
+    // The validation record binds the original package bytes to the generation's object archive.
+    let sha = meta
+        .get("validation")
+        .and_then(|reference| reference.get("content"))
+        .and_then(sha_of)
+        .ok_or(PublishError::UnknownOutcome)?;
+    let record = publisher.object(sha).map_err(|_| PublishError::UnknownOutcome)?;
+    let validation = read_canonical(&record).map_err(|_| PublishError::UnknownOutcome)?;
+    let archive =
+        validation.get("payload").and_then(|payload| payload.get("source")).and_then(|source| source.get("bytes"));
+    Ok(validation.get("format").and_then(Json::as_text) == Some("c600-migration")
+        && archive == Some(&digest_ref("bytes", bytes)))
 }
 
 fn field<'a>(value: &'a Json, name: &str) -> Result<&'a Json, Refusal> {

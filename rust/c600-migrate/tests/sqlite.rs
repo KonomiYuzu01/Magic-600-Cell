@@ -101,6 +101,26 @@ fn fixtures_match_pythons_sqlite() {
 }
 
 #[test]
+fn i0_committed_legacy_databases_open() {
+    // A `<name>-wal.bin` file is the WAL of `<name>.bin`, never a main database: open each pair together, so a real
+    // SQLite WAL also meets the page-one size rule.
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/legacy");
+    for entry in fs::read_dir(&directory).unwrap() {
+        let path = entry.unwrap().path();
+        let Some(stem) = path.file_name().and_then(|name| name.to_str()).and_then(|name| name.strip_suffix(".bin"))
+        else {
+            continue;
+        };
+        if stem.ends_with("-wal") {
+            continue;
+        }
+        let main = fs::read(&path).unwrap();
+        let wal = fs::read(directory.join(format!("{stem}-wal.bin"))).ok();
+        assert!(Database::open(&main, wal.as_deref()).is_ok(), "{}", path.display());
+    }
+}
+
+#[test]
 fn rejects_bad_main_magic() {
     let mut fixture = Fixture::load("plain");
     fixture.main[0] ^= 1;
@@ -490,13 +510,12 @@ fn i0_wal_magic_version_and_page_size_are_checked() {
     }
 }
 
-#[test]
-fn i0_committed_wal_page_one_cannot_change_layout() {
-    let mut fixture = Fixture::load("wal-only");
-    let wal = fixture.wal.as_mut().unwrap();
-    let (_, frames) = wal.split_at_mut(WAL_HEADER);
-    let last = frames.chunks_exact_mut(FRAME_SIZE).rfind(|frame| frame[..4] == 1u32.to_be_bytes()).unwrap();
-    last[FRAME_HEADER + 20] = 1; // Change the usable size without changing the WAL header.
+fn last_wal_page_one(wal: &mut [u8]) -> &mut [u8] {
+    let frame = wal[WAL_HEADER..].chunks_exact_mut(FRAME_SIZE).rfind(|frame| frame[..4] == 1u32.to_be_bytes()).unwrap();
+    &mut frame[FRAME_HEADER..]
+}
+
+fn rechecksum_wal(wal: &mut [u8]) {
     let checksum = |bytes: &[u8], state: &mut [u32; 2]| {
         for pair in bytes.chunks_exact(8) {
             let a = u32::from_le_bytes(pair[..4].try_into().unwrap());
@@ -514,7 +533,44 @@ fn i0_committed_wal_page_one_cannot_change_layout() {
         frame[16..20].copy_from_slice(&state[0].to_be_bytes());
         frame[20..24].copy_from_slice(&state[1].to_be_bytes());
     }
+}
+
+#[test]
+fn i0_committed_wal_page_one_cannot_change_layout() {
+    let mut fixture = Fixture::load("wal-only");
+    let wal = fixture.wal.as_mut().unwrap();
+    last_wal_page_one(wal)[20] = 1; // Change the usable size without changing the WAL header.
+    rechecksum_wal(wal);
     assert_eq!(fixture.open().err(), Some(SqliteError("SQLite WAL page one changes the page layout")));
+}
+
+#[test]
+fn i0_refuses_wal_size_mismatches_with_page_one() {
+    let error = SqliteError("SQLite WAL page count disagrees with the database header");
+
+    // A committed WAL frame supplies page one here. Its valid in-header size must match the commit.
+    let mut fixture = Fixture::load("wal-only");
+    let wal = fixture.wal.as_mut().unwrap();
+    let page_one = last_wal_page_one(wal);
+    assert_eq!(&page_one[28..32], &8u32.to_be_bytes());
+    page_one[28..32].copy_from_slice(&7u32.to_be_bytes());
+    rechecksum_wal(wal);
+    assert_eq!(fixture.open().err(), Some(error.clone()));
+
+    let wal = fixture.wal.as_mut().unwrap();
+    last_wal_page_one(wal)[92] ^= 1; // The size becomes advisory when the counters disagree.
+    rechecksum_wal(wal);
+    let image = fixture.open().unwrap().image();
+    compare("stale WAL page count", &Database::open(&image, None).unwrap(), &fixture.expected);
+
+    // With no WAL page one, the header in the main file still constrains the resulting image.
+    let mut fixture = Fixture::load("wal-mixed");
+    let wal = fixture.wal.as_mut().unwrap();
+    let commit = wal[WAL_HEADER..].chunks_exact_mut(FRAME_SIZE).last().unwrap();
+    assert_eq!(&commit[4..8], &8u32.to_be_bytes());
+    commit[4..8].copy_from_slice(&7u32.to_be_bytes());
+    rechecksum_wal(wal);
+    assert_eq!(fixture.open().err(), Some(error));
 }
 
 #[test]

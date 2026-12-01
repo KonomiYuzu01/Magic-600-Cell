@@ -3,17 +3,19 @@
 #[allow(dead_code)]
 mod common;
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
 use c600_kernel::codes::UNKNOWN_MODEL;
-use c600_migrate::package::{self, CHECKPOINT_REPLAY};
+use c600_migrate::package::{self, Replay, ReplayedPath, CHECKPOINT_REPLAY};
 use c600_migrate::publish::{publish, reconcile, PublishError, UNKNOWN_OUTCOME};
 use c600_migrate::replay::KernelReplay;
 use c600_session::disk::Disk;
 use c600_session::persist::codec::{canonical, content_ref, digest_ref, sha_of, Json};
 use c600_session::persist::migrate::{records_of, Publisher};
+use c600_session::persist::Refusal;
 
 use common::{fixture, get, model, ref_sha, text, vectors};
 
@@ -138,6 +140,42 @@ fn ps3_8_refuses_tampered_labels_before_writing() {
 }
 
 #[test]
+fn fp28_revalidates_package_before_writing() {
+    #[derive(Default)]
+    struct RefuseSecondReplay(Cell<usize>);
+
+    impl Replay for RefuseSecondReplay {
+        fn model_id(&self) -> &str {
+            model().model_id()
+        }
+
+        fn expand_recipe(&self, steps: &Json) -> Result<Vec<i32>, Refusal> {
+            model().expand_recipe(steps)
+        }
+
+        fn replay(&self, events: &[&[i32]]) -> Result<ReplayedPath, Refusal> {
+            let calls = self.0.get() + 1;
+            self.0.set(calls);
+            if calls == 2 {
+                return Err(Refusal::new(CHECKPOINT_REPLAY));
+            }
+            model().replay(events)
+        }
+    }
+
+    // The fresh session has one checkpoint, so each validation calls replay once.
+    let bytes = archive("fresh-session");
+    let replay = RefuseSecondReplay::default();
+    let mut publisher = Publisher::new(MemoryDisk::default());
+    let result = publish(&mut publisher, "first", &bytes, &replay);
+    assert!(matches!(result, Err(PublishError::Refused(refusal)) if refusal.code == CHECKPOINT_REPLAY));
+    assert_eq!(replay.0.get(), 2);
+    let disk = publisher.into_disk();
+    assert_eq!(disk.writes, 0);
+    assert!(disk.files.is_empty());
+}
+
+#[test]
 fn f17_object_write_failure_keeps_previous_generation_and_allows_retry() {
     let bytes = archive("abandoned-branch");
     let (publisher, first) = first_generation();
@@ -164,18 +202,34 @@ fn f17_uncertain_switch_requires_readback_before_retry() {
 
         let failed = publish(&mut publisher, "second", &bytes, model());
         assert!(matches!(failed, Err(PublishError::UnknownOutcome)));
-        assert!(matches!(reconcile(&mut publisher, "second"), Err(PublishError::UnknownOutcome)));
+        assert!(matches!(reconcile(&mut publisher, "second", &bytes), Err(PublishError::UnknownOutcome)));
 
         let mut disk = publisher.into_disk();
         disk.fault = None;
         let mut publisher = Publisher::new(disk);
-        assert_eq!(reconcile(&mut publisher, "second").unwrap(), written);
+        assert_eq!(reconcile(&mut publisher, "second", &bytes).unwrap(), written);
         if !written {
             assert_eq!(publisher.active().unwrap(), Some(first));
             let retried = publish(&mut publisher, "second", &bytes, model()).unwrap();
             assert_eq!(publisher.active().unwrap(), Some(retried));
         }
     }
+}
+
+#[test]
+fn f17_reconcile_refuses_reused_id_for_different_bytes() {
+    let bytes = archive("abandoned-branch");
+    let (publisher, first) = first_generation();
+    let mut disk = publisher.into_disk();
+    disk.fault = Some(Fault::Switch { written: false });
+    let mut publisher = Publisher::new(disk);
+    assert!(matches!(publish(&mut publisher, "first", &bytes, model()), Err(PublishError::UnknownOutcome)));
+
+    let mut disk = publisher.into_disk();
+    disk.fault = None;
+    let mut publisher = Publisher::new(disk);
+    assert_eq!(publisher.active().unwrap(), Some(first));
+    assert!(!reconcile(&mut publisher, "first", &bytes).unwrap());
 }
 
 #[test]
