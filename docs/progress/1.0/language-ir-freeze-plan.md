@@ -93,14 +93,14 @@ M1's open limit (LG2.22), so a callable known only by its declared type keeps `L
 | Operation | Result | Clauses |
 | --- | --- | --- |
 | `snapshot<P>()` | `State<P>` at the run's revision; the mode is the puzzle's (Jumble on for `Jumbling`), refused at invocation after a mode change | KN2.2, LG2.8 |
-| `project(s, L)` | `Partial<LevelValue<P, L>>`; off the lattice `partial` with the off count, never `unknown` | KN1.9, LG2.3, LG2.9 |
+| `project<L>(s)` | `Partial<LevelValue<P, L>>`; off the lattice `partial` with the off count, never `unknown` | KN1.9, LG2.3, LG2.9 |
 | `digest(v)` | `Digest<P, L>` of a level value | KN1.8 |
-| `compare(a, b, L)` | `Partial<Verdict<P, L>>` | ONE.25 |
+| `compare<L>(a, b)` | `Partial<Verdict<P, L>>` | ONE.25 |
 | `derive(s, w)` | `Derivation<P>`: `derived(State<P>)` or `refused(...)` with the first refused prefix | KN2.11, ONE.20 to ONE.22 |
 | `import(t, r)` | `State<Jumbling>` from a `PoseTable` with an `open` or `promised` claim | KN2.14, ONE.27 |
 | `reachability(s)` | `Reachability<P>` | KN2.13, ONE.28 |
-| `check(g, s)` | `Verdict<P, L>` for goal g at its own level, with `Holds<g>` as the evidence of `yes` | LG2.10 |
-| `imply(h, G)` | `Holds<G>` along LG2.11's chain only: exact pose ⇒ sticker test ⇒ lattice placement ⇒ low height (nonnegative bound); retained checkpoint ⇒ label checkpoint; sticker test ⇒ label checkpoint with a reachability premise; label checkpoint ⇒ lattice placement | LG2.11 |
+| `check<G>(s)`, `check<low_height>(s, bound)` | `Verdict<P, L, G>` for goal G at its own level L, with `Holds<P, G>` as the evidence of `yes` | LG2.10 |
+| `imply<G>(h)` | `Holds<P, G>` along LG2.11's chain only: exact pose ⇒ sticker test ⇒ lattice placement ⇒ low height (nonnegative bound); retained checkpoint ⇒ label checkpoint; sticker test ⇒ label checkpoint with a reachability premise; label checkpoint ⇒ lattice placement | LG2.11 |
 
 **Checker rules and codes** (all registered in chapter 13): another puzzle in an argument or a comparison is
 `LG2:type.identity_mismatch` (LG2.2); a wrong level, an implicit projection, a lift, a `Partial` used as a total value
@@ -119,8 +119,11 @@ bridge over `c600-kernel`. H-08's `reads` (CM.18) froze at LP3 without `project`
 `reachability`: they are built as drafts and proposed on the freeze card as an H-08 amendment (section 7).
 
 **Source forms.** Candidate A's grammar stands; the new types and operations are written as the draft's other types
-and reserved calls are (`State<Jumbling>`, `project(s, labels)`), and a sum type is declared `type T { A(Int); B; }`
-at column 1. The lowering refusals that name "M4, M5" go.
+and reserved calls are. As built (T1b): a static index is a type argument (`State<Jumbling>`, `project<labels>(s)`,
+`check<exact_pose>(s)`), the rows without one are plain reserved calls (`digest(v)`, `derive(s, w)`), and a sum type is
+declared at column 1 with one constructor per line (`type Shape {` / `circle(Nat);` / `empty();` / `}`); the
+[freeze packet](language-ir-freeze-packet.md), section 1.1, lists every form. The lowering refusals that name "M4, M5"
+go.
 
 ## 3. The other constructs
 

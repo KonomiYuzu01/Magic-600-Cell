@@ -57,7 +57,9 @@ view model depends on the digest crate only, and the display contract on the dig
 The module crate depends on the syntax, IR, checker, interpreter and digest crates, and has no path to the command
 layer.
 The runtime depends on the syntax, checker, interpreter, IR, digest and module crates and the big-integer crates, and
-has no path to the command layer; the module crate gives it the binding a bound job is built from (LP4-2).
+has no path to the command layer; the module crate gives it the binding a bound job is built from (LP4-2). The
+session store is its dev-dependency, so that its fault-record test reports a runtime fault to a run record; the
+session store has no edge to the runtime.
 The tools crate depends on the syntax, checker, interpreter, IR, digest, kernel and module crates, on the command
 layer, and on the runtime, display and view crates: its host bridge connects the interpreter, in process or in the
 runtime's own process (C3), to the command layer as the runtime's host, its views build on the display contract and the
@@ -4691,3 +4693,42 @@ LP4-11's `c600-command` part (EV5.8, EV5.9; LQ14; DT-M1 K3), a draft under the m
   capability; the review clause of CT-EV5-02 waits for the mathematician's check (every step and LP4-11 row still says
   so in `review`); the keys' concepts are LP4-11's proposal under that review; the keyboard's and the help's display.
 - Evidence kind: source. No human or display claim.
+
+## Status of the IR line: the identity tower and the freeze candidate
+
+The IR line builds the constructs that the owner's reading 14 of 22 November 2026 indexed with the IR's freeze, and
+the candidate for the syntax and IR freeze
+([plan](../docs/progress/1.0/language-ir-freeze-plan.md),
+[packet](../docs/progress/1.0/language-ir-freeze-packet.md)). Every name below is a draft until the owner signs the
+freeze (PHS.49).
+
+- The identity tower in the IR and the checker (T1a): `c600_ir`'s `Puzzle`, `Level`, `Goal`, `CostUnit`,
+  `ReachKind` and `KernelOp`; the tower's types (`Piece<P>` to `Derivation<P>`, `Partial<T>`, `Holds<P,G>`,
+  `Cost<P,U>`), sum type declarations, `Expr::Construct`, `Expr::Case` and `Expr::Kernel`, `Prim::Imply`,
+  `Prim::ToCost` and `Prim::CostValue`. The checker refuses with LG2's type codes and follows LG2.11's `imply` edges
+  only. Tests: `c600-check/tests/tower.rs`.
+- Source forms (T1b, `c600-syntax`): the types with type arguments, the kernel calls (`snapshot<P>()`,
+  `project<L>(s)`, `compare<L>(a, b)`, `check<G>(s)`, `digest`, `derive`, `import`, `reachability`), `imply<G>`,
+  `to_cost<P,U>`, `cost_value`, `type` declarations with one constructor per line, constructors and constructor
+  matches; the formatter and the editor's outline know them. Lowering gives a kernel row the type `_`, and the
+  interpreter takes the type the row returns. Tests: `c600-syntax/tests/conformance_lg2.rs`, `sum_types.rs`.
+- The interpreter (T1c, `c600-run/src/tower.rs`): the tower's values with their canonical bytes, key orders and
+  logical sizes, construction, cases and kernel rows with their charges, and the refusals before and after a row's
+  step; the codec's value tags 28 to 34, type tags 32 to 48 and request tag 7 (`c600-runtime/src/codec.rs`). Tests:
+  `c600-run/tests/tower.rs`, `c600-runtime/tests/tower_wire.rs`.
+- The hosts (T2): the jumbling tool's rows (`c600-jumble-tool/src/rows/tower.rs`) and the bridge's 600-cell-Full rows
+  (`c600-tools/src/bridge/tower.rs`) answer every kernel row under a declared tariff; derived and imported states live
+  in `c600_command::values::ValueStore`, one per engine epoch, keyed by their derivation, so a value may be evicted and
+  recomputed (KN2.15, DET.16) and an ended epoch's handle refuses with `KN2:stale.epoch_changed`. The boundary counts
+  every kernel row as a state read (`c600-run/src/boundary.rs`). Tests: `tower_rows.rs` in both crates.
+- `exact_less` on `Text` by scalar value (T4, CT-DET-28's text half; `c600-run/tests/det65_programs.rs`).
+- Run records (R1 to R3, `c600-session/src/persist/run.rs`): `Ending::Fault` for a runtime fault that leaves no
+  summary, the generator's algorithm and a 32-byte sealed seed pinned and checked, and a fixed run's payload and
+  coverage kept among other jobs (`c600-session/tests/persist_run.rs`, `jobs.rs`, `c600-runtime/tests/fault_records.rs`).
+- Modules (M1 to M3): a run refuses an approval whose session or menu identity differs
+  (`KN1:input.identity_mismatch`); an optional manifest extension supplies no evidence (CT-LG5-07's evidence half);
+  the three KN2 rotation-request refusals carry a typed failed fact (CT-ERR-16).
+- Not built: form 2 (LG2.21), proposed as not in 1.0 on the freeze card; LQ2's policy table (OV-5), which is LP6's.
+  The freeze card also carries the renames, the settle list, H-08's `reads` amendment and the readings for the IDs that
+  do not run whole.
+- Evidence kind: source and synthetic. No Windows, input, display or timing claim.
