@@ -1,0 +1,18 @@
+{
+ "note": "The example names' key script: each row through the palette's typed mode (Space, > row argument, Enter), as a researcher reads it off the palette's rows and the key map; the last Enter's wait lets the error lamp settle.",
+ "steps": [
+  {"wait_ms": 3000},
+  {"chord": "Space"},
+  {"text": "> jumble.cap.name 150"},
+  {"chord": "Enter"},
+  {"wait_ms": 1000},
+  {"chord": "Space"},
+  {"text": "> jumble.tint.mode height"},
+  {"chord": "Enter"},
+  {"wait_ms": 1000},
+  {"chord": "Space"},
+  {"text": "> research.runs"},
+  {"chord": "Enter"},
+  {"wait_ms": 1500}
+ ]
+}
