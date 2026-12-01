@@ -813,15 +813,16 @@ fn value_bytes(value: &Value) -> Vec<u8> {
 /// CT-LG4-04 (part: the record half of the wall-clock safety stop, which a runtime fault reports through `run::Fault`
 /// and which reads open, never reproduces and keeps its elapsed time outside the key and the exact payload; not run:
 /// the other halves, in `conformance_lg4.rs`, `jobs.rs` (the cache) and `c600-runtime`'s `faults.rs` (the deadline)).
-/// CT-DET-13 (whole: an empty completed enumeration, a deterministic cut-off without a
+/// CT-DET-13 (part: an empty completed enumeration, a deterministic cut-off without a
 /// witness and a run that did not run are three distinct readings: the first is a completed run whose value is the
 /// empty list, so it reads complete and may deny; the second reads `within budget`, publishes nothing and never denies;
 /// the third reproduces as `not run`. A host refusal ends the run as an `error` that reads open and denies nothing, and
 /// reproduces as `not run`. A runtime fault that leaves no summary is recorded through `run::Fault`: a passed deadline
 /// as a safety stop that keeps its elapsed time outside the key and the exact payload, a lost runtime as an `error`
 /// with `KN7:resource_limit.runtime_lost`; both read open and reproduce as `not run`, and what the run published before
-/// the fault stays in the record. Not run: a fault record made by a real runtime process, which
-/// `c600-runtime/tests/fault_records.rs` maps to `run::Fault` code for code).
+/// the fault stays in the record; not run: a cancellation, which `ct_ps1_16_*` above reads open with no negative
+/// claim and never reproduces, and a fault record made by a real runtime process, which no product executor writes
+/// yet and whose mapping to `run::Fault` `c600-runtime/tests/fault_records.rs` runs code for code).
 /// The record's `Empty` is the answer's: this draft has no separate coverage variant for it (a reading for the freeze
 /// card).
 #[test]

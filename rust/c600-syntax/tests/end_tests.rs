@@ -94,9 +94,10 @@ fn a_verdict_is_no_set_element_or_map_key() {
 }
 
 /// CT-LG2-09 (part: unknown cannot pass as false, for LB3.2's end tests' verdicts (LP2 draft): a verdict is never a
-/// boolean, at any depth, never compared, and its `unestablished` is never taken together with another outcome; not
-/// run: an off-lattice projection passing as unknown and a goal weakening its level, which wait for the IR's domain
-/// families of partial projections and goals, and KN0.5's general verdict, which waits for M4).
+/// boolean, at any depth, never compared, and its `unestablished` is never taken together with another outcome; an
+/// off-lattice projection passing as unknown, a goal weakening its level and KN0.5's general verdict run in the
+/// identity tower's tests: `c600-check` and `c600-run` `tests/tower.rs`, `c600-syntax/tests/conformance_lg2.rs`
+/// and the hosts' `tower_rows.rs`).
 ///
 /// A verdict as a condition, an operand of `and`, `or` or `not`, an argument for a `Bool` parameter, a function's
 /// `Bool` result, or an element of a list of booleans is `LG2:type.verdict_required` with the boolean type expected
@@ -130,7 +131,7 @@ fn ct_lg2_09_a_verdict_is_never_a_boolean() {
     }
 }
 
-/// CT-LG2-09 (part: a boolean never stands for a verdict, LP2 draft; not run: as above). A boolean argument for a
+/// CT-LG2-09 (part: a boolean never stands for a verdict, LP2 draft; the rest runs as above). A boolean argument for a
 /// verdict parameter, a boolean result where a verdict is declared, and a join of a verdict and a boolean, in either
 /// order, are `LG2:type.verdict_required`: a boolean has no `unestablished`.
 #[test]

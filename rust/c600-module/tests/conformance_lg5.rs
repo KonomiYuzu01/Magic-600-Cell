@@ -349,15 +349,16 @@ fn ct_lg5_03_the_approval_names_the_closure_and_a_rerun_refuses_missing_or_unsup
     assert_eq!(code(load(&substitute, &approval)), DIGEST_MISMATCH);
 }
 
-/// CT-LG5-04 (part: a module runs under each identity its manifest lists, and its literal word reaches the engine as
+/// CT-LG5-04 (whole: a module runs under each identity its manifest lists, and its literal word reaches the engine as
 /// written; a session of another puzzle, or one that matches a listed identity except in the model digest, the menu,
 /// the menu order or the contract revision, is refused at verification, before any word or constant of the module
 /// runs, and an approval made under one listed identity does not load the closure verified under another; at the run
 /// itself, which names the session's identity, an approval whose identity differs from the session's, or from the
 /// pinned menu's, in the puzzle, the model digest, the menu, the menu order or the contract revision is refused with
 /// `KN1:input.identity_mismatch` before any operation, a menu pinned under a Full approval included, with nothing
-/// executed and the module's words not reinterpreted, and the matching run works; not run: keeping a refused module as
-/// recorded material for inspection, which LG5.5 offers as an alternative to refusal (a reading for the freeze card)
+/// executed and the module's words not reinterpreted, and the matching run works; the row's "refused or recorded" is
+/// met by refusal at both points, so keeping a refused module as recorded material, LG5.5's alternative, is not
+/// needed)
 #[test]
 fn ct_lg5_04_a_model_or_menu_order_mismatch_refuses_the_module_before_it_runs() {
     let source = module(

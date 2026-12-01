@@ -30,7 +30,7 @@ fn reported(fault: &Fault, elapsed_ms: u128) -> run::Fault {
 }
 
 /// CT-DET-13 (part: the mapping from each fault kind of the runtime's parent to a run record's ending; not run: a
-/// record written from a fault of a real runtime process, which needs the session store's executor, LP3's job) and
+/// record written from a fault of a real runtime process, which no product executor writes yet) and
 /// CT-LG4-04 (part: a passed deadline is recorded as the safety stop, a cut-off with `KN7:resource_limit.safety_stop`
 /// and its elapsed time kept apart; not run: the other halves, in `faults.rs`, `jobs.rs` and `conformance_lg4.rs`).
 #[test]
