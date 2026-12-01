@@ -791,6 +791,16 @@
       "meaning": "Height ramp, the overflow step above 6, carrying the largest height's numeral.",
       "cue": "the largest height's numeral"
     },
+    "tint.jumble.off_lattice": {
+      "group": "encoding",
+      "meaning": "The outline of a piece off the lattice in the Off-lattice tint (ADR-D02; requested by ADR-D02's art-hook list, section 2, not in ADR-D01's round-1 list).",
+      "cue": "the off-lattice outline, with the tint's legend"
+    },
+    "line.jumble.overlay": {
+      "group": "encoding",
+      "meaning": "The cut-trace overlay of a named cap and the outline of a repair step's moving set (ADR-D02.26, .34; requested by ADR-D02's art-hook list, section 2, not in ADR-D01's round-1 list).",
+      "cue": "an outline on the cap's straddlers, with the overlay's step label"
+    },
     "material.exposed_face": {
       "group": "encoding",
       "meaning": "An exposed face: a plain neutral matte, its lightness outside the sticker band, with no status pattern (ADR-D02.25).",

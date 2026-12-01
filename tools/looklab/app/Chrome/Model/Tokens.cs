@@ -268,12 +268,17 @@ public sealed class ThemeFamily
     public IReadOnlyDictionary<string, Knob> Knobs { get; }
     public IReadOnlyDictionary<string, RoleSource> Roles { get; }
     public IReadOnlyDictionary<string, IReadOnlyDictionary<string, JsonElement>> Scenes { get; }
+    // The art line's paint of ADR-D01.77's surfaces, by chrome style (empty: every surface flat).
+    public IReadOnlyDictionary<string, SurfacePaint> Paint { get; }
 
     public static ThemeFamily Load(string path, DesignSystem system) => Parse(File.ReadAllText(path), system);
     public static ThemeFamily Parse(string text, DesignSystem system)
     {
         using JsonDocument d = J.Parse(text);
-        return new ThemeFamily(J.Root(d, "magic600-design-theme", "id", "name", "scheme", "character", "ladder", "ramps", "knobs", "roles", "sceneLooks"), system);
+        // The art line's surface paint (surfaceArt) is optional: a family without it draws its surfaces flat.
+        bool painted = d.RootElement.ValueKind == JsonValueKind.Object && d.RootElement.TryGetProperty("surfaceArt", out _);
+        string[] keys = { "id", "name", "scheme", "character", "ladder", "ramps", "knobs", "roles", "sceneLooks" };
+        return new ThemeFamily(J.Root(d, "magic600-design-theme", painted ? keys.Append("surfaceArt").ToArray() : keys), system);
     }
 
     private ThemeFamily(JsonElement root, DesignSystem system)
@@ -342,6 +347,22 @@ public sealed class ThemeFamily
         }
         if (!scenes.Keys.SequenceEqual(SceneLooks.OrderBy(k => k, StringComparer.Ordinal))) throw J.Error("sceneLooks", "exactly solving, inspecting and celebrating required");
         Scenes = scenes;
+        var paint = new SortedDictionary<string, SurfacePaint>(StringComparer.Ordinal);
+        if (root.TryGetProperty("surfaceArt", out JsonElement art))
+            foreach (JsonProperty p in J.Map(art, "surfaceArt"))
+            {
+                if (!SurfacePaint.Surfaces.Contains(p.Name)) throw J.Error(p.Name, "not a surface style the art line paints (ADR-D01.77)");
+                bool edged = p.Value.ValueKind == JsonValueKind.Object && p.Value.TryGetProperty("edge", out _);
+                if (edged) J.Keys(p.Value, p.Name, "from", "to", "grain", "edge"); else J.Keys(p.Value, p.Name, "from", "to", "grain");
+                string from = J.Text(p.Value, "from"), to = J.Text(p.Value, "to");
+                string? edge = edged ? J.Text(p.Value, "edge") : null;
+                double grain = J.Number(p.Value.GetProperty("grain"), p.Name);
+                foreach (string? role in new[] { from, to, edge })
+                    if (role != null && !roles.ContainsKey(role)) throw J.Error(p.Name, role + " is not a role of theme " + Id);
+                if (grain < 0 || grain > .1) throw J.Error(p.Name, "grain outside 0..0.1");
+                paint.Add(p.Name, new SurfacePaint(from, to, grain, edge));
+            }
+        Paint = paint;
     }
 
     public Oklch Step(string ramp, int step, IReadOnlyDictionary<string, double> knobs)
@@ -352,6 +373,15 @@ public sealed class ThemeFamily
         double l = Math.Clamp(.5 + (Ladder[step] - .5) * knobs["contrast"] + knobs["tone"], 0, 1);
         return new Oklch(knobs["blackLevel"] + (1 - knobs["blackLevel"]) * l, chroma, hue);
     }
+}
+
+// The art line's paint for one ADR-D01.77 surface (art-capacity probe, K2's art line): a gradient from one role at the
+// surface's start to another at its end, a grain amount (an sRGB offset in 0..0.1), and an optional edge role drawn on
+// the surface's open side where the family draws lines. Only surfaces take paint; instruments never do.
+public sealed record SurfacePaint(string From, string To, double Grain, string? Edge)
+{
+    public static readonly IReadOnlyList<string> Surfaces = Array.AsReadOnly(new[]
+        { "BarTop", "BarBottom", "DockLeft", "DockRight", "DockBottom", "StripGround", "RailGround", "KeyMapBody" });
 }
 
 public sealed record ResolvedColour(Rgb Value, bool Overridden);

@@ -211,6 +211,8 @@
     "tint.jumble.height.4": "neutral.8",
     "tint.jumble.height.6": "neutral.10",
     "tint.jumble.height.above": "neutral.11",
+    "tint.jumble.off_lattice": "neutral.0",
+    "line.jumble.overlay": "amber.8",
     "material.exposed_face": "neutral.4",
     "material.exposed_face.tinted": "neutral.5",
     "state.exposed_face.unavailable": "neutral.9",

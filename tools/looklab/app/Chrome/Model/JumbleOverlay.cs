@@ -19,9 +19,10 @@ public sealed record OverlayView(OverlayLayer Layer, int? Cap, bool Blocked, str
 public static class JumbleOverlay
 {
     // The overlay's palette entry on the outline channel (the tint's plan leaves 15 free) and its colour's design slot.
-    // A slot of its own, `line.jumble.overlay`, is requested; until then it takes the preview state's colour.
+    // Its slot of its own, `line.jumble.overlay` (requested in ADR-D02's art-hook list); the default families assign it
+    // the preview state's colour, as D02 drew it.
     public const byte Entry = 15;
-    public const string Slot = "state.preview";
+    public const string Slot = "line.jumble.overlay";
     public const string LineName = "JumbleOverlayLine";
 
     public static OverlayView Of(int? cap, string? record, int pieces, int row = 0, int step = 0, string stepLabel = "",

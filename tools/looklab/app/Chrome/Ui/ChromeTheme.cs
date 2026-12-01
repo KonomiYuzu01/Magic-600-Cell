@@ -53,6 +53,54 @@ public static class ChromeTheme
         return box;
     }
 
+    // A painted surface: a 64 x 512 texture, tiled across and stretched along, so the grain keeps its pixel size across
+    // and the gradient spans the surface. The edge line keeps its width through the texture margin.
+    private static StyleBoxTexture Painted(TokenSet t, SurfacePaint paint, string surface)
+    {
+        const int Width = 64, Height = 512;
+        Color from = t.C(paint.From), to = t.C(paint.To), edge = paint.Edge != null ? t.C(paint.Edge) : default;
+        Side? side = surface switch
+        {
+            "BarTop" => Side.Bottom, "BarBottom" => Side.Top, "DockLeft" => Side.Right, "DockRight" => Side.Left,
+            "DockBottom" => Side.Top, _ => null,
+        };
+        int line = paint.Edge != null && t.Lines ? Math.Max(1, t.Px("border.width")) : 0;
+        var bytes = new byte[Width * Height * 4];
+        uint seed = 2166136261;
+        for (int y = 0; y < Height; y++)
+        {
+            Color ground = from.Lerp(to, y / (float)(Height - 1));
+            for (int x = 0; x < Width; x++)
+            {
+                seed = (seed ^ (uint)(x * 73856093 ^ y * 19349663)) * 16777619;
+                float g = (float)paint.Grain * (((seed >> 8) & 0xFFFF) / 65535f - .5f) * 2;
+                bool onEdge = line > 0 && (side switch
+                {
+                    Side.Top => y < line, Side.Bottom => y >= Height - line, Side.Left => x < line, Side.Right => x >= Width - line,
+                    _ => y < line || y >= Height - line || x < line || x >= Width - line,
+                });
+                // Each pixel is a role's colour (the edge) or the gradient between two roles plus the grain: no colour
+                // of its own, so the channels go straight into the image.
+                float cr = onEdge ? edge.R : Math.Clamp(ground.R + g, 0, 1), cg = onEdge ? edge.G : Math.Clamp(ground.G + g, 0, 1),
+                    cb = onEdge ? edge.B : Math.Clamp(ground.B + g, 0, 1);
+                int at = (y * Width + x) * 4;
+                bytes[at] = (byte)Math.Round(cr * 255); bytes[at + 1] = (byte)Math.Round(cg * 255); bytes[at + 2] = (byte)Math.Round(cb * 255); bytes[at + 3] = 255;
+            }
+        }
+        var box = new StyleBoxTexture
+        {
+            Texture = ImageTexture.CreateFromImage(Image.CreateFromData(Width, Height, false, Image.Format.Rgba8, bytes)),
+            AxisStretchHorizontal = StyleBoxTexture.AxisStretchMode.Tile, AxisStretchVertical = StyleBoxTexture.AxisStretchMode.Stretch,
+        };
+        foreach (Side s in new[] { Side.Left, Side.Top, Side.Right, Side.Bottom })
+            if (line > 0 && (side == null || side == s)) box.SetTextureMargin(s, line);
+        // The content margins of the flat style it replaces: none on the bars and docks, the strip's and rail's inset
+        // across, the key map's padding.
+        box.SetContentMarginAll(surface == "KeyMapBody" ? t.Px("space.3") : 0);
+        if (surface is "StripGround" or "RailGround") { box.ContentMarginLeft = t.Px("space.1"); box.ContentMarginRight = t.Px("space.1"); }
+        return box;
+    }
+
     public static Theme Build(TokenSet t)
     {
         ChromeIcons.EmptySize = t.Px("icon.large") * 2;
@@ -99,6 +147,11 @@ public static class ChromeTheme
         theme.SetTypeVariation("ScriptFrame", "PanelContainer"); theme.SetStylebox("panel", "ScriptFrame", Box(t, "panel.background", "script.frame", "radius.panel", s2, t.Px("border.width")));
         theme.SetTypeVariation("ScriptFrameBuiltIn", "PanelContainer"); theme.SetStylebox("panel", "ScriptFrameBuiltIn", Box(t, "panel.background", null, "radius.panel", s2));
         theme.SetTypeVariation("ScriptFrameOther", "PanelContainer"); theme.SetStylebox("panel", "ScriptFrameOther", Box(t, "panel.background", null, "radius.panel", s2));
+        // The art line's paint (art-capacity probe): a family's surfaceArt replaces a surface's flat ground with its
+        // gradient, grain and edge. High contrast keeps the flat grounds.
+        if (!t.HighContrast)
+            foreach ((string surface, SurfacePaint paint) in t.Theme.Paint)
+                theme.SetStylebox("panel", surface, Painted(t, paint, surface));
 
         foreach (string type in new[] { "Button", "OptionButton", "MenuButton", "CheckButton", "CheckBox" })
         {

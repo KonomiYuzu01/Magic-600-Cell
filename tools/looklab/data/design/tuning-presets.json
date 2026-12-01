@@ -33,6 +33,22 @@
       "look": "inspecting",
       "knobs": {"gridIntensity": 0.7},
       "overrides": {}
+    },
+    {
+      "id": "graphite-art",
+      "name": "Graphite, art probe",
+      "family": "graphite-art",
+      "look": "solving",
+      "knobs": {},
+      "overrides": {}
+    },
+    {
+      "id": "paper-art",
+      "name": "Paper, art probe",
+      "family": "paper-art",
+      "look": "solving",
+      "knobs": {},
+      "overrides": {}
     }
   ]
 }

@@ -83,7 +83,10 @@ public static class JumbleTint
         return entries;
     }
 
-    public static Rgb OffLatticeColour(TokenSet tokens) => OffLatticeCandidates.Select(tokens.Colour).OrderBy(Oklch.Luminance).First();
+    // Its slot of its own, `tint.jumble.off_lattice` (requested in ADR-D02's art-hook list); the default families assign
+    // it the darker of the two candidates, as D02 drew it.
+    public const string OffLatticeSlot = "tint.jumble.off_lattice";
+    public static Rgb OffLatticeColour(TokenSet tokens) => tokens.Colour(OffLatticeSlot);
 
     public static byte ClassEntry(int c) => c is >= 1 and <= ContactClasses.Count ? (byte)(FirstClass + c - 1) : c == ContactClasses.Overflow ? OverflowEntry : (byte)0;
 
