@@ -208,8 +208,7 @@ fn admit_one(
                 "records a pick whose Ref names no version-1 `c600-pick` record (FP.11, FP.38)",
             );
         };
-        let record =
-            store.picks.get(&digest).and_then(|r| provenance::parse(r).filter(|j| provenance::canonical(j) == *r));
+        let record = pick_record(store, digest);
         let Some((fixed, chosen)) = record.as_ref().and_then(field::pick_payload) else {
             return refuse(INCOMPATIBLE, "records a pick whose `c600-pick` record does not resolve here (FP.38)");
         };
@@ -275,7 +274,7 @@ pub enum PickOrigin {
 /// record, another `chosen`, no list, or no kept part with the list's producer. It admits nothing; admission decides.
 pub fn pick_origin(block: &[u8], store: &Store, policy: &BoundaryPolicy) -> Option<PickOrigin> {
     let b = provenance::read(block).ok()?;
-    let record = store.picks.get(&field::pick_record(&b)?).and_then(|r| provenance::parse(r))?;
+    let record = pick_record(store, field::pick_record(&b)?)?;
     let (fixed, chosen) = field::pick_payload(&record)?;
     if field::pick_chosen(&b) != Some(chosen) {
         return None;
@@ -285,6 +284,12 @@ pub fn pick_origin(block: &[u8], store: &Store, policy: &BoundaryPolicy) -> Opti
         return Some(PickOrigin::ObjectSet);
     }
     producer_part(&b, list, store).map(PickOrigin::Producer)
+}
+
+/// The `c600-pick` record the store keeps under `digest`, when its bytes are the canonical bytes of what they parse to
+/// (FP.5, FP.38).
+fn pick_record(store: &Store, digest: [u8; 32]) -> Option<provenance::Json> {
+    store.picks.get(&digest).and_then(|r| provenance::parse(r).filter(|j| provenance::canonical(j) == *r))
 }
 
 /// The kept block among `b`'s parts whose producer is the entry or program `list` names, if any.
