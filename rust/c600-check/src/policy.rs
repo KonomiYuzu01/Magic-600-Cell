@@ -495,6 +495,43 @@ pub fn admit_under(
     Ok(Admission { diagnostics, separation, open_cells: Vec::new() })
 }
 
+/// [`admit_under`] for a `forked_built_in` tool, with OV-5's first fork limit: in the solving profile a fork is
+/// never a fork of a research-tier entry. `parent` is the module the host forked from, and `research` names the
+/// research tier's modules (`c600-library`'s research tier rows, BND.64). A fork of such a module is refused with
+/// `LG3:capability.not_granted` at path `entry`, beside whatever [`admit_under`] finds. The other two limits are the
+/// boundary's: a fork inherits no declassifier, and a pick from a fork's list is fixed only when the list is in the
+/// shipped manifest (`c600-run`'s `BoundaryPolicy::fixed_lists`).
+#[allow(clippy::too_many_arguments)]
+pub fn admit_fork_under(
+    table: &PolicyTable,
+    program: &Program,
+    module: &str,
+    function: &str,
+    parent: &str,
+    research: &BTreeSet<String>,
+    grant: &Grant,
+    shipped: &BTreeSet<String>,
+) -> Result<Admission, IrError> {
+    let mut admission = admit_under(table, program, module, function, AuthorClass::ForkedBuiltIn, grant, shipped)?;
+    if research.contains(parent) {
+        admission.diagnostics.push(Diagnostic {
+            code: NOT_GRANTED,
+            module: module.to_string(),
+            function: function.to_string(),
+            path: "entry".into(),
+            value_type: None,
+            display_control: false,
+            qualifier_erasure: false,
+            mismatch: None,
+            note: format!(
+                "a forked built-in tool is never a fork of the research-tier module `{parent}` in the solving profile \
+                 (OV-5, BND.64)"
+            ),
+        });
+    }
+    Ok(admission)
+}
+
 #[derive(Default)]
 struct Reachable<'a> {
     functions: BTreeMap<(&'a str, &'a str), &'a Function>,

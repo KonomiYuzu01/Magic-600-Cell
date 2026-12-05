@@ -69,8 +69,8 @@ mod policy;
 mod stage;
 
 pub use policy::{
-    admit_under, AuthorClass, CapabilityRow, DisplayRule, Facts, PolicyError, PolicyTable, PreviewRule, Reads, Ruling,
-    TierEntry, TierItem, BASE_TIER_V1, TABLE_V1,
+    admit_fork_under, admit_under, AuthorClass, CapabilityRow, DisplayRule, Facts, PolicyError, PolicyTable,
+    PreviewRule, Reads, Ruling, TierEntry, TierItem, BASE_TIER_V1, TABLE_V1,
 };
 pub use stage::{admit_stage, CheckedStage, StageAdmission, StageLimits, STAGE_RULE_VIOLATION};
 
