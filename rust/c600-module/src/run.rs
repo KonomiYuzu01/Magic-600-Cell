@@ -243,6 +243,10 @@ impl Host for Split<'_> {
         self.engine.perform(request)
     }
 
+    fn declared(&mut self, request: &Request) -> Option<c600_ir::QTy> {
+        self.engine.declared(request)
+    }
+
     fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
         self.engine.sink(sink, value, bytes)
     }

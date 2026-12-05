@@ -851,6 +851,9 @@ pub fn encode_value(value: &Value, e: &mut Enc) -> Result<(), Unencodable> {
                 e.bytes(b);
             }
             Value::Id(kind, puzzle, index) => {
+                if !kind.holds(*puzzle, *index) {
+                    return Err(Unencodable("an object ID outside its puzzle's model"));
+                }
                 e.u8(tag::ID);
                 e.u8(IdKind::ALL.iter().position(|k| k == kind).expect("an ID kind") as u8);
                 e.u8(puzzle_byte(*puzzle));
@@ -1142,7 +1145,12 @@ pub fn decode_value(d: &mut Dec) -> Result<Value, Malformed> {
             tag::BYTES => Value::Bytes(d.bytes()?.into()),
             tag::ID => {
                 let kind = id_kind_from(d.u8()?)?;
-                Value::Id(kind, puzzle_from(d.u8()?)?, d.u32()?)
+                let (puzzle, index) = (puzzle_from(d.u8()?)?, d.u32()?);
+                // Only IDs inside the puzzle's model cross (`c600_run::tower::IdKind::count`; review finding FREEZE-07).
+                if !kind.holds(puzzle, index) {
+                    return Err(Malformed::new("an object ID outside its puzzle's model"));
+                }
+                Value::Id(kind, puzzle, index)
             }
             tag::POSE_TABLE_INDEX => Value::PoseTableIndex(d.u32()?),
             tag::DIGEST => Value::Digest(Arc::new(decode_digest_value(d)?)),

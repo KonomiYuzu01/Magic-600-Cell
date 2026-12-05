@@ -14,7 +14,10 @@
 //!   PS1.22's word step excludes zero). A host's answer that holds a word, a word key, a Full trace key or a
 //!   compressed word's leaf with another letter stops the run after its row with `PS1:input.noncanonical_value`
 //!   ([`check_answer`]), where the parent's refusal of the same answer stops the child's run. Captured arguments
-//!   meet the same letter bound at start (IR-17 draft).
+//!   meet the same letter bound at start (IR-17 draft). An object ID's index lies inside its puzzle's model
+//!   ([`crate::tower::IdKind::count`]): the codec writes and reads no other, so an argument with another index is
+//!   refused at start and a host's answer that holds one stops the run after its row, both with
+//!   `PS1:input.noncanonical_value` (review finding FREEZE-07).
 //! - [`COMPRESSED_LENGTH_BITS`]: the bits that the derived part lengths of all the compressed words in one payload
 //!   take together ([`LengthBits`]). A host's answer whose compressed words take more stops the run as a letter out of
 //!   range does. A word a run builds is not bounded by it, but a call that hands one to its host, a `derive` or a
@@ -398,7 +401,10 @@ fn frame_bytes(fixed: u128, values: &[&Value]) -> Result<usize, &'static str> {
                 2
             }
             Value::EndTest(..) => 2,
-            Value::Id(..) => 2 + 4,
+            Value::Id(kind, puzzle, index) => {
+                refuse(kind.holds(*puzzle, *index))?;
+                2 + 4
+            }
             Value::PoseTableIndex(_) => 4,
             Value::Digest(d) => 2 + text(d.hex()),
             Value::Cost(_, _, n) => {
