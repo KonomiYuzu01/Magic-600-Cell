@@ -9,7 +9,8 @@
 //! `KN4:busy.session_locked` for a held destination and `KN4:resource_limit.disk_full` for a destination storage
 //! error; publication, the validation and replay codes on a refusal, `KN4:resource_limit.disk_full` with result
 //! `not_published` (exit 1), and `PS3:unknown_outcome.import_publication` with result `unknown` (exit 3). A usage
-//! error (exit 2) writes no report and prints `PS1:input.persistence_format`.
+//! error (exit 2) writes no report and prints `PS1:input.persistence_format`. A panic in the publication stage reports
+//! `PS3:unknown_outcome.import_publication` (exit 3); one before it, a refusal with no code (exit 1).
 
 #![forbid(unsafe_code)]
 
@@ -17,8 +18,10 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{self, Path, PathBuf};
 use std::process::{self, ExitCode};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use c600_digest::{hex, sha256_hex, Sha256};
@@ -321,6 +324,7 @@ fn import(
     })?;
 
     report.stage = Stage::Publication;
+    PUBLICATION_STARTED.store(true, Ordering::SeqCst);
     let compact = created_utc.replace(['-', ':', '.'], "");
     let id = format!("import-{compact}-{}", &sha256[..12]);
     let mut publisher = Publisher::new(disk);
@@ -388,9 +392,39 @@ fn exit_code(result: ImportResult, report_written: bool) -> u8 {
     }
 }
 
+/// Set when the publication stage starts: from then on a panic may follow a write, or the switch itself, so the
+/// outcome is unknown. [`main`]'s last-resort handler reads it.
+static PUBLICATION_STARTED: AtomicBool = AtomicBool::new(false);
+
+/// Runs one import step and turns a panic into a report outcome (LP6-01 follow-up): a panic in the publication stage,
+/// where a write or the switch may already have happened, is `PS3:unknown_outcome.import_publication` (exit 3); a
+/// panic before it, when no publication write has been made, is a refusal with no code (exit 1). No registered code
+/// names an internal error, so none is invented.
+fn guarded(report: &mut Report, step: impl FnOnce(&mut Report) -> Result<(), Refusal>) -> Result<(), Refusal> {
+    match panic::catch_unwind(AssertUnwindSafe(|| step(report))) {
+        Ok(result) => result,
+        Err(_) if report.stage >= Stage::Publication => {
+            report.result = ImportResult::Unknown;
+            report.code = Some(UNKNOWN_OUTCOME);
+            report.reason = Some(
+                "The importer stopped on an internal error during publication. Wait until the \
+                                  session store opens cleanly before importing again."
+                    .into(),
+            );
+            Ok(())
+        }
+        Err(_) => {
+            report.result = ImportResult::Refused;
+            report.code = None;
+            report.reason = Some("The importer stopped on an internal error before publication.".into());
+            Ok(())
+        }
+    }
+}
+
 fn run(args: Arguments, open_watch: impl FnOnce() -> Option<Box<dyn DirectoryWatch>>, stdout: &mut impl Write) -> u8 {
     let mut report = Report::new(args.options);
-    if let Err(error) = import(&args, &mut report, open_watch) {
+    if let Err(error) = guarded(&mut report, |report| import(&args, report, open_watch)) {
         report.code = Some(error.code);
         report.reason = Some(error.reason);
     }
@@ -407,7 +441,19 @@ fn run(args: Arguments, open_watch: impl FnOnce() -> Option<Box<dyn DirectoryWat
 
 fn main() -> ExitCode {
     match Arguments::parse(env::args_os().skip(1)) {
-        Ok(args) => ExitCode::from(run(args, directory_watch, &mut io::stdout())),
+        Ok(args) => match panic::catch_unwind(AssertUnwindSafe(|| run(args, directory_watch, &mut io::stdout()))) {
+            Ok(code) => ExitCode::from(code),
+            // A panic after the import step (writing the report or the summary) has an outcome this process can no
+            // longer report; after publication started it may be a published generation.
+            Err(_) if PUBLICATION_STARTED.load(Ordering::SeqCst) => {
+                eprintln!("{UNKNOWN_OUTCOME} The importer stopped on an internal error after publication started.");
+                ExitCode::from(3)
+            }
+            Err(_) => {
+                eprintln!("The importer stopped on an internal error before publication.");
+                ExitCode::from(1)
+            }
+        },
         Err(reason) => {
             eprintln!("Import refused at the arguments stage.\n{FORMAT} {reason}\n{USAGE}");
             ExitCode::from(2)
@@ -419,7 +465,7 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::AtomicUsize;
 
     use c600_platform::legacy::EntryMetadata;
     use c600_session::persist::codec::{read_canonical, Json};
@@ -590,6 +636,27 @@ mod tests {
         assert_eq!(report.get("code"), Some(&Json::text(c600_kernel::codes::UNKNOWN_MODEL)));
         assert_eq!(c600_kernel::codes::UNKNOWN_MODEL, "KN1:input.unknown_model");
         assert!(!destination.exists());
+    }
+
+    /// A panic in the publication stage is an unknown outcome (exit 3); one before it is a refusal (exit 1).
+    #[test]
+    fn x1_a_panic_maps_to_unknown_during_publication_and_refused_before() {
+        for (stage, result, code, exit) in [
+            (Stage::Source, ImportResult::Refused, None, 1),
+            (Stage::Lock, ImportResult::Refused, None, 1),
+            (Stage::Publication, ImportResult::Unknown, Some(UNKNOWN_OUTCOME), 3),
+        ] {
+            let mut report = Report::new(OPTIONS);
+            let outcome = guarded(&mut report, |report| {
+                report.stage = stage;
+                panic!("injected panic at {stage:?}");
+            });
+            assert!(outcome.is_ok());
+            assert_eq!((report.result, report.code, exit_code(report.result, true)), (result, code, exit));
+            assert!(report.reason.unwrap().contains("internal error"));
+        }
+        let mut report = Report::new(OPTIONS);
+        assert_eq!(guarded(&mut report, |_| Err(refusal(FORMAT, "kept"))).unwrap_err().reason, "kept");
     }
 
     #[test]
