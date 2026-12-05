@@ -1,0 +1,33 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "grip-frame",
+  "resolution": "1280x720",
+  "state": "wj-ia-300",
+  "note": "Pick cap 150 on the fixture, whose retained twists are admissible. The pick is in Local's normal view, where cell 150 shows between its neighbours just above the centre; the raw view draws both shrinks at 1 (R-7), so there its neighbours enclose cell 150. Select the picked cap, change its frame, then use J and Ctrl+click in the raw view, whose centre sticker moves with the cap.",
+  "steps": [
+    {"wait_ms": 2500},
+    {"command": "jumble.cap.name", "argument": "150"},
+    {"wait_ms": 1500},
+    {"click_local": [0.5, 0.48]},
+    {"wait_ms": 600},
+    {"command": "grip.select"},
+    {"command": "grip.frame.next"},
+    {"command": "view.mode.raw"},
+    {"wait_ms": 1400},
+    {"chord": "J"},
+    {"wait_ms": 1600},
+    {"grip_hover": "Local"},
+    {"hold": "Ctrl"},
+    {"wait_ms": 601},
+    {"grip_hover": "off"},
+    {"wait_ms": 602},
+    {"grip_hover": "Local"},
+    {"wait_ms": 603},
+    {"release": "Ctrl"},
+    {"wait_ms": 604},
+    {"hold": "Ctrl"},
+    {"grip_click": "Local"},
+    {"wait_ms": 1601},
+    {"release": "Ctrl"}
+  ]
+}

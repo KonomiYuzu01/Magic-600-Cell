@@ -1,0 +1,11 @@
+{
+ "format": "magic600-d02-j0-reach-names/1",
+ "state": "wj-ia-300",
+ "resolution": "2000x1200",
+ "note": "A small fixed example for the reach driver's first product run, not a drawn list: D03's run draws its own names with --draw-names.",
+ "names": [
+  "Name a cap",
+  "Read research runs",
+  "Tint mode"
+ ]
+}

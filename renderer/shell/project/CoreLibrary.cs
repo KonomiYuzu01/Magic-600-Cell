@@ -12,7 +12,7 @@ namespace Magic600.Shell;
 public sealed class CoreLibrary : IDisposable
 {
     /// <summary>The ABI this shell speaks; the core's sa2_abi_version must answer it.</summary>
-    public const uint AbiVersion = 5;
+    public const uint AbiVersion = 10;
 
     /// <summary>
     /// The exports of c600-render-ffi's SYMBOLS, in its order. tests/test_renderer_shell.py checks the two lists
@@ -37,16 +37,31 @@ public sealed class CoreLibrary : IDisposable
         "sa2_recover",
         "sa2_counters",
         "sa2_device_status",
+        "sa2_view_shape_set",
+        "sa2_style_set",
+        "sa2_view_style_set",
+        "sa2_frame_submit_panes",
+        "sa2_frame_panes",
+        "sa2_view_focus_set",
+        "sa2_view_layout_set",
+        "sa2_transform_set",
+        "sa2_sticker_colours_set",
+        "sa2_scene_look_set",
+        // ADR-D02 B22 item 1: the chart channel.
+        "sa2_charts_set",
+        "sa2_status_style_set",
+        "sa2_status_drawn",
     };
 
     /// <summary>
-    /// The calls the shell makes itself on route B, accepted for now by the owner on 18 Nov 2026, pending three owner-machine checks: it creates the context on the
-    /// core's own device, loads the scene, attaches, moves and resizes the surface beneath its window, drains, and
+    /// The calls the shell makes itself on route B, accepted for now by the owner on 18 Nov 2026, pending three owner-machine checks: it reads Godot's adapter LUID
+    /// (sa2_adapter_luid, added to ABI 5 without a version change), creates the context on the core's own device, loads the scene, attaches, moves and resizes the surface beneath its window, drains, and
     /// takes everything down again. They are not in the bridge's table. tests/test_renderer_shell.py checks that the
     /// header declares each one.
     /// </summary>
     public static readonly IReadOnlyList<string> ShellCalls = new[]
     {
+        "sa2_adapter_luid",
         "sa2_create",
         "sa2_scene_load",
         "sa2_surface_attach",

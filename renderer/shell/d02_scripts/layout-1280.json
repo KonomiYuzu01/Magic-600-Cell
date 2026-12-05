@@ -1,0 +1,23 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "layout-1280",
+  "state": "wj-ia-300",
+  "resolution": "1280x720",
+  "note": "D02-CU-05 (Astra round 1), sample mode at 1280x720 on wj-ia-300's session fixture: nothing leaves the client area with Research open. The opening Solve layout; research.runs opens the Runs peer pane beside the pair, and Analyse shows the research pane; back in Solve, cap 150 is named and a height filter is previewed and applied, which opens the Focus layer editor in the right dock, and F10 sets Global's layer mode. At each checked step the top bar, both docks, the bottom dock, Global, Local and Global's opening lie wholly inside the window, Global's opening is at least the core's 128 px on each side, and Local is at least 0.2 of the pair. Sample mode holds Research's data but no repair preview: layout-1280-repair.json stages the repair. renderer/shell/d02_layout.py plays both.",
+  "steps": [
+    {"wait_ms": 4000},
+    {"command": "research.runs"},
+    {"wait_ms": 1500},
+    {"command": "workspace.set", "argument": "layout:analyse"},
+    {"wait_ms": 1501},
+    {"command": "workspace.set", "argument": "layout:solve"},
+    {"wait_ms": 1502},
+    {"command": "jumble.cap.name", "argument": "150"},
+    {"wait_ms": 1503},
+    {"command": "filter.preview", "argument": "height >= 1000"},
+    {"command": "filter.apply"},
+    {"chord": "F10"},
+    {"wait_ms": 1004},
+    {"wait_ms": 3000}
+  ]
+}

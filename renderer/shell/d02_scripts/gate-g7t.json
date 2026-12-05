@@ -1,0 +1,80 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "gate-g7t",
+  "state": "deep-2",
+  "resolution": "2000x1200",
+  "note": "A gate row of tools/perf/d02/presentmon_run.py (the PresentMon route, R5 section 4): the steps before the repeat block set the views; the block runs for the trace's 192 s (12 s of warm-up, a 180 s window) as quiet steps (d02_run.expand_repeat), and tools/perf/d02/presentmon_gate.py times the window from PresentMon. No step follows the block, so the window holds only the row's views. R5 row 3, the Hopf rings with the camera turning (G7 with sweeps and turns): Global on the 20 Hopf rings, which turn with the camera (ADR-D02.9) and draw no sweep (ADR-D02.10); Local's whole chain (the slice's shell at its limit, LF2) carries the sweeps. Cap 2 is named and selected (grip.select) before the block, so K, the router's item 2, commits and sweeps the named cap's twists, cycling through the twist's powers; gate_d02.prepare moves the selection and the naming to an admissible cap of a dry run's state. A refused press sweeps nothing, which the route reports as an invalid run. The camera turns through the motion: three left drags of 30 px in Global's opening per second (0.004 rad per pixel, ShellCamera: the 4D camera's x-w turn and the layout spin), between the twists; the product has no continuous camera turn step, so the turn advances in steps of 0.12 rad every 250 ms.",
+  "steps": [
+    {
+      "wait_ms": 4000
+    },
+    {
+      "command": "view.preset.global.hopf_rings"
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "chord": "Space"
+    },
+    {
+      "text": "> jumble.cap.name 2"
+    },
+    {
+      "chord": "Enter"
+    },
+    {
+      "command": "jumble.slice.shell",
+      "argument": "3.14"
+    },
+    {
+      "wait_ms": 1200
+    },
+    {
+      "command": "grip.select",
+      "argument": "2"
+    },
+    {
+      "wait_ms": 1200
+    },
+    {
+      "repeat": {
+        "steps": [
+          {
+            "chord": "K"
+          },
+          {
+            "wait_ms": 250
+          },
+          {
+            "drag": [
+              30,
+              0
+            ]
+          },
+          {
+            "wait_ms": 250
+          },
+          {
+            "drag": [
+              30,
+              0
+            ]
+          },
+          {
+            "wait_ms": 250
+          },
+          {
+            "drag": [
+              30,
+              0
+            ]
+          },
+          {
+            "wait_ms": 250
+          }
+        ]
+      }
+    }
+  ]
+}

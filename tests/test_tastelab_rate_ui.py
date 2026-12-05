@@ -675,10 +675,11 @@ class RateUiTests(unittest.TestCase):
         loaded = []
         real_load = self.rate.load_ui
 
-        def load(engine, controller):
+        def load(engine, controller, cards=None):
             engine.warnings.connect(lambda ws: self.warnings.extend(w.toString() for w in ws))
             loaded.append(controller)
-            result = real_load(engine, controller)
+            self.assertIsNone(cards)
+            result = real_load(engine, controller, cards)
             self.assertEqual(engine.rootObjects()[0].title(), "Taste Lab")
             QTimer.singleShot(0, self.app.quit)
             return result
@@ -704,6 +705,146 @@ class RateUiTests(unittest.TestCase):
                 mock.patch.object(sys, "stderr", output):
             self.assertEqual(self.rate.main(["--data", str(self.fx.root)]), 2)
         self.assertEqual(output.getvalue(), "rate: first line second line\n")
+
+    # -- the reduced round and its Nexus cards ------------------------------
+
+    def build_round(self, members):
+        from tastelab import rounds
+        self.dispose()
+        self.round = rounds.Round("reduced", "2026-12-01T10:00:00Z", 1, 250, self.fx.store.last_rating_id(),
+                                  tuple(rounds.Member(sha, tier) for sha, tier in members))
+        self.cards = self.rate.CardsController(self.fx.store, self.fx.root, self.round)
+        self.controller = self.rate.RateController(
+            self.fx.store, self.model, rounds.RoundSelector(self.fx.store, self.round), session="test-session",
+            plan="fake plan", round_progress=lambda: rounds.progress(self.fx.store, self.round),
+            proposals_due=lambda _store: False, propose=self.proposer.propose, run_async=self.runner,
+            cards=self.cards)
+        self.engine = QQmlApplicationEngine()
+        self.engine.warnings.connect(lambda ws: self.warnings.extend(w.toString() for w in ws))
+        self.assertTrue(self.rate.load_ui(self.engine, self.controller, self.cards), self.warnings)
+        (self.window,) = self.engine.rootObjects()
+        self.pump()
+
+    def test_round_mode_counts_the_round_and_ends_with_the_cards_hint(self):
+        s0, s1 = self.fx.shas[:2]
+        self.fx.store.add_rating(s1, "like", "before the round")
+        b = self.fx.add_image(30, tier="B")
+        self.build_round([(s0, "A"), (b, "B"), (s1, "A")])
+        c = self.controller
+        self.assertTrue(c.roundMode)
+        self.assertEqual(c.headerText, "Reduced round 0 of 3 · class A 0/2 · class B 0/1 · Loved 0 · AUC n/a")
+        self.assertEqual(c.image, self.url(s0))
+        self.key(Qt.Key_Up)
+        self.assertEqual(c.image, self.url(b))
+        self.assertEqual(self.item("header").property("text"),
+                         "Reduced round 1 of 3 · class A 1/2 · class B 0/1 · Loved 1 · AUC n/a")
+        self.key(Qt.Key_Right)
+        self.assertEqual(c.image, self.url(s1), "a rating before the round does not count in it")
+        self.key(Qt.Key_Left)
+        self.assertTrue(c.empty)
+        self.assertEqual(self.item("emptyState").property("text"),
+                         "The reduced round is complete: every image has a verdict. Press C to make Nexus cards.")
+        self.assertTrue(c.keysText.endswith(" · C Nexus cards"))
+        self.assertEqual(self.proposer.calls, [])
+        self.key(Qt.Key_Backspace)
+        self.assertEqual(c.image, self.url(s1))
+        self.assertIn("Reduced round 2 of 3", c.headerText)
+
+    def test_cards_open_with_c_save_and_delete_a_card_and_escape_returns(self):
+        from tastelab import cards as nexus
+        s0, s1 = self.fx.shas[:2]
+        b = self.fx.add_image(30, tier="B")
+        self.build_round([(s0, "A"), (b, "B"), (s1, "A")])
+        for key in (Qt.Key_Right, Qt.Key_Up, Qt.Key_Left):
+            self.key(key)
+        self.key(Qt.Key_C)
+        self.assertTrue(self.controller.cardsOpen)
+        self.assertEqual([(i["sha"], i["loved"], i["tier"]) for i in self.cards.items], [(b, True, "B"), (s0, False, "A")])
+        self.assertEqual(self.item("cardsHeader").property("text"),
+                         "Nexus cards: 0 made · 2 images liked in the round (1 loved)")
+        self.assertFalse(self.item("cardsEmpty").isVisible())
+        self.click("interestField")
+        self.text("soft rings")
+        self.item("bridgeBox").setProperty("currentIndex", 0)
+        self.item("placeBox").setProperty("currentIndex", 3)
+        self.click("saveCard")
+        self.assertEqual(self.item("cardsStatus").property("text"), "Card saved.")
+        saved = nexus.load(self.fx.root)
+        self.assertEqual([(k, v.interest, v.bridge, v.place) for k, v in saved.items()],
+                         [(b, "soft rings", "symmetry", "icon-motif")])
+        brief = nexus.brief_path(self.fx.root).read_text(encoding="utf-8")
+        self.assertIn('"soft rings"', brief)
+        self.assertNotIn("Image 30", brief)
+        self.assertIn("1 made", self.cards.headerText)
+        self.cards.select(1)
+        self.pump()
+        self.assertEqual(self.item("interestField").property("text"), "")
+        self.assertEqual(self.item("bridgeBox").property("currentIndex"), -1)
+        self.click("saveCard")
+        self.assertEqual(self.item("cardsStatus").property("text"), "Not saved: write what interests you in this image.")
+        self.cards.select(0)
+        self.pump()
+        self.assertEqual(self.item("interestField").property("text"), "soft rings")
+        self.assertEqual(self.item("placeBox").property("currentIndex"), 3)
+        self.click("deleteCard")
+        self.assertEqual(self.item("cardsStatus").property("text"), "Card deleted.")
+        self.assertEqual(nexus.load(self.fx.root), {})
+        self.key(Qt.Key_Escape)
+        self.assertFalse(self.controller.cardsOpen)
+        self.key(Qt.Key_Backspace)
+        self.assertEqual(self.controller.image, self.url(s1), "rating keys work again after Escape")
+
+    def test_cards_view_without_liked_images_says_so(self):
+        s0 = self.fx.shas[0]
+        self.build_round([(s0, "A")])
+        self.key(Qt.Key_Left)
+        self.key(Qt.Key_C)
+        self.assertTrue(self.item("cardsEmpty").isVisible())
+        self.assertEqual(self.cards.current, -1)
+        self.assertFalse(self.cards.save("x", 0, 0, ""))
+
+    def test_c_is_inert_outside_round_mode_and_types_into_a_note(self):
+        c = self.controller
+        self.assertFalse(c.roundMode)
+        self.key(Qt.Key_C)
+        self.assertFalse(c.cardsOpen)
+        self.assertNotIn("Nexus", c.keysText)
+        self.build_round([(self.fx.shas[0], "A")])
+        self.key(Qt.Key_N)
+        self.text("c")
+        self.assertEqual(self.controller.note, "c")
+        self.assertFalse(self.controller.cardsOpen)
+
+    def test_main_round_wiring_uses_the_saved_round_without_proposals(self):
+        from tastelab import embed, rounds
+
+        self.dispose()
+        rnd = rounds.Round("reduced", "2026-12-01T10:00:00Z", 1, 250, 0,
+                           tuple(rounds.Member(sha, "A") for sha in self.fx.shas[:3]))
+        loaded = []
+        real_load = self.rate.load_ui
+
+        def load(engine, controller, cards=None):
+            engine.warnings.connect(lambda ws: self.warnings.extend(w.toString() for w in ws))
+            result = real_load(engine, controller, cards)
+            loaded.append((controller, cards, controller.roundMode, controller.image))
+            QTimer.singleShot(0, self.app.quit)
+            return result
+
+        with mock.patch.object(learn, "TasteModel", side_effect=lambda db, model_id: FakeModel(db)), \
+                mock.patch.object(learn, "Selector", side_effect=AssertionError("the round has its own selector")), \
+                mock.patch.object(rounds, "ensure", return_value=rnd) as ensure, \
+                mock.patch.object(self.rate, "load_ui", side_effect=load), \
+                mock.patch.object(QQuickStyle, "setStyle"):
+            self.assertEqual(self.rate.main(["--data", str(self.fx.root), "--round"]), 0)
+        self.assertEqual(ensure.call_args.args[1:], (self.fx.root, embed.MODEL_ID))
+        ((controller, cards, round_mode, image),) = loaded
+        self.assertTrue(round_mode)
+        self.assertEqual(image, self.url(self.fx.shas[0]))
+        self.assertIsInstance(controller.selector, rounds.RoundSelector)
+        self.assertFalse(controller._proposals_due(self.fx.store))
+        self.assertIs(cards.round, rnd)
+        self.assertTrue(controller._closed)
 
 
 if __name__ == "__main__":

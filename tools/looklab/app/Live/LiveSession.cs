@@ -5,6 +5,7 @@ using System.Linq;
 using Godot;
 using LookLab.Core;
 using Magic600.Chrome;
+using LookLab.App.Platform;
 
 namespace LookLab.App.Live;
 
@@ -66,19 +67,10 @@ internal sealed partial class LiveSession : Control
         window.Size = size; window.Position = screen.Position + (screen.Size - size) / 2;
     }
 
-    private int lamp;
-
     public override void _Process(double delta)
     {
         sincePoll += delta; sinceSave += delta; open += delta;
-        // Failures show: the error lamp counts them and the Problems panel lists them.
-        if (LabErrors.Count != lamp && IsInstanceValid(Frame))
-        {
-            IReadOnlyList<string> all = LabErrors.All;
-            for (int i = lamp; i < all.Count; i++) LabFrame.InspectOf(Frame).Feedback.Report(Severity.Error, all[i].Split('\n')[0], "look-lab", 0);
-            lamp = all.Count;
-            Frame.SetAlert(lamp, lamp == 0 ? "" : all[0].Split('\n')[0]);
-        }
+        // Failures show through the frame's shared error lamp (ChromeErrors, mounted by LabFrame).
         // A picture of the window, four and twelve seconds after it opened, beside the kept view: what the lab looked like.
         if (pictured < 2 && open >= PictureSeconds * (1 + 2 * pictured) && DisplayServer.GetName() != "headless")
         {
@@ -167,7 +159,7 @@ internal sealed partial class LiveSession : Control
     public void Closing(bool quit)
     {
         if (IsInstanceValid(App)) Keep();
-        if (quit) { LabErrors.Remove(); GetTree().Quit(); }
+        if (quit) { ChromeErrors.Remove(); Shutdown.Quit(GetTree()); }
     }
 }
 
@@ -175,9 +167,14 @@ internal static class LiveChecks
 {
     public static bool Handles(string mode) => mode == "a5-live";
 
+    // The A5 checks and the sweep judge the lab in a desktop window. The headless window is the project's 640 by 360,
+    // and below ChromeFrame.RightDockBelow (1600) and LeftDockBelow the side docks fold to their rails.
+    public static readonly Vector2I Desktop = new(1600, 900);
+
     // One rebuild that keeps the view, one refused rebuild that keeps the lab, and a restart from the kept file.
     public static void Run(Node host, string root, string scratch, string fault)
     {
+        host.GetTree().Root.Size = Desktop;
         string folder = Path.Combine(scratch, "a5-live");
         // Each run starts from no kept view, so a fault is judged by its own check and not by an earlier run's file.
         if (Directory.Exists(folder)) Directory.Delete(folder, true);
@@ -223,7 +220,7 @@ internal static class LiveChecks
             app.View.Material.GetShaderParameter("focus_cos").AsDouble() < -1.5 && app.State.Preset.Params.Choice("projection") != "",
             fault, "Local does not draw its own shape of the moving cells");
         // The two inspector tiers read one model; a View field acts on the lab, stays in range and resets.
-        LabInspect inspect = LabFrame.InspectOf(frame);
+        SampleInspect inspect = LabFrame.InspectOf(frame);
         double gapWas = app.State.Preset.Params.Number("gap"), gapDefault = inspect.Inspector["view.gap"].Default;
         frame.Model.ShowDock(DockSide.Right, "inspector"); frame.Flush();
         ValueField gapField = inspect.Panel.Fields.Single(f => f.Field.Id == "view.gap");
@@ -308,7 +305,7 @@ internal static class LiveChecks
         // Commands: a key opens the palette; it filters by what is typed, orders by pins and use only, refuses an
         // unavailable row with its reason, runs a typed command, and single keys act without it.
         var palette = (CommandPalette)frame.Overlays.FindChild("CommandPalette", true, false);
-        Require(frame.Press("F1") && palette.IsOpen && palette.Rows.Count >= 198 && !frame.Press("R"), fault, "the palette did not open with every command");
+        Require(frame.Press("Space") && palette.IsOpen && palette.Rows.Count >= 198 && !frame.Press("R"), fault, "the palette did not open with every command");
         palette.Type("workspace"); int found = palette.Rows.Count;
         Require(found > 3 && found < 30 && palette.Rows.All(r => (r.Label + r.Command).Contains("workspace", StringComparison.OrdinalIgnoreCase)), fault, "the palette did not filter");
         PaletteRow last = palette.Rows[^1]; palette.TogglePin(found - 1);
@@ -320,7 +317,7 @@ internal static class LiveChecks
         Require(held, fault, "an unavailable command ran from the palette");
         palette.Type("> workspace.set layout:analyse");
         Require(palette.Rows.Count == 1 && palette.Accept() && !palette.IsOpen && frame.Workspace == "analyse", fault, "the typed command did not run");
-        frame.Press("F1"); palette.Type("");
+        frame.Press("Space"); palette.Type("");
         Require(palette.Rows[0].Command == "workspace.set" && palette.Rows[0].Argument == "layout:analyse" && palette.Rows[0].Keys == "3", fault, "the used row is not first with its key");
         Require(frame.Press("Escape") && !palette.IsOpen && frame.Press("1") && frame.Workspace == "solve", fault, "single keys did not act");
         string theme = frame.Tokens.Theme.Id;
@@ -329,7 +326,7 @@ internal static class LiveChecks
         // The shortcut sheet lists every binding of the keymap; while it is open only closing keys act.
         var sheet = (ShortcutSheet)frame.Overlays.FindChild("ShortcutSheet", true, false);
         Require(frame.Press("Shift+Slash") && sheet.IsOpen && sheet.Shown == frame.Keys!.Bindings.Count && sheet.Shown > 15, fault, "the shortcut sheet does not list the keymap");
-        Require(!frame.Press("2") && frame.Workspace == "solve" && frame.Press("F1") && palette.IsOpen && !sheet.IsOpen, fault, "two overlays were open, or a key acted under one");
+        Require(!frame.Press("2") && frame.Workspace == "solve" && frame.Press("Space") && palette.IsOpen && !sheet.IsOpen, fault, "two overlays were open, or a key acted under one");
         Require(frame.Press("Shift+Slash") && sheet.IsOpen && !palette.IsOpen && frame.Press("Escape") && frame.OpenOverlay == null, fault, "Esc did not close the sheet");
         frame.Flush();
         Button second = frame.FindChildren("*", "Button", true, false).Cast<Button>().Single(b => b.HasMeta("workspace") && b.GetMeta("workspace").AsString() == "script");
@@ -436,7 +433,7 @@ internal static class LiveChecks
 
     private static void Scripts(ChromeFrame frame, string fault)
     {
-        LabScripts scripts = LabFrame.ScriptsOf(frame); LabDemo demo = LabFrame.DemoOf(frame); LabInspect inspect = LabFrame.InspectOf(frame);
+        LabScripts scripts = LabFrame.ScriptsOf(frame); LabDemo demo = LabFrame.DemoOf(frame); SampleInspect inspect = LabFrame.InspectOf(frame);
         Require(scripts.Programs.Count == 4 && scripts.Find("script.sweep.ring") is { Kind: ScriptKind.Preview } && scripts.Find("script.census.orbits") is { Kind: ScriptKind.Read } &&
             scripts.Find("script.layout.stacked") is { Kind: ScriptKind.View } && scripts.Programs.All(p => SixCs.Diagnose(p.Source).Count == 0), fault, "the sample programs or their entry points are missing");
         demo.Preview.Discard(); int entries = demo.Moves.Entries.Count;
