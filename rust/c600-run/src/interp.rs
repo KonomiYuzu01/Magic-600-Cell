@@ -269,6 +269,13 @@ pub trait Host {
     fn perform(&mut self, request: &Request) -> Result<Value, &'static str>;
     /// Delivers an admitted value: published or written bytes, or an exact value to its sink.
     fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str>;
+    /// The qualified type under which the host holds the value a read takes, when it holds a stored value: a workspace
+    /// record keeps the type its writer declared (LG2.19's storage row; FREEZE-01, IR draft). `None` for state data,
+    /// which is exact, and for a host that stores nothing. The run checks it against the read's declared type before
+    /// the read ([`crate::stored::read_keeps`]).
+    fn declared(&mut self, _request: &Request) -> Option<QTy> {
+        None
+    }
 }
 
 /// A host's refusal with its optional ERR.8 context (IR-15 draft).
@@ -1774,7 +1781,15 @@ impl<'a> Machine<'a> {
                 self.push(Value::Closure(Arc::new(Closure::new(*code, values))), owners);
             }
             Kind::ReadSnapshot { query, ty } => {
-                self.host_read(n, "kernel", Request::Snapshot { query, ty }, 0, None)?
+                // A stored value keeps the qualifier its writer declared: a reader admitted apart from the writer
+                // cannot take it under a weaker type (LG2.19; FREEZE-01). The check precedes the row.
+                let request = Request::Snapshot { query, ty };
+                if let Some(Err(c)) = self.host.declared(&request).map(|stored| crate::stored::read_keeps(&stored, ty))
+                {
+                    self.charge(Some(n), "kernel", 0, 0, 0)?;
+                    return Err(self.fail(Some(n), "kernel", c));
+                }
+                self.host_read(n, "kernel", request, 0, None)?
             }
             Kind::Declassified { id, ty } => self.host_read(n, "kernel", Request::Declassified { id, ty }, 0, None)?,
             Kind::FileRead { path, ty } => self.host_read(n, "read", Request::FileRead { path, ty }, 0, None)?,
