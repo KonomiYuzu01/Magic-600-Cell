@@ -770,8 +770,49 @@ fn ct_ps3_05_saved_macros_replay_to_the_expansion_of_their_legacy_recipe() {
         assert_eq!(text(metadata, "legacy_status"), "unverified");
         assert_eq!(get(get(metadata, "legacy"), "effect_hash"), get(legacy, "effect_hash"));
         assert_eq!(get(payload, "evidence"), &Json::List(Vec::new()));
-        assert_eq!(text(get(record, "provenance"), "author"), "imported");
+        // BND.23, FP.18: an imported 0.4 macro is `own`, imported from its own exact recipe source bytes.
+        let provenance = get(record, "provenance");
+        assert_eq!(text(provenance, "author"), "own");
+        let origin = get(get(provenance, "producer"), "origin");
+        assert_eq!(origin, &digest_ref("bytes", canonical_text(get(legacy, "recipe")).as_bytes()), "{name}");
+        assert_eq!(get(get(provenance, "legacy"), "source"), origin, "{name}");
     }
+}
+
+/// The legacy JSON text of a value as 0.4 stored it: compact with sorted keys, which this file's fixtures use.
+fn canonical_text(value: &Json) -> String {
+    c600_kernel::json::parse(&c600_session::persist::codec::canonical(value)).unwrap().canonical()
+}
+
+/// LP6-08: each path B macro carries BND.23's imported-macro block, which the assistance summary reads as `own` and
+/// `import` with no profile, and two recipes from one database have their own recipe origins (FP.18). The checkpoint
+/// keeps the database image as its origin.
+#[test]
+fn lp6_08_path_b_macros_carry_their_own_author_class_and_recipe_origin() {
+    use c600_command::assistance::{summary, JournalRow};
+    let conversion = convert_fixture(MACRO_LIBRARY, false).unwrap();
+    let archive = conversion.with_content(package::write).unwrap();
+    let package = package::read(&archive, model()).unwrap();
+    let macros = records_of(&package, "c600-macro");
+    assert_eq!(macros.len(), 2);
+    let blocks: Vec<Vec<u8>> =
+        macros.iter().map(|record| c600_session::persist::codec::canonical(get(record, "provenance"))).collect();
+    let origins: BTreeSet<_> =
+        macros.iter().map(|record| text(get(get(get(record, "provenance"), "producer"), "origin"), "sha256")).collect();
+    assert_eq!(origins.len(), 2, "two recipes, two origins");
+    assert!(!origins.contains(sha256_hex(MACRO_LIBRARY).as_str()), "a macro never cites the database image");
+
+    let rows: Vec<_> =
+        blocks.iter().map(|block| JournalRow { event: "macro", commit: true, block: Some(block.as_slice()) }).collect();
+    let value = c600_kernel::json::parse(&summary("s", 1, &rows, &[], "policy", &Default::default())).unwrap();
+    let commits = value.get("commits").and_then(c600_kernel::json::Value::as_array).unwrap();
+    assert_eq!(commits.len(), 1, "{value:?}");
+    let row = &commits[0];
+    let field = |name: &str| row.get(name).and_then(c600_kernel::json::Value::as_str).unwrap().to_owned();
+    assert_eq!((field("author"), field("producer"), field("profile")), ("own".into(), "import".into(), "none".into()));
+
+    let head = payload(&package, get(session(&package), "head"));
+    assert_eq!(text(get(get(get(head, "assistance"), "producer"), "origin"), "sha256"), sha256_hex(MACRO_LIBRARY));
 }
 
 /// CT-PS3-04 (whole: with this file's legacy fixtures, known, unknown and invalid workspace sections follow the raw-copy
@@ -842,4 +883,34 @@ fn ct_ps3_05_command_keys_cite_the_alias_pin_and_obsolete_bindings_are_never_gue
     let package = package::read(&archive, model()).unwrap();
     assert!(records_of(&package, "c600-key-map").is_empty() && records_of(&package, "c600-binding").is_empty());
     assert_eq!(records_of(&package, "c600-macro").len(), 1);
+}
+
+/// LP6-12: a saved macro whose literal letters fit FP.9 but whose stars take its expansion over the primitive ceiling
+/// refuses the import with the same resource refusal as a word-only overrun, with and without the raw copy. It is never
+/// treated as an invalid macro that the raw copy may record.
+#[test]
+fn lp6_12_a_star_over_the_primitive_ceiling_refuses_the_import_under_both_raw_copy_settings() {
+    // Orbit 34's node 6650 is the longest star (12,304 primitives): one letter and 244 such stars make 3,002,177.
+    let stars = vec![r#"{"kind":"star","node":6650,"orbit":34,"sign":1}"#; 244].join(",");
+    let database = edited_database(
+        MACRO_LIBRARY,
+        &format!(
+            r#"UPDATE meta SET value=replace(value, '"macro_library":{{', '"macro_library":{{"Long":{{"recipe":[{{"kind":"word","moves":[1]}},{stars}]}},') WHERE key='prefs'"#
+        ),
+    );
+    for raw_copy in [false, true] {
+        let (result, outcomes) = convert_with_outcomes(&database, raw_copy);
+        let refusal = result.err().expect("expected the primitive ceiling to refuse");
+        assert_eq!(refusal.code, SIZE, "raw_copy={raw_copy}");
+        let limit = refusal.limit.unwrap();
+        assert_eq!((limit.row, limit.max, limit.attempted.as_str()), ("recipe_primitives", 3_000_000, "3002177"));
+        assert!(
+            outcomes.iter().any(|o| o.item == "macro:library:Long" && o.status == "refused"),
+            "raw_copy={raw_copy}"
+        );
+        assert!(
+            !outcomes.iter().any(|o| o.status == "recorded" && o.item.starts_with("macro:")),
+            "raw_copy={raw_copy}"
+        );
+    }
 }

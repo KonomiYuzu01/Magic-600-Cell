@@ -2,7 +2,8 @@
 //! recorded in the raw copy (PS3.6).
 //!
 //! - Macro sets: the session's `macro_library` (ids `library:<name>`) and the experiment workspace's
-//!   `personal_macros` (ids `workspace:<id>`) become typed `c600-macro` records under FP.17's imported provenance, in
+//!   `personal_macros` (ids `workspace:<id>`) become typed `c600-macro` records under BND.23's imported-macro
+//!   provenance (`own`, `import` of the macro's own canonical recipe bytes, FP.18), in
 //!   one `c600-macro-set` in `workspace/macros.json`. Every recipe is normalised, limit-checked and expanded like an
 //!   event recipe. Legacy claims (effect hash, support, counts, derivation) stay unverified metadata. One failing
 //!   macro records its whole section; an empty library writes no member.
@@ -61,7 +62,6 @@ pub(super) struct Context<'r, 'a> {
     pub report: &'r mut Report,
     pub records: &'r mut Records,
     pub replay: &'a dyn Replay,
-    pub provenance: &'r Json,
     pub recipe_contract: &'r Json,
 }
 
@@ -192,6 +192,8 @@ struct Macro {
     steps: Json,
     word: Vec<i32>,
     metadata: Json,
+    /// The exact recipe source bytes this macro was converted from (FP.18's retained recipe source).
+    source: Vec<u8>,
 }
 
 impl Macro {
@@ -207,7 +209,7 @@ impl Macro {
                 ("metadata", self.metadata),
                 ("evidence", Json::List(Vec::new())),
             ]),
-            ctx.provenance.clone(),
+            super::macro_assistance(&self.source),
         )
     }
 }
@@ -270,7 +272,8 @@ fn library(value: &Value, prefix: &str, ctx: &mut Context<'_, '_>, out: &mut Vec
 fn check_macro(key: &str, entry: &Value, library: bool, replay: &dyn Replay) -> Result<Option<Macro>, Refusal> {
     let limit = |refusal: &Refusal| refusal.limit.is_some() || refusal.code.contains(":resource_limit.");
     let Some(recipe) = entry.as_object().and_then(|fields| fields.get("recipe")) else { return Ok(None) };
-    let steps = match recipe_steps(&recipe.canonical()) {
+    let source = recipe.canonical();
+    let steps = match recipe_steps(&source) {
         Ok(steps) => steps,
         Err(refusal) if limit(&refusal) => return Err(refusal),
         Err(_) => return Ok(None),
@@ -284,7 +287,8 @@ fn check_macro(key: &str, entry: &Value, library: bool, replay: &dyn Replay) -> 
         return Ok(None);
     }
     charge("recipe_primitives", word.len() as u128)?;
-    Ok(check_claims(key, entry, library, replay, steps, word))
+    Ok(check_claims(key, entry, library, replay, steps, word)
+        .map(|found| Macro { source: source.into_bytes(), ..found }))
 }
 
 fn check_claims(
@@ -335,7 +339,7 @@ fn check_claims(
     }
     metadata.insert("legacy".to_owned(), Json::Object(legacy));
     metadata.insert("legacy_status".to_owned(), Json::text("unverified"));
-    Some(Macro { id: String::new(), name, revision, steps, word, metadata: Json::Object(metadata) })
+    Some(Macro { id: String::new(), name, revision, steps, word, metadata: Json::Object(metadata), source: Vec::new() })
 }
 
 /// The experiment workspace's key bindings, all recorded: every part reports its own item.

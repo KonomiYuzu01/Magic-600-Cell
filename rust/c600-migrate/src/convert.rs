@@ -191,7 +191,7 @@ fn convert_staged<'a>(
     report.target("preferences", "The current preferences could not be stored.");
     let preferences = preferences.store(&mut records, &prefs_contract)?;
     let source_digest = digest_ref("bytes", source);
-    let assistance = imported_assistance(&source_digest);
+    let assistance = imported_assistance("imported", &source_digest);
     let recipe_contract = pin("retained-0.4", digest_ref("source", LEGACY_CORE));
     let macro_set = workspace::convert(
         &sections,
@@ -199,7 +199,6 @@ fn convert_staged<'a>(
             report: &mut *report,
             records: &mut records,
             replay,
-            provenance: &assistance,
             recipe_contract: &recipe_contract,
         },
     )?;
@@ -1086,8 +1085,15 @@ fn store_checkpoint(
     )
 }
 
-fn imported_assistance(source: &Json) -> Json {
-    // FP.17's imported capability form, with unavailable legacy dependency history explicitly recorded.
+/// A saved 0.4 macro's block (BND.23, FP.18): `own`, imported from the exact retained recipe source bytes, whose digest
+/// is both `producer.origin` and `legacy.source`, so two recipes from one database have different origins.
+fn macro_assistance(recipe_source: &[u8]) -> Json {
+    imported_assistance("own", &digest_ref("bytes", recipe_source))
+}
+
+/// FP.17's imported capability form, with unavailable legacy dependency history explicitly recorded. A checkpoint cites
+/// the whole database image as `imported`; a saved macro uses [`macro_assistance`].
+fn imported_assistance(author: &str, source: &Json) -> Json {
     Json::object([
         (
             "block",
@@ -1098,7 +1104,7 @@ fn imported_assistance(source: &Json) -> Json {
                 ("checker", Json::Null),
             ]),
         ),
-        ("author", Json::text("imported")),
+        ("author", Json::text(author)),
         ("producer", Json::object([("kind", Json::text("import")), ("origin", source.clone())])),
         ("profile", Json::text("none")),
         ("depends", Json::object([("kind", Json::text("not_recorded"))])),
