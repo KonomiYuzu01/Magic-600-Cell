@@ -406,6 +406,9 @@ mod tests {
                     pending.push(path);
                     continue;
                 }
+                if path.extension().is_none_or(|extension| extension != "rs") {
+                    continue;
+                }
                 let relative = path.strip_prefix(&src).unwrap().to_str().unwrap().replace('\\', "/");
                 let name = format!("rust/c600-migrate/src/{relative}");
                 assert!(names.contains(&name.as_str()), "{name} is outside the converter pin");
@@ -413,6 +416,8 @@ mod tests {
         }
         for name in [
             "rust/c600-migrate/src/convert/workspace.rs",
+            "rust/c600-migrate/build.rs",
+            "rust/c600-migrate/Cargo.toml",
             "docs/progress/1.0/command-aliases.json",
             "docs/progress/1.0/command-table.json",
             "core.py",

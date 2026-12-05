@@ -935,7 +935,7 @@ fn lp6_07_recorded_camera_and_unknown_empty_workspace_fields_need_the_raw_copy()
         )
     };
     // The control: an experiment workspace with only 0.4's empty defaults converts without the raw copy.
-    let known = workspace("");
+    let known = workspace(r#""captures":{},"filter":null,"grip_frames":{},"keybinds":{},"saved_filters":{},"#);
     let conversion = convert_fixture(&known, false).unwrap();
     assert!(conversion.outcomes.iter().any(|o| o.item == "workspace:layout" && o.status == "converted"));
     let unknown = workspace(r#""future_field":[],"#);

@@ -1,5 +1,5 @@
-//! The converter pin's inputs (FP.29, LP6-13): every file under this crate's `src`, every file those sources embed
-//! with `include_bytes!` or `include_str!`, and the sources of the path dependencies that compute the conversion
+//! The converter pin's inputs (FP.29, LP6-13): this build script, the crate manifest, every Rust file under this
+//! crate's `src`, every file those sources embed with `include_bytes!` or `include_str!`, and the sources of the path dependencies that compute the conversion
 //! (`c600-kernel`, `c600-session`, `c600-digest`). The list is derived, never maintained by hand, so a module added to
 //! the converter cannot be left out of `c600-import`'s producer identity. Sets `C600_PRODUCER_SHA256` to the identity
 //! (`c600-import`'s `source_identity` over the files in name order) and `C600_PRODUCER_SOURCES` to the names, joined
@@ -18,6 +18,9 @@ fn main() {
     let workspace = crate_dir.parent().unwrap().canonicalize().unwrap();
     let mut files = BTreeSet::new();
     let own = files_under(&crate_dir.join("src"));
+    // The pin's own rule and the crate manifest are inputs too.
+    files.insert(crate_dir.join("build.rs").canonicalize().unwrap());
+    files.insert(crate_dir.join("Cargo.toml").canonicalize().unwrap());
     for file in &own {
         files.extend(embedded(file));
     }
@@ -63,7 +66,8 @@ fn files_under(dir: &Path) -> BTreeSet<PathBuf> {
             let path = entry.unwrap().path();
             if path.is_dir() {
                 pending.push(path);
-            } else {
+            } else if path.extension().is_some_and(|extension| extension == "rs") {
+                // Only Rust sources: an editor's temporary file never changes the identity.
                 found.insert(path.canonicalize().unwrap());
             }
         }
