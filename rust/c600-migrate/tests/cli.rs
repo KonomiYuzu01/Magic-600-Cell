@@ -229,6 +229,51 @@ fn x2_output_paths_inside_the_source_are_usage_errors() {
     fixture.assert_staging_is_gone();
 }
 
+/// LP6-02: a legacy session folder named `objects` with its parent as the destination would receive the store's
+/// digest-named objects; so would one that is the store's pointer, lock or journal entry. Each is refused before any
+/// stage, with the legacy folder unchanged.
+#[test]
+fn x2_a_destination_whose_store_entries_are_the_source_is_a_usage_error() {
+    for entry in ["objects", "active", "lock", "journal"] {
+        let fixture = Fixture::new("fresh");
+        let source = fixture.root.join(entry);
+        fs::rename(fixture.source(), &source).unwrap();
+        let entries = |folder: &Path| {
+            let mut names: Vec<_> = fs::read_dir(folder).unwrap().map(|e| e.unwrap().file_name()).collect();
+            names.sort();
+            (names, fs::read(folder.join(DATABASE)).unwrap())
+        };
+        let before = (entry_metadata(&source).unwrap(), entries(&source));
+        let report = fixture.root.join("refused.json");
+        let output = fixture
+            .with_destination(&fixture.root)
+            .arg("--source")
+            .arg(&source)
+            .arg("--report")
+            .arg(&report)
+            .output()
+            .unwrap();
+        assert!(
+            assert_usage_error(&output).contains("store's own files and folders must be outside the legacy session"),
+            "{entry}"
+        );
+        assert_eq!((entry_metadata(&source).unwrap(), entries(&source)), before, "{entry}");
+        assert!(!report.exists());
+        fixture.assert_staging_is_gone();
+        fs::rename(&source, fixture.source()).unwrap();
+    }
+    // A legacy folder inside the destination store's objects folder is refused too.
+    let fixture = Fixture::new("fresh");
+    fs::create_dir(fixture.destination()).unwrap();
+    fs::create_dir(fixture.destination().join("objects")).unwrap();
+    let source = fixture.destination().join("objects/legacy");
+    fs::rename(fixture.source(), &source).unwrap();
+    let output = fixture.with_destination(&fixture.destination()).arg("--source").arg(&source).output().unwrap();
+    assert!(assert_usage_error(&output).contains("store's own files and folders must be outside the legacy session"));
+    assert_eq!(fs::read_dir(fixture.destination()).unwrap().count(), 1);
+    fs::rename(&source, fixture.source()).unwrap();
+}
+
 #[test]
 fn x3_missing_report_parent_is_a_usage_error() {
     let fixture = Fixture::new("fresh");
@@ -553,7 +598,7 @@ mod with_watch {
         let run = fixture.run("not-published.json", 1, &[]);
         assert_eq!(text(&run.report, "result"), "not_published");
         assert_eq!(text(&run.report, "stage"), "publication");
-        assert_eq!(get(&run.report, "code"), &Json::Null);
+        assert_eq!(text(&run.report, "code"), code::DISK_FULL);
         assert_eq!(get(&run.report, "generation_id"), &Json::Null);
         assert!(run.stderr.contains(&format!("Publishing the destination generation failed ({kind:?}).")));
         assert!(!run.summary.lines().any(|line| line.starts_with("Generation ")));
