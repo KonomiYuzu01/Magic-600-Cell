@@ -3569,6 +3569,14 @@ impl Loaded {
             }
             input.push((value, bytes.len()));
         }
+        // One instantiation for each type variable across all the arguments, as a source call binds it (review
+        // finding FREEZE-04): refused before the first step, as an argument that does not match its type is.
+        if let Err(var) = tower::consistent(input.iter().map(|(value, _)| value).zip(params)) {
+            return Err(refuse(
+                code::NONCANONICAL_VALUE,
+                format!("the arguments bind the type variable {var} to values of different types"),
+            ));
+        }
         let meter = if options.record { Meter::new(options.limits) } else { Meter::quiet(options.limits) };
         let mut machine = Machine {
             loaded: self,

@@ -63,7 +63,10 @@
 //!    [`child::INTERNED_CODE_BYTES`] (256) bytes for its life, and the parent, which counts the codes it sends to
 //!    each child, ends the run as `RefusalCodes` before it sends one the child cannot keep, where the child would
 //!    exit. A call above the frame bound stops the run with `KN7:resource_limit.host_exhausted`, and so does an
-//!    answer above it; a job above it is refused at the start stage without a code; a result above it ends the child.
+//!    answer above it; a job above it is refused at the start stage with that code, and a run whose result would
+//!    not fit ends as an error with it at `entry#done`, without its value and output, in both executors
+//!    (`program::job_frame` and `program::fit_done`; review finding FREEZE-08). A result above it that the child
+//!    still writes ends the child.
 //!    The parent's output reader holds at most [`parent::READ_AHEAD`] frames besides the one it reads, and the KI.5
 //!    record at most one answer (draft 3). The parent's queue of frames to the child's input holds at most
 //!    [`parent::INPUT_QUEUE`] (8) frames besides the one being written, and the parent never waits for room in it: a
@@ -85,6 +88,10 @@
 //!    words above draft 15's bound, stops the run with it after its row, where the parent's refusal stops the child's
 //!    (`c600_run::transfer::check_answer`; P2-10 (a)). Both executors refuse zero word letters and negative costs at
 //!    start (IR-17 draft). An encoded host answer above the frame limit stops both with `host_exhausted` (IR-16 draft).
+//!    An object ID outside its puzzle's model has no transfer form: the codec neither writes nor reads one, an
+//!    argument that holds one is refused at the start stage and a host's answer that holds one stops the run after
+//!    its row (`c600_run::tower::IdKind::count`; review finding FREEZE-07). Both executors also refuse at start
+//!    arguments that bind one type variable of the entry to values of different types (FREEZE-04).
 //! 8. **Stop codes** (KN7, ERR chapter 13): a host refusal crosses as text with its ERR.8 fact when supplied
 //!    (IR-15 draft). The child interns the code as the
 //!    `&'static str` the interpreter needs; the parent resolves a summary's codes against the meter's and the
