@@ -1158,6 +1158,10 @@ mod tests {
             self.calls.set(self.calls.get() + 1);
             self.kernel.replay(events)
         }
+
+        fn collateral(&self, steps: &Json) -> Result<Option<crate::package::Collateral>, Refusal> {
+            self.kernel.collateral(steps)
+        }
     }
 
     #[test]

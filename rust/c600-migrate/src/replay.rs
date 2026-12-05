@@ -7,7 +7,7 @@ use c600_kernel::{json, Derivation, Kernel, ProtectedSet};
 use c600_session::persist::codec::{canonical, charge, Json};
 use c600_session::persist::{codes::CANON, Refusal};
 
-use crate::package::{Replay, ReplayedPath, CHECKPOINT_REPLAY};
+use crate::package::{Collateral, Replay, ReplayedPath, CHECKPOINT_REPLAY};
 
 /// Replays package checkpoints against the loaded 600-cell-Full model.
 pub struct KernelReplay {
@@ -57,6 +57,19 @@ impl Replay for KernelReplay {
             Err(_) => return Err(Refusal::new(CANON)),
         };
         self.kernel.letters(&recipe).map_err(|_| Refusal::new(CANON))
+    }
+
+    fn collateral(&self, steps: &Json) -> Result<Option<Collateral>, Refusal> {
+        let steps = json::parse(&canonical(steps)).map_err(|_| Refusal::new(CANON))?;
+        let recipe = match self.kernel.recipe(&steps) {
+            Ok(recipe) => recipe,
+            Err(refusal) if refusal.code == PRIMITIVE_CEILING => return Err(self.ceiling(&steps)),
+            Err(_) => return Err(Refusal::new(CANON)),
+        };
+        let effect = self.kernel.effect(&recipe).map_err(|_| Refusal::new(CANON))?;
+        let support =
+            effect.support.iter().map(|row| (i64::from(row.orbit), row.stickers as u64, row.pieces as u64)).collect();
+        Ok(Some(Collateral { net_sha256: effect.net_sha256, support }))
     }
 
     fn replay(&self, recipe_events: &[&[i32]]) -> Result<ReplayedPath, Refusal> {

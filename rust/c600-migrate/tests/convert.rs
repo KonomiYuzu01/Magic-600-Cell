@@ -955,3 +955,46 @@ fn lp6_07_recorded_camera_and_unknown_empty_workspace_fields_need_the_raw_copy()
         assert_eq!(raw, database, "{item}: the recorded value is recoverable from the raw copy");
     }
 }
+
+/// LP6-14 (macro collateral claims, PS3.3): a saved macro's `effect_hash` and `support` are checked against its
+/// recipe's own full effect. A correct recipe with a false collateral claim records its section with the raw copy and
+/// refuses without it; the true claims of the fixture are named as checked.
+#[test]
+fn lp6_14_a_false_collateral_claim_on_a_correct_recipe_is_not_converted() {
+    let conversion = convert_fixture(MACRO_LIBRARY, false).unwrap();
+    let archive = conversion.with_content(package::write).unwrap();
+    let package = package::read(&archive, model()).unwrap();
+    let star = records_of(&package, "c600-macro")
+        .into_iter()
+        .map(|record| get(record, "payload"))
+        .find(|payload| text(payload, "name") == "Star and back")
+        .unwrap();
+    let checked: Vec<_> =
+        list(get(get(star, "metadata"), "checked_claims")).iter().map(|c| c.as_text().unwrap()).collect();
+    assert_eq!(checked, ["effect_hash", "model_id", "primitive_count", "support"]);
+
+    for (claim, sql) in [
+        (
+            "effect_hash",
+            r#"UPDATE meta SET value=replace(value, '"effect_hash":"950631c7', '"effect_hash":"050631c7') WHERE key='prefs'"#,
+        ),
+        (
+            "support",
+            r#"UPDATE meta SET value=replace(value, '{"orbit":0,"pieces":4,"stickers":8}', '{"orbit":0,"pieces":4,"stickers":9}') WHERE key='prefs'"#,
+        ),
+    ] {
+        let database = edited_database(MACRO_LIBRARY, sql);
+        assert_ne!(database, MACRO_LIBRARY, "{claim}: the edit applies");
+        let (refused, outcomes) = convert_with_outcomes(&database, false);
+        assert_eq!(refused.err().expect("expected a refusal without the raw copy").code, FORMAT, "{claim}");
+        assert!(outcomes.iter().any(|o| o.item == "workspace:macro_library" && o.status == "refused"), "{claim}");
+        let conversion = convert_fixture(&database, true).unwrap();
+        let outcome = conversion.outcomes.iter().find(|o| o.item == "macro:library:Star and back").unwrap();
+        assert_eq!(
+            (outcome.status, outcome.reason),
+            ("recorded", "This saved macro failed its recipe, identity or claim checks."),
+            "{claim}"
+        );
+        assert_recorded(&conversion, "workspace:macro_library");
+    }
+}
