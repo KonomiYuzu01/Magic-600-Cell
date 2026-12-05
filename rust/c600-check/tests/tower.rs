@@ -620,9 +620,8 @@ fn the_named_word_check_stays_linear_across_many_subsets() {
         functions.push(entry);
         let rows = BTreeSet::from([Row::Read("derive".into()), Row::Read("snapshot".into())]);
         let started = std::time::Instant::now();
-        let codes = admit_built_in(&tool(functions), "tool", "go", &rows, &Grant::none(), &Policy::interim())
-            .unwrap()
-            .codes();
+        let codes =
+            admit_built_in(&tool(functions), "tool", "go", &rows, &Grant::none(), &Policy::interim()).unwrap().codes();
         assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
         codes
     };

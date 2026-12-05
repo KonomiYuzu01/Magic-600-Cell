@@ -174,3 +174,49 @@ fn a_generic_body_never_supplies_a_concrete_value_as_its_type_variable() {
     let p = tool(vec![twice, app_t, id("id_nat", Ty::Nat), go(vec![], Ty::Nat, body)]);
     assert!(report(&p).is_admitted(), "{:#?}", report(&p).diagnostics);
 }
+
+/// Read of d1ce60b7, finding 1: a body's own type variable is one fixed type, so a value of it binds a callee's
+/// variable like any other type. `cast<U>(a: U) -> Nat { return app(id_nat, a); }` would hand a `U`, which a caller
+/// may bind to `Holds`, to `id_nat`, which takes only a `Nat`; also when the caller's variable is named `T` as well,
+/// and when the `U` sits in a list. `back<U>(f: fn(U) -> Nat) -> Nat { return app(f, 3); }` would hand a number to
+/// `f`, which takes only a `U`.
+#[test]
+fn a_bodys_own_type_variable_binds_a_callees_variable() {
+    let cast = |v: Ty| {
+        helper("cast", vec![param("a", exact(v))], exact(Ty::Nat), call("app", vec![fn_ref("id_nat"), var("a")]))
+            .exported()
+    };
+    for v in [Ty::Var("U".into()), t()] {
+        let p = tool(vec![app(Ty::Nat), id("id_nat", Ty::Nat), cast(v)]);
+        assert_eq!(refused(&p), [TYPE_MISMATCH]);
+    }
+
+    let list = |ty: Ty| Ty::List(Box::new(exact(ty)));
+    let app_list = helper(
+        "app",
+        vec![param("k", exact(fn1(list(t()), Ty::Nat))), param("x", exact(list(t())))],
+        exact(Ty::Nat),
+        call_value(var("k"), vec![var("x")]),
+    );
+    let count = helper("count", vec![param("v", exact(list(Ty::Nat)))], exact(Ty::Nat), nat(0));
+    let body = call("app", vec![fn_ref("count"), var("a")]);
+    let cast = helper("cast", vec![param("a", exact(list(Ty::Var("U".into()))))], exact(Ty::Nat), body).exported();
+    assert_eq!(refused(&tool(vec![app_list, count, cast])), [TYPE_MISMATCH]);
+
+    let u = || Ty::Var("U".into());
+    let body = call("app", vec![var("f"), nat(3)]);
+    let back = helper("back", vec![param("f", exact(fn1(u(), Ty::Nat)))], exact(Ty::Nat), body).exported();
+    assert_eq!(refused(&tool(vec![app(Ty::Nat), back])), [TYPE_MISMATCH]);
+}
+
+/// Read of d1ce60b7, finding 1: a body that passes its own variable's values and callables consistently still checks,
+/// also through a list.
+#[test]
+fn a_bodys_own_type_variable_still_checks_where_consistent() {
+    let u = || Ty::Var("U".into());
+    let body = call("app", vec![var("f"), var("a")]);
+    let pass = helper("pass", vec![param("f", exact(fn1(u(), Ty::Nat))), param("a", exact(u()))], exact(Ty::Nat), body)
+        .exported();
+    let p = tool(vec![app(Ty::Nat), pass]);
+    assert!(report(&p).is_admitted(), "{:#?}", report(&p).diagnostics);
+}

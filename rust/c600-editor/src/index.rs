@@ -4,8 +4,10 @@
 //! occurrences are marked as such.
 //!
 //! Resolution follows lowering's rules: a local binding of the same declaration whose scope holds the position, then
-//! the module's declarations and import aliases, then the reserved names. A binding never shadows another in one
-//! declaration, so equal names in different declarations or sibling scopes resolve apart.
+//! the module's declarations and import aliases, then the reserved names. A type name resolves to a generic in
+//! scope, a reserved type or a sum type the module declares, and `alias.Name` in a type resolves the alias among the
+//! import aliases only, as lowering does (T1 draft). A binding never shadows another in one declaration, so equal
+//! names in different declarations or sibling scopes resolve apart.
 //!
 //! Each binding is also listed under its owner, and the module's names are looked up by name, so that resolving a
 //! reference reads its own owner's bindings and not every binding of the file: on LX-4's L fixture (about 5,000
@@ -32,6 +34,8 @@ pub enum NameKind {
     Let,
     ClosureParameter,
     MatchBinder,
+    /// A sum type the module declares, which types name (T1 draft).
+    SumType,
 }
 
 impl From<BindingKind> for NameKind {
@@ -115,9 +119,10 @@ pub(crate) struct Index<'a> {
     module_owned: Vec<usize>,
     decl_owned: Vec<Vec<usize>>,
     hole_owned: Vec<Vec<usize>>,
-    /// The first module-level binding of each name, by kind: declarations and import aliases.
+    /// The first module-level binding of each name, by kind: declarations, import aliases and declared sum types.
     first_declaration: HashMap<String, usize>,
     first_import: HashMap<String, usize>,
+    first_type: HashMap<String, usize>,
 }
 
 #[derive(Clone, Copy)]
@@ -140,6 +145,7 @@ impl<'a> Index<'a> {
             hole_owned: vec![Vec::new(); file.recovered.len()],
             first_declaration: HashMap::new(),
             first_import: HashMap::new(),
+            first_type: HashMap::new(),
             decls,
             bindings: Vec::new(),
             refs: Vec::new(),
@@ -171,8 +177,19 @@ impl<'a> Index<'a> {
                     });
                     position += 1;
                 }
-                // A sum type's constructors are module names that a call resolves to (T1 draft).
+                // A sum type's name is what types name, and its constructors are module names that a call resolves
+                // to (T1 draft).
                 Item::Type(t) => {
+                    index.push(Binding {
+                        name: t.name.text.clone(),
+                        span: t.name.loc.0,
+                        kind: NameKind::SumType,
+                        owner: Owner::Module,
+                        scope: all,
+                        ty: None,
+                        decl: None,
+                        digest: None,
+                    });
                     for c in &t.ctors {
                         index.push(Binding {
                             name: c.name.text.clone(),
@@ -220,6 +237,7 @@ impl<'a> Index<'a> {
                 let first = match binding.kind {
                     NameKind::Declaration => Some(&mut self.first_declaration),
                     NameKind::Import => Some(&mut self.first_import),
+                    NameKind::SumType => Some(&mut self.first_type),
                     _ => None,
                 };
                 if let Some(first) = first {
@@ -348,7 +366,20 @@ impl<'a> Index<'a> {
 
     fn ty(&mut self, t: &TypeExpr, owner: Owner) {
         match t {
-            TypeExpr::Named { name, args, .. } => {
+            // `alias.Name`: lowering looks the alias up among the import aliases only, so no local binding shadows it,
+            // and the name is a type of the module the alias imports (T1 draft).
+            TypeExpr::Named { module: Some(alias), name, args, .. } => {
+                let import = self.first_import.get(&alias.text).copied();
+                let target = import.map_or(Target::Unresolved, Target::Binding);
+                self.refs.push(Ref { span: alias.loc.0, name: alias.text.clone(), target, owner });
+                let member =
+                    import.map_or(Target::Unresolved, |i| Target::Member { alias: i, name: name.text.clone() });
+                self.refs.push(Ref { span: name.loc.0, name: name.text.clone(), target: member, owner });
+                for a in args {
+                    self.ty(a, owner);
+                }
+            }
+            TypeExpr::Named { module: None, name, args, .. } => {
                 self.reference(&name.text, name.loc.0, owner, Namespace::Type);
                 for a in args {
                     self.ty(a, owner);
@@ -414,8 +445,11 @@ impl<'a> Index<'a> {
     /// What `name` at byte `at` of `owner` resolves to.
     fn resolve(&self, name: &str, at: usize, owner: Owner, namespace: Namespace) -> Target {
         if let Some(i) = self.local(name, at, owner) {
-            let generic = self.bindings[i].kind == NameKind::Generic;
-            if matches!(namespace, Namespace::Value | Namespace::Any) || generic {
+            let kind = self.bindings[i].kind;
+            // A declared sum type is found by the type lookup below, never as a value.
+            if kind != NameKind::SumType
+                && (matches!(namespace, Namespace::Value | Namespace::Any) || kind == NameKind::Generic)
+            {
                 return Target::Binding(i);
             }
         }
@@ -437,7 +471,11 @@ impl<'a> Index<'a> {
         let ty = || {
             let known = base_types().iter().chain(type_constructors()).chain(precisions()).any(|t| *t == name)
                 || type_indices().contains(&name);
-            known.then_some(Target::Type)
+            if known {
+                Some(Target::Type)
+            } else {
+                self.first_type.get(name).map(|&i| Target::Binding(i))
+            }
         };
         let effect = || {
             if effect_names().contains(&name) {

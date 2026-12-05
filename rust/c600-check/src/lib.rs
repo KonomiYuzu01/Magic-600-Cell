@@ -2471,6 +2471,17 @@ fn named_in<'t>(ty: &'t Ty, out: &mut Vec<(&'t str, &'t str)>) {
     }
 }
 
+/// Whether a type holds, at any depth, a type variable that is not a fixed variable of the body being checked
+/// ([`RIGID`]): a callee's free variable, one that no signature names, or the unknown type's.
+fn has_free_var(ty: &Ty) -> bool {
+    match ty {
+        Ty::Var(name) => !rigid(name),
+        Ty::Record(fields) => fields.iter().any(|(_, f)| has_free_var(&f.ty)),
+        Ty::Fn(f) => f.params.iter().any(|p| has_free_var(&p.ty)) || has_free_var(&f.result.ty),
+        other => other.parts().into_iter().any(|p| has_free_var(&p.ty)),
+    }
+}
+
 /// Whether a type holds a type variable at any depth.
 fn has_var(ty: &Ty) -> bool {
     match ty {
@@ -2700,15 +2711,18 @@ struct Conflict {
 }
 
 /// Each type variable of `slot` with the part of `ty` it meets there and its polarity (Read G-1 draft): a value, a
-/// field, a payload or a callable's result keeps the polarity, and a callable's parameter flips it. An unknown or
-/// abstract part binds nothing.
+/// field, a payload or a callable's result keeps the polarity, and a callable's parameter flips it. An unknown part,
+/// or one that holds a free type variable ([`has_free_var`]), binds nothing. A body's own type variable is one fixed
+/// type, so a part of it binds like any other type (read of d1ce60b7, finding 1): otherwise
+/// `cast<U>(a: U) -> Nat { return app(id_nat, a); }` hands a `U` to `id_nat`, and `back<U>(f: fn(U) -> Nat) -> Nat
+/// { return app(f, 3); }` hands a number to `f`.
 fn polar(slot: &Ty, ty: &Ty, positive: bool, out: &mut Vec<(String, Ty, bool)>) {
     if is_unknown(ty) {
         return;
     }
     match (slot, ty) {
         (Ty::Var(name), ty) => {
-            if name != UNKNOWN && !has_var(ty) {
+            if name != UNKNOWN && !has_free_var(ty) {
                 out.push((name.clone(), ty.clone(), positive));
             }
         }

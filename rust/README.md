@@ -4769,7 +4769,11 @@ freeze (PHS.49).
   output over the frame stops in process as in the child (`c600-runtime/tests/transfer_bounds.rs`); the debugger
   steps a bound run under its pinned menu (`ModuleRun::options`, `c600-tools/tests/ev1_host.rs`); the value store
   holds at most `HELD_VALUES` (64) values and evicts the least recently used (`c600-command/src/values.rs`).
-  The freeze packet's section 6 maps each finding to its tests and lists the deferred minors.
+  The second read (5 December): a body's own type variable binds a callee's variable like any type, so
+  `cast<U>(a: U) -> Nat { return app(id_nat, a); }` no longer types a `U` as `Nat` (`c600-check/tests/generics.rs`);
+  the editor resolves `alias.Name` in a type to the import alias and its member, and a declared sum type's name to
+  its declaration, so renaming an alias keeps the draft lowering (`c600-editor/tests/sum_type_names.rs`). The freeze
+  packet's section 6 maps each finding to its tests and lists the deferred minors.
 - Conformance halves: CT-LG2-10's equal labels with unequal poses (`c600-jumble-tool/tests/ct_lg2_10_goals.rs`) and
   CT-DET-12's scheduling in the runtime's own process (`c600-runtime/tests/ct_det_12_scheduling.rs`).
 - Not built: form 2 (LG2.21), proposed as not in 1.0 on the freeze card; LQ2's policy table (OV-5), which is LP6's.

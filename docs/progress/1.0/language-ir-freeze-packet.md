@@ -318,7 +318,7 @@ With the signature, the three waiting IDs take their reading's state. None of th
 timing claim; the evidence is source and synthetic.
 
 The tool's line on the candidate: `LP2: 248 IDs: 143 whole, of which 46 by union; 0 part; 0 named only; 0 missing; 9
-not applicable; 11 waiting; 85 indexed elsewhere` (on main at `94b2cdb4`: 129 whole, 34 by
+not applicable; 11 waiting; 85 indexed elsewhere` (on main at `5c3f1ed8`: 129 whole, 34 by
 union; 7 not applicable; 8 waiting; 104 indexed elsewhere). The other 85 `indexed elsewhere` IDs belong to other lines (LP3's host and renderer,
 the store work, the post-freeze on-screen line, LP6) and are not this freeze's.
 
@@ -359,6 +359,15 @@ integrator with a regression test that fails without the fix:
 | Shard 3 (major): a kernel request, sink or output over the 16 MiB frame ran in process and stopped in the child | Fixed: `transfer::check_request` and `check_sink` count the call's bytes as the codec writes them; `check_request_counts_the_call_as_the_codec_writes_it` in the same file |
 | Shard 5 (major): the value store never evicted, so repeated runs could grow host memory without bound within an epoch | Fixed: the store holds at most 64 values and evicts the least recently used (KN2.15; section 1.5); `the_store_evicts_the_least_recently_used_value_past_its_cap` in `c600-command/src/values.rs` |
 
+A second read followed on 5 December. A fresh Claude Sonnet subagent read the fixes above (commit `d1ce60b7`: G-1, G-2
+and the bridge's job fields), given the diff and the acceptance check only. An earlier Sonnet re-read of the line in the
+cloud session had found the editor's fault. Both are fixed with regression tests that fail without the fix:
+
+| Finding | Disposition |
+| --- | --- |
+| Read of `d1ce60b7`, finding 1 (blocker): a value typed by the calling body's own type variable bound nothing at a generic higher-order call, so `cast<U>(a: U) -> Nat { return app(id_nat, a); }` typed a `U` as `Nat`, and `back<U>(f: fn(U) -> Nat) -> Nat { return app(f, 3); }` passed `f` a number. G-1's fix had left this route open | Fixed in `c600-check`: a body's own type variable is one fixed type, and it binds a callee's variable like any other type (`polar`, `has_free_var`); tests `a_bodys_own_type_variable_binds_a_callees_variable` (also through a list, and with the caller's variable named like the callee's) and `a_bodys_own_type_variable_still_checks_where_consistent` in `c600-check/tests/generics.rs` |
+| Cloud re-read (major): the editor's index skipped the alias of `alias.Name` in a type, so renaming an import alias left those positions unchanged and the renamed draft failed to lower; a declared sum type's name resolved to nothing | Fixed in `c600-editor`: the alias resolves among the import aliases, as lowering does, and the name as the alias module's member; a declared sum type is a binding that type names resolve to, for hover, definition and rename; tests in `c600-editor/tests/sum_type_names.rs` |
+
 The minors are deferred, each for the reason given; none changes a frozen clause:
 
 | Minor | Reason it waits |
@@ -372,6 +381,10 @@ The minors are deferred, each for the reason given; none changes a frozen clause
 | Shard 3: a jumbling `Word` with letter 0 has no form | Letter 0 is refused at the start in both executors (IR-17), and the jumbling checker's entries take `MenuWord` (section 1.2) |
 | Shard 4: a child's `failed_fact` is not matched to the parent's answer; an `Id` index and a decoded type's or digest's well-formedness are not bounded at decode | The child is this build's own runtime on a private pipe, so these are defence in depth; bounding them at decode goes to K2's hardening |
 | Shard 5: a recomputation after eviction is uncharged chain work | KN7.8 charges nothing for a recomputation; the run's limits and the wall-clock safety stop bound it. A tariff by chain depth goes to the card |
+| Read of `d1ce60b7`, finding 2: a literal pattern on a scrutinee typed by a type variable skips the static mismatch check | The literal narrows no type, so no value changes type. A generic literal match on a tower verdict stops at run time (`LG2:type.verdict_required`, IR-09). A test of the generic case goes to LP6's checker pass |
+| Read of `d1ce60b7`, finding 3: `built_in.rs`'s write at a type variable now uses a variable that no signature names | Intended: such a variable stays free (the checker's `RIGID`), and the test says so; the write at a body's own variable is `generics.rs`'s case |
+| Read of `d1ce60b7`, finding 4: the bridge's editor and host jobs fix the session to Full and the menu to none | The job form carries neither field, so no caller's value is dropped; K2's wiring adds both with the job form |
+| Cloud re-read: `ReadSnapshot`, `Declassified` and `FileRead` ask the host with no expected type, where the kernel rows check theirs | The answer still meets G-2's canonical-form check, the alphabet and the key contracts; the host is this build's own. A typed expectation for these reads goes to K2's hardening |
 | Shard 5: the Full `yes` certificate's subject is the label digest; `KN5:consistency.state_hash_mismatch` reports host-internal faults; Full `project` leaves the level check to the interpreter; `of_job` takes the session identity from its caller; `check<label_checkpoint>`'s cost is unmeasured | Not unsound for the current goals and callers; host hardening for K2 |
 
 ## Appendix A. The kernel rows in the amendment's form

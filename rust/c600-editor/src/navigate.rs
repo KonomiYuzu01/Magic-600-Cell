@@ -304,6 +304,10 @@ pub fn hover(
                         }),
                     }
                 }
+                NameKind::SumType => {
+                    hover.resolved = Resolved::Local(NameKind::SumType);
+                    hover.declared = Some(format!("type {}", b.name));
+                }
                 kind => {
                     hover.resolved = Resolved::Local(kind);
                     match &b.ty {
