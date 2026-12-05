@@ -35,7 +35,6 @@
 //! and its menu's set and order digests; one that names no menu, a literal no run has read, is refused. `resolve` is
 //! kernel row 8 and its class row 9.
 
-use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -44,7 +43,7 @@ use c600_ir::{
     Capability, CostUnit, Effect, EffectBound, EndTest, EndTestOutcome, ExactRole, Field, FnTy, Goal, KernelOp, Level,
     Puzzle, QTy, RotationOp, Ty,
 };
-use c600_run::approx::{self, Approx};
+use c600_run::approx::Approx;
 use c600_run::interp::{self, Request, RowTariff, Sink};
 use c600_run::menu::{ItemMatrix, MenuAlphabet, MenuIdentity, MENU_INDEX_LIMIT};
 use c600_run::menu_key::{MenuWordKey, Token, WORD_KEY};
@@ -54,10 +53,9 @@ use c600_run::meter::{
 use c600_run::rotation::{FailedFact, RotationRequest};
 use c600_run::tower::{Digest, Handle, HandleTy, Holds, IdKind, Sum, SumTy};
 use c600_run::trace::{MenuHeader, Relation, TraceHeader, TraceKey, JUMBLE_LOCALITY};
-use c600_run::value::{entry, value_order, Closure, Compressed, List, Part, Quad, Ratio, Record, Text, Value};
+use c600_run::value::{entry, Closure, Compressed, List, Part, Quad, Ratio, Record, Text, Value};
 use num_bigint::{BigInt, Sign};
-use num_integer::Integer;
-use num_traits::{One, Signed, Zero};
+use num_traits::{Signed, Zero};
 
 use crate::wire::{Dec, Enc, Malformed, MAX_FRAME};
 
@@ -271,17 +269,10 @@ fn decode_sum_ty(d: &mut Dec) -> Result<SumTy, Malformed> {
     })
 }
 
-/// Whether a sum value's constructor and payload count fit its type (T1 draft): a built-in type's constructor with its
-/// payload count, and a declared type's nonempty names.
+/// Whether a sum value's constructor and payload count fit its type (T1 draft); the interpreter holds a host's answer
+/// to the same form (`c600_run::transfer::sum_form`; read G-2 draft).
 fn sum_form(t: &SumTy, ctor: &str, payloads: usize) -> Result<(), &'static str> {
-    let fits = match t.builtin() {
-        Some(ctors) => ctors.iter().any(|(name, n)| *name == ctor && *n == payloads),
-        None => {
-            let SumTy::Named { module, name } = t else { unreachable!("a declared type") };
-            !ctor.is_empty() && !module.is_empty() && !name.is_empty()
-        }
-    };
-    fits.then_some(()).ok_or("a constructor that its sum type does not have")
+    c600_run::transfer::sum_form(t, ctor, payloads)
 }
 
 /// A kernel row's operation (T1 draft): 0 `snapshot` and its puzzle, 1 `project` and its level, 2 `digest`, 3
@@ -658,23 +649,18 @@ fn decode_bigint(d: &mut Dec) -> Result<BigInt, Malformed> {
     }
 }
 
+// The canonical forms are the interpreter's, which holds a host's answer to them in process
+// (`c600_run::transfer::check_answer`; read G-2 draft).
 fn canonical_ratio(r: &Ratio) -> bool {
-    r.den.is_positive() && r.num.gcd(&r.den).is_one()
+    c600_run::transfer::canonical_ratio(r)
 }
 
 fn canonical_quad(q: &Quad) -> bool {
-    q.d.is_positive() && q.a.gcd(&q.b).gcd(&q.d).is_one()
+    c600_run::transfer::canonical_quad(q)
 }
 
 fn canonical_approx(x: &Approx) -> bool {
-    if !approx::PRECISIONS.contains(&x.precision) {
-        return false;
-    }
-    if x.mantissa == 0 {
-        return !x.negative && x.exponent == 0;
-    }
-    let p = x.precision;
-    x.mantissa >= 1u128 << (p - 1) && (p >= 128 || x.mantissa < 1u128 << p)
+    c600_run::transfer::canonical_approx(x)
 }
 
 /// Letters of magnitude 1 to 1200, as the interpreter holds a host's answer to them (`c600_run::transfer`).
@@ -684,18 +670,13 @@ fn canonical_word(letters: &[i32]) -> bool {
 
 /// LG2.18: no letter is followed by its inverse. It never overflows, so a letter out of range reaches its own refusal.
 fn freely_reduced(letters: &[i32]) -> bool {
-    letters.windows(2).all(|w| w[0].checked_neg() != Some(w[1]))
+    c600_run::transfer::freely_reduced(letters)
 }
 
 /// Strictly increasing in the canonical key order without its secondary key (DET.9; `c600_run::value::value_order`),
 /// so no two are one key: an `Int` and a `Rat` of one number are one.
-fn increasing<'a>(mut keys: impl Iterator<Item = &'a Value>) -> bool {
-    let Some(mut last) = keys.next() else { return true };
-    keys.all(|k| {
-        let less = value_order(last, k) == Ordering::Less;
-        last = k;
-        less
-    })
+fn increasing<'a>(keys: impl Iterator<Item = &'a Value>) -> bool {
+    c600_run::transfer::increasing(keys)
 }
 
 /// A map entry's key and value: the record `{ key, value }` with exactly these fields in this order

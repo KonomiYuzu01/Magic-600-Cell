@@ -6,7 +6,7 @@ mod support;
 
 use c600_check::{
     admit, separation, Admission, Grant, Policy, Profile, Separation, AMBIENT_READ, EFFECT_UNDECLARED, NEVER_GRANTED,
-    NOT_GRANTED,
+    NOT_GRANTED, TYPE_MISMATCH,
 };
 use c600_ir::build::*;
 use c600_ir::{Callee, Capability, Effect, Expr, FnKind, Function, Prim, Program, ReceiptField, Ty};
@@ -201,13 +201,13 @@ fn partial_payload_keeps_its_callable_effects() {
             .codes()
             .contains(&EFFECT_UNDECLARED));
     }
+    // A generic body cannot forge its `Partial<T>` from a callable of its own: the payload is no `T` (critical-path
+    // read of the IR line, shard 1), so the forgery is refused before its effects matter.
     let forged = construct(p.ty.clone(), "total", vec![fn_ref("count")]);
     let pack = helper("pack", vec![param("v", generic)], p, forged);
     let pure = closure(vec![], exact(Ty::Nat), nat(0));
     let program = tool(vec![reader(), run(partial(&[], &[])), pack, solving(call("pack", vec![pure]))]);
-    assert!(admit_in(&program, Profile::Solving, &Grant::none(), &Policy::interim())
-        .codes()
-        .contains(&EFFECT_UNDECLARED));
+    assert!(admit_in(&program, Profile::Solving, &Grant::none(), &Policy::interim()).codes().contains(&TYPE_MISMATCH));
     let program = tool(vec![reader(), run(partial(&[], &["e"])), solving(packed())]);
     let admission = admit_in(&program, Profile::Solving, &Grant::none(), &Policy::interim());
     assert!(admission.separation.reads_state && admission.separation.prepares_previews);

@@ -262,6 +262,15 @@ fn bound_entry_uses_the_same_menu_for_admission_and_rotation_literals() {
     assert_eq!(here, output(PROCESS, &mut process));
     let text = std::str::from_utf8(&here).unwrap();
     assert!(text.contains(&menu.menu_id) && text.contains(&menu.menu_order), "{text}");
+
+    // The debugger runs the entry under the same alphabet (critical-path read of the IR line, shards 2 and 5): before,
+    // it admitted the run under the menu and ran it with none, so the literal stopped the run.
+    use c600_debug::session::{Reason, State};
+    let alphabet = MenuAlphabet::new(menu.clone(), 4, vec![0, 2, 1]).unwrap();
+    let (end, _, shown) = debug_in(binding, false, Some(alphabet));
+    let State::Terminal(t) = &end.state else { panic!("{end:?}") };
+    assert_eq!(t.reason, Reason::Completed, "{end:?}");
+    assert_eq!(shown.as_deref().map(str::as_bytes), Some(here.trim_ascii_end()));
 }
 
 // ----- the engine side and the session
@@ -491,6 +500,15 @@ fn debug(
     binding: c600_module::Binding,
     process: bool,
 ) -> (c600_debug::session::StepResult, c600_debug::session::Target, Option<String>) {
+    debug_in(binding, process, None)
+}
+
+/// [`debug`] with `menu` pinned for the run.
+fn debug_in(
+    binding: c600_module::Binding,
+    process: bool,
+    menu: Option<MenuAlphabet>,
+) -> (c600_debug::session::StepResult, c600_debug::session::Target, Option<String>) {
     use c600_debug::session::{Debugger, Executor, State};
     let input = c600_debug::Pinned {
         identity: c600_debug::Identity {
@@ -509,7 +527,7 @@ fn debug(
     let session = binding.approval().identity.clone();
     let run = ModuleRun {
         session,
-        menu: None,
+        menu,
         run: "debug-1".into(),
         base: "e0".into(),
         args: vec![],

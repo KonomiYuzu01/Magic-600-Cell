@@ -577,6 +577,59 @@ fn built_in_derives_only_the_solver_named_word() {
     assert_eq!(admission(invoke(var("w")), &exception), [NOT_GRANTED]);
 }
 
+/// Critical-path read of PR 465, shard 1: the named-word check follows each callee at most once per parameter it
+/// learns is not named, not once per set of named parameters, so a call graph whose callers name different subsets of
+/// many parameters is checked in time linear in its calls (it was exponential). A word unnamed on one path is still
+/// found.
+#[test]
+fn the_named_word_check_stays_linear_across_many_subsets() {
+    const WIDTH: usize = 18;
+    const DEPTH: usize = 18;
+    let name = |k: usize| format!("f{k}");
+    let mut params = vec![p("s", state(Full)), p("w", Ty::Word)];
+    params.extend((0..WIDTH).map(|j| p(&format!("v{j}"), Ty::Word)));
+    let deepest = |word| {
+        let row = kernel(KernelOp::Derive, vec![var("s"), word], exact(Ty::Derivation(Full)));
+        helper(&name(DEPTH), params.clone(), exact(Ty::Nat), let_("d", row, nat(1)))
+    };
+    // Each level calls the next once per `v` parameter, with that one parameter's inverse: the callers name every
+    // subset of the `v` parameters, and `w` is passed through on every path.
+    let level = |k: usize| {
+        let mut body = nat(1);
+        for j in 0..WIDTH {
+            let mut args = vec![var("s"), var("w")];
+            args.extend((0..WIDTH).map(|i| {
+                let v = var(&format!("v{i}"));
+                if i == j {
+                    prim(Prim::Inverse, vec![v])
+                } else {
+                    v
+                }
+            }));
+            body = let_(&format!("x{j}"), call(&name(k + 1), args), body);
+        }
+        helper(&name(k), params.clone(), exact(Ty::Nat), body)
+    };
+    let admission = |word| {
+        let mut args = vec![var("s"), var("w")];
+        args.extend((0..WIDTH).map(|_| var("w")));
+        let body = let_("s", kernel(KernelOp::Snapshot(Full), vec![], exact(state(Full))), call(&name(0), args));
+        let entry = helper("go", vec![p("w", Ty::Word)], exact(Ty::Nat), body).exported();
+        let mut functions: Vec<Function> = (0..DEPTH).map(level).collect();
+        functions.push(deepest(word));
+        functions.push(entry);
+        let rows = BTreeSet::from([Row::Read("derive".into()), Row::Read("snapshot".into())]);
+        let started = std::time::Instant::now();
+        let codes = admit_built_in(&tool(functions), "tool", "go", &rows, &Grant::none(), &Policy::interim())
+            .unwrap()
+            .codes();
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+        codes
+    };
+    assert!(admission(var("w")).is_empty());
+    assert_eq!(admission(var("v0")), [NOT_GRANTED]);
+}
+
 /// CT-LG2-06 (part: the IR half of the puzzle and unit indices; the source half is `c600-syntax`'s
 /// `conformance_lg2.rs`, with the budget and seconds clauses, the run-time half `c600-run/tests/tower.rs`; no kernel
 /// row returns a cost (`c600_ir::KernelOp`), so no host row has a half). Costs add, order and compare only with

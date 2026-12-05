@@ -204,9 +204,11 @@ fn a_workspace_write_at_a_type_variable_may_carry_a_word() {
     // The control: the word the solver named, passed through the generic helper, is refused conservatively.
     let named = tool(vec![put(), go(var("w"))]);
     assert_eq!(found(&built_in(&named, &kept, &Policy::interim())), [(NOT_GRANTED, "entry")]);
-    // At the entry itself a write at a type variable takes the word the solver named and nothing else.
+    // At the entry itself a write at a type variable takes the word the solver named and nothing else. The write's
+    // variable is not the entry's own `T`, which would take only a `T` (critical-path read of the IR line, shard 1).
     let params = || vec![param("w", exact(Ty::Word)), param("x", t())];
-    let keep = |value: Expr| command("go", params(), exact(Ty::Unit), write_workspace("kept", t(), value)).exported();
+    let any = || exact(Ty::Var("U".into()));
+    let keep = |value: Expr| command("go", params(), exact(Ty::Unit), write_workspace("kept", any(), value)).exported();
     assert_eq!(found(&built_in(&tool(vec![keep(var("x"))]), &kept, &Policy::interim())), [(NOT_GRANTED, "root")]);
     assert!(built_in(&tool(vec![keep(var("w"))]), &kept, &Policy::interim()).is_admitted());
 }

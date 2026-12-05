@@ -921,12 +921,21 @@ fn unnamed_derivation<'p>(program: &'p Program, module: &'p str, f: &'p Function
         }
         false
     }
+    // A context with fewer named words finds every unnamed derive that one with more finds, and a callee's named words
+    // follow its caller's argument by argument, so the walk with the intersection of a function's contexts finds what
+    // the walks with each of them find. Each function is walked again only when its intersection shrinks: at most
+    // once per parameter, not once per subset of them (critical-path read of the IR line, shard 1).
     let mut pending = vec![(module, f, words.clone())];
-    let mut checked = BTreeSet::new();
+    let mut checked: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
     while let Some((module, f, words)) = pending.pop() {
-        if checked.insert((module, f.name.as_str(), words.clone()))
-            && walk(program, module, &f.body, &words, &mut Vec::new(), &mut pending)
-        {
+        let key = (module, f.name.as_str());
+        let words = match checked.get(&key) {
+            Some(seen) if seen.is_subset(&words) => continue,
+            Some(seen) => seen.intersection(&words).copied().collect(),
+            None => words,
+        };
+        checked.insert(key, words.clone());
+        if walk(program, module, &f.body, &words, &mut Vec::new(), &mut pending) {
             return true;
         }
     }
@@ -1468,7 +1477,8 @@ pub fn type_name(ty: &Ty) -> String {
         Ty::Record(_) => "Record".into(),
         Ty::Fn(_) => "Fn".into(),
         Ty::Receipt => "Receipt".into(),
-        Ty::Var(name) => name.clone(),
+        // A callee's free variable shows as the program wrote it.
+        Ty::Var(name) => name.trim_end_matches(FREE).into(),
         Ty::List(_) => "List".into(),
         Ty::WordEqualityKey(_) => "WordEqualityKey".into(),
         Ty::TraceEqualityKey => "TraceEqualityKey".into(),
@@ -1563,6 +1573,91 @@ fn replace_var(ty: &Ty, name: &str, with: &Ty) -> Ty {
         }
         other => other.clone(),
     }
+}
+
+/// The suffix of a callee's type variable, which the call binds ([`freed`]); a program's names never end with it.
+const FREE: char = '\'';
+
+thread_local! {
+    /// The type variables of the signatures whose bodies are being checked: the function's ([`Checker::function`])
+    /// and each enclosing closure's. There such a variable is one fixed type that the body does not know, so a slot of
+    /// it takes only a value of it: a generic body never returns, passes or stores a value of a concrete type as its
+    /// `T` (critical-path read of the IR line, shard 1; LG2.1 draft). A callee's type variables are renamed free
+    /// ([`freed`]) and bound by the call; a variable no signature names, such as a read's at a type variable, stays
+    /// free.
+    static RIGID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Whether `name` is a fixed type variable of the body being checked.
+fn rigid(name: &str) -> bool {
+    RIGID.with(|r| r.borrow().iter().any(|n| n == name))
+}
+
+/// The type variables in `tys`, the unknown type's and callees' free ones aside.
+fn type_vars<'t>(tys: impl IntoIterator<Item = &'t Ty>) -> Vec<String> {
+    fn walk(t: &Ty, out: &mut Vec<String>) {
+        match t {
+            Ty::Var(n) if n != UNKNOWN && !n.ends_with(FREE) => out.push(n.clone()),
+            Ty::Record(fields) => fields.iter().for_each(|(_, f)| walk(&f.ty, out)),
+            Ty::Fn(f) => f.params.iter().chain([&f.result]).for_each(|q| walk(&q.ty, out)),
+            c @ (Ty::List(_) | Ty::Set(_) | Ty::Map(..) | Ty::Partial(_)) => {
+                c.parts().into_iter().for_each(|q| walk(&q.ty, out))
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    tys.into_iter().for_each(|t| walk(t, &mut out));
+    out
+}
+
+/// A type variable that a slot binds: a callee's, or the unknown type.
+fn free_var(ty: &Ty) -> bool {
+    matches!(ty, Ty::Var(name) if !rigid(name))
+}
+
+/// Keeps a signature's type variables in [`RIGID`] while its body is checked and removes them when dropped, also on
+/// an early return.
+struct Rigid(usize);
+
+impl Rigid {
+    fn push(names: Vec<String>) -> Rigid {
+        RIGID.with(|r| {
+            let mut r = r.borrow_mut();
+            let len = r.len();
+            r.extend(names);
+            Rigid(len)
+        })
+    }
+}
+
+impl Drop for Rigid {
+    fn drop(&mut self) {
+        RIGID.with(|r| r.borrow_mut().truncate(self.0));
+    }
+}
+
+/// A callee's declared type with its type variables renamed free, so that a caller's own variable of the same name
+/// never captures them; a call binds them (LG2.1 draft).
+fn freed(q: &QTy) -> QTy {
+    fn ty(t: &Ty) -> Ty {
+        let q = |q: &QTy| QTy { ty: ty(&q.ty), display: q.display };
+        match t {
+            Ty::Var(n) if n != UNKNOWN && !n.ends_with(FREE) => Ty::Var(format!("{n}{FREE}")),
+            Ty::Record(fields) => Ty::Record(fields.iter().map(|(n, f)| (n.clone(), q(f))).collect()),
+            Ty::Fn(f) => Ty::Fn(Box::new(FnTy {
+                params: f.params.iter().map(q).collect(),
+                result: q(&f.result),
+                effects: f.effects.clone(),
+                control: f.control,
+            })),
+            c @ (Ty::List(_) | Ty::Set(_) | Ty::Map(..) | Ty::Partial(_)) => {
+                c.with_parts(c.parts().into_iter().map(q).collect())
+            }
+            other => other.clone(),
+        }
+    }
+    QTy { ty: ty(&q.ty), display: q.display }
 }
 
 /// The type with every menu word read as a Full word, at any depth: the type it would have if the two alphabets
@@ -2044,6 +2139,8 @@ fn fits(slot: &Ty, value: &Ty) -> bool {
         return true;
     }
     match (slot, value) {
+        // A body's own type variable takes only itself (see `RIGID`).
+        (Ty::Var(name), value) if rigid(name) => matches!(value, Ty::Var(n) if n == name),
         // A type variable takes no generator, which stays a bare value (LP2 draft; DET.61); the unknown type takes one.
         (Ty::Var(name), value) => name == UNKNOWN || !holds_generator(value),
         (Ty::Approx(p), Ty::Approx(q)) => p == q,
@@ -2054,10 +2151,11 @@ fn fits(slot: &Ty, value: &Ty) -> bool {
         (Ty::Record(a), Ty::Record(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|((na, qa), (nb, qb))| na == nb && fits(&qa.ty, &qb.ty))
         }
-        // A callable's parameter takes what the slot passes. The checker does not unify type variables (M1).
+        // A callable's parameter takes what the slot passes. A free variable of the slot is bound by the call, which
+        // checks the binding (`binding_conflict`); a body's own variable is one type, which the parameter must take.
         (Ty::Fn(a), Ty::Fn(b)) => {
             a.params.len() == b.params.len()
-                && a.params.iter().zip(&b.params).all(|(pa, pb)| matches!(pa.ty, Ty::Var(_)) || fits(&pb.ty, &pa.ty))
+                && a.params.iter().zip(&b.params).all(|(pa, pb)| free_var(&pa.ty) || fits(&pb.ty, &pa.ty))
                 && fits(&a.result.ty, &b.result.ty)
         }
         (a, b) if a.same_shape(b) => a.parts().into_iter().zip(b.parts()).all(|(x, y)| fits(&x.ty, &y.ty)),
@@ -2601,6 +2699,94 @@ struct Conflict {
     supplied: Ty,
 }
 
+/// Each type variable of `slot` with the part of `ty` it meets there and its polarity (Read G-1 draft): a value, a
+/// field, a payload or a callable's result keeps the polarity, and a callable's parameter flips it. An unknown or
+/// abstract part binds nothing.
+fn polar(slot: &Ty, ty: &Ty, positive: bool, out: &mut Vec<(String, Ty, bool)>) {
+    if is_unknown(ty) {
+        return;
+    }
+    match (slot, ty) {
+        (Ty::Var(name), ty) => {
+            if name != UNKNOWN && !has_var(ty) {
+                out.push((name.clone(), ty.clone(), positive));
+            }
+        }
+        (Ty::Fn(s), Ty::Fn(t)) if s.params.len() == t.params.len() => {
+            for (sp, tp) in s.params.iter().zip(&t.params) {
+                polar(&sp.ty, &tp.ty, !positive, out);
+            }
+            polar(&s.result.ty, &t.result.ty, positive, out);
+        }
+        (Ty::Record(a), Ty::Record(b)) if a.len() == b.len() => {
+            for ((_, x), (_, y)) in a.iter().zip(b) {
+                polar(&x.ty, &y.ty, positive, out);
+            }
+        }
+        (a, b) if a.same_shape(b) => {
+            for (x, y) in a.parts().into_iter().zip(b.parts()) {
+                polar(&x.ty, &y.ty, positive, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a value of type `value` enters `slot` only through the coercion `fits` admits for an approximate value in
+/// an exact number or truth slot, at any depth (Read G-1 draft). A direct argument meets the qualifier check for that
+/// coercion; a callable's parameter reached through a type variable does not, so it takes no such value.
+fn coerces(slot: &Ty, value: &Ty) -> bool {
+    match (slot, value) {
+        (Ty::Var(_) | Ty::Approx(_), _) => false,
+        (slot, Ty::Approx(_)) => is_exact_number(slot),
+        (Ty::Bool, Ty::ApproxBool) => true,
+        (Ty::Record(a), Ty::Record(b)) => a.iter().zip(b).any(|((_, x), (_, y))| coerces(&x.ty, &y.ty)),
+        (Ty::Fn(a), Ty::Fn(b)) => {
+            a.params.iter().zip(&b.params).any(|(x, y)| coerces(&y.ty, &x.ty)) || coerces(&a.result.ty, &b.result.ty)
+        }
+        (a, b) if a.same_shape(b) => a.parts().into_iter().zip(b.parts()).any(|(x, y)| coerces(&x.ty, &y.ty)),
+        _ => false,
+    }
+}
+
+/// The first argument that binds one of the callee's type variables inconsistently (Read G-1 draft). Every position
+/// of a variable in the parameters binds it ([`polar`]): the types it meets at positive positions need a common type,
+/// and each type at a negative position, a callable's parameter that the callee may pass a value of the variable,
+/// takes that common type without a coercion ([`coerces`]). Without this, a generic higher-order call could hand an
+/// approximate number to a parameter typed `Holds`. [`result_binding`] keeps reporting the result's own variable.
+fn binding_conflict(params: &[QTy], vals: &[Val]) -> Option<Conflict> {
+    let mut seen: Vec<(usize, String, Ty, bool)> = Vec::new();
+    for (arg, (p, v)) in params.iter().zip(vals).enumerate() {
+        let mut out = Vec::new();
+        polar(&p.ty, &v.ty, true, &mut out);
+        seen.extend(out.into_iter().map(|(name, ty, positive)| (arg, name, ty, positive)));
+    }
+    let conflict = |arg: usize, var: &str, with: &Ty| Conflict {
+        arg,
+        var: var.to_string(),
+        expected: replace_var(&params[arg].ty, var, with),
+        supplied: vals[arg].ty.clone(),
+    };
+    let mut common: Vec<(String, Ty)> = Vec::new();
+    for (arg, name, ty, _) in seen.iter().filter(|s| s.3) {
+        match common.iter().position(|(n, _)| n == name) {
+            None => common.push((name.clone(), ty.clone())),
+            Some(i) => match widen(&common[i].1, ty) {
+                Some(w) => common[i].1 = w,
+                None => return Some(conflict(*arg, name, &common[i].1)),
+            },
+        }
+    }
+    for (arg, name, ty, _) in seen.iter().filter(|s| !s.3) {
+        if let Some((_, w)) = common.iter().find(|(n, _)| n == name) {
+            if !fits(ty, w) || coerces(ty, w) {
+                return Some(conflict(*arg, name, w));
+            }
+        }
+    }
+    None
+}
+
 /// The value bound to a result's type variable, including one in a payload (IR-02 draft).
 fn result_binding(name: &str, params: &[QTy], vals: &[Val]) -> Result<Option<Val>, Conflict> {
     let mut returned: Option<Val> = None;
@@ -2654,9 +2840,16 @@ fn instantiated(q: &QTy, params: &[QTy], vals: &[Val]) -> Result<Val, Conflict> 
         Ty::Fn(f) => {
             let mut callable = substitute(&Summary::of_fn(f), params, vals);
             callable.control = f.control;
+            // A returned callable's signature takes the call's bindings too, with a display mark where a display
+            // value is bound, so its parameters cannot carry the callee's abstract type past the call (Read G-1
+            // draft).
+            let sub = |p: &QTy| -> Result<QTy, Conflict> {
+                let v = instantiated(p, params, vals)?;
+                Ok(QTy { ty: v.ty, display: p.display || v.qual != Qual::Exact })
+            };
             let ty = Ty::Fn(Box::new(FnTy {
-                params: f.params.clone(),
-                result: f.result.clone(),
+                params: f.params.iter().map(&sub).collect::<Result<Vec<_>, _>>()?,
+                result: sub(&f.result)?,
                 effects: callable.bound(),
                 control: f.control,
             }));
@@ -3524,6 +3717,14 @@ impl<'p> Checker<'p> {
                 needs
             }
         };
+        if let Some(Conflict { arg, var, expected, supplied }) = binding_conflict(params, vals) {
+            let note = format!(
+                "argument {arg} of {what} binds the type variable {var} to a type that has no common type with another \
+                 binding, or that a callable's parameter does not take (Read G-1 draft)"
+            );
+            self.at(arg, |c| c.mismatch_of(&expected, &supplied, |a, b| widen(a, b).is_some(), &note));
+            return Ok((Val::unknown(), needs));
+        }
         let v = match result_val(result, params, vals, callee, control) {
             Ok(v) => v,
             Err(Conflict { arg, var, expected, supplied }) => {
@@ -3610,10 +3811,13 @@ impl<'p> Checker<'p> {
         // A function with an approximate or display input has a pure display body (LG2.19).
         self.display = u32::from(display_input.is_some());
         self.steer = 0;
+        // The signature's type variables are fixed in the body until its result is checked.
+        let rigid = Rigid::push(type_vars(f.params.iter().map(|p| &p.ty.ty).chain([&f.result.ty])));
         let walked = self.expr(&f.body, &mut env);
         self.display = 0;
         let (v, s) = walked?;
         let fit = self.result(&f.result, &v, display_input, "the result", &returned(&f.body));
+        drop(rigid);
         // An exact result slot refuses a steered value above; callers see no second finding. A display-qualified
         // result shows callers its qualifier, so a later exact use erases it (LG2.22). The bit carries the control
         // only through a result whose declared type cannot show it, such as `Approx<p>`: its exact use is then a
@@ -3691,8 +3895,8 @@ impl<'p> Checker<'p> {
                 summary.view = f.kind == FnKind::View;
                 summary.control = self.controls[mi][fi];
                 let ty = Ty::Fn(Box::new(FnTy {
-                    params: f.params.iter().map(|p| p.ty.clone()).collect(),
-                    result: f.result.clone(),
+                    params: f.params.iter().map(|p| freed(&p.ty)).collect(),
+                    result: freed(&f.result),
                     effects: summary.bound(),
                     control: summary.control,
                 }));
@@ -3751,7 +3955,8 @@ impl<'p> Checker<'p> {
                     if let Ty::EndTest(test) = sv.ty {
                         // An end test's verdict is matched on the tags of its outcomes (LG2.9; LP2 draft).
                         self.verdict_pattern(test, lit, &pattern, &what);
-                    } else if !fits(&pattern, &sv.ty) && !fits(&sv.ty, &pattern) {
+                    // A literal pattern on a value of a type variable is checked at run time (IR-09).
+                    } else if !matches!(sv.ty, Ty::Var(_)) && !fits(&pattern, &sv.ty) && !fits(&sv.ty, &pattern) {
                         self.mismatch_of(&sv.ty, &pattern, |a, b| fits(a, b) || fits(b, a), &what);
                     } else if let Lit::Approx { .. } = lit {
                         // An approximate literal is never read as exact (LG1.7), so it is no operand of that equality.
@@ -3806,14 +4011,15 @@ impl<'p> Checker<'p> {
                         self.contract_target(mi, fi);
                         let program = self.program;
                         let f = &program.modules[mi].functions[fi];
-                        let params: Vec<QTy> = f.params.iter().map(|p| p.ty.clone()).collect();
+                        let params: Vec<QTy> = f.params.iter().map(|p| freed(&p.ty)).collect();
                         let mut summary = self.table[mi][fi].clone();
                         summary.reaches.insert((program.modules[mi].name.clone(), f.name.clone()));
                         summary.view = f.kind == FnKind::View;
                         let control = self.controls[mi][fi];
                         let what = format!("`{name}`");
+                        let result = freed(&f.result);
                         let (v, needs) =
-                            self.call(&params, &f.result, Some(&summary), &mut vals, Qual::Exact, control, &what)?;
+                            self.call(&params, &result, Some(&summary), &mut vals, Qual::Exact, control, &what)?;
                         s.add(&needs);
                         Ok((v, s))
                     }
@@ -3907,6 +4113,8 @@ impl<'p> Checker<'p> {
                 // An approximate or display input or capture makes the body a pure display body (LG2.19). The body
                 // runs when the closure is called, and the call is checked where it happens.
                 let steer = std::mem::replace(&mut self.steer, 0);
+                // The closure's signature's type variables are fixed in its body, as a function's are.
+                let rigid = Rigid::push(type_vars(params.iter().map(|p| &p.ty.ty).chain([&result.ty])));
                 let walked = if display_input.is_some() {
                     self.at(0, |c| c.in_display(|c| c.expr(body, &mut inner)))
                 } else {
@@ -3917,6 +4125,7 @@ impl<'p> Checker<'p> {
                 let mut at = vec![0];
                 at.extend(returned(body));
                 let fit = self.result(&result, &bv, display_input.as_ref(), "the closure's result", &at);
+                drop(rigid);
                 // The closure's control bit, as a named function's (LG2.20, LG2.22).
                 bs.control = fit
                     && !result.display

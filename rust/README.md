@@ -608,10 +608,8 @@ The syntax details below are drafts, settled under the plan's section 8. They fr
   A host's answer, a read's or a receipt, that holds a word, a word key, a Full trace key or a compressed word's leaf
   with a letter outside 1 to 1200, 0 included, stops the run after its row with `PS1:input.noncanonical_value`, as
   the runtime's parent stops the child's (`c600_run::transfer::check_answer`, which the codec shares; P2-10 (a)). As
-  an argument a letter of 0 still runs: the kernel refuses it as a generator when it acts, and `c600-jumble-tool`
-  reads a `Word` as flattened grip and item indices, which start at 0, until it takes menu words (an LP2 draft,
-  below). The parent refuses such an argument at the start stage, so there the two executors still differ (P2-10
-  (a), open; `c600-runtime/tests/transfer_bounds.rs`).
+  an argument a letter of 0 is refused at the start in both executors (Astra IR-17); `c600-jumble-tool`'s entries
+  take pinned menu words instead (P2-10 (a), Option A; `c600-runtime/tests/transfer_bounds.rs`).
 - Drafts, which freeze with the IR (PHS.49): operation names, the stop locator, the frame layout (parameters,
   captures, `let` and loop slots and operand temporaries; a body's own result has no slot), a value's canonical byte
   length as retained metadata (so an output unit is one fused row), the receipt request record, the JSON form of a
@@ -2398,8 +2396,9 @@ run or not applicable is no pass (PHS.63).
   bounds are the interpreter's too (`c600_run::transfer`; external review finding P2-10 (a)), so both executors
   refuse alike: a host row's type nested deeper than 64 levels at the load stage with `LG4:input.ir_rejected`, and a
   host's answer above the compressed-word bound, or with a word letter outside 1 to 1200, after its row with
-  `PS1:input.noncanonical_value` (crate drafts 7, 14 and 15; `tests/transfer_bounds.rs`). An argument with a letter
-  of 0 still runs in process only.
+  `PS1:input.noncanonical_value` (crate drafts 7, 14 and 15; `tests/transfer_bounds.rs`). So does any other answer
+  the codec cannot write: the in-process check uses the codec's own canonical-form predicates and counts its bytes
+  (critical-path read G-2). An argument with a letter of 0 is refused at the start in both (Astra IR-17).
 - LP2's draft F2 and F5: an element crosses as value tag 24, its field's byte (0 for F2, 1 for F5) and its residue's
   byte, and the field types as type tag 26 and the field's byte. An unknown field byte or a residue at or above the
   prime is refused on both sides. As an argument an element reaches the child, which refuses it as the run in process
@@ -4751,14 +4750,26 @@ freeze (PHS.49).
   host-row type, and a host answer outside them stops the run at its row as the runtime's own process does
   (`c600-runtime/tests/transfer_bounds.rs`). Both executors also check each start argument against its entry's
   declared type and the value domain (no negative cost, letters 1 to 1,200), and an answer's whole encoded size
-  against the frame; the jumbling checker's entries take pinned `MenuWord` arguments instead of 0-based words.
+  against the frame; the jumbling checker's entries take pinned `MenuWord` arguments instead of 0-based words. The
+  in-process answer check refuses every form the codec cannot write, with the codec's own canonical-form predicates,
+  so a menu key under a Full header or a menu word key out of form stops both executors with
+  `PS1:input.noncanonical_value` (critical-path read G-2).
 - The review round's fixes (gpt-6.2-astra review `20261201T014140Z-4b4e2e58`, 20 findings, all fixed): derivations
   keyed by their base's own store key, imports by their model and menu, the value store by the engine's epoch; Full
   reachability `witnessed` only from a verified genesis; certificates with the certified state's subject; refused
   derivations with their certificates; host-only `yes`, `no` and `witnessed`; goal-indexed types checked where
   written; callables' effects kept through `Partial` and sums; literal matches on verdicts covered; built-in tools
   deriving only solver-named words; one menu pin per bound module run; ERR.8's typed fact on a language run's stop.
-  The freeze packet's section 6 maps each finding to its tests.
+- The critical-path read's fixes: a generic call binds each type variable once and consistently, a callable's
+  parameter included and contravariantly, and a returned callable takes the call's bindings, so no generic route
+  launders a value's type (G-1, `c600-check/tests/generics.rs`); the answer check and the codec share one set of
+  canonical forms (G-2, above). From the five-shard Sonnet read: a signature's type variables are fixed in its body,
+  so a generic body never supplies a concrete value as its `T`; the built-in named-word check is linear in the calls
+  (`c600-check/tests/tower.rs`); start arguments meet the codec's canonical forms, and a kernel request, sink or
+  output over the frame stops in process as in the child (`c600-runtime/tests/transfer_bounds.rs`); the debugger
+  steps a bound run under its pinned menu (`ModuleRun::options`, `c600-tools/tests/ev1_host.rs`); the value store
+  holds at most `HELD_VALUES` (64) values and evicts the least recently used (`c600-command/src/values.rs`).
+  The freeze packet's section 6 maps each finding to its tests and lists the deferred minors.
 - Conformance halves: CT-LG2-10's equal labels with unequal poses (`c600-jumble-tool/tests/ct_lg2_10_goals.rs`) and
   CT-DET-12's scheduling in the runtime's own process (`c600-runtime/tests/ct_det_12_scheduling.rs`).
 - Not built: form 2 (LG2.21), proposed as not in 1.0 on the freeze card; LQ2's policy table (OV-5), which is LP6's.
