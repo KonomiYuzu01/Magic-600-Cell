@@ -10,7 +10,8 @@
 //! error; publication, the validation and replay codes on a refusal, `KN4:resource_limit.disk_full` with result
 //! `not_published` (exit 1), and `PS3:unknown_outcome.import_publication` with result `unknown` (exit 3). A usage
 //! error (exit 2) writes no report and prints `PS1:input.persistence_format`. A panic in the publication stage reports
-//! `PS3:unknown_outcome.import_publication` (exit 3); one before it, a refusal with no code (exit 1).
+//! `PS3:unknown_outcome.import_publication` (exit 3); one before it, a refusal with no code (exit 1); one while writing
+//! the report, a failed report write (exit 4 after publication). The panic message itself is never printed.
 
 #![forbid(unsafe_code)]
 
@@ -21,7 +22,6 @@ use std::io::{self, Write};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{self, Path, PathBuf};
 use std::process::{self, ExitCode};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use c600_digest::{hex, sha256_hex, Sha256};
@@ -324,7 +324,6 @@ fn import(
     })?;
 
     report.stage = Stage::Publication;
-    PUBLICATION_STARTED.store(true, Ordering::SeqCst);
     let compact = created_utc.replace(['-', ':', '.'], "");
     let id = format!("import-{compact}-{}", &sha256[..12]);
     let mut publisher = Publisher::new(disk);
@@ -373,7 +372,9 @@ fn report_publication(
 
 fn write_report(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     let mut file = File::create_new(path)?;
-    let result = write(&mut file);
+    // A panic while writing is a failed write: the partial report is removed like any other (exit 4 after publication).
+    let result = panic::catch_unwind(AssertUnwindSafe(|| write(&mut file)))
+        .unwrap_or_else(|_| Err(io::Error::other("the report writer stopped on an internal error")));
     drop(file);
     if result.is_err() {
         if let Err(error) = fs::remove_file(path) {
@@ -391,10 +392,6 @@ fn exit_code(result: ImportResult, report_written: bool) -> u8 {
         ImportResult::Unknown => 3,
     }
 }
-
-/// Set when the publication stage starts: from then on a panic may follow a write, or the switch itself, so the
-/// outcome is unknown. [`main`]'s last-resort handler reads it.
-static PUBLICATION_STARTED: AtomicBool = AtomicBool::new(false);
 
 /// Runs one import step and turns a panic into a report outcome (LP6-01 follow-up): a panic in the publication stage,
 /// where a write or the switch may already have happened, is `PS3:unknown_outcome.import_publication` (exit 3); a
@@ -435,23 +432,22 @@ fn run(args: Arguments, open_watch: impl FnOnce() -> Option<Box<dyn DirectoryWat
             report_written = false;
         }
     }
-    let _ = stdout.write_all(report.summary().as_bytes());
+    // The outcome is already decided; a panic while printing the summary does not change it.
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| stdout.write_all(report.summary().as_bytes())));
     exit_code(report.result, report_written)
 }
 
 fn main() -> ExitCode {
+    // A panic message can carry a path from an I/O error; print a fixed line instead (AGENTS.md: no private paths).
+    panic::set_hook(Box::new(|_| eprintln!("The importer stopped on an internal error.")));
     match Arguments::parse(env::args_os().skip(1)) {
         Ok(args) => match panic::catch_unwind(AssertUnwindSafe(|| run(args, directory_watch, &mut io::stdout()))) {
             Ok(code) => ExitCode::from(code),
-            // A panic after the import step (writing the report or the summary) has an outcome this process can no
-            // longer report; after publication started it may be a published generation.
-            Err(_) if PUBLICATION_STARTED.load(Ordering::SeqCst) => {
-                eprintln!("{UNKNOWN_OUTCOME} The importer stopped on an internal error after publication started.");
-                ExitCode::from(3)
-            }
+            // `run` guards the import, the report and the summary; whatever is left cannot say whether a generation
+            // was published, so it is the unknown outcome.
             Err(_) => {
-                eprintln!("The importer stopped on an internal error before publication.");
-                ExitCode::from(1)
+                eprintln!("{UNKNOWN_OUTCOME} Wait until the session store opens cleanly before importing again.");
+                ExitCode::from(3)
             }
         },
         Err(reason) => {
@@ -465,7 +461,7 @@ fn main() -> ExitCode {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
-    use std::sync::atomic::AtomicUsize;
+    use std::sync::atomic::{AtomicUsize, Ordering};
 
     use c600_platform::legacy::EntryMetadata;
     use c600_session::persist::codec::{read_canonical, Json};
@@ -657,6 +653,42 @@ mod tests {
         }
         let mut report = Report::new(OPTIONS);
         assert_eq!(guarded(&mut report, |_| Err(refusal(FORMAT, "kept"))).unwrap_err().reason, "kept");
+    }
+
+    /// A panic in a real stage of `run` (here the watch) is a refusal at that stage, with the report written and the
+    /// source and destination untouched.
+    #[test]
+    fn x1_a_panic_before_publication_is_a_refusal_through_run() {
+        let scratch = Scratch::new();
+        scratch.make_source();
+        let args = scratch.args("panic");
+        let (source, destination, path) = (args.source.clone(), args.destination.clone(), args.report.clone().unwrap());
+        let before = source_state(&source);
+        let mut summary = Vec::new();
+        assert_eq!(run(args, || panic!("injected watch panic"), &mut summary), 1);
+        let report = read_canonical(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(report.get("result"), Some(&Json::text("refused")));
+        assert_eq!(report.get("stage"), Some(&Json::text("watch")));
+        assert_eq!(report.get("code"), Some(&Json::Null));
+        assert!(String::from_utf8(summary).unwrap().contains("internal error before publication"));
+        assert!(!destination.exists());
+        assert_eq!(source_state(&source), before);
+    }
+
+    /// A panic while writing the report is a failed report write: the partial file is removed, so a published import
+    /// exits 4 rather than unknown.
+    #[test]
+    fn x3_a_panic_while_writing_the_report_removes_it() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("panicking-report.json");
+        let error = write_report(&path, |file| {
+            file.write_all(b"partial report").unwrap();
+            panic!("injected report panic");
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert!(!path.exists());
+        assert_eq!(exit_code(ImportResult::Published, false), 4);
     }
 
     #[test]
