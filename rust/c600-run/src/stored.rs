@@ -6,10 +6,14 @@
 //! value as it is. [`read_keeps`] compares the stored declared type with the type the read declares before the value
 //! reaches the program:
 //!
-//! - the base types must agree as the checker's `fits` takes them: equal up to the display qualifier, with a type
-//!   variable of the read taking any type, the exact numbers widening (`Nat` to `Int`, `Budget`, `Rat`, `Q5`; `Int`
-//!   to `Rat` and `Q5`; `Rat` to `Q5`), and an exact slot taking an approximate value only to be refused below.
-//!   Otherwise the read stops with `LG2:type.mismatch`;
+//! - the base types must agree: equal up to the display qualifier, with a type variable of the read taking any type
+//!   but a declared one, and the exact numbers widening (`Nat` to `Int`, `Budget`, `Rat`, `Q5`; `Int` to `Rat` and
+//!   `Q5`; `Rat` to `Q5`). A stored approximation enters only an approximate slot of its precision, and an
+//!   approximate comparison's result only an `ApproxBool` slot, display slots included, so no approximate value is
+//!   held under an exact type. A stored type that holds a declared sum type never fits: the boundary sees neither the
+//!   writer's nor the reader's declaration, and a reader checked apart could declare the same module and name
+//!   differently (the checker refuses such writes and reads too). Otherwise the read stops with
+//!   `LG2:type.mismatch`;
 //! - every display qualifier the writer declared must stay in the reader's type (decoding retains the qualifier,
 //!   LG2.19): a reader's display slot keeps all below it, an approximate type keeps itself, and a record or a
 //!   collection keeps its parts' qualifiers field by field. A type variable is no display slot: the reader was
@@ -62,16 +66,28 @@ fn keeps(slot: &QTy, stored: &QTy) -> bool {
     }
 }
 
-fn is_exact_number(ty: &Ty) -> bool {
-    matches!(ty, Ty::Nat | Ty::Int | Ty::Budget | Ty::Rat | Ty::Q5)
+/// Whether a type is or holds a declared sum type at any depth.
+fn holds_declared(ty: &Ty) -> bool {
+    match ty {
+        Ty::Named { .. } => true,
+        Ty::Record(fields) => fields.iter().any(|(_, f)| holds_declared(&f.ty)),
+        Ty::Fn(f) => f.params.iter().any(|p| holds_declared(&p.ty)) || holds_declared(&f.result.ty),
+        t => t.parts().into_iter().any(|p| holds_declared(&p.ty)),
+    }
 }
 
 fn fits(slot: &Ty, value: &Ty) -> bool {
     match (slot, value) {
-        (Ty::Var(_), _) => true,
+        // A declared sum type is resolved by its module's declaration, which the boundary does not see: a reader
+        // checked apart could declare the same module and name differently (FREEZE-01). It fails closed.
+        (_, Ty::Named { .. }) | (Ty::Named { .. }, _) => false,
+        (Ty::Var(_), value) => !holds_declared(value),
+        // A stored approximation enters only an approximate slot of its precision: even a display slot of an exact
+        // number would hold an approximate value under an exact type.
         (Ty::Approx(p), Ty::Approx(q)) => p == q,
-        (slot, Ty::Approx(_)) if is_exact_number(slot) => true,
-        (Ty::Bool, Ty::ApproxBool) => true,
+        (_, Ty::Approx(_)) => false,
+        (Ty::ApproxBool, Ty::ApproxBool) => true,
+        (_, Ty::ApproxBool) => false,
         (Ty::Int | Ty::Budget, Ty::Nat) => true,
         (Ty::Rat, Ty::Nat | Ty::Int) | (Ty::Q5, Ty::Nat | Ty::Int | Ty::Rat) => true,
         (Ty::Record(a), Ty::Record(b)) => {
@@ -122,7 +138,8 @@ mod tests {
         assert_eq!(read_keeps(&exact(Ty::Nat), &display(Ty::Nat)), Ok(()));
         assert_eq!(read_keeps(&exact(Ty::Nat), &exact(Ty::Int)), Ok(()));
         // An approximate comparison's result is no exact boolean.
-        assert_eq!(read_keeps(&exact(Ty::ApproxBool), &exact(Ty::Bool)), Err(EXACTNESS_VIOLATION));
+        assert_eq!(read_keeps(&exact(Ty::ApproxBool), &exact(Ty::Bool)), Err(TYPE_MISMATCH));
+        assert_eq!(read_keeps(&exact(Ty::ApproxBool), &display(Ty::Bool)), Err(TYPE_MISMATCH));
         assert_eq!(read_keeps(&exact(Ty::ApproxBool), &exact(Ty::ApproxBool)), Ok(()));
     }
 
@@ -131,13 +148,36 @@ mod tests {
         let held = |q: QTy| exact(Ty::Record(vec![("a".into(), q)]));
         assert_eq!(read_keeps(&held(display(Ty::Nat)), &held(exact(Ty::Nat))), Err(EXACTNESS_VIOLATION));
         assert_eq!(read_keeps(&held(display(Ty::Nat)), &held(display(Ty::Nat))), Ok(()));
-        assert_eq!(read_keeps(&held(exact(Ty::Approx(53))), &held(exact(Ty::Nat))), Err(EXACTNESS_VIOLATION));
+        assert_eq!(read_keeps(&held(exact(Ty::Approx(53))), &held(exact(Ty::Nat))), Err(TYPE_MISMATCH));
         assert_eq!(read_keeps(&held(exact(Ty::Approx(53))), &held(exact(Ty::Approx(53)))), Ok(()));
         let list = |q: QTy| exact(Ty::List(Box::new(q)));
         assert_eq!(read_keeps(&list(display(Ty::Nat)), &list(exact(Ty::Nat))), Err(EXACTNESS_VIOLATION));
         // A display record is display as a whole, whatever its fields declare.
         let whole = display(Ty::Record(vec![("a".into(), exact(Ty::Nat))]));
         assert_eq!(read_keeps(&whole, &held(exact(Ty::Nat))), Err(EXACTNESS_VIOLATION));
+    }
+
+    /// FREEZE-01, second round, item 3: a stored approximation is no exact number, even under a display slot.
+    #[test]
+    fn a_stored_approximation_enters_only_an_approximate_slot() {
+        for slot in [exact(Ty::Nat), display(Ty::Nat), display(Ty::Rat), display(Ty::Q5)] {
+            assert_eq!(read_keeps(&exact(Ty::Approx(53)), &slot), Err(TYPE_MISMATCH), "{slot:?}");
+        }
+        assert_eq!(read_keeps(&exact(Ty::Approx(53)), &display(Ty::Approx(53))), Ok(()));
+        assert_eq!(read_keeps(&exact(Ty::Approx(53)), &exact(Ty::Approx(24))), Err(TYPE_MISMATCH));
+        assert_eq!(read_keeps(&exact(Ty::Approx(53)), &display(Ty::Var("T".into()))), Ok(()));
+    }
+
+    /// FREEZE-01, second round, item 1: a declared sum type in the stored type never fits, at any depth.
+    #[test]
+    fn a_stored_declared_type_never_fits() {
+        let named = || exact(Ty::Named { module: "m".into(), name: "T".into() });
+        assert_eq!(read_keeps(&named(), &named()), Err(TYPE_MISMATCH));
+        assert_eq!(read_keeps(&named(), &display(Ty::Var("T".into()))), Err(TYPE_MISMATCH));
+        let held = exact(Ty::Record(vec![("a".into(), named())]));
+        assert_eq!(read_keeps(&held, &held), Err(TYPE_MISMATCH));
+        let list = exact(Ty::List(Box::new(named())));
+        assert_eq!(read_keeps(&list, &exact(Ty::List(Box::new(exact(Ty::Var("T".into())))))), Err(TYPE_MISMATCH));
     }
 
     #[test]

@@ -9,12 +9,14 @@ use std::collections::BTreeMap;
 use c600_check::{check, separation, Policy};
 use c600_digest::sha256;
 use c600_ir::{QTy, Ty};
-use c600_run::boundary::{Boundary, Context, Pins, Place, Store};
+use c600_run::boundary::{Boundary, Context, Pins, Place, Store, Stored};
+use c600_run::interp::code::NONCANONICAL_VALUE;
 use c600_run::interp::{load, Host, Loaded, Options, Request, RowTariff, Run, Sink};
 use c600_run::meter::code::NOT_GRANTED;
 use c600_run::meter::{Amounts, Outcome};
 use c600_run::provenance::{self, field, Author, Pin, Producer, Profile};
 use c600_run::stored::{EXACTNESS_VIOLATION, TYPE_MISMATCH};
+use c600_run::tower::SumTy;
 use c600_run::value::{equal, Value};
 use c600_syntax::{lower, parse};
 
@@ -38,6 +40,10 @@ const READER: &str = "export fn peek() -> Nat effects [snapshot] {\n    \
 /// A reader that keeps the qualifier.
 const DISPLAY_READER: &str =
     "export fn peek() -> Display<Nat> effects [snapshot] {\n    return read_snapshot<Display<Nat>>(\"r\");\n}\n";
+
+/// A generic reader with a display slot.
+const DISPLAY_GENERIC: &str =
+    "export fn peek<T>() -> Display<T> effects [snapshot] {\n    return read_snapshot<Display<T>>(\"r\");\n}\n";
 
 /// A reader of another base type.
 const TEXT_READER: &str = "export fn peek() -> Text effects [snapshot] {\n    return read_snapshot<Text>(\"r\");\n}\n";
@@ -222,4 +228,75 @@ fn freeze_01_an_overwrite_replaces_the_declared_type() {
     assert!(equal(completed(&run(READER, "peek", &mut engine, &mut store)), &Value::int(10)));
     completed(&run(WRITER, "save", &mut engine, &mut store));
     stopped(&run(READER, "peek", &mut engine, &mut store), EXACTNESS_VIOLATION);
+}
+
+/// Loads `HEAD + body` without the checker, which refuses a declared type in storage (`c600-check`'s
+/// `stored_declared.rs`), to show the boundary refuses it too, and runs `m.<entry>` against `store`.
+fn run_unchecked(body: &str, entry: &str, engine: &mut Engine, store: &mut Store) -> Run {
+    let source = format!("{HEAD}{body}");
+    let file = parse(source.as_bytes());
+    assert!(file.diagnostics.is_empty(), "{:#?}", file.diagnostics);
+    let lowered = lower(&[file]).unwrap_or_else(|e| panic!("{e}"));
+    let loaded = load(&lowered.program).unwrap_or_else(|r| panic!("{r:?}"));
+    let producer = Producer {
+        contract: contract(),
+        checker: Some(checker()),
+        author: Author::Own,
+        module: sha256(source.as_bytes()),
+        entry: entry.into(),
+        profile: Profile::Research,
+    };
+    let pins = Pins { contracts: vec![contract()], checkers: vec![checker()] };
+    let context =
+        Context { run: entry.into(), base: "rev-1".into(), producer, reads_state: true, inputs: vec![], pins };
+    let mut boundary = Boundary::new(engine, store, context);
+    loaded.run("m", entry, vec![], &mut boundary, &Options::new(WIDE)).unwrap_or_else(|r| panic!("{r:?}"))
+}
+
+/// FREEZE-01, second round: two programs, each with a module `m` declaring `T` differently. A program cannot store a
+/// declared sum value itself: it has no canonical form, so the writer stops at its write with
+/// `PS1:input.noncanonical_value` and nothing is stored. A record a host keeps in the store under the writer's `T`
+/// (here `a(Display<Nat>)`) is refused to a reader whose `T` holds a `Nat` or a `Text` with `LG2:type.mismatch`,
+/// since the boundary sees neither declaration, and so is a generic reader's display slot.
+#[test]
+fn freeze_01_a_stored_declared_type_is_refused_at_the_read() {
+    const WRITER_T: &str = "type T {\n    a(Display<Nat>);\n}\n\n\
+        export fn save() -> Unit effects [workspace] {\n    \
+        return write_workspace<T>(\"r\", a(display_if(approx_less(approx53(1), approx53(2)), 1, 2)));\n}\n";
+    const NAT_READER: &str = "type T {\n    a(Nat);\n}\n\n\
+        export fn peek() -> Nat effects [snapshot] {\n    \
+        return match read_snapshot<T>(\"r\") {\n        a(n) => n;\n    };\n}\n";
+    const TEXT_READER: &str = "type T {\n    a(Text);\n}\n\n\
+        export fn peek() -> Text effects [snapshot] {\n    \
+        return match read_snapshot<T>(\"r\") {\n        a(s) => s;\n    };\n}\n";
+    let (mut engine, mut store) = (Engine::default(), Store::default());
+    stopped(&run_unchecked(WRITER_T, "save", &mut engine, &mut store), NONCANONICAL_VALUE);
+    assert!(store.records.is_empty() && store.types.is_empty());
+
+    let place = Place::Workspace("r".into());
+    let t = QTy { ty: Ty::Named { module: "m".into(), name: "T".into() }, display: false };
+    let value = Value::sum(SumTy::Named { module: "m".into(), name: "T".into() }, "a", vec![Value::int(1)]);
+    let stored = Stored { value, bytes: b"{}\n".to_vec(), block: Vec::new() };
+    store.records.insert(place.clone(), stored);
+    store.types.insert(place, t);
+    stopped(&run_unchecked(NAT_READER, "peek", &mut engine, &mut store), TYPE_MISMATCH);
+    stopped(&run_unchecked(TEXT_READER, "peek", &mut engine, &mut store), TYPE_MISMATCH);
+    stopped(&run(DISPLAY_GENERIC, "peek", &mut engine, &mut store), TYPE_MISMATCH);
+    assert!(engine.asked.is_empty());
+}
+
+/// FREEZE-01, second round, item 3: a stored approximation read under a display slot of an exact number stops with
+/// `LG2:type.mismatch`; under its own approximate type it is read.
+#[test]
+fn freeze_01_a_stored_approximation_is_no_display_number() {
+    const WRITER_A: &str = "export fn save() -> Unit effects [workspace] {\n    \
+        return write_workspace<Approx<P53>>(\"r\", approx53(1));\n}\n";
+    const DISPLAY_NAT: &str =
+        "export fn peek() -> Display<Nat> effects [snapshot] {\n    return read_snapshot<Display<Nat>>(\"r\");\n}\n";
+    const APPROX: &str =
+        "export fn peek() -> Approx<P53> effects [snapshot] {\n    return read_snapshot<Approx<P53>>(\"r\");\n}\n";
+    let (mut engine, mut store) = (Engine::default(), Store::default());
+    completed(&run(WRITER_A, "save", &mut engine, &mut store));
+    stopped(&run(DISPLAY_NAT, "peek", &mut engine, &mut store), TYPE_MISMATCH);
+    completed(&run(APPROX, "peek", &mut engine, &mut store));
 }

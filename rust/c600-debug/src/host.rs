@@ -65,10 +65,6 @@ impl Host for ReadOnly<'_> {
         }
     }
 
-    fn declared(&mut self, request: &Request) -> Option<c600_ir::QTy> {
-        self.host.declared(request)
-    }
-
     fn sink(&mut self, sink: &Sink, _: &Value, _: &[u8]) -> Result<(), &'static str> {
         let (kind, target) = match sink {
             Sink::View => ("view", String::new()),
