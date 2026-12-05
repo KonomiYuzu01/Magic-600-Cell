@@ -96,6 +96,13 @@ impl HostPolicy {
         }
     }
 
+    /// Adds a shipped module the host vouches for by its source, such as a built-in tool's own module, to the shipped
+    /// manifest.
+    pub fn with_shipped(mut self, module: &str, source: &[u8]) -> HostPolicy {
+        self.shipped.insert(module.to_string(), sha256(source));
+        self
+    }
+
     /// Records the lineage of the forked module `module`, its parent first (BND.19).
     pub fn with_lineage(mut self, module: &str, lineage: &[&str]) -> HostPolicy {
         self.lineages.insert(module.to_string(), lineage.iter().map(|m| m.to_string()).collect());

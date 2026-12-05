@@ -83,6 +83,18 @@ fn admit_with(
             return Err(refuse(NOT_GRANTED, "author `unknown` is never approved: no row admits it (BND.21)"));
         }
         Author::BuiltIn => {
+            // Under version 1 a built-in entry is a shipped module's: the host vouches for it by source digest
+            // ([`HostPolicy::shipped_in`]), so a solver's module never runs under the built-in column (BND.21, BND.84).
+            if let Some((_, shipped)) = v1 {
+                if !shipped.contains(&entry.module) {
+                    let detail = format!(
+                        "the entry `{}.{}` is approved as built-in, but `{}` is not a shipped module (OV-5, BND.21, \
+                         BND.84)",
+                        entry.module, entry.function, entry.module
+                    );
+                    return Err(refuse(NOT_GRANTED, detail));
+                }
+            }
             // A program for another IR version or execution contract has no summaries: it is refused with the
             // checker's code before the entry is looked up, as `c600_check::admit` and `admit_built_in` do (LG4.1).
             if let Some(d) = report.diagnostics.iter().find(|d| d.code == IR_VERSION_UNSUPPORTED) {

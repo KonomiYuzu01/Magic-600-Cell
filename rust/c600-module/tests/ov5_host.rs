@@ -244,3 +244,28 @@ fn lp6_04_the_host_refuses_a_keyless_read_of_a_row_outside_the_base_tier() {
         assert_eq!(code, refused.then_some(NOT_GRANTED), "{query}: {:?}", ran.outcome.run.summary);
     }
 }
+
+/// Under version 1 a built-in entry must be a shipped module's: a solver's module `m` approved under the built-in
+/// column is refused; the same module registered by the host as shipped, by its source, is approved.
+#[test]
+fn lp6_04_a_built_in_entry_must_be_a_shipped_module() {
+    let source = module("m", &[], &[], BODY);
+    let package = package(&source, &[]);
+    let built_in = [solving("preview_word", Author::BuiltIn)];
+    let refused = install(&modules(), &package, &built_in).unwrap_err();
+    assert_eq!(refused.code, NOT_GRANTED);
+    assert!(refused.detail.contains("not a shipped module"), "{refused:?}");
+    let host = modules().with_policy(Some(HostPolicy::v1().with_shipped("m", source.as_bytes())));
+    install(&host, &package, &built_in).unwrap();
+    assert!(matches!(preview(&host), Answer::Previewed(_)));
+    // Other bytes under the registered name are refused, as for any shipped name.
+    let other = package_of_other_bytes();
+    assert_eq!(install(&host, &other, &built_in).unwrap_err().code, NOT_GRANTED);
+}
+
+fn package_of_other_bytes() -> Package {
+    package(
+        &module("m", &[], &[], &format!("{BODY}\nexport fn extra() -> Int effects [] {{\n    return 1;\n}}\n")),
+        &[],
+    )
+}
