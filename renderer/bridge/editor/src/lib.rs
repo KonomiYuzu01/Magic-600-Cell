@@ -54,7 +54,8 @@ use c600_tools::process::{stage_name, Cause, ProcessHost, Stopped, IN_PROCESS, P
 pub const M6E_ABI_VERSION: u32 = 1;
 
 /// The mode of a revision with Jumble off (`c600_command::layer::MODE`, KN0.2): the only mode the editor runs a job
-/// in.
+/// in. The editor does not depend on `c600-command`; `tests/flow.rs` pins the copy, since a Jumble-off job the host
+/// takes must run.
 const FULL_MODE: &str = "jumble_off";
 
 pub const M6E_OK: i32 = 0;
