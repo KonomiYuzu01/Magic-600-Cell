@@ -4655,10 +4655,13 @@ impl<'p> Checker<'p> {
     ) -> Result<(Val, Summary), IrError> {
         self.bare(&ty.ty, false, "a kernel row")?;
         let (vals, mut s) = self.operands(args, env)?;
-        // Every row of the identity tower is a snapshot read of its own row, so capability separation and the built-in
-        // column count it (BND.39, BND.57; T1 draft). `resolve` is a kernel call of the same effect family (LG3.1) that
-        // reads the state's pinned menu, so capability separation counts it as a state read too; its row is a kind of
-        // its own, [`Row::Resolve`], which no read row covers, so a class grants it alone (T3 draft).
+        // Every row of the identity tower is a snapshot read of its own row, so the summary records it as a state read
+        // and the built-in column counts it (BND.39, BND.57; T1 draft). `resolve` is a kernel call of the same effect
+        // family (LG3.1) that reads the state's pinned menu, so the summary records it as a state read too; its row is a
+        // kind of its own, [`Row::Resolve`], which no read row covers, so a class grants it alone (T3 draft). For a
+        // solving-profile program, admission under the policy table ([`policy::admit_under`]) judges each tower row by
+        // its base-tier entry instead: capability separation counts a row with state-independent facts (version 1:
+        // `import` and `resolve`) as no state read, and the summary's `StateRead::Snapshot` alone does not decide it.
         let mut own = needs(&[Effect::ReadSnapshot], &[]);
         own.state_reads.insert(StateRead::Snapshot);
         own.rows.insert(if op == KernelOp::Resolve { Row::Resolve } else { Row::Read(op.row()) });
