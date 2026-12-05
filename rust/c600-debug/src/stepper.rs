@@ -153,6 +153,10 @@ impl<R: Send> Host for Dispatching<'_, R> {
         answer
     }
 
+    fn declared(&mut self, request: &Request) -> Option<c600_ir::QTy> {
+        self.host.declared(request)
+    }
+
     fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
         self.host.sink(sink, value, bytes)
     }

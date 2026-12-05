@@ -45,9 +45,11 @@
 //!   them by the reader's type.
 //! - A workspace write keeps its declared qualified type beside the value ([`Store::types`]), and
 //!   [`Host::declared`] gives it for a read that the store serves; a read the store does not serve asks the engine,
-//!   which declares the type of a value it holds as stored and nothing for state data. The interpreter checks the
-//!   declared type against the read's before the read is performed ([`crate::stored::read_keeps`], LG2.19;
-//!   FREEZE-01). A record the store holds without a declared type, as a host preloads one, is not checked (draft).
+//!   which declares the type of a value it holds as stored and nothing for state data. `perform` checks the declared
+//!   type against the read's before the read ([`crate::stored::read_keeps`], LG2.19; FREEZE-01), so the check holds
+//!   whatever wraps the interpreter (a module run's host, the runtime's child process, a debugger). A refusal is a
+//!   host refusal of the row, charged as one. A record the store holds without a declared type, as a host preloads
+//!   one into [`Store::records`] directly, is not checked; such a host keeps [`Store::types`] in step (draft).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -58,6 +60,7 @@ use crate::interp::{Host, Refusal, Request, RowTariff, Sink};
 use crate::menu::{MenuIdentity, INCOMPATIBLE_ALPHABET};
 use crate::meter::code::NOT_GRANTED;
 use crate::provenance::{self, field, Pin, Producer, Profile, INCOMPATIBLE};
+use crate::stored::read_keeps;
 use crate::value::{MenuWord, Value};
 use c600_ir::QTy;
 
@@ -333,6 +336,14 @@ impl Host for Boundary<'_> {
             }
             _ => return self.engine.perform(request),
         };
+        // A stored value keeps the qualifier its writer declared: a reader admitted apart from the writer cannot take
+        // it under a weaker type (LG2.19; FREEZE-01). The check precedes the read on both paths, so a refused read
+        // joins no block, reads no state and asks the engine nothing.
+        if let (Place::Workspace(_), Request::Snapshot { ty, .. }) = (&place, request) {
+            if let Some(stored) = self.declared(request) {
+                read_keeps(&stored, ty)?;
+            }
+        }
         if let Some(stored) = self.store.records.get(&place) {
             let (value, block) = (stored.value.clone(), stored.block.clone());
             self.join(&block);

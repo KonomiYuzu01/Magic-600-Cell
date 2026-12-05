@@ -121,6 +121,9 @@ mod tests {
         // Exact-to-display embedding is allowed.
         assert_eq!(read_keeps(&exact(Ty::Nat), &display(Ty::Nat)), Ok(()));
         assert_eq!(read_keeps(&exact(Ty::Nat), &exact(Ty::Int)), Ok(()));
+        // An approximate comparison's result is no exact boolean.
+        assert_eq!(read_keeps(&exact(Ty::ApproxBool), &exact(Ty::Bool)), Err(EXACTNESS_VIOLATION));
+        assert_eq!(read_keeps(&exact(Ty::ApproxBool), &exact(Ty::ApproxBool)), Ok(()));
     }
 
     #[test]

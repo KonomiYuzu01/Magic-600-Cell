@@ -212,3 +212,14 @@ fn freeze_01_provenance_on_each_path_is_unchanged() {
     assert!(field::may_read_state(&out));
     assert_eq!(engine.asked, ["r"]);
 }
+
+/// FREEZE-01: a later write of the record replaces its declared type with the value, both ways.
+#[test]
+fn freeze_01_an_overwrite_replaces_the_declared_type() {
+    let (mut engine, mut store) = (Engine::default(), Store::default());
+    completed(&run(WRITER, "save", &mut engine, &mut store));
+    completed(&run(EXACT_WRITER, "save", &mut engine, &mut store));
+    assert!(equal(completed(&run(READER, "peek", &mut engine, &mut store)), &Value::int(10)));
+    completed(&run(WRITER, "save", &mut engine, &mut store));
+    stopped(&run(READER, "peek", &mut engine, &mut store), EXACTNESS_VIOLATION);
+}
