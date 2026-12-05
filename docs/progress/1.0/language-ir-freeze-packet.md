@@ -3,7 +3,8 @@
 Status: **draft for the owner's sign-off; nothing here is frozen until the owner signs.** The IR line built the
 constructs that reading 14 (owner, [22 November 2026](../../wiki/decisions/owner-decisions-2026-11-22-lx-bars-freeze.md),
 item 8) indexed with the IR's freeze. Its plan is [language-ir-freeze-plan.md](language-ir-freeze-plan.md); the
-candidate is the head of the line's pull request. The top integrator puts one card to the owner, as for LP3's command
+candidate is main after the line's pull request (#465) and the fixes for the freeze review (#470, section 6). The top
+integrator puts one card to the owner, as for LP3's command
 table ([command-table.md](command-table.md)): one PHS.52 amendment (chapter 12) that freezes section 1, takes
 section 2's disposition of form 2 and records section 3's readings. After the signature, and not before, the renames of
 section 1.4 and the split of section 1.5 land in one commit, with the format packet's FP.1 pin refresh.
@@ -224,7 +225,7 @@ Each item freezes at its draft value as built unless the owner picks otherwise:
 
 | Item | Draft value | Where it is written |
 | --- | --- | --- |
-| The read construct | One `ReadSnapshot` node serves snapshot reads and workspace records. A read looks in the run's workspace store first and asks the engine only on a miss. A store hit returns the stored value, adds the record's block to the run's parts (BND.24, BND.32), asks no engine and does not by itself mark the run as reading state; an engine read marks it. The store keeps each workspace write's declared type by place, and every route (a direct run, a module run, the child, the debugger's hosts) checks a read against it before the read is performed: a reader that drops a qualifier the writer declared stops with `LG2:type.exactness_violation`, one of another base type with `LG2:type.mismatch`, and a reader typed by a type variable fails closed (LG2.19's storage rule; FREEZE-01). An engine read is checked against the type the engine declares, none for state data. A refused read performs nothing, adds no block and marks nothing. Proposed: split the node into an engine read and a workspace read in the rename commit, each keeping its path's lookup, check and provenance as stated here | `rust/README.md`, M2's drafts; `c600-run` `boundary`, `stored` |
+| The read construct | One `ReadSnapshot` node serves snapshot reads and workspace records. A read looks in the run's workspace store first and asks the engine only on a miss. A store hit returns the stored value, adds the record's block to the run's parts (BND.24, BND.32), asks no engine and does not by itself mark the run as reading state; an engine read marks it. The store keeps each workspace write's declared type by place, and every route (a direct run, a module run, the child, the debugger's hosts) checks a read against it before the read is performed (LG2.19's storage rule; FREEZE-01): a reader of another base type stops with `LG2:type.mismatch`, and so does any slot but an approximate one of the same precision for a stored approximation; a reader that drops a display qualifier the writer declared stops with `LG2:type.exactness_violation`, and a reader typed by a type variable takes an exact value but fails closed on a qualified one. A declared sum type is not stored: its value has no canonical form, so its write stops with `PS1:input.noncanonical_value`; the checker refuses a workspace write or snapshot read whose type holds one (`LG2:type.mismatch`), since a reader checked apart may declare the same name differently; and a stored type holding one never fits at the read. An engine read is checked against the type the engine declares, none for state data. A refused read performs nothing, adds no block and marks nothing. Proposed: split the node into an engine read and a workspace read in the rename commit, each keeping its path's lookup, check and provenance as stated here | `rust/README.md`, M2's drafts; `c600-run` `boundary`, `stored` |
 | `trace-key/1` | LB1.10's trace key of a word under its relation | `c600-run` `trace`, `c600-library` `word_keys` |
 | The word-key contract | LG2.18's Full free reduction (`word-key/1`); LG2.18's choice stays open (PHS.55) | `c600-run` `menu_key` |
 | Precedence of a base type before exactness | A base-type mismatch is reported before an exactness violation | `c600-check` |
@@ -512,7 +513,7 @@ The minors are deferred, each for the reason given; none changes a frozen clause
 | Read of `d1ce60b7`, finding 2: a literal pattern on a scrutinee typed by a type variable skips the static mismatch check | The literal narrows no type, so no value changes type. A generic literal match on a tower verdict stops at run time with `LG2:type.verdict_required`, which `c600-run/tests/tower.rs`, `a_generic_literal_match_cannot_discard_unknown` pins (IR-09). What remains is a static checker case for the generic scrutinee, which goes to LP6's checker pass |
 | Read of `d1ce60b7`, finding 3: `built_in.rs`'s write at a type variable now uses a variable that no signature names | Intended: such a variable stays free (the checker's `RIGID`), and the test says so; the write at a body's own variable is `generics.rs`'s case |
 | Read of `d1ce60b7`, finding 4: the bridge's editor and host jobs fix the session to Full and the menu to none | No longer deferred: FREEZE-02 (below). The host's job carries the admitting session's identity and mode, and the editor refuses a job from a session it does not serve before the entry binds |
-| Cloud re-read: `ReadSnapshot`, `Declassified` and `FileRead` ask the host with no expected type, where the kernel rows check theirs | The answer still meets G-2's canonical-form check, the alphabet and the key contracts; the host is this build's own. A typed expectation for these reads goes to K2's hardening |
+| Cloud re-read: `ReadSnapshot`, `Declassified` and `FileRead` ask the host with no expected type, where the kernel rows check theirs | `ReadSnapshot` is no longer deferred: FREEZE-01 (below) checks a workspace read against its writer's declared type and an engine read against the engine's declaration. `Declassified` and `FileRead` still ask with none: the answer meets G-2's canonical-form check, the alphabet and the key contracts, and the host is this build's own. A typed expectation for these two goes to K2's hardening |
 | Shard 5: the Full `yes` certificate's subject is the label digest (now stated in section 1.2 and section 5, FREEZE-06); `KN5:consistency.state_hash_mismatch` reports host-internal faults; Full `project` leaves the level check to the interpreter; `of_job` takes the session identity from its caller; `check<label_checkpoint>`'s cost is unmeasured | Not unsound for the current goals and callers; host hardening for K2 |
 
 ### The freeze packet's review
@@ -526,7 +527,7 @@ a regression test that fails without the fix; FREEZE-16 needed a test only; FREE
 
 | Finding | Disposition |
 | --- | --- |
-| FREEZE-01 (blocker): a workspace read could return a value without its declared type and qualifier, so a reader checked apart from the writer could use a display-selected number in an exact match | X2 |
+| FREEZE-01 (blocker): a workspace read could return a value without its declared type and qualifier, so a reader checked apart from the writer could use a display-selected number in an exact match | Fixed in `c600-run` (`stored`, `Boundary::perform`) and `c600-check`: the store keeps each workspace write's declared type, and every route checks a snapshot read against it before the read is performed; a declared sum type is refused in storage (section 1.5's read construct). Tests: `c600-run/tests/stored_reads.rs` (seven `freeze_01_` cases, among them `freeze_01_a_separate_exact_reader_of_a_stored_display_value_stops_at_the_read`, `freeze_01_a_stored_declared_type_is_refused_at_the_read` and `freeze_01_a_stored_approximation_is_no_display_number`), `freeze_01_a_module_reader_cannot_erase_a_stored_display_qualifier` in `c600-module/tests/stored_reads.rs`, and the three cases of `c600-check/tests/stored_declared.rs`. An engine declares no stored type, and a record a host preloads is not checked: section 5 |
 | FREEZE-02 (blocker): the editor bridge ran a job under Full and no menu, whatever session admitted it | Fixed in the bridge: the host's job (`renderer/bridge/host/src/lib.rs`, `job_json`) carries the admitting session's identity and mode, and the editor (`renderer/bridge/editor/src/lib.rs`, `run`) refuses a job from any session other than 600-cell-Full with Jumble off with `KN1:input.identity_mismatch` before its entry binds; a job missing either field is invalid (section 1.2). Test `a_job_from_a_jumble_on_session_is_refused_before_its_entry_runs` in `renderer/bridge/editor/tests/flow.rs` |
 | FREEZE-03 (blocker): a persisted result with null counters read back as complete, so it could support a negative claim | Fixed in `c600-session` (`persist/run.rs`): reading a record checks the result's shape before it derives coverage (section 1.2); tests `freeze_03_a_completed_result_without_its_summary_is_refused` and `freeze_03_a_summary_with_children_and_a_source_range_round_trips` in `c600-session/tests/persist_run.rs` |
 | FREEZE-04 (major): a generic entry accepted different types for one type variable | Fixed in `c600-run` (`tower::consistent`, called before the first step in both executors): a generic entry's arguments bind each type variable to one type, else the start is refused with `PS1:input.noncanonical_value` (section 1.2). Test `a_generic_entry_binds_each_type_variable_once_in_both_executors` in `c600-runtime/tests/transfer_bounds.rs` |
@@ -540,7 +541,7 @@ a regression test that fails without the fix; FREEZE-16 needed a test only; FREE
 | FREEZE-12 (major): H-08 promised projections the jumbling host does not serve | Text: section 1.6 and appendix A give each host's rows |
 | FREEZE-13 (major): H-08's refusal list omitted some codes and added others | Text: section 1.6's shared refusals and each row's codes, as built |
 | FREEZE-14 (major): the check row's grant and its low-height predicate were ambiguous | Text: section 1.6 |
-| FREEZE-15 (major): the typed rotation fact was lost without a pinned menu and in the session record | X2 (the menu); the record keeps a stop's typed fact, `freeze_15_a_stops_typed_fact_round_trips_through_the_run_record` in `c600-session/tests/persist_run.rs` |
+| FREEZE-15 (major): the typed rotation fact was lost without a pinned menu and in the session record | Fixed in `c600-run` (`rotation`): a rotation literal in a run that pins no menu stops before the step with `KN2:input.menu_binding_mismatch` and its typed fact, `ct_lg2_16_a_literal_in_free_mode_stops_before_the_step` in `c600-run/tests/rotation.rs`; the record keeps a stop's typed fact, `freeze_15_a_stops_typed_fact_round_trips_through_the_run_record` in `c600-session/tests/persist_run.rs` |
 | FREEZE-16 (major): a program has a literal replay through `read_snapshot<T>("replay", word)` | No code change: the read rows already refuse a word equality key, and `the_replay_read_refuses_a_word_equality_key` in `c600-tools/tests/replay_row.rs` pins it. Reading 3 (section 3) lists every program-callable path that consumes a word |
 | FREEZE-17 (major): withdrawing form 2 left its "indexed elsewhere" IDs with no destination | Text: section 2 |
 | FREEZE-18 (major): the rename gave no disposition for existing modules and run records | Text: section 1.4 |
@@ -551,9 +552,37 @@ a regression test that fails without the fix; FREEZE-16 needed a test only; FREE
 | FREEZE-23 (minor): section 6 gave run identifiers where it promised regression tests | Text: the table of IR findings above names each test |
 | FREEZE-24 (minor): the named-word analysis has a per-parameter bound | Text: section 1.2 |
 
-Five of the minors deferred above are no longer deferred: FREEZE-01 (the cloud re-read's untyped reads), FREEZE-02
-(finding 4 of the read of `d1ce60b7`), FREEZE-03 (shard 2's unchecked `Fault`), FREEZE-05 (shard 1's reachability
-constructors) and FREEZE-07 (shard 4's unbounded `Id` index) are fixed as above.
+Five of the minors deferred above are no longer deferred: FREEZE-01 (the cloud re-read's untyped snapshot reads;
+`Declassified` and `FileRead` stay with K2), FREEZE-02 (finding 4 of the read of `d1ce60b7`), FREEZE-03 (shard 2's
+unchecked `Fault`), FREEZE-05 (shard 1's reachability constructors) and FREEZE-07 (shard 4's unbounded `Id` index) are
+fixed as above.
+
+Each fix branch had one read by a fresh Claude Sonnet subagent, given its diff and the acceptance check only; X2's
+branch had one per round, three in all, and X3's two follow-up commits one more. Their blockers and majors are fixed on
+the branches: host wrappers that did not forward the stored type, so routes through them skipped the check (blocker, X2;
+the check moved into the boundary), a declared sum type that passed the check (major, X2's second round) and a run
+record's saturating count read (major, X3). One major stays open: no production engine declares the type of a value it
+stores (section 5). The minors, none of which changes a frozen clause:
+
+| Read | Minor | Disposition |
+| --- | --- | --- |
+| X1 | The instantiation check does not walk a declared sum type's payloads | Documented in `tower::consistent`: no declared type takes a type argument today |
+| X1 | Index-free forms (words, keys, compressed words, tags, receipts) compare by form only | Documented |
+| X1 | `fit_done` encodes every in-process result once more | Deferred: a cost, not a correctness issue |
+| X1 | Built-in sum payloads and other ID kinds at the answer path, and `fit_done`'s last fallback, are not pinned by a test | Deferred test gaps |
+| X2 | A record a host puts into the store directly does not update its place's declared type | With section 5's open item: a record a host preloads is not checked |
+| X2 | The stored-type check has no rule for functions, rigid type variables or generators | None of them can be stored |
+| X2 | An exact reader of a stored approximation now gets `LG2:type.mismatch`, where the first round gave `LG2:type.exactness_violation` | Intended: an approximation enters only an approximate slot of its precision |
+| X2 | The checker does not see a type variable that a call later binds to a declared sum type | The read stops at run time, and no declared value can be written |
+| X2 | A declared-type write whose value also does not fit reports `LG2:type.mismatch` twice | Cosmetic: the program is refused either way |
+| X2 | The checker's cases for a variable slot, a function and a map key, and an end-to-end `ApproxBool` read, are not pinned | Deferred test gaps; the unit tests in `stored.rs` cover the logic |
+| X3 | A malformed count in a run record reports `PS1:input.noncanonical_value`, not `PS1:input.persistence_format` | Kept: the record is refused either way |
+| X3 | An error outcome with a budget code, or a phase that does not match its outcome, is accepted | Coverage keys off the code, and neither reads as complete |
+| X3 | A child's memory counts were read with saturation | Fixed at integration (`nat128`), with cases at `u128::MAX` and past it in `freeze_03_a_summary_with_children_and_a_source_range_round_trips` |
+| X4 | The editor's copy of the Jumble-off mode duplicates `c600_command::layer::MODE` | Kept, to add no dependency: the editor's Jumble-off case fails if the two drift |
+| X4 | `sum_ctor`'s doc still said a program constructs reachability claims | Fixed at integration |
+| X4 | `tower_rows.rs` no longer reaches `import`'s tariff refusal of `by_theorem` and `refuted` | Accepted: a program cannot build either, and the host's guard stays |
+| X4 | The trace-keyed run-time stop depends on the fixture pinning no item matrices | Accepted and commented; the checker's half is the binding refusal |
 
 ## Appendix A. The kernel rows in the amendment's form
 
