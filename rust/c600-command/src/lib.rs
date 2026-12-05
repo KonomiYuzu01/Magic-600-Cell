@@ -140,8 +140,11 @@
 //!   rows, which are kernel rows too.
 //! - The session's profile ([`Profile`]: `solving`, `tool_authoring` or `research`; BND.14, BND.15, BND.17, KN5.26):
 //!   - The host sets it when it creates the session ([`CommandLayer::new_with_profile`]; [`CommandLayer::new`] is
-//!     `solving`). Every ordinary session is `solving`, and so is the practice copy until LQ2 answers BND.15. No
-//!     program or row sets or changes it, and a host sets a run's profile from [`CommandLayer::profile`].
+//!     `solving`). Every ordinary session is `solving`, and so is the practice copy: under policy table version 1
+//!     it is a solving session, and one policy covers it (OV-5, BND.15). No program or row sets or changes it, and a
+//!     host sets a run's profile from [`CommandLayer::profile`].
+//!   - No admission excludes a preview because its outcome is the solved state (OV-5, BND.8): a word is admitted or
+//!     refused by its blocks and its ordinary gates, never by where it leads.
 //!   - The session's start records it once ([`Genesis::profile`]), and a reopen reads it back. A journal's session
 //!     record without it reads as `solving`, so journals written before it stay valid.
 //!   - KN5.26 applies only in a solving session: there the host's reader admits a record's word at
