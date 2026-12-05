@@ -914,3 +914,40 @@ fn lp6_12_a_star_over_the_primitive_ceiling_refuses_the_import_under_both_raw_co
         );
     }
 }
+
+/// LP6-07: data the import records, the saved camera and an unknown experiment-workspace field even when it is empty,
+/// is retained in the raw copy, and without the copy the import stops and publishes nothing (PS3.6). A field that 0.4
+/// itself creates empty still holds no saved work.
+#[test]
+fn lp6_07_recorded_camera_and_unknown_empty_workspace_fields_need_the_raw_copy() {
+    let preferences: &[u8] = include_bytes!("../fixtures/legacy/preferences.bin");
+    let workspace = |fields: &str| {
+        edited_database(
+            MACRO_LIBRARY,
+            &format!(
+                r#"UPDATE meta SET value=replace(value, '"inspection":null,', '"inspection":null,"layout":{{"magic600_experiment":{{{fields}"model":"{}","templates":{{}},"version":1}}}},') WHERE key='prefs'"#,
+                model().model_id()
+            ),
+        )
+    };
+    // The control: an experiment workspace with only 0.4's empty defaults converts without the raw copy.
+    let known = workspace("");
+    let conversion = convert_fixture(&known, false).unwrap();
+    assert!(conversion.outcomes.iter().any(|o| o.item == "workspace:layout" && o.status == "converted"));
+    let unknown = workspace(r#""future_field":[],"#);
+    for (database, item) in [(preferences, "preferences:camera"), (unknown.as_slice(), "workspace:layout.future_field")]
+    {
+        let (result, outcomes) = convert_with_outcomes(database, false);
+        assert_eq!(result.err().expect("expected a refusal without the raw copy").code, FORMAT, "{item}");
+        let refused: Vec<_> = outcomes.iter().filter(|o| o.status == "refused").map(|o| o.item.as_str()).collect();
+        assert_eq!(refused, [item]);
+
+        let conversion = convert_fixture(database, true).unwrap();
+        assert_recorded(&conversion, item);
+        assert!(conversion.outcomes.iter().all(|o| o.item != "workspace:layout.templates"), "a 0.4 default skips");
+        let archive = conversion.with_content(package::write).unwrap();
+        let members = zip::read(&archive).unwrap();
+        let raw = members.iter().find(|(name, _)| *name == "raw/session.sqlite3").expect("the raw copy").1;
+        assert_eq!(raw, database, "{item}: the recorded value is recoverable from the raw copy");
+    }
+}

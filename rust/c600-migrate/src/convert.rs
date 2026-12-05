@@ -260,6 +260,10 @@ fn convert_staged<'a>(
             }
         }
     }
+    if report.unmapped.contains_key("preferences:camera") {
+        report.target("preferences:camera", "The legacy display camera requires the raw database.");
+        require(options.raw_copy, FORMAT)?;
+    }
     report.complete_targets();
     if covered.len() + 1 < history.rows.len() {
         report
@@ -755,8 +759,11 @@ impl Preferences {
         let mut sections = LegacyPrefs::new();
         for (name, value) in prefs {
             if name == "camera" {
+                // Recorded data is retained only in the raw copy (PS3.6); `convert_staged` stops without it once every
+                // protection set has been checked.
                 report.unmapped.insert("preferences:camera".to_owned(), CAMERA_REASON);
                 report.add("preferences:camera", "recorded", CAMERA_REASON);
+                report.add("preferences", "recorded", "Unsupported preferences are retained in the raw database.");
                 continue;
             }
             if name == "rules" && &value == default_rules {

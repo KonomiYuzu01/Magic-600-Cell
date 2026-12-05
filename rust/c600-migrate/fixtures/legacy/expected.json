@@ -190,39 +190,7 @@
     }
   },
   "preferences": {
-    "false": {
-      "head": "",
-      "head_hash": "88cc6e660964145096c29d46575f6ab5e78ac5d6ab3f7e5f4e14ad45fde3f9c6",
-      "checkpoints": [
-        { "name": "Before reset fixture", "head": "", "hash": "88cc6e660964145096c29d46575f6ab5e78ac5d6ab3f7e5f4e14ad45fde3f9c6" },
-        { "name": "Solved root", "head": "", "hash": "88cc6e660964145096c29d46575f6ab5e78ac5d6ab3f7e5f4e14ad45fde3f9c6" },
-        { "name": "preferences", "head": "", "hash": "88cc6e660964145096c29d46575f6ab5e78ac5d6ab3f7e5f4e14ad45fde3f9c6" }
-      ],
-      "outcomes": [
-        { "item": "checkpoint:Before reset fixture", "status": "converted", "reason": "Verified the checkpoint path and captured labels." },
-        { "item": "checkpoint:Solved root", "status": "converted", "reason": "Verified the checkpoint path and captured labels." },
-        { "item": "checkpoint:preferences", "status": "converted", "reason": "Verified the checkpoint path and captured labels." },
-        { "item": "checkpoints", "status": "converted", "reason": "Checked each saved checkpoint against its own path." },
-        { "item": "command_keys", "status": "converted", "reason": "Empty command key map." },
-        { "item": "filters", "status": "converted", "reason": "Built-in filter defaults." },
-        { "item": "head", "status": "converted", "reason": "Verified the live head from the solved root and the journal." },
-        { "item": "logs", "status": "converted", "reason": "Log carriage disabled." },
-        { "item": "macro_sets", "status": "converted", "reason": "Empty macro library." },
-        { "item": "preferences", "status": "converted", "reason": "Retained the typed session and captured preferences." },
-        { "item": "preferences:camera", "status": "recorded", "reason": "The legacy display camera has no typed conversion." },
-        { "item": "preferences:focus_color", "status": "converted", "reason": "Retained the typed value." },
-        { "item": "preferences:inspection", "status": "converted", "reason": "Retained the typed value." },
-        { "item": "preferences:orbit", "status": "converted", "reason": "Retained the typed value." },
-        { "item": "preferences:pin_safety", "status": "converted", "reason": "Retained the typed value." },
-        { "item": "preferences:rules", "status": "converted", "reason": "The built-in filter is implicit." },
-        { "item": "preferences:selected", "status": "converted", "reason": "Retained the typed value." },
-        { "item": "preferences:view", "status": "converted", "reason": "Retained the typed value." },
-        { "item": "protection", "status": "converted", "reason": "Retained the exact protected orbit sets." },
-        { "item": "raw_copy", "status": "converted", "reason": "Raw database carriage disabled." },
-        { "item": "recipes", "status": "converted", "reason": "Retained the recipes on verified paths in execution order." },
-        { "item": "twist_keys", "status": "converted", "reason": "Empty twist key map." }
-      ]
-    },
+    "false": { "refusal": "PS1:input.persistence_format" },
     "true": {
       "head": "",
       "head_hash": "88cc6e660964145096c29d46575f6ab5e78ac5d6ab3f7e5f4e14ad45fde3f9c6",
@@ -241,7 +209,7 @@
         { "item": "head", "status": "converted", "reason": "Verified the live head from the solved root and the journal." },
         { "item": "logs", "status": "converted", "reason": "Log carriage disabled." },
         { "item": "macro_sets", "status": "converted", "reason": "Empty macro library." },
-        { "item": "preferences", "status": "converted", "reason": "Retained the typed session and captured preferences." },
+        { "item": "preferences", "status": "recorded", "reason": "Unsupported preferences are retained in the raw database." },
         { "item": "preferences:camera", "status": "recorded", "reason": "The legacy display camera has no typed conversion." },
         { "item": "preferences:focus_color", "status": "converted", "reason": "Retained the typed value." },
         { "item": "preferences:inspection", "status": "converted", "reason": "Retained the typed value." },

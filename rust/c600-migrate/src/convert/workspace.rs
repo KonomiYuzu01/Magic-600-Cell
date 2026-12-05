@@ -58,6 +58,25 @@ const FLAT_KEYS: &str = "The legacy key map's actions depend on live input and h
 const KEYBINDS_INVALID: &str = "The legacy key bindings have an unknown shape.";
 const OTHER_MODEL: &str = "The experiment workspace belongs to a different model.";
 
+/// The experiment workspace's fields whose empty value is 0.4's own default (`adapter.py`'s `new_workspace` and
+/// `workspace_defaults`): an empty one holds no saved work.
+const EMPTY_DEFAULTS: &[&str] = &[
+    "bank_overrides",
+    "captures",
+    "contexts",
+    "current",
+    "grip_frames",
+    "inspected",
+    "inspected_position",
+    "next",
+    "personal_macros",
+    "reference",
+    "saved_filters",
+    "target",
+    "target_requirement",
+    "templates",
+];
+
 pub(super) struct Context<'r, 'a> {
     pub report: &'r mut Report,
     pub records: &'r mut Records,
@@ -161,7 +180,8 @@ fn layout(value: &Value, ctx: &mut Context<'_, '_>, macros: &mut Vec<Macro>) -> 
                     retained = true;
                     keybinds(entry, ctx)?;
                 }
-                _ if is_empty(entry) => {}
+                // Only a field 0.4 itself creates empty skips: an unknown field is recorded even when empty (PS3.6).
+                _ if is_empty(entry) && EMPTY_DEFAULTS.contains(&key.as_str()) => {}
                 "saved_filters" | "filter" => {
                     retained = true;
                     record(ctx.report, format!("workspace:layout.{key}"), &["filters"], RETAINED)?;
