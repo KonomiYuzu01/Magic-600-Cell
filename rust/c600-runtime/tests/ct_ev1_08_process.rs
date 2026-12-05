@@ -14,8 +14,10 @@ use std::sync::{Arc, Barrier, Mutex};
 
 use c600_check::{Grant, Policy};
 use c600_digest::sha256;
-use c600_module::code::{MODULE_NOT_CHECKED, STALE_ACTIVATION_BASE};
-use c600_module::{resolve, Activation, Candidate, Dependency, Entry, Files, Identity, Manifest, Modules, Refusal};
+use c600_module::code::{MODULE_NOT_CHECKED, NOT_GRANTED, STALE_ACTIVATION_BASE};
+use c600_module::{
+    resolve, Activation, Candidate, Dependency, Entry, Files, HostPolicy, Identity, Manifest, Modules, Refusal,
+};
 use c600_run::interp::RowTariff;
 use c600_run::provenance::{hex, Author, Pin, Profile};
 use c600_run::value::Value;
@@ -163,6 +165,10 @@ fn ct_ev1_08_a_bound_job_carries_one_version() {
         Grant::none(),
     );
     let entries = [Entry { author: Author::BuiltIn, profile: Profile::Solving, ..entry("go") }];
+    // Under version 1 a built-in entry must be a shipped module's, so the host registers `m` as one; a module it does
+    // not vouch for is refused at the check (OV-5).
+    assert_eq!(built_in.check(&a.manifest, &a.lock, &a.files, &entries).unwrap_err().code, NOT_GRANTED);
+    let built_in = built_in.with_policy(Some(HostPolicy::v1().with_shipped("m", a.root.as_bytes())));
     let c = built_in.check(&a.manifest, &a.lock, &a.files, &entries).unwrap();
     built_in.activate_module("m", None, c.digest, c.reference).unwrap();
     let refused = BoundJob::new(&built_in.bind("m", "go").unwrap(), vec![], JobOptions::new(WIDE)).unwrap_err();

@@ -5,16 +5,25 @@
 //! built-in tool the checker's refusal of another IR version first, then its diagnostics with the same capability
 //! rows (BND.37, BND.56). [`approve`] binds the result to the closure digest, so [`crate::load`] refuses any other
 //! bytes.
+//!
+//! [`approve_under`] and [`admit_program_under`] apply policy table version 1 (OV-5) through a [`HostPolicy`]: in the
+//! solving profile an own or imported entry is admitted by `c600_check::admit_under` and a forked one by
+//! `c600_check::admit_fork_under`, with the closure's shipped modules and the fork's recorded lineage; a built-in
+//! entry's separation reads the table's policy. The approval keeps the policy, so its record names the policy identity
+//! and the run's boundary applies the same table ([`crate::Ready::run_with`]). [`approve`] is the interim reading, kept
+//! for records that name it; [`crate::Modules`] approves under version 1.
 
 use std::collections::BTreeSet;
 
-use c600_check::{admit, check, separation, Grant, Policy, Separation, NEVER_GRANTED};
+use c600_check::{
+    admit, admit_fork_under, admit_under, check, separation, AuthorClass, Grant, Policy, Separation, NEVER_GRANTED,
+};
 use c600_digest::sha256;
 use c600_ir::{Program, EXEC_CONTRACT, IR_VERSION};
 use c600_run::provenance::{self, digest_ref, Author, Json, Pin, Profile};
 
 use crate::code::{IR_REJECTED, IR_VERSION_UNSUPPORTED, NOT_GRANTED};
-use crate::{refuse, Closure, Identity, Refusal, APPROVAL_FORMAT, FORM_VERSION};
+use crate::{refuse, Closure, HostPolicy, Identity, Refusal, APPROVAL_FORMAT, FORM_VERSION};
 
 /// What an approval is asked for: one entry, under one author class, profile, grant and policy (LG3.9, BND.17).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,8 +44,28 @@ pub struct Admitted {
     pub open_cells: Vec<&'static str>,
 }
 
-/// Checks a program for one entry. Dynamic code is refused before any other finding; then the first finding refuses.
+/// Checks a program for one entry under the interim reading. Dynamic code is refused before any other finding; then
+/// the first finding refuses.
 pub fn admit_program(program: &Program, entry: &Entry) -> Result<Admitted, Refusal> {
+    admit_with(program, entry, None)
+}
+
+/// [`admit_program`] under policy table version 1 (OV-5). `shipped` names the program's shipped modules, which the
+/// host vouches for by source digest; [`approve_under`] computes it from the closure.
+pub fn admit_program_under(
+    program: &Program,
+    entry: &Entry,
+    policy: &HostPolicy,
+    shipped: &BTreeSet<String>,
+) -> Result<Admitted, Refusal> {
+    admit_with(program, entry, Some((policy, shipped)))
+}
+
+fn admit_with(
+    program: &Program,
+    entry: &Entry,
+    v1: Option<(&HostPolicy, &BTreeSet<String>)>,
+) -> Result<Admitted, Refusal> {
     let report = check(program).map_err(|e| refuse(IR_REJECTED, e.0))?;
     let dynamic: BTreeSet<&str> =
         report.summaries.values().flat_map(|s| s.unresolved.iter().map(String::as_str)).collect();
@@ -54,6 +83,18 @@ pub fn admit_program(program: &Program, entry: &Entry) -> Result<Admitted, Refus
             return Err(refuse(NOT_GRANTED, "author `unknown` is never approved: no row admits it (BND.21)"));
         }
         Author::BuiltIn => {
+            // Under version 1 a built-in entry is a shipped module's: the host vouches for it by source digest
+            // ([`HostPolicy::shipped_in`]), so a solver's module never runs under the built-in column (BND.21, BND.84).
+            if let Some((_, shipped)) = v1 {
+                if !shipped.contains(&entry.module) {
+                    let detail = format!(
+                        "the entry `{}.{}` is approved as built-in, but `{}` is not a shipped module (OV-5, BND.21, \
+                         BND.84)",
+                        entry.module, entry.function, entry.module
+                    );
+                    return Err(refuse(NOT_GRANTED, detail));
+                }
+            }
             // A program for another IR version or execution contract has no summaries: it is refused with the
             // checker's code before the entry is looked up, as `c600_check::admit` and `admit_built_in` do (LG4.1).
             if let Some(d) = report.diagnostics.iter().find(|d| d.code == IR_VERSION_UNSUPPORTED) {
@@ -73,7 +114,33 @@ pub fn admit_program(program: &Program, entry: &Entry) -> Result<Admitted, Refus
                 // `c600-check`'s mapping: an ambient read or another capability (PHS.52, 16 November 2026).
                 findings.push(finding(summary.ungranted(*cap), &entry.module, &entry.function, "entry", &note));
             }
-            (findings, separation(summary, &entry.policy), Vec::new())
+            let policy = v1.map_or_else(|| entry.policy.clone(), |(p, _)| p.table().policy());
+            (findings, separation(summary, &policy), Vec::new())
+        }
+        Author::Own | Author::ForkedBuiltIn | Author::Imported if entry.profile == Profile::Solving && v1.is_some() => {
+            let (policy, shipped) = v1.expect("matched above");
+            let (module, function) = (entry.module.as_str(), entry.function.as_str());
+            let table = policy.table();
+            let a = match entry.author {
+                Author::ForkedBuiltIn => {
+                    let lineage = policy.lineage(module);
+                    admit_fork_under(
+                        table,
+                        program,
+                        module,
+                        function,
+                        &lineage,
+                        policy.research(),
+                        &entry.grant,
+                        shipped,
+                    )
+                }
+                Author::Own => admit_under(table, program, module, function, AuthorClass::Own, &entry.grant, shipped),
+                _ => admit_under(table, program, module, function, AuthorClass::Imported, &entry.grant, shipped),
+            }
+            .map_err(|e| refuse(IR_REJECTED, e.0))?;
+            let findings = a.diagnostics.iter().map(|d| finding(d.code, &d.module, &d.function, &d.path, &d.note));
+            (findings.collect(), a.separation, a.open_cells)
         }
         Author::Own | Author::ForkedBuiltIn | Author::Imported => {
             let profile = match entry.profile {
@@ -116,6 +183,8 @@ pub struct Approval {
     pub contract: Pin,
     pub checker: Pin,
     pub admitted: Admitted,
+    /// Policy table version 1 when the entry was approved under it; `None` for the interim reading.
+    pub policy: Option<HostPolicy>,
 }
 
 impl Approval {
@@ -123,7 +192,22 @@ impl Approval {
     pub fn bytes(&self) -> Vec<u8> {
         let e = &self.entry;
         let grant = e.grant.capabilities.iter().map(|c| Json::Text(format!("{c:?}"))).collect();
-        let declassifiers = e.policy.enabled_declassifiers.iter().map(|d| Json::text(d)).collect();
+        let enabled = match &self.policy {
+            Some(policy) => policy.table().policy().enabled_declassifiers,
+            None => e.policy.enabled_declassifiers.clone(),
+        };
+        let declassifiers = enabled.iter().map(|d| Json::text(d)).collect();
+        // Under version 1 the record names the policy identity, so an approval under another policy is another record
+        // (BND.27, BND.28); the interim record keeps its earlier form.
+        let mut policy = vec![("declassifiers", Json::List(declassifiers))];
+        if let Some(v1) = &self.policy {
+            policy.push(("identity", Json::text(v1.identity())));
+            // A fork is admitted by its recorded lineage, so the record names the lineage it was admitted under.
+            if e.author == Author::ForkedBuiltIn {
+                let lineage = v1.lineage(&e.module).into_iter().map(Json::text).collect();
+                policy.push(("lineage", Json::List(lineage)));
+            }
+        }
         let s = self.admitted.separation;
         let payload = Json::object([
             ("author", Json::text(e.author.name())),
@@ -138,7 +222,7 @@ impl Approval {
             ("module", digest_ref("source", &self.module)),
             ("modules", Json::List(self.modules.iter().map(|d| digest_ref("source", d)).collect())),
             ("open_cells", Json::List(self.admitted.open_cells.iter().map(|c| Json::text(c)).collect())),
-            ("policy", Json::object([("declassifiers", Json::List(declassifiers))])),
+            ("policy", Json::Object(policy.into_iter().map(|(k, v)| (k.to_string(), v)).collect())),
             ("profile", Json::text(e.profile.name())),
             (
                 "separation",
@@ -162,10 +246,37 @@ impl Approval {
     }
 }
 
-/// Approves one entry of a verified closure under a contract and checker pin.
+/// Approves one entry of a verified closure under a contract and checker pin, under the interim reading.
 pub fn approve(closure: &Closure, entry: Entry, contract: Pin, checker: Pin) -> Result<Approval, Refusal> {
+    approve_with(closure, entry, contract, checker, None)
+}
+
+/// Approves one entry of a verified closure under a contract and checker pin and policy table version 1 (OV-5).
+pub fn approve_under(
+    closure: &Closure,
+    entry: Entry,
+    contract: Pin,
+    checker: Pin,
+    policy: &HostPolicy,
+) -> Result<Approval, Refusal> {
+    approve_with(closure, entry, contract, checker, Some(policy))
+}
+
+fn approve_with(
+    closure: &Closure,
+    entry: Entry,
+    contract: Pin,
+    checker: Pin,
+    policy: Option<&HostPolicy>,
+) -> Result<Approval, Refusal> {
     let module = closure.module_digest(&entry.module).ok_or_else(|| no_entry(&entry))?;
-    let admitted = admit_program(&closure.program, &entry)?;
+    let admitted = match policy {
+        Some(policy) => {
+            let shipped = policy.shipped_in(closure)?;
+            admit_program_under(&closure.program, &entry, policy, &shipped)?
+        }
+        None => admit_program(&closure.program, &entry)?,
+    };
     Ok(Approval {
         identity: closure.identity.clone(),
         closure: closure.digest,
@@ -177,5 +288,6 @@ pub fn approve(closure: &Closure, entry: Entry, contract: Pin, checker: Pin) -> 
         contract,
         checker,
         admitted,
+        policy: policy.cloned(),
     })
 }

@@ -55,14 +55,18 @@ class SelectChecksTests(unittest.TestCase):
         def heavy(changed):
             return {c[0] for c in self.mode(changed)[2] if c[0] in rh.HEAVY_AREAS}
         ffi, core, looklab = "tests/test_render_ffi.py", "renderer/core/check_core.py", "tools/looklab/check.py"
-        rust = {"tests/test_language_rust.py", ffi}
+        path_b, build = "tests/test_path_b_import.py", "tests/test_language_package_build.py"
+        rust = {"tests/test_language_rust.py", ffi, path_b, build}
         rust |= {p for p in rh.HEAVY_AREAS if "rust_" in p or "command_route" in p}
         j1 = set(rh.HEAVY_AREAS) - {"tests/test_language_rust.py", "tests/test_language_rust_checkers.py", ffi, core,
-                                    looklab}
+                                    looklab, path_b, build}
         self.assertEqual(heavy(["rust/c600-kernel/src/lib.rs"]), rust)
         self.assertEqual(heavy(["research/jumbling/differential/x.py"]), j1)
-        self.assertEqual(heavy(["docs/wiki/log.md", "core.py"]), j1)
-        self.assertEqual(heavy(["assets/census.json"]), j1 | {ffi, core, looklab})
+        self.assertEqual(heavy(["docs/wiki/log.md", "core.py"]), j1 | {path_b})
+        self.assertEqual(heavy(["assets/census.json"]), j1 | {ffi, core, looklab, path_b})
+        # The path B driver also follows the 0.4 engine's session modules and the frozen reader.
+        self.assertEqual(heavy(["session.py"]), {path_b})
+        self.assertEqual(heavy(["docs/architecture/1.0/language/format-packet/check_vectors.py"]), {path_b})
         self.assertEqual(heavy(["research/jumbling/fixtures/wj-S4.json"]), j1 | {ffi, core})
         self.assertEqual(heavy(["tests/test_jumbling_x1_witness.py"]), {"tests/test_jumbling_x1_witness.py"})
         self.assertEqual(heavy(["docs/progress/1.0/jumbling-midstage.md"]), {"tests/test_jumbling_word_check.py"})
@@ -259,6 +263,15 @@ class FastTierTests(unittest.TestCase):
                      "tests/test_jumbling_store_j1.py", "tests/test_jumbling_rust_candidate.py"):
             self.assertIn([path], deferred)
 
+    def test_packaging_changes_run_the_packaging_suite_in_the_fast_tier(self):
+        # LP6-18: the language inventory and the build-record checker run on a packaging or Rust change.
+        for changed in (["tools/release/language_package.py"], ["rust/Cargo.lock"], ["rust/c600-migrate/src/lib.rs"]):
+            with self.subTest(changed=changed):
+                mode, _, checks, deferred = self.plan(changed)
+                self.assertEqual(mode, "pr")
+                self.assertIn(["tests/test_language_package.py"], checks)
+                self.assertNotIn(["tests/test_language_package.py"], deferred)
+
     def test_deferral_follows_the_recorded_time(self):
         budget = rh.FAST_BUDGET_SECONDS
         with mock.patch.dict(rh.SECONDS, {"tests/test_oracle.py": budget + 1, "tests/test_v02.py": budget}):
@@ -297,7 +310,8 @@ class FastTierTests(unittest.TestCase):
         self.assertIs(checks, rh.LIGHT_CHECKS)
 
     def test_a_python_change_runs_the_checks_outside_the_heavy_areas_within_the_budget(self):
-        mode, _, checks, deferred = self.plan(["session.py"])
+        # server.py is outside every heavy area (session.py is in the path B driver's).
+        mode, _, checks, deferred = self.plan(["server.py"])
         self.assertEqual(mode, "pr")
         light = [c for c in rh.CHECKS if c[0] not in rh.HEAVY_AREAS]
         self.assertEqual(deferred, [c for c in light if rh.SECONDS.get(c[0], 0) > rh.FAST_BUDGET_SECONDS])

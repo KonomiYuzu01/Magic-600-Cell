@@ -20,11 +20,12 @@ use std::collections::BTreeMap;
 use std::io;
 
 use c600_digest::sha256_hex;
+use c600_kernel::{Kernel, Snapshot, SLOTS};
 
-use super::codec::{canonical, charge, content_ref, digest_ref, read_canonical, sha_of, Json};
+use super::codec::{blob, canonical, charge, content_ref, digest_ref, read_canonical, sha_of, Json};
 use super::codes::{DIGEST, FORMAT, IDENTITY, PROVENANCE};
 use super::facts::{self, Derived, Functions};
-use super::record::{has_exactly, read_record, record_header, reference, supported, write_record, Read};
+use super::record::{has_exactly, identity_json, read_record, record_header, reference, supported, write_record, Read};
 use super::{require, Refusal};
 use crate::disk::Disk;
 
@@ -393,6 +394,17 @@ impl From<Refusal> for PublishError {
     }
 }
 
+/// Where a live session starts after a path B import (PS3.8, FP.28, F19).
+#[derive(Clone)]
+pub struct ImportedHead {
+    /// The active publication's metadata (FP.28).
+    pub meta: Json,
+    /// The head record it activates: an FP.16 checkpoint.
+    pub record: Json,
+    /// The head's state, read from its labels.
+    pub state: Snapshot,
+}
+
 /// FP.28's local publication store over a [`Disk`].
 pub struct Publisher<D: Disk> {
     disk: D,
@@ -482,6 +494,63 @@ impl<D: Disk> Publisher<D> {
             None => Ok(None),
             Some(sha) => self.generation(&sha).map(Some),
         }
+    }
+
+    /// FP.28's authoritative readback after [`PublishError::UnknownOutcome`]: a durability barrier on the pointer log
+    /// as it stands (its file and its directory entry), then the generation it names, validated as [`Self::active`]
+    /// validates it. A pointer that is readable but not yet durable can still be lost, so a failed read or barrier
+    /// leaves the outcome unknown; only a barrier that returns makes the generation read here the one that survives.
+    /// `None` means no pointer exists: nothing was published.
+    pub fn settle(&mut self) -> Result<Option<Json>, PublishError> {
+        match self.disk.read(POINTER) {
+            Ok(None) => return Ok(None),
+            Ok(Some(_)) => {}
+            Err(_) => return Err(PublishError::UnknownOutcome),
+        }
+        self.disk.sync(POINTER).map_err(|_| PublishError::UnknownOutcome)?;
+        self.active()
+    }
+
+    /// Reads the active import's checkpoint for a live session. `labels` reads the head labels from the retained
+    /// source archive. This method verifies them against the checkpoint without writing to the publication store.
+    /// It relies on the replay at [`Self::publish`] to establish the checkpoint's reachability (PS3.8). A
+    /// self-consistent forged store can pass these checks.
+    pub fn imported_head(
+        &mut self,
+        kernel: &Kernel,
+        labels: &dyn Fn(&[u8]) -> Result<Vec<u8>, Refusal>,
+    ) -> Result<Option<ImportedHead>, PublishError> {
+        let Some(meta) = self.active()? else { return Ok(None) };
+        let next = meta.get("next").and_then(sha_of).ok_or_else(bad)?;
+        let record = self.active_record(next)?;
+        require(record.get("format").and_then(Json::as_text) == Some("c600-checkpoint"), FORMAT)?;
+        let payload = record.get("payload").ok_or_else(bad)?;
+        require(payload.get("mode").and_then(Json::as_text) == Some("jumble_off"), FORMAT)?;
+        let state = payload.get("state").ok_or_else(bad)?;
+        let digest = state.get("digest").ok_or_else(bad)?;
+        require(digest.get("role").and_then(Json::as_text) == Some("labels"), FORMAT)?;
+        let identity = identity_json(&kernel.identity());
+        require(record.get("identity") == Some(&identity), IDENTITY)?;
+
+        let validation = meta.get("validation").and_then(|r| r.get("content")).and_then(sha_of).ok_or_else(bad)?;
+        let validation = self.active_record(validation)?;
+        require(validation.get("identity") == Some(&identity), IDENTITY)?;
+        require(validation.get("format").and_then(Json::as_text) == Some("c600-migration"), FORMAT)?;
+        let payload = validation.get("payload").ok_or_else(bad)?;
+        require(payload.get("target") == Some(&reference(&record)), FORMAT)?;
+        let source = payload.get("source").and_then(|s| s.get("bytes")).and_then(sha_of).ok_or_else(bad)?;
+        let archive = meta.get("archive").and_then(sha_of).ok_or_else(bad)?;
+        let archive = read_canonical(&self.object(archive)?)?;
+        require(list(&archive, "objects")?.iter().any(|entry| sha_of(entry) == Some(source)), FORMAT)?;
+
+        let source = self.object(source)?;
+        let bytes = labels(&source)?;
+        require(*digest == digest_ref("labels", &bytes) && state.get("data") == Some(&blob(&bytes)), DIGEST)?;
+        require(bytes.len() == 4 * SLOTS, FORMAT)?;
+        let decoded = bytes.as_chunks::<4>().0.iter().copied().map(i32::from_le_bytes).collect();
+        let state = kernel.state_from_labels(decoded).ok_or_else(bad)?;
+        require(Some(state.digest()) == sha_of(digest), FORMAT)?;
+        Ok(Some(ImportedHead { meta, record, state }))
     }
 
     /// Writes one object durably unless the same bytes are already stored.
