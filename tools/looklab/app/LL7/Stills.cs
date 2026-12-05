@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Godot;
 using LookLab.Core;
 using LookLab.App.LL3;
+using LookLab.App.Platform;
 
 namespace LookLab.App.LL7;
 
@@ -35,6 +36,6 @@ internal static class Stills
             host.RemoveChild(viewport); viewport.QueueFree();
         }
         GD.Print("LOOKLAB_STILLS_PASS presets=7 stills=14 size=1600x1000");
-        host.GetTree().Quit();
+        Shutdown.Quit(host.GetTree());
     }
 }

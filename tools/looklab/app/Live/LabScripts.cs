@@ -60,7 +60,7 @@ internal sealed class LabScripts
     private static readonly string[] Tints = { "state.preview", "accent.strong", "severity.ok", "severity.warning" };
     private readonly ChromeFrame frame;
     private readonly LabDemo demo;
-    private readonly LabInspect inspect;
+    private readonly SampleInspect inspect;
     private readonly FeedbackModel feedback;
     private readonly CommandRegistry registry;
     private readonly Keymap defaults;
@@ -73,7 +73,7 @@ internal sealed class LabScripts
     private bool quiet;
     private string exported = "";
 
-    public LabScripts(ChromeFrame frame, LabDemo demo, LabInspect inspect, CommandRegistry registry, Keymap defaults, string root, Action<string, string?> run, Action<Keymap> keysChanged)
+    public LabScripts(ChromeFrame frame, LabDemo demo, SampleInspect inspect, CommandRegistry registry, Keymap defaults, string root, Action<string, string?> run, Action<Keymap> keysChanged)
     {
         this.frame = frame; this.demo = demo; this.inspect = inspect; feedback = inspect.Feedback; this.registry = registry; this.defaults = defaults; this.run = run; this.keysChanged = keysChanged; Keys = defaults;
         this.root = root; exportPath = Path.Combine(root, "work/loop-memory/looklab/keymap-export.json");
@@ -408,21 +408,24 @@ internal sealed class LabScripts
         if (Marked != null) yield return ("severity.warning", Marked, "severity.warning", "The element of the chosen problem");
     }
 
-    // The overlay annotation: a display-only drawing over both views with a legend that leads to its line.
+    // The overlay annotation: a display-only drawing over both views with a legend that leads to its line. D02-CU-03:
+    // each view's drawing lies in that view's drawn opening, in its normalised coordinates, clipped there: never over
+    // the controls below Local's opening, and gone while that opening is closed.
     private void ShowOverlay()
     {
         foreach (ViewFrame view in new[] { frame.Global, frame.Local })
         {
             if (view.Slot.FindChild("ScriptOverlay", false, false) is { } old) { view.Slot.RemoveChild(old); old.QueueFree(); }
             if (!Annotated) continue;
-            var overlay = new Control { Name = "ScriptOverlay", MouseFilter = Control.MouseFilterEnum.Ignore }; view.Slot.AddChild(overlay); overlay.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+            var layer = new AnnotationLayer(frame, view); view.Slot.AddChild(layer); layer.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+            Control overlay = layer.Area;
             var surface = new CanvasSurface(() => frame.Tokens, true); overlay.AddChild(surface); surface.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
             var marks = new List<CanvasMark> { new("circle", .5, .5, .31, 0, tuner["tint"]) };
             for (int i = 0; i < 30; i++) marks.Add(new CanvasMark("dot", .5 + .31 * Math.Cos(i * Math.Tau / 30), .5 + .31 * Math.Sin(i * Math.Tau / 30), .006, 0, tuner["tint"]));
             surface.Show(marks);
             var legend = new PanelContainer { Name = "ScriptLegend" }; ScriptFrames.Apply(legend, AuthorOf("mounts")); overlay.AddChild(legend);
             legend.Position = new Vector2(frame.Tokens.Px("space.2"), frame.Tokens.Px("control.height") + 3 * frame.Tokens.Px("space.2"));
-            Button reveal = SessionWidgets.Tool("script.mark", "Drawn by mounts.6cs: show its line. Drag it into the editor for a reference.", frame.Tokens,
+            Button reveal = SessionWidgets.Tool("script.mark", "Drawn by mounts.6cs, a schematic mark in this view's opening: show its line. Drag it into the editor for a reference.", frame.Tokens,
                 () => { if (Find("script.mounts.annotate_ring") is { } entry) { Open(entry.Program, entry.Line); Editor.Reveal(entry); } }, "ring " + tuner["ring"]);
             ScriptDrag.Source(reveal, () => SixCsService.Reference("cell", "117")); legend.AddChild(reveal);
         }
@@ -501,10 +504,16 @@ internal sealed class LabScripts
     public void SetPreset(string preset)
     {
         if (preset != DefaultPreset && !presets.ContainsKey(preset)) { Fail("No keymap preset is named " + preset); return; }
-        Preset = preset; Apply(); frame.Say("Keymap preset: " + preset);
+        // ADR-D01.74: the line names each key the change gave another meaning.
+        Keymap before = Keys; Preset = preset; Apply();
+        frame.Say(KeyMapModel.Said(preset + (Overrides.Bindings.Count > 0 ? " with your bindings" : ""), KeyMapModel.Changes(before, Keys, registry)));
     }
 
-    public void Defaults() { Overrides.Clear(); Preset = DefaultPreset; Apply(); frame.Say("Default keymap · own bindings dropped"); }
+    public void Defaults()
+    {
+        Keymap before = Keys; Overrides.Clear(); Preset = DefaultPreset; Apply();
+        frame.Say("Own bindings dropped · " + KeyMapModel.Said(DefaultPreset, KeyMapModel.Changes(before, Keys, registry)));
+    }
 
     public void Export()
     {
@@ -654,5 +663,38 @@ internal sealed class LabScripts
         }
         marks.Add(new CanvasMark("text", .08, .97, 0, 0, "text", "12 fibres × 10 vertices = 120"));
         return marks;
+    }
+}
+
+// D02-CU-03 (Astra round 1): a script's drawing over one view. It covers the view's slot, and its Area, where the marks
+// and the legend go, follows the view's drawn opening (FrameFit.AnnotationArea) and clips there; while that opening is
+// closed the Area is hidden. Marks in normalised coordinates of the Area so stay over the picture they mark.
+internal sealed partial class AnnotationLayer : Control
+{
+    private readonly ChromeFrame frame;
+    private readonly ViewFrame view;
+    public Control Area { get; } = new() { Name = "ScriptArea", ClipContents = true, MouseFilter = MouseFilterEnum.Ignore };
+
+    public AnnotationLayer(ChromeFrame frame, ViewFrame view)
+    {
+        this.frame = frame; this.view = view; Name = "ScriptOverlay"; MouseFilter = MouseFilterEnum.Ignore;
+        AddChild(Area);
+    }
+
+    public override void _Ready() => Place();
+    public override void _Process(double delta) => Place();
+
+    private static PaneRect Pixels(Rect2 rect) =>
+        new((int)Math.Round(rect.Position.X), (int)Math.Round(rect.Position.Y), (int)Math.Floor(rect.Size.X), (int)Math.Floor(rect.Size.Y));
+
+    private void Place()
+    {
+        if (!GodotObject.IsInstanceValid(frame) || !GodotObject.IsInstanceValid(view) || !view.Slot.IsInsideTree()) return;
+        PaneRect? area = FrameFit.AnnotationArea(Pixels(view.Slot.GetGlobalRect()), frame.DrawnOpening(view) is { } open ? Pixels(open) : null);
+        Area.Visible = area != null;
+        if (area is not { } a) return;
+        var position = new Vector2(a.X, a.Y); var size = new Vector2(a.Width, a.Height);
+        if (Area.Position != position) Area.Position = position;
+        if (Area.Size != size) Area.Size = size;
     }
 }

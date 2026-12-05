@@ -5,6 +5,7 @@ using System.Threading.Tasks;
 using Godot;
 using LookLab.Core;
 using LabColour = LookLab.Core.Colour;
+using LookLab.App.Platform;
 
 namespace LookLab.App.LL5;
 
@@ -19,7 +20,7 @@ internal static class CheckModes
         else if (mode == "ll5-cvd") Cvd(app, controls.Preview, fault);
         else if (mode == "ll5-cost") Cost(app, controls, fault);
         else Palette(app, controls.Palette);
-        host.GetTree().Quit();
+        Shutdown.Quit(host.GetTree());
     }
 
     private static void Cvd(LabApp app, CvdPreview preview, string fault)

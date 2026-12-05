@@ -12,7 +12,7 @@ namespace Magic600.Shell;
 /// launched, so nothing here is Windows/DirectX, input or performance evidence.
 /// </summary>
 /// <remarks>
-/// Draft choices: Godot's own adapter (its LUID, <see cref="AdapterLuid"/>; C9 U4); the config of the acceptance harness's defaults
+/// Draft choices: Godot's own adapter (its LUID, read by the core's sa2_adapter_luid; C9 U4); the config of the acceptance harness's defaults
 /// (Godot's queue mode, matching barriers, COMMON handover states, 5000 ms waits, no debug callback); scene 1 with a
 /// 1000 ms planned trace.
 /// </remarks>
@@ -75,7 +75,7 @@ public sealed unsafe class CoreSurface : IDisposable
         }
     }
 
-    /// <summary>The core's last error for this context (or for a failed sa2_create).</summary>
+    /// <summary>The core's last error for this context (or, before there is one, this thread's: a failed sa2_adapter_luid or sa2_create).</summary>
     public string LastError()
     {
         var buffer = new byte[1024];
@@ -89,27 +89,20 @@ public sealed unsafe class CoreSurface : IDisposable
     }
 
     /// <summary>
-    /// The LUID of the adapter Godot renders on, read from Godot's D3D12 physical device (an IDXGIAdapter) with
-    /// IDXGIAdapter::GetDesc, vtable slot 8 (IUnknown 0-2, IDXGIObject 3-6, EnumOutputs 7). DXGI_ADAPTER_DESC is 304
-    /// bytes on x64 with AdapterLuid (LowPart, HighPart) at offset 296. sa2_create opens that adapter, so the core
-    /// draws on Godot's GPU even where DXGI lists another hardware adapter first, as on a hybrid laptop (C9 U4; the
-    /// acceptance harness's Native.AdapterLuid reads it the same way).
+    /// The LUID of the adapter Godot renders on, from Godot's D3D12 physical device (an IDXGIAdapter). The core reads it
+    /// through QueryInterface and IDXGIAdapter::GetDesc (sa2_adapter_luid), so the shell never indexes the adapter's
+    /// vtable or DXGI_ADAPTER_DESC itself. sa2_create opens that adapter, so the core draws on Godot's GPU even where
+    /// DXGI lists another hardware adapter first, as on a hybrid laptop (C9 U4; the acceptance harness's
+    /// Native.AdapterLuid calls the same export).
     /// </summary>
-    public static ulong AdapterLuid(ulong adapter)
+    private ulong AdapterLuid(ulong adapter)
     {
         if (adapter == 0)
         {
             throw new InvalidOperationException("Godot's adapter is unavailable");
         }
-        var description = stackalloc byte[304];
-        var table = *(IntPtr**)adapter;
-        var getDesc = (delegate* unmanaged[Stdcall]<IntPtr, byte*, int>)table[8];
-        var result = getDesc((IntPtr)adapter, description);
-        if (result < 0)
-        {
-            throw new InvalidOperationException($"IDXGIAdapter::GetDesc answered 0x{result:X8}");
-        }
-        var luid = ((ulong)*(uint*)(description + 300) << 32) | *(uint*)(description + 296);
+        ulong luid = 0;
+        Check("sa2_adapter_luid", ((delegate* unmanaged[Cdecl]<ulong, ulong*, int>)Call("sa2_adapter_luid"))(adapter, &luid));
         if (luid == 0)
         {
             throw new InvalidOperationException("Godot's adapter has no LUID");
@@ -118,20 +111,22 @@ public sealed unsafe class CoreSurface : IDisposable
     }
 
     /// <summary>
-    /// Creates a context on the core's own device on the adapter <paramref name="adapterLuid"/> names, attaches its
-    /// surface at (x, y) in the window's client pixels and loads the scene at the surface's size. A failure takes down
-    /// what was made and throws.
+    /// Creates a context on the core's own device on Godot's adapter <paramref name="adapter"/> (its IDXGIAdapter, the
+    /// PhysicalDevice driver resource), attaches its surface at (x, y) in the window's client pixels and loads the scene
+    /// at the surface's size. A failure takes down what was made and throws.
     /// </summary>
-    public static CoreSurface Open(CoreLibrary core, ulong adapterLuid, ulong hwnd, int x, int y, uint width, uint height)
+    public static CoreSurface Open(CoreLibrary core, ulong adapter, ulong hwnd, int x, int y, uint width, uint height)
     {
         var surface = new CoreSurface(core);
         try
         {
+            var adapterLuid = surface.AdapterLuid(adapter);
             var config = new Config { StructSize = (uint)sizeof(Config), WaitTimeoutMs = WaitTimeoutMs };
             var context = IntPtr.Zero;
             surface.Check("sa2_create",
                 ((delegate* unmanaged[Cdecl]<ulong, Config*, IntPtr*, int>)surface.Call("sa2_create"))(adapterLuid, &config, &context));
             surface.Context = context;
+            Live = surface;
             surface.Check("sa2_surface_attach",
                 ((delegate* unmanaged[Cdecl]<IntPtr, ulong, int, int, uint, uint, int>)surface.Call("sa2_surface_attach"))(
                     context, hwnd, x, y, width, height));
@@ -200,5 +195,68 @@ public sealed unsafe class CoreSurface : IDisposable
         }
         ((delegate* unmanaged[Cdecl]<IntPtr, int>)Call("sa2_detach"))(Context);
         Context = IntPtr.Zero;
+        if (Live == this)
+        {
+            Live = null;
+        }
+    }
+
+    // ADR-D02 B19 and B24 (the gate rows): with M600_D02_GATE=1 (renderer/shell/gate_d02.py sets it) every frame row of
+    // the event log carries the core's counters (sa2_counters), so tools/perf/d02/gate_row.py gives a row's
+    // view_vertex_evals from the core's own pipeline statistics. Off by default: a normal run's rows are unchanged.
+    private static readonly bool GateOn = System.Environment.GetEnvironmentVariable("M600_D02_GATE") == "1";
+
+    /// <summary>The open surface the gate fields read: set by <see cref="Open"/>, cleared by <see cref="Dispose"/>.</summary>
+    internal static CoreSurface? Live { get; private set; }
+
+    /// <summary>sa2_counter_values (64 bytes on x64).</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct CounterValues
+    {
+        public uint StructSize;
+        public uint Reserved;
+        public ulong ViewVertexEvalsLast;
+        public ulong ViewVertexEvalsTotal;
+        public ulong BytesUploaded;
+        public ulong FramesSubmitted;
+        public ulong FramesReported;
+        public ulong IdPasses;
+        public ulong ReportsDropped;
+    }
+
+    /// <summary>
+    /// Writes the gate fields into a frame row: the core's reported frames, its view vertex evaluations (the newest
+    /// reported frame's and the total) and its dropped reports. Nothing unless M600_D02_GATE=1 and a surface is open.
+    /// </summary>
+    internal static void GateFields(System.Text.Json.Utf8JsonWriter json)
+    {
+        if (!GateOn || Live is not { } surface || surface.Context == IntPtr.Zero)
+        {
+            return;
+        }
+        var index = -1;
+        for (var i = 0; i < CoreLibrary.Symbols.Count; i++)
+        {
+            if (CoreLibrary.Symbols[i] == "sa2_counters")
+            {
+                index = i;
+                break;
+            }
+        }
+        if (index < 0)
+        {
+            return;
+        }
+        var values = new CounterValues { StructSize = (uint)sizeof(CounterValues) };
+        var status = ((delegate* unmanaged[Cdecl]<IntPtr, CounterValues*, int>)surface._core.Functions[index])(surface.Context, &values);
+        if (status != 0)
+        {
+            json.WriteNumber("core_counters_status", status);
+            return;
+        }
+        json.WriteNumber("core_frames_reported", values.FramesReported);
+        json.WriteNumber("core_view_vertex_evals_total", values.ViewVertexEvalsTotal);
+        json.WriteNumber("core_view_vertex_evals_last", values.ViewVertexEvalsLast);
+        json.WriteNumber("core_reports_dropped", values.ReportsDropped);
     }
 }

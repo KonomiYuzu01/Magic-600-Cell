@@ -4,8 +4,10 @@
 // compile M600_STAGE_FRAGMENT; the core's own compile defines neither.
 //
 // A stage text that names m600_vertex_arrays or m600_fragment_arrays declares that buffer itself: the core then
-// defines M600_VERTEX_ARRAYS_DECLARED or M600_FRAGMENT_ARRAYS_DECLARED after the stage text (a stage text may also
-// define the guard itself), and this file declares a buffer only when its guard is undefined.
+// defines M600_VERTEX_ARRAYS_DECLARED or M600_FRAGMENT_ARRAYS_DECLARED after the stage text, and this file declares a
+// buffer only when its guard is undefined. The core refuses a stage text with a preprocessor directive, a writable
+// resource type or one of this file's m600 names (src/stage_rules.cpp, isolation_refusal), so a stage text can neither
+// define a guard nor name this file's resources and functions other than the two array buffers.
 #ifndef M600_VERTEX_ARRAYS_DECLARED
 #define M600_VERTEX_ARRAYS_DECLARED 1
 StructuredBuffer<float> m600_vertex_arrays : register(t20);

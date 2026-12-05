@@ -20,7 +20,14 @@ GODOT_EXE = "Godot_v4.7.2-stable_mono_win64_console.exe"
 GODOT_VERSION = "4.7.2.stable.mono"
 BUILD_TIMEOUT = 180
 GODOT_TIMEOUT = 120
+# App runs report their directories from an autoload as they start.
 DIRECTORY_TIMEOUT = 20
+# The editor import reports only when the editor loads its plugins: after it has started .NET, generated its theme
+# and help cache in the run's fresh config folders and scanned the staged project. From the start of the process:
+# 5.5 s and 6.7 s on two cold windows-2025 runners and 2.7 to 20.0 s on the owner's laptop, the slowest while other
+# sessions built (1 December 2026); one cold runner on 30 November had not finished after 20.5 s. App runs report
+# within 0.7 s. The import's limit is four times the slowest finished report, inside the run's own GODOT_TIMEOUT.
+IMPORT_DIRECTORY_TIMEOUT = 90
 DIRECTORIES = {"user", "config", "data", "cache"}
 
 
@@ -92,10 +99,12 @@ def inside(path, root):
 
 
 class DirectoryGuard:
-    def __init__(self, temporary):
+    def __init__(self, temporary, deadline=DIRECTORY_TIMEOUT):
         self.temporary = temporary
+        self.deadline = deadline
         self.seen = set()
         self.complete = False
+        self.reported = None  # seconds from process start to the end marker
 
     def line(self, line):
         if line.startswith("LOOKLAB_DIR "):
@@ -172,8 +181,8 @@ def run_process(command, *, cwd, env, timeout, guard=None):
             elapsed = time.monotonic() - started
             if elapsed > timeout:
                 raise CheckFailure(f"process timed out after {timeout}s")
-            if guard and not guard.complete and elapsed > DIRECTORY_TIMEOUT:
-                raise CheckFailure("Godot did not complete its directory report within 20s")
+            if guard and not guard.complete and elapsed > guard.deadline:
+                raise CheckFailure(f"Godot did not complete its directory report within {guard.deadline}s")
             try:
                 line = lines.get(timeout=min(0.5, timeout - elapsed))
             except queue.Empty:
@@ -185,9 +194,13 @@ def run_process(command, *, cwd, env, timeout, guard=None):
                 was_complete = guard.complete
                 guard.line(line)
                 if guard.complete and not was_complete:
+                    guard.reported = time.monotonic() - started
                     process.stdin.write("LOOKLAB_DIRECTORY_GUARD_OK\n")
                     process.stdin.flush()
         process.wait(timeout=max(0.01, timeout - (time.monotonic() - started)))
+        if guard:
+            print(f"looklab timing: directory report after {guard.reported:.1f}s of {guard.deadline}s, exit after "
+                  f"{time.monotonic() - started:.1f}s" if guard.reported is not None else "looklab timing: no directory report", flush=True)
         return subprocess.CompletedProcess(command, process.returncode, "".join(output))
     except (CheckFailure, subprocess.TimeoutExpired) as exc:
         end_tree(process, env)
@@ -199,10 +212,15 @@ def run_process(command, *, cwd, env, timeout, guard=None):
         process.stdout.close()
 
 
+def exit_text(code):
+    """An exit code, with the NTSTATUS form of a Windows crash (3221225501 is 0xC000001D)."""
+    return f"{code} (0x{code & 0xFFFFFFFF:08X})" if code < 0 or code > 255 else str(code)
+
+
 def require_success(run):
     if run.returncode:
         print(run.stdout, end="" if run.stdout.endswith("\n") else "\n")
-        raise CheckFailure(f"process exited {run.returncode}")
+        raise CheckFailure(f"process exited {exit_text(run.returncode)}")
 
 
 def core_check(temporary, env):
@@ -330,11 +348,28 @@ def graphics_startup_unavailable(output):
         "vkcreatedevice failed", "failed to create displayserver", "your gpu does not support vulkan"))
 
 
+def finalizer_leftovers(output):
+    """Godot's report that its C# shutdown left engine-object wrappers to the .NET finalizer.
+
+    Godot 4.7 disposes the C# wrappers that are still alive when it shuts C# down. One that a collection has
+    already found unreachable waits for the .NET finalizer thread instead; Godot names it "Leaked unsafe
+    reference", and when the finalizer reaches it after C# is gone the engine stops with FATAL at
+    csharp_script.cpp:1220 and exit code 0xC000001D. app/Platform/Shutdown.cs keeps every app quit clear of this
+    and reports when it could not."""
+    return [line for line in output.splitlines() if line.startswith(
+        ("ERROR: Leaked unsafe reference", "ERROR: FATAL", "ERROR: Look Lab could not stop collections"))]
+
+
 def godot_run(godot, stage, temporary, env, arguments, *, graphics=False, expected_failure=None, timeout=GODOT_TIMEOUT):
     command = [str(godot), "--path", str(stage / "app"), *arguments]
-    guard = DirectoryGuard(temporary)
+    guard = DirectoryGuard(temporary, IMPORT_DIRECTORY_TIMEOUT if "--import" in arguments else DIRECTORY_TIMEOUT)
     run = run_process(command, cwd=stage, env=env, timeout=timeout, guard=guard)
     print(run.stdout, end="")
+    # The editor import quits through the editor, not the app's Shutdown; a crash there still fails by its exit code.
+    leftovers = [] if "--import" in arguments else finalizer_leftovers(run.stdout)
+    if leftovers:
+        raise CheckFailure(f"Godot's C# shutdown left {len(leftovers)} wrapper(s) to the .NET finalizer, which can crash "
+                           f"the exit (exit {exit_text(run.returncode)}): {leftovers[0]}")
     if graphics:
         # A reported dummy/headless/empty adapter is always a failure, even if
         # another line also mentions a window or driver startup error.
@@ -346,10 +381,11 @@ def godot_run(godot, stage, temporary, env, arguments, *, graphics=False, expect
             graphics_report(run.stdout)
     if expected_failure is not None:
         if run.returncode != 1 or f"LOOKLAB_FAIL {expected_failure}" not in run.stdout:
-            raise CheckFailure("injected fault did not fail its own check: " + expected_failure)
+            raise CheckFailure(f"injected fault did not fail its own check: {expected_failure} "
+                               f"(exit {exit_text(run.returncode)}, {len(run.stdout.splitlines())} output lines)")
     else:
         if run.returncode:
-            raise CheckFailure(f"Godot exited {run.returncode}")
+            raise CheckFailure(f"Godot exited {exit_text(run.returncode)}")
     guard.finish()
     return run
 

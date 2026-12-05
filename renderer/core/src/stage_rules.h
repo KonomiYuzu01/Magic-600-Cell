@@ -35,8 +35,16 @@ bool names_identifier(std::string_view text, std::string_view identifier);
 struct CoreSources {
     std::string_view geometry, draw, stages;
 };
+// Why the stage text could change the core's code it is composed with (C9, 1 Dec 2026), or an empty string. The text
+// may add only declarations: it is refused for a line splice (a backslash that ends a line, also in a comment), the
+// trigraph for # or for a backslash, a /* comment that does not end, and, outside comments (a line comment ends at
+// '\n' or '\r'), for #, %:, a string or character literal, a backslash, _Pragma or __pragma, a writable resource type
+// (RW..., AppendStructuredBuffer, ConsumeStructuredBuffer, RasterizerOrdered...) and any name the core's sources
+// contain that begins m600 or M600, apart from the two entries and the two array buffers.
+std::string isolation_refusal(std::string_view stage, const CoreSources& core);
 // The source one compile hands DXC: the kind's define, the stage text, the array guards for every buffer the stage
-// text names, then geometry.hlsl, draw.hlsl (its #include line blanked) and stages.hlsl, each after a #line marker.
+// text names outside its comments, then geometry.hlsl, draw.hlsl (its #include line blanked) and stages.hlsl, each
+// after a #line marker. Throws std::invalid_argument with the isolation refusal for a refused stage text.
 std::string compose(uint32_t kind, std::string_view stage, const CoreSources& core);
 // Replaces every byte that is not part of a well-formed UTF-8 sequence with '?'.
 std::string utf8_clean(std::string_view text);

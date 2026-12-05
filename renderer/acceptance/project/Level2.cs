@@ -376,7 +376,7 @@ public partial class Level2 : Node
     private unsafe void InitializeSurface(Sa2Config config, ulong adapter)
     {
         nint context = 0;
-        Require("sa2_create", _native.sa2_create(Native.AdapterLuid(adapter), &config, &context));
+        Require("sa2_create", _native.sa2_create(_native.AdapterLuid(adapter), &config, &context));
         _context = context;
         Require("sa2_surface_attach", _native.sa2_surface_attach(_context, (ulong)_hwnd, 0, 0, (uint)_width, (uint)_height));
         _surfaceAttached = true;
