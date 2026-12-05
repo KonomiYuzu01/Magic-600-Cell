@@ -498,6 +498,8 @@ impl<D: Disk> Publisher<D> {
 
     /// Reads the active import's checkpoint for a live session. `labels` reads the head labels from the retained
     /// source archive. This method verifies them against the checkpoint without writing to the publication store.
+    /// It relies on the replay at [`Self::publish`] to establish the checkpoint's reachability (PS3.8). A
+    /// self-consistent forged store can pass these checks.
     pub fn imported_head(
         &mut self,
         kernel: &Kernel,
@@ -512,10 +514,12 @@ impl<D: Disk> Publisher<D> {
         let state = payload.get("state").ok_or_else(bad)?;
         let digest = state.get("digest").ok_or_else(bad)?;
         require(digest.get("role").and_then(Json::as_text) == Some("labels"), FORMAT)?;
-        require(record.get("identity") == Some(&identity_json(&kernel.identity())), IDENTITY)?;
+        let identity = identity_json(&kernel.identity());
+        require(record.get("identity") == Some(&identity), IDENTITY)?;
 
         let validation = meta.get("validation").and_then(|r| r.get("content")).and_then(sha_of).ok_or_else(bad)?;
         let validation = self.active_record(validation)?;
+        require(validation.get("identity") == Some(&identity), IDENTITY)?;
         require(validation.get("format").and_then(Json::as_text) == Some("c600-migration"), FORMAT)?;
         let payload = validation.get("payload").ok_or_else(bad)?;
         require(payload.get("target") == Some(&reference(&record)), FORMAT)?;

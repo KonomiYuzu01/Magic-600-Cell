@@ -7,15 +7,15 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 use c600_command::{
-    code, draft_args, CommandLayer, Completion, CompletionKind, Direction, EntryKind, HeadlessFrames, Invocation,
-    Receipt, Secret, Shell, Status, Table, PARTIAL_UNDO_ROW, ROLLBACK_ROW,
+    code, draft_args, ActionHint, CommandLayer, Completion, CompletionKind, Direction, EntryKind, HeadlessFrames,
+    Invocation, Receipt, Secret, Shell, Status, Table, PARTIAL_UNDO_ROW, ROLLBACK_ROW,
 };
 use c600_digest::sha256_hex;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{Kernel, ProtectedSet, Snapshot};
 use c600_migrate::{package, publish::publish};
 use c600_session::disk::MemDisk;
-use c600_session::persist::codec::{content_ref, sha_of, Json};
+use c600_session::persist::codec::{content_ref, read_canonical, sha_of, Json};
 use c600_session::persist::codes::{DIGEST, FORMAT};
 use c600_session::persist::migrate::{ImportedHead, PublishError, Publisher};
 use c600_session::persist::Refusal;
@@ -242,4 +242,69 @@ fn f19_live_edits_leave_the_publication_and_its_archive_unchanged() {
     assert_eq!(publisher.active().unwrap(), Some(meta));
     assert_eq!(publisher.object(&sha256_hex(&bytes)).unwrap(), bytes);
     assert_eq!(publication.writes(), writes);
+}
+
+fn assert_start_refuses_undo(live: &mut Fixture, head: &Snapshot) {
+    let before = live.layer.snapshot().clone();
+    assert_snapshot(&before, head);
+    let hint = ActionHint { order: 0, target: 0 };
+    let args = json::object([("hint", hint.to_json())]);
+    let receipt = live.shell.invoke(&mut live.layer, "session.undo", args).unwrap();
+    assert!(
+        matches!(&receipt.status, Status::Refused(error) if error.code == code::UNDO_SUPERSEDED),
+        "{:?}",
+        receipt.status
+    );
+    assert_snapshot(live.layer.snapshot(), &before);
+    let page = live.layer.journal(None, 10, None).unwrap();
+    assert!(page.next.is_none());
+    assert_eq!(page.entries.len(), 1);
+    assert_eq!(page.entries[0].kind, EntryKind::Start);
+}
+
+#[test]
+fn ct_ps3_12_the_shell_refuses_undo_at_the_imported_head_even_after_reopening() {
+    let (_, mut publisher, bytes) = published();
+    let archive = package::read(&bytes, model()).unwrap();
+    assert!(archive.checkpoints.len() > 1);
+    let head = read_head(&mut publisher).state;
+    let disk = MemDisk::new();
+    let mut live = create(&disk, head.clone());
+    assert_start_refuses_undo(&mut live, &head);
+    drop(live);
+
+    let mut live = reopen(&disk, [9; 32]);
+    assert_start_refuses_undo(&mut live, &head);
+}
+
+#[test]
+fn ps3_8_reading_the_imported_head_leaves_every_publication_object_unchanged() {
+    let (disk, mut publisher, _) = published();
+    let pointer = disk.durable("active").expect("the durable pointer");
+    let meta = publisher.active().unwrap().expect("the active publication");
+    let meta_ref = content_ref(&meta);
+    let meta_sha = sha_of(&meta_ref).unwrap();
+    let archive_sha = sha_of(get(&meta, "archive")).unwrap();
+    let archive = read_canonical(&publisher.object(archive_sha).unwrap()).unwrap();
+    let Json::List(entries) = get(&archive, "objects") else { panic!("the archive object list") };
+    // This fresh publication stores the metadata, archive index and every object in the index.
+    let objects: Vec<_> = entries
+        .iter()
+        .map(|entry| sha_of(entry).unwrap())
+        .chain([meta_sha, archive_sha])
+        .map(|sha| {
+            let name = format!("objects/{sha}");
+            let bytes = disk.durable(&name).expect("a durable publication object");
+            (name, bytes)
+        })
+        .collect();
+    let writes = disk.writes();
+
+    read_head(&mut publisher);
+
+    assert_eq!(disk.writes(), writes);
+    assert_eq!(disk.durable("active"), Some(pointer));
+    for (name, bytes) in objects {
+        assert_eq!(disk.durable(&name), Some(bytes), "{name}");
+    }
 }
