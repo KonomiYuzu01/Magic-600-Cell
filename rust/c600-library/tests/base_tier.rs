@@ -73,6 +73,21 @@ fn b0_the_base_tier_lists_every_shipped_base_function_and_row() {
             "structure.layer",
             "orbits",
             "journal",
+            // The identity tower's rows (LP6 tower rows), one per name the checker matches (`KernelOp::row`).
+            "snapshot",
+            "project",
+            "digest",
+            "compare",
+            "derive",
+            "import",
+            "reachability",
+            "check:exact_pose",
+            "check:sticker_test",
+            "check:lattice_placement",
+            "check:low_height",
+            "check:retained_checkpoint",
+            "check:label_checkpoint",
+            "resolve",
         ])
     );
 }
@@ -87,6 +102,20 @@ fn b0_each_source_points_at_its_definition() {
             TierItem::Function { entry, .. } => {
                 assert!(path.ends_with(".6cs"), "{}", tier.source);
                 format!("export fn {entry}(")
+            }
+            // An identity-tower row points at its `KernelOp` variant, a `check:<goal>` row at its `Goal` variant, in
+            // the IR (LP6 tower rows); every other row at its host function.
+            TierItem::Row(row) if path == "rust/c600-ir/src/lib.rs" => {
+                let name = row.strip_prefix("check:").unwrap_or(row);
+                let variant: String = name
+                    .split('_')
+                    .map(|part| {
+                        let mut chars = part.chars();
+                        chars.next().map(|c| c.to_ascii_uppercase().to_string() + chars.as_str()).unwrap_or_default()
+                    })
+                    .collect();
+                let operand = matches!(name, "snapshot" | "project" | "compare");
+                format!("    {variant}{}", if operand { "(" } else { "," })
             }
             TierItem::Row(row) => {
                 assert_eq!(path, "rust/c600-tools/src/kernel_rows.rs");
