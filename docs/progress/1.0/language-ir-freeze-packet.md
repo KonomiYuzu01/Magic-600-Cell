@@ -88,13 +88,25 @@ As built in `c600-ir`, checked by `c600-check` and run by `c600-run` (the plan's
   for the jumbling word key and the control-bit function type; for rotation requests (T3), value tag 35, type tag 49,
   kernel operation 8 and class row 9. The child's protocol byte is 2: its answers gain `RefusedWithFact` (tag 4), and
   a stop may carry ERR.8's typed fact (IR-15).
-- **Start and answers, the same in both executors.** Each start argument is checked against its entry's declared
-  type, indices included, and against the value domain (a cost's count is never negative, a word's letters are 1
-  to 1,200) and against the codec's canonical forms (G-2's predicates below), before the first step, with
-  `PS1:input.noncanonical_value` (IR-10, IR-17; critical-path read, shard 3). A host answer, and a kernel request, a
-  sink or an output a run sends, whose encoded size, header included, exceeds the 16 MiB frame stops the run at its
-  row with `KN7:resource_limit.host_exhausted`, and one the codec cannot write with
-  `PS1:input.noncanonical_value`, as the child's call frame does (IR-16; critical-path read, shard 3). A refused derivation carries the kernel's certificates as
+- **Start and answers, the same in both executors.** Before the first step, each start argument is checked against
+  its entry's declared type, indices included; against the value domain (a cost's count is never negative, a word's
+  letters are 1 to 1,200, an object ID's index lies inside its model: 177,120 pieces and 259,800 sticker slots on both
+  puzzles); and against the codec's canonical forms (G-2's predicates below). A generic entry's arguments must also
+  bind each type variable to one type: numbers count as one type across `Int`, `Rat` and `Q5`, as exact equality
+  does, and callables are not compared. Each failure refuses the start with `PS1:input.noncanonical_value` (IR-10,
+  IR-17, FREEZE-04, FREEZE-07; critical-path read, shard 3). An object ID's range is also checked where a host answer
+  enters and in the codec's encode and decode (FREEZE-07). The 16 MiB frame bounds every frame alike in both
+  executors (FREEZE-08):
+  - a job whose RUN frame exceeds it is refused at the start with `KN7:resource_limit.host_exhausted`;
+  - a host answer, and a kernel request, a sink or an output a run sends, whose encoded size, header included, exceeds
+    it stops the run at its row with `KN7:resource_limit.host_exhausted`, and one the codec cannot write stops it with
+    `PS1:input.noncanonical_value`, as the child's call frame does (IR-16; critical-path read, shard 3);
+  - a result whose DONE frame would exceed it ends as an error with `KN7:resource_limit.host_exhausted`, stopped at
+    `entry#done`, with no value or output; its counters stay, and its rows and child records stay if they fit. The
+    frozen chapters leave this outcome open; the candidate treats the way back to the host as part of the host, as
+    for calls and answers.
+
+  A refused derivation carries the kernel's certificates as
   `Evidence` bound to the base, the word and the refused prefix (IR-14, KN2.11, ONE.20). A bound module's run uses
   one `MenuAlphabet` for its approval check and for its rotation literals (IR-12), in the debugger's stepped run as in
   the other bound runs (critical-path read, shards 2 and 5).
@@ -129,7 +141,8 @@ As built in `c600-ir`, checked by `c600-check` and run by `c600-run` (the plan's
   starts (`KN1:input.identity_mismatch`). The editor bridge serves 600-cell-Full with Jumble off only: the host's job
   now carries the admitting session's identity and mode, and the editor refuses a job from any other session with
   that code before its entry binds (FREEZE-02); forwarding another session's identity and menu is K2's wiring. The
-  three rotation refusals carry ERR.8's typed fact.
+  three rotation refusals carry ERR.8's typed fact, and so does a rotation literal in a run with no pinned menu, which
+  stops before its step with `KN2:input.menu_binding_mismatch` (FREEZE-15).
 - **Keys, epochs and claims on the hosts** (Astra IR-01, IR-04 to IR-06, IR-11, IR-13). A derivation is keyed by its
   base's own store key, which carries the base's identity, claim and lineage, so a cache hit never lends one base's
   claim to another; an import's key and recipe keep the model and the menu it was built under. The store binds the
@@ -170,7 +183,8 @@ As built in `c600-ir`, checked by `c600-check` and run by `c600-run` (the plan's
 
 ### 1.3 The executor contract
 
-`lp1-exec-draft-1` as built, with section 1.2's rows and prices and `DraftTariffs` (section 1.5).
+`lp1-exec-draft-1` as built, with section 1.2's rows and prices, its start, frame and answer rules, which the in-process
+and the out-of-process executors share (FREEZE-08), and `DraftTariffs` (section 1.5).
 
 ### 1.4 The renames
 
@@ -210,7 +224,7 @@ Each item freezes at its draft value as built unless the owner picks otherwise:
 
 | Item | Draft value | Where it is written |
 | --- | --- | --- |
-| The read construct | One `ReadSnapshot` node serves snapshot reads and workspace records; proposed: split it into an engine read and a workspace read in the rename commit, with no change of behaviour | `rust/README.md`, M2's drafts |
+| The read construct | One `ReadSnapshot` node serves snapshot reads and workspace records. A read looks in the run's workspace store first and asks the engine only on a miss. A store hit returns the stored value, adds the record's block to the run's parts (BND.24, BND.32), asks no engine and does not by itself mark the run as reading state; an engine read marks it. The store keeps each workspace write's declared type by place, and every route (a direct run, a module run, the child, the debugger's hosts) checks a read against it before the read is performed: a reader that drops a qualifier the writer declared stops with `LG2:type.exactness_violation`, one of another base type with `LG2:type.mismatch`, and a reader typed by a type variable fails closed (LG2.19's storage rule; FREEZE-01). An engine read is checked against the type the engine declares, none for state data. A refused read performs nothing, adds no block and marks nothing. Proposed: split the node into an engine read and a workspace read in the rename commit, each keeping its path's lookup, check and provenance as stated here | `rust/README.md`, M2's drafts; `c600-run` `boundary`, `stored` |
 | `trace-key/1` | LB1.10's trace key of a word under its relation | `c600-run` `trace`, `c600-library` `word_keys` |
 | The word-key contract | LG2.18's Full free reduction (`word-key/1`); LG2.18's choice stays open (PHS.55) | `c600-run` `menu_key` |
 | Precedence of a base type before exactness | A base-type mismatch is reported before an exactness violation | `c600-check` |
@@ -413,6 +427,10 @@ the store work, the post-freeze on-screen line, LP6) and are not this freeze's.
 - LG4.8's production tariffs (only test values exist), and the unmetered revalidation of host-returned trace keys,
   which does `trace_key`'s work on an answer's keys within the row's result bound (`rust/README.md`; FREEZE-19).
 - K2's host hardening: the Full certificate's subject (FREEZE-06), and the items section 6 defers to K2.
+- The stored-type declaration of engines (FREEZE-01). The workspace store declares the type of each value it holds; an
+  engine declares none, which is right for the exact state rows every production engine serves today. An engine that
+  serves stored records must declare their types, and a record a host preloads into the store without its type is
+  not checked (draft).
 - A product producer of run records (FREEZE-21). The record types, the fault-to-record mapping and the reader are
   built and tested on constructed faults (`c600-runtime/tests/fault_records.rs`, `c600-session/tests/persist_run.rs`).
   No product code builds a run's key from a job, writes a run record or stores one in the session, and the product
@@ -489,13 +507,53 @@ The minors are deferred, each for the reason given; none changes a frozen clause
 | Shard 2: the editor's rename skips a constructor's `match` patterns | Editor polish outside the IR; the re-check catches the rename. (The shard's other half, a run record's unchecked shape, is FREEZE-03, fixed below) |
 | Shard 3: `exact_eq` on costs of two puzzles or units answers `false` where `exact_add` and `exact_less` stop | The checker refuses the program first (`LG2:type.cost_unit_mix`); interpreter parity for LP6 |
 | Shard 3: a jumbling `Word` with letter 0 has no form | Letter 0 is refused at the start in both executors (IR-17), and the jumbling checker's entries take `MenuWord` (section 1.2) |
-| Shard 4: a child's `failed_fact` is not matched to the parent's answer; an `Id` index and a decoded type's or digest's well-formedness are not bounded at decode | The child is this build's own runtime on a private pipe, so these are defence in depth; bounding them at decode goes to K2's hardening |
+| Shard 4: a child's `failed_fact` is not matched to the parent's answer; an `Id` index and a decoded type's or digest's well-formedness are not bounded at decode | The `Id` index is no longer deferred: FREEZE-07 (below) bounds it at the start, at a host answer and in the codec. The rest stays: the child is this build's own runtime on a private pipe, so these are defence in depth, and bounding them at decode goes to K2's hardening |
 | Shard 5: a recomputation after eviction is uncharged chain work | KN7.8 charges nothing for a recomputation, and the run's limits bound it. The wall-clock deadline does not interrupt it: the parent waits for a host call synchronously, so a call that crosses its deadline reports that when it returns (FREEZE-11). A tariff by chain depth goes to the card, and any such tariff must keep KN7.8's identical logical charge on the cold and the warm path |
 | Read of `d1ce60b7`, finding 2: a literal pattern on a scrutinee typed by a type variable skips the static mismatch check | The literal narrows no type, so no value changes type. A generic literal match on a tower verdict stops at run time with `LG2:type.verdict_required`, which `c600-run/tests/tower.rs`, `a_generic_literal_match_cannot_discard_unknown` pins (IR-09). What remains is a static checker case for the generic scrutinee, which goes to LP6's checker pass |
 | Read of `d1ce60b7`, finding 3: `built_in.rs`'s write at a type variable now uses a variable that no signature names | Intended: such a variable stays free (the checker's `RIGID`), and the test says so; the write at a body's own variable is `generics.rs`'s case |
 | Read of `d1ce60b7`, finding 4: the bridge's editor and host jobs fix the session to Full and the menu to none | No longer deferred: FREEZE-02 (below). The host's job carries the admitting session's identity and mode, and the editor refuses a job from a session it does not serve before the entry binds |
 | Cloud re-read: `ReadSnapshot`, `Declassified` and `FileRead` ask the host with no expected type, where the kernel rows check theirs | The answer still meets G-2's canonical-form check, the alphabet and the key contracts; the host is this build's own. A typed expectation for these reads goes to K2's hardening |
 | Shard 5: the Full `yes` certificate's subject is the label digest (now stated in section 1.2 and section 5, FREEZE-06); `KN5:consistency.state_hash_mismatch` reports host-internal faults; Full `project` leaves the level check to the interpreter; `of_job` takes the session identity from its caller; `check<label_checkpoint>`'s cost is unmeasured | Not unsound for the current goals and callers; host hardening for K2 |
+
+### The freeze packet's review
+
+One gpt-6.2-astra review of this packet against `a2e61ea1` (call `20261205T190315Z-ac5fc33e`, read-only, given a
+seven-part packet whose acceptance is the five points of this card) held the signature: 24 findings, three blockers,
+18 majors and three minors. It reproduced the CT tool's totals and all 19 ID states that section 4 lists. Most findings
+said the packet claimed more than the code did; those are corrected in the text above. Ten concerned the code. Four
+fresh Claude sessions took them on their own branches, and the integrator integrated them: eight are fixed, each with
+a regression test that fails without the fix; FREEZE-16 needed a test only; FREEZE-21 stays open for K2:
+
+| Finding | Disposition |
+| --- | --- |
+| FREEZE-01 (blocker): a workspace read could return a value without its declared type and qualifier, so a reader checked apart from the writer could use a display-selected number in an exact match | X2 |
+| FREEZE-02 (blocker): the editor bridge ran a job under Full and no menu, whatever session admitted it | Fixed in the bridge: the host's job (`renderer/bridge/host/src/lib.rs`, `job_json`) carries the admitting session's identity and mode, and the editor (`renderer/bridge/editor/src/lib.rs`, `run`) refuses a job from any session other than 600-cell-Full with Jumble off with `KN1:input.identity_mismatch` before its entry binds; a job missing either field is invalid (section 1.2). Test `a_job_from_a_jumble_on_session_is_refused_before_its_entry_runs` in `renderer/bridge/editor/tests/flow.rs` |
+| FREEZE-03 (blocker): a persisted result with null counters read back as complete, so it could support a negative claim | Fixed in `c600-session` (`persist/run.rs`): reading a record checks the result's shape before it derives coverage (section 1.2); tests `freeze_03_a_completed_result_without_its_summary_is_refused` and `freeze_03_a_summary_with_children_and_a_source_range_round_trips` in `c600-session/tests/persist_run.rs` |
+| FREEZE-04 (major): a generic entry accepted different types for one type variable | Fixed in `c600-run` (`tower::consistent`, called before the first step in both executors): a generic entry's arguments bind each type variable to one type, else the start is refused with `PS1:input.noncanonical_value` (section 1.2). Test `a_generic_entry_binds_each_type_variable_once_in_both_executors` in `c600-runtime/tests/transfer_bounds.rs` |
+| FREEZE-05 (major): a program could build `by_theorem` and `refuted` reachability claims | Fixed in `c600-ir` (`Ty::host_only_ctor`): `witnessed`, `by_theorem` and `refuted` are the host's, and the checker and the loader refuse a program that constructs one (sections 1.1 and 3). Tests: the IR-07 block of `c600-check/tests/tower.rs`; `c600-jumble-tool/tests/tower_rows.rs`, refused at load |
+| FREEZE-06 (major): the Full sticker-test certificate binds only the label digest | Text: section 1.2 states the subject; binding the whole state is K2's host hardening (section 5) |
+| FREEZE-07 (major): start admission did not check an object ID's index against the model's range | Fixed: an object ID's index is checked against its model (177,120 pieces, 259,800 sticker slots) at the start, where a host answer enters, and in the codec's encode and decode (section 1.2). Tests `both_executors_hold_entry_ids_to_their_model` and `a_host_answer_with_an_id_outside_the_model_stops_both_runs_at_its_row` in `c600-runtime/tests/transfer_bounds.rs`, `object_ids_cross_only_inside_their_model` in `c600-runtime/tests/tower_wire.rs`, and the counts pinned to the kernel's and the jumbling model's in `c600-jumble/tests/id_counts.rs` |
+| FREEZE-08 (major): the 16 MiB rule did not cover whole jobs and terminal results | Fixed in `c600-runtime` (`program::job_frame` and `program::fit_done`, shared by both executors): an oversized RUN frame is refused at the start, and an oversized DONE frame ends the run as an error at `entry#done`, both with `KN7:resource_limit.host_exhausted` (sections 1.2 and 1.3). Test `the_frame_bound_holds_jobs_and_results_alike_in_both_executors` in `c600-runtime/tests/transfer_bounds.rs` |
+| FREEZE-09 (major): the interpreter learns a unit's length by encoding it before it charges | Text: section 1.5 states it as built; DET.59's order stays open (section 5) |
+| FREEZE-10 (major): the display publication's byte count stands in for the frozen output unit | Text: section 5 keeps it provisional |
+| FREEZE-11 (major): the value store's cap and the wall-clock stop had a narrower scope than the packet said | Text: sections 1.2 and 1.5 give the scope |
+| FREEZE-12 (major): H-08 promised projections the jumbling host does not serve | Text: section 1.6 and appendix A give each host's rows |
+| FREEZE-13 (major): H-08's refusal list omitted some codes and added others | Text: section 1.6's shared refusals and each row's codes, as built |
+| FREEZE-14 (major): the check row's grant and its low-height predicate were ambiguous | Text: section 1.6 |
+| FREEZE-15 (major): the typed rotation fact was lost without a pinned menu and in the session record | X2 (the menu); the record keeps a stop's typed fact, `freeze_15_a_stops_typed_fact_round_trips_through_the_run_record` in `c600-session/tests/persist_run.rs` |
+| FREEZE-16 (major): a program has a literal replay through `read_snapshot<T>("replay", word)` | No code change: the read rows already refuse a word equality key, and `the_replay_read_refuses_a_word_equality_key` in `c600-tools/tests/replay_row.rs` pins it. Reading 3 (section 3) lists every program-callable path that consumes a word |
+| FREEZE-17 (major): withdrawing form 2 left its "indexed elsewhere" IDs with no destination | Text: section 2 |
+| FREEZE-18 (major): the rename gave no disposition for existing modules and run records | Text: section 1.4 |
+| FREEZE-19 (major): the settle list omitted an open charge and misnamed a tariff | Text: sections 1.5 and 5 |
+| FREEZE-20 (major): the syntax card omitted `@editable` and miscounted the contextual names | Text: sections 1.1, 1.4 and 1.5 |
+| FREEZE-21 (major): no product code writes a run record for a real process fault | Open for K2: sections 1.2, 4 and 5 state the fixture evidence and the missing product producer |
+| FREEZE-22 (minor): CT-LG2-16 was marked whole on the strength of several tests | Text: section 4 |
+| FREEZE-23 (minor): section 6 gave run identifiers where it promised regression tests | Text: the table of IR findings above names each test |
+| FREEZE-24 (minor): the named-word analysis has a per-parameter bound | Text: section 1.2 |
+
+Five of the minors deferred above are no longer deferred: FREEZE-01 (the cloud re-read's untyped reads), FREEZE-02
+(finding 4 of the read of `d1ce60b7`), FREEZE-03 (shard 2's unchecked `Fault`), FREEZE-05 (shard 1's reachability
+constructors) and FREEZE-07 (shard 4's unbounded `Id` index) are fixed as above.
 
 ## Appendix A. The kernel rows in the amendment's form
 
