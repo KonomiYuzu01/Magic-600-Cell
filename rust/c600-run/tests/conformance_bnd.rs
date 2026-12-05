@@ -1273,11 +1273,18 @@ fn b1_research_output_is_refused_under_v1_whatever_its_author() {
     }
 }
 
-/// OV-5 static facts (BND.39, FP.17): a keyed read of `effect` leaves a preview's block independent of state.
+/// OV-5 static facts (BND.39, FP.17): a solver's tool's keyed read of `effect` leaves a preview's block independent
+/// of state. A built-in tool's rows are unchanged under version 1 (OV-5), so its keyed read of the same row still
+/// joins as a state read.
 #[test]
 fn b1_a_state_independent_row_leaves_read_state_false() {
-    for (query, version_1, reads_state) in [("effect", true, false), ("effect", false, true), ("positions", true, true)]
-    {
+    let cases = [
+        (Author::Own, "effect", true, false),
+        (Author::Own, "effect", false, true),
+        (Author::Own, "positions", true, true),
+        (Author::BuiltIn, "effect", true, true),
+    ];
+    for (author, query, version_1, reads_state) in cases {
         let source = format!(
             "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
              export fn go(w: Word) -> Text effects [snapshot, preview] {{\n    \
@@ -1289,7 +1296,7 @@ fn b1_a_state_independent_row_leaves_read_state_false() {
         let ran = run_with_policy(
             &[&source],
             "go",
-            (Author::Own, Profile::Solving),
+            (author, Profile::Solving),
             word(),
             vec![],
             &mut engine,
@@ -1297,12 +1304,12 @@ fn b1_a_state_independent_row_leaves_read_state_false() {
             version_1.then(v1),
         );
         assert_eq!(ran.run.output.as_deref(), Some(ACK));
-        let expected = if version_1 { Ok(()) } else { Err(NOT_GRANTED) };
-        assert_eq!(answer(&ran), expected, "{query}, version 1: {version_1}");
+        let expected = if version_1 || author == Author::BuiltIn { Ok(()) } else { Err(NOT_GRANTED) };
+        assert_eq!(answer(&ran), expected, "{author:?} {query}, version 1: {version_1}");
         assert_eq!(engine.previews.len(), usize::from(version_1));
         assert_eq!(engine.log.first(), Some(&format!("snapshot_with {query}")));
         let block = provenance::read(&store.blocks[&ran.shell[0].block]).unwrap();
-        assert_eq!(field::may_read_state(&block), reads_state, "{query}, version 1: {version_1}");
+        assert_eq!(field::may_read_state(&block), reads_state, "{author:?} {query}, version 1: {version_1}");
     }
 }
 

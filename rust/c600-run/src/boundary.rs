@@ -56,7 +56,7 @@ use c600_digest::sha256;
 use crate::interp::{Host, Refusal, Request, RowTariff, Sink};
 use crate::menu::{MenuIdentity, INCOMPATIBLE_ALPHABET};
 use crate::meter::code::NOT_GRANTED;
-use crate::provenance::{self, field, Pin, Producer, Profile, INCOMPATIBLE};
+use crate::provenance::{self, field, Author, Pin, Producer, Profile, INCOMPATIBLE};
 use crate::value::{MenuWord, Value};
 
 /// Where a stored value lives.
@@ -109,8 +109,9 @@ pub struct Pins {
 }
 
 /// Policy table version 1 as the boundary applies it (OV-5): plain data a host fills from
-/// `c600_check::PolicyTable`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// `c600_check::PolicyTable`. It has no default: an empty value would admit no class and withhold none, so a host
+/// builds every field from the table.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundaryPolicy {
     /// The policy identity, the digest of the shipped table (BND.27, BND.28).
     pub identity: String,
@@ -360,7 +361,10 @@ impl Host for Boundary<'_> {
                 return Ok(self.propose(request, &[], Some(word), target));
             }
             Request::SnapshotWith { query, .. } => {
-                if !self.policy.as_ref().is_some_and(|p| p.state_independent_rows.contains(*query)) {
+                // OV-5's static facts apply to the solver's tools; a built-in tool's rows stay as its class lists
+                // them, so its keyed reads join as a state read under either policy.
+                let built_in = self.context.producer.author == Author::BuiltIn;
+                if built_in || !self.policy.as_ref().is_some_and(|p| p.state_independent_rows.contains(*query)) {
                     self.reads_state = true;
                 }
                 return self.engine.perform(request);
