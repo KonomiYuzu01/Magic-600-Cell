@@ -702,6 +702,7 @@ fn lp6_11_a_programs_preview_names_its_program_and_author_class() {
         admitted,
         withheld: Default::default(),
         state_independent_rows: Default::default(),
+        admitted_rows: Default::default(),
         fixed_lists: Default::default(),
         fixed_object_sets: Default::default(),
     };

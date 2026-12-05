@@ -217,3 +217,57 @@ fn lp6_04_a_fork_check_reference_names_its_lineage() {
     };
     assert_ne!(check("guarded_setups"), check("protection"));
 }
+
+/// The ordinary host refuses at run time a keyless read of an engine row outside the base tier in the solving profile,
+/// before the engine answers; a base-tier row still reads.
+#[test]
+fn lp6_04_the_host_refuses_a_keyless_read_of_a_row_outside_the_base_tier() {
+    for (query, refused) in [("solving_row", true), ("positions", false)] {
+        let body =
+            format!("export fn go() -> Int effects [snapshot] {{\n    return read_snapshot<Int>(\"{query}\");\n}}\n");
+        let host = modules();
+        install(&host, &package(&module("m", &[], &[], &body), &[]), &[solving("go", Author::Own)]).unwrap();
+        let mut engine = Engine::fixture();
+        engine.rows.insert(query.into(), Value::int(7));
+        let session = Identity::full();
+        let request = RunRequest {
+            session: &session,
+            run: "run",
+            base: "rev-7",
+            args: vec![],
+            inputs: vec![],
+            pins: pins(),
+            options: Options::new(WIDE),
+        };
+        let ran = host.bind("m", "go").unwrap().run(request, &mut engine, &mut Store::default()).unwrap();
+        let code = ran.outcome.run.summary.code;
+        assert_eq!(code, refused.then_some(NOT_GRANTED), "{query}: {:?}", ran.outcome.run.summary);
+    }
+}
+
+/// Under version 1 a built-in entry must be a shipped module's: a solver's module `m` approved under the built-in
+/// column is refused; the same module registered by the host as shipped, by its source, is approved.
+#[test]
+fn lp6_04_a_built_in_entry_must_be_a_shipped_module() {
+    let source = module("m", &[], &[], BODY);
+    let package = package(&source, &[]);
+    let built_in = [solving("preview_word", Author::BuiltIn)];
+    let refused = install(&modules(), &package, &built_in).unwrap_err();
+    assert_eq!(refused.code, NOT_GRANTED);
+    assert!(refused.detail.contains("not a shipped module"), "{refused:?}");
+    let host = modules().with_policy(Some(HostPolicy::v1().with_shipped("m", source.as_bytes())));
+    install(&host, &package, &built_in).unwrap();
+    assert!(matches!(preview(&host), Answer::Previewed(_)));
+    // Other bytes under the registered name are refused, as for any shipped name.
+    let other = package_of_other_bytes();
+    let refused = install(&host, &other, &built_in).unwrap_err();
+    assert_eq!(refused.code, NOT_GRANTED);
+    assert!(refused.detail.contains("not its shipped bytes"), "{refused:?}");
+}
+
+fn package_of_other_bytes() -> Package {
+    package(
+        &module("m", &[], &[], &format!("{BODY}\nexport fn extra() -> Int effects [] {{\n    return 1;\n}}\n")),
+        &[],
+    )
+}

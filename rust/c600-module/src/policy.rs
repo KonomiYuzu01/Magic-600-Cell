@@ -96,6 +96,13 @@ impl HostPolicy {
         }
     }
 
+    /// Adds a shipped module the host vouches for by its source, such as a built-in tool's own module, to the shipped
+    /// manifest.
+    pub fn with_shipped(mut self, module: &str, source: &[u8]) -> HostPolicy {
+        self.shipped.insert(module.to_string(), sha256(source));
+        self
+    }
+
     /// Records the lineage of the forked module `module`, its parent first (BND.19).
     pub fn with_lineage(mut self, module: &str, lineage: &[&str]) -> HostPolicy {
         self.lineages.insert(module.to_string(), lineage.iter().map(|m| m.to_string()).collect());
@@ -144,6 +151,7 @@ impl HostPolicy {
                 .map(|class| class.name().to_string())
                 .collect(),
             state_independent_rows: table.state_independent_rows(),
+            admitted_rows: table.admitted_rows(),
             fixed_lists: self.fixed_lists.clone(),
             fixed_object_sets: self.fixed_object_sets.clone(),
         }
@@ -207,5 +215,22 @@ impl fmt::Debug for HostPolicy {
             .field("fixed_lists", &self.fixed_lists.len())
             .field("fixed_object_sets", &self.fixed_object_sets.len())
             .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every base-tier module is in the shipped manifest with its source digest, so `shipped_in`'s name-only arm never
+    /// vouches for a module, a built-in entry's included, without a byte check.
+    #[test]
+    fn every_base_tier_module_is_shipped_with_its_digest() {
+        let policy = HostPolicy::v1();
+        for entry in policy.table().base_tier() {
+            if let TierItem::Function { module, .. } = &entry.item {
+                assert!(policy.shipped.contains_key(module), "`{module}` is in the base tier but not shipped");
+            }
+        }
     }
 }

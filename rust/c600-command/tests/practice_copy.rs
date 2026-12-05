@@ -94,6 +94,8 @@ fn v1() -> BoundaryPolicy {
         admitted: names(["own", "forked_built_in"]),
         withheld: names(["imported", "unknown"]),
         state_independent_rows: BTreeSet::new(),
+        // This fixture runs no program boundary; the engine-read rule is exercised in `c600-run` and `c600-module`.
+        admitted_rows: BTreeSet::new(),
         fixed_lists: BTreeSet::new(),
         fixed_object_sets: BTreeSet::new(),
     }
