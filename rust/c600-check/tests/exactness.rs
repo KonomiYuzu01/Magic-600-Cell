@@ -119,7 +119,7 @@ fn ct_lg2_04_direct_and_helper_conversions_back_to_exact_are_refused() {
 // CT-LG2-05: approximate comparisons cannot steer a word, target, exact goal, evidence or budget through branches,
 // generics, closures, storage or module calls (form 1; form 2 is not built).
 
-/// CT-LG2-05 (part: branches under form 1; not run: form 2, which is on record and not built, LG2.21).
+/// CT-LG2-05 (part: branches under form 1; not run: form 2, which is withdrawn from 1.0, LG2.21).
 #[test]
 fn ct_lg2_05_branches_cannot_steer_a_word_or_an_exact_goal() {
     let word_ = tool(vec![command(
