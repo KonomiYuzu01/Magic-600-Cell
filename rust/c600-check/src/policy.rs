@@ -626,7 +626,9 @@ impl<'a> Reachable<'a> {
 
 /// The engine row names the checker can see: the base tier's rows, the identity tower's kernel rows and the end tests'
 /// rows. The engine's full row set is the profile host's, which the checker does not depend on (KN6.2); the boundary
-/// refuses a keyless read of any other engine row at run time.
+/// refuses a keyless read of any other engine row at run time. The check is by name, so a workspace record a program
+/// names like an engine row is judged as that row too (fail closed). The kernel list is written out because the
+/// operations take a level or a puzzle; the boundary's run-time refusal covers a row this list misses.
 fn engine_row_names(table: &PolicyTable) -> BTreeSet<String> {
     let mut rows: BTreeSet<String> = table
         .base_tier()

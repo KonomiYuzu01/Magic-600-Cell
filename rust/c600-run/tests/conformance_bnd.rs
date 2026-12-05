@@ -1112,7 +1112,8 @@ fn ct_bnd_26_a_picked_tool_word_keeps_the_entry_block_and_is_refused() {
 /// CT-BND-27 (part under both readings: the record a restore preserves. Journal persistence and restore run in
 /// `c600-session`'s `tests/part_blocks.rs`): the restored workspace record keeps the block and recursive parts by
 /// content digest. The interim reading refuses the restored `own` tool word. Under OV-5, that word builds a preview
-/// even with a state-read origin, and the same route refuses `imported`.
+/// even with a state-read origin, and the same route refuses an `imported` solving run's state-read output; an imported
+/// solving run cannot read the engine row `best_word` at all, which the base tier does not admit.
 #[test]
 fn ct_bnd_27_a_restored_tool_word_is_refused_at_admission() {
     let (mut engine, mut store) = (Engine::default(), Store::default());
@@ -1137,8 +1138,15 @@ fn ct_bnd_27_a_restored_tool_word_is_refused_at_admission() {
         &mut store,
         Some(v1()),
     );
-    assert_eq!(ran.run.summary.outcome, Outcome::Completed);
-    let mut restored = saved_and_restored(&store.records[&ws("saved")].block);
+    // Under version 1 an imported solving run reads no engine row outside the base tier, so `launder` stops at its
+    // keyless read of `best_word` and saves nothing (OV-5 at the engine read).
+    assert_eq!((ran.run.summary.outcome, ran.run.summary.code), (Outcome::Error, Some(NOT_GRANTED)));
+    // An imported solving run's state-read output, restored, is still refused at admission.
+    let imported = output_of(Author::Imported, Profile::Solving, true);
+    let mut held = Store::default();
+    held.keep(&imported);
+    held.records.insert(ws("saved"), stored(Value::word(&[4]), &imported));
+    let mut restored = saved_and_restored(&held.records[&ws("saved")].block);
     assert_eq!(preview_stored_v1(&mut restored, Some(ws("saved")), None), Err(NOT_GRANTED));
 }
 
