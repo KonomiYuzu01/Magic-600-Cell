@@ -256,6 +256,7 @@ dependencies = [
  "c600-check",
  "c600-digest",
  "c600-ir",
+ "c600-library",
  "c600-run",
  "c600-syntax",
 ]

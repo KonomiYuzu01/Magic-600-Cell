@@ -10,7 +10,7 @@ use c600_check::{
 };
 use c600_digest::sha256_hex;
 use c600_ir::build::*;
-use c600_ir::{ChildCaps, Expr, Lit, Program, ReceiptField, Ty};
+use c600_ir::{ChildCaps, Expr, KernelOp, Lit, Program, Puzzle, ReceiptField, Ty};
 use support::tool;
 
 const TABLE_DIGEST: &str = "81f51f5d602ae791466f7724f53a4b10e08d2b80182c176abe23f7c32a14ca06";
@@ -453,6 +453,47 @@ fn b1_the_base_tier_checks_rows_in_private_shipped_helpers() {
     let run = admit_tool(&table, &program, AuthorClass::Own, &["linalg"]);
     assert_eq!(run.codes(), [NOT_GRANTED], "{run:#?}");
     assert!(run.diagnostics[0].note.contains("read row `derive`"), "{run:#?}");
+}
+
+/// LP6-03: a typed kernel operation is a snapshot read of its own row (the checker's `kernel_expr`), so version-1
+/// admission judges it as it judges a keyed read: the base tier refuses its row, and capability separation counts it
+/// as a state read, alone, inside a body, in a shipped helper and beside a preview.
+#[test]
+fn b1_typed_kernel_reads_are_judged_like_keyed_reads() {
+    let table = PolicyTable::v1().unwrap();
+    let snapshot = || kernel(KernelOp::Snapshot(Puzzle::Full), vec![], exact(Ty::State(Puzzle::Full)));
+    for (what, program) in [
+        ("alone", command_tool(snapshot())),
+        ("closure", command_tool(closure(vec![], exact(Ty::State(Puzzle::Full)), snapshot()))),
+        ("preview", command_tool(preview_after(snapshot()))),
+    ] {
+        for author in TOOL_CLASSES {
+            let run = admit_tool(&table, &program, author, &[]);
+            assert!(!run.is_admitted(), "{what}, {author:?}: {run:#?}");
+            assert!(run.separation.reads_state, "{what}, {author:?}: {run:#?}");
+            assert!(
+                run.diagnostics.iter().any(|d| d.code == NOT_GRANTED && d.note.contains("read row `snapshot`")),
+                "{what}, {author:?}: {run:#?}"
+            );
+        }
+    }
+    // Beside a preview, an own tool is refused by capability separation as well as by the base tier.
+    let run = admit_tool(&table, &command_tool(preview_after(snapshot())), AuthorClass::Own, &[]);
+    assert_eq!(run.separation, Separation { reads_state: true, prepares_previews: true });
+    assert!(run.diagnostics.iter().any(|d| d.note.contains("LG3.13")), "{run:#?}");
+    // An imported tool that read the state through the kernel publishes nothing.
+    let run =
+        admit_tool(&table, &command_tool(publish_view(let_("s", snapshot(), nat(1)))), AuthorClass::Imported, &[]);
+    assert!(run.diagnostics.iter().any(|d| d.note.contains("publishes nothing")), "{run:#?}");
+    // A shipped helper's kernel read is walked too.
+    let mut program = command_tool(call_in("linalg", "rank_f2", vec![]));
+    program.modules.push(module(
+        "linalg",
+        vec![helper("rank_f2", vec![], exact(Ty::Nat), let_("s", snapshot(), nat(0))).exported()],
+    ));
+    let run = admit_tool(&table, &program, AuthorClass::Own, &["linalg"]);
+    assert!(run.separation.reads_state, "{run:#?}");
+    assert!(run.diagnostics.iter().any(|d| d.note.contains("read row `snapshot`")), "{run:#?}");
 }
 
 #[test]

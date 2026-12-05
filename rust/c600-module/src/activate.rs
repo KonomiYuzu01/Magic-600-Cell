@@ -70,8 +70,8 @@ use c600_syntax::Lowered;
 
 use crate::code::{CONTRACT_MISMATCH, IR_REJECTED, MODULE_NOT_CHECKED, NOT_GRANTED, STALE_ACTIVATION_BASE};
 use crate::{
-    approve, load, refuse, verify, Approval, Closure, Entry, Files, Halt, Identity, Outcome, Ready, Refusal,
-    RunContext, RunRequest, FORM_VERSION,
+    approve, approve_under, load, refuse, verify, Approval, Closure, Entry, Files, Halt, HostPolicy, Identity, Outcome,
+    Ready, Refusal, RunContext, RunRequest, FORM_VERSION,
 };
 
 /// The check record's form; FP.4 has no row for it (draft).
@@ -158,6 +158,8 @@ pub struct Modules {
     identity: Identity,
     contract: Pin,
     checker: Pin,
+    /// The policy the set's checks approve under: version 1 unless the host installs another (OV-5).
+    policy: Option<HostPolicy>,
     state: Mutex<State>,
 }
 
@@ -165,7 +167,20 @@ impl Modules {
     /// An empty set for the session identity `identity`, whose checks run under `contract` and `checker` and whose
     /// host grants `grant`.
     pub fn new(identity: Identity, contract: Pin, checker: Pin, grant: Grant) -> Modules {
-        Modules { identity, contract, checker, state: Mutex::new(State { grant, ..State::default() }) }
+        let policy = Some(HostPolicy::v1());
+        Modules { identity, contract, checker, policy, state: Mutex::new(State { grant, ..State::default() }) }
+    }
+
+    /// The set with `policy` in force for its later checks: a [`HostPolicy`] with the host's recorded lineages and
+    /// fixed lists, or `None` for the interim reading, which only a record that names it uses (OV-5).
+    pub fn with_policy(mut self, policy: Option<HostPolicy>) -> Modules {
+        self.policy = policy;
+        self
+    }
+
+    /// The policy the set's checks approve under.
+    pub fn policy(&self) -> Option<&HostPolicy> {
+        self.policy.as_ref()
     }
 
     fn state(&self) -> MutexGuard<'_, State> {
@@ -215,7 +230,11 @@ impl Modules {
                 );
                 return Err(refuse(CONTRACT_MISMATCH, detail));
             }
-            let approval = approve(&closure, entry.clone(), self.contract.clone(), self.checker.clone())?;
+            let (contract, checker) = (self.contract.clone(), self.checker.clone());
+            let approval = match &self.policy {
+                Some(policy) => approve_under(&closure, entry.clone(), contract, checker, policy)?,
+                None => approve(&closure, entry.clone(), contract, checker)?,
+            };
             let ready = load(&closure, &approval)?;
             if approved.insert(entry.function.clone(), ready).is_some() {
                 let detail = format!("the check names the entry `{module}.{}` twice (draft)", entry.function);
