@@ -155,12 +155,20 @@ fn v1() -> BoundaryPolicy {
             .collect(),
         state_independent_rows: table.state_independent_rows(),
         fixed_lists: BTreeSet::new(),
+        fixed_object_sets: BTreeSet::new(),
     }
 }
 
-/// [`v1`] with `lists` as the shipped manifest's fixed entries and object sets (OV-5's fork limits).
-fn v1_fixed(lists: &[&[u8]]) -> BoundaryPolicy {
-    BoundaryPolicy { fixed_lists: lists.iter().map(|list| sha256(list)).collect(), ..v1() }
+/// [`v1`] with the producers of the `entries` blocks as the shipped manifest's fixed entries (OV-5's fork limits).
+fn v1_fixed(entries: &[&[u8]]) -> BoundaryPolicy {
+    BoundaryPolicy { fixed_lists: entries.iter().map(|entry| list_of(entry)).collect(), ..v1() }
+}
+
+/// What a `c600-pick` record's `list` names for a list built by the program whose output block is `entry`: the
+/// program's identity ([`provenance::list_identity`]), or, for bytes that are no program's block, their digest (a
+/// fixed object set).
+fn list_of(entry: &[u8]) -> [u8; 32] {
+    provenance::read(entry).ok().and_then(|b| field::producer_identity(&b)).unwrap_or_else(|| sha256(entry))
 }
 
 fn producer(source: &str, entry: &str, author: Author, profile: Profile) -> Producer {
@@ -194,7 +202,7 @@ fn picked(entries: &[&[u8]]) -> Vec<u8> {
     provenance::canonical(&edit(&provenance::manual(&contract()), "parts", Some(Json::List(parts))))
 }
 
-/// FP.38's `c600-pick` record of the solver's pick of `[1, -2]` from a list whose entry is `entry`, with BND.54's
+/// FP.38's `c600-pick` record of the solver's pick of `[1, -2]` from a list whose entry's block is `entry` ([`list_of`]), with BND.54's
 /// `fixed` as given, under the identity block of the format packet's `picks` vectors.
 fn pick_record(entry: &[u8], fixed: bool) -> Json {
     let content = |bytes: &[u8]| provenance::digest_ref("content", &sha256(bytes));
@@ -206,7 +214,7 @@ fn pick_record(entry: &[u8], fixed: bool) -> Json {
         ("contract_rev", Json::Null),
     ]);
     let payload = Json::object([
-        ("list", content(entry)),
+        ("list", provenance::digest_ref("content", &list_of(entry))),
         ("fixed", Json::Bool(fixed)),
         ("options", content(b"[[1,-2]]\n")),
         ("chosen", content(b"[1,-2]\n")),
@@ -1150,7 +1158,9 @@ fn ct_bnd_28_missing_origin_content_fails_closed() {
     let assert_refused_v1 = |what: &str, word: &[u8], store: &mut Store| {
         let refusal = admit_preview_under(word, store, &pins(), &policy).unwrap_err();
         assert_eq!(refusal.code, NOT_GRANTED, "version 1: {what}");
-        assert!(refusal.detail.contains("no stored content"), "version 1: {what}: {}", refusal.detail);
+        // Under version 1 a pick whose producer's block is not kept is refused at the pick check (LP6-09).
+        let missing = refusal.detail.contains("no stored content") || refusal.detail.contains("reads unknown");
+        assert!(missing, "version 1: {what}: {}", refusal.detail);
         assert_eq!(preview_stored_v1(store, None, Some(word)), Err(NOT_GRANTED), "version 1: {what}");
     };
     let missing = picked(&[&b"never stored"[..]]);
@@ -1503,8 +1513,8 @@ fn b2_a_pick_takes_the_class_of_its_list_producer() {
         assert_eq!(interim.code, NOT_GRANTED, "interim: {author:?}");
         assert!(interim.detail.contains("BND.55"), "interim: {}", interim.detail);
 
-        // The list's producer is not among the parts: the class reads unknown.
-        let other = output_of(Author::BuiltIn, Profile::Solving, false);
+        // The list's producer is not among the parts: the class reads unknown. `other` is another entry's output.
+        let other = output_from(SAVER, "other", Author::BuiltIn, false);
         for (what, parts) in [("no parts", vec![]), ("another entry", vec![&other[..]])] {
             let word = recorded(&picked(&parts), &record);
             let refusal = {
@@ -1524,42 +1534,167 @@ fn b2_a_pick_takes_the_class_of_its_list_producer() {
 }
 
 /// B2, OV-5's fork limits at preview admission: `fixed` counts only for a list in the shipped manifest's fixed set.
-/// - A pick from the shipped repair list, marked fixed, passes without its producer among the parts (a fixed object
-///   set has none). The same record when the list is not shipped reads as not fixed and is refused.
-/// - A fork of the repair list is a program and inherits no declassifier. A pick from its list, even marked fixed,
-///   takes the fork's class: `forked_built_in` builds a preview, and the same fork's list in an `imported` or
-///   `unknown` tool is refused. Without the fork's block among the parts it reads unknown.
+/// - A pick from the shipped repair list, marked fixed, passes with the entry's block among its parts (BND.85). The
+///   same record when the entry is not shipped reads as not fixed and passes by the entry's own class.
+/// - A fork of the repair list is a program with its own module and inherits no declassifier. A pick from its list,
+///   even marked fixed, takes the fork's class: `forked_built_in` builds a preview, and the same fork's list in an
+///   `imported` or `unknown` tool is refused. Without the fork's block among the parts it reads unknown.
 #[test]
 fn b2_fork_limits_fixed_only_for_a_shipped_list() {
-    let shipped = output_of(Author::BuiltIn, Profile::Solving, false);
+    let shipped = output_from(SAVER, "repair_pairs", Author::BuiltIn, false);
     let record = pick_record(&shipped, true);
-    let bare = recorded(&picked(&[]), &record);
-    assert_eq!(admit_kept(&bare, &[], &record, &v1_fixed(&[&shipped])), Ok(()), "the shipped fixed list");
-    assert_eq!(admit_kept(&bare, &[], &record, &v1()), Err(NOT_GRANTED), "a list the manifest does not ship");
     let listed = recorded(&picked(&[&shipped]), &record);
+    assert_eq!(admit_kept(&listed, &[&shipped], &record, &v1_fixed(&[&shipped])), Ok(()), "the shipped fixed list");
     assert_eq!(admit_kept(&listed, &[&shipped], &record, &v1()), Ok(()), "a built-in list's own class");
 
     for (author, expected) in
         [(Author::ForkedBuiltIn, Ok(())), (Author::Imported, Err(NOT_GRANTED)), (Author::Unknown, Err(NOT_GRANTED))]
     {
-        let fork = output_of(author, Profile::Solving, true);
+        let fork = provenance::canonical(&provenance::program(
+            &producer(FORK, "repair_pairs", author, Profile::Solving),
+            true,
+            &[],
+        ));
         let record = pick_record(&fork, true);
         let policy = v1_fixed(&[&shipped]);
         let word = recorded(&picked(&[&fork]), &record);
         assert_eq!(admit_kept(&word, &[&fork], &record, &policy), expected, "{author:?}: the fork's class");
         let bare = recorded(&picked(&[]), &record);
-        let refusal = admit_preview_under(
-            &bare,
-            &{
-                let mut store = Store::default();
-                store.keep_pick(&provenance::canonical(&record));
-                store
-            },
-            &pins(),
-            &policy,
-        )
-        .unwrap_err();
-        assert_eq!(refusal.code, NOT_GRANTED, "{author:?}: a fork's list marked fixed is not fixed");
-        assert!(refusal.detail.contains("no shipped fixed entry"), "{}", refusal.detail);
+        let refusal = admit_kept(&bare, &[&fork], &record, &policy).unwrap_err();
+        assert_eq!(refusal, NOT_GRANTED, "{author:?}: a fork's list marked fixed is not fixed");
+        let detail = {
+            let mut store = Store::default();
+            store.keep_pick(&provenance::canonical(&record));
+            admit_preview_under(&bare, &store, &pins(), &policy).unwrap_err().detail
+        };
+        assert!(detail.contains("no shipped fixed entry"), "{detail}");
     }
+}
+
+/// A fork's module source: another module than [`SAVER`], so its entries have other identities.
+const FORK: &str = "a fork of the repair list's module";
+
+/// The block of the output of entry `entry` of module `source` by `author`, in a solving run that took in nothing.
+fn output_from(source: &str, entry: &str, author: Author, read_state: bool) -> Vec<u8> {
+    provenance::canonical(&provenance::program(&producer(source, entry, author, Profile::Solving), read_state, &[]))
+}
+
+// LP6-09: a pick's `list` names the entry or program that built the list (BND.54, FP.38), resolved through the
+// producer's block among the picked word's parts (BND.85). These tests build the pick record and the producer's
+// block by hand from FP.38's payload and FP.17's fields, not through the helpers the boundary uses.
+
+/// FP.17's `producer` of a program's output, written out by hand.
+fn producer_json(module_source: &str, entry: &str) -> Json {
+    Json::object([
+        ("kind", Json::text("program")),
+        ("module", provenance::digest_ref("source", &sha256(module_source.as_bytes()))),
+        ("entry", Json::text(entry)),
+    ])
+}
+
+/// A complete FP.17 capability-separation block, written out by hand, for the output of `entry` of `module_source`.
+fn block_by_hand(module_source: &str, entry: &str, author: &str) -> Vec<u8> {
+    let pin = |p: Pin| {
+        Json::object([("version", Json::text(&p.version)), ("source", provenance::digest_ref("source", &p.source))])
+    };
+    let block = Json::object([
+        (
+            "block",
+            Json::object([
+                ("version", Json::Int(1)),
+                ("form", Json::text("capability_separation")),
+                ("contract", pin(contract())),
+                ("checker", pin(checker())),
+            ]),
+        ),
+        ("author", Json::text(author)),
+        ("producer", producer_json(module_source, entry)),
+        ("profile", Json::text("solving")),
+        ("depends", Json::object([("read_state", Json::text("yes"))])),
+        ("parts", Json::List(Vec::new())),
+        ("pick", Json::Null),
+        ("declassified", Json::List(Vec::new())),
+        ("legacy", Json::Null),
+    ]);
+    provenance::canonical(&block)
+}
+
+/// FP.38's record with `list` given as a content digest.
+fn pick_record_naming(list: [u8; 32], fixed: bool) -> Json {
+    let Json::Object(mut record) = pick_record(b"unused", fixed) else { panic!("an object") };
+    let Some(Json::Object(payload)) = record.get_mut("payload") else { panic!("a payload") };
+    payload.insert("list".into(), provenance::digest_ref("content", &list));
+    Json::Object(record)
+}
+
+/// LP6-09 (CT-BND-28, BND.55 as the owner settled it, BND.85): a non-fixed own pick whose record names its producer
+/// per BND.54, the program that built the list, builds a preview when that program's block is among the word's kept
+/// parts. Without the fix the boundary compared `list` with a part block's digest and refused it. A record that names
+/// the producer's block instead of the program reads as a list whose producer is not found.
+#[test]
+fn lp6_09_a_pick_resolves_its_list_through_the_producer_block() {
+    let producer = block_by_hand(FORK, "targets", "own");
+    let list = sha256(&provenance::canonical(&producer_json(FORK, "targets")));
+    assert_eq!(
+        list,
+        provenance::list_identity(&self::producer(FORK, "targets", Author::Own, Profile::Solving)),
+        "the boundary's identity is FP.17's producer"
+    );
+    let record = pick_record_naming(list, false);
+    let word = recorded(&picked(&[&producer]), &record);
+    assert_eq!(admit_kept(&word, &[&producer], &record, &v1()), Ok(()), "an own producer's list");
+
+    let imported = block_by_hand(FORK, "targets", "imported");
+    let word = recorded(&picked(&[&imported]), &record);
+    assert_eq!(admit_kept(&word, &[&imported], &record, &v1()), Err(NOT_GRANTED), "an imported producer's list");
+
+    let by_block = pick_record_naming(sha256(&producer), false);
+    let word = recorded(&picked(&[&producer]), &by_block);
+    let refusal = admit_kept(&word, &[&producer], &by_block, &v1());
+    assert_eq!(refusal, Err(NOT_GRANTED), "a list named by a block digest names no producer");
+
+    // The producer's part is named but another entry of the same module is kept in its place: not found.
+    let other = block_by_hand(FORK, "other", "own");
+    let word = recorded(&picked(&[&other]), &record);
+    assert_eq!(admit_kept(&word, &[&other], &record, &v1()), Err(NOT_GRANTED), "another entry");
+}
+
+/// LP6-09 (BND.85's missing-origin rule): a pick from a shipped fixed entry, a program such as the repair list, needs
+/// the entry's block among the word's kept parts; without it the origin is missing and the preview is refused. A pick
+/// from a shipped fixed object set has no producer and passes when its record says `fixed`. An object set's digest
+/// among the entries, or an entry's identity outside the object sets, does not pass without a producer.
+#[test]
+fn lp6_09_a_fixed_entry_needs_its_origin_and_a_fixed_object_set_does_not() {
+    let repair = block_by_hand(SAVER, "repair_pairs", "built_in");
+    let entry = sha256(&provenance::canonical(&producer_json(SAVER, "repair_pairs")));
+    let record = pick_record_naming(entry, true);
+    let entries = BoundaryPolicy { fixed_lists: BTreeSet::from([entry]), ..v1() };
+
+    let bare = recorded(&picked(&[]), &record);
+    let refusal = {
+        let mut store = Store::default();
+        store.keep(&repair);
+        store.keep_pick(&provenance::canonical(&record));
+        admit_preview_under(&bare, &store, &pins(), &entries).unwrap_err()
+    };
+    assert_eq!(refusal.code, NOT_GRANTED, "a shipped fixed entry with no stored origin");
+    assert!(refusal.detail.contains("origin is missing"), "{}", refusal.detail);
+    let listed = recorded(&picked(&[&repair]), &record);
+    assert_eq!(admit_kept(&listed, &[&repair], &record, &entries), Ok(()), "the entry's block is a part");
+    assert_eq!(admit_kept(&listed, &[], &record, &entries), Err(NOT_GRANTED), "named but not kept");
+
+    let caps = sha256(b"every cap on the map\n");
+    let objects = BoundaryPolicy { fixed_object_sets: BTreeSet::from([caps]), ..v1() };
+    let record = pick_record_naming(caps, true);
+    let bare = recorded(&picked(&[]), &record);
+    assert_eq!(admit_kept(&bare, &[], &record, &objects), Ok(()), "a shipped fixed object set");
+    let unmarked = pick_record_naming(caps, false);
+    let bare = recorded(&picked(&[]), &unmarked);
+    assert_eq!(admit_kept(&bare, &[], &unmarked, &objects), Err(NOT_GRANTED), "the record does not say fixed");
+    let crossed = BoundaryPolicy { fixed_lists: BTreeSet::from([caps]), ..v1() };
+    let bare = recorded(&picked(&[]), &record);
+    assert_eq!(admit_kept(&bare, &[], &record, &crossed), Err(NOT_GRANTED), "an object set listed as an entry");
+    let bare = recorded(&picked(&[]), &pick_record_naming(entry, true));
+    let entry_record = pick_record_naming(entry, true);
+    assert_eq!(admit_kept(&bare, &[], &entry_record, &objects), Err(NOT_GRANTED), "an entry the object sets lack");
 }

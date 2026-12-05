@@ -95,6 +95,7 @@ fn v1() -> BoundaryPolicy {
         withheld: names(["imported", "unknown"]),
         state_independent_rows: BTreeSet::new(),
         fixed_lists: BTreeSet::new(),
+        fixed_object_sets: BTreeSet::new(),
     }
 }
 
