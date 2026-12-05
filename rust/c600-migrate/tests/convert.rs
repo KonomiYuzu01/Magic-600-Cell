@@ -956,6 +956,47 @@ fn lp6_07_recorded_camera_and_unknown_empty_workspace_fields_need_the_raw_copy()
     }
 }
 
+/// LP6-14 (filters, a recorded departure): 1.0 has no filter target that holds 0.4's meaning, so every non-default
+/// filter section, top-level `rules` and `named_sets` and the experiment workspace's `saved_filters`, is recorded under
+/// PS3.6: retained in the raw copy, and without the copy the import stops and publishes nothing. Only the built-in
+/// default rule converts, as implicit.
+#[test]
+fn lp6_14_non_default_filters_are_a_recorded_departure_that_needs_the_raw_copy() {
+    let default_rules = r#""rules":[{"expr":"all","style":"solid"}]"#;
+    let top = edited_database(
+        MACRO_LIBRARY,
+        &format!(
+            r#"UPDATE meta SET value=replace(value, '{default_rules}', '"named_sets":{{"Front":{{"ids":[0,1],"kind":"identity"}}}},"rules":[{{"expr":"all","style":"ghost"}}]') WHERE key='prefs'"#
+        ),
+    );
+    assert_ne!(top, MACRO_LIBRARY, "the rules edit applies");
+    let saved = edited_database(
+        MACRO_LIBRARY,
+        &format!(
+            r#"UPDATE meta SET value=replace(value, '"inspection":null,', '"inspection":null,"layout":{{"magic600_experiment":{{"model":"{}","saved_filters":{{"Front":"orbit 3"}},"version":1}}}},') WHERE key='prefs'"#,
+            model().model_id()
+        ),
+    );
+    assert_ne!(saved, MACRO_LIBRARY, "the workspace edit applies");
+    for (database, items) in [
+        (top.as_slice(), &["workspace:named_sets", "workspace:rules"][..]),
+        (saved.as_slice(), &["workspace:layout.saved_filters"][..]),
+    ] {
+        let (result, outcomes) = convert_with_outcomes(database, false);
+        assert_eq!(result.err().expect("expected a refusal without the raw copy").code, FORMAT, "{items:?}");
+        assert_eq!(outcomes.iter().filter(|o| o.status == "refused").count(), 1, "{items:?}");
+
+        let conversion = convert_fixture(database, true).unwrap();
+        for item in items.iter().copied().chain(["filters"]) {
+            assert_recorded(&conversion, item);
+        }
+        let archive = conversion.with_content(package::write).unwrap();
+        let members = zip::read(&archive).unwrap();
+        let raw = members.iter().find(|(name, _)| *name == "raw/session.sqlite3").expect("the raw copy").1;
+        assert_eq!(raw, database, "{items:?}: the filters are recoverable from the raw copy");
+    }
+}
+
 /// LP6-14 (macro collateral claims, PS3.3): a saved macro's `effect_hash` and `support` are checked against its
 /// recipe's own full effect. A correct recipe with a false collateral claim records its section with the raw copy and
 /// refuses without it; the true claims of the fixture are named as checked.

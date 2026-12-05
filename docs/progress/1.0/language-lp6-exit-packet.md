@@ -109,7 +109,7 @@ the lock and the watch bound it (LP6-06).
 | Preferences | Typed values converted. A saved `camera` and unknown workspace data, empty included (except the fields 0.4 itself creates empty), are recorded and need the raw copy; with `--no-raw-copy` such a session is refused, and the default keeps the raw copy (LP6-07) |
 | Macro sets | `macro_library` and the experiment workspace's `personal_macros` become `c600-macro` records in one set. Each carries its own FP.17 block (author `own`, producer `import`, origin the digest of that macro's legacy recipe text; LP6-08). Its `effect_hash` and `support` rows are checked against the replayed effect; derivation and other claims stay unverified in metadata (LP6-14). One invalid macro records its section; a recipe over a limit refuses |
 | Twist and command keys | Recorded, named per item, no guessed word; command keys check the alias table `en4-2026-11-05.3`'s identity first and a key it would resolve says so (section 3) |
-| Filters | Recorded departure (section 3): every non-default filter (`rules`, `named_sets`, `filter_sequence`, `sequence_index`, the workspace's `saved_filters` and `filter`) is recorded under PS3.6 with the raw copy required; the built-in default rule converts as implicit |
+| Filters | Recorded departure (section 3): every non-default filter (`rules`, `named_sets`, `filter_sequence`, `sequence_index`, the workspace's `saved_filters` and `filter`) is recorded under PS3.6 with the raw copy required; the built-in default rule converts as implicit. Test: `c600-migrate/tests/convert.rs` `lp6_14_non_default_filters_are_a_recorded_departure_that_needs_the_raw_copy`. |
 | Raw copy, logs | Carried as the options say |
 
 The converter pin (the producer identity) is derived from all converter sources and conversion inputs: `build.rs`,
@@ -281,7 +281,7 @@ read-only) reported 23 findings: 4 blockers, 17 majors, 2 minors. Fix branches Y
 | LP6-11 Preview label in the shell result | Major | Fixed (`30dd4255`, picks `782d12ba`, `bbca0c86`) | `kn5_admission` `lp6_11_a_programs_preview_names_its_program_and_author_class` (4 cases) |
 | LP6-12 Star expansion past the primitive ceiling | Major | Fixed (`9aa54810`) | `lp6_12_a_star_over_the_primitive_ceiling_refuses_the_import_under_both_raw_copy_settings` |
 | LP6-13 Converter pin omits `convert/workspace.rs` | Major | Fixed (`de91800a`); remaining inputs a deferred minor (section 4) | bin `the_converter_pin_covers_every_converter_module_and_conversion_input` |
-| LP6-14 Filters, twist keys, macro collateral vs PS3.3 | Major | Macro collateral fixed (`f7a193e8`); filters a recorded departure; twist keys recorded (section 3) | `lp6_14_a_false_collateral_claim_on_a_correct_recipe_is_not_converted` |
+| LP6-14 Filters, twist keys, macro collateral vs PS3.3 | Major | Macro collateral fixed (`f7a193e8`); filters a recorded departure; twist keys recorded (section 3) | `lp6_14_a_false_collateral_claim_on_a_correct_recipe_is_not_converted`; `lp6_14_non_default_filters_are_a_recorded_departure_that_needs_the_raw_copy` |
 | LP6-15 F19 builds the live session in test code | Major | Open, option (a): CT-PS3-12 part; K2 (`3a7a6355`) | CT index, section 2 |
 | LP6-16 F3 expectation; headless frozen-reader run | Major | Fixed (`a93cc455`, `4c54e3b4`) | `tests/test_path_b_import.py` `HeadlessReaderTests` (16 packages) |
 | LP6-17 Build-record checker accepts a record with no artifacts | Major | Fixed (`6111fec8`; commit informational, `d20185e2`) | `tests/test_language_package.py` refusal cases; `test_language_package_build.py` |
