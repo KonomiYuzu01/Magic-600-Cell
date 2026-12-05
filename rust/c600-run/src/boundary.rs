@@ -494,13 +494,19 @@ impl Host for Boundary<'_> {
                 }
                 return self.engine.perform(request);
             }
-            // A kernel row of the identity tower reads state, as the checker counts it (T1 draft). `resolve` (T3
-            // draft) arrives as `Request::Kernel` with `KernelOp::Resolve`, a request kind of its own: it reads the
-            // state's pinned menu, so it counts as a state read here, while the engine, the profile's host, grants or
-            // refuses it by its operation alone, apart from the reads and from `derive` (BND.57). The checker's
-            // `Row::Resolve` lets a class deny it before the run.
-            Request::Kernel { .. } => {
-                self.reads_state = true;
+            // A kernel row of the identity tower is judged as a keyed read of the same row (LP6-03): it joins as a
+            // state read unless version 1 rules the row state-independent for a solver's tool. Under version 1,
+            // `import` and `resolve` are state-independent while the pinned menu is fixed during a Jumble episode, so
+            // a solver's tool that reads only them publishes as one that read no state; under the interim reading, or
+            // for a built-in tool, every kernel row counts as a state read as before. `resolve` (T3 draft) arrives as
+            // `Request::Kernel` with `KernelOp::Resolve`, a request kind of its own, which the engine, the profile's
+            // host, grants or refuses by its operation alone, apart from the reads and from `derive` (BND.57). The
+            // checker's `Row::Resolve` lets a class deny it before the run.
+            Request::Kernel { op, .. } => {
+                let built_in = self.context.producer.author == Author::BuiltIn;
+                if built_in || !self.policy.as_ref().is_some_and(|p| p.state_independent_rows.contains(&op.row())) {
+                    self.reads_state = true;
+                }
                 return self.engine.perform(request);
             }
             _ => return self.engine.perform(request),
