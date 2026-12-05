@@ -37,6 +37,7 @@ LP6 adds no model identity; the importer refuses a 0.4 session whose model diffe
 | Table | `rust/c600-check/policy/table-v1.json`; its SHA-256 is the policy identity (`PolicyTable::identity`); `1f79f6e51f26c06212d17890a678808787fd0449614baeeccedad39ce887b823` |
 | Base tier | `rust/c600-check/policy/base-tier-v1.json`, digest recorded in the table and checked by the loader; `1d468a23eb4541fe65b30c71cfb2182bd8b47ecada9f2998a578e86aaa42f022`: 63 entries, 38 functions and 25 engine rows; facts none 22, state-independent 17, state-dependent 24; rulings 61 `in`, 2 `out` (`linalg.solve_f2`, `linalg.solve_f5`) under BND.64's test. The 14 identity-tower rows (`snapshot`, `project`, `digest`, `compare`, `derive`, `import`, `reachability`, `check:<goal>` for the six goals, `resolve`) are ruled `in` under the owner's option (a), as built (Y5, `f349f34a`, `57d3899c`): 12 state-dependent, so they are read only in a run that prepares no preview (BND.39), and `import` and `resolve` state-independent while the pinned menu is fixed during a Jumble episode (the identity block, which carries the menu digests, cannot change with Jumble on). Section 3 asks the owner's pick |
 | Admitted classes | `own`, `forked_built_in` |
+| Declassifiers | `setup_search_named_target`, `repair_pair`, `solver_pick`, `admitted_class` |
 | Interim table | Still readable, so records that name it read; not the active policy |
 
 What admission does under version 1:
@@ -104,7 +105,7 @@ the lock and the watch bound it (LP6-06).
 | PS3.3 target | Outcome |
 | --- | --- |
 | Head and recipes | Converted with word and star steps and 0.4 pre/post hashes, replayed; a failed head refuses; a star expansion over the primitive ceiling is `PS1:resource_limit.persistence_size` under both raw-copy settings (LP6-12) |
-| Checkpoints | Converted when their own root path replays and the labels match; otherwise recorded, kept in the raw copy |
+| Checkpoints | Converted when their own root path replays and the labels match; otherwise recorded, kept in the raw copy. A checkpoint that fails on the `archive_replay` or `bundle_decoded` limit refuses the import even with the raw copy (`convert.rs`, the snapshot loop) |
 | Protection | Converted to a protection set; any failure, live position locks included, refuses even with the raw copy |
 | Preferences | Typed values converted. A saved `camera` and unknown workspace data, empty included (except the fields 0.4 itself creates empty), are recorded and need the raw copy; with `--no-raw-copy` such a session is refused, and the default keeps the raw copy (LP6-07) |
 | Macro sets | `macro_library` and the experiment workspace's `personal_macros` become `c600-macro` records in one set. Each carries its own FP.17 block (author `own`, producer `import`, origin the digest of that macro's legacy recipe text; LP6-08). Its `effect_hash` and `support` rows are checked against the replayed effect; derivation and other claims stay unverified in metadata (LP6-14). One invalid macro records its section; a recipe over a limit refuses |
@@ -122,13 +123,13 @@ synthetic package headless on every platform (`HeadlessReaderTests`, LP6-16).
 `language_package.py build --target-dir --out` runs `cargo build --release --locked --offline` and writes a build
 record. `check --record --target-dir` refuses a record unless it is complete (LP6-17): build identity (schema 1, a full
 commit name, a clean checkout, rustc, cargo, the release profile, a target equal to the rustc host) and an output list
-naming every product binary and product library and nothing else, each present in the build directory with the
+naming every product binary and product library and no output of any other crate, each present in the build directory with the
 recorded size and SHA-256. The record's `commit` is informational: the inventory, lock, compiled-file and
 member-source digests bind it to the checkout being checked (`d20185e2`). `tests/test_language_package.py` runs in CI's
 fast tier (LP6-18); `tests/test_language_package_build.py`, the real release build and its `check --record`, runs in the
 full tier (`0d9a2e93`; estimated 600 s on Windows, over the fast budget). On `6111fec8` the same build in the cloud
 container (Linux, rustc 1.97.0, x86_64-unknown-linux-gnu) took 66 s from an empty target directory and wrote a record
-of 35 output files that `check --record` accepted. On the final code head: `python -I tools/release/language_package.py build --target-dir <dir> --out <record>` then `check --record <record> --target-dir <dir>`, at `7d38e032` (clean checkout, rustc 1.97.0, release, x86_64-unknown-linux-gnu): 72 s from an empty target directory, a record of 36 output files with SHA-256 `ab9fcd47b6336f759f7907668546ea2fa7ea5ca8cf525d30a75b720fa728bbc7`, accepted (exit 0).
+of 35 output files that `check --record` accepted. On the final code head: `python -I tools/release/language_package.py build --target-dir <dir> --out <record>` then `check --record <record> --target-dir <dir>`, at `7d38e032` (clean checkout, rustc 1.97.0, release, x86_64-unknown-linux-gnu): 72 s from an empty target directory, a record of 36 output files (3 product binaries and 33 product libraries: the 32 target builds plus a host build of `c600-digest` under `release/deps`, which `c600-migrate`'s build script links, added after `6111fec8`'s 35) with SHA-256 `ab9fcd47b6336f759f7907668546ea2fa7ea5ca8cf525d30a75b720fa728bbc7`, accepted (exit 0).
 
 ## 2. The acceptance and evidence record
 
@@ -171,7 +172,7 @@ CT states from `python tools/language/ct_index.py --phase LP6` (on `7d38e032`: 1
 | CT-PS3-11 | Part | The buffered-write-loss crash on a path B package |
 | CT-PS3-12 | Part | The product's import-to-live-session handoff, which K2 completes (LP6-15) |
 | CT-ONE-27 | Missing | Human gate, stage 3 on K2's release candidate |
-| CT-BND-16 | Part | The host's shipped-manifest scan in a solving session, after the host switch |
+| CT-BND-16 | Part | The host's shipped-manifest scan in a solving session on K2's hosts |
 | CT-BND-21 | Whole | |
 | CT-EV5-07 | Part | Explanations without extending the theory book, a D0 check |
 | CT-LB5-12 | Part | Inspection of the assembled package's contents, which needs K2's and stage 4's assembly (LP6-19) |
@@ -216,6 +217,9 @@ Each has its recommended option first.
 - **LP6-13**: the converter pin does not yet cover `c600-session`'s own path dependencies or files the kernel and
   session crates embed (deferred minor).
 - **Filters, command and twist keys**: converted by a later format and converter version (section 3).
+- **Windows checks not run here**: `tests/native/NativeHostRegression.cs` (not LP6's); any run on the owner's machine,
+  which is the owner's call on the card; and evidence for the directory barrier (LP6-05) and the source watch beyond
+  CI's GitHub-hosted Windows shards, power loss included.
 - **Minors kept open**: FsDisk does not re-sync folder entries if a crash interrupts their first creation; on Linux an
   fsync after an error can falsely succeed, so `settle` is not fully authoritative there; the K0/K1 catch-up read's
   seven packaging minors (section 5).
