@@ -15,10 +15,12 @@ use c600_digest::{sha256, sha256_hex};
 use c600_kernel::{codes, Derivation, Kernel, ProtectedSet, Snapshot, ORBITS, SLOTS};
 use c600_run::boundary::{Boundary, Context, Store};
 use c600_run::encode::encode;
+use c600_run::interp::code::NONCANONICAL_VALUE;
 use c600_run::interp::{load, Host, Loaded, Options, Request, Run};
 use c600_run::meter::code::NOT_GRANTED;
 use c600_run::meter::{Amounts, Outcome};
 use c600_run::provenance::{Author, Producer, Profile};
+use c600_run::trace::KEY_CONTRACT_MISMATCH;
 use c600_run::value::{equal, Value};
 use c600_tools::bridge::{base, Bridge};
 use c600_tools::kernel_rows::{replay_tariff, replay_type, MAX_PRIMITIVES, PROTECTION_LEVEL, REPLAY};
@@ -313,4 +315,78 @@ fn a_reading_entry_needs_the_read_row_in_its_class() {
     let none = BTreeSet::new();
     let refused = admit_built_in(&program, MODULE, "replay_of", &none, &Grant::none(), &Policy::interim()).unwrap();
     assert!(!refused.is_admitted());
+}
+
+/// FREEZE-16 (CT-LG2-11, the replay read's half): `read_snapshot<T>("replay", w)` is a program-callable literal
+/// replay beside `derive`, and it takes literal letters only, as `derive` does (LG2.13). The same entry that replays a
+/// literal word loads and answers. Given a word equality key or a trace equality key instead, alone or as a step's
+/// `moves`, the checker refuses the entry at the read's argument, which crosses to the host as portable data and a key
+/// never does (`LG2:type.mismatch`). Run unchecked, the read stops at its argument's encoding with
+/// `PS1:input.noncanonical_value` (a key is no entry argument either), before the host is asked: no replay of a key's letters runs, and the head moves not.
+#[test]
+fn the_replay_read_refuses_a_word_equality_key() {
+    let ty = "record { conflicts: List<Nat>, expansion_sha256: Text, level: Text, net_sha256: Text, \
+              primitive_count: Nat, protected: List<Nat>, refused_prefix: Int }";
+    let entry = |name: &str, param: &str, arg: &str| {
+        format!(
+            "export fn {name}({param}) -> {ty} effects [snapshot] {{\n    \
+             return read_snapshot<{ty}>(\"replay\", {arg});\n}}\n\n"
+        )
+    };
+    let steps = "List<record { kind: Text, moves: WordEqualityKey<Full>, node: Nat, orbit: Nat, sign: Int }>";
+    let key = || Value::WordEqualityKey(SCRAMBLE.to_vec().into());
+    let keyed_step = Value::record(vec![
+        ("kind", Value::text("word")),
+        ("moves", key()),
+        ("node", Value::int(0)),
+        ("orbit", Value::int(0)),
+        ("sign", Value::int(0)),
+    ]);
+    let cases = [
+        ("literal", entry("literal", "w: Word", "w"), Value::word(&SCRAMBLE), ""),
+        ("word_keyed", entry("word_keyed", "w: Word", "word_key(w)"), Value::word(&SCRAMBLE), NONCANONICAL_VALUE),
+        // This run pins no menu with item matrices, so the trace key itself is never built (LB1.10).
+        ("trace_keyed", entry("trace_keyed", "w: Word", "trace_key(w)"), Value::word(&SCRAMBLE), KEY_CONTRACT_MISMATCH),
+        ("key_param", entry("key_param", "k: WordEqualityKey<Full>", "k"), key(), NONCANONICAL_VALUE),
+        (
+            "keyed_steps",
+            entry("keyed_steps", &format!("steps: {steps}"), "steps"),
+            Value::list(vec![keyed_step]),
+            NONCANONICAL_VALUE,
+        ),
+    ];
+    let header = "edition \"6cs-draft-1\";\nmodule keyed requires [];\n\n";
+    for (name, source, arg, stop) in cases {
+        let program = lower_source(&format!("{header}{source}")).unwrap_or_else(|e| panic!("{name} lowers: {e:?}"));
+        let report = c600_check::check(&program).expect("well-formed IR");
+        let codes: Vec<&str> = report.diagnostics.iter().map(|d| d.code).collect();
+        let literal = name == "literal";
+        let want: &[&str] = if literal { &[] } else { &[TYPE_MISMATCH] };
+        assert_eq!(codes, want, "{name}: {:#?}", report.diagnostics);
+
+        let mut layer = layer_at(scrambled(), &[7]);
+        let before = (layer.revision().clone(), layer.store().log.len(), layer.snapshot().digest().to_owned());
+        let context = context(&layer, name);
+        let mut bridge = Bridge::new(&mut layer, "replay");
+        let mut store = Store::default();
+        let mut boundary = Boundary::new(&mut bridge, &mut store, context);
+        let loaded = load(&program).unwrap_or_else(|e| panic!("{name} loads unchecked: {e:?}"));
+        let read = loaded.run("keyed", name, vec![arg], &mut boundary, &Options::new(LIMITS));
+        drop(boundary);
+        assert!(bridge.sent.is_empty(), "{name}: a read sends no invocation");
+        match read {
+            Ok(read) if literal => {
+                assert!(equal(completed(&read), &owed(&SCRAMBLE, &[7])), "the literal word replays")
+            }
+            Ok(read) => {
+                let summary = &read.summary;
+                assert_eq!((summary.outcome, summary.code), (Outcome::Error, Some(stop)), "{name}");
+                assert!(!summary.rows.iter().any(|row| row.at.ends_with("#kernel")), "{name}: the host is never asked");
+            }
+            // A key is no entry argument either: the run does not start.
+            Err(refusal) => assert_eq!((refusal.code, literal), (stop, false), "{name}: {refusal:?}"),
+        }
+        let after = (layer.revision().clone(), layer.store().log.len(), layer.snapshot().digest().to_owned());
+        assert_eq!(after, before, "{name}: a read changes nothing");
+    }
 }
