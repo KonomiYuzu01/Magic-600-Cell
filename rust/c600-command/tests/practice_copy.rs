@@ -16,7 +16,7 @@ use c600_kernel::json::{self, Value};
 use c600_kernel::{Derivation, Kernel};
 use c600_run::boundary::{admit_preview_under, BoundaryPolicy, Pins, Store};
 use c600_run::provenance::{self, Author, Json, Pin, Producer, Profile};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SECRET: [u8; 32] = [7; 32];
 
@@ -98,7 +98,10 @@ fn v1() -> BoundaryPolicy {
     }
 }
 
-/// The host's provenance adapter under version 1: `admit_preview_under` over the blocks the host keeps.
+/// The host's provenance adapter under version 1: `admit_preview_under` over the blocks the host keeps. It gives the
+/// layer each word's recursive part blocks to keep with the write ([`Provenance::parts`]) and reads them back at
+/// admission ([`Provenance::admit_kept`]), so a restore with a fresh adapter that holds nothing exercises the
+/// session's own copy of the parts (CT-BND-27).
 #[derive(Clone)]
 struct Adapter {
     pins: Pins,
@@ -125,6 +128,33 @@ impl Provenance for Adapter {
         admit_preview_under(block, &self.kept(), &self.pins, &self.policy)
             .map_err(|refusal| Error::new(refusal.code, refusal.detail))
     }
+
+    fn parts(&self, block: &[u8]) -> Vec<String> {
+        let held = self.kept().blocks.clone();
+        let (mut found, mut pending) = (Vec::new(), vec![block.to_vec()]);
+        while let Some(current) = pending.pop() {
+            let Ok(read) = provenance::read(&current) else { continue };
+            for digest in provenance::field::parts(&read) {
+                if let Some(part) = held.get(&digest) {
+                    let text = String::from_utf8(part.clone()).unwrap();
+                    if !found.contains(&text) {
+                        found.push(text);
+                        pending.push(part.clone());
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    fn admit_kept(&self, block: &[u8], kept: &BTreeMap<String, String>) -> Result<(), Error> {
+        let mut store = self.kept().clone();
+        for text in kept.values() {
+            store.keep(text.as_bytes());
+        }
+        admit_preview_under(block, &store, &self.pins, &self.policy)
+            .map_err(|refusal| Error::new(refusal.code, refusal.detail))
+    }
 }
 
 // ----- the session -----
@@ -139,20 +169,21 @@ struct Fixture {
 /// A practice copy as a host starts one: the full model at `start`, in the solving profile (OV-5: the practice copy
 /// is a solving session, BND.15), on H-08's table with the draft rows, with the version-1 adapter.
 fn practice_copy(start: c600_kernel::Snapshot) -> Fixture {
+    session(start, Some(SessionProfile::Solving))
+}
+
+/// A session at `start` with the version-1 adapter: `Some(profile)` through `CommandLayer::new_with_profile`, as a
+/// host starts a practice copy or another profile, and `None` through `CommandLayer::new`, an ordinary session.
+fn session(start: c600_kernel::Snapshot, profile: Option<SessionProfile>) -> Fixture {
     let k = kernel();
     let protected = k.protected_set(&[]).unwrap();
     let table = Table::h08().with_drafts();
     let store = MemoryStore::default();
-    let mut layer = CommandLayer::new_with_profile(
-        k,
-        table,
-        Secret::fixed(SECRET),
-        store,
-        "practice",
-        start,
-        protected,
-        SessionProfile::Solving,
-    );
+    let secret = Secret::fixed(SECRET);
+    let mut layer = match profile {
+        Some(profile) => CommandLayer::new_with_profile(k, table, secret, store, "practice", start, protected, profile),
+        None => CommandLayer::new(k, table, secret, store, "ordinary", start, protected),
+    };
     let adapter = Adapter { pins: pins(), policy: v1(), kept: Arc::default() };
     layer.set_provenance(Box::new(adapter.clone()));
     Fixture { layer, shell: Shell::new(Secret::fixed(SECRET), "shell"), frames: HeadlessFrames::new(), adapter }
@@ -184,6 +215,11 @@ impl Fixture {
 
     /// `operation.preview` of record `name`: the job's ID when admitted and built, or the refusal's code.
     fn preview(&mut self, name: &str) -> Result<u64, &'static str> {
+        self.preview_why(name).map_err(|(code, _)| code)
+    }
+
+    /// [`Fixture::preview`] with the refusal's reason, its detail, which the shell shows (ADR-D01.8).
+    fn preview_why(&mut self, name: &str) -> Result<u64, (&'static str, String)> {
         let receipt = self.shell.invoke(&mut self.layer, "operation.preview", record_draft(name)).unwrap();
         match receipt.status {
             Status::Running(job) => {
@@ -194,7 +230,7 @@ impl Fixture {
             }
             Status::Refused(error) => {
                 assert_eq!(self.layer.run_jobs(), 0, "{name}: a refusal takes no job");
-                Err(error.code)
+                Err((error.code, error.detail))
             }
             status => panic!("{name}: {status:?}"),
         }
@@ -232,49 +268,93 @@ fn scrambled(moves: &[i64]) -> c600_kernel::Snapshot {
 
 const SCRAMBLE: [i64; 3] = [1, 2, 5];
 
-/// B4, OV-5 "the practice copy is a solving session" (BND.15) with CT-BND-26 to CT-BND-28's cases through the layer:
-/// a practice copy is started in the solving profile, records it at its start and reads it back on reopen, and one
-/// policy covers it. Under version 1 its `operation.preview` admits an own and a forked built-in tool's word, and
-/// refuses with `LG3:capability.not_granted` an imported or unknown tool's word, directly and nested in `parts`
-/// (CT-BND-26), a word with a part whose content is missing (CT-BND-28), and research output (BND.61). After a reopen
-/// with the same adapter, each restored word gets the same answer (CT-BND-27).
+/// B4, OV-5 "the practice copy is a solving session" (BND.15) with CT-BND-26 to CT-BND-28's cases through the layer.
+/// - A practice copy is started in the solving profile and reopens in it, as a research session reopens in research,
+///   so the profile is recorded and not the default for a journal without one.
+/// - One policy covers it. Under version 1 its `operation.preview` admits an `own` and a `forked_built_in` tool's word,
+///   directly, nested in `parts` and two levels deep (CT-BND-26).
+/// - It refuses with `LG3:capability.not_granted` an `imported` or `unknown` tool's word, directly, nested and two
+///   levels deep (CT-BND-26). It refuses a part whose content is missing, at the top and behind a stored part
+///   (CT-BND-28), a block whose `author` is garbled, and research output (BND.61). A garbled block never reads as
+///   manual or built-in.
+/// - Each refusal shows a reason that names its cause (ADR-D01.8).
+/// - After a reopen with a fresh adapter that holds no block, each restored word gets the same answer. The session's
+///   own copy of the recursive parts serves admission (CT-BND-27).
 #[test]
 fn b4_the_practice_copy_is_a_solving_session() {
     let mut f = practice_copy(scrambled(&SCRAMBLE));
     assert_eq!(f.layer.profile(), SessionProfile::Solving);
     let own = program(Author::Own, Profile::Solving, &[]);
+    let forked = program(Author::ForkedBuiltIn, Profile::Solving, &[]);
     let imported = program(Author::Imported, Profile::Solving, &[]);
+    let unknown = program(Author::Unknown, Profile::Solving, &[]);
+    let deep = |f: &Fixture, block: &[u8]| manual(&[f.adapter.keep(&manual(&[f.adapter.keep(block)]))]);
+    let behind_missing = manual(&[f.adapter.keep(&manual(&[[9; 32]]))]);
+    let garbled = canonical(&with(provenance::read(&own).unwrap(), "author", Json::text("solver")));
+    let granted = Err(code::NOT_GRANTED);
     let words = vec![
         ("an own tool's word", own.clone(), Ok(())),
-        ("a forked built-in tool's word", program(Author::ForkedBuiltIn, Profile::Solving, &[]), Ok(())),
-        ("a hand-entered word with an own tool's part", manual(&[f.adapter.keep(&own)]), Ok(())),
-        ("an imported tool's word", imported.clone(), Err(code::NOT_GRANTED)),
-        ("an unknown tool's word", program(Author::Unknown, Profile::Solving, &[]), Err(code::NOT_GRANTED)),
-        ("an imported tool's word as a part", manual(&[f.adapter.keep(&imported)]), Err(code::NOT_GRANTED)),
-        ("a part with no stored content", manual(&[[9; 32]]), Err(code::NOT_GRANTED)),
-        ("research output", program(Author::Own, Profile::Research, &[]), Err(code::NOT_GRANTED)),
+        ("a forked built-in tool's word", forked.clone(), Ok(())),
+        ("an own tool's word as a part", manual(&[f.adapter.keep(&own)]), Ok(())),
+        ("a forked tool's word as a part", manual(&[f.adapter.keep(&forked)]), Ok(())),
+        ("an own tool's word at depth 2", deep(&f, &own), Ok(())),
+        ("a forked tool's word at depth 2", deep(&f, &forked), Ok(())),
+        ("an imported tool's word", imported.clone(), granted),
+        ("an unknown tool's word", unknown.clone(), granted),
+        ("an imported tool's word as a part", manual(&[f.adapter.keep(&imported)]), granted),
+        ("an unknown tool's word as a part", manual(&[f.adapter.keep(&unknown)]), granted),
+        ("an imported tool's word at depth 2", deep(&f, &imported), granted),
+        ("an unknown tool's word at depth 2", deep(&f, &unknown), granted),
+        ("a part with no stored content", manual(&[[9; 32]]), granted),
+        ("a missing part behind a stored part", behind_missing, granted),
+        ("research output", program(Author::Own, Profile::Research, &[]), granted),
         ("an imported 0.4 macro", imported_macro(), Ok(())),
     ];
     for (i, (_, block, _)) in words.iter().enumerate() {
         f.write(&format!("w{i}"), &[1, 2], block);
     }
+    let mut reasons = BTreeSet::new();
     for (i, (what, _, expected)) in words.iter().enumerate() {
-        assert_eq!(f.preview(&format!("w{i}")).map(|_| ()), *expected, "{what}");
+        let answer = f.preview_why(&format!("w{i}"));
+        assert_eq!(answer.as_ref().map(|_| ()).map_err(|(code, _)| *code), *expected, "{what}");
+        if let Err((_, reason)) = answer {
+            assert!(!reason.is_empty(), "{what}: a refused word shows its reason");
+            reasons.insert(reason);
+        }
     }
+    assert!(reasons.iter().any(|r| r.contains("`imported`")), "{reasons:?}");
+    assert!(reasons.iter().any(|r| r.contains("no stored content")), "{reasons:?}");
+    assert!(reasons.iter().any(|r| r.contains("research output")), "{reasons:?}");
+
+    // A garbled author reads unknown at the write already (PS1.16), so it never reaches admission as `own`.
+    let args = json::object([
+        ("payload", letters(&[1, 2])),
+        ("provenance", text(std::str::from_utf8(&garbled).unwrap())),
+        ("record", text("garbled")),
+    ]);
+    let receipt = f.shell.invoke(&mut f.layer, RECORD_ROW, args).unwrap();
+    assert_eq!(receipt.status.code(), Some(code::PROVENANCE_INCOMPATIBLE), "a garbled author");
 
     let store = f.layer.store().clone();
     let mut reopened = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
     assert_eq!(reopened.profile(), SessionProfile::Solving, "the practice copy reopens as a solving session");
-    reopened.set_provenance(Box::new(f.adapter.clone()));
+    let fresh = Adapter { pins: pins(), policy: v1(), kept: Arc::default() };
+    reopened.set_provenance(Box::new(fresh.clone()));
     let mut f = Fixture {
         layer: reopened,
         shell: Shell::new(Secret::fixed(SECRET), "shell"),
         frames: f.frames,
-        adapter: f.adapter,
+        adapter: fresh,
     };
     for (i, (what, _, expected)) in words.iter().enumerate() {
         assert_eq!(f.preview(&format!("w{i}")).map(|_| ()), *expected, "restored: {what}");
     }
+
+    // The profile is recorded: a research session reopens as research, not as the default.
+    let research = session(scrambled(&SCRAMBLE), Some(SessionProfile::Research));
+    let store = research.layer.store().clone();
+    let reopened = CommandLayer::open(kernel(), Table::h08().with_drafts(), Secret::fixed(SECRET), store).unwrap();
+    assert_eq!(reopened.profile(), SessionProfile::Research);
 }
 
 /// B4, OV-5 "a preview whose outcome is the solved state is not excluded" (BND.8; LQ2 question 1): in a practice copy
@@ -285,8 +365,8 @@ fn b4_the_practice_copy_is_a_solving_session() {
 fn b4_a_completing_preview_is_not_excluded() {
     let start = scrambled(&SCRAMBLE);
     let undo = completing(&start, &SCRAMBLE);
-    for session in ["practice copy", "ordinary session"] {
-        let mut f = practice_copy(start.clone());
+    for (session, profile) in [("practice copy", Some(SessionProfile::Solving)), ("ordinary session", None)] {
+        let mut f = self::session(start.clone(), profile);
         f.write("own", &undo, &program(Author::Own, Profile::Solving, &[]));
         f.write("typed", &undo, &manual(&[]));
         f.write("imported", &undo, &program(Author::Imported, Profile::Solving, &[]));

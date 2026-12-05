@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use c600_command::assistance::{label, summary, JournalRow, RunInput, SOLVER_PICK};
+use c600_command::assistance::{label, refused, summary, JournalRow, RunInput, SOLVER_PICK};
 use c600_command::Table;
 use c600_digest::{sha256, sha256_hex};
 use c600_kernel::json::{self, Value};
@@ -123,9 +123,9 @@ impl Fixture {
     fn rows(&self) -> Vec<JournalRow<'_>> {
         let mut rows: Vec<JournalRow<'_>> = Vec::new();
         for (i, block) in self.blocks.iter().enumerate() {
-            rows.push(JournalRow { event: ["e1", "e2", "e3", "e4", "e6"][i], block: Some(block) });
+            rows.push(JournalRow { event: ["e1", "e2", "e3", "e4", "e6"][i], commit: true, block: Some(block) });
         }
-        rows.insert(4, JournalRow { event: "e5", block: None });
+        rows.insert(4, JournalRow { event: "e5", commit: false, block: None });
         rows
     }
 
@@ -177,7 +177,9 @@ fn ct_bnd_21_assistance_summary_is_recomputable_and_host_only() {
     assert_eq!(later.get("commits"), value.get("commits"));
     assert_ne!(later.get("tools"), value.get("tools"), "the view-only run's class appears in `tools`");
 
-    // No program writes it: no row of the shipped table names a summary, and a record's claim is only bytes.
+    // No program writes it. The summary is a function of the host's arguments alone, so a run record's bytes that
+    // claim a summary change only `runs`. As a guard against a writer row, no row of the shipped table names a
+    // summary; this scan reads row names only, and the function's signature is what keeps programs out.
     for row in Table::h08().with_drafts().rows() {
         let id = row.id.to_ascii_lowercase();
         assert!(!id.contains("assistance") && !id.contains("summary"), "row `{}`", row.id);
@@ -245,4 +247,57 @@ fn b3_a_preview_label_names_its_program_and_author_class() {
     assert_eq!((text(&unreadable, "author"), text(&unreadable, "producer")), ("unknown", "unknown"));
     let distinct: BTreeSet<String> = [&own, &manual(), &word].iter().map(|b| label(b, &BTreeMap::new())).collect();
     assert_eq!(distinct.len(), 3, "each source gets its own label");
+}
+
+/// B3, the read's minors on BND.21 and determinism: a word commit whose block is missing reads `unknown`, never `none`
+/// or `own`; a kept part whose text does not have its key's digest reads `unknown`; a run record given twice with
+/// different blocks counts once as `unknown`, in either order, so a forged duplicate cannot hide a class.
+#[test]
+fn b3_missing_forged_and_conflicting_inputs_read_unknown() {
+    let rows = [JournalRow { event: "e1", commit: true, block: None }];
+    let value = read(&summary("s1", 1, &rows, &[], POLICY, &BTreeMap::new()));
+    assert_eq!(count(commit(&value, "unknown", "unknown")), 1, "a commit that lost its block");
+
+    let list_block = program(Author::Imported, Profile::Solving, "list", &[]);
+    let word = picked(&[sha256(&list_block)]);
+    let forged: BTreeMap<String, String> = [(
+        sha256_hex(&list_block),
+        String::from_utf8(program(Author::BuiltIn, Profile::Solving, "list", &[])).unwrap(),
+    )]
+    .into();
+    let shown = json::parse(label(&word, &forged).as_bytes()).unwrap();
+    assert_eq!(list(&shown, "classes"), ["own", "unknown"], "a kept text under another digest reads unknown");
+
+    let record = b"run record\n".to_vec();
+    let (built_in, imported) = (
+        program(Author::BuiltIn, Profile::Solving, "inspect", &[]),
+        program(Author::Imported, Profile::Solving, "inspect", &[]),
+    );
+    let a = RunInput { record: &record, block: &built_in, boundary: Some("tracking") };
+    let b = RunInput { record: &record, block: &imported, boundary: None };
+    let one = summary("s1", 1, &[], &[a, b], POLICY, &BTreeMap::new());
+    assert_eq!(one, summary("s1", 1, &[], &[b, a], POLICY, &BTreeMap::new()), "the order does not matter");
+    let tools = read(&one);
+    let tools = tools.get("tools").and_then(Value::as_array).unwrap();
+    assert_eq!(tools.len(), 1);
+    assert_eq!((text(&tools[0], "author"), text(&tools[0], "boundary")), ("unknown", "unknown"));
+}
+
+/// B3, a refused word shows its reason (OV-5; ADR-D01.8): the code and the refusal's detail, and a refusal with no
+/// detail still shows a reason. A program word whose module or entry is missing names them `unknown`.
+#[test]
+fn b3_a_refused_word_shows_its_reason() {
+    let shown = json::parse(refused("LG3:capability.not_granted", "is research output (BND.61)").as_bytes()).unwrap();
+    assert_eq!(text(&shown, "code"), "LG3:capability.not_granted");
+    assert_eq!(text(&shown, "reason"), "is research output (BND.61)");
+    let bare = json::parse(refused("LG3:capability.not_granted", " ").as_bytes()).unwrap();
+    assert_eq!(text(&bare, "reason"), "unknown");
+
+    let Json::Object(mut block) = provenance::read(&program(Author::Own, Profile::Solving, "go", &[])).unwrap() else {
+        panic!("an object")
+    };
+    block.insert("producer".into(), Json::object([("kind", Json::text("program"))]));
+    let shown = json::parse(label(&provenance::canonical(&Json::Object(block)), &BTreeMap::new()).as_bytes()).unwrap();
+    let program_name = shown.get("program").expect("program");
+    assert_eq!((text(program_name, "module"), text(program_name, "entry")), ("unknown", "unknown"));
 }

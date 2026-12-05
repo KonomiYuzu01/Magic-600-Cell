@@ -18,12 +18,17 @@
 //!   `solver_pick` declassifier, and its `classes` join the classes of its parts, so a pick from an imported tool's
 //!   list shows `imported` there (OV-5).
 //! - [`label`] is the label of a shown preview (OV-5; ADR-D01.8): the program that produced the word, if any, its
-//!   author class, and the classes of its parts. A refused word shows its reason, which is the refusal's detail.
+//!   author class, and the classes of its parts. [`refused`] is what a refused word shows: the refusal's code and
+//!   its reason, the refusal's detail.
 //!
 //! Reading a block: these functions read the stored JSON's fields and do not check FP.17 themselves; the host's
 //! provenance reader checked each block at its write (PS1.16). A block that does not parse, or a field that is
 //! missing or not one of FP.17's names, reads `unknown` (BND.21), never `own`. A part that the kept blocks do not
-//! hold reads `unknown` too (BND.85).
+//! hold, or holds under a digest its text does not have, reads `unknown` too (BND.85). A commit row whose block is
+//! missing reads `unknown`; only a row that is no word commit counts as `none`.
+//!
+//! The run records are counted once each, by the SHA-256 of their bytes. A record given twice with different blocks
+//! or boundary classes is counted as `unknown`, whatever the order.
 //!
 //! The summary's bytes are canonical JSON (sorted keys, no spaces, ASCII escapes) with one terminal line feed. Its
 //! wire form is a draft until the solve record's format freezes with K2.
@@ -44,11 +49,13 @@ pub const SOLVER_PICK: &str = "solver_pick";
 /// How deep [`label`] and [`summary`] follow parts before reading the rest `unknown`.
 const MAX_DEPTH: usize = 64;
 
-/// One row of the journal range: its event and, for a commit that carries one, its provenance block's bytes. A row
-/// with no block (an undo, a live twist with its own token) counts under author, producer and profile `none`.
+/// One row of the journal range: its event, whether it commits a word, and that word's provenance block's bytes. A
+/// row that commits no word (an undo, a live twist with its own token) has no block and counts under author,
+/// producer and profile `none`. A word commit without its block reads `unknown` (BND.21).
 #[derive(Clone, Copy, Debug)]
 pub struct JournalRow<'a> {
     pub event: &'a str,
+    pub commit: bool,
     pub block: Option<&'a [u8]>,
 }
 
@@ -143,7 +150,8 @@ fn classes(block: &Value, kept: &BTreeMap<String, String>) -> BTreeSet<String> {
         if !seen.insert(sha.clone()) {
             continue;
         }
-        let Some(part) = kept.get(&sha).and_then(|text| read(text.as_bytes())) else {
+        let held = kept.get(&sha).filter(|text| sha256_hex(text.as_bytes()) == sha);
+        let Some(part) = held.and_then(|text| read(text.as_bytes())) else {
             found.insert("unknown".into());
             continue;
         };
@@ -178,8 +186,12 @@ pub fn label(block: &[u8], kept: &BTreeMap<String, String>) -> String {
     let found = facts(&value);
     let program = match (found.producer.as_str(), value.get("producer")) {
         ("program", Some(producer)) => {
-            let module = producer.get("module").and_then(|m| m.get("sha256")).cloned().unwrap_or(Value::Null);
-            let entry = producer.get("entry").cloned().unwrap_or(Value::Null);
+            let known = |value: Option<&Value>| match value {
+                Some(Value::String(text)) => Value::String(text.clone()),
+                _ => Value::String("unknown".into()),
+            };
+            let module = known(producer.get("module").and_then(|m| m.get("sha256")));
+            let entry = known(producer.get("entry"));
             object([("entry", entry), ("module", module)])
         }
         _ => Value::Null,
@@ -191,6 +203,13 @@ pub fn label(block: &[u8], kept: &BTreeMap<String, String>) -> String {
         ("program", program),
     ])
     .canonical()
+}
+
+/// What a refused word shows (OV-5; ADR-D01.8): the refusal's code and its reason, canonical JSON text. A refusal
+/// with no detail shows the reason `unknown`, so no refusal is shown without one.
+pub fn refused(code: &str, detail: &str) -> String {
+    let reason = if detail.trim().is_empty() { "unknown" } else { detail };
+    object([("code", Value::String(code.into())), ("reason", Value::String(reason.into()))]).canonical()
 }
 
 /// `AssistanceSummary` (BND.35) of the journal range `rows` of session `session` in epoch `epoch`, the run records
@@ -216,6 +235,7 @@ pub fn summary(
     let mut commits: BTreeMap<(Facts, BTreeSet<String>), i64> = BTreeMap::new();
     for row in rows {
         let key = match row.block {
+            None if row.commit => (unknown(), BTreeSet::from(["unknown".to_string()])),
             None => {
                 let none = Facts {
                     author: "none".into(),
@@ -245,15 +265,23 @@ pub fn summary(
 
     let records: BTreeSet<String> = runs.iter().map(|run| sha256_hex(run.record)).collect();
     let runs_digest = sha256_hex(texts(records.iter().cloned()).canonical().as_bytes());
-    let mut tools: BTreeMap<(String, String, String), i64> = BTreeMap::new();
-    let mut counted = BTreeSet::new();
+    let mut by_record: BTreeMap<String, (String, String, String)> = BTreeMap::new();
     for run in runs {
-        if !counted.insert(sha256_hex(run.record)) {
-            continue;
-        }
         let found = read(run.block).map_or_else(unknown, |block| facts(&block));
-        let boundary = run.boundary.unwrap_or("none").to_string();
-        *tools.entry((found.author, boundary, found.profile)).or_default() += 1;
+        let key = (found.author, run.boundary.unwrap_or("none").to_string(), found.profile);
+        let conflict = ("unknown".to_string(), "unknown".to_string(), "unknown".to_string());
+        by_record
+            .entry(sha256_hex(run.record))
+            .and_modify(|seen| {
+                if *seen != key {
+                    *seen = conflict.clone();
+                }
+            })
+            .or_insert(key);
+    }
+    let mut tools: BTreeMap<(String, String, String), i64> = BTreeMap::new();
+    for key in by_record.into_values() {
+        *tools.entry(key).or_default() += 1;
     }
     let tools = tools.into_iter().map(|((author, boundary, profile), count)| {
         object([
