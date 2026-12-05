@@ -220,8 +220,10 @@ class PathBImportTests(unittest.TestCase):
             self.assertIsNone(report["generation_id"])
             self.assertEqual(self.pointer(), pointer, "destination/active changed after refusal")
         else:
+            # The importer never opens or digests the source -shm sidecar (FP.27, LP6-06).
             files = [{"name": name, "size": str(size), "sha256": sha256(data).hexdigest()}
-                     for name, (data, size, _) in sorted(before.items()) if data is not None]
+                     for name, (data, size, _) in sorted(before.items())
+                     if data is not None and name != f"{DATABASE}-shm"]
             self.assertEqual(report["source_files"], files)
         return report
 

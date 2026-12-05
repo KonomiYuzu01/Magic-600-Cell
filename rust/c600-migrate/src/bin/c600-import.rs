@@ -2,6 +2,14 @@
 //!
 //! Exit codes are 0 for publication, 1 for refusal or confirmed non-publication, 2 for invalid arguments,
 //! 3 for an unknown publication outcome, and 4 for publication with a failed report write.
+//!
+//! The report's code by stage (LP6-22): assets, `KN1:input.unknown_model`; watch,
+//! `PS3:input.source_preservation_unverified`; source, that code, `PS3:busy.legacy_session_locked` and
+//! `PS1:input.persistence_format`; conversion and package, the converter's and package writer's refusal codes; lock,
+//! `KN4:busy.session_locked` for a held destination and `KN4:resource_limit.disk_full` for a destination storage
+//! error; publication, the validation and replay codes on a refusal, `KN4:resource_limit.disk_full` with result
+//! `not_published` (exit 1), and `PS3:unknown_outcome.import_publication` with result `unknown` (exit 3). A usage
+//! error (exit 2) writes no report and prints `PS1:input.persistence_format`.
 
 #![forbid(unsafe_code)]
 
@@ -23,7 +31,7 @@ use c600_migrate::source::{self, Refusal, SourceRequest, Staged};
 use c600_migrate::sqlite::{Database, Value};
 use c600_platform::legacy::{directory_watch, entry_metadata, DirectoryWatch};
 use c600_session::code;
-use c600_session::disk::{Disk, FsDisk};
+use c600_session::disk::{Disk, FsDisk, LOCK};
 use c600_session::persist::{codes::FORMAT, migrate::Publisher};
 
 const SOURCE_UNVERIFIED: &str = "PS3:input.source_preservation_unverified";
@@ -81,6 +89,9 @@ impl Arguments {
         if source_folder.as_ref().is_some_and(|source| destination_ancestor.starts_with(source)) {
             return Err("The destination must be outside the legacy session folder.");
         }
+        if let Some(source) = &source_folder {
+            store_outputs_outside(&destination, &destination_ancestor, source)?;
+        }
         if let Some(path) = &report {
             let report_ancestor = existing_output_ancestor(path)?;
             if source_folder.as_ref().is_some_and(|source| report_ancestor.starts_with(source)) {
@@ -99,6 +110,23 @@ impl Arguments {
         let options = Options { raw_copy, include_logs: !logs.is_empty() };
         Ok(Self { source, destination, assets, report, logs, options })
     }
+}
+
+/// The entries the destination store writes in its folder: the objects folder, the active pointer, the session lock
+/// and the journal of a session opened there later.
+const STORE_ENTRIES: [&str; 4] = ["objects", "active", LOCK, "journal"];
+
+/// LP6-02: checks the concrete places the store writes, not only the destination folder. An existing entry of the
+/// store that is, or leads into, the legacy session folder would put publication files there (for example a legacy
+/// folder named `objects` with its parent as the destination); so would one that is a link.
+fn store_outputs_outside(destination: &Path, destination_ancestor: &Path, source: &Path) -> Result<(), &'static str> {
+    for entry in STORE_ENTRIES {
+        let output = existing_output_ancestor(&destination.join(entry))?;
+        if output.starts_with(source) || (output != destination_ancestor && source.starts_with(&output)) {
+            return Err("The destination store's own files and folders must be outside the legacy session folder.");
+        }
+    }
+    Ok(())
 }
 
 /// Inspect ancestors before following any redirects, including a dangling final link.
@@ -323,6 +351,8 @@ fn report_publication(
     report.result = match published {
         Ok(true) => ImportResult::Published,
         Ok(false) => {
+            // Both routes to a confirmed non-publication are destination storage failures (LP6-22).
+            report.code = Some(code::DISK_FULL);
             report.reason = Some("The previous generation stays active. It is safe to retry the import.".into());
             ImportResult::NotPublished
         }
@@ -493,11 +523,11 @@ mod tests {
                 Err(PublishError::NotPublished(io::ErrorKind::StorageFull.into())),
                 None,
                 ImportResult::NotPublished,
-                None,
+                Some(code::DISK_FULL),
                 1,
             ),
             (Err(PublishError::UnknownOutcome), Some(Ok(true)), ImportResult::Published, None, 0),
-            (Err(PublishError::UnknownOutcome), Some(Ok(false)), ImportResult::NotPublished, None, 1),
+            (Err(PublishError::UnknownOutcome), Some(Ok(false)), ImportResult::NotPublished, Some(code::DISK_FULL), 1),
             (
                 Err(PublishError::UnknownOutcome),
                 Some(Err(PublishError::UnknownOutcome)),
@@ -528,7 +558,7 @@ mod tests {
         let readback = publication_report(Err(PublishError::UnknownOutcome), || Ok(false));
         assert_eq!(direct.to_json(), readback.to_json());
         assert_eq!(direct.summary(), readback.summary());
-        assert_eq!(direct.code, None);
+        assert_eq!(direct.code, Some(code::DISK_FULL));
         let reason = direct.reason.unwrap();
         assert!(reason.contains("previous generation stays active") && reason.contains("safe to retry"));
     }
@@ -541,6 +571,25 @@ mod tests {
             });
         report.generation_id = Some("candidate".into());
         assert!(!report.summary().contains("Generation candidate."));
+    }
+
+    /// LP6-22: unavailable model assets refuse at the assets stage with `KN1:input.unknown_model`, before the watch.
+    #[test]
+    fn x1_missing_assets_refuse_with_the_unknown_model_code() {
+        let scratch = Scratch::new();
+        scratch.make_source();
+        let mut args = scratch.args("no-assets");
+        args.assets = scratch.0.join("missing-assets");
+        let path = args.report.clone().unwrap();
+        let destination = args.destination.clone();
+        let mut summary = Vec::new();
+        assert_eq!(run(args, || panic!("the watch opened after the assets failed"), &mut summary), 1);
+        let report = read_canonical(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(report.get("result"), Some(&Json::text("refused")));
+        assert_eq!(report.get("stage"), Some(&Json::text("assets")));
+        assert_eq!(report.get("code"), Some(&Json::text(c600_kernel::codes::UNKNOWN_MODEL)));
+        assert_eq!(c600_kernel::codes::UNKNOWN_MODEL, "KN1:input.unknown_model");
+        assert!(!destination.exists());
     }
 
     #[test]

@@ -12,7 +12,7 @@ use c600_kernel::codes::UNKNOWN_MODEL;
 use c600_migrate::package::{self, Replay, ReplayedPath, CHECKPOINT_REPLAY};
 use c600_migrate::publish::{publish, reconcile, PublishError, UNKNOWN_OUTCOME};
 use c600_migrate::replay::KernelReplay;
-use c600_session::disk::Disk;
+use c600_session::disk::{Disk, MemDisk};
 use c600_session::persist::codec::{canonical, content_ref, digest_ref, sha_of, Json};
 use c600_session::persist::migrate::{records_of, Publisher};
 use c600_session::persist::Refusal;
@@ -216,6 +216,45 @@ fn f17_uncertain_switch_requires_readback_before_retry() {
             assert_eq!(publisher.active().unwrap(), Some(first));
             let retried = publish(&mut publisher, "second", &bytes, model()).unwrap();
             assert_eq!(publisher.active().unwrap(), Some(retried));
+        }
+    }
+}
+
+/// LP6-01: the switch's line is readable but no barrier on the pointer ever returns, so a crash can still discard it.
+/// The CLI's readback after `UnknownOutcome` (`reconcile`) keeps the outcome unknown until a barrier returns; after
+/// the crash the previous generation is the one that survived.
+#[test]
+fn f17_a_readable_pointer_that_never_synced_stays_unknown_until_a_barrier_returns() {
+    let bytes = archive("abandoned-branch");
+    for crash in [true, false] {
+        let disk = MemDisk::new();
+        let mut publisher = Publisher::new(disk.clone());
+        let first = publish(&mut publisher, "first", &archive("fresh-session"), model()).unwrap();
+        // A clean publication of the same package measures its writes; its last two are the append and its sync.
+        let probe = MemDisk::new();
+        let mut measured = Publisher::new(probe.clone());
+        publish(&mut measured, "first", &archive("fresh-session"), model()).unwrap();
+        let before = probe.writes();
+        publish(&mut measured, "second", &bytes, model()).unwrap();
+        let sync = disk.writes() + (probe.writes() - before) - 1;
+        disk.fail_from(sync);
+
+        let failed = publish(&mut publisher, "second", &bytes, model());
+        assert!(matches!(failed, Err(PublishError::UnknownOutcome)));
+        let pointer = disk.durable("active").unwrap();
+        assert_ne!(Disk::read(&mut disk.clone(), "active").unwrap().unwrap(), pointer, "the new line is visible");
+        assert!(matches!(reconcile(&mut publisher, "second", &bytes), Err(PublishError::UnknownOutcome)));
+
+        if crash {
+            disk.crash();
+            disk.heal();
+            let mut publisher = Publisher::new(disk.clone());
+            assert!(!reconcile(&mut publisher, "second", &bytes).unwrap());
+            assert_eq!(publisher.active().unwrap(), Some(first));
+        } else {
+            disk.heal();
+            assert!(reconcile(&mut publisher, "second", &bytes).unwrap());
+            assert_ne!(disk.durable("active").unwrap(), pointer, "the barrier made the switch durable");
         }
     }
 }

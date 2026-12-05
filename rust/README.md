@@ -1399,7 +1399,8 @@ The syntax details below are drafts, settled under the plan's section 8. They fr
   and the meter's summary. KN5.12 stays open: only the shell proposes in M6, and its proposal replaces the pending
   preview.
 - Gaps: the secret and the 64-bit epoch number come from std's randomly keyed hasher, the time and the process ID,
-  not from the operating system's generator; `FsDisk` syncs a directory entry on Unix only, and it opens a new handle
+  not from the operating system's generator; `FsDisk` syncs a directory entry through `c600_platform::sync_directory` on every platform (on Windows since LP6-05;
+  compiled and run there only by CI's Windows jobs), and it opens a new handle
   for each append, cut and sync, so on Linux a sync may miss a write-back error that the writing handle would see,
   and on Windows a scanner that holds the journal without sharing can fail a commit and its rollback alike (Fable
   lead L8); there is no historical workspace version (a snapshot of an earlier revision holds its state only); a

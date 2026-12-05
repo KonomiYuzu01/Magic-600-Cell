@@ -54,6 +54,34 @@ fn keep_name_while_open(options: &mut OpenOptions) {
 #[cfg(not(windows))]
 fn keep_name_while_open(_: &mut OpenOptions) {}
 
+/// Makes the directory entries in the directory at `path` durable: the barrier that FP.28 requires for a new file's
+/// name before the active-pointer switch, and that the session store takes after every file it syncs (LP6-05).
+///
+/// On Windows this is `FlushFileBuffers` (std's `sync_all`) on a handle to the directory opened with
+/// `FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY` and `FILE_FLAG_BACKUP_SEMANTICS`, the directory barrier that the migration
+/// probe recorded on NTFS (`docs/progress/1.0/migration-probe-results.md` section 6.3); a read-only directory handle
+/// cannot be flushed. Elsewhere it is `fsync` on the directory opened read-only. Whether either survives a real power
+/// cut is the platform's guarantee, not a measurement here.
+pub fn sync_directory(path: &Path) -> io::Result<()> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    flushable_directory(&mut options);
+    options.open(path)?.sync_all()
+}
+
+#[cfg(windows)]
+fn flushable_directory(options: &mut OpenOptions) {
+    use std::os::windows::fs::OpenOptionsExt;
+    // `FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY`: the access a directory handle needs for `FlushFileBuffers`.
+    const ADD_FILE_AND_SUBDIRECTORY: u32 = 0x2 | 0x4;
+    // `FILE_FLAG_BACKUP_SEMANTICS`: required to open a directory at all.
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    options.access_mode(ADD_FILE_AND_SUBDIRECTORY).custom_flags(BACKUP_SEMANTICS);
+}
+
+#[cfg(not(windows))]
+fn flushable_directory(_: &mut OpenOptions) {}
+
 /// Keeps the console program that `command` starts from opening a console window of its own, and returns `command`.
 ///
 /// On Windows a console program started by a program that has no console, such as the shell, gets a new console
@@ -78,7 +106,7 @@ fn hide_console_window(_: &mut Command) {}
 
 #[cfg(test)]
 mod tests {
-    use super::{no_console_window, open_lock_file};
+    use super::{no_console_window, open_lock_file, sync_directory};
     use std::fs;
     use std::path::PathBuf;
     use std::process::{Command, Stdio};
@@ -100,6 +128,23 @@ mod tests {
         let _ = fs::remove_dir_all(&root);
         fs::create_dir_all(&root).expect("a test directory");
         root
+    }
+
+    /// LP6-05: the directory barrier opens and flushes an existing directory, after a new file's name and after a
+    /// replacement of one, and refuses a missing directory. On Windows this runs the flushable directory
+    /// handle; only CI's Windows jobs run that branch.
+    #[test]
+    fn a_directory_barrier_flushes_an_existing_directory() {
+        let root = directory("sync");
+        sync_directory(&root).expect("an empty directory is flushed");
+        fs::write(root.join("new"), b"new entry").expect("a new file");
+        sync_directory(&root).expect("a new file's entry is flushed");
+        fs::write(root.join("next"), b"replacement").expect("a replacement");
+        fs::rename(root.join("next"), root.join("new")).expect("the replacement takes the name");
+        sync_directory(&root).expect("a replaced entry is flushed");
+        let missing = sync_directory(&root.join("missing")).expect_err("a missing directory");
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        fs::remove_dir_all(&root).expect("the directory is removed");
     }
 
     #[test]
