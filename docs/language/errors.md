@@ -172,12 +172,12 @@ The registry holds 195 rows: 189 active, the rest reserved, retired or withdrawn
 
 | Code | Form | Status | Meaning | Retry | Rule source | Raised in |
 | --- | --- | --- | --- | --- | --- | --- |
-| `LG2:type.mismatch` | diagnostic | active | Expression, edit or declared parameter has an incompatible type. | `after_user_change` (category default) | LG2.1; EV1.4, EV3.7 | `c600-check` |
+| `LG2:type.mismatch` | diagnostic | active | Expression, edit or declared parameter has an incompatible type. | `after_user_change` (category default) | LG2.1; EV1.4, EV3.7 | `c600-check`, `c600-run` |
 | `LG2:type.identity_mismatch` | diagnostic | active | Argument/comparison uses a different puzzle or model identity. | `after_user_change` (category default) | LG2.2 | `c600-check` |
 | `LG2:type.puzzle_mismatch` | diagnostic | active | A Full piece is supplied as a jumbling piece, or conversely. | `after_user_change` (category default) | LG2.2; Round 3 | none |
 | `LG2:type.level_mismatch` | diagnostic | active | Wrong identity-tower level or partial projection treated as total. | `after_user_change` (category default) | LG2.3 | `c600-check` |
 | `LG2:type.exact_required` | diagnostic | active | An approximate value is supplied at an exact value site. | `after_user_change` (category default) | LG2.4; EV1.4; Round 3 | `c600-check` |
-| `LG2:type.exactness_violation` | diagnostic | active | Approximate data or a dependent condition reaches exact computation, including indirect control flow. | `after_user_change` (category default) | LG2.4, LG2.5 | `c600-check` |
+| `LG2:type.exactness_violation` | diagnostic | active | Approximate data or a dependent condition reaches exact computation, including indirect control flow. | `after_user_change` (category default) | LG2.4, LG2.5 | `c600-check`, `c600-run` |
 | `LG2:type.cost_unit_mix` | diagnostic | active | Puzzle or cost-unit indices of quantities do not agree. | `after_user_change` (category default) | LG2.6 | `c600-check` |
 | `LG2:type.reachability_missing` | diagnostic | active | A state lacks its required named-puzzle reachability claim. | `after_user_change` (category default) | LG2.7 | `c600-check` |
 | `LG2:type.mode_mismatch` | diagnostic | active | Session operation requires the other mode. | `after_user_change` (category default) | LG2.8 | `c600-check` |

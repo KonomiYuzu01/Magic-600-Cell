@@ -40,6 +40,13 @@ class LanguageDocsTests(unittest.TestCase):
                      "language.md"):
             self.assertIn(part, index)
 
+    def test_the_overview_example_is_the_source(self):
+        """language.md's example is the words module's whole source, so a rename of the edition reaches both."""
+        page = (docs.DOCS / "language.md").read_text(encoding="utf-8")
+        block = page.split("```text\n", 1)[1].split("```", 1)[0]
+        source = (docs.ROOT / "rust/c600-library/src/words.6cs").read_text(encoding="utf-8")
+        self.assertEqual(block, source)
+
     def test_supported_data_follows_the_inventory(self):
         """supported-data.md is generated from LP6 K0's inventory: it exists exactly when the inventory does, and
         then it lists every edition the inventory declares."""

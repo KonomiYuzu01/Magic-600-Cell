@@ -5,10 +5,10 @@ This page is a short overview with links to where things are defined. The frozen
 contracts. The syntax and IR as built are in the
 [syntax and IR freeze packet](../progress/1.0/language-ir-freeze-packet.md).
 
-Status: **the names on this page are drafts until the owner signs the syntax and IR freeze.** The freeze packet
-(section 1.4) proposes renaming the edition `6cs-draft-1` to `6cs-1`, the IR `c600-ir-draft-1` to `c600-ir-1` and the
-executor contract `lp1-exec-draft-1` to `lp1-exec-1` in one commit after the signature. The generated pages are then
-regenerated, and they show whichever names the sources carry.
+Status: **the edition, IR and executor contract names that the sources carry are drafts until the owner signs the
+syntax and IR freeze.** The freeze packet's section 1.4 lists the frozen name each one takes in one rename commit after
+the signature. The example below is copied from the source and the generated pages are regenerated from the sources,
+so all of them show whichever names the sources carry.
 
 ## What a module looks like
 
@@ -55,8 +55,10 @@ The freeze packet's section 1.1 lists the forms. In brief:
 - sum types declared with `type`, with one constructor per line, and `match` over constructors;
 - jumbling rotation requests (`RotationRequest`), resolved through the pinned menu.
 
-A program never builds evidence. `yes`, `no` and `witnessed` verdicts, certificates and derivations are made by the
-host. A program can pass them on and can build `unknown`, but nothing more (freeze packet, Astra IR-07).
+A program never builds evidence. Verdicts `yes` and `no`, certificates, derivations and the reachability claims
+`witnessed`, `by_theorem` and `refuted` are the host's: a program passes them on and can match on them, and the checker
+and the loader refuse a program that constructs one. A program builds `unknown`, and the `open` or `promised` claim
+that `import` takes, which the host then checks (freeze packet, section 3; Astra IR-07, FREEZE-05).
 
 ## What a program may do
 

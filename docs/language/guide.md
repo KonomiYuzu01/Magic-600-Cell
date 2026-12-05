@@ -22,7 +22,7 @@ cannot disagree: when the source changes, the page is regenerated or the docs ch
   can call; the other functions are the module's own helpers.
 - **Declared effects** are the effect list the source writes, or "none declared". **Inferred effects**,
   **Capabilities** and **Grant rows** are what the checker finds the function performs, needs and reads, calls
-  included (LG3.2). A grant row names a kernel read row such as `Read("orbits")`.
+  included (LG3.2). A grant row names a kernel read row the function reads, such as the orbit table.
 - **Reads state** says whether the function reads state-derived data under capability separation (LQ21, RTE.24).
   It is computed with the checker's policy at this build; the boundary policy that decides which tools may read state
   in a solving session is chapter 07's, with overlay OV-5.
