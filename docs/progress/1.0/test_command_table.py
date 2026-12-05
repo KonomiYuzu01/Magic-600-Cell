@@ -889,6 +889,16 @@ class CommandTableTests(unittest.TestCase):
             changed[0].update(change)
             with self.subTest(change=change), self.assertRaisesRegex(builder.TableError, message):
                 self.build(kernel_rows=changed)
+        # Row by row: derive and resolve keep their own grants, a level row lists only levels its puzzle holds, and
+        # extra arguments name an index value the row lists.
+        for index, change, message in ((4, {"grant": "read"}, "grant must be"), (8, {"grant": "read"}, "grant must be"),
+                                       (1, {"puzzles": {"Full": ["labels", "poses"], "jumbling": ["poses"]}},
+                                        "does not hold these level values"),
+                                       (7, {"extra_arguments": {"high_height": ["Nat"]}}, "extra arguments")):
+            changed = deepcopy(rows)
+            changed[index].update(change)
+            with self.subTest(row=rows[index]["id"], change=change), self.assertRaisesRegex(builder.TableError, message):
+                self.build(kernel_rows=changed)
         missing = deepcopy(rows)
         del missing[0]["note"]
         repeated = deepcopy(rows) + [deepcopy(rows[0])]

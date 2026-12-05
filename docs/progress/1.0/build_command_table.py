@@ -1159,7 +1159,8 @@ def validate_kernel_rows(kernel_rows, taken):
         if name in taken:
             raise TableError(f"kernel row ID collision with a {taken[name]}: {name}")
         grant, index, puzzles = row["grant"], row["index"], row["puzzles"]
-        if grant not in KERNEL_GRANTS or (grant != "read" and grant != name):
+        if grant not in KERNEL_GRANTS or (grant != "read" and grant != name) \
+                or (name in KERNEL_GRANTS[1:] and grant != name):
             raise TableError(f"{name}: grant must be read, or derive or resolve for its own row")
         if index not in KERNEL_INDICES:
             raise TableError(f"{name}: index must be puzzle, level, goal or none")
