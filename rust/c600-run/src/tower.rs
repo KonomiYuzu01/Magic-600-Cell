@@ -502,7 +502,10 @@ pub fn fits(value: &Value, ty: &Ty) -> bool {
 /// level, goal, unit, ID kind, field, precision, handle type and sum type, the same record field names, and, element by
 /// element, field by field and payload by payload, values of one type again. Numbers take one type across Int, Rat
 /// and Q(√5), whose exact equality compares across them, and callables are not compared. The same rule holds the
-/// elements of a collection bound to a variable to one type. `Err` names the variable. Both walks use explicit
+/// elements of a collection bound to a variable to one type. `Err` names the variable. The check is as fine as the
+/// values: a form that carries no index (a word, a word key, a compressed word, a tag, a receipt) is compared by form
+/// alone, and a declared sum's payloads are compared only constructor by constructor, since no declared type takes a
+/// type argument. Both walks use explicit
 /// stacks, so their depth does not follow the value's.
 pub fn consistent<'a>(args: impl IntoIterator<Item = (&'a Value, &'a Ty)>) -> Result<(), String> {
     use std::borrow::Cow;

@@ -592,6 +592,7 @@ fn a_generic_entry_binds_each_type_variable_once_in_both_executors() {
         ("both", vec![list(vec![full(1)]), list(vec![full(1), full(2)])], "false"),
         ("both", vec![list(vec![]), list(vec![menu(2)])], "false"),
         ("one", vec![list(vec![full(1), full(2)])], "true"),
+        ("same", vec![Value::map(vec![(Value::int(1), full(1))]), Value::map(vec![(Value::int(2), full(1))])], "false"),
     ];
     for (entry, args, want) in runs {
         let j = job(&source, entry, args, JobOptions::new(WIDE));
@@ -608,6 +609,8 @@ fn a_generic_entry_binds_each_type_variable_once_in_both_executors() {
         ("both", vec![list(vec![full(1)]), list(vec![menu(1)])]),
         ("both", vec![list(vec![]), list(vec![full(1), menu(1)])]),
         ("one", vec![list(vec![full(1), menu(1)])]),
+        ("same", vec![Value::map(vec![(Value::int(1), full(1))]), Value::map(vec![(Value::int(1), menu(1))])]),
+        ("one", vec![Value::map(vec![(Value::int(1), full(1)), (Value::int(2), menu(1))])]),
     ];
     for (entry, args) in refused {
         let what = format!("{entry}{args:?}");
