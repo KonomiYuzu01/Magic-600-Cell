@@ -8,7 +8,7 @@
 //!   macro records its whole section; an empty library writes no member.
 //! - Command keys: the experiment workspace's shared `keybinds.commands` are classified against the pinned alias
 //!   table (FP.15, H12), whose identity is verified first. All of them are recorded in milestone 1, each as
-//!   `key:<code>`: the frozen reference reader has no key-map family yet, so no `workspace/keymap.json` is written.
+//!   `key:command:<code>`: the frozen reference reader has no key-map family yet, so no `workspace/keymap.json` is written.
 //!   A key whose target would convert (non-null, no argument, one routing context) cites the alias version.
 //! - Twist keys are bank-scoped in 0.4 (the word a key types depends on the key set's captured slots and grip
 //!   frames), so under DT-M1 K6 they are recorded with no guessed word, as are bank-scoped key sets, grip keys, the
@@ -37,6 +37,7 @@ const EMPTY: &str = "Empty workspace section.";
 const SECTION_CONVERTED: &str = "Converted every saved macro.";
 const MACRO_CONVERTED: &str = "Converted with its replayed recipe; legacy claims stay unverified.";
 const MACRO_INVALID: &str = "This saved macro failed its recipe, identity or claim checks.";
+const MACRO_LIMIT: &str = "This saved macro exceeds a recipe limit.";
 const MACRO_SIBLING: &str =
     "Another macro in this section failed its checks, so the section stays in the raw database.";
 const MACROS_CONVERTED: &str = "Converted the saved macros with their replayed recipes.";
@@ -236,7 +237,8 @@ fn library(value: &Value, prefix: &str, ctx: &mut Context<'_, '_>, out: &mut Vec
     let mut failed = BTreeSet::new();
     for (key, entry) in entries {
         let id = format!("{prefix}{key}");
-        match check_macro(key, entry, prefix == "library:", ctx.replay) {
+        ctx.report.target(format!("macro:{id}"), MACRO_LIMIT);
+        match check_macro(key, entry, prefix == "library:", ctx.replay)? {
             Some(mut found) => {
                 found.id = id;
                 checked.push(found);
@@ -263,14 +265,37 @@ fn library(value: &Value, prefix: &str, ctx: &mut Context<'_, '_>, out: &mut Vec
 }
 
 /// One saved macro: its recipe is normalised and expanded, and the stored claims that can be checked are checked.
-fn check_macro(key: &str, entry: &Value, library: bool, replay: &dyn Replay) -> Option<Macro> {
-    let fields = entry.as_object()?;
-    let recipe = fields.get("recipe")?;
-    let steps = recipe_steps(&recipe.canonical()).ok()?;
-    let word = replay.expand_recipe(&steps).ok()?;
-    if word.is_empty() || charge("recipe_primitives", word.len() as u128).is_err() {
-        return None;
+/// A limit overrun refuses the import, as it does for an event recipe (PS3.4, PS1.11); only a recipe that is
+/// invalid within the limits leaves its section recorded (PS3.6).
+fn check_macro(key: &str, entry: &Value, library: bool, replay: &dyn Replay) -> Result<Option<Macro>, Refusal> {
+    let limit = |refusal: &Refusal| refusal.limit.is_some() || refusal.code.contains(":resource_limit.");
+    let Some(recipe) = entry.as_object().and_then(|fields| fields.get("recipe")) else { return Ok(None) };
+    let steps = match recipe_steps(&recipe.canonical()) {
+        Ok(steps) => steps,
+        Err(refusal) if limit(&refusal) => return Err(refusal),
+        Err(_) => return Ok(None),
+    };
+    let word = match replay.expand_recipe(&steps) {
+        Ok(word) => word,
+        Err(refusal) if limit(&refusal) => return Err(refusal),
+        Err(_) => return Ok(None),
+    };
+    if word.is_empty() {
+        return Ok(None);
     }
+    charge("recipe_primitives", word.len() as u128)?;
+    Ok(check_claims(key, entry, library, replay, steps, word))
+}
+
+fn check_claims(
+    key: &str,
+    entry: &Value,
+    library: bool,
+    replay: &dyn Replay,
+    steps: Json,
+    word: Vec<i32>,
+) -> Option<Macro> {
+    let fields = entry.as_object()?;
     if let Some(model) = fields.get("model_id") {
         (model.as_str() == Some(replay.model_id())).then_some(())?;
     }
@@ -370,7 +395,7 @@ fn commands(value: &Value, ctx: &mut Context<'_, '_>) -> Result<(), Refusal> {
     let aliases = AliasTable::load(ALIASES)?;
     let contexts = command_contexts(COMMAND_TABLE)?;
     for (code, command) in map {
-        record(ctx.report, format!("key:{code}"), &[], classify(code, command, &aliases, &contexts))?;
+        record(ctx.report, format!("key:command:{code}"), &[], classify(code, command, &aliases, &contexts))?;
         ctx.report.add("command_keys", "recorded", KEYS_RETAINED);
     }
     Ok(())
@@ -476,6 +501,34 @@ fn command_contexts(bytes: &[u8]) -> Result<BTreeMap<String, Vec<String>>, Refus
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct NoReplay;
+
+    impl Replay for NoReplay {
+        fn model_id(&self) -> &str {
+            "unused"
+        }
+
+        fn expand_recipe(&self, _: &Json) -> Result<Vec<i32>, Refusal> {
+            panic!("a recipe refused before expansion was expanded")
+        }
+
+        fn replay(&self, _: &[&[i32]]) -> Result<crate::package::ReplayedPath, Refusal> {
+            unreachable!()
+        }
+    }
+
+    /// I2b read, major: a macro over a recipe limit refuses the import like an event recipe; it is not recorded.
+    #[test]
+    fn a_macro_over_a_recipe_limit_refuses_and_an_invalid_one_is_only_recorded() {
+        let steps = vec![r#"{"kind":"word","moves":[1]}"#; 257].join(",");
+        let entry = json::parse(format!(r#"{{"recipe":[{steps}]}}"#).as_bytes()).unwrap();
+        let refusal = check_macro("long", &entry, true, &NoReplay).err().unwrap();
+        assert_eq!(refusal.code, c600_session::persist::codes::SIZE);
+        assert!(refusal.limit.is_some());
+        let invalid = json::parse(br#"{"recipe":"not a recipe"}"#).unwrap();
+        assert!(check_macro("bad", &invalid, true, &NoReplay).unwrap().is_none());
+    }
 
     #[test]
     fn the_pinned_alias_table_passes_its_identity_rule() {

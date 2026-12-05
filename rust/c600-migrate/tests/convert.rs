@@ -810,11 +810,13 @@ fn ct_ps3_05_command_keys_cite_the_alias_pin_and_obsolete_bindings_are_never_gue
     // table would resolve says so and cites the alias version; the others keep their own reasons.
     let conversion = convert_fixture(EXPERIMENT, true).unwrap();
     let outcome = |item: &str| conversion.outcomes.iter().find(|o| o.item == item).unwrap();
-    for item in ["key:KeyX", "key:Shift+KeyV"] {
+    for item in ["key:command:KeyX", "key:command:Shift+KeyV"] {
         assert_eq!(outcome(item).status, "recorded", "{item}");
         assert!(outcome(item).reason.starts_with("Alias en4-2026-11-05.3 resolves this key"), "{item}");
     }
-    for item in ["key:KeyY", "key:KeyZ", "key:twist:KeyA", "key:bank:33-A", "command_keys", "twist_keys"] {
+    for item in
+        ["key:command:KeyY", "key:command:KeyZ", "key:twist:KeyA", "key:bank:33-A", "command_keys", "twist_keys"]
+    {
         assert_eq!(outcome(item).status, "recorded", "{item}");
         assert!(!outcome(item).reason.contains("en4-2026-11-05.3"), "{item}");
     }

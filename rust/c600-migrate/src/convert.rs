@@ -3,7 +3,7 @@
 //! Stable report items are `head`, `recipes`, `macro_sets`, `protection`, `filters`, `preferences`,
 //! `checkpoints`, `twist_keys`, `command_keys`, `raw_copy` and `logs`. Individual outcomes use
 //! `checkpoint:<name>`, `preferences:<key>`, `workspace:<key>` (and `workspace:layout.<field>`), `macro:<id>`,
-//! `key:<code>`, `key:twist:<code>`, `key:bank:<bank>` and `key:grips`. Preference and workspace outcomes cover both
+//! `key:command:<code>`, `key:twist:<code>`, `key:bank:<bank>` and `key:grips`. Preference and workspace outcomes cover both
 //! current and captured preferences. If a key is recorded anywhere, its reported status is recorded. The current
 //! workspace sections convert in `workspace` (I2b); a checkpoint's captured section that differs from the current
 //! one is recorded, since a 1.0 checkpoint does not restore the workspace.
