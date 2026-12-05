@@ -496,6 +496,27 @@ fn b1_typed_kernel_reads_are_judged_like_keyed_reads() {
     assert!(run.diagnostics.iter().any(|d| d.note.contains("read row `snapshot`")), "{run:#?}");
 }
 
+/// A keyless read is served from the workspace store first and from the engine on a miss, so a name the checker knows
+/// as an engine row is judged as that row: outside the base tier it is refused; a base-tier row and a plain record
+/// name are admitted, and every keyless read still counts as a state read.
+#[test]
+fn b1_keyless_reads_of_engine_rows_are_judged_by_the_base_tier() {
+    let table = PolicyTable::v1().unwrap();
+    let keyless = |query: &str| command_tool(read_snapshot(query, exact(Ty::Nat)));
+    for query in ["derive", "snapshot", "check:exact_pose", "sticker_test"] {
+        let run = admit_tool(&table, &keyless(query), AuthorClass::Own, &[]);
+        // `sticker_test` read as a number is also a type mismatch (LB3.2); the base tier refuses it either way.
+        let refused =
+            run.diagnostics.iter().any(|d| d.code == NOT_GRANTED && d.note.contains(&format!("read row `{query}`")));
+        assert!(refused, "{query}: {run:#?}");
+    }
+    for query in ["positions", "effect", "saved"] {
+        let run = admit_tool(&table, &keyless(query), AuthorClass::Own, &[]);
+        assert!(run.is_admitted(), "{query}: {run:#?}");
+        assert!(run.separation.reads_state, "{query}: {run:#?}");
+    }
+}
+
 #[test]
 fn b1_imported_runs_that_read_state_publish_nothing() {
     let table = PolicyTable::v1().unwrap();
