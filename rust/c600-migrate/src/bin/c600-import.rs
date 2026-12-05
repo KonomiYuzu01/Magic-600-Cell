@@ -105,6 +105,10 @@ impl Arguments {
 fn existing_output_ancestor(path: &Path) -> Result<PathBuf, &'static str> {
     const UNCHECKED: &str = "An output path could not be checked.";
     let absolute = path::absolute(path).map_err(|_| UNCHECKED)?;
+    // A `..` after a missing component would be resolved only when the folders are created, past this check.
+    if absolute.components().any(|part| matches!(part, path::Component::ParentDir)) {
+        return Err("Output paths must not contain a parent-folder component.");
+    }
     let path: PathBuf = absolute.components().collect();
     let ancestors: Vec<_> = path.ancestors().collect();
     let mut existing = None;

@@ -213,6 +213,17 @@ fn x2_output_paths_inside_the_source_are_usage_errors() {
     let report_inside = fixture.command().args(["--report", "source/inside.json"]).output().unwrap();
     assert!(assert_usage_error(&report_inside).contains("report file must be outside the legacy session folder"));
     assert_eq!(fixture.source_state(), before);
+    // The missing `nx` once hid the `..` that leads back into the source (W3F read).
+    let through_parent = fixture
+        .with_destination(Path::new("nx/../source/inside"))
+        .args(["--source", "source", "--report"])
+        .arg(&outside_report)
+        .output()
+        .unwrap();
+    assert!(assert_usage_error(&through_parent).contains("must not contain a parent-folder component"));
+    assert!(!fixture.root.join("nx").exists());
+    assert!(!fixture.root.join("source/inside").exists());
+    assert_eq!(fixture.source_state(), before);
     assert!(!outside_report.exists());
     assert!(!fixture.destination().exists());
     fixture.assert_staging_is_gone();
