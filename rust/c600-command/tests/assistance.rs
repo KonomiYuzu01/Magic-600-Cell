@@ -15,7 +15,7 @@ use c600_digest::{sha256, sha256_hex};
 use c600_kernel::json::{self, Value};
 use c600_run::provenance::{self, Author, Json, Pin, Producer, Profile};
 
-const POLICY: &str = "81f51f5d602ae791466f7724f53a4b10e08d2b80182c176abe23f7c32a14ca06";
+const POLICY: &str = "1f79f6e51f26c06212d17890a678808787fd0449614baeeccedad39ce887b823";
 
 fn contract() -> Pin {
     Pin::of("fixture-1", b"p3 fixture capability contract 1\n")
