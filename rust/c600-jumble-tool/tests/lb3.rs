@@ -252,7 +252,7 @@ const WIDE: Amounts = Amounts { steps: 1 << 40, kernel_cost: 1 << 40, memory: 1 
 
 /// A client of the library entry `menu_word_keys`, imported by its source digest (`KEYS`): `same` asks the entry's
 /// `same_word`, and `keyed` compares the keys that the entry's `key` answers.
-const KEYS_CLIENT: &str = r#"edition "6cs-draft-1";
+const KEYS_CLIENT: &str = r#"edition "6cs-1";
 module keys_client requires [];
 import menu_word_keys "KEYS";
 
@@ -266,7 +266,7 @@ export fn keyed(x: MenuWord, y: MenuWord) -> Bool effects [] {
 "#;
 
 /// A client that uses the entry's keys where letters are required: it returns a key as a menu word, and inverts one.
-const KEYS_MISUSE: &str = r#"edition "6cs-draft-1";
+const KEYS_MISUSE: &str = r#"edition "6cs-1";
 module keys_misuse requires [];
 import menu_word_keys "KEYS";
 

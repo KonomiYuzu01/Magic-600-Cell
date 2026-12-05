@@ -88,7 +88,7 @@ class SourceCheckoutTests(unittest.TestCase):
     def test_negative_control_a_repository_without_the_rule_fails(self):
         """The check reports conversion: a CRLF checkout converts a source when no attribute forbids it, a `text
         eol=crlf` attribute converts it in every checkout, and `* -text` keeps it."""
-        source = b'edition "6cs-draft-1";\nmodule m;\n'
+        source = b'edition "6cs-1";\nmodule m;\n'
         cases = [
             (None, ["a CRLF checkout writes other bytes"]),
             (b"*.6cs text eol=crlf\n", [f"a {name} checkout writes other bytes" for name in SETTINGS]),

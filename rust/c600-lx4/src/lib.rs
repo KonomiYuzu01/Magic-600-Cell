@@ -46,7 +46,7 @@ pub const FORMAT: &str = "magic600-c9-lx4-fixtures-v1";
 pub const EDIT_FORMAT: &str = "magic600-c9-lx4-edits-v1";
 pub const MODULE_SEED: u64 = 2026111801;
 pub const EDIT_SEED: u64 = 2026111802;
-pub const EDITION: &str = "6cs-draft-1";
+pub const EDITION: &str = "6cs-1";
 
 /// The three LP3 tools (PHS.22): their repository paths and sources.
 pub const TOOLS: [(&str, &str); 3] = [

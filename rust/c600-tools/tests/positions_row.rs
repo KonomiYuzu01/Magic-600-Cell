@@ -29,7 +29,7 @@ const ROW: &str = "record { piece: Nat, orbit: Int, home: List<Nat>, slots: List
 
 /// A stand-in for a library entry over the row, with variants that declare other types, pass another argument or read
 /// a row the bridge does not serve.
-const SOURCE: &str = "edition \"6cs-draft-1\";\nmodule reader requires [];\n\n\
+const SOURCE: &str = "edition \"6cs-1\";\nmodule reader requires [];\n\n\
     export fn where_are(pieces: List<Nat>) -> List<ROW> effects [snapshot] {\n    \
     return read_snapshot<List<ROW>>(\"positions\", pieces);\n}\n\n\
     export fn in_set(pieces: Set<Nat>) -> List<ROW> effects [snapshot] {\n    \

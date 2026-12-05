@@ -27,7 +27,7 @@ use c600_run::value::Value;
 use c600_syntax::ast::Item;
 
 pub const WIDE: Amounts = Amounts { steps: 1 << 40, kernel_cost: 1 << 40, memory: 1 << 40, output: 1 << 40 };
-pub const EDITION: &str = "6cs-draft-1";
+pub const EDITION: &str = "6cs-1";
 /// The engine's refusal of a word that moves the protected slot 3 (fixture `protected_slots`).
 pub const PROTECTION: &str = "KN2:protection.piece_would_move";
 /// The fixture letters: `a, b, c, d, D`.

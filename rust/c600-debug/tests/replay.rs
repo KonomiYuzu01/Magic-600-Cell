@@ -299,7 +299,7 @@ fn ct_ev2_10_effects_are_inspected_never_executed() {
 }
 
 /// A module whose entry compares two words' trace keys, which need the run's pinned relation (LB1.10).
-const TRACES: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const TRACES: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
     export fn traces(x: Word, y: Word) -> Bool effects [] {\n    \
     return exact_eq(trace_key(x), trace_key(y));\n}\n";
 

@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module word_keys requires [];
 
 export fn key(w: Word) -> TraceEqualityKey effects [] {

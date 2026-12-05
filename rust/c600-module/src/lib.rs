@@ -105,7 +105,7 @@
 //!   fixture data stay synthetic and are not Full's mechanics.
 //! - **CT-RTE-07's price mapping** (RTE.46, LX-3's `kernel-stub.md`; LP2, pinned on 20 November 2026 before any
 //!   comparison). The priced budget keys B01 to B07 count in LX-3's experiment-only units (`profile.json`'s `meter`);
-//!   `lp1-exec-draft-1` prices each operation by DET.55 to DET.59 with `c600_run::meter::Tariffs::TEST`. Each key runs
+//!   `lp1-exec-1` prices each operation by DET.55 to DET.59 with `c600_run::meter::Tariffs::TEST`. Each key runs
 //!   as an own tool `go` with no argument, in tool authoring, and maps instruction by instruction:
 //!
 //!   | LX-3 | LX-3's charge | Counterpart | The draft's charge |

@@ -23,7 +23,7 @@ use common::{functions, Shim};
 const CAMERA: [f32; 16] = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0];
 
 /// The macro as the solver first types it: its command returns a truth value where it declares a word.
-const BROKEN: &str = "edition \"6cs-draft-1\";\nmodule flow requires [];\n\n\
+const BROKEN: &str = "edition \"6cs-1\";\nmodule flow requires [];\n\n\
                       export command shown() -> Word effects [] {\n    return true;\n}\n";
 /// The fix: the word it returns.
 const FIX: &str = "word[+1, -2, +3]";

@@ -41,7 +41,7 @@ use crate::job::{Budget, Cancel, Check, CheckJob, CheckRun, Granted, Pinned};
 pub const ADAPTER_MODULE: &str = "research.check_job";
 pub const ENTRY: &str = "check";
 /// The session's language edition. A check job has no source of its own in the language.
-pub const EDITION: &str = "6cs-draft-1";
+pub const EDITION: &str = "6cs-1";
 /// A check job runs no typed IR.
 pub const IR_VERSION: &str = "none";
 /// The format of a published check report.

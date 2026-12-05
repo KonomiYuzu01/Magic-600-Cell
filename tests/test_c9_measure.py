@@ -886,7 +886,7 @@ def lx4_fixtures(directory):
     directory.mkdir(parents=True)
     modules, edits = [], []
     for name in ('S', 'M', 'L', 'W00'):
-        source = (f'edition "6cs-draft-1";\nmodule lx4_{name.lower()} requires [];\n\n'
+        source = (f'edition "6cs-1";\nmodule lx4_{name.lower()} requires [];\n\n'
                   f'export fn exported() -> Nat effects [] {{\n    return 1;\n}}\n')
         path = f'{name}.6cs'
         (directory / path).write_bytes(source.encode())

@@ -8,12 +8,12 @@ use c600_editor::{apply_edits, definition, hover, rename, ModuleContext, NameKin
 use support::{at, open, text};
 
 /// A dependency `shapes` that exports a sum type.
-const SHAPES: &str = "edition \"6cs-draft-1\";\nmodule shapes requires [];\n\n\
+const SHAPES: &str = "edition \"6cs-1\";\nmodule shapes requires [];\n\n\
 export type Shape {\n    dot();\n    line(Nat);\n}\n";
 
 fn importer(digest: &str) -> String {
     format!(
-        "edition \"6cs-draft-1\";\nmodule tool requires [];\nimport lib \"{digest}\";\n\n\
+        "edition \"6cs-1\";\nmodule tool requires [];\nimport lib \"{digest}\";\n\n\
 export fn size(s: lib.Shape) -> Nat effects [] {{\n    return 0;\n}}\n"
     )
 }
@@ -42,7 +42,7 @@ fn renaming_an_alias_renames_it_in_types() {
 
 #[test]
 fn a_declared_sum_type_resolves_where_a_type_names_it() {
-    let source = "edition \"6cs-draft-1\";\nmodule tool requires [];\n\n\
+    let source = "edition \"6cs-1\";\nmodule tool requires [];\n\n\
 export type Shape {\n    dot();\n    line(Nat);\n}\n\n\
 export fn size(s: Shape) -> Nat effects [] {\n    return 0;\n}\n"
         .to_owned();

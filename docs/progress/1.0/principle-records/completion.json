@@ -9,7 +9,7 @@
   "level": "L4",
   "review": "Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean; no finding. The leaf specifications and test paths are engineering bindings and were not part of the review.",
   "binding": {
-    "source_sha256": "5cb30cd6d27207f32019df503311af3d24440bf909e6f5f6002190f2f808e8de",
+    "source_sha256": "22f805bcdd34465f5016a15b9115dfde582df45d51ad202a95ca768cd65a0101",
     "closure_sha256": "3ca8d110883490fbf48423b2c1d4857e8f962bb72adb6c90023e6ca85b4052d3",
     "model_identity": "{\"contract_rev\":null,\"menu_id\":null,\"menu_order\":null,\"model_id\":\"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9\",\"puzzle\":\"full\"}",
     "decomposition_sha256": "e84b312d958ffd49dacd162103ff5a91ef39d8d2ea48037b034e5dadce44f82d",

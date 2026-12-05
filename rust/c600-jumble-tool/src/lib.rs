@@ -1,7 +1,7 @@
 //! The built-in jumbling tool of 600 Cell Script, headless half (LP3, C8; `docs/progress/1.0/language-lp3-plan.md`,
 //! sections 8 and 9): PHS.22's built-in tool for jumbling, the counterpart of the 600-cell-Full tool in `c600-tools`.
 //!
-//! - [`tool`] holds the tool: its `.6cs` source in edition `6cs-draft-1` (syntax candidate A), its entries, its module
+//! - [`tool`] holds the tool: its `.6cs` source in edition `6cs-1` (syntax candidate A), its entries, its module
 //!   manifest with its declared class (BND.27, BND.37) and its admission under the built-in column of chapter 07
 //!   section 8, through `c600_tools::tool`. Each entry prepares a preview of a literal word the solver names and reads
 //!   no state (LG3.13, BND.39). The tool never chooses or outputs a word by itself.

@@ -10,7 +10,7 @@ use c600_syntax::{lower, parse, Lowered};
 
 /// One module `tool`, which declares the clock, with the given declarations.
 fn source(declarations: &str) -> String {
-    format!("edition \"6cs-draft-1\";\nmodule tool requires [clock];\n\n{declarations}")
+    format!("edition \"6cs-1\";\nmodule tool requires [clock];\n\n{declarations}")
 }
 
 fn lowered(declarations: &str) -> Lowered {

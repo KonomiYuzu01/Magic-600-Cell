@@ -8,7 +8,7 @@ use c600_check::{check, Report, TYPE_MISMATCH};
 use c600_ir::{Expr as Ir, Field, Prim, Ty};
 use c600_syntax::{lower, parse, Lowered};
 
-const HEADER: &str = "edition \"6cs-draft-1\";\nmodule tool requires [];\n\n";
+const HEADER: &str = "edition \"6cs-1\";\nmodule tool requires [];\n\n";
 
 fn lowered(declarations: &str) -> Result<Lowered, String> {
     let source = format!("{HEADER}{declarations}");

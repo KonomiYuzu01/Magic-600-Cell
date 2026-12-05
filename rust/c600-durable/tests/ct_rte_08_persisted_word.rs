@@ -29,7 +29,7 @@ use common::*;
 
 /// The module of `c600-module`'s persisted-word case: an own tool `save` writes a word, and `go` proposes the stored
 /// word.
-const ROOT: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const ROOT: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
     export fn save(w: Word) -> Unit effects [workspace] {\n    \
     return write_workspace<Word>(\"saved\", w);\n}\n\n\
     export fn go(t: Target) -> Text effects [snapshot, preview] {\n    \
@@ -42,7 +42,7 @@ fn package() -> (Vec<u8>, Vec<u8>, Files) {
     let files = Files::new().with("src/root.6cs", ROOT.as_bytes());
     let manifest = Manifest {
         module: "m".into(),
-        edition: "6cs-draft-1".into(),
+        edition: "6cs-1".into(),
         source: sha256(ROOT.as_bytes()),
         dependencies: Vec::new(),
         capabilities: Vec::new(),

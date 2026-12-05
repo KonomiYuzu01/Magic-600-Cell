@@ -11,7 +11,7 @@ use c600_digest::sha256_hex;
 use c600_ir::{Effect, FnKind, Function, Program};
 use c600_tools::tool::{lower_source, targets, BoundaryClass};
 
-/// The tool's source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The tool's source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const SOURCE: &str = include_str!("representations.6cs");
 /// The tool's module.
 pub const MODULE: &str = "representations";
@@ -37,7 +37,7 @@ pub const ENTRIES: [Entry; 6] = [
     Entry { name: "layer_predicate", row: "structure.layer", kind: FnKind::Command },
 ];
 
-/// The rows with no entry, each with what the IR draft `c600-ir-draft-1` lacks for it. No row lacks an entry since the
+/// The rows with no entry, each with what the IR draft `c600-ir-1` lacks for it. No row lacks an entry since the
 /// IR draft gained lists (LP2, pull request 176).
 pub const UNEXPRESSED: [(&str, &str); 0] = [];
 

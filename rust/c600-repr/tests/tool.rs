@@ -37,7 +37,7 @@ fn rules(findings: &[Finding], entry: &str) -> Vec<Rule> {
     findings.iter().filter(|f| f.entry.as_deref() == Some(entry)).map(|f| f.rule).collect()
 }
 
-/// The tool's source parses with no diagnostic, is in the formatter's canonical layout (edition `6cs-draft-1`, syntax
+/// The tool's source parses with no diagnostic, is in the formatter's canonical layout (edition `6cs-1`, syntax
 /// candidate A) and lowers to the IR draft: one module that requests no capability, with the six exported entries of
 /// the manifest. The built-in column admits every entry with no capability granted; no entry prepares a preview or
 /// names a proposal target, and the entries' effects are the ones their rows need. Every row has an entry, `set.save`
@@ -46,7 +46,7 @@ fn rules(findings: &[Finding], entry: &str) -> Vec<Rule> {
 fn the_source_parses_lowers_and_every_entry_is_admitted_under_the_built_in_column() {
     let file = parse(SOURCE.as_bytes());
     assert!(file.diagnostics.is_empty() && file.holes.is_empty(), "{:#?}", file.diagnostics);
-    assert_eq!(file.edition.as_deref(), Some("6cs-draft-1"));
+    assert_eq!(file.edition.as_deref(), Some("6cs-1"));
     assert_eq!(format(&file).as_deref(), Some(SOURCE), "the source is in canonical layout");
     assert!(!SOURCE.contains('\r'), "LF line endings");
     let lowered = lower(&[file]).unwrap_or_else(|error| panic!("{error}"));

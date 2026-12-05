@@ -1,4 +1,4 @@
-//! The interpreter of route RT1 (LQ9): it runs a loaded IR program under the `lp1-exec-draft-1` meter (DET.55 to
+//! The interpreter of route RT1 (LQ9): it runs a loaded IR program under the `lp1-exec-1` meter (DET.55 to
 //! DET.59), one charge row per operation.
 //!
 //! - [`load`] checks the IR identity and the program's names, and compiles every function body into a table of nodes:

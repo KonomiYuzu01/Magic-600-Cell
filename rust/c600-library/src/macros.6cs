@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module macros requires [];
 
 export fn macro_report(name: Text, recipe: List<record { kind: Text, moves: Word, node: Nat, orbit: Nat, sign: Int }>) -> record { conflicts: List<Int>, expansion_sha256: Text, level: Text, moved_pieces: Nat, moved_stickers: Nat, name: Text, net_conflicts: List<Int>, net_sha256: Text, primitive_count: Nat, protected: List<Int>, refused_prefix: Int, support: List<record { orbit: Int, pieces: Nat, stickers: Nat }> } effects [snapshot] {

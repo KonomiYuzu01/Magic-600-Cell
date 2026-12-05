@@ -557,7 +557,7 @@ fn ct_lb3_07_the_repair_entry_is_admitted_only_under_the_exception_as_written() 
                         }, rows: List<record { d: Nat, delta: Int, x: Nat, y: Nat, z: Nat }>, status: Text }";
     let module = |helpers: &str, result: &str, body: &str| {
         format!(
-            "edition \"6cs-draft-1\";\nmodule jumble_repair requires [];\n\n{helpers}export fn \
+            "edition \"6cs-1\";\nmodule jumble_repair requires [];\n\n{helpers}export fn \
              repair_list_at(cap: Nat) -> {result} effects [snapshot] {{\n{body}}}\n"
         )
     };
@@ -741,7 +741,7 @@ fn ct_lb3_07_the_survey_answers_a_named_grip_and_no_table() {
 
     const TABLE: &str = "List<record { cap: Nat, status: Text }>";
     let source = format!(
-        "edition \"6cs-draft-1\";\nmodule survey_table requires [];\n\nexport fn every_grip(what: Text) -> {TABLE} \
+        "edition \"6cs-1\";\nmodule survey_table requires [];\n\nexport fn every_grip(what: Text) -> {TABLE} \
          effects [snapshot] {{\n    return read_snapshot<{TABLE}>(\"survey\", what);\n}}\n\nexport fn \
          these_grips(grips: List<Nat>) -> {TABLE} effects [snapshot] {{\n    return \
          read_snapshot<{TABLE}>(\"survey\", grips);\n}}\n"

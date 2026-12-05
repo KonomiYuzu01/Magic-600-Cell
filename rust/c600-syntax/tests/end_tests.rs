@@ -11,7 +11,7 @@ use c600_check::{check, Report, TYPE_MISMATCH, VERDICT_REQUIRED};
 use c600_ir::{EndTest, Ty};
 use c600_syntax::{lower, parse, Lowered, ParsedFile};
 
-const HEADER: &str = "edition \"6cs-draft-1\";\nmodule tool requires [];\n\n";
+const HEADER: &str = "edition \"6cs-1\";\nmodule tool requires [];\n\n";
 
 fn complete(text: &str) -> ParsedFile {
     let file = parse(text.as_bytes());

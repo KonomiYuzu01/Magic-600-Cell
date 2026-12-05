@@ -9,7 +9,7 @@ const PINNED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/canoni
 
 /// The pinned program written by hand: other spacing, comments, a tab, non-canonical literals and parentheses.
 const UNFORMATTED: [&str; 17] = [
-    "edition   \"6cs-draft-1\" ;",
+    "edition   \"6cs-1\" ;",
     "module  pinned requires [ ];",
     "# the formatter drops comments",
     "export fn   choose ( x : Nat , y:Nat ) -> Word effects [ ] {",
@@ -56,7 +56,7 @@ fn ct_lg1_03_formatting_is_canonical_idempotent_and_keeps_the_program() {
 #[test]
 fn ct_lg1_03_a_draft_with_a_hole_has_no_layout() {
     let file =
-        parse(b"edition \"6cs-draft-1\";\nmodule m requires [];\n\nfn f() -> Int effects [] {\n    return $;\n}\n");
+        parse(b"edition \"6cs-1\";\nmodule m requires [];\n\nfn f() -> Int effects [] {\n    return $;\n}\n");
     assert!(!file.holes.is_empty());
     assert_eq!(format(&file), None);
 }
@@ -78,7 +78,7 @@ fn candidate_a_fixtures_parse_and_format_idempotently() {
         assert!(manifest.contains(&sha256_hex(&raw)), "{name}: the fixture changed");
         let text = String::from_utf8(raw).unwrap();
         assert!(text.starts_with("edition \"lx8-0\";\n"), "{name}");
-        let source = text.replacen("edition \"lx8-0\";", "edition \"6cs-draft-1\";", 1);
+        let source = text.replacen("edition \"lx8-0\";", "edition \"6cs-1\";", 1);
         let parsed = complete(source.as_bytes());
         let formatted = format(&parsed).unwrap();
         let reparsed = complete(formatted.as_bytes());

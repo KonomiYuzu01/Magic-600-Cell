@@ -99,7 +99,7 @@ fn ct_det_01_each_key_field_alone_changes_the_key() {
         k.seeds.push(Seed {
             sha256: other.clone(),
             path: vec!["s".into()],
-            algorithm: "sha256-counter-draft-1".into(),
+            algorithm: "sha256-counter-1".into(),
         });
         k
     }));

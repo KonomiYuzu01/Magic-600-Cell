@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module jumble_covers requires [];
 
 export fn covers_at(cap: Nat) -> record { answers: List<record { c_covers_d: record { aligned_inside: Nat, aligned_outside: Nat, applicable: Bool, covers: Bool, inside: Nat, outside: Nat, reason: List<Text>, straddlers: List<Nat> }, cap: Nat, d_covers_c: record { aligned_inside: Nat, aligned_outside: Nat, applicable: Bool, covers: Bool, inside: Nat, outside: Nat, reason: List<Text>, straddlers: List<Nat> } }>, cap: Nat, domain: List<Nat>, input_digest: Text, message: List<Text>, status: Text } effects [snapshot] {

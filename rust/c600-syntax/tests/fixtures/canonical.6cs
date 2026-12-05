@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module pinned requires [];
 
 export fn choose(x: Nat, y: Nat) -> Word effects [] {

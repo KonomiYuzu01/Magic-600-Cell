@@ -191,7 +191,7 @@
      },
      {
       "path": "docs/progress/1.0/principle-records/full_600_cell.json",
-      "sha256": "0109449c7b387d7d78192f2ed6cb211fe34ab1327ddc758f8c6ee42fceb9a416",
+      "sha256": "58d2b9e553794d7d135501d95068dd42e82664be9b00754c454909cd3415eecf",
       "expect": [
        {
         "pointer": "/justification/1/evidence/path",
@@ -489,7 +489,7 @@
     "reads": [
      {
       "path": "rust/c600-library/src/seeds.6cs",
-      "sha256": "c7cc7fd2ebb07fe63c517be838688fcbd827bf72385b2743dab627025d09341d",
+      "sha256": "e75798896b7112ab6d4ee9201e66f2440bf179d6e6c019efbf049cd451483a1a",
       "expect": [
        {
         "text": "module seeds requires [];"
@@ -547,7 +547,7 @@
     "reads": [
      {
       "path": "docs/progress/1.0/principle-records/guarded_setups.json",
-      "sha256": "36ed4656aea4d76a7b8a40302b0e48d4581bb80984ed18a337e5bbbfb472e469",
+      "sha256": "6f593eb9b526c7c91c5ccd49a1e0c7eda46eb7a1c53d8f6aee3795e2da50daa6",
       "expect": [
        {
         "pointer": "/justification/0/evidence/sha256",

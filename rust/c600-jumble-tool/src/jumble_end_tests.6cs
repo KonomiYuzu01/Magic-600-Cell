@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module jumble_end_tests requires [];
 
 export fn sticker_test() -> StickerTestVerdict effects [snapshot] {

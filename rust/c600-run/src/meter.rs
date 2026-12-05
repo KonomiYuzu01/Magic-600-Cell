@@ -1,4 +1,4 @@
-//! The `lp1-exec-draft-1` reference meter (chapter 09, DET.55 to DET.60).
+//! The `lp1-exec-1` reference meter (chapter 09, DET.55 to DET.60).
 //!
 //! The meter mirrors the frozen reference model `docs/architecture/1.0/language/contract-vectors/check_vectors.py`,
 //! whose 40 traces `tests/traces.rs` replays. It covers:

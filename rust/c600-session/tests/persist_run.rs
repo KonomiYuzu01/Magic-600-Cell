@@ -33,15 +33,15 @@ const MODEL: &str = "fixture-model";
 /// The puzzle digest every run here reads at `labels` level.
 const PUZZLE: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 
-const ADD: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const ADD: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
                    export fn main(a: Nat) -> Nat effects [] {\n    return exact_add(a, 2);\n}\n";
 
 /// Endless recursion: only a budget stops it.
-const DOWN: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const DOWN: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
                     export fn main(n: Nat) -> Nat effects [] {\n    return main(exact_add(n, 1));\n}\n";
 
 /// Reads a granted file, a workspace record and the protection input, each served from captured bytes.
-const READS: &str = "edition \"6cs-draft-1\";\nmodule m requires [file];\n\n\
+const READS: &str = "edition \"6cs-1\";\nmodule m requires [file];\n\n\
                      export fn main() -> Nat effects [file, snapshot] {\n    \
                      let f = file_read<Nat>(\"fixtures/n\");\n    \
                      let w = read_snapshot<Nat>(\"best\");\n    \
@@ -49,7 +49,7 @@ const READS: &str = "edition \"6cs-draft-1\";\nmodule m requires [file];\n\n\
                      return exact_add(f, exact_add(w, p));\n}\n";
 
 /// Searches `0 <= n < top` for `n * n == square` and publishes each witness it finds.
-const SEARCH: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const SEARCH: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
                       fn search(n: Nat, top: Nat, square: Nat) -> Nat effects [view] {\n    \
                       return match exact_less(n, top) {\n        true => visit(n, top, square);\n        _ => n;\n    };\n}\n\n\
                       fn visit(n: Nat, top: Nat, square: Nat) -> Nat effects [view] {\n    \
@@ -60,15 +60,15 @@ const SEARCH: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
                       export fn main(top: Nat, square: Nat) -> Nat effects [view] {\n    return search(0, top, square);\n}\n";
 
 /// The search's checker: whether `w` squares to 49.
-const CHECK: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const CHECK: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
                      export fn check(w: Nat) -> Bool effects [] {\n    return exact_eq(exact_mul(w, w), 49);\n}\n";
 
 /// A "checker" that takes nothing in.
-const ALWAYS: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const ALWAYS: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
                       export fn check() -> Bool effects [] {\n    return true;\n}\n";
 
 /// One draw from a generator on the run's seed.
-const DRAW: &str = "edition \"6cs-draft-1\";\nmodule m requires [random];\n\n\
+const DRAW: &str = "edition \"6cs-1\";\nmodule m requires [random];\n\n\
                     export fn main() -> Nat effects [random] {\n    \
                     let g = rng_init(\"s\");\n    return rng_draw(g);\n}\n";
 
@@ -224,7 +224,7 @@ impl Job {
         Key {
             source: vec![source.clone()],
             modules: vec![("m".into(), source)],
-            edition: "6cs-draft-1".into(),
+            edition: "6cs-1".into(),
             ir_version: c600_ir::IR_VERSION.into(),
             identity: IdentityBlock::full(MODEL),
             level: "labels".into(),
@@ -244,7 +244,7 @@ impl Job {
                 .map(|seed| Seed {
                     sha256: sha256_hex(seed),
                     path: vec!["test".into()],
-                    algorithm: "sha256-counter-draft-1".into(),
+                    algorithm: "sha256-counter-1".into(),
                 })
                 .collect(),
             limits: self.limits,
@@ -727,7 +727,7 @@ fn ct_det_14_a_checked_witness_survives_an_interrupted_search() {
 // ------------------------------------------------------------------------------------------------- CT-DET-06
 
 /// CT-DET-06 (part: the run record's half: a seed is sealed in the key with its stream path and its generator
-/// algorithm, and only `sha256-counter-draft-1` is read; a key that holds a randomness grant without a sealed seed is no
+/// algorithm, and only `sha256-counter-1` is read; a key that holds a randomness grant without a sealed seed is no
 /// record, so no seed comes from host entropy or a clock during execution; a reproduction whose sealed seed is not 32
 /// bytes is refused before it runs; not run: the generator's reference vectors and the child stream assignments, in
 /// `c600-run/tests/conformance_det.rs` and `child_scopes.rs`, and other routes (RT2 and RT3, no owner yet)).
@@ -801,7 +801,7 @@ fn ct_det_06_the_seed_is_sealed_pinned_and_never_the_hosts() {
 // ------------------------------------------------------------------------------------------------- CT-DET-13
 
 /// A completed enumeration of a declared set that finds nothing.
-const NOTHING: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const NOTHING: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
                        export fn main() -> List<Nat> effects [] {\n    return list<Nat>();\n}\n";
 
 /// The canonical bytes of any value, as a run outputs it.
@@ -978,7 +978,7 @@ fn ct_bnd_23_every_run_record_names_its_policy_and_reproduces_under_it_only() {
     seeded.key.seeds = vec![Seed {
         sha256: sha256_hex(&[7; 32]),
         path: vec!["test".into()],
-        algorithm: "sha256-counter-draft-1".into(),
+        algorithm: "sha256-counter-1".into(),
     }];
     assert_eq!(Record::read(&seeded.write().unwrap()).unwrap().key.seeds, seeded.key.seeds);
 }

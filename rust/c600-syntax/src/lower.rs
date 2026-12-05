@@ -1894,7 +1894,7 @@ mod tests {
             let header =
                 if StageOp::of_name(op).is_some() { "stage vertex m ops 1 overdraw 1" } else { "module m requires []" };
             let source =
-                format!("edition \"6cs-draft-1\";\n{header};\n\nfn f() -> Nat effects [] {{\n    return {call};\n}}\n");
+                format!("edition \"6cs-1\";\n{header};\n\nfn f() -> Nat effects [] {{\n    return {call};\n}}\n");
             let file = crate::parse(source.as_bytes());
             assert!(file.diagnostics.is_empty(), "{op}: {:#?}", file.diagnostics);
             if let Err(e) = lower(&[file]) {

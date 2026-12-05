@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module research_bigint requires [];
 
 export fn binomial(n: Nat, k: Nat) -> Int effects [] {

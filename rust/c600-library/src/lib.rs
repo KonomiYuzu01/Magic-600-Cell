@@ -14,7 +14,7 @@
 //!
 //! # Literal words
 //!
-//! The source [`SOURCE`], `src/words.6cs`, is the module `words` in edition `6cs-draft-1` (syntax candidate A), in the
+//! The source [`SOURCE`], `src/words.6cs`, is the module `words` in edition `6cs-1` (syntax candidate A), in the
 //! formatter's canonical layout. It exports one pure function, `power(w: Word, n: Int) -> Word`:
 //! for `n > 0` the word `w` written out `n` times, for `n < 0` the word `inverse(w)` written out `-n` times, and
 //! `word[]` for `n = 0`. The words are literal: `power` concatenates and never cancels, so `power(word[+1, -1], 2)` has
@@ -28,7 +28,7 @@
 //!
 //! # Exact completion
 //!
-//! The source [`COMPLETION_SOURCE`], `src/completion.6cs`, is the module `completion` in edition `6cs-draft-1`, in the
+//! The source [`COMPLETION_SOURCE`], `src/completion.6cs`, is the module `completion` in edition `6cs-1`, in the
 //! formatter's canonical layout. It exports one function,
 //! `exact_completion(pieces: List<Nat>, home_slots: List<Nat>) -> Bool`, with the `snapshot` effect. `pieces` are the
 //! candidates, named by their home positions, and `home_slots` are their home slots in the candidates' order, which
@@ -49,7 +49,7 @@
 //!
 //! # Exact linear algebra over F2 and F5
 //!
-//! The source [`LINALG_SOURCE`], `src/linalg.6cs`, is the module `linalg` in edition `6cs-draft-1`, in the formatter's
+//! The source [`LINALG_SOURCE`], `src/linalg.6cs`, is the module `linalg` in edition `6cs-1`, in the formatter's
 //! canonical layout. It exports four pure functions over the IR draft's F2 and F5 (LP2's pull request 222):
 //! `rank_f2(rows: List<List<Int>>) -> Nat` and `rank_f5`, the rank of the rows in the field, and
 //! `solve_f2(rows: List<List<Int>>, rhs: List<Int>) -> record { rank: Nat, solution: List<Nat>, solvable: Bool }` and
@@ -66,7 +66,7 @@
 //!
 //! # Exact Q(√5) signs
 //!
-//! The source [`QUADRATIC_SOURCE`], `src/quadratic.6cs`, is the module `quadratic` in edition `6cs-draft-1`, in the
+//! The source [`QUADRATIC_SOURCE`], `src/quadratic.6cs`, is the module `quadratic` in edition `6cs-1`, in the
 //! formatter's canonical layout. It exports two pure functions over the IR draft's `Q5`, the numbers (a + b√5) / d:
 //! `sign_q5(x: Q5) -> Int`, the exact sign of `x` as -1, 0 or 1, and `compare_q5(x: Q5, y: Q5) -> Int`, the sign of
 //! `x - y`, so -1 when `x < y`, 0 when they are equal and 1 when `x > y`. Both decide with the IR draft's exact
@@ -81,7 +81,7 @@
 //!
 //! # Quaternion factors and tree outputs
 //!
-//! The source [`TREES_SOURCE`], `src/trees.6cs`, is the module `trees` in edition `6cs-draft-1`, in the formatter's
+//! The source [`TREES_SOURCE`], `src/trees.6cs`, is the module `trees` in edition `6cs-1`, in the formatter's
 //! canonical layout. It exports seven pure functions over the IR draft's `Q5`, with the meaning of
 //! `research/jumbling/theory/trees.py`. A quaternion is `List<Q5>`, x0 + x1 i + x2 j + x3 k, and a pose matrix is
 //! `List<List<Q5>>`, where `m[a][b]` is coefficient a of M e_b.
@@ -109,7 +109,7 @@
 //!
 //! # Word equality keys
 //!
-//! The source [`WORD_KEYS_SOURCE`], `src/word_keys.6cs`, is the module `word_keys` in edition `6cs-draft-1`, in the
+//! The source [`WORD_KEYS_SOURCE`], `src/word_keys.6cs`, is the module `word_keys` in edition `6cs-1`, in the
 //! formatter's canonical layout. It exports two pure functions on 600-cell-Full words:
 //!
 //! - `key(w: Word) -> TraceEqualityKey`, the word's key: LB1.10's draft `trace-key/1`, the least topological word under
@@ -133,7 +133,7 @@
 //!
 //! # Recipes, frames and support
 //!
-//! The source [`RECIPES_SOURCE`], `src/recipes.6cs`, is the module `recipes` in edition `6cs-draft-1`, in the
+//! The source [`RECIPES_SOURCE`], `src/recipes.6cs`, is the module `recipes` in edition `6cs-1`, in the
 //! formatter's canonical layout. A recipe crosses the entries as a list of step records,
 //! `List<record { kind: Text, moves: Word, node: Nat, orbit: Nat, sign: Int }>`, in 0.4's order: a word step
 //! (`kind = "word"`) carries its letters with `node`, `orbit` and `sign` 0, and a star step (`kind = "star"`) its
@@ -160,7 +160,7 @@
 //!
 //! # Net and Strict protection
 //!
-//! The source [`PROTECTION_SOURCE`], `src/protection.6cs`, is the module `protection` in edition `6cs-draft-1`, in
+//! The source [`PROTECTION_SOURCE`], `src/protection.6cs`, is the module `protection` in edition `6cs-1`, in
 //! the formatter's canonical layout. A captured lock crosses the entries as exact pairs at level `labels`,
 //! `record { kind: Text, labels: List<Nat>, slots: List<Nat> }`: slot `slots[i]` must hold label `labels[i]`. Six
 //! entries:
@@ -191,7 +191,7 @@
 //!
 //! # Guarded setups and buffers
 //!
-//! The source [`SETUPS_SOURCE`], `src/setups.6cs`, is the module `guarded_setups` in edition `6cs-draft-1`, in the
+//! The source [`SETUPS_SOURCE`], `src/setups.6cs`, is the module `guarded_setups` in edition `6cs-1`, in the
 //! formatter's canonical layout. It exports one entry, `setups_for(goal: record { orbit: Nat, position: Nat })`, with
 //! the `snapshot` effect: the setup search for a target the solver names (BND.1). It reads the `setups` row at
 //! the target as given and answers the row's record as read: the target, the orbit's two buffer positions, the family
@@ -213,7 +213,7 @@
 //!
 //! # Named macro analysis and comparison
 //!
-//! The source [`MACROS_SOURCE`], `src/macros.6cs`, is the module `macros` in edition `6cs-draft-1`, in the formatter's
+//! The source [`MACROS_SOURCE`], `src/macros.6cs`, is the module `macros` in edition `6cs-1`, in the formatter's
 //! canonical layout. A macro crosses the entries as a name the caller gives and a recipe in the step records of
 //! `recipes`. Two entries:
 //!
@@ -237,7 +237,7 @@
 //!
 //! # Seeds and their stage order
 //!
-//! The source [`SEEDS_SOURCE`], `src/seeds.6cs`, is the module `seeds` in edition `6cs-draft-1`, in the formatter's
+//! The source [`SEEDS_SOURCE`], `src/seeds.6cs`, is the module `seeds` in edition `6cs-1`, in the formatter's
 //! canonical layout. Two entries:
 //!
 //! - `seed_report(orbit: Int, seed)` reads KN2.4's `effect` at the seed the caller names, a recipe in the step records
@@ -260,7 +260,7 @@
 //!
 //! # Orbit catalogue, progress and residuals
 //!
-//! The source [`ORBITS_SOURCE`], `src/orbits.6cs`, is the module `orbits` in edition `6cs-draft-1`, in the
+//! The source [`ORBITS_SOURCE`], `src/orbits.6cs`, is the module `orbits` in edition `6cs-1`, in the
 //! formatter's canonical layout. Three entries:
 //!
 //! - `orbit_catalogue(named)` reads the row `orbits` at the orbits the caller names, -1 (the fixed cell centres)
@@ -491,14 +491,14 @@ use c600_digest::sha256_hex;
 use c600_ir::{Effect, Program};
 use c600_syntax::{lower, parse};
 
-/// The library's source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The library's source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const SOURCE: &str = include_str!("words.6cs");
 /// The library's module.
 pub const MODULE: &str = "words";
 /// The module's exported functions.
 pub const EXPORTS: [&str; 1] = ["power"];
 
-/// The exact-completion source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The exact-completion source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const COMPLETION_SOURCE: &str = include_str!("completion.6cs");
 /// The exact-completion module.
 pub const COMPLETION_MODULE: &str = "completion";
@@ -507,7 +507,7 @@ pub const COMPLETION_EXPORTS: [&str; 1] = ["exact_completion"];
 /// The KN2.4 rows the exact-completion entry reads with `read_snapshot`, in name order.
 pub const COMPLETION_ROWS: [&str; 2] = ["labels", "positions"];
 
-/// The exact linear algebra source over F2 and F5: edition `6cs-draft-1`, syntax candidate A, in the formatter's
+/// The exact linear algebra source over F2 and F5: edition `6cs-1`, syntax candidate A, in the formatter's
 /// canonical layout.
 pub const LINALG_SOURCE: &str = include_str!("linalg.6cs");
 /// The exact linear algebra module.
@@ -515,7 +515,7 @@ pub const LINALG_MODULE: &str = "linalg";
 /// The exact linear algebra module's exported functions.
 pub const LINALG_EXPORTS: [&str; 4] = ["rank_f2", "solve_f2", "rank_f5", "solve_f5"];
 
-/// The recipes and reports source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The recipes and reports source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const RECIPES_SOURCE: &str = include_str!("recipes.6cs");
 /// The recipes and reports module.
 pub const RECIPES_MODULE: &str = "recipes";
@@ -529,7 +529,7 @@ pub const RECIPES_REPORTS: [&str; 2] = ["effect_report", "orbit_report"];
 /// The KN2.4 row the recipes and reports module reads with `read_snapshot`.
 pub const RECIPES_ROWS: [&str; 1] = ["effect"];
 
-/// The Net and Strict protection source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical
+/// The Net and Strict protection source: edition `6cs-1`, syntax candidate A, in the formatter's canonical
 /// layout.
 pub const PROTECTION_SOURCE: &str = include_str!("protection.6cs");
 /// The Net and Strict protection module.
@@ -544,7 +544,7 @@ pub const PROTECTION_CHECKS: [&str; 3] = ["net_check", "strict_check", "strict_c
 /// The KN2.4 rows the protection module reads with `read_snapshot`, in name order.
 pub const PROTECTION_ROWS: [&str; 3] = ["labels", "positions", "protection"];
 
-/// The guarded setups source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The guarded setups source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const SETUPS_SOURCE: &str = include_str!("setups.6cs");
 /// The guarded setups module.
 pub const SETUPS_MODULE: &str = "guarded_setups";
@@ -553,28 +553,28 @@ pub const SETUPS_EXPORTS: [&str; 1] = ["setups_for"];
 /// The row the guarded setups module reads with `read_snapshot`: the row of the setup-search exception.
 pub const SETUPS_ROWS: [&str; 1] = ["setups"];
 
-/// The exact Q(√5) signs source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The exact Q(√5) signs source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const QUADRATIC_SOURCE: &str = include_str!("quadratic.6cs");
 /// The exact Q(√5) signs module.
 pub const QUADRATIC_MODULE: &str = "quadratic";
 /// The exact Q(√5) signs module's exported functions, in source order.
 pub const QUADRATIC_EXPORTS: [&str; 2] = ["sign_q5", "compare_q5"];
 
-/// The quaternion and tree source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The quaternion and tree source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const TREES_SOURCE: &str = include_str!("trees.6cs");
 /// The quaternion factors and tree outputs module.
 pub const TREES_MODULE: &str = "trees";
 /// The quaternion factors and tree outputs module's exported functions, in source order.
 pub const TREES_EXPORTS: [&str; 7] = ["factors", "reconstructs", "v2", "kval", "dist", "branch", "pose_tree"];
 
-/// The word equality keys source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The word equality keys source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const WORD_KEYS_SOURCE: &str = include_str!("word_keys.6cs");
 /// The word equality keys module.
 pub const WORD_KEYS_MODULE: &str = "word_keys";
 /// The word equality keys module's exported functions, in source order.
 pub const WORD_KEYS_EXPORTS: [&str; 2] = ["key", "same_word"];
 
-/// The named macro analysis source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The named macro analysis source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const MACROS_SOURCE: &str = include_str!("macros.6cs");
 /// The named macro analysis and comparison module.
 pub const MACROS_MODULE: &str = "macros";
@@ -583,7 +583,7 @@ pub const MACROS_EXPORTS: [&str; 2] = ["macro_report", "macro_comparison"];
 /// The KN2.4 rows the named macro analysis module reads with `read_snapshot`, in name order.
 pub const MACROS_ROWS: [&str; 2] = ["effect", "replay"];
 
-/// The seeds source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The seeds source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const SEEDS_SOURCE: &str = include_str!("seeds.6cs");
 /// The seeds module.
 pub const SEEDS_MODULE: &str = "seeds";
@@ -596,7 +596,7 @@ pub const SEEDS_STAGE_ORDER: [&str; 1] = ["stage_order"];
 /// The KN2.4 row the seeds module reads with `read_snapshot`.
 pub const SEEDS_ROWS: [&str; 1] = ["effect"];
 
-/// The orbit catalogue, progress and residuals source: edition `6cs-draft-1`, syntax candidate A, in the formatter's
+/// The orbit catalogue, progress and residuals source: edition `6cs-1`, syntax candidate A, in the formatter's
 /// canonical layout.
 pub const ORBITS_SOURCE: &str = include_str!("orbits.6cs");
 /// The orbit catalogue, progress and residuals module.

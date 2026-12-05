@@ -32,7 +32,7 @@ const CLIENT_MODULE: &str = "orbit_client";
 /// names; `residuals_at` reads the catalogue at the orbit the caller names and `positions` at the pieces the caller
 /// names, so `complete` compares the named pieces with the catalogue's. Both read only at their parameters as given
 /// (LB3.5). `chained` reads `positions` at the catalogue's answer, a prefetch that the built-in column refuses.
-const CLIENT: &str = r#"edition "6cs-draft-1";
+const CLIENT: &str = r#"edition "6cs-1";
 module orbit_client requires [];
 import orbits "ORBITS_SHA";
 

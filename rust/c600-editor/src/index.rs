@@ -590,7 +590,7 @@ mod tests {
     fn source() -> String {
         let (a, b) = ("a".repeat(64), "b".repeat(64));
         format!(
-            "edition \"6cs-draft-1\";\nmodule tool requires [];\nimport lib \"{a}\";\nimport f \"{b}\";\n\n\
+            "edition \"6cs-1\";\nmodule tool requires [];\nimport lib \"{a}\";\nimport f \"{b}\";\n\n\
              fn f<T>(x: Nat, t: T) -> Nat effects [] {{\n    let y = exact_add(x, 1);\n    \
              let g = fn(x: Nat, x: Nat) -> Nat {{ let y = x; return y; }};\n    \
              let k = match tag(\"x\") {{ holds(y) => g(y, x); }};\n    return k;\n}}\n\n\

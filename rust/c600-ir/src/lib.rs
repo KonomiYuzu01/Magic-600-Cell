@@ -1,4 +1,4 @@
-//! The typed IR draft `c600-ir-draft-1` of 600 Cell Script (LP2, milestone M1).
+//! The typed IR `c600-ir-1` of 600 Cell Script (LP2, milestone M1).
 //!
 //! The crate holds data and short constructors only. The parser (`c600-syntax`, milestone M7), the checker
 //! (`c600-check`) and the later interpreter depend on it and not on each other. The IR is a draft: it changes freely
@@ -9,12 +9,10 @@
 
 use std::collections::BTreeSet;
 
-/// The IR draft this crate defines.
-pub const IR_VERSION: &str = "c600-ir-draft-1";
+/// The IR version this crate defines, frozen at the syntax and IR freeze.
+pub const IR_VERSION: &str = "c600-ir-1";
 /// The exactness and execution contract that the checker and the IR advertise: form 1 of LG2.5 (DET.54, LG2.21).
-pub const EXEC_CONTRACT: &str = "lp1-exec-draft-1";
-/// The identity of form 2 (LG2.21). Form 2 stays on record and is not built, so a program pinned to it is refused.
-pub const FORM2_EXEC_CONTRACT: &str = "lp1-exec-region-draft-1";
+pub const EXEC_CONTRACT: &str = "lp1-exec-1";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Program {

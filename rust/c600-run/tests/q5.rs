@@ -15,7 +15,7 @@ use c600_syntax::{lower, parse};
 use num_bigint::BigInt;
 
 const WIDE: Amounts = Amounts { steps: 1 << 40, kernel_cost: 1 << 40, memory: 1 << 40, output: 1 << 40 };
-const HEADER: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n";
+const HEADER: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n";
 
 const OPS: &str = "export fn parts(x: Q5) -> record { a: Int, b: Int, d: Int } effects [] {\n    \
     return q5_parts(x);\n}\n\n\

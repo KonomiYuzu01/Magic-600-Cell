@@ -85,7 +85,7 @@ fn ct_ev1_08_the_check_reference_covers_exactly_the_candidate() {
     for digest in a.modules().into_iter().chain([a.closure(), sha256(&a.package.manifest)]) {
         assert!(text.contains(&hex_of(digest)), "the record names {}", hex_of(digest));
     }
-    assert!(text.contains("6cs-draft-1"), "the record names the editions");
+    assert!(text.contains("6cs-1"), "the record names the editions");
 
     let only_go = check_with(&modules, &a, &[own("go")]).unwrap();
     assert_eq!(only_go.digest, c.digest, "the same closure");

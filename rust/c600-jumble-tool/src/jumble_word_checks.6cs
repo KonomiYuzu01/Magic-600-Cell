@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module jumble_word_checks requires [];
 
 export fn word_observations(w: MenuWord) -> record { claims: List<record { end_digest: Text, excursion: Int, max_left_height: Nat, tame: Bool }>, complete: Bool, played: Nat } effects [snapshot] {

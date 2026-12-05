@@ -39,7 +39,7 @@ const CORPUS: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/../../work/experiments/language-lx/lx3-sandbox-flow/corpus/");
 
 /// The corpus's loop: ten items, one tick each. The loop's value is the host's answer to the last tick.
-const TICKS: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const TICKS: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
     export fn go() -> Nat effects [snapshot] {\n    \
     return repeat(10, 0, fn(done: Nat) -> Nat {\n        return read_snapshot<Nat>(\"tick\");\n    });\n}\n";
 

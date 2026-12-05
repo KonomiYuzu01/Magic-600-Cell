@@ -214,7 +214,7 @@ pub fn protect(session: &Session, command: &str, orbits: &[i64]) -> Receipt {
     shell(session, command, Row::ProtectionSet { orbits: orbits.to_vec(), confirm: true })
 }
 
-pub const HEADER: &str = "edition \"6cs-draft-1\";\nmodule m requires [file];\n\n";
+pub const HEADER: &str = "edition \"6cs-1\";\nmodule m requires [file];\n\n";
 
 /// The test programs, in one module `m`. `tree` does 2^limit calls in bounded memory: at a limit of 60 it does not end
 /// within any test.

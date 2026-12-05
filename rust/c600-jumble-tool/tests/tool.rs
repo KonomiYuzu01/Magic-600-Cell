@@ -18,7 +18,7 @@ use c600_tools::tool::{class_rows, lower_source, targets, BoundaryClass, Manifes
 
 /// A module named as the tool's with `functions` as its functions.
 fn module(functions: &str) -> String {
-    format!("edition \"6cs-draft-1\";\nmodule jumble_checker requires [];\n\n{functions}")
+    format!("edition \"6cs-1\";\nmodule jumble_checker requires [];\n\n{functions}")
 }
 
 /// A command `name(params)` that returns the fixed acknowledgement of the receipt `r` its `lets` bind.
@@ -101,7 +101,7 @@ fn attempt(source: &str, entry: &'static str) -> (Option<String>, Counting, Stor
 fn ct_lb6_03_the_declared_class_matches_each_exact_entry_definition() {
     let file = parse(SOURCE.as_bytes());
     assert!(file.diagnostics.is_empty() && file.holes.is_empty(), "{:#?}", file.diagnostics);
-    assert_eq!(file.edition.as_deref(), Some("6cs-draft-1"));
+    assert_eq!(file.edition.as_deref(), Some("6cs-1"));
     assert_eq!(format(&file).as_deref(), Some(SOURCE), "the source is in canonical layout");
     let lowered = lower(&[file]).unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(lowered.source(MODULE).expect("a source map").digest, sha256_hex(SOURCE.as_bytes()));

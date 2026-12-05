@@ -1,5 +1,5 @@
 //! LP2 plan, M2: DET.65's frozen traces run as programs. Every trace the typed IR draft can express runs through
-//! `Loaded::run` under the `lp1-exec-draft-1` meter, and each of its metered rows and its cutoff is compared with the
+//! `Loaded::run` under the `lp1-exec-1` meter, and each of its metered rows and its cutoff is compared with the
 //! frozen vector. Source and fixture evidence only: no timing is measured.
 //!
 //! # The mapping
@@ -163,14 +163,14 @@ const NOT_EXPRESSIBLE: [(&str, &str); 8] = [
         "its body's `flow_check` belongs to the unselected flow-label alternative (DET.55; LQ21, RTE.24): the IR \
          has no flow check",
     ),
-    ("form2-equal-limit", "display form 2 needs execution contract `lp1-exec-region-draft-1`, which has no executor"),
-    ("form2-one-short", "display form 2 needs execution contract `lp1-exec-region-draft-1`, which has no executor"),
+    ("form2-equal-limit", "display form 2 is withdrawn from 1.0 (freeze packet section 2) and has no executor"),
+    ("form2-one-short", "display form 2 is withdrawn from 1.0 (freeze packet section 2) and has no executor"),
     (
         "form2-untaken-branch",
-        "display form 2 needs execution contract `lp1-exec-region-draft-1`, which has no executor",
+        "display form 2 is withdrawn from 1.0 (freeze packet section 2) and has no executor",
     ),
-    ("form2-publication-equality", "display form 2 needs `lp1-exec-region-draft-1`, which has no executor"),
-    ("form2-publication-output-cutoff", "display form 2 needs `lp1-exec-region-draft-1`, which has no executor"),
+    ("form2-publication-equality", "display form 2 is withdrawn from 1.0 (freeze packet section 2) and has no executor"),
+    ("form2-publication-output-cutoff", "display form 2 is withdrawn from 1.0 (freeze packet section 2) and has no executor"),
 ];
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -353,7 +353,7 @@ struct Program {
 }
 
 fn program(requires: &str, declarations: &str) -> Program {
-    let source = format!("edition \"6cs-draft-1\";\nmodule m requires [{requires}];\n\n{declarations}");
+    let source = format!("edition \"6cs-1\";\nmodule m requires [{requires}];\n\n{declarations}");
     let file = parse(source.as_bytes());
     assert!(file.diagnostics.is_empty(), "{source}\n{:#?}", file.diagnostics);
     let lowered = lower(&[file]).unwrap_or_else(|e| panic!("{e}"));
@@ -1029,8 +1029,8 @@ fn pick_args(x: u32, y: u32) -> Vec<Value> {
     vec![Value::int(x), Value::int(y), Value::record(vec![("v", Value::int(3))])]
 }
 
-/// CT-DET-32 (part: display form 1 on RT1; not run: form 2, since execution contract `lp1-exec-region-draft-1` has no
-/// executor (no owner yet), and RT2 and RT3 (no owner yet)): the frozen traces `approx-branch-true`,
+/// CT-DET-32 (part: display form 1 on RT1; not run: form 2, which is withdrawn from 1.0 and has
+/// no executor, and RT2 and RT3 (no owner yet)): the frozen traces `approx-branch-true`,
 /// `approx-branch-false` and `display-stop-source-range` run as one program. `display_if` is one step and nothing
 /// else, the taken branch's rows follow it and the untaken branch has none (DET.64); a run one step short stops on
 /// the branch's second row with the source range of its node, a byte interval of the program text under its SHA-256,

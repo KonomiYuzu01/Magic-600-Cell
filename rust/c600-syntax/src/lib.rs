@@ -38,7 +38,7 @@ pub use parse::{parse, pinned};
 
 /// The only edition this parser reads. Like the IR draft's name, it says that its rules may still change before the
 /// syntax freeze (LG1.1, LG1.2).
-pub const EDITION: &str = "6cs-draft-1";
+pub const EDITION: &str = "6cs-1";
 
 /// The stable syntax codes (LG1, ERR). A diagnostic's message may change; its code does not (LG1.5).
 pub mod code {

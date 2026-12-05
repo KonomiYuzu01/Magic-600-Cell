@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module representations requires [];
 
 export view filter_counts(predicate: record { cell: Nat, layer: Nat }) -> Unit effects [snapshot, view] {

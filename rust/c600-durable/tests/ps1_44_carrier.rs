@@ -148,7 +148,7 @@ fn a_source_conversion_parses_whatever_the_recordings_name_holds() {
 }
 
 /// The same entry typed by hand: `replay` proposes the word 1 2 for a fresh whole-word preview, in a module of its own.
-const TYPED: &str = "edition \"6cs-draft-1\";\nmodule typed requires [];\n\n\
+const TYPED: &str = "edition \"6cs-1\";\nmodule typed requires [];\n\n\
                      export command replay() -> record { base: Text, id: Text } effects [preview] {\n    \
                      let r = propose(word[1, 2], target(\"operation.preview\"));\n    \
                      return record { base = receipt_base(r), id = receipt_id(r) };\n}\n";
@@ -160,7 +160,7 @@ const TYPED: &str = "edition \"6cs-draft-1\";\nmodule typed requires [];\n\n\
 fn module_set(text: &str, module: &str, profile: Profile) -> Result<(), &'static str> {
     let manifest = Manifest {
         module: module.into(),
-        edition: "6cs-draft-1".into(),
+        edition: "6cs-1".into(),
         source: sha256(text.as_bytes()),
         dependencies: vec![],
         capabilities: vec![],

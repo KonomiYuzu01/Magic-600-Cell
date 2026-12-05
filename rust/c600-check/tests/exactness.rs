@@ -8,7 +8,7 @@ use c600_check::{
     check, EFFECT_UNDECLARED, EXACTNESS_VIOLATION, EXACT_REQUIRED, IR_VERSION_UNSUPPORTED, TYPE_MISMATCH,
 };
 use c600_ir::build::*;
-use c600_ir::{Capability, ExactRole, Expr, Function, Lit, Prim, QTy, Ty, FORM2_EXEC_CONTRACT};
+use c600_ir::{Capability, ExactRole, Expr, Function, Lit, Prim, QTy, Ty};
 use support::{codes, fields, less, mismatch, only, report, tint, tool, xy};
 
 const V: &str = EXACTNESS_VIOLATION;
@@ -484,13 +484,13 @@ fn lg4_3_reports_list_diagnostics_in_ir_order_and_repeat() {
 #[test]
 fn lg4_1_a_program_pinned_to_another_contract_is_refused_whole() {
     let body = || tool(vec![helper("f", xy(), exact(Ty::Int), to_approx(var("x")))]);
-    let mut form2 = body();
-    form2.exec_contract = FORM2_EXEC_CONTRACT.into();
-    let r = report(&form2);
+    let mut other = body();
+    other.exec_contract = "lp1-exec-2".into();
+    let r = report(&other);
     assert_eq!(r.codes(), [IR_VERSION_UNSUPPORTED]);
     assert_eq!(r.diagnostics[0].path, "program");
     let mut older = body();
-    older.ir_version = "c600-ir-draft-0".into();
+    older.ir_version = "c600-ir-0".into();
     assert_eq!(codes(&older), [IR_VERSION_UNSUPPORTED]);
 }
 

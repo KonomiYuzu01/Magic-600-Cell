@@ -54,7 +54,7 @@ fn source() -> String {
     let short = "record { entries: List<record { event: Text, exit: Text, kind: Text, letters: Nat }>, next: Text }";
     let flat = format!("record {{ entries: {ENTRY}, next: Text }}");
     [
-        "edition \"6cs-draft-1\";\nmodule journals requires [];\n\n".to_owned(),
+        "edition \"6cs-1\";\nmodule journals requires [];\n\n".to_owned(),
         entry("page", PAGE, &answer, JOURNAL),
         entry("page_any", PAGE, reordered, JOURNAL),
         entry("page_texts", PAGE, texts, JOURNAL),

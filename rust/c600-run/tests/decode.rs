@@ -14,7 +14,7 @@ use c600_run::value::{equal, Value};
 use c600_syntax::{lower, parse};
 
 const WIDE: Amounts = Amounts { steps: 1 << 40, kernel_cost: 1 << 40, memory: 1 << 40, output: 1 << 40 };
-const HEADER: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n";
+const HEADER: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n";
 
 /// The checker's codes for one module `m`.
 fn codes(declarations: &str) -> Vec<&'static str> {

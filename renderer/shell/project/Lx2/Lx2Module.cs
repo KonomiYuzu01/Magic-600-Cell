@@ -86,7 +86,7 @@ public sealed class Lx2Module : IShellModule
     /// <summary>Every view job's entry.</summary>
     public const string Entry = "work";
 
-    private const string Header = "edition \"6cs-draft-1\";\nmodule lx2 requires [];\n\n";
+    private const string Header = "edition \"6cs-1\";\nmodule lx2 requires [];\n\n";
     private const uint WmKeyDown = 0x0100;
     private const uint WmKeyUp = 0x0101;
     /// <summary>The shell's turn key J: virtual key and scan code (lx4.py's TURN_KEYS["KeyJ"]).</summary>

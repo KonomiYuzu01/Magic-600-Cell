@@ -424,7 +424,7 @@ fn kinds(e: &Expr, out: &mut Vec<Kind>) {
 // Every operation, run.
 
 /// Every effectful operation of the draft, once each, in a straight line.
-const EVERY: &str = "edition \"6cs-draft-1\";\nmodule m requires [file, clock, random];\n\n\
+const EVERY: &str = "edition \"6cs-1\";\nmodule m requires [file, clock, random];\n\n\
     export fn every(w: Word) -> record { base: Text, id: Text } \
     effects [snapshot, view, workspace, preview, budget, file, random, clock] {\n    \
     let n = read_snapshot<Nat>(\"n_c0\");\n    let q = read_snapshot<Nat>(\"n_for\", w);\n    \
@@ -593,7 +593,7 @@ fn ct_one_01_no_operation_takes_a_state_or_a_digest_to_adopt() {
         assert!(base.iter().all(|r| r.contains("rev-7")), "{base:?}");
     }
 
-    let adopt = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+    let adopt = "edition \"6cs-1\";\nmodule m requires [];\n\n\
         export fn adopt(w: Word) -> Text effects [preview] {\n    \
         let p = propose(w, target(\"t\"));\n    return receipt_id(propose(receipt_base(p), target(\"t\")));\n}\n";
     let report = check(&lowered(adopt)).unwrap();
@@ -770,7 +770,7 @@ fn ct_rpi_01_no_renderer_call_handle_or_callback_crosses_the_boundary() {
 // Words and claims.
 
 /// Keeps a word and hands a claim to the evidence sink; the policy and the admission never see either.
-const KEEPER: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const KEEPER: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
     export fn keep(w: Word, claim: Nat) -> Unit effects [workspace] {\n    \
     let e = use_evidence(claim);\n    return write_workspace<Word>(\"kept\", w);\n}\n";
 
@@ -884,7 +884,7 @@ fn ct_bnd_24_retired_and_reserved_codes_are_never_emitted() {
     assert_eq!(named.len(), 1, "one reservation constant: {named:?}");
     assert!(named[0].replace('\\', "/").contains("c600-display/src/error.rs"), "{named:?}");
 
-    let deep = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+    let deep = "edition \"6cs-1\";\nmodule m requires [];\n\n\
         export fn down(n: Nat) -> Nat effects [] {\n    return down(exact_add(n, 1));\n}\n";
     let (_, loaded, _) = build(deep, "down");
     let small = Amounts { steps: 20_000, kernel_cost: 1 << 20, memory: 1 << 16, output: 1 << 16 };
@@ -892,7 +892,7 @@ fn ct_bnd_24_retired_and_reserved_codes_are_never_emitted() {
     let code = run.summary.code.expect("a stop");
     assert!(code.starts_with("KN7:budget."), "{code}");
 
-    let wide = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+    let wide = "edition \"6cs-1\";\nmodule m requires [];\n\n\
         export fn wide() -> Unit effects [view] {\n    \
         return publish_view(\"a text longer than the output budget\");\n}\n";
     let (_, loaded, _) = build(wide, "wide");

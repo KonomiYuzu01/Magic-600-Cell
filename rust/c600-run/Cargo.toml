@@ -1,6 +1,6 @@
 [package]
 name = "c600-run"
-description = "The 600 Cell Script interpreter over the typed IR draft and the lp1-exec-draft-1 reference meter (LP2, M2)"
+description = "The 600 Cell Script interpreter over the typed IR draft and the lp1-exec-1 reference meter (LP2, M2)"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

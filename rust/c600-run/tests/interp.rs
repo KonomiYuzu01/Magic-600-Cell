@@ -1,4 +1,4 @@
-//! The interpreter (LP2, M2): checked surface programs run under the `lp1-exec-draft-1` meter, one row per operation.
+//! The interpreter (LP2, M2): checked surface programs run under the `lp1-exec-1` meter, one row per operation.
 //!
 //! Rows are written out by hand from DET.55 to DET.59 and the module documentation of `c600_run::interp`; the frame
 //! layout and the operation names are M2 drafts. The contract cases named here are covered in part: the frozen traces
@@ -20,7 +20,7 @@ use c600_syntax::{lower, parse, sha256_hex, Lowered};
 use num_bigint::{BigInt, Sign};
 
 const WIDE: Amounts = Amounts { steps: 1 << 40, kernel_cost: 1 << 40, memory: 1 << 40, output: 1 << 40 };
-const HEADER: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n";
+const HEADER: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n";
 
 fn lowered(sources: &[&str]) -> Lowered {
     let files: Vec<_> = sources
@@ -188,11 +188,11 @@ fn exact_products_are_exact_end_to_end() {
     assert_eq!((r.summary.live_before_cleanup, r.summary.live_after_cleanup), (0, 0));
 }
 
-/// CT-DET-29 (part): draws come from the counter-addressed generator `sha256-counter-draft-1` (DET.61). `rng_init`
+/// CT-DET-29 (part): draws come from the counter-addressed generator `sha256-counter-1` (DET.61). `rng_init`
 /// charges the key input bytes and the 41-byte owner; each draw charges a block and reserves 33 bytes.
 #[test]
 fn generator_draws_match_the_cursor() {
-    let source = "edition \"6cs-draft-1\";\nmodule m requires [random];\n\n\
+    let source = "edition \"6cs-1\";\nmodule m requires [random];\n\n\
                   export fn two() -> record { a: Nat, b: Nat } effects [random] {\n    \
                   return record { a = random_draw(), b = random_draw() };\n}\n";
     let (_, loaded) = build(&[source]);

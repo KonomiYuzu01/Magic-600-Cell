@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module completion requires [];
 
 export fn exact_completion(pieces: List<Nat>, home_slots: List<Nat>) -> Bool effects [snapshot] {

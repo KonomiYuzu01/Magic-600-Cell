@@ -30,7 +30,7 @@ const MODULE: &str = "replayer";
 
 /// A stand-in for a library entry over the row, with variants that declare other types, pass another argument or read
 /// a row the bridge does not serve.
-const SOURCE: &str = "edition \"6cs-draft-1\";\nmodule replayer requires [];\n\n\
+const SOURCE: &str = "edition \"6cs-1\";\nmodule replayer requires [];\n\n\
     export fn replay_of(w: Word) -> record { conflicts: List<Nat>, expansion_sha256: Text, level: Text, \
     net_sha256: Text, primitive_count: Nat, protected: List<Nat>, refused_prefix: Int } effects [snapshot] {\n    \
     return read_snapshot<record { conflicts: List<Nat>, expansion_sha256: Text, level: Text, net_sha256: Text, \
@@ -355,7 +355,7 @@ fn the_replay_read_refuses_a_word_equality_key() {
             NONCANONICAL_VALUE,
         ),
     ];
-    let header = "edition \"6cs-draft-1\";\nmodule keyed requires [];\n\n";
+    let header = "edition \"6cs-1\";\nmodule keyed requires [];\n\n";
     for (name, source, arg, stop) in cases {
         let program = lower_source(&format!("{header}{source}")).unwrap_or_else(|e| panic!("{name} lowers: {e:?}"));
         let report = c600_check::check(&program).expect("well-formed IR");

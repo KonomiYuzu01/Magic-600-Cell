@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module jumble_corrections requires [];
 
 export fn correction(id: Nat) -> record { family: Text, id: Nat, length: Nat, letters: List<List<Nat>>, row: List<Nat>, support: Nat } effects [snapshot] {

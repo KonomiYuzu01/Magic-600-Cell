@@ -1,4 +1,4 @@
-//! The 600 Cell Script checker over the typed IR draft `c600-ir-draft-1` (LP2, milestone M1).
+//! The 600 Cell Script checker over the typed IR `c600-ir-1` (LP2, milestone M1).
 //!
 //! The checker implements form 1 of the exactness contract (LG2.19, LG2.20, LG2.22), effect inference and the view
 //! rules (LG3.1, LG3.2, LG3.4 to LG3.6), and capabilities, grants and capability separation (LG3.8, LG3.9, LG3.13)
@@ -45,7 +45,7 @@ use std::fmt;
 use c600_ir::{
     Accounting, Callee, Capability, Effect, EffectBound, EndTest, EndTestOutcome, ExactRole, Expr, Field, FnKind, FnTy,
     Function, Goal, KernelOp, Lit, Pattern, Prim, Program, Puzzle, QTy, ReceiptField, Ty, TypeDecl, EXEC_CONTRACT,
-    FORM2_EXEC_CONTRACT, IR_VERSION,
+    IR_VERSION,
 };
 
 /// `LG2:type.mismatch` (LG2.1).
@@ -420,17 +420,10 @@ impl Admission {
 /// Check a whole program.
 pub fn check(program: &Program) -> Result<Report, IrError> {
     if program.ir_version != IR_VERSION || program.exec_contract != EXEC_CONTRACT {
-        let note = if program.exec_contract == FORM2_EXEC_CONTRACT {
-            format!(
-                "form 2 ({FORM2_EXEC_CONTRACT}) stays on record and is not built; this checker advertises \
-                 {IR_VERSION} with {EXEC_CONTRACT} (LG2.21, LG4.1)"
-            )
-        } else {
-            format!(
-                "the program asks for {} with {}; this checker advertises {IR_VERSION} with {EXEC_CONTRACT} (LG4.1)",
-                program.ir_version, program.exec_contract
-            )
-        };
+        let note = format!(
+            "the program asks for {} with {}; this checker advertises {IR_VERSION} with {EXEC_CONTRACT} (LG4.1)",
+            program.ir_version, program.exec_contract
+        );
         let refusal = Diagnostic {
             code: IR_VERSION_UNSUPPORTED,
             module: String::new(),

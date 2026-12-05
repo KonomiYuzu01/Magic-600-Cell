@@ -5,7 +5,7 @@
 use c600_syntax::ast::{BindingKind, DeclKind, TriviaKind};
 use c600_syntax::{format, lexemes, lower, parse, pinned, LexemeKind};
 
-const HEADER: &str = "edition \"6cs-draft-1\";\nmodule tool requires [];\n\n";
+const HEADER: &str = "edition \"6cs-1\";\nmodule tool requires [];\n\n";
 
 #[test]
 fn comments_and_whitespace_are_kept_as_trivia_outside_the_program() {

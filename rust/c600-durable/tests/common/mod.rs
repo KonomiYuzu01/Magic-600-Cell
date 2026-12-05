@@ -179,7 +179,7 @@ pub fn encoded(value: &Value) -> Vec<u8> {
 
 /// The job programs, in one module `m`: a state query and a workspace write.
 pub const PROGRAMS: &str = "\
-edition \"6cs-draft-1\";
+edition \"6cs-1\";
 module m requires [];
 
 export fn state() -> Nat effects [snapshot] {
