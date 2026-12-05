@@ -1,7 +1,7 @@
 name = "archon-full600-theory"
 version = "0.1.0"
 keywords = ["math"]
-defaultTargets = ["ArchonFull600Theory", "Jumbling"]
+defaultTargets = ["ArchonFull600Theory", "Jumbling", "LP6"]
 
 [leanOptions]
 pp.unicode.fun = true # pretty-prints `fun a ↦ b`
@@ -19,3 +19,6 @@ name = "ArchonFull600Theory"
 
 [[lean_lib]]
 name = "Jumbling"
+
+[[lean_lib]]
+name = "LP6"
