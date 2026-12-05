@@ -3,7 +3,7 @@
 Status: **draft for the owner's sign-off; nothing here is frozen until the owner signs.** LP6 builds the language
 product's last parts (PHS.34): the path B importer, packaging and policy table version 1 under OV-5. Its plan is
 [language-lp6-plan.md](language-lp6-plan.md); acceptance is the owner's sign-off (plan section 2, PHS.35). The
-candidate is the head of milestone 1's pull request (#467, branch `claude/lp6-m1`) at `7d38e032` (the code; the packet's own commit on top changes only this file), after the fixes for
+candidate is the head of milestone 1's pull request (#467, branch `claude/lp6-m1`) at `745ff917` (the code; the packet's own commit on top changes only this file), after the fixes for
 the candidate's review (section 6). Every result in this packet is for that head unless a row names another revision.
 The top integrator puts one card to the owner with the IR line's freeze card
 ([language-ir-freeze-packet.md](language-ir-freeze-packet.md)). D0's documents merge before the card (section 4).
@@ -14,7 +14,7 @@ The top integrator puts one card to the owner with the IR line's freeze card
 
 `tools/release/language-inventory.json` (schema 1) is derived from the workspace by
 `tools/release/language_package.py inventory`; `inventory --check` refuses a stale copy. Counts on the final code head
-`7d38e032` (unchanged from `d20185e2`):
+`745ff917` (unchanged from `d20185e2`):
 
 | Part | Count and unit |
 | --- | --- |
@@ -129,15 +129,15 @@ member-source digests bind it to the checkout being checked (`d20185e2`). `tests
 fast tier (LP6-18); `tests/test_language_package_build.py`, the real release build and its `check --record`, runs in the
 full tier (`0d9a2e93`; estimated 600 s on Windows, over the fast budget). On `6111fec8` the same build in the cloud
 container (Linux, rustc 1.97.0, x86_64-unknown-linux-gnu) took 66 s from an empty target directory and wrote a record
-of 35 output files that `check --record` accepted. On the final code head: `python -I tools/release/language_package.py build --target-dir <dir> --out <record>` then `check --record <record> --target-dir <dir>`, at `7d38e032` (clean checkout, rustc 1.97.0, release, x86_64-unknown-linux-gnu): 72 s from an empty target directory, a record of 36 output files (3 product binaries and 33 product libraries: the 32 target builds plus a host build of `c600-digest` under `release/deps`, which `c600-migrate`'s build script links, added after `6111fec8`'s 35) with SHA-256 `ab9fcd47b6336f759f7907668546ea2fa7ea5ca8cf525d30a75b720fa728bbc7`, accepted (exit 0).
+of 35 output files that `check --record` accepted. On the final code head: `python -I tools/release/language_package.py build --target-dir <dir> --out <record>` then `check --record <record> --target-dir <dir>`, at `745ff917` (clean checkout, rustc 1.97.0, release, x86_64-unknown-linux-gnu): 2 min 03 s from an empty target directory, a record of 36 output files (3 product binaries and 33 product libraries: the 32 target builds plus a host build of `c600-digest` under `release/deps`, which `c600-migrate`'s build script links, added after `6111fec8`'s 35) with SHA-256 `08dcebd189f67bec66b720393b79b1491c3de7b0d6ff98ee673a4835171c26cb`, accepted (exit 0).
 
 ## 2. The acceptance and evidence record
 
 | Acceptance item (plan section 2) | Tests | Result |
 | --- | --- | --- |
-| Import coverage and preservation | `c600-migrate` (sqlite, source, package, convert, publish, f19, cli, bin, lib), `c600-session`, `c600-platform`; `tests/test_path_b_import.py` (headless reader on every platform; the matrix on Windows) | 1735 passed, 0 failed on `7d38e032` (below) |
-| Packaging traceable | `tests/test_language_package.py`, `inventory --check`, `tests/test_language_scans.py`, the real build | On `7d38e032`: `test_language_package` OK (1 skipped, the real build run separately), `inventory --check` OK, `test_language_scans` OK, `test_error_registry` OK, `test_ct_index` OK, `test_ci_headless` OK; the real build and `check --record` accepted (section 1.4) |
-| Boundary policy as decided | `c600-check`, `c600-module`, `c600-run`, `c600-view`, `c600-command`, `c600-session`, `c600-library`, `c600-tools` | 1735 passed, 0 failed on `7d38e032` (below) |
+| Import coverage and preservation | `c600-migrate` (sqlite, source, package, convert, publish, f19, cli, bin, lib), `c600-session`, `c600-platform`; `tests/test_path_b_import.py` (headless reader on every platform; the matrix on Windows) | 1737 passed, 0 failed on `745ff917` (below) |
+| Packaging traceable | `tests/test_language_package.py`, `inventory --check`, `tests/test_language_scans.py`, the real build | On `745ff917`: `test_language_package` OK (1 skipped, the real build run separately), `inventory --check` OK, `test_language_scans` OK, `test_error_registry` OK, `test_ct_index` OK, `test_ci_headless` OK; the real build and `check --record` accepted (section 1.4) |
+| Boundary policy as decided | `c600-check`, `c600-module`, `c600-run`, `c600-view`, `c600-command`, `c600-session`, `c600-library`, `c600-tools` | 1737 passed, 0 failed on `745ff917` (below) |
 | Importer on Windows | `tests/test_path_b_import.py` matrix and the Windows-only Rust tests, in CI's windows-headless shards | Recorded in #467 with CI's result (below) |
 | Product gates, CT-ONE-27 | Not LP6's (owner, 1 December 2026): stage 3 on K2's release candidate | Not run |
 | D0 | Session E, `claude/lp6-d0` | Merges before the card (section 4) |
@@ -146,7 +146,7 @@ of 35 output files that `check --record` accepted. On the final code head: `pyth
 Integration results before the final head (local, Linux): at `19f805ab`, 12 crates (check, module, library, tools,
 runtime, run, command, migrate, session, platform, durable, view): 1661 passed, 0 failed; three doctest targets that
 failed to build during a concurrent rebuild passed on rerun at `714f3b0f`; at `714f3b0f`, check, module and library:
-331 passed, 0 failed. On the final code head `7d38e032` (local, Linux): 13 crates (check, module, run, runtime, session, tools, command, library, migrate, view, durable, platform, evidence): 1735 passed, 0 failed, doctests included; `test_path_b_import` read every emitted fixture package with the frozen reader. CI's fast tier on the head that carries this packet is recorded in #467, not here, since the packet cannot cite a run of its own commit.
+331 passed, 0 failed. On the final code head `745ff917` (local, Linux; the Rust tree equals `5bbb7d2f`'s): 13 crates (check, module, run, runtime, session, tools, command, library, migrate, view, durable, platform, evidence): 1737 passed, 0 failed, doctests included; `test_path_b_import` read every emitted fixture package with the frozen reader. In `renderer/bridge` (its own lockfile, refreshed in `745ff917`): `c600-shell-editor` and `c600-shell-host` 74 passed, 0 failed, and `tests/test_render_ffi.py` (`cargo test --locked --offline --workspace` there) passed. CI's fast tier on the head that carries this packet is recorded in #467, not here, since the packet cannot cite a run of its own commit.
 
 Evidence class: source and synthetic, headless. The Windows row: CI's windows-headless shards run on GitHub-hosted
 Windows runners. They run `tests/test_language_rust.py` (`cargo test` over the workspace without the checker crate,
@@ -158,7 +158,7 @@ loss, and they are not Windows/DirectX, input, long-session or performance evide
 final head: recorded in #467 with CI's result; if they did not, LP6-05 is compiled-only on Windows. Whether the owner wants a run on their
 own machine is the owner's call on the card. `tests/native/NativeHostRegression.cs` is not LP6's and was not run.
 
-CT states from `python tools/language/ct_index.py --phase LP6` (on `7d38e032`: 13 IDs, 2 whole, 10 part,
+CT states from `python tools/language/ct_index.py --phase LP6` (on `745ff917`: 13 IDs, 2 whole, 10 part,
 1 missing):
 
 | ID | State | Not run |
@@ -257,6 +257,8 @@ the time. Where a reader or revision is not recorded, the row says so.
 | Fix branches Y1 to Y4 | each branch | Sonnet, per branch | Y1: no blocker or major, then 2 majors in the panic follow-up (fixed `6e220b48`) and 1 in the `-shm` follow-up (fixed `4202b57e`); Y2: 2 majors (1 fixed `df4904ce`, the camera kept, section 3); Y3: none above minor; Y4: none above minor | Minors fixed or deferred in each branch |
 | Integration | `39812a84` (with `6111fec8`, `0d9a2e93`, `19f805ab`, the remerges `9f64005c` and `0b60a2e6`) | Sonnet | No blocker; 1 major (Y3 step 2 not yet merged), 3 minors | The major closed by merging Y3's step 2 (`4ba50317`, in `7d38e032`); minor 2 fixed by Y3 (`c0ed1607`); minor 4 in `d20185e2`; the K2 minor in section 4 |
 | Final integration read | `39812a84..7d38e032` (the merges of Y5 `c38f33e7` and Y3 round 2 `7d38e032`, with `d20185e2`) | Sonnet | No findings: the tower rows reach `admitted_rows`; no stale digest or count is pinned; Y3 and Y5 refuse the same rows; no hunk dropped | None needed |
+| Final read of the candidate | `867bd89d` (code since `39812a84` and this packet) | Sonnet | No blocker or major; code minors A1 (run-time kernel rows ignored the state-independent set), A2 (the record-commit test), text minors B1 to B6, and the stale `renderer/bridge/Cargo.lock` found by the integrator's run | A1 and A2 fixed in `858944a8` (`a1_kernel_rows_honour_the_state_independent_rows_at_run_time`; `test_record_commit_is_informational_and_digests_bind`); B2 to B6 in `055afb57`; B1 here; the lock in `745ff917` |
+| A1 | `858944a8` | Sonnet | No blocker or major; 1 minor (the test covers only the solving profile; no built-in `snapshot`/`digest` or interim `resolve` case) | Deferred |
 
 Gaps that stay: the I0, I1 and I3 read names no revision and gives no severities; the I2a, I5, PX and W1F readers are
 not named; the merges `ee08da77` and `6f37cc7f` have no recorded read; no whole-candidate read is recorded beyond the
@@ -289,9 +291,9 @@ read-only) reported 23 findings: 4 blockers, 17 majors, 2 minors. Fix branches Y
 | LP6-15 F19 builds the live session in test code | Major | Open, option (a): CT-PS3-12 part; K2 (`3a7a6355`) | CT index, section 2 |
 | LP6-16 F3 expectation; headless frozen-reader run | Major | Fixed (`a93cc455`, `4c54e3b4`) | `tests/test_path_b_import.py` `HeadlessReaderTests` (16 packages) |
 | LP6-17 Build-record checker accepts a record with no artifacts | Major | Fixed (`6111fec8`; commit informational, `d20185e2`) | `tests/test_language_package.py` refusal cases; `test_language_package_build.py` |
-| LP6-18 Fast tier lacks the packaging check | Major | Fixed (`6111fec8`, `0d9a2e93`) | `tests/test_ci_headless.py`; the real build on `7d38e032` (section 1.4) |
+| LP6-18 Fast tier lacks the packaging check | Major | Fixed (`6111fec8`, `0d9a2e93`) | `tests/test_ci_headless.py`; the real build on `745ff917` (section 1.4) |
 | LP6-19 CT-LB5-12 whole from an inventory-only test | Major | Fixed: marked part (`6111fec8`) | CT index |
-| LP6-20 Milestone-1 evidence does not establish the freeze | Major | Text: results bound to `7d38e032` (the code; the packet's own commit on top changes only this file); D0, Lean and the Windows row dispositioned (sections 2, 4) | This packet |
+| LP6-20 Milestone-1 evidence does not establish the freeze | Major | Text: results bound to `745ff917` (the code; the packet's own commit on top changes only this file); D0, Lean and the Windows row dispositioned (sections 2, 4) | This packet |
 | LP6-21 Inventory count and migration access stale | Minor | Fixed (`6111fec8`) and text (section 1.1) | `inventory --check` |
 | LP6-22 Outcome table omits user-visible codes | Minor | Fixed (`d8dfb88f`) and text (section 1.3) | `cli.rs` `x1_missing_assets_refuse_with_the_unknown_model_code` |
 | LP6-23 Review record does not substantiate its claim | Major | Text and catch-up reads (section 5); one major found (= LP6-03) | Section 5 |
