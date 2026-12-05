@@ -27,10 +27,11 @@ pub fn publish<D: Disk>(
     })
 }
 
-/// Reads back the validated active generation and checks its ID and original package digest.
-/// A failed readback leaves the outcome unknown.
+/// Makes the pointer durable as it stands ([`Publisher::settle`]), reads back the validated active generation and
+/// checks its ID and original package digest. A failed barrier or readback leaves the outcome unknown: a pointer that
+/// is only readable can still be lost (LP6-01).
 pub fn reconcile<D: Disk>(publisher: &mut Publisher<D>, id: &str, bytes: &[u8]) -> Result<bool, PublishError> {
-    let active = publisher.active().map_err(|_| PublishError::UnknownOutcome)?;
+    let active = publisher.settle().map_err(|_| PublishError::UnknownOutcome)?;
     let Some(meta) = active.filter(|meta| meta.get("id").and_then(Json::as_text) == Some(id)) else {
         return Ok(false);
     };
