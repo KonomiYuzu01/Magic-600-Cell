@@ -5,7 +5,7 @@ use c600_digest::sha256_hex;
 use c600_ir::{Callee, Effect, Expr, FnKind, Function, Program};
 
 use super::{
-    check, entry_fn, stage_entry, Admission, Diagnostic, Grant, IrError, Policy, Separation, StateRead,
+    check, entry_fn, stage_entry, Admission, Diagnostic, Grant, IrError, Policy, Row, Separation, StateRead,
     EFFECT_UNDECLARED, IR_VERSION_UNSUPPORTED, NEVER_GRANTED, NOT_GRANTED,
 };
 
@@ -429,10 +429,27 @@ pub fn admit_under(
             refuse(NOT_GRANTED, format!("`{m}.{name}` is outside the admitted base tier (OV-5, BND.64, BND.67)"));
         }
     }
-    for &row in &reached.rows {
+    for row in &reached.rows {
         if !table.admits_row(row) {
             refuse(NOT_GRANTED, format!("read row `{row}` is outside the admitted base tier (OV-5, BND.64, BND.67)"));
         }
+    }
+    // The checker's own rows are the authority for what the entry reads (BND.57); the walk above only attributes them
+    // to engine rows and workspace records. A row the checker records that the walk did not attribute is a read that
+    // admission would otherwise not judge, so it is refused and counts as a state read (BND.21: fail closed).
+    let unattributed: Vec<String> = summary
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::Read(query) if !reached.rows.contains(query) && !reached.workspace_reads.contains(query.as_str()) => {
+                Some(query.clone())
+            }
+            Row::Resolve if !reached.rows.contains("resolve") => Some("resolve".into()),
+            _ => None,
+        })
+        .collect();
+    for row in &unattributed {
+        refuse(NOT_GRANTED, format!("read row `{row}` is not attributed by the base-tier walk (OV-5, BND.21, BND.57)"));
     }
     let entry =
         entry_fn(program, module, function).ok_or_else(|| IrError(format!("no function `{module}.{function}`")))?;
@@ -454,7 +471,8 @@ pub fn admit_under(
                 .iter()
                 .any(|read| matches!(read, StateRead::Outcome | StateRead::Callable | StateRead::Declassifier(_)))
             || !reached.workspace_reads.is_empty()
-            || reached.rows.iter().any(|&row| !independent.contains(row))
+            || !unattributed.is_empty()
+            || reached.rows.iter().any(|row| !independent.contains(row))
             || reached.functions.keys().any(|&(m, name)| {
                 table
                     .tier_function(m, name)
@@ -544,7 +562,8 @@ pub fn admit_fork_under(
 #[derive(Default)]
 struct Reachable<'a> {
     functions: BTreeMap<(&'a str, &'a str), &'a Function>,
-    rows: BTreeSet<&'a str>,
+    /// Engine rows by name: a keyed snapshot read's query, and a typed kernel operation's row (`KernelOp::row`).
+    rows: BTreeSet<String>,
     workspace_reads: BTreeSet<&'a str>,
 }
 
@@ -564,7 +583,12 @@ impl<'a> Reachable<'a> {
                     Expr::Call { callee: Callee::Fn { module: called, name }, .. }
                     | Expr::FnRef { module: called, name } => pending.push((called.as_deref().unwrap_or(module), name)),
                     Expr::ReadSnapshotWith { query, .. } => {
-                        reached.rows.insert(query);
+                        reached.rows.insert(query.clone());
+                    }
+                    // A typed kernel operation is a snapshot read of its own row (the checker's `kernel_expr`), so
+                    // the base tier and capability separation judge it as they judge a keyed read of that row.
+                    Expr::Kernel { op, .. } => {
+                        reached.rows.insert(op.row());
                     }
                     Expr::ReadSnapshot { query, .. } => {
                         reached.workspace_reads.insert(query);
