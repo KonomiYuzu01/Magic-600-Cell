@@ -2,10 +2,13 @@
 //! recorded in the raw copy (PS3.6).
 //!
 //! - Macro sets: the session's `macro_library` (ids `library:<name>`) and the experiment workspace's
-//!   `personal_macros` (ids `workspace:<id>`) become typed `c600-macro` records under FP.17's imported provenance, in
+//!   `personal_macros` (ids `workspace:<id>`) become typed `c600-macro` records under BND.23's imported-macro
+//!   provenance (`own`, `import` of the macro's own canonical recipe bytes, FP.18), in
 //!   one `c600-macro-set` in `workspace/macros.json`. Every recipe is normalised, limit-checked and expanded like an
-//!   event recipe. Legacy claims (effect hash, support, counts, derivation) stay unverified metadata. One failing
-//!   macro records its whole section; an empty library writes no member.
+//!   event recipe. Its identity and full collateral claims (model, primitive count, `effect_hash` and `support`) are
+//!   checked against the recipe's own effect (PS3.3); the claims, and those that cannot be checked (derivation, A/B
+//!   evidence), stay as unverified legacy metadata. One failing macro records its whole section; an empty library
+//!   writes no member.
 //! - Command keys: the experiment workspace's shared `keybinds.commands` are classified against the pinned alias
 //!   table (FP.15, H12), whose identity is verified first. All of them are recorded in milestone 1, each as
 //!   `key:command:<code>`: the frozen reference reader has no key-map family yet, so no `workspace/keymap.json` is written.
@@ -23,7 +26,7 @@ use c600_session::persist::codes::{DIGEST, FORMAT};
 use c600_session::persist::Refusal;
 
 use super::{recipe_steps, Records, Report};
-use crate::package::Replay;
+use crate::package::{Collateral, Replay};
 use crate::zip::require;
 
 const ALIASES: &[u8] = include_bytes!("../../../../docs/progress/1.0/command-aliases.json");
@@ -35,7 +38,8 @@ const ALIAS_DIGEST: &str = "5ef9a34103f9411f6b11eda5d371c34f561df43bcb0cf707c691
 const RETAINED: &str = "This workspace section is retained in the raw database.";
 const EMPTY: &str = "Empty workspace section.";
 const SECTION_CONVERTED: &str = "Converted every saved macro.";
-const MACRO_CONVERTED: &str = "Converted with its replayed recipe; legacy claims stay unverified.";
+const MACRO_CONVERTED: &str =
+    "Converted with its replayed recipe; its identity and collateral claims match its effect.";
 const MACRO_INVALID: &str = "This saved macro failed its recipe, identity or claim checks.";
 const MACRO_LIMIT: &str = "This saved macro exceeds a recipe limit.";
 const MACRO_SIBLING: &str =
@@ -57,11 +61,31 @@ const FLAT_KEYS: &str = "The legacy key map's actions depend on live input and h
 const KEYBINDS_INVALID: &str = "The legacy key bindings have an unknown shape.";
 const OTHER_MODEL: &str = "The experiment workspace belongs to a different model.";
 
+/// The experiment workspace's fields whose empty value is 0.4's own default (`adapter.py`'s `new_workspace` and
+/// `workspace_defaults`): an empty one holds no saved work.
+const EMPTY_DEFAULTS: &[&str] = &[
+    "bank_overrides",
+    "captures",
+    "contexts",
+    "current",
+    "filter",
+    "grip_frames",
+    "inspected",
+    "inspected_position",
+    "keybinds",
+    "next",
+    "personal_macros",
+    "reference",
+    "saved_filters",
+    "target",
+    "target_requirement",
+    "templates",
+];
+
 pub(super) struct Context<'r, 'a> {
     pub report: &'r mut Report,
     pub records: &'r mut Records,
     pub replay: &'a dyn Replay,
-    pub provenance: &'r Json,
     pub recipe_contract: &'r Json,
 }
 
@@ -161,7 +185,8 @@ fn layout(value: &Value, ctx: &mut Context<'_, '_>, macros: &mut Vec<Macro>) -> 
                     retained = true;
                     keybinds(entry, ctx)?;
                 }
-                _ if is_empty(entry) => {}
+                // Only a field 0.4 itself creates empty skips: an unknown field is recorded even when empty (PS3.6).
+                _ if is_empty(entry) && EMPTY_DEFAULTS.contains(&key.as_str()) => {}
                 "saved_filters" | "filter" => {
                     retained = true;
                     record(ctx.report, format!("workspace:layout.{key}"), &["filters"], RETAINED)?;
@@ -192,6 +217,8 @@ struct Macro {
     steps: Json,
     word: Vec<i32>,
     metadata: Json,
+    /// The exact recipe source bytes this macro was converted from (FP.18's retained recipe source).
+    source: Vec<u8>,
 }
 
 impl Macro {
@@ -207,7 +234,7 @@ impl Macro {
                 ("metadata", self.metadata),
                 ("evidence", Json::List(Vec::new())),
             ]),
-            ctx.provenance.clone(),
+            super::macro_assistance(&self.source),
         )
     }
 }
@@ -270,7 +297,8 @@ fn library(value: &Value, prefix: &str, ctx: &mut Context<'_, '_>, out: &mut Vec
 fn check_macro(key: &str, entry: &Value, library: bool, replay: &dyn Replay) -> Result<Option<Macro>, Refusal> {
     let limit = |refusal: &Refusal| refusal.limit.is_some() || refusal.code.contains(":resource_limit.");
     let Some(recipe) = entry.as_object().and_then(|fields| fields.get("recipe")) else { return Ok(None) };
-    let steps = match recipe_steps(&recipe.canonical()) {
+    let source = recipe.canonical();
+    let steps = match recipe_steps(&source) {
         Ok(steps) => steps,
         Err(refusal) if limit(&refusal) => return Err(refusal),
         Err(_) => return Ok(None),
@@ -284,7 +312,34 @@ fn check_macro(key: &str, entry: &Value, library: bool, replay: &dyn Replay) -> 
         return Ok(None);
     }
     charge("recipe_primitives", word.len() as u128)?;
-    Ok(check_claims(key, entry, library, replay, steps, word))
+    // The full collateral claim is checked against the recipe's own effect (PS3.3), never accepted as stored.
+    let claims =
+        entry.as_object().is_some_and(|fields| fields.contains_key("effect_hash") || fields.contains_key("support"));
+    let collateral = if claims {
+        match replay.collateral(&steps) {
+            Ok(Some(collateral)) => Some(collateral),
+            Err(refusal) if limit(&refusal) => return Err(refusal),
+            _ => return Ok(None),
+        }
+    } else {
+        None
+    };
+    Ok(check_claims(key, entry, library, replay, steps, word, collateral.as_ref())
+        .map(|found| Macro { source: source.into_bytes(), ..found }))
+}
+
+/// 0.4's `support` claim: one `{orbit, pieces, stickers}` object of non-negative integers per moved orbit.
+fn support_rows(value: &Value) -> Option<Vec<(i64, u64, u64)>> {
+    value
+        .as_array()?
+        .iter()
+        .map(|row| {
+            let fields = row.as_object()?;
+            let number = |name: &str| fields.get(name)?.as_i64().filter(|n| *n >= 0);
+            (fields.len() == 3).then_some(())?;
+            Some((number("orbit")?, number("stickers")? as u64, number("pieces")? as u64))
+        })
+        .collect()
 }
 
 fn check_claims(
@@ -294,10 +349,17 @@ fn check_claims(
     replay: &dyn Replay,
     steps: Json,
     word: Vec<i32>,
+    collateral: Option<&Collateral>,
 ) -> Option<Macro> {
     let fields = entry.as_object()?;
     if let Some(model) = fields.get("model_id") {
         (model.as_str() == Some(replay.model_id())).then_some(())?;
+    }
+    if let Some(hash) = fields.get("effect_hash") {
+        (hash.as_str() == Some(collateral?.net_sha256.as_str())).then_some(())?;
+    }
+    if let Some(support) = fields.get("support") {
+        (support_rows(support)? == collateral?.support).then_some(())?;
     }
     if let Some(count) = fields.get("primitive_count") {
         let matches = match count {
@@ -335,7 +397,13 @@ fn check_claims(
     }
     metadata.insert("legacy".to_owned(), Json::Object(legacy));
     metadata.insert("legacy_status".to_owned(), Json::text("unverified"));
-    Some(Macro { id: String::new(), name, revision, steps, word, metadata: Json::Object(metadata) })
+    let checked: Vec<_> = ["effect_hash", "model_id", "primitive_count", "support"]
+        .into_iter()
+        .filter(|claim| fields.contains_key(*claim))
+        .map(Json::text)
+        .collect();
+    metadata.insert("checked_claims".to_owned(), Json::List(checked));
+    Some(Macro { id: String::new(), name, revision, steps, word, metadata: Json::Object(metadata), source: Vec::new() })
 }
 
 /// The experiment workspace's key bindings, all recorded: every part reports its own item.

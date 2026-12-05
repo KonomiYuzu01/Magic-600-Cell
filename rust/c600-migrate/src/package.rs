@@ -75,6 +75,22 @@ pub trait Replay {
 
     /// Replay the expanded events in order and return the full labels and the state hashes at event boundaries.
     fn replay(&self, recipe_events: &[&[i32]]) -> Result<ReplayedPath, Refusal>;
+
+    /// The full collateral effect of FP.12 steps, for checking a saved 0.4 macro's claims (PS3.3). `None` when this
+    /// replay cannot compute effects; a claim that cannot be checked then fails.
+    fn collateral(&self, _steps: &Json) -> Result<Option<Collateral>, Refusal> {
+        Ok(None)
+    }
+}
+
+/// A recipe's full collateral effect in 0.4's claim terms.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Collateral {
+    /// SHA-256 hex of the moved source slots and then their destinations, as little-endian 32-bit integers (0.4's
+    /// `source_to_destination_sha256`, the kernel's `net_sha256`).
+    pub net_sha256: String,
+    /// `(orbit, stickers, pieces)` for each orbit the effect moves, in increasing orbit order (0.4's `support`).
+    pub support: Vec<(i64, u64, u64)>,
 }
 
 pub struct ReplayedPath {

@@ -181,21 +181,17 @@ fn model_check(database: &[u8], wal: Option<&[u8]>, model_id: &str) -> Result<()
     Err(refusal(FORMAT, "The legacy session model does not match the loaded model."))
 }
 
+/// The converter pin (FP.29, LP6-13), computed by `build.rs` over the crate's sources, the files they embed and the
+/// sources of the path dependencies that compute the conversion.
 fn producer_sha256() -> String {
-    const SOURCES: &[(&str, &[u8])] = &[
-        ("src/bin/c600-import.rs", include_bytes!("c600-import.rs")),
-        ("src/convert.rs", include_bytes!("../convert.rs")),
-        ("src/lib.rs", include_bytes!("../lib.rs")),
-        ("src/package.rs", include_bytes!("../package.rs")),
-        ("src/publish.rs", include_bytes!("../publish.rs")),
-        ("src/replay.rs", include_bytes!("../replay.rs")),
-        ("src/report.rs", include_bytes!("../report.rs")),
-        ("src/source.rs", include_bytes!("../source.rs")),
-        ("src/sqlite.rs", include_bytes!("../sqlite.rs")),
-        ("src/zip.rs", include_bytes!("../zip.rs")),
-    ];
+    env!("C600_PRODUCER_SHA256").to_owned()
+}
+
+/// The identity rule `build.rs` applies to `(name, bytes)` in name order.
+#[cfg(test)]
+fn source_identity(sources: &[(&str, &[u8])]) -> String {
     let mut hash = Sha256::new();
-    for &(name, bytes) in SOURCES {
+    for &(name, bytes) in sources {
         hash.update(&(name.len() as u64).to_be_bytes());
         hash.update(name.as_bytes());
         hash.update(&(bytes.len() as u64).to_be_bytes());
@@ -425,6 +421,56 @@ mod tests {
     use c600_session::persist::codec::{read_canonical, Json};
 
     const OPTIONS: Options = Options { raw_copy: true, include_logs: false };
+
+    /// LP6-13: the converter pin covers every module of the converter, the conversion tables they embed and the
+    /// dependency sources, and a change to any one of them changes the producer identity.
+    #[test]
+    fn the_converter_pin_covers_every_converter_module_and_conversion_input() {
+        let names: Vec<_> = env!("C600_PRODUCER_SOURCES").split(';').collect();
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut pending = vec![src.clone()];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|extension| extension != "rs") {
+                    continue;
+                }
+                let relative = path.strip_prefix(&src).unwrap().to_str().unwrap().replace('\\', "/");
+                let name = format!("rust/c600-migrate/src/{relative}");
+                assert!(names.contains(&name.as_str()), "{name} is outside the converter pin");
+            }
+        }
+        for name in [
+            "rust/c600-migrate/src/convert/workspace.rs",
+            "rust/c600-migrate/build.rs",
+            "rust/c600-migrate/Cargo.toml",
+            "docs/progress/1.0/command-aliases.json",
+            "docs/progress/1.0/command-table.json",
+            "core.py",
+            "session.py",
+            "docs/architecture/1.0/language/format-packet/README.md",
+            "rust/c600-kernel/src/engine.rs",
+            "rust/c600-session/src/persist/codec.rs",
+        ] {
+            assert!(names.contains(&name), "{name} is outside the converter pin");
+        }
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let sources: Vec<(&str, Vec<u8>)> =
+            names.iter().map(|name| (*name, fs::read(repository.join(name)).unwrap())).collect();
+        let borrowed: Vec<(&str, &[u8])> = sources.iter().map(|(name, bytes)| (*name, bytes.as_slice())).collect();
+        let identity = source_identity(&borrowed);
+        assert_eq!(producer_sha256(), identity, "the recorded identity is the identity of exactly these files");
+        for index in 0..borrowed.len() {
+            let mut changed = sources.clone();
+            changed[index].1.push(b'\n');
+            let changed: Vec<(&str, &[u8])> = changed.iter().map(|(name, bytes)| (*name, bytes.as_slice())).collect();
+            assert_ne!(source_identity(&changed), identity, "{}", names[index]);
+        }
+    }
 
     struct Scratch(PathBuf);
 

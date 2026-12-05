@@ -155,6 +155,52 @@ class Archive:
         return self.records[ref["content"]["sha256"]]
 
 
+class HeadlessReaderTests(unittest.TestCase):
+    """LP6-16: the frozen reference reader reads the exact package bytes the converter emits for every successful
+    synthetic case, on every platform. The real lock, watch and publication stay in PathBImportTests (Windows)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cargo = shutil.which("cargo")
+        if cargo is None:
+            raise RuntimeError("cargo is not on PATH")
+        temp = Path(tempfile.gettempdir()).resolve()
+        cls.folder = temp / f"c600-path-b-packages-{uuid4().hex}"
+        cls.folder.mkdir()
+        cls.addClassCleanup(cleanup, cls.folder, temp)
+        done = subprocess.run(
+            [cargo, "test", "--locked", "--offline", "-q", "-p", "c600-migrate", "--test", "convert",
+             "legacy_fixtures_match_their_expected_outcomes"],
+            cwd=RUST, env=dict(os.environ, C600_PATH_B_PACKAGES=str(cls.folder)),
+            capture_output=True, encoding="utf-8", errors="replace", timeout=1200,
+        )
+        if done.returncode:
+            raise RuntimeError(f"cargo test exited with {done.returncode}\n{done.stdout[-4000:]}{done.stderr[-4000:]}")
+        cls.reader = load_reader()
+        cls.reference = cls.reader.RetainedReference()
+        cls.expected = json.loads((RUST / "c600-migrate/fixtures/legacy/expected.json").read_bytes())
+
+    def test_frozen_reader_reads_every_emitted_package(self):
+        cases = [(case, raw) for case, runs in sorted(self.expected.items())
+                 for raw, expected in sorted(runs.items()) if "refusal" not in expected]
+        self.assertEqual(sorted(path.name for path in self.folder.iterdir()),
+                         sorted(f"{case}.raw-{raw}.zip" for case, raw in cases))
+        for case, raw in cases:
+            with self.subTest(case=case, raw_copy=raw):
+                expected = self.expected[case][raw]
+                data = (self.folder / f"{case}.raw-{raw}.zip").read_bytes()
+                archive = Archive(self.reader, self.reference, data)
+                self.assertEqual((archive.view["head_event_id"], archive.view["head_state_sha256"]),
+                                 (expected["head"], expected["head_hash"]))
+                self.assertEqual(
+                    {name: (point["head"], point["state_sha256"]) for name, point in archive.checkpoints.items()},
+                    {point["name"]: (point["head"], point["hash"]) for point in expected["checkpoints"]},
+                )
+                outcomes = archive.record(archive.manifest["conversion"])["payload"]["outcomes"]
+                self.assertEqual(outcomes, expected["outcomes"])
+                self.assertEqual("raw/session.sqlite3" in archive.members, raw == "true")
+
+
 class PathBImportTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -572,10 +618,12 @@ def main():
             return 1
     start = perf_counter()
     stream = io.StringIO()
-    suite = unittest.defaultTestLoader.loadTestsFromTestCase(PathBImportTests)
+    loader = unittest.defaultTestLoader
+    suite = unittest.TestSuite(loader.loadTestsFromTestCase(case) for case in (HeadlessReaderTests, PathBImportTests))
     result = unittest.TextTestRunner(stream=stream, verbosity=2, buffer=True).run(suite)
     if os.name != "nt" and result.wasSuccessful():
-        print("The path B fixture matrix runs only on Windows.")
+        print("The frozen reader read every emitted fixture package; "
+              "the path B lock, watch and publication matrix runs only on Windows.")
     else:
         print(relative_diagnostics(stream.getvalue()), end="")
         print(f"Path B driver including build: {perf_counter() - start:.2f} seconds")

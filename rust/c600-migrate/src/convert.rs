@@ -191,7 +191,7 @@ fn convert_staged<'a>(
     report.target("preferences", "The current preferences could not be stored.");
     let preferences = preferences.store(&mut records, &prefs_contract)?;
     let source_digest = digest_ref("bytes", source);
-    let assistance = imported_assistance(&source_digest);
+    let assistance = imported_assistance("imported", &source_digest);
     let recipe_contract = pin("retained-0.4", digest_ref("source", LEGACY_CORE));
     let macro_set = workspace::convert(
         &sections,
@@ -199,7 +199,6 @@ fn convert_staged<'a>(
             report: &mut *report,
             records: &mut records,
             replay,
-            provenance: &assistance,
             recipe_contract: &recipe_contract,
         },
     )?;
@@ -260,6 +259,10 @@ fn convert_staged<'a>(
                 report.add("checkpoints", "recorded", "Unverified checkpoints are retained in the raw database.");
             }
         }
+    }
+    if report.unmapped.contains_key("preferences:camera") {
+        report.target("preferences:camera", "The legacy display camera requires the raw database.");
+        require(options.raw_copy, FORMAT)?;
     }
     report.complete_targets();
     if covered.len() + 1 < history.rows.len() {
@@ -756,8 +759,11 @@ impl Preferences {
         let mut sections = LegacyPrefs::new();
         for (name, value) in prefs {
             if name == "camera" {
+                // Recorded data is retained only in the raw copy (PS3.6); `convert_staged` stops without it once every
+                // protection set has been checked.
                 report.unmapped.insert("preferences:camera".to_owned(), CAMERA_REASON);
                 report.add("preferences:camera", "recorded", CAMERA_REASON);
+                report.add("preferences", "recorded", "Unsupported preferences are retained in the raw database.");
                 continue;
             }
             if name == "rules" && &value == default_rules {
@@ -1086,8 +1092,15 @@ fn store_checkpoint(
     )
 }
 
-fn imported_assistance(source: &Json) -> Json {
-    // FP.17's imported capability form, with unavailable legacy dependency history explicitly recorded.
+/// A saved 0.4 macro's block (BND.23, FP.18): `own`, imported from the exact retained recipe source bytes, whose digest
+/// is both `producer.origin` and `legacy.source`, so two recipes from one database have different origins.
+fn macro_assistance(recipe_source: &[u8]) -> Json {
+    imported_assistance("own", &digest_ref("bytes", recipe_source))
+}
+
+/// FP.17's imported capability form, with unavailable legacy dependency history explicitly recorded. A checkpoint cites
+/// the whole database image as `imported`; a saved macro uses [`macro_assistance`].
+fn imported_assistance(author: &str, source: &Json) -> Json {
     Json::object([
         (
             "block",
@@ -1098,7 +1111,7 @@ fn imported_assistance(source: &Json) -> Json {
                 ("checker", Json::Null),
             ]),
         ),
-        ("author", Json::text("imported")),
+        ("author", Json::text(author)),
         ("producer", Json::object([("kind", Json::text("import")), ("origin", source.clone())])),
         ("profile", Json::text("none")),
         ("depends", Json::object([("kind", Json::text("not_recorded"))])),
@@ -1144,6 +1157,10 @@ mod tests {
         fn replay(&self, events: &[&[i32]]) -> Result<ReplayedPath, Refusal> {
             self.calls.set(self.calls.get() + 1);
             self.kernel.replay(events)
+        }
+
+        fn collateral(&self, steps: &Json) -> Result<Option<crate::package::Collateral>, Refusal> {
+            self.kernel.collateral(steps)
         }
     }
 
