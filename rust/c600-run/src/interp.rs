@@ -2007,7 +2007,10 @@ impl<'a> Machine<'a> {
                 // among them, stops the run before the host is asked (PHS.52, owner decision of 16 November 2026).
                 let (bytes, buffer) = self.encode(Some(n), &held.value)?;
                 self.charge(Some(n), "use_exact", 0, 0, 0)?;
-                if let Err(c) = self.host.sink(&Sink::Exact { role: *role }, &held.value, &bytes) {
+                let sink = Sink::Exact { role: *role };
+                // A call that has no transfer form or does not fit a frame stops here, as in the runtime's process.
+                let sent = crate::transfer::check_sink(&sink, &held.value, &bytes);
+                if let Err(c) = sent.and_then(|_| self.host.sink(&sink, &held.value, &bytes)) {
                     return Err(self.fail(Some(n), "use_exact", c));
                 }
                 self.meter.drop_owner(buffer, true);
@@ -3194,7 +3197,9 @@ impl<'a> Machine<'a> {
         sent: u128,
         expect: Option<&Ty>,
     ) -> Result<(), Stop> {
-        let tariff = match self.host.tariff(&request) {
+        // A call that has no transfer form or does not fit a frame stops here, as the runtime's process stops it
+        // (critical-path read of the IR line, shard 3).
+        let tariff = match crate::transfer::check_request(&request).and_then(|_| self.host.tariff(&request)) {
             Ok(t) => t,
             Err(c) => {
                 self.charge(Some(n), op, 0, 0, 0)?;
@@ -3276,7 +3281,9 @@ impl<'a> Machine<'a> {
     fn output(&mut self, n: NodeId, sink: Sink, held: Held) -> Result<(), Stop> {
         let op = if matches!(sink, Sink::View) { "publish_view" } else { "emit" };
         let (bytes, buffer) = self.unit(Some(n), op, &held.value)?;
-        if let Err(c) = self.host.sink(&sink, &held.value, &bytes) {
+        // A call that has no transfer form or does not fit a frame stops here, as in the runtime's process.
+        let sent = crate::transfer::check_sink(&sink, &held.value, &bytes);
+        if let Err(c) = sent.and_then(|_| self.host.sink(&sink, &held.value, &bytes)) {
             return Err(self.fail(Some(n), op, c));
         }
         self.meter.drop_owner(buffer, true);
@@ -3300,7 +3307,8 @@ impl<'a> Machine<'a> {
             Value::Word(letters) => Request::Propose { word: letters, target: t.as_str(), request: &bytes },
             _ => return Err(self.fail(Some(n), "invoke", code::IR_REJECTED)),
         };
-        let tariff = match self.host.tariff(&request) {
+        // A call that has no transfer form or does not fit a frame stops here, as in the runtime's process.
+        let tariff = match crate::transfer::check_request(&request).and_then(|_| self.host.tariff(&request)) {
             Ok(t) => t,
             Err(c) => {
                 self.charge(Some(n), "invoke", 0, 0, 0)?;
@@ -3545,7 +3553,10 @@ impl Loaded {
         let mut input = Vec::new();
         for (index, (value, ty)) in args.into_iter().zip(params).enumerate() {
             let mut bytes = Vec::new();
-            if encode::encode(&value, &mut bytes).is_err() {
+            // The runtime's parent refuses at the start a job whose argument its codec cannot write; so does this
+            // run, with the same predicates (critical-path read of the IR line, shard 3).
+            let unwritten = matches!(crate::transfer::check_answer(&value), Err(c) if c == code::NONCANONICAL_VALUE);
+            if unwritten || encode::encode(&value, &mut bytes).is_err() {
                 return Err(refuse(code::NONCANONICAL_VALUE, "an argument has no canonical form"));
             }
             if !tower::fits(&value, ty) {

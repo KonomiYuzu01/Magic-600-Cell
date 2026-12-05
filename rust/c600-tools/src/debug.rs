@@ -157,7 +157,8 @@ pub fn launch(
             inputs: run.inputs.clone(),
             pins: binding.pins(),
         };
-        let options = Options { sources: Some(binding.ranges()), ..Options::new(run.limits) };
+        // One alphabet for the approval check and for the run (IR-12), as `modules::run_bound_in_process` has.
+        let options = Options { sources: Some(binding.ranges()), ..run.options() };
         let (module, function, args) = (binding.module(), binding.function(), run.args.clone());
         let execute = |host: &mut dyn Host| {
             let mut read_only = ReadOnly::new(host);

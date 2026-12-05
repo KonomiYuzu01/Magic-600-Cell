@@ -367,19 +367,22 @@ fn a_host_answer_holds_menu_word_keys_only_under_the_pinned_menu() {
     let mut other_model = alpha.identity().clone();
     other_model.model_id = "model-2".into();
     let other_items = vec![identity_matrix()];
-    for (answer, field) in [
-        (parts(block(&other_items), 600, 7, vec![token(4, a())]), "menu_id"),
-        (parts(other_model, 600, 7, vec![token(4, a())]), "model_id"),
-        (parts(alpha.identity().clone(), 599, 7, vec![token(4, a())]), "grips"),
-        (parts(alpha.identity().clone(), 600, 8, vec![token(4, a())]), "items"),
-        (parts(alpha.identity().clone(), 600, 7, vec![token(4, a()), token(4, b())]), "canonical"),
-        (parts(alpha.identity().clone(), 600, 7, vec![token(600, a())]), "canonical"),
-        (Value::WordEqualityKey(vec![1, 2].into()), "Full"),
+    // Tokens out of form have no transfer form, so the run stops as the runtime's parent stops the child's, with
+    // `PS1:input.noncanonical_value` (critical-path read G-2).
+    let (contract, form) = (KEY_CONTRACT_MISMATCH, NONCANONICAL_VALUE);
+    for (answer, field, code) in [
+        (parts(block(&other_items), 600, 7, vec![token(4, a())]), "menu_id", contract),
+        (parts(other_model, 600, 7, vec![token(4, a())]), "model_id", contract),
+        (parts(alpha.identity().clone(), 599, 7, vec![token(4, a())]), "grips", contract),
+        (parts(alpha.identity().clone(), 600, 8, vec![token(4, a())]), "items", contract),
+        (parts(alpha.identity().clone(), 600, 7, vec![token(4, a()), token(4, b())]), "canonical", form),
+        (parts(alpha.identity().clone(), 600, 7, vec![token(600, a())]), "canonical", form),
+        (Value::WordEqualityKey(vec![1, 2].into()), "Full", contract),
     ] {
         let why = check_keys(&answer, Some(&alpha)).unwrap_err();
         assert!(why.contains(field), "{field}: {why}");
         let stop = run(answer);
-        stopped(&stop, KEY_CONTRACT_MISMATCH);
+        stopped(&stop, code);
         assert!(stop.summary.rows.iter().any(|row| row.at.ends_with("#kernel")), "{:?}", stop.summary.rows);
     }
     // An entry out of lowest terms, deep in a list.

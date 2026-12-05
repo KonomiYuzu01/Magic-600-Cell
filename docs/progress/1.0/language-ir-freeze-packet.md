@@ -54,9 +54,18 @@ As built in `c600-ir`, checked by `c600-check` and run by `c600-run` (the plan's
   sticker test ⇒ label checkpoint goes through `check<label_checkpoint>`, which reads the state's own claim. A
   goal-indexed type is checked wherever it is written: `Verdict<P,L,G>` needs `L` to be `G`'s level and `G` defined
   on `P` (IR-08). A callable keeps its effects through `Partial` and sum payloads and through generic substitution
-  (IR-02). A literal `match` on a verdict that lets `unknown` read as `no` is `LG2:type.verdict_required`, statically
+  (IR-02). A generic call binds each type variable once and consistently, through parameters, record fields,
+  payloads and a callable's parameters and result: a callable's parameter takes what the variable is bound to
+  elsewhere only if it accepts it exactly, with no approximate-to-exact or qualifier widening, and a returned
+  callable's signature takes the call's bindings, so no generic route hands an approximate number to `Holds`, a Full
+  state to a jumbling one or a partial value to its payload (`LG2:type.mismatch`; critical-path read G-1). Inside a
+  generic body its signature's type variables are fixed: the body supplies a `T` only from a value of type `T`, so
+  `fn launder<T>(x: T) -> T { true }` is `LG2:type.mismatch` (critical-path read, shard 1). A literal
+  `match` on a verdict that lets `unknown` read as `no` is `LG2:type.verdict_required`, statically
   and, for a generic scrutinee, at run time (IR-09). A built-in tool derives only a word the solver named, passed
-  through direct helper calls; a computed word is `LG3:capability.not_granted` (IR-03, BND.57).
+  through direct helper calls; a computed word is `LG3:capability.not_granted` (IR-03, BND.57). The check follows
+  each helper once per parameter it learns is not named, so its time is linear in the calls (critical-path read,
+  shard 1).
 - **Values** (T1c, `c600-run/src/tower.rs`): canonical IDs (4 bytes), digests (hex length / 2), costs (the count's
   integer size), sum values (a 4-byte tag, 8 per variable payload, the payloads), certificates, and host handles whose
   logical size the host declares. Canonical forms exist for IDs, digests, costs and `Partial`; none for a pose-table
@@ -75,18 +84,23 @@ As built in `c600-ir`, checked by `c600-check` and run by `c600-run` (the plan's
   a stop may carry ERR.8's typed fact (IR-15).
 - **Start and answers, the same in both executors.** Each start argument is checked against its entry's declared
   type, indices included, and against the value domain (a cost's count is never negative, a word's letters are 1
-  to 1,200), before the first step, with `PS1:input.noncanonical_value` (IR-10, IR-17). A host answer whose encoded
-  size, header included, exceeds the 16 MiB frame stops the run at its row with
-  `KN7:resource_limit.host_exhausted` (IR-16). A refused derivation carries the kernel's certificates as
+  to 1,200) and against the codec's canonical forms (G-2's predicates below), before the first step, with
+  `PS1:input.noncanonical_value` (IR-10, IR-17; critical-path read, shard 3). A host answer, and a kernel request, a
+  sink or an output a run sends, whose encoded size, header included, exceeds the 16 MiB frame stops the run at its
+  row with `KN7:resource_limit.host_exhausted`, and one the codec cannot write with
+  `PS1:input.noncanonical_value`, as the child's call frame does (IR-16; critical-path read, shard 3). A refused derivation carries the kernel's certificates as
   `Evidence` bound to the base, the word and the refused prefix (IR-14, KN2.11, ONE.20). A bound module's run uses
-  one `MenuAlphabet` for its approval check and for its rotation literals (IR-12).
+  one `MenuAlphabet` for its approval check and for its rotation literals (IR-12), in the debugger's stepped run as in
+  the other bound runs (critical-path read, shards 2 and 5).
 - **Hosts** (T2): every kernel row is served by `c600-jumble-tool`'s rows (jumbling) and `c600-tools`' bridge
   (600-cell-Full), each with a declared tariff (section 1.6). Derived and imported states live in
   `c600_command::values::ValueStore`, one per engine epoch, keyed by their derivation (the base by its own store key: a
   root by `RevisionRef` or digest with its claim, a derived or imported base by its key, never by handle; the literal
   word's digest; the protection policy and the digest of the protected set) or, for an import, by the digests of the
   table and the claim with the model and menu identity. A value may be evicted and recomputed with the same result
-  and charge (KN2.15, DET.16); a handle of an ended epoch is `KN2:stale.epoch_changed`. A root already in the store serves its derivations for the
+  and charge (KN2.15, DET.16): the store holds at most 64 values and evicts the least recently used one past that,
+  keeping its recipe and digest (critical-path read, shard 5); a handle of an ended epoch is
+  `KN2:stale.epoch_changed`. A root already in the store serves its derivations for the
   rest of its epoch, until it is evicted; a revision base absent from the store is recovered only while it is the
   layer's head, otherwise `KN2:stale.value_unavailable`.
 - **Records and refusals.** A run record's `Ending::Fault` and `run::Fault` for a runtime fault with no summary; an
@@ -119,7 +133,13 @@ As built in `c600-ir`, checked by `c600-check` and run by `c600-run` (the plan's
 - **One set of transfer limits for both executors** (external review P2-10 (a); `c600-run/src/transfer.rs`, which
   the codec uses): `load` refuses a host-row type nested deeper than 64 with `LG4:input.ir_rejected`; a host answer
   that holds a letter outside 1 to 1,200 or whose compressed words exceed the frame's length bits stops the run at
-  that row with `PS1:input.noncanonical_value`, as the runtime's own process does. The compressed bound counts per
+  that row with `PS1:input.noncanonical_value`, as the runtime's own process does. The same holds for every other
+  form the codec cannot write: the in-process check and the codec share one set of canonical-form predicates
+  (rationals, Q(√5) and approximations in lowest form, freely reduced word keys, field residues inside their field, no
+  negative cost, no repeated record field, sets and maps in key order, a sum's constructor from its type, a menu word
+  whose identity names an alphabet, menu indices below 600, trace-key headers with no empty field and of the kind the
+  key's letters need), and the check counts exactly the bytes the codec writes (critical-path read G-2). The
+  compressed bound counts per
   answer; words a run builds never cross and are not bounded. Tests: `c600-runtime/tests/transfer_bounds.rs` runs
   each limit in process and in the child. The jumbling checker's entries take pinned `MenuWord` arguments, so no
   entry needs a letter 0 (P2-10 (a), Option A).
@@ -156,6 +176,7 @@ Each item freezes at its draft value as built unless the owner picks otherwise:
 | `DraftTariffs` | Test-only tariffs for the rows the frozen vectors do not price, `text_per_scalar` among them | `c600-run` `meter` |
 | The LEB128 stand-in | The display path's byte form in place of H8's canonical output bytes | `rust/README.md`, C2 |
 | The draft codes | Every chapter 13 code marked draft that the candidate emits | `tests/test_error_registry.py` |
+| The value store's cap | 64 held values, least recently used evicted first; roots are not counted | `c600-command` `values::HELD_VALUES` |
 | DET.65's amendment candidates | `generator-nested-same-name`; `text-comparison` (its rows charge memory 0, while an `exact_less` row reserves its `Bool`'s byte); `abstract-trace-charges` | `c600-run/tests/det65_programs.rs` |
 
 ### 1.6 H-08's amendment: the kernel rows (beside CM.18's `reads`)
@@ -308,6 +329,7 @@ the store work, the post-freeze on-screen line, LP6) and are not this freeze's.
 - The post-freeze on-screen line's owner-machine halves (the exit sign-off's reading (a)).
 - RT2 and RT3: not applicable while RT1 is the only admitted route (reading 1).
 - LG2.18's word-key contract (PHS.55).
+- The critical-path read's minors (section 6), deferred with the reasons there.
 
 ## 6. The review round
 
@@ -319,6 +341,38 @@ reported 20 findings, five of them blockers. Every one is fixed on the candidate
 | IR-01, IR-04, IR-05, IR-06, IR-11, IR-13 (hosts, value store, claims) | Fixed, each with a regression test (implement run `20261201T015806Z-5210780a`, gpt-6.2-sol, reviewed and applied by the integrator) |
 | IR-02, IR-03, IR-07 to IR-10, IR-12, IR-14 to IR-17 (checker, interpreter, executors, modules) | Fixed, each with a regression test (implement run `20261201T015803Z-61b9afe8`, gpt-6.2-sol, reviewed and applied by the integrator) |
 | IR-18, IR-19, IR-20 (the card's text) | Fixed in this packet: section 1.6's row form and appendix A, section 1.2's revision-base lifetime and seed checks |
+
+The critical-path read of the fixed candidate (sprint rules) ran as five fresh Claude Sonnet subagents, one per
+crate group of the non-test diff (checker and IR; syntax, modules and tools; the interpreter; the runtime's codec;
+the command layer and the hosts), each given its shard and the acceptance check only. With the two findings of the
+earlier, cut-off Gemini read (G-1, G-2) it found no further blocker. Every blocker and major is fixed by the
+integrator with a regression test that fails without the fix:
+
+| Finding | Disposition |
+| --- | --- |
+| G-1 (blocker): a generic higher-order call bound a type variable from a callable's result only, so a callable's parameter could take a value of another type (an approximate number as `Holds`, defeating IR-07). It predates the line | Fixed in `c600-check` (section 1.2's checker codes); tests `c600-check/tests/generics.rs` |
+| G-2 (major): the in-process answer check accepted forms the runtime's codec refuses, so the two executors differed | Fixed: one set of canonical-form predicates in `c600-run/src/transfer.rs`, which the codec uses (section 1.2); test `check_answer_refuses_what_the_codec_refuses` in `c600-runtime/tests/transfer_bounds.rs` |
+| Shard 1 (major): a generic body could return any value as its `T` (`fn launder<T>(x: T) -> T { true }` typed a `Bool` as `Holds` at the call) | Fixed: a signature's type variables are fixed in its body and a callee's are renamed apart at the call; test `a_generic_body_never_supplies_a_concrete_value_as_its_type_variable` in `c600-check/tests/generics.rs` |
+| Shard 1 (major): the built-in named-word check walked a helper once per set of named parameters, exponential in a program's parameters | Fixed: one named set per helper, narrowed to a fixed point; test `the_named_word_check_stays_linear_across_many_subsets` in `c600-check/tests/tower.rs` (the old check does not finish in 300 s) |
+| Shards 2 and 5 (major): the debugger admitted a bound run under its pinned menu but stepped it with none (IR-12) | Fixed: `ModuleRun::options` builds every bound run's options, the debugger's included; the IR-12 test in `c600-tools/tests/ev1_host.rs` gains the debugger's leg |
+| Shard 3 (major): a start argument was not checked for the codec's canonical forms (`Rat{2,4}` ran in process and was refused by the child) | Fixed: the start check uses G-2's predicates; `both_executors_refuse_noncanonical_arguments_at_start` in `c600-runtime/tests/transfer_bounds.rs` |
+| Shard 3 (major): a kernel request, sink or output over the 16 MiB frame ran in process and stopped in the child | Fixed: `transfer::check_request` and `check_sink` count the call's bytes as the codec writes them; `check_request_counts_the_call_as_the_codec_writes_it` in the same file |
+| Shard 5 (major): the value store never evicted, so repeated runs could grow host memory without bound within an epoch | Fixed: the store holds at most 64 values and evicts the least recently used (KN2.15; section 1.5); `the_store_evicts_the_least_recently_used_value_past_its_cap` in `c600-command/src/values.rs` |
+
+The minors are deferred, each for the reason given; none changes a frozen clause:
+
+| Minor | Reason it waits |
+| --- | --- |
+| Shard 1: `by_theorem`, `promised`, `refuted` and `open` are constructible from any `Evidence` (also shard 3) | Which reachability constructors a program may build is chapter 06's reading, not settled by the line; it goes on the owner's card with the readings |
+| Shard 1: a refused `derive` state argument still types the row; a duplicate `match` arm is not refused; `exact_mul` on a cost reports `LG2:type.mismatch`; `tower_misfit` keys on a type text's first letter | Diagnostics only, in programs already refused or with correct codes today; LP6's checker pass |
+| Shard 2: the six new row names (`digest`, `derive`, `import`, `reachability`, `cost_value`, `resolve`) are reserved words | Listed on the freeze card with the renames: the owner picks reserved or not |
+| Shard 2: `run_with` does not tie the admitted alphabet to the executor's by type | Every caller now builds both from `ModuleRun::options`; a typed tie is a refactor for LP6 |
+| Shard 2: the editor's rename skips a constructor's `match` patterns; a run record's `Fault` is not checked as a shape | Editor and persistence polish outside the IR; the re-check catches the rename |
+| Shard 3: `exact_eq` on costs of two puzzles or units answers `false` where `exact_add` and `exact_less` stop | The checker refuses the program first (`LG2:type.cost_unit_mix`); interpreter parity for LP6 |
+| Shard 3: a jumbling `Word` with letter 0 has no form | Letter 0 is refused at the start in both executors (IR-17), and the jumbling checker's entries take `MenuWord` (section 1.2) |
+| Shard 4: a child's `failed_fact` is not matched to the parent's answer; an `Id` index and a decoded type's or digest's well-formedness are not bounded at decode | The child is this build's own runtime on a private pipe, so these are defence in depth; bounding them at decode goes to K2's hardening |
+| Shard 5: a recomputation after eviction is uncharged chain work | KN7.8 charges nothing for a recomputation; the run's limits and the wall-clock safety stop bound it. A tariff by chain depth goes to the card |
+| Shard 5: the Full `yes` certificate's subject is the label digest; `KN5:consistency.state_hash_mismatch` reports host-internal faults; Full `project` leaves the level check to the interpreter; `of_job` takes the session identity from its caller; `check<label_checkpoint>`'s cost is unmeasured | Not unsound for the current goals and callers; host hardening for K2 |
 
 ## Appendix A. The kernel rows in the amendment's form
 

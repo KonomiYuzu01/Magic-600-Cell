@@ -29,7 +29,9 @@
 use std::sync::Arc;
 
 use c600_command::{Error as LayerError, ModuleVersions, Overlay, ProgramJob, ViewSourceRef};
-use c600_module::{Binding, BoundRun, Halt, Identity, Modules, Refusal, RunContext, RunRequest};
+/// The identity a run's session and approval name, re-exported for callers that build a [`ModuleRun`].
+pub use c600_module::Identity;
+use c600_module::{Binding, BoundRun, Halt, Modules, Refusal, RunContext, RunRequest};
 use c600_run::boundary::Store;
 use c600_run::interp::{code, Host, Options};
 use c600_run::menu::MenuAlphabet;
@@ -70,6 +72,13 @@ impl ModuleRun {
             inputs: job.inputs.clone(),
             limits: limits(job.budget),
         }
+    }
+
+    /// The executor's options for this run: its limits and the alphabet its approval check reads, so that every
+    /// in-process route, the debugger's included, admits and runs under one menu (IR-12; critical-path read of the IR
+    /// line, shards 2 and 5; LP2 draft).
+    pub fn options(&self) -> Options<'_> {
+        Options { menu: self.menu.as_ref(), ..Options::new(self.limits) }
     }
 }
 
@@ -161,7 +170,7 @@ pub fn run_bound_in_process(
         args: run.args.clone(),
         inputs: run.inputs.clone(),
         pins: binding.pins(),
-        options: Options { record: false, menu: run.menu.as_ref(), ..Options::new(run.limits) },
+        options: Options { record: false, ..run.options() },
     };
     binding.run(request, engine, store).map_err(|refusal| start_refused(refusal.code, refusal.detail))
 }

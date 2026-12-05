@@ -105,7 +105,7 @@ pub mod turns;
 pub mod view;
 use c600_run::meter::Amounts;
 use c600_runtime::parent::{Config as RuntimeConfig, Runtime};
-use c600_tools::modules::ModuleRun;
+use c600_tools::modules::{Identity, ModuleRun};
 use preload::{ExactLoad, Preload};
 use turns::{Head, Pending, Press, Puzzle, Turns};
 
@@ -713,7 +713,8 @@ fn hex_bytes(bytes: &[u8]) -> String {
 /// the run of `c600_tools::modules::ModuleRun::of_job` (its name `job-<id>`, the revision it reads, its argument
 /// blocks in hex and its limits, the job's budget, as decimal text).
 fn job_json(job: &c600_command::ProgramJob) -> Value {
-    let run = ModuleRun::of_job(job, Vec::new());
+    // Only the run's name, base and limits are shown; the editor runs it for the Full session (LG5.5).
+    let run = ModuleRun::of_job(job, Vec::new(), Identity::full());
     let amount = |n: u128| Value::String(n.to_string());
     let limits = json::object([
         ("steps", amount(run.limits.steps)),

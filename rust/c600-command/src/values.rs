@@ -16,6 +16,9 @@
 //!   bits are the handle's index. Tags are unique within the engine's session history. An ended epoch's handle is
 //!   refused with `KN2:stale.epoch_changed` ([`ValueStore::named`]); the stored derivation it named still recomputes
 //!   the same value in the new epoch's store. An unissued index in the current epoch is `KN5:input.argument_form`.
+//! - The store holds at most [`HELD_VALUES`] values (KN2.15): keeping one more evicts the least recently used held
+//!   value, as [`ValueStore::evict`] does, so its entry, recipe and digest stay and a host recomputes it. Roots are not
+//!   counted and never evicted (critical-path read of PR 465, shard 5).
 //! - The store is not durable (ONE.30, ONE.70): an engine restart replaces it, and every value and handle ends with it.
 //!
 //! The store computes nothing. A host computes a value and puts it in ([`ValueStore::insert`]); on a later lookup it
@@ -25,7 +28,7 @@
 //!
 //! Every name here is a draft until the IR freeze.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::sync::Arc;
 
 use c600_jumble::levels::{self, Base};
@@ -247,7 +250,12 @@ struct Entry {
     recipe: Recipe,
     value: Option<Arc<Stored>>,
     digest: String,
+    /// When the value was last kept or found: the stamp of its newest place in the store's use queue.
+    used: u64,
 }
+
+/// The most values one store holds at once (draft): one more evicts the least recently used (KN2.15).
+pub const HELD_VALUES: usize = 64;
 
 /// The value store of one engine epoch (draft; see the module).
 #[derive(Debug)]
@@ -257,6 +265,11 @@ pub struct ValueStore {
     entries: BTreeMap<ValueKey, Entry>,
     handles: Vec<Named>,
     counts: Counts,
+    /// The held values in order of use, oldest first, as (stamp, key); a pair whose stamp is no longer its entry's is
+    /// stale and skipped.
+    uses: VecDeque<(u64, ValueKey)>,
+    stamp: u64,
+    held: usize,
 }
 
 /// The engine epoch's tag in a 64-bit handle ID (draft, Astra IR-11). The layer never reuses a tag in a session.
@@ -279,6 +292,9 @@ impl ValueStore {
             entries: BTreeMap::new(),
             handles: Vec::new(),
             counts: Counts::default(),
+            uses: VecDeque::new(),
+            stamp: 0,
+            held: 0,
         }
     }
 
@@ -316,10 +332,15 @@ impl ValueStore {
 
     /// The value of `key`: a hit, the recipe of an evicted value, or a miss.
     pub fn lookup(&mut self, key: &ValueKey) -> Lookup {
-        match self.entries.get(key) {
-            Some(Entry { value: Some(value), .. }) => {
+        self.stamp += 1;
+        match self.entries.get_mut(key) {
+            Some(Entry { value: Some(value), used, .. }) => {
                 self.counts.hits += 1;
-                Lookup::Hit(value.clone())
+                *used = self.stamp;
+                let value = value.clone();
+                self.uses.push_back((self.stamp, key.clone()));
+                self.trim();
+                Lookup::Hit(value)
             }
             Some(entry) => Lookup::Evicted(entry.recipe.clone()),
             None => Lookup::Miss,
@@ -346,21 +367,50 @@ impl ValueStore {
         value: Arc<Stored>,
         digest: String,
     ) -> Result<Arc<Stored>, &'static str> {
-        match self.entries.get_mut(&key) {
-            Some(entry) if entry.value.is_some() => Ok(entry.value.clone().expect("a held value")),
+        self.stamp += 1;
+        let used = self.stamp;
+        let kept = match self.entries.get_mut(&key) {
+            Some(entry) if entry.value.is_some() => {
+                entry.used = used;
+                entry.value.clone().expect("a held value")
+            }
             Some(entry) => {
                 if entry.digest != digest || entry.recipe != recipe {
                     return Err(code::STATE_HASH_MISMATCH);
                 }
                 self.counts.recomputed += 1;
+                self.held += 1;
                 entry.value = Some(value.clone());
-                Ok(value)
+                entry.used = used;
+                value
             }
             None => {
                 self.counts.misses += 1;
-                self.entries.insert(key, Entry { recipe, value: Some(value.clone()), digest });
-                Ok(value)
+                self.held += 1;
+                self.entries.insert(key.clone(), Entry { recipe, value: Some(value.clone()), digest, used });
+                value
             }
+        };
+        self.uses.push_back((used, key));
+        self.trim();
+        Ok(kept)
+    }
+
+    /// Evicts the least recently used held values until at most [`HELD_VALUES`] are held, and drops stale places
+    /// from the use queue whenever it grows past twice that length.
+    fn trim(&mut self) {
+        while self.held > HELD_VALUES {
+            let Some((stamp, key)) = self.uses.pop_front() else { break };
+            if let Some(entry) = self.entries.get_mut(&key) {
+                if entry.used == stamp && entry.value.take().is_some() {
+                    self.held -= 1;
+                    self.counts.evicted += 1;
+                }
+            }
+        }
+        if self.uses.len() > 2 * HELD_VALUES {
+            let entries = &self.entries;
+            self.uses.retain(|(stamp, key)| entries.get(key).is_some_and(|e| e.used == *stamp && e.value.is_some()));
         }
     }
 
@@ -378,6 +428,7 @@ impl ValueStore {
             }
         }
         self.counts.evicted += evicted as u64;
+        self.held -= evicted;
         evicted
     }
 
@@ -389,6 +440,11 @@ impl ValueStore {
     /// Whether the store holds `key`'s value now.
     pub fn holds(&self, key: &ValueKey) -> bool {
         self.entries.get(key).is_some_and(|entry| entry.value.is_some())
+    }
+
+    /// The number of values the store holds now (at most [`HELD_VALUES`]).
+    pub fn held(&self) -> usize {
+        self.held
     }
 
     /// The number of entries, held or evicted.
@@ -464,5 +520,38 @@ mod tests {
         assert!(store.holds(&key("w")));
         assert_eq!(store.counts(), Counts { hits: 1, misses: 1, recomputed: 1, evicted: 1 });
         assert_eq!(store.evict(Some(&key("other"))), 0);
+    }
+
+    /// Critical-path read of PR 465, shard 5 (draft): the store holds at most `HELD_VALUES` values and evicts the least
+    /// recently used one, keeping its recipe and digest; a hit counts as a use.
+    #[test]
+    fn the_store_evicts_the_least_recently_used_value_past_its_cap() {
+        let mut store = ValueStore::new(1);
+        let shared = value();
+        let name = |i: usize| key(&format!("w{i}"));
+        for i in 0..HELD_VALUES {
+            store.insert(name(i), recipe(), shared.clone(), format!("d{i}")).unwrap();
+        }
+        assert_eq!(store.held(), HELD_VALUES);
+        assert!(matches!(store.lookup(&name(0)), Lookup::Hit(_)), "w0 is now the most recently used");
+        store.insert(name(HELD_VALUES), recipe(), shared.clone(), format!("d{HELD_VALUES}")).unwrap();
+        assert_eq!(store.held(), HELD_VALUES);
+        assert!(store.holds(&name(0)));
+        assert!(!store.holds(&name(1)), "w1 was the least recently used");
+        assert!(matches!(store.lookup(&name(1)), Lookup::Evicted(r) if r == recipe()));
+        assert_eq!(store.digest(&name(1)), Some("d1"));
+        store.insert(name(1), recipe(), shared.clone(), "d1".into()).unwrap();
+        assert_eq!(store.held(), HELD_VALUES);
+        assert!(!store.holds(&name(2)));
+        for round in 0..10 * HELD_VALUES {
+            let i = round % (2 * HELD_VALUES);
+            if !matches!(store.lookup(&name(i)), Lookup::Hit(_)) {
+                store.insert(name(i), recipe(), shared.clone(), format!("d{i}")).unwrap();
+            }
+            assert!(store.held() <= HELD_VALUES);
+            assert!(store.uses.len() <= 2 * HELD_VALUES + 1);
+        }
+        assert_eq!(store.evict(None), HELD_VALUES);
+        assert_eq!(store.held(), 0);
     }
 }

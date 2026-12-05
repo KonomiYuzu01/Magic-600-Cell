@@ -329,17 +329,28 @@ fn source_resolve_keeps_the_failed_fact_in_both_executors() {
     }
 }
 
-/// Astra IR-17: a zero or out-of-range word letter and a negative cost are refused at start by both executors.
+/// Astra IR-17: a zero or out-of-range word letter and a negative cost are refused at start by both executors. So is
+/// any other argument the runtime's codec cannot write, such as a rational outside its lowest terms (critical-path
+/// read of the IR line, shard 3): before, the run in process took it and the child's parent refused it.
 #[test]
 fn both_executors_refuse_noncanonical_arguments_at_start() {
+    use c600_run::value::Ratio;
     let mut rt = runtime();
     let source = format!(
         "{}export fn echo(w: Word) -> Word effects [] {{\n    return w;\n}}\n\n\
-         export fn count(c: Cost<Full, generator>) -> Nat effects [] {{\n    return cost_value(c);\n}}\n",
+         export fn count(c: Cost<Full, generator>) -> Nat effects [] {{\n    return cost_value(c);\n}}\n\n\
+         export fn half(r: Rat) -> Rat effects [] {{\n    return r;\n}}\n",
         header("")
     );
     let cost = Value::Cost(Puzzle::Full, CostUnit::Generator, Arc::new(BigInt::from(-1)));
-    for (entry, value) in [("echo", Value::word(&[0, 12])), ("echo", Value::word(&[1201])), ("count", cost)] {
+    let ratio = |num: i64, den: i64| Value::Rat(Arc::new(Ratio { num: BigInt::from(num), den: BigInt::from(den) }));
+    for (entry, value) in [
+        ("echo", Value::word(&[0, 12])),
+        ("echo", Value::word(&[1201])),
+        ("count", cost),
+        ("half", ratio(2, 4)),
+        ("half", ratio(1, -2)),
+    ] {
         let job = job(&source, entry, vec![value], JobOptions::new(WIDE));
         let mut here = Session::default();
         let mut there = Session::default();
@@ -352,4 +363,190 @@ fn both_executors_refuse_noncanonical_arguments_at_start() {
         }
         assert!(here.log.is_empty() && there.log.is_empty());
     }
+}
+
+/// Read G-2: the in-process check refuses with `PS1:input.noncanonical_value` exactly the host answers that the codec
+/// refuses to write, and counts the codec's bytes for the rest. Trace keys take their layout from their letters: a
+/// Full key under a menu header, a menu key under a Full header, a menu index of 600 and an empty header field are
+/// refused. So are a rational or an element of Q(√5) outside its lowest terms, an approximation that is not
+/// normalised, a word key that is not freely reduced, a field residue outside its field, a negative cost, a set and a
+/// map outside the key order, a sum constructor that its type does not have, and a menu word whose identity names no
+/// alphabet.
+#[test]
+fn check_answer_refuses_what_the_codec_refuses() {
+    use c600_ir::Field;
+    use c600_run::approx::Approx;
+    use c600_run::tower::SumTy;
+    use c600_run::trace::{MenuHeader, TraceHeader, TraceKey};
+    use c600_run::transfer::check_answer;
+    use c600_run::value::{MenuWord, Quad, Ratio};
+    use c600_runtime::{message, wire::Enc};
+
+    let encoded = |v: &Value| {
+        let mut e = Enc::new();
+        message::encode_answer(1, 1, &message::Answer::Value(v.clone()), &mut e).ok().map(|()| e.bytes.len())
+    };
+    let full = TraceHeader {
+        puzzle: "600-cell-Full".into(),
+        model_id: "model-1".into(),
+        menu: None,
+        generators: 1200,
+        key: "trace-key-1".into(),
+        contract: "full-disjoint-support".into(),
+        digest: [7; 32],
+    };
+    let menu = TraceHeader {
+        puzzle: "jumbling".into(),
+        model_id: "12".repeat(32),
+        menu: Some(MenuHeader {
+            menu_id: "34".repeat(32),
+            menu_order: "56".repeat(32),
+            contract_rev: "fixture".into(),
+            items: 3,
+        }),
+        generators: 600,
+        ..full.clone()
+    };
+    let identity = MenuIdentity {
+        puzzle: "jumbling".into(),
+        model_id: "12".repeat(32),
+        menu_id: "34".repeat(32),
+        menu_order: "56".repeat(32),
+        contract_rev: "fixture".into(),
+    };
+    let nameless = MenuIdentity {
+        puzzle: String::new(),
+        model_id: String::new(),
+        menu_id: String::new(),
+        menu_order: String::new(),
+        contract_rev: String::new(),
+    };
+    let mut empty = full.clone();
+    empty.contract = String::new();
+    let key = |header: &TraceHeader, letters: &[i32]| {
+        Value::TraceEqualityKey(Arc::new(TraceKey::from_parts(Arc::new(header.clone()), letters)))
+    };
+    let menu_key = |header: &TraceHeader, letters: &[[u32; 2]]| {
+        Value::TraceEqualityKey(Arc::new(TraceKey::from_menu_parts(Arc::new(header.clone()), letters)))
+    };
+    let int = BigInt::from;
+    let word = |w: &MenuIdentity| MenuWord::new(Arc::new(w.clone()), &[[0, 1]]).map(|m| Value::MenuWord(Arc::new(m)));
+    let unordered = |items: Vec<Value>| Value::Set(Arc::new(List::new(items)));
+
+    let canonical = [
+        key(&full, &[1, -2, 1200]),
+        menu_key(&menu, &[[0, 1], [2, 2]]),
+        Value::Rat(Arc::new(Ratio { num: int(-1), den: int(2) })),
+        Value::Q5(Arc::new(Quad { a: int(1), b: int(1), d: int(2) })),
+        Value::Approx(Approx { precision: 53, negative: false, mantissa: 1 << 52, exponent: 0 }),
+        Value::WordEqualityKey(vec![1, 2, -1].into()),
+        Value::Field(Field::F5, 4),
+        Value::Cost(Puzzle::Full, CostUnit::Generator, Arc::new(int(7))),
+        Value::set(vec![Value::int(2), Value::int(1)]),
+        Value::map(vec![(Value::int(2), Value::Unit), (Value::int(1), Value::Unit)]),
+        Value::sum(SumTy::Partial, "total", vec![Value::int(1)]),
+        word(&identity).expect("a menu word"),
+    ];
+    for v in &canonical {
+        let size = encoded(v).unwrap_or_else(|| panic!("the codec writes {v:?}"));
+        assert_eq!(check_answer(v), Ok(size), "{v:?}");
+    }
+
+    let mut refused = vec![
+        key(&menu, &[1]),
+        menu_key(&full, &[[0, 1]]),
+        menu_key(&menu, &[[600, 0]]),
+        key(&empty, &[1]),
+        Value::Rat(Arc::new(Ratio { num: int(2), den: int(4) })),
+        Value::Rat(Arc::new(Ratio { num: int(1), den: int(-2) })),
+        Value::Q5(Arc::new(Quad { a: int(2), b: int(2), d: int(4) })),
+        Value::Approx(Approx { precision: 53, negative: false, mantissa: 1, exponent: 0 }),
+        Value::Approx(Approx { precision: 7, negative: false, mantissa: 1 << 6, exponent: 0 }),
+        Value::WordEqualityKey(vec![1, -1].into()),
+        Value::Field(Field::F5, 5),
+        Value::Cost(Puzzle::Full, CostUnit::Generator, Arc::new(int(-1))),
+        unordered(vec![Value::int(2), Value::int(1)]),
+        unordered(vec![Value::int(1), Value::int(1)]),
+        Value::sum(SumTy::Partial, "nope", vec![]),
+    ];
+    refused.extend(word(&nameless));
+    for v in &refused {
+        assert!(encoded(v).is_none(), "the codec refuses {v:?}");
+        assert_eq!(check_answer(v), Err(NONCANONICAL_VALUE), "{v:?}");
+        // Inside a record, the answer is refused the same way.
+        let nested = Value::record(vec![("x", v.clone())]);
+        assert!(encoded(&nested).is_none());
+        assert_eq!(check_answer(&nested), Err(NONCANONICAL_VALUE), "{v:?} in a record");
+    }
+}
+
+/// Critical-path read of the IR line, shard 3: the run in process counts a host call's bytes exactly as the child's
+/// proxy writes it, for every request kind and sink, so a call above the frame stops both runs at its row with
+/// `KN7:resource_limit.host_exhausted`, and a call without a transfer form with `PS1:input.noncanonical_value`.
+#[test]
+fn check_request_counts_the_call_as_the_codec_writes_it() {
+    use c600_ir::{build::exact, ExactRole, Goal, Level, QTy, Ty};
+    use c600_run::transfer::{check_request, check_sink};
+    use c600_runtime::message::{encode_call, Call};
+    use c600_runtime::wire::Enc;
+
+    let call = |c: &Call| {
+        let mut e = Enc::new();
+        encode_call(1, 2, 3, c, &mut e).ok().map(|()| e.bytes.len())
+    };
+    let identity = MenuIdentity {
+        puzzle: "jumbling".into(),
+        model_id: "12".repeat(32),
+        menu_id: "34".repeat(32),
+        menu_order: "56".repeat(32),
+        contract_rev: "fixture".into(),
+    };
+    let record = exact(Ty::Record(vec![
+        ("a".into(), exact(Ty::List(Box::new(exact(Ty::Verdict(Puzzle::Jumbling, Level::Labels, None)))))),
+        (
+            "b".into(),
+            QTy { ty: Ty::Map(Box::new(exact(Ty::Text)), Box::new(exact(Ty::Var("T".into())))), display: true },
+        ),
+    ]));
+    let partial =
+        exact(Ty::Partial(Box::new(exact(Ty::Verdict(Puzzle::Full, Level::Labels, Some(Goal::LabelCheckpoint))))));
+    let args = vec![Value::word(&[1, 2, 3]), Value::int(7), Value::Bytes(vec![1, 2].into())];
+    let plain = Ty::Holds(Puzzle::Jumbling, Goal::ExactPose);
+    let requests = [
+        Request::Snapshot { query: "best", ty: &record },
+        Request::SnapshotWith { query: "best", arg: &[9, 9, 9], ty: &partial },
+        Request::Declassified { id: "count", ty: &plain },
+        Request::FileRead { path: "a/b", ty: &Ty::Nat },
+        Request::Clock,
+        Request::Propose { word: &[1, -2, 1200], target: "main", request: &[1, 2, 3, 4] },
+        Request::ProposeMenu { letters: &[[0, 1], [599, 2]], menu: &identity, target: "main", request: &[5] },
+        Request::Kernel { op: KernelOp::Derive, args: &args, ty: &partial },
+        Request::Kernel { op: KernelOp::Check(Goal::ExactPose), args: &args[..1], ty: &record },
+    ];
+    for r in &requests {
+        assert_eq!(check_request(r).ok(), call(&Call::Perform(r)), "{r:?}");
+        assert_eq!(call(&Call::Perform(r)), call(&Call::Tariff(r)));
+    }
+    let refused = [
+        Request::Propose { word: &[0], target: "main", request: &[] },
+        Request::ProposeMenu { letters: &[[600, 0]], menu: &identity, target: "main", request: &[] },
+        Request::Kernel { op: KernelOp::Derive, args: &[Value::word(&[1, -1201])], ty: &partial },
+    ];
+    for r in &refused {
+        assert!(call(&Call::Perform(r)).is_none(), "{r:?}");
+        assert_eq!(check_request(r), Err(NONCANONICAL_VALUE), "{r:?}");
+    }
+    let value = Value::record(vec![("x", Value::word(&[4, 5]))]);
+    let workspace = Sink::Workspace { record: "kept", ty: &record };
+    for s in [Sink::View, workspace, Sink::File { path: "out.txt" }, Sink::Exact { role: ExactRole::Goal }] {
+        assert_eq!(check_sink(&s, &value, &[1, 2, 3]).ok(), call(&Call::Sink(&s, &value, &[1, 2, 3])), "{s:?}");
+    }
+    // A call one letter past the frame exhausts the host; the letters' count fills the frame to its last byte first.
+    let fixed = check_request(&Request::Propose { word: &[], target: "", request: &[] }).unwrap();
+    let fits = vec![1; (c600_run::transfer::MAX_FRAME - fixed) / 4];
+    let full = Request::Propose { word: &fits, target: "", request: &[] };
+    assert_eq!(check_request(&full).ok(), call(&Call::Perform(&full)));
+    let over: Vec<i32> = vec![1; fits.len() + 1];
+    let over = Request::Propose { word: &over, target: "", request: &[] };
+    assert_eq!(check_request(&over), Err(HOST_EXHAUSTED));
 }
