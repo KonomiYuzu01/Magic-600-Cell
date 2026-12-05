@@ -13,9 +13,9 @@
   "review": "Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean. It found M1 (blocker: the instance came from the correction library and solved for a correction combination, against the owner's O6 (b)), fixed in c152350f with a plain example matrix over F5 whose entries are all givens. The mathematician's scoped re-check of 23 November 2026 confirmed the fix: the elimination holds mod 5 and no correction rows are left. The leaf specifications and test paths are engineering bindings and were not part of the review.",
   "binding": {
     "source_sha256": "479773601035684459c8ab4e06c0dbf6fa7ab7b18275e7ee513abc5b64a8d107",
-    "closure_sha256": "1139d716560b3c3de6c36a074809f4aa3046835b16ee7db3fc72157ac71db7de",
+    "closure_sha256": "925f2cd0875f66fa09250659f357177d2f5186972b0b24b85386d51c0ec4e0ed",
     "model_identity": "{\"contract_rev\":null,\"menu_id\":null,\"menu_order\":null,\"model_id\":\"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9\",\"puzzle\":\"full\"}",
-    "decomposition_sha256": "c74a7698cfd47d1e4dcc6045a80d2fa906eaf16ca71e69d8f7e96639868db524",
+    "decomposition_sha256": "d309b4ac02ea093ab0e349e5f7f5683dd44bde5ee1e1fb5cd030f432ff72b087",
     "statements": [
       "Gaussian elimination over a prime field keeps the row space and the solution set"
     ]

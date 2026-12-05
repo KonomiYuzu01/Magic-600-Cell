@@ -446,9 +446,7 @@ fn ct_det_03_missing_or_substituted_inputs_are_refused_before_any_effect() {
 
     // An IR identity this interpreter does not run.
     let program = lowered(&[&source("", ADD)]).program;
-    for (ir_version, exec_contract) in
-        [("c600-ir-0", c600_ir::EXEC_CONTRACT), (c600_ir::IR_VERSION, "lp1-exec-2")]
-    {
+    for (ir_version, exec_contract) in [("c600-ir-0", c600_ir::EXEC_CONTRACT), (c600_ir::IR_VERSION, "lp1-exec-2")] {
         let mut other = program.clone();
         (other.ir_version, other.exec_contract) = (ir_version.into(), exec_contract.into());
         assert_eq!(load(&other).unwrap_err().code, code::IR_VERSION_UNSUPPORTED);

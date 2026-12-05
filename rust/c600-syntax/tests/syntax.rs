@@ -276,7 +276,9 @@ fn ct_lg1_05_a_zero_denominator_an_unmarked_decimal_and_a_bad_approximation_are_
         ("word[0]", "0"),
         ("word[+1201]", "+1201"),
     ] {
-        let source = format!("edition \"6cs-1\";\nmodule m requires [];\n\nfn f() -> Int effects [] {{\n    return {literal};\n}}\n");
+        let source = format!(
+            "edition \"6cs-1\";\nmodule m requires [];\n\nfn f() -> Int effects [] {{\n    return {literal};\n}}\n"
+        );
         let file = parse(source.as_bytes());
         assert_eq!(codes(&file), [INVALID_LITERAL, RECOVERY_GAP], "{literal}");
         let span = file.diagnostics[0].span.unwrap();

@@ -10,9 +10,9 @@
   "review": "Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean; no finding. The pass left two counts unchecked, that generator 1 moves 3,094 pieces and that generators 1 and 45 move disjoint slots; the integrator counted both with core.py on the model (c152350f), and The mathematician's scoped re-check of 23 November 2026 confirmed both, recounted on the shipped assets. The mathematician's check of the human-test sheet on 25 November 2026 found that step 5, the end state is the base, rests on the certificate statement through the preview leaf, not on kernel:receipt(Base), which is the revision the run read; the step map now says so. The leaf specifications and test paths are engineering bindings and were not part of the review.",
   "binding": {
     "source_sha256": "f81077ffb143f2e667886bd113fb44ba50ab7f00627666234c49d889a9fdcc8a",
-    "closure_sha256": "e334c900bd43636b3ab5f0b7d25b2d8e84b44007ec361f44ebee81079e9fbe67",
+    "closure_sha256": "fdd6f3d419907f681e347138734ff31d5b59333c33feb3ba9e6a0d06e4c3d8e9",
     "model_identity": "{\"contract_rev\":null,\"menu_id\":null,\"menu_order\":null,\"model_id\":\"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9\",\"puzzle\":\"full\"}",
-    "decomposition_sha256": "da7f19e9bc83202fd3ff27df26b472e196e36d8971011d5279bf86ecee8c38b5",
+    "decomposition_sha256": "475d78d1d846ca0ce7294467345ff61e7db2c5b5e3dd596b6d046e43695ed209",
     "statements": [
       "full_600_cell.preview_word proposes the named word unchanged",
       "a generator followed by its inverse is the identity permutation of the 259,800 sticker slots"

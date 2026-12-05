@@ -191,7 +191,7 @@
      },
      {
       "path": "docs/progress/1.0/principle-records/full_600_cell.json",
-      "sha256": "58d2b9e553794d7d135501d95068dd42e82664be9b00754c454909cd3415eecf",
+      "sha256": "eee7f0d155a4c34090e3cfabcd940dd61f4c3f43ff9d1aa959b4f1d577fe1c65",
       "expect": [
        {
         "pointer": "/justification/1/evidence/path",
@@ -547,7 +547,7 @@
     "reads": [
      {
       "path": "docs/progress/1.0/principle-records/guarded_setups.json",
-      "sha256": "6f593eb9b526c7c91c5ccd49a1e0c7eda46eb7a1c53d8f6aee3795e2da50daa6",
+      "sha256": "35597120d343a98a0287100c960058bf004e1a56204b340f295fd61e13e1d8e8",
       "expect": [
        {
         "pointer": "/justification/0/evidence/sha256",

@@ -15,9 +15,9 @@
   "review": "Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean. It found M15 (minor: distance 0 from a cell to itself holds by definition, not by a certificate), fixed in c152350f. The mathematician's scoped check of 25 November 2026 confirmed the fix: the argument's kind is by definition, with no evidence. The leaf specifications and test paths are engineering bindings and were not part of the review. The owner's human test of 26 November 2026 (post-run check M30) found that the first statement's text said the entries change no state, while three of them write the workspace: it now says that they change no puzzle state and that an entry that keeps a value writes only that workspace record. The mathematician's scoped check of 26 November 2026 found the new clause true of all six entries, and corrected the text's first clause for effect_scope, which publishes the solver's own named text and reads no kernel row.",
   "binding": {
     "source_sha256": "47d00bb8260e59b32a95166a7484db84add570039c7e97b2bccf0cef02bfff9c",
-    "closure_sha256": "e000501570570e7229aa882592e372357eba967a58df2feea0d98cd860c922f9",
+    "closure_sha256": "3c088beecd04dc909198b886ae939c7d50d7b554fed3f6b8eff5c31c555b1d6f",
     "model_identity": "{\"contract_rev\":null,\"menu_id\":null,\"menu_order\":null,\"model_id\":\"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9\",\"puzzle\":\"full\"}",
-    "decomposition_sha256": "1d9500b7d2286fb9766baf801ca5f043d9cfc0300f47f00cf615c5d6b379a298",
+    "decomposition_sha256": "b9471e3149c1e9e0852ef951d010d9524d1d4fc9b9ca948d1063689a0dd54200",
     "statements": [
       "representations entries publish or keep what the solver named and what the kernel rows answer",
       "the face-step distance between cells is zero from a cell to itself"

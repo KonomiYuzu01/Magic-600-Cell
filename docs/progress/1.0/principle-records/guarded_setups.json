@@ -10,9 +10,9 @@
   "review": "Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean. It found M14 (minor: an empty list means a buffer, since the certified tables cover every non-buffer position), fixed in c152350f. The mathematician's scoped check of 25 November 2026 confirmed the fix on all 35 trees (every non-buffer position has a setup, and no buffer appears) and raised a nit, fixed the same day: at another position the list holds at least one setup. The leaf specifications and test paths are engineering bindings and were not part of the review.",
   "binding": {
     "source_sha256": "6d7b697579dd0c9ecd5addf85400ecb6233443e84da2a7f745d8eab9085dd9fc",
-    "closure_sha256": "6e573f9bee4fce8e16c92bf83c6f76a86298abc87bb2a9f51fb01973c3bd2c16",
+    "closure_sha256": "250bade61ac60dba36392dbf34ac91a36a07372a3483eacec15a3ecd91d151aa",
     "model_identity": "{\"contract_rev\":null,\"menu_id\":null,\"menu_order\":null,\"model_id\":\"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9\",\"puzzle\":\"full\"}",
-    "decomposition_sha256": "23fc9a11f28850e2b87b82365b153d7a34cb78578500c80d260ed2e5afc03fa5",
+    "decomposition_sha256": "f5e2ab8eac0d880a5e1115cd7b8bf029c06e0db194b2b683b70931a1d4b469a7",
     "statements": [
       "a buffer position of an orbit has no guarded setup"
     ]

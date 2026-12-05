@@ -975,11 +975,8 @@ fn ct_bnd_23_every_run_record_names_its_policy_and_reproduces_under_it_only() {
     network.key.parameters.grants = vec![Grant { kind: "network".into(), ..file_grant("x", READS.as_bytes()) }];
     assert_eq!(network.write().unwrap_err().code, FORMAT);
     let mut seeded = record.clone();
-    seeded.key.seeds = vec![Seed {
-        sha256: sha256_hex(&[7; 32]),
-        path: vec!["test".into()],
-        algorithm: "sha256-counter-1".into(),
-    }];
+    seeded.key.seeds =
+        vec![Seed { sha256: sha256_hex(&[7; 32]), path: vec!["test".into()], algorithm: "sha256-counter-1".into() }];
     assert_eq!(Record::read(&seeded.write().unwrap()).unwrap().key.seeds, seeded.key.seeds);
 }
 

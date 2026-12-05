@@ -55,8 +55,7 @@ fn ct_lg1_03_formatting_is_canonical_idempotent_and_keeps_the_program() {
 /// CT-LG1-03 (part, above: a draft with a recovery hole has no canonical layout).
 #[test]
 fn ct_lg1_03_a_draft_with_a_hole_has_no_layout() {
-    let file =
-        parse(b"edition \"6cs-1\";\nmodule m requires [];\n\nfn f() -> Int effects [] {\n    return $;\n}\n");
+    let file = parse(b"edition \"6cs-1\";\nmodule m requires [];\n\nfn f() -> Int effects [] {\n    return $;\n}\n");
     assert!(!file.holes.is_empty());
     assert_eq!(format(&file), None);
 }
