@@ -301,8 +301,13 @@ class PathBImportTests(unittest.TestCase):
         archive, _, _ = self.published(states)
         ((raw,),) = self.raw_query(archive, "SELECT value FROM meta WHERE key='prefs'")
         prefs = json.loads(raw)
+        outcomes = self.outcomes(archive)
+        # I2b converts the macro library; this keybinds shape and a non-default filter stay recorded (PS3.6).
+        self.assertIn(("workspace:macro_library", "converted"), outcomes)
+        self.assertIn(("macro:library:Move two caps", "converted"), outcomes)
+        for section in ("keybinds", "rules"):
+            self.assertIn((f"workspace:{section}", "recorded"), outcomes)
         for section, value in workspace.items():
-            self.assertIn((f"workspace:{section}", "recorded"), self.outcomes(archive))
             self.assertEqual(prefs[section], value)
 
     def test_f4_wal_only_commit_is_imported(self):
