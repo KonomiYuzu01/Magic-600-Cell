@@ -93,20 +93,27 @@ guard, directory watch (`ReadDirectoryChangesW`) and the real publication runs o
 runtime child's Job Object (P1-7a); `tests/native/NativeHostRegression.cs`. No Windows/DirectX, input, long-session or
 performance claim is made.
 
-CT states from `python tools/language/ct_index.py --phase LP6` on `6f37cc7f`: "LP6: 13 IDs: 1 whole, of which 0 by
-union; 0 part; 5 named only; 7 missing".
+CT states from `python tools/language/ct_index.py --phase LP6`, after the PHS.62 markers were added (`e2598692`): "LP6: 13
+IDs: 4 whole, of which 0 by union; 8 part; 0 named only; 1 missing". A part marker names what does not run.
 
-| ID | State | Note |
-| --- | --- | --- |
-| CT-BND-21 | Whole | `c600-command/tests/assistance.rs` |
-| CT-PS3-01, -03, -06, -12, CT-BND-16 | Named only | Tests exist but carry no PHS.62 marker |
-| CT-PS3-02, -04, -05, -11, CT-EV5-07, CT-LB5-12 | Missing | Tests exist under other names (convert, package, publish, the package checker) without the ID |
-| CT-ONE-27 | Missing | Human, stage 3 |
-| CT-BND-26 | Indexed elsewhere | Parts in `kn5_admission.rs`, `boundary.rs`, `conformance_bnd.rs` |
-| CT-BND-27, CT-BND-28 | Whole | By union, and by `conformance_bnd.rs` |
+| ID | State | Marked on | Not run |
+| --- | --- | --- | --- |
+| CT-PS3-01 | Part | `c600-migrate/tests/source.rs` | The Windows lock, write guard and watch on a real 0.4 session folder |
+| CT-PS3-02 | Part | `c600-migrate/tests/convert.rs` | Oracle cases O01 to O07 through path B; the Windows end-to-end comparison |
+| CT-PS3-03 | Part | `c600-migrate/tests/package.rs` | Restoring a published checkpoint into a live 1.0 session (Windows) |
+| CT-PS3-04 | Whole | `c600-migrate/tests/convert.rs` | |
+| CT-PS3-05 | Part | `c600-migrate/tests/convert.rs` | Twist-word replay and key-map conversion; milestone 1 records them (section 3) |
+| CT-PS3-06 | Part | `c600-migrate/tests/convert.rs` | A 1.0 recheck of imported certificates (no path yet); the driver's case (Windows) |
+| CT-PS3-11 | Part | `c600-migrate/tests/publish.rs` | The buffered-write-loss crash on a path B package (it runs on the same publisher with a migrated word in `c600-session/tests/persist_ps2.rs`) |
+| CT-PS3-12 | Whole | `c600-migrate/tests/f19.rs` | |
+| CT-ONE-27 | Missing | | Human gate, stage 3 on K2's release candidate |
+| CT-BND-16 | Part | `c600-library/tests/base_tier.rs` | The host's shipped-manifest scan, after the host switch |
+| CT-BND-21 | Whole | `c600-command/tests/assistance.rs` | |
+| CT-EV5-07 | Part | `tests/test_language_package.py` | "Explanations without extending the theory book", a D0 check |
+| CT-LB5-12 | Whole | `tests/test_language_package.py` | Reads "the 1.0 package" as the language product's inventory and build record; K2 and stage 4 add the shell and installer to the same record form |
 
-Before the card, the integrator marks the LP6 tests with PHS.62 markers (whole or part with what is not run), so the
-index counts what runs; no ID counts as run until then.
+CT-BND-26 to 28 are indexed under LP2: 27 whole by union, 28 whole, 26 indexed elsewhere (the store rows and the pick
+routes). B1 to B4 added cases to them.
 
 ## 3. Readings and picks for the owner
 
