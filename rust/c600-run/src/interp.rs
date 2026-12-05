@@ -269,6 +269,14 @@ pub trait Host {
     fn perform(&mut self, request: &Request) -> Result<Value, &'static str>;
     /// Delivers an admitted value: published or written bytes, or an exact value to its sink.
     fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str>;
+    /// The qualified type under which the host holds the value a read takes, when it holds a stored value: a workspace
+    /// record keeps the type its writer declared (LG2.19's storage row; FREEZE-01, IR draft). `None` for state data,
+    /// which is exact, and for a host that stores nothing. [`crate::boundary::Boundary`] checks it against the read's
+    /// declared type before it performs the read ([`crate::stored::read_keeps`]), so an engine under a boundary that
+    /// holds stored values declares them here, and a host that wraps another below a boundary forwards it.
+    fn declared(&mut self, _request: &Request) -> Option<QTy> {
+        None
+    }
 }
 
 /// A host's refusal with its optional ERR.8 context (IR-15 draft).
@@ -792,9 +800,11 @@ impl Compiler {
         self.next_id
     }
 
-    /// A constructor of a sum type and its payload count (LG2.1; T1 draft). A program constructs verdicts, partial
-    /// results, reachability claims and declared values; a derivation comes from the host only (KN2.11), and a type
-    /// that is no sum type, such as evidence or a certificate, has no constructor.
+    /// A constructor of a sum type and its payload count (LG2.1; T1 draft). A program constructs `unknown` verdicts,
+    /// partial results, the `open` and `promised` reachability claims and declared values; the host-only constructors
+    /// (`Ty::host_only_ctor`: `yes`, `no`, `witnessed`, `by_theorem`, `refuted` and a derivation's) are refused here
+    /// as in the checker (KN2.11; FREEZE-05), and a type that is no sum type, such as evidence or a certificate, has no
+    /// constructor.
     fn sum_ctor(&self, ty: &Ty, ctor: &str) -> Result<(SumTy, usize), Refusal> {
         let sum = SumTy::of(ty).ok_or_else(|| rejected(format!("a construction of {ty:?}, which is no sum type")))?;
         if ty.host_only_ctor(ctor) {
@@ -1722,7 +1732,13 @@ impl<'a> Machine<'a> {
                             let identity = menu.shared_identity();
                             Value::RotationRequest(Arc::new(r.pinned(&identity.menu_id, &identity.menu_order)))
                         }
-                        None => return Err(self.fail(Some(n), "value", code::MENU_BINDING_MISMATCH)),
+                        // The stop carries the typed fact a host's refusal of the same binding gives (ERR.8;
+                        // FREEZE-15).
+                        None => {
+                            let mut stop = self.fail(Some(n), "value", code::MENU_BINDING_MISMATCH);
+                            stop.position.failed_fact = Some(crate::rotation::FailedFact::free_mode_literal());
+                            return Err(stop);
+                        }
                     },
                     v => v.clone(),
                 };
@@ -3566,6 +3582,14 @@ impl Loaded {
                 return Err(refuse(code::INCOMPATIBLE_ALPHABET, format!("an argument: {why}")));
             }
             input.push((value, bytes.len()));
+        }
+        // One instantiation for each type variable across all the arguments, as a source call binds it (review
+        // finding FREEZE-04): refused before the first step, as an argument that does not match its type is.
+        if let Err(var) = tower::consistent(input.iter().map(|(value, _)| value).zip(params)) {
+            return Err(refuse(
+                code::NONCANONICAL_VALUE,
+                format!("the arguments bind the type variable {var} to values of different types"),
+            ));
         }
         let meter = if options.record { Meter::new(options.limits) } else { Meter::quiet(options.limits) };
         let mut machine = Machine {

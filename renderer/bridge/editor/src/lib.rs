@@ -37,8 +37,10 @@ use c600_check::{Grant, Policy};
 use c600_digest::{hex, sha256};
 use c600_editor::{complete, diagnose, parse, Document, Envelope, ModuleContext, OutlineKind, Stage, Units, Verdict};
 use c600_kernel::json::{self, Value as Json};
-use c600_module::code::MODULE_NOT_CHECKED;
-use c600_module::{resolve, Binding, CheckReference, Entry, Files, Identity, Manifest, Modules, Refusal};
+use c600_module::code::{IDENTITY_MISMATCH, MODULE_NOT_CHECKED};
+use c600_module::{
+    resolve, Binding, CheckReference, Entry, Files, Identity, Manifest, Modules, Refusal, FULL_MODEL_ID,
+};
 use c600_run::boundary::Store;
 use c600_run::interp::NoHost;
 use c600_run::meter::Amounts;
@@ -50,6 +52,11 @@ use c600_tools::process::{stage_name, Cause, ProcessHost, Stopped, IN_PROCESS, P
 
 /// The version of this C interface. The shell refuses a library that answers another.
 pub const M6E_ABI_VERSION: u32 = 1;
+
+/// The mode of a revision with Jumble off (`c600_command::layer::MODE`, KN0.2): the only mode the editor runs a job
+/// in. The editor does not depend on `c600-command`; `tests/flow.rs` pins the copy, since a Jumble-off job the host
+/// takes must run.
+const FULL_MODE: &str = "jumble_off";
 
 pub const M6E_OK: i32 = 0;
 /// A null or malformed argument, or a buffer too small for a text.
@@ -458,7 +465,22 @@ impl ShellEditor {
             memory: amount("memory")?,
             output: amount("output")?,
         };
-        // The editor's modules read the Full session it was built for, with no menu (LG5.5, IR-12).
+        // The editor's modules read the Full session it was built for, with no menu (LG5.5, IR-12). It runs a job only
+        // for that session: a job the layer admitted at another identity or mode (Jumble on) is refused here, before it
+        // binds or reaches the worker, and never runs under a substituted Full identity, which would make the module's
+        // approval check compare Full with Full (FREEZE-02). Forwarding a Jumble-on session's identity and menu needs
+        // the editor to serve that session's rows, which it does not.
+        let (identity, mode) = (field("identity")?, field("mode")?);
+        if identity != FULL_MODEL_ID || mode != FULL_MODE {
+            let detail = format!(
+                "the job's session is model `{identity}` in mode `{mode}`, and the editor runs modules only for \
+                 600-cell-Full with Jumble off (LG5.5, KN1.4)"
+            );
+            let ticket = self.next;
+            self.next += 1;
+            self.insert(ticket, record(id, Err((IDENTITY_MISMATCH.to_owned(), detail))));
+            return Ok(ticket);
+        }
         let run = ModuleRun {
             session: Identity::full(),
             menu: None,
@@ -785,7 +807,9 @@ pub unsafe extern "C" fn m6e_activate(
 /// the job's entry to its module's active version once (EV1.11) and hands the run to the worker thread; the run stays
 /// on that version to its end, whatever activates meanwhile. `*out_ticket` gets the run's ticket for
 /// [`m6e_run_poll`]. A binding the module set refuses (`EV1:input.module_not_checked`, `LG3:capability.not_granted`)
-/// is a refused run at once. The entry runs with no argument and no host row.
+/// is a refused run at once. So is a job whose `identity` and `mode`, the session the layer admitted it at, are not
+/// 600-cell-Full with Jumble off (`KN1:input.identity_mismatch`, before the binding): the editor never runs a job under
+/// a session identity other than its own. The entry runs with no argument and no host row.
 ///
 /// # Safety
 ///

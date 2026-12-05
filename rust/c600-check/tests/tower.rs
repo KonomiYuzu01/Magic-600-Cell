@@ -368,6 +368,15 @@ fn ct_lg2_07_raw_pose_data_is_no_state() {
     // Astra IR-07: only the host establishes witnessed reachability.
     let witnessed = construct(Ty::Reachability(Jumbling), "witnessed", vec![var("e")]);
     assert_eq!(alone(vec![p("e", Ty::Evidence)], Ty::Reachability(Jumbling), witnessed), [TYPE_MISMATCH]);
+    // FREEZE-05: by_theorem and refuted are the host's too; a program builds only promised and open.
+    for (ctor, refused) in [("by_theorem", true), ("refuted", true), ("promised", false), ("open", false)] {
+        for puzzle in [Full, Jumbling] {
+            let claim = construct(Ty::Reachability(puzzle), ctor, vec![var("e")]);
+            let codes = alone(vec![p("e", Ty::Evidence)], Ty::Reachability(puzzle), claim);
+            let want: &[&str] = if refused { &[TYPE_MISMATCH] } else { &[] };
+            assert_eq!(codes, want, "{ctor} on {puzzle:?}");
+        }
+    }
     assert_eq!(alone(vec![], Ty::Evidence, construct(Ty::Evidence, "evidence", vec![])), [TYPE_MISMATCH]);
     let holds = Ty::Holds(Jumbling, Goal::ExactPose);
     assert_eq!(alone(vec![], holds.clone(), construct(holds, "holds", vec![])), [TYPE_MISMATCH]);

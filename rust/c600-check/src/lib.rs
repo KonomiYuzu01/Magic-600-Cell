@@ -2055,6 +2055,25 @@ fn shares_generator(ty: &Ty, alone: bool) -> bool {
     }
 }
 
+/// Whether a type is or holds a declared sum type ([`Ty::Named`]) at any depth, in a record field, a collection or a
+/// callable's signature.
+fn holds_declared(ty: &Ty) -> bool {
+    match ty {
+        Ty::Named { .. } => true,
+        Ty::Record(fields) => fields.iter().any(|(_, f)| holds_declared(&f.ty)),
+        Ty::Fn(f) => f.params.iter().any(|p| holds_declared(&p.ty)) || holds_declared(&f.result.ty),
+        other => other.parts().into_iter().any(|e| holds_declared(&e.ty)),
+    }
+}
+
+/// Why a workspace field or a snapshot read may not hold a declared sum type (FREEZE-01; IR draft): a reader checked
+/// apart from the writer could declare a type of the same module and name differently, and the run's boundary sees
+/// neither declaration, so it cannot check that the reader keeps the writer's payload types and qualifiers (LG2.19).
+const DECLARED_STORAGE_NOTE: &str = "a declared sum type is resolved by its module's declaration, which a separately \
+    checked reader may declare differently under the same module and name, and the run's boundary sees neither \
+    declaration, so it cannot check that the read keeps the stored payload's types and qualifiers (LG2.19; \
+    FREEZE-01, IR draft)";
+
 /// Whether a type is or holds a compressed word in a record or a collection (LP2 draft).
 fn holds_compressed(ty: &Ty) -> bool {
     match ty {
@@ -4261,6 +4280,10 @@ impl<'p> Checker<'p> {
             }
             Expr::ReadSnapshot { query, ty } => {
                 self.bare(&ty.ty, false, "a snapshot read")?;
+                if holds_declared(&ty.ty) {
+                    let note = format!("a read of `{query}` of type {}: {DECLARED_STORAGE_NOTE}", type_text(&ty.ty));
+                    self.record(TYPE_MISMATCH, None, None, note);
+                }
                 let mut s = Summary::default();
                 let mut own = needs(&[Effect::ReadSnapshot], &[]);
                 own.state_reads.insert(StateRead::Snapshot);
@@ -4320,6 +4343,10 @@ impl<'p> Checker<'p> {
             }
             Expr::WriteWorkspace { record, ty, value } => {
                 self.bare(&ty.ty, false, "a workspace field")?;
+                if holds_declared(&ty.ty) {
+                    let note = format!("a workspace field of type {}: {DECLARED_STORAGE_NOTE}", type_text(&ty.ty));
+                    self.record(TYPE_MISMATCH, None, None, note);
+                }
                 let (v, mut s) = self.at(0, |c| c.expr(value, env))?;
                 if fits(&ty.ty, &v.ty) {
                     // Display values may be stored only in typed display fields (LG2.19).

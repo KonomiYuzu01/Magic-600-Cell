@@ -52,6 +52,13 @@
 //!   its shell record and capture hold the menu word in `menu` and leave `word` empty.
 //! - The store is in memory and returns the stored value as written; M6's session store persists records and decodes
 //!   them by the reader's type.
+//! - A workspace write keeps its declared qualified type beside the value ([`Store::types`]), and
+//!   [`Host::declared`] gives it for a read that the store serves; a read the store does not serve asks the engine,
+//!   which declares the type of a value it holds as stored and nothing for state data. `perform` checks the declared
+//!   type against the read's before the read ([`crate::stored::read_keeps`], LG2.19; FREEZE-01), so the check holds
+//!   whatever wraps the interpreter (a module run's host, the runtime's child process, a debugger). A refusal is a
+//!   host refusal of the row, charged as one. A record the store holds without a declared type, as a host preloads
+//!   one into [`Store::records`] directly, is not checked; such a host keeps [`Store::types`] in step (draft).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -62,7 +69,9 @@ use crate::interp::{Host, Refusal, Request, RowTariff, Sink};
 use crate::menu::{MenuIdentity, INCOMPATIBLE_ALPHABET};
 use crate::meter::code::NOT_GRANTED;
 use crate::provenance::{self, field, Author, Pin, Producer, Profile, INCOMPATIBLE};
+use crate::stored::read_keeps;
 use crate::value::{MenuWord, Value};
+use c600_ir::QTy;
 
 /// Where a stored value lives.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -88,6 +97,9 @@ pub struct Store {
     /// FP.38's `c600-pick` records as FP.5 bytes, by the SHA-256 of those bytes: what a block's `pick` Ref names. The
     /// host writes one when the solver picks (BND.54).
     pub picks: BTreeMap<[u8; 32], Vec<u8>>,
+    /// The qualified type each workspace write declared, by place (LG2.19's storage row): what a later read, of this
+    /// run or of a program admitted apart from the writer, is checked against.
+    pub types: BTreeMap<Place, QTy>,
 }
 
 impl Store {
@@ -408,6 +420,14 @@ impl Host for Boundary<'_> {
             }
             _ => return self.engine.perform(request),
         };
+        // A stored value keeps the qualifier its writer declared: a reader admitted apart from the writer cannot take
+        // it under a weaker type (LG2.19; FREEZE-01). The check precedes the read on both paths, so a refused read
+        // joins no block, reads no state and asks the engine nothing.
+        if let (Place::Workspace(_), Request::Snapshot { ty, .. }) = (&place, request) {
+            if let Some(stored) = self.declared(request) {
+                read_keeps(&stored, ty)?;
+            }
+        }
         if let Some(stored) = self.store.records.get(&place) {
             let (value, block) = (stored.value.clone(), stored.block.clone());
             self.join(&block);
@@ -417,6 +437,17 @@ impl Host for Boundary<'_> {
             self.reads_state = true;
         }
         self.engine.perform(request)
+    }
+
+    fn declared(&mut self, request: &Request) -> Option<QTy> {
+        // The store serves a name it holds as a workspace record first, as `perform` does.
+        if let Request::Snapshot { query, .. } = request {
+            let place = Place::Workspace(query.to_string());
+            if self.store.records.contains_key(&place) {
+                return self.store.types.get(&place).cloned();
+            }
+        }
+        self.engine.declared(request)
     }
 
     fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str> {
@@ -434,6 +465,10 @@ impl Host for Boundary<'_> {
                 return Err(NOT_GRANTED);
             }
             _ => return self.engine.sink(sink, value, bytes),
+        };
+        match sink {
+            Sink::Workspace { ty, .. } => self.store.types.insert(place.clone(), QTy::clone(ty)),
+            _ => self.store.types.remove(&place),
         };
         let block = self.block();
         self.store.keep(&block);
