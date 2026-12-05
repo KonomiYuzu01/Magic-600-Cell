@@ -88,6 +88,10 @@ struct Host {
 
 impl Host {
     fn open(name: &str) -> Host {
+        Host::open_puzzle(name, M6H_PUZZLE_JUMBLE_OFF)
+    }
+
+    fn open_puzzle(name: &str, puzzle: u32) -> Host {
         let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));
         let assets = path_text(checkout().join("assets"));
         let mut host = ptr::null_mut();
@@ -104,7 +108,7 @@ impl Host {
             assert_eq!(m6h_set_camera(host, CAMERA.as_ptr()), M6H_OK);
             let code = m6h_open_session(
                 host,
-                M6H_PUZZLE_JUMBLE_OFF,
+                puzzle,
                 folder.as_ptr(),
                 folder.len(),
                 menu.as_ptr(),
@@ -542,6 +546,7 @@ fn a_refused_check_and_a_wrong_activation_leave_the_module_set() {
     assert_eq!(field(&after, "digest"), field(&before, "digest"));
     // A job that names no active module's entry is a refused run at once.
     let job = r#"{"job":9,"row":"tool.none.go","module":"none","entry":"go","run":"job-9","base":"b","inputs":[],
+                 "identity":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","mode":"jumble_off",
                  "limits":{"steps":"1","kernel_cost":"1","memory":"1","output":"1"}}"#;
     let record = editor.run(job);
     assert_eq!(field(&record, "code"), "EV1:input.module_not_checked");
@@ -557,4 +562,54 @@ fn a_refused_check_and_a_wrong_activation_leave_the_module_set() {
             M6E_E_INVALID_ARGUMENT
         );
     }
+}
+
+/// FREEZE-02: a job the layer admitted on a Jumble-on session is never run under a substituted Full identity. A
+/// Full-only pure entry (its approval names 600-cell-Full with no menu), registered as an overlay row on a Jumble-on
+/// session, invoked and taken, reaches the editor with the session's own mode, and the editor refuses it with
+/// `KN1:input.identity_mismatch` before it binds or runs: the record carries no output and no host, and the job
+/// fails. The same module's job from a Jumble-off session runs.
+#[test]
+fn a_job_from_a_jumble_on_session_is_refused_before_its_entry_runs() {
+    let editor = Editor::new();
+    editor.set_text(&BROKEN.replace("true", FIX));
+    let (code, checked) = editor.check("shown");
+    assert_eq!(code, M6E_OK, "{checked}");
+    let checked = parse(&checked);
+    let (candidate, reference) = (unhex(field(&checked, "candidate")), unhex(field(&checked, "reference")));
+    assert_eq!(editor.activate("flow", None, candidate, reference), M6E_OK, "{}", editor.error());
+
+    let host = Host::open_puzzle("freeze-02-on", M6H_PUZZLE_JUMBLE_ON);
+    assert_eq!(host.register("flow", "shown", "Show the flow word", ""), M6H_OK, "{}", host.error());
+    let (receipt, id) = host.invoke(ROW);
+    assert_eq!(status(&receipt), "running", "{}", receipt.canonical());
+    let (job, text) = host.take_job().expect("a program job");
+    assert_eq!(job, id);
+    let job_json = parse(&text);
+    assert_eq!(field(&job_json, "mode"), "jumble_on", "the job carries the admitting session's mode");
+    let refused = editor.run(&text);
+    assert_eq!(field(&refused, "status"), "refused", "{}", refused.canonical());
+    assert_eq!(field(&refused, "code"), "KN1:input.identity_mismatch", "{}", refused.canonical());
+    assert!(refused.get("output").is_none() && refused.get("host").is_none(), "the entry never ran");
+    assert_eq!(status(&host.finish(job, &refused)), "failed");
+    assert!(host.take_job().is_none());
+
+    // A job without the session's identity is malformed, not a Full job.
+    let stripped = text.replace(r#""mode":"jumble_on","#, "");
+    assert_ne!(stripped, text);
+    let mut ticket = 0u64;
+    // SAFETY: a live handle, readable bytes and a writable ticket.
+    let code = unsafe { m6e_run(editor.0, stripped.as_ptr(), stripped.len(), &mut ticket) };
+    assert_eq!(code, M6E_E_INVALID_ARGUMENT);
+
+    // The same module from a Jumble-off session runs.
+    let host = Host::open("freeze-02-off");
+    assert_eq!(host.register("flow", "shown", "Show the flow word", ""), M6H_OK, "{}", host.error());
+    let (_, id) = host.invoke(ROW);
+    let (job, text) = host.take_job().expect("a program job");
+    assert_eq!(job, id);
+    assert_eq!(field(&parse(&text), "mode"), "jumble_off");
+    let ran = editor.run(&text);
+    assert_eq!(word(&ran), WORD, "{}", ran.canonical());
+    assert_eq!(status(&host.finish(job, &ran)), "completed");
 }
