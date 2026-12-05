@@ -1,0 +1,1 @@
+{"signatures":{"base":{"args":[],"result":"C600.Piece"},"grade":{"args":["C600.Piece"],"result":"Nat"},"member":{"args":["C600.Orbit","C600.Piece"],"result":"Prop"},"orbit":{"args":[],"result":"C600.Orbit"}},"symbols":"9808840fa678be94f2a3c11cbbc89f671f1b3a681eaad280eb78c1001cf89933","types":["C600.Orbit","C600.Piece"]}

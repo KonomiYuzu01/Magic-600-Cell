@@ -11,12 +11,12 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 
 use c600_command::{
     code, draft_args, Caller, CommandLayer, Completion, CompletionKind, Error, HeadlessFrames, Invocation, Kind,
-    MemoryStore, Overlay, PreviewState, Provenance, Receipt, Secret, Shell, Status, Table, RECORD_ROW,
+    MemoryStore, Overlay, PickOrigin, PreviewState, Provenance, Receipt, Secret, Shell, Status, Table, RECORD_ROW,
 };
 use c600_digest::sha256;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{codes, Kernel, Verdict};
-use c600_run::boundary::{admit_preview, Pins, Store};
+use c600_run::boundary::{self, admit_preview, admit_preview_under, BoundaryPolicy, Pins, Store};
 use c600_run::provenance::{self, Author, Json, Pin, Producer, Profile};
 
 const SECRET: [u8; 32] = [7; 32];
@@ -146,11 +146,13 @@ const MISSING: [u8; 32] = [9; 32];
 struct Adapter {
     pins: Pins,
     kept: Arc<Mutex<Store>>,
+    /// Policy table version 1 as the boundary applies it, or `None` for the interim reading.
+    policy: Option<BoundaryPolicy>,
 }
 
 impl Adapter {
     fn new() -> Adapter {
-        Adapter { pins: pins(), kept: Arc::default() }
+        Adapter { pins: pins(), kept: Arc::default(), policy: None }
     }
 
     /// Keeps `block` under its content digest and returns the digest.
@@ -169,7 +171,19 @@ impl Provenance for Adapter {
     }
 
     fn admit(&self, block: &[u8]) -> Result<(), Error> {
-        admit_preview(block, &self.kept(), &self.pins).map_err(|refusal| Error::new(refusal.code, refusal.detail))
+        let admitted = match &self.policy {
+            Some(policy) => admit_preview_under(block, &self.kept(), &self.pins, policy),
+            None => admit_preview(block, &self.kept(), &self.pins),
+        };
+        admitted.map_err(|refusal| Error::new(refusal.code, refusal.detail))
+    }
+
+    /// Under version 1, the pick's origin as admission resolves it (`c600_run::boundary::pick_origin`).
+    fn pick_origin(&self, block: &[u8], _kept: &std::collections::BTreeMap<String, String>) -> Option<PickOrigin> {
+        match boundary::pick_origin(block, &self.kept(), self.policy.as_ref()?)? {
+            boundary::PickOrigin::Producer(bytes) => String::from_utf8(bytes).ok().map(PickOrigin::Producer),
+            boundary::PickOrigin::ObjectSet => Some(PickOrigin::ObjectSet),
+        }
     }
 }
 
@@ -647,4 +661,115 @@ fn a_retyped_tool_word_is_a_new_hand_entered_word() {
     assert_eq!(format!("{:?}", f.layer.records()), records);
     assert_eq!(f.layer.record("tool").cloned(), tool_record);
     f.refused("tool", code::NOT_GRANTED, "the tool's saved word, after the retyped one was admitted");
+}
+
+/// LP6-11 (OV-5's labels, ADR-D01.8): the preview result the shell's `operation.preview` delivers for a program's word
+/// names its source, the producing program (module source digest and entry) and its author class, with the classes
+/// of its parts. A built-in tool's word under the interim reading and an `own` tool's word admitted under version 1
+/// both carry it; a word picked from an own program's list names that producer, found through its block (BND.85); a
+/// hand-entered word and a pick from a fixed object set carry none, so their results are as before.
+#[test]
+fn lp6_11_a_programs_preview_names_its_program_and_author_class() {
+    let module = provenance::hex(&sha256(b"a tool's module"));
+    let label = |f: &Fixture| f.layer.preview().expect("a preview").summary().get("source").cloned();
+    let expect = |author: &str| {
+        let program = json::object([("entry", text("save")), ("module", text(&module))]);
+        let classes = Value::Array(vec![text(author)]);
+        json::object([
+            ("author", text(author)),
+            ("classes", classes),
+            ("producer", text("program")),
+            ("program", program),
+        ])
+    };
+
+    let mut f = fixture(&[]);
+    f.write("built", &[1, 2], &program(Author::BuiltIn, Profile::Solving, &[]));
+    f.preview(record_draft("built"));
+    assert_eq!(label(&f), Some(expect("built_in")), "a built-in tool's word");
+    f.write("typed", &[1, 2], &manual(&[]));
+    f.preview(record_draft("typed"));
+    assert_eq!(label(&f), None, "a hand-entered word names no program");
+    let plain = f.layer.preview().unwrap().summary();
+    assert!(plain.get("source").is_none(), "an unlabelled result keeps its fields");
+
+    let mut f = fixture(&[]);
+    let mut admitted = std::collections::BTreeSet::new();
+    admitted.insert("own".to_owned());
+    admitted.insert("forked_built_in".to_owned());
+    let policy = BoundaryPolicy {
+        identity: "policy table version 1".into(),
+        admitted,
+        withheld: Default::default(),
+        state_independent_rows: Default::default(),
+        admitted_rows: Default::default(),
+        fixed_lists: Default::default(),
+        fixed_object_sets: Default::default(),
+    };
+    let caps = sha256(b"every cap on the map\n");
+    let policy = BoundaryPolicy { fixed_object_sets: [caps].into(), ..policy };
+    let v1 = Adapter { policy: Some(policy), ..Adapter::new() };
+    f.layer.set_provenance(Box::new(v1.clone()));
+    f.write("own", &[1, 2], &program(Author::Own, Profile::Solving, &[]));
+    f.preview(record_draft("own"));
+    assert_eq!(label(&f), Some(expect("own")), "an own tool's word admitted under version 1");
+
+    // A word the solver picked from an own program's list: its own block is `manual`, and its preview names the list's
+    // producer, found through the producer's block as admission finds it (BND.85; OV-5 decision 9).
+    let producer = Producer {
+        contract: contract(),
+        checker: pins().checkers.first().cloned(),
+        author: Author::Own,
+        module: sha256(b"a tool's module"),
+        entry: "save".into(),
+        profile: Profile::Solving,
+    };
+    let list_block = program(Author::Own, Profile::Solving, &[]);
+    let list = provenance::list_identity(&producer);
+    let word = picked_from(&v1, list, false, &[v1.keep(&list_block)]);
+    f.write("picked", &[1, 2], &word);
+    f.preview(record_draft("picked"));
+    assert_eq!(label(&f), Some(expect("own")), "a pick from an own program's list");
+    f.write("typed", &[1, 2], &manual(&[]));
+    f.preview(record_draft("typed"));
+    assert_eq!(label(&f), None, "a typed word still names no program");
+    let word = picked_from(&v1, caps, true, &[]);
+    f.write("cap", &[1, 2], &word);
+    f.preview(record_draft("cap"));
+    assert_eq!(label(&f), None, "a pick from a fixed object set: the label has no form for it");
+}
+
+/// A word the solver picked (`manual`, BND.23) with `parts`, whose `c600-pick` record names `list` (FP.38), kept by
+/// `adapter`.
+fn picked_from(adapter: &Adapter, list: [u8; 32], fixed: bool, parts_of_word: &[[u8; 32]]) -> Vec<u8> {
+    let content = |bytes: &[u8]| provenance::digest_ref("content", &sha256(bytes));
+    let identity = Json::object([
+        ("puzzle", Json::text("full")),
+        ("model_id", Json::text("58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9")),
+        ("menu_id", Json::Null),
+        ("menu_order", Json::Null),
+        ("contract_rev", Json::Null),
+    ]);
+    let payload = Json::object([
+        ("list", provenance::digest_ref("content", &list)),
+        ("fixed", Json::Bool(fixed)),
+        ("options", content(b"[[1,2]]\n")),
+        ("chosen", content(b"[1,2]\n")),
+        ("target", Json::text("t")),
+    ]);
+    let record = Json::object([
+        ("format", Json::text("c600-pick")),
+        ("version", Json::Int(1)),
+        ("identity", identity),
+        ("provenance", Json::Null),
+        ("payload", payload),
+    ]);
+    let digest = adapter.kept().keep_pick(&canonical(&record));
+    let reference = Json::object([
+        ("format", Json::text("c600-pick")),
+        ("version", Json::Int(1)),
+        ("content", provenance::digest_ref("content", &digest)),
+    ]);
+    let pick = Json::object([("record", reference), ("chosen", content(b"[1,2]\n"))]);
+    canonical(&with(with(provenance::manual(&contract()), "parts", parts(parts_of_word)), "pick", pick))
 }

@@ -12,6 +12,8 @@
 //!   the display word per recorded function edition and the edition note (FP.19, PS2.6).
 //! - [`migrate`]: FP.29's migration record, the function-edition change, and FP.28's publication, which validates
 //!   everything, writes a new generation and only then switches the active pointer (PS2.1 to PS2.9).
+//! - [`migrate::Publisher::imported_head`]: verifies the active publication's checkpoint as the live session's
+//!   undo boundary (PS3.8, FP.28).
 //! - [`legacy`]: 0.4's preview certificate (PS1.39) and its import states (PS3.7).
 //! - [`pick`]: FP.38's `c600-pick` record and the resolution of FP.17's `pick` field in FP.10's order (BND.54,
 //!   BND.85).

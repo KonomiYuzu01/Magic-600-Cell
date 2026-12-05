@@ -130,13 +130,15 @@ pub mod activate;
 mod approval;
 mod closure;
 mod form;
+mod policy;
 mod run;
 
 pub use activate::{Activation, Binding, BoundRun, Candidate, CheckReference, Modules, CHECK_REFERENCE_FORMAT};
-pub use approval::{admit_program, approve, Admitted, Approval, Entry};
+pub use approval::{admit_program, admit_program_under, approve, approve_under, Admitted, Approval, Entry};
 pub use c600_run::interp::Refusal;
 pub use closure::{resolve, verify, Closure, Files};
 pub use form::{Dependency, Identity, Location, Lock, LockedModule, Manifest};
+pub use policy::HostPolicy;
 pub use run::{load, Halt, Halted, Outcome, Ready, RunContext, RunRequest};
 
 /// The manifest form FP.4 reserves (draft).

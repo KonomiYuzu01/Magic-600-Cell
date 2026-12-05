@@ -156,6 +156,14 @@ impl ResolvedDraft {
     }
 }
 
+/// Where a picked word's list came from ([`Provenance::pick_origin`]): the text of the kept block of the list's
+/// producer, or a shipped fixed object set, which no program built.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PickOrigin {
+    Producer(String),
+    ObjectSet,
+}
+
 /// The host's reader of provenance blocks. LP3's host implements it with `c600-run`'s `provenance::read` and
 /// `boundary::admit_preview`, which the layer cannot depend on.
 pub trait Provenance: Send + Sync {
@@ -185,6 +193,13 @@ pub trait Provenance: Send + Sync {
     /// layer calls this one at admission; the default ignores `kept`.
     fn admit_kept(&self, block: &[u8], _kept: &BTreeMap<String, String>) -> Result<(), Error> {
         self.admit(block)
+    }
+
+    /// Where the list of the pick `block` records came from, as preview admission resolves it (BND.85; LP6-09), for
+    /// the label of the shown preview (OV-5's labels; LP6-11), with the part blocks the session keeps (`kept`). The
+    /// default resolves none, so a picked word's preview carries no label.
+    fn pick_origin(&self, _block: &[u8], _kept: &BTreeMap<String, String>) -> Option<PickOrigin> {
+        None
     }
 
     /// The block of the record a conversion of a recording writes (EV4.23, BND.24; LP4-9 draft): `target` is `draft`

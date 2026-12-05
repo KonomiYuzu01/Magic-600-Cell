@@ -1,0 +1,69 @@
+{
+  "policy_table": 1,
+  "form": "capability_separation",
+  "flow_rule": "on",
+  "stop_rule": "capability_separation",
+  "admitted": [
+    "own",
+    "forked_built_in"
+  ],
+  "declassifiers": [
+    "setup_search_named_target",
+    "repair_pair",
+    "solver_pick",
+    "admitted_class"
+  ],
+  "transparent": {
+    "list": "base-tier-v1.json",
+    "sha256": "1d468a23eb4541fe65b30c71cfb2182bd8b47ecada9f2998a578e86aaa42f022"
+  },
+  "capabilities": [
+    {
+      "profile": "solving",
+      "class": "built_in",
+      "reads": "class_rows",
+      "preview": "named_word_and_exceptions",
+      "display": "rule_6"
+    },
+    {
+      "profile": "solving",
+      "class": "own",
+      "reads": "base_tier",
+      "preview": "admitted_class",
+      "display": "unchecked"
+    },
+    {
+      "profile": "solving",
+      "class": "forked_built_in",
+      "reads": "base_tier",
+      "preview": "admitted_class",
+      "display": "unchecked"
+    },
+    {
+      "profile": "solving",
+      "class": "imported",
+      "reads": "base_tier",
+      "preview": "refused",
+      "display": "nothing_after_state_read"
+    },
+    {
+      "profile": "solving",
+      "class": "unknown",
+      "reads": "base_tier",
+      "preview": "refused",
+      "display": "nothing_after_state_read"
+    }
+  ],
+  "sinks": {
+    "preview": [
+      "preview_word",
+      "preview_target"
+    ],
+    "store_block": [
+      "draft",
+      "workspace",
+      "file",
+      "record"
+    ]
+  }
+}

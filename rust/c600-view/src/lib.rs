@@ -100,8 +100,9 @@
 //! - RPI.45, BND.22, BND.26: installed output keeps a [`Provenance`] block (the producing profile, the producer and a
 //!   built-in tool's class), and every frame carries it with the output. For a run, the host fills it from the
 //!   session's profile, the view's source and the class declared at open; a runner returns content only. A standalone
-//!   publication carries the block the host states, and it is kept as given, another profile's included. Nothing is
-//!   refused on a block: whether `display` refuses is LQ2's option set (BND.74, question 4).
+//!   publication carries the block the host states, and the view model keeps it as given without making policy
+//!   decisions. Under OV-5 (`c600-check`'s `PolicyTable`), a solving run of an imported or unknown tool that read the
+//!   state publishes nothing. Its `display` is refused at admission and at the boundary's `publish_view`.
 //! - BND.27: the host declares a built-in source's class when the view opens ([`Declared`]), read from the tool's
 //!   manifest; `None` stands for a solver's own tool. The crate checks nothing against it.
 //! - RPI.28, RPI.68: a chart's evaluator is the view's declared chain: the built-in stage when its `stage_ops` and
@@ -132,8 +133,6 @@
 //!   freeze (C9). Every ceiling in the tests is a declared fixture value.
 //! - A take-up of the user-stage checker: a view's chain is declared, so a checked vertex stage is a declared fixture
 //!   chain here; `c600-display` takes up the stages that LP2's checker admits (RPI.68 to RPI.80).
-//! - The policy table and display refusal (BND.28, LQ2's option set): the view model stores the block and decides
-//!   nothing on it.
 //! - RM.38's weight table, device loss (`busy.renderer_unavailable`), `display_unsupported` and command-ID reuse
 //!   belong to the renderer, the backend and the command layer.
 

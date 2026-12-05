@@ -1,9 +1,8 @@
 //! The 600 Cell Script checker over the typed IR `c600-ir-1` (LP2, milestone M1).
 //!
 //! The checker implements form 1 of the exactness contract (LG2.19, LG2.20, LG2.22), effect inference and the view
-//! rules (LG3.1, LG3.2, LG3.4 to LG3.6), and capabilities, grants and capability separation (LG3.8, LG3.9, LG3.13)
-//! with chapter 07's interim grant table. It reports chapter 02's frozen codes and, by the owner's decision below,
-//! chapter 13's `LG3:capability.ambient_read`, and no others.
+//! rules (LG3.1, LG3.2, LG3.4 to LG3.6), and capabilities, grants and capability separation (LG3.8, LG3.9, LG3.13).
+//! It reports chapter 02's frozen codes and, by the owner's decision below, chapter 13's `LG3:capability.ambient_read`.
 //!
 //! - Owner decisions of 16 November 2026 under PHS.52 (`docs/wiki/decisions/owner-decisions-2026-11-16-phs52.md`): a
 //!   clock or a network capability, and a file capability where the entry may read a file, that the run does not hold
@@ -35,6 +34,10 @@
 //!   case on a verdict takes `unknown` alone (LG2.1, LG2.9). A fault of a declared sum type is an [`IrError`].
 //! - The flow rule (BND.33) stays off until LQ2 sets it, so the checker never emits `LG3:capability.flow_refused`
 //!   (CT-BND-24, CT-ERR-15). [`separation`] computes how capability separation sees a program (BND.41).
+//! - [`PolicyTable`] loads OV-5's policy table version 1 and its base tier. [`admit_under`] applies version 1 to
+//!   own, forked, imported and unknown tools in the solving profile and reports a capability separation refusal
+//!   with [`NOT_GRANTED`]. The interim [`Policy`] and [`admit`] serve records that name the interim table and hosts
+//!   that still use it. Tool authoring and research use [`admit`] with [`PolicyTable::policy`] (BND.60).
 //! - Static success never replaces the engine's run-time checks (LG3.10).
 
 #![forbid(unsafe_code)]
@@ -87,8 +90,13 @@ pub const REACHABILITY_MISSING: &str = "LG2:type.reachability_missing";
 /// `LG2:type.mode_mismatch` (LG2.8; T1 draft rules): a word of the other alphabet for a state's derivation.
 pub const MODE_MISMATCH: &str = "LG2:type.mode_mismatch";
 
+mod policy;
 mod stage;
 
+pub use policy::{
+    admit_fork_under, admit_under, AuthorClass, CapabilityRow, DisplayRule, Facts, PolicyError, PolicyTable,
+    PreviewRule, Reads, Ruling, TierEntry, TierItem, BASE_TIER_V1, TABLE_V1,
+};
 pub use stage::{admit_stage, CheckedStage, StageAdmission, StageLimits, STAGE_RULE_VIOLATION};
 
 /// Never granted in 1.0, whatever a manifest requests (LG3.8, LG3.9).
@@ -4640,10 +4648,13 @@ impl<'p> Checker<'p> {
     ) -> Result<(Val, Summary), IrError> {
         self.bare(&ty.ty, false, "a kernel row")?;
         let (vals, mut s) = self.operands(args, env)?;
-        // Every row of the identity tower is a snapshot read of its own row, so capability separation and the built-in
-        // column count it (BND.39, BND.57; T1 draft). `resolve` is a kernel call of the same effect family (LG3.1) that
-        // reads the state's pinned menu, so capability separation counts it as a state read too; its row is a kind of
-        // its own, [`Row::Resolve`], which no read row covers, so a class grants it alone (T3 draft).
+        // Every row of the identity tower is a snapshot read of its own row, so the summary records it as a state read
+        // and the built-in column counts it (BND.39, BND.57; T1 draft). `resolve` is a kernel call of the same effect
+        // family (LG3.1) that reads the state's pinned menu, so the summary records it as a state read too; its row is a
+        // kind of its own, [`Row::Resolve`], which no read row covers, so a class grants it alone (T3 draft). For a
+        // solving-profile program, admission under the policy table ([`policy::admit_under`]) judges each tower row by
+        // its base-tier entry instead: capability separation counts a row with state-independent facts (version 1:
+        // `import` and `resolve`) as no state read, and the summary's `StateRead::Snapshot` alone does not decide it.
         let mut own = needs(&[Effect::ReadSnapshot], &[]);
         own.state_reads.insert(StateRead::Snapshot);
         own.rows.insert(if op == KernelOp::Resolve { Row::Resolve } else { Row::Read(op.row()) });

@@ -212,3 +212,26 @@ fn a_session_on_a_directory_reopens() {
     drop(reopened);
     std::fs::remove_dir_all(&root).expect("the directory is removed");
 }
+
+/// LP6-05: a fresh, nested store folder is created with its entries made durable in their parents, and a sync of a new
+/// object and of a replaced pointer takes the directory barrier on this platform (on Windows the flushable directory
+/// handle, which only CI's Windows jobs run). A sync of a missing file still fails.
+#[test]
+fn a_fresh_nested_store_syncs_new_and_replaced_entries() {
+    use c600_session::disk::Disk;
+    let base = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("c600-fresh-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    let root = base.join("outer/inner");
+    let mut disk = FsDisk::new(&root).expect("a fresh nested store directory");
+    assert!(root.join("objects").is_dir());
+    disk.create("objects/first", b"object").unwrap();
+    disk.sync("objects/first").expect("a new object and its entry are synced");
+    disk.append("active", b"line\n").unwrap();
+    disk.sync("active").expect("a new pointer and its entry are synced");
+    disk.create("active", b"replaced\n").unwrap();
+    disk.sync("active").expect("a replaced pointer is synced");
+    assert_eq!(disk.sync("objects/missing").unwrap_err().kind(), std::io::ErrorKind::NotFound);
+    drop(disk);
+    FsDisk::new(&root).expect("an existing store directory opens again");
+    std::fs::remove_dir_all(&base).expect("the directory is removed");
+}

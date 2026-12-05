@@ -43,6 +43,7 @@ runs on its own interpreter over the typed IR (route RT1, LQ9). The frozen archi
 | `c600-checkers` | KN6's independent checkers as kernel code: one per certificate kind, the research-archive kind as a family of sub-checkers with their own identities and mutation gates (LP5, R2 to R6; scaffold) |
 | `c600-archive` | PS3's research archive import and exchange: the versioned import table, records with no format key, manifest and member checks, the import report, the typed claim bindings and the check-bundle export; it executes nothing (LP5, R0 and R1; scaffold) |
 | `c600-research` | The research host: research overlay rows and host reads, the KN6 check job adapter, reproducible research jobs on engine-owned branches, the obligation export row and the research output panel's rows (LP5, R8 to R10; scaffold) |
+| `c600-migrate` | Path B, the importer of a 0.4 session (PS3.1 to PS3.9): the locked copy under 0.4's lock, guard and watch, a read-only SQLite and WAL reader over the copy, conversion of every PS3.3 target, FP.24's package written and read back from its bytes alone, replay with the kernel and publication through the session store (LP6; scaffold) |
 
 The checker depends on the IR crate only, and the syntax crate on the IR and digest crates; the syntax crate's tests
 also run the checker. The interpreter depends on the IR and digest crates and the big-integer crates, not on the
@@ -1402,7 +1403,8 @@ The syntax details below are drafts, settled under the plan's section 8. They fr
   and the meter's summary. KN5.12 stays open: only the shell proposes in M6, and its proposal replaces the pending
   preview.
 - Gaps: the secret and the 64-bit epoch number come from std's randomly keyed hasher, the time and the process ID,
-  not from the operating system's generator; `FsDisk` syncs a directory entry on Unix only, and it opens a new handle
+  not from the operating system's generator; `FsDisk` syncs a directory entry through `c600_platform::sync_directory` on every platform (on Windows since LP6-05;
+  compiled and run there only by CI's Windows jobs), and it opens a new handle
   for each append, cut and sync, so on Linux a sync may miss a write-back error that the writing handle would see,
   and on Windows a scanner that holds the journal without sharing can fail a commit and its rollback alike (Fable
   lead L8); there is no historical workspace version (a snapshot of an earlier revision holds its state only); a
@@ -1467,8 +1469,10 @@ The syntax details below are drafts, settled under the plan's section 8. They fr
   and never activates (`record`); FP.13's flat menu words with their chunks, annotations and X3's expansion bound
   (`word`); FP.19's facts envelope, read into `c600-evidence`'s graph, with the display word for each recorded
   function edition (`facts`); FP.29's migration record, the function-edition change and FP.28's publication, which
-  validates a whole generation before it writes anything, writes it durably and only then appends the active pointer
-  (`migrate`); 0.4's preview certificate as a recorded claim (`legacy`, PS3.7); and the run record (`run`, PS1.31):
+  validates a whole generation before it writes anything, writes it durably and only then appends the active pointer,
+  and `Publisher::imported_head`, which verifies the active checkpoint against the retained archive and gives the
+  snapshot where a live session's undo starts and stops (PS3.8, CT-PS3-12, F19) (`migrate`); 0.4's preview
+  certificate as a recorded claim (`legacy`, PS3.7); and the run record (`run`, PS1.31):
   chapter 09's `ReproKey` with every DET.1 field, the consulted inputs captured by digest before the key is sealed,
   the grants, the profile and the policy identity, and the exact payload. A run record reads DET.30's coverage, counts
   a published witness once a check record confirms it (KN7.4), and admits a reproduction before execution, which
