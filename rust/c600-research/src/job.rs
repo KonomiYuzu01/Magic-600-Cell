@@ -501,13 +501,15 @@ impl Admitted {
     }
 }
 
-/// A stop position of the exact payload (DET.6): where, in which phase, in which scope.
+/// A stop position of the exact payload (DET.6): where, in which phase, in which scope. A check job's stop has no
+/// source range and no host's typed fact (ERR.8).
 fn position(at: &str, phase: &str, scope: &str) -> Json {
     Json::object([
         ("at", Json::text(at)),
         ("phase", Json::text(phase)),
         ("scope", Json::text(scope)),
         ("source", Json::Null),
+        ("failed_fact", Json::Null),
     ])
 }
 
