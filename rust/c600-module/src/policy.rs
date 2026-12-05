@@ -217,3 +217,20 @@ impl fmt::Debug for HostPolicy {
             .finish()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every base-tier module is in the shipped manifest with its source digest, so `shipped_in`'s name-only arm never
+    /// vouches for a module, a built-in entry's included, without a byte check.
+    #[test]
+    fn every_base_tier_module_is_shipped_with_its_digest() {
+        let policy = HostPolicy::v1();
+        for entry in policy.table().base_tier() {
+            if let TierItem::Function { module, .. } = &entry.item {
+                assert!(policy.shipped.contains_key(module), "`{module}` is in the base tier but not shipped");
+            }
+        }
+    }
+}

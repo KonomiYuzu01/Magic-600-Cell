@@ -260,7 +260,9 @@ fn lp6_04_a_built_in_entry_must_be_a_shipped_module() {
     assert!(matches!(preview(&host), Answer::Previewed(_)));
     // Other bytes under the registered name are refused, as for any shipped name.
     let other = package_of_other_bytes();
-    assert_eq!(install(&host, &other, &built_in).unwrap_err().code, NOT_GRANTED);
+    let refused = install(&host, &other, &built_in).unwrap_err();
+    assert_eq!(refused.code, NOT_GRANTED);
+    assert!(refused.detail.contains("not its shipped bytes"), "{refused:?}");
 }
 
 fn package_of_other_bytes() -> Package {
