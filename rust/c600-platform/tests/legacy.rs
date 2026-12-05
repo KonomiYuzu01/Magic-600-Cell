@@ -125,15 +125,25 @@ fn legacy_directory_watch_is_available_on_windows() {
     assert_eq!(directory_watch().is_some(), cfg!(windows));
 }
 
-/// LP6-06: a listed entry's metadata, read from the enumeration without opening the file, describes a closed file as
-/// the entry's own metadata does (Windows has no file ID in either; Unix reads both with `lstat`).
+/// LP6-06: a listed entry's metadata, read from the enumeration without opening the file, describes a closed file's kind
+/// and size as the entry's own metadata does, and on Unix (both `lstat`) every field.
 #[test]
 fn listed_metadata_matches_entry_metadata_for_a_closed_file() {
     let fixture = Fixture::new();
     fs::write(fixture.0.join("session.sqlite3-shm"), b"shared memory").unwrap();
-    let entry = fs::read_dir(&fixture.0).unwrap().next().unwrap().unwrap();
+    let entry = fs::read_dir(&fixture.0)
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|entry| entry.file_name() == "session.sqlite3-shm")
+        .unwrap();
     let listed = listed_metadata(&entry).unwrap();
     assert!(listed.regular && !listed.link && !listed.directory);
     assert_eq!(listed.size, 13);
-    assert_eq!(listed, entry_metadata(&entry.path()).unwrap());
+    let named = entry_metadata(&entry.path()).unwrap();
+    assert_eq!((named.regular, named.link, named.directory, named.size), (true, false, false, 13));
+    if cfg!(unix) {
+        // Both are `lstat`; on Windows the directory entry's times may be updated lazily, so only the kind and size
+        // are compared there.
+        assert_eq!(listed, named);
+    }
 }
