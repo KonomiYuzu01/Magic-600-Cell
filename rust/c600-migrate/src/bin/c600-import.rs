@@ -9,7 +9,9 @@
 //! `KN4:busy.session_locked` for a held destination and `KN4:resource_limit.disk_full` for a destination storage
 //! error; publication, the validation and replay codes on a refusal, `KN4:resource_limit.disk_full` with result
 //! `not_published` (exit 1), and `PS3:unknown_outcome.import_publication` with result `unknown` (exit 3). A usage
-//! error (exit 2) writes no report and prints `PS1:input.persistence_format`.
+//! error (exit 2) writes no report and prints `PS1:input.persistence_format`. A panic in the publication stage reports
+//! `PS3:unknown_outcome.import_publication` (exit 3); one before it, a refusal with no code (exit 1); one while writing
+//! the report, a failed report write (exit 4 after publication). The panic message itself is never printed.
 
 #![forbid(unsafe_code)]
 
@@ -17,6 +19,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{self, Path, PathBuf};
 use std::process::{self, ExitCode};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -365,7 +368,9 @@ fn report_publication(
 
 fn write_report(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     let mut file = File::create_new(path)?;
-    let result = write(&mut file);
+    // A panic while writing is a failed write: the partial report is removed like any other (exit 4 after publication).
+    let result = panic::catch_unwind(AssertUnwindSafe(|| write(&mut file)))
+        .unwrap_or_else(|_| Err(io::Error::other("the report writer stopped on an internal error")));
     drop(file);
     if result.is_err() {
         if let Err(error) = fs::remove_file(path) {
@@ -384,9 +389,35 @@ fn exit_code(result: ImportResult, report_written: bool) -> u8 {
     }
 }
 
+/// Runs one import step and turns a panic into a report outcome (LP6-01 follow-up): a panic in the publication stage,
+/// where a write or the switch may already have happened, is `PS3:unknown_outcome.import_publication` (exit 3); a
+/// panic before it, when no publication write has been made, is a refusal with no code (exit 1). No registered code
+/// names an internal error, so none is invented.
+fn guarded(report: &mut Report, step: impl FnOnce(&mut Report) -> Result<(), Refusal>) -> Result<(), Refusal> {
+    match panic::catch_unwind(AssertUnwindSafe(|| step(report))) {
+        Ok(result) => result,
+        Err(_) if report.stage >= Stage::Publication => {
+            report.result = ImportResult::Unknown;
+            report.code = Some(UNKNOWN_OUTCOME);
+            report.reason = Some(
+                "The importer stopped on an internal error during publication. Wait until the \
+                                  session store opens cleanly before importing again."
+                    .into(),
+            );
+            Ok(())
+        }
+        Err(_) => {
+            report.result = ImportResult::Refused;
+            report.code = None;
+            report.reason = Some("The importer stopped on an internal error before publication.".into());
+            Ok(())
+        }
+    }
+}
+
 fn run(args: Arguments, open_watch: impl FnOnce() -> Option<Box<dyn DirectoryWatch>>, stdout: &mut impl Write) -> u8 {
     let mut report = Report::new(args.options);
-    if let Err(error) = import(&args, &mut report, open_watch) {
+    if let Err(error) = guarded(&mut report, |report| import(&args, report, open_watch)) {
         report.code = Some(error.code);
         report.reason = Some(error.reason);
     }
@@ -397,13 +428,24 @@ fn run(args: Arguments, open_watch: impl FnOnce() -> Option<Box<dyn DirectoryWat
             report_written = false;
         }
     }
-    let _ = stdout.write_all(report.summary().as_bytes());
+    // The outcome is already decided; a panic while printing the summary does not change it.
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| stdout.write_all(report.summary().as_bytes())));
     exit_code(report.result, report_written)
 }
 
 fn main() -> ExitCode {
+    // A panic message can carry a path from an I/O error; print a fixed line instead (AGENTS.md: no private paths).
+    panic::set_hook(Box::new(|_| eprintln!("The importer stopped on an internal error.")));
     match Arguments::parse(env::args_os().skip(1)) {
-        Ok(args) => ExitCode::from(run(args, directory_watch, &mut io::stdout())),
+        Ok(args) => match panic::catch_unwind(AssertUnwindSafe(|| run(args, directory_watch, &mut io::stdout()))) {
+            Ok(code) => ExitCode::from(code),
+            // `run` guards the import, the report and the summary; whatever is left cannot say whether a generation
+            // was published, so it is the unknown outcome.
+            Err(_) => {
+                eprintln!("{UNKNOWN_OUTCOME} Wait until the session store opens cleanly before importing again.");
+                ExitCode::from(3)
+            }
+        },
         Err(reason) => {
             eprintln!("Import refused at the arguments stage.\n{FORMAT} {reason}\n{USAGE}");
             ExitCode::from(2)
@@ -636,6 +678,63 @@ mod tests {
         assert_eq!(report.get("code"), Some(&Json::text(c600_kernel::codes::UNKNOWN_MODEL)));
         assert_eq!(c600_kernel::codes::UNKNOWN_MODEL, "KN1:input.unknown_model");
         assert!(!destination.exists());
+    }
+
+    /// A panic in the publication stage is an unknown outcome (exit 3); one before it is a refusal (exit 1).
+    #[test]
+    fn x1_a_panic_maps_to_unknown_during_publication_and_refused_before() {
+        for (stage, result, code, exit) in [
+            (Stage::Source, ImportResult::Refused, None, 1),
+            (Stage::Lock, ImportResult::Refused, None, 1),
+            (Stage::Publication, ImportResult::Unknown, Some(UNKNOWN_OUTCOME), 3),
+        ] {
+            let mut report = Report::new(OPTIONS);
+            let outcome = guarded(&mut report, |report| {
+                report.stage = stage;
+                panic!("injected panic at {stage:?}");
+            });
+            assert!(outcome.is_ok());
+            assert_eq!((report.result, report.code, exit_code(report.result, true)), (result, code, exit));
+            assert!(report.reason.unwrap().contains("internal error"));
+        }
+        let mut report = Report::new(OPTIONS);
+        assert_eq!(guarded(&mut report, |_| Err(refusal(FORMAT, "kept"))).unwrap_err().reason, "kept");
+    }
+
+    /// A panic in a real stage of `run` (here the watch) is a refusal at that stage, with the report written and the
+    /// source and destination untouched.
+    #[test]
+    fn x1_a_panic_before_publication_is_a_refusal_through_run() {
+        let scratch = Scratch::new();
+        scratch.make_source();
+        let args = scratch.args("panic");
+        let (source, destination, path) = (args.source.clone(), args.destination.clone(), args.report.clone().unwrap());
+        let before = source_state(&source);
+        let mut summary = Vec::new();
+        assert_eq!(run(args, || panic!("injected watch panic"), &mut summary), 1);
+        let report = read_canonical(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(report.get("result"), Some(&Json::text("refused")));
+        assert_eq!(report.get("stage"), Some(&Json::text("watch")));
+        assert_eq!(report.get("code"), Some(&Json::Null));
+        assert!(String::from_utf8(summary).unwrap().contains("internal error before publication"));
+        assert!(!destination.exists());
+        assert_eq!(source_state(&source), before);
+    }
+
+    /// A panic while writing the report is a failed report write: the partial file is removed, so a published import
+    /// exits 4 rather than unknown.
+    #[test]
+    fn x3_a_panic_while_writing_the_report_removes_it() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("panicking-report.json");
+        let error = write_report(&path, |file| {
+            file.write_all(b"partial report").unwrap();
+            panic!("injected report panic");
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert!(!path.exists());
+        assert_eq!(exit_code(ImportResult::Published, false), 4);
     }
 
     #[test]
