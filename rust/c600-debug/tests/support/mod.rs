@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use c600_check::check;
 use c600_debug::replay::{Event, ModuleRef, Recorded, ReproKey, RequestKey, RunRecord, SinkKey, TEST_COST_UNITS};
@@ -86,6 +87,17 @@ pub fn mapped(lowered: &Lowered, limits: Amounts) -> RunOptions {
 pub struct Seen {
     pub performed: AtomicUsize,
     pub sinks: Mutex<Vec<String>>,
+}
+
+/// The engine's performed-row count once it reaches `n`, or after 30 seconds whatever it is then. A stepped run reports
+/// a dispatched call (`Waiting`) before its own thread enters the engine's `perform`, so the count can trail that
+/// answer by a moment on a loaded machine.
+pub fn performed_reaching(performed: &AtomicUsize, n: usize) -> usize {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while performed.load(Ordering::SeqCst) < n && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    performed.load(Ordering::SeqCst)
 }
 
 /// A test engine: `pieces` is 40, a preview answers a receipt, and every sink succeeds. It records what reached it,
