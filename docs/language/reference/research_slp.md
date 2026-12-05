@@ -16,6 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `818a75a3aec0a0f686737a96c491d7924c0bc4e4733aff6451d6a280bd2cf2b9` line 4, column 1 (bytes 57..686)
 
 ## `export fn program_length(rules: List) -> Nat`
@@ -25,6 +26,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `818a75a3aec0a0f686737a96c491d7924c0bc4e4733aff6451d6a280bd2cf2b9` line 15, column 1 (bytes 688..848)
 
 ## `export fn program_cost(rules: List, per_letter: Nat) -> Nat`
@@ -34,6 +36,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `818a75a3aec0a0f686737a96c491d7924c0bc4e4733aff6451d6a280bd2cf2b9` line 19, column 1 (bytes 850..1048)
 
 ## `export fn streamed_length(rules: List, chunk: Nat) -> Record`
@@ -43,6 +46,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `818a75a3aec0a0f686737a96c491d7924c0bc4e4733aff6451d6a280bd2cf2b9` line 23, column 1 (bytes 1050..1509)
 
 ## `export fn admitted_expansion(rules: List, limit: Nat) -> Record`
@@ -52,6 +56,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `818a75a3aec0a0f686737a96c491d7924c0bc4e4733aff6451d6a280bd2cf2b9` line 30, column 1 (bytes 1511..2006)
 
 ## `fn joined(parts: List, rule: Record) -> CompressedWord`

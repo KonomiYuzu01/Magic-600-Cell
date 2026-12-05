@@ -17,6 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("filter.preview"), View]
 - Reads state: true
+- Base tier (policy table 1): not listed
 - Declaration: `7332a75475c8971fa0688462d62736d1ec1b63c5d437d5bd07f890817479cc06` line 4, column 1 (bytes 60..295)
 
 ## `export command apply_filter(preview: Record) -> Unit`
@@ -26,6 +27,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Workspace("filter.apply")]
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `7332a75475c8971fa0688462d62736d1ec1b63c5d437d5bd07f890817479cc06` line 8, column 1 (bytes 297..484)
 
 ## `export command effect_scope(scope: Text) -> Unit`
@@ -35,6 +37,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [View]
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `7332a75475c8971fa0688462d62736d1ec1b63c5d437d5bd07f890817479cc06` line 12, column 1 (bytes 486..585)
 
 ## `export command save_set(kind: Text, members: List, name: Text) -> Unit`
@@ -44,6 +47,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Workspace("set.save")]
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `7332a75475c8971fa0688462d62736d1ec1b63c5d437d5bd07f890817479cc06` line 16, column 1 (bytes 587..860)
 
 ## `export command compare_cells(first: Nat, second: Nat) -> Unit`
@@ -53,6 +57,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("structure.compare"), View]
 - Reads state: true
+- Base tier (policy table 1): not listed
 - Declaration: `7332a75475c8971fa0688462d62736d1ec1b63c5d437d5bd07f890817479cc06` line 21, column 1 (bytes 862..1104)
 
 ## `export command layer_predicate(cell: Nat, layer: Nat) -> Unit`
@@ -62,4 +67,5 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Workspace("structure.layer")]
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `7332a75475c8971fa0688462d62736d1ec1b63c5d437d5bd07f890817479cc06` line 25, column 1 (bytes 1106..1311)

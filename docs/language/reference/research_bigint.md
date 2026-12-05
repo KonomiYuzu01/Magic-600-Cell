@@ -16,6 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `2bc46452dc26d9e5de777ca9545335f63f1900ad674ccc17f95ea46ce4d89f38` line 4, column 1 (bytes 60..621)
 
 ## `export fn product(factors: List) -> Int`
@@ -25,6 +26,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `2bc46452dc26d9e5de777ca9545335f63f1900ad674ccc17f95ea46ce4d89f38` line 13, column 1 (bytes 623..936)
 
 ## `export fn affine_recurrence(start: Int, multiplier: Int, increment: Int, steps: Nat) -> Int`
@@ -34,6 +36,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `2bc46452dc26d9e5de777ca9545335f63f1900ad674ccc17f95ea46ce4d89f38` line 19, column 1 (bytes 938..1167)
 
 ## `export fn binomial_sum(n: Nat, terms: List, constant: Int) -> Int`
@@ -43,6 +46,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `2bc46452dc26d9e5de777ca9545335f63f1900ad674ccc17f95ea46ce4d89f38` line 25, column 1 (bytes 1169..1612)
 
 ## `export fn digit_count(x: Int) -> Nat`
@@ -52,6 +56,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `2bc46452dc26d9e5de777ca9545335f63f1900ad674ccc17f95ea46ce4d89f38` line 32, column 1 (bytes 1614..2586)
 
 ## `export fn symbolic_bound(name: Text, value: Int, premises: List) -> Record`
@@ -61,6 +66,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `2bc46452dc26d9e5de777ca9545335f63f1900ad674ccc17f95ea46ce4d89f38` line 49, column 1 (bytes 2588..2913)
 
 ## `fn magnitude(x: Int) -> Int`

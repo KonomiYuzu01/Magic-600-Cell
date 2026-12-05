@@ -17,6 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("effect")]
 - Reads state: true
+- Base tier (policy table 1): in; state-independent facts
 - Declaration: `c7cc7fd2ebb07fe63c517be838688fcbd827bf72385b2743dab627025d09341d` line 4, column 1 (bytes 50..1058)
 
 ## `export fn stage_order(seeds: List) -> Record`
@@ -26,6 +27,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): in; no state facts
 - Declaration: `c7cc7fd2ebb07fe63c517be838688fcbd827bf72385b2743dab627025d09341d` line 10, column 1 (bytes 1060..1747)
 
 ## `fn row_of(rows: List, orbit: Int) -> Record`

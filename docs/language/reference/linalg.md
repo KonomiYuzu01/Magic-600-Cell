@@ -17,6 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): in; no state facts
 - Declaration: `294b83d22dda79fef11774023dcbe5dae19866f4f56505b39d20531a9af2e074` line 4, column 1 (bytes 51..174)
 
 ## `export fn solve_f2(rows: List, rhs: List) -> Record`
@@ -26,6 +27,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): out; no state facts
 - Declaration: `294b83d22dda79fef11774023dcbe5dae19866f4f56505b39d20531a9af2e074` line 8, column 1 (bytes 176..712)
 
 ## `export fn rank_f5(rows: List) -> Nat`
@@ -35,6 +37,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): in; no state facts
 - Declaration: `294b83d22dda79fef11774023dcbe5dae19866f4f56505b39d20531a9af2e074` line 19, column 1 (bytes 714..837)
 
 ## `export fn solve_f5(rows: List, rhs: List) -> Record`
@@ -44,6 +47,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): out; no state facts
 - Declaration: `294b83d22dda79fef11774023dcbe5dae19866f4f56505b39d20531a9af2e074` line 23, column 1 (bytes 839..1375)
 
 ## `fn width(rows: List) -> Nat`

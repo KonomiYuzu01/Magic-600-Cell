@@ -16,6 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `888d7013bfb36b646726093e1786488d5b5129fd9638a71470a85a000bd99ee2` line 4, column 1 (bytes 63..3184)
 
 ## `fn ordered(flags: List) -> List`

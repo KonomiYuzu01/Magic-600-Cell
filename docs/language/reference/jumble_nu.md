@@ -16,6 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("nu")]
 - Reads state: true
+- Base tier (policy table 1): not listed
 - Declaration: `45dc0f93d80eafea0d7eba3466cea9789e61ba3198dec35016ee1ba7953ebf84` line 4, column 1 (bytes 54..421)
 
 ## `export fn drafted_check(drafted: List) -> Record`
@@ -25,6 +26,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("correction_set_check"), Read("nu")]
 - Reads state: true
+- Base tier (policy table 1): not listed
 - Declaration: `45dc0f93d80eafea0d7eba3466cea9789e61ba3198dec35016ee1ba7953ebf84` line 10, column 1 (bytes 423..1190)
 
 ## `fn defined(values: List) -> Bool`

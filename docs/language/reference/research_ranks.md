@@ -16,6 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `302e4de44c5f59cb6a96e07a9a2efd76f6f77688f5154a400c4807c2d750cba1` line 4, column 1 (bytes 59..538)
 
 ## `export fn lex_less(a: List, b: List) -> Bool`
@@ -25,6 +26,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `302e4de44c5f59cb6a96e07a9a2efd76f6f77688f5154a400c4807c2d750cba1` line 12, column 1 (bytes 540..1192)
 
 ## `export fn block_decrease(blocks: List, sizes: List, l: Nat) -> Record`
@@ -34,6 +36,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `302e4de44c5f59cb6a96e07a9a2efd76f6f77688f5154a400c4807c2d750cba1` line 24, column 1 (bytes 1194..2022)
 
 ## `export fn fixed_length_bound(q: List, sizes: List, l: Nat) -> Record`
@@ -43,6 +46,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `302e4de44c5f59cb6a96e07a9a2efd76f6f77688f5154a400c4807c2d750cba1` line 36, column 1 (bytes 2024..2589)
 
 ## `export fn conditional_cost(height: Nat, sizes: List, l: Nat) -> Record`
@@ -52,6 +56,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `302e4de44c5f59cb6a96e07a9a2efd76f6f77688f5154a400c4807c2d750cba1` line 42, column 1 (bytes 2591..3463)
 
 ## `fn premises() -> List`

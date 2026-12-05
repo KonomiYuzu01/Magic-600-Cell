@@ -16,6 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("covers")]
 - Reads state: true
+- Base tier (policy table 1): not listed
 - Declaration: `8e32ac36e333201eba5e2be2c39677c589392197c9bdfb010d95b756cbff9189` line 4, column 1 (bytes 58..2823)
 
 ## `fn direction(counts: List, reason: List, straddlers: List, threshold: Nat) -> Record`

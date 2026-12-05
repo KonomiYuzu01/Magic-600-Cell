@@ -17,6 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Preview("operation.preview")]
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `0210e4942a239cdd406bd581b9173da9dbbb43a887434606a90262466f90ec6c` line 4, column 1 (bytes 59..280)
 
 ## `export command check_named_word(w: MenuWord) -> Record`
@@ -26,4 +27,5 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Preview("operation.preview")]
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `0210e4942a239cdd406bd581b9173da9dbbb43a887434606a90262466f90ec6c` line 9, column 1 (bytes 282..502)

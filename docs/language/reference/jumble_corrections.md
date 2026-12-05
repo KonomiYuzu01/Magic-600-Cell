@@ -16,4 +16,5 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("correction_lookup")]
 - Reads state: true
+- Base tier (policy table 1): not listed
 - Declaration: `125434ee481fb903b781b1c786b580b10b8ec7881447705b38b235906ce08fe3` line 4, column 1 (bytes 63..881)

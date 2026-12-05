@@ -2,7 +2,7 @@
 
 Generated from the record file (D0, EV5.3); edit the record, not this page.
 
-- Record file: [`docs/progress/1.0/principle-records/completion.json`](../../../docs/progress/1.0/principle-records/completion.json) (`64f49f6e91f59c5a78020934b050630971b9b0765dd325b77e7278565ca33e68`)
+- Record file: [`docs/progress/1.0/principle-records/completion.json`](../../../docs/progress/1.0/principle-records/completion.json) (`a4204a28188bacc0ef3529effd53306f2c51f2775bbaf2f097a5d5aac92bbe29`)
 - Module reference: [`completion`](../reference/completion.md)
 - Tool: library
 - Format: `c600-principle-record-draft` version 1
@@ -54,7 +54,7 @@ A record supplies the means of understanding a tool's principle. It does not cer
 - Expected:
   - Claim: complete
     - Value: true
-    - From step: 2
+    - From step: 3
 - Fixture: rust/c600-docs/tests/ct_lb6_01.rs::fixture_completion
 
 ## By hand
@@ -64,31 +64,34 @@ A record supplies the means of understanding a tool's principle. It does not cer
     - Node: kernel:read_snapshot(positions)
       - Statement: in the solved state every slot holds its own label
       - Step: step 1
+    - Node: completion.homes_in_order
+      - Statement: in the solved state every slot holds its own label
+      - Step: step 1
     - Node: kernel:read_snapshot(labels)
       - Statement: in the solved state every slot holds its own label
       - Step: step 2
     - Node: completion.exact_completion
       - Statement: in the solved state every slot holds its own label
-      - Step: step 2
+      - Step: step 3
   - Unmapped nodes:
     - base:And
-    - base:Concat
     - base:ExactAdd
     - base:ExactEq
     - base:ExactLess
     - base:Index
     - base:Length
-    - base:Push
+    - base:Not
     - base:Repeat
-    - completion.flatten
   - Unmapped steps: none
 - Reason:
   - Statement: in the solved state every slot holds its own label
-  - Idea: A piece is done when each of its stickers sits in its own home slot; in the solved puzzle that holds for every piece.
+  - Idea: Taking the named pieces in order, a piece passes exactly when each of its stickers sits in its own home slot and its home slots are, in order, the next unused slots of the supplied list. All pieces pass and use the whole list exactly when the list is their home slots joined in the order named. The answer is true exactly when, in addition, at least one piece is named and each supplied slot holds its own label at the revision read. In the solved state every slot holds its own label, so there every nonempty list of pieces given with its home slots answers true.
   - Terms:
     - piece
     - home
     - label
+    - sticker-slot
+    - revision
 - Failure:
   - Hypothesis: the state is solved
     - Outcome: weaker conclusion: in a scrambled state the answer depends on the named piece and can be false
@@ -98,23 +101,31 @@ A record supplies the means of understanding a tool's principle. It does not cer
     - Value:
       - 0
     - Leaf: kernel:read_snapshot(positions)
+  - Name: piece 0's current slots
+    - Value:
+      - 0
+    - Leaf: kernel:read_snapshot(positions)
   - Name: the label at slot 0
     - Value: 0
     - Leaf: kernel:read_snapshot(labels)
 - Steps:
-  - Check: At solved, piece 0's one sticker sits in its home slot 0.
+  - Check: Piece 0's one home slot fits the supplied list [0]. Its current slots [0] equal its home slots [0], and its home slot 0 matches the next supplied slot 0. This uses all the supplied slots.
     - Result: true
-  - Check: Slot 0 holds label 0, piece 0's own, so piece 0 is complete: true.
+  - Check: At the head, slot 0 holds label 0, so the labels [0] equal the supplied slot list [0].
+    - Result: true
+  - Check: The piece list [0] is nonempty and both checks pass, so piece 0 is complete.
     - Result: true
 - Prerequisites:
   - Terms:
     - piece
     - home
     - label
+    - sticker-slot
+    - revision
   - Records: none
 - Leaf specs:
   - Leaf: kernel:read_snapshot(positions)
-    - Spec: Each named piece's orbit, home slots, current slots and position, read at the head.
+    - Spec: One row per named piece, in the order named and with repeats: its orbit, its home slots, the slots that hold its stickers listed in the order of its home slots, and its position, read at the head.
     - Test: rust/c600-tools/tests/positions_row.rs::a_library_entry_reads_identities_slots_and_orientations
   - Leaf: kernel:read_snapshot(labels)
     - Spec: The labels at the named slots, read at the head.
@@ -122,16 +133,16 @@ A record supplies the means of understanding a tool's principle. It does not cer
 
 ## Binding
 
-- Source sha256: 5cb30cd6d27207f32019df503311af3d24440bf909e6f5f6002190f2f808e8de
-- Closure sha256: 3ca8d110883490fbf48423b2c1d4857e8f962bb72adb6c90023e6ca85b4052d3
+- Source sha256: 7b7f95bab0c5782f4469a9c6a0f5a864736bef6e79d1a7b9ed648312a174c7ea
+- Closure sha256: 59b31f5953afaf0bd6165f07cfd0e7f074e2883f60c8ec5a91abb735493a07f8
 - Model identity: {"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"full"}
-- Decomposition sha256: e84b312d958ffd49dacd162103ff5a91ef39d8d2ea48037b034e5dadce44f82d
+- Decomposition sha256: 7be88b082341c87848a1b88a7944105c210801f5c76dccd647cec4fdfa074cf0
 - Statements:
   - in the solved state every slot holds its own label
 
 ## Review
 
-Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean; no finding. The leaf specifications and test paths are engineering bindings and were not part of the review.
+Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean; no finding. The leaf specifications and test paths are engineering bindings and were not part of the review. On 1 December 2026 the hand-written parts were re-bound to the P2-10(b) rewrite and await the mathematician's re-review (EV5.1). Re-reviewed by the mathematician on 1 December 2026 (EV5.1) at 65063828: `homes_in_order` computes the same predicate as the former `flatten` comparison, order and the empty list included; the reason, its terms, the prerequisites and the positions leaf specification were corrected, and the step map, givens, steps, failure example and what an answer does not mean stand.
 
 ## Entries
 

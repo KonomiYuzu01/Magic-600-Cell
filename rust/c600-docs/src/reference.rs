@@ -6,6 +6,7 @@
 //! active tool's documentation (EV1.7).
 
 use c600_check::type_name;
+use c600_check::{Facts, PolicyTable, Ruling};
 use c600_ir::{FnKind, Function};
 use c600_module::{resolve, Files, Identity, Manifest};
 use c600_syntax::{parse, Span};
@@ -60,6 +61,9 @@ pub struct Entry {
     pub capabilities: Vec<String>,
     pub rows: Vec<String>,
     pub reads_state: bool,
+    /// The function's entry in policy table version 1's base tier (OV-5, BND.64): its ruling and facts, or `None`
+    /// when the tier does not list it.
+    pub base_tier: Option<(&'static str, &'static str)>,
     pub declaration: Declaration,
     /// The comment lines directly above the declaration, as written.
     pub doc: Vec<String>,
@@ -136,6 +140,14 @@ fn kind(kind: FnKind) -> &'static str {
     }
 }
 
+/// The shipped boundary policy, table version 1 (OV-5): the declassifiers the reference's state-read column is
+/// computed with, and the base tier each entry's ruling comes from. It is compiled in, so a table that does not load
+/// is a build defect.
+pub fn shipped_policy() -> &'static PolicyTable {
+    static TABLE: std::sync::OnceLock<PolicyTable> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| PolicyTable::v1().expect("the shipped policy table version 1 loads"))
+}
+
 /// The comment lines directly above `decl`: comments separated from it by whitespace only.
 fn doc_above(source: &str, trivia: &[c600_syntax::ast::Trivia], decl: &Span) -> Vec<String> {
     let mut out = Vec::new();
@@ -165,7 +177,23 @@ fn entry(checked: &Checked, module: &str, f: &Function, source: &str, file: &c60
     let map = checked.lowered.source(module).expect("a lowered module has a source map");
     let span = map.declarations.get(&f.name).copied().unwrap_or(Span { start: 0, end: 0, line: 0, column: 0 });
     let summary = checked.report.summary(module, &f.name).cloned().unwrap_or_default();
-    let separation = c600_check::separation(&summary, &c600_check::Policy::interim());
+    let separation = c600_check::separation(&summary, &shipped_policy().policy());
+    let base_tier = shipped_policy().tier_function(module, &f.name).map(|t| {
+        let ruling = match t.ruling {
+            Ruling::In => "in",
+            Ruling::Out => "out",
+        };
+        // The run restriction (BND.39) describes when an `in` entry may be called; an `out` entry is not callable.
+        let facts = match (t.facts, t.ruling) {
+            (Facts::None, _) => "no state facts",
+            (Facts::StateIndependent, _) => "state-independent facts",
+            (Facts::StateDependent, Ruling::In) => {
+                "state-dependent facts: readable only in a run that prepares no preview"
+            }
+            (Facts::StateDependent, Ruling::Out) => "state-dependent facts",
+        };
+        (ruling, facts)
+    });
     Entry {
         name: f.name.clone(),
         kind: kind(f.kind),
@@ -177,6 +205,7 @@ fn entry(checked: &Checked, module: &str, f: &Function, source: &str, file: &c60
         capabilities: names(summary.capabilities.iter()),
         rows: names(summary.rows.iter()),
         reads_state: separation.reads_state,
+        base_tier,
         declaration: Declaration {
             source_sha256: map.digest.clone(),
             start: span.start,
@@ -347,6 +376,12 @@ fn entries(out: &mut String, m: &Module, heading: &str) {
         out.push_str(&format!("- Capabilities: [{}]\n", e.capabilities.join(", ")));
         out.push_str(&format!("- Grant rows: [{}]\n", e.rows.join(", ")));
         out.push_str(&format!("- Reads state: {}\n", e.reads_state));
+        if e.exported {
+            match e.base_tier {
+                Some((ruling, facts)) => out.push_str(&format!("- Base tier (policy table 1): {ruling}; {facts}\n")),
+                None => out.push_str("- Base tier (policy table 1): not listed\n"),
+            }
+        }
         out.push_str(&format!(
             "- Declaration: `{}` line {}, column {} (bytes {}..{})\n",
             e.declaration.source_sha256,

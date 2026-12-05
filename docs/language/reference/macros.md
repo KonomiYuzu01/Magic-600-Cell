@@ -17,6 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("effect"), Read("replay")]
 - Reads state: true
+- Base tier (policy table 1): in; state-dependent facts: readable only in a run that prepares no preview
 - Declaration: `fe30c6f55a3ce8cc577a9d5fc2a07d7f0f36343c5b8efbb710d7fe831e703dd5` line 4, column 1 (bytes 51..1321)
 
 ## `export fn macro_comparison(first: Text, first_recipe: List, second: Text, second_recipe: List) -> Record`
@@ -26,6 +27,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("effect")]
 - Reads state: true
+- Base tier (policy table 1): in; state-independent facts
 - Declaration: `fe30c6f55a3ce8cc577a9d5fc2a07d7f0f36343c5b8efbb710d7fe831e703dd5` line 10, column 1 (bytes 1323..2528)
 
 ## `fn support_orbits(rows: List) -> List`

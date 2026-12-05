@@ -22,7 +22,7 @@ use c600_docs::Checked;
 const OUT: &str = "docs/language";
 const REFERENCE: &str = "docs/language/reference";
 const PRINCIPLES: &str = "docs/language/principles";
-/// The product inventory (LP6 K0): when present, its compiled `.6cs` files and the pages must be the same set.
+/// The product inventory (LP6 K0): its compiled `.6cs` files and the pages must be the same set.
 const INVENTORY: &str = "tools/release/language-inventory.json";
 
 /// A shipped module: its name, its repository path and its source bytes.
@@ -332,10 +332,7 @@ fn missing_entries(page: &str, functions: &[String]) -> Vec<String> {
 
 #[test]
 fn d0_the_product_inventory_and_the_pages_name_the_same_modules() {
-    let Some(bytes) = common::resolve(INVENTORY) else {
-        eprintln!("{INVENTORY} is not in this checkout (LP6 K0): the inventory half of this test did not run");
-        return;
-    };
+    let bytes = common::resolve(INVENTORY).expect("the product inventory (LP6 K0)");
     let doc = c600_docs::json::parse(&bytes).expect("the inventory is JSON");
     let listed: std::collections::BTreeSet<String> = doc
         .get("compiled_files")

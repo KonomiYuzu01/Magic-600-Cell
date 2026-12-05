@@ -16,6 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `01124aaaf92a2c249f3c665ac841dc9b540f5f353c2662e273db44296919d3b8` line 4, column 1 (bytes 59..153)
 
 ## `export fn same_word(x: MenuWord, y: MenuWord) -> Bool`
@@ -25,4 +26,5 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `01124aaaf92a2c249f3c665ac841dc9b540f5f353c2662e273db44296919d3b8` line 8, column 1 (bytes 155..270)

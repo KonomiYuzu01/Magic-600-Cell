@@ -17,6 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): in; no state facts
 - Declaration: `7736d38c80d115ab07b89b5dfc466997ce62dcb211d8228fd93b54fa81796d0b` line 4, column 1 (bytes 50..335)
 
 ## `export fn reconstructs(m: List, l: List, r: List) -> Bool`
@@ -26,6 +27,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): in; no state facts
 - Declaration: `7736d38c80d115ab07b89b5dfc466997ce62dcb211d8228fd93b54fa81796d0b` line 11, column 1 (bytes 337..1632)
 
 ## `export fn v2(x: Q5) -> Int`
@@ -35,6 +37,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): in; no state facts
 - Declaration: `7736d38c80d115ab07b89b5dfc466997ce62dcb211d8228fd93b54fa81796d0b` line 32, column 1 (bytes 1634..2098)
 
 ## `export fn kval(x: List) -> Int`
@@ -44,6 +47,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): in; no state facts
 - Declaration: `7736d38c80d115ab07b89b5dfc466997ce62dcb211d8228fd93b54fa81796d0b` line 47, column 1 (bytes 2100..2736)
 
 ## `export fn dist(x: List) -> Int`
@@ -53,6 +57,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): in; no state facts
 - Declaration: `7736d38c80d115ab07b89b5dfc466997ce62dcb211d8228fd93b54fa81796d0b` line 64, column 1 (bytes 2738..2847)
 
 ## `export fn branch(x: List) -> Int`
@@ -62,6 +67,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): in; no state facts
 - Declaration: `7736d38c80d115ab07b89b5dfc466997ce62dcb211d8228fd93b54fa81796d0b` line 68, column 1 (bytes 2849..3012)
 
 ## `export fn pose_tree(m: List) -> Record`
@@ -71,6 +77,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): in; no state facts
 - Declaration: `7736d38c80d115ab07b89b5dfc466997ce62dcb211d8228fd93b54fa81796d0b` line 76, column 1 (bytes 3014..3314)
 
 ## `fn neg(x: Q5) -> Q5`

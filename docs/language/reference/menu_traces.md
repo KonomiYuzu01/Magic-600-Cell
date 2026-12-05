@@ -16,6 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `02c7fd8a371635b71e424a973b5b872da2589411a45970d1ffde4ab1d34418b5` line 4, column 1 (bytes 56..174)
 
 ## `export fn trace_commute(x: MenuWord, y: MenuWord) -> Bool`
@@ -25,4 +26,5 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `02c7fd8a371635b71e424a973b5b872da2589411a45970d1ffde4ab1d34418b5` line 8, column 1 (bytes 176..299)

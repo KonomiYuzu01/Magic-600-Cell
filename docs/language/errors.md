@@ -41,7 +41,7 @@ The registry holds 195 rows: 189 active, the rest reserved, retired or withdrawn
 
 | Code | Form | Status | Meaning | Retry | Rule source | Raised in |
 | --- | --- | --- | --- | --- | --- | --- |
-| `KN1:input.unknown_model` | refusal | active | Identity is absent from the model registry. | `after_user_change` (category default) | KN1.1, KN1.4 | `c600-kernel` |
+| `KN1:input.unknown_model` | refusal | active | Identity is absent from the model registry. | `after_user_change` (category default) | KN1.1, KN1.4 | `c600-kernel`, `c600-migrate` |
 | `KN1:input.identity_mismatch` | refusal | active | Model, menu, order digest or contract revision differs; context identifies the field. No reinterpretation or empty answer. | `after_user_change` (category default) | INV-7; KN1.4; ENG-0J item 3 | `c600-debug`, `c600-editor`, `c600-kernel`, `c600-module`, `c600-research`, `c600-run`, `c600-session` |
 | `KN1:input.level_not_held` | refusal | active | Requested level is not held by this puzzle/input. | `after_user_change` (category default) | KN1.7, KN1.9 | `c600-display`, `c600-jumble`, `c600-jumble-tool`, `c600-run` |
 | `KN1:consistency.identity_disagrees` | freeze | active | Kernel parts of the same running session name different identities. | `never` (category default) | INV-7; Round 3 | none |
@@ -322,7 +322,7 @@ The registry holds 195 rows: 189 active, the rest reserved, retired or withdrawn
 | Code | Form | Status | Meaning | Retry | Rule source | Raised in |
 | --- | --- | --- | --- | --- | --- | --- |
 | `PS1:input.digest_mismatch` | refusal | active | Supplied stored/decoded bytes, members or recorded input/state/dependency data disagree with their claimed digests. | `after_user_change` (category default) | PS1.2, PS1.6, PS1.37; Round 3 | `c600-archive`, `c600-evidence`, `c600-log`, `c600-session` |
-| `PS1:input.persistence_format` | refusal | active | Carrier or required field structure/dimension is invalid for an active read. | `after_user_change` (category default) | PS1.12, PS1.13, PS1.41 | `c600-archive`, `c600-command`, `c600-log`, `c600-module`, `c600-session` |
+| `PS1:input.persistence_format` | refusal | active | Carrier or required field structure/dimension is invalid for an active read. | `after_user_change` (category default) | PS1.12, PS1.13, PS1.41 | `c600-archive`, `c600-command`, `c600-log`, `c600-migrate`, `c600-module`, `c600-session` |
 | `PS1:input.noncanonical_value` | refusal | active | Exact value, part graph or byte profile violates the selected format. | `after_user_change` (category default) | PS1.3 to PS1.5, PS1.19 | `c600-evidence`, `c600-log`, `c600-run`, `c600-session` |
 | `PS1:resource_limit.record_too_large` | refusal | active | A record exceeds the applicable shared limits table. | `after_user_change` (category default) | R-01; PS1.10; Round 3 | `c600-session` |
 | `PS1:resource_limit.persistence_size` | refusal | active | Stored, decoded, cumulative, parsing or expansion resource bound would be exceeded. | `after_user_change` (category default) | PS1.10, PS1.11 | `c600-archive`, `c600-evidence`, `c600-log`, `c600-session` |
@@ -342,9 +342,9 @@ The registry holds 195 rows: 189 active, the rest reserved, retired or withdrawn
 | Code | Form | Status | Meaning | Retry | Rule source | Raised in |
 | --- | --- | --- | --- | --- | --- | --- |
 | `PS3:input.export_off_lattice` | refusal | active | Requested retained export requires an unavailable off-lattice projection. | `after_user_change` (category default) | ENG-0J item 3; Round 3 | none |
-| `PS3:input.checkpoint_replay` | refusal | active | Checkpoint's own replay path, complete labels or pre/post checks cannot be verified. | `after_user_change` (category default) | PS1.29; PS3.5, PS3.8 | `c600-log` |
-| `PS3:input.source_preservation_unverified` | refusal | active | Locked-copy preservation conditions fail or watch coverage is inconclusive; publish nothing. It asserts no attribution or proven source change. | `after_user_change` (category default) | PS3.1, PS3.2 | none |
-| `PS3:busy.legacy_session_locked` | refusal | active | Required existing 0.4 lock cannot be acquired under the source-preservation contract. | `after_user_request` (category default) | PS3.1, PS3.2 | none |
+| `PS3:input.checkpoint_replay` | refusal | active | Checkpoint's own replay path, complete labels or pre/post checks cannot be verified. | `after_user_change` (category default) | PS1.29; PS3.5, PS3.8 | `c600-log`, `c600-migrate` |
+| `PS3:input.source_preservation_unverified` | refusal | active | Locked-copy preservation conditions fail or watch coverage is inconclusive; publish nothing. It asserts no attribution or proven source change. | `after_user_change` (category default) | PS3.1, PS3.2 | `c600-migrate` |
+| `PS3:busy.legacy_session_locked` | refusal | active | Required existing 0.4 lock cannot be acquired under the source-preservation contract. | `after_user_request` (category default) | PS3.1, PS3.2 | `c600-migrate` |
 | `PS3:unknown_outcome.import_publication` | freeze | active | Active-pointer switch cannot be authoritatively reconciled; recover before any retry/publication. | `never` (category default) | PS3.9 | `c600-session` |
 
 ## EVD: the evidence pillar

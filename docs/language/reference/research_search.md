@@ -16,6 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `351ebfc34b5d7c4654c3b78f4ed997c6e0d9f94f42645c3fd115a6c6e89ba4c4` line 4, column 1 (bytes 60..2454)
 
 ## `export fn transport_negative(result: Record, lemma: Record) -> Record`
@@ -25,6 +26,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `351ebfc34b5d7c4654c3b78f4ed997c6e0d9f94f42645c3fd115a6c6e89ba4c4` line 16, column 1 (bytes 2456..4074)
 
 ## `export fn membership(domain: Record, input: Nat) -> Record`
@@ -34,6 +36,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `351ebfc34b5d7c4654c3b78f4ed997c6e0d9f94f42645c3fd115a6c6e89ba4c4` line 30, column 1 (bytes 4076..5227)
 
 ## `fn run_search(d: Record) -> Record`

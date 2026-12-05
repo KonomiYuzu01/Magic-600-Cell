@@ -16,6 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 4, column 1 (bytes 59..1501)
 
 ## `export fn check_matching(left: Nat, right: Nat, edges: List, matching: List) -> Bool`
@@ -25,6 +26,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 20, column 1 (bytes 1503..1796)
 
 ## `export fn feasible_flow(nodes: Nat, edges: List, supply: List, demand: List) -> Record`
@@ -34,6 +36,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 24, column 1 (bytes 1798..3446)
 
 ## `export fn check_flow(nodes: Nat, edges: List, supply: List, demand: List, flows: List) -> Bool`
@@ -43,6 +46,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 51, column 1 (bytes 3448..3811)
 
 ## `fn augment(adjacency: List, left: Nat, right: Nat, s: Record) -> Record`

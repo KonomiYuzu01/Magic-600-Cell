@@ -37,7 +37,7 @@ class LanguageDocsTests(unittest.TestCase):
     def test_the_index_names_every_part_of_phs_34(self):
         index = (docs.DOCS / "README.md").read_text(encoding="utf-8")
         for part in ("reference/README.md", "principles/README.md", "errors.md", "glossary.md", "guide.md",
-                     "language.md"):
+                     "language.md", "supported-data.md", "migration.md", "policy.md"):
             self.assertIn(part, index)
 
     def test_the_overview_example_is_the_source(self):
@@ -47,15 +47,24 @@ class LanguageDocsTests(unittest.TestCase):
         source = (docs.ROOT / "rust/c600-library/src/words.6cs").read_text(encoding="utf-8")
         self.assertEqual(block, source)
 
-    def test_supported_data_follows_the_inventory(self):
-        """supported-data.md is generated from LP6 K0's inventory: it exists exactly when the inventory does, and
-        then it lists every edition the inventory declares."""
-        self.assertEqual(docs.SUPPORTED.exists(), docs.INVENTORY.exists())
-        if not docs.INVENTORY.exists():
-            return
+    def test_supported_data_lists_every_inventory_edition(self):
+        """supported-data.md is generated from LP6 K0's inventory and lists every edition it declares."""
         page = docs.SUPPORTED.read_text(encoding="utf-8")
         for e in docs.json.loads(docs.INVENTORY.read_text(encoding="utf-8"))["editions"]:
             self.assertIn(f"| `{e['format']}` | {e['version']} |", page)
+
+    def test_the_policy_page_names_the_identity_and_every_tier_entry(self):
+        page = docs.POLICY.read_text(encoding="utf-8")
+        self.assertIn(docs.hashlib.sha256(docs.POLICY_TABLE.read_bytes()).hexdigest(), page)
+        for e in docs.json.loads(docs.BASE_TIER.read_text(encoding="utf-8"))["entries"]:
+            name = f"{e['module']}.{e['entry']}" if e["kind"] == "function" else e["row"]
+            self.assertIn(f"| `{name}` | {e['kind']} | {e['ruling']} |", page)
+
+    def test_a_policy_table_naming_another_tier_fails(self):
+        table = docs.json.loads(docs.POLICY_TABLE.read_text(encoding="utf-8"))
+        table["transparent"]["sha256"] = "0" * 64
+        with self.assertRaises(SystemExit):
+            docs.render_policy(docs.json.dumps(table).encode(), docs.BASE_TIER.read_bytes())
 
     def test_every_registry_row_is_in_the_catalogue(self):
         page = docs.ERRORS.read_text(encoding="utf-8")

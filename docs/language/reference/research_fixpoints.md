@@ -16,6 +16,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `83ecb084636e747e62126dbf9aa824fa01ebd7a53908fc61f2905fa8cd58d4a4` line 4, column 1 (bytes 63..279)
 
 ## `export fn greatest_fixed_point(nodes: List) -> Record`
@@ -25,6 +26,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `83ecb084636e747e62126dbf9aa824fa01ebd7a53908fc61f2905fa8cd58d4a4` line 8, column 1 (bytes 281..499)
 
 ## `export fn apply_operator(nodes: List, members: List) -> List`
@@ -34,6 +36,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `83ecb084636e747e62126dbf9aa824fa01ebd7a53908fc61f2905fa8cd58d4a4` line 12, column 1 (bytes 501..698)
 
 ## `export fn is_fixed_point(nodes: List, members: List) -> Bool`
@@ -43,6 +46,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): not listed
 - Declaration: `83ecb084636e747e62126dbf9aa824fa01ebd7a53908fc61f2905fa8cd58d4a4` line 16, column 1 (bytes 700..912)
 
 ## `fn iterate(nodes: List, start: List) -> Record`

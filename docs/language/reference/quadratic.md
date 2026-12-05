@@ -17,6 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): in; no state facts
 - Declaration: `6c82146b6e3014019e47f5ee63687a28c3d646d4daed868c1d116a7c38974070` line 4, column 1 (bytes 54..290)
 
 ## `export fn compare_q5(x: Q5, y: Q5) -> Int`
@@ -26,4 +27,5 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): in; no state facts
 - Declaration: `6c82146b6e3014019e47f5ee63687a28c3d646d4daed868c1d116a7c38974070` line 15, column 1 (bytes 292..411)

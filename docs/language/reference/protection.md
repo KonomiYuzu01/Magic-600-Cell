@@ -17,6 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("labels")]
 - Reads state: true
+- Base tier (policy table 1): in; state-dependent facts: readable only in a run that prepares no preview
 - Declaration: `d1f0c9262131d4da022c08f59a791745f364144ffd0a2624cf76ee17ad4b4582` line 4, column 1 (bytes 55..289)
 
 ## `export fn identity_lock(pieces: List) -> Record`
@@ -26,6 +27,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("positions")]
 - Reads state: true
+- Base tier (policy table 1): in; state-dependent facts: readable only in a run that prepares no preview
 - Declaration: `d1f0c9262131d4da022c08f59a791745f364144ffd0a2624cf76ee17ad4b4582` line 8, column 1 (bytes 291..656)
 
 ## `export fn block_lock(pieces: List) -> Record`
@@ -35,6 +37,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("positions")]
 - Reads state: true
+- Base tier (policy table 1): in; state-independent facts
 - Declaration: `d1f0c9262131d4da022c08f59a791745f364144ffd0a2624cf76ee17ad4b4582` line 13, column 1 (bytes 658..1025)
 
 ## `export fn net_check(lock: Record, recipe: List) -> Record`
@@ -44,6 +47,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("protection")]
 - Reads state: true
+- Base tier (policy table 1): in; state-dependent facts: readable only in a run that prepares no preview
 - Declaration: `d1f0c9262131d4da022c08f59a791745f364144ffd0a2624cf76ee17ad4b4582` line 19, column 1 (bytes 1027..1741)
 
 ## `export fn strict_check(lock: Record, recipe: List) -> Record`
@@ -53,6 +57,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("protection")]
 - Reads state: true
+- Base tier (policy table 1): in; state-dependent facts: readable only in a run that prepares no preview
 - Declaration: `d1f0c9262131d4da022c08f59a791745f364144ffd0a2624cf76ee17ad4b4582` line 24, column 1 (bytes 1743..2498)
 
 ## `export fn strict_check_within(lock: Record, recipe: List, limit: Nat) -> Record`
@@ -62,6 +67,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("protection")]
 - Reads state: true
+- Base tier (policy table 1): in; state-dependent facts: readable only in a run that prepares no preview
 - Declaration: `d1f0c9262131d4da022c08f59a791745f364144ffd0a2624cf76ee17ad4b4582` line 29, column 1 (bytes 2500..3289)
 
 ## `fn report(lock: Record, mode: Text, required: Nat, row: Record) -> Record`

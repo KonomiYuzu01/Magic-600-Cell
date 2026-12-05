@@ -16,4 +16,5 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("straddlers")]
 - Reads state: true
+- Base tier (policy table 1): not listed
 - Declaration: `2d3014ef9d50d6396305f187314cc93259aea3340d49e0b60dae49ae09532684` line 4, column 1 (bytes 62..981)

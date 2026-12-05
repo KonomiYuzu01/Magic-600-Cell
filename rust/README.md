@@ -4302,8 +4302,10 @@ interpreter, the tools, representations and library crates are its dev-dependenc
   renders a principle record's page from its file, with the state `admit` gave it, and a folder's index.
   `tests/d0_docs.rs` generates a page for each of the 40 shipped `.6cs` files under the crates' `src/` (checked
   together, imports resolving among them) and one for each of the 15 records, and fails when a committed page is
-  missing, not current or has no source; `C600_DOCS_BLESS=1` rewrites them. When the product inventory
-  (`tools/release/language-inventory.json`) is present, its compiled `.6cs` files and the pages must be one set.
+  missing, not current or has no source; `C600_DOCS_BLESS=1` rewrites them. The product inventory's
+  (`tools/release/language-inventory.json`) compiled `.6cs` files and the pages must be one set. The state-read column
+  is computed with policy table version 1's declassifiers (`reference::shipped_policy`, OV-5), and each exported
+  function's page line names its base-tier ruling and facts, or that the tier does not list it.
 
 ## Status of LP4, LP4-11: the glossary check and the learning path
 

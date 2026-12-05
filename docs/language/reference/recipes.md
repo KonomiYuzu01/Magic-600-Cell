@@ -17,6 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): in; no state facts
 - Declaration: `0d40695d5ac113896a28347ffc77a86b91ffcd2459d213060e7f177eee448582` line 4, column 1 (bytes 52..258)
 
 ## `export fn star_step(orbit: Nat, node: Nat, sign: Int) -> Record`
@@ -26,6 +27,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): in; no state facts
 - Declaration: `0d40695d5ac113896a28347ffc77a86b91ffcd2459d213060e7f177eee448582` line 8, column 1 (bytes 260..494)
 
 ## `export fn star_word(setup: Word, relocation: Word, seed: Word) -> Word`
@@ -35,6 +37,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
+- Base tier (policy table 1): in; no state facts
 - Declaration: `0d40695d5ac113896a28347ffc77a86b91ffcd2459d213060e7f177eee448582` line 12, column 1 (bytes 496..686)
 
 ## `export fn frame_image(recipe: List, frame: List) -> List`
@@ -44,6 +47,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("effect")]
 - Reads state: true
+- Base tier (policy table 1): in; state-independent facts
 - Declaration: `0d40695d5ac113896a28347ffc77a86b91ffcd2459d213060e7f177eee448582` line 16, column 1 (bytes 688..1003)
 
 ## `export fn frame_maps(recipe: List, from: List, to: List) -> Bool`
@@ -53,6 +57,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("effect")]
 - Reads state: true
+- Base tier (policy table 1): in; state-independent facts
 - Declaration: `0d40695d5ac113896a28347ffc77a86b91ffcd2459d213060e7f177eee448582` line 21, column 1 (bytes 1005..1341)
 
 ## `export fn effect_report(recipe: List) -> Record`
@@ -62,6 +67,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("effect")]
 - Reads state: true
+- Base tier (policy table 1): in; state-independent facts
 - Declaration: `0d40695d5ac113896a28347ffc77a86b91ffcd2459d213060e7f177eee448582` line 26, column 1 (bytes 1343..1967)
 
 ## `export fn orbit_report(recipe: List, orbits: List) -> Record`
@@ -71,6 +77,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: [Read("effect")]
 - Reads state: true
+- Base tier (policy table 1): in; state-independent facts
 - Declaration: `0d40695d5ac113896a28347ffc77a86b91ffcd2459d213060e7f177eee448582` line 30, column 1 (bytes 1969..2734)
 
 ## `fn images(source: List, destination: List, frame: List) -> List`
