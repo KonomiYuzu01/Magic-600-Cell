@@ -220,8 +220,7 @@ fn admit_one(
                 "records a pick whose Ref names no version-1 `c600-pick` record (FP.11, FP.38)",
             );
         };
-        let record =
-            store.picks.get(&digest).and_then(|r| provenance::parse(r).filter(|j| provenance::canonical(j) == *r));
+        let record = pick_record(store, digest);
         let Some((fixed, chosen)) = record.as_ref().and_then(field::pick_payload) else {
             return refuse(INCOMPATIBLE, "records a pick whose `c600-pick` record does not resolve here (FP.38)");
         };
@@ -274,17 +273,51 @@ fn admit_one(
     Ok(field::parts(&b))
 }
 
+/// Where a picked word's list came from under policy table version 1, as preview admission resolves it (BND.85;
+/// LP6-09): the kept block of the list's producer, or a shipped fixed object set, which no program built.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PickOrigin {
+    Producer(Vec<u8>),
+    ObjectSet,
+}
+
+/// The origin of the pick `block` records, resolved as [`admit_preview_under`] resolves it, for the label of the
+/// shown preview (OV-5's labels; LP6-11). `None` when the block records no pick or the pick does not resolve: no
+/// record, another `chosen`, no list, or no kept part with the list's producer. It admits nothing; admission decides.
+pub fn pick_origin(block: &[u8], store: &Store, policy: &BoundaryPolicy) -> Option<PickOrigin> {
+    let b = provenance::read(block).ok()?;
+    let record = pick_record(store, field::pick_record(&b)?)?;
+    let (fixed, chosen) = field::pick_payload(&record)?;
+    if field::pick_chosen(&b) != Some(chosen) {
+        return None;
+    }
+    let list = field::pick_list(&record)?;
+    if fixed && policy.fixed_object_sets.contains(&list) {
+        return Some(PickOrigin::ObjectSet);
+    }
+    producer_part(&b, list, store).map(PickOrigin::Producer)
+}
+
+/// The `c600-pick` record the store keeps under `digest`, when its bytes are the canonical bytes of what they parse to
+/// (FP.5, FP.38).
+fn pick_record(store: &Store, digest: [u8; 32]) -> Option<provenance::Json> {
+    store.picks.get(&digest).and_then(|r| provenance::parse(r).filter(|j| provenance::canonical(j) == *r))
+}
+
+/// The kept block among `b`'s parts whose producer is the entry or program `list` names, if any.
+fn producer_part(b: &provenance::Json, list: [u8; 32], store: &Store) -> Option<Vec<u8>> {
+    field::parts(b).iter().find_map(|part| {
+        let bytes = store.blocks.get(part)?;
+        let block = provenance::read(bytes).ok()?;
+        (field::producer_identity(&block) == Some(list)).then(|| bytes.clone())
+    })
+}
+
 /// Whether one of `b`'s parts is a kept block whose producer is the entry or program `list` names (BND.54, BND.85):
 /// [`field::producer_identity`] of the part's block equals `list`. A part the store does not hold, or that does not
 /// read, cannot show its producer.
 fn producer_among_parts(b: &provenance::Json, list: [u8; 32], store: &Store) -> bool {
-    field::parts(b).iter().any(|part| {
-        store
-            .blocks
-            .get(part)
-            .and_then(|bytes| provenance::read(bytes).ok())
-            .is_some_and(|block| field::producer_identity(&block) == Some(list))
-    })
+    producer_part(b, list, store).is_some()
 }
 
 /// What the host knows about one run (BND.17, BND.22).
