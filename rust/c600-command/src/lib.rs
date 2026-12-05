@@ -153,6 +153,9 @@
 //!     there goes to a capture). The cells that grant a run more outside a solving session, records of the authoring
 //!     workspace and research records, are not built. The shell's rows are the same in every profile.
 //!   - M6's `Session` (`c600-session`) keeps no profile.
+//! - Labels and the `AssistanceSummary` ([`assistance`]; BND.35, OV-5; LP6 B3): the host computes a shown preview's
+//!   label and the solve record's summary from the journal's blocks, the run records and the policy identity. No row
+//!   writes either, and no badge sits on the solving view (OV-5).
 //! - `twist.apply` ([`TWIST_ROW`]; A6, ONE.46, ONE.78), a live twist with no preview.
 //!   - The argument form. `cap` is KN3.7's cap, an integer from 0 to 599. `rotation` is KN3.7's binding without its
 //!     cap: exactly `request`, `operation` and `menu`. The row's `cap` completes it to the canonical binding, so the
@@ -635,6 +638,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod assistance;
 pub mod availability;
 pub mod budget;
 pub mod disclosure;
@@ -717,6 +721,7 @@ pub use workspace::{Provenance, RecordRead, RecordValue, RecordWrite, ResolvedDr
 /// The sources of the command layer and its loop runner, with the stored command table, hashed into [`build`].
 pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/Cargo.toml", include_bytes!("../Cargo.toml")),
+    ("c600-command/src/assistance.rs", include_bytes!("assistance.rs")),
     ("c600-command/src/availability.rs", include_bytes!("availability.rs")),
     ("c600-command/src/bin/c600-jumble-route.rs", include_bytes!("bin/c600-jumble-route.rs")),
     ("c600-command/src/bin/c600-lp3-oracle.rs", include_bytes!("bin/c600-lp3-oracle.rs")),
