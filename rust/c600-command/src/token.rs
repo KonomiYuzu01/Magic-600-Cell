@@ -51,12 +51,16 @@ fn fresh() -> [u8; 32] {
 /// A fresh engine epoch for an open or a restart: 63 random bits, at least 2 and none of `taken`, whatever secret the
 /// launch holds (L10). Epoch 1 is a new session's first.
 pub fn fresh_epoch(taken: &BTreeSet<u64>) -> u64 {
+    use crate::values::epoch_tag;
+
+    // Astra IR-11 (draft): the handle ID has room for a 32-bit epoch tag. Keep it unique across reopens too.
+    let tags: BTreeSet<_> = taken.iter().copied().map(epoch_tag).collect();
     loop {
         let bytes = fresh();
         let mut word = [0u8; 8];
         word.copy_from_slice(&bytes[..8]);
         let epoch = u64::from_le_bytes(word) >> 1;
-        if epoch >= 2 && !taken.contains(&epoch) {
+        if epoch >= 2 && !tags.contains(&epoch_tag(epoch)) {
             return epoch;
         }
     }

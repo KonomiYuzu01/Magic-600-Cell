@@ -206,9 +206,9 @@ fn menu_word_keys_order_by_grip_then_entries_with_a_proper_prefix_first() {
 const KEYS: &str = "export fn same(x: MenuWord, y: MenuWord) -> Bool effects [] {\n    \
     return exact_eq(word_key(x), word_key(y));\n}\n\n\
     export fn kept(x: MenuWord, y: MenuWord) -> Bool effects [] {\n    \
-    return contains(insert(set<WordEqualityKey>(), word_key(x)), word_key(y));\n}\n\n\
+    return contains(insert(set<WordEqualityKey<Jumbling>>(), word_key(x)), word_key(y));\n}\n\n\
     export fn literal() -> Bool effects [] {\n    return exact_eq(word_key(menu[4:3, 4:4]), word_key(menu[4:0]));\n}\n\n\
-    export fn key(x: MenuWord) -> WordEqualityKey effects [] {\n    return word_key(x);\n}\n\n\
+    export fn key(x: MenuWord) -> WordEqualityKey<Jumbling> effects [] {\n    return word_key(x);\n}\n\n\
     export fn full(x: Word) -> Bool effects [] {\n    return exact_eq(word_key(x), word_key(x));\n}\n";
 
 /// `word_key` on menu words through the interpreter: equal keys exactly for equal token sequences, in `exact_eq` and in
@@ -307,8 +307,9 @@ fn a_menu_word_key_needs_the_menu_matrices_and_a_run_keys_one_kind_of_word() {
     assert_eq!(refused.err().map(|e| e.code), Some(INCOMPATIBLE_ALPHABET));
 }
 
-const ARGS: &str = "export fn same(k: WordEqualityKey) -> Bool effects [] {\n    return exact_eq(k, k);\n}\n\n\
-    export fn count(l: List<WordEqualityKey>) -> Nat effects [] {\n    return length(l);\n}\n";
+const ARGS: &str =
+    "export fn same(k: WordEqualityKey<Jumbling>) -> Bool effects [] {\n    return exact_eq(k, k);\n}\n\n\
+    export fn count(l: List<WordEqualityKey<Jumbling>>) -> Nat effects [] {\n    return length(l);\n}\n";
 
 /// A menu word key has no canonical form either, so no argument holds one.
 #[test]
@@ -343,7 +344,7 @@ impl Host for Answering {
 }
 
 const READ: &str = "export fn agrees(w: MenuWord) -> Bool effects [snapshot] {\n    \
-    return exact_eq(read_snapshot<WordEqualityKey>(\"best\"), word_key(w));\n}\n";
+    return exact_eq(read_snapshot<WordEqualityKey<Jumbling>>(\"best\"), word_key(w));\n}\n";
 
 /// A host's answer may hold a menu word key only under the run's alphabet, with its matrices, and in canonical form. A
 /// key under another menu or alphabet size, tokens out of form, a Full word key in a run that keys menu words, or a
@@ -366,19 +367,22 @@ fn a_host_answer_holds_menu_word_keys_only_under_the_pinned_menu() {
     let mut other_model = alpha.identity().clone();
     other_model.model_id = "model-2".into();
     let other_items = vec![identity_matrix()];
-    for (answer, field) in [
-        (parts(block(&other_items), 600, 7, vec![token(4, a())]), "menu_id"),
-        (parts(other_model, 600, 7, vec![token(4, a())]), "model_id"),
-        (parts(alpha.identity().clone(), 599, 7, vec![token(4, a())]), "grips"),
-        (parts(alpha.identity().clone(), 600, 8, vec![token(4, a())]), "items"),
-        (parts(alpha.identity().clone(), 600, 7, vec![token(4, a()), token(4, b())]), "canonical"),
-        (parts(alpha.identity().clone(), 600, 7, vec![token(600, a())]), "canonical"),
-        (Value::WordEqualityKey(vec![1, 2].into()), "Full"),
+    // Tokens out of form have no transfer form, so the run stops as the runtime's parent stops the child's, with
+    // `PS1:input.noncanonical_value` (critical-path read G-2).
+    let (contract, form) = (KEY_CONTRACT_MISMATCH, NONCANONICAL_VALUE);
+    for (answer, field, code) in [
+        (parts(block(&other_items), 600, 7, vec![token(4, a())]), "menu_id", contract),
+        (parts(other_model, 600, 7, vec![token(4, a())]), "model_id", contract),
+        (parts(alpha.identity().clone(), 599, 7, vec![token(4, a())]), "grips", contract),
+        (parts(alpha.identity().clone(), 600, 8, vec![token(4, a())]), "items", contract),
+        (parts(alpha.identity().clone(), 600, 7, vec![token(4, a()), token(4, b())]), "canonical", form),
+        (parts(alpha.identity().clone(), 600, 7, vec![token(600, a())]), "canonical", form),
+        (Value::WordEqualityKey(vec![1, 2].into()), "Full", contract),
     ] {
         let why = check_keys(&answer, Some(&alpha)).unwrap_err();
         assert!(why.contains(field), "{field}: {why}");
         let stop = run(answer);
-        stopped(&stop, KEY_CONTRACT_MISMATCH);
+        stopped(&stop, code);
         assert!(stop.summary.rows.iter().any(|row| row.at.ends_with("#kernel")), "{:?}", stop.summary.rows);
     }
     // An entry out of lowest terms, deep in a list.

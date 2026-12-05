@@ -70,8 +70,10 @@ fn canonical(v: &Value) -> Vec<u8> {
 }
 
 /// CT-LG2-09 (part: unknown cannot pass as false at run time, for LB3.2's end tests' verdicts; LP2 draft: a match picks
-/// the arm of the verdict's outcome, and `unestablished` never reaches the arm of `fails`; not run: the IR's domain
-/// families of partial projections and goals, and KN0.5's general verdict, M4) and CT-LB3-01 (part: each end test's row
+/// the arm of the verdict's outcome, and `unestablished` never reaches the arm of `fails`; the IR's domain families
+/// of partial projections and goals, and KN0.5's general verdict, run in the identity tower's tests: `c600-check`
+/// and `c600-run` `tests/tower.rs`, `c600-syntax/tests/conformance_lg2.rs` and the hosts' `tower_rows.rs`) and
+/// CT-LB3-01 (part: each end test's row
 /// is asked for with its own verdict type and answers it; not run here: the kernel's facts, in
 /// `c600-jumble-tool/tests/lb3.rs`).
 #[test]
@@ -148,8 +150,10 @@ fn refused(run: &Run, what: &str) {
     assert_eq!((run.summary.outcome, run.summary.code), (Outcome::Error, Some(code::IR_REJECTED)), "{what}");
 }
 
-/// CT-LG2-09 (part: unknown cannot pass as false behind a type variable, for LB3.2's verdicts; LP2 draft; not run: the
-/// IR's domain families of partial projections and goals, and KN0.5's general verdict, M4). Where the checker cannot
+/// CT-LG2-09 (part: unknown cannot pass as false behind a type variable, for LB3.2's verdicts; LP2 draft; the IR's
+/// domain families of partial projections and goals, and KN0.5's general verdict, run in the identity tower's tests:
+/// `c600-check` and `c600-run` `tests/tower.rs`, `c600-syntax/tests/conformance_lg2.rs` and the hosts'
+/// `tower_rows.rs`). Where the checker cannot
 /// see a verdict, the run refuses its misuse with `LG4:input.ir_rejected` before the step: an exact equality whose
 /// operand is or holds a verdict, and a match on a verdict whose `_` arm takes `unestablished` with another outcome,
 /// whichever outcome the verdict has, so the outcome decides nothing about the refusal.

@@ -509,22 +509,28 @@ impl Record {
 }
 
 fn serve_call(host: &mut dyn Host, forwarded: &Forwarded, codes: &mut Codes) -> Answer {
-    let mut refused = |code: &'static str| {
+    let refused = |codes: &mut Codes, code: &'static str| {
         codes.admit(code);
         Answer::Refused(code.to_string())
     };
     match forwarded {
         Forwarded::Tariff(r) => match host.tariff(&r.as_request()) {
             Ok(t) => Answer::Tariff(t),
-            Err(code) => refused(code),
+            Err(code) => refused(codes, code),
         },
-        Forwarded::Perform(r) => match host.perform(&r.as_request()) {
+        Forwarded::Perform(r) => match interp::perform_with_fact(host, &r.as_request()) {
             Ok(v) => Answer::Value(v),
-            Err(code) => refused(code),
+            Err(error) => match error.failed_fact {
+                Some(fact) => {
+                    codes.admit(error.code);
+                    Answer::RefusedWithFact { code: error.code.to_string(), fact }
+                }
+                None => refused(codes, error.code),
+            },
         },
         Forwarded::Sink(sink, value, bytes) => match host.sink(&sink.as_sink(), value, bytes) {
             Ok(()) => Answer::Delivered,
-            Err(code) => refused(code),
+            Err(code) => refused(codes, code),
         },
     }
 }
@@ -611,8 +617,8 @@ impl Runtime {
     ///
     /// A job that cannot be sent never reaches the child: arguments without a canonical transfer form are refused
     /// at the start stage with `PS1:input.noncanonical_value`, and a job above the frame bound is refused at the
-    /// start stage without a code. In process `Loaded::run` refuses with that code the arguments it has no form
-    /// for; a word letter of 0 has a form there but none on the wire.
+    /// start stage without a code. In process `Loaded::run` refuses arguments without a canonical form, including
+    /// zero word letters and negative costs (IR-17 draft).
     pub fn run(&mut self, job: &Job, host: &mut dyn Host, deadline: Option<Duration>) -> Result<Ended, Fault> {
         let started = Instant::now();
         let run = self.next_run + 1;
@@ -701,7 +707,7 @@ fn serve(
                     continue;
                 }
                 let answer = serve_call(host, &forwarded, &mut codes);
-                if let Answer::Refused(code) = &answer {
+                if let Answer::Refused(code) | Answer::RefusedWithFact { code, .. } = &answer {
                     process.interned.admit(code)?;
                 }
                 let answer = encode_answer(run, call, &answer);

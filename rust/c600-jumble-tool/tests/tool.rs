@@ -11,6 +11,7 @@ use c600_jumble_tool::tool::{
 };
 use c600_run::boundary::Store;
 use c600_run::interp::{Host, Request, RowTariff, Sink};
+use c600_run::menu::{MenuAlphabet, MenuIdentity};
 use c600_run::value::Value;
 use c600_syntax::{format, lower, parse};
 use c600_tools::tool::{class_rows, lower_source, targets, BoundaryClass, Manifest, Tool};
@@ -40,7 +41,7 @@ fn previews_only() -> Separation {
 #[derive(Default)]
 struct Counting {
     calls: usize,
-    proposed: Vec<Vec<i32>>,
+    proposed: Vec<Vec<[u32; 2]>>,
 }
 
 impl Host for Counting {
@@ -52,10 +53,11 @@ impl Host for Counting {
     fn perform(&mut self, request: &Request) -> Result<Value, &'static str> {
         self.calls += 1;
         match request {
-            Request::Propose { word, .. } => {
-                self.proposed.push(word.to_vec());
+            Request::ProposeMenu { letters, .. } => {
+                self.proposed.push(letters.to_vec());
                 Ok(Value::receipt(vec![("id", Value::text("preview-1"))]))
             }
+            Request::Propose { .. } => Ok(Value::receipt(vec![("id", Value::text("preview-1"))])),
             _ => Ok(Value::word(&[3, 17])),
         }
     }
@@ -66,15 +68,15 @@ impl Host for Counting {
     }
 }
 
-/// Loads `source` as a built-in tool whose entry is `entry` and, if it loads, runs it on the word `[0, 12]`. Returns
-/// the load's error, the engine side and the store.
+/// Loads the test's synthetic `Word` entry and, if it loads, runs it on `[12]` (P2-10 (a) requires generators from
+/// 1 to 1200). Returns the load's error, the engine side and the store.
 fn attempt(source: &str, entry: &'static str) -> (Option<String>, Counting, Store) {
     let base = manifest(CHECK_WORD).expect("the tool's manifest");
     let manifest = Manifest { entry, source_sha256: sha256_hex(source.as_bytes()), ..base };
     let (mut engine, mut store) = (Counting::default(), Store::default());
     let error = match Tool::new(source, manifest) {
         Ok(tool) => {
-            let ran = tool.run(&[0, 12], "attempt", "base", &mut engine, &mut store).expect("the run starts");
+            let ran = tool.run(&[12], "attempt", "base", &mut engine, &mut store).expect("the run starts");
             assert_eq!(ran.shell.len(), 1);
             None
         }
@@ -89,10 +91,10 @@ fn attempt(source: &str, entry: &'static str) -> (Option<String>, Counting, Stor
 ///
 /// The source parses with no diagnostic, is in the formatter's canonical layout and lowers to one module that
 /// requests no capability, whose functions are exactly the manifest's entries. The declared class is LB6.5's class of
-/// the "Named twist/word checker and kept checks" row, `checking`. Each entry is an exported command of one `Word`
-/// parameter whose only effect is `preview`: it requests no capability, calls nothing, reads no state-derived data and
-/// writes nothing (LG3.13, BND.39), so what it previews is the literal word the solver named. The built-in column
-/// admits each entry in the solving profile; the own-tool column refuses it, as it refuses every previewing program
+/// the "Named twist/word checker and kept checks" row, `checking`. Each entry is an exported command with one draft
+/// `MenuWord` parameter (P2-10 (a)) and the `preview` effect. It requests no capability, calls nothing, reads no
+/// state-derived data and writes nothing (LG3.13, BND.39), so it previews the literal word the solver named. The
+/// built-in column admits each entry in the solving profile. The own-tool column refuses every previewing program
 /// until the joint setting. A run of each entry proposes the named word once, as given, and the proposal's block
 /// names the digest of the source that ran.
 #[test]
@@ -114,10 +116,19 @@ fn ct_lb6_03_the_declared_class_matches_each_exact_entry_definition() {
     let report = check(&program).unwrap();
     assert!(report.is_admitted(), "{:#?}", report.diagnostics);
     let source = sha256_hex(SOURCE.as_bytes());
+    let identity = MenuIdentity {
+        puzzle: "jumbling".into(),
+        model_id: "model".into(),
+        menu_id: "menu".into(),
+        menu_order: "order".into(),
+        contract_rev: "contract".into(),
+    };
+    let menu = MenuAlphabet::new(identity, 1, (0..46).collect()).unwrap();
     for (entry, function) in ENTRIES.into_iter().zip(&module.functions) {
         assert_eq!((function.kind, function.exported), (FnKind::Command, true), "{entry}");
         let [param] = &function.params[..] else { panic!("{entry}: one parameter") };
-        assert_eq!((&param.ty.ty, param.ty.display), (&Ty::Word, false), "{entry}");
+        // P2-10 (a): zero-based cap and item pairs belong to the pinned menu's alphabet.
+        assert_eq!((&param.ty.ty, param.ty.display), (&Ty::MenuWord, false), "{entry}");
         let summary = report.summary(MODULE, entry).expect("the entry's summary");
         assert_eq!(summary.effects, BTreeSet::from([Effect::PreparePreview]), "{entry}");
         assert!(summary.capabilities.is_empty() && summary.state_reads.is_empty(), "{entry}");
@@ -136,9 +147,11 @@ fn ct_lb6_03_the_declared_class_matches_each_exact_entry_definition() {
         assert_eq!(own.codes(), [NOT_GRANTED], "{entry}: the own-tool column prepares no preview");
 
         let (mut engine, mut store) = (Counting::default(), Store::default());
-        let ran = loaded.run(&[0, 12, 0, 45], "c8", "base", &mut engine, &mut store).expect("the run starts");
+        let letters = [[0, 0], [0, 45]];
+        let ran = loaded.run_menu(&letters, &menu, "c8", "base", &mut engine, &mut store).expect("the run starts");
         assert_eq!(ran.shell.len(), 1, "{entry}");
-        assert_eq!((engine.calls, &engine.proposed[..]), (2, &[vec![0, 12, 0, 45]][..]), "{entry}: one proposal");
+        assert_eq!((engine.calls, &engine.proposed[..]), (2, &[letters.to_vec()][..]), "{entry}: one proposal");
+        assert_eq!(ran.shell[0].menu.as_ref().unwrap().identity(), menu.identity());
         let named = store.blocks.values().filter(|block| String::from_utf8_lossy(block).contains(&source)).count();
         assert_eq!(named, 1, "{entry}: the proposal's block names the digest of the source that ran");
     }

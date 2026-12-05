@@ -24,6 +24,16 @@
 //!   end test's row declared `Bool`, and a match whose `_` arm takes `unestablished` together with another outcome are
 //!   `LG2:type.verdict_required`. A read of an end test's row declared as any other type, another test's verdict
 //!   included, is `LG2:type.mismatch`.
+//! - The identity tower (T1 drafts until the IR freeze, PHS.49): an identity of another puzzle, or a pose-table index
+//!   for an identity, is `LG2:type.identity_mismatch`; another level, another goal's certificate or verdict, a partial
+//!   result used as a total value, and an `imply` LG2.11 does not give are `LG2:type.level_mismatch`; costs of another
+//!   puzzle or unit, or a cost and a count, are `LG2:type.cost_unit_mix`; raw pose data, a record or a level value
+//!   where a state is expected, and an `import` without a claim, are `LG2:type.reachability_missing`; a word of the
+//!   other alphabet for `derive` is `LG2:type.mode_mismatch`; and a verdict where a boolean is expected, or the
+//!   reverse, is `LG2:type.verdict_required`. A case accounts for every constructor of a sum type, and a `_` arm of a
+//!   case on a verdict takes `unknown` alone (LG2.1, LG2.9). A fault of a declared sum type is an [`IrError`].
+//! - The flow rule (BND.33) stays off until LQ2 sets it, so the checker never emits `LG3:capability.flow_refused`
+//!   (CT-BND-24, CT-ERR-15). [`separation`] computes how capability separation sees a program (BND.41).
 //! - [`PolicyTable`] loads OV-5's policy table version 1 and its base tier. [`admit_under`] applies version 1 to
 //!   own, forked, imported and unknown tools in the solving profile and reports a capability separation refusal
 //!   with [`NOT_GRANTED`]. The interim [`Policy`] and [`admit`] serve records that name the interim table and hosts
@@ -37,7 +47,8 @@ use std::fmt;
 
 use c600_ir::{
     Accounting, Callee, Capability, Effect, EffectBound, EndTest, EndTestOutcome, ExactRole, Expr, Field, FnKind, FnTy,
-    Function, Lit, Prim, Program, QTy, ReceiptField, Ty, EXEC_CONTRACT, FORM2_EXEC_CONTRACT, IR_VERSION,
+    Function, Goal, KernelOp, Lit, Pattern, Prim, Program, Puzzle, QTy, ReceiptField, Ty, TypeDecl, EXEC_CONTRACT,
+    FORM2_EXEC_CONTRACT, IR_VERSION,
 };
 
 /// `LG2:type.mismatch` (LG2.1).
@@ -64,6 +75,20 @@ pub const NOT_GRANTED: &str = "LG3:capability.not_granted";
 pub const AMBIENT_READ: &str = "LG3:capability.ambient_read";
 /// `LG4:input.ir_version_unsupported` (LG4.1).
 pub const IR_VERSION_UNSUPPORTED: &str = "LG4:input.ir_version_unsupported";
+/// `LG2:type.identity_mismatch` (LG2.2; T1 draft rules): an argument, a comparison or a binding of another puzzle's
+/// identity, or a pose-table index where an identity is expected.
+pub const IDENTITY_MISMATCH: &str = "LG2:type.identity_mismatch";
+/// `LG2:type.level_mismatch` (LG2.3, LG2.10; T1 draft rules): another level, a level the puzzle does not hold, a
+/// partial result used as a total value, or a goal's certificate where another goal's is expected.
+pub const LEVEL_MISMATCH: &str = "LG2:type.level_mismatch";
+/// `LG2:type.cost_unit_mix` (LG2.6; T1 draft rules): costs of another puzzle or unit, or a cost mixed with a count
+/// that has no unit.
+pub const COST_UNIT_MIX: &str = "LG2:type.cost_unit_mix";
+/// `LG2:type.reachability_missing` (LG2.7; T1 draft rules): raw pose data, a record or a level value where a state
+/// is expected, or a missing claim.
+pub const REACHABILITY_MISSING: &str = "LG2:type.reachability_missing";
+/// `LG2:type.mode_mismatch` (LG2.8; T1 draft rules): a word of the other alphabet for a state's derivation.
+pub const MODE_MISMATCH: &str = "LG2:type.mode_mismatch";
 
 mod policy;
 mod stage;
@@ -106,8 +131,8 @@ pub struct Diagnostic {
 ///
 /// Types are base types in source notation, without the display qualifier or a function's effect bound, which a
 /// base-type mismatch never involves. `_` stands for an unknown type or any precision, `..` for further record fields
-/// and `A | B` for the choice an overloaded operation takes. The IR draft has no identity-tower levels, so the types
-/// carry none (LG2.3).
+/// and `A | B` for the choice an overloaded operation takes. The identity tower's indices are part of a type's text,
+/// as in `Piece<Full>` or `Digest<Jumbling, labels>` (T1 draft), and a declared sum type is `module.Name`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Mismatch {
     pub expected: String,
@@ -211,13 +236,21 @@ pub enum Row {
     /// The derived-state row of the setup-search exception (BND.1; LP2 draft): the setups that keep the buffers fixed,
     /// for a target the solver names, read as the engine row `query` for the target. As [`Row::RepairList`].
     SetupSearch(String),
+    /// KN3.8's resolution of a rotation request, `resolve` (T3 draft): a row of its own kind, apart from the read rows
+    /// and from `derive`, so a class lists it by itself and no read row or exception covers it (BND.57). Chapter 07's
+    /// grant table has no row for it yet.
+    Resolve,
 }
 
 /// Whether the rows a built-in tool's class lists cover a row an entry may use (BND.57): the row itself, or for a read
 /// of a query, the derived-state row of one of the two exceptions on that query ([`Row::RepairList`],
-/// [`Row::SetupSearch`]). [`admit_built_in`] applies it to the entry's rows.
+/// [`Row::SetupSearch`]). The explicit `derive` row needs its own grant (IR-03 draft).
+/// [`admit_built_in`] applies this to the entry's rows.
 pub fn class_covers(class_rows: &BTreeSet<Row>, row: &Row) -> bool {
     let Row::Read(query) = row else { return class_rows.contains(row) };
+    if query == KernelOp::Derive.name() {
+        return class_rows.contains(row);
+    }
     let exceptions = [Row::RepairList(query.clone()), Row::SetupSearch(query.clone())];
     class_rows.contains(row) || exceptions.iter().any(|x| class_rows.contains(x))
 }
@@ -301,6 +334,12 @@ impl Summary {
             s.rows.insert(Row::Unknown);
         }
         s
+    }
+
+    /// What a callable known only by its declared type needs: its bound, and its control bit (LG2.20, LG2.22; T1
+    /// draft).
+    fn of_fn(f: &FnTy) -> Summary {
+        Summary { control: f.control, ..Summary::of_bound(&f.effects) }
     }
 
     /// The summary as a function type's effect bound.
@@ -737,6 +776,13 @@ pub fn admit_built_in(
     }
     let words: BTreeSet<&str> =
         f.params.iter().filter(|p| matches!(p.ty.ty, Ty::Word | Ty::MenuWord)).map(|p| p.name.as_str()).collect();
+    if summary.rows.contains(&Row::Read(KernelOp::Derive.row())) && unnamed_derivation(program, module, f, &words) {
+        refuse(
+            NOT_GRANTED,
+            "entry",
+            "a built-in tool derives only a word the solver named to the entry (BND.57)".into(),
+        );
+    }
     let params: BTreeSet<&str> = f.params.iter().map(|p| p.name.as_str()).collect();
     let delivered = deliveries(&f.body, &params, &exceptions);
     for (path, note) in delivered.refusals {
@@ -835,15 +881,81 @@ impl Unnamed {
     }
 }
 
+/// Whether an operand is a solver-named word passed as given (IR-03 draft).
+fn named_word(e: &Expr, words: &BTreeSet<&str>, bound: &[String]) -> bool {
+    matches!(e, Expr::Var(v) if words.contains(v.as_str()) && !bound.contains(v))
+}
+
+/// Whether a derive takes an unnamed word (IR-03 draft). Direct calls pass provenance along unshadowed arguments.
+/// A function used as a value has no proven argument provenance. Check each reachable call context once.
+fn unnamed_derivation<'p>(program: &'p Program, module: &'p str, f: &'p Function, words: &BTreeSet<&'p str>) -> bool {
+    type Call<'a> = (&'a str, &'a Function, BTreeSet<&'a str>);
+    fn walk<'p>(
+        program: &'p Program,
+        module: &'p str,
+        e: &'p Expr,
+        words: &BTreeSet<&str>,
+        bound: &mut Vec<String>,
+        pending: &mut Vec<Call<'p>>,
+    ) -> bool {
+        let callee = match e {
+            Expr::Kernel { op: KernelOp::Derive, args, .. }
+                if !args.get(1).is_some_and(|word| named_word(word, words, bound)) =>
+            {
+                return true;
+            }
+            Expr::Call { callee: Callee::Fn { module, name }, args } => Some((module, name, args.as_slice())),
+            Expr::FnRef { module, name } => Some((module, name, &[][..])),
+            _ => None,
+        };
+        if let Some((target, name, args)) = callee {
+            let target = target.as_deref().unwrap_or(module);
+            if let Some(f) = entry_fn(program, target, name) {
+                let words = args
+                    .iter()
+                    .zip(&f.params)
+                    .filter_map(|(a, p)| named_word(a, words, bound).then_some(p.name.as_str()));
+                pending.push((target, f, words.collect()));
+            }
+        }
+        for (i, child) in e.children().into_iter().enumerate() {
+            let depth = bound.len();
+            bound.extend(child_binders(e, i));
+            let unnamed = walk(program, module, child, words, bound, pending);
+            bound.truncate(depth);
+            if unnamed {
+                return true;
+            }
+        }
+        false
+    }
+    // A context with fewer named words finds every unnamed derive that one with more finds, and a callee's named words
+    // follow its caller's argument by argument, so the walk with the intersection of a function's contexts finds what
+    // the walks with each of them find. Each function is walked again only when its intersection shrinks: at most
+    // once per parameter, not once per subset of them (critical-path read of the IR line, shard 1).
+    let mut pending = vec![(module, f, words.clone())];
+    let mut checked: BTreeMap<(&str, &str), BTreeSet<&str>> = BTreeMap::new();
+    while let Some((module, f, words)) = pending.pop() {
+        let key = (module, f.name.as_str());
+        let words = match checked.get(&key) {
+            Some(seen) if seen.is_subset(&words) => continue,
+            Some(seen) => seen.intersection(&words).copied().collect(),
+            None => words,
+        };
+        checked.insert(key, words.clone());
+        if walk(program, module, &f.body, &words, &mut Vec::new(), &mut pending) {
+            return true;
+        }
+    }
+    false
+}
+
 /// The proposals, word-carrying workspace writes, views and snapshot reads in `body` that `named` does not allow, with
 /// their paths, in body order. A word the solver named is one of `named.words` as given, a parameter that no `let` or
 /// closure parameter shadows; a write may also store a read through a declassifier the policy enables, and a view may
 /// publish an exception's value as read. A read's argument may be one of `named.params` as given, a literal, or a
 /// record or a collection built from those alone; a read of an exception's query is [`deliveries`]' to check.
 fn unnamed(body: &Expr, named: &Named) -> Vec<(String, Unnamed)> {
-    fn word(e: &Expr, named: &Named, bound: &[String]) -> bool {
-        matches!(e, Expr::Var(v) if named.words.contains(v.as_str()) && !bound.contains(v))
-    }
     fn given(e: &Expr, named: &Named, bound: &[String]) -> bool {
         match e {
             Expr::Lit(_) => true,
@@ -855,13 +967,13 @@ fn unnamed(body: &Expr, named: &Named) -> Vec<(String, Unnamed)> {
     }
     fn walk(e: &Expr, named: &Named, path: &mut Vec<u32>, bound: &mut Vec<String>, out: &mut Vec<(String, Unnamed)>) {
         let found = match e {
-            Expr::Propose { word: w, .. } if !word(w, named, bound) => Some(Unnamed::Preview),
+            Expr::Propose { word: w, .. } if !named_word(w, &named.words, bound) => Some(Unnamed::Preview),
             Expr::WriteWorkspace { ty, value, .. } if carries_word(&ty.ty) => {
                 let declassified = matches!(&**value, Expr::Declassified { id, .. }
                     if named.policy.enabled_declassifiers.contains(id));
-                (!word(value, named, bound) && !declassified).then_some(Unnamed::Write)
+                (!named_word(value, &named.words, bound) && !declassified).then_some(Unnamed::Write)
             }
-            Expr::PublishView { value } if !named.views.is_empty() && !word(value, named, bound) => {
+            Expr::PublishView { value } if !named.views.is_empty() && !named_word(value, &named.words, bound) => {
                 let at = path_text(path);
                 (named.views.contains(&at) && !named.delivered.contains(&at)).then_some(Unnamed::View)
             }
@@ -875,24 +987,13 @@ fn unnamed(body: &Expr, named: &Named) -> Vec<(String, Unnamed)> {
         if let Some(found) = found {
             out.push((path_text(path), found));
         }
-        let (scoped, names): (usize, Vec<String>) = match e {
-            Expr::Let { name, .. } => (1, vec![name.clone()]),
-            Expr::Closure { params, .. } => (0, params.iter().map(|p| p.name.clone()).collect()),
-            Expr::Child { status, .. } => (1, status.iter().cloned().collect()),
-            Expr::Repeat { acc, .. } => (2, vec![acc.clone()]),
-            _ => (usize::MAX, Vec::new()),
-        };
         for (i, child) in e.children().into_iter().enumerate() {
-            let enters = i == scoped;
-            if enters {
-                bound.extend(names.iter().cloned());
-            }
+            let depth = bound.len();
+            bound.extend(child_binders(e, i));
             path.push(i as u32);
             walk(child, named, path, bound, out);
             path.pop();
-            if enters {
-                bound.truncate(bound.len() - names.len());
-            }
+            bound.truncate(depth);
         }
     }
     let mut out = Vec::new();
@@ -925,6 +1026,17 @@ fn unnamed_results(body: &Expr, words: &BTreeSet<&str>) -> Vec<String> {
                     path.push(i as u32 + 1);
                     walk(arm, words, path, bound, out);
                     path.pop();
+                }
+            }
+            // A case's arms and its `_` arm, each arm with its binders bound (T1 draft).
+            Expr::Case { .. } => {
+                for (i, arm) in e.children().into_iter().enumerate().skip(1) {
+                    let depth = bound.len();
+                    bound.extend(child_binders(e, i));
+                    path.push(i as u32);
+                    walk(arm, words, path, bound, out);
+                    path.pop();
+                    bound.truncate(depth);
                 }
             }
             Expr::Child { body, status, otherwise, .. } => {
@@ -1157,6 +1269,23 @@ fn deliveries(body: &Expr, params: &BTreeSet<&str>, exceptions: &BTreeMap<&str, 
                     self.steered -= steers;
                     None
                 }
+                // As a match, with each arm's binders shadowing the names they bind (T1 draft).
+                Expr::Case { scrutinee, arms, default } => {
+                    self.child(0, scrutinee, Place::Other);
+                    let (branch, steers) = self.branch(scrutinee, place);
+                    self.steered += steers;
+                    for (i, (pattern, arm)) in arms.iter().enumerate() {
+                        let depth = self.scope.len();
+                        self.scope.extend(pattern_names(pattern).map(|b| (b, None)));
+                        self.child(i as u32 + 1, arm, branch);
+                        self.scope.truncate(depth);
+                    }
+                    if let Some(default) = default {
+                        self.child(arms.len() as u32 + 1, default, branch);
+                    }
+                    self.steered -= steers;
+                    None
+                }
                 Expr::PublishView { value } => {
                     if self.child(0, value, Place::View).is_some() {
                         self.out.views.insert(path_text(&self.path));
@@ -1288,10 +1417,32 @@ fn deliveries(body: &Expr, params: &BTreeSet<&str>, exceptions: &BTreeMap<&str, 
 /// silent "holds no word".
 fn carries_word(ty: &Ty) -> bool {
     match ty {
-        Ty::Word | Ty::CompressedWord | Ty::WordEqualityKey | Ty::TraceEqualityKey | Ty::MenuWord | Ty::Var(_) => true,
+        Ty::Word | Ty::CompressedWord | Ty::WordEqualityKey(_) | Ty::TraceEqualityKey | Ty::MenuWord | Ty::Var(_) => {
+            true
+        }
+        // A declared sum type's payloads are not in view here, so it may hold a word (T1 draft, conservative).
+        Ty::Named { .. } => true,
         Ty::Record(fields) => fields.iter().any(|(_, f)| carries_word(&f.ty)),
         Ty::Fn(f) => carries_word(&f.result.ty) || f.params.iter().any(|p| carries_word(&p.ty)),
-        Ty::List(_) | Ty::Set(_) | Ty::Map(..) => ty.elements().into_iter().any(|e| carries_word(&e.ty)),
+        Ty::List(_) | Ty::Set(_) | Ty::Map(..) | Ty::Partial(_) => ty.parts().into_iter().any(|e| carries_word(&e.ty)),
+        // The identity tower's types hold no letters: a derivation holds a state, not its word (T1 drafts). A rotation
+        // request holds a request line, not a letter: only `resolve` gives one (T3 draft).
+        Ty::RotationRequest
+        | Ty::Piece(_)
+        | Ty::Sticker(_)
+        | Ty::Slot(_)
+        | Ty::Pose
+        | Ty::PoseTableIndex
+        | Ty::Digest(..)
+        | Ty::LevelValue(..)
+        | Ty::State(_)
+        | Ty::PoseTable
+        | Ty::Reachability(_)
+        | Ty::Evidence
+        | Ty::Verdict(..)
+        | Ty::Holds(..)
+        | Ty::Cost(..)
+        | Ty::Derivation(_) => false,
         Ty::Unit
         | Ty::Bool
         | Ty::Nat
@@ -1334,9 +1485,10 @@ pub fn type_name(ty: &Ty) -> String {
         Ty::Record(_) => "Record".into(),
         Ty::Fn(_) => "Fn".into(),
         Ty::Receipt => "Receipt".into(),
-        Ty::Var(name) => name.clone(),
+        // A callee's free variable shows as the program wrote it.
+        Ty::Var(name) => name.trim_end_matches(FREE).into(),
         Ty::List(_) => "List".into(),
-        Ty::WordEqualityKey => "WordEqualityKey".into(),
+        Ty::WordEqualityKey(_) => "WordEqualityKey".into(),
         Ty::TraceEqualityKey => "TraceEqualityKey".into(),
         Ty::Set(_) => "Set".into(),
         Ty::Map(..) => "Map".into(),
@@ -1347,6 +1499,24 @@ pub fn type_name(ty: &Ty) -> String {
         Ty::Field(f) => f.name().into(),
         Ty::Bytes => "Bytes".into(),
         Ty::WordStream => "WordStream".into(),
+        Ty::Piece(_) => "Piece".into(),
+        Ty::Sticker(_) => "Sticker".into(),
+        Ty::Slot(_) => "Slot".into(),
+        Ty::Pose => "Pose".into(),
+        Ty::PoseTableIndex => "PoseTableIndex".into(),
+        Ty::Digest(..) => "Digest".into(),
+        Ty::LevelValue(..) => "LevelValue".into(),
+        Ty::State(_) => "State".into(),
+        Ty::PoseTable => "PoseTable".into(),
+        Ty::Reachability(_) => "Reachability".into(),
+        Ty::Evidence => "Evidence".into(),
+        Ty::Verdict(..) => "Verdict".into(),
+        Ty::Partial(_) => "Partial".into(),
+        Ty::Holds(..) => "Holds".into(),
+        Ty::Cost(..) => "Cost".into(),
+        Ty::Derivation(_) => "Derivation".into(),
+        Ty::Named { name, .. } => name.clone(),
+        Ty::RotationRequest => "RotationRequest".into(),
     }
 }
 
@@ -1366,6 +1536,18 @@ fn type_text(ty: &Ty) -> String {
         Ty::List(e) => format!("List<{}>", type_text(&e.ty)),
         Ty::Set(e) => format!("Set<{}>", type_text(&e.ty)),
         Ty::Map(k, v) => format!("Map<{}, {}>", type_text(&k.ty), type_text(&v.ty)),
+        // The identity tower's indices (T1 drafts): puzzle, level, goal and cost unit by their source names.
+        Ty::WordEqualityKey(p) => format!("WordEqualityKey<{}>", p.name()),
+        Ty::Piece(p) | Ty::Sticker(p) | Ty::Slot(p) | Ty::State(p) | Ty::Reachability(p) | Ty::Derivation(p) => {
+            format!("{}<{}>", type_name(ty), p.name())
+        }
+        Ty::Digest(p, l) | Ty::LevelValue(p, l) => format!("{}<{}, {}>", type_name(ty), p.name(), l.name()),
+        Ty::Verdict(p, l, None) => format!("Verdict<{}, {}>", p.name(), l.name()),
+        Ty::Verdict(p, l, Some(g)) => format!("Verdict<{}, {}, {}>", p.name(), l.name(), g.name()),
+        Ty::Partial(t) => format!("Partial<{}>", type_text(&t.ty)),
+        Ty::Holds(p, g) => format!("Holds<{}, {}>", p.name(), g.name()),
+        Ty::Cost(p, u) => format!("Cost<{}, {}>", p.name(), u.name()),
+        Ty::Named { module, name } => format!("{module}.{name}"),
         other => type_name(other),
     }
 }
@@ -1392,10 +1574,98 @@ fn replace_var(ty: &Ty, name: &str, with: &Ty) -> Ty {
             params: f.params.iter().map(q).collect(),
             result: q(&f.result),
             effects: f.effects.clone(),
+            control: f.control,
         })),
-        c @ (Ty::List(_) | Ty::Set(_) | Ty::Map(..)) => c.with_elements(c.elements().into_iter().map(q).collect()),
+        c @ (Ty::List(_) | Ty::Set(_) | Ty::Map(..) | Ty::Partial(_)) => {
+            c.with_parts(c.parts().into_iter().map(q).collect())
+        }
         other => other.clone(),
     }
+}
+
+/// The suffix of a callee's type variable, which the call binds ([`freed`]); a program's names never end with it.
+const FREE: char = '\'';
+
+thread_local! {
+    /// The type variables of the signatures whose bodies are being checked: the function's ([`Checker::function`])
+    /// and each enclosing closure's. There such a variable is one fixed type that the body does not know, so a slot of
+    /// it takes only a value of it: a generic body never returns, passes or stores a value of a concrete type as its
+    /// `T` (critical-path read of the IR line, shard 1; LG2.1 draft). A callee's type variables are renamed free
+    /// ([`freed`]) and bound by the call; a variable no signature names, such as a read's at a type variable, stays
+    /// free.
+    static RIGID: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// Whether `name` is a fixed type variable of the body being checked.
+fn rigid(name: &str) -> bool {
+    RIGID.with(|r| r.borrow().iter().any(|n| n == name))
+}
+
+/// The type variables in `tys`, the unknown type's and callees' free ones aside.
+fn type_vars<'t>(tys: impl IntoIterator<Item = &'t Ty>) -> Vec<String> {
+    fn walk(t: &Ty, out: &mut Vec<String>) {
+        match t {
+            Ty::Var(n) if n != UNKNOWN && !n.ends_with(FREE) => out.push(n.clone()),
+            Ty::Record(fields) => fields.iter().for_each(|(_, f)| walk(&f.ty, out)),
+            Ty::Fn(f) => f.params.iter().chain([&f.result]).for_each(|q| walk(&q.ty, out)),
+            c @ (Ty::List(_) | Ty::Set(_) | Ty::Map(..) | Ty::Partial(_)) => {
+                c.parts().into_iter().for_each(|q| walk(&q.ty, out))
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    tys.into_iter().for_each(|t| walk(t, &mut out));
+    out
+}
+
+/// A type variable that a slot binds: a callee's, or the unknown type.
+fn free_var(ty: &Ty) -> bool {
+    matches!(ty, Ty::Var(name) if !rigid(name))
+}
+
+/// Keeps a signature's type variables in [`RIGID`] while its body is checked and removes them when dropped, also on
+/// an early return.
+struct Rigid(usize);
+
+impl Rigid {
+    fn push(names: Vec<String>) -> Rigid {
+        RIGID.with(|r| {
+            let mut r = r.borrow_mut();
+            let len = r.len();
+            r.extend(names);
+            Rigid(len)
+        })
+    }
+}
+
+impl Drop for Rigid {
+    fn drop(&mut self) {
+        RIGID.with(|r| r.borrow_mut().truncate(self.0));
+    }
+}
+
+/// A callee's declared type with its type variables renamed free, so that a caller's own variable of the same name
+/// never captures them; a call binds them (LG2.1 draft).
+fn freed(q: &QTy) -> QTy {
+    fn ty(t: &Ty) -> Ty {
+        let q = |q: &QTy| QTy { ty: ty(&q.ty), display: q.display };
+        match t {
+            Ty::Var(n) if n != UNKNOWN && !n.ends_with(FREE) => Ty::Var(format!("{n}{FREE}")),
+            Ty::Record(fields) => Ty::Record(fields.iter().map(|(n, f)| (n.clone(), q(f))).collect()),
+            Ty::Fn(f) => Ty::Fn(Box::new(FnTy {
+                params: f.params.iter().map(q).collect(),
+                result: q(&f.result),
+                effects: f.effects.clone(),
+                control: f.control,
+            })),
+            c @ (Ty::List(_) | Ty::Set(_) | Ty::Map(..) | Ty::Partial(_)) => {
+                c.with_parts(c.parts().into_iter().map(q).collect())
+            }
+            other => other.clone(),
+        }
+    }
+    QTy { ty: ty(&q.ty), display: q.display }
 }
 
 /// The type with every menu word read as a Full word, at any depth: the type it would have if the two alphabets
@@ -1409,8 +1679,11 @@ fn one_alphabet(ty: &Ty) -> Ty {
             params: f.params.iter().map(q).collect(),
             result: q(&f.result),
             effects: f.effects.clone(),
+            control: f.control,
         })),
-        c @ (Ty::List(_) | Ty::Set(_) | Ty::Map(..)) => c.with_elements(c.elements().into_iter().map(q).collect()),
+        c @ (Ty::List(_) | Ty::Set(_) | Ty::Map(..) | Ty::Partial(_)) => {
+            c.with_parts(c.parts().into_iter().map(q).collect())
+        }
         other => other.clone(),
     }
 }
@@ -1420,24 +1693,137 @@ fn one_alphabet(ty: &Ty) -> Ty {
 fn verdicts_as_bool(ty: &Ty) -> Ty {
     let q = |q: &QTy| QTy { ty: verdicts_as_bool(&q.ty), display: q.display };
     match ty {
-        Ty::EndTest(_) => Ty::Bool,
+        // A verdict of the identity tower is matched on its constructors too (T1 draft).
+        Ty::EndTest(_) | Ty::Verdict(..) => Ty::Bool,
         Ty::Record(fields) => Ty::Record(fields.iter().map(|(n, f)| (n.clone(), q(f))).collect()),
         Ty::Fn(f) => Ty::Fn(Box::new(FnTy {
             params: f.params.iter().map(q).collect(),
             result: q(&f.result),
             effects: f.effects.clone(),
+            control: f.control,
         })),
-        c @ (Ty::List(_) | Ty::Set(_) | Ty::Map(..)) => c.with_elements(c.elements().into_iter().map(q).collect()),
+        c @ (Ty::List(_) | Ty::Set(_) | Ty::Map(..) | Ty::Partial(_)) => {
+            c.with_parts(c.parts().into_iter().map(q).collect())
+        }
         other => other.clone(),
     }
 }
 
-/// Whether a type is or holds an end test's verdict in a record or a collection (LP2 draft).
+/// Whether a type is or holds an end test's verdict or KN0.5's verdict in a record, a collection or a `Partial` (LP2
+/// and T1 drafts).
 fn holds_verdict(ty: &Ty) -> bool {
     match ty {
-        Ty::EndTest(_) => true,
+        Ty::EndTest(_) | Ty::Verdict(..) => true,
         Ty::Record(fields) => fields.iter().any(|(_, f)| holds_verdict(&f.ty)),
-        other => other.elements().into_iter().any(|e| holds_verdict(&e.ty)),
+        other => other.parts().into_iter().any(|e| holds_verdict(&e.ty)),
+    }
+}
+
+/// The note of a partial result used as a total value (LG2.3, LG2.9, KN0.4; T1 draft).
+const PARTIAL_NOTE: &str = "a partial result is used through a case on `total`, `partial` and `undefined`, never as a \
+     total value, and an off-lattice projection is no `unknown` (LG2.3, LG2.9, KN0.4)";
+
+/// The puzzle index of an identity-tower type, if it has one (T1 draft).
+fn puzzle_of(ty: &Ty) -> Option<Puzzle> {
+    match ty {
+        Ty::Piece(p)
+        | Ty::Sticker(p)
+        | Ty::Slot(p)
+        | Ty::State(p)
+        | Ty::Reachability(p)
+        | Ty::Derivation(p)
+        | Ty::WordEqualityKey(p)
+        | Ty::Digest(p, _)
+        | Ty::LevelValue(p, _)
+        | Ty::Verdict(p, ..)
+        | Ty::Holds(p, _)
+        | Ty::Cost(p, _) => Some(*p),
+        _ => None,
+    }
+}
+
+/// The code of a base-type misfit of the identity tower, with its rule (T1 draft; LG2.2, LG2.3, LG2.6, LG2.7, LG2.9,
+/// LG2.10): at the first place, at any depth, where `supplied` does not fit `expected`, another puzzle of the same
+/// type constructor, or a pose-table index for an identity, is `LG2:type.identity_mismatch`; another level of the
+/// same constructor and puzzle, a partial result where something else is expected, and another goal's certificate or
+/// verdict are `LG2:type.level_mismatch`; raw pose data, a record or a level value where a state is expected is
+/// `LG2:type.reachability_missing`; costs of other indices, or a cost and a count without a unit, are
+/// `LG2:type.cost_unit_mix`; a verdict and a boolean in each other's place are `LG2:type.verdict_required`. `None`
+/// when the misfit is a plain `LG2:type.mismatch` (LG2.1).
+fn tower_code(expected: &Ty, supplied: &Ty) -> Option<(&'static str, &'static str)> {
+    if is_unknown(expected) || is_unknown(supplied) {
+        return None;
+    }
+    let number = |t: &Ty| is_exact_number(t) || matches!(t, Ty::Approx(_));
+    match (expected, supplied) {
+        (Ty::Partial(x), Ty::Partial(y)) => tower_code(&x.ty, &y.ty),
+        (_, Ty::Partial(_)) => Some((LEVEL_MISMATCH, PARTIAL_NOTE)),
+        (Ty::Bool | Ty::ApproxBool, Ty::Verdict(..)) | (Ty::Verdict(..), Ty::Bool | Ty::ApproxBool) => Some((
+            VERDICT_REQUIRED,
+            "a verdict is matched on `yes`, `no` and `unknown`, never used as a boolean, and a boolean never stands \
+             for one: unknown never reads as no (LG2.9)",
+        )),
+        (Ty::Cost(..), Ty::Cost(..)) => {
+            Some((COST_UNIT_MIX, "costs of another puzzle or unit are another cost (LG2.6)"))
+        }
+        (Ty::Cost(..), t) | (t, Ty::Cost(..)) if number(t) => {
+            Some((COST_UNIT_MIX, "a count without a puzzle and a unit is no cost, and a cost is no bare count (LG2.6)"))
+        }
+        (Ty::State(_), Ty::PoseTable | Ty::Record(_) | Ty::LevelValue(..)) => Some((
+            REACHABILITY_MISSING,
+            "raw pose data, a record or a level value is no state: a state has its reachability claim, and pose data \
+             enters only through `import` with a claim (LG2.7, KN2.14)",
+        )),
+        (Ty::Piece(_) | Ty::Sticker(_) | Ty::Slot(_) | Ty::Pose, Ty::PoseTableIndex) => {
+            Some((IDENTITY_MISMATCH, "a pose-table index is per revision and never an identity (LG2.2, KN1.5, KN2.9)"))
+        }
+        (a, b) if std::mem::discriminant(a) == std::mem::discriminant(b) && puzzle_of(a) != puzzle_of(b) => Some((
+            IDENTITY_MISMATCH,
+            "an identity of one puzzle never stands for another's, even where their indices agree (LG2.2, LG2.7, \
+             KN1.5)",
+        )),
+        (Ty::Digest(_, l), Ty::Digest(_, m)) | (Ty::LevelValue(_, l), Ty::LevelValue(_, m)) if l != m => Some((
+            LEVEL_MISMATCH,
+            "a value or digest of one level never stands for another level's: a change of level is an explicit \
+             projection, and nothing lifts (LG2.3, KN1.9, KN1.10)",
+        )),
+        (Ty::Verdict(_, l, g), Ty::Verdict(_, m, h)) if (l, g) != (m, h) => Some((
+            LEVEL_MISMATCH,
+            "a verdict keeps the level it was reached at and its goal; a goal is never replaced by one at a weaker \
+             level (LG2.3, LG2.10, KN1.11)",
+        )),
+        (Ty::Holds(_, g), Ty::Holds(_, h)) if g != h => Some((
+            LEVEL_MISMATCH,
+            "a goal's certificate stands for that goal only; `imply` follows LG2.11's edges (LG2.10, LG2.11)",
+        )),
+        (Ty::Record(a), Ty::Record(b)) if a.len() == b.len() => {
+            let (ea, sb) = a.iter().zip(b).find(|((na, qa), (nb, qb))| na != nb || !fits(&qa.ty, &qb.ty))?;
+            (ea.0 == sb.0).then(|| tower_code(&ea.1.ty, &sb.1.ty)).flatten()
+        }
+        (a, b) if a.same_shape(b) => {
+            let (x, y) = a.parts().into_iter().zip(b.parts()).find(|(x, y)| !fits(&x.ty, &y.ty))?;
+            tower_code(&x.ty, &y.ty)
+        }
+        (Ty::Fn(a), Ty::Fn(b)) if a.params.len() == b.params.len() => {
+            if !fits(&a.result.ty, &b.result.ty) {
+                return tower_code(&a.result.ty, &b.result.ty);
+            }
+            let (pa, pb) = a.params.iter().zip(&b.params).find(|(pa, pb)| !fits(&pb.ty, &pa.ty))?;
+            tower_code(&pb.ty, &pa.ty)
+        }
+        _ => None,
+    }
+}
+
+/// The code of a misfit whose expected type is a description, `expected` (T1 draft): a partial result where a total
+/// value of a named type or a record is expected is `LG2:type.level_mismatch`, and a verdict where a boolean is
+/// expected `LG2:type.verdict_required`, as [`tower_code`] says.
+fn tower_misfit(expected: &str, supplied: &Ty) -> Option<(&'static str, &'static str)> {
+    let named = expected.starts_with(|c: char| c.is_ascii_uppercase()) || expected.starts_with("record");
+    match supplied {
+        Ty::Partial(_) if named && !expected.starts_with("Partial") => Some((LEVEL_MISMATCH, PARTIAL_NOTE)),
+        Ty::Verdict(..) if matches!(expected, "Bool" | "ApproxBool") => tower_code(&Ty::Bool, supplied),
+        _ => None,
     }
 }
 
@@ -1505,8 +1891,8 @@ fn declared_qual(q: &QTy) -> Qual {
         Ty::ApproxBool => Qual::Cond,
         _ if q.display => Qual::Display { control: false },
         Ty::Record(fields) => fields.iter().fold(Qual::Exact, |acc, (_, f)| acc.join(declared_qual(f).container())),
-        c @ (Ty::List(_) | Ty::Set(_) | Ty::Map(..)) => {
-            c.elements().into_iter().fold(Qual::Exact, |acc, e| acc.join(declared_qual(e).container()))
+        c @ (Ty::List(_) | Ty::Set(_) | Ty::Map(..) | Ty::Partial(_)) => {
+            c.parts().into_iter().fold(Qual::Exact, |acc, e| acc.join(declared_qual(e).container()))
         }
         _ => Qual::Exact,
     }
@@ -1516,7 +1902,9 @@ fn declared_qual(q: &QTy) -> Qual {
 /// at any depth, and without a callable, a receipt, `Unit`, a type variable, a compressed word, a generator or an end
 /// test's verdict, so that its canonical key order (DET.9) is defined and a verdict is only ever matched (LG2.9). An F2
 /// or F5 element may be a key (LP2 draft): its key order is the field, then the residue, and `exact_less` still
-/// refuses it, since a finite field has no order.
+/// refuses it, since a finite field has no order. Of the identity tower (T1 draft), a piece, a sticker, a slot, a pose,
+/// a digest and a cost are keys; a pose-table index (per revision, never an identity), a host value, a sum type and a
+/// certificate are not.
 fn key_type(q: &QTy) -> bool {
     !q.display
         && match &q.ty {
@@ -1530,7 +1918,19 @@ fn key_type(q: &QTy) -> bool {
             | Ty::Generator
             | Ty::Bytes
             | Ty::WordStream
-            | Ty::EndTest(_) => false,
+            | Ty::EndTest(_)
+            | Ty::RotationRequest => false,
+            Ty::PoseTableIndex
+            | Ty::LevelValue(..)
+            | Ty::State(_)
+            | Ty::PoseTable
+            | Ty::Reachability(_)
+            | Ty::Evidence
+            | Ty::Verdict(..)
+            | Ty::Partial(_)
+            | Ty::Holds(..)
+            | Ty::Derivation(_)
+            | Ty::Named { .. } => false,
             Ty::Record(fields) => fields.iter().all(|(_, f)| key_type(f)),
             other => other.elements().into_iter().all(key_type),
         }
@@ -1555,31 +1955,80 @@ fn holds_callable(ty: &Ty) -> bool {
     match ty {
         Ty::Fn(_) => true,
         Ty::Record(fields) => fields.iter().any(|(_, f)| holds_callable(&f.ty)),
-        other => other.elements().into_iter().any(|e| holds_callable(&e.ty)),
+        other => other.parts().into_iter().any(|e| holds_callable(&e.ty)),
     }
 }
 
+/// What a goal or an evidence sink takes, in a mismatch's `expected`, for a value that holds a host value of the
+/// identity tower (T1 draft).
+const HOST_VALUES: &str = "portable data without Pose, PoseTableIndex, State, LevelValue, PoseTable, Reachability, \
+     Evidence, Verdict, Holds, Derivation or a declared sum type";
+
 /// What a goal or an evidence sink takes, in a mismatch's `expected`.
 const PORTABLE: &str =
-    "a type without Fn, Receipt, WordEqualityKey, TraceEqualityKey, CompressedWord, Generator, F2, F5 \
-     or a type variable";
+    "a type without Fn, Receipt, WordEqualityKey, TraceEqualityKey, CompressedWord, Generator, F2, F5, \
+     RotationRequest or a type variable";
 
 /// Whether a goal or an evidence sink takes a value of this type (owner decision of 16 November 2026 under PHS.52):
 /// portable data with a canonical encoding, so no callable, receipt, word equality key (LG2.13), trace equality key
-/// (LB1.10), compressed word (DET.59), generator (DET.61) or F2 or F5 element (FP.6 has no form for one; a program
-/// passes its `residue`) at any depth, and no type variable, which may stand for one of them (the checker does not
-/// unify type variables, M1). An unknown type fits. Whether an approximate value may enter is the exactness rules'
-/// question (LG2.22).
+/// (LB1.10), compressed word (DET.59), generator (DET.61), F2 or F5 element (FP.6 has no form for one; a program
+/// passes its `residue`) or rotation request (T3 draft: the host records its resolution) at any depth, and no type
+/// variable, which may stand for one of them (the checker does not unify type variables, M1). An unknown type fits.
+/// Whether an approximate value may enter is the exactness rules' question (LG2.22).
 fn portable(ty: &Ty) -> bool {
     match ty {
         _ if is_unknown(ty) => true,
-        Ty::Fn(_) | Ty::Receipt | Ty::Var(_) | Ty::WordEqualityKey | Ty::TraceEqualityKey | Ty::CompressedWord => false,
+        Ty::Fn(_) | Ty::Receipt | Ty::Var(_) | Ty::WordEqualityKey(_) | Ty::TraceEqualityKey | Ty::CompressedWord => {
+            false
+        }
         // Captured bytes have no canonical form either (DET.62; LP2 draft): a program passes the decoded text.
         Ty::Generator | Ty::Field(_) | Ty::Bytes => false,
         // A word stream stays in its run, as a generator does (DET.63; LP2 draft): a program passes its digest.
         Ty::WordStream => false,
+        // A rotation request is opaque, as a receipt is (T3 draft): the host records its resolution; it is no goal or
+        // evidence the program supplies.
+        Ty::RotationRequest => false,
+        _ if is_host_value(ty) => false,
         Ty::Record(fields) => fields.iter().all(|(_, f)| portable(&f.ty)),
-        other => other.elements().into_iter().all(|e| portable(&e.ty)),
+        other => other.parts().into_iter().all(|e| portable(&e.ty)),
+    }
+}
+
+/// Whether a type is a host value of the identity tower or a certificate, which [`portable`] refuses (T1 draft): a
+/// pose, a pose-table index, a state, a level value, a pose table, a claim, evidence, a verdict, a certificate, a
+/// derivation, and a declared sum type, whose payloads are not in view here.
+fn is_host_value(ty: &Ty) -> bool {
+    matches!(
+        ty,
+        Ty::Pose
+            | Ty::PoseTableIndex
+            | Ty::State(_)
+            | Ty::LevelValue(..)
+            | Ty::PoseTable
+            | Ty::Reachability(_)
+            | Ty::Evidence
+            | Ty::Verdict(..)
+            | Ty::Holds(..)
+            | Ty::Derivation(_)
+            | Ty::Named { .. }
+    )
+}
+
+/// Whether a type is or holds a host value ([`is_host_value`]) in a record, a collection or a `Partial` (T1 draft).
+fn holds_host_value(ty: &Ty) -> bool {
+    match ty {
+        _ if is_host_value(ty) => true,
+        Ty::Record(fields) => fields.iter().any(|(_, f)| holds_host_value(&f.ty)),
+        other => other.parts().into_iter().any(|e| holds_host_value(&e.ty)),
+    }
+}
+
+/// What a goal or an evidence sink expects, for a value of type `ty` that it refuses.
+fn portable_expected(ty: &Ty) -> &'static str {
+    if holds_host_value(ty) {
+        HOST_VALUES
+    } else {
+        PORTABLE
     }
 }
 
@@ -1590,7 +2039,7 @@ fn holds_generator(ty: &Ty) -> bool {
     match ty {
         Ty::Generator => true,
         Ty::Record(fields) => fields.iter().any(|(_, f)| holds_generator(&f.ty)),
-        other => other.elements().into_iter().any(|e| holds_generator(&e.ty)),
+        other => other.parts().into_iter().any(|e| holds_generator(&e.ty)),
     }
 }
 
@@ -1602,7 +2051,7 @@ fn shares_generator(ty: &Ty, alone: bool) -> bool {
         Ty::Generator => !alone,
         Ty::Fn(f) => f.params.iter().any(|p| shares_generator(&p.ty, true)) || shares_generator(&f.result.ty, true),
         Ty::Record(fields) => fields.iter().any(|(_, f)| shares_generator(&f.ty, false)),
-        other => other.elements().into_iter().any(|e| shares_generator(&e.ty, false)),
+        other => other.parts().into_iter().any(|e| shares_generator(&e.ty, false)),
     }
 }
 
@@ -1611,7 +2060,7 @@ fn holds_compressed(ty: &Ty) -> bool {
     match ty {
         Ty::CompressedWord => true,
         Ty::Record(fields) => fields.iter().any(|(_, f)| holds_compressed(&f.ty)),
-        other => other.elements().into_iter().any(|e| holds_compressed(&e.ty)),
+        other => other.parts().into_iter().any(|e| holds_compressed(&e.ty)),
     }
 }
 
@@ -1620,7 +2069,7 @@ fn holds_stream(ty: &Ty) -> bool {
     match ty {
         Ty::WordStream => true,
         Ty::Record(fields) => fields.iter().any(|(_, f)| holds_stream(&f.ty)),
-        other => other.elements().into_iter().any(|e| holds_stream(&e.ty)),
+        other => other.parts().into_iter().any(|e| holds_stream(&e.ty)),
     }
 }
 
@@ -1635,7 +2084,9 @@ fn exact_slot(slot: &QTy, own: bool) -> bool {
         Ty::Unit | Ty::Approx(_) | Ty::ApproxBool => false,
         Ty::Var(_) => own,
         Ty::Record(fields) => fields.iter().all(|(_, f)| f.ty == Ty::Unit || exact_slot(f, own)),
-        Ty::List(_) | Ty::Set(_) | Ty::Map(..) => slot.ty.elements().into_iter().all(|e| exact_slot(e, own)),
+        Ty::List(_) | Ty::Set(_) | Ty::Map(..) | Ty::Partial(_) => {
+            slot.ty.parts().into_iter().all(|e| exact_slot(e, own))
+        }
         _ => true,
     }
 }
@@ -1648,16 +2099,19 @@ fn admits(slot: &QTy, value: &QTy, own: bool) -> bool {
     match (&slot.ty, &value.ty) {
         (Ty::Fn(s), Ty::Fn(t)) => signature_keeps(s, t, own),
         (Ty::Record(s), Ty::Record(t)) => s.iter().zip(t).all(|((_, sf), (_, tf))| admits(sf, tf, own)),
-        (s, t) if s.same_collection(t) => s.elements().into_iter().zip(t.elements()).all(|(s, t)| admits(s, t, own)),
+        (s, t) if s.same_shape(t) => s.parts().into_iter().zip(t.parts()).all(|(s, t)| admits(s, t, own)),
         _ => true,
     }
 }
 
 /// Whether a callable of type `t` keeps every qualifier in a slot of type `s` (LG2.19): its result is no more
 /// qualified than the slot promises, and each parameter takes what the slot passes. A parameter's type variables
-/// are the callable's own and take anything.
+/// are the callable's own and take anything. A callable that selects its result under approximate control enters only
+/// a slot whose type keeps that control bit (LG2.20, LG2.22; T1 draft).
 fn signature_keeps(s: &FnTy, t: &FnTy, own: bool) -> bool {
-    s.params.iter().zip(&t.params).all(|(sp, tp)| admits(tp, sp, false)) && admits(&s.result, &t.result, own)
+    s.params.iter().zip(&t.params).all(|(sp, tp)| admits(tp, sp, false))
+        && admits(&s.result, &t.result, own)
+        && (s.control || !t.control)
 }
 
 /// A storage read's value `v`, declared as `slot`, of a value the program stores as `stored`: a type variable of the
@@ -1693,6 +2147,8 @@ fn fits(slot: &Ty, value: &Ty) -> bool {
         return true;
     }
     match (slot, value) {
+        // A body's own type variable takes only itself (see `RIGID`).
+        (Ty::Var(name), value) if rigid(name) => matches!(value, Ty::Var(n) if n == name),
         // A type variable takes no generator, which stays a bare value (LP2 draft; DET.61); the unknown type takes one.
         (Ty::Var(name), value) => name == UNKNOWN || !holds_generator(value),
         (Ty::Approx(p), Ty::Approx(q)) => p == q,
@@ -1703,13 +2159,14 @@ fn fits(slot: &Ty, value: &Ty) -> bool {
         (Ty::Record(a), Ty::Record(b)) => {
             a.len() == b.len() && a.iter().zip(b).all(|((na, qa), (nb, qb))| na == nb && fits(&qa.ty, &qb.ty))
         }
-        // A callable's parameter takes what the slot passes. The checker does not unify type variables (M1).
+        // A callable's parameter takes what the slot passes. A free variable of the slot is bound by the call, which
+        // checks the binding (`binding_conflict`); a body's own variable is one type, which the parameter must take.
         (Ty::Fn(a), Ty::Fn(b)) => {
             a.params.len() == b.params.len()
-                && a.params.iter().zip(&b.params).all(|(pa, pb)| matches!(pa.ty, Ty::Var(_)) || fits(&pb.ty, &pa.ty))
+                && a.params.iter().zip(&b.params).all(|(pa, pb)| free_var(&pa.ty) || fits(&pb.ty, &pa.ty))
                 && fits(&a.result.ty, &b.result.ty)
         }
-        (a, b) if a.same_collection(b) => a.elements().into_iter().zip(b.elements()).all(|(x, y)| fits(&x.ty, &y.ty)),
+        (a, b) if a.same_shape(b) => a.parts().into_iter().zip(b.parts()).all(|(x, y)| fits(&x.ty, &y.ty)),
         (a, b) => a == b,
     }
 }
@@ -1741,11 +2198,12 @@ fn widen(a: &Ty, b: &Ty) -> Option<Ty> {
             effects.capabilities.extend(y.effects.capabilities.iter().copied());
             effects.vars.extend(y.effects.vars.iter().cloned());
             let result = widen_q(&x.result, &y.result)?;
-            Some(Ty::Fn(Box::new(FnTy { params: x.params.clone(), result, effects })))
+            let control = x.control || y.control;
+            Some(Ty::Fn(Box::new(FnTy { params: x.params.clone(), result, effects, control })))
         }
-        (x, y) if x.same_collection(y) => {
-            let parts = x.elements().into_iter().zip(y.elements()).map(|(p, q)| widen_q(p, q));
-            Some(x.with_elements(parts.collect::<Option<Vec<_>>>()?))
+        (x, y) if x.same_shape(y) => {
+            let parts = x.parts().into_iter().zip(y.parts()).map(|(p, q)| widen_q(p, q));
+            Some(x.with_parts(parts.collect::<Option<Vec<_>>>()?))
         }
         _ => None,
     }
@@ -1771,7 +2229,7 @@ fn effect_vars(q: &QTy, out: &mut BTreeSet<String>) {
             }
         }
         other => {
-            for e in other.elements() {
+            for e in other.parts() {
                 effect_vars(e, out);
             }
         }
@@ -1788,11 +2246,12 @@ fn rename_vars(q: &QTy, map: &BTreeMap<String, String>) -> QTy {
                 params: f.params.iter().map(|p| rename_vars(p, map)).collect(),
                 result: rename_vars(&f.result, map),
                 effects,
+                control: f.control,
             }))
         }
         Ty::Record(fields) => Ty::Record(fields.iter().map(|(n, f)| (n.clone(), rename_vars(f, map))).collect()),
-        c @ (Ty::List(_) | Ty::Set(_) | Ty::Map(..)) => {
-            c.with_elements(c.elements().into_iter().map(|e| rename_vars(e, map)).collect())
+        c @ (Ty::List(_) | Ty::Set(_) | Ty::Map(..) | Ty::Partial(_)) => {
+            c.with_parts(c.parts().into_iter().map(|e| rename_vars(e, map)).collect())
         }
         other => other.clone(),
     };
@@ -1815,6 +2274,7 @@ fn lit_type(lit: &Lit) -> Ty {
         Lit::Colour(_) => Ty::Colour,
         Lit::MenuWord(_) => Ty::MenuWord,
         Lit::Bytes(_) => Ty::Bytes,
+        Lit::Rotation { .. } => Ty::RotationRequest,
     }
 }
 
@@ -1891,6 +2351,18 @@ fn free_names<'a>(e: &'a Expr, bound: &mut Vec<&'a str>, out: &mut BTreeSet<&'a 
             free_names(body, bound, out);
             bound.pop();
         }
+        Expr::Case { scrutinee, arms, default } => {
+            free_names(scrutinee, bound, out);
+            for (pattern, arm) in arms {
+                let depth = bound.len();
+                bound.extend(pattern_names(pattern));
+                free_names(arm, bound, out);
+                bound.truncate(depth);
+            }
+            if let Some(default) = default {
+                free_names(default, bound, out);
+            }
+        }
         other => {
             for child in other.children() {
                 free_names(child, bound, out);
@@ -1906,6 +2378,193 @@ fn writes<'a>(e: &'a Expr, out: &mut BTreeMap<&'a str, Vec<&'a QTy>>) {
     }
     for child in e.children() {
         writes(child, out);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// Declared sum types (LG2.1; T1 draft)
+
+/// The declared sum types of a program, by module and type name, after their well-formedness checks, each refused
+/// with an [`IrError`] as lowering would refuse it at its source text: a type declared twice in a module, a
+/// constructor name used twice in a module, a payload that holds a type variable (a declared type is monomorphic), a
+/// callable or a generator, a `Named` type that no module declares, a type of another module that it does not export,
+/// and an exported function whose signature uses a type its module does not export.
+fn declared_types(program: &Program) -> Result<BTreeMap<(&str, &str), &TypeDecl>, IrError> {
+    let mut types = BTreeMap::new();
+    for module in &program.modules {
+        let mut ctors = BTreeSet::new();
+        for t in &module.types {
+            if types.insert((module.name.as_str(), t.name.as_str()), t).is_some() {
+                return Err(IrError(format!("type `{}.{}` is declared twice", module.name, t.name)));
+            }
+            for c in &t.ctors {
+                if !ctors.insert(c.name.as_str()) {
+                    return Err(IrError(format!(
+                        "constructor `{}` is declared twice in module `{}`; constructor names are unique within a \
+                         module",
+                        c.name, module.name
+                    )));
+                }
+            }
+        }
+    }
+    let lookup = |from: &str, ty: &Ty| -> Result<(), IrError> {
+        let mut named = Vec::new();
+        named_in(ty, &mut named);
+        for (m, n) in named {
+            let Some(decl) = types.get(&(m, n)) else {
+                return Err(IrError(format!("unknown type `{m}.{n}`")));
+            };
+            if m != from && !decl.exported {
+                return Err(IrError(format!("type `{m}.{n}` is not exported")));
+            }
+        }
+        Ok(())
+    };
+    for module in &program.modules {
+        let from = module.name.as_str();
+        for t in &module.types {
+            for c in &t.ctors {
+                for p in &c.payload {
+                    let at = format!("the payload of `{from}.{}`'s constructor `{}`", t.name, c.name);
+                    if has_var(&p.ty) {
+                        return Err(IrError(format!("{at} holds a type variable: a declared type is monomorphic")));
+                    }
+                    if holds_callable(&p.ty) || shares_generator(&p.ty, false) {
+                        return Err(IrError(format!(
+                            "{at} holds a callable or a generator, which a sum type's value does not hold (T1 draft)"
+                        )));
+                    }
+                    lookup(from, &p.ty)?;
+                }
+            }
+        }
+        for f in &module.functions {
+            let signature: Vec<&Ty> = f.params.iter().map(|p| &p.ty.ty).chain([&f.result.ty]).collect();
+            for ty in &signature {
+                lookup(from, ty)?;
+            }
+            if f.exported {
+                let mut named = Vec::new();
+                for ty in &signature {
+                    named_in(ty, &mut named);
+                }
+                if let Some((m, n)) = named.into_iter().find(|&(m, n)| !types[&(m, n)].exported) {
+                    return Err(IrError(format!(
+                        "the exported function `{from}.{}` uses the type `{m}.{n}`, which its module does not export",
+                        f.name
+                    )));
+                }
+            }
+            let mut embedded = Vec::new();
+            expr_types(&f.body, &mut embedded);
+            for ty in embedded {
+                lookup(from, ty)?;
+            }
+        }
+    }
+    Ok(types)
+}
+
+/// The declared sum types a type names at any depth, by module and name.
+fn named_in<'t>(ty: &'t Ty, out: &mut Vec<(&'t str, &'t str)>) {
+    match ty {
+        Ty::Named { module, name } => out.push((module, name)),
+        Ty::Record(fields) => fields.iter().for_each(|(_, f)| named_in(&f.ty, out)),
+        Ty::Fn(f) => {
+            f.params.iter().for_each(|p| named_in(&p.ty, out));
+            named_in(&f.result.ty, out);
+        }
+        other => other.parts().into_iter().for_each(|p| named_in(&p.ty, out)),
+    }
+}
+
+/// Whether a type holds, at any depth, a type variable that is not a fixed variable of the body being checked
+/// ([`RIGID`]): a callee's free variable, one that no signature names, or the unknown type's.
+fn has_free_var(ty: &Ty) -> bool {
+    match ty {
+        Ty::Var(name) => !rigid(name),
+        Ty::Record(fields) => fields.iter().any(|(_, f)| has_free_var(&f.ty)),
+        Ty::Fn(f) => f.params.iter().any(|p| has_free_var(&p.ty)) || has_free_var(&f.result.ty),
+        other => other.parts().into_iter().any(|p| has_free_var(&p.ty)),
+    }
+}
+
+/// Whether a type holds a type variable at any depth.
+fn has_var(ty: &Ty) -> bool {
+    match ty {
+        Ty::Var(_) => true,
+        Ty::Record(fields) => fields.iter().any(|(_, f)| has_var(&f.ty)),
+        Ty::Fn(f) => f.params.iter().any(|p| has_var(&p.ty)) || has_var(&f.result.ty),
+        other => other.parts().into_iter().any(|p| has_var(&p.ty)),
+    }
+}
+
+/// The types written on one IR node (IR-08 draft). The same sites are checked for named types and goal indices.
+fn written_types(e: &Expr) -> Vec<&Ty> {
+    match e {
+        Expr::Closure { params, result, .. } => params.iter().map(|p| &p.ty.ty).chain([&result.ty]).collect(),
+        Expr::Collection { ty, .. }
+        | Expr::Declassified { ty, .. }
+        | Expr::FileRead { ty, .. }
+        | Expr::Construct { ty, .. } => vec![ty],
+        Expr::ReadSnapshot { ty, .. }
+        | Expr::ReadSnapshotWith { ty, .. }
+        | Expr::WriteWorkspace { ty, .. }
+        | Expr::Kernel { ty, .. }
+        | Expr::Child { result: ty, .. }
+        | Expr::Repeat { result: ty, .. } => vec![&ty.ty],
+        Expr::Call { callee: Callee::Unresolved { result, .. }, .. } => vec![&result.ty],
+        _ => Vec::new(),
+    }
+}
+
+/// The types an expression and its children write in the IR.
+fn expr_types<'e>(e: &'e Expr, out: &mut Vec<&'e Ty>) {
+    out.extend(written_types(e));
+    for child in e.children() {
+        expr_types(child, out);
+    }
+}
+
+/// An ill-indexed goal type, including one in a signature, field or payload (LG2.10, IR-08 draft).
+fn goal_index_error(ty: &Ty) -> Option<(&'static str, String)> {
+    let (puzzle, goal, level) = match ty {
+        Ty::Verdict(p, l, Some(g)) => (*p, *g, Some(*l)),
+        Ty::Holds(p, g) => (*p, *g, None),
+        Ty::Fn(f) => return f.params.iter().chain([&f.result]).find_map(|q| goal_index_error(&q.ty)),
+        Ty::Record(fields) => return fields.iter().find_map(|(_, q)| goal_index_error(&q.ty)),
+        other => return other.parts().into_iter().find_map(|q| goal_index_error(&q.ty)),
+    };
+    if !goal.puzzles().contains(&puzzle) {
+        let note = format!("the goal `{}` is not defined on {} (LG2.10)", goal.name(), puzzle.name());
+        return Some((IDENTITY_MISMATCH, note));
+    }
+    if let Some(level) = level.filter(|l| *l != goal.level()) {
+        let note = format!("the goal `{}` reads {}, not {} (LG2.10)", goal.name(), goal.level().name(), level.name());
+        return Some((LEVEL_MISMATCH, note));
+    }
+    None
+}
+
+/// The names a `case` arm's pattern binds: its binders other than `_`.
+fn pattern_names(p: &Pattern) -> impl Iterator<Item = &str> {
+    p.binders.iter().map(String::as_str).filter(|b| *b != "_")
+}
+
+/// The names that child `i` of `e` sees bound by `e` itself: a `let`'s name in its body, a closure's parameters in its
+/// body, a child scope's status in its stop branch, a loop's value so far in its body and a `case` arm's binders in
+/// that arm.
+fn child_binders(e: &Expr, i: usize) -> Vec<String> {
+    match e {
+        Expr::Let { name, .. } if i == 1 => vec![name.clone()],
+        Expr::Closure { params, .. } if i == 0 => params.iter().map(|p| p.name.clone()).collect(),
+        Expr::Child { status, .. } if i == 1 => status.iter().cloned().collect(),
+        Expr::Repeat { acc, .. } if i == 2 => vec![acc.clone()],
+        Expr::Case { arms, .. } if (1..=arms.len()).contains(&i) => {
+            pattern_names(&arms[i - 1].0).map(str::to_string).collect()
+        }
+        _ => Vec::new(),
     }
 }
 
@@ -1945,15 +2604,16 @@ impl Val {
             return Val::unknown();
         }
         let callable = match &q.ty {
-            Ty::Fn(f) => Some(Summary::of_bound(&f.effects)),
+            Ty::Fn(f) => Some(Summary::of_fn(f)),
             _ => None,
         };
         Val { ty: q.ty.clone(), qual: declared_qual(q), callable, fields: None }
     }
 
-    /// Element type `i` of a collection value ([`Ty::elements`]) under projection's qualifier rule (LG2.19).
+    /// Element type `i` of a collection value, or a `Partial`'s payload ([`Ty::parts`]), under projection's qualifier
+    /// rule (LG2.19).
     fn element(&self, i: usize) -> Val {
-        let Some(declared) = self.ty.elements().get(i).map(|e| (*e).clone()) else {
+        let Some(declared) = self.ty.parts().get(i).map(|e| (*e).clone()) else {
             return Val::unknown();
         };
         let mut v = Val::declared(&declared);
@@ -2028,8 +2688,8 @@ fn bindings(slot: &QTy, v: &Val, out: &mut Vec<(String, Val)>) {
                 bindings(&s.result, &result, out);
             }
         }
-        c if c.same_collection(&v.ty) => {
-            for (i, e) in c.elements().into_iter().enumerate() {
+        c if c.same_shape(&v.ty) => {
+            for (i, e) in c.parts().into_iter().enumerate() {
                 bindings(e, &v.element(i), out);
             }
         }
@@ -2054,39 +2714,134 @@ struct Conflict {
     arg: usize,
     var: String,
     /// The argument's slot with the variable replaced by the earlier binding's type.
-    expected: String,
-    supplied: String,
+    expected: Ty,
+    supplied: Ty,
 }
 
-/// The value of a call. A generic result keeps the qualifier, callable and fields of every argument bound to its
-/// type variable; a display instance, a display-qualified callable and a callee whose body selects its result under
-/// approximate control (`control`) give a display-qualified result (LG2.19, LG2.20). Values of incompatible types
-/// bound to one type variable are a [`Conflict`] (the checker does not unify type variables, M1).
-fn result_val(result: &QTy, params: &[QTy], vals: &[Val], callee: Qual, control: bool) -> Result<Val, Conflict> {
-    let own = match &result.ty {
-        Ty::Var(name) => Some(name.as_str()),
-        _ => None,
+/// Each type variable of `slot` with the part of `ty` it meets there and its polarity (Read G-1 draft): a value, a
+/// field, a payload or a callable's result keeps the polarity, and a callable's parameter flips it. An unknown part,
+/// or one that holds a free type variable ([`has_free_var`]), binds nothing. A body's own type variable is one fixed
+/// type, so a part of it binds like any other type (read of d1ce60b7, finding 1): otherwise
+/// `cast<U>(a: U) -> Nat { return app(id_nat, a); }` hands a `U` to `id_nat`, and `back<U>(f: fn(U) -> Nat) -> Nat
+/// { return app(f, 3); }` hands a number to `f`.
+fn polar(slot: &Ty, ty: &Ty, positive: bool, out: &mut Vec<(String, Ty, bool)>) {
+    if is_unknown(ty) {
+        return;
+    }
+    match (slot, ty) {
+        (Ty::Var(name), ty) => {
+            if name != UNKNOWN && !has_free_var(ty) {
+                out.push((name.clone(), ty.clone(), positive));
+            }
+        }
+        (Ty::Fn(s), Ty::Fn(t)) if s.params.len() == t.params.len() => {
+            for (sp, tp) in s.params.iter().zip(&t.params) {
+                polar(&sp.ty, &tp.ty, !positive, out);
+            }
+            polar(&s.result.ty, &t.result.ty, positive, out);
+        }
+        (Ty::Record(a), Ty::Record(b)) if a.len() == b.len() => {
+            for ((_, x), (_, y)) in a.iter().zip(b) {
+                polar(&x.ty, &y.ty, positive, out);
+            }
+        }
+        (a, b) if a.same_shape(b) => {
+            for (x, y) in a.parts().into_iter().zip(b.parts()) {
+                polar(&x.ty, &y.ty, positive, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Whether a value of type `value` enters `slot` only through the coercion `fits` admits for an approximate value in
+/// an exact number or truth slot, at any depth (Read G-1 draft). A direct argument meets the qualifier check for that
+/// coercion; a callable's parameter reached through a type variable does not, so it takes no such value.
+fn coerces(slot: &Ty, value: &Ty) -> bool {
+    match (slot, value) {
+        (Ty::Var(_) | Ty::Approx(_), _) => false,
+        (slot, Ty::Approx(_)) => is_exact_number(slot),
+        (Ty::Bool, Ty::ApproxBool) => true,
+        (Ty::Record(a), Ty::Record(b)) => a.iter().zip(b).any(|((_, x), (_, y))| coerces(&x.ty, &y.ty)),
+        (Ty::Fn(a), Ty::Fn(b)) => {
+            a.params.iter().zip(&b.params).any(|(x, y)| coerces(&y.ty, &x.ty)) || coerces(&a.result.ty, &b.result.ty)
+        }
+        (a, b) if a.same_shape(b) => a.parts().into_iter().zip(b.parts()).any(|(x, y)| coerces(&x.ty, &y.ty)),
+        _ => false,
+    }
+}
+
+/// The first argument that binds one of the callee's type variables inconsistently (Read G-1 draft). Every position
+/// of a variable in the parameters binds it ([`polar`]): the types it meets at positive positions need a common type,
+/// and each type at a negative position, a callable's parameter that the callee may pass a value of the variable,
+/// takes that common type without a coercion ([`coerces`]). Without this, a generic higher-order call could hand an
+/// approximate number to a parameter typed `Holds`. [`result_binding`] keeps reporting the result's own variable.
+fn binding_conflict(params: &[QTy], vals: &[Val]) -> Option<Conflict> {
+    let mut seen: Vec<(usize, String, Ty, bool)> = Vec::new();
+    for (arg, (p, v)) in params.iter().zip(vals).enumerate() {
+        let mut out = Vec::new();
+        polar(&p.ty, &v.ty, true, &mut out);
+        seen.extend(out.into_iter().map(|(name, ty, positive)| (arg, name, ty, positive)));
+    }
+    let conflict = |arg: usize, var: &str, with: &Ty| Conflict {
+        arg,
+        var: var.to_string(),
+        expected: replace_var(&params[arg].ty, var, with),
+        supplied: vals[arg].ty.clone(),
     };
+    let mut common: Vec<(String, Ty)> = Vec::new();
+    for (arg, name, ty, _) in seen.iter().filter(|s| s.3) {
+        match common.iter().position(|(n, _)| n == name) {
+            None => common.push((name.clone(), ty.clone())),
+            Some(i) => match widen(&common[i].1, ty) {
+                Some(w) => common[i].1 = w,
+                None => return Some(conflict(*arg, name, &common[i].1)),
+            },
+        }
+    }
+    for (arg, name, ty, _) in seen.iter().filter(|s| !s.3) {
+        if let Some((_, w)) = common.iter().find(|(n, _)| n == name) {
+            if !fits(ty, w) || coerces(ty, w) {
+                return Some(conflict(*arg, name, w));
+            }
+        }
+    }
+    None
+}
+
+/// The value bound to a result's type variable, including one in a payload (IR-02 draft).
+fn result_binding(name: &str, params: &[QTy], vals: &[Val]) -> Result<Option<Val>, Conflict> {
     let mut returned: Option<Val> = None;
     for (arg, (p, v)) in params.iter().zip(vals).enumerate() {
         let mut bound = Vec::new();
         bindings(p, v, &mut bound);
-        for (var, b) in bound.into_iter().filter(|(n, _)| Some(n.as_str()) == own) {
+        for (var, b) in bound.into_iter().filter(|(n, _)| n == name) {
             returned = Some(match returned {
                 None => b,
                 Some(r) => {
                     let earlier = r.ty.clone();
                     merge(r, b).ok_or_else(|| Conflict {
                         arg,
-                        expected: type_text(&replace_var(&p.ty, &var, &earlier)),
-                        supplied: type_text(&v.ty),
+                        expected: replace_var(&p.ty, &var, &earlier),
+                        supplied: v.ty.clone(),
                         var,
                     })?
                 }
             });
         }
     }
-    let mut v = returned.unwrap_or_else(|| instantiated(result, params, vals));
+    Ok(returned)
+}
+
+/// The value of a call. A generic result keeps the qualifier, callable and fields of every argument bound to its
+/// type variables; a display instance, a display-qualified callable and a callee whose body selects its result
+/// under approximate control (`control`) give a display-qualified result (LG2.19, LG2.20).
+fn result_val(result: &QTy, params: &[QTy], vals: &[Val], callee: Qual, control: bool) -> Result<Val, Conflict> {
+    let own = match &result.ty {
+        Ty::Var(name) => Some(name.as_str()),
+        _ => None,
+    };
+    let mut v = instantiated(result, params, vals)?;
     if is_unknown(&v.ty) {
         return Ok(v);
     }
@@ -2100,21 +2855,31 @@ fn result_val(result: &QTy, params: &[QTy], vals: &[Val], callee: Qual, control:
     Ok(v)
 }
 
-/// A value of the declared type `q` that a call returns: each callable in it, itself or in a record field, needs its
-/// bound with the call's effect variables instantiated (LG3.2).
-fn instantiated(q: &QTy, params: &[QTy], vals: &[Val]) -> Val {
-    match &q.ty {
+/// A call's result, with type variables and callable bounds instantiated through its fields and payloads (LG3.2).
+fn instantiated(q: &QTy, params: &[QTy], vals: &[Val]) -> Result<Val, Conflict> {
+    Ok(match &q.ty {
+        Ty::Var(name) => result_binding(name, params, vals)?.unwrap_or_else(|| Val::declared(q)),
         Ty::Fn(f) => {
-            let callable = substitute(&Summary::of_bound(&f.effects), params, vals);
+            let mut callable = substitute(&Summary::of_fn(f), params, vals);
+            callable.control = f.control;
+            // A returned callable's signature takes the call's bindings too, with a display mark where a display
+            // value is bound, so its parameters cannot carry the callee's abstract type past the call (Read G-1
+            // draft).
+            let sub = |p: &QTy| -> Result<QTy, Conflict> {
+                let v = instantiated(p, params, vals)?;
+                Ok(QTy { ty: v.ty, display: p.display || v.qual != Qual::Exact })
+            };
             let ty = Ty::Fn(Box::new(FnTy {
-                params: f.params.clone(),
-                result: f.result.clone(),
+                params: f.params.iter().map(&sub).collect::<Result<Vec<_>, _>>()?,
+                result: sub(&f.result)?,
                 effects: callable.bound(),
+                control: f.control,
             }));
             Val { ty, qual: declared_qual(q), callable: Some(callable), fields: None }
         }
         Ty::Record(fields) => {
-            let field_vals: Vec<Val> = fields.iter().map(|(_, f)| instantiated(f, params, vals)).collect();
+            let field_vals =
+                fields.iter().map(|(_, f)| instantiated(f, params, vals)).collect::<Result<Vec<_>, _>>()?;
             let tys = fields
                 .iter()
                 .zip(&field_vals)
@@ -2122,8 +2887,20 @@ fn instantiated(q: &QTy, params: &[QTy], vals: &[Val]) -> Val {
                 .collect();
             Val { ty: Ty::Record(tys), qual: declared_qual(q), callable: None, fields: Some(field_vals) }
         }
-        _ => Val::declared(q),
-    }
+        ty => {
+            let parts = ty.parts();
+            if parts.is_empty() {
+                Val::declared(q)
+            } else {
+                let parts = parts.into_iter().map(|part| {
+                    let v = instantiated(part, params, vals)?;
+                    Ok(QTy { ty: v.ty, display: part.display || v.qual != Qual::Exact })
+                });
+                let ty = ty.with_parts(parts.collect::<Result<Vec<_>, Conflict>>()?);
+                Val::declared(&QTy { ty, display: q.display })
+            }
+        }
+    })
 }
 
 /// The named functions that the callables in a value, itself or in a record field at any depth, may call (LG2.20).
@@ -2139,7 +2916,7 @@ fn reached(v: &Val, out: &mut BTreeSet<(String, String)>) {
 }
 
 /// The callee's needs with its effect variables replaced by the needs of the callables passed for them, as
-/// arguments or record fields at any depth (LG3.2).
+/// arguments, fields or payloads at any depth (LG3.2).
 fn substitute(callee: &Summary, params: &[QTy], vals: &[Val]) -> Summary {
     fn bind(slot: &QTy, v: &Val, var: &str, out: &mut Summary, bound_here: &mut bool) {
         match &slot.ty {
@@ -2155,6 +2932,11 @@ fn substitute(callee: &Summary, params: &[QTy], vals: &[Val]) -> Summary {
             Ty::Record(fields) => {
                 for (i, (_, f)) in fields.iter().enumerate() {
                     bind(f, &v.field(i), var, out, bound_here);
+                }
+            }
+            ty if ty.same_shape(&v.ty) => {
+                for (i, part) in ty.parts().into_iter().enumerate() {
+                    bind(part, &v.element(i), var, out, bound_here);
                 }
             }
             _ => {}
@@ -2206,6 +2988,8 @@ struct Checker<'p> {
     program: &'p Program,
     modules: BTreeMap<&'p str, usize>,
     functions: Vec<BTreeMap<&'p str, usize>>,
+    /// The declared sum types, by module and type name (LG2.1; T1 draft).
+    types: BTreeMap<(&'p str, &'p str), &'p TypeDecl>,
     table: Vec<Vec<Summary>>,
     /// Whether each function's body computes or selects its result under approximate control (LG2.20, LG2.22).
     controls: Vec<Vec<bool>>,
@@ -2242,6 +3026,7 @@ impl<'p> Checker<'p> {
             }
             functions.push(names);
         }
+        let types = declared_types(program)?;
         let table = program.modules.iter().map(|m| vec![Summary::default(); m.functions.len()]).collect();
         let controls = program.modules.iter().map(|m| vec![false; m.functions.len()]).collect();
         let mut stored = BTreeMap::new();
@@ -2252,6 +3037,7 @@ impl<'p> Checker<'p> {
             program,
             modules,
             functions,
+            types,
             table,
             controls,
             stored,
@@ -2291,6 +3077,28 @@ impl<'p> Checker<'p> {
         self.emitting = true;
         let program = self.program;
         for (mi, module) in program.modules.iter().enumerate() {
+            for decl in &module.types {
+                for ctor in &decl.ctors {
+                    for payload in &ctor.payload {
+                        if let Some((code, note)) = goal_index_error(&payload.ty) {
+                            self.found.push(Found {
+                                key: (mi, None, Vec::new()),
+                                diagnostic: Diagnostic {
+                                    code,
+                                    module: module.name.clone(),
+                                    function: String::new(),
+                                    path: "type".into(),
+                                    value_type: None,
+                                    display_control: false,
+                                    qualifier_erasure: false,
+                                    mismatch: None,
+                                    note: format!("the payload of `{}`: {note}", ctor.name),
+                                },
+                            });
+                        }
+                    }
+                }
+            }
             // A stage's manifest is the stage checker's: it refuses every capability there, once.
             let never = if module.stage().is_some() { [].as_slice() } else { NEVER_GRANTED.as_slice() };
             for &cap in never {
@@ -2357,9 +3165,10 @@ impl<'p> Checker<'p> {
     /// `LG2:type.mismatch` at the current position (LG2.1).
     fn mismatch(&mut self, expected: String, supplied: String, what: &str) {
         // A word equality key where literal letters are required has a code of its own (LG2.13, CT-LG2-11), and so
-        // has a trace equality key (LB1.10; LP2 draft), for a Full word or a menu word (LG2.18; LP2 draft).
+        // has a trace equality key (LB1.10; LP2 draft), for a Full word or a menu word (LG2.18; LP2 draft). A key of
+        // either puzzle is no word of either alphabet (T1 draft).
         let letters = matches!(expected.as_str(), "Word" | "MenuWord");
-        if (supplied == "WordEqualityKey" || supplied == "TraceEqualityKey") && letters {
+        if (supplied.starts_with("WordEqualityKey") || supplied == "TraceEqualityKey") && letters {
             let note = format!("{what}: a {supplied} is never literal letters (LG2.13, LG2.17, LB1.10)");
             return self.record(WORD_KEY_NOT_EXECUTABLE, None, Some(Mismatch { expected, supplied }), note);
         }
@@ -2391,6 +3200,11 @@ impl<'p> Checker<'p> {
     /// A value at the current position whose base type does not fit its use. Its exactness is not checked: where
     /// both would apply, the base type comes first. The caller goes on with [`Val::unknown`] in its place.
     fn misfit(&mut self, expected: &str, v: &Val, what: &str) {
+        if let Some((code, rule)) = tower_misfit(expected, &v.ty) {
+            let supplied = type_text(&v.ty);
+            let note = format!("{what}: {supplied} where {expected} is expected: {rule}");
+            return self.record(code, None, Some(Mismatch { expected: expected.into(), supplied }), note);
+        }
         self.mismatch(expected.to_string(), type_text(&v.ty), what);
     }
 
@@ -2429,6 +3243,12 @@ impl<'p> Checker<'p> {
             );
             let mismatch = Mismatch { expected: expected_text, supplied: supplied_text };
             return self.record(VERDICT_REQUIRED, None, Some(mismatch), note);
+        }
+        // The identity tower's codes (T1 draft).
+        if let Some((code, rule)) = tower_code(expected, supplied) {
+            let note = format!("{what}: {supplied_text} where {expected_text} is expected: {rule}");
+            let mismatch = Mismatch { expected: expected_text, supplied: supplied_text };
+            return self.record(code, None, Some(mismatch), note);
         }
         self.mismatch(expected_text, supplied_text, what);
     }
@@ -2502,6 +3322,15 @@ impl<'p> Checker<'p> {
     /// outcome: unknown never reads as no, or as yes (LG2.9; LP2 draft). A type variable may stand for a verdict, so a
     /// match of one with an outcome's tag among its patterns is held to the same rule.
     fn verdict_default_arm(&mut self, scrutinee: &Ty, arms: &[(Lit, Expr)]) {
+        if matches!(scrutinee, Ty::Verdict(..)) {
+            self.record(
+                VERDICT_REQUIRED,
+                None,
+                None,
+                "a literal match cannot distinguish a verdict's outcomes; use constructor patterns (LG2.9)".into(),
+            );
+            return;
+        }
         let outcome = |lit: &Lit| match lit {
             Lit::Tag(t) => EndTestOutcome::of_tag(t),
             _ => None,
@@ -2759,14 +3588,19 @@ impl<'p> Checker<'p> {
         self.qualifiers(slot, v, what, own);
     }
 
-    /// Every callable in the value, itself or in a record field at any depth, stays within its slot's bound. An
-    /// argument's effect variables are the callee's own and take whatever the callable needs; in a result or a stored
-    /// field they are the enclosing function's and bound the callable like any effect (LG3.2).
+    /// Every callable in the value, including in a field or payload, stays within its slot's bound. An argument's
+    /// effect variables belong to the callee and take whatever the callable needs. A result, stored field or
+    /// constructor's effect variables belong to the enclosing function and bound the callable like any effect (LG3.2).
+    /// Declared sum payloads use this same check at construction. Their declarations are monomorphic and cannot
+    /// contain a callable ([`declared_types`]).
     fn callables(&mut self, slot: &QTy, v: &Val, what: &str, own: bool) {
         if is_unknown(&v.ty) {
             return;
         }
         match &slot.ty {
+            Ty::Var(_) if own && !is_unknown(&slot.ty) && holds_callable(&v.ty) => {
+                self.effect(format!("{what}: a concrete callable cannot enter an abstract type slot (LG3.2)"));
+            }
             Ty::Fn(fty) => match &v.callable {
                 None => self.effect(format!("{what}: an unknown callable is neither exact nor pure (LG2.19, LG3.2)")),
                 // A bound admits no exact sink: whoever calls the callable may do so under approximate control
@@ -2782,6 +3616,11 @@ impl<'p> Checker<'p> {
             Ty::Record(fields) => {
                 for (i, (name, f)) in fields.iter().enumerate() {
                     self.callables(f, &v.field(i), &format!("{what}, field `{name}`"), own);
+                }
+            }
+            ty if ty.same_shape(&v.ty) => {
+                for (i, part) in ty.parts().into_iter().enumerate() {
+                    self.callables(part, &v.element(i), what, own);
                 }
             }
             _ => {}
@@ -2900,6 +3739,14 @@ impl<'p> Checker<'p> {
                 needs
             }
         };
+        if let Some(Conflict { arg, var, expected, supplied }) = binding_conflict(params, vals) {
+            let note = format!(
+                "argument {arg} of {what} binds the type variable {var} to a type that has no common type with another \
+                 binding, or that a callable's parameter does not take (Read G-1 draft)"
+            );
+            self.at(arg, |c| c.mismatch_of(&expected, &supplied, |a, b| widen(a, b).is_some(), &note));
+            return Ok((Val::unknown(), needs));
+        }
         let v = match result_val(result, params, vals, callee, control) {
             Ok(v) => v,
             Err(Conflict { arg, var, expected, supplied }) => {
@@ -2907,7 +3754,9 @@ impl<'p> Checker<'p> {
                     "argument {arg} of {what} binds the result's type variable {var} to a type that has no common \
                      type with an earlier binding"
                 );
-                self.at(arg, |c| c.mismatch(expected, supplied, &note));
+                // Substitution keeps every index, so a binding of another puzzle, level or unit has the identity
+                // tower's code (LG2.1; T1 draft).
+                self.at(arg, |c| c.mismatch_of(&expected, &supplied, |a, b| widen(a, b).is_some(), &note));
                 Val::unknown()
             }
         };
@@ -2963,6 +3812,11 @@ impl<'p> Checker<'p> {
         let f = &module.functions[fi];
         self.cur = (mi, fi);
         self.path.clear();
+        let mut signature = f.params.iter().map(|p| &p.ty.ty).chain([&f.result.ty]);
+        if let Some((code, note)) = signature.find_map(goal_index_error) {
+            self.record(code, None, None, note);
+            return Ok((Summary::default(), false));
+        }
         if module.stage().is_some() {
             // The stage checker alone checks a stage module (`stage.rs`); no program reaches one.
             return Ok((Summary::default(), false));
@@ -2979,10 +3833,13 @@ impl<'p> Checker<'p> {
         // A function with an approximate or display input has a pure display body (LG2.19).
         self.display = u32::from(display_input.is_some());
         self.steer = 0;
+        // The signature's type variables are fixed in the body until its result is checked.
+        let rigid = Rigid::push(type_vars(f.params.iter().map(|p| &p.ty.ty).chain([&f.result.ty])));
         let walked = self.expr(&f.body, &mut env);
         self.display = 0;
         let (v, s) = walked?;
         let fit = self.result(&f.result, &v, display_input, "the result", &returned(&f.body));
+        drop(rigid);
         // An exact result slot refuses a steered value above; callers see no second finding. A display-qualified
         // result shows callers its qualifier, so a later exact use erases it (LG2.22). The bit carries the control
         // only through a result whose declared type cannot show it, such as `Approx<p>`: its exact use is then a
@@ -3035,6 +3892,10 @@ impl<'p> Checker<'p> {
     }
 
     fn expr(&mut self, e: &'p Expr, env: &mut Env) -> Result<(Val, Summary), IrError> {
+        if let Some((code, note)) = written_types(e).into_iter().find_map(goal_index_error) {
+            self.record(code, None, None, note);
+            return Ok((Val::unknown(), Summary::default()));
+        }
         match e {
             // An approximate literal is display data from the start, like an explicit conversion (LG1.7, LG2.19).
             Expr::Lit(Lit::Approx { precision, .. }) => {
@@ -3056,9 +3917,10 @@ impl<'p> Checker<'p> {
                 summary.view = f.kind == FnKind::View;
                 summary.control = self.controls[mi][fi];
                 let ty = Ty::Fn(Box::new(FnTy {
-                    params: f.params.iter().map(|p| p.ty.clone()).collect(),
-                    result: f.result.clone(),
+                    params: f.params.iter().map(|p| freed(&p.ty)).collect(),
+                    result: freed(&f.result),
                     effects: summary.bound(),
+                    control: summary.control,
                 }));
                 Ok((Val { ty, qual: Qual::Exact, callable: Some(summary), fields: None }, Summary::default()))
             }
@@ -3115,7 +3977,8 @@ impl<'p> Checker<'p> {
                     if let Ty::EndTest(test) = sv.ty {
                         // An end test's verdict is matched on the tags of its outcomes (LG2.9; LP2 draft).
                         self.verdict_pattern(test, lit, &pattern, &what);
-                    } else if !fits(&pattern, &sv.ty) && !fits(&sv.ty, &pattern) {
+                    // A literal pattern on a value of a type variable is checked at run time (IR-09).
+                    } else if !matches!(sv.ty, Ty::Var(_)) && !fits(&pattern, &sv.ty) && !fits(&sv.ty, &pattern) {
                         self.mismatch_of(&sv.ty, &pattern, |a, b| fits(a, b) || fits(b, a), &what);
                     } else if let Lit::Approx { .. } = lit {
                         // An approximate literal is never read as exact (LG1.7), so it is no operand of that equality.
@@ -3170,14 +4033,15 @@ impl<'p> Checker<'p> {
                         self.contract_target(mi, fi);
                         let program = self.program;
                         let f = &program.modules[mi].functions[fi];
-                        let params: Vec<QTy> = f.params.iter().map(|p| p.ty.clone()).collect();
+                        let params: Vec<QTy> = f.params.iter().map(|p| freed(&p.ty)).collect();
                         let mut summary = self.table[mi][fi].clone();
                         summary.reaches.insert((program.modules[mi].name.clone(), f.name.clone()));
                         summary.view = f.kind == FnKind::View;
                         let control = self.controls[mi][fi];
                         let what = format!("`{name}`");
+                        let result = freed(&f.result);
                         let (v, needs) =
-                            self.call(&params, &f.result, Some(&summary), &mut vals, Qual::Exact, control, &what)?;
+                            self.call(&params, &result, Some(&summary), &mut vals, Qual::Exact, control, &what)?;
                         s.add(&needs);
                         Ok((v, s))
                     }
@@ -3199,9 +4063,9 @@ impl<'p> Checker<'p> {
                             }
                         };
                         let callable = fv.callable.as_ref();
-                        // A function value of a named function or closure keeps its control bit; a callable known
-                        // only by its declared type has none the checker can see (LG2.20, LG2.22).
-                        let control = callable.is_some_and(|c| c.control);
+                        // A function value of a named function or closure keeps its control bit, and a callable known
+                        // only by its declared type has its type's (LG2.20, LG2.22; T1 draft).
+                        let control = callable.is_some_and(|c| c.control) || fty.control;
                         let (v, needs) = self.call(
                             &fty.params,
                             &fty.result,
@@ -3271,6 +4135,8 @@ impl<'p> Checker<'p> {
                 // An approximate or display input or capture makes the body a pure display body (LG2.19). The body
                 // runs when the closure is called, and the call is checked where it happens.
                 let steer = std::mem::replace(&mut self.steer, 0);
+                // The closure's signature's type variables are fixed in its body, as a function's are.
+                let rigid = Rigid::push(type_vars(params.iter().map(|p| &p.ty.ty).chain([&result.ty])));
                 let walked = if display_input.is_some() {
                     self.at(0, |c| c.in_display(|c| c.expr(body, &mut inner)))
                 } else {
@@ -3281,6 +4147,7 @@ impl<'p> Checker<'p> {
                 let mut at = vec![0];
                 at.extend(returned(body));
                 let fit = self.result(&result, &bv, display_input.as_ref(), "the closure's result", &at);
+                drop(rigid);
                 // The closure's control bit, as a named function's (LG2.20, LG2.22).
                 bs.control = fit
                     && !result.display
@@ -3288,7 +4155,8 @@ impl<'p> Checker<'p> {
                     && bv.qual == (Qual::Display { control: true });
                 // With an exact result slot a display capture was refused above; the value carries no second finding.
                 let qual = if exact_slot(&result, true) { Qual::Exact } else { captured };
-                let ty = Ty::Fn(Box::new(FnTy { params: param_tys, result, effects: bs.bound() }));
+                let control = bs.control;
+                let ty = Ty::Fn(Box::new(FnTy { params: param_tys, result, effects: bs.bound(), control }));
                 Ok((Val { ty, qual, callable: Some(bs), fields: None }, Summary::default()))
             }
             Expr::Prim { op, args } => {
@@ -3431,7 +4299,7 @@ impl<'p> Checker<'p> {
                 if portable(&av.ty) {
                     self.at(0, |c| c.exact_use(Site::Boundary, &av, &what));
                 } else {
-                    self.at(0, |c| c.misfit(PORTABLE, &av, &what));
+                    self.at(0, |c| c.misfit(portable_expected(&av.ty), &av, &what));
                 }
                 let mut own = needs(&[Effect::ReadSnapshot], &[]);
                 own.state_reads.insert(StateRead::Snapshot);
@@ -3517,7 +4385,9 @@ impl<'p> Checker<'p> {
                         is_integer(&v.ty) || matches!(v.ty, Ty::Approx(_)) || is_unknown(&v.ty),
                         "Nat | Int | Budget",
                     ),
-                    ExactRole::Goal | ExactRole::Evidence => (Site::Boundary, portable(&v.ty), PORTABLE),
+                    ExactRole::Goal | ExactRole::Evidence => {
+                        (Site::Boundary, portable(&v.ty), portable_expected(&v.ty))
+                    }
                 };
                 if !fit {
                     self.at(0, |c| c.misfit(expected, &v, &what));
@@ -3663,6 +4533,568 @@ impl<'p> Checker<'p> {
                 s.add(&bs);
                 Ok((Val::declared(result), s))
             }
+            // The identity tower's nodes (T1 drafts) are checked apart from `expr`, so that its frame stays small.
+            Expr::Construct { ty, ctor, args } => self.construct_expr(ty, ctor, args, env),
+            Expr::Case { scrutinee, arms, default } => self.case_expr(scrutinee, arms, default.as_deref(), env),
+            Expr::Kernel { op, args, ty } => self.kernel_expr(*op, args, ty, env),
+        }
+    }
+
+    /// The arguments of an operation, in order, with their needs.
+    #[inline(never)]
+    fn operands(&mut self, args: &'p [Expr], env: &mut Env) -> Result<(Vec<Val>, Summary), IrError> {
+        let mut s = Summary::default();
+        let mut vals = Vec::with_capacity(args.len());
+        for (i, a) in args.iter().enumerate() {
+            let (v, a_s) = self.at(i, |c| c.expr(a, env))?;
+            s.add(&a_s);
+            vals.push(v);
+        }
+        Ok((vals, s))
+    }
+
+    /// A construction of a sum type's value ([`Checker::construct`]; T1 draft).
+    #[inline(never)]
+    fn construct_expr(
+        &mut self,
+        ty: &Ty,
+        ctor: &str,
+        args: &'p [Expr],
+        env: &mut Env,
+    ) -> Result<(Val, Summary), IrError> {
+        self.bare(ty, false, "a constructed value")?;
+        let (vals, s) = self.operands(args, env)?;
+        Ok((self.construct(ty, ctor, &vals), s))
+    }
+
+    /// A case on a sum type's constructors (LG2.1, LG2.9; T1 draft): the scrutinee is exact control, each arm's binders
+    /// take its constructor's payload, and the arms' values join as a match's do.
+    #[inline(never)]
+    fn case_expr(
+        &mut self,
+        scrutinee: &'p Expr,
+        arms: &'p [(Pattern, Expr)],
+        default: Option<&'p Expr>,
+        env: &mut Env,
+    ) -> Result<(Val, Summary), IrError> {
+        let (sv, mut s) = self.at(0, |c| c.expr(scrutinee, env))?;
+        // A case decides which arm runs, so its scrutinee is exact control, as a match's is (LG2.20).
+        self.at(0, |c| c.exact_use(Site::Control, &sv, "a case scrutinee"));
+        let ctors = self.case_ctors(&sv);
+        let mut out: Option<Val> = None;
+        let mut named = BTreeSet::new();
+        for (i, (pattern, arm)) in arms.iter().enumerate() {
+            let binders = self.pattern(&sv, ctors.as_deref(), pattern, i);
+            named.insert(pattern.ctor.as_str());
+            let depth = env.vars.len();
+            for (b, v) in pattern.binders.iter().zip(binders) {
+                if b != "_" {
+                    env.vars.push((b.clone(), v));
+                }
+            }
+            let walked = self.at(i + 1, |c| c.expr(arm, env));
+            env.vars.truncate(depth);
+            let (av, a_s) = walked?;
+            s.add(&a_s);
+            out = Some(match out {
+                None => av,
+                Some(o) => self.join(o, av, i + 1, &format!("arm {i} of a case")),
+            });
+        }
+        if let Some(default) = default {
+            let (dv, ds) = self.at(arms.len() + 1, |c| c.expr(default, env))?;
+            s.add(&ds);
+            out = Some(match out {
+                None => dv,
+                Some(o) => self.join(o, dv, arms.len() + 1, "the `_` arm of a case"),
+            });
+        }
+        if let Some(ctors) = &ctors {
+            self.case_coverage(&sv.ty, ctors, &named, default.is_some());
+        }
+        Ok((out.unwrap_or_else(Val::unknown), s))
+    }
+
+    /// A kernel row of the identity tower ([`Checker::kernel`]; T1 draft): a snapshot read of its own row, whose
+    /// declared type must be the type the row returns for its arguments. A declared unknown type (the checker's own,
+    /// `_`, which lowering writes because it does not type the arguments) takes the type the row returns.
+    #[inline(never)]
+    fn kernel_expr(
+        &mut self,
+        op: KernelOp,
+        args: &'p [Expr],
+        ty: &QTy,
+        env: &mut Env,
+    ) -> Result<(Val, Summary), IrError> {
+        self.bare(&ty.ty, false, "a kernel row")?;
+        let (vals, mut s) = self.operands(args, env)?;
+        // Every row of the identity tower is a snapshot read of its own row, so capability separation and the built-in
+        // column count it (BND.39, BND.57; T1 draft). `resolve` is a kernel call of the same effect family (LG3.1) that
+        // reads the state's pinned menu, so capability separation counts it as a state read too; its row is a kind of
+        // its own, [`Row::Resolve`], which no read row covers, so a class grants it alone (T3 draft).
+        let mut own = needs(&[Effect::ReadSnapshot], &[]);
+        own.state_reads.insert(StateRead::Snapshot);
+        own.rows.insert(if op == KernelOp::Resolve { Row::Resolve } else { Row::Read(op.row()) });
+        self.operation(&mut s, own, &format!("the kernel row `{}`", op.row()));
+        let v = match self.kernel(op, &vals)? {
+            // A declared unknown type, the one lowering gives since it does not type the arguments, takes the type
+            // the row returns (T1b draft); a concrete declared type keeps its check.
+            Some(t) if is_unknown(&ty.ty) && !ty.display => Val::exact(t),
+            Some(t) if t == ty.ty && !ty.display => Val::exact(t),
+            Some(t) => {
+                let note = format!(
+                    "the kernel row `{}` returns {}, which its declared type {} does not say (KN0.7; T1 draft)",
+                    op.row(),
+                    type_text(&t),
+                    type_text(&ty.ty)
+                );
+                let mismatch = Mismatch { expected: type_text(&t), supplied: type_text(&ty.ty) };
+                self.record(TYPE_MISMATCH, None, Some(mismatch), note);
+                Val::unknown()
+            }
+            None => Val::unknown(),
+        };
+        Ok((v, s))
+    }
+
+    // The identity tower's rules (T1 draft) live apart from `expr`, as the end-test rules do, to keep its frame small.
+
+    /// A value of the sum type `ty` by its constructor `ctor` from the payload `vals` (LG2.1; T1 draft). A program
+    /// constructs an unknown verdict, a partial result, a reachability claim or a declared sum type's value. It can
+    /// only forward host evidence and its conclusions. Each refusal is `LG2:type.mismatch` (IR-07 draft).
+    fn construct(&mut self, ty: &Ty, ctor: &str, vals: &[Val]) -> Val {
+        let refuse = |c: &mut Self, why: String| {
+            let mismatch = Mismatch { expected: "a sum type a program constructs".into(), supplied: type_text(ty) };
+            c.record(TYPE_MISMATCH, None, Some(mismatch), why);
+            Val::unknown()
+        };
+        let ctors = match ty {
+            Ty::Evidence | Ty::Holds(..) => {
+                let why = format!(
+                    "{} has no constructor, literal or conversion: a program passes on evidence it was given and \
+                     never makes it (KN0.5, LG2.10)",
+                    type_text(ty)
+                );
+                return refuse(self, why);
+            }
+            ty if ty.host_only_ctor(ctor) => {
+                let why = format!("only the host constructs `{ctor}` of {} (KN0.5, KN2.11, KN2.13)", type_text(ty));
+                return refuse(self, why);
+            }
+            other => match self.ctors_of(other) {
+                Some(ctors) => ctors,
+                None => {
+                    let why = format!("{} is no sum type, so it has no constructor `{ctor}` (LG2.1)", type_text(ty));
+                    return refuse(self, why);
+                }
+            },
+        };
+        let Some((_, payload)) = ctors.iter().find(|(n, _)| n == ctor) else {
+            let names: Vec<&str> = ctors.iter().map(|(n, _)| n.as_str()).collect();
+            let note = format!("`{ctor}` is no constructor of {} (LG2.1)", type_text(ty));
+            let mismatch = Mismatch { expected: names.join(" | "), supplied: ctor.into() };
+            self.record(TYPE_MISMATCH, None, Some(mismatch), note);
+            return Val::unknown();
+        };
+        if payload.len() != vals.len() {
+            let texts = |tys: Vec<&Ty>| tys.into_iter().map(type_text).collect::<Vec<_>>().join(", ");
+            let expected = format!("{ctor}({})", texts(payload.iter().map(|q| &q.ty).collect()));
+            let supplied = format!("{ctor}({})", texts(vals.iter().map(|v| &v.ty).collect()));
+            let note = format!(
+                "`{ctor}` of {} takes {} payload values, not {} (LG2.1)",
+                type_text(ty),
+                payload.len(),
+                vals.len()
+            );
+            self.record(TYPE_MISMATCH, None, Some(Mismatch { expected, supplied }), note);
+            return Val::unknown();
+        }
+        let mut qual = Qual::Exact;
+        for (i, (slot, v)) in payload.iter().zip(vals).enumerate() {
+            let what = format!("payload {i} of `{ctor}`");
+            if fits(&slot.ty, &v.ty) {
+                self.at(i, |c| {
+                    c.callables(slot, v, &what, true);
+                    c.qualifiers(slot, v, &what, false);
+                });
+            } else {
+                self.at(i, |c| c.misfit_slot(&slot.ty, v, &what));
+            }
+            qual = qual.join(v.qual.container());
+        }
+        Val::new(ty.clone(), qual)
+    }
+
+    /// The constructors and payload types of a built-in or declared sum type, or `None` for another type.
+    fn ctors_of(&self, ty: &Ty) -> Option<Vec<(String, Vec<QTy>)>> {
+        match ty {
+            Ty::Named { module, name } => {
+                let decl = self.types.get(&(module.as_str(), name.as_str()))?;
+                Some(decl.ctors.iter().map(|c| (c.name.clone(), c.payload.clone())).collect())
+            }
+            other => Some(other.builtin_ctors()?.into_iter().map(|(n, p)| (n.to_string(), p)).collect()),
+        }
+    }
+
+    /// The constructors of a case's scrutinee: `None`, after a refusal at the scrutinee, for a type that is no sum
+    /// type, and silently for an unknown one (LG2.1; T1 draft). An end test's verdict keeps the literal `match` on its
+    /// outcomes.
+    fn case_ctors(&mut self, sv: &Val) -> Option<Vec<(String, Vec<QTy>)>> {
+        if is_unknown(&sv.ty) {
+            return None;
+        }
+        let ctors = self.ctors_of(&sv.ty);
+        if ctors.is_none() {
+            self.at(0, |c| c.misfit("a sum type", sv, "a case scrutinee"));
+        }
+        ctors
+    }
+
+    /// The values a case arm's pattern binds, one per binder: each constructor's payload under projection's qualifier
+    /// rule (LG2.19). A pattern that names no constructor of the scrutinee's type, or binds another number of payload
+    /// values, is `LG2:type.mismatch` at the case, since a pattern has no path of its own; its binders are unknown.
+    fn pattern(&mut self, sv: &Val, ctors: Option<&[(String, Vec<QTy>)]>, pattern: &Pattern, i: usize) -> Vec<Val> {
+        let unknown = || vec![Val::unknown(); pattern.binders.len()];
+        let Some(ctors) = ctors else { return unknown() };
+        let Some((_, payload)) = ctors.iter().find(|(n, _)| *n == pattern.ctor) else {
+            let names: Vec<&str> = ctors.iter().map(|(n, _)| n.as_str()).collect();
+            let note = format!(
+                "the pattern of arm {i} of a case: `{}` is no constructor of {} (LG2.1)",
+                pattern.ctor,
+                type_text(&sv.ty)
+            );
+            let mismatch = Mismatch { expected: names.join(" | "), supplied: pattern.ctor.clone() };
+            self.record(TYPE_MISMATCH, None, Some(mismatch), note);
+            return unknown();
+        };
+        if payload.len() != pattern.binders.len() {
+            let texts: Vec<String> = payload.iter().map(|q| type_text(&q.ty)).collect();
+            let note = format!(
+                "the pattern of arm {i} of a case binds {} values, and `{}` carries {} (LG2.1)",
+                pattern.binders.len(),
+                pattern.ctor,
+                payload.len()
+            );
+            let mismatch = Mismatch {
+                expected: format!("{}({})", pattern.ctor, texts.join(", ")),
+                supplied: format!("{}({})", pattern.ctor, pattern.binders.join(", ")),
+            };
+            self.record(TYPE_MISMATCH, None, Some(mismatch), note);
+            return unknown();
+        }
+        payload
+            .iter()
+            .map(|q| {
+                let mut v = Val::declared(q);
+                v.qual = project(sv.qual, v.qual);
+                v
+            })
+            .collect()
+    }
+
+    /// A case without a `_` arm accounts for every constructor (LG2.1), or it is `LG2:type.mismatch`; a `_` arm of a
+    /// case on a verdict takes `unknown` alone, never together with another constructor, so unknown never reads as
+    /// no (LG2.9), or it is `LG2:type.verdict_required` (T1 draft).
+    fn case_coverage(&mut self, ty: &Ty, ctors: &[(String, Vec<QTy>)], named: &BTreeSet<&str>, default: bool) {
+        let taken: Vec<&str> = ctors.iter().map(|(n, _)| n.as_str()).filter(|n| !named.contains(n)).collect();
+        if !default && !taken.is_empty() {
+            let note = format!(
+                "the case on {} leaves out `{}`: a match accounts for every constructor (LG2.1)",
+                type_text(ty),
+                taken.join("`, `")
+            );
+            let all: Vec<&str> = ctors.iter().map(|(n, _)| n.as_str()).collect();
+            let given: Vec<&str> = named.iter().copied().collect();
+            let mismatch = Mismatch { expected: all.join(" | "), supplied: given.join(" | ") };
+            self.record(TYPE_MISMATCH, None, Some(mismatch), note);
+        }
+        if default && matches!(ty, Ty::Verdict(..)) && taken.len() > 1 && taken.contains(&"unknown") {
+            let note = format!(
+                "the `_` arm of a case on {} takes `{}` together: name `unknown` in an arm of its own, or both `yes` \
+                 and `no`, so unknown never reads as no (LG2.9)",
+                type_text(ty),
+                taken.join("` and `")
+            );
+            self.record(VERDICT_REQUIRED, None, None, note);
+        }
+    }
+
+    /// Argument `i` of a kernel row, a state: its puzzle when known. Raw pose data, a record or a level value is
+    /// `LG2:type.reachability_missing` (LG2.7); another type is a misfit (T1 draft).
+    fn state_arg(&mut self, i: usize, v: &Val, what: &str) -> Option<Puzzle> {
+        match &v.ty {
+            Ty::State(p) => {
+                self.at(i, |c| c.exact_use(Site::Boundary, v, what));
+                Some(*p)
+            }
+            t if is_unknown(t) => None,
+            t @ (Ty::PoseTable | Ty::Record(_) | Ty::LevelValue(..)) => {
+                let (code, rule) = tower_code(&Ty::State(Puzzle::Jumbling), t).expect("a state's misfit");
+                let supplied = type_text(t);
+                let note = format!("{what}: {supplied} where State<_> is expected: {rule}");
+                let mismatch = Mismatch { expected: "State<_>".into(), supplied };
+                self.at(i, |c| c.record(code, None, Some(mismatch), note));
+                None
+            }
+            _ => {
+                self.at(i, |c| c.misfit("State<_>", v, what));
+                None
+            }
+        }
+    }
+
+    /// A refusal at argument `i` of a kernel row with the identity tower's code `code`.
+    fn tower_refusal(&mut self, i: usize, code: &'static str, expected: String, v: &Val, note: String) {
+        let mismatch = Mismatch { expected, supplied: type_text(&v.ty) };
+        self.at(i, |c| c.record(code, None, Some(mismatch), note));
+    }
+
+    /// The type a kernel row of the identity tower returns for its arguments, after their checks (T1 draft; plan
+    /// section 2): `None` when a refusal leaves it unknown. A wrong number of arguments is an [`IrError`], as for a
+    /// named function, except an `import` without its claim, which is `LG2:type.reachability_missing` (LG2.7, KN2.14).
+    fn kernel(&mut self, op: KernelOp, vals: &[Val]) -> Result<Option<Ty>, IrError> {
+        let arity = match op {
+            KernelOp::Snapshot(_) => 0,
+            KernelOp::Project(_) | KernelOp::Digest | KernelOp::Reachability | KernelOp::Resolve => 1,
+            KernelOp::Compare(_) | KernelOp::Derive | KernelOp::Import => 2,
+            KernelOp::Check(g) => 1 + usize::from(g.takes_bound()),
+        };
+        let row = op.row();
+        if op == KernelOp::Import && vals.len() == 1 {
+            let note = "`import` takes raw pose data with its reachability claim: form validation does not establish \
+                        reachability, and pose data without a claim stays data (LG2.7, KN2.14)";
+            let mismatch =
+                Mismatch { expected: "import(PoseTable, Reachability<Jumbling>)".into(), supplied: "import(_)".into() };
+            self.record(REACHABILITY_MISSING, None, Some(mismatch), note.into());
+            return Ok(None);
+        }
+        if vals.len() != arity {
+            return Err(self.err(format!("the kernel row `{row}` takes {arity} arguments, not {}", vals.len())));
+        }
+        let what = |i: usize| format!("argument {i} of the kernel row `{row}`");
+        let held = |c: &mut Self, p: Puzzle, level: c600_ir::Level, v: &Val| -> bool {
+            if level.held_by(p) {
+                return true;
+            }
+            let note = format!(
+                "{}: 600-cell-Full holds the labels and the position only, so the level `{}` is not held and nothing \
+                 projects to it (KN1.7, LG2.3)",
+                what(0),
+                level.name()
+            );
+            c.tower_refusal(0, LEVEL_MISMATCH, "State<Jumbling>".into(), v, note);
+            false
+        };
+        Ok(match op {
+            KernelOp::Snapshot(p) => Some(Ty::State(p)),
+            KernelOp::Project(level) => {
+                let p = self.state_arg(0, &vals[0], &what(0));
+                match p {
+                    Some(p) if held(self, p, level, &vals[0]) => {
+                        Some(Ty::Partial(Box::new(QTy { ty: Ty::LevelValue(p, level), display: false })))
+                    }
+                    _ => None,
+                }
+            }
+            KernelOp::Digest => {
+                let v = &vals[0];
+                match v.ty {
+                    Ty::LevelValue(p, level) => {
+                        self.at(0, |c| c.exact_use(Site::Boundary, v, &what(0)));
+                        Some(Ty::Digest(p, level))
+                    }
+                    ref t if is_unknown(t) => None,
+                    _ => {
+                        self.at(0, |c| c.misfit("LevelValue<_, _>", v, &what(0)));
+                        None
+                    }
+                }
+            }
+            KernelOp::Compare(level) => {
+                let a = self.state_arg(0, &vals[0], &what(0));
+                let b = self.state_arg(1, &vals[1], &what(1));
+                match (a, b) {
+                    (Some(a), Some(b)) if a != b => {
+                        let note = format!(
+                            "{}: states of two puzzles never compare, even where their indices agree (LG2.2)",
+                            what(1)
+                        );
+                        self.tower_refusal(1, IDENTITY_MISMATCH, type_text(&Ty::State(a)), &vals[1], note);
+                        None
+                    }
+                    (Some(p), Some(_)) if held(self, p, level, &vals[0]) => {
+                        let verdict = QTy { ty: Ty::Verdict(p, level, None), display: false };
+                        Some(Ty::Partial(Box::new(verdict)))
+                    }
+                    _ => None,
+                }
+            }
+            KernelOp::Derive => {
+                let p = self.state_arg(0, &vals[0], &what(0));
+                let w = &vals[1];
+                let alphabet = |p: Puzzle| if p == Puzzle::Full { Ty::Word } else { Ty::MenuWord };
+                let p = p.or(match w.ty {
+                    Ty::Word => Some(Puzzle::Full),
+                    Ty::MenuWord => Some(Puzzle::Jumbling),
+                    _ => None,
+                });
+                let Some(p) = p else { return Ok(None) };
+                let wanted = alphabet(p);
+                if matches!(w.ty, Ty::Word | Ty::MenuWord) && w.ty != wanted {
+                    let note = format!(
+                        "{}: a {} state derives from a {} with Jumble {}, never from a {} (LG2.8)",
+                        what(1),
+                        p.name(),
+                        type_text(&wanted),
+                        if p == Puzzle::Full { "off" } else { "on" },
+                        type_text(&w.ty)
+                    );
+                    self.tower_refusal(1, MODE_MISMATCH, type_text(&wanted), w, note);
+                    return Ok(None);
+                }
+                if fits(&wanted, &w.ty) {
+                    self.at(1, |c| c.exact_use(Site::Boundary, w, &what(1)));
+                } else {
+                    self.at(1, |c| c.misfit_slot(&wanted, w, &what(1)));
+                }
+                Some(Ty::Derivation(p))
+            }
+            KernelOp::Import => {
+                let (t, r) = (&vals[0], &vals[1]);
+                if fits(&Ty::PoseTable, &t.ty) {
+                    self.at(0, |c| c.exact_use(Site::Boundary, t, &what(0)));
+                } else {
+                    self.at(0, |c| c.misfit_slot(&Ty::PoseTable, t, &what(0)));
+                }
+                let claim = Ty::Reachability(Puzzle::Jumbling);
+                match &r.ty {
+                    Ty::Reachability(_) if fits(&claim, &r.ty) => {
+                        self.at(1, |c| c.exact_use(Site::Boundary, r, &what(1)))
+                    }
+                    Ty::Reachability(_) => self.at(1, |c| c.misfit_slot(&claim, r, &what(1))),
+                    ty if is_unknown(ty) => {}
+                    _ => {
+                        let note = format!(
+                            "{}: the table's reachability claim, which form validation does not establish (LG2.7, \
+                             KN2.14)",
+                            what(1)
+                        );
+                        self.tower_refusal(1, REACHABILITY_MISSING, type_text(&claim), r, note);
+                    }
+                }
+                Some(Ty::State(Puzzle::Jumbling))
+            }
+            KernelOp::Reachability => self.state_arg(0, &vals[0], &what(0)).map(Ty::Reachability),
+            KernelOp::Check(goal) => {
+                if goal.takes_bound() {
+                    let bound = &vals[1];
+                    let what = format!("the exact bound of {}", goal.name());
+                    if fits(&Ty::Nat, &bound.ty) {
+                        self.at(1, |c| c.exact_use(Site::Operand, bound, &what));
+                    } else {
+                        self.at(1, |c| c.misfit_slot(&Ty::Nat, bound, &what));
+                    }
+                }
+                let p = self.state_arg(0, &vals[0], &what(0));
+                match p {
+                    Some(p) if !goal.puzzles().contains(&p) => {
+                        let note = format!(
+                            "{}: the goal `{}` is defined on jumbling states only (LG2.10)",
+                            what(0),
+                            goal.name()
+                        );
+                        self.tower_refusal(0, IDENTITY_MISMATCH, "State<Jumbling>".into(), &vals[0], note);
+                        None
+                    }
+                    Some(p) => Some(Ty::Verdict(p, goal.level(), Some(goal))),
+                    None => None,
+                }
+            }
+            // KN3.8's resolution of a rotation request (T3 draft): it takes a request only, which only the host or an
+            // exact literal makes, so nothing approximate, no text, bytes, number or record resolves (LG2.4). The
+            // letter is one of the run's pinned menu alphabet.
+            KernelOp::Resolve => {
+                let r = &vals[0];
+                if fits(&Ty::RotationRequest, &r.ty) {
+                    self.at(0, |c| c.exact_use(Site::Boundary, r, &what(0)));
+                } else {
+                    self.at(0, |c| c.misfit_slot(&Ty::RotationRequest, r, &what(0)));
+                }
+                Some(Ty::MenuWord)
+            }
+        })
+    }
+
+    /// `imply(h, to)` (T1 draft): a certificate of a goal that implies `to` along LG2.11's edges, of a puzzle `to` is
+    /// defined on. A missing or reverse edge is `LG2:type.level_mismatch`, another puzzle `LG2:type.identity_mismatch`.
+    /// To the low-height goal the bound is an exact `Nat` (LG2.20).
+    fn imply(&mut self, to: Goal, vals: &[Val]) -> Val {
+        if to.takes_bound() {
+            let bound = &vals[1];
+            let what = format!("the exact bound of {}", to.name());
+            if fits(&Ty::Nat, &bound.ty) {
+                self.at(1, |c| c.exact_use(Site::Operand, bound, &what));
+            } else {
+                self.at(1, |c| c.misfit_slot(&Ty::Nat, bound, &what));
+            }
+        }
+        let h = &vals[0];
+        let what = format!("the certificate of an implication to {}", to.name());
+        let (p, from) = match h.ty {
+            Ty::Holds(p, g) => (p, g),
+            ref t if is_unknown(t) => return Val::unknown(),
+            _ => {
+                self.at(0, |c| c.misfit("Holds<_, _>", h, &what));
+                return Val::unknown();
+            }
+        };
+        self.at(0, |c| c.exact_use(Site::Operand, h, &what));
+        if !from.implies(to) {
+            let why = match (from, to) {
+                (Goal::LabelCheckpoint, Goal::RetainedCheckpoint) => {
+                    "a label checkpoint supplies no retained word, so it implies no retained checkpoint (LG2.11)"
+                }
+                (Goal::StickerTest, Goal::LabelCheckpoint) => {
+                    "the sticker test implies the label checkpoint only within the reachable-state scope, which needs \
+                     the state's reachability: use check(label_checkpoint, s) (LG2.11, ONE.28)"
+                }
+                _ => {
+                    "LG2.11 gives no such implication, and no goal is replaced by one at a weaker level or lifted \
+                     (LG2.10, LG2.11)"
+                }
+            };
+            let note = format!("{what}: {} implies no {}: {why}", from.name(), to.name());
+            self.tower_refusal(0, LEVEL_MISMATCH, format!("Holds<{}, _>", p.name()), h, note);
+            return Val::unknown();
+        }
+        if !to.puzzles().contains(&p) {
+            let note = format!("{what}: the goal `{}` is defined on jumbling states only (LG2.10)", to.name());
+            self.tower_refusal(0, IDENTITY_MISMATCH, type_text(&Ty::Holds(Puzzle::Jumbling, from)), h, note);
+            return Val::unknown();
+        }
+        Val::exact(Ty::Holds(p, to))
+    }
+
+    /// `exact_add` or `exact_less` of costs (LG2.6; T1 draft): every operand a cost of the first cost's puzzle and
+    /// unit, or `LG2:type.cost_unit_mix`.
+    fn cost_arith(&mut self, op: Prim, vals: &[Val]) -> Val {
+        let expected = vals.iter().find(|v| matches!(v.ty, Ty::Cost(..))).map(|v| v.ty.clone()).expect("a cost");
+        let what = format!("an operand of {op:?}");
+        let mut known = true;
+        for (i, v) in vals.iter().enumerate() {
+            if is_unknown(&v.ty) {
+                known = false;
+            } else if v.ty == expected {
+                self.at(i, |c| c.exact_use(Site::Operand, v, &what));
+            } else {
+                self.at(i, |c| c.misfit_slot(&expected, v, &what));
+                known = false;
+            }
+        }
+        match op {
+            Prim::ExactLess => Val::exact(Ty::Bool),
+            _ if known => Val::exact(expected),
+            _ => Val::unknown(),
         }
     }
 
@@ -3683,6 +5115,8 @@ impl<'p> Checker<'p> {
             Prim::Elements(_) | Prim::Keys(_) | Prim::Entries(_) => 1,
             Prim::ToField(_) | Prim::Residue | Prim::FieldNeg | Prim::FieldInverse | Prim::TextDecode => 1,
             Prim::StreamDigest | Prim::Q5Parts => 1,
+            Prim::ToCost(..) | Prim::CostValue => 1,
+            Prim::Imply(goal) => 1 + usize::from(goal.takes_bound()),
             Prim::InsertEntry | Prim::Expand | Prim::Q5Of => 3,
             _ => 2,
         };
@@ -3719,6 +5153,22 @@ impl<'p> Checker<'p> {
                     }
                 }
                 Ok(Val::exact(Ty::Q5))
+            }
+            // Costs add and compare only with costs of their puzzle and unit (LG2.6; T1 draft).
+            Prim::ExactAdd | Prim::ExactLess if vals.iter().any(|v| matches!(v.ty, Ty::Cost(..))) => {
+                Ok(self.cost_arith(op, vals))
+            }
+            // Text is ordered by scalar value (DET.62; T4 draft): both operands exact `Text`, or the mismatch of the
+            // operand that is not. A display text has no exact order, as it has no exact use.
+            Prim::ExactLess if vals.iter().any(|v| v.ty == Ty::Text) => {
+                for (i, v) in vals.iter().enumerate() {
+                    if v.ty == Ty::Text {
+                        self.at(i, |c| c.exact_use(Site::Operand, v, &what));
+                    } else if !is_unknown(&v.ty) {
+                        self.at(i, |c| c.misfit_slot(&Ty::Text, v, &what));
+                    }
+                }
+                Ok(Val::exact(Ty::Bool))
             }
             Prim::ExactAdd | Prim::ExactLess | Prim::ExactMul => {
                 // The result widens along Nat, Int, Rat and Q5; a budget is a cost and mixes with integers only, so an
@@ -3797,6 +5247,16 @@ impl<'p> Checker<'p> {
                     return Ok(Val::exact(Ty::Bool));
                 }
                 if self.verdict_equality(vals) {
+                    return Ok(Val::exact(Ty::Bool));
+                }
+                // A host value, a certificate, a claim, a partial result or a declared sum type has no exact equality:
+                // states compare at a level through `compare`, and a sum type is matched with a case (T1 draft).
+                if let Some(i) = vals.iter().position(|v| holds_unequal(&v.ty)) {
+                    let note =
+                        "an operand of an exact equality, which a state, a level value, a pose table, evidence, a \
+                                certificate, a claim, a derivation, a partial result, a declared sum type or a \
+                                rotation request does not have (compare states at a level with `compare`)";
+                    self.at(i, |c| c.misfit("a type with an exact equality", &vals[i], note));
                     return Ok(Val::exact(Ty::Bool));
                 }
                 self.at(0, |c| c.exact_use(Site::Operand, a, what));
@@ -3986,8 +5446,11 @@ impl<'p> Checker<'p> {
                     }
                     q = q.join(v.qual);
                 }
+                // A word key is indexed by its word's puzzle: a Full word's is Full, a menu word's the jumbling
+                // puzzle's (LG2.13; T1 draft).
                 let ty = match op {
-                    Prim::WordKey => Ty::WordEqualityKey,
+                    Prim::WordKey if domain == Some(Ty::MenuWord) => Ty::WordEqualityKey(Puzzle::Jumbling),
+                    Prim::WordKey => Ty::WordEqualityKey(Puzzle::Full),
                     Prim::TraceKey => Ty::TraceEqualityKey,
                     _ => domain.unwrap_or(Ty::Word),
                 };
@@ -4164,7 +5627,49 @@ impl<'p> Checker<'p> {
                 }
                 Ok(Val::new(Ty::Text, v.qual))
             }
+            Prim::Imply(to) => Ok(self.imply(to, vals)),
+            Prim::ToCost(p, u) => {
+                // An exact count becomes a cost of one puzzle and unit (LG2.6; T1 draft).
+                let v = &vals[0];
+                let what = format!("the count of to_cost<{}, {}>", p.name(), u.name());
+                if fits(&Ty::Nat, &v.ty) {
+                    self.at(0, |c| c.exact_use(Site::Operand, v, &what));
+                } else {
+                    self.at(0, |c| c.misfit_slot(&Ty::Nat, v, &what));
+                }
+                Ok(Val::exact(Ty::Cost(p, u)))
+            }
+            Prim::CostValue => {
+                let v = &vals[0];
+                let what = "the cost of cost_value";
+                if matches!(v.ty, Ty::Cost(..)) {
+                    self.at(0, |c| c.exact_use(Site::Operand, v, what));
+                } else if !is_unknown(&v.ty) {
+                    self.at(0, |c| c.misfit("Cost<_, _>", v, what));
+                }
+                Ok(Val::exact(Ty::Nat))
+            }
             Prim::Stage(_) => unreachable!("refused at the top"),
         }
+    }
+}
+
+/// Whether a type is or holds a value with no exact equality of the identity tower (T1 draft): a state, a level value,
+/// a pose table, evidence, a certificate, a claim, a derivation, a partial result or a declared sum type, and an opaque
+/// rotation request (T3 draft). A verdict has none either, which [`holds_verdict`] reports with its own code.
+fn holds_unequal(ty: &Ty) -> bool {
+    match ty {
+        Ty::State(_)
+        | Ty::LevelValue(..)
+        | Ty::PoseTable
+        | Ty::Evidence
+        | Ty::Holds(..)
+        | Ty::Derivation(_)
+        | Ty::Reachability(_)
+        | Ty::Partial(_)
+        | Ty::Named { .. }
+        | Ty::RotationRequest => true,
+        Ty::Record(fields) => fields.iter().any(|(_, f)| holds_unequal(&f.ty)),
+        other => other.parts().into_iter().any(|e| holds_unequal(&e.ty)),
     }
 }

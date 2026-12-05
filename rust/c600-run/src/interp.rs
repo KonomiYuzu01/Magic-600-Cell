@@ -3,7 +3,8 @@
 //!
 //! - [`load`] checks the IR identity and the program's names, and compiles every function body into a table of nodes:
 //!   names become frame slots and closure captures, and each code unit gets its frame layout (DET.57). It refuses
-//!   IR that it cannot run with `LG4:input.ir_rejected`. It does not re-run the checker; an operand of the wrong type
+//!   IR that it cannot run with `LG4:input.ir_rejected`, and so a type that a run would hand its host nested deeper
+//!   than [`crate::transfer::TYPE_DEPTH`] (P2-10 (a)). It does not re-run the checker; an operand of the wrong type
 //!   that reaches an operation stops the run with `LG4:input.ir_rejected` at that operation.
 //! - [`Loaded::run`] evaluates with an explicit work stack, so deep recursion ends at a budget and never overflows the
 //!   host stack (CT-DET-20). Before each charge it observes a pending interruption (DET.56).
@@ -34,7 +35,7 @@
 //! | set, map (LP2 drafts) | one step `set` or `map`: [`LIST_PER_ELEMENT`] per element and n·⌈log₂ n⌉ comparisons of the widest key, each `compare_per_unit` per unit of two such keys; it reserves every item written and settles to the built value |
 //! | `contains`, `insert`, `lookup`, `elements`, `keys`, `entries` (LP2 drafts) | one step each: ⌈log₂(n + 1)⌉ comparisons of the probe for a search, [`LIST_PER_ELEMENT`] per element built; `lookup` lends or retains its value as a field read does, and a missing key stops with `LG4:input.pointwise_failed` before its step |
 //! | `compress`, `expand`, and `concat` and `length` of compressed words (LP2 drafts) | one step each: `compress` costs `expand_per_letter` per letter; `concat` an equality walk over both words, the integer row's addition of their lengths and [`LIST_PER_ELEMENT`] per part of both plus one, and it reserves the parts of both and settles to the built word; `length` reserves its integer and expands nothing; `expand` costs `expand_per_letter` per letter out and [`LIST_PER_ELEMENT`] per part it may visit, 2·(height + count) + 1, and a range past the word's end stops with `LG4:input.pointwise_failed` before its step |
-//! | exact arithmetic | `exact_add`, `exact_mul` (LP2 draft), `exact_less`, `exact_eq`, `not`, `to_approx`, `approx_add`, `approx_less`, `approx_and`, `approx_not`; an integer sum or product is priced by the vectors' integer rows (DET.57), a rational or Q(√5) one by `field_per_unit_pair` per pair of widened operand bytes |
+//! | exact arithmetic | `exact_add`, `exact_mul` (LP2 draft), `exact_less` (of two `Text` values, T4 draft: scalar-value order, `text_per_scalar` on both scalar lengths, as an equality of text), `exact_eq`, `not`, `to_approx`, `approx_add`, `approx_less`, `approx_and`, `approx_not`; an integer sum or product is priced by the vectors' integer rows (DET.57), a rational or Q(√5) one by `field_per_unit_pair` per pair of widened operand bytes |
 //! | `assert` (LP2 draft) | the predicate, then one step `assert` with no memory; a false predicate stops the run with `LG4:input.pointwise_failed` after that step, before the guarded operation (DET.55) |
 //! | snapshot read, declassifier | `kernel` with the host row's tariff and result bound |
 //! | snapshot read with an argument (LP2 draft) | `encode` of the argument, then `kernel` with the host row's tariff and result bound and the argument bytes as output; the host gets the canonical bytes, and the buffer is released after the answer; an approximate argument stops with `LG4:input.ir_rejected` before the encoding |
@@ -47,6 +48,18 @@
 //! | random draw | `rng_draw` (DET.61) |
 //! | child scope (LP2 draft) | `child`, one step in the enclosing scopes; then, in a scope of its own under the effective caps (DET.60), the body's `call`, the body and its `return`, whose result moves to the parent. A stop the child absorbs unwinds it; then, when the stop branch names a status, `status` (4 bytes), and the stop branch's `call`, body and `return` run in the parent |
 //! | `repeat` (LP2 draft) | the count, the initial value, then `visit` (moves an owned initial value into the loop's slot) or `alias` (retains a borrowed one); per iteration k from 0, `loop_test:k`, the body, and `visit` or `alias` to refill the slot, the old value released after admission; then the final false test `loop_test:n` and `scope_exit`, which releases the count and moves the slot's value out. A count that is no natural number stops with `LG4:input.ir_rejected` at `loop_test:0` |
+//! | construction of a sum value (T1 draft) | `value` (the header: the variant tag and the payloads' sequence lengths), then per payload `visit` (a move) or `alias` (a borrow), as a record is built. A derivation, evidence and a certificate come from the host only: the loader refuses their construction |
+//! | case on a sum type (T1 draft) | the scrutinee, then `branch`, which selects the arm by constructor, or the default arm when none matches, and binds the arm's payload fields in its slots: a borrowed scrutinee lends them, and an owned one retains them with charged owners and is released after admission, as a field read does. After an arm that bound a slot, `scope_exit` releases the slots, after an `alias` when the result borrows part of an owned one; a result that is a whole owned slot moves. A verdict's default arm that would take `unknown` with `yes` or `no`, a payload count other than the pattern's binders and a constructor no arm names without a default stop with `LG4:input.ir_rejected` before `branch` |
+//! | `imply` (T1 draft) | one step `imply`, no kernel units, that reserves the certificate; an edge outside LG2.11's chain or a goal the certificate's puzzle does not have stops with `LG4:input.ir_rejected`, and a negative low-height bound, or a low-height certificate taken to another bound, with `LG4:input.pointwise_failed`, both before the step |
+//! | `to_cost`, `cost_value`, and `exact_add`, `exact_less`, `exact_eq` of costs (T1 drafts) | one step each: `to_cost` and `cost_value` reserve the count and cost no kernel units; a sum, an order or an equality of two costs of one puzzle and unit is priced by the integer rows, as of their counts. Costs of two puzzles or units, and a negative count, stop with `LG4:input.ir_rejected` |
+//! | kernel row of the identity tower (T1 draft) | `kernel` with the host row's tariff and result bound, as a snapshot read is: [`Request::Kernel`] carries the row's operation, its argument values and its declared type, so a host can grant `derive` apart from the reads (BND.57); `derive`'s word is its literal letters. An argument of the wrong kind stops with `LG4:input.ir_rejected` and a negative bound with `LG4:input.pointwise_failed` before the step; a level the state's puzzle does not hold (`KN1:input.level_not_held`), and states, a claim or a word of two puzzles (`KN1:input.identity_mismatch`), stop after the step, as a refused tariff does. An answer over its bound stops with `KN7:resource_limit.host_exhausted`, and one that does not have the declared type ([`crate::tower::fits`]) with `LG4:input.ir_rejected`, after the row |
+//! | rotation request literal (T3 draft) | `value`, as a literal, with the request's size ([`crate::rotation`]); it binds the run's pinned menu's set and order digests (KN3.8), and a run that pins none stops with `KN2:input.menu_binding_mismatch` before the step (KN3.7). The line is not decoded here |
+//! | `resolve` (T3 draft) | `kernel` with the host row's tariff and result bound, as a kernel row of the identity tower is: [`Request::Kernel`] with [`KernelOp::Resolve`], a request kind of its own, so a host grants it apart from the reads and from `derive` (BND.57). The host resolves the binding under its state's pinned menu (KN3.8) and records the exact result for replay (KN3.9); every refusal is the kernel's code, after the step, with nothing chosen. The answer is one letter `[cap, index]` of the run's pinned alphabet: a `MenuWord`, checked as every host answer is |
+//!
+//! A sum value, a certificate and a handle other than a pose's have no exact equality and are no key (T1 drafts): an
+//! equality of values that hold one, and a set element, map key or probe that holds one, stop the run with
+//! `LG4:input.ir_rejected` before the step, as the checker refuses them statically. A handle is never compared by its
+//! id ([`crate::tower`]).
 //!
 //! A run is entered with `rng_init` when a seed is given, one `read` per argument, and the entry `call`. Its result
 //! is the top-level output unit: one fused `emit` row (DET.59).
@@ -63,6 +76,12 @@
 //! host's answer that holds a key under another header, or letters that are not the key of their trace, stops the run
 //! after its row. Each has the code `LB1:input.key_contract_mismatch`. A trace key has no canonical form, so no
 //! argument or result holds one ([`crate::trace`]).
+//!
+//! A host's answer, a read's or a proposal's receipt, that holds a word, a word key or a Full trace key with a letter
+//! outside 1 to 1200, or compressed words whose derived lengths pass [`crate::transfer::COMPRESSED_LENGTH_BITS`]
+//! together, stops the run after its row with `PS1:input.noncanonical_value`, before the answer's size and the
+//! checks above: the runtime's parent cannot send that answer to its child, whose run stops there with the same code
+//! (P2-10 (a); [`crate::transfer`]).
 //!
 //! # Drafts (M2)
 //!
@@ -101,7 +120,8 @@ use std::sync::atomic::{AtomicU8, Ordering as Atomic};
 use std::sync::Arc;
 
 use c600_ir::{
-    self as ir, Accounting, Callee, EndTestOutcome, ExactRole, Expr, Field, FnKind, Order, Prim, QTy, ReceiptField, Ty,
+    self as ir, Accounting, Callee, EndTestOutcome, ExactRole, Expr, Field, FnKind, Goal, KernelOp, Order, Prim,
+    Puzzle, QTy, ReceiptField, Ty,
 };
 use num_bigint::{BigInt, Sign};
 
@@ -115,6 +135,7 @@ use crate::meter::{
 };
 use crate::rng::{self, Cursor};
 use crate::step::{Boundary, Gate, Local, Operation, Site, Slot};
+use crate::tower::{self, HandleTy, Sum, SumTy};
 use crate::trace::{self, Relation};
 use crate::value::{
     self, entry_key, entry_value, find, free_reduction, inverse, map_insert, set_insert, Closure, Compressed,
@@ -143,6 +164,14 @@ pub mod code {
     pub use crate::menu::INCOMPATIBLE_ALPHABET;
     /// A trace key under another header than the run's pinned relation, or none pinned (LB1.10; LP2 draft).
     pub use crate::trace::KEY_CONTRACT_MISMATCH;
+    /// A kernel row at a level the state's puzzle does not hold (KN1.7, KN1.9; T1 draft).
+    pub const LEVEL_NOT_HELD: &str = "KN1:input.level_not_held";
+    /// A kernel row given states, a claim or a word of two puzzles (KN1.4, ONE.22, ONE.25; T1 draft).
+    pub const IDENTITY_MISMATCH: &str = "KN1:input.identity_mismatch";
+    /// A rotation request literal in a run that pins no menu (KN3.7, KN3.8; T3 draft).
+    pub use crate::rotation::MENU_BINDING_MISMATCH;
+    /// A generic literal match whose scrutinee is a tower verdict (LG2.9, IR-09 draft).
+    pub const VERDICT_REQUIRED: &str = "LG2:type.verdict_required";
 }
 
 /// A refusal before any operation is metered.
@@ -203,6 +232,16 @@ pub enum Request<'a> {
         target: &'a str,
         request: &'a [u8],
     },
+    /// A host row of the identity tower (T1 draft; [`KernelOp`]): its operation, its argument values in order and its
+    /// declared result type. Each operation is a request kind of its own, so a host can grant `derive` apart from the
+    /// reads (BND.57), and `resolve` apart from both (T3 draft). The arguments are the run's values as they are: a
+    /// state, a level value, a pose table or evidence crosses as its host's handle, `derive`'s word as its literal
+    /// letters (a `Word` or a `MenuWord`, never a key), and `resolve`'s request as its binding.
+    Kernel {
+        op: KernelOp,
+        args: &'a [Value],
+        ty: &'a QTy,
+    },
 }
 
 impl Request<'_> {
@@ -230,6 +269,45 @@ pub trait Host {
     fn perform(&mut self, request: &Request) -> Result<Value, &'static str>;
     /// Delivers an admitted value: published or written bytes, or an exact value to its sink.
     fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str>;
+}
+
+/// A host's refusal with its optional ERR.8 context (IR-15 draft).
+pub struct HostRefusal {
+    pub code: &'static str,
+    pub failed_fact: Option<crate::rotation::FailedFact>,
+}
+
+thread_local! {
+    /// The fact reported during the current synchronous host call, if a caller is collecting it (IR-15 draft).
+    static HOST_FACT: std::cell::Cell<Option<Option<HostRefusal>>> = const { std::cell::Cell::new(None) };
+}
+
+/// Reports an ERR.8 fact and returns its refusal code through the existing host interface (IR-15 draft).
+/// The fact is scoped to the current host call and accompanies only a matching returned refusal.
+pub fn refuse_with_fact(code: &'static str, fact: crate::rotation::FailedFact) -> &'static str {
+    if HOST_FACT.take().is_some() {
+        HOST_FACT.set(Some(Some(HostRefusal { code, failed_fact: Some(fact) })));
+    }
+    code
+}
+
+/// Performs a synchronous host call and collects its optional refusal fact (IR-15 draft).
+pub fn perform_with_fact(host: &mut dyn Host, request: &Request) -> Result<Value, HostRefusal> {
+    /// Restores the enclosing call's fact, including through reentrant calls or unwinding (IR-15 draft).
+    struct Restore(Option<Option<HostRefusal>>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            HOST_FACT.set(self.0.take());
+        }
+    }
+    let _restore = Restore(HOST_FACT.replace(Some(None)));
+    host.perform(request).map_err(|code| {
+        HOST_FACT
+            .take()
+            .flatten()
+            .filter(|reported| reported.code == code)
+            .unwrap_or(HostRefusal { code, failed_fact: None })
+    })
 }
 
 /// A host that grants nothing, for pure programs.
@@ -405,6 +483,22 @@ enum Kind {
     },
     /// A bounded loop (DET.55; LP2 draft): the `let` slot that holds the value so far.
     Repeat(usize),
+    /// A sum value's construction (LG2.1; T1 draft): its type and its constructor.
+    Construct {
+        ty: SumTy,
+        ctor: Arc<Text>,
+    },
+    /// A case on a sum type's constructors (LG2.1, LG2.9; T1 draft): per arm its constructor and the `let` slot of each
+    /// binder, `None` for `_`, and whether a default arm follows the arms.
+    Case {
+        arms: Vec<(Box<str>, Vec<Option<usize>>)>,
+        default: bool,
+    },
+    /// A host row of the identity tower (T1 draft) with its declared result type.
+    Kernel {
+        op: KernelOp,
+        ty: QTy,
+    },
 }
 
 #[derive(Debug)]
@@ -454,7 +548,7 @@ struct FunctionInfo {
     label: String,
     code: usize,
     kind: FnKind,
-    params: usize,
+    params: Vec<Ty>,
 }
 
 /// A program ready to run.
@@ -550,12 +644,35 @@ enum Step<'e> {
 struct Compiler {
     loaded: Loaded,
     names: HashMap<(usize, String), usize>,
+    /// The declared sum types by their defining module's and their own name, with each constructor's name and payload
+    /// count (T1 draft).
+    types: HashMap<(String, String), Vec<(String, usize)>>,
     contexts: Vec<Context>,
     next_id: usize,
 }
 
 fn rejected(detail: impl Into<String>) -> Refusal {
     refuse(code::IR_REJECTED, detail)
+}
+
+/// A type that a run hands its host crosses to the runtime's own process only to [`crate::transfer::TYPE_DEPTH`]
+/// levels, so a program that declares a deeper one is refused here, in both executors alike (P2-10 (a); LP2-style
+/// draft).
+fn host_type(ty: &Ty, row: &str) -> Result<(), Refusal> {
+    if crate::transfer::type_within_depth(ty) {
+        return Ok(());
+    }
+    Err(rejected(format!("the type of {row} is nested deeper than {} levels", crate::transfer::TYPE_DEPTH)))
+}
+
+/// The argument count of a kernel row (T1 draft): `check` of the low-height goal takes its bound too.
+fn kernel_arity(op: KernelOp) -> usize {
+    match op {
+        KernelOp::Snapshot(_) => 0,
+        KernelOp::Project(_) | KernelOp::Digest | KernelOp::Reachability | KernelOp::Resolve => 1,
+        KernelOp::Compare(_) | KernelOp::Derive | KernelOp::Import => 2,
+        KernelOp::Check(goal) => 1 + usize::from(goal.takes_bound()),
+    }
 }
 
 /// Loads a program: checks its IR identity and names and compiles every function body.
@@ -595,14 +712,25 @@ pub fn load(program: &ir::Program) -> Result<Loaded, Refusal> {
                 label: format!("{}.{}", m.name, f.name),
                 code: 0,
                 kind: f.kind,
-                params: f.params.len(),
+                params: f.params.iter().map(|p| p.ty.ty.clone()).collect(),
             });
         }
     }
     let exported: Vec<bool> = runnable().flat_map(|(_, m)| m.functions.iter().map(|f| f.exported)).collect();
+    // The declared sum types by their defining module, with each constructor's payload count (T1 draft).
+    let mut types = HashMap::new();
+    for m in &program.modules {
+        for t in &m.types {
+            let ctors = t.ctors.iter().map(|c| (c.name.clone(), c.payload.len())).collect();
+            if types.insert((m.name.clone(), t.name.clone()), ctors).is_some() {
+                return Err(rejected(format!("type {}.{} is declared twice", m.name, t.name)));
+            }
+        }
+    }
     let mut compiler = Compiler {
         loaded: Loaded { modules, functions, codes: Vec::new(), nodes: Vec::new(), appends: Vec::new() },
         names,
+        types,
         contexts: Vec::new(),
         next_id: 0,
     };
@@ -652,6 +780,9 @@ fn arity(op: Prim) -> Option<usize> {
         Prim::WordStream => Some(2),
         Prim::FieldAdd | Prim::FieldSub | Prim::FieldMul => Some(2),
         Prim::Stage(s) => Some(s.arity()),
+        // The identity tower's operations (T1 drafts).
+        Prim::Imply(goal) => Some(1 + usize::from(goal.takes_bound())),
+        Prim::ToCost(..) | Prim::CostValue => Some(1),
     }
 }
 
@@ -659,6 +790,26 @@ impl Compiler {
     fn id(&mut self) -> usize {
         self.next_id += 1;
         self.next_id
+    }
+
+    /// A constructor of a sum type and its payload count (LG2.1; T1 draft). A program constructs verdicts, partial
+    /// results, reachability claims and declared values; a derivation comes from the host only (KN2.11), and a type
+    /// that is no sum type, such as evidence or a certificate, has no constructor.
+    fn sum_ctor(&self, ty: &Ty, ctor: &str) -> Result<(SumTy, usize), Refusal> {
+        let sum = SumTy::of(ty).ok_or_else(|| rejected(format!("a construction of {ty:?}, which is no sum type")))?;
+        if ty.host_only_ctor(ctor) {
+            return Err(rejected(format!("only the host constructs {ctor} of {ty:?}")));
+        }
+        let arity = match &sum {
+            SumTy::Named { module, name } => self
+                .types
+                .get(&(module.to_string(), name.to_string()))
+                .and_then(|ctors| ctors.iter().find(|(n, _)| n == ctor))
+                .map(|(_, arity)| *arity),
+            builtin => builtin.builtin().and_then(|ctors| ctors.into_iter().find(|(n, _)| *n == ctor)).map(|(_, a)| a),
+        };
+        let arity = arity.ok_or_else(|| rejected(format!("{ty:?} has no constructor {ctor}")))?;
+        Ok((sum, arity))
     }
 
     fn resolve_fn(
@@ -830,10 +981,11 @@ impl Compiler {
             Expr::Call { callee, args } => match callee {
                 Callee::Fn { module, name } => {
                     let f = self.resolve_fn(mi, module, name, exported)?;
-                    if self.loaded.functions[f].params != args.len() {
+                    if self.loaded.functions[f].params.len() != args.len() {
                         return Err(rejected(format!(
                             "{} takes {} arguments",
-                            self.loaded.functions[f].label, self.loaded.functions[f].params
+                            self.loaded.functions[f].label,
+                            self.loaded.functions[f].params.len()
                         )));
                     }
                     kids(steps, expr.children());
@@ -929,8 +1081,12 @@ impl Compiler {
                 kids(steps, expr.children());
                 kind
             }
-            Expr::ReadSnapshot { query, ty } => Kind::ReadSnapshot { query: query.clone(), ty: ty.clone() },
+            Expr::ReadSnapshot { query, ty } => {
+                host_type(&ty.ty, "a snapshot read")?;
+                Kind::ReadSnapshot { query: query.clone(), ty: ty.clone() }
+            }
             Expr::ReadSnapshotWith { query, ty, .. } => {
+                host_type(&ty.ty, "a snapshot read")?;
                 kids(steps, expr.children());
                 Kind::ReadSnapshotWith { query: query.clone(), ty: ty.clone() }
             }
@@ -939,12 +1095,66 @@ impl Compiler {
                 Kind::PublishView
             }
             Expr::WriteWorkspace { record, ty, .. } => {
+                host_type(&ty.ty, "a workspace write")?;
                 kids(steps, expr.children());
                 Kind::WriteWorkspace { record: record.clone(), ty: ty.clone() }
             }
             Expr::Propose { .. } => {
                 kids(steps, expr.children());
                 Kind::Propose
+            }
+            Expr::Construct { ty, ctor, args } => {
+                let (ty, arity) = self.sum_ctor(ty, ctor)?;
+                if arity != args.len() {
+                    return Err(rejected(format!("the constructor {ctor} takes {arity} payloads")));
+                }
+                kids(steps, expr.children());
+                Kind::Construct { ty, ctor: Text::new(ctor) }
+            }
+            Expr::Case { scrutinee, arms, default } => {
+                // Each binder other than `_` takes a `let` slot of the frame, bound over its arm only (T1 draft).
+                let ctx = self.contexts.last_mut().expect("a context");
+                let code = ctx.code;
+                let mut slotted = Vec::new();
+                for (pattern, _) in arms {
+                    let mut slots = Vec::new();
+                    for binder in &pattern.binders {
+                        if binder == "_" {
+                            slots.push(None);
+                        } else {
+                            slots.push(Some(ctx.lets));
+                            ctx.lets += 1;
+                            self.loaded.codes[code].names.lets.push(binder.clone());
+                        }
+                    }
+                    slotted.push(slots);
+                }
+                if let Some(d) = default {
+                    steps.push(Step::Visit { expr: d, parent: Some((id, 1 + arms.len() as u32)), attach: true });
+                }
+                for (i, (pattern, body)) in arms.iter().enumerate().rev() {
+                    let bound: Vec<(&str, usize)> = pattern
+                        .binders
+                        .iter()
+                        .zip(&slotted[i])
+                        .filter_map(|(b, s)| s.map(|s| (b.as_str(), s)))
+                        .collect();
+                    steps.extend(bound.iter().map(|_| Step::Unbind));
+                    steps.push(Step::Visit { expr: body, parent: Some((id, 1 + i as u32)), attach: true });
+                    steps.extend(bound.iter().rev().map(|&(name, slot)| Step::Bind { name, slot }));
+                }
+                steps.push(Step::Visit { expr: scrutinee, parent: Some((id, 0)), attach: true });
+                let arms = arms.iter().zip(slotted).map(|((p, _), slots)| (p.ctor.as_str().into(), slots)).collect();
+                Kind::Case { arms, default: default.is_some() }
+            }
+            Expr::Kernel { op, args, ty } => {
+                let n = kernel_arity(*op);
+                if n != args.len() {
+                    return Err(rejected(format!("the kernel row `{}` takes {n} arguments", op.row())));
+                }
+                host_type(&ty.ty, "a kernel row")?;
+                kids(steps, expr.children());
+                Kind::Kernel { op: *op, ty: ty.clone() }
             }
             Expr::ReadReceipt { field, .. } => {
                 kids(steps, expr.children());
@@ -955,8 +1165,14 @@ impl Compiler {
                 Kind::UseExact(*role)
             }
             Expr::Accounting(a) => Kind::Accounting(*a),
-            Expr::Declassified { id, ty } => Kind::Declassified { id: id.clone(), ty: ty.clone() },
-            Expr::FileRead { path, ty } => Kind::FileRead { path: path.clone(), ty: ty.clone() },
+            Expr::Declassified { id, ty } => {
+                host_type(ty, "a declassified read")?;
+                Kind::Declassified { id: id.clone(), ty: ty.clone() }
+            }
+            Expr::FileRead { path, ty } => {
+                host_type(ty, "a file read")?;
+                Kind::FileRead { path: path.clone(), ty: ty.clone() }
+            }
             Expr::FileWrite { path, .. } => {
                 kids(steps, expr.children());
                 Kind::FileWrite { path: path.clone() }
@@ -1036,7 +1252,7 @@ impl Compiler {
                 // The count is held while the initial value and every iteration run; the value so far has its slot.
                 Kind::Repeat(_) => t(kids[0]).max(1 + t(kids[1])).max(1 + t(kids[2])),
                 // The condition is the operand of `branch` or `display_if`; the selected branch runs after it.
-                Kind::If | Kind::DisplayIf | Kind::Match(_) | Kind::Prim(Prim::And | Prim::Or) => {
+                Kind::If | Kind::DisplayIf | Kind::Match(_) | Kind::Case { .. } | Kind::Prim(Prim::And | Prim::Or) => {
                     kids.iter().map(|&k| t(k)).max().unwrap_or(0).max(1)
                 }
                 _ => kids.iter().enumerate().map(|(i, &k)| i as u128 + t(k)).max().unwrap_or(0).max(kids.len() as u128),
@@ -1140,6 +1356,9 @@ struct Frame {
     params: Vec<Value>,
     captures: Vec<Value>,
     lets: Vec<Option<(Value, Vec<OwnerId>)>>,
+    /// For a case's binder slot that a borrowed scrutinee lends a payload field (T1 draft), the origin of the borrow,
+    /// which a read of the slot gives.
+    lent: Vec<Option<Origin>>,
     owner: OwnerId,
     /// Owned argument and callee temporaries, released at the return.
     temps: Vec<OwnerId>,
@@ -1174,6 +1393,8 @@ enum Task {
     LoopTest(NodeId),
     /// An iteration's body has its value.
     LoopNext(NodeId),
+    /// A case's arm, by its index, has its value (T1 draft).
+    CaseExit(NodeId, usize),
 }
 
 /// An open child scope (DET.60; LP2 draft): its meter scope and node, the depths its unwinding restores, and its
@@ -1345,6 +1566,13 @@ impl<'a> Machine<'a> {
         self.meter.error(code, &at, source.as_ref())
     }
 
+    /// A host stop carries the fact reported by that call (IR-15 draft).
+    fn host_failure(&self, n: NodeId, op: &str, refusal: HostRefusal) -> Stop {
+        let mut stop = self.fail(Some(n), op, refusal.code);
+        stop.position.failed_fact = refusal.failed_fact;
+        stop
+    }
+
     fn own(&mut self, size: u128) -> Vec<OwnerId> {
         vec![self.meter.own(size)]
     }
@@ -1369,7 +1597,8 @@ impl<'a> Machine<'a> {
             SlotRef::Param(i) => (frame.params[i].clone(), Origin::Frame),
             SlotRef::Capture(i) => (frame.captures[i].clone(), Origin::Frame),
             SlotRef::Let(i) => {
-                (frame.lets[i].as_ref().expect("a bound let").0.clone(), Origin::Let { slot: i, whole: true })
+                let origin = frame.lent[i].unwrap_or(Origin::Let { slot: i, whole: true });
+                (frame.lets[i].as_ref().expect("a bound let").0.clone(), origin)
             }
         }
     }
@@ -1395,6 +1624,7 @@ impl<'a> Machine<'a> {
                 Task::LoopEnter(n) => self.loop_enter(n),
                 Task::LoopTest(n) => self.loop_test(n),
                 Task::LoopNext(n) => self.loop_next(n),
+                Task::CaseExit(n, arm) => self.case_exit(n, arm),
             };
             if let Err(stop) = done {
                 self.unwind(stop)?;
@@ -1478,13 +1708,21 @@ impl<'a> Machine<'a> {
         match &node.kind {
             Kind::Lit(v) => {
                 // A menu-word literal takes the run's pinned alphabet; a letter outside it, or no alphabet, stops the
-                // run before the step (LB1.8).
+                // run before the step (LB1.8). A rotation request literal binds the menu the run pins (KN3.8; T3
+                // draft); a run that pins none is free mode, which pins no menu, and stops before the step (KN3.7).
                 let v = match v {
                     Value::MenuWord(w) => match self.menu {
                         Some(menu) if w.letters().iter().all(|&l| menu.holds(l)) => {
                             Value::MenuWord(Arc::new(w.named(menu.shared_identity().clone())))
                         }
                         _ => return Err(self.fail(Some(n), "value", code::INCOMPATIBLE_ALPHABET)),
+                    },
+                    Value::RotationRequest(r) => match self.menu {
+                        Some(menu) => {
+                            let identity = menu.shared_identity();
+                            Value::RotationRequest(Arc::new(r.pinned(&identity.menu_id, &identity.menu_order)))
+                        }
+                        None => return Err(self.fail(Some(n), "value", code::MENU_BINDING_MISMATCH)),
                     },
                     v => v.clone(),
                 };
@@ -1512,7 +1750,7 @@ impl<'a> Machine<'a> {
                 self.tasks.push(Task::Eval(node.kids[1]));
                 self.tasks.push(Task::Eval(node.kids[0]));
             }
-            Kind::If | Kind::DisplayIf | Kind::Match(_) | Kind::Prim(Prim::And | Prim::Or) => {
+            Kind::If | Kind::DisplayIf | Kind::Match(_) | Kind::Case { .. } | Kind::Prim(Prim::And | Prim::Or) => {
                 self.tasks.push(Task::Branch(n));
                 self.tasks.push(Task::Eval(node.kids[0]));
             }
@@ -1529,10 +1767,12 @@ impl<'a> Machine<'a> {
                 }
                 self.push(Value::Closure(Arc::new(Closure::new(*code, values))), owners);
             }
-            Kind::ReadSnapshot { query, ty } => self.host_read(n, "kernel", Request::Snapshot { query, ty }, 0)?,
-            Kind::Declassified { id, ty } => self.host_read(n, "kernel", Request::Declassified { id, ty }, 0)?,
-            Kind::FileRead { path, ty } => self.host_read(n, "read", Request::FileRead { path, ty }, 0)?,
-            Kind::ReadClock => self.host_read(n, "read", Request::Clock, 0)?,
+            Kind::ReadSnapshot { query, ty } => {
+                self.host_read(n, "kernel", Request::Snapshot { query, ty }, 0, None)?
+            }
+            Kind::Declassified { id, ty } => self.host_read(n, "kernel", Request::Declassified { id, ty }, 0, None)?,
+            Kind::FileRead { path, ty } => self.host_read(n, "read", Request::FileRead { path, ty }, 0, None)?,
+            Kind::ReadClock => self.host_read(n, "read", Request::Clock, 0, None)?,
             Kind::Accounting(a) => self.accounting(n, *a)?,
             Kind::RandomDraw => self.draw(n)?,
             Kind::RngInit(segments) => self.rng_init(n, segments)?,
@@ -1672,6 +1912,9 @@ impl<'a> Machine<'a> {
         let loaded = self.loaded;
         let node = &loaded.nodes[n];
         let held = self.values.pop().expect("a condition");
+        if let Kind::Case { .. } = node.kind {
+            return self.case(n, held);
+        }
         let next = match (&node.kind, &held.value) {
             (Kind::If, Value::Bool(b)) => {
                 self.charge(Some(n), "branch", 0, 0, 0)?;
@@ -1682,6 +1925,9 @@ impl<'a> Machine<'a> {
                 node.kids[if *b { 1 } else { 2 }]
             }
             (Kind::Match(arms), v) => {
+                if matches!(v, Value::Sum(sum) if matches!(sum.ty(), SumTy::Verdict(..))) {
+                    return Err(self.fail(Some(n), "branch", code::VERDICT_REQUIRED));
+                }
                 // A match on an end test's verdict names `unestablished` in an arm of its own, or both established
                 // outcomes, so its `_` arm never takes unknown together with yes or no (LG2.9; LP2 draft). The checker
                 // refuses such a match on a verdict's type; behind a type variable, the run refuses it here.
@@ -1750,6 +1996,8 @@ impl<'a> Machine<'a> {
             Kind::FileWrite { path } => self.output(n, Sink::File { path }, args.pop().expect("a value")),
             Kind::Propose => self.propose(n, args),
             Kind::ReadSnapshotWith { query, ty } => self.read_with(n, query, ty, args.pop().expect("an argument")),
+            Kind::Construct { ty, ctor } => self.construct(n, ty, ctor, args),
+            Kind::Kernel { op, ty } => self.kernel(n, *op, ty, args),
             Kind::UseExact(role) => {
                 let held = args.pop().expect("a value");
                 if is_approx(&held.value) {
@@ -1759,7 +2007,10 @@ impl<'a> Machine<'a> {
                 // among them, stops the run before the host is asked (PHS.52, owner decision of 16 November 2026).
                 let (bytes, buffer) = self.encode(Some(n), &held.value)?;
                 self.charge(Some(n), "use_exact", 0, 0, 0)?;
-                if let Err(c) = self.host.sink(&Sink::Exact { role: *role }, &held.value, &bytes) {
+                let sink = Sink::Exact { role: *role };
+                // A call that has no transfer form or does not fit a frame stops here, as in the runtime's process.
+                let sent = crate::transfer::check_sink(&sink, &held.value, &bytes);
+                if let Err(c) = sent.and_then(|_| self.host.sink(&sink, &held.value, &bytes)) {
                     return Err(self.fail(Some(n), "use_exact", c));
                 }
                 self.meter.drop_owner(buffer, true);
@@ -1804,8 +2055,8 @@ impl<'a> Machine<'a> {
             temps.extend(a.owners);
         }
         temps.extend(callee);
-        let lets = vec![None; c.lets];
-        self.frames.push(Frame { code, site, params, captures, lets, owner, temps, loops: Vec::new() });
+        let (lets, lent) = (vec![None; c.lets], vec![None; c.lets]);
+        self.frames.push(Frame { code, site, params, captures, lets, lent, owner, temps, loops: Vec::new() });
         self.tasks.push(Task::Return);
         self.tasks.push(Task::Eval(c.body));
         Ok(())
@@ -1886,6 +2137,9 @@ impl<'a> Machine<'a> {
             Prim::TextDecode => return self.text_decode(n, args),
             Prim::WordStream => return self.word_stream(n, args),
             Prim::StreamDigest => return self.stream_digest(n, args),
+            Prim::Imply(goal) => return self.imply(n, goal, args),
+            Prim::ToCost(..) => "to_cost",
+            Prim::CostValue => "cost_value",
             Prim::Stage(_) => unreachable!("refused when loaded"),
         };
         let display = |v: &Value| match v {
@@ -1903,19 +2157,30 @@ impl<'a> Machine<'a> {
             (Prim::Assert, Value::Bool(_), None) => Some((0, 0)),
             // One block of the generator's stream and its 256-bit integer, as the run's own draw (DET.61).
             (Prim::RngDraw, Value::Generator(_), None) => Some((t.rng_block, integer_size(256))),
+            // A text comparison is one step plus the text tariff on both complete scalar lengths, as an equality is,
+            // even when an early mismatch would end it sooner (DET.62; T4 draft).
+            (Prim::ExactLess, Value::Text(x), Some(Value::Text(y))) => {
+                Some((t.text_per_scalar.saturating_mul(x.scalars().saturating_add(y.scalars())), 1))
+            }
             (Prim::ExactLess, a, Some(b)) => value::compare_price(a, b, &d).map(|k| (k, 1)),
             // A compressed word has no exact equality, and an end test's verdict is matched on its outcomes only, so
             // an equality of verdicts behind a type variable stops here (LP2 drafts; LG2.9).
+            // A sum value, a certificate and a handle other than a pose's have no exact equality either (T1 drafts).
             (Prim::ExactEq, a, Some(b))
                 if !is_approx(a)
                     && !is_approx(b)
                     && !is_compressed(a)
                     && !is_compressed(b)
                     && !a.holds_end_test()
-                    && !b.holds_end_test() =>
+                    && !b.holds_end_test()
+                    && !a.holds_unequal()
+                    && !b.holds_unequal() =>
             {
                 Some((value::equal_price(a, b, &t, &d), 1))
             }
+            // A count as a cost, and a cost's count, reserve the count and cost no kernel units (LG2.6; T1 drafts).
+            (Prim::ToCost(..), Value::Int(i), None) if i.sign() != Sign::Minus => Some((0, a.size())),
+            (Prim::CostValue, Value::Cost(..), None) => Some((0, a.size())),
             (Prim::Not, Value::Bool(_), None) => Some((0, 1)),
             (Prim::ToApprox(p), a, None) if exact(a) => Some((value::convert_price(a, p, &d), approx::width(p))),
             (Prim::ApproxAdd, Value::Approx(x), Some(Value::Approx(y))) if x.precision == y.precision => {
@@ -1955,6 +2220,8 @@ impl<'a> Machine<'a> {
             }
             (Prim::ApproxAnd, a, Some(b)) => Value::ApproxBool(display(a) == Some(true) && display(b) == Some(true)),
             (Prim::ApproxNot, a, None) => Value::ApproxBool(display(a) == Some(false)),
+            (Prim::ToCost(puzzle, unit), Value::Int(i), None) => Value::Cost(puzzle, unit, Arc::clone(i)),
+            (Prim::CostValue, Value::Cost(_, _, count), None) => Value::Int(Arc::clone(count)),
             _ => unreachable!("a priced operation"),
         };
         self.settle(memory, result);
@@ -2531,6 +2798,186 @@ impl<'a> Machine<'a> {
         Ok(())
     }
 
+    /// A sum value from its payloads (LG2.1; T1 draft), built as a record is: `value` for the header, then per payload
+    /// `visit` (a move) or `alias` (a borrow).
+    fn construct(&mut self, n: NodeId, ty: &SumTy, ctor: &Arc<Text>, args: Vec<Held>) -> Result<(), Stop> {
+        let values: Vec<Value> = args.iter().map(|h| h.value.clone()).collect();
+        let header = Sum::header(&values);
+        self.charge(Some(n), "value", 0, header, 0)?;
+        let mut owners = self.own(header);
+        for held in args {
+            if held.origin == Origin::Owned {
+                self.charge(Some(n), "visit", 0, 0, 0)?;
+                owners.extend(held.owners);
+            } else {
+                let size = held.value.size();
+                self.charge(Some(n), "alias", 0, size, 0)?;
+                owners.extend(self.own(size));
+            }
+        }
+        self.push(Value::Sum(Arc::new(Sum::new(ty.clone(), Arc::clone(ctor), values))), owners);
+        Ok(())
+    }
+
+    /// A case's `branch` (LG2.1, LG2.9; T1 draft): the arm of the scrutinee's constructor, or the default arm. The arm's
+    /// binders take the payload fields as a field read takes a field: a borrowed scrutinee lends them, so each slot
+    /// reads as a borrow of what the scrutinee borrows; an owned one retains each with a charged owner, all admitted
+    /// in the step, and is released after admission. An arm that bound a slot ends with [`Machine::case_exit`].
+    fn case(&mut self, n: NodeId, held: Held) -> Result<(), Stop> {
+        let loaded = self.loaded;
+        let node = &loaded.nodes[n];
+        let Kind::Case { arms, default } = &node.kind else { unreachable!("a case") };
+        let Value::Sum(sum) = &held.value else {
+            return Err(self.fail(Some(n), "branch", code::IR_REJECTED));
+        };
+        let sum = Arc::clone(sum);
+        // A verdict's default arm takes `unknown` alone or not at all (LG2.9); the checker refuses such a case.
+        if let (SumTy::Verdict(..), true) = (sum.ty(), *default) {
+            let named = |c: &str| arms.iter().any(|(a, _)| &**a == c);
+            let taken: Vec<&str> = ["yes", "no", "unknown"].into_iter().filter(|c| !named(c)).collect();
+            if taken.len() > 1 && taken.contains(&"unknown") {
+                return Err(self.fail(Some(n), "branch", code::IR_REJECTED));
+            }
+        }
+        let Some(arm) = arms.iter().position(|(c, _)| &**c == sum.ctor()) else {
+            if !*default {
+                return Err(self.fail(Some(n), "branch", code::IR_REJECTED));
+            }
+            self.charge(Some(n), "branch", 0, 0, 0)?;
+            self.release(held);
+            self.tasks.push(Task::Eval(node.kids[1 + arms.len()]));
+            return Ok(());
+        };
+        let binders = &arms[arm].1;
+        if binders.len() != sum.payload().len() {
+            return Err(self.fail(Some(n), "branch", code::IR_REJECTED));
+        }
+        let bound: Vec<(usize, &Value)> =
+            binders.iter().zip(sum.payload()).filter_map(|(slot, v)| slot.map(|s| (s, v))).collect();
+        let lent = match held.origin {
+            Origin::Owned => None,
+            Origin::Frame => Some(Origin::Frame),
+            Origin::Let { slot, .. } => Some(Origin::Let { slot, whole: false }),
+        };
+        let memory = match lent {
+            None => bound.iter().fold(0u128, |s, (_, v)| s.saturating_add(v.size())),
+            Some(_) => 0,
+        };
+        self.charge(Some(n), "branch", 0, memory, 0)?;
+        for &(slot, v) in &bound {
+            let owners = if lent.is_none() { self.own(v.size()) } else { Vec::new() };
+            let frame = self.frames.last_mut().expect("a frame");
+            frame.lets[slot] = Some((v.clone(), owners));
+            frame.lent[slot] = lent;
+        }
+        self.release(held);
+        if !bound.is_empty() {
+            self.tasks.push(Task::CaseExit(n, arm));
+        }
+        self.tasks.push(Task::Eval(node.kids[1 + arm]));
+        Ok(())
+    }
+
+    /// The end of a case's arm that bound a slot (T1 draft), as a `let`'s `scope_exit`: a result that borrows part of
+    /// an owned binder slot first gets a charged owner (`alias`); then `scope_exit` releases the arm's slots, and a
+    /// result that is a whole owned slot moves out with its owners.
+    fn case_exit(&mut self, n: NodeId, arm: usize) -> Result<(), Stop> {
+        let Kind::Case { arms, .. } = &self.loaded.nodes[n].kind else { unreachable!("a case") };
+        let slots: Vec<usize> = arms[arm].1.iter().flatten().copied().collect();
+        let mut result = self.values.pop().expect("the arm's value");
+        let mut moved = None;
+        if let Origin::Let { slot, whole } = result.origin {
+            if slots.contains(&slot) {
+                if whole {
+                    moved = Some(slot);
+                } else {
+                    let size = result.value.size();
+                    self.charge(Some(n), "alias", 0, size, 0)?;
+                    result.value = result.value.alias();
+                    result.owners = self.own(size);
+                    result.origin = Origin::Owned;
+                }
+            }
+        }
+        self.charge(Some(n), "scope_exit", 0, 0, 0)?;
+        let frame = self.frames.last_mut().expect("a frame");
+        let mut released = Vec::new();
+        for &slot in &slots {
+            frame.lent[slot] = None;
+            let (_, owners) = frame.lets[slot].take().expect("a bound case slot");
+            if moved == Some(slot) {
+                result.owners = owners;
+                result.origin = Origin::Owned;
+            } else {
+                released.extend(owners);
+            }
+        }
+        for owner in released {
+            self.meter.drop_owner(owner, true);
+        }
+        self.values.push(result);
+        Ok(())
+    }
+
+    /// `imply(h, goal)` (LG2.11; T1 draft): one pure step that takes a certificate along LG2.11's edges to `goal`, for
+    /// the same subject, with the bound of the low-height goal. The checker proves the edge; at run time a missing
+    /// edge stops with `LG4:input.ir_rejected`, and a negative bound or a low-height certificate taken to another
+    /// bound with `LG4:input.pointwise_failed`, both before the step.
+    fn imply(&mut self, n: NodeId, goal: Goal, args: Vec<Held>) -> Result<(), Stop> {
+        let Some(Value::Holds(h)) = args.first().map(|h| &h.value) else {
+            return Err(self.fail(Some(n), "imply", code::IR_REJECTED));
+        };
+        let bound = match args.get(1).map(|h| &h.value) {
+            None => None,
+            Some(Value::Int(b)) => Some(&**b),
+            Some(_) => return Err(self.fail(Some(n), "imply", code::IR_REJECTED)),
+        };
+        let implied = match h.implied(goal, bound) {
+            Ok(implied) => Value::holds(implied),
+            Err(true) => return Err(self.fail(Some(n), "imply", code::IR_REJECTED)),
+            Err(false) => return Err(self.fail(Some(n), "imply", meter::code::POINTWISE_FAILED)),
+        };
+        let size = implied.size();
+        self.charge(Some(n), "imply", 0, size, 0)?;
+        self.settle(size, implied);
+        let result = self.values.pop().expect("the result");
+        for held in args {
+            self.release(held);
+        }
+        self.values.push(result);
+        Ok(())
+    }
+
+    /// A kernel row of the identity tower (T1 draft): its arguments' run-time checks ([`kernel_args`]), then the host
+    /// row as a snapshot read, whose answer must have the declared type. The arguments are borrowed and released after
+    /// the answer.
+    fn kernel(&mut self, n: NodeId, op: KernelOp, ty: &QTy, args: Vec<Held>) -> Result<(), Stop> {
+        let values: Vec<Value> = args.iter().map(|h| h.value.clone()).collect();
+        let returns = match kernel_args(op, &values) {
+            Ok(returns) => returns,
+            Err(KernelRefusal::Mistyped) => return Err(self.fail(Some(n), "kernel", code::IR_REJECTED)),
+            Err(KernelRefusal::Pointwise) => return Err(self.fail(Some(n), "kernel", meter::code::POINTWISE_FAILED)),
+            Err(KernelRefusal::Kernel(c)) => {
+                self.charge(Some(n), "kernel", 0, 0, 0)?;
+                return Err(self.fail(Some(n), "kernel", c));
+            }
+        };
+        // Lowering cannot type the arguments, so a row written in source declares the unknown type `_`; the answer
+        // must then have the type the row returns for these arguments, as the checker computed it (T1b draft). A
+        // hand-built row's concrete declared type keeps its check.
+        let expect = match &ty.ty {
+            Ty::Var(_) => QTy { ty: returns, display: ty.display },
+            _ => ty.clone(),
+        };
+        self.host_read(n, "kernel", Request::Kernel { op, args: &values, ty: &expect }, 0, Some(&expect.ty))?;
+        let answer = self.values.pop().expect("the row's answer");
+        for held in args {
+            self.release(held);
+        }
+        self.values.push(answer);
+        Ok(())
+    }
+
     /// One part of a container, taken as a field read takes a field: a borrowed container lends it, and an owned one
     /// retains it with a charged owner and is released.
     fn take_part(&mut self, n: NodeId, name: &str, kernel: u128, container: Held, part: Value) -> Result<(), Stop> {
@@ -2567,6 +3014,10 @@ impl<'a> Machine<'a> {
         let name = if map { "map" } else { "set" };
         let values: Vec<Value> = args.iter().map(|h| h.value.clone()).collect();
         let step = if map { 2 } else { 1 };
+        // No sum value, certificate or handle other than a pose's is a key (T1 drafts).
+        if values.iter().step_by(step).any(Value::holds_unequal) {
+            return Err(self.fail(Some(n), name, code::IR_REJECTED));
+        }
         let count = (values.len() / step) as u128;
         let widest = values.iter().step_by(step).map(Value::size).max().unwrap_or(0);
         let order = self.order_price(count.saturating_mul(log2_ceil(count)), widest);
@@ -2621,7 +3072,9 @@ impl<'a> Machine<'a> {
             Prim::Insert | Prim::Elements(_) => !is_map,
             _ => is_map,
         };
-        if !fits {
+        // No sum value, certificate or handle other than a pose's is a key or an element (T1 drafts).
+        let probe = matches!(op, Prim::Contains | Prim::Insert | Prim::InsertEntry | Prim::Lookup);
+        if !fits || (probe && args[1].value.holds_unequal()) {
             return Err(self.fail(Some(n), name, code::IR_REJECTED));
         }
         let count = items.items().len() as u128;
@@ -2733,8 +3186,20 @@ impl<'a> Machine<'a> {
     /// A host row: a refused tariff costs the step only; an admitted one reserves its result bound, and the `sent`
     /// bytes it hands the host count as output, as a preview's request bytes do. The answer's menu words and trace keys
     /// are checked against the run's pinned alphabet and relation at the boundary, after the row.
-    fn host_read(&mut self, n: NodeId, op: &str, request: Request, sent: u128) -> Result<(), Stop> {
-        let tariff = match self.host.tariff(&request) {
+    ///
+    /// With `expect`, a kernel row's declared result type (T1 draft), an answer that does not have it stops the run
+    /// with `LG4:input.ir_rejected` after the row ([`tower::fits`]).
+    fn host_read(
+        &mut self,
+        n: NodeId,
+        op: &str,
+        request: Request,
+        sent: u128,
+        expect: Option<&Ty>,
+    ) -> Result<(), Stop> {
+        // A call that has no transfer form or does not fit a frame stops here, as the runtime's process stops it
+        // (critical-path read of the IR line, shard 3).
+        let tariff = match crate::transfer::check_request(&request).and_then(|_| self.host.tariff(&request)) {
             Ok(t) => t,
             Err(c) => {
                 self.charge(Some(n), op, 0, 0, 0)?;
@@ -2742,12 +3207,15 @@ impl<'a> Machine<'a> {
             }
         };
         self.charge(Some(n), op, tariff.kernel_cost, tariff.result_bound, sent)?;
-        let value = match self.host.perform(&request) {
-            Ok(v) => v,
-            Err(c) => return Err(self.fail(Some(n), op, c)),
-        };
+        let value = perform_with_fact(self.host, &request).map_err(|refusal| self.host_failure(n, op, refusal))?;
+        // An answer outside the transfer bounds stops here, as the parent's refusal of it stops the run in the
+        // runtime's own process (P2-10 (a)).
+        crate::transfer::check_answer(&value).map_err(|code| self.fail(Some(n), op, code))?;
         if value.size() > tariff.result_bound {
             return Err(self.fail(Some(n), op, code::HOST_EXHAUSTED));
+        }
+        if expect.is_some_and(|ty| !tower::fits(&value, ty)) {
+            return Err(self.fail(Some(n), op, code::IR_REJECTED));
         }
         if menu::check_words(&value, self.menu).is_err() {
             return Err(self.fail(Some(n), op, code::INCOMPATIBLE_ALPHABET));
@@ -2771,7 +3239,7 @@ impl<'a> Machine<'a> {
         }
         let (bytes, buffer) = self.encode(Some(n), &held.value)?;
         let sent = bytes.len() as u128;
-        self.host_read(n, "kernel", Request::SnapshotWith { query, arg: &bytes, ty }, sent)?;
+        self.host_read(n, "kernel", Request::SnapshotWith { query, arg: &bytes, ty }, sent, None)?;
         let answer = self.values.pop().expect("the read's answer");
         self.meter.drop_owner(buffer, true);
         self.release(held);
@@ -2813,7 +3281,9 @@ impl<'a> Machine<'a> {
     fn output(&mut self, n: NodeId, sink: Sink, held: Held) -> Result<(), Stop> {
         let op = if matches!(sink, Sink::View) { "publish_view" } else { "emit" };
         let (bytes, buffer) = self.unit(Some(n), op, &held.value)?;
-        if let Err(c) = self.host.sink(&sink, &held.value, &bytes) {
+        // A call that has no transfer form or does not fit a frame stops here, as in the runtime's process.
+        let sent = crate::transfer::check_sink(&sink, &held.value, &bytes);
+        if let Err(c) = sent.and_then(|_| self.host.sink(&sink, &held.value, &bytes)) {
             return Err(self.fail(Some(n), op, c));
         }
         self.meter.drop_owner(buffer, true);
@@ -2837,7 +3307,8 @@ impl<'a> Machine<'a> {
             Value::Word(letters) => Request::Propose { word: letters, target: t.as_str(), request: &bytes },
             _ => return Err(self.fail(Some(n), "invoke", code::IR_REJECTED)),
         };
-        let tariff = match self.host.tariff(&request) {
+        // A call that has no transfer form or does not fit a frame stops here, as in the runtime's process.
+        let tariff = match crate::transfer::check_request(&request).and_then(|_| self.host.tariff(&request)) {
             Ok(t) => t,
             Err(c) => {
                 self.charge(Some(n), "invoke", 0, 0, 0)?;
@@ -2845,11 +3316,12 @@ impl<'a> Machine<'a> {
             }
         };
         self.charge(Some(n), "invoke", tariff.kernel_cost, tariff.result_bound, bytes.len() as u128)?;
-        let receipt = match self.host.perform(&request) {
-            Ok(r @ Value::Receipt(_)) if r.size() <= tariff.result_bound => r,
-            Ok(_) => return Err(self.fail(Some(n), "invoke", code::HOST_EXHAUSTED)),
-            Err(c) => return Err(self.fail(Some(n), "invoke", c)),
-        };
+        let receipt =
+            perform_with_fact(self.host, &request).map_err(|refusal| self.host_failure(n, "invoke", refusal))?;
+        crate::transfer::check_answer(&receipt).map_err(|code| self.fail(Some(n), "invoke", code))?;
+        if !matches!(receipt, Value::Receipt(_)) || receipt.size() > tariff.result_bound {
+            return Err(self.fail(Some(n), "invoke", code::HOST_EXHAUSTED));
+        }
         self.settle(tariff.result_bound, receipt);
         let receipt = self.values.pop().expect("the receipt");
         self.meter.drop_owner(buffer, true);
@@ -2941,6 +3413,84 @@ impl<'a> Machine<'a> {
     }
 }
 
+/// Why a kernel row's arguments are refused at run time (T1 draft).
+enum KernelRefusal {
+    /// An argument of the wrong kind, which the checker refuses: `LG4:input.ir_rejected` before the step.
+    Mistyped,
+    /// A negative bound: `LG4:input.pointwise_failed` before the step.
+    Pointwise,
+    /// A refusal the kernel would give, after the step, as a refused tariff's: `KN1:input.level_not_held` or
+    /// `KN1:input.identity_mismatch`.
+    Kernel(&'static str),
+}
+
+/// The run-time checks of a kernel row's arguments (T1 draft): each argument's kind, a level the state's puzzle holds
+/// (KN1.7, ONE.25), one puzzle for both states of a comparison and for a derivation's state and word (ONE.22: Jumble
+/// off, a `Word`, for 600-cell-Full, on, a `MenuWord`, for the jumbling puzzle), a jumbling claim for an import, a goal
+/// defined on the state's puzzle, a natural bound, and a rotation request for `resolve` (T3 draft). `derive`'s word is
+/// literal letters, never a key. It gives the type the row returns for these arguments, the checker's (`c600-check`'s
+/// `kernel`): `resolve` gives a `MenuWord`.
+fn kernel_args(op: KernelOp, args: &[Value]) -> Result<Ty, KernelRefusal> {
+    use KernelRefusal::*;
+    let state = |v: &Value| match v {
+        Value::Handle(h) => match h.ty() {
+            HandleTy::State(p) => Ok(p),
+            _ => Err(Mistyped),
+        },
+        _ => Err(Mistyped),
+    };
+    let held = |level: ir::Level, p: Puzzle| if level.held_by(p) { Ok(()) } else { Err(Kernel(code::LEVEL_NOT_HELD)) };
+    let partial = |ty: Ty| Ty::Partial(Box::new(QTy { ty, display: false }));
+    match (op, args) {
+        (KernelOp::Snapshot(p), []) => Ok(Ty::State(p)),
+        (KernelOp::Project(level), [s]) => {
+            let p = state(s)?;
+            held(level, p)?;
+            Ok(partial(Ty::LevelValue(p, level)))
+        }
+        (KernelOp::Digest, [Value::Handle(h)]) => match h.ty() {
+            HandleTy::LevelValue(p, level) => Ok(Ty::Digest(p, level)),
+            _ => Err(Mistyped),
+        },
+        (KernelOp::Compare(level), [a, b]) => {
+            let (p, q) = (state(a)?, state(b)?);
+            if p != q {
+                return Err(Kernel(code::IDENTITY_MISMATCH));
+            }
+            held(level, p)?;
+            Ok(partial(Ty::Verdict(p, level, None)))
+        }
+        (KernelOp::Derive, [s, w]) => match (state(s)?, w) {
+            (p @ Puzzle::Full, Value::Word(_)) | (p @ Puzzle::Jumbling, Value::MenuWord(_)) => Ok(Ty::Derivation(p)),
+            (_, Value::Word(_) | Value::MenuWord(_)) => Err(Kernel(code::IDENTITY_MISMATCH)),
+            _ => Err(Mistyped),
+        },
+        (KernelOp::Import, [Value::Handle(t), Value::Sum(r)]) if t.ty() == HandleTy::PoseTable => match r.ty() {
+            SumTy::Reachability(Puzzle::Jumbling) => Ok(Ty::State(Puzzle::Jumbling)),
+            SumTy::Reachability(_) => Err(Kernel(code::IDENTITY_MISMATCH)),
+            _ => Err(Mistyped),
+        },
+        (KernelOp::Reachability, [s]) => state(s).map(Ty::Reachability),
+        // KN3.8's resolution gives one letter of the run's pinned menu alphabet (T3 draft).
+        (KernelOp::Resolve, [Value::RotationRequest(_)]) => Ok(Ty::MenuWord),
+        (KernelOp::Check(goal), [s, rest @ ..]) => {
+            let p = state(s)?;
+            match (goal.takes_bound(), rest) {
+                (false, []) => {}
+                (true, [Value::Int(b)]) if b.sign() == Sign::Minus => return Err(Pointwise),
+                (true, [Value::Int(_)]) => {}
+                _ => return Err(Mistyped),
+            }
+            if goal.puzzles().contains(&p) {
+                Ok(Ty::Verdict(p, goal.level(), Some(goal)))
+            } else {
+                Err(Kernel(code::IDENTITY_MISMATCH))
+            }
+        }
+        _ => Err(Mistyped),
+    }
+}
+
 /// Whether a scrutinee equals a match pattern as an exact equality does. A menu-word pattern is a literal, which names
 /// no alphabet of its own; every menu word of a run is a word of its pinned alphabet, so the letters decide (LP2
 /// draft). An end test's verdict matches the status tag of its outcome, and no other pattern (LP2 draft).
@@ -2955,7 +3505,7 @@ fn pattern_matches(v: &Value, pattern: &Value) -> bool {
 
 impl Loaded {
     /// Runs `module.function` with the given arguments. The arguments are captured input: each must have a canonical
-    /// form, which prices its `read` (DET.57).
+    /// form, which prices its `read` (DET.57), and fit its declared parameter type (IR-10 draft).
     pub fn run(
         &self,
         module: &str,
@@ -2996,14 +3546,21 @@ impl Loaded {
     ) -> Result<Run, Refusal> {
         let f =
             self.function(module, function).ok_or_else(|| rejected(format!("unknown entry {module}.{function}")))?;
-        if self.functions[f].params != args.len() {
-            return Err(rejected(format!("{module}.{function} takes {} arguments", self.functions[f].params)));
+        let params = &self.functions[f].params;
+        if params.len() != args.len() {
+            return Err(rejected(format!("{module}.{function} takes {} arguments", params.len())));
         }
         let mut input = Vec::new();
-        for value in args {
+        for (index, (value, ty)) in args.into_iter().zip(params).enumerate() {
             let mut bytes = Vec::new();
-            if encode::encode(&value, &mut bytes).is_err() {
+            // The runtime's parent refuses at the start a job whose argument its codec cannot write; so does this
+            // run, with the same predicates (critical-path read of the IR line, shard 3).
+            let unwritten = matches!(crate::transfer::check_answer(&value), Err(c) if c == code::NONCANONICAL_VALUE);
+            if unwritten || encode::encode(&value, &mut bytes).is_err() {
                 return Err(refuse(code::NONCANONICAL_VALUE, "an argument has no canonical form"));
+            }
+            if !tower::fits(&value, ty) {
+                return Err(refuse(code::NONCANONICAL_VALUE, format!("argument {index} does not match {ty:?}")));
             }
             if let Err(why) = menu::check_words(&value, options.menu) {
                 return Err(refuse(code::INCOMPATIBLE_ALPHABET, format!("an argument: {why}")));

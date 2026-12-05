@@ -184,7 +184,7 @@ pub fn full_tool_preview(word: &[i32]) -> (CommandLayer, Vec<u8>) {
 /// `state` (`c600_jumble::observe::word_check`), which changes nothing.
 pub struct Checker {
     pub state: State,
-    pub proposed: Vec<Vec<i32>>,
+    pub proposed: Vec<Vec<[u32; 2]>>,
     pub checks: Vec<KernelJson>,
 }
 
@@ -194,13 +194,17 @@ impl Host for Checker {
     }
 
     fn perform(&mut self, request: &Request) -> Result<Value, &'static str> {
-        let Request::Propose { word, .. } = request else { return Err("the jumbling tool reads no state") };
-        let word = word.to_vec();
-        let letters = c600_jumble_tool::word::letters(engine(), &menu(), &word).map_err(|_| "letters of the menu")?;
-        let cap = word.first().map(|&cap| cap as i64);
-        let check = c600_jumble::observe::word_check(engine(), &self.state, &letters, None, cap, None)
+        let Request::ProposeMenu { letters, menu: identity, .. } = request else {
+            return Err("the jumbling tool reads no state");
+        };
+        let menu = menu();
+        assert_eq!(*identity, &c600_jumble_tool::word::menu_identity(&engine().identity(Some(&menu))));
+        let flat: Vec<i32> = letters.iter().flatten().map(|&i| i as i32).collect();
+        let word = c600_jumble_tool::word::letters(engine(), &menu, &flat).map_err(|_| "letters of the menu")?;
+        let cap = letters.first().map(|&[cap, _]| i64::from(cap));
+        let check = c600_jumble::observe::word_check(engine(), &self.state, &word, None, cap, None)
             .map_err(|_| "a whole-word check")?;
-        self.proposed.push(word);
+        self.proposed.push(letters.to_vec());
         self.checks.push(check);
         Ok(Value::receipt(vec![("id", Value::text("preview-1"))]))
     }
@@ -210,11 +214,14 @@ impl Host for Checker {
     }
 }
 
-/// Runs the jumbling tool's `entry` on `word` at solved under the pinned menu; returns the engine side.
-pub fn jumble_check(entry: &str, word: &[i32]) -> Checker {
-    let mut host = Checker { state: State::new(Some(menu())), proposed: Vec::new(), checks: Vec::new() };
+/// Runs the jumbling tool's `entry` on a pinned menu word at solved (draft, P2-10 (a)); returns the engine side.
+pub fn jumble_check(entry: &str, word: &[[u32; 2]]) -> Checker {
+    let menu = menu();
+    let alphabet = c600_jumble_tool::word::Alphabet::of(engine(), &menu).unwrap().pinned().unwrap();
+    let mut host = Checker { state: State::new(Some(menu)), proposed: Vec::new(), checks: Vec::new() };
     let tool = c600_jumble_tool::tool::tool(entry).expect("the entry loads");
-    let ran = tool.run(word, "fixture", "base", &mut host, &mut Store::default()).expect("the run starts");
+    let ran =
+        tool.run_menu(word, &alphabet, "fixture", "base", &mut host, &mut Store::default()).expect("the run starts");
     assert_eq!(ran.shell.len(), 1, "{entry}: one proposal");
     host
 }
