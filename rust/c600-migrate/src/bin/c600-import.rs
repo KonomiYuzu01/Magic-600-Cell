@@ -135,11 +135,13 @@ fn store_outputs_outside(destination: &Path, destination_ancestor: &Path, source
 /// Inspect ancestors before following any redirects, including a dangling final link.
 fn existing_output_ancestor(path: &Path) -> Result<PathBuf, &'static str> {
     const UNCHECKED: &str = "An output path could not be checked.";
-    let absolute = path::absolute(path).map_err(|_| UNCHECKED)?;
-    // A `..` after a missing component would be resolved only when the folders are created, past this check.
-    if absolute.components().any(|part| matches!(part, path::Component::ParentDir)) {
+    // A `..` after a missing component would be resolved only when the folders are created, past this check. The path
+    // as given is checked, before `path::absolute`, which resolves `..` lexically on Windows but keeps it elsewhere, so
+    // every platform refuses it the same way.
+    if path.components().any(|part| matches!(part, path::Component::ParentDir)) {
         return Err("Output paths must not contain a parent-folder component.");
     }
+    let absolute = path::absolute(path).map_err(|_| UNCHECKED)?;
     let path: PathBuf = absolute.components().collect();
     let ancestors: Vec<_> = path.ancestors().collect();
     let mut existing = None;
