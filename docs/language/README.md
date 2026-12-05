@@ -16,6 +16,7 @@ makes no Windows, DirectX, input, long-session or performance claim: every check
 | Principle records | [Principle records](principles/README.md): one page per record, with its admission state | generated from the record files by `c600-docs` (EV5.3) | `rust/c600-docs/tests/d0_docs.rs`; the records themselves by CT-LB6-01 |
 | Errors | [Error catalogue](errors.md): every chapter 13 code with its form, category, retry, rule source and the crates that raise it | generated from chapter 13 by `tools/language/docs.py` | `tools/language/docs.py --check` |
 | Glossary and learning path | The [glossary](../progress/1.0/glossary/glossary.md), with the [learning path](../progress/1.0/glossary/glossary.md#learning-path-ev56) of EV5.6 at its end | generated from `terms.json` and `learning-path.json` by the glossary's `build.py` (LP4-11) | `build.py --check` (EV5.10) |
+| The language | [The language at a glance](language.md), linking the syntax and IR freeze packet | by hand | `tools/language/docs.py --check` |
 | Reading this documentation | [How to read it](guide.md) | by hand | `tools/language/docs.py --check` |
 
 Two parts of PHS.34's list wait for LP6 milestone 1 to reach main: the supported data (model identities, record and

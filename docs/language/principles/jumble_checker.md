@@ -2,7 +2,7 @@
 
 Generated from the record file (D0, EV5.3); edit the record, not this page.
 
-- Record file: [`docs/progress/1.0/principle-records/jumble_checker.json`](../../../docs/progress/1.0/principle-records/jumble_checker.json) (`7431af98119d17009be22c5d8bbd0dd48914bbc99b103060a5b04a08bfb996c3`)
+- Record file: [`docs/progress/1.0/principle-records/jumble_checker.json`](../../../docs/progress/1.0/principle-records/jumble_checker.json) (`7933443653c4fce539f1b299baf2117e8a5ca165cf9aa56e895208c5e512a3e7`)
 - Module reference: [`jumble_checker`](../reference/jumble_checker.md)
 - Tool: jumbling tool
 - Format: `c600-principle-record-draft` version 1
@@ -187,10 +187,10 @@ A record supplies the means of understanding a tool's principle. It does not cer
 
 ## Binding
 
-- Source sha256: dddba17a57b35e56dc8bb64a6ef4ce12fe0e3e057f07f1ce1e9ea8a852f891fb
-- Closure sha256: 913e6b6ce4d17d6849697dd13b76aca0f3346698d1108c2d0c11386161a5a4d2
+- Source sha256: 0210e4942a239cdd406bd581b9173da9dbbb43a887434606a90262466f90ec6c
+- Closure sha256: ccf5928b7d0aaf20dfd42ec36f099cb8245967dfaef9c803b02e5130b372c6af
 - Model identity: {"contract_rev":"state-contract 2026-11-15 A1-A6","menu_id":"fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c","menu_order":"5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c","model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"jumbling"}
-- Decomposition sha256: 9bfefc306dd78d1e2ef5b640cc0b1623a00a52004d0d5b6294c4f01165e39b4c
+- Decomposition sha256: 37e1d05a3e69bbf5575f0af76467b48289478d2807606e6b6bace9ddd9bfe578
 - Statements:
   - jumble_checker entries propose the named word unchanged
   - the pinned I_a menu replays J1's journal with its recorded digests
@@ -199,7 +199,7 @@ A record supplies the means of understanding a tool's principle. It does not cer
 
 ## Review
 
-Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean. It found M6 (major: the second letter applies because a twist at c moves only the pieces inside H_c⁺, rigidly, and creates no straddler of c, not because of the solved state), fixed in c152350f. The mathematician's scoped re-check of 23 November 2026 confirmed the fix against card 6 and Proposition 2.2. The leaf specifications and test paths are engineering bindings and were not part of the review. The owner's human test of 26 November 2026 (post-run check M25) found that step 2's same-cap argument stood in no justification statement and that the record did not say that item 12 is a jumble: the fourth statement, a lemma with card 6 as its evidence, and step 2's text now say both. Post-run check M26, that the first given's leaf field holds the pinned menu rather than a leaf, is kept as it is: the record format defines a given's leaf as the leaf call or certificate the given is read from. The mathematician's scoped check of 26 November 2026 found the new text true, the lemma as Proposition 2.2 of the theory draft and the menu numbering on the fixture's menu in exact arithmetic; its four minor points are applied: the binding lists the fourth statement, the step map maps step 2 to the preview leaf on the lemma, and two wordings.
+Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean. It found M6 (major: the second letter applies because a twist at c moves only the pieces inside H_c⁺, rigidly, and creates no straddler of c, not because of the solved state), fixed in c152350f. The mathematician's scoped re-check of 23 November 2026 confirmed the fix against card 6 and Proposition 2.2. The leaf specifications and test paths are engineering bindings and were not part of the review. The owner's human test of 26 November 2026 (post-run check M25) found that step 2's same-cap argument stood in no justification statement and that the record did not say that item 12 is a jumble: the fourth statement, a lemma with card 6 as its evidence, and step 2's text now say both. Post-run check M26, that the first given's leaf field holds the pinned menu rather than a leaf, is kept as it is: the record format defines a given's leaf as the leaf call or certificate the given is read from. The mathematician's scoped check of 26 November 2026 found the new text true, the lemma as Proposition 2.2 of the theory draft and the menu numbering on the fixture's menu in exact arithmetic; its four minor points are applied: the binding lists the fourth statement, the step map maps step 2 to the preview leaf on the lemma, and two wordings. Rebound on 1 December 2026 to the source whose entries take pinned `MenuWord` arguments (IR line, P2-10 (a) Option A); the derivation, its steps and the statements are unchanged, and that rebinding had no new review.
 
 ## Entries
 

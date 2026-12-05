@@ -42,8 +42,8 @@ The registry holds 195 rows: 189 active, the rest reserved, retired or withdrawn
 | Code | Form | Status | Meaning | Retry | Rule source | Raised in |
 | --- | --- | --- | --- | --- | --- | --- |
 | `KN1:input.unknown_model` | refusal | active | Identity is absent from the model registry. | `after_user_change` (category default) | KN1.1, KN1.4 | `c600-kernel` |
-| `KN1:input.identity_mismatch` | refusal | active | Model, menu, order digest or contract revision differs; context identifies the field. No reinterpretation or empty answer. | `after_user_change` (category default) | INV-7; KN1.4; ENG-0J item 3 | `c600-debug`, `c600-editor`, `c600-kernel`, `c600-research`, `c600-session` |
-| `KN1:input.level_not_held` | refusal | active | Requested level is not held by this puzzle/input. | `after_user_change` (category default) | KN1.7, KN1.9 | `c600-display`, `c600-jumble`, `c600-jumble-tool` |
+| `KN1:input.identity_mismatch` | refusal | active | Model, menu, order digest or contract revision differs; context identifies the field. No reinterpretation or empty answer. | `after_user_change` (category default) | INV-7; KN1.4; ENG-0J item 3 | `c600-debug`, `c600-editor`, `c600-kernel`, `c600-module`, `c600-research`, `c600-run`, `c600-session` |
+| `KN1:input.level_not_held` | refusal | active | Requested level is not held by this puzzle/input. | `after_user_change` (category default) | KN1.7, KN1.9 | `c600-display`, `c600-jumble`, `c600-jumble-tool`, `c600-run` |
 | `KN1:consistency.identity_disagrees` | freeze | active | Kernel parts of the same running session name different identities. | `never` (category default) | INV-7; Round 3 | none |
 | `KN1:input.unsupported_dimension` | refusal | active | Header/request dimension is not 4 in this edition; refuse before reading arrays or changing state. | `after_user_change` | JI.3, JI.45; H15.16 | `c600-jumble` |
 
@@ -56,7 +56,7 @@ The registry holds 195 rows: 189 active, the rest reserved, retired or withdrawn
 | `KN2:input.rotation_not_representable` | refusal | active | Requested rotation has no permitted exact representation. | `after_user_change` (category default) | ENG-0J item 3; INV-4 | none |
 | `KN2:input.twist_off_menu` | refusal | active | Requested twist is outside the signed menu. | `after_user_change` (category default) | ENG-0J item 3; KN3.8 | `c600-jumble`, `c600-kernel` |
 | `KN2:input.rotation_request_malformed` | refusal | active | Rotation request bytes fail the exact request format, canonical form or size bound. Nothing is repaired or rounded. | `after_user_change` | KN3.7 | `c600-kernel` |
-| `KN2:input.menu_binding_mismatch` | refusal | active | A menu letter or drag names a menu set or order digest other than the pinned menu's, or an M request arrives in free mode, which pins no menu. | `after_user_change` | KN3.7, KN3.8 | `c600-jumble-tool`, `c600-kernel` |
+| `KN2:input.menu_binding_mismatch` | refusal | active | A menu letter or drag names a menu set or order digest other than the pinned menu's, or an M request arrives in free mode, which pins no menu. | `after_user_change` | KN3.7, KN3.8 | `c600-jumble-tool`, `c600-kernel`, `c600-run` |
 | `KN2:resource_limit.rotation_search_bound` | refusal | active | The bounds N and D of a free-mode request are outside the pinned search limit. No search runs and no choice is made. | `after_user_change` | KN3.7 | `c600-kernel` |
 | `KN2:input.menu_invalid` | refusal | active | Menu fails inverse closure or A4 invariance. | `after_user_change` (category default) | ENG-0J item 3 | none |
 | `KN2:input.word_blocked_prefix` | refusal | active | A stored word has a blocked prefix at the current input; context gives the prefix length. | `after_user_change` (category default) | ENG-0J item 3; ONE.33 | `c600-jumble` |
@@ -69,7 +69,7 @@ The registry holds 195 rows: 189 active, the rest reserved, retired or withdrawn
 | `KN2:consistency.fixed_nu_nonzero` | freeze | active | A reachable lattice result under signed I_a has a nonzero fixed ν coordinate. | `never` (category default) | ENG-0J item 3 and A5; DT-J1 Outcome fix-first 5 | `c600-display`, `c600-jumble`, `c600-jumble-tool` |
 | `KN2:input.named_object_invalid` | refusal | active | Named cap/piece is missing or out of range, or a unit is empty, mixed-pose or contains a lattice piece. No alternate object is selected. | `after_user_change` | JI.9, JI.45; H15.16 | `c600-jumble-tool`, `c600-kernel` |
 | `KN2:input.exposed_geometry_unavailable` | refusal | active | Certified exposed-face geometry or its size profile is absent. Context names the feature, source binding and missing certified data/profile; report it unavailable and fabricate no mesh. | `after_user_change` | JI.41, JI.45; H15.16 | `c600-display`, `c600-jumble` |
-| `KN2:stale.value_unavailable` | refusal | active | A saved derived-value reference cannot resolve its immutable reconstruction inputs; no guessed state or changed reachability claim. | `after_refresh` | LI.13 | none |
+| `KN2:stale.value_unavailable` | refusal | active | A saved derived-value reference cannot resolve its immutable reconstruction inputs; no guessed state or changed reachability claim. | `after_refresh` | LI.13 | `c600-jumble-tool`, `c600-tools` |
 | `KN2:consistency.star_certificate` | freeze | active | A star certificate of the loaded model fails one of 0.4's checks (seed definition, guarded buffer position, transported star frame); no result is published from that star. | `never` | KN2.1, KN2.4 | `c600-command` |
 | `KN2:input.named_cap_blocked_or_closed` | refusal | active | The cap a repair list names is blocked or uncertain, or closed (N_c = 0), so ENG-0J's unblocked or nonclosed premise fails (JI.12). No other cap is taken. | `after_user_change` | JI.12, JI.45 | none |
 | `KN2:input.menu_order_unpinned` | refusal | active | A repair list is asked for in free mode, which pins no menu, so its rows have no pinned order (JI.12, JI.15). No order is supplied in its place. | `after_user_change` | JI.12, JI.15, JI.45 | none |
@@ -150,7 +150,7 @@ The registry holds 195 rows: 189 active, the rest reserved, retired or withdrawn
 | `KN7:resource_limit.budget_ceiling` | refusal | active | Requested allowance exceeds a host/profile ceiling before admission. | `after_user_change` (category default) | BM3; ERR.16, ERR.27 | `c600-command` |
 | `KN7:resource_limit.safety_stop` | stop | active | Wall-clock safety stop; cut off, incomplete and not reproducible. | `after_user_change` (category default) | INV-10; KN7.10 | `c600-debug`, `c600-runtime`, `c600-session` |
 | `KN7:resource_limit.runtime_lost` | stop | active | Runtime died; job outcome error, session and pending engine preview preserved. | `after_user_change` (category default) | KN7.13; ONE.70 | `c600-runtime`, `c600-session` |
-| `KN7:resource_limit.host_exhausted` | stop | active | Physical resources or a host safety mechanism ended the job as error; accepted preparation returns failed(Error). No deterministic cut-off claim. | `after_user_change` (category default) | DET.17, DET.43; LI.28; RM.12 | `c600-display`, `c600-run` |
+| `KN7:resource_limit.host_exhausted` | stop | active | Physical resources or a host safety mechanism ended the job as error; accepted preparation returns failed(Error). No deterministic cut-off claim. | `after_user_change` (category default) | DET.17, DET.43; LI.28; RM.12 | `c600-command`, `c600-display`, `c600-run` |
 | `KN7:resource_limit.recursion_exhausted` | stop | reserved | Reserved: non-budget recursion/stack guard reached, under the selected DET.28 contract. | `after_user_change` (category default) | ERR.26; DET.28 | none |
 | `KN7:cancelled.by_user` | stop | active | Solver requested cancellation before durable commit. | `after_user_request` (category default) | V06; KN7.6 | `c600-command`, `c600-research`, `c600-run` |
 | `KN7:cancelled.revision_replaced` | stop | active | Commit or undo replaced the input revision. | `after_user_request` (category default) | KN5.18; ONE.49 | `c600-command`, `c600-run` |
@@ -173,16 +173,16 @@ The registry holds 195 rows: 189 active, the rest reserved, retired or withdrawn
 | Code | Form | Status | Meaning | Retry | Rule source | Raised in |
 | --- | --- | --- | --- | --- | --- | --- |
 | `LG2:type.mismatch` | diagnostic | active | Expression, edit or declared parameter has an incompatible type. | `after_user_change` (category default) | LG2.1; EV1.4, EV3.7 | `c600-check` |
-| `LG2:type.identity_mismatch` | diagnostic | active | Argument/comparison uses a different puzzle or model identity. | `after_user_change` (category default) | LG2.2 | none |
+| `LG2:type.identity_mismatch` | diagnostic | active | Argument/comparison uses a different puzzle or model identity. | `after_user_change` (category default) | LG2.2 | `c600-check` |
 | `LG2:type.puzzle_mismatch` | diagnostic | active | A Full piece is supplied as a jumbling piece, or conversely. | `after_user_change` (category default) | LG2.2; Round 3 | none |
-| `LG2:type.level_mismatch` | diagnostic | active | Wrong identity-tower level or partial projection treated as total. | `after_user_change` (category default) | LG2.3 | none |
+| `LG2:type.level_mismatch` | diagnostic | active | Wrong identity-tower level or partial projection treated as total. | `after_user_change` (category default) | LG2.3 | `c600-check` |
 | `LG2:type.exact_required` | diagnostic | active | An approximate value is supplied at an exact value site. | `after_user_change` (category default) | LG2.4; EV1.4; Round 3 | `c600-check` |
 | `LG2:type.exactness_violation` | diagnostic | active | Approximate data or a dependent condition reaches exact computation, including indirect control flow. | `after_user_change` (category default) | LG2.4, LG2.5 | `c600-check` |
-| `LG2:type.cost_unit_mix` | diagnostic | active | Puzzle or cost-unit indices of quantities do not agree. | `after_user_change` (category default) | LG2.6 | none |
-| `LG2:type.reachability_missing` | diagnostic | active | A state lacks its required named-puzzle reachability claim. | `after_user_change` (category default) | LG2.7 | none |
-| `LG2:type.mode_mismatch` | diagnostic | active | Session operation requires the other mode. | `after_user_change` (category default) | LG2.8 | none |
+| `LG2:type.cost_unit_mix` | diagnostic | active | Puzzle or cost-unit indices of quantities do not agree. | `after_user_change` (category default) | LG2.6 | `c600-check` |
+| `LG2:type.reachability_missing` | diagnostic | active | A state lacks its required named-puzzle reachability claim. | `after_user_change` (category default) | LG2.7 | `c600-check` |
+| `LG2:type.mode_mismatch` | diagnostic | active | Session operation requires the other mode. | `after_user_change` (category default) | LG2.8 | `c600-check` |
 | `LG2:type.verdict_as_boolean` | diagnostic | active | Evidence-bearing verdict is read as a boolean. | `after_user_change` (category default) | LG2.9; Round 3 | none |
-| `LG2:type.verdict_required` | diagnostic | active | A decision drops unknown or omits required verdict handling, including misuse as a boolean. | `after_user_change` (category default) | LG2.9 | `c600-check` |
+| `LG2:type.verdict_required` | diagnostic | active | A decision drops unknown or omits required verdict handling, including misuse as a boolean. | `after_user_change` (category default) | LG2.9 | `c600-check`, `c600-run` |
 | `LG2:type.partial_ignored` | diagnostic | active | Partial projection is used without its off-lattice/undefined case. | `after_user_change` (category default) | KN0.4; LG2.3, LG2.9 | none |
 | `LG2:type.word_key_not_executable` | diagnostic | active | An equality key is supplied where literal execution data is required. | `after_user_change` (category default) | LG2.13, LG2.17 | `c600-check` |
 | `LG2:type.chart_subset_violation` | diagnostic | withdrawn | Withdrawn before first use: chart evaluator violates the former checked subset/bounds. Replaced by `LG2:type.stage_rule_violation`; this code keeps its old meaning. | `after_user_change` (category default) | Former RPI.32, RPI.33, RPI.48; ERR.5 | none |

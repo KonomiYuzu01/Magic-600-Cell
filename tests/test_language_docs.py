@@ -36,7 +36,8 @@ class LanguageDocsTests(unittest.TestCase):
 
     def test_the_index_names_every_part_of_phs_34(self):
         index = (docs.DOCS / "README.md").read_text(encoding="utf-8")
-        for part in ("reference/README.md", "principles/README.md", "errors.md", "glossary.md", "guide.md"):
+        for part in ("reference/README.md", "principles/README.md", "errors.md", "glossary.md", "guide.md",
+                     "language.md"):
             self.assertIn(part, index)
 
     def test_every_registry_row_is_in_the_catalogue(self):
