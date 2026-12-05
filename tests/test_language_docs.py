@@ -40,6 +40,16 @@ class LanguageDocsTests(unittest.TestCase):
                      "language.md"):
             self.assertIn(part, index)
 
+    def test_supported_data_follows_the_inventory(self):
+        """supported-data.md is generated from LP6 K0's inventory: it exists exactly when the inventory does, and
+        then it lists every edition the inventory declares."""
+        self.assertEqual(docs.SUPPORTED.exists(), docs.INVENTORY.exists())
+        if not docs.INVENTORY.exists():
+            return
+        page = docs.SUPPORTED.read_text(encoding="utf-8")
+        for e in docs.json.loads(docs.INVENTORY.read_text(encoding="utf-8"))["editions"]:
+            self.assertIn(f"| `{e['format']}` | {e['version']} |", page)
+
     def test_every_registry_row_is_in_the_catalogue(self):
         page = docs.ERRORS.read_text(encoding="utf-8")
         for row in self.registry.rows:
