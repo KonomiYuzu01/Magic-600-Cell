@@ -272,6 +272,16 @@ fn x2_a_destination_whose_store_entries_are_the_source_is_a_usage_error() {
     assert!(assert_usage_error(&output).contains("store's own files and folders must be outside the legacy session"));
     assert_eq!(fs::read_dir(fixture.destination()).unwrap().count(), 1);
     fs::rename(&source, fixture.source()).unwrap();
+
+    // A legacy folder beside the store's entries, inside an existing destination, is no usage error.
+    let fixture = Fixture::new("fresh");
+    fs::create_dir_all(fixture.destination().join("objects")).unwrap();
+    let source = fixture.destination().join("legacy");
+    fs::rename(fixture.source(), &source).unwrap();
+    let output =
+        fixture.with_destination(Path::new("destination")).args(["--source", "destination/legacy"]).output().unwrap();
+    assert_ne!(output.status.code(), Some(2), "{}", String::from_utf8_lossy(&output.stderr));
+    fs::rename(&source, fixture.source()).unwrap();
 }
 
 #[test]

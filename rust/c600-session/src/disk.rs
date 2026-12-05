@@ -143,6 +143,7 @@ impl Disk for FsDisk {
         let path = self.path(name);
         OpenOptions::new().write(true).open(&path)?.sync_all()?;
         match path.parent() {
+            Some(parent) if parent.as_os_str().is_empty() => c600_platform::sync_directory(Path::new(".")),
             Some(parent) => c600_platform::sync_directory(parent),
             None => Ok(()),
         }

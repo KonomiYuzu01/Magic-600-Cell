@@ -307,6 +307,29 @@ fn ct_ps3_01_f18_refuses_a_transient_sidecar_before_release() {
     fixture.assert_refused(&expected);
 }
 
+/// LP6-06: the -shm is never opened, but an existing sidecar that grows while the lock is held still refuses through
+/// the snapshot difference, with no watch event.
+#[test]
+fn ct_ps3_01_a_changed_shm_refuses_without_being_opened() {
+    let fixture = Fixture::new();
+    fs::write(fixture.source(SHM), b"shm").unwrap();
+    let mut watch = TestWatch::default();
+    let refusal = stage(
+        &fixture.request,
+        &mut watch,
+        &mut At(|barrier| {
+            if barrier == Barrier::AfterCopy {
+                fs::write(fixture.source(SHM), b"shm grown while held").unwrap();
+            }
+        }),
+        &mut accept_model,
+    )
+    .unwrap_err();
+    assert_eq!(refusal.code, UNVERIFIED);
+    assert!(refusal.reason.contains("session.sqlite3-shm:size"), "{}", refusal.reason);
+    assert!(!fixture.request.staging.exists());
+}
+
 #[test]
 fn ct_ps3_01_p3_refuses_an_existing_legacy_lock() {
     let fixture = Fixture::new();
