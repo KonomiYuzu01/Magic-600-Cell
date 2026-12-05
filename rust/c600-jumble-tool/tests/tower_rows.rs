@@ -445,17 +445,13 @@ fn ct_lg2_07_raw_poses_enter_by_import_and_derived_states_keep_their_identity() 
         assert_eq!(nat_of(&r), if kind == "open" { 4 } else { 2 }, "{kind}");
     }
 
-    // Astra IR-07: a program never builds a witnessed claim, so that program does not load.
-    match load(&prog(Ty::Nat, restated("witnessed", |claim| let_("i", import(table("walk"), claim), nat(0))))) {
-        Ok(_) => panic!("a program-built witnessed claim loads"),
-        Err(refusal) => assert!(format!("{refusal:?}").contains("only the host constructs"), "{refusal:?}"),
-    }
-    for kind in ["refuted", "by_theorem"] {
-        let mut host = rows();
-        let body = restated(kind, |claim| let_("i", import(table("walk"), claim), nat(0)));
-        let r = run_on(&mut host, Ty::Nat, body);
-        assert_eq!(r.summary.code, Some(code::ARGUMENT_FORM), "{kind}");
-        assert_eq!(kernel_rows(&r).last().map(|row| row.kernel_cost), Some(0), "{kind}: refused at the tariff");
+    // Astra IR-07 and FREEZE-05: a program never builds a witnessed, by-theorem or refuted claim, so that program
+    // does not load; import's own refusal of the latter two stays behind it.
+    for kind in ["witnessed", "refuted", "by_theorem"] {
+        match load(&prog(Ty::Nat, restated(kind, |claim| let_("i", import(table("walk"), claim), nat(0))))) {
+            Ok(_) => panic!("a program-built {kind} claim loads"),
+            Err(refusal) => assert!(format!("{refusal:?}").contains("only the host constructs"), "{kind}: {refusal:?}"),
+        }
     }
     let mut host = Rows::on(engine(), Base::Snapshot(solved()));
     let r = run_on(&mut host, Ty::Nat, restated("open", |claim| let_("i", import(table("walk"), claim), nat(0))));
