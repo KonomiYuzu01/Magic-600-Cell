@@ -161,6 +161,7 @@ fn request_name(request: &Request) -> &'static str {
         Request::Clock => "clock",
         Request::Propose { .. } => "propose",
         Request::ProposeMenu { .. } => "propose_menu",
+        Request::Kernel { .. } => "kernel",
     }
 }
 
@@ -482,7 +483,8 @@ fn ct_det_03_missing_or_substituted_inputs_are_refused_before_any_effect() {
 }
 
 /// CT-DET-05 (part: hash state, declaration and insertion order, allocation and threads within this process; not
-/// run: another process or platform (the headless Linux leg, no owner yet)): canonical traversal, key order, draw order
+/// run: another process; CI's Linux job runs these tests on a second platform since the owner's answer of 16
+/// November 2026): canonical traversal, key order, draw order
 /// and output do not depend on hash seeds, declaration order, record insertion order or allocation history.
 #[test]
 fn ct_det_05_hash_state_insertion_order_and_allocation_do_not_change_results() {
@@ -520,9 +522,9 @@ fn ct_det_05_hash_state_insertion_order_and_allocation_do_not_change_results() {
 }
 
 /// CT-DET-06 and CT-DET-29 (part: the stream keys, draws and exhaustion of DET.61 and the interpreter's streams; not
-/// run: child stream assignments in a program, since the IR has no child construct (they replay in `tests/traces.rs`),
-/// other routes (no owner yet), the headless Linux leg (no owner yet), and the run record that seals the seed and
-/// refuses host entropy or a clock-derived seed (M6)): four independent reference vectors give their keys, first draws,
+/// run: other routes (RT2 and RT3, no owner yet); child stream paths run in `tests/child_scopes.rs` and the run
+/// record's seed checks in `c600-session/tests/persist_run.rs`; CI's Linux job runs these tests on a second platform
+/// since the owner's answer of 16 November 2026): four independent reference vectors give their keys, first draws,
 /// last draw and program output; segment boundaries and the segment count are part of the key; a run has no
 /// generator without a seed; and a seed of the wrong length is refused.
 #[test]
@@ -616,10 +618,11 @@ fn ct_det_07_big_integers_fixed_width_inputs_and_text_pairs() {
 }
 
 /// CT-DET-08 (part: cold and warm loads, repeated runs and arguments shared with other runs; the session's
-/// derived-query cache is in `c600-session/tests/jobs.rs`; not run: a value store and the eviction of its values,
-/// which no crate builds yet): result bytes and every charge row
-/// match whether the program is loaded afresh or reused, and whether an argument's payload is shared with values other
-/// runs keep.
+/// derived-query cache is in `c600-session/tests/jobs.rs`, and the command layer's value store cold, warm, evicted and
+/// held by another run in the hosts' `tower_rows.rs` tests in `c600-tools` and `c600-jumble-tool`; not run: a host
+/// row-answer cache, which 1.0's host does not keep (owner, 20 November 2026, item 1)): result bytes and every charge
+/// row match whether the program is loaded afresh or reused, and whether an argument's payload is shared with values
+/// other runs keep.
 #[test]
 fn ct_det_08_cold_and_warm_loads_and_shared_values_keep_bytes_and_charges() {
     let text = source(
@@ -772,8 +775,9 @@ fn ct_det_11_children_and_recursion_cannot_mint_allowance() {
 }
 
 /// CT-DET-12 (part: concurrent RT1 runs in one process sharing one loaded program; the atomic admission of a one-job
-/// lane is in `c600-session/tests/jobs.rs`; not run: other jobs of the session's scheduler or the runtime process
-/// varied around a fixed run, and child completion order, since no crate builds child jobs): runs with fixed inputs
+/// lane and the session's other jobs varied around a fixed run are in `c600-session/tests/jobs.rs`, the runtime
+/// process's scheduling around a fixed run in `c600-runtime/tests/ct_det_12_scheduling.rs`; not run: child
+/// completion order, which DET.60 fixes to invocation order (a reading for the freeze card)): runs with fixed inputs
 /// keep their exact payloads, charges and cut-offs whatever other runs are scheduled beside them, cancelled ones
 /// included.
 #[test]
@@ -815,9 +819,9 @@ fn ct_det_12_concurrent_runs_keep_payloads_and_budget_coverage() {
     }
 }
 
-/// CT-DET-13 (part: RT1's outcomes and, in `c600-session/tests/persist_run.rs`, the claims a run record makes; not run:
-/// an empty completed enumeration read as a complete record, the record of a host error, and the wall-clock safety
-/// stop of the runtime process feeding a record): a completed run with an empty result, a
+/// CT-DET-13 (part: RT1's outcomes; the record's readings run in `c600-session/tests/persist_run.rs` (`ct_det_13_*`)
+/// and the fault mapping in `c600-runtime/tests/fault_records.rs`; not run: a record written from a real runtime
+/// process's fault, which no product executor writes yet): a completed run with an empty result, a
 /// deterministic cut-off, a host error, a cancellation and a refusal before the run (not run) stay distinct, and only
 /// the completed run has a result.
 #[test]
@@ -944,7 +948,7 @@ fn ct_det_17_ambient_access_without_a_grant_is_refused() {
 }
 
 /// CT-DET-18 (part: the checker's grants through calls and imports, and RT1 asking its host per resource and right;
-/// not run: the file-grant host and its rights (LP3), grants of child jobs (M6; the IR has no child construct), and
+/// not run: the file-grant host and its rights (LP3), grants of child jobs (M6), and
 /// saved descriptors and replay authority (M6)): a capability needed through a call or an import is the caller's
 /// requirement, an import supplies none, and a grant of other capabilities does not cover it; at run time each file
 /// request names its path, and a host that grants one file for reading refuses another file and a write.
@@ -1136,8 +1140,8 @@ fn ct_det_27_one_invoke_admission_checks_kernel_then_memory_then_output() {
 }
 
 /// CT-DET-28 (synthetic, part: exact integer addition and multiplication (the LP2 draft `exact_mul`), pointwise
-/// assertions (the LP2 draft `assert`) and text equality on RT1, and loop tests in `tests/loops.rs`; not run: flow
-/// checks, which the IR has no construct for (their abstract rows replay in `tests/traces.rs`)): an addition's or a
+/// assertions (the LP2 draft `assert`) and text equality on RT1, text order in `tests/det65_programs.rs` and loop tests in `tests/loops.rs`; not run:
+/// flow checks: DET.55 ties the run-time `flow_check` to the flow-label alternative, which LQ21 did not choose (a reading for the freeze card); their abstract rows replay in `tests/traces.rs`): an addition's or a
 /// product's kernel cost and result reservation follow its operands' bit lengths, whatever their size, and the
 /// reservation shrinks to the result; an assertion is one step after its predicate, and a false one ends the run there
 /// with its error code (DET.55); text equality is priced on both scalar lengths.

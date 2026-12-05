@@ -585,7 +585,8 @@ fn input_cases(now: &Value) -> Vec<(&'static str, Value, &'static str)> {
 }
 
 /// CT-LG2-16 (part: a menu drag that the kernel call refuses (a dragged menu index, or a drag onto a jumble item with
-/// Jumble off) is refused and changes nothing; not run: the language half).
+/// Jumble off) is refused and changes nothing; not run here: the language half, which `c600-run`'s `rotation.rs` and
+/// `c600-jumble-tool`'s `rotation_rows.rs` run (T3)).
 /// KN3.7, KN3.8, JI.35, CT-JI-06 (part: the live menu route resolves exact items under the pin, and another order is
 /// refused; not run: the draft route, alternate keymaps and Q7, which are LP3's) and H-08's argument form (draft:
 /// `letter` is KN3.7's binding without the cap the row names, the form of `twist.apply`'s `rotation`; every input
@@ -716,8 +717,8 @@ fn refusals_follow_the_commit_order() {
 /// KN2.8 in the jumbling engine (draft: a pose move derives its twist under JI's admissibility). The first eight twists
 /// of the I_a fixture's journal are admissible from solved and move the poses off the lattice; there the retained
 /// primitive 3, at grip 1, is blocked, so its menu twist is `KN2:input.word_blocked_prefix` and changes nothing, while
-/// primitive 1, at grip 0, still moves. A cap's ball is invariant under the cap's own rotations, so the exact inverse of
-/// a twist is admissible where the twist landed: the nine moves undo one by one, each to the poses of its word's
+/// primitive 1, at grip 0, still moves. A cap's ball is invariant under the cap's own rotations, so the exact inverse
+/// of a twist is admissible where the twist landed: the nine moves undo one by one, each to the poses of its word's
 /// prefix, back to the entry's.
 #[test]
 fn a_blocked_twist_is_refused_at_its_prefix() {

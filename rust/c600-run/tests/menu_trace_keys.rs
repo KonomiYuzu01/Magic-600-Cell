@@ -384,24 +384,27 @@ fn a_host_answer_holds_menu_trace_keys_only_under_the_pinned_relation() {
     let mut other_model = identity("menu-a");
     other_model.model_id = "model-2".into();
     let letters = [[1, 1], [2, 1], [0, 1]];
-    for (answer, field) in [
-        (key(&relation_of(&identity("menu-b"), &INTERACTING), &letters), "menu_id"),
-        (key(&relation_of(&other_model, &INTERACTING), &letters), "model_id"),
-        (key(&relation_of(&identity("menu-a"), &INTERACTING[1..]), &letters), "digest"),
-        (foreign(edited(|h| h.menu.as_mut().unwrap().items = 4), &letters), "items"),
-        (foreign(edited(|h| h.menu = None), &letters), "menu_id"),
-        (foreign(edited(|h| h.contract = "jumble-locality/2".into()), &letters), "contract"),
+    // Menu letters under a Full header have no transfer form, so the run stops as the runtime's parent stops the
+    // child's, with `PS1:input.noncanonical_value` (critical-path read G-2).
+    for (answer, field, code) in [
+        (key(&relation_of(&identity("menu-b"), &INTERACTING), &letters), "menu_id", KEY_CONTRACT_MISMATCH),
+        (key(&relation_of(&other_model, &INTERACTING), &letters), "model_id", KEY_CONTRACT_MISMATCH),
+        (key(&relation_of(&identity("menu-a"), &INTERACTING[1..]), &letters), "digest", KEY_CONTRACT_MISMATCH),
+        (foreign(edited(|h| h.menu.as_mut().unwrap().items = 4), &letters), "items", KEY_CONTRACT_MISMATCH),
+        (foreign(edited(|h| h.menu = None), &letters), "menu_id", NONCANONICAL_VALUE),
+        (foreign(edited(|h| h.contract = "jumble-locality/2".into()), &letters), "contract", KEY_CONTRACT_MISMATCH),
     ] {
         let why = check_keys(&answer, Some(&r)).unwrap_err();
         assert!(why.contains(field), "{field}: {why}");
         let stop = run(answer);
-        stopped(&stop, KEY_CONTRACT_MISMATCH);
+        stopped(&stop, code);
         assert!(stop.summary.rows.iter().any(|row| row.at.ends_with("#kernel")), "{:?}", stop.summary.rows);
     }
     // Full letters under the menu header, and letters out of key order: 0 and 1 are independent, so 1 0 keys to 0 1.
     let full_letters = Value::TraceEqualityKey(Arc::new(TraceKey::from_parts(Arc::new(r.header().clone()), &[1])));
     assert!(check_keys(&full_letters, Some(&r)).unwrap_err().contains("alphabet"));
-    stopped(&run(full_letters), KEY_CONTRACT_MISMATCH);
+    // Full letters under a menu header have no transfer form either (read G-2).
+    stopped(&run(full_letters), NONCANONICAL_VALUE);
     let unordered = foreign(r.header().clone(), &[[1, 0], [0, 0]]);
     assert!(check_keys(&unordered, Some(&r)).unwrap_err().contains("not the key"));
     stopped(&run(unordered), KEY_CONTRACT_MISMATCH);

@@ -166,6 +166,7 @@ impl Proxy<'_> {
 fn refused(answer: Answer) -> &'static str {
     match answer {
         Answer::Refused(code) => intern(&code),
+        Answer::RefusedWithFact { code, fact } => interp::refuse_with_fact(intern(&code), fact),
         _ => die("an answer of another kind than the call"),
     }
 }

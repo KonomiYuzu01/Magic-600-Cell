@@ -6,7 +6,7 @@ mod support;
 
 use c600_check::{
     admit, separation, Admission, Grant, Policy, Profile, Separation, AMBIENT_READ, EFFECT_UNDECLARED, NEVER_GRANTED,
-    NOT_GRANTED,
+    NOT_GRANTED, TYPE_MISMATCH,
 };
 use c600_ir::build::*;
 use c600_ir::{Callee, Capability, Effect, Expr, FnKind, Function, Prim, Program, ReceiptField, Ty};
@@ -172,6 +172,46 @@ fn ct_lg3_01_a_record_keeps_the_effects_of_its_callables() {
     assert!(report(&open).is_admitted());
     assert_eq!(effects(&open, "tool", "go"), [Effect::PreparePreview]);
     assert_eq!(codes(&tool(vec![previewer(), run(bound(&[], &["e"])), go(FnKind::View)])), [EFFECT_UNDECLARED]);
+}
+
+/// Astra IR-02: a Partial payload keeps its callable's bound at admission, including through a generic helper.
+#[test]
+fn partial_payload_keeps_its_callable_effects() {
+    let partial = |effects, vars| Ty::Partial(Box::new(exact(fn_ty(vec![], exact(Ty::Nat), bound(effects, vars)))));
+    let run = |ty| {
+        let body = case(
+            var("p"),
+            vec![
+                (pat("total", &["f"]), call_value(var("f"), vec![])),
+                (pat("partial", &["f", "_"]), call_value(var("f"), vec![])),
+                (pat("undefined", &["_"]), nat(0)),
+            ],
+            None,
+        );
+        helper("run", vec![param("p", exact(ty))], exact(Ty::Nat), body)
+    };
+    let packed = || construct(partial(&[Effect::ReadSnapshot], &[]), "total", vec![fn_ref("count")]);
+    let generic = exact(Ty::Var("T".into()));
+    let p = exact(Ty::Partial(Box::new(generic.clone())));
+    let pass = helper("pass", vec![param("v", p.clone())], p.clone(), var("v"));
+    let solving = |value| entry(Ty::Unit, let_("n", call("run", vec![value]), let_("r", preview(), unit())));
+    for arg in [packed(), call("pass", vec![packed()])] {
+        let program = tool(vec![reader(), run(partial(&[], &[])), pass.clone(), solving(arg)]);
+        assert!(admit_in(&program, Profile::Solving, &Grant::none(), &Policy::interim())
+            .codes()
+            .contains(&EFFECT_UNDECLARED));
+    }
+    // A generic body cannot forge its `Partial<T>` from a callable of its own: the payload is no `T` (critical-path
+    // read of the IR line, shard 1), so the forgery is refused before its effects matter.
+    let forged = construct(p.ty.clone(), "total", vec![fn_ref("count")]);
+    let pack = helper("pack", vec![param("v", generic)], p, forged);
+    let pure = closure(vec![], exact(Ty::Nat), nat(0));
+    let program = tool(vec![reader(), run(partial(&[], &[])), pack, solving(call("pack", vec![pure]))]);
+    assert!(admit_in(&program, Profile::Solving, &Grant::none(), &Policy::interim()).codes().contains(&TYPE_MISMATCH));
+    let program = tool(vec![reader(), run(partial(&[], &["e"])), solving(packed())]);
+    let admission = admit_in(&program, Profile::Solving, &Grant::none(), &Policy::interim());
+    assert!(admission.separation.reads_state && admission.separation.prepares_previews);
+    assert!(admission.codes().contains(&NOT_GRANTED));
 }
 
 // CT-LG3-02: no program effect can commit or obtain a token; a helper cannot hide that request under another effect.

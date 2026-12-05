@@ -458,7 +458,10 @@ impl ShellEditor {
             memory: amount("memory")?,
             output: amount("output")?,
         };
+        // The editor's modules read the Full session it was built for, with no menu (LG5.5, IR-12).
         let run = ModuleRun {
+            session: Identity::full(),
+            menu: None,
             run: field("run")?.to_owned(),
             base: field("base")?.to_owned(),
             args: Vec::new(),

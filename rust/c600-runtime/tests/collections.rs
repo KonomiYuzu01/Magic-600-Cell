@@ -5,21 +5,22 @@
 //! that is not freely reduced are refused on both sides. A compressed word crosses as its parts (crate draft 15): it
 //! round-trips with one encoding, and as an answer the run in the child equals the run in process. A part list that
 //! `from_parts` refuses and compressed words above the bound on a payload's derived lengths are refused on both sides;
-//! above that bound, an answer stops the child's run only. Source and synthetic evidence only.
+//! above that bound, an answer stops both runs (P2-10 (a); `tests/transfer_bounds.rs`). Source and synthetic evidence
+//! only.
 
 mod support;
 
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use c600_ir::{QTy, Ty};
+use c600_ir::{Puzzle, QTy, Ty};
 use c600_run::interp::code::NONCANONICAL_VALUE;
 use c600_run::interp::RowTariff;
 use c600_run::meter::Outcome;
 use c600_run::value::{entry, Compressed, List, Part, Ratio, Value};
 use c600_runtime::codec::{self, Unencodable, COMPRESSED_LENGTH_BITS};
 use c600_runtime::wire::{Dec, Enc};
-use c600_runtime::{run_in_process, Ended, JobOptions, Runtime, Stage};
+use c600_runtime::{Ended, JobOptions, Runtime, Stage};
 use num_bigint::BigInt;
 use num_traits::{One, ToPrimitive, Zero};
 use support::{compare, header, job, ran, runtime, Session, WIDE};
@@ -448,9 +449,10 @@ fn collections_outside_their_canonical_form_are_refused_on_both_sides() {
             }),
             "a part the word does not reach",
         ),
-        // The first tag after a menu word key's (LP2 draft, LG2.18), which follows a menu trace key's (LB1.10),
+        // The first tag after a rotation request's (35; T3 draft) and the identity tower's (28 to 34; T1 drafts,
+        // `tests/tower_wire.rs`), which follow a menu word key's (LP2 draft, LG2.18), a menu trace key's (LB1.10),
         // captured bytes' (DET.62) and an F2 or F5 element's (KN3.2).
-        (decoded(|e| e.u8(28)), "an unknown value tag"),
+        (decoded(|e| e.u8(36)), "an unknown value tag"),
     ] {
         assert_eq!(got.err().as_deref(), Some(why));
     }
@@ -528,11 +530,12 @@ fn collection_types_round_trip_under_the_depth_bound() {
     let q = |ty: Ty| QTy { ty, display: false };
     let types = [
         Ty::List(Box::new(q(Ty::Nat))),
-        Ty::WordEqualityKey,
+        Ty::WordEqualityKey(Puzzle::Full),
+        Ty::WordEqualityKey(Puzzle::Jumbling),
         Ty::Set(Box::new(q(Ty::Rat))),
         Ty::Set(Box::new(QTy { ty: Ty::Rat, display: true })),
-        Ty::Map(Box::new(q(Ty::Text)), Box::new(q(Ty::Set(Box::new(q(Ty::WordEqualityKey)))))),
-        Ty::Map(Box::new(q(Ty::Set(Box::new(q(Ty::WordEqualityKey))))), Box::new(q(Ty::Text))),
+        Ty::Map(Box::new(q(Ty::Text)), Box::new(q(Ty::Set(Box::new(q(Ty::WordEqualityKey(Puzzle::Full))))))),
+        Ty::Map(Box::new(q(Ty::Set(Box::new(q(Ty::WordEqualityKey(Puzzle::Full)))))), Box::new(q(Ty::Text))),
         Ty::CompressedWord,
     ];
     let mut seen = BTreeSet::new();
@@ -561,8 +564,10 @@ fn collection_types_round_trip_under_the_depth_bound() {
     };
     assert_eq!(written(codec::TYPE_DEPTH), Ok(nested(codec::TYPE_DEPTH)));
     assert!(written(codec::TYPE_DEPTH + 1).is_err(), "a set type nested beyond the bound");
-    // The first type tag after a word stream's (LP2 draft, DET.63), which follows captured bytes' (DET.62).
-    assert!(codec::decode_ty(&mut Dec::new(&[30])).is_err());
+    // The first type tag after a rotation request's (49; T3 draft) and the identity tower's (32 to 48; T1 drafts,
+    // `tests/tower_wire.rs`), which follow a menu word key's type (30) and a controlled function type's (31; T1 drafts)
+    // after a word stream's (LP2 draft, DET.63).
+    assert!(codec::decode_ty(&mut Dec::new(&[50])).is_err());
 }
 
 const COLLECTIONS: &str = "\
@@ -588,7 +593,7 @@ fn field<'a>(v: &'a Value, name: &str) -> &'a Value {
 /// as its answer. Each end equals the run in process, and each value the one built here. A word key has no output
 /// form (LG2.13), so neither executor takes it as an argument or a result: it crosses as a host's answer and comes
 /// back as a comparison. A compressed word has none either: it crosses as an answer and comes back as its length,
-/// except above the bound on its derived lengths, where the child's run stops at the read (crate draft 15).
+/// except above the bound on its derived lengths, where both runs stop at the read (crate draft 15; P2-10 (a)).
 #[test]
 fn collections_cross_the_process_unchanged() {
     let mut rt = runtime();
@@ -647,20 +652,14 @@ fn collections_cross_the_process_unchanged() {
     let (end, _) =
         compare(&mut rt, &size, |s: &mut Session| s.snapshots.push(("compressed", tariff, compressed.clone())));
     assert_same(ran(&end).value.as_ref().expect("a value"), &Value::int(2));
-    // Above the bound on its derived lengths, the answer reaches the run in process, while the parent answers the
-    // child's call with `PS1:input.noncanonical_value`: a known difference (crate draft 15).
+    // Above the bound on its derived lengths, the answer stops both runs after the read's row with
+    // `PS1:input.noncanonical_value`. P2-10 (a): it used to reach the run in process, while the parent answered the
+    // child's call with that code, a known difference (crate draft 15) that this test pinned.
     let over = Value::Compressed(doublings(16_383));
     // The result bound must cover the word's logical size, which counts every part's stored length (LP2's pull request
     // 186), about 17 MB here. One as large as `WIDE`'s memory budget would cut the read off before its answer.
     let wide = RowTariff { kernel_cost: 5, result_bound: 1 << 30 };
-    let session = || {
-        let mut s = Session::default();
-        s.snapshots.push(("compressed", wide, over.clone()));
-        s
-    };
-    let here = run_in_process(&size, &mut session(), None);
-    assert_same(ran(&here).value.as_ref().expect("a value"), &Value::Int(Arc::new(BigInt::one() << 16_383u32)));
-    let there = rt.run(&size, &mut session(), None).unwrap_or_else(|f| panic!("{f}"));
+    let (there, _) = compare(&mut rt, &size, |s: &mut Session| s.snapshots.push(("compressed", wide, over.clone())));
     let summary = &ran(&there).summary;
     assert_eq!((summary.outcome, summary.code), (Outcome::Error, Some(NONCANONICAL_VALUE)));
 }

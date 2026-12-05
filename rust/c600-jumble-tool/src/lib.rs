@@ -82,8 +82,8 @@
 //!
 //! Each choice freezes later with the IR, the command table or BM5's review.
 //!
-//! - **Entries (LB6.5, LB3.8, LG3.6).** The module `jumble_checker` exports two commands, `check_named_twist(t: Word)`
-//!   and `check_named_word(w: Word)`, for LB6.5's candidate "Named twist/word checker and kept checks". Each proposes
+//! - **Entries (LB6.5, LB3.8, LG3.6).** The module `jumble_checker` exports `check_named_twist(t: MenuWord)` and
+//!   `check_named_word(w: MenuWord)` for LB6.5's candidate "Named twist/word checker and kept checks". Each proposes
 //!   its `Word` parameter as given. The IR draft has list types and word operations since LP2's pull request 176,
 //!   but these entries do not take them up yet, so no entry tests yet that a named twist is one letter, and the two
 //!   entries differ in name only; [`word::twist`] reads one letter, in Rust. The kept checks (DT-J1 O4) are no entry:

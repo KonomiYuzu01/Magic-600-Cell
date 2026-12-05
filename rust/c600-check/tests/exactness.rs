@@ -14,8 +14,8 @@ use support::{codes, fields, less, mismatch, only, report, tint, tool, xy};
 const V: &str = EXACTNESS_VIOLATION;
 /// What a goal or an evidence sink expects, in a mismatch (PHS.52, 16 November 2026).
 const PORTABLE: &str =
-    "a type without Fn, Receipt, WordEqualityKey, TraceEqualityKey, CompressedWord, Generator, F2, F5 \
-     or a type variable";
+    "a type without Fn, Receipt, WordEqualityKey, TraceEqualityKey, CompressedWord, Generator, F2, F5, \
+     RotationRequest or a type variable";
 
 fn boolean(b: bool) -> Expr {
     Expr::Lit(Lit::Bool(b))
@@ -580,7 +580,7 @@ fn phs52_goal_and_evidence_sinks_take_portable_data() {
         for (value, supplied) in [
             (fn_ref("h"), "fn() -> Nat"),
             (receipt(), "Receipt"),
-            (prim(Prim::WordKey, vec![word(&[1])]), "WordEqualityKey"),
+            (prim(Prim::WordKey, vec![word(&[1])]), "WordEqualityKey<Full>"),
             (prim(Prim::TraceKey, vec![word(&[1])]), "TraceEqualityKey"),
             (prim(Prim::Compress, vec![word(&[1])]), "CompressedWord"),
             (record(vec![("f", fn_ref("h"))]), "record { f: fn() -> Nat }"),

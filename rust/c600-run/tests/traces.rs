@@ -926,7 +926,7 @@ fn ct_det_09_every_limit_below_use_stops_at_the_predicted_row() {
 }
 
 /// CT-DET-27 (part: the reference model over the library meter; RT1's runs are in `conformance_det.rs`; not run:
-/// child scopes in a program, since the IR has no child construct (child jobs, M6), and RT2 and RT3 (no owner yet)):
+/// child scopes in a program, which run in `child_scopes.rs`, and RT2 and RT3 (no owner yet)):
 /// at each row of each completed child-free frozen trace, every set of the dimensions the row requests is made one
 /// short at that row, the other limits at their use. Every run stops where DET.56 predicts. When it stops at that row,
 /// the first short dimension in the order steps, kernel cost, memory, output decides, whichever others are also short:
@@ -1070,8 +1070,8 @@ fn ct_det_26_peaks_and_live_memory_follow_the_rows() {
 }
 
 /// CT-DET-28 (synthetic, part: the reference model over the library meter and its integer tariff; RT1's arithmetic,
-/// assertions and text equality are in `conformance_det.rs`, its loop tests in `loops.rs`; not run: text order and
-/// flow checks in a program, which the IR draft does not have (no owner yet)):
+/// assertions and text equality are in `conformance_det.rs`, its text order in `det65_programs.rs`, its loop tests in
+/// `loops.rs`; not run: flow checks: DET.55 ties the run-time `flow_check` to the flow-label alternative, which LQ21 did not choose (a reading for the freeze card), and RT2 and RT3 (no owner yet)):
 /// - a multiplication's kernel cost and reservation come from its operands' bit lengths, so a zero operand still pays
 ///   for the other operand's limbs; the reservation covers the result and shrinks to it, and a denied multiplication
 ///   computes nothing;
@@ -1154,8 +1154,8 @@ fn ct_det_28_operations_keep_their_rows_and_operand_sized_tariffs() {
 }
 
 /// CT-DET-29 (part: the reference model over the library meter; RT1's draws are in
-/// `det65_programs.rs` and `conformance_det.rs`; not run: child stream paths in a program, since
-/// the IR has no child construct (child jobs, M6)): the frozen trace `generator` runs under every limit from zero to
+/// `det65_programs.rs` and `conformance_det.rs`; not run: child stream paths in a program, which run in
+/// `child_scopes.rs`): the frozen trace `generator` runs under every limit from zero to
 /// its full use in each dimension. A denied initialization leaves no generator; afterwards the generator keeps its
 /// key, its counter is the number of admitted draws, and each admitted draw is the block of its index: a draw denied
 /// on any dimension consumes nothing (DET.61).

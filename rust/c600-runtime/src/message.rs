@@ -12,6 +12,7 @@ use c600_check::Profile;
 use c600_digest::sha256;
 use c600_run::interp::{Request, RowTariff, Run, Sink};
 use c600_run::meter::{Interruption, Summary};
+use c600_run::rotation::FailedFact;
 use c600_run::value::Value;
 
 use crate::codec::{self, Codes, OwnedRequest, OwnedSink, Unencodable};
@@ -36,7 +37,7 @@ pub struct MessageSchema {
     pub fields: &'static [&'static str],
 }
 
-const REQUEST_FIELDS: [&str; 23] = [
+const REQUEST_FIELDS: [&str; 27] = [
     "request.snapshot",
     "request.snapshot.query",
     "request.snapshot.type",
@@ -60,6 +61,11 @@ const REQUEST_FIELDS: [&str; 23] = [
     "request.propose_menu.menu",
     "request.propose_menu.target",
     "request.propose_menu.request",
+    // A kernel row of the identity tower (T1 draft): its row, its argument values and its declared result type.
+    "request.kernel",
+    "request.kernel.op",
+    "request.kernel.args",
+    "request.kernel.type",
 ];
 
 /// Every message and field of the protocol. Values and IR types inside a field are data, not fields: a value has no
@@ -91,7 +97,15 @@ pub const SCHEMA: [MessageSchema; 6] = [
     MessageSchema {
         name: "answer",
         kind: kind::ANSWER,
-        fields: &["run", "call", "answer.tariff", "answer.value", "answer.delivered", "answer.refused.code"],
+        fields: &[
+            "run",
+            "call",
+            "answer.tariff",
+            "answer.value",
+            "answer.delivered",
+            "answer.refused.code",
+            "answer.refused_with_fact",
+        ],
     },
     MessageSchema { name: "cancel", kind: kind::CANCEL, fields: &["run", "why"] },
     MessageSchema { name: "hello", kind: kind::HELLO, fields: &["protocol", "ir", "contract"] },
@@ -128,6 +142,10 @@ pub const SCHEMA: [MessageSchema; 6] = [
             REQUEST_FIELDS[20],
             REQUEST_FIELDS[21],
             REQUEST_FIELDS[22],
+            REQUEST_FIELDS[23],
+            REQUEST_FIELDS[24],
+            REQUEST_FIELDS[25],
+            REQUEST_FIELDS[26],
             "sink.view",
             "sink.workspace",
             "sink.workspace.record",
@@ -216,6 +234,11 @@ pub enum Answer {
     Delivered,
     /// The host's refusal code.
     Refused(String),
+    /// The host's refusal with typed ERR.8 context (IR-15 draft).
+    RefusedWithFact {
+        code: String,
+        fact: FailedFact,
+    },
 }
 
 /// A message the child reads.
@@ -335,6 +358,12 @@ pub fn encode_answer(run: u64, call: u64, answer: &Answer, e: &mut Enc) -> Resul
             e.u8(3);
             e.text(code);
         }
+        Answer::RefusedWithFact { code, fact } => {
+            e.field("answer.refused_with_fact");
+            e.u8(4);
+            e.text(code);
+            codec::encode_failed_fact(fact, e);
+        }
     }
     Ok(())
 }
@@ -435,6 +464,7 @@ pub fn decode_to_child(bytes: &[u8]) -> Result<ToChild, Malformed> {
                 1 => Answer::Value(codec::decode_value(&mut d)?),
                 2 => Answer::Delivered,
                 3 => Answer::Refused(d.text()?.to_string()),
+                4 => Answer::RefusedWithFact { code: d.text()?.to_string(), fact: codec::decode_failed_fact(&mut d)? },
                 _ => return Err(Malformed::new("an unknown answer")),
             };
             ToChild::Answer { run, call, answer }
