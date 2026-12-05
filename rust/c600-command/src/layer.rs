@@ -156,7 +156,9 @@ use crate::worksheet::{
     compare_inputs, MacroVersion, Occupancy, Placement, Resolution, Worksheet, WorksheetRef, WORKSHEET_COMPARE_ROW,
     WORKSHEET_LOAD_ROW, WORKSHEET_SAVE_ROW,
 };
-use crate::workspace::{Provenance, RecordRead, RecordValue, RecordWrite, ResolvedDraft, WorkspaceRecord, RECORD_ROW};
+use crate::workspace::{
+    PickOrigin, Provenance, RecordRead, RecordValue, RecordWrite, ResolvedDraft, WorkspaceRecord, RECORD_ROW,
+};
 
 mod documents;
 mod playback;
@@ -324,8 +326,9 @@ pub struct Preview {
     pub replaced: Option<u64>,
     /// OV-5's label of a shown preview (ADR-D01.8; LP6-11): for a word a program produced, the program (its module's
     /// source digest and entry), its author class and the classes of its parts, as [`crate::assistance::label`]
-    /// gives them from the word's provenance block at admission. `None` for a word no program produced: a typed or
-    /// picked word, an imported 0.4 macro, an inline recipe. The solve record's `AssistanceSummary` is apart from it.
+    /// gives them from the word's provenance block at admission; for a picked word, the label of the list's producer
+    /// (BND.85). `None` for a typed word, an imported 0.4 macro, an inline recipe, and a pick from a fixed object set
+    /// or one the host does not resolve. The solve record's `AssistanceSummary` is apart from it.
     pub source: Option<Value>,
 }
 
@@ -3180,7 +3183,8 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// OV-5's label of the preview of `resolved` (ADR-D01.8; LP6-11): the label [`crate::assistance::label`] gives the
-    /// block of the record the draft read, when a program produced its word. A record that changed since the draft
+    /// block of the record the draft read, when a program produced its word, or the block of the list's producer for a
+    /// picked word, as the host's reader resolves it ([`Provenance::pick_origin`]). A record that changed since the draft
     /// read it gives the label of an unreadable block, every field `unknown` (BND.21); the preview is stale then
     /// anyway (KN0.8). `None` for an inline recipe and for a word no program produced.
     fn source_of(&self, resolved: Option<&ResolvedDraft>) -> Option<Value> {
@@ -3189,11 +3193,22 @@ impl<S: Store> CommandLayer<S> {
         let block = record.and_then(|r| r.value.as_ref()).map(|value| value.provenance.as_bytes());
         let label = if RecordRead::of(&read.record, record) == *read {
             let block = block?;
-            let program = json::parse(block).ok().and_then(|b| b.get("producer").and_then(|p| p.get("kind")).cloned());
-            if program != Some(Value::String("program".into())) {
+            let parsed = json::parse(block).ok();
+            let kind = parsed.as_ref().and_then(|b| b.get("producer").and_then(|p| p.get("kind")).cloned());
+            let picked = parsed.as_ref().and_then(|b| b.get("pick")).is_some_and(|pick| *pick != Value::Null);
+            if kind == Some(Value::String("program".into())) {
+                crate::assistance::label(block, &self.blocks)
+            } else if picked {
+                // A picked word takes its list producer's class (BND.85; OV-5 decision 9), so its preview names that
+                // producer, found through its block as admission finds it. A pick from a fixed object set, which no
+                // program built, or one the host does not resolve, names none.
+                match self.provenance.as_ref()?.pick_origin(block, &self.blocks)? {
+                    PickOrigin::Producer(text) => crate::assistance::label(text.as_bytes(), &self.blocks),
+                    PickOrigin::ObjectSet => return None,
+                }
+            } else {
                 return None;
             }
-            crate::assistance::label(block, &self.blocks)
         } else {
             crate::assistance::label(b"", &self.blocks)
         };
