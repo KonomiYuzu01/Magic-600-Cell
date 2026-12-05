@@ -1314,7 +1314,7 @@ fn b1_a_state_independent_row_leaves_read_state_false() {
     ];
     for (author, query, version_1, reads_state) in cases {
         let source = format!(
-            "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+            "edition \"6cs-1\";\nmodule m requires [];\n\n\
              export fn go(w: Word) -> Text effects [snapshot, preview] {{\n    \
              let fact = read_snapshot<Nat>(\"{query}\", 1);\n    \
              return receipt_id(propose(w, target(\"t\")));\n}}\n"
@@ -1352,7 +1352,7 @@ fn b1_an_imported_run_that_read_state_publishes_nothing() {
             ("positions", Profile::ToolAuthoring, true),
         ] {
             let source = format!(
-                "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+                "edition \"6cs-1\";\nmodule m requires [];\n\n\
                  export fn show() -> Unit effects [snapshot, view] {{\n    \
                  return publish_view(read_snapshot<Nat>(\"{query}\", 1));\n}}\n"
             );
@@ -1605,7 +1605,7 @@ fn b1_a_keyless_engine_read_outside_the_base_tier_is_refused() {
     for (query, author, profile, version_1, held, expected) in cases {
         let what = format!("{query}, {author:?}, {profile:?}, version 1: {version_1}");
         let source = format!(
-            "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+            "edition \"6cs-1\";\nmodule m requires [];\n\n\
              export fn go() -> Int effects [snapshot, workspace] {{\n    \
              let n = read_snapshot<Int>(\"{query}\");\n    \
              let kept = write_workspace<Int>(\"out\", n);\n    return n;\n}}\n"
