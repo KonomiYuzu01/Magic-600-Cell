@@ -5,7 +5,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use c600_platform::legacy::{
-    directory_watch, entry_metadata, handle_metadata, is_sharing_violation, open_guarded, open_legacy_lock,
+    directory_watch, entry_metadata, handle_metadata, is_sharing_violation, listed_metadata, open_guarded,
+    open_legacy_lock,
 };
 
 struct Fixture(PathBuf);
@@ -122,4 +123,17 @@ fn legacy_guard_blocks_writable_opens_on_windows() {
 #[test]
 fn legacy_directory_watch_is_available_on_windows() {
     assert_eq!(directory_watch().is_some(), cfg!(windows));
+}
+
+/// LP6-06: a listed entry's metadata, read from the enumeration without opening the file, describes a closed file as
+/// the entry's own metadata does (Windows has no file ID in either; Unix reads both with `lstat`).
+#[test]
+fn listed_metadata_matches_entry_metadata_for_a_closed_file() {
+    let fixture = Fixture::new();
+    fs::write(fixture.0.join("session.sqlite3-shm"), b"shared memory").unwrap();
+    let entry = fs::read_dir(&fixture.0).unwrap().next().unwrap().unwrap();
+    let listed = listed_metadata(&entry).unwrap();
+    assert!(listed.regular && !listed.link && !listed.directory);
+    assert_eq!(listed.size, 13);
+    assert_eq!(listed, entry_metadata(&entry.path()).unwrap());
 }
