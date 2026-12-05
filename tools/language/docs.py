@@ -14,6 +14,7 @@ Generated here, under docs/language/:
 The checks of every Markdown page under docs/language/ (generated or not):
   - every relative link resolves to a file, and every `#anchor` into the glossary resolves to one of its anchors;
   - every chapter 13 code a page names in backticks is a registry row;
+  - every test a page cites as `path::function` is a function that file defines;
   - no page holds a private path, a user name in a path or a Windows user folder.
 
 Exit 0 when everything is current and clean, 1 with the problems otherwise. Source evidence only: nothing here is
@@ -49,6 +50,8 @@ EDITION = re.compile(r'^edition "([^"]+)";', re.MULTILINE)
 LINK = re.compile(r"(?<!!)\[[^\]]*\]\(([^)\s]+)\)")
 HEADING_ANCHOR = re.compile(r'<a id="([^"]+)"></a>|^#+\s+(.*)$', re.MULTILINE)
 SOURCE_TITLE = re.compile(r"^### ([A-Z]{2,3}[0-9]?): (.+)$", re.MULTILINE)
+# A cited test: `path::function`, with a repository path to a Python or Rust file.
+TEST_REF = re.compile(r"`((?:tests|rust|tools)/[\w./-]+\.(?:py|rs))::(\w+)`")
 CODE_IN_BACKTICKS = re.compile(r"`(" + scans.CODE_IN_TEXT.pattern + r")`")
 PRIVATE = (
     (re.compile(r"/home/[a-z_][\w.-]*/"), "a home folder"),
@@ -276,6 +279,12 @@ def page_problems(path: Path, text: str, registry: reg.Registry, glossary_anchor
         code = m.group(1)
         if (m.group(2) in registry.sources or m.group(3) in registry.categories) and code not in codes:
             problems.append(f"{rel}: `{code}` is no chapter 13 registry row")
+    for m in TEST_REF.finditer(text):
+        path, function = ROOT / m.group(1), m.group(2)
+        if not path.is_file():
+            problems.append(f"{rel}: the cited test file `{m.group(1)}` does not exist")
+        elif not re.search(rf"\b(?:def|fn) {function}\(", path.read_text(encoding="utf-8")):
+            problems.append(f"{rel}: `{m.group(1)}` defines no `{function}`")
     for pattern, what in PRIVATE:
         if pattern.search(text):
             problems.append(f"{rel}: holds {what}")

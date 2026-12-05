@@ -76,6 +76,11 @@ class LanguageDocsTests(unittest.TestCase):
         self.assertEqual(self.problems("`KN1:input.unknown_model`"), [])
         self.assertTrue(self.problems("`KN1:input.not_a_registered_code`"))
 
+    def test_a_cited_test_must_exist(self):
+        self.assertEqual(self.problems("`tests/test_language_docs.py::test_a_cited_test_must_exist`"), [])
+        self.assertTrue(self.problems("`tests/test_language_docs.py::test_that_does_not_exist`"))
+        self.assertTrue(self.problems("`tests/no_such_file.py::test_x`"))
+
     def test_a_private_path_fails(self):
         for text in ("/home/someone/x", "C:\\Users\\someone", "work/loop-memory/ledger.md", "/Users/someone/x"):
             self.assertTrue(self.problems(text), text)
