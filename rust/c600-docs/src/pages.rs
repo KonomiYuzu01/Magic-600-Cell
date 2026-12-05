@@ -127,7 +127,10 @@ pub fn render_record(bytes: &[u8], state: &State, links: &RecordLinks) -> Result
         "\nA record supplies the means of understanding a tool's principle. It does not certify that anyone \
          understands it (EV5.3, EV5.16), and a cited statement's word is that statement's word only.\n",
     );
-    let mut shown: Vec<&str> = HEADER.to_vec();
+    // A header field is shown in the facts only when it is a scalar; any other value gets its own section below, so
+    // that no field is dropped.
+    let mut shown: Vec<&str> =
+        HEADER.iter().copied().filter(|k| doc.get(k).is_some_and(|v| scalar(v).is_some())).collect();
     for (key, heading) in SECTIONS {
         if let Some(v) = doc.get(key) {
             out.push_str(&format!("\n## {heading}\n\n"));
@@ -164,7 +167,8 @@ pub fn render_index(title: &str, preface: &str, rows: &[IndexRow]) -> String {
     let mut out = format!("# {title}\n\nGenerated (D0); edit the sources, not this page.\n\n{preface}\n\n");
     out.push_str("| Page | What it is |\n| --- | --- |\n");
     for r in rows {
-        out.push_str(&format!("| [`{}`]({}) | {} |\n", r.name, r.page, r.description.replace('|', "\\|")));
+        let escape = |t: &str| t.replace('|', "\\|").replace('\n', " ");
+        out.push_str(&format!("| [`{}`]({}) | {} |\n", escape(&r.name), escape(&r.page), escape(&r.description)));
     }
     out
 }

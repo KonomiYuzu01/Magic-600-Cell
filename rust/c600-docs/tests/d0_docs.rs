@@ -284,7 +284,8 @@ fn d0_every_shipped_module_has_a_page_with_every_function() {
     assert_eq!(names.len(), unique, "two shipped modules share a name");
     for m in &modules {
         assert!(!m.name.is_empty(), "{} has no module header", m.path);
-        let page = pages.get(&format!("{REFERENCE}/{}.md", m.name)).unwrap_or_else(|| panic!("{}: no page", m.name));
+        assert_eq!(modules_without_page(&pages, std::slice::from_ref(&m.name)), Vec::<String>::new());
+        let page = &pages[&format!("{REFERENCE}/{}.md", m.name)];
         let program = c600_library::lower_source(std::str::from_utf8(&m.source).expect("UTF-8"));
         // A module that imports another lowers only beside it; its functions are then read from the check of the
         // whole set, which the page was generated from.
@@ -305,10 +306,19 @@ fn d0_every_shipped_module_has_a_page_with_every_function() {
         assert_eq!(missing_entries(page, &functions), Vec::<String>::new(), "{}", m.name);
         assert!(page.contains(&c600_digest::sha256_hex(&m.source)), "{}: the page names other source", m.name);
     }
+    // Planted: a module whose page is gone is caught.
+    let mut without = pages.clone();
+    without.remove(&format!("{REFERENCE}/{}.md", c600_library::MODULE));
+    assert_eq!(modules_without_page(&without, &[c600_library::MODULE.to_string()]), [c600_library::MODULE]);
     // Planted: a page without one of its functions is caught.
     let page = &pages[&format!("{REFERENCE}/{}.md", c600_library::MODULE)];
     let planted = page.replace(" power(", " renamed(");
     assert_eq!(missing_entries(&planted, &["power".to_string()]), ["power"]);
+}
+
+/// The modules that have no reference page among `pages`.
+fn modules_without_page(pages: &BTreeMap<String, String>, modules: &[String]) -> Vec<String> {
+    modules.iter().filter(|m| !pages.contains_key(&format!("{REFERENCE}/{m}.md"))).cloned().collect()
 }
 
 /// The functions that have no entry heading on `page`.
