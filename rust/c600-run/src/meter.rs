@@ -127,6 +127,8 @@ pub struct Position {
     pub phase: &'static str,
     pub scope: String,
     pub source: Option<SourceRange>,
+    /// Typed context of a host refusal, when the host supplied it (ERR.8, IR-15 draft).
+    pub failed_fact: Option<crate::rotation::FailedFact>,
 }
 
 /// A stop: a budget cut-off, an effect error or an interruption.
@@ -331,7 +333,8 @@ impl Meter {
                     Some(located) => located,
                     None => (locate.take().expect("the locator is called once"))(),
                 };
-                let position = Position { at, phase: dim.name(), scope: self.scopes[s].name.clone(), source };
+                let position =
+                    Position { at, phase: dim.name(), scope: self.scopes[s].name.clone(), source, failed_fact: None };
                 let live = Some(self.scopes[ROOT].live);
                 return Err(Stop { code: dim.code(), outcome: Outcome::CutOff, position, scope: s, live });
             }
@@ -369,6 +372,7 @@ impl Meter {
             phase: "interruption",
             scope: self.innermost().name.clone(),
             source: source.cloned(),
+            failed_fact: None,
         };
         Stop { code, outcome: Outcome::Cancelled, position, scope: ROOT, live: Some(self.scopes[ROOT].live) }
     }
@@ -381,6 +385,7 @@ impl Meter {
             phase: "effect",
             scope: self.scopes[scope].name.clone(),
             source: source.cloned(),
+            failed_fact: None,
         };
         Stop { code, outcome: Outcome::Error, position, scope, live: None }
     }

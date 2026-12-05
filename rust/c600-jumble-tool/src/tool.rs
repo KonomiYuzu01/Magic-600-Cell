@@ -10,7 +10,7 @@ use c600_tools::tool::{BoundaryClass, Manifest, Tool};
 pub const SOURCE: &str = include_str!("jumble_checker.6cs");
 /// The tool's module.
 pub const MODULE: &str = "jumble_checker";
-/// The entry the solver invokes with the twist to check: a literal word of one letter.
+/// The entry the solver invokes with the twist to check: a literal menu word of one letter (draft, P2-10 (a)).
 pub const CHECK_TWIST: &str = "check_named_twist";
 /// The entry the solver invokes with the word to check (LB3.8's `check_named_word`).
 pub const CHECK_WORD: &str = "check_named_word";

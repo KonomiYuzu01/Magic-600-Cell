@@ -14,6 +14,7 @@ use c600_check::check;
 use c600_digest::{sha256, sha256_hex};
 use c600_kernel::IdentityBlock;
 use c600_run::interp::{load, CancelFlag, Host, Loaded, Options, Request, RowTariff, Sink};
+use c600_run::meter::code::GENERATOR_INPUT;
 use c600_run::meter::{self, Amounts, Interruption};
 use c600_run::provenance::{self, Author, Pin, Producer, Profile};
 use c600_run::value::Value;
@@ -21,8 +22,8 @@ use c600_session::persist::codec::{self, canonical, Json};
 use c600_session::persist::codes::{DIGEST, FORMAT, PROVENANCE, VERSION};
 use c600_session::persist::record::{self, Read};
 use c600_session::persist::run::{
-    self, capture, codes, exact, policy_identity, reading, reproduce, Admission, Captured, Coverage, Ending, Grant,
-    Inputs, Key, Parameters, Record, Reproduction, Seed,
+    self, capture, codes, exact, policy_identity, reading, reproduce, Admission, Captured, Coverage, Ending, Fault,
+    Grant, Inputs, Key, Parameters, Record, Reproduction, Seed,
 };
 use c600_syntax::{lower, parse};
 
@@ -330,6 +331,9 @@ fn refused(bytes: &[u8]) -> &'static str {
 /// edition, IR version, identity, metering revision, kernel cost table, kernel or checker set before executing; not
 /// run: the closure, manifest and lock digests, which the draft payload does not carry (PS1.31), and the record's tie
 /// to `c600-module`'s approval).
+/// CT-DET-06 and CT-DET-29 (part: a seeded run reproduces from its sealed seed, fetched by digest: a missing seed
+/// answers `not run` and other bytes are refused; not run: the seed's algorithm, length and grant checks, which
+/// `ct_det_06_*` below runs, and the generator's own vectors, in `c600-run`'s tests).
 /// CT-PS1-16 (whole), PS1.31, DET.1, DET.5 to DET.7, DET.17, KN7.10: a run record keeps chapter 09's complete key, its
 /// version and digest, and the exact payload; it reads back field for field. Reproducing a completed run or a
 /// deterministic cut-off gives the same exact bytes. Missing bytes give `not run`; other supplied bytes, another
@@ -635,10 +639,6 @@ fn ct_det_04_consulted_inputs_enter_the_key_while_the_puzzle_digest_stays() {
 /// CT-DET-09 (part: a search cut off by its step limit is kept in a run record with its stop boundary, reads as within
 /// its budget and never complete, and the same key reproduces the same cut-off (`ct_ps1_16_*` above); not run: the
 /// record under a kernel-cost, memory or output cut-off, and a cut-off that two limits reach together).
-/// CT-DET-13 (part: a record of a completed run reads complete and may deny; a cut-off within its budget, a wall-clock
-/// safety stop and a cancellation read open and never deny, and `reproduce` answers `not run` for the open ones; a
-/// checked witness counts once; not run: an empty completed enumeration read as complete, the record of a host error,
-/// and a safety stop that the runtime process produced).
 /// CT-DET-14 (whole), DET.29, DET.30, KN7.4, PS1.31: a search cut off by its budget keeps the witness it published; a
 /// separate check record confirms it, and it then counts, once; a check that reads open itself, as under a clock grant,
 /// confirms nothing. The unexamined domain stays open: the record never supports a negative claim. A continuation has
@@ -723,6 +723,193 @@ fn ct_det_14_a_checked_witness_survives_an_interrupted_search() {
     assert_eq!(wrong.write().unwrap_err().code, VERSION);
 }
 
+// ------------------------------------------------------------------------------------------------- CT-DET-06
+
+/// CT-DET-06 (part: the run record's half: a seed is sealed in the key with its stream path and its generator
+/// algorithm, and only `sha256-counter-draft-1` is read; a key that holds a randomness grant without a sealed seed is no
+/// record, so no seed comes from host entropy or a clock during execution; a reproduction whose sealed seed is not 32
+/// bytes is refused before it runs; not run: the generator's reference vectors and the child stream assignments, in
+/// `c600-run/tests/conformance_det.rs` and `child_scopes.rs`, and other routes (RT2 and RT3, no owner yet)).
+/// CT-DET-29 (part: the run record's half, as above; not run: the generator's initialization, draws and denied draws,
+/// in `c600-run`'s tests, and RT2 and RT3 (no owner yet)).
+/// DET.11, DET.12, DET.61. Draft codes for the freeze card: `LG4:input.generator_input` for a missing or malformed
+/// seed and `PS2:input.persistence_version` for another algorithm identity.
+#[test]
+fn ct_det_06_the_seed_is_sealed_pinned_and_never_the_hosts() {
+    let seed = [7u8; 32];
+    let mut drawn = Job::new(DRAW, "main", &[]);
+    drawn.grants =
+        vec![Grant { kind: "randomness".into(), rights: vec!["draw".into()], ..file_grant("stream", DRAW.as_bytes()) }];
+    drawn.seed = Some(seed.to_vec());
+    let (seeded, seeded_bytes, available) = drawn.record();
+    assert_eq!(seeded.key.seeds[0].algorithm, run::GENERATOR);
+    assert_eq!(seeded.key.seeds[0].path, ["test"], "the named stream is sealed with the seed");
+    let value = codec::read_canonical(&seeded_bytes).unwrap();
+
+    // A randomness grant without a sealed seed is refused, when written and when read; nothing falls back to entropy
+    // or a clock.
+    let mut unsealed = seeded.clone();
+    unsealed.key.seeds.clear();
+    assert_eq!(unsealed.write().unwrap_err().code, GENERATOR_INPUT);
+    let emptied = with(&value, &["payload", "key", "seeds"], Some(Json::List(Vec::new())));
+    assert_eq!(refused(&canonical(&emptied)), GENERATOR_INPUT);
+    let mut clocked = unsealed.clone();
+    clocked.key.parameters.grants.push(Grant {
+        kind: "clock".into(),
+        rights: vec!["read".into()],
+        ..file_grant("wall", DRAW.as_bytes())
+    });
+    assert_eq!(clocked.write().unwrap_err().code, GENERATOR_INPUT, "a clock is no seed either");
+    let mut undrawing = unsealed.clone();
+    undrawing.key.parameters.grants.clear();
+    assert!(undrawing.write().is_ok(), "a run that draws nothing needs no seed");
+
+    // Another generator identity cannot reinterpret saved seeds (DET.12): it is refused, written or read.
+    let mut other = seeded.clone();
+    other.key.seeds[0].algorithm = "xorshift-draft-1".into();
+    assert_eq!(other.write().unwrap_err().code, VERSION);
+    let entry = Json::object([
+        ("seed", Json::object([("role", Json::text("bytes")), ("sha256", Json::text(&sha256_hex(&seed)))])),
+        ("path", Json::List(vec![Json::text("test")])),
+        ("algorithm", Json::text("xorshift-draft-1")),
+    ]);
+    let renamed = with(&value, &["payload", "key", "seeds"], Some(Json::List(vec![entry])));
+    assert_eq!(refused(&canonical(&renamed)), VERSION);
+
+    // A sealed seed of another length is refused before the run starts, as `rng_init` would refuse it; the exact bytes
+    // of 32 are the only seed that reproduces.
+    let short = vec![7u8; 31];
+    let mut sealed_short = seeded.clone();
+    sealed_short.key.seeds[0].sha256 = sha256_hex(&short);
+    let short_bytes = sealed_short.write().unwrap();
+    let mut with_short = available.clone();
+    with_short.insert(sha256_hex(&short), short);
+    let ran = Cell::new(false);
+    let watched = |key: &Key, inputs: &Inputs| {
+        ran.set(true);
+        rerun(key, inputs)
+    };
+    let now = Admission::of(&sealed_short.key);
+    let answer = reproduce(&short_bytes, &with_short, &now, watched);
+    assert_eq!(answer, Reproduction::Refused(GENERATOR_INPUT.into()));
+    assert!(!ran.get(), "refused before execution");
+    let now = Admission::of(&seeded.key);
+    assert_eq!(reproduce(&seeded_bytes, &available, &now, rerun), Reproduction::Same(seeded.result.clone()));
+}
+
+// ------------------------------------------------------------------------------------------------- CT-DET-13
+
+/// A completed enumeration of a declared set that finds nothing.
+const NOTHING: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+                       export fn main() -> List<Nat> effects [] {\n    return list<Nat>();\n}\n";
+
+/// The canonical bytes of any value, as a run outputs it.
+fn value_bytes(value: &Value) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    c600_run::encode::encode(value, &mut bytes).unwrap();
+    bytes
+}
+
+/// CT-LG4-04 (part: the record half of the wall-clock safety stop, which a runtime fault reports through `run::Fault`
+/// and which reads open, never reproduces and keeps its elapsed time outside the key and the exact payload; not run:
+/// the other halves, in `conformance_lg4.rs`, `jobs.rs` (the cache) and `c600-runtime`'s `faults.rs` (the deadline)).
+/// CT-DET-13 (part: an empty completed enumeration, a deterministic cut-off without a
+/// witness and a run that did not run are three distinct readings: the first is a completed run whose value is the
+/// empty list, so it reads complete and may deny; the second reads `within budget`, publishes nothing and never denies;
+/// the third reproduces as `not run`. A host refusal ends the run as an `error` that reads open and denies nothing, and
+/// reproduces as `not run`. A runtime fault that leaves no summary is recorded through `run::Fault`: a passed deadline
+/// as a safety stop that keeps its elapsed time outside the key and the exact payload, a lost runtime as an `error`
+/// with `KN7:resource_limit.runtime_lost`; both read open and reproduce as `not run`, and what the run published before
+/// the fault stays in the record; not run: a cancellation, which `ct_ps1_16_*` above reads open with no negative
+/// claim and never reproduces, and a fault record made by a real runtime process, which no product executor writes
+/// yet and whose mapping to `run::Fault` `c600-runtime/tests/fault_records.rs` runs code for code).
+/// The record's `Empty` is the answer's: this draft has no separate coverage variant for it (a reading for the freeze
+/// card).
+#[test]
+fn ct_det_13_empty_cut_off_not_run_and_faults_read_distinctly() {
+    // An empty completed enumeration: complete, empty, may deny.
+    let (empty, empty_bytes, empty_available) = Job::new(NOTHING, "main", &[]).record();
+    assert_eq!((empty.outcome(), empty.code()), ("completed", None));
+    let nothing = sha256_hex(&value_bytes(&Value::list(Vec::new())));
+    assert_eq!(empty.value(), Some(nothing.as_str()), "the answer is the empty list");
+    assert_eq!(empty.outputs(), Vec::<&str>::new());
+    let read = reading(&empty, &[]);
+    assert_eq!((read.coverage.clone(), read.may_deny()), (Coverage::Complete, true));
+    let now = Admission::of(&empty.key);
+    assert_eq!(reproduce(&empty_bytes, &empty_available, &now, rerun), Reproduction::Same(empty.result.clone()));
+
+    // A deterministic cut-off without a witness: open for the unexamined part, never complete, never empty.
+    let mut none_yet = Job::new(SEARCH, "main", &[100, 49]);
+    none_yet.limits = Amounts { steps: 20, ..WIDE };
+    let (cut, _, _) = none_yet.record();
+    assert_eq!((cut.outcome(), cut.code()), ("cut_off", Some(meter::code::STEPS)));
+    assert_eq!((cut.value(), cut.outputs()), (None, Vec::<&str>::new()), "no answer and no witness");
+    let read = reading(&cut, &[]);
+    assert_eq!(
+        (read.coverage.clone(), read.witnesses.clone(), read.may_deny()),
+        (Coverage::WithinBudget, vec![], false)
+    );
+
+    // Not run: a stop that cannot repeat has no examined set and answers `not run`, never `Empty`.
+    let deadline = Fault::Deadline { elapsed_ms: 1_500 };
+    let stopped = |fault: Fault, published: &[Vec<u8>]| {
+        let key = Job::new(NOTHING, "main", &[]).key(Vec::new());
+        let result = exact(&fault.ending(), published);
+        let record = Record { safety_stop: fault.safety_stop(), ..recorded(key, result, NOTHING.as_bytes()) };
+        let bytes = record.write().unwrap_or_else(|r| panic!("{r}"));
+        (Record::read(&bytes).unwrap(), bytes)
+    };
+    let (timed_out, timed_out_bytes) = stopped(deadline, &[]);
+    let answer = reproduce(&timed_out_bytes, &empty_available, &now, rerun);
+    assert_eq!(answer, Reproduction::NotRun(codes::SAFETY_STOP.into()));
+    let read = reading(&timed_out, &[]);
+    assert_eq!((read.coverage.clone(), read.may_deny()), (Coverage::Open(codes::SAFETY_STOP.into()), false));
+    let readings = [reading(&empty, &[]).coverage, reading(&cut, &[]).coverage, read.coverage];
+    assert!(readings.iter().enumerate().all(|(i, a)| readings[i + 1..].iter().all(|b| a != b)), "three readings");
+
+    // A host refusal: the executor's host answers a request with a refusal, so the run ends as an error.
+    let (refused, refused_bytes, refused_available) = Job::new(READS, "main", &[]).record();
+    assert_eq!(refused.outcome(), "error", "{:?}", refused.code());
+    let code = refused.code().expect("an error has its code").to_owned();
+    assert_eq!((refused.value(), field(&refused.result, &["outcome"])), (None, &Json::text("error")));
+    let read = reading(&refused, &[]);
+    assert_eq!((read.coverage.clone(), read.may_deny()), (Coverage::Open(code.clone()), false));
+    let now = Admission::of(&refused.key);
+    let answer = reproduce(&refused_bytes, &refused_available, &now, watched_never);
+    assert_eq!(answer, Reproduction::NotRun(code), "an error is not run again");
+
+    // A passed deadline keeps its elapsed time out of the key and the exact payload (DET.17); a published output stays.
+    let published = [nat_bytes(7)];
+    let (late, late_bytes) = stopped(Fault::Deadline { elapsed_ms: 9_000 }, &published);
+    assert_eq!(late.safety_stop, Some(9_000));
+    assert_eq!(late.outputs(), [sha256_hex(&nat_bytes(7))], "what was published before the stop stays");
+    assert_eq!(late.key.digest(), timed_out.key.digest());
+    assert_ne!(late_bytes, timed_out_bytes);
+    assert_eq!(late.outcome(), "cut_off");
+
+    // A lost runtime: an error with the runtime-lost code, no boundary, no counters, no elapsed time.
+    let (lost, lost_bytes) = stopped(Fault::RuntimeLost, &published);
+    assert_eq!((lost.outcome(), lost.code()), ("error", Some(codes::RUNTIME_LOST)));
+    assert_eq!(codes::RUNTIME_LOST, "KN7:resource_limit.runtime_lost");
+    assert_eq!(lost.safety_stop, None);
+    assert_eq!(field(&lost.result, &["stop"]), &Json::Null);
+    assert_eq!(field(&lost.result, &["used"]), &Json::Null);
+    assert_eq!((lost.value(), lost.outputs()), (None, vec![sha256_hex(&nat_bytes(7)).as_str()]));
+    let read = reading(&lost, &[]);
+    assert_eq!((read.coverage.clone(), read.may_deny()), (Coverage::Open(codes::RUNTIME_LOST.into()), false));
+    let answer = reproduce(&lost_bytes, &empty_available, &now, watched_never);
+    assert_eq!(answer, Reproduction::NotRun(codes::RUNTIME_LOST.into()));
+    assert_eq!(Record::read(&lost_bytes).unwrap(), lost, "the fault record reads back");
+    // An elapsed time belongs to a safety stop only.
+    let observed = Record { safety_stop: Some(5), ..lost.clone() };
+    assert_eq!(observed.write().unwrap_err().code, FORMAT);
+}
+
+/// A reproduction runner that must never be called: admission answers `not run` first.
+fn watched_never(_: &Key, _: &Inputs) -> Result<Json, Reproduction> {
+    panic!("a record that cannot repeat is not run");
+}
+
 // ------------------------------------------------------------------------------------------------- CT-BND-23
 
 /// CT-BND-23 (whole), BND.17, DET.4, DET.40, DET.7: every run record names its policy identity in the key; reproducing
@@ -755,6 +942,7 @@ fn ct_bnd_23_every_run_record_names_its_policy_and_reproduces_under_it_only() {
     let draw =
         Grant { kind: "randomness".into(), rights: vec!["draw".into()], ..file_grant("stream", READS.as_bytes()) };
     two.grants.push(draw);
+    two.seed = Some(vec![7; 32]);
     let (two_record, two_bytes, two_available) = two.record();
     let mut reordered = Admission::of(&two_record.key);
     reordered.grants.reverse();

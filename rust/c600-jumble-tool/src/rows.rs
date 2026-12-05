@@ -120,7 +120,7 @@ use std::sync::Arc;
 use c600_check::TYPE_MISMATCH;
 use c600_command::{code, CommandLayer, Store};
 use c600_ir::{EndTestOutcome, QTy, Ty};
-use c600_jumble::codes::{IDENTITY_MISMATCH, MENU_BINDING_MISMATCH, MENU_WORD_NEEDS_JUMBLE_ON, NAMED_OBJECT_INVALID};
+use c600_jumble::codes::{IDENTITY_MISMATCH, MENU_BINDING_MISMATCH, NAMED_OBJECT_INVALID};
 use c600_jumble::corrections;
 use c600_jumble::levels::{self, Base, Derivation, Level, Partial, Verdict, Witness};
 use c600_jumble::model::{NP, POLES};
@@ -140,6 +140,10 @@ use c600_run::provenance::{self, Json};
 use c600_run::value::{parse_integer, Quad, Value as RunValue};
 
 use crate::word::{self, menu_identity, Letter, INCOMPATIBLE_ALPHABET};
+
+mod tower;
+
+pub use tower::{level_size, state_size, VALUE_UNAVAILABLE};
 
 /// The rows the bridge serves, each with whether it takes an argument.
 pub const ROWS: [(&str, bool); 19] = [
@@ -228,19 +232,18 @@ pub struct Rows<'a> {
     at: At<'a>,
     asked: Vec<String>,
     drafts: Vec<Vec<(u32, i64)>>,
+    /// The identity tower's kernel rows (T2 draft; [`tower`]): their value store, root key, protection and raw tables.
+    tower: tower::Tower<'a>,
+    /// The record of each rotation request the run resolved (T3 draft; [`Rows::resolutions`]).
+    resolutions: Vec<Value>,
 }
 
 impl<'a> Rows<'a> {
     /// The rows at `layer`'s head with Jumble on, under the engine `ctx` the layer's menu is pinned with. With Jumble
     /// off every read refuses with `KN5:input.menu_word_needs_jumble_on`; under another engine than the head's
-    /// identity, with `KN1:input.identity_mismatch`.
+    /// identity, with `KN1:input.identity_mismatch`. Derivations use the layer's protection (T2 draft, Astra IR-04).
     pub fn at_head<S: Store>(ctx: &'a Context, layer: &'a CommandLayer<S>) -> Rows<'a> {
-        let at = match layer.jumbled() {
-            None => At::Refused(MENU_WORD_NEEDS_JUMBLE_ON),
-            Some(head) if ctx.identity(head.state().menu()) != *head.identity() => At::Refused(IDENTITY_MISMATCH),
-            Some(head) => At::Base(Base::Derived(head)),
-        };
-        Rows::new(ctx, at)
+        Rows::layer_head(ctx, layer.jumbled(), layer.revision(), layer.policy(), layer.tower_protected_pieces())
     }
 
     /// The rows on a witnessed base: a snapshot or a derived value.
@@ -254,7 +257,7 @@ impl<'a> Rows<'a> {
     }
 
     fn new(ctx: &'a Context, at: At<'a>) -> Rows<'a> {
-        Rows { ctx, at, asked: Vec::new(), drafts: Vec::new() }
+        Rows { ctx, at, asked: Vec::new(), drafts: Vec::new(), tower: tower::Tower::default(), resolutions: Vec::new() }
     }
 
     /// The names of the rows the run read, in order, one for each read the bridge answered or refused after its charge.
@@ -265,6 +268,14 @@ impl<'a> Rows<'a> {
     /// Each drafted set the run asked `correction_set_check` to check, as drafted, in order.
     pub fn drafts(&self) -> &[Vec<(u32, i64)>] {
         &self.drafts
+    }
+
+    /// The record of each rotation request the run resolved with `resolve`, in order (T3 draft): KN3.8's
+    /// `Resolution::to_json`, the binding, the request digest, the choice with a drag's ties and distance, the cap and
+    /// the exact matrix, which `c600_jumble::rotation::replay` reads back without the chooser (KN3.9). A refused
+    /// request leaves none. The host keeps them: the IR has no journal of its own for a resolution (draft).
+    pub fn resolutions(&self) -> &[Value] {
+        &self.resolutions
     }
 
     fn state(&self) -> Result<&'a State, &'static str> {
@@ -513,6 +524,9 @@ pub fn repair_passes(items: usize) -> usize {
 
 impl Host for Rows<'_> {
     fn tariff(&mut self, request: &Request) -> Result<RowTariff, &'static str> {
+        if let Some(tariff) = tower::tariff(self, request) {
+            return tariff;
+        }
         let (query, arg) = match *request {
             Request::Snapshot { query, .. } => (query, None),
             Request::SnapshotWith { query, arg, .. } => {
@@ -535,6 +549,9 @@ impl Host for Rows<'_> {
     }
 
     fn perform(&mut self, request: &Request) -> Result<RunValue, &'static str> {
+        if let Some(answer) = tower::perform(self, request) {
+            return answer;
+        }
         let (query, arg, ty) = match *request {
             Request::Snapshot { query, ty } => (query, None, ty),
             Request::SnapshotWith { query, arg, ty } => {

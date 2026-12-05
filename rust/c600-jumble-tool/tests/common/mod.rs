@@ -31,7 +31,8 @@ pub fn repository() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..")
 }
 
-fn shared_engine() -> &'static Arc<Engine> {
+/// The shared fixture engine for pinning menus on a command layer (draft).
+pub fn shared_engine() -> &'static Arc<Engine> {
     static ENGINE: OnceLock<Arc<Engine>> = OnceLock::new();
     ENGINE.get_or_init(|| Arc::new(Engine::load(&repository().join("assets")).expect("the jumbling model loads")))
 }

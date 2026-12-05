@@ -9,10 +9,9 @@
 use std::io::{self, ErrorKind, Read, Write};
 
 /// The protocol byte that starts every payload. It changes with any change of a message or field.
-pub const PROTOCOL: u8 = 1;
+pub const PROTOCOL: u8 = 2;
 
-/// The largest payload a frame may carry, in bytes, in either direction.
-pub const MAX_FRAME: usize = 16 << 20;
+pub use c600_run::transfer::MAX_FRAME;
 
 /// Why a frame was not read.
 #[derive(Clone, Debug, PartialEq, Eq)]
