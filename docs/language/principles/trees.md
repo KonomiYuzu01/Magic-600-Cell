@@ -1,0 +1,398 @@
+# Principle record: `trees`
+
+Generated from the record file (D0, EV5.3); edit the record, not this page.
+
+- Record file: [`docs/progress/1.0/principle-records/trees.json`](../../../docs/progress/1.0/principle-records/trees.json) (`111709b453e5a46744b380b714bfd1aff7e7f7e5b10036366a90262fe5244363`)
+- Module reference: [`trees`](../reference/trees.md)
+- Tool: library
+- Format: `c600-principle-record-draft` version 1
+- Admission: current: complete, bound to this module and written against its current decomposition
+
+A record supplies the means of understanding a tool's principle. It does not certify that anyone understands it (EV5.3, EV5.16), and a cited statement's word is that statement's word only.
+
+## Specification
+
+- Entry: factors
+  - Function: the quaternions l and r with M x = l x conj(r) for the pose matrix M, as trees.py extracts them (not up to scale), and whether they reconstruct M
+  - Inputs: m: a 4x4 matrix of Q5 values
+  - Parameters:
+    - None: the entry has no parameter beyond its inputs
+  - Budget:
+    - None: the entry sets no budget of its own: a run is bounded by the run limits of the job that runs it (KN7.7)
+  - Output: record {l, r, reconstructs}
+  - Puzzle: any: the entry reads no puzzle state; the instance's values are 600-cell-Full's
+  - Menu:
+    - None: 600-cell-Full has no menu: its 1,200 generators are the model's
+  - Level: L5
+  - Domain: every pose matrix of the jumbled puzzle
+  - Tie rule:
+    - None: the answer is one value: the entry ranks nothing and chooses among nothing
+  - Empty answer:
+    - None: the answer is one value, never an empty collection
+  - Negative scope: reconstructs = false means the extracted l and r do not give M back up to scale.
+  - Outside scope: The reference fixture covers trees.py's recorded inputs; the definitions cover every nonzero value. A zero argument is outside: the entry stops on its assertion, since a valuation of 0 is not defined.
+- Entry: reconstructs
+  - Function: whether l x conj(r) gives M up to a nonzero scale
+  - Inputs: m, l, r
+  - Parameters:
+    - None: the entry has no parameter beyond its inputs
+  - Budget:
+    - None: the entry sets no budget of its own: a run is bounded by the run limits of the job that runs it (KN7.7)
+  - Output: Bool
+  - Puzzle: any: the entry reads no puzzle state; the instance's values are 600-cell-Full's
+  - Menu:
+    - None: 600-cell-Full has no menu: its 1,200 generators are the model's
+  - Level: L5
+  - Domain: every pose matrix and pair of quaternions
+  - Tie rule:
+    - None: the answer is one value: the entry ranks nothing and chooses among nothing
+  - Empty answer:
+    - None: the answer is one value, never an empty collection
+  - Negative scope: false means no common scale makes l x conj(r) equal to M on the basis.
+  - Outside scope: The reference fixture covers trees.py's recorded inputs; the definitions cover every nonzero value. A zero argument is outside: the entry stops on its assertion, since a valuation of 0 is not defined.
+- Entry: v2
+  - Function: the 2-adic valuation of a nonzero element of Q(√5)
+  - Inputs: x: Q5, nonzero
+  - Parameters:
+    - None: the entry has no parameter beyond its inputs
+  - Budget:
+    - None: the entry sets no budget of its own: a run is bounded by the run limits of the job that runs it (KN7.7)
+  - Output: Int
+  - Puzzle: any: the entry reads no puzzle state; the instance's values are 600-cell-Full's
+  - Menu:
+    - None: 600-cell-Full has no menu: its 1,200 generators are the model's
+  - Level: L5
+  - Domain: every nonzero Q5 value
+  - Tie rule:
+    - None: the answer is one value: the entry ranks nothing and chooses among nothing
+  - Empty answer:
+    - None: the answer is one value, never an empty collection
+  - Negative scope:
+    - None: the entry answers no yes-or-no question, so it has no negative answer
+  - Outside scope: The reference fixture covers trees.py's recorded inputs; the definitions cover every nonzero value. A zero argument is outside: the entry stops on its assertion, since a valuation of 0 is not defined.
+- Entry: kval
+  - Function: the least v2 of the nonzero coordinates of a quaternion in trees.py's local basis of the icosian order at 2
+  - Inputs: x: a nonzero quaternion
+  - Parameters:
+    - None: the entry has no parameter beyond its inputs
+  - Budget:
+    - None: the entry sets no budget of its own: a run is bounded by the run limits of the job that runs it (KN7.7)
+  - Output: Int
+  - Puzzle: any: the entry reads no puzzle state; the instance's values are 600-cell-Full's
+  - Menu:
+    - None: 600-cell-Full has no menu: its 1,200 generators are the model's
+  - Level: L5
+  - Domain: every nonzero quaternion
+  - Tie rule:
+    - None: the answer is one value: the entry ranks nothing and chooses among nothing
+  - Empty answer:
+    - None: the answer is one value, never an empty collection
+  - Negative scope:
+    - None: the entry answers no yes-or-no question, so it has no negative answer
+  - Outside scope: The reference fixture covers trees.py's recorded inputs; the definitions cover every nonzero value. A zero argument is outside: the entry stops on its assertion, since a valuation of 0 is not defined.
+- Entry: dist
+  - Function: the distance of a quaternion's vertex from the root of the Bruhat-Tits tree at 2: v2(norm) - 2 kval
+  - Inputs: x: a nonzero quaternion
+  - Parameters:
+    - None: the entry has no parameter beyond its inputs
+  - Budget:
+    - None: the entry sets no budget of its own: a run is bounded by the run limits of the job that runs it (KN7.7)
+  - Output: Int
+  - Puzzle: any: the entry reads no puzzle state; the instance's values are 600-cell-Full's
+  - Menu:
+    - None: 600-cell-Full has no menu: its 1,200 generators are the model's
+  - Level: L5
+  - Domain: every nonzero quaternion
+  - Tie rule:
+    - None: the answer is one value: the entry ranks nothing and chooses among nothing
+  - Empty answer:
+    - None: the answer is one value, never an empty collection
+  - Negative scope:
+    - None: the entry answers no yes-or-no question, so it has no negative answer
+  - Outside scope: The reference fixture covers trees.py's recorded inputs; the definitions cover every nonzero value. A zero argument is outside: the entry stops on its assertion, since a valuation of 0 is not defined.
+- Entry: branch
+  - Function: the branch of the root a quaternion's vertex lies on: -1 at the root, else one of the five tetrahedral subgroups
+  - Inputs: x: a nonzero quaternion
+  - Parameters:
+    - None: the entry has no parameter beyond its inputs
+  - Budget:
+    - None: the entry sets no budget of its own: a run is bounded by the run limits of the job that runs it (KN7.7)
+  - Output: Int: -1 or 0 to 4
+  - Puzzle: any: the entry reads no puzzle state; the instance's values are 600-cell-Full's
+  - Menu:
+    - None: 600-cell-Full has no menu: its 1,200 generators are the model's
+  - Level: L5
+  - Domain: every nonzero quaternion
+  - Tie rule:
+    - None: the answer is one value: the entry ranks nothing and chooses among nothing
+  - Empty answer:
+    - None: the answer is one value, never an empty collection
+  - Negative scope:
+    - None: the entry answers no yes-or-no question, so it has no negative answer
+  - Outside scope: The reference fixture covers trees.py's recorded inputs; the definitions cover every nonzero value. A zero argument is outside: the entry stops on its assertion, since a valuation of 0 is not defined.
+- Entry: pose_tree
+  - Function: dist and branch of both factors of a pose matrix
+  - Inputs: m: a 4x4 matrix of Q5 values
+  - Parameters:
+    - None: the entry has no parameter beyond its inputs
+  - Budget:
+    - None: the entry sets no budget of its own: a run is bounded by the run limits of the job that runs it (KN7.7)
+  - Output: record {branch_l, branch_r, dist_l, dist_r}
+  - Puzzle: any: the entry reads no puzzle state; the instance's values are 600-cell-Full's
+  - Menu:
+    - None: 600-cell-Full has no menu: its 1,200 generators are the model's
+  - Level: L5
+  - Domain: every pose matrix of the jumbled puzzle
+  - Tie rule:
+    - None: the answer is one value: the entry ranks nothing and chooses among nothing
+  - Empty answer:
+    - None: the answer is one value, never an empty collection
+  - Negative scope:
+    - None: the entry answers no yes-or-no question, so it has no negative answer
+  - Outside scope: The reference fixture covers trees.py's recorded inputs; the definitions cover every nonzero value. A zero argument is outside: the entry stops on its assertion, since a valuation of 0 is not defined.
+
+## Justification
+
+- Kind: lemma
+  - Statement: v2 is the 2-adic valuation on Q(sqrt 5): v2(2) = 1 and v2 of a unit of Z[phi] is 0
+  - Text: For x = (a + b√5)/d, v2 reads the 2-adic valuations of a - b, 2b and d: 2 = 2·1 has valuation 1, and φ = (1 + √5)/2 is a unit of Z[φ] (φ·(φ - 1) = 1), so its valuation is 0.
+  - Evidence:
+    - Path: rust/c600-library/tests/fixtures/trees-reference.json
+    - Sha256: 5741076369e15d5f0ba31078ef5d7c08dc76d9aff608505f117fc737768cc510
+    - Basis: exact_computation
+    - Check: producer
+    - Label: trees.py's exact answers (research/jumbling/theory)
+- Kind: lemma
+  - Statement: the identity pose factors as 1 x 1 and sits at the tree's root vertex
+  - Text: The identity matrix is x ↦ 1·x·1, so both factors are the unit quaternion 1, which lies at the root vertex: distance 0 and no branch, written -1.
+  - Evidence:
+    - None: a definition: the root vertex is the class of the icosian order, which holds 1
+
+## Worked instance
+
+- Model identity: {"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"full"}
+- Level: L5
+- Input:
+  - Two:
+    - 2
+    - 0
+    - 1
+  - Phi:
+    - 1
+    - 1
+    - 2
+  - Solved pose:
+    - Item:
+      - Item:
+        - 1
+        - 0
+        - 1
+      - Item:
+        - 0
+        - 0
+        - 1
+      - Item:
+        - 0
+        - 0
+        - 1
+      - Item:
+        - 0
+        - 0
+        - 1
+    - Item:
+      - Item:
+        - 0
+        - 0
+        - 1
+      - Item:
+        - 1
+        - 0
+        - 1
+      - Item:
+        - 0
+        - 0
+        - 1
+      - Item:
+        - 0
+        - 0
+        - 1
+    - Item:
+      - Item:
+        - 0
+        - 0
+        - 1
+      - Item:
+        - 0
+        - 0
+        - 1
+      - Item:
+        - 1
+        - 0
+        - 1
+      - Item:
+        - 0
+        - 0
+        - 1
+    - Item:
+      - Item:
+        - 0
+        - 0
+        - 1
+      - Item:
+        - 0
+        - 0
+        - 1
+      - Item:
+        - 0
+        - 0
+        - 1
+      - Item:
+        - 1
+        - 0
+        - 1
+  - Form: [a, b, d] is (a + b sqrt(5)) / d; the solved pose of every piece is the identity
+- Expected:
+  - Claim: v2_two
+    - Value: 1
+    - From step: 1
+  - Claim: v2_phi
+    - Value: 0
+    - From step: 2
+  - Claim: dist_l
+    - Value: 0
+    - From step: 4
+  - Claim: dist_r
+    - Value: 0
+    - From step: 4
+  - Claim: branch_l
+    - Value: -1
+    - From step: 5
+- Fixture: rust/c600-docs/tests/ct_lb6_01.rs::fixture_trees
+
+## By hand
+
+- Step map:
+  - Map:
+    - Node: trees.v2
+      - Statement: v2 is the 2-adic valuation on Q(sqrt 5): v2(2) = 1 and v2 of a unit of Z[phi] is 0
+      - Step: step 1
+    - Node: trees.v2
+      - Statement: v2 is the 2-adic valuation on Q(sqrt 5): v2(2) = 1 and v2 of a unit of Z[phi] is 0
+      - Step: step 2
+    - Node: trees.factors
+      - Statement: the identity pose factors as 1 x 1 and sits at the tree's root vertex
+      - Step: step 3
+    - Node: trees.dist
+      - Statement: the identity pose factors as 1 x 1 and sits at the tree's root vertex
+      - Step: step 4
+    - Node: trees.branch
+      - Statement: the identity pose factors as 1 x 1 and sits at the tree's root vertex
+      - Step: step 5
+  - Unmapped nodes:
+    - base:And
+    - base:Assert
+    - base:Concat
+    - base:ExactAdd
+    - base:ExactEq
+    - base:ExactLess
+    - base:ExactMul
+    - base:Index
+    - base:Length
+    - base:Not
+    - base:Or
+    - base:Push
+    - base:Q5Of
+    - base:Q5Parts
+    - base:Repeat
+    - base:Residue
+    - base:ToField(F2)
+    - trees.branch_at
+    - trees.column_of
+    - trees.coords
+    - trees.dot
+    - trees.factor_matrix
+    - trees.first_nonzero_column
+    - trees.first_nonzero_row
+    - trees.is_zero
+    - trees.kval
+    - trees.local_basis_inverse
+    - trees.min_int
+    - trees.neg
+    - trees.pose_tree
+    - trees.projective_units
+    - trees.qconj
+    - trees.qmul
+    - trees.qnorm
+    - trees.reconstructs
+    - trees.same_members
+    - trees.tetrahedral_subgroups
+    - trees.unit_vector
+    - trees.v2int
+  - Unmapped steps: none
+- Reason:
+  - Statement: the identity pose factors as 1 x 1 and sits at the tree's root vertex
+  - Idea: The solved pose does nothing, so it sits at the start of the tree: no distance and no branch.
+  - Terms:
+    - pose
+- Failure:
+  - Hypothesis: x is nonzero
+    - Outcome: for x = 0 the valuation is not defined and the entry stops on its assertion
+- Not meant: A distance in the tree is not a count of twists, and a branch names no move to make.
+- Givens:
+  - Name: kval(1)
+    - Value: 0
+    - Leaf: rust/c600-library/tests/fixtures/trees-reference.json
+  - Name: norm of 1
+    - Value: 1
+    - Leaf: the quaternion norm
+- Steps:
+  - Check: 2 = 2¹·1 with 1 odd: v2(2) = 1.
+    - Result: 1
+  - Check: φ·(φ - 1) = 1, so φ is a unit and v2(φ) = 0.
+    - Result: 0
+  - Check: The identity matrix factors with l = r = 1.
+    - Result:
+      - 1
+      - 0
+      - 0
+      - 0
+  - Check: dist(1) = v2(norm 1) - 2·kval(1) = 0 - 2·0 = 0 for both factors.
+    - Result: 0
+  - Check: At distance 0 there is no branch: -1.
+    - Result: -1
+- Prerequisites:
+  - Terms:
+    - pose
+    - piece
+  - Records:
+    - quadratic
+- Leaf specs:
+  - None: the decomposition reaches no kernel leaf: the module is pure (LG3.2), so every part of it is a base part of the IR
+
+## Binding
+
+- Source sha256: 7736d38c80d115ab07b89b5dfc466997ce62dcb211d8228fd93b54fa81796d0b
+- Closure sha256: d8d169a289e9349884bdb5b4a54f05daebbf14218f241a806cae64a90793d45b
+- Model identity: {"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"full"}
+- Decomposition sha256: cb26e1808445c57e8214b13e997de61a77697c47bd0f76f2daad56561006938b
+- Statements:
+  - v2 is the 2-adic valuation on Q(sqrt 5): v2(2) = 1 and v2 of a unit of Z[phi] is 0
+  - the identity pose factors as 1 x 1 and sits at the tree's root vertex
+
+## Review
+
+Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean. It found M16 (minor: pose, not orientation), fixed in c152350f. The mathematician's scoped check of 25 November 2026 confirmed the fix: both terms lists say pose. The leaf specifications and test paths are engineering bindings and were not part of the review.
+
+## Entries
+
+- factors
+- reconstructs
+- v2
+- kval
+- dist
+- branch
+- pose_tree
+
+## Level
+
+L5

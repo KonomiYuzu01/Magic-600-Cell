@@ -4264,10 +4264,20 @@ interpreter, the tools, representations and library crates are its dev-dependenc
     statement is typed;
   - the mathematician's check of the pass's fixes, and their review of the parts the pass left unchanged, which each
     record's `review` field names;
-  - a rendered reference or explanation page in the shell or the docs site: `render` gives Markdown text only;
+  - a rendered reference or explanation page in the shell: `render` gives Markdown text only, which D0's pages
+    commit under `docs/language/`;
   - RT4's host decomposition (RTE.80), since RT4 is not built (LB6.6).
 - Evidence kind: source and fixture. The fixtures' instances are the real model's and the research fixtures'; a pass
   proves no universal lemma and records no human comprehension result (EV5.4).
+- LP6's D0 (milestone 2) adds the generated pages of the language product documentation under `docs/language/`:
+  `reference::render_module` gives one module's page with links to its source file and its record's page, and
+  `reference::reference_unbound` gives the reference of modules with no recorded identity, which have no manifest and
+  so no closure digest (a module that imports another has a closure only with its dependencies' files). `pages`
+  renders a principle record's page from its file, with the state `admit` gave it, and a folder's index.
+  `tests/d0_docs.rs` generates a page for each of the 40 shipped `.6cs` files under the crates' `src/` (checked
+  together, imports resolving among them) and one for each of the 15 records, and fails when a committed page is
+  missing, not current or has no source; `C600_DOCS_BLESS=1` rewrites them. When the product inventory
+  (`tools/release/language-inventory.json`) is present, its compiled `.6cs` files and the pages must be one set.
 
 ## Status of LP4, LP4-11: the glossary check and the learning path
 

@@ -190,6 +190,9 @@ CHECKS += LANGUAGE_DOCS_CHECKS + [
     # The glossary and learning path (LP4-11; EV5.6, EV5.10, EV5.15, EV5.18, overlay OV-3): the term check, diagrams and
     # fixtures, through glossary/build.py --check.
     ["tests/test_glossary.py"],
+    # D0's language product documentation (LP6 milestone 2; PHS.34): the generated error catalogue and the links,
+    # codes and paths of every page under docs/language/, through tools/language/docs.py --check.
+    ["tests/test_language_docs.py"],
 ]
 
 TIME_LIMIT_SECONDS = 1200

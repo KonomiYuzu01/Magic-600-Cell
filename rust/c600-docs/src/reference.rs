@@ -196,6 +196,26 @@ pub fn reference(
     principles: &[(&str, &str, &str)],
     active: bool,
 ) -> Result<Reference, DocsError> {
+    build(checked, Some(supports), principles, active)
+}
+
+/// The reference of every module in `checked` with no supported identity recorded: no manifest is computed, so the
+/// closure digest is empty and the supports list is empty (D0). A module that imports another has a closure only with
+/// its dependencies' files, which a manifest names; this reference claims none.
+pub fn reference_unbound(
+    checked: &Checked,
+    principles: &[(&str, &str, &str)],
+    active: bool,
+) -> Result<Reference, DocsError> {
+    build(checked, None, principles, active)
+}
+
+fn build(
+    checked: &Checked,
+    supports: Option<&[Identity]>,
+    principles: &[(&str, &str, &str)],
+    active: bool,
+) -> Result<Reference, DocsError> {
     let mut modules = Vec::new();
     for m in &checked.lowered.program.modules {
         let bytes = checked.source(&m.name).ok_or_else(|| {
@@ -203,7 +223,13 @@ pub fn reference(
         })?;
         let source = std::str::from_utf8(bytes).unwrap_or("");
         let file = parse(bytes);
-        let (manifest, closure_sha256) = closure(bytes, supports, None)?;
+        let (supports, closure_sha256) = match supports {
+            Some(supports) => {
+                let (manifest, digest) = closure(bytes, supports, None)?;
+                (supports_of(&manifest), digest)
+            }
+            None => (Vec::new(), String::new()),
+        };
         let entries = m.functions.iter().map(|f| entry(checked, &m.name, f, source, &file)).collect();
         modules.push(Module {
             name: m.name.clone(),
@@ -213,7 +239,7 @@ pub fn reference(
             ir_version: checked.lowered.program.ir_version.clone(),
             exec_contract: checked.lowered.program.exec_contract.clone(),
             capabilities: names(m.capabilities.iter()),
-            supports: supports_of(&manifest),
+            supports,
             principle: principles
                 .iter()
                 .find(|(name, _, _)| *name == m.name)
@@ -245,47 +271,89 @@ pub fn render(reference: &Reference) -> String {
     }
     for m in &reference.modules {
         out.push_str(&format!("\n## Module `{}`\n\n", m.name));
-        out.push_str(&format!("- Source: `{}`\n- Closure: `{}`\n", m.source_sha256, m.closure_sha256));
-        out.push_str(&format!("- Edition `{}`, IR `{}`, contract `{}`\n", m.edition, m.ir_version, m.exec_contract));
-        out.push_str(&format!("- Capabilities requested: [{}]\n", m.capabilities.join(", ")));
-        for s in &m.supports {
-            out.push_str(&format!("- Supports: `{s}`\n"));
-        }
-        match &m.principle {
-            Some((path, digest)) => out.push_str(&format!("- Principle record: `{path}` (`{digest}`)\n")),
-            None => out.push_str("- Principle record: none\n"),
-        }
-        for e in &m.entries {
-            let export = if e.exported { "export " } else { "" };
-            out.push_str(&format!(
-                "\n### `{export}{} {}({}) -> {}`\n\n",
-                e.kind,
-                e.name,
-                e.params.join(", "),
-                e.result
-            ));
-            for line in &e.doc {
-                out.push_str(&format!("{line}\n"));
-            }
-            if !e.doc.is_empty() {
-                out.push('\n');
-            }
-            let declared =
-                e.declared_effects.as_ref().map_or("none declared".to_string(), |d| format!("[{}]", d.join(", ")));
-            out.push_str(&format!("- Declared effects: {declared}\n"));
-            out.push_str(&format!("- Inferred effects: [{}]\n", e.effects.join(", ")));
-            out.push_str(&format!("- Capabilities: [{}]\n", e.capabilities.join(", ")));
-            out.push_str(&format!("- Grant rows: [{}]\n", e.rows.join(", ")));
-            out.push_str(&format!("- Reads state: {}\n", e.reads_state));
-            out.push_str(&format!(
-                "- Declaration: `{}` line {}, column {} (bytes {}..{})\n",
-                e.declaration.source_sha256,
-                e.declaration.line,
-                e.declaration.column,
-                e.declaration.start,
-                e.declaration.end
-            ));
-        }
+        module_facts(&mut out, m, None);
+        entries(&mut out, m, "###");
     }
     out
+}
+
+/// Where a module's page links: the repository path of its source, relative to the page, and its principle record's
+/// page, when it has one. The links come from the caller, which knows where the page is written.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Links {
+    pub source: Option<String>,
+    pub principle_page: Option<String>,
+}
+
+/// One module's reference as a page of its own (D0): the same facts as [`render`] gives the module, under a title
+/// that names the module and its status. A module with no recorded identity has no closure: the page says so rather
+/// than show the digest of a manifest nobody declared.
+pub fn render_module(module: &Module, status: &Status, links: &Links) -> String {
+    let mut out = format!(
+        "# Module `{}` ({})\n\nGenerated from checked metadata (EV5.2); edit the source, not this page.\n\n",
+        module.name,
+        status.label()
+    );
+    module_facts(&mut out, module, Some(links));
+    entries(&mut out, module, "##");
+    out
+}
+
+fn module_facts(out: &mut String, m: &Module, links: Option<&Links>) {
+    if let Some(path) = links.and_then(|l| l.source.as_deref()) {
+        out.push_str(&format!("- Source file: [`{}`]({path})\n", path.trim_start_matches("../")));
+    }
+    out.push_str(&format!("- Source: `{}`\n", m.source_sha256));
+    match (links, m.closure_sha256.is_empty()) {
+        (Some(_), true) => out.push_str(
+            "- Closure: none: no supported identity is recorded for this module, so no manifest is computed\n",
+        ),
+        _ => out.push_str(&format!("- Closure: `{}`\n", m.closure_sha256)),
+    }
+    out.push_str(&format!("- Edition `{}`, IR `{}`, contract `{}`\n", m.edition, m.ir_version, m.exec_contract));
+    out.push_str(&format!("- Capabilities requested: [{}]\n", m.capabilities.join(", ")));
+    for s in &m.supports {
+        out.push_str(&format!("- Supports: `{s}`\n"));
+    }
+    match (&m.principle, links.and_then(|l| l.principle_page.as_deref())) {
+        (Some((path, digest)), Some(page)) => {
+            out.push_str(&format!("- Principle record: [`{path}`]({page}) (`{digest}`)\n"))
+        }
+        (Some((path, digest)), None) => out.push_str(&format!("- Principle record: `{path}` (`{digest}`)\n")),
+        (None, _) => out.push_str("- Principle record: none\n"),
+    }
+}
+
+fn entries(out: &mut String, m: &Module, heading: &str) {
+    for e in &m.entries {
+        let export = if e.exported { "export " } else { "" };
+        out.push_str(&format!(
+            "\n{heading} `{export}{} {}({}) -> {}`\n\n",
+            e.kind,
+            e.name,
+            e.params.join(", "),
+            e.result
+        ));
+        for line in &e.doc {
+            out.push_str(&format!("{line}\n"));
+        }
+        if !e.doc.is_empty() {
+            out.push('\n');
+        }
+        let declared =
+            e.declared_effects.as_ref().map_or("none declared".to_string(), |d| format!("[{}]", d.join(", ")));
+        out.push_str(&format!("- Declared effects: {declared}\n"));
+        out.push_str(&format!("- Inferred effects: [{}]\n", e.effects.join(", ")));
+        out.push_str(&format!("- Capabilities: [{}]\n", e.capabilities.join(", ")));
+        out.push_str(&format!("- Grant rows: [{}]\n", e.rows.join(", ")));
+        out.push_str(&format!("- Reads state: {}\n", e.reads_state));
+        out.push_str(&format!(
+            "- Declaration: `{}` line {}, column {} (bytes {}..{})\n",
+            e.declaration.source_sha256,
+            e.declaration.line,
+            e.declaration.column,
+            e.declaration.start,
+            e.declaration.end
+        ));
+    }
 }
