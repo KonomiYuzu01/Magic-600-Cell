@@ -22,6 +22,9 @@ class LanguagePackageTests(unittest.TestCase):
     def setUpClass(cls):
         cls.inventory = package.check_inventory(ROOT)
 
+    # CT-LB5-12 (whole: the language product's inventory, which the build record and its checker bind, holds the research
+    # library and the research-archive checkers, and with test_CT_EV5_07 and the rejection tests keeps the theory book, proofs
+    # and stage records out; the shell and installer join the same record form in K2 and stage 4)
     def test_CT_LB5_12(self):
         modules = {path.relative_to(ROOT).as_posix() for path in (ROOT / "rust/c600-library/src").glob("research_*.6cs")}
         self.assertTrue(modules)
@@ -32,6 +35,9 @@ class LanguagePackageTests(unittest.TestCase):
         self.assertTrue({entry["path"] for entry in checkers} <= {entry["path"] for entry in self.inventory["compiled_files"]})
         self.assertEqual(self.inventory["members"]["c600-checkers"]["role"], "product")
 
+    # CT-EV5-07 (part: the inventory includes the research library and archive checkers and excludes the theory book, the
+    # proofs and the stage records; not run: that library explanations are retained without extending the theory book,
+    # a documentation check of D0 in milestone 2)
     def test_CT_EV5_07(self):
         members = self.inventory["members"]
         for name in ("c600-library", "c600-checkers", "c600-docs"):

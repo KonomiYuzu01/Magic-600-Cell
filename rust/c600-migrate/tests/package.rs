@@ -135,6 +135,10 @@ fn fp24_record_carriers_keep_exact_fp5_bytes_on_both_sides_of_threshold() {
     assert_eq!(checked, 6);
 }
 
+/// CT-PS3-03 (part: exchanged labels with recomputed hashes fail here; abandoned-branch checkpoints verify by their own
+/// paths and keep their captured preferences in the abandoned-branch, exchanged-labels and preferences fixtures of
+/// `convert.rs`, and the golden packages restore each checkpoint's own preferences record; not run: restoring a checkpoint
+/// of a published import into a live 1.0 session, which `tests/test_path_b_import.py` runs on Windows only)
 #[test]
 fn ct_ps3_03_f10_f11_replay_rejects_exchanged_labels_with_matching_hashes() {
     let vector = vectors().iter().find(|v| text(v, "id") == "path-b-exchanged-labels").unwrap();

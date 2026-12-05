@@ -218,6 +218,8 @@ fn ct_ps3_12_one_move_undoes_exactly_to_the_imported_head_and_stops() {
     live.commit_and_undo(&head);
 }
 
+/// CT-PS3-12 (whole: with the other `ct_ps3_12` tests here, undo is unavailable at the imported head, one 1.0 move undoes
+/// exactly to it and stops, and both hold after reopening, in the store and through the shell)
 #[test]
 fn ct_ps3_12_the_boundary_holds_after_reopening() {
     let (disk, live, head) = live_at_imported_head();

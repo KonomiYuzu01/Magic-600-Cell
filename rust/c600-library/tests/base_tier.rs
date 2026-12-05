@@ -23,6 +23,8 @@ const BASE: [(&str, &str, &[&str]); 12] = [
     (ORBITS_MODULE, ORBITS_SOURCE, &ORBITS_EXPORTS),
 ];
 
+/// CT-BND-16 (part: policy table version 1's base tier, the solving profile's shipped list, admits no row marked research
+/// tier candidate; not run: the host's shipped-manifest scan in a solving session, which waits for the host switch)
 #[test]
 fn ct_bnd_16_no_base_tier_entry_is_a_research_tier_candidate() {
     let table = PolicyTable::v1().unwrap();

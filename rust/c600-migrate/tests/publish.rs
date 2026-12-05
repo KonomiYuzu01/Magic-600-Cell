@@ -190,6 +190,10 @@ fn f17_object_write_failure_keeps_previous_generation_and_allows_retry() {
     assert_eq!(publisher.active().unwrap(), Some(retried));
 }
 
+/// CT-PS3-11 (part: for a path B package, an object write failure keeps the previous generation and allows a retry, an
+/// uncertain pointer switch is read back and reconciled before a retry, and a reused id for other bytes is refused; the
+/// buffered-write-loss crash over `Publisher` runs in `c600-session/tests/persist_ps2.rs` with a migrated word; not run:
+/// the buffered-write-loss crash on a path B package)
 #[test]
 fn f17_uncertain_switch_requires_readback_before_retry() {
     let bytes = archive("abandoned-branch");

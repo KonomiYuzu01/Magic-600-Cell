@@ -117,6 +117,14 @@ fn assert_recorded(conversion: &Converted<'_>, item: &str) {
     assert!(conversion.outcomes.iter().any(|outcome| outcome.item == item && outcome.status == "recorded"), "{item}");
 }
 
+/// CT-PS3-02 (part: every recipe of the sessions the retained 0.4 engine wrote for these fixtures, word and star steps,
+/// replays after conversion with the kernel to its recorded 0.4 pre and post hashes and full labels, as `package::read`
+/// checks; not run: the frozen oracle cases O01 to O07 through path B conversion, and the end-to-end comparison with 0.4's
+/// own expansion in `tests/test_path_b_import.py`, Windows only)
+/// CT-PS3-06 (part: 0.4 certificate IDs, assistance and workflow context are kept only as unmapped items with the raw
+/// copy, never as evidence, and no 0.4 preview token is stored in a 0.4 database to import; not run: a 1.0 recheck of an
+/// imported A or B state, which no 1.0 path yet offers, and `test_ct_ps3_06` in `tests/test_path_b_import.py`, Windows
+/// only)
 #[test]
 fn legacy_fixtures_match_their_expected_outcomes() {
     let expected_all = parse(include_bytes!("../fixtures/legacy/expected.json")).unwrap();
@@ -766,6 +774,10 @@ fn ct_ps3_05_saved_macros_replay_to_the_expansion_of_their_legacy_recipe() {
     }
 }
 
+/// CT-PS3-04 (whole: with this file's legacy fixtures, known, unknown and invalid workspace sections follow the raw-copy
+/// table with and without the copy, one failing macro records its whole section, live position locks and the
+/// invalid-protection fixture refuse even with the raw copy so no weakened set is published, and the empty-library
+/// fixture writes no macros member)
 #[test]
 fn ct_ps3_04_one_failing_macro_records_its_whole_section() {
     // "Two caps" expands to two primitives; a stored count of three is a false claim.
@@ -800,6 +812,9 @@ fn ct_ps3_04_live_position_locks_in_the_workspace_refuse_even_with_the_raw_copy(
     }
 }
 
+/// CT-PS3-05 (part: command keys the alias table resolves cite en4-2026-11-05.3 after its identity check, and obsolete,
+/// bank-scoped and twist bindings are reported with no guessed meaning; not run: twist-word replay and key-map
+/// conversion, recorded in milestone 1)
 #[test]
 fn ct_ps3_05_command_keys_cite_the_alias_pin_and_obsolete_bindings_are_never_guessed() {
     let (refused, outcomes) = convert_with_outcomes(EXPERIMENT, false);

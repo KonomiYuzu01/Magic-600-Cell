@@ -123,6 +123,11 @@ fn assert_lock_held(path: &Path) {
     assert!(matches!(other.try_lock(), Err(TryLockError::WouldBlock)));
 }
 
+/// CT-PS3-01 (part: the source stage with the watch test double on every platform: the database and WAL bytes copied
+/// under the read-only lock, the snapshot and guard refusals of F15, F16, F18, F20 and F21 in this file, the WAL-only
+/// commit read from the staged copy in `convert.rs`, and the source never opened as a database, since the reader reads
+/// only the staged bytes; not run: the Windows lock, write guard and directory watch on a real 0.4 session folder, which
+/// `tests/test_path_b_import.py` runs on Windows only)
 #[test]
 fn ct_ps3_01_f4_copies_database_and_wal_bytes_under_the_lock() {
     let mut fixture = Fixture::new();
