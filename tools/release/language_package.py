@@ -370,6 +370,10 @@ def check_record_outputs(inventory, data, target_dir):
             raise PackageError(f"build record lacks its {field}")
     if data["schema_version"] != 1:
         raise PackageError("build record has an unknown schema_version")
+    # The commit is informational: it names the build's checkout for a reader. What binds the record to the checkout
+    # being checked are its source, lock and inventory digests (check_inventory), so a record stays valid across a
+    # later commit that changes no product input, and a checkout with other product inputs is refused whatever commit
+    # the record names (LP6 integration read, minor 4).
     if not re.fullmatch(r"[0-9a-f]{40}", data["commit"]):
         raise PackageError("build record commit is not a full Git object name")
     if not data["clean"]:
