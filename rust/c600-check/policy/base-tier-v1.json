@@ -1,0 +1,1101 @@
+{
+  "policy_table": 1,
+  "entries": [
+    {
+      "kind": "function",
+      "module": "completion",
+      "entry": "exact_completion",
+      "source": "rust/c600-library/src/completion.6cs:4",
+      "definition": "exact_completion(P, H) is true exactly when P is nonempty, H is the concatenation of the home-slot lists of the pieces in P, and at the head every piece p in P has slots(p) = home(p) and every slot h in H has ℓ(h) = h, where ℓ is the head's labelling.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.1",
+        "BND.4",
+        "BND.39",
+        "BND.63",
+        "OV-5"
+      ],
+      "reason": "A completion check of pieces the caller names, read from positions and labels at one revision: a fact about the configuration per named object (BND.4, BND.63 tracking) that ranges over no twist, word or cap. It reads the state, so only a run that prepares no preview may call it (BND.39).",
+      "lean": "exact_completion P H = true ↔ P ≠ [] ∧ H = (P.map home).join ∧ (∀ p ∈ P, slots p = home p) ∧ (∀ h ∈ H, ℓ h = h)."
+    },
+    {
+      "kind": "function",
+      "module": "linalg",
+      "entry": "rank_f2",
+      "source": "rust/c600-library/src/linalg.6cs:4",
+      "definition": "rank_f2(M) is the rank over F2 of the integer matrix M reduced mod 2.",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.11",
+        "BND.64",
+        "LB1.6",
+        "LB1.8",
+        "BS2"
+      ],
+      "reason": "It returns one invariant of a supplied matrix and no word, combination or choice; its first nonzero pivot row (linalg.6cs:70) is elimination bookkeeping that cannot change the rank. With the correction rows and a ν it gives at most whether ν lies in their span, a fact about supplied equations (LB1.8); recovering a combination from ranks needs a search loop the solver writes (BND.11, BS2).",
+      "lean": "rank_f2 M = Matrix.rank (M.map (Int.cast : ℤ → ZMod 2)), and the rank is invariant under permutations of M's rows, so the first-pivot choice does not affect it."
+    },
+    {
+      "kind": "function",
+      "module": "linalg",
+      "entry": "solve_f2",
+      "source": "rust/c600-library/src/linalg.6cs:8",
+      "definition": "solve_f2(M, b) gives the rank of M over F2, whether M·x = b is consistent over F2, and if so the solution x of the reduced row echelon system whose free unknowns are all 0.",
+      "facts": "none",
+      "ruling": "out",
+      "clauses": [
+        "BND.4",
+        "BND.11",
+        "BND.64",
+        "BND.65",
+        "BND.67",
+        "LB1.6",
+        "LB3.1",
+        "OV-5"
+      ],
+      "reason": "Counterexample: with the 36 shipped correction rows as the columns of M (state-independent, read per item by name, OV-5) and b the F2 part of the ν the solver sees, a previewing own tool with no state read gets the F2 part of solve(b2, b5), the combination of corrections ν calls for (BND.4, LB3.1), and since those rows have rank 34 of 36 over F2 (lib.rs:64) the free-unknowns-0 rule also selects one of four combinations, a selection over words (BND.64). OV-5 keeps the corrections and leaves own tools' display unchecked, so the list must leave this part out (BND.11, BND.67; OV-5: a shipped entry that returns the correction combination stays out). Out of the solving profile's base tier only: the authoring and research profiles keep it, and a solver may write the elimination from F2 arithmetic.",
+      "lean": "If the columns of M are the F2 rows of the 36 corrections and solve_f2 M b = ⟨r, x, true⟩, then M.mulVec x = b, i.e. Σᵢ xᵢ·rowᵢ = ν₂; and the solution set is x + ker M with |ker M| = 2^(36 − 34) = 4."
+    },
+    {
+      "kind": "function",
+      "module": "linalg",
+      "entry": "rank_f5",
+      "source": "rust/c600-library/src/linalg.6cs:19",
+      "definition": "rank_f5(M) is the rank over F5 of the integer matrix M reduced mod 5.",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.11",
+        "BND.64",
+        "LB1.6",
+        "LB1.8",
+        "BS2"
+      ],
+      "reason": "As rank_f2: one invariant of a supplied matrix and no word, combination or choice; its first nonzero pivot row (linalg.6cs:161) cannot change the rank. Any combination recovered from ranks needs a search loop the solver writes (BND.11, BS2).",
+      "lean": "rank_f5 M = Matrix.rank (M.map (Int.cast : ℤ → ZMod 5)), invariant under permutations of M's rows."
+    },
+    {
+      "kind": "function",
+      "module": "linalg",
+      "entry": "solve_f5",
+      "source": "rust/c600-library/src/linalg.6cs:23",
+      "definition": "solve_f5(M, b) gives the rank of M over F5, whether M·x = b is consistent over F5, and if so the solution x of the reduced row echelon system whose free unknowns are all 0.",
+      "facts": "none",
+      "ruling": "out",
+      "clauses": [
+        "BND.4",
+        "BND.11",
+        "BND.64",
+        "BND.65",
+        "BND.67",
+        "LB1.6",
+        "LB3.1",
+        "OV-5"
+      ],
+      "reason": "Same counterexample over F5: with the correction rows as columns and b the F5 part of ν it returns the F5 part of solve(b2, b5), the correction combination (BND.11, LB3.1), and since those rows have rank 2 over F5 (lib.rs:64) the free-unknowns-0 rule selects one of 5^34 combinations (BND.64). Out of the solving profile's base tier only, as for solve_f2.",
+      "lean": "If the columns of M are the F5 rows of the 36 corrections and solve_f5 M b = ⟨r, x, true⟩, then M.mulVec x = b over ZMod 5, and the solution set is x + ker M with |ker M| = 5^(36 − 2)."
+    },
+    {
+      "kind": "function",
+      "module": "macros",
+      "entry": "macro_report",
+      "source": "rust/c600-library/src/macros.6cs:4",
+      "definition": "macro_report(n, r) gives, for the named recipe r, its net map's digest, moved stickers and pieces and per-orbit support, and, replayed from the head under the session's protected orbit set Π, Π itself, the least prefix whose last letter moves a sticker of an orbit in Π (or −1) with those orbits, and net_conflicts = Π ∩ the orbits σ_r moves.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.1",
+        "BND.39",
+        "BND.63",
+        "LB2.2",
+        "LB2.3"
+      ],
+      "reason": "Analysis of a macro the solver names (BND.1, BND.63 analysis): it ranks and selects nothing, and its refused prefix is the first failing step of that one word. It reads replay at the head, so only a run that prepares no preview may call it (BND.39).",
+      "lean": "net_conflicts = Π ∩ orbits(supp σ_r), and refused_prefix is the least k ≥ 1 with supp(m_k) ∩ slots(Π) ≠ ∅ (−1 if none), because every orbit's slot set is invariant under every generator."
+    },
+    {
+      "kind": "function",
+      "module": "macros",
+      "entry": "macro_comparison",
+      "source": "rust/c600-library/src/macros.6cs:10",
+      "definition": "macro_comparison(a, r₁, b, r₂) gives the orbits moved by both net maps σ_{r₁} and σ_{r₂}, by only the first and by only the second, each in increasing order, and whether the net maps and the literal expansions are equal (by digest).",
+      "facts": "state-independent",
+      "ruling": "in",
+      "clauses": [
+        "BND.1",
+        "BND.64",
+        "BND.65",
+        "OV-5"
+      ],
+      "reason": "A static comparison of two macros the solver names that selects neither (BND.1); this definition is the content definition BND.65 requires of a macro comparison that selects nothing. It reads only the model-only effect row, so any run may call it (OV-5).",
+      "lean": "With Oᵢ = orbits(supp σ_{rᵢ}): both = O₁ ∩ O₂, only_first = O₁ ∖ O₂, only_second = O₂ ∖ O₁, and same_net ↔ σ_{r₁} = σ_{r₂} up to a SHA-256 collision; swapping the inputs swaps only_first and only_second."
+    },
+    {
+      "kind": "function",
+      "module": "orbits",
+      "entry": "orbit_catalogue",
+      "source": "rust/c600-library/src/orbits.6cs:4",
+      "definition": "orbit_catalogue(O) gives, for each named orbit o in −1..34, the pieces (by home position, increasing) whose orbit is o: blocks of the model's partition of the 177,120 pieces.",
+      "facts": "state-independent",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.63",
+        "OV-5",
+        "LB2.1"
+      ],
+      "reason": "Model data for orbits the caller names, in a fixed order (BND.63 tracking), read from the orbits row at the solved state (kernel_rows.rs:1942); it selects nothing, and any run may read it (OV-5).",
+      "lean": "Every generator maps the positions of each orbit onto themselves, so orbit_catalogue O is the same at every state."
+    },
+    {
+      "kind": "function",
+      "module": "orbits",
+      "entry": "orbit_progress",
+      "source": "rust/c600-library/src/orbits.6cs:8",
+      "definition": "orbit_progress(o, R) counts, among the supplied position records R of orbit o, those with slots = home (solved), those at their home position with slots ≠ home (orientation wrong) and those elsewhere (position wrong), with their sum, and counts the records of other orbits.",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BND.1",
+        "BND.4",
+        "BND.39"
+      ],
+      "reason": "A pure count over records the caller supplies; the state enters only through that input, which only a non-previewing run can read (BND.39). It ranks no piece and selects nothing.",
+      "lean": "solved + orientation_wrong + position_wrong + others = |R|, and each count is a sum over R of an indicator of a single record."
+    },
+    {
+      "kind": "function",
+      "module": "orbits",
+      "entry": "orbit_residuals",
+      "source": "rust/c600-library/src/orbits.6cs:25",
+      "definition": "orbit_residuals(m, a, b, R) lists, in R's order, the orbit's non-buffer pieces away from their home position (misplaced), the non-buffer pieces at home with slots ≠ home (misoriented) and the pieces split over positions (unknown), gives each named buffer's occupant and whether it is its own piece at home, and says whether R names exactly m's pieces in order (complete) and all of them at home (solved).",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BND.1",
+        "BND.4",
+        "BND.39",
+        "BND.64"
+      ],
+      "reason": "Residuals for an orbit and buffers the caller names, computed from supplied records: each list filters R by a predicate of one record, so nothing is ranked or chosen and no target is picked (BND.64). The state enters only through R (BND.39).",
+      "lean": "misplaced, misoriented and unknown are R.filter by predicates of a single record and the named buffers, in R's order, and solved ↔ complete ∧ ∀ p ∈ m, slots p = home p."
+    },
+    {
+      "kind": "function",
+      "module": "protection",
+      "entry": "position_lock",
+      "source": "rust/c600-library/src/protection.6cs:4",
+      "definition": "position_lock(S) is the lock {(s, ℓ(s)) : s ∈ S}: the head's labels at the named slots.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.1",
+        "BND.39",
+        "BND.63"
+      ],
+      "reason": "Captures the protection the solver sets at slots the solver names (BND.1, BND.63 protection); it selects nothing. It reads labels at the head, so non-previewing runs only (BND.39).",
+      "lean": "position_lock S holds at a labelling ℓ′ ↔ ∀ s ∈ S, ℓ′ s = ℓ s for the head's labelling ℓ."
+    },
+    {
+      "kind": "function",
+      "module": "protection",
+      "entry": "identity_lock",
+      "source": "rust/c600-library/src/protection.6cs:8",
+      "definition": "identity_lock(P) is the lock {(slots(p)ᵢ, home(p)ᵢ) : p ∈ P}: each slot that now holds a sticker of a named piece must keep that sticker.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.1",
+        "BND.39",
+        "BND.63"
+      ],
+      "reason": "Captures protection for pieces the solver names (BND.1, BND.63 protection); it selects nothing. It reads positions at the head, so non-previewing runs only (BND.39).",
+      "lean": "identity_lock P holds at ℓ′ ↔ every sticker of every p ∈ P is in the slot it occupies at the head."
+    },
+    {
+      "kind": "function",
+      "module": "protection",
+      "entry": "block_lock",
+      "source": "rust/c600-library/src/protection.6cs:13",
+      "definition": "block_lock(P) is the lock {(h, h) : h ∈ home(p), p ∈ P}: every home slot of the named pieces holds its own sticker.",
+      "facts": "state-independent",
+      "ruling": "in",
+      "clauses": [
+        "BND.1",
+        "BND.39",
+        "BND.40",
+        "BND.63"
+      ],
+      "reason": "The completed block's predicate for pieces the solver names; its value is model data, since only the home field of the positions read is used (protection.6cs:15). The run still holds the positions read, so capability separation treats it as reading, a harmless conservative refusal (BND.39, BND.40).",
+      "lean": "block_lock P = {(h, h) | h ∈ (P.map home).join} depends on P alone, and it holds at ℓ ↔ ∀ p ∈ P, every sticker of p is in its home slot."
+    },
+    {
+      "kind": "function",
+      "module": "protection",
+      "entry": "net_check",
+      "source": "rust/c600-library/src/protection.6cs:19",
+      "definition": "net_check(L, r) gives, for lock L and recipe r at the head, the slots s of L whose end label ℓ(σ_r⁻¹(s)) differs from L's label for s, the coverage 1 of 1, and the verdict fails, clear or unknown.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.1",
+        "BND.4",
+        "BND.39",
+        "LB2.3"
+      ],
+      "reason": "Answers about a word the solver proposes against protection the solver set (BND.4, BND.63 protection); it filters L's pairs and selects no twist, word or cap. State-dependent, so non-previewing runs only (BND.39).",
+      "lean": "conflicts = (L.filter fun (s, λ) => ℓ (σ_r⁻¹ s) ≠ λ).map Prod.fst, and verdict = clear ↔ conflicts = [] ∧ checked = 1."
+    },
+    {
+      "kind": "function",
+      "module": "protection",
+      "entry": "strict_check",
+      "source": "rust/c600-library/src/protection.6cs:24",
+      "definition": "strict_check(L, r) gives the least k in 0..n such that the state after the length-k prefix of w(r) breaks L (or −1), the slots of L that break there, the number of judged states, and the verdict fails, clear or unknown against the n + 1 required.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.1",
+        "BND.4",
+        "BND.39",
+        "BND.64",
+        "LB2.3"
+      ],
+      "reason": "Strict protection of the solver's own word (BND.4, LB2.3): the refused prefix is the first failing step of that one word, the witness of the Strict predicate over its own prefixes, not a choice among twists, words or caps (BND.64). State-dependent, so non-previewing runs only (BND.39).",
+      "lean": "refused_prefix = 0 if L fails at the head, else the least k ≥ 1 with supp(m_k) ∩ slots(L) ≠ ∅ (labels are distinct), else −1; and Strict(L, w) ↔ refused_prefix = −1."
+    },
+    {
+      "kind": "function",
+      "module": "protection",
+      "entry": "strict_check_within",
+      "source": "rust/c600-library/src/protection.6cs:29",
+      "definition": "strict_check_within(L, r, m) is strict_check restricted to the prefixes of length at most min(m, n), with verdict unknown when it finds no conflict and judged fewer than n + 1 states.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.1",
+        "BND.4",
+        "BND.39",
+        "LB2.3"
+      ],
+      "reason": "As strict_check over a limit the caller names; an incomplete check is never clear (LB2.3), so the encoding stays truthful. State-dependent, so non-previewing runs only (BND.39).",
+      "lean": "verdict = clear → checked = n + 1, and a conflict found within the limit lies at strict_check's refused prefix."
+    },
+    {
+      "kind": "function",
+      "module": "quadratic",
+      "entry": "sign_q5",
+      "source": "rust/c600-library/src/quadratic.6cs:4",
+      "definition": "sign_q5(x) is the sign −1, 0 or 1 of x ∈ Q(√5) under the real embedding with √5 > 0, decided exactly.",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "LB1.8"
+      ],
+      "reason": "Exact arithmetic on a supplied number: no state, no selection.",
+      "lean": "sign_q5 x = SignType.sign (ι x) for the embedding ι : Q(√5) → ℝ with ι √5 = +√5."
+    },
+    {
+      "kind": "function",
+      "module": "quadratic",
+      "entry": "compare_q5",
+      "source": "rust/c600-library/src/quadratic.6cs:15",
+      "definition": "compare_q5(x, y) is sign_q5(x − y).",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "LB1.8"
+      ],
+      "reason": "Exact order on supplied numbers: no state, no selection.",
+      "lean": "compare_q5 x y = sign_q5 (x − y), which is the total order induced by ι."
+    },
+    {
+      "kind": "function",
+      "module": "recipes",
+      "entry": "word_step",
+      "source": "rust/c600-library/src/recipes.6cs:4",
+      "definition": "word_step(w) is the recipe step whose expansion is the literal word w (kind word, star fields 0).",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BS2",
+        "BND.1"
+      ],
+      "reason": "A constructor for a word the caller names: exact composition of named words (BS2).",
+      "lean": "The expansion of the recipe [word_step w] is w."
+    },
+    {
+      "kind": "function",
+      "module": "recipes",
+      "entry": "star_step",
+      "source": "rust/c600-library/src/recipes.6cs:8",
+      "definition": "star_step(o, n, s) is the recipe step that names the star of orbit o at execution-tree node n with sign s, which the kernel expands from the shipped execution tree and seed.",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BS2",
+        "BND.1",
+        "OV-5"
+      ],
+      "reason": "Names a shipped star by its table coordinates; its expansion uses the certified setup tables and shipped seeds, state-independent facts (OV-5), and the step chooses no node (BS2).",
+      "lean": "The expansion of [star_step o n s] depends only on (o, n, s) and the shipped tables, and the star of sign −1 is the inverse word of the star of sign 1."
+    },
+    {
+      "kind": "function",
+      "module": "recipes",
+      "entry": "star_word",
+      "source": "rust/c600-library/src/recipes.6cs:12",
+      "definition": "star_word(S, R, D) is the literal word S⁻¹ R⁻¹ D R S (setup inverse, relocation inverse, seed, relocation, setup), with no cancellation.",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BS2",
+        "BND.1"
+      ],
+      "reason": "Exact composition of three words the caller names (BS2); it reads no table and chooses nothing.",
+      "lean": "star_word S R D = inverse S ++ inverse R ++ D ++ R ++ S, so its action is the conjugate of D's action by the word R ++ S, and its length is 2|S| + 2|R| + |D|."
+    },
+    {
+      "kind": "function",
+      "module": "recipes",
+      "entry": "frame_image",
+      "source": "rust/c600-library/src/recipes.6cs:16",
+      "definition": "frame_image(r, F) is the tuple (σ_r(f₁), …, σ_r(f_k)) for the named slot tuple F, where σ_r is the recipe's net slot permutation and σ_r(s) = s for an unmoved s.",
+      "facts": "state-independent",
+      "ruling": "in",
+      "clauses": [
+        "BS2",
+        "LB2.2",
+        "OV-5"
+      ],
+      "reason": "Exact application of a named recipe to a named frame (BS2); the binary search over the sorted moved-slot list (recipes.6cs:52-64) evaluates σ_r and searches no twist, word or cap. It reads the model-only effect row (OV-5).",
+      "lean": "frame_image r F = F.map σ_r, where σ_r is the product of w(r)'s generator permutations in chronological order."
+    },
+    {
+      "kind": "function",
+      "module": "recipes",
+      "entry": "frame_maps",
+      "source": "rust/c600-library/src/recipes.6cs:21",
+      "definition": "frame_maps(r, F, G) is true exactly when σ_r maps the slot tuple F onto G position by position.",
+      "facts": "state-independent",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BS2",
+        "OV-5"
+      ],
+      "reason": "A check about a recipe and frames the caller names (BND.4); it reads model data only (OV-5) and selects nothing.",
+      "lean": "frame_maps r F G ↔ F.map σ_r = G."
+    },
+    {
+      "kind": "function",
+      "module": "recipes",
+      "entry": "effect_report",
+      "source": "rust/c600-library/src/recipes.6cs:26",
+      "definition": "effect_report(r) is the net slot permutation σ_r of the named recipe, as its moved slots and their images, with its digest, the literal expansion's digest and length, the moved stickers and pieces, and the per-orbit support.",
+      "facts": "state-independent",
+      "ruling": "in",
+      "clauses": [
+        "BS2",
+        "LB2.2",
+        "OV-5"
+      ],
+      "reason": "Exact application of a named word to the model, with every collateral effect (BS2, LB2.2); it reads the model-only effect row, so any run may call it (OV-5).",
+      "lean": "source lists exactly the slots s with σ_r s ≠ s in increasing order and destination[i] = σ_r source[i]; the answer depends only on r and the model."
+    },
+    {
+      "kind": "function",
+      "module": "recipes",
+      "entry": "orbit_report",
+      "source": "rust/c600-library/src/recipes.6cs:30",
+      "definition": "orbit_report(r, O) is σ_r's per-orbit support split into the rows of the orbits in O and the rest, with the full support, σ_r's digest and the moved stickers.",
+      "facts": "state-independent",
+      "ruling": "in",
+      "clauses": [
+        "BS2",
+        "LB2.2",
+        "OV-5"
+      ],
+      "reason": "Filters the support of a named recipe by orbits the caller names and keeps the full support beside the split (LB2.2); it selects nothing and reads model data only (OV-5).",
+      "lean": "selected = support.filter (·.orbit ∈ O), others = support.filter (·.orbit ∉ O), and selected ++ others is a permutation of support."
+    },
+    {
+      "kind": "function",
+      "module": "seeds",
+      "entry": "seed_report",
+      "source": "rust/c600-library/src/seeds.6cs:4",
+      "definition": "seed_report(o, r) is the named seed's net-map digest, counts and per-orbit support, the pieces and stickers it moves in the named orbit o, and its collateral: the other orbits σ_r moves, in increasing order.",
+      "facts": "state-independent",
+      "ruling": "in",
+      "clauses": [
+        "BS2",
+        "LB2.2",
+        "OV-5"
+      ],
+      "reason": "Analysis of a seed the caller names over the model-only effect row; shipped seeds are state-independent facts (OV-5), and with no derive or replay row the report is not state-equivalent.",
+      "lean": "collateral = orbits(supp σ_r) ∖ {o} in increasing order, empty iff σ_r moves no orbit other than o."
+    },
+    {
+      "kind": "function",
+      "module": "seeds",
+      "entry": "stage_order",
+      "source": "rust/c600-library/src/seeds.6cs:10",
+      "definition": "stage_order(R) is Kahn's topological order of the caller's rows under the edges o → j for each orbit j in the collateral of o's seed, taking at each step the earliest ready row in the caller's order, with the rows a cycle holds returned in cycle in the caller's order.",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.64",
+        "BND.65",
+        "LB2.5",
+        "BS2"
+      ],
+      "reason": "Its only freedom, the order among rows no edge separates, is fixed by the caller's list, so the method selects nothing: a list already in a valid order comes back unchanged, and no orbit ID, rank or state decides (BND.64). It reads no state, so it cannot be LB2.5's next-orbit suggestion, which depends on progress at the head (BND.65); a solver who filters it by progress in a non-previewing run builds that suggestion from base parts (BS2).",
+      "lean": "If the collateral relation on R is acyclic, stage_order R lists each row's orbit once, o precedes j whenever j ∈ collateral o, and it is the lexicographically least such order by caller index; so it equals R's own order whenever that order already respects the edges, and it depends only on R."
+    },
+    {
+      "kind": "function",
+      "module": "guarded_setups",
+      "entry": "setups_for",
+      "source": "rust/c600-library/src/setups.6cs:4",
+      "definition": "setups_for(g) gives, for a named target g = (orbit, position), the orbit's two buffer positions, the family examined and the table digest, and every frame node of the orbit's certified execution tree whose frame lies at the position, with its frame and setup path, in table node order.",
+      "facts": "state-independent",
+      "ruling": "in",
+      "clauses": [
+        "BND.1",
+        "BND.53",
+        "BND.64",
+        "BND.66",
+        "LB1.5",
+        "OV-5"
+      ],
+      "reason": "OV-5 names the certified setup tables as state-independent facts any run may read, and the answer depends only on the named target and the table (kernel_rows.rs:1597, 1603, 1612): it lists every certified setup, ranks none and picks no target (BND.64). For an own tool it is a base-tier read, not the setup-search declassifier: its words pass the admitted-class declassifier, a forked_built_in inherits nothing, and the checker's own-tool column must admit the row outside c600_check::Row::SetupSearch (kernel_rows.rs:172-176).",
+      "lean": "setups_for g is a function of g and the table digest alone; every listed setup's star keeps both buffers fixed in every prefix, and the list is every frame node at the position in increasing node order."
+    },
+    {
+      "kind": "function",
+      "module": "trees",
+      "entry": "factors",
+      "source": "rust/c600-library/src/trees.6cs:4",
+      "definition": "factors(M) gives the first nonzero column l and the first nonzero row r of A = (tr(E_ijᵀ M)/4), where E_ij is the matrix of x ↦ e_i x ē_j, and whether M is a nonzero multiple of x ↦ l x r̄.",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.64",
+        "LB1.8"
+      ],
+      "reason": "Pure algebra on a supplied matrix (LB1.8); its first-nonzero choice ranges over the four columns and rows of A, not over twists, words or caps, and changes (l, r) only by nonzero scalars, which dist and branch ignore.",
+      "lean": "If M is the matrix of x ↦ l x r̄ with l, r ≠ 0, then A = l rᵀ, so factors M = (r_j·l, l_i·r) for the first j with r_j ≠ 0 and the first i with l_i ≠ 0, and reconstructs holds."
+    },
+    {
+      "kind": "function",
+      "module": "trees",
+      "entry": "reconstructs",
+      "source": "rust/c600-library/src/trees.6cs:11",
+      "definition": "reconstructs(M, l, r) is true exactly when M is nonzero and M = s·(x ↦ l x r̄) for one nonzero scalar s.",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "LB1.8"
+      ],
+      "reason": "A predicate on supplied values; the first nonzero entry it uses only fixes the scalar and cannot change the answer.",
+      "lean": "reconstructs M l r ↔ M ≠ 0 ∧ ∃ s ≠ 0, ∀ b, M e_b = s · (l e_b r̄)."
+    },
+    {
+      "kind": "function",
+      "module": "trees",
+      "entry": "v2",
+      "source": "rust/c600-library/src/trees.6cs:32",
+      "definition": "v2(x) is the 2-adic valuation of x ∈ Q(√5)ˣ, where 2 is inert: min(v₂(a − b), v₂(2b)) − v₂(d) for x = (a + b√5)/d, skipping a zero term.",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.64",
+        "LB1.8"
+      ],
+      "reason": "The minimum is over the two coordinates of one number in the basis {1, φ} and is the definition of the 2-adic valuation, not a minimum over twists, words or caps (BND.64).",
+      "lean": "For x = (a + b√5)/d ≠ 0, a + b√5 = (a − b) + 2b·φ with φ = (1 + √5)/2, and 2 is prime in ℤ[φ], so ord₂ x = min(v₂(a − b), v₂(2b)) − v₂(d), the minimum taken over the nonzero terms."
+    },
+    {
+      "kind": "function",
+      "module": "trees",
+      "entry": "kval",
+      "source": "rust/c600-library/src/trees.6cs:47",
+      "definition": "kval(x) is the least v2 of the nonzero coordinates of the quaternion x in the local basis of the icosian order at 2, that is the largest k with x ∈ 2^k·O.",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.64",
+        "LB1.8"
+      ],
+      "reason": "The minimum over the four local coordinates of one quaternion is the definition of its valuation in the icosian order at 2; it ranges over no twist, word or cap.",
+      "lean": "If B is a ℤ[φ]₍₂₎-basis of the icosian order O localised at 2 and c = B⁻¹x, then x ∈ 2^k·O ↔ ∀ i, v2(c_i) ≥ k, so kval x = max {k : x ∈ 2^k·O} = min over c_i ≠ 0 of v2(c_i)."
+    },
+    {
+      "kind": "function",
+      "module": "trees",
+      "entry": "dist",
+      "source": "rust/c600-library/src/trees.6cs:64",
+      "definition": "dist(x) = v2(N(x)) − 2·kval(x), the distance from v₀ to x·v₀ on the 5-regular tree of the icosian order at 2.",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.64",
+        "BND.66",
+        "OV-5",
+        "LB1.8"
+      ],
+      "reason": "A function of one quaternion with no read (lib.rs:104-106). A piece's height is a state-dependent fact (OV-5) only when x is a pose read from the state, which only a non-previewing run can supply (BND.39), so the state reaches it through its input alone.",
+      "lean": "dist (λ·x) = dist x for every λ ∈ Q(√5)ˣ, because N(λx) = λ²·N(x) and kval(λx) = v2(λ) + kval(x)."
+    },
+    {
+      "kind": "function",
+      "module": "trees",
+      "entry": "branch",
+      "source": "rust/c600-library/src/trees.6cs:68",
+      "definition": "branch(x) is −1 when dist(x) = 0, and otherwise the index of the tetrahedral subgroup of the 60 projective unit icosians that equals {u : dist(x̄ u x) ≤ 2·dist(x) − 2}, the stabiliser of the neighbour of v₀ on the geodesic to x·v₀.",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.10",
+        "BND.39",
+        "BND.64",
+        "BND.66",
+        "OV-5",
+        "LB1.8"
+      ],
+      "reason": "The loop over the 60 units computes a stabiliser set fixed by x and identifies it among five fixed subgroups, of which exactly one matches (trees.6cs:203), so it has no optimum and no first. The domain it encodes answers a question about twists (BND.10), but it is a state-dependent fact only for a pose read from the state, which BND.39 confines to non-previewing runs (OV-5).",
+      "lean": "For d = dist x ≥ 1 and a projective unit u, dist(x̄ u x) = 2(d − k) where k is the number of initial edges of the geodesic from v₀ to x·v₀ that u fixes; so {u : dist(x̄ u x) ≤ 2d − 2} is the stabiliser of the first vertex after v₀, one of the five tetrahedral subgroups, and branch (λ·x) = branch x."
+    },
+    {
+      "kind": "function",
+      "module": "trees",
+      "entry": "pose_tree",
+      "source": "rust/c600-library/src/trees.6cs:76",
+      "definition": "pose_tree(M) is (branch l, branch r, dist l, dist r) for the factors (l, r) of M, and stops when they do not reconstruct M.",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.66",
+        "OV-5",
+        "LB1.8"
+      ],
+      "reason": "Composes the evaluators above on one supplied pose matrix; heights and domains are state-dependent facts only through a state-derived input (OV-5, BND.39).",
+      "lean": "Since factors changes (l, r) only by nonzero scalars and dist and branch are scale-invariant, pose_tree M is a function of M alone."
+    },
+    {
+      "kind": "function",
+      "module": "word_keys",
+      "entry": "key",
+      "source": "rust/c600-library/src/word_keys.6cs:4",
+      "definition": "key(w) is the lexicographically least word in the trace class of w under the pinned independence relation full-disjoint-support/1 (letters whose generators move disjoint slot sets commute), typed TraceEqualityKey.",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BND.64",
+        "LB1.8",
+        "LB1.9",
+        "LB1.10"
+      ],
+      "reason": "Its minimum ranges over the trace class of the one word the caller names, all of whose members act identically at every state, so it is that class's normal form and selects no alternative (LB1.10: a finite ordering algorithm, not a search for a solving word). Its type is never a Word, so no preview, replay or commit takes it (lib.rs:123-125, LB1.9), and the relation is a model constant pinned into the run.",
+      "lean": "For the pinned independence relation I, key w is the lexicographically least word in [w]_I; hence key w ~_I w, key is constant on ~_I-classes, and key x = key y ↔ x ~_I y; since I only relates letters with disjoint slot supports, x ~_I y implies that x and y act identically on every state."
+    },
+    {
+      "kind": "function",
+      "module": "word_keys",
+      "entry": "same_word",
+      "source": "rust/c600-library/src/word_keys.6cs:8",
+      "definition": "same_word(x, y) is true exactly when key(x) = key(y), that is x and y differ by swaps of adjacent letters with disjoint slot supports.",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BND.64",
+        "LB1.8",
+        "LB1.10"
+      ],
+      "reason": "An equality test of two words the caller names: sound (true implies the same action) and incomplete (false says nothing), as its catalogue row states. Preference only (owner decision 8B): the name same_trace would say what it decides.",
+      "lean": "same_word x y = true → ∀ s, s·x = s·y; the converse fails, since x = a a⁻¹ and the empty word act identically but have different keys."
+    },
+    {
+      "kind": "function",
+      "module": "words",
+      "entry": "power",
+      "source": "rust/c600-library/src/words.6cs:4",
+      "definition": "power(w, n) is w written out n times for n > 0, w⁻¹ written out −n times for n < 0, and the empty word for n = 0, with no cancellation.",
+      "facts": "none",
+      "ruling": "in",
+      "clauses": [
+        "BS2",
+        "LB1.8"
+      ],
+      "reason": "Exact composition of a word the caller names (BS2); it is literal, so nothing cancels.",
+      "lean": "length (power w n) = |n| · length w, and power w n acts as the n-th power of w's action."
+    },
+    {
+      "kind": "row",
+      "row": "positions",
+      "source": "rust/c600-tools/src/kernel_rows.rs:556",
+      "definition": "positions(P) gives, for each named piece p in the argument's order, its orbit, its home slots, the slots that now hold its stickers (slots(p)ᵢ holds the sticker whose home is home(p)ᵢ) and the position that holds all of them, or −1, at the head.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.63",
+        "OV-5",
+        "LB2.1"
+      ],
+      "reason": "What the state shows for pieces the caller names (BND.4: facts about the configuration; BND.63 tracking); it selects nothing. It is state-dependent, and with labels state-equivalent, so only a run that prepares no preview reads it (BND.39).",
+      "lean": "slots(p)ᵢ = ℓ⁻¹(home(p)ᵢ) for the head's labelling ℓ, a bijection of the 259,800 slots, and position p = q exactly when every sticker of p lies in a home slot of q (−1 when no q does)."
+    },
+    {
+      "kind": "row",
+      "row": "labels",
+      "source": "rust/c600-tools/src/kernel_rows.rs:565",
+      "definition": "labels(S) gives ℓ(s) for each named slot s at the head: the home slot of the sticker that s now holds.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.63",
+        "OV-5",
+        "LB2.1"
+      ],
+      "reason": "The configuration itself at slots the caller names (BND.4, BND.63 tracking); it selects nothing. Read at every slot it determines the state (state-equivalent), so only a run that prepares no preview reads it (BND.39).",
+      "lean": "labels S = S.map ℓ, where ℓ is a bijection of the 259,800 slots and ℓ = id exactly at the solved state."
+    },
+    {
+      "kind": "row",
+      "row": "effect",
+      "source": "rust/c600-tools/src/kernel_rows.rs:835",
+      "definition": "effect(r) gives the normalized recipe's net slot permutation σ_r (its moved slots and their images), its digest, the literal expansion's digest and length, the moved stickers and pieces and the per-orbit support, computed from the model alone.",
+      "facts": "state-independent",
+      "ruling": "in",
+      "clauses": [
+        "BS2",
+        "BND.39",
+        "OV-5",
+        "LB2.1",
+        "LB2.2"
+      ],
+      "reason": "Exact application of a named word to the model with every collateral effect (BS2, LB2.2); it reads no session state (kernel_rows.rs:834, 843-844), so any run may read it (OV-5): solving-profile admission judges it by this entry's facts (policy.rs:466-480), though the checker's own summary records every snapshot read as a state read (lib.rs:4327-4328). Its Jumble-on refusal stops the run (interp.rs:224), so it leaks the mode only through termination and keeps a Full fact from being read about the jumbled puzzle (LB2.1).",
+      "lean": "σ_r is the product of w(r)'s generator permutations in chronological order, so for states s, s′ with Jumble off effect s r = effect s′ r, and with Jumble on the read stops: the row is termination-insensitively non-interfering in the state."
+    },
+    {
+      "kind": "row",
+      "row": "protection",
+      "source": "rust/c600-tools/src/kernel_rows.rs:1097",
+      "definition": "protection(L, mode, r[, m]) gives, for lock L at the head, under Net the slots of L whose end label after r differs from L's, and under Strict the first prefix of w(r) (the empty one first, up to m letters) whose state breaks L with its failing slots, together with the number of judged states and r's expansion digest and length.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.1",
+        "BND.4",
+        "BND.39",
+        "BND.64",
+        "LB2.1",
+        "LB2.3"
+      ],
+      "reason": "Answers about a word the solver proposes against protection the solver set (BND.4); refused_prefix is the first failing step of that one word, the witness of the Strict predicate over its own prefixes, not a selection among twists, words or caps (BND.64). It reads the head's labels, so non-previewing runs only (BND.39).",
+      "lean": "Under Strict, refused_prefix = 0 if L fails at the head, else the least k ≥ 1 with supp(m_k) ∩ slots(L) ≠ ∅ (labels are distinct), else −1, and Strict(L, w) ↔ refused_prefix = −1; under Net, conflicts = the s in L with ℓ(σ_r⁻¹ s) ≠ λ_s."
+    },
+    {
+      "kind": "row",
+      "row": "replay",
+      "source": "rust/c600-tools/src/kernel_rows.rs:1234",
+      "definition": "replay(r) replays w(r) from the head under the session's protected orbit set Π and gives Π, the least prefix whose last letter moves a sticker of an orbit in Π (or −1) with the orbits it moves, σ_r's digest and the expansion's digest and length.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.1",
+        "BND.4",
+        "BND.39",
+        "BND.64",
+        "OV-5",
+        "LB2.3"
+      ],
+      "reason": "Analysis of the solver's own recipe under the solver's own protection; its refused prefix is the first failing step of that one word, so BND.64 is not engaged. It depends on the head through Π, so non-previewing runs only (BND.39); it answers no end state, so a seed with this Full row is not state-equivalent (OV-5).",
+      "lean": "Each orbit's slot set is invariant under every generator, so refused_prefix = the least k ≥ 1 with supp(m_k) ∩ slots(Π) ≠ ∅ (−1 if none), and the answer depends on the head only through Π."
+    },
+    {
+      "kind": "row",
+      "row": "setups",
+      "source": "rust/c600-tools/src/kernel_rows.rs:1581",
+      "definition": "setups(g) gives, for a named target g = (orbit, position), the orbit's two buffer positions, the family examined and the table digest, and every frame node of the orbit's certified execution tree whose frame lies at the position, with its frame and setup path, in table node order.",
+      "facts": "state-independent",
+      "ruling": "in",
+      "clauses": [
+        "BND.1",
+        "BND.53",
+        "BND.64",
+        "BND.66",
+        "LB1.5",
+        "OV-5"
+      ],
+      "reason": "As guarded_setups.setups_for: a shipped certified table (OV-5) keyed by a named target, listing every setup in table order and marking none best (kernel_rows.rs:191-192). For own tools it is a base-tier read outside the setup-search declassifier, which stays the built-in path (BND.53), and the host must be given the SetupTable (kernel_rows.rs:175-176); its Jumble-on refusal is a stop and leaves it state-independent.",
+      "lean": "For states s, s′ with Jumble off setups s g = setups s′ g, since the answer reads only g, the solved state, the table and the model's effect; every listed setup's star keeps both buffers fixed in every prefix, and the list is every frame node at the position in increasing node order."
+    },
+    {
+      "kind": "row",
+      "row": "structure.compare",
+      "source": "rust/c600-tools/src/kernel_rows.rs:1767",
+      "definition": "structure.compare(a, b) gives the fewest face steps between two named cells: the graph distance d_G(a, b) in the face-adjacency graph G of the 600 cells.",
+      "facts": "state-independent",
+      "ruling": "in",
+      "clauses": [
+        "BND.2",
+        "BND.4",
+        "BND.64",
+        "BND.65",
+        "OV-5",
+        "LB2.1"
+      ],
+      "reason": "Its minimum is over paths of cells in the model's fixed face graph and yields the metric of two cells the caller names; it returns no path, cell or cap and is the same at every state, so even reading cells as caps it ranks, selects or marks nothing (BND.2, BND.64), and it is not H-08's structure.find (BND.65). Its Jumble-on refusal is a stop and leaves it state-independent (LB2.1).",
+      "lean": "steps a b = SimpleGraph.dist G a b for the face-adjacency graph G on the 600 cells, a function of (a, b) and G alone; steps a b = 0 ↔ a = b, and steps a b = 1 ↔ a ≠ b and a, b share a face."
+    },
+    {
+      "kind": "row",
+      "row": "filter.preview",
+      "source": "rust/c600-tools/src/kernel_rows.rs:1782",
+      "definition": "filter.preview(c, L) gives the number of positions with a home slot in a cell L face steps from cell c, each counted whole, and the number of their home slots.",
+      "facts": "state-independent",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.63",
+        "OV-5",
+        "LB2.1"
+      ],
+      "reason": "A view-aid count for a layer predicate the caller names (BND.63 view_aid): positions keep their slots whatever piece they hold (kernel_rows.rs:234), so it is model data and selects nothing. Its Jumble-on refusal is a stop and leaves it state-independent.",
+      "lean": "pieces = #{positions p : ∃ h ∈ home p, d_G(⌊h / 433⌋, c) = L} and slots = Σ |home p| over those p, with ⌊h / 433⌋ the cell of slot h; neither depends on the state."
+    },
+    {
+      "kind": "row",
+      "row": "structure.layer",
+      "source": "rust/c600-tools/src/kernel_rows.rs:1856",
+      "definition": "structure.layer(c, L) gives, in increasing order, the positions that filter.preview counts for (c, L) and their home slots.",
+      "facts": "state-independent",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.63",
+        "OV-5",
+        "LB2.1"
+      ],
+      "reason": "The members of the same named predicate: model data that selects nothing (BND.63 view_aid). Its Jumble-on refusal is a stop and leaves it state-independent.",
+      "lean": "pieces and slots are the sorted sets that filter.preview (c, L) counts, so their lengths are its pieces and slots."
+    },
+    {
+      "kind": "row",
+      "row": "orbits",
+      "source": "rust/c600-tools/src/kernel_rows.rs:1953",
+      "definition": "orbits(O) gives, for each named orbit o in −1..34, its pieces by home position in increasing order, read from the model at the solved state.",
+      "facts": "state-independent",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.63",
+        "OV-5",
+        "LB2.1"
+      ],
+      "reason": "Model data per orbit the caller names: a piece's orbit is the same at every state (kernel_rows.rs:277-280), so the answer selects nothing and any run may read it (OV-5). Its Jumble-on refusal is a stop and keeps 600-cell-Full's orbits from being read about the jumbled puzzle (LB2.1).",
+      "lean": "The answers for −1..34 partition the 177,120 pieces, each block's positions are mapped onto themselves by every generator, and for states s, s′ with Jumble off orbits s O = orbits s′ O."
+    },
+    {
+      "kind": "row",
+      "row": "journal",
+      "source": "rust/c600-tools/src/kernel_rows.rs:2123",
+      "definition": "journal(from, limit, cursor) gives at most limit events on the parent chain from the event from (or the head) toward the start, newest first, each with its kind, a commit's letter count, an exit's mark and, for the start, whether it is the solved state, and the cursor that continues the walk.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.63"
+      ],
+      "reason": "Shows what is recorded of the solver's own session in the fixed order of ancestry (BND.63 tracking); it carries no letters and selects nothing. It records commits, the outcomes of previews, and its counts carry information about the state, so only a run that prepares no preview may read it (BND.39); it is the only row here that answers with Jumble on.",
+      "lean": "The page is the first limit elements of the parent chain from from, newest first; each entry is a projection of one recorded event, and the order is ancestry, not a ranking."
+    },
+    {
+      "kind": "row",
+      "row": "snapshot",
+      "source": "rust/c600-ir/src/lib.rs:656",
+      "definition": "snapshot<P>() gives a handle to the run's state of puzzle P at its revision: on 600-cell-Full the head's labelling with Jumble off, on the jumbling puzzle the head's poses with Jumble on, kept in the value store as a root under the revision (session, head event and state digest).",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.63",
+        "OV-5",
+        "LG2.8",
+        "LB2.1"
+      ],
+      "reason": "The configuration itself at one revision, as a handle a program reads only through the tower's rows (BND.4: facts about the configuration; BND.63 tracking); it ranks, selects or outputs nothing. Its labels digest determines the head up to a collision, so it is state-equivalent and only a run that prepares no preview may read it (BND.39). snapshot<Full> with Jumble on stops with KN5:input.retained_tool_needs_jumble_off (bridge/tower.rs:92-97), and the jumbling host serves only its head with Jumble on (rows/tower.rs:149-153, 247-251), so a Full fact is never read about the jumbled puzzle (LG2.8, LB2.1). One entry covers both puzzles, since KernelOp::row names no puzzle (c600-ir lib.rs:694-699).",
+      "lean": "For Full heads h, h′ with Jumble off, digest (project (snapshot h) labels) = SHA256 (ℓ_h as int32), so the two digests agree ↔ ℓ_h = ℓ_h′ up to a SHA-256 collision: the row is state-equivalent; on the jumbling puzzle the poses digest plays the same part, and with the wrong mode for P the read stops."
+    },
+    {
+      "kind": "row",
+      "row": "project",
+      "source": "rust/c600-ir/src/lib.rs:658",
+      "definition": "project(s, L) gives KN1.9's projection of the state s to the level L as a Partial: total(v), v the level value as a handle; partial(v, {off, uncovered, collisions}) for the jumbling labels and position off the lattice, v the covered part; or undefined(reason). 600-cell-Full serves labels and position, both total; the jumbling puzzle serves poses, labels, region_class, position, coset, tree_data and shape, and refuses sticker_class with KN1:input.level_not_held.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.63",
+        "BND.66",
+        "OV-5",
+        "LG2.3",
+        "KN1.9",
+        "KN1.10"
+      ],
+      "reason": "What a state the program names shows at a level it names, one way from finer to coarser (KN1.9, KN1.10): a fact about the configuration that selects nothing (BND.4, BND.63 tracking). Off the lattice it is partial with counts of pieces and slots, never a fabricated value or unknown (LG2.3; bridge/tower.rs:130-138, rows/tower.rs:528-549). The jumbling levels coset and tree_data hold each piece's domain and its tree heights and branches (levels.rs:22), BND.66's edges that OV-5 classes as state-dependent facts; a program sees a level value only through digest. It reads the state, so only a run that prepares no preview may read it (BND.39). One entry covers every level and both puzzles.",
+      "lean": "project s L = total (π_L s) for Full L ∈ {labels, position} and for the jumbling levels poses, region_class, coset, tree_data and shape; for jumbling L ∈ {labels, position}, project s L is total ↔ s is on the lattice, and otherwise partial v ⟨off, uncovered, collisions⟩ with off = #{p | pose_s p is off the lattice} > 0; no map of KN1.7 leads from a coarser level to a finer one."
+    },
+    {
+      "kind": "row",
+      "row": "digest",
+      "source": "rust/c600-ir/src/lib.rs:660",
+      "definition": "digest(v) gives Digest<P, L> of the level value v at v's puzzle and level: on 600-cell-Full, for labels the kernel's state hash, the SHA-256 of the 259,800 labels as int32, and for position the SHA-256 of each piece's position as little-endian u32 in piece order; on the jumbling puzzle the level value's digest, of the covered part when the value is partial.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.63",
+        "OV-5",
+        "KN1.8"
+      ],
+      "reason": "One exact fingerprint of a level value the program holds (KN1.8): no word, twist, cap or choice. It is a function of the state the handle names, and digest(project(snapshot(), labels)) is the head's state hash (bridge/tower.rs:247-262, rows/tower.rs:550-561), so it is state-equivalent and only a run that prepares no preview may read it (BND.39). A digest compares only with one of the same puzzle and level, so it tests equality of level values and nothing more.",
+      "lean": "digest (project s L) = digest (project s′ L) ↔ π_L s = π_L s′ up to a SHA-256 collision; on Full, digest (project s labels) = SHA256 (ℓ_s as int32) and digest (project s position) = SHA256 (pos_s as u32 LE in piece order)."
+    },
+    {
+      "kind": "row",
+      "row": "compare",
+      "source": "rust/c600-ir/src/lib.rs:662",
+      "definition": "compare(a, b, L) gives ONE.25's comparison of two states of one puzzle and identity block at the level L as Partial<Verdict<P, L>>: total(yes) when their level-L values are equal and total(no) otherwise, judged by digest; for the jumbling labels and position off the lattice, partial(the verdict on the keys both cover, unknown when none, with both sides' missing counts added); or undefined(reason). States of two identities stop with KN1:input.identity_mismatch.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.1",
+        "BND.4",
+        "BND.11",
+        "BND.39",
+        "BND.64",
+        "BS2",
+        "OV-5",
+        "LG2.9",
+        "ONE.25"
+      ],
+      "reason": "A predicate about two states the program names at a level it names (BND.1 analysis, BND.4): it selects neither and returns no word (bridge/tower.rs:147-160, rows/tower.rs:562-581). With a state derived by a word the program proposes it answers about that word, as rule 6's check does; a loop that tries words and compares is a search the solver writes from base parts (BS2, BND.11), not a shipped one (BND.64). Partial where a projection is, and unknown never reads as no (LG2.9). It reads the states the handles name, so only a run that prepares no preview may read it (BND.39).",
+      "lean": "If project a L and project b L are total, compare a b L = total (if digest (project a L) = digest (project b L) then yes else no); compare s s L = total yes, and compare a b L and compare b a L give the same verdict."
+    },
+    {
+      "kind": "row",
+      "row": "derive",
+      "source": "rust/c600-ir/src/lib.rs:664",
+      "definition": "derive(s, w) executes the literal letters of w (a Word on 600-cell-Full, a MenuWord of the state's pinned menu on the jumbling puzzle) on a copy of the state s in chronological order, under the session's protection set and mode, and gives derived(t), t the reached state kept in the value store with s's identity block and s's claim carried along w, or refused({prefix, outcome, code, certificates}) with the first refused prefix (the word's length for a Net protection refusal), the kernel's code and its certificates. It commits nothing: a derived state has no revision and is never adopted. A word of another alphabet stops with LB1:input.incompatible_alphabet.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BS2",
+        "BND.3",
+        "BND.11",
+        "BND.39",
+        "BND.57",
+        "BND.64",
+        "OV-5",
+        "LB2.2",
+        "LB2.3"
+      ],
+      "reason": "Exact application of one literal word to a state the program names, with every collateral effect and the solver's own protection (BS2: exact application of named words; LB2.2, LB2.3): it searches, ranks and selects nothing, and its refused prefix is the first failing step of that one word (BND.64). BND.57 makes derive the row where the policy acts, and OV-5 lets own and forked tools read derive only in a run that prepares no preview (BND.39), which state-dependent facts enforce (policy.rs:466-499). On 600-cell-Full leaving it out stops no composition: the labels row and the effect row already give ℓ_s ∘ σ_w⁻¹ (BND.11). On the jumbling puzzle it is the first base-tier read of a menu word's effect. A search a solver writes over it is the solver's own development (BS2, BND.3), and a seed with it is state-equivalent (OV-5).",
+      "lean": "If derive s w = derived t then t = s ⬝ w with w's letters applied in chronological order, and on Full ℓ_t = ℓ_s ∘ σ_w⁻¹ for the net slot permutation σ_w of the effect row; if derive s w = refused ⟨k, …⟩ then k is the first refused prefix, and k = |w| for a Net protection refusal; derive s w is a function of s, w and the session's protection set and mode."
+    },
+    {
+      "kind": "row",
+      "row": "import",
+      "source": "rust/c600-ir/src/lib.rs:666",
+      "definition": "import(t, r) reads the raw pose table t under the jumbling head's pinned menu, validates it for form and identity only, and gives a jumbling state with no derivation, whose claim is r, which must be open or promised, and whose lineage is the table's pose digest (KN2.14). 600-cell-Full refuses it with LG3:capability.not_granted.",
+      "facts": "state-independent",
+      "ruling": "in",
+      "clauses": [
+        "BND.1",
+        "BND.63",
+        "OV-5",
+        "LG2.7",
+        "LG2.11",
+        "KN2.12"
+      ],
+      "reason": "Validation of pose data the program holds (BND.1: a tool outside the puzzle; BND.63 analysis): form validation establishes no reachability, so the claim stays open or promised and an imported state's checkpoints answer unknown (LG2.7, LG2.11; levels.rs:2289-2302), and the value has no revision and is never adopted (KN2.12), so it changes no session and solves nothing. It reads the head only through the jumbled session's identity block, which a pin cannot change with Jumble on (c600-command layer.rs:2382-2398), and Jumble off or another identity stops the run (rows/tower.rs:149-153), so it is state-independent and any run may read it (OV-5). Every row that reads the imported state is state-dependent, and the claim needs host evidence (rows/tower.rs:585-588), so a previewing run gains only an unread handle.",
+      "lean": "For jumbling heads h, h′ with Jumble on and the same identity block, import h t r and import h′ t r name the same state with the claim r ∈ {open, promised}; otherwise the read stops: the row is termination-insensitively non-interfering in the configuration."
+    },
+    {
+      "kind": "row",
+      "row": "reachability",
+      "source": "rust/c600-ir/src/lib.rs:668",
+      "definition": "reachability(s) gives the reachability claim of the state s (KN2.13): witnessed, by_theorem, promised, refuted or open, with its evidence. On 600-cell-Full a head is witnessed when its recorded lineage replays a legal word from solved and open otherwise; on the jumbling puzzle it is the claim the state holds; a derived state keeps its base's claim carried along its word, and an imported state its stated claim.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.63",
+        "OV-5",
+        "LG2.7",
+        "KN2.13"
+      ],
+      "reason": "What is recorded of a state the program names (BND.63 tracking): the claim is read from the lineage and never searched for (levels.rs:1319-1322), and a derivation carries it unchanged along any word (levels.rs:1393-1411; bridge/tower.rs:401-406), so it tells apart no two words a program tries and is no existence answer over words (BND.4). Its evidence names a witness only by digest and length (levels.rs:1399-1404; bridge/tower.rs:186-190), and Evidence has no conversion and holds no letter (c600-check lib.rs:1428-1445), so the verdict names no path. The evidence names the head's revision and state digest (bridge/tower.rs:167-172), so only a run that prepares no preview may read it (BND.39).",
+      "lean": "kind (reachability (derive s w)) = kind (reachability s) for every admissible w; witnessed s → ∃ u, solved ⬝ u = s for the replayed journal u; and the evidence records u only as SHA256 (letters u) with |u|."
+    },
+    {
+      "kind": "row",
+      "row": "check:exact_pose",
+      "source": "rust/c600-ir/src/lib.rs:508",
+      "definition": "check(exact_pose, s), for a jumbling state s, gives yes with Holds<Jumbling, exact_pose> when every piece has its solved pose, and otherwise no with the number of pieces whose pose differs.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.63",
+        "OV-5",
+        "LG2.10",
+        "LG2.11"
+      ],
+      "reason": "A goal predicate at its own level about a state the program names (BND.4, BND.63 checking); with a derived state it answers about a word the program proposes, and it selects nothing (rows/tower.rs:749-755). It is a contract-equality predicate, not the end of a jumbled solve (LG2.10), so it is not DT-J1's pose equality as the end test (BND.4): the verdict names its goal, and LG2.11's only edge out of it goes to the sticker test. It reads the state, so only a run that prepares no preview may read it (BND.39).",
+      "lean": "check exact_pose s = yes ↔ ∀ p, pose_s p = K(0); otherwise no with #{p | pose_s p ≠ K(0)}; yes implies the sticker test (LG2.11), and no implies nothing about it."
+    },
+    {
+      "kind": "row",
+      "row": "check:sticker_test",
+      "source": "rust/c600-ir/src/lib.rs:509",
+      "definition": "check(sticker_test, s) gives yes with Holds<P, sticker_test> when every slot of s carries its home label (on the jumbling puzzle with no piece off the lattice), otherwise no with evidence (the number of slots whose label differs; on the jumbling puzzle also the off count or the collisions), and unknown when the jumbling labels are undefined.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.8",
+        "BND.39",
+        "BND.63",
+        "BS2",
+        "OV-5",
+        "LG2.10"
+      ],
+      "reason": "The end test for a state the program names (BND.63 checking: the sticker-test inspector); like exact_completion it is a fact about the configuration at one revision that ranges over no twist, word or cap (BND.4; bridge/tower.rs:198-214, levels.rs:1142-1165). A preview that completes the puzzle is not excluded (OV-5, BND.8), and a loop that tests derived states with it is a search the solver writes (BS2). It reads the state, so only a run that prepares no preview may read it (BND.39).",
+      "lean": "On Full, check sticker_test s = yes ↔ ∀ h, ℓ_s h = h ↔ s is the solved state, ℓ_s being a bijection of the 259,800 slots, and no carries #{h | ℓ_s h ≠ h}; on the jumbling puzzle, yes ↔ off s = 0 ∧ ∀ h, ℓ_s h = h."
+    },
+    {
+      "kind": "row",
+      "row": "check:lattice_placement",
+      "source": "rust/c600-ir/src/lib.rs:510",
+      "definition": "check(lattice_placement, s), for a jumbling state s, gives yes with Holds when no piece's pose is off the lattice, and otherwise no with the number of pieces off it.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.63",
+        "OV-5",
+        "LG2.10",
+        "LG2.11"
+      ],
+      "reason": "The exact lattice test of a state the program names, a fact about the configuration (BND.4, BND.63 checking); its no carries a count of pieces and names no twist, word or cap (rows/tower.rs:763-768). It reads the state, so only a run that prepares no preview may read it (BND.39).",
+      "lean": "check lattice_placement s = yes ↔ off s = 0, where off s = #{p | pose_s p is off the lattice}; otherwise no with off s; the sticker test implies yes (LG2.11)."
+    },
+    {
+      "kind": "row",
+      "row": "check:low_height",
+      "source": "rust/c600-ir/src/lib.rs:512",
+      "definition": "check(low_height, s, b), for a jumbling state s and an exact bound b : Nat, gives yes with Holds carrying b when max_left_height(s), the entry of JI.6's heights map, is at most b, and otherwise no with max_left_height and b; a bound beyond the 64-bit range is above every height.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.64",
+        "BND.66",
+        "OV-5",
+        "LG2.10"
+      ],
+      "reason": "A bound check on a statistic of the configuration (BND.4): heights are state-dependent facts (OV-5, BND.66), and max_left_height is a maximum over pieces that returns a value, never a piece, twist, word or cap, so it is no selection BND.64 names (rows/tower.rs:769-780). A loop over b recovers max_left_height, which a run that prepares no preview may read anyway (OV-5). It reads the state, so only such a run may read it (BND.39).",
+      "lean": "check low_height s b = yes ↔ maxLeftHeight s ≤ b; it is monotone in b (b ≤ b′ → yes at b → yes at b′), and lattice placement implies yes for every b : ℕ (LG2.11)."
+    },
+    {
+      "kind": "row",
+      "row": "check:retained_checkpoint",
+      "source": "rust/c600-ir/src/lib.rs:513",
+      "definition": "check(retained_checkpoint, s), for a jumbling state s, gives no when a piece is off the lattice (with the off count) or a centre lies outside its own chamber (with those centres), yes with Holds when s's own claim is witnessed by a retained word at s's pose digest, and otherwise unknown.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.39",
+        "BND.63",
+        "OV-5",
+        "LG2.7",
+        "LG2.10",
+        "LG2.11"
+      ],
+      "reason": "Section 5's checkpoint for a state the program names, from the configuration and its recorded claim (BND.4, BND.63 checking): it replays nothing, searches for no witness and outputs no word (rows/tower.rs:781-793; LG2.11), and an imported state answers unknown (LG2.7). It reads the state, so only a run that prepares no preview may read it (BND.39).",
+      "lean": "check retained_checkpoint s = no ↔ off s > 0 ∨ displacedCentres s ≠ []; = yes ↔ off s = 0 ∧ displacedCentres s = [] ∧ (claim s).retained ∧ (claim s).at = digest s; unknown otherwise; yes implies the label checkpoint (LG2.11)."
+    },
+    {
+      "kind": "row",
+      "row": "check:label_checkpoint",
+      "source": "rust/c600-ir/src/lib.rs:514",
+      "definition": "check(label_checkpoint, s), for a jumbling state s, gives A5's label checkpoint: no when a piece is off the lattice, a centre is displaced, two pieces share a chamber or ν is known to be nonzero; yes with Holds only when s's claim is witnessed at s and ν = 0, ν taken from the ν row when the labels and the claim leave it unknown; otherwise unknown.",
+      "facts": "state-dependent",
+      "ruling": "in",
+      "clauses": [
+        "BND.4",
+        "BND.10",
+        "BND.11",
+        "BND.39",
+        "BND.63",
+        "BND.65",
+        "OV-5",
+        "LG2.11",
+        "LB3.1"
+      ],
+      "reason": "The checkpoint inspector's predicate for a state the program names (BND.63 checking), decided from the lattice test, the centres, ν and the recorded claim at one revision (BND.4; rows/tower.rs:794-806, levels.rs:1470-1478). Its yes certifies retained reachability of the labels by A5, not by a search, and gives no retained word (LG2.11), so it is a static fact as BND.10's floor is, not an existence answer found by trying words. It uses ν only as zero or nonzero and returns no correction combination, which stays out (BND.11, BND.65, LB3.1). It reads the state, so only a run that prepares no preview may read it (BND.39).",
+      "lean": "check label_checkpoint s = no if off s > 0 ∨ displacedCentres s ≠ [] ∨ two pieces share a chamber ∨ (ν s is known ∧ ν s ≠ 0); yes → claim s is witnessed at s ∧ ν s = 0; otherwise unknown; yes implies lattice placement, and no answer contains a word (LG2.11)."
+    },
+    {
+      "kind": "row",
+      "row": "resolve",
+      "source": "rust/c600-ir/src/lib.rs:674",
+      "definition": "resolve(r) resolves the rotation request r, KN3.7's binding of a request line, its cap, a menu_direct or menu_drag operation and the menu's set and order digests, against the jumbling head's pinned menu (KN3.8): when the binding's digests are the pinned menu's, it gives the one-letter MenuWord [cap, i], i the direct member's index or, for a drag, the smallest index among the cap's items nearest the request's rotation in squared Frobenius distance over Q(√5), and the host records the resolution for replay (KN3.9). 600-cell-Full refuses it with LG3:capability.not_granted.",
+      "facts": "state-independent",
+      "ruling": "in",
+      "clauses": [
+        "BND.1",
+        "BND.5",
+        "BND.57",
+        "BND.64",
+        "OV-5",
+        "LG2.4",
+        "KN3.8"
+      ],
+      "reason": "The kernel's reading of a twist request, the same chooser that resolves the solver's own live twists (c600-jumble rotation.rs:8, 526-563). A request reaches a program only from the host or as an exact literal, and nothing computes one (LG2.4; c600-ir lib.rs:386-392), so the letter is a fixed function of a request the solver made or the source states: entering a twist (BND.1), executing nothing (BND.5). The drag's minimum is the distance from the request's own rotation to the items of the cap it names, the same at every state; it ranks no twist by its effect on the puzzle, and a reading of BND.64 that covered it would also cover twist.apply's drags. The binding names the menu by its two digests, so the answer depends on no state, and a mismatch or Jumble off stops the run (c600-jumble rotation.rs:531-539): state-independent, so any run may read it (OV-5). A row of its own kind (BND.57).",
+      "lean": "For a menu binding β whose set and order digests are those of the head's pinned menu M, resolve β = [c, i] with c = β.cap and i the direct member's index, or for a drag i = min {j | d (R β) (M_c j) = min_k d (R β) (M_c k)}, d the squared Frobenius distance in Q(√5); so resolve h β = resolve h′ β for heads h, h′ with Jumble on and that menu, and otherwise the read stops."
+    }
+  ]
+}

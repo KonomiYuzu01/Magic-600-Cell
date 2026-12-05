@@ -1,0 +1,94 @@
+{
+  "schema": [
+    [
+      "table",
+      "meta",
+      "meta",
+      2,
+      "CREATE TABLE meta(key TEXT PRIMARY KEY,value TEXT NOT NULL)"
+    ],
+    [
+      "index",
+      "sqlite_autoindex_meta_1",
+      "meta",
+      3,
+      null
+    ],
+    [
+      "table",
+      "events",
+      "events",
+      4,
+      "CREATE TABLE events(id INTEGER PRIMARY KEY,parent INTEGER,recipe TEXT NOT NULL,pre TEXT NOT NULL,post TEXT NOT NULL,certificate TEXT NOT NULL,primitive_count TEXT NOT NULL,stars INTEGER NOT NULL,total_primitives TEXT NOT NULL,total_stars INTEGER NOT NULL,depth INTEGER NOT NULL,created REAL NOT NULL,note TEXT NOT NULL,assistance TEXT NOT NULL)"
+    ],
+    [
+      "table",
+      "snapshots",
+      "snapshots",
+      6,
+      "CREATE TABLE snapshots(name TEXT PRIMARY KEY,head INTEGER NOT NULL,labels BLOB NOT NULL,hash TEXT NOT NULL,prefs TEXT NOT NULL,created REAL NOT NULL)"
+    ],
+    [
+      "index",
+      "sqlite_autoindex_snapshots_1",
+      "snapshots",
+      8,
+      null
+    ]
+  ],
+  "rows": {
+    "meta": [
+      [
+        1,
+        "model",
+        "fixture"
+      ],
+      [
+        2,
+        "head",
+        "1"
+      ],
+      [
+        3,
+        "prefs",
+        "{}"
+      ]
+    ],
+    "events": [
+      [
+        0,
+        null,
+        null,
+        "[]",
+        "hash",
+        "hash",
+        "root",
+        "0",
+        0,
+        "0",
+        0,
+        0,
+        {
+          "real": "41d954fc40100000"
+        },
+        "起点",
+        "manual"
+      ]
+    ],
+    "snapshots": [
+      [
+        1,
+        "Départ",
+        0,
+        {
+          "blob": "7801010300fcff616263024d0127"
+        },
+        "hash",
+        "{}",
+        {
+          "real": "41d954fc40200000"
+        }
+      ]
+    ]
+  }
+}

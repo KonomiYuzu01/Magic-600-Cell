@@ -21,6 +21,11 @@
 //!   declares every identifier the table names. It lives in the repository outside the shipped software (LB5.18): it is
 //!   not compiled in, and the translator holds only its pin, [`PRELUDE_DRAFT_1_SHA256`]. No Lean runs in LP5 (owner,
 //!   23 November 2026, LP5-2), so the prelude has not been elaborated by Lean.
+//! - The signature set of table draft 1 is `rust/c600-evidence/obligation/signatures-draft-1.json`, compiled in as
+//!   [`SIGNATURES_DRAFT_1`] and pinned by [`SIGNATURES_DRAFT_1_SHA256`]. It names the table it signs by the table's
+//!   digest and gives each row the Lean type of every argument and of the result, as the prelude declares them, with
+//!   the prelude's types (`C600.Orbit` is one that is no sort of the table). A test reads the prelude and holds the two
+//!   equal. The set only refuses statements; it never changes an exported text or its pins.
 //!
 //! # Draft choices
 //!
@@ -41,6 +46,16 @@
 //!   `LB5:input.obligation_untranslatable`.
 //! - A `forall` or `exists` name becomes a Lean binder, so it must be an ASCII identifier (a letter, then letters,
 //!   digits or `_`) and not a Lean keyword. The table's Lean identifiers are dotted names of such parts.
+//! - Sorts are checked as a many-sorted first-order language, so that an exported theorem elaborates against the
+//!   prelude with the meaning its body states (external review P1-8, LP6). Every term has one sort, written as the
+//!   Lean name of its type: a `var` has the sort of its innermost binder, `nat`, `int` and `rat` have `Nat`, `Int` and
+//!   `Rat`, and a `sym` has its signature's result. The two sides of `eq` have the same sort; the two sides of `le` and
+//!   `lt` have the same sort, and it is `Nat`, `Int` or `Rat`, since the prelude orders no other type. Each argument of
+//!   a `sym` or `pred` has the sort its signature names; a `pred` row's result is `Prop` and a `sym` row's is not. No
+//!   sort is converted to another: Lean would insert a coercion that the body does not state. A table with no
+//!   signature set translates no `sym` or `pred`. A sort error refuses with `LB5:input.obligation_untranslatable`
+//!   (reason [`Reason::Sort`]). A binder's sort is read before its scope, whose terms take their sorts from it; the
+//!   reference reader reads it after, which changes no refusal code.
 
 pub mod json;
 
@@ -69,6 +84,18 @@ pub const SYMBOLS_DRAFT_1_SHA256: &str = "9808840fa678be94f2a3c11cbbc89f671f1b3a
 /// The pin of the translation prelude, draft 1 (`rust/c600-evidence/obligation/prelude-draft-1.lean`), which is not
 /// compiled in: the SHA-256 of its bytes.
 pub const PRELUDE_DRAFT_1_SHA256: &str = "b9d20ad081ce66289504bdc73ef57ca062f4d8d607cdd4b99a6883bac4922bdb";
+/// The signature set of table draft 1: canonical JSON `{"signatures": {name: {"args": [type], "result": type}},
+/// "symbols": table digest, "types": [type]}`.
+pub const SIGNATURES_DRAFT_1: &[u8] = include_bytes!("../../obligation/signatures-draft-1.json");
+/// The pin of [`SIGNATURES_DRAFT_1`]: the SHA-256 of its bytes.
+pub const SIGNATURES_DRAFT_1_SHA256: &str = "2b72e5dceffc9b1634941939ba2e618f3739144e0829858c75174d7f7020fdf8";
+
+/// The compiled-in signature sets. A table takes the set that names its digest.
+const SIGNATURE_SETS: [&[u8]; 1] = [SIGNATURES_DRAFT_1];
+/// The sort of a predicate's result.
+const PROP: &str = "Prop";
+/// The sorts PS1.46 names, which are also the ordered ones: no type of the prelude has an order.
+const NUMBERS: [&str; 3] = ["Int", "Nat", "Rat"];
 
 /// Lean 4 keywords that have the shape of an identifier. A binder or a part of a Lean identifier is never one of
 /// these.
@@ -183,6 +210,8 @@ pub enum Reason {
     Arity,
     /// A `var` is bound by no enclosing `forall` or `exists`.
     UnboundVariable,
+    /// A term's sort is not the one its place needs, or the table gives a `sym` or `pred` no signature (P1-8).
+    Sort,
     /// The body's bytes disagree with the StatementId's digest.
     Digest,
     /// The body's bytes are not canonical, or an exact integer is not canonical decimal text.
@@ -229,11 +258,20 @@ fn refuse<T>(reason: Reason, detail: &str) -> Result<T, ObligationError> {
     Err(ObligationError::new(reason, detail))
 }
 
-/// One row of the symbol table: the Lean identifier of the prelude and the arity.
+/// One row of the symbol table: the Lean identifier of the prelude and the arity, with the row's signature when the
+/// table has a signature set.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Symbol {
     pub lean: String,
     pub arity: usize,
+    pub signature: Option<Signature>,
+}
+
+/// A row's signature: the Lean type of each argument, in order, and of the result (`Prop` for a predicate).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Signature {
+    pub args: Vec<String>,
+    pub result: String,
 }
 
 /// A versioned symbol table (PS1.46). It is built only from JSON in the vectors' `table` form, so its digest always
@@ -245,6 +283,7 @@ pub struct SymbolTable {
     sorts: BTreeMap<String, String>,
     prelude: Option<String>,
     digest: String,
+    signed: bool,
 }
 
 impl SymbolTable {
@@ -272,7 +311,7 @@ impl SymbolTable {
                 _ => None,
             };
             let arity = arity.ok_or_else(|| table("a symbol row's arity is not a non-negative integer"))?;
-            symbols.insert(name.clone(), Symbol { lean: lean.to_string(), arity });
+            symbols.insert(name.clone(), Symbol { lean: lean.to_string(), arity, signature: None });
         }
         let mut sorts = BTreeMap::new();
         for (name, lean) in fields["sorts"].as_object().ok_or_else(|| table("the sorts are not an object"))? {
@@ -286,13 +325,15 @@ impl SymbolTable {
             }
         }
         let bytes = json::canonical(value).map_err(|_| table("the table has no canonical bytes"))?;
-        Ok(SymbolTable {
-            vocabulary: vocabulary.to_string(),
-            symbols,
-            sorts,
-            prelude: prelude.map(str::to_string),
-            digest: c600_digest::sha256_hex(&bytes),
-        })
+        let digest = c600_digest::sha256_hex(&bytes);
+        let signed = sign(&SIGNATURE_SETS, &digest, &mut symbols, &sorts)?;
+        let prelude = prelude.map(str::to_string);
+        Ok(SymbolTable { vocabulary: vocabulary.to_string(), symbols, sorts, prelude, digest, signed })
+    }
+
+    /// Whether a compiled-in signature set names this table's digest, so that its `sym` and `pred` rows translate.
+    pub fn signed(&self) -> bool {
+        self.signed
     }
 
     /// Reads a table from its canonical bytes.
@@ -426,6 +467,55 @@ fn lean_name(name: &str) -> bool {
     name.split('.').all(identifier)
 }
 
+/// Gives the table's rows their signatures from the set among `sets` that names `digest`, and says whether one did. A
+/// set must sign exactly the table's rows, with one type per argument, and declare every type it uses and every sort
+/// of the table; a set that names the digest and breaks this refuses the table (`Reason::Table`).
+fn sign(
+    sets: &[&[u8]],
+    digest: &str,
+    symbols: &mut BTreeMap<String, Symbol>,
+    sorts: &BTreeMap<String, String>,
+) -> Result<bool, ObligationError> {
+    let set = |detail: &str| ObligationError::new(Reason::Table, detail);
+    for bytes in sets {
+        let value = json::read_canonical(bytes).map_err(|_| set("a signature set is not canonical JSON"))?;
+        let fields = value.as_object().filter(|fields| exact(fields, &["signatures", "symbols", "types"]));
+        let fields = fields.ok_or_else(|| set("a signature set is not signatures, symbols and types"))?;
+        if fields["symbols"].as_text() != Some(digest) {
+            continue;
+        }
+        let mut types = Vec::new();
+        for name in fields["types"].as_array().ok_or_else(|| set("a signature set's types are not a list"))? {
+            match name.as_text() {
+                Some(name) if lean_name(name) && name != PROP && !NUMBERS.contains(&name) => types.push(name),
+                _ => return refuse(Reason::Table, "a signature set's type is no Lean identifier of the prelude"),
+            }
+        }
+        if sorts.values().any(|lean| !types.contains(&lean.as_str())) {
+            return refuse(Reason::Table, "a sort of the table is no type of its signature set");
+        }
+        let known = |name: &str| NUMBERS.contains(&name) || types.contains(&name);
+        let rows = fields["signatures"].as_object().ok_or_else(|| set("a signature set's rows are not an object"))?;
+        if rows.len() != symbols.len() || symbols.keys().any(|name| !rows.contains_key(name)) {
+            return refuse(Reason::Table, "a signature set does not sign exactly the table's rows");
+        }
+        for (name, symbol) in symbols.iter_mut() {
+            let row = rows[name].as_object().filter(|row| exact(row, &["args", "result"]));
+            let row = row.ok_or_else(|| set("a signature is not args and result"))?;
+            let args: Option<Vec<String>> = row["args"].as_array().and_then(|args| {
+                args.iter().map(|arg| arg.as_text().filter(|arg| known(arg)).map(str::to_string)).collect()
+            });
+            let args = args.filter(|args| args.len() == symbol.arity);
+            let args = args.ok_or_else(|| set("a signature's arguments are not one known type per place"))?;
+            let result = row["result"].as_text().filter(|result| *result == PROP || known(result));
+            let result = result.ok_or_else(|| set("a signature's result is no known type"))?;
+            symbol.signature = Some(Signature { args, result: result.to_string() });
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// A node of the body with exactly the fields of its form.
 fn node<'a>(value: &'a Json, names: &[&str]) -> Result<&'a BTreeMap<String, Json>, ObligationError> {
     match value.as_object() {
@@ -441,7 +531,7 @@ fn kind(value: &Json) -> Result<&str, ObligationError> {
     }
 }
 
-fn prop(value: &Json, table: &SymbolTable, bound: &mut Vec<String>) -> Result<String, ObligationError> {
+fn prop(value: &Json, table: &SymbolTable, bound: &mut Vec<(String, String)>) -> Result<String, ObligationError> {
     let kind = kind(value)?;
     match kind {
         "true" | "false" => {
@@ -455,8 +545,15 @@ fn prop(value: &Json, table: &SymbolTable, bound: &mut Vec<String>) -> Result<St
                 "le" => "≤",
                 _ => "<",
             };
-            let a = term(&fields["a"], table, bound)?;
-            Ok(format!("({a} {mark} {})", term(&fields["b"], table, bound)?))
+            let (a, a_sort) = term(&fields["a"], table, bound)?;
+            let (b, b_sort) = term(&fields["b"], table, bound)?;
+            if a_sort != b_sort {
+                return refuse(Reason::Sort, "the two sides of a relation have different sorts");
+            }
+            if kind != "eq" && !NUMBERS.contains(&a_sort.as_str()) {
+                return refuse(Reason::Sort, "an order relates terms of a sort that has no order");
+            }
+            Ok(format!("({a} {mark} {b})"))
         }
         "not" => Ok(format!("(¬ {})", prop(&node(value, &["kind", "p"])?["p"], table, bound)?)),
         "and" | "or" | "implies" => {
@@ -476,24 +573,34 @@ fn prop(value: &Json, table: &SymbolTable, bound: &mut Vec<String>) -> Result<St
                 Some(name) if identifier(name) && !shadows(table, name) => name,
                 _ => return refuse(Reason::Form, "a bound name is no identifier Lean accepts as a binder"),
             };
-            bound.push(name.to_string());
+            let sort = sort(&fields["sort"], table)?;
+            bound.push((name.to_string(), sort.clone()));
             let inner = prop(&fields["p"], table, bound);
             bound.pop();
             let inner = inner?;
-            Ok(format!("({mark} {name} : {}, {inner})", sort(&fields["sort"], table)?))
+            Ok(format!("({mark} {name} : {sort}, {inner})"))
         }
-        "pred" => application(node(value, &["args", "kind", "name"])?, table, bound),
+        "pred" => match application(node(value, &["args", "kind", "name"])?, table, bound)? {
+            (text, result) if result == PROP => Ok(text),
+            _ => refuse(Reason::Sort, "a symbol whose result is a term stands as a proposition"),
+        },
         _ => refuse(Reason::Form, "a proposition is outside the vocabulary"),
     }
 }
 
-fn term(value: &Json, table: &SymbolTable, bound: &mut Vec<String>) -> Result<String, ObligationError> {
+/// A term's Lean text and its sort, the Lean name of its type.
+fn term(
+    value: &Json,
+    table: &SymbolTable,
+    bound: &mut Vec<(String, String)>,
+) -> Result<(String, String), ObligationError> {
     match kind(value)? {
         "var" => {
             let fields = node(value, &["kind", "name"])?;
-            match fields["name"].as_text() {
-                Some(name) if bound.iter().any(|b| b == name) => Ok(name.to_string()),
-                _ => refuse(Reason::UnboundVariable, "a variable is bound by no enclosing quantifier"),
+            let name = fields["name"].as_text();
+            match bound.iter().rev().find(|(bound, _)| Some(bound.as_str()) == name) {
+                Some((name, sort)) => Ok((name.clone(), sort.clone())),
+                None => refuse(Reason::UnboundVariable, "a variable is bound by no enclosing quantifier"),
             }
         }
         "nat" => {
@@ -501,22 +608,29 @@ fn term(value: &Json, table: &SymbolTable, bound: &mut Vec<String>) -> Result<St
             if negative {
                 return refuse(Reason::Form, "a natural number is negative");
             }
-            Ok(text.to_string())
+            Ok((text.to_string(), "Nat".to_string()))
         }
-        "int" => Ok(format!("({} : Int)", json::decimal(&node(value, &["kind", "value"])?["value"])?.0)),
+        "int" => {
+            let text = format!("({} : Int)", json::decimal(&node(value, &["kind", "value"])?["value"])?.0);
+            Ok((text, "Int".to_string()))
+        }
         "rat" => {
             let fields = node(value, &["d", "kind", "n"])?;
             let (d, negative) = json::decimal(&fields["d"])?;
             if negative || d == "0" {
                 return refuse(Reason::Form, "a rational's denominator is not positive");
             }
-            Ok(format!("(({} : Rat) / {d})", json::decimal(&fields["n"])?.0))
+            Ok((format!("(({} : Rat) / {d})", json::decimal(&fields["n"])?.0), "Rat".to_string()))
         }
-        "sym" => application(node(value, &["args", "kind", "name"])?, table, bound),
+        "sym" => match application(node(value, &["args", "kind", "name"])?, table, bound)? {
+            (_, result) if result == PROP => refuse(Reason::Sort, "a predicate stands as a term"),
+            term => Ok(term),
+        },
         _ => refuse(Reason::Form, "a term is outside the vocabulary"),
     }
 }
 
+/// A binder's sort: the Lean name of its type.
 fn sort(value: &Json, table: &SymbolTable) -> Result<String, ObligationError> {
     match kind(value)? {
         kind @ ("Nat" | "Int" | "Rat") => {
@@ -531,12 +645,13 @@ fn sort(value: &Json, table: &SymbolTable) -> Result<String, ObligationError> {
     }
 }
 
-/// A `sym` or `pred`: its row's Lean identifier, applied to its arguments in order.
+/// A `sym` or `pred`: its row's Lean identifier, applied to its arguments in order, and the result its signature
+/// names. Each argument has the sort its signature names.
 fn application(
     fields: &BTreeMap<String, Json>,
     table: &SymbolTable,
-    bound: &mut Vec<String>,
-) -> Result<String, ObligationError> {
+    bound: &mut Vec<(String, String)>,
+) -> Result<(String, String), ObligationError> {
     let row = match fields["name"].as_text().and_then(|name| table.symbol(name)) {
         Some(row) => row,
         None => return refuse(Reason::UnknownSymbol, "a symbol is not in the symbol table"),
@@ -548,14 +663,68 @@ fn application(
     if args.len() != row.arity {
         return refuse(Reason::Arity, "a symbol has another number of arguments than its arity");
     }
+    let signature = match &row.signature {
+        Some(signature) => signature,
+        None => return refuse(Reason::Sort, "the table has no signature set, so a symbol has no sorts"),
+    };
     if args.is_empty() {
-        return Ok(row.lean.clone());
+        return Ok((row.lean.clone(), signature.result.clone()));
     }
     let mut text = format!("({}", row.lean);
-    for arg in args {
+    for (arg, wanted) in args.iter().zip(&signature.args) {
+        let (arg, sort) = term(arg, table, bound)?;
+        if sort != *wanted {
+            return refuse(Reason::Sort, "an argument's sort is not the one its symbol's signature names");
+        }
         text.push(' ');
-        text.push_str(&term(arg, table, bound)?);
+        text.push_str(&arg);
     }
     text.push(')');
-    Ok(text)
+    Ok((text, signature.result.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A set that names the table's digest signs exactly its rows; a set that names another digest is skipped; a set
+    /// that names the digest and breaks one rule refuses the table.
+    #[test]
+    fn a_signature_set_signs_exactly_its_table() {
+        let table = SymbolTable::draft_1().expect("the draft 1 table reads");
+        let unsigned = || {
+            let mut symbols = table.symbols.clone();
+            symbols.values_mut().for_each(|row| row.signature = None);
+            symbols
+        };
+        let digest = table.digest().to_string();
+        let mut symbols = unsigned();
+        assert_eq!(sign(&[SIGNATURES_DRAFT_1], &digest, &mut symbols, &table.sorts), Ok(true));
+        assert_eq!(symbols, table.symbols);
+        let mut symbols = unsigned();
+        assert_eq!(sign(&[SIGNATURES_DRAFT_1], &"0".repeat(64), &mut symbols, &table.sorts), Ok(false));
+        assert_eq!(symbols, unsigned());
+
+        let shipped = String::from_utf8(SIGNATURES_DRAFT_1.to_vec()).expect("UTF-8");
+        for (from, to) in [
+            // fewer argument types than the row's arity
+            (r#""member":{"args":["C600.Orbit","C600.Piece"]"#, r#""member":{"args":["C600.Orbit"]"#),
+            // a result type the set does not declare
+            (r#""result":"Nat""#, r#""result":"C600.Height""#),
+            // the table's sort is not among the set's types
+            (r#","C600.Piece"]}"#, "]}"),
+            // a row the table does not have, in place of one it has
+            (r#""orbit":{"#, r#""zorbit":{"#),
+            // a number sort declared as a type
+            (r#""types":["C600.Orbit""#, r#""types":["Nat""#),
+            // another field in place of the types
+            (r#""types":"#, r#""typez":"#),
+        ] {
+            let broken = shipped.replacen(from, to, 1);
+            assert_ne!(broken, shipped, "{from}");
+            let mut symbols = unsigned();
+            let error = sign(&[broken.as_bytes()], &digest, &mut symbols, &table.sorts).expect_err(&broken);
+            assert_eq!((error.code, error.reason), (UNTRANSLATABLE, Reason::Table), "{broken}");
+        }
+    }
 }

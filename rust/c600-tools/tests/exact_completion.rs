@@ -26,7 +26,7 @@ use c600_run::meter::{Amounts, Outcome};
 use c600_run::provenance::{Author, Producer, Profile};
 use c600_run::value::Value;
 use c600_tools::bridge::{base, Bridge};
-use c600_tools::kernel_rows::{LABELS, POSITIONS};
+use c600_tools::kernel_rows::{positions_tariff, LABELS, POSITIONS};
 use c600_tools::tool::{checker, contract, lower_source, named_word_block, pins};
 
 const ENTRY: &str = COMPLETION_EXPORTS[0];
@@ -252,6 +252,32 @@ fn ct_lb2_04_solved_passes() {
     for &piece in &candidates {
         assert!(completes(&mut layer, &[piece]), "{piece}");
     }
+}
+
+/// P2-10(b): doubling the number of two-sticker pieces doubles the work beyond the fixed `positions` scan.
+#[test]
+fn p2_10_exact_completion_kernel_cost_grows_linearly() {
+    const K: usize = 512;
+    let solved = kernel().solved();
+    let pieces: Vec<_> =
+        all_rows(&solved).into_iter().filter(|row| row.home.len() == 2).take(2 * K).map(|row| row.piece).collect();
+    assert_eq!(pieces.len(), 2 * K);
+
+    let mut layer = layer_at(solved);
+    let mut cost = |pieces: &[usize]| {
+        let run = run(&mut layer, pieces, &home_slots(pieces));
+        let summary = &run.summary;
+        assert_eq!((summary.outcome, summary.code), (Outcome::Completed, None), "{:?}", summary.stop);
+        assert!(matches!(run.value, Some(Value::Bool(true))));
+        summary.used.kernel_cost
+    };
+    let single = cost(&pieces[..K]);
+    let double = cost(&pieces);
+    eprintln!("kernel cost for {K} pieces: {single}, for {} pieces: {double}", 2 * K);
+
+    let fixed = positions_tariff(0).kernel_cost;
+    // Exact integer tariffs allow a small margin as the offsets grow.
+    assert!(double - fixed <= 2 * (single - fixed) + 4_096, "kernel cost grows faster than linearly");
 }
 
 /// CT-LB2-04, empty candidates: an empty list establishes nothing, so the entry answers `false` for it, even on the

@@ -12,8 +12,14 @@
 //! A pick whose record does not resolve, whose Ref names another kind, whose record's `format` or `version` differs
 //! from its Ref, or whose `chosen` differs is `PS1:capability.provenance_incompatible` (BND.21, BND.85). Whether a
 //! resolved pick is admitted is the boundary's question (BND.55), not this reader's.
+//!
+//! Under policy table version 1 (OV-5) a picked word takes the class of the list's producer, and a record's `fixed`
+//! counts only for a list whose digest is in the shipped manifest's fixed entries and object sets
+//! ([`Resolved::fixed_under`]): a fork of the repair list or of setup search is a program. A writer sets `fixed` only
+//! for such a list ([`fixed_for`]); a reader that finds it set for any other list reads the pick as one from a list
+//! that is not fixed, whose producer's class `c600-run`'s preview admission then applies through `parts` (BND.85).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::codec::{sha_of, Json};
 use super::codes::{FORMAT, PROVENANCE};
@@ -30,8 +36,24 @@ const DIGESTS: [&str; 3] = ["list", "options", "chosen"];
 pub struct Resolved {
     /// The SHA-256 of the chosen option's content, which both `chosen` fields give.
     pub chosen: String,
-    /// Whether the list is a fixed entry or a fixed object set (BND.54's `fixed`).
+    /// Whether the record says the list is a fixed entry or a fixed object set (BND.54's `fixed`).
     pub fixed: bool,
+    /// The SHA-256 of the entry or program that built the list (BND.54's `list`), the list's producer.
+    pub list: String,
+}
+
+impl Resolved {
+    /// OV-5's fork limit: the pick is fixed only when its record says so and its list is one of `shipped`, the
+    /// SHA-256 hex digests of the shipped manifest's fixed entries and fixed object sets.
+    pub fn fixed_under(&self, shipped: &BTreeSet<String>) -> bool {
+        self.fixed && shipped.contains(&self.list)
+    }
+}
+
+/// The `fixed` a writer records for a pick from the list whose producer has the SHA-256 hex digest `list` (OV-5's
+/// fork limit; BND.54): true only for a list in `shipped`, the shipped manifest's fixed entries and object sets.
+pub fn fixed_for(list: &str, shipped: &BTreeSet<String>) -> bool {
+    shipped.contains(list)
 }
 
 fn is_content_ref(value: Option<&Json>) -> bool {
@@ -68,5 +90,7 @@ pub fn resolve(block: &Json, records: &BTreeMap<String, Json>) -> Result<Resolve
     let chosen = record.get("payload").and_then(|payload| payload.get("chosen"));
     require(chosen == pick.get("chosen"), PROVENANCE)?;
     let chosen = chosen.and_then(sha_of).ok_or_else(|| Refusal::new(PROVENANCE))?.to_string();
-    Ok(Resolved { chosen, fixed })
+    let list = record.get("payload").and_then(|payload| payload.get("list")).and_then(sha_of);
+    let list = list.ok_or_else(|| Refusal::new(FORMAT))?.to_string();
+    Ok(Resolved { chosen, fixed, list })
 }
