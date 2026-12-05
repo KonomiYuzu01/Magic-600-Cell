@@ -1722,7 +1722,13 @@ impl<'a> Machine<'a> {
                             let identity = menu.shared_identity();
                             Value::RotationRequest(Arc::new(r.pinned(&identity.menu_id, &identity.menu_order)))
                         }
-                        None => return Err(self.fail(Some(n), "value", code::MENU_BINDING_MISMATCH)),
+                        // The stop carries the typed fact a host's refusal of the same binding gives (ERR.8;
+                        // FREEZE-15).
+                        None => {
+                            let mut stop = self.fail(Some(n), "value", code::MENU_BINDING_MISMATCH);
+                            stop.position.failed_fact = Some(crate::rotation::FailedFact::free_mode_literal());
+                            return Err(stop);
+                        }
                     },
                     v => v.clone(),
                 };
