@@ -496,9 +496,12 @@ pub fn admit_under(
 }
 
 /// [`admit_under`] for a `forked_built_in` tool, with OV-5's first fork limit: in the solving profile a fork is
-/// never a fork of a research-tier entry. `parent` is the module the host forked from, and `research` names the
-/// research tier's modules (`c600-library`'s research tier rows, BND.64). A fork of such a module is refused with
-/// `LG3:capability.not_granted` at path `entry`, beside whatever [`admit_under`] finds. The other two limits are the
+/// never a fork of a research-tier entry. `lineage` lists every module the fork descends from, its parent first and
+/// the shipped module it started from last, so a fork of a fork is judged by its whole line; the host records it when
+/// it forks (BND.19: an edit never changes a class). `research` names the research tier's modules (`c600-library`'s
+/// research tier rows, BND.64). A fork any of whose ancestors is such a module is refused with
+/// `LG3:capability.not_granted` at path `entry`, beside whatever [`admit_under`] finds. An empty lineage reads as
+/// unknown and is refused the same way (BND.21). The other two limits are the
 /// boundary's: a fork inherits no declassifier, and a pick from a fork's list is fixed only when the list is in the
 /// shipped manifest (`c600-run`'s `BoundaryPolicy::fixed_lists`).
 #[allow(clippy::too_many_arguments)]
@@ -507,13 +510,15 @@ pub fn admit_fork_under(
     program: &Program,
     module: &str,
     function: &str,
-    parent: &str,
+    lineage: &[&str],
     research: &BTreeSet<String>,
     grant: &Grant,
     shipped: &BTreeSet<String>,
 ) -> Result<Admission, IrError> {
     let mut admission = admit_under(table, program, module, function, AuthorClass::ForkedBuiltIn, grant, shipped)?;
-    if research.contains(parent) {
+    let research_parent = lineage.iter().find(|parent| research.contains(**parent));
+    if lineage.is_empty() || research_parent.is_some() {
+        let parent = research_parent.map_or("an unrecorded parent", |parent| *parent);
         admission.diagnostics.push(Diagnostic {
             code: NOT_GRANTED,
             module: module.to_string(),
@@ -523,10 +528,14 @@ pub fn admit_fork_under(
             display_control: false,
             qualifier_erasure: false,
             mismatch: None,
-            note: format!(
-                "a forked built-in tool is never a fork of the research-tier module `{parent}` in the solving profile \
-                 (OV-5, BND.64)"
-            ),
+            note: if research_parent.is_some() {
+                format!(
+                    "a forked built-in tool is never a fork of the research-tier module `{parent}` in the solving \
+                     profile (OV-5, BND.64)"
+                )
+            } else {
+                format!("a forked built-in tool with {parent} reads unknown (OV-5, BND.21)")
+            },
         });
     }
     Ok(admission)

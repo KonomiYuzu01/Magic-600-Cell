@@ -128,7 +128,9 @@ pub struct BoundaryPolicy {
     pub state_independent_rows: BTreeSet<String>,
     /// The content digests of the lists a pick may record as fixed: the shipped manifest's fixed entries (setup search
     /// for a named target, the repair list) and fixed object sets (OV-5's fork limits; BND.54). A pick record whose
-    /// `fixed` is set for any other list, a fork's included, is read as a pick from a list that is not fixed.
+    /// `fixed` is set for any other list, a fork's included, is read as a pick from a list that is not fixed. Reading
+    /// (LP6 B2): a pick record's `list` names the list's producer by the content digest of the producer's output block,
+    /// the block BND.85 keeps in the word's `parts`, so the two compare as equal digests.
     pub fixed_lists: BTreeSet<[u8; 32]>,
 }
 
