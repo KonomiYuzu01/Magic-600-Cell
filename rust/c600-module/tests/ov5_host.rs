@@ -204,3 +204,16 @@ fn lp6_04_input_words_are_admitted_by_their_class() {
         }
     }
 }
+
+/// The approval record of a fork names the lineage it was admitted under, so hosts with other lineages give other
+/// check references.
+#[test]
+fn lp6_04_a_fork_check_reference_names_its_lineage() {
+    let package = package(&module("m", &[], &[], BODY), &[]);
+    let forked = [entry("show", Author::ForkedBuiltIn, Profile::Solving)];
+    let check = |parent: &str| {
+        let host = modules().with_policy(Some(HostPolicy::v1().with_lineage("m", &[parent])));
+        host.check(&package.manifest, &package.lock, &package.files, &forked).unwrap().reference
+    };
+    assert_ne!(check("guarded_setups"), check("protection"));
+}

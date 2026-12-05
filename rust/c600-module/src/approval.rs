@@ -190,6 +190,11 @@ impl Approval {
         let mut policy = vec![("declassifiers", Json::List(declassifiers))];
         if let Some(v1) = &self.policy {
             policy.push(("identity", Json::text(v1.identity())));
+            // A fork is admitted by its recorded lineage, so the record names the lineage it was admitted under.
+            if e.author == Author::ForkedBuiltIn {
+                let lineage = v1.lineage(&e.module).into_iter().map(Json::text).collect();
+                policy.push(("lineage", Json::List(lineage)));
+            }
         }
         let s = self.admitted.separation;
         let payload = Json::object([
