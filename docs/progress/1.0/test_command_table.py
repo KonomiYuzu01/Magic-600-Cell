@@ -979,6 +979,8 @@ class CommandTableTests(unittest.TestCase):
             self.assertIn(f"| `{row['id']}` | {row['kind']} | {row['lane']} |", text)
         for row in self.table["reads"]["rows"]:
             self.assertIn(f"| `{row['id']}` | {row['puzzle']} | {row['level']} |", text)
+        self.assertIn("top-level `kernel_rows`", text)
+        self.assertIn("appendix A", text)
         for old in ("workspace.undo", "workspace.redo", "jumble.preview.scrub"):
             self.assertNotIn(old, text)
 
