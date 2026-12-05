@@ -114,6 +114,22 @@ impl<F: FnMut(Barrier)> Hooks for At<F> {
     }
 }
 
+/// Records each source file the stage opens, alongside the barriers.
+struct Opened<F> {
+    at: F,
+    opened: Vec<String>,
+}
+
+impl<F: FnMut(Barrier)> Hooks for Opened<F> {
+    fn at(&mut self, barrier: Barrier) {
+        (self.at)(barrier);
+    }
+
+    fn opening(&mut self, name: &std::ffi::OsStr) {
+        self.opened.push(name.to_str().unwrap().to_owned());
+    }
+}
+
 fn accept_model(_: &[u8], _: Option<&[u8]>) -> Result<(), Refusal> {
     Ok(())
 }
@@ -153,25 +169,29 @@ fn ct_ps3_01_f4_copies_database_and_wal_bytes_under_the_lock() {
     };
     let report = Rc::clone(&watch.report);
     let mut barriers = vec![];
-    let staged = stage(
-        &fixture.request,
-        &mut watch,
-        &mut At(|barrier| {
+    let mut hooks = Opened {
+        at: |barrier| {
             assert!(report.borrow().armed);
             barriers.push(barrier);
             if barrier == Barrier::AfterLock && cfg!(windows) {
                 let error = File::options().write(true).open(fixture.source(DB)).unwrap_err();
                 assert_eq!(error.raw_os_error(), Some(32));
             }
-        }),
-        &mut |database, wal| {
-            assert_lock_held(&lock_path);
-            assert_eq!(database, DB_BYTES);
-            assert_eq!(wal, Some(WAL_BYTES));
-            Ok(())
         },
-    )
+        opened: Vec::new(),
+    };
+    let staged = stage(&fixture.request, &mut watch, &mut hooks, &mut |database, wal| {
+        assert_lock_held(&lock_path);
+        assert_eq!(database, DB_BYTES);
+        assert_eq!(wal, Some(WAL_BYTES));
+        Ok(())
+    })
     .unwrap();
+    // LP6-06: the stage opens the database, the WAL, the nested file and the lock, and never the -shm sidecar.
+    let mut opened = std::mem::take(&mut hooks.opened);
+    drop(hooks);
+    opened.sort();
+    assert_eq!(opened, [LOCK, DB, WAL, "sub/extra"]);
 
     assert_eq!(
         barriers,
@@ -191,7 +211,8 @@ fn ct_ps3_01_f4_copies_database_and_wal_bytes_under_the_lock() {
     assert_eq!(fs::read(staged.database).unwrap(), DB_BYTES);
     assert_eq!(fs::read(staged.wal.unwrap()).unwrap(), WAL_BYTES);
     assert!(!staged.staging.join("copy.sqlite3-shm").exists());
-    let names = [LOCK, DB, SHM, WAL, "sub/extra"];
+    let names = [LOCK, DB, WAL, "sub/extra"];
+    assert!(!staged.source_files.iter().any(|source| source.name == SHM), "the -shm is never digested");
     assert_eq!(staged.source_files.len(), names.len());
     for name in names {
         let source = staged.source_files.iter().find(|source| source.name == name).unwrap();
@@ -284,6 +305,29 @@ fn ct_ps3_01_f18_refuses_a_transient_sidecar_before_release() {
     assert_eq!(refusal.code, UNVERIFIED);
     assert_eq!(refusal.reason, "event");
     fixture.assert_refused(&expected);
+}
+
+/// LP6-06: the -shm is never opened, but an existing sidecar that grows while the lock is held still refuses through
+/// the snapshot difference, with no watch event.
+#[test]
+fn ct_ps3_01_a_changed_shm_refuses_without_being_opened() {
+    let fixture = Fixture::new();
+    fs::write(fixture.source(SHM), b"shm").unwrap();
+    let mut watch = TestWatch::default();
+    let refusal = stage(
+        &fixture.request,
+        &mut watch,
+        &mut At(|barrier| {
+            if barrier == Barrier::AfterCopy {
+                fs::write(fixture.source(SHM), b"shm grown while held").unwrap();
+            }
+        }),
+        &mut accept_model,
+    )
+    .unwrap_err();
+    assert_eq!(refusal.code, UNVERIFIED);
+    assert!(refusal.reason.contains("session.sqlite3-shm:size"), "{}", refusal.reason);
+    assert!(!fixture.request.staging.exists());
 }
 
 #[test]

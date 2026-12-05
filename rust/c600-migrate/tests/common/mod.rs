@@ -5,7 +5,7 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use c600_digest::sha256_hex;
-use c600_migrate::package::{self, Options, PackageContent, Producer, Replay, ReplayedPath};
+use c600_migrate::package::{self, Collateral, Options, PackageContent, Producer, Replay, ReplayedPath};
 use c600_migrate::replay::KernelReplay;
 use c600_migrate::zip;
 use c600_session::persist::codec::{
@@ -71,6 +71,10 @@ impl Replay for ModelReplay {
 
     fn replay(&self, recipe_events: &[&[i32]]) -> Result<ReplayedPath, Refusal> {
         self.0.replay(recipe_events)
+    }
+
+    fn collateral(&self, steps: &Json) -> Result<Option<Collateral>, Refusal> {
+        self.0.collateral(steps)
     }
 }
 

@@ -721,7 +721,9 @@ pub use worksheet::{
     compare_inputs, MacroVersion, Occupancy, Placement, Resolution, Role, Worksheet, WorksheetRef,
     WORKSHEET_COMPARE_ROW, WORKSHEET_LOAD_ROW, WORKSHEET_SAVE_ROW,
 };
-pub use workspace::{Provenance, RecordRead, RecordValue, RecordWrite, ResolvedDraft, WorkspaceRecord, RECORD_ROW};
+pub use workspace::{
+    PickOrigin, Provenance, RecordRead, RecordValue, RecordWrite, ResolvedDraft, WorkspaceRecord, RECORD_ROW,
+};
 
 /// The sources of the command layer and its loop runner, with the stored command table, hashed into [`build`].
 pub const SOURCES: &[(&str, &[u8])] = &[

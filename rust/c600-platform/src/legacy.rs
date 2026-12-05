@@ -66,6 +66,14 @@ pub fn entry_metadata(path: &Path) -> io::Result<EntryMetadata> {
     Ok(describe_entry(&fs::symlink_metadata(path)?))
 }
 
+/// Records metadata for a listed directory entry without opening it, in the same units as [`entry_metadata`]: on
+/// Windows from the enumeration's find data (std's `DirEntry::metadata`, no handle on the file), on Unix from `lstat`.
+/// For a file that must never be opened, such as SQLite's `-shm` sidecar (FP.27, LP6-06). On Windows the directory's
+/// record of an open file's size and times can lag behind the file.
+pub fn listed_metadata(entry: &fs::DirEntry) -> io::Result<EntryMetadata> {
+    Ok(describe_entry(&entry.metadata()?))
+}
+
 /// Records metadata from an open file in the same units as [`entry_metadata`].
 pub fn handle_metadata(file: &File) -> io::Result<EntryMetadata> {
     Ok(describe_entry(&file.metadata()?))

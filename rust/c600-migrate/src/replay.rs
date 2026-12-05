@@ -2,11 +2,12 @@
 
 use std::path::Path;
 
-use c600_kernel::{codes::UNKNOWN_MODEL, json, Derivation, Kernel, ProtectedSet};
-use c600_session::persist::codec::{canonical, Json};
+use c600_kernel::codes::{PRIMITIVE_CEILING, UNKNOWN_MODEL};
+use c600_kernel::{json, Derivation, Kernel, ProtectedSet};
+use c600_session::persist::codec::{canonical, charge, Json};
 use c600_session::persist::{codes::CANON, Refusal};
 
-use crate::package::{Replay, ReplayedPath, CHECKPOINT_REPLAY};
+use crate::package::{Collateral, Replay, ReplayedPath, CHECKPOINT_REPLAY};
 
 /// Replays package checkpoints against the loaded 600-cell-Full model.
 pub struct KernelReplay {
@@ -27,6 +28,22 @@ impl KernelReplay {
     }
 }
 
+impl KernelReplay {
+    /// The kernel refuses a recipe whose expansion passes its primitive ceiling without stating the length. A star's
+    /// expansion is far below the ceiling, so each step is measured on its own and the exact total is charged to FP.9's
+    /// `recipe_primitives` row: the same resource refusal a word-only recipe gets, never a canonical-value refusal.
+    fn ceiling(&self, steps: &json::Value) -> Refusal {
+        let mut total = 0u128;
+        for step in steps.as_array().into_iter().flatten() {
+            match self.kernel.recipe(&json::Value::Array(vec![step.clone()])) {
+                Ok(single) => total += single.primitive_count() as u128,
+                Err(_) => return Refusal::new(CANON),
+            }
+        }
+        charge("recipe_primitives", total).err().unwrap_or_else(|| Refusal::new(CANON))
+    }
+}
+
 impl Replay for KernelReplay {
     fn model_id(&self) -> &str {
         &self.model_id
@@ -34,8 +51,25 @@ impl Replay for KernelReplay {
 
     fn expand_recipe(&self, steps: &Json) -> Result<Vec<i32>, Refusal> {
         let steps = json::parse(&canonical(steps)).map_err(|_| Refusal::new(CANON))?;
-        let recipe = self.kernel.recipe(&steps).map_err(|_| Refusal::new(CANON))?;
+        let recipe = match self.kernel.recipe(&steps) {
+            Ok(recipe) => recipe,
+            Err(refusal) if refusal.code == PRIMITIVE_CEILING => return Err(self.ceiling(&steps)),
+            Err(_) => return Err(Refusal::new(CANON)),
+        };
         self.kernel.letters(&recipe).map_err(|_| Refusal::new(CANON))
+    }
+
+    fn collateral(&self, steps: &Json) -> Result<Option<Collateral>, Refusal> {
+        let steps = json::parse(&canonical(steps)).map_err(|_| Refusal::new(CANON))?;
+        let recipe = match self.kernel.recipe(&steps) {
+            Ok(recipe) => recipe,
+            Err(refusal) if refusal.code == PRIMITIVE_CEILING => return Err(self.ceiling(&steps)),
+            Err(_) => return Err(Refusal::new(CANON)),
+        };
+        let effect = self.kernel.effect(&recipe).map_err(|_| Refusal::new(CANON))?;
+        let support =
+            effect.support.iter().map(|row| (i64::from(row.orbit), row.stickers as u64, row.pieces as u64)).collect();
+        Ok(Some(Collateral { net_sha256: effect.net_sha256, support }))
     }
 
     fn replay(&self, recipe_events: &[&[i32]]) -> Result<ReplayedPath, Refusal> {

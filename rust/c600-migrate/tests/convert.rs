@@ -148,6 +148,10 @@ fn legacy_fixtures_match_their_expected_outcomes() {
             let archive =
                 conversion.with_content(package::write).unwrap_or_else(|error| panic!("{context}: write: {error}"));
             let package = package::read(&archive, model()).unwrap_or_else(|error| panic!("{context}: read: {error}"));
+            // LP6-16: `tests/test_path_b_import.py` reads each emitted package with the frozen reference reader.
+            if let Some(folder) = std::env::var_os("C600_PATH_B_PACKAGES") {
+                fs::write(PathBuf::from(folder).join(format!("{case}.raw-{raw_copy}.zip")), &archive).unwrap();
+            }
             let members = zip::read(&archive).unwrap();
             assert_eq!(
                 members.iter().find(|(name, _)| *name == "raw/session.sqlite3").map(|(_, raw)| *raw),
@@ -770,8 +774,49 @@ fn ct_ps3_05_saved_macros_replay_to_the_expansion_of_their_legacy_recipe() {
         assert_eq!(text(metadata, "legacy_status"), "unverified");
         assert_eq!(get(get(metadata, "legacy"), "effect_hash"), get(legacy, "effect_hash"));
         assert_eq!(get(payload, "evidence"), &Json::List(Vec::new()));
-        assert_eq!(text(get(record, "provenance"), "author"), "imported");
+        // BND.23, FP.18: an imported 0.4 macro is `own`, imported from its own exact recipe source bytes.
+        let provenance = get(record, "provenance");
+        assert_eq!(text(provenance, "author"), "own");
+        let origin = get(get(provenance, "producer"), "origin");
+        assert_eq!(origin, &digest_ref("bytes", canonical_text(get(legacy, "recipe")).as_bytes()), "{name}");
+        assert_eq!(get(get(provenance, "legacy"), "source"), origin, "{name}");
     }
+}
+
+/// The legacy JSON text of a value as 0.4 stored it: compact with sorted keys, which this file's fixtures use.
+fn canonical_text(value: &Json) -> String {
+    c600_kernel::json::parse(&c600_session::persist::codec::canonical(value)).unwrap().canonical()
+}
+
+/// LP6-08: each path B macro carries BND.23's imported-macro block, which the assistance summary reads as `own` and
+/// `import` with no profile, and two recipes from one database have their own recipe origins (FP.18). The checkpoint
+/// keeps the database image as its origin.
+#[test]
+fn lp6_08_path_b_macros_carry_their_own_author_class_and_recipe_origin() {
+    use c600_command::assistance::{summary, JournalRow};
+    let conversion = convert_fixture(MACRO_LIBRARY, false).unwrap();
+    let archive = conversion.with_content(package::write).unwrap();
+    let package = package::read(&archive, model()).unwrap();
+    let macros = records_of(&package, "c600-macro");
+    assert_eq!(macros.len(), 2);
+    let blocks: Vec<Vec<u8>> =
+        macros.iter().map(|record| c600_session::persist::codec::canonical(get(record, "provenance"))).collect();
+    let origins: BTreeSet<_> =
+        macros.iter().map(|record| text(get(get(get(record, "provenance"), "producer"), "origin"), "sha256")).collect();
+    assert_eq!(origins.len(), 2, "two recipes, two origins");
+    assert!(!origins.contains(sha256_hex(MACRO_LIBRARY).as_str()), "a macro never cites the database image");
+
+    let rows: Vec<_> =
+        blocks.iter().map(|block| JournalRow { event: "macro", commit: true, block: Some(block.as_slice()) }).collect();
+    let value = c600_kernel::json::parse(&summary("s", 1, &rows, &[], "policy", &Default::default())).unwrap();
+    let commits = value.get("commits").and_then(c600_kernel::json::Value::as_array).unwrap();
+    assert_eq!(commits.len(), 1, "{value:?}");
+    let row = &commits[0];
+    let field = |name: &str| row.get(name).and_then(c600_kernel::json::Value::as_str).unwrap().to_owned();
+    assert_eq!((field("author"), field("producer"), field("profile")), ("own".into(), "import".into(), "none".into()));
+
+    let head = payload(&package, get(session(&package), "head"));
+    assert_eq!(text(get(get(get(head, "assistance"), "producer"), "origin"), "sha256"), sha256_hex(MACRO_LIBRARY));
 }
 
 /// CT-PS3-04 (whole: with this file's legacy fixtures, known, unknown and invalid workspace sections follow the raw-copy
@@ -842,4 +887,114 @@ fn ct_ps3_05_command_keys_cite_the_alias_pin_and_obsolete_bindings_are_never_gue
     let package = package::read(&archive, model()).unwrap();
     assert!(records_of(&package, "c600-key-map").is_empty() && records_of(&package, "c600-binding").is_empty());
     assert_eq!(records_of(&package, "c600-macro").len(), 1);
+}
+
+/// LP6-12: a saved macro whose literal letters fit FP.9 but whose stars take its expansion over the primitive ceiling
+/// refuses the import with the same resource refusal as a word-only overrun, with and without the raw copy. It is never
+/// treated as an invalid macro that the raw copy may record.
+#[test]
+fn lp6_12_a_star_over_the_primitive_ceiling_refuses_the_import_under_both_raw_copy_settings() {
+    // Orbit 34's node 6650 is the longest star (12,304 primitives): one letter and 244 such stars make 3,002,177.
+    let stars = vec![r#"{"kind":"star","node":6650,"orbit":34,"sign":1}"#; 244].join(",");
+    let database = edited_database(
+        MACRO_LIBRARY,
+        &format!(
+            r#"UPDATE meta SET value=replace(value, '"macro_library":{{', '"macro_library":{{"Long":{{"recipe":[{{"kind":"word","moves":[1]}},{stars}]}},') WHERE key='prefs'"#
+        ),
+    );
+    for raw_copy in [false, true] {
+        let (result, outcomes) = convert_with_outcomes(&database, raw_copy);
+        let refusal = result.err().expect("expected the primitive ceiling to refuse");
+        assert_eq!(refusal.code, SIZE, "raw_copy={raw_copy}");
+        let limit = refusal.limit.unwrap();
+        assert_eq!((limit.row, limit.max, limit.attempted.as_str()), ("recipe_primitives", 3_000_000, "3002177"));
+        assert!(
+            outcomes.iter().any(|o| o.item == "macro:library:Long" && o.status == "refused"),
+            "raw_copy={raw_copy}"
+        );
+        assert!(
+            !outcomes.iter().any(|o| o.status == "recorded" && o.item.starts_with("macro:")),
+            "raw_copy={raw_copy}"
+        );
+    }
+}
+
+/// LP6-07: data the import records, the saved camera and an unknown experiment-workspace field even when it is empty,
+/// is retained in the raw copy, and without the copy the import stops and publishes nothing (PS3.6). A field that 0.4
+/// itself creates empty still holds no saved work.
+#[test]
+fn lp6_07_recorded_camera_and_unknown_empty_workspace_fields_need_the_raw_copy() {
+    let preferences: &[u8] = include_bytes!("../fixtures/legacy/preferences.bin");
+    let workspace = |fields: &str| {
+        edited_database(
+            MACRO_LIBRARY,
+            &format!(
+                r#"UPDATE meta SET value=replace(value, '"inspection":null,', '"inspection":null,"layout":{{"magic600_experiment":{{{fields}"model":"{}","templates":{{}},"version":1}}}},') WHERE key='prefs'"#,
+                model().model_id()
+            ),
+        )
+    };
+    // The control: an experiment workspace with only 0.4's empty defaults converts without the raw copy.
+    let known = workspace(r#""captures":{},"filter":null,"grip_frames":{},"keybinds":{},"saved_filters":{},"#);
+    let conversion = convert_fixture(&known, false).unwrap();
+    assert!(conversion.outcomes.iter().any(|o| o.item == "workspace:layout" && o.status == "converted"));
+    let unknown = workspace(r#""future_field":[],"#);
+    for (database, item) in [(preferences, "preferences:camera"), (unknown.as_slice(), "workspace:layout.future_field")]
+    {
+        let (result, outcomes) = convert_with_outcomes(database, false);
+        assert_eq!(result.err().expect("expected a refusal without the raw copy").code, FORMAT, "{item}");
+        let refused: Vec<_> = outcomes.iter().filter(|o| o.status == "refused").map(|o| o.item.as_str()).collect();
+        assert_eq!(refused, [item]);
+
+        let conversion = convert_fixture(database, true).unwrap();
+        assert_recorded(&conversion, item);
+        assert!(conversion.outcomes.iter().all(|o| o.item != "workspace:layout.templates"), "a 0.4 default skips");
+        let archive = conversion.with_content(package::write).unwrap();
+        let members = zip::read(&archive).unwrap();
+        let raw = members.iter().find(|(name, _)| *name == "raw/session.sqlite3").expect("the raw copy").1;
+        assert_eq!(raw, database, "{item}: the recorded value is recoverable from the raw copy");
+    }
+}
+
+/// LP6-14 (macro collateral claims, PS3.3): a saved macro's `effect_hash` and `support` are checked against its
+/// recipe's own full effect. A correct recipe with a false collateral claim records its section with the raw copy and
+/// refuses without it; the true claims of the fixture are named as checked.
+#[test]
+fn lp6_14_a_false_collateral_claim_on_a_correct_recipe_is_not_converted() {
+    let conversion = convert_fixture(MACRO_LIBRARY, false).unwrap();
+    let archive = conversion.with_content(package::write).unwrap();
+    let package = package::read(&archive, model()).unwrap();
+    let star = records_of(&package, "c600-macro")
+        .into_iter()
+        .map(|record| get(record, "payload"))
+        .find(|payload| text(payload, "name") == "Star and back")
+        .unwrap();
+    let checked: Vec<_> =
+        list(get(get(star, "metadata"), "checked_claims")).iter().map(|c| c.as_text().unwrap()).collect();
+    assert_eq!(checked, ["effect_hash", "model_id", "primitive_count", "support"]);
+
+    for (claim, sql) in [
+        (
+            "effect_hash",
+            r#"UPDATE meta SET value=replace(value, '"effect_hash":"950631c7', '"effect_hash":"050631c7') WHERE key='prefs'"#,
+        ),
+        (
+            "support",
+            r#"UPDATE meta SET value=replace(value, '{"orbit":0,"pieces":4,"stickers":8}', '{"orbit":0,"pieces":4,"stickers":9}') WHERE key='prefs'"#,
+        ),
+    ] {
+        let database = edited_database(MACRO_LIBRARY, sql);
+        assert_ne!(database, MACRO_LIBRARY, "{claim}: the edit applies");
+        let (refused, outcomes) = convert_with_outcomes(&database, false);
+        assert_eq!(refused.err().expect("expected a refusal without the raw copy").code, FORMAT, "{claim}");
+        assert!(outcomes.iter().any(|o| o.item == "workspace:macro_library" && o.status == "refused"), "{claim}");
+        let conversion = convert_fixture(&database, true).unwrap();
+        let outcome = conversion.outcomes.iter().find(|o| o.item == "macro:library:Star and back").unwrap();
+        assert_eq!(
+            (outcome.status, outcome.reason),
+            ("recorded", "This saved macro failed its recipe, identity or claim checks."),
+            "{claim}"
+        );
+        assert_recorded(&conversion, "workspace:macro_library");
+    }
 }

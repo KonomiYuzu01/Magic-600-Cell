@@ -496,6 +496,21 @@ impl<D: Disk> Publisher<D> {
         }
     }
 
+    /// FP.28's authoritative readback after [`PublishError::UnknownOutcome`]: a durability barrier on the pointer log
+    /// as it stands (its file and its directory entry), then the generation it names, validated as [`Self::active`]
+    /// validates it. A pointer that is readable but not yet durable can still be lost, so a failed read or barrier
+    /// leaves the outcome unknown; only a barrier that returns makes the generation read here the one that survives.
+    /// `None` means no pointer exists: nothing was published.
+    pub fn settle(&mut self) -> Result<Option<Json>, PublishError> {
+        match self.disk.read(POINTER) {
+            Ok(None) => return Ok(None),
+            Ok(Some(_)) => {}
+            Err(_) => return Err(PublishError::UnknownOutcome),
+        }
+        self.disk.sync(POINTER).map_err(|_| PublishError::UnknownOutcome)?;
+        self.active()
+    }
+
     /// Reads the active import's checkpoint for a live session. `labels` reads the head labels from the retained
     /// source archive. This method verifies them against the checkpoint without writing to the publication store.
     /// It relies on the replay at [`Self::publish`] to establish the checkpoint's reachability (PS3.8). A

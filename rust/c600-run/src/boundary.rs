@@ -40,11 +40,14 @@
 //!   solver's own pick under BND.55, which stays open until the joint setting, so the interim admits none (LP2 draft;
 //!   it fails closed). A pick from a fixed entry, such as a built-in setup search or repair list, passes, and admission
 //!   follows the listed entry's block in `parts` (BND.85, CT-BND-29). Under version 1 the pick rule of BND.55 stands
-//!   and a picked word takes the class of the list's producer (OV-5): a pick is fixed only when its record says so
-//!   and its `list` is in [`BoundaryPolicy::fixed_lists`], the shipped manifest's fixed entries and object sets. Any
-//!   other pick, a fork's list marked fixed included, must hold the list's producer block among its parts, so the
-//!   traversal applies that producer's class; without it the class reads unknown and the pick is refused with
-//!   `LG3:capability.not_granted` (BND.21). Then it refuses with
+//!   and a picked word takes the class of the list's producer (OV-5). The record's `list` names the entry or program
+//!   that built the list (BND.54) by [`provenance::list_identity`], the digest of FP.17's `producer` of its output
+//!   (LP6 reading, LP6-09), and admission resolves it through the producer's block: one of the word's kept parts must
+//!   have that producer, so the traversal applies its class (BND.85). This holds for a shipped fixed entry too
+//!   ([`BoundaryPolicy::fixed_lists`]), whose missing block is missing origin. Only a pick from a shipped fixed object
+//!   set ([`BoundaryPolicy::fixed_object_sets`]) whose record says `fixed` has no producer to follow. A fork's list,
+//!   marked fixed or not, has the fork's identity and is read as not fixed. A pick whose producer is not found reads
+//!   unknown and is refused with `LG3:capability.not_granted` (BND.21). Then it refuses with
 //!   `LG3:capability.not_granted` author `unknown`, research output and program output excluded by the policy. Under
 //!   version 1 the admitted-class declassifier applies to each block regardless of its `read_state`.
 //! - The engine's preview call does not take the block yet (KN5.9); the shell record keeps it beside the answer.
@@ -141,12 +144,19 @@ pub struct BoundaryPolicy {
     /// Rows the base tier rules `in` (OV-5): the only engine rows a solver's tool reads in the solving profile
     /// ([`Boundary::engine_read`]).
     pub admitted_rows: BTreeSet<String>,
-    /// The content digests of the lists a pick may record as fixed: the shipped manifest's fixed entries (setup search
-    /// for a named target, the repair list) and fixed object sets (OV-5's fork limits; BND.54). A pick record whose
-    /// `fixed` is set for any other list, a fork's included, is read as a pick from a list that is not fixed. Reading
-    /// (LP6 B2): a pick record's `list` names the list's producer by the content digest of the producer's output block,
-    /// the block BND.85 keeps in the word's `parts`, so the two compare as equal digests.
+    /// The shipped manifest's fixed entries (setup search for a named target, the repair list) by the identity a pick
+    /// record's `list` names them with ([`provenance::list_identity`]: the digest of FP.17's `producer` of the entry's
+    /// output, module and entry together; OV-5's fork limits; BND.54). A fixed entry is a program, so a pick from it
+    /// still needs the entry's block among the word's parts (BND.85's missing-origin rule), and the traversal applies
+    /// the entry's class as for any list. Under capability separation the set therefore changes no admission outcome:
+    /// it names the refusal (missing origin rather than an unknown producer) and records which lists are fixed. A pick
+    /// record whose `fixed` is set for any other list, a fork's included, is read as a pick from a list that is not
+    /// fixed.
     pub fixed_lists: BTreeSet<[u8; 32]>,
+    /// The shipped manifest's fixed object sets (BND.55: such as any cap on the map) by the content digest a pick
+    /// record's `list` names them with. No program built such a list, so a pick from one has no producer block to
+    /// follow; it passes the pick check only when its record's `fixed` is set.
+    pub fixed_object_sets: BTreeSet<[u8; 32]>,
 }
 
 /// Preview admission in a solving session (BND.61, BND.84, BND.85). It reads the stored blocks of the word and of
@@ -213,8 +223,7 @@ fn admit_one(
                 "records a pick whose Ref names no version-1 `c600-pick` record (FP.11, FP.38)",
             );
         };
-        let record =
-            store.picks.get(&digest).and_then(|r| provenance::parse(r).filter(|j| provenance::canonical(j) == *r));
+        let record = pick_record(store, digest);
         let Some((fixed, chosen)) = record.as_ref().and_then(field::pick_payload) else {
             return refuse(INCOMPATIBLE, "records a pick whose `c600-pick` record does not resolve here (FP.38)");
         };
@@ -230,15 +239,24 @@ fn admit_one(
             None => {}
             Some(policy) => {
                 // OV-5: the pick rule of BND.55 stands, and a picked word takes the class of the list's producer.
-                // Only a list in the shipped manifest's fixed set is fixed; a fork of the repair list or of setup
-                // search is a program (OV-5's fork limits). For any other list the producer's block must be one of
-                // the word's parts, so the traversal below applies its class (BND.85); otherwise it reads unknown.
-                let list = record.as_ref().and_then(field::pick_list);
-                let shipped = list.is_some_and(|list| policy.fixed_lists.contains(&list));
-                if !(fixed && shipped) && !list.is_some_and(|list| field::parts(&b).contains(&list)) {
-                    let why = "records a pick from a list that is no shipped fixed entry or fixed object set, and the \
-                               list's producer is not among its parts, so its class reads unknown (OV-5, BND.21, \
-                               BND.85)";
+                // `list` names the entry or program that built the list (BND.54), not a block, so it is resolved
+                // through the producer's block among the word's parts (BND.85): the part whose `producer` has that
+                // identity. The traversal below then applies the producer's class. Only a shipped fixed object set
+                // has no producer to follow. A shipped fixed entry is a program like any other here, so its block
+                // must be present too; a fork of the repair list or of setup search has another identity and is
+                // not fixed (OV-5's fork limits).
+                let Some(list) = record.as_ref().and_then(field::pick_list) else {
+                    return refuse(INCOMPATIBLE, "records a pick whose `c600-pick` record names no list (FP.38)");
+                };
+                if !(fixed && policy.fixed_object_sets.contains(&list)) && !producer_among_parts(&b, list, store) {
+                    let why = if fixed && policy.fixed_lists.contains(&list) {
+                        "records a pick from a shipped fixed entry whose block is not among its kept parts, so the \
+                         pick's origin is missing and reads unknown (BND.85, BND.21)"
+                    } else {
+                        "records a pick from a list that is no shipped fixed entry or fixed object set, and the \
+                         list's producer is not among its kept parts, so its class reads unknown (OV-5, BND.21, \
+                         BND.85)"
+                    };
                     return refuse(NOT_GRANTED, why);
                 }
             }
@@ -256,6 +274,53 @@ fn admit_one(
         return refuse(NOT_GRANTED, &format!("is the output of a solver-authored module, author `{author}` (BND.84)"));
     }
     Ok(field::parts(&b))
+}
+
+/// Where a picked word's list came from under policy table version 1, as preview admission resolves it (BND.85;
+/// LP6-09): the kept block of the list's producer, or a shipped fixed object set, which no program built.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PickOrigin {
+    Producer(Vec<u8>),
+    ObjectSet,
+}
+
+/// The origin of the pick `block` records, resolved as [`admit_preview_under`] resolves it, for the label of the
+/// shown preview (OV-5's labels; LP6-11). `None` when the block records no pick or the pick does not resolve: no
+/// record, another `chosen`, no list, or no kept part with the list's producer. It admits nothing; admission decides.
+pub fn pick_origin(block: &[u8], store: &Store, policy: &BoundaryPolicy) -> Option<PickOrigin> {
+    let b = provenance::read(block).ok()?;
+    let record = pick_record(store, field::pick_record(&b)?)?;
+    let (fixed, chosen) = field::pick_payload(&record)?;
+    if field::pick_chosen(&b) != Some(chosen) {
+        return None;
+    }
+    let list = field::pick_list(&record)?;
+    if fixed && policy.fixed_object_sets.contains(&list) {
+        return Some(PickOrigin::ObjectSet);
+    }
+    producer_part(&b, list, store).map(PickOrigin::Producer)
+}
+
+/// The `c600-pick` record the store keeps under `digest`, when its bytes are the canonical bytes of what they parse to
+/// (FP.5, FP.38).
+fn pick_record(store: &Store, digest: [u8; 32]) -> Option<provenance::Json> {
+    store.picks.get(&digest).and_then(|r| provenance::parse(r).filter(|j| provenance::canonical(j) == *r))
+}
+
+/// The kept block among `b`'s parts whose producer is the entry or program `list` names, if any.
+fn producer_part(b: &provenance::Json, list: [u8; 32], store: &Store) -> Option<Vec<u8>> {
+    field::parts(b).iter().find_map(|part| {
+        let bytes = store.blocks.get(part)?;
+        let block = provenance::read(bytes).ok()?;
+        (field::producer_identity(&block) == Some(list)).then(|| bytes.clone())
+    })
+}
+
+/// Whether one of `b`'s parts is a kept block whose producer is the entry or program `list` names (BND.54, BND.85):
+/// [`field::producer_identity`] of the part's block equals `list`. A part the store does not hold, or that does not
+/// read, cannot show its producer.
+fn producer_among_parts(b: &provenance::Json, list: [u8; 32], store: &Store) -> bool {
+    producer_part(b, list, store).is_some()
 }
 
 /// What the host knows about one run (BND.17, BND.22).

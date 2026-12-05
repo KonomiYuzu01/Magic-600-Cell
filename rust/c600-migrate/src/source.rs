@@ -8,12 +8,20 @@ use std::path::{Path, PathBuf};
 
 use c600_digest::{hex, sha256, Sha256};
 use c600_platform::legacy::{
-    entry_metadata, handle_metadata, is_sharing_violation, open_guarded, open_legacy_lock, DirectoryWatch,
-    EntryMetadata, WatchReport,
+    entry_metadata, handle_metadata, is_sharing_violation, listed_metadata, open_guarded, open_legacy_lock,
+    DirectoryWatch, EntryMetadata, WatchReport,
 };
 
 const DATABASE: &str = "session.sqlite3";
 const WAL: &str = "session.sqlite3-wal";
+/// SQLite's shared-memory sidecar. FP.27 and the owner's locked-copy decision forbid any source `-shm` access: the
+/// stage never opens it, never reads or digests it and never copies it (LP6-06). It stays in both snapshots as a
+/// directory entry (its name and its metadata, read from the directory listing), so a change
+/// to it, like any other, refuses through the snapshot difference or the watch. Its metadata comes from the directory
+/// enumeration (`listed_metadata`), never from a handle on the file, not even a zero-access one. Residual: on Windows
+/// the directory's record of an open file's size and times can lag; the session lock and the watch bound it, since no
+/// 0.4 engine runs while the importer holds the lock.
+const SHM: &str = "session.sqlite3-shm";
 const LOCK: &str = "engine.lock";
 const MAX_ENTRIES: usize = 4_096;
 const MAX_DEPTH: usize = 16;
@@ -74,9 +82,11 @@ pub enum Barrier {
     BeforeRelease,
 }
 
-/// Observes the named stage boundaries in fixtures.
+/// Observes the named stage boundaries, and each source file the stage opens, in fixtures.
 pub trait Hooks {
     fn at(&mut self, _barrier: Barrier) {}
+    /// Called with a source file's folder-relative name just before the stage opens it.
+    fn opening(&mut self, _name: &OsStr) {}
 }
 
 impl Hooks for () {}
@@ -177,7 +187,11 @@ fn snapshot_children(folder: &Path, relative: &OsStr, depth: usize, entries: &mu
         }
         name.push(child_name);
         let path = child.path();
-        let metadata = inspect(&path)?;
+        let metadata = if is_shm(&name) {
+            listed_metadata(&child).map_err(|_| Refusal::unverified("Source entry metadata could not be read."))?
+        } else {
+            inspect(&path)?
+        };
         let descend = metadata.directory && !metadata.link;
         entries.insert(name.clone(), metadata);
         if descend {
@@ -185,6 +199,16 @@ fn snapshot_children(folder: &Path, relative: &OsStr, depth: usize, entries: &mu
         }
     }
     Ok(())
+}
+
+/// Whether a folder-relative name is the root `-shm` sidecar. Windows names are case-insensitive, so there any case of
+/// it is the sidecar and is never opened.
+fn is_shm(name: &OsStr) -> bool {
+    if cfg!(unix) {
+        name == SHM
+    } else {
+        name.to_str().is_some_and(|name| name.eq_ignore_ascii_case(SHM))
+    }
 }
 
 fn inspect(path: &Path) -> Result<EntryMetadata, Refusal> {
@@ -214,7 +238,7 @@ fn verify_opened_file(path: &Path, file: &File, expected: &EntryMetadata) -> Res
     Ok(())
 }
 
-fn guard(folder: &Path, entries: &Snapshot) -> Result<Guards, Refusal> {
+fn guard(folder: &Path, entries: &Snapshot, hooks: &mut dyn Hooks) -> Result<Guards, Refusal> {
     if !entries.get(OsStr::new(LOCK)).is_some_and(|metadata| metadata.regular) {
         return Err(Refusal::locked("An existing, regular engine.lock file is required."));
     }
@@ -228,10 +252,11 @@ fn guard(folder: &Path, entries: &Snapshot) -> Result<Guards, Refusal> {
         if metadata.link || (!metadata.directory && !metadata.regular) {
             return Err(Refusal::unverified("The source contains a link or a special file."));
         }
-        if metadata.directory || name == LOCK {
+        if metadata.directory || name == LOCK || is_shm(name) {
             continue;
         }
         let path = folder.join(name);
+        hooks.opening(name);
         let handle = open_guarded(&path).map_err(|error| {
             if is_sharing_violation(&error) {
                 Refusal::locked("A source file is in use. Close Magic 600 Cell 0.4 first.")
@@ -245,8 +270,9 @@ fn guard(folder: &Path, entries: &Snapshot) -> Result<Guards, Refusal> {
     Ok(files)
 }
 
-fn acquire_lock(folder: &Path, expected: &EntryMetadata) -> Result<File, Refusal> {
+fn acquire_lock(folder: &Path, expected: &EntryMetadata, hooks: &mut dyn Hooks) -> Result<File, Refusal> {
     let path = folder.join(LOCK);
+    hooks.opening(OsStr::new(LOCK));
     let lock = open_legacy_lock(&path).map_err(|error| {
         if error.kind() == io::ErrorKind::NotFound {
             Refusal::locked("The required engine.lock file is missing.")
@@ -271,8 +297,8 @@ fn collect(
 ) -> Result<(Staged, Observation, Observation), Refusal> {
     let first = snapshot(folder)?;
     hooks.at(Barrier::AfterFirstSnapshot);
-    let mut guards = guard(folder, &first)?;
-    let mut lock = acquire_lock(folder, &first[OsStr::new(LOCK)])?;
+    let mut guards = guard(folder, &first, hooks)?;
+    let mut lock = acquire_lock(folder, &first[OsStr::new(LOCK)], hooks)?;
     hooks.at(Barrier::AfterLock);
 
     let collected: Result<_, Refusal> = (|| {
@@ -463,4 +489,18 @@ fn diff_snapshots(before: &Snapshot, after: &Snapshot) -> Vec<String> {
 
 fn display_name(name: &OsStr) -> String {
     name.to_str().expect("snapshot names are valid UTF-8").escape_debug().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// LP6-06: the root sidecar in any case is never opened where names are case-insensitive.
+    #[test]
+    fn the_shm_name_matches_any_case_off_unix() {
+        assert!(is_shm(OsStr::new(SHM)));
+        assert_eq!(is_shm(OsStr::new("SESSION.SQLITE3-SHM")), !cfg!(unix));
+        assert!(!is_shm(OsStr::new("sub/session.sqlite3-shm")));
+        assert!(!is_shm(OsStr::new(WAL)));
+    }
 }

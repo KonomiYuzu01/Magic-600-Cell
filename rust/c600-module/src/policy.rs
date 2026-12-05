@@ -16,8 +16,10 @@
 //!   the base tier's rulings always apply to code under a shipped name (BND.21: fail closed).
 //! - **Fork lineage.** The host records a fork's lineage per forked module name ([`HostPolicy::with_lineage`]); a
 //!   forked entry with no recorded lineage reads unknown and is refused (`admit_fork_under`, BND.21).
-//! - **Fixed lists.** None by default: until the host installs the digests of the shipped manifest's fixed entries and
-//!   object sets ([`HostPolicy::with_fixed_lists`]), a pick is fixed only through its producer's block (BND.85).
+//! - **Fixed lists.** None by default. The host installs the shipped manifest's fixed entries by their list identity
+//!   (`c600_run::provenance::list_identity`, [`HostPolicy::with_fixed_lists`]) and its fixed object sets by content
+//!   digest ([`HostPolicy::with_fixed_object_sets`]). A pick from a fixed entry still needs the entry's block among the
+//!   word's parts (BND.85); only a fixed object set has no producer to follow.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -69,8 +71,11 @@ pub struct HostPolicy {
     research: BTreeSet<String>,
     /// Each forked module's lineage, its parent first and the shipped module it started from last (BND.19).
     lineages: BTreeMap<String, Vec<String>>,
-    /// The content digests of the shipped manifest's fixed entries and object sets (OV-5's fork limits; BND.54).
+    /// The list identities of the shipped manifest's fixed entries (`provenance::list_identity`; OV-5's fork limits;
+    /// BND.54).
     fixed_lists: BTreeSet<[u8; 32]>,
+    /// The content digests of the shipped manifest's fixed object sets (BND.55).
+    fixed_object_sets: BTreeSet<[u8; 32]>,
 }
 
 impl HostPolicy {
@@ -87,6 +92,7 @@ impl HostPolicy {
             research,
             lineages: BTreeMap::new(),
             fixed_lists: BTreeSet::new(),
+            fixed_object_sets: BTreeSet::new(),
         }
     }
 
@@ -96,9 +102,15 @@ impl HostPolicy {
         self
     }
 
-    /// Installs the digests of the shipped manifest's fixed entries and object sets.
+    /// Installs the list identities (`provenance::list_identity`) of the shipped manifest's fixed entries.
     pub fn with_fixed_lists(mut self, lists: BTreeSet<[u8; 32]>) -> HostPolicy {
         self.fixed_lists = lists;
+        self
+    }
+
+    /// Installs the content digests of the shipped manifest's fixed object sets.
+    pub fn with_fixed_object_sets(mut self, sets: BTreeSet<[u8; 32]>) -> HostPolicy {
+        self.fixed_object_sets = sets;
         self
     }
 
@@ -134,6 +146,7 @@ impl HostPolicy {
             state_independent_rows: table.state_independent_rows(),
             admitted_rows: table.admitted_rows(),
             fixed_lists: self.fixed_lists.clone(),
+            fixed_object_sets: self.fixed_object_sets.clone(),
         }
     }
 
@@ -179,6 +192,7 @@ impl PartialEq for HostPolicy {
             && self.research == other.research
             && self.lineages == other.lineages
             && self.fixed_lists == other.fixed_lists
+            && self.fixed_object_sets == other.fixed_object_sets
     }
 }
 
@@ -192,6 +206,7 @@ impl fmt::Debug for HostPolicy {
             .field("research", &self.research)
             .field("lineages", &self.lineages)
             .field("fixed_lists", &self.fixed_lists.len())
+            .field("fixed_object_sets", &self.fixed_object_sets.len())
             .finish()
     }
 }

@@ -97,6 +97,7 @@ fn v1() -> BoundaryPolicy {
         // This fixture runs no program boundary; the engine-read rule is exercised in `c600-run` and `c600-module`.
         admitted_rows: BTreeSet::new(),
         fixed_lists: BTreeSet::new(),
+        fixed_object_sets: BTreeSet::new(),
     }
 }
 

@@ -3,6 +3,7 @@
 from contextlib import redirect_stderr
 from io import StringIO
 import json
+import os
 from pathlib import Path, PurePosixPath
 import runpy
 import shutil
@@ -22,9 +23,10 @@ class LanguagePackageTests(unittest.TestCase):
     def setUpClass(cls):
         cls.inventory = package.check_inventory(ROOT)
 
-    # CT-LB5-12 (whole: the language product's inventory, which the build record and its checker bind, holds the research
+    # CT-LB5-12 (part: the language product's inventory, which the build record and its checker bind, holds the research
     # library and the research-archive checkers, and with test_CT_EV5_07 and the rejection tests keeps the theory book, proofs
-    # and stage records out; the shell and installer join the same record form in K2 and stage 4)
+    # and stage records out; not run: inspection of the assembled package's contents (the library and checkers included,
+    # the theory book, proofs and stage records excluded), which needs K2/stage 4's package assembly)
     def test_CT_LB5_12(self):
         modules = {path.relative_to(ROOT).as_posix() for path in (ROOT / "rust/c600-library/src").glob("research_*.6cs")}
         self.assertTrue(modules)
@@ -69,6 +71,8 @@ class InventoryRejectionTests(unittest.TestCase):
         self.write(f"{self.library}/lib.rs", 'const SOURCE: &str = include_str!("research_demo.6cs");\n'
                    f'const EMBEDDED: &str = include_str!("../../../{self.embedded}");\n')
         self.write(f"{self.library}/research_demo.6cs", "demo\n")
+        self.binary = "demo-import"
+        self.write(f"rust/c600-session/src/bin/{self.binary}.rs", "fn main() {}\n")
         self.write(self.embedded, "embedded\n")
         self.write("rust/c600-checkers/src/archive/mod.rs", "pub mod s14;\nfn registry() { [s14::SUBCHECKERS]; }\n")
         self.write("rust/c600-checkers/src/archive/s14/mod.rs",
@@ -130,8 +134,16 @@ fn supported(header: &Json) -> bool { header.get("version") == Some(&Json::Int(7
                 "target": {"kind": ["lib"], "name": name},
                 "filenames": [str(artifact)],
             }))
-        responses = {("git", "rev-parse"): "fixture-commit",
-                     ("git", "--no-optional-locks"): " M rust/c600-session/src/lib.rs",
+        binary = self.write(f"target/fixture-target/release/{self.binary}", "binary\n")
+        artifacts.append(json.dumps({
+            "reason": "compiler-artifact",
+            "manifest_path": str(self.root / "rust/c600-session/Cargo.toml"),
+            "target": {"kind": ["bin"], "name": self.binary},
+            "executable": str(binary),
+            "filenames": [str(binary)],
+        }))
+        responses = {("git", "rev-parse"): "0123456789abcdef0123456789abcdef01234567",
+                     ("git", "--no-optional-locks"): "",
                      ("rustc", "-vV"): "host: fixture-target",
                      ("cargo", "-V"): "cargo fixture"}
 
@@ -168,13 +180,15 @@ fn supported(header: &Json) -> bool { header.get("version") == Some(&Json::Int(7
         path = f"{self.library}/research_demo.6cs"
         self.write(path, "edited\n")
         self.assertEqual(self.run_cli("inventory", "--check"), (0, ""))
-        self.assert_cli_error(f"stale digest for compiled-in file: {path}", "check", "--record", str(record))
+        self.assert_cli_error(f"stale digest for compiled-in file: {path}", "check", "--record", str(record),
+                              "--target-dir", str(self.root / "target"))
 
     def test_stale_member_source_digest(self):
         record = self.build_record()
         self.write("rust/c600-session/src/lib.rs", "// edited\n")
         self.assertEqual(self.run_cli("inventory", "--check"), (0, ""))
-        self.assert_cli_error("stale member source digest: c600-session", "check", "--record", str(record))
+        self.assert_cli_error("stale member source digest: c600-session", "check", "--record", str(record),
+                              "--target-dir", str(self.root / "target"))
 
     def test_build_rejects_changed_inputs(self):
         for path in ("rust/c600-session/src/lib.rs", self.embedded):
@@ -209,7 +223,7 @@ fn supported(header: &Json) -> bool { header.get("version") == Some(&Json::Int(7
     def test_source_edition_derivation_and_target_exclusion(self):
         self.write("rust/c600-library/target/generated.rs", 'include_str!("missing");\n')
         self.assertEqual(package.check_inventory(self.root)["editions"], [
-            {"format": "C600-MIGRATE", "version": 1, "access": ["read"]},
+            {"format": "C600-MIGRATE", "version": 1, "access": ["read", "write"]},
             {"format": "demo-draft-example-draft", "version": 7, "access": ["read", "write"]},
             {"format": "demo-example", "version": 7, "access": ["read", "write"]},
         ])
@@ -217,11 +231,53 @@ fn supported(header: &Json) -> bool { header.get("version") == Some(&Json::Int(7
     def test_record_requires_current_inventory_and_lock_digests(self):
         path = self.build_record()
         record = json.loads(path.read_bytes())
-        self.assertEqual(self.run_cli("check", "--record", str(path)), (0, ""))
+        target = ("--target-dir", str(self.root / "target"))
+        self.assertEqual(self.run_cli("check", "--record", str(path), *target), (0, ""))
         for field, relative in (("inventory_sha256", package.INVENTORY), ("lock_sha256", package.LOCK)):
             with self.subTest(field=field):
                 self.write("record.json", json.dumps({**record, field: "0" * 64}))
-                self.assert_cli_error(f"stale {field}: {relative}", "check", "--record", str(path))
+                self.assert_cli_error(f"stale {field}: {relative}", "check", "--record", str(path), *target)
+
+    # LP6-17: a record is complete, and its outputs are the build directory's bytes.
+    def test_record_must_be_complete_and_match_the_build(self):
+        path = self.build_record()
+        record = json.loads(path.read_bytes())
+        target = ("--target-dir", str(self.root / "target"))
+        self.assertEqual({entry["kind"] for entry in record["files"]}, {"binary", "library"})
+        binary = next(entry for entry in record["files"] if entry["kind"] == "binary")
+        cases = {"build record names no output files": {**record, "files": []},
+                 f"omits product outputs: c600-session/{self.binary}":
+                     {**record, "files": [entry for entry in record["files"] if entry is not binary]},
+                 "omits product outputs: c600-library":
+                     {**record, "files": [entry for entry in record["files"] if entry["crate"] != "c600-library"]},
+                 "another size than recorded": {**record, "files": [
+                     {**entry, "size": entry["size"] + 1} if entry is binary else entry for entry in record["files"]]},
+                 "uncommitted changes": {**record, "clean": False}}
+        for field in package.RECORD_IDENTITY:
+            cases[f"lacks its {field}"] = {key: value for key, value in record.items() if key != field}
+        for message, data in cases.items():
+            with self.subTest(message=message):
+                self.write("record.json", json.dumps(data))
+                self.assert_cli_error(message, "check", "--record", str(path), *target)
+        self.write("record.json", json.dumps(record))
+        self.assert_cli_error("needs --target-dir", "check", "--record", str(path))
+        built = self.root / "target" / binary["path"]
+        built.write_bytes(built.read_bytes().upper())
+        self.assert_cli_error("another digest than recorded", "check", "--record", str(path), *target)
+        built.unlink()
+        self.assert_cli_error("missing from the target directory", "check", "--record", str(path), *target)
+
+
+@unittest.skipUnless(os.environ.get("C600_PACKAGE_REAL_BUILD") == "1",
+                     "set C600_PACKAGE_REAL_BUILD=1 to build the product and check its record (a release build)")
+class RealBuildRecordTests(unittest.TestCase):
+    def test_real_build_record_checks(self):
+        target = (Path(tempfile.gettempdir()) / f"c600-language-build-{uuid4().hex}").resolve()
+        self.addCleanup(shutil.rmtree, target, True)
+        target.mkdir()
+        record = target / "record.json"
+        package.build(ROOT, target, record)
+        package.check_inventory(ROOT, record, target)
 
 
 if __name__ == "__main__":

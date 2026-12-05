@@ -2,6 +2,16 @@
 //!
 //! Exit codes are 0 for publication, 1 for refusal or confirmed non-publication, 2 for invalid arguments,
 //! 3 for an unknown publication outcome, and 4 for publication with a failed report write.
+//!
+//! The report's code by stage (LP6-22): assets, `KN1:input.unknown_model`; watch,
+//! `PS3:input.source_preservation_unverified`; source, that code, `PS3:busy.legacy_session_locked` and
+//! `PS1:input.persistence_format`; conversion and package, the converter's and package writer's refusal codes; lock,
+//! `KN4:busy.session_locked` for a held destination and `KN4:resource_limit.disk_full` for a destination storage
+//! error; publication, the validation and replay codes on a refusal, `KN4:resource_limit.disk_full` with result
+//! `not_published` (exit 1), and `PS3:unknown_outcome.import_publication` with result `unknown` (exit 3). A usage
+//! error (exit 2) writes no report and prints `PS1:input.persistence_format`. A panic in the publication stage reports
+//! `PS3:unknown_outcome.import_publication` (exit 3); one before it, a refusal with no code (exit 1); one while writing
+//! the report, a failed report write (exit 4 after publication). The panic message itself is never printed.
 
 #![forbid(unsafe_code)]
 
@@ -9,6 +19,7 @@ use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Write};
+use std::panic::{self, AssertUnwindSafe};
 use std::path::{self, Path, PathBuf};
 use std::process::{self, ExitCode};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -23,7 +34,7 @@ use c600_migrate::source::{self, Refusal, SourceRequest, Staged};
 use c600_migrate::sqlite::{Database, Value};
 use c600_platform::legacy::{directory_watch, entry_metadata, DirectoryWatch};
 use c600_session::code;
-use c600_session::disk::{Disk, FsDisk};
+use c600_session::disk::{Disk, FsDisk, LOCK};
 use c600_session::persist::{codes::FORMAT, migrate::Publisher};
 
 const SOURCE_UNVERIFIED: &str = "PS3:input.source_preservation_unverified";
@@ -81,6 +92,9 @@ impl Arguments {
         if source_folder.as_ref().is_some_and(|source| destination_ancestor.starts_with(source)) {
             return Err("The destination must be outside the legacy session folder.");
         }
+        if let Some(source) = &source_folder {
+            store_outputs_outside(&destination, &destination_ancestor, source)?;
+        }
         if let Some(path) = &report {
             let report_ancestor = existing_output_ancestor(path)?;
             if source_folder.as_ref().is_some_and(|source| report_ancestor.starts_with(source)) {
@@ -99,6 +113,23 @@ impl Arguments {
         let options = Options { raw_copy, include_logs: !logs.is_empty() };
         Ok(Self { source, destination, assets, report, logs, options })
     }
+}
+
+/// The entries the destination store writes in its folder: the objects folder, the active pointer, the session lock
+/// and the journal of a session opened there later.
+const STORE_ENTRIES: [&str; 4] = ["objects", "active", LOCK, "journal"];
+
+/// LP6-02: checks the concrete places the store writes, not only the destination folder. An existing entry of the
+/// store that is, or leads into, the legacy session folder would put publication files there (for example a legacy
+/// folder named `objects` with its parent as the destination); so would one that is a link.
+fn store_outputs_outside(destination: &Path, destination_ancestor: &Path, source: &Path) -> Result<(), &'static str> {
+    for entry in STORE_ENTRIES {
+        let output = existing_output_ancestor(&destination.join(entry))?;
+        if output.starts_with(source) || (output != destination_ancestor && source.starts_with(&output)) {
+            return Err("The destination store's own files and folders must be outside the legacy session folder.");
+        }
+    }
+    Ok(())
 }
 
 /// Inspect ancestors before following any redirects, including a dangling final link.
@@ -153,21 +184,17 @@ fn model_check(database: &[u8], wal: Option<&[u8]>, model_id: &str) -> Result<()
     Err(refusal(FORMAT, "The legacy session model does not match the loaded model."))
 }
 
+/// The converter pin (FP.29, LP6-13), computed by `build.rs` over the crate's sources, the files they embed and the
+/// sources of the path dependencies that compute the conversion.
 fn producer_sha256() -> String {
-    const SOURCES: &[(&str, &[u8])] = &[
-        ("src/bin/c600-import.rs", include_bytes!("c600-import.rs")),
-        ("src/convert.rs", include_bytes!("../convert.rs")),
-        ("src/lib.rs", include_bytes!("../lib.rs")),
-        ("src/package.rs", include_bytes!("../package.rs")),
-        ("src/publish.rs", include_bytes!("../publish.rs")),
-        ("src/replay.rs", include_bytes!("../replay.rs")),
-        ("src/report.rs", include_bytes!("../report.rs")),
-        ("src/source.rs", include_bytes!("../source.rs")),
-        ("src/sqlite.rs", include_bytes!("../sqlite.rs")),
-        ("src/zip.rs", include_bytes!("../zip.rs")),
-    ];
+    env!("C600_PRODUCER_SHA256").to_owned()
+}
+
+/// The identity rule `build.rs` applies to `(name, bytes)` in name order.
+#[cfg(test)]
+fn source_identity(sources: &[(&str, &[u8])]) -> String {
     let mut hash = Sha256::new();
-    for &(name, bytes) in SOURCES {
+    for &(name, bytes) in sources {
         hash.update(&(name.len() as u64).to_be_bytes());
         hash.update(name.as_bytes());
         hash.update(&(bytes.len() as u64).to_be_bytes());
@@ -323,6 +350,8 @@ fn report_publication(
     report.result = match published {
         Ok(true) => ImportResult::Published,
         Ok(false) => {
+            // Both routes to a confirmed non-publication are destination storage failures (LP6-22).
+            report.code = Some(code::DISK_FULL);
             report.reason = Some("The previous generation stays active. It is safe to retry the import.".into());
             ImportResult::NotPublished
         }
@@ -339,7 +368,9 @@ fn report_publication(
 
 fn write_report(path: &Path, write: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     let mut file = File::create_new(path)?;
-    let result = write(&mut file);
+    // A panic while writing is a failed write: the partial report is removed like any other (exit 4 after publication).
+    let result = panic::catch_unwind(AssertUnwindSafe(|| write(&mut file)))
+        .unwrap_or_else(|_| Err(io::Error::other("the report writer stopped on an internal error")));
     drop(file);
     if result.is_err() {
         if let Err(error) = fs::remove_file(path) {
@@ -358,9 +389,35 @@ fn exit_code(result: ImportResult, report_written: bool) -> u8 {
     }
 }
 
+/// Runs one import step and turns a panic into a report outcome (LP6-01 follow-up): a panic in the publication stage,
+/// where a write or the switch may already have happened, is `PS3:unknown_outcome.import_publication` (exit 3); a
+/// panic before it, when no publication write has been made, is a refusal with no code (exit 1). No registered code
+/// names an internal error, so none is invented.
+fn guarded(report: &mut Report, step: impl FnOnce(&mut Report) -> Result<(), Refusal>) -> Result<(), Refusal> {
+    match panic::catch_unwind(AssertUnwindSafe(|| step(report))) {
+        Ok(result) => result,
+        Err(_) if report.stage >= Stage::Publication => {
+            report.result = ImportResult::Unknown;
+            report.code = Some(UNKNOWN_OUTCOME);
+            report.reason = Some(
+                "The importer stopped on an internal error during publication. Wait until the \
+                                  session store opens cleanly before importing again."
+                    .into(),
+            );
+            Ok(())
+        }
+        Err(_) => {
+            report.result = ImportResult::Refused;
+            report.code = None;
+            report.reason = Some("The importer stopped on an internal error before publication.".into());
+            Ok(())
+        }
+    }
+}
+
 fn run(args: Arguments, open_watch: impl FnOnce() -> Option<Box<dyn DirectoryWatch>>, stdout: &mut impl Write) -> u8 {
     let mut report = Report::new(args.options);
-    if let Err(error) = import(&args, &mut report, open_watch) {
+    if let Err(error) = guarded(&mut report, |report| import(&args, report, open_watch)) {
         report.code = Some(error.code);
         report.reason = Some(error.reason);
     }
@@ -371,13 +428,24 @@ fn run(args: Arguments, open_watch: impl FnOnce() -> Option<Box<dyn DirectoryWat
             report_written = false;
         }
     }
-    let _ = stdout.write_all(report.summary().as_bytes());
+    // The outcome is already decided; a panic while printing the summary does not change it.
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| stdout.write_all(report.summary().as_bytes())));
     exit_code(report.result, report_written)
 }
 
 fn main() -> ExitCode {
+    // A panic message can carry a path from an I/O error; print a fixed line instead (AGENTS.md: no private paths).
+    panic::set_hook(Box::new(|_| eprintln!("The importer stopped on an internal error.")));
     match Arguments::parse(env::args_os().skip(1)) {
-        Ok(args) => ExitCode::from(run(args, directory_watch, &mut io::stdout())),
+        Ok(args) => match panic::catch_unwind(AssertUnwindSafe(|| run(args, directory_watch, &mut io::stdout()))) {
+            Ok(code) => ExitCode::from(code),
+            // `run` guards the import, the report and the summary; whatever is left cannot say whether a generation
+            // was published, so it is the unknown outcome.
+            Err(_) => {
+                eprintln!("{UNKNOWN_OUTCOME} Wait until the session store opens cleanly before importing again.");
+                ExitCode::from(3)
+            }
+        },
         Err(reason) => {
             eprintln!("Import refused at the arguments stage.\n{FORMAT} {reason}\n{USAGE}");
             ExitCode::from(2)
@@ -395,6 +463,56 @@ mod tests {
     use c600_session::persist::codec::{read_canonical, Json};
 
     const OPTIONS: Options = Options { raw_copy: true, include_logs: false };
+
+    /// LP6-13: the converter pin covers every module of the converter, the conversion tables they embed and the
+    /// dependency sources, and a change to any one of them changes the producer identity.
+    #[test]
+    fn the_converter_pin_covers_every_converter_module_and_conversion_input() {
+        let names: Vec<_> = env!("C600_PRODUCER_SOURCES").split(';').collect();
+        let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut pending = vec![src.clone()];
+        while let Some(dir) = pending.pop() {
+            for entry in fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    pending.push(path);
+                    continue;
+                }
+                if path.extension().is_none_or(|extension| extension != "rs") {
+                    continue;
+                }
+                let relative = path.strip_prefix(&src).unwrap().to_str().unwrap().replace('\\', "/");
+                let name = format!("rust/c600-migrate/src/{relative}");
+                assert!(names.contains(&name.as_str()), "{name} is outside the converter pin");
+            }
+        }
+        for name in [
+            "rust/c600-migrate/src/convert/workspace.rs",
+            "rust/c600-migrate/build.rs",
+            "rust/c600-migrate/Cargo.toml",
+            "docs/progress/1.0/command-aliases.json",
+            "docs/progress/1.0/command-table.json",
+            "core.py",
+            "session.py",
+            "docs/architecture/1.0/language/format-packet/README.md",
+            "rust/c600-kernel/src/engine.rs",
+            "rust/c600-session/src/persist/codec.rs",
+        ] {
+            assert!(names.contains(&name), "{name} is outside the converter pin");
+        }
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let sources: Vec<(&str, Vec<u8>)> =
+            names.iter().map(|name| (*name, fs::read(repository.join(name)).unwrap())).collect();
+        let borrowed: Vec<(&str, &[u8])> = sources.iter().map(|(name, bytes)| (*name, bytes.as_slice())).collect();
+        let identity = source_identity(&borrowed);
+        assert_eq!(producer_sha256(), identity, "the recorded identity is the identity of exactly these files");
+        for index in 0..borrowed.len() {
+            let mut changed = sources.clone();
+            changed[index].1.push(b'\n');
+            let changed: Vec<(&str, &[u8])> = changed.iter().map(|(name, bytes)| (*name, bytes.as_slice())).collect();
+            assert_ne!(source_identity(&changed), identity, "{}", names[index]);
+        }
+    }
 
     struct Scratch(PathBuf);
 
@@ -493,11 +611,11 @@ mod tests {
                 Err(PublishError::NotPublished(io::ErrorKind::StorageFull.into())),
                 None,
                 ImportResult::NotPublished,
-                None,
+                Some(code::DISK_FULL),
                 1,
             ),
             (Err(PublishError::UnknownOutcome), Some(Ok(true)), ImportResult::Published, None, 0),
-            (Err(PublishError::UnknownOutcome), Some(Ok(false)), ImportResult::NotPublished, None, 1),
+            (Err(PublishError::UnknownOutcome), Some(Ok(false)), ImportResult::NotPublished, Some(code::DISK_FULL), 1),
             (
                 Err(PublishError::UnknownOutcome),
                 Some(Err(PublishError::UnknownOutcome)),
@@ -528,7 +646,7 @@ mod tests {
         let readback = publication_report(Err(PublishError::UnknownOutcome), || Ok(false));
         assert_eq!(direct.to_json(), readback.to_json());
         assert_eq!(direct.summary(), readback.summary());
-        assert_eq!(direct.code, None);
+        assert_eq!(direct.code, Some(code::DISK_FULL));
         let reason = direct.reason.unwrap();
         assert!(reason.contains("previous generation stays active") && reason.contains("safe to retry"));
     }
@@ -541,6 +659,82 @@ mod tests {
             });
         report.generation_id = Some("candidate".into());
         assert!(!report.summary().contains("Generation candidate."));
+    }
+
+    /// LP6-22: unavailable model assets refuse at the assets stage with `KN1:input.unknown_model`, before the watch.
+    #[test]
+    fn x1_missing_assets_refuse_with_the_unknown_model_code() {
+        let scratch = Scratch::new();
+        scratch.make_source();
+        let mut args = scratch.args("no-assets");
+        args.assets = scratch.0.join("missing-assets");
+        let path = args.report.clone().unwrap();
+        let destination = args.destination.clone();
+        let mut summary = Vec::new();
+        assert_eq!(run(args, || panic!("the watch opened after the assets failed"), &mut summary), 1);
+        let report = read_canonical(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(report.get("result"), Some(&Json::text("refused")));
+        assert_eq!(report.get("stage"), Some(&Json::text("assets")));
+        assert_eq!(report.get("code"), Some(&Json::text(c600_kernel::codes::UNKNOWN_MODEL)));
+        assert_eq!(c600_kernel::codes::UNKNOWN_MODEL, "KN1:input.unknown_model");
+        assert!(!destination.exists());
+    }
+
+    /// A panic in the publication stage is an unknown outcome (exit 3); one before it is a refusal (exit 1).
+    #[test]
+    fn x1_a_panic_maps_to_unknown_during_publication_and_refused_before() {
+        for (stage, result, code, exit) in [
+            (Stage::Source, ImportResult::Refused, None, 1),
+            (Stage::Lock, ImportResult::Refused, None, 1),
+            (Stage::Publication, ImportResult::Unknown, Some(UNKNOWN_OUTCOME), 3),
+        ] {
+            let mut report = Report::new(OPTIONS);
+            let outcome = guarded(&mut report, |report| {
+                report.stage = stage;
+                panic!("injected panic at {stage:?}");
+            });
+            assert!(outcome.is_ok());
+            assert_eq!((report.result, report.code, exit_code(report.result, true)), (result, code, exit));
+            assert!(report.reason.unwrap().contains("internal error"));
+        }
+        let mut report = Report::new(OPTIONS);
+        assert_eq!(guarded(&mut report, |_| Err(refusal(FORMAT, "kept"))).unwrap_err().reason, "kept");
+    }
+
+    /// A panic in a real stage of `run` (here the watch) is a refusal at that stage, with the report written and the
+    /// source and destination untouched.
+    #[test]
+    fn x1_a_panic_before_publication_is_a_refusal_through_run() {
+        let scratch = Scratch::new();
+        scratch.make_source();
+        let args = scratch.args("panic");
+        let (source, destination, path) = (args.source.clone(), args.destination.clone(), args.report.clone().unwrap());
+        let before = source_state(&source);
+        let mut summary = Vec::new();
+        assert_eq!(run(args, || panic!("injected watch panic"), &mut summary), 1);
+        let report = read_canonical(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(report.get("result"), Some(&Json::text("refused")));
+        assert_eq!(report.get("stage"), Some(&Json::text("watch")));
+        assert_eq!(report.get("code"), Some(&Json::Null));
+        assert!(String::from_utf8(summary).unwrap().contains("internal error before publication"));
+        assert!(!destination.exists());
+        assert_eq!(source_state(&source), before);
+    }
+
+    /// A panic while writing the report is a failed report write: the partial file is removed, so a published import
+    /// exits 4 rather than unknown.
+    #[test]
+    fn x3_a_panic_while_writing_the_report_removes_it() {
+        let scratch = Scratch::new();
+        let path = scratch.0.join("panicking-report.json");
+        let error = write_report(&path, |file| {
+            file.write_all(b"partial report").unwrap();
+            panic!("injected report panic");
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::Other);
+        assert!(!path.exists());
+        assert_eq!(exit_code(ImportResult::Published, false), 4);
     }
 
     #[test]

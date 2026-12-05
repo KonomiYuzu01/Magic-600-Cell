@@ -494,19 +494,30 @@ fn read_state(yes: bool) -> Json {
     Json::object([("read_state", Json::text(if yes { "yes" } else { "no" }))])
 }
 
+/// FP.17's `producer` of a program's output: `{kind:program,module:DigestRef(source),entry:Text}`.
+fn program_producer(producer: &Producer) -> Json {
+    Json::object([
+        ("kind", Json::text("program")),
+        ("module", digest_ref("source", &producer.module)),
+        ("entry", Json::text(&producer.entry)),
+    ])
+}
+
+/// The identity of the entry or program that built a list, as a `c600-pick` record's `list` names it (BND.54, FP.38):
+/// the SHA-256 of the FP.5 bytes of FP.17's `producer` of the program's output, `{kind:program,module,entry}`, so it
+/// names the module's source and the entry together. LP6 reading (LP6-09): FP.38 says only that `list` digests the
+/// entry or program; [`field::producer_identity`] recovers the same digest from a block, so preview admission resolves
+/// a pick's list through its producer's block (BND.85).
+pub fn list_identity(producer: &Producer) -> [u8; 32] {
+    sha256(&canonical(&program_producer(producer)))
+}
+
 /// The block of a program's output (BND.22, BND.24): the run's facts and the blocks it took in, by content digest.
 pub fn program(producer: &Producer, reads_state: bool, parts: &[[u8; 32]]) -> Json {
     Json::object([
         ("block", meta(&producer.contract, producer.checker.as_ref())),
         ("author", Json::text(producer.author.name())),
-        (
-            "producer",
-            Json::object([
-                ("kind", Json::text("program")),
-                ("module", digest_ref("source", &producer.module)),
-                ("entry", Json::text(&producer.entry)),
-            ]),
-        ),
+        ("producer", program_producer(producer)),
         ("profile", Json::text(producer.profile.name())),
         ("depends", read_state(reads_state)),
         ("parts", Json::List(parts.iter().map(|d| digest_ref("content", d)).collect())),
@@ -557,7 +568,7 @@ pub fn import(contract: &Pin, source: &[u8]) -> Json {
 
 /// Read accessors for a block that passed [`validate`].
 pub mod field {
-    use super::{is_digest_ref, unhex, Json, Pin};
+    use super::{is_digest_ref, sha256, unhex, Json, Pin};
 
     /// FP.4's format of a pick record (FP.38).
     pub const PICK_FORMAT: &str = "c600-pick";
@@ -619,6 +630,19 @@ pub mod field {
             Some(Json::Bool(fixed)) if pick => Some((*fixed, chosen)),
             _ => None,
         }
+    }
+
+    /// The identity of the program a block names as its producer, as a pick record's `list` names it
+    /// ([`super::list_identity`]): the SHA-256 of the FP.5 bytes of the block's `producer` when it is FP.17's
+    /// `{kind:program,module:DigestRef(source),entry:Text}`. `None` for a manual or imported word, which builds no list,
+    /// and for a producer of any other shape.
+    pub fn producer_identity(b: &Json) -> Option<[u8; 32]> {
+        let producer = b.get("producer")?;
+        let program = producer.has_exactly(&["kind", "module", "entry"])
+            && producer.field_text("kind") == "program"
+            && producer.get("module").is_some_and(|m| is_digest_ref(m, "source"))
+            && producer.get("entry").and_then(Json::as_text).is_some();
+        program.then(|| sha256(&super::canonical(producer)))
     }
 
     /// FP.38's `list` of a version-1 `c600-pick` record that [`pick_payload`] reads: the content digest of the entry
