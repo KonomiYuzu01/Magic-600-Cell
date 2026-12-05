@@ -23,8 +23,9 @@ use c600_digest::sha256_hex;
 use c600_kernel::{IdentityBlock, Puzzle};
 use c600_run::encode::encode;
 use c600_run::meter::code::GENERATOR_INPUT;
-use c600_run::meter::{Amounts, ChildRecord, Position, Summary};
+use c600_run::meter::{Amounts, ChildRecord, Position, SourceRange, Summary};
 use c600_run::provenance::{Pin, Profile};
+use c600_run::rotation::FailedFact;
 use c600_run::value::Value;
 
 use super::codec::{canonical, charge, content_ref, digest_ref, nat, nat_text, read_canonical, sha_of, Json};
@@ -63,6 +64,9 @@ const PAYLOAD: [&str; 7] = ["key", "key_version", "key_digest", "result", "safet
 const RESULT: [&str; 7] = ["outcome", "code", "stop", "used", "children", "value", "outputs"];
 const OUTCOMES: [&str; 4] = ["completed", "cut_off", "error", "cancelled"];
 const BUDGET_PREFIX: &str = "KN7:budget.";
+/// A stop boundary's failed phase: a metered dimension, `effect` or `interruption` (the meter's names), or a check
+/// job's `admission` or `check` (`c600-research`'s job, the other writer of this draft).
+const PHASES: [&str; 8] = ["steps", "kernel_cost", "memory", "output", "effect", "interruption", "admission", "check"];
 
 /// A consulted input captured before the key is sealed (DET.4, DET.41): its kind, its logical name (a granted resource
 /// scope or a record name, never a physical path, DET.40) and the SHA-256 and size of its bytes.
@@ -298,9 +302,11 @@ pub fn policy_identity(declassifiers: &[&str]) -> Pin {
     Pin::of(POLICY_VERSION, &canonical(&value))
 }
 
-/// DET.6's exact payload: the outcome, its stop code and deterministic stop boundary, the used counters, the child
-/// ledger, the returned value's bytes and the values published before the stop, by digest. Meter rows and live
-/// counters are host diagnostics and stay out. A safety stop and a runtime fault have no boundary and no counters.
+/// DET.6's exact payload: the outcome, its stop code and deterministic stop boundary with the stop's typed fact
+/// (ERR.8's exact context, FREEZE-15), the used counters, the child ledger, the returned value's bytes and the values
+/// published before the stop, by digest. Meter rows and live counters are host diagnostics and stay out. A safety stop
+/// and a runtime fault have no boundary and no counters; [`Record::read`] refuses a summary-less record under any
+/// other ending (FREEZE-03), so a runtime fault's code is [`codes::RUNTIME_LOST`].
 pub fn exact(ending: &Ending, published: &[Vec<u8>]) -> Json {
     let outputs = Json::List(published.iter().map(|bytes| digest_ref("bytes", bytes)).collect());
     match ending {
@@ -669,6 +675,13 @@ impl Record {
         self.result.get("code").and_then(Json::as_text)
     }
 
+    /// The recorded stop boundary with its typed fact, if the run stopped with one (FREEZE-15, DET.6, ERR.8). A record
+    /// that [`Record::read`] accepted always has a readable boundary here; `None` also stands for a boundary that a
+    /// hand-built [`Record`] holds in another shape.
+    pub fn stop(&self) -> Option<Position> {
+        self.result.get("stop").and_then(|stop| read_position(stop).ok())
+    }
+
     /// The SHA-256 hex of the returned value's bytes, if the run returned one.
     pub fn value(&self) -> Option<&str> {
         self.result.get("value").and_then(sha_of)
@@ -746,23 +759,46 @@ impl Seed {
     }
 }
 
-/// The exact payload's shape: the fields of [`exact`], a known outcome with its code (none for a completed run, a text
-/// code for any other stop, and the safety-stop code only on a cut-off), the returned value and the published outputs
-/// as `bytes` digests. The stop boundary, the counters and the child ledger are compared whole.
+/// The exact payload's shape (FREEZE-03): the fields of [`exact`], a known outcome with its code, and the run summary
+/// its ending carries, checked before anything derives coverage from the record.
+///
+/// - An ending with a summary ([`Ending::Run`]) has its counters, its child ledger and a stop boundary that matches its
+///   outcome: a completed run has no code and no boundary and returns a value; any other outcome has a text code, its
+///   boundary and no value. Neither summary-less code below may appear here.
+/// - A summary-less ending is one of exactly two, each with its own code: a wall-clock safety stop (`cut_off` with
+///   [`codes::SAFETY_STOP`]) and a runtime fault (`error` with [`codes::RUNTIME_LOST`]). It has no boundary, no
+///   counters, no child ledger and no value.
+///
+/// So a `completed` record without its summary is refused: it never reads complete or supports a negative claim.
 fn check_result(result: &Json) -> Result<(), Refusal> {
     require(has_exactly(result, &RESULT), FORMAT)?;
     let outcome = result.get("outcome").and_then(Json::as_text);
-    require(outcome.is_some_and(|o| OUTCOMES.contains(&o)), FORMAT)?;
+    let outcome = outcome.filter(|o| OUTCOMES.contains(o)).ok_or(Refusal::new(FORMAT))?;
     let code = match result.get("code") {
         Some(Json::Null) => None,
         Some(Json::Text(code)) => Some(code.as_str()),
         _ => return Err(Refusal::new(FORMAT)),
     };
-    require((outcome == Some("completed")) == code.is_none(), FORMAT)?;
-    require(code != Some(codes::SAFETY_STOP) || outcome == Some("cut_off"), FORMAT)?;
-    match result.get("value") {
-        Some(Json::Null) => {}
-        value => drop(sha(value, "bytes")?),
+    let field = |name: &str| result.get(name).expect("a checked field");
+    let summary_less =
+        matches!((outcome, code), ("cut_off", Some(codes::SAFETY_STOP)) | ("error", Some(codes::RUNTIME_LOST)));
+    if summary_less {
+        let empty = field("stop") == &Json::Null
+            && field("used") == &Json::Null
+            && field("value") == &Json::Null
+            && field("children") == &Json::List(Vec::new());
+        require(empty, FORMAT)?;
+    } else {
+        require(code != Some(codes::SAFETY_STOP) && code != Some(codes::RUNTIME_LOST), FORMAT)?;
+        read_amounts(Some(field("used")))?;
+        list(result, "children")?.iter().try_for_each(read_child)?;
+        if outcome == "completed" {
+            require(code.is_none() && field("stop") == &Json::Null, FORMAT)?;
+            sha(Some(field("value")), "bytes")?;
+        } else {
+            require(code.is_some() && field("value") == &Json::Null, FORMAT)?;
+            read_position(field("stop"))?;
+        }
     }
     list(result, "outputs")?.iter().try_for_each(|output| sha(Some(output), "bytes").map(drop))
 }
@@ -790,7 +826,97 @@ fn position(p: &Position) -> Json {
         ("phase", Json::text(p.phase)),
         ("scope", Json::text(&p.scope)),
         ("source", source),
+        ("failed_fact", p.failed_fact.as_ref().map_or(Json::Null, failed_fact)),
     ])
+}
+
+/// A stop boundary that [`position`] wrote, with its typed fact (FREEZE-15).
+fn read_position(value: &Json) -> Result<Position, Refusal> {
+    require(has_exactly(value, &["at", "phase", "scope", "source", "failed_fact"]), FORMAT)?;
+    let phase = text(value, "phase")?;
+    let phase = PHASES.iter().copied().find(|p| *p == phase).ok_or(Refusal::new(FORMAT))?;
+    let source = match value.get("source").expect("a checked field") {
+        Json::Null => None,
+        s => {
+            require(has_exactly(s, &["digest", "start", "end"]), FORMAT)?;
+            let offset = |name: &str| -> Result<usize, Refusal> {
+                usize::try_from(nat(s.get(name).expect("a checked field"))?).map_err(|_| Refusal::new(FORMAT))
+            };
+            Some(SourceRange { digest: text(s, "digest")?, start: offset("start")?, end: offset("end")? })
+        }
+    };
+    let failed_fact = match value.get("failed_fact").expect("a checked field") {
+        Json::Null => None,
+        fact => Some(read_failed_fact(fact)?),
+    };
+    let read = Position { at: text(value, "at")?, phase, scope: text(value, "scope")?, source, failed_fact };
+    require(position(&read) == *value, FORMAT)?;
+    Ok(read)
+}
+
+/// ERR.8's typed rotation refusal context (IR-15 draft) in the receipt's form: an object with a `kind` key.
+fn failed_fact(fact: &FailedFact) -> Json {
+    let optional = |s: &Option<String>| s.as_deref().map_or(Json::Null, Json::text);
+    match fact {
+        FailedFact::MalformedField { field } => {
+            Json::object([("kind", Json::text("malformed_field")), ("field", Json::text(field))])
+        }
+        FailedFact::MenuBinding { source, differs, expected, held } => Json::object([
+            ("kind", Json::text("menu_binding")),
+            ("source", Json::text(source)),
+            ("differs", Json::text(differs)),
+            ("expected", optional(expected)),
+            ("held", optional(held)),
+        ]),
+        FailedFact::SearchBound { n, d, limit } => Json::object([
+            ("kind", Json::text("search_bound")),
+            ("n", Json::text(n)),
+            ("d", Json::text(d)),
+            ("limit", nat_text(*limit)),
+        ]),
+        FailedFact::SearchBoundNat { field, digits } => Json::object([
+            ("kind", Json::text("search_bound_nat")),
+            ("field", Json::text(field)),
+            ("digits", nat_text(*digits as u128)),
+        ]),
+    }
+}
+
+fn read_failed_fact(value: &Json) -> Result<FailedFact, Refusal> {
+    let optional = |name: &str| match value.get(name) {
+        Some(Json::Null) => Ok(None),
+        Some(Json::Text(text)) => Ok(Some(text.clone())),
+        _ => Err(Refusal::new(FORMAT)),
+    };
+    let fact = match value.get("kind").and_then(Json::as_text) {
+        Some("malformed_field") => {
+            require(has_exactly(value, &["kind", "field"]), FORMAT)?;
+            FailedFact::MalformedField { field: text(value, "field")? }
+        }
+        Some("menu_binding") => {
+            require(has_exactly(value, &["kind", "source", "differs", "expected", "held"]), FORMAT)?;
+            FailedFact::MenuBinding {
+                source: text(value, "source")?,
+                differs: text(value, "differs")?,
+                expected: optional("expected")?,
+                held: optional("held")?,
+            }
+        }
+        Some("search_bound") => {
+            require(has_exactly(value, &["kind", "n", "d", "limit"]), FORMAT)?;
+            let limit = nat128(value.get("limit").expect("a checked field"))?;
+            FailedFact::SearchBound { n: text(value, "n")?, d: text(value, "d")?, limit }
+        }
+        Some("search_bound_nat") => {
+            require(has_exactly(value, &["kind", "field", "digits"]), FORMAT)?;
+            let digits = nat(value.get("digits").expect("a checked field"))?;
+            let digits = usize::try_from(digits).map_err(|_| Refusal::new(FORMAT))?;
+            FailedFact::SearchBoundNat { field: text(value, "field")?, digits }
+        }
+        _ => return Err(Refusal::new(FORMAT)),
+    };
+    require(failed_fact(&fact) == *value, FORMAT)?;
+    Ok(fact)
 }
 
 fn amounts(a: &Amounts) -> Json {
@@ -805,7 +931,7 @@ fn amounts(a: &Amounts) -> Json {
 fn read_amounts(value: Option<&Json>) -> Result<Amounts, Refusal> {
     let value = value.ok_or(Refusal::new(FORMAT))?;
     require(has_exactly(value, &["steps", "kernel_cost", "memory", "output"]), FORMAT)?;
-    let field = |name: &str| nat(value.get(name).expect("a checked field"));
+    let field = |name: &str| nat128(value.get(name).expect("a checked field"));
     Ok(Amounts {
         steps: field("steps")?,
         kernel_cost: field("kernel_cost")?,
@@ -826,6 +952,31 @@ fn child(c: &ChildRecord) -> Json {
         ("returned_memory", nat_text(c.returned_memory)),
         ("live_after_return", nat_text(c.live_after_return)),
     ])
+}
+
+/// A child ledger entry that [`child`] wrote: its counters, and the stop boundary its outcome calls for.
+fn read_child(value: &Json) -> Result<(), Refusal> {
+    let fields =
+        ["at", "requested", "effective", "outcome", "code", "stop", "used", "returned_memory", "live_after_return"];
+    require(has_exactly(value, &fields), FORMAT)?;
+    text(value, "at")?;
+    for name in ["requested", "effective", "used"] {
+        read_amounts(value.get(name))?;
+    }
+    for name in ["returned_memory", "live_after_return"] {
+        nat(value.get(name).expect("a checked field"))?;
+    }
+    let outcome = text(value, "outcome")?;
+    require(OUTCOMES.contains(&outcome.as_str()), FORMAT)?;
+    let completed = outcome == "completed";
+    match (value.get("code").expect("a checked field"), value.get("stop").expect("a checked field")) {
+        (Json::Null, Json::Null) => require(completed, FORMAT),
+        (Json::Text(_), stop) if stop != &Json::Null => {
+            require(!completed, FORMAT)?;
+            read_position(stop).map(drop)
+        }
+        _ => Err(Refusal::new(FORMAT)),
+    }
 }
 
 /// An identity block [`identity_json`] wrote: 600-cell-Full has no jumbling field; a jumbling state has its contract
@@ -869,6 +1020,15 @@ fn read_pin(value: Option<&Json>) -> Result<Pin, Refusal> {
         *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).expect("checked hex");
     }
     Ok(Pin { version: text(value, "version")?, source })
+}
+
+/// A Nat field read exactly over the whole `u128` range: [`nat`]'s canonical decimal check, then the full value (the
+/// codec's reader saturates at `i128::MAX`, so a larger count would read back as another number).
+fn nat128(value: &Json) -> Result<u128, Refusal> {
+    nat(value)?;
+    let n = value.as_text().and_then(|text| text.parse::<u128>().ok()).ok_or(Refusal::new(FORMAT))?;
+    require(nat_text(n) == *value, FORMAT)?;
+    Ok(n)
 }
 
 /// FP.8's DigestRef of a SHA-256 hex.

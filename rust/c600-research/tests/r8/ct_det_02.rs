@@ -19,9 +19,10 @@ use crate::common::*;
 const BEFORE: [i32; 3] = [1, 2, 3];
 const WORD: [i32; 5] = [17, -40, 1200, -1, 600];
 
-/// The pinned exact payloads (SHA-256 of their FP.5 bytes).
+/// The pinned exact payloads (SHA-256 of their FP.5 bytes). The cut-off moved when a stop position gained its typed
+/// fact (`failed_fact`, null here; FREEZE-15).
 const COMPLETED_PAYLOAD: &str = "165964fb00fc81f9c60bce203c35005be78b441fc976405e151bd3f8cd49a497";
-const CUT_OFF_PAYLOAD: &str = "331d238ed2268b2d1b36f86f7a83b45361863bad3b6d0be27f2d5bef4614b166";
+const CUT_OFF_PAYLOAD: &str = "9631d730b1380bf64daac9e9210a00fa001636c2725bce55570738faa1da7d56";
 
 /// A job pinned at the revision after `BEFORE`, checking `WORD`'s expansion with its replay from that revision to the
 /// end a session's own commit reaches, and a short check without replay.
