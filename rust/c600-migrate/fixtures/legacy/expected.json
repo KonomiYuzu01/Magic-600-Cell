@@ -270,11 +270,12 @@
       "outcomes": [
         { "item": "checkpoint:Solved root", "status": "converted", "reason": "Verified the checkpoint path and captured labels." },
         { "item": "checkpoints", "status": "converted", "reason": "Checked each saved checkpoint against its own path." },
-        { "item": "command_keys", "status": "recorded", "reason": "This workspace section is retained in the raw database." },
+        { "item": "command_keys", "status": "recorded", "reason": "The legacy key map's actions depend on live input and have no alias rows." },
         { "item": "filters", "status": "converted", "reason": "Built-in filter defaults." },
         { "item": "head", "status": "converted", "reason": "Verified the live head from the solved root and the journal." },
         { "item": "logs", "status": "converted", "reason": "Log carriage disabled." },
-        { "item": "macro_sets", "status": "recorded", "reason": "This workspace section is retained in the raw database." },
+        { "item": "macro:library:Move two caps", "status": "converted", "reason": "Converted with its replayed recipe; legacy claims stay unverified." },
+        { "item": "macro_sets", "status": "converted", "reason": "Converted the saved macros with their replayed recipes." },
         { "item": "preferences", "status": "converted", "reason": "Retained the typed session and captured preferences." },
         { "item": "preferences:focus_color", "status": "converted", "reason": "Retained the typed value." },
         { "item": "preferences:inspection", "status": "converted", "reason": "Retained the typed value." },
@@ -286,9 +287,9 @@
         { "item": "protection", "status": "converted", "reason": "Retained the exact protected orbit sets." },
         { "item": "raw_copy", "status": "recorded", "reason": "Retained the supplied SQLite image." },
         { "item": "recipes", "status": "converted", "reason": "Retained the recipes on verified paths in execution order." },
-        { "item": "twist_keys", "status": "recorded", "reason": "This workspace section is retained in the raw database." },
-        { "item": "workspace:keybinds", "status": "recorded", "reason": "This workspace section is retained in the raw database." },
-        { "item": "workspace:macro_library", "status": "recorded", "reason": "This workspace section is retained in the raw database." }
+        { "item": "twist_keys", "status": "recorded", "reason": "The legacy key map's actions depend on live input and have no alias rows." },
+        { "item": "workspace:keybinds", "status": "recorded", "reason": "The legacy key map's actions depend on live input and have no alias rows." },
+        { "item": "workspace:macro_library", "status": "converted", "reason": "Converted every saved macro." }
       ]
     }
   },
@@ -427,6 +428,177 @@
     },
     "true": {
       "refusal": "PS1:resource_limit.persistence_size"
+    }
+  },
+  "macro-library": {
+    "false": {
+      "head": "",
+      "head_hash": "88cc6e660964145096c29d46575f6ab5e78ac5d6ab3f7e5f4e14ad45fde3f9c6",
+      "checkpoints": [
+        { "name": "Solved root", "head": "", "hash": "88cc6e660964145096c29d46575f6ab5e78ac5d6ab3f7e5f4e14ad45fde3f9c6" }
+      ],
+      "outcomes": [
+        { "item": "checkpoint:Solved root", "status": "converted", "reason": "Verified the checkpoint path and captured labels." },
+        { "item": "checkpoints", "status": "converted", "reason": "Checked each saved checkpoint against its own path." },
+        { "item": "command_keys", "status": "converted", "reason": "Empty command key map." },
+        { "item": "filters", "status": "converted", "reason": "Built-in filter defaults." },
+        { "item": "head", "status": "converted", "reason": "Verified the live head from the solved root and the journal." },
+        { "item": "logs", "status": "converted", "reason": "Log carriage disabled." },
+        { "item": "macro:library:Star and back", "status": "converted", "reason": "Converted with its replayed recipe; legacy claims stay unverified." },
+        { "item": "macro:library:Two caps", "status": "converted", "reason": "Converted with its replayed recipe; legacy claims stay unverified." },
+        { "item": "macro_sets", "status": "converted", "reason": "Converted the saved macros with their replayed recipes." },
+        { "item": "preferences", "status": "converted", "reason": "Retained the typed session and captured preferences." },
+        { "item": "preferences:focus_color", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:inspection", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:orbit", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:pin_safety", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:rules", "status": "converted", "reason": "The built-in filter is implicit." },
+        { "item": "preferences:selected", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:view", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "protection", "status": "converted", "reason": "Retained the exact protected orbit sets." },
+        { "item": "raw_copy", "status": "converted", "reason": "Raw database carriage disabled." },
+        { "item": "recipes", "status": "converted", "reason": "Retained the recipes on verified paths in execution order." },
+        { "item": "twist_keys", "status": "converted", "reason": "Empty twist key map." },
+        { "item": "workspace:macro_library", "status": "converted", "reason": "Converted every saved macro." }
+      ]
+    },
+    "true": {
+      "head": "",
+      "head_hash": "88cc6e660964145096c29d46575f6ab5e78ac5d6ab3f7e5f4e14ad45fde3f9c6",
+      "checkpoints": [
+        { "name": "Solved root", "head": "", "hash": "88cc6e660964145096c29d46575f6ab5e78ac5d6ab3f7e5f4e14ad45fde3f9c6" }
+      ],
+      "outcomes": [
+        { "item": "checkpoint:Solved root", "status": "converted", "reason": "Verified the checkpoint path and captured labels." },
+        { "item": "checkpoints", "status": "converted", "reason": "Checked each saved checkpoint against its own path." },
+        { "item": "command_keys", "status": "converted", "reason": "Empty command key map." },
+        { "item": "filters", "status": "converted", "reason": "Built-in filter defaults." },
+        { "item": "head", "status": "converted", "reason": "Verified the live head from the solved root and the journal." },
+        { "item": "logs", "status": "converted", "reason": "Log carriage disabled." },
+        { "item": "macro:library:Star and back", "status": "converted", "reason": "Converted with its replayed recipe; legacy claims stay unverified." },
+        { "item": "macro:library:Two caps", "status": "converted", "reason": "Converted with its replayed recipe; legacy claims stay unverified." },
+        { "item": "macro_sets", "status": "converted", "reason": "Converted the saved macros with their replayed recipes." },
+        { "item": "preferences", "status": "converted", "reason": "Retained the typed session and captured preferences." },
+        { "item": "preferences:focus_color", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:inspection", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:orbit", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:pin_safety", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:rules", "status": "converted", "reason": "The built-in filter is implicit." },
+        { "item": "preferences:selected", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:view", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "protection", "status": "converted", "reason": "Retained the exact protected orbit sets." },
+        { "item": "raw_copy", "status": "recorded", "reason": "Retained the supplied SQLite image." },
+        { "item": "recipes", "status": "converted", "reason": "Retained the recipes on verified paths in execution order." },
+        { "item": "twist_keys", "status": "converted", "reason": "Empty twist key map." },
+        { "item": "workspace:macro_library", "status": "converted", "reason": "Converted every saved macro." }
+      ]
+    }
+  },
+  "empty-library": {
+    "false": {
+      "head": "",
+      "head_hash": "88cc6e660964145096c29d46575f6ab5e78ac5d6ab3f7e5f4e14ad45fde3f9c6",
+      "checkpoints": [
+        { "name": "Solved root", "head": "", "hash": "88cc6e660964145096c29d46575f6ab5e78ac5d6ab3f7e5f4e14ad45fde3f9c6" }
+      ],
+      "outcomes": [
+        { "item": "checkpoint:Solved root", "status": "converted", "reason": "Verified the checkpoint path and captured labels." },
+        { "item": "checkpoints", "status": "converted", "reason": "Checked each saved checkpoint against its own path." },
+        { "item": "command_keys", "status": "converted", "reason": "Empty command key map." },
+        { "item": "filters", "status": "converted", "reason": "Built-in filter defaults." },
+        { "item": "head", "status": "converted", "reason": "Verified the live head from the solved root and the journal." },
+        { "item": "logs", "status": "converted", "reason": "Log carriage disabled." },
+        { "item": "macro_sets", "status": "converted", "reason": "Empty macro library." },
+        { "item": "preferences", "status": "converted", "reason": "Retained the typed session and captured preferences." },
+        { "item": "preferences:focus_color", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:inspection", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:orbit", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:pin_safety", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:rules", "status": "converted", "reason": "The built-in filter is implicit." },
+        { "item": "preferences:selected", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:view", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "protection", "status": "converted", "reason": "Retained the exact protected orbit sets." },
+        { "item": "raw_copy", "status": "converted", "reason": "Raw database carriage disabled." },
+        { "item": "recipes", "status": "converted", "reason": "Retained the recipes on verified paths in execution order." },
+        { "item": "twist_keys", "status": "converted", "reason": "Empty twist key map." },
+        { "item": "workspace:macro_library", "status": "converted", "reason": "Empty workspace section." }
+      ]
+    },
+    "true": {
+      "head": "",
+      "head_hash": "88cc6e660964145096c29d46575f6ab5e78ac5d6ab3f7e5f4e14ad45fde3f9c6",
+      "checkpoints": [
+        { "name": "Solved root", "head": "", "hash": "88cc6e660964145096c29d46575f6ab5e78ac5d6ab3f7e5f4e14ad45fde3f9c6" }
+      ],
+      "outcomes": [
+        { "item": "checkpoint:Solved root", "status": "converted", "reason": "Verified the checkpoint path and captured labels." },
+        { "item": "checkpoints", "status": "converted", "reason": "Checked each saved checkpoint against its own path." },
+        { "item": "command_keys", "status": "converted", "reason": "Empty command key map." },
+        { "item": "filters", "status": "converted", "reason": "Built-in filter defaults." },
+        { "item": "head", "status": "converted", "reason": "Verified the live head from the solved root and the journal." },
+        { "item": "logs", "status": "converted", "reason": "Log carriage disabled." },
+        { "item": "macro_sets", "status": "converted", "reason": "Empty macro library." },
+        { "item": "preferences", "status": "converted", "reason": "Retained the typed session and captured preferences." },
+        { "item": "preferences:focus_color", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:inspection", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:orbit", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:pin_safety", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:rules", "status": "converted", "reason": "The built-in filter is implicit." },
+        { "item": "preferences:selected", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:view", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "protection", "status": "converted", "reason": "Retained the exact protected orbit sets." },
+        { "item": "raw_copy", "status": "recorded", "reason": "Retained the supplied SQLite image." },
+        { "item": "recipes", "status": "converted", "reason": "Retained the recipes on verified paths in execution order." },
+        { "item": "twist_keys", "status": "converted", "reason": "Empty twist key map." },
+        { "item": "workspace:macro_library", "status": "converted", "reason": "Empty workspace section." }
+      ]
+    }
+  },
+  "experiment-workspace": {
+    "false": {
+      "refusal": "PS1:input.persistence_format"
+    },
+    "true": {
+      "head": "",
+      "head_hash": "88cc6e660964145096c29d46575f6ab5e78ac5d6ab3f7e5f4e14ad45fde3f9c6",
+      "checkpoints": [
+        { "name": "Solved root", "head": "", "hash": "88cc6e660964145096c29d46575f6ab5e78ac5d6ab3f7e5f4e14ad45fde3f9c6" }
+      ],
+      "outcomes": [
+        { "item": "checkpoint:Solved root", "status": "converted", "reason": "Verified the checkpoint path and captured labels." },
+        { "item": "checkpoints", "status": "converted", "reason": "Checked each saved checkpoint against its own path." },
+        { "item": "command_keys", "status": "recorded", "reason": "Command keys are retained in the raw database." },
+        { "item": "filters", "status": "converted", "reason": "Built-in filter defaults." },
+        { "item": "head", "status": "converted", "reason": "Verified the live head from the solved root and the journal." },
+        { "item": "key:KeyX", "status": "recorded", "reason": "Alias en4-2026-11-05.3 resolves this key; the frozen reference reader has no key-map family yet, so it is retained in the raw database." },
+        { "item": "key:KeyY", "status": "recorded", "reason": "The 1.0 target needs arguments the legacy key never stored." },
+        { "item": "key:KeyZ", "status": "recorded", "reason": "The legacy command has no 1.0 target." },
+        { "item": "key:Shift+KeyV", "status": "recorded", "reason": "Alias en4-2026-11-05.3 resolves this key; the frozen reference reader has no key-map family yet, so it is retained in the raw database." },
+        { "item": "key:bank:33-A", "status": "recorded", "reason": "Bank-scoped key sets have no 1.0 routing scope (DT-M1 K6)." },
+        { "item": "key:twist:KeyA", "status": "recorded", "reason": "A 0.4 twist key is bank-scoped: its word depends on the key set's captured slots and grip frames (DT-M1 K6)." },
+        { "item": "logs", "status": "converted", "reason": "Log carriage disabled." },
+        { "item": "macro:workspace:user-0123456789ab", "status": "converted", "reason": "Converted with its replayed recipe; legacy claims stay unverified." },
+        { "item": "macro_sets", "status": "converted", "reason": "Converted the saved macros with their replayed recipes." },
+        { "item": "preferences", "status": "recorded", "reason": "This workspace section is retained in the raw database." },
+        { "item": "preferences:focus_color", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:inspection", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:orbit", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:pin_safety", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:rules", "status": "converted", "reason": "The built-in filter is implicit." },
+        { "item": "preferences:selected", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "preferences:view", "status": "converted", "reason": "Retained the typed value." },
+        { "item": "protection", "status": "converted", "reason": "Retained the exact protected orbit sets." },
+        { "item": "raw_copy", "status": "recorded", "reason": "Retained the supplied SQLite image." },
+        { "item": "recipes", "status": "converted", "reason": "Retained the recipes on verified paths in execution order." },
+        { "item": "twist_keys", "status": "recorded", "reason": "A 0.4 twist key is bank-scoped: its word depends on the key set's captured slots and grip frames (DT-M1 K6)." },
+        { "item": "workspace:layout", "status": "recorded", "reason": "This workspace section is retained in the raw database." },
+        { "item": "workspace:layout.bank", "status": "recorded", "reason": "This workspace section is retained in the raw database." },
+        { "item": "workspace:layout.captures", "status": "recorded", "reason": "A 0.4 twist key is bank-scoped: its word depends on the key set's captured slots and grip frames (DT-M1 K6)." },
+        { "item": "workspace:layout.grip_frames", "status": "recorded", "reason": "A 0.4 twist key is bank-scoped: its word depends on the key set's captured slots and grip frames (DT-M1 K6)." },
+        { "item": "workspace:layout.orbit", "status": "recorded", "reason": "This workspace section is retained in the raw database." },
+        { "item": "workspace:layout.previous_bank", "status": "recorded", "reason": "This workspace section is retained in the raw database." },
+        { "item": "workspace:layout.view", "status": "recorded", "reason": "This workspace section is retained in the raw database." }
+      ]
     }
   }
 }

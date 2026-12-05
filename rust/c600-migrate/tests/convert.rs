@@ -40,7 +40,12 @@ const CASES: &[(&str, &[u8])] = &[
     ("unknown-preference", include_bytes!("../fixtures/legacy/unknown-preference.bin")),
     ("model-mismatch", include_bytes!("../fixtures/legacy/model-mismatch.bin")),
     ("too-many-steps", include_bytes!("../fixtures/legacy/too-many-steps.bin")),
+    ("macro-library", MACRO_LIBRARY),
+    ("empty-library", include_bytes!("../fixtures/legacy/empty-library.bin")),
+    ("experiment-workspace", EXPERIMENT),
 ];
+const MACRO_LIBRARY: &[u8] = include_bytes!("../fixtures/legacy/macro-library.bin");
+const EXPERIMENT: &[u8] = include_bytes!("../fixtures/legacy/experiment-workspace.bin");
 const CREATED: &str = "2026-11-30T00:00:00Z";
 
 fn producer() -> Producer<'static> {
@@ -140,7 +145,21 @@ fn legacy_fixtures_match_their_expected_outcomes() {
                 members.iter().find(|(name, _)| *name == "raw/session.sqlite3").map(|(_, raw)| *raw),
                 raw_copy.then_some(database)
             );
-            assert!(members.iter().all(|(name, _)| !name.starts_with("workspace/") && !name.starts_with("logs/")));
+            assert!(members.iter().all(|(name, _)| !name.starts_with("logs/")));
+            // A typed workspace member exists exactly when something of its kind converted; no empty member.
+            let converted = |prefix: &str| {
+                conversion
+                    .outcomes
+                    .iter()
+                    .any(|outcome| outcome.item.starts_with(prefix) && outcome.status == "converted")
+            };
+            let workspace: Vec<_> =
+                members.iter().map(|(name, _)| *name).filter(|name| name.starts_with("workspace/")).collect();
+            let mut expected_workspace = Vec::new();
+            if converted("macro:") {
+                expected_workspace.push("workspace/macros.json");
+            }
+            assert_eq!(workspace, expected_workspace, "{context}");
 
             let report = payload(&package, get(&package.manifest, "conversion"));
             assert_eq!(get(report, "outcomes"), get(expected, "outcomes"), "{context}");
@@ -700,4 +719,110 @@ fn assert_branch_unoffered(conversion: &Converted<'_>) {
         let ids: Vec<_> = list(get(path, "events")).iter().map(|event| text(event, "id")).collect();
         assert_eq!(ids, ["1", "3", "4"]);
     }
+}
+
+/// The records of one format, for the I2b workspace checks.
+fn records_of<'a>(package: &'a ValidatedPackage<'_>, format: &str) -> Vec<&'a Json> {
+    package.records.values().filter(|record| text(record, "format") == format).collect()
+}
+
+fn expansion_digest(word: &[i32]) -> String {
+    let bytes: Vec<u8> = word.iter().flat_map(|letter| letter.to_le_bytes()).collect();
+    sha256_hex(&bytes)
+}
+
+#[test]
+fn ct_ps3_05_saved_macros_replay_to_the_expansion_of_their_legacy_recipe() {
+    let conversion = convert_fixture(MACRO_LIBRARY, false).unwrap();
+    let archive = conversion.with_content(package::write).unwrap();
+    let package = package::read(&archive, model()).unwrap();
+    let sets = records_of(&package, "c600-macro-set");
+    assert_eq!(sets.len(), 1);
+    let entries = list(get(get(sets[0], "payload"), "entries"));
+    let macros: Vec<_> = entries.iter().map(|entry| &package.records[ref_sha(entry)]).collect();
+    let ids: Vec<_> = macros.iter().map(|record| text(get(record, "payload"), "id")).collect();
+    assert_eq!(ids, ["library:Star and back", "library:Two caps"]);
+
+    let db = Database::open(MACRO_LIBRARY, None).unwrap();
+    let rows = db.rows("meta").unwrap();
+    let row = rows.iter().find(|row| row.values[0] == Sql::Text("prefs".to_owned())).unwrap();
+    let Sql::Text(raw) = &row.values[1] else { panic!("prefs are text") };
+    let prefs = parse(raw.as_bytes()).unwrap();
+    let library = get(&prefs, "macro_library");
+    for record in macros {
+        let payload = get(record, "payload");
+        let name = text(payload, "name");
+        let legacy = get(library, name);
+        let word = model().expand_recipe(get(legacy, "recipe")).unwrap();
+        let recipe = get(&package.records[ref_sha(get(payload, "value"))], "payload");
+        assert_eq!(text(get(recipe, "expansion"), "sha256"), expansion_digest(&word), "{name}");
+        assert_eq!(text(recipe, "primitive_count"), text(legacy, "primitive_count"), "{name}");
+        // Legacy claims are kept as unverified metadata, never as evidence.
+        let metadata = get(payload, "metadata");
+        assert_eq!(text(metadata, "legacy_status"), "unverified");
+        assert_eq!(get(get(metadata, "legacy"), "effect_hash"), get(legacy, "effect_hash"));
+        assert_eq!(get(payload, "evidence"), &Json::List(Vec::new()));
+        assert_eq!(text(get(record, "provenance"), "author"), "imported");
+    }
+}
+
+#[test]
+fn ct_ps3_04_one_failing_macro_records_its_whole_section() {
+    // "Two caps" expands to two primitives; a stored count of three is a false claim.
+    let database = edited_database(
+        MACRO_LIBRARY,
+        r#"UPDATE meta SET value=replace(value, '"primitive_count":"2"', '"primitive_count":"3"') WHERE key='prefs'"#,
+    );
+    let (refused, outcomes) = convert_with_outcomes(&database, false);
+    assert_eq!(refused.err().unwrap().code, FORMAT);
+    assert!(outcomes.iter().any(|o| o.item == "workspace:macro_library" && o.status == "refused"));
+
+    let conversion = convert_fixture(&database, true).unwrap();
+    for item in ["macro:library:Two caps", "macro:library:Star and back", "workspace:macro_library", "macro_sets"] {
+        assert_recorded(&conversion, item);
+    }
+    let archive = conversion.with_content(package::write).unwrap();
+    assert!(zip::read(&archive).unwrap().iter().all(|(name, _)| *name != "workspace/macros.json"));
+    let package = package::read(&archive, model()).unwrap();
+    assert!(records_of(&package, "c600-macro").is_empty());
+}
+
+#[test]
+fn ct_ps3_04_live_position_locks_in_the_workspace_refuse_even_with_the_raw_copy() {
+    let database = edited_database(
+        EXPERIMENT,
+        r#"UPDATE meta SET value=replace(value, '"bank":"33-A"', '"bank":"33-A","block":{"protected":[{"position":1}]}') WHERE key='prefs'"#,
+    );
+    for raw_copy in [false, true] {
+        let (result, outcomes) = convert_with_outcomes(&database, raw_copy);
+        assert_eq!(result.err().unwrap().code, FORMAT, "raw_copy={raw_copy}");
+        assert!(outcomes.iter().any(|o| o.item == "protection" && o.status == "refused"));
+    }
+}
+
+#[test]
+fn ct_ps3_05_command_keys_cite_the_alias_pin_and_obsolete_bindings_are_never_guessed() {
+    let (refused, outcomes) = convert_with_outcomes(EXPERIMENT, false);
+    assert_eq!(refused.err().unwrap().code, FORMAT);
+    assert_eq!(outcomes.iter().filter(|o| o.status == "refused").count(), 1);
+
+    // Milestone 1 records every command key: the frozen reference reader has no key-map family yet. A key the alias
+    // table would resolve says so and cites the alias version; the others keep their own reasons.
+    let conversion = convert_fixture(EXPERIMENT, true).unwrap();
+    let outcome = |item: &str| conversion.outcomes.iter().find(|o| o.item == item).unwrap();
+    for item in ["key:KeyX", "key:Shift+KeyV"] {
+        assert_eq!(outcome(item).status, "recorded", "{item}");
+        assert!(outcome(item).reason.starts_with("Alias en4-2026-11-05.3 resolves this key"), "{item}");
+    }
+    for item in ["key:KeyY", "key:KeyZ", "key:twist:KeyA", "key:bank:33-A", "command_keys", "twist_keys"] {
+        assert_eq!(outcome(item).status, "recorded", "{item}");
+        assert!(!outcome(item).reason.contains("en4-2026-11-05.3"), "{item}");
+    }
+    assert_eq!(outcome("macro:workspace:user-0123456789ab").status, "converted");
+
+    let archive = conversion.with_content(package::write).unwrap();
+    assert!(zip::read(&archive).unwrap().iter().all(|(name, _)| *name != "workspace/keymap.json"));
+    let package = package::read(&archive, model()).unwrap();
+    assert!(records_of(&package, "c600-key-map").is_empty() && records_of(&package, "c600-binding").is_empty());
+    assert_eq!(records_of(&package, "c600-macro").len(), 1);
 }

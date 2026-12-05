@@ -1,4 +1,4 @@
-"""Generate the LP6 I2a databases with the retained 0.4 Session.
+"""Generate the LP6 I2a and I2b databases with the retained 0.4 Session.
 
 Run with python -B rust/c600-migrate/fixtures/legacy/make_fixtures.py [case ...].
 """
@@ -117,6 +117,62 @@ def workspace(session):
     )
 
 
+def saved_macro(session, *steps):
+    """A macro_library entry as enhanced.py's save_macro writes it, from a preview that is never committed."""
+    preview = session.preview(list(steps))
+    return {
+        "recipe": session.pending["recipe"],
+        "effect_hash": preview["source_to_destination_sha256"],
+        "primitive_count": preview["primitive_count"],
+        "support": preview["support"],
+        "model_id": session.m.model_id,
+    }
+
+
+def macro_library(session):
+    star = {"kind": "star", "orbit": 33, "node": 0, "sign": -1}
+    library = {"Two caps": saved_macro(session, word(1, 601)), "Star and back": saved_macro(session, star, word(3))}
+    session.pending = None
+    session.save_prefs({"macro_library": library})
+
+
+def empty_library(session):
+    session.save_prefs({"macro_library": {}})
+
+
+def experiment_workspace(session):
+    """layout.magic600_experiment in the shapes the 0.4 adapter (work/experiments/magic600-04) saves."""
+    frame = [vertex + 1 for vertex in session.m.cell_vertices[0]]
+    personal = {
+        "id": "user-0123456789ab",
+        "version": 2,
+        "orbit": 33,
+        "recipe": [word(1, 601), {"kind": "star", "orbit": 33, "node": 11, "sign": 1}],
+        "name": "Personal pair",
+        "note": "Fixture note.",
+        "tags": ["fixture"],
+        "pinned": True,
+        "derived_from": {"id": "o33-n11-forward", "version": 1, "kind": "copy"},
+    }
+    workspace = {
+        "model": session.m.model_id,
+        "version": 1,
+        "orbit": 33,
+        "bank": "33-A",
+        "previous_bank": "33-I",
+        "personal_macros": {personal["id"]: personal},
+        "keybinds": {
+            "commands": {"KeyX": "phase-cleanup", "Shift+KeyV": "undo", "KeyY": "assign-a", "KeyZ": "bank-next"},
+            "twists": {"KeyA": "H1"},
+            "banks": {"33-A": {"commands": {"KeyQ": "orbit"}}},
+        },
+        "captures": {"33-A": [1, 2]},
+        "grip_frames": {"33-A": {"1": frame}},
+        "view": {"tab": "block", "local": True, "global_view": False, "local_center": 1},
+    }
+    session.save_prefs({"layout": {"magic600_experiment": workspace}})
+
+
 def create(run, model, name, populate, *, keep_wal=False):
     directory = run / name
     source = directory / "session.sqlite3"
@@ -196,6 +252,9 @@ def main():
         "preferences": preferences,
         "workspace": workspace,
         "wal-only": wal_only,
+        "macro-library": macro_library,
+        "empty-library": empty_library,
+        "experiment-workspace": experiment_workspace,
     }
     variants = {
         "exchanged-labels": ("abandoned-branch", exchange_labels),

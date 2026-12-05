@@ -2,21 +2,26 @@
 //!
 //! Stable report items are `head`, `recipes`, `macro_sets`, `protection`, `filters`, `preferences`,
 //! `checkpoints`, `twist_keys`, `command_keys`, `raw_copy` and `logs`. Individual outcomes use
-//! `checkpoint:<name>`, `preferences:<key>` and `workspace:<key>`. Preference and workspace outcomes
-//! cover both current and captured preferences. If a key is recorded anywhere, its reported status is recorded.
+//! `checkpoint:<name>`, `preferences:<key>`, `workspace:<key>` (and `workspace:layout.<field>`), `macro:<id>`,
+//! `key:<code>`, `key:twist:<code>`, `key:bank:<bank>` and `key:grips`. Preference and workspace outcomes cover both
+//! current and captured preferences. If a key is recorded anywhere, its reported status is recorded. The current
+//! workspace sections convert in `workspace` (I2b); a checkpoint's captured section that differs from the current
+//! one is recorded, since a 1.0 checkpoint does not restore the workspace.
 //! Unknown metadata and schema objects are reported as `meta.<key>`, `table:<name>`, `view:<name>` and `trigger:<name>`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use c600_digest::{hex, sha256_hex, Sha256};
+use c600_digest::sha256_hex;
 use c600_kernel::{archive::inflate, json, IdentityBlock, GENERATORS, ORBITS, PIECES, SLOTS};
-use c600_session::persist::codec::{blob, canonical, charge, digest_ref, nat_text, parse, sha_of, Json};
+use c600_session::persist::codec::{blob, canonical, charge, digest_ref, parse, sha_of, Json};
 use c600_session::persist::codes::{CANON, DIGEST, FORMAT};
 use c600_session::persist::{record, Refusal};
 
 use crate::package::{Options, PackageContent, Producer, Replay, CHECKPOINT_REPLAY};
 use crate::sqlite::{Database, Value as Sql};
 use crate::zip::{require, Member};
+
+mod workspace;
 
 const SESSION: &str = "session/record.json";
 const PATHS: &str = "session/checkpoint-paths.json";
@@ -50,6 +55,7 @@ pub struct Converted<'a> {
     records: BTreeMap<String, Vec<u8>>,
     session_sha: String,
     path_sha: String,
+    macros_sha: Option<String>,
     conversion: Json,
 }
 
@@ -59,6 +65,10 @@ impl Converted<'_> {
         let records: Vec<_> = self.records.values().map(Vec::as_slice).collect();
         let checkpoint_labels: Vec<_> = self.checkpoint_labels.iter().map(Vec::as_slice).collect();
         let logs: Vec<Member<'_>> = self.logs.iter().map(|(name, bytes)| (name.as_str(), *bytes)).collect();
+        let named: Vec<(&str, &str)> = [(SESSION, self.session_sha.as_str()), (PATHS, self.path_sha.as_str())]
+            .into_iter()
+            .chain(self.macros_sha.as_deref().map(|sha| (crate::package::MACROS, sha)))
+            .collect();
         consume(&PackageContent {
             producer: Producer {
                 name: self.producer.name,
@@ -71,7 +81,7 @@ impl Converted<'_> {
             head_labels: &self.head_labels,
             checkpoint_labels: &checkpoint_labels,
             records: &records,
-            named_records: &[(SESSION, &self.session_sha), (PATHS, &self.path_sha)],
+            named_records: &named,
             blobs: &[],
             retained_workspace: &[],
             raw_copy: self.raw_copy,
@@ -177,9 +187,22 @@ fn convert_staged<'a>(
     if let Some(raw) = meta.get("prefs") {
         current_prefs.extend(parse_prefs(raw)?);
     }
-    let preferences = Preferences::convert(current_prefs, &defaults["rules"], report)?;
+    let (preferences, sections) = Preferences::convert(current_prefs, &defaults["rules"], report)?;
     report.target("preferences", "The current preferences could not be stored.");
     let preferences = preferences.store(&mut records, &prefs_contract)?;
+    let source_digest = digest_ref("bytes", source);
+    let assistance = imported_assistance(&source_digest);
+    let recipe_contract = pin("retained-0.4", digest_ref("source", LEGACY_CORE));
+    let macro_set = workspace::convert(
+        &sections,
+        &mut workspace::Context {
+            report: &mut *report,
+            records: &mut records,
+            replay,
+            provenance: &assistance,
+            recipe_contract: &recipe_contract,
+        },
+    )?;
 
     let mut snapshots = Vec::new();
     report.target("checkpoints", "The saved checkpoint rows could not be read.");
@@ -191,7 +214,13 @@ fn convert_staged<'a>(
             return Err(Refusal::new(FORMAT));
         };
         // A checkpoint with a bad path can stay in the raw copy, but its protection rules still have to translate.
-        let preferences = Preferences::convert(parse_prefs(prefs)?, &defaults["rules"], report)?;
+        let (preferences, captured) = Preferences::convert(parse_prefs(prefs)?, &defaults["rules"], report)?;
+        // 1.0 checkpoints do not restore the workspace. A captured section equal to the current one loses nothing.
+        for (name, value) in captured {
+            if sections.get(&name) != Some(&value) {
+                record_section(report, &name)?;
+            }
+        }
         let result = (|| {
             let labels = snapshot_labels(compressed, hash, &mut decoded_label_bytes)?;
             let other_path;
@@ -240,7 +269,6 @@ fn convert_staged<'a>(
     }
     report.target("recipes", "The recipes on the verified paths could not be stored.");
     charge("archive_events", ordered_events.len() as u128)?;
-    let recipe_contract = pin("retained-0.4", digest_ref("source", LEGACY_CORE));
     let events = ordered_events
         .into_iter()
         .map(|id| history.events.remove(&id).unwrap().store(id, &mut records, &recipe_contract))
@@ -252,8 +280,6 @@ fn convert_staged<'a>(
     let head_event_id = event_id(head_id);
     let head_path = store_path(&mut records, &head_event_id, &events)?;
     let mut paths = BTreeMap::from([(head_id, head_path.clone())]);
-    let source_digest = digest_ref("bytes", source);
-    let assistance = imported_assistance(&source_digest);
     let head_checkpoint = store_checkpoint(
         &mut records,
         "head",
@@ -372,6 +398,7 @@ fn convert_staged<'a>(
         records: records.bytes,
         session_sha: reference_sha(&session).to_owned(),
         path_sha: reference_sha(&head_path).to_owned(),
+        macros_sha: macro_set.map(|reference| reference_sha(&reference).to_owned()),
         conversion,
     })
 }
@@ -598,19 +625,7 @@ impl Event {
     }
 
     fn store(self, id: i64, records: &mut Records, contract: &Json) -> Result<Json, Refusal> {
-        let mut hash = Sha256::new();
-        for letter in &self.word {
-            hash.update(&letter.to_le_bytes());
-        }
-        let recipe = records.wire(
-            "recipe",
-            Json::object([
-                ("steps", self.steps),
-                ("primitive_count", nat_text(self.word.len() as u128)),
-                ("expansion", digest_hex("recipe_expansion", &hex(&hash.finish()))),
-                ("contract", contract.clone()),
-            ]),
-        )?;
+        let recipe = workspace::store_recipe(records, self.steps, &self.word, contract)?;
         Ok(Json::object([
             ("id", Json::Text(id.to_string())),
             ("parent", if self.parent == 0 { Json::Null } else { Json::Text(self.parent.to_string()) }),
@@ -703,7 +718,12 @@ struct Preferences {
 }
 
 impl Preferences {
-    fn convert(mut prefs: LegacyPrefs, default_rules: &json::Value, report: &mut Report) -> Result<Self, Refusal> {
+    /// Convert the typed preferences and return the workspace sections, which the caller converts or records.
+    fn convert(
+        mut prefs: LegacyPrefs,
+        default_rules: &json::Value,
+        report: &mut Report,
+    ) -> Result<(Self, LegacyPrefs), Refusal> {
         use json::Value;
 
         report.target("protection", "The exact protected orbit sets could not be converted.");
@@ -733,6 +753,7 @@ impl Preferences {
         }
 
         let mut entries = Vec::new();
+        let mut sections = LegacyPrefs::new();
         for (name, value) in prefs {
             if name == "camera" {
                 report.unmapped.insert("preferences:camera".to_owned(), CAMERA_REASON);
@@ -743,14 +764,8 @@ impl Preferences {
                 report.add("preferences:rules", "converted", "The built-in filter is implicit.");
                 continue;
             }
-            if let Some(targets) = workspace_targets(&name) {
-                let item = format!("workspace:{name}");
-                report.target(item.clone(), "This workspace section requires the raw database.");
-                require(report.options.raw_copy, FORMAT)?;
-                report.add(item, "recorded", WORKSPACE_REASON);
-                for &target in targets {
-                    report.add(target, "recorded", WORKSPACE_REASON);
-                }
+            if workspace_targets(&name).is_some() {
+                sections.insert(name, value);
                 continue;
             }
             let item = format!("preferences:{name}");
@@ -771,7 +786,7 @@ impl Preferences {
                 ("source", digest_ref("bytes", source.as_bytes())),
             ]));
         }
-        Ok(Self { orbits, entries })
+        Ok((Self { orbits, entries }, sections))
     }
 
     fn store(self, records: &mut Records, contract: &Json) -> Result<Json, Refusal> {
@@ -800,6 +815,18 @@ impl Preferences {
             ]),
         )
     }
+}
+
+/// Record a captured workspace section in the raw copy, or refuse without it (PS3.6).
+fn record_section(report: &mut Report, name: &str) -> Result<(), Refusal> {
+    let item = format!("workspace:{name}");
+    report.target(item.clone(), "This workspace section requires the raw database.");
+    require(report.options.raw_copy, FORMAT)?;
+    report.add(item, "recorded", WORKSPACE_REASON);
+    for &target in workspace_targets(name).unwrap_or(&[]) {
+        report.add(target, "recorded", WORKSPACE_REASON);
+    }
+    Ok(())
 }
 
 fn workspace_targets(name: &str) -> Option<&'static [&'static str]> {
@@ -983,13 +1010,17 @@ impl Records {
     }
 
     fn wire(&mut self, kind: &str, payload: Json) -> Result<Json, Refusal> {
+        self.wire_with(kind, payload, Json::Null)
+    }
+
+    fn wire_with(&mut self, kind: &str, payload: Json, provenance: Json) -> Result<Json, Refusal> {
         self.keep(
             Json::object([
                 ("format", Json::Text(record::ident(kind))),
                 ("version", Json::Int(1)),
                 ("identity", self.identity.clone()),
                 ("payload", payload),
-                ("provenance", Json::Null),
+                ("provenance", provenance),
             ]),
             false,
         )
