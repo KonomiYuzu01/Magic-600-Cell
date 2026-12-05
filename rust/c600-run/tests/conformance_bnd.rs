@@ -1635,6 +1635,52 @@ fn b1_a_keyless_engine_read_outside_the_base_tier_is_refused() {
     }
 }
 
+/// Integration read A1 (LP6-03 at run time): a typed kernel row joins as a state read exactly as a keyed read of the
+/// same row does. Under version 1, `import` and `resolve` are state-independent for a solver's tool, so an own or an
+/// imported tool that reads only them publishes to the view and its output reads no state; a state-dependent row
+/// (`snapshot`, `digest`) still reads state, and an imported tool's view publish after it is refused; under the interim
+/// reading every kernel row reads state.
+#[test]
+fn a1_kernel_rows_honour_the_state_independent_rows_at_run_time() {
+    use c600_ir::build::exact;
+    use c600_ir::{KernelOp, Puzzle, Ty};
+
+    let ty = exact(Ty::Nat);
+    let cases = [
+        (KernelOp::Import, Author::Own, true, false),
+        (KernelOp::Import, Author::Imported, true, false),
+        (KernelOp::Resolve, Author::Own, true, false),
+        (KernelOp::Resolve, Author::Imported, true, false),
+        (KernelOp::Snapshot(Puzzle::Full), Author::Own, true, true),
+        (KernelOp::Snapshot(Puzzle::Full), Author::Imported, true, true),
+        (KernelOp::Digest, Author::Imported, true, true),
+        (KernelOp::Import, Author::Own, false, true),
+        (KernelOp::Import, Author::Imported, false, true),
+        (KernelOp::Import, Author::BuiltIn, true, true),
+    ];
+    for (op, author, version_1, reads_state) in cases {
+        let what = format!("{}, {author:?}, version 1: {version_1}", op.row());
+        let mut engine = Engine::default();
+        let mut store = Store::default();
+        let context = Context {
+            run: "run".into(),
+            base: "rev-7".into(),
+            producer: producer(SAVER, "save", author, Profile::Solving),
+            reads_state: false,
+            inputs: vec![],
+            pins: pins(),
+        };
+        let boundary = Boundary::new(&mut engine, &mut store, context);
+        let mut boundary = if version_1 { boundary.under(v1()) } else { boundary };
+        let _ = boundary.perform(&Request::Kernel { op, args: &[], ty: &ty });
+        let block = provenance::read(&boundary.block()).unwrap();
+        assert_eq!(field::may_read_state(&block), reads_state, "{what}");
+        let withheld = version_1 && reads_state && author == Author::Imported;
+        let shown = boundary.sink(&Sink::View, &Value::int(1), b"1");
+        assert_eq!(shown, if withheld { Err(NOT_GRANTED) } else { Ok(()) }, "{what}: the view publish");
+    }
+}
+
 /// A fork's module source: another module than [`SAVER`], so its entries have other identities.
 const FORK: &str = "a fork of the repair list's module";
 
