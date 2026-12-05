@@ -148,6 +148,10 @@ fn legacy_fixtures_match_their_expected_outcomes() {
             let archive =
                 conversion.with_content(package::write).unwrap_or_else(|error| panic!("{context}: write: {error}"));
             let package = package::read(&archive, model()).unwrap_or_else(|error| panic!("{context}: read: {error}"));
+            // LP6-16: `tests/test_path_b_import.py` reads each emitted package with the frozen reference reader.
+            if let Some(folder) = std::env::var_os("C600_PATH_B_PACKAGES") {
+                fs::write(PathBuf::from(folder).join(format!("{case}.raw-{raw_copy}.zip")), &archive).unwrap();
+            }
             let members = zip::read(&archive).unwrap();
             assert_eq!(
                 members.iter().find(|(name, _)| *name == "raw/session.sqlite3").map(|(_, raw)| *raw),
