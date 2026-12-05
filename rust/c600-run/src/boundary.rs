@@ -132,8 +132,11 @@ pub struct BoundaryPolicy {
     /// The shipped manifest's fixed entries (setup search for a named target, the repair list) by the identity a pick
     /// record's `list` names them with ([`provenance::list_identity`]: the digest of FP.17's `producer` of the entry's
     /// output, module and entry together; OV-5's fork limits; BND.54). A fixed entry is a program, so a pick from it
-    /// still needs the entry's block among the word's parts (BND.85's missing-origin rule). A pick record whose `fixed`
-    /// is set for any other list, a fork's included, is read as a pick from a list that is not fixed.
+    /// still needs the entry's block among the word's parts (BND.85's missing-origin rule), and the traversal applies
+    /// the entry's class as for any list. Under capability separation the set therefore changes no admission outcome:
+    /// it names the refusal (missing origin rather than an unknown producer) and records which lists are fixed. A pick
+    /// record whose `fixed` is set for any other list, a fork's included, is read as a pick from a list that is not
+    /// fixed.
     pub fixed_lists: BTreeSet<[u8; 32]>,
     /// The shipped manifest's fixed object sets (BND.55: such as any cap on the map) by the content digest a pick
     /// record's `list` names them with. No program built such a list, so a pick from one has no producer block to

@@ -1155,12 +1155,14 @@ fn ct_bnd_27_a_restored_tool_word_is_refused_at_admission() {
 #[test]
 fn ct_bnd_28_missing_origin_content_fails_closed() {
     let policy = v1();
+    // Under version 1 a pick whose producer's block is not kept is refused at the pick check (LP6-09); every other
+    // case at the traversal's missing part.
     let assert_refused_v1 = |what: &str, word: &[u8], store: &mut Store| {
         let refusal = admit_preview_under(word, store, &pins(), &policy).unwrap_err();
         assert_eq!(refusal.code, NOT_GRANTED, "version 1: {what}");
-        // Under version 1 a pick whose producer's block is not kept is refused at the pick check (LP6-09).
-        let missing = refusal.detail.contains("no stored content") || refusal.detail.contains("reads unknown");
-        assert!(missing, "version 1: {what}: {}", refusal.detail);
+        let expected =
+            if what == "a recorded pick" { "producer is not among its kept parts" } else { "no stored content" };
+        assert!(refusal.detail.contains(expected), "version 1: {what}: {}", refusal.detail);
         assert_eq!(preview_stored_v1(store, None, Some(word)), Err(NOT_GRANTED), "version 1: {what}");
     };
     let missing = picked(&[&b"never stored"[..]]);
