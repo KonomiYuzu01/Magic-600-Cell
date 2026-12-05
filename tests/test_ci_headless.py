@@ -263,6 +263,15 @@ class FastTierTests(unittest.TestCase):
                      "tests/test_jumbling_store_j1.py", "tests/test_jumbling_rust_candidate.py"):
             self.assertIn([path], deferred)
 
+    def test_packaging_changes_run_the_packaging_suite_in_the_fast_tier(self):
+        # LP6-18: the language inventory and the build-record checker run on a packaging or Rust change.
+        for changed in (["tools/release/language_package.py"], ["rust/Cargo.lock"], ["rust/c600-migrate/src/lib.rs"]):
+            with self.subTest(changed=changed):
+                mode, _, checks, deferred = self.plan(changed)
+                self.assertEqual(mode, "pr")
+                self.assertIn(["tests/test_language_package.py"], checks)
+                self.assertNotIn(["tests/test_language_package.py"], deferred)
+
     def test_deferral_follows_the_recorded_time(self):
         budget = rh.FAST_BUDGET_SECONDS
         with mock.patch.dict(rh.SECONDS, {"tests/test_oracle.py": budget + 1, "tests/test_v02.py": budget}):

@@ -197,7 +197,8 @@ def editions(root):
                              source, "record format names")
     version = int(required_match(r'header\.get\("version"\)\s*==\s*Some\(&Json::Int\((\d+)\)\)',
                                  source, "record version")[1])
-    entries = [{"format": "C600-MIGRATE", "version": 1, "access": ["read"]}]
+    # c600-import writes the archive (package::write) and reads it back, so the product writes this edition too (LP6-21).
+    entries = [{"format": "C600-MIGRATE", "version": 1, "access": ["read", "write"]}]
     for kind_array, template in zip(("FROZEN_KINDS", "DRAFT_KINDS"), formats.groups()):
         match = required_match(rf'const {kind_array}:\s*\[&str;\s*(\d+)\]\s*=\s*\[(.*?)\];', source, kind_array)
         kinds = re.findall(r'"([\w-]+)"', match[2])
@@ -305,7 +306,7 @@ def source_inputs(root, inventory):
                                for entry in inventory["compiled_files"]]}
 
 
-def check_inventory(root, record=None):
+def check_inventory(root, record=None, target_dir=None):
     contents = (root / INVENTORY).read_bytes()
     declared = json.loads(contents)
     for field in ("compiled_files", "runtime_files", "research_archive_checkers"):
@@ -330,8 +331,7 @@ def check_inventory(root, record=None):
         raise PackageError(f"language inventory is out of date ({fields or 'canonical JSON'}); run inventory")
     if record is not None:
         data = json.loads(record.read_bytes())
-        for entry in data["files"]:
-            shipped_path(entry["path"])
+        check_record_outputs(current, data, target_dir)
         for field, path in (("inventory_sha256", INVENTORY), ("lock_sha256", LOCK)):
             if data.get(field) != sha256(root / path):
                 raise PackageError(f"build record has a stale {field}: {path}")
@@ -353,6 +353,73 @@ def check_inventory(root, record=None):
             if name not in current_sources or recorded_sources.get(name) != current_sources[name]:
                 raise PackageError(f"build record has a stale member source digest: {name}")
     return current
+
+
+RECORD_IDENTITY = {"schema_version": int, "commit": str, "clean": bool, "rustc": str, "cargo": str,
+                   "profile": str, "target": str}
+LIBRARY_SUFFIXES = {".rlib", ".a", ".lib", ".so", ".dylib", ".dll"}
+
+
+def check_record_outputs(inventory, data, target_dir):
+    """A build record is complete (LP6-17): its build identity, every product output, and bytes equal to the build's."""
+    if not isinstance(data, dict):
+        raise PackageError("build record must be an object")
+    for field, kind in RECORD_IDENTITY.items():
+        value = data.get(field)
+        if not isinstance(value, kind) or (isinstance(value, bool) and kind is not bool) or value == "":
+            raise PackageError(f"build record lacks its {field}")
+    if data["schema_version"] != 1:
+        raise PackageError("build record has an unknown schema_version")
+    if not re.fullmatch(r"[0-9a-f]{40}", data["commit"]):
+        raise PackageError("build record commit is not a full Git object name")
+    if not data["clean"]:
+        raise PackageError("build record names a checkout with uncommitted changes")
+    if data["profile"] != "release":
+        raise PackageError("build record profile is not release")
+    if f"host: {data['target']}" not in data["rustc"].splitlines():
+        raise PackageError("build record target is not the recorded rustc host")
+    files = data.get("files")
+    if not isinstance(files, list) or not files:
+        raise PackageError("build record names no output files")
+    if target_dir is None:
+        raise PackageError("checking a build record needs --target-dir, the build's output directory")
+    target_dir = Path(target_dir).resolve()
+    products = {name: member for name, member in inventory["members"].items() if member["role"] == "product"}
+    libraries = {name for name, member in products.items() if member["library"] is not None}
+    binaries = {(name, binary) for name, member in products.items()
+                for binary, entry in member["binaries"].items() if entry["role"] == "product"}
+    seen_libraries, seen_binaries, paths = set(), set(), set()
+    for entry in files:
+        if not isinstance(entry, dict) or set(entry) != {"kind", "crate", "path", "sha256", "size"}:
+            raise PackageError("build record has a malformed output entry")
+        path = shipped_path(entry["path"])
+        if path in paths:
+            raise PackageError(f"build record names an output twice: {path}")
+        paths.add(path)
+        crate, kind = entry["crate"], entry["kind"]
+        name = PurePosixPath(path).name
+        if kind == "binary":
+            binary = name[:-4] if name.endswith(".exe") else name
+            if (crate, binary) not in binaries:
+                raise PackageError(f"build record names an output that is not a product binary: {path}")
+            seen_binaries.add((crate, binary))
+        elif kind == "library":
+            if crate not in libraries or PurePosixPath(path).suffix not in LIBRARY_SUFFIXES:
+                raise PackageError(f"build record names an output that is not a product library: {path}")
+            seen_libraries.add(crate)
+        else:
+            raise PackageError(f"build record has an unknown output kind: {kind}")
+        built = target_dir / path
+        if not built.is_file():
+            raise PackageError(f"build output is missing from the target directory: {path}")
+        size = entry["size"]
+        if not isinstance(size, int) or isinstance(size, bool) or built.stat().st_size != size:
+            raise PackageError(f"build output has another size than recorded: {path}")
+        if sha256(built) != entry["sha256"]:
+            raise PackageError(f"build output has another digest than recorded: {path}")
+    missing = sorted((libraries - seen_libraries) | {f"{crate}/{binary}" for crate, binary in binaries - seen_binaries})
+    if missing:
+        raise PackageError("build record omits product outputs: " + ", ".join(missing))
 
 
 def command_output(root, *command):
@@ -395,7 +462,6 @@ def build(root, target_dir, out):
     files = {}
     seen_libraries = set()
     seen_binaries = set()
-    library_suffixes = {".rlib", ".a", ".lib", ".so", ".dylib", ".dll"}
     for line in messages.splitlines():
         event = json.loads(line)
         if event["reason"] != "compiler-artifact":
@@ -411,7 +477,7 @@ def build(root, target_dir, out):
             if crate not in libraries:
                 continue
             kind = "library"
-            paths = [Path(path) for path in event["filenames"] if Path(path).suffix in library_suffixes]
+            paths = [Path(path) for path in event["filenames"] if Path(path).suffix in LIBRARY_SUFFIXES]
             if paths:
                 seen_libraries.add(crate)
         for path in paths:
@@ -435,6 +501,7 @@ def main(argv=None):
     inventory.add_argument("--check", action="store_true")
     checker = commands.add_parser("check", help="check the product inventory and optionally a build record")
     checker.add_argument("--record", type=Path)
+    checker.add_argument("--target-dir", type=Path, help="the build's output directory, required with --record")
     builder = commands.add_parser("build", help="build the product offline and record the output files")
     builder.add_argument("--target-dir", type=Path, required=True)
     builder.add_argument("--out", type=Path, required=True)
@@ -449,7 +516,7 @@ def main(argv=None):
             else:
                 path.write_bytes(expected)
         elif args.command == "check":
-            check_inventory(ROOT, args.record)
+            check_inventory(ROOT, args.record, args.target_dir)
         else:
             build(ROOT, args.target_dir, args.out)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as exc:

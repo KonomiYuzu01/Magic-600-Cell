@@ -162,6 +162,10 @@ CHECKS += LANGUAGE_DOCS_CHECKS + [
     ["tests/test_format_inventory.py"],
     ["tests/test_error_registry.py"],
     ["tests/test_language_scans.py"],
+    # LP6's packaging (K0, K1; LP6-18): the language inventory is current (its setUp runs inventory --check's checks)
+    # and the build-record checker refuses an incomplete record or outputs that differ from the build directory. A
+    # real release build and its check --record stay outside the fast tier (C600_PACKAGE_REAL_BUILD=1).
+    ["tests/test_language_package.py"],
     # LP5's archive import (R0): the Git-blob corpus granted to the c600-archive importer (PS3.10 to PS3.17).
     ["tests/test_lp5_archive.py"],
     # LP6's path B importer end to end (I7): sessions that the 0.4 engine writes, imported by a debug build of
