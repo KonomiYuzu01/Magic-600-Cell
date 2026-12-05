@@ -87,7 +87,7 @@ fn ct_ev2_11_a_suspended_call_is_dispatched_and_charged_once() {
     assert_eq!(call, before.position.step + 1);
     assert_eq!(mapped_texts(&waiting), ["read_snapshot<Nat>(\"pieces\")", "probe()"]);
     assert!(waiting.values.is_empty(), "probe has no locals and the call no value yet");
-    assert_eq!(seen.performed.load(Ordering::SeqCst), 1);
+    assert_eq!(performed_reaching(&seen.performed, 1), 1);
 
     // Duplicates return the latest result and advance nothing; a new ID naming the awaiting stop joins the call.
     for _ in 0..3 {
