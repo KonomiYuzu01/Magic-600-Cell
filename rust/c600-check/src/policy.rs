@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use c600_digest::sha256_hex;
-use c600_ir::{Callee, Effect, Expr, FnKind, Function, Program};
+use c600_ir::{Callee, Effect, EndTest, Expr, FnKind, Function, Goal, KernelOp, Level, Program, Puzzle};
 
 use super::{
     check, entry_fn, stage_entry, Admission, Diagnostic, Grant, IrError, Policy, Row, Separation, StateRead,
@@ -423,7 +423,7 @@ pub fn admit_under(
         refuse(summary.ungranted(*cap), note);
     }
 
-    let reached = Reachable::from_entry(program, module, function)?;
+    let reached = Reachable::from_entry(program, module, function, &engine_row_names(table))?;
     for (&(m, name), f) in &reached.functions {
         if shipped.contains(m) && (f.exported || (m, name) == (module, function)) && !table.admits_function(m, name) {
             refuse(NOT_GRANTED, format!("`{m}.{name}` is outside the admitted base tier (OV-5, BND.64, BND.67)"));
@@ -568,7 +568,12 @@ struct Reachable<'a> {
 }
 
 impl<'a> Reachable<'a> {
-    fn from_entry(program: &'a Program, module: &'a str, function: &'a str) -> Result<Self, IrError> {
+    fn from_entry(
+        program: &'a Program,
+        module: &'a str,
+        function: &'a str,
+        engine_rows: &BTreeSet<String>,
+    ) -> Result<Self, IrError> {
         let mut reached = Self::default();
         let mut pending = vec![(module, function)];
         while let Some((module, name)) = pending.pop() {
@@ -590,7 +595,13 @@ impl<'a> Reachable<'a> {
                     Expr::Kernel { op, .. } => {
                         reached.rows.insert(op.row());
                     }
+                    // A keyless read is served from the workspace store first and from the engine on a miss, so a
+                    // name the checker knows as an engine row is also judged as that row (fail closed). It stays a
+                    // workspace read too, so it still counts as a state read.
                     Expr::ReadSnapshot { query, .. } => {
+                        if engine_rows.contains(query.as_str()) {
+                            reached.rows.insert(query.clone());
+                        }
                         reached.workspace_reads.insert(query);
                     }
                     _ => {}
@@ -600,6 +611,33 @@ impl<'a> Reachable<'a> {
         }
         Ok(reached)
     }
+}
+
+/// The engine row names the checker can see: the base tier's rows, the identity tower's kernel rows and the end tests'
+/// rows. The engine's full row set is the profile host's, which the checker does not depend on (KN6.2); the boundary
+/// refuses a keyless read of any other engine row at run time.
+fn engine_row_names(table: &PolicyTable) -> BTreeSet<String> {
+    let mut rows: BTreeSet<String> = table
+        .base_tier()
+        .iter()
+        .filter_map(|entry| match &entry.item {
+            TierItem::Row(row) => Some(row.clone()),
+            TierItem::Function { .. } => None,
+        })
+        .collect();
+    let kernel = [
+        KernelOp::Snapshot(Puzzle::Full),
+        KernelOp::Project(Level::Labels),
+        KernelOp::Digest,
+        KernelOp::Compare(Level::Labels),
+        KernelOp::Derive,
+        KernelOp::Import,
+        KernelOp::Reachability,
+        KernelOp::Resolve,
+    ];
+    rows.extend(kernel.into_iter().chain(Goal::ALL.into_iter().map(KernelOp::Check)).map(KernelOp::row));
+    rows.extend(EndTest::ALL.into_iter().map(|test| test.row().to_string()));
+    rows
 }
 
 fn error(field: &str, message: impl fmt::Display) -> PolicyError {
