@@ -513,7 +513,7 @@ The minors are deferred, each for the reason given; none changes a frozen clause
 | Read of `d1ce60b7`, finding 2: a literal pattern on a scrutinee typed by a type variable skips the static mismatch check | The literal narrows no type, so no value changes type. A generic literal match on a tower verdict stops at run time with `LG2:type.verdict_required`, which `c600-run/tests/tower.rs`, `a_generic_literal_match_cannot_discard_unknown` pins (IR-09). What remains is a static checker case for the generic scrutinee, which goes to LP6's checker pass |
 | Read of `d1ce60b7`, finding 3: `built_in.rs`'s write at a type variable now uses a variable that no signature names | Intended: such a variable stays free (the checker's `RIGID`), and the test says so; the write at a body's own variable is `generics.rs`'s case |
 | Read of `d1ce60b7`, finding 4: the bridge's editor and host jobs fix the session to Full and the menu to none | No longer deferred: FREEZE-02 (below). The host's job carries the admitting session's identity and mode, and the editor refuses a job from a session it does not serve before the entry binds |
-| Cloud re-read: `ReadSnapshot`, `Declassified` and `FileRead` ask the host with no expected type, where the kernel rows check theirs | `ReadSnapshot` is no longer deferred: FREEZE-01 (below) checks a workspace read against its writer's declared type and an engine read against the engine's declaration. `Declassified` and `FileRead` still ask with none: the answer meets G-2's canonical-form check, the alphabet and the key contracts, and the host is this build's own. A typed expectation for these two goes to K2's hardening |
+| Cloud re-read: `ReadSnapshot`, `Declassified` and `FileRead` ask the host with no expected type, where the kernel rows check theirs | `ReadSnapshot` is no longer deferred: FREEZE-01 (below) checks a workspace read against its writer's declared type and an engine read against the engine's declaration. `Declassified` and `FileRead` still ask with none: the answer meets G-2's canonical-form check, the alphabet and the key contracts, and the host is this build's own. A file holds no qualified value, since a file write is an exact-use site that refuses a display or approximate value at any depth; a file read of another base type than the one written is not stopped at the read. A typed expectation for these two goes to K2's hardening |
 | Shard 5: the Full `yes` certificate's subject is the label digest (now stated in section 1.2 and section 5, FREEZE-06); `KN5:consistency.state_hash_mismatch` reports host-internal faults; Full `project` leaves the level check to the interpreter; `of_job` takes the session identity from its caller; `check<label_checkpoint>`'s cost is unmeasured | Not unsound for the current goals and callers; host hardening for K2 |
 
 ### The freeze packet's review
@@ -583,6 +583,17 @@ stores (section 5). The minors, none of which changes a frozen clause:
 | X4 | `sum_ctor`'s doc still said a program constructs reachability claims | Fixed at integration |
 | X4 | `tower_rows.rs` no longer reaches `import`'s tariff refusal of `by_theorem` and `refuted` | Accepted: a program cannot build either, and the host's guard stays |
 | X4 | The trace-keyed run-time stop depends on the fixture pinning no item matrices | Accepted and commented; the checker's half is the binding refusal |
+
+A fresh Claude Sonnet subagent then read the integration: the tree with the four branches merged and the integration
+commit, given the diff and the acceptance check only. It found no blocker and no major, every fix intact and no route
+around another branch's check: a workspace store hit still meets the answer checks of FREEZE-07, both executors share
+the start, answer, stored-type and frame checks, and the DONE fallback's position reads back. Its minors:
+
+| Read | Minor | Disposition |
+| --- | --- | --- |
+| Integration | `holds_declared` is written twice, in `c600-run` (`stored`) and in `c600-check` | Deferred: the copies agree today, and the boundary fails closed if they drift; one shared copy in `c600-ir` is LP6's checker pass |
+| Integration | A stop's position now carries `failed_fact`, so a run record written before FREEZE-15 no longer reads, and a stopped record's payload digest changes | Accepted: the run record is a draft format that no product code writes yet (FREEZE-21); CT-DET-02's pinned payload digest moved with it |
+| Integration | A file read's store hit is not checked against a stored type | No qualifier reaches a file, and the base type is the deferred `FileRead` row above (K2's hardening) |
 
 ## Appendix A. The kernel rows in the amendment's form
 
