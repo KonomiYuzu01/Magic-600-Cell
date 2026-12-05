@@ -8,12 +8,15 @@ use std::collections::BTreeSet;
 
 use c600_check::{admit, admit_built_in, Grant, Policy, Profile, Row};
 use c600_ir::Capability;
-use c600_run::interp::{load, Cancel, Host, Options, Run, SourceRanges};
+use c600_run::interp::{code, load, Cancel, Host, Options, Run, SourceRanges};
 use c600_run::menu::MenuAlphabet;
-use c600_run::meter::{Amounts, DraftTariffs, SourceRange, Tariffs};
+use c600_run::meter::{Amounts, DraftTariffs, Outcome, Position, SourceRange, Summary, Tariffs};
 use c600_run::trace::Relation;
 use c600_run::value::Value;
 use c600_syntax::{lower, parse, Lowered};
+
+use crate::message::{encode_done, encode_run};
+use crate::wire::{Enc, MAX_FRAME};
 
 /// How to run a job: the run options of `c600_run::interp::Options` that cross the boundary, and the admission
 /// inputs of `c600_check::admit` or, for a built-in tool, `c600_check::admit_built_in`.
@@ -121,8 +124,79 @@ fn refused(stage: Stage, codes: Vec<String>, detail: String) -> Ended {
     Ended::Refused(Refused { stage, codes, detail })
 }
 
-/// Parses, lowers, admits, loads and runs a job against `host` in this process.
+/// Parses, lowers, admits, loads and runs a job against `host` in this process, with the frame bound of the run in
+/// the runtime's own process at both ends (review finding FREEZE-08). A job that the parent could not send is refused
+/// first, as [`crate::parent::Runtime::run`] refuses it: arguments without a canonical transfer form at the start
+/// stage with `PS1:input.noncanonical_value`, and a job whose `run` frame would exceed [`MAX_FRAME`] at the start stage
+/// with `KN7:resource_limit.host_exhausted` ([`job_frame`]). A result whose `done` frame would exceed the bound ends
+/// as the child ends it ([`fit_done`]).
 pub fn run_in_process(job: &Job, host: &mut dyn Host, cancel: Option<&dyn Cancel>) -> Ended {
+    if let Err(r) = job_frame(1, job) {
+        return Ended::Refused(r);
+    }
+    execute(job, host, cancel)
+}
+
+/// The `run` frame of `job` as run `run`, or the start refusal of a job that cannot be sent: an argument without a
+/// canonical transfer form (`PS1:input.noncanonical_value`), or a frame above [`MAX_FRAME`]
+/// (`KN7:resource_limit.host_exhausted`: the way to the runtime is part of the host, as for a call above the bound;
+/// review finding FREEZE-08). The frame's size does not depend on `run`, a fixed-width field.
+pub(crate) fn job_frame(run: u64, job: &Job) -> Result<Vec<u8>, Refused> {
+    let mut e = Enc::new();
+    if encode_run(run, job, &mut e).is_err() {
+        return Err(Refused {
+            stage: Stage::Start,
+            codes: vec![code::NONCANONICAL_VALUE.to_string()],
+            detail: "an argument has no canonical transfer form".into(),
+        });
+    }
+    if e.bytes.len() > MAX_FRAME {
+        return Err(Refused {
+            stage: Stage::Start,
+            codes: vec![code::HOST_EXHAUSTED.to_string()],
+            detail: format!("the job takes {} bytes, above the frame bound of {MAX_FRAME}", e.bytes.len()),
+        });
+    }
+    Ok(e.bytes)
+}
+
+/// The child's run of a job that reached it, and so fits its frame: [`run_in_process`] without the job's frame check.
+pub(crate) fn execute(job: &Job, host: &mut dyn Host, cancel: Option<&dyn Cancel>) -> Ended {
+    fit_done(compile_and_run(job, host, cancel))
+}
+
+/// A run whose `done` frame would exceed [`MAX_FRAME`] ends as an error with `KN7:resource_limit.host_exhausted` at
+/// `entry#done`, after its last operation, without its value and output (review finding FREEZE-08): the way back from
+/// the runtime is part of the host, as for an answer above the bound. Its counters stay, and so do its rows and child
+/// records when they fit the frame without the value and output; otherwise those are dropped too. Both executors end
+/// such a run here with the same summary, the child before it writes the frame. The frame's size does not depend on
+/// the run and acknowledgement numbers, fixed-width fields. A refusal and a run that fits are kept as they are.
+pub(crate) fn fit_done(ended: Ended) -> Ended {
+    let fits = |ended: &Ended| {
+        let mut e = Enc::new();
+        // A result without a transfer encoding is left to the child's own check.
+        encode_done(1, 0, ended, &mut e).map_or(true, |()| e.bytes.len() <= MAX_FRAME)
+    };
+    if fits(&ended) {
+        return ended;
+    }
+    let Ended::Ran(run) = ended else { return ended };
+    let position =
+        Position { at: "entry#done".into(), phase: "effect", scope: "root".into(), source: None, failed_fact: None };
+    let summary =
+        Summary { outcome: Outcome::Error, code: Some(code::HOST_EXHAUSTED), stop: Some(position), ..run.summary };
+    let kept = Ended::Ran(Run { summary: summary.clone(), value: None, output: None });
+    if fits(&kept) {
+        return kept;
+    }
+    Ended::Ran(Run {
+        summary: Summary { rows: Vec::new(), children: Vec::new(), ..summary },
+        value: None,
+        output: None,
+    })
+}
+
+fn compile_and_run(job: &Job, host: &mut dyn Host, cancel: Option<&dyn Cancel>) -> Ended {
     let mut files = Vec::with_capacity(job.sources.len());
     for source in &job.sources {
         let file = parse(source);

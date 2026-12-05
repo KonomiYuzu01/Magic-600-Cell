@@ -550,3 +550,181 @@ fn check_request_counts_the_call_as_the_codec_writes_it() {
     let over = Request::Propose { word: &over, target: "", request: &[] };
     assert_eq!(check_request(&over), Err(HOST_EXHAUSTED));
 }
+
+/// Holds both executors to the same refusal of `job` at the start stage with `code`, before any host call.
+fn both_refuse_at_start(rt: &mut c600_runtime::Runtime, job: &c600_runtime::Job, code: &str, what: &str) {
+    let mut here = Session::default();
+    let mut there = Session::default();
+    let a = run_in_process(job, &mut here, None);
+    let b = rt.run(job, &mut there, None).unwrap_or_else(|f| panic!("{f}\n{}", f.stderr));
+    assert_same_end(&a, &b);
+    let Ended::Refused(r) = b else { panic!("{what}: {b:#?}") };
+    assert_eq!((r.stage, r.codes), (Stage::Start, vec![code.to_string()]), "{what}: {}", r.detail);
+    assert!(here.log.is_empty() && there.log.is_empty(), "{what}");
+}
+
+/// Review finding FREEZE-04: a job's entry binds each type variable once across all its arguments, as a source call
+/// does. A generic equality takes two costs of one puzzle and unit, two lists of costs of one unit, or a number in
+/// each of its three forms, and runs alike in both executors; a Full generator cost beside a jumbling menu-letter
+/// cost, the same mix inside two lists or inside one list, or two records whose fields differ, are refused at the
+/// start stage with `PS1:input.noncanonical_value`, the code of an argument that does not match its type, before the
+/// first step and any host call. Before the finding was closed, each argument met `T` on its own and the equality
+/// returned false.
+#[test]
+fn a_generic_entry_binds_each_type_variable_once_in_both_executors() {
+    use c600_run::value::Ratio;
+    let mut rt = runtime();
+    let source = format!(
+        "{}export fn same<T>(a: T, b: T) -> Bool effects [] {{\n    return exact_eq(a, b);\n}}\n\n\
+         export fn both<T>(a: List<T>, b: List<T>) -> Bool effects [] {{\n    return exact_eq(a, b);\n}}\n\n\
+         export fn one<T>(a: T) -> Bool effects [] {{\n    return exact_eq(a, a);\n}}\n",
+        header("")
+    );
+    let full = |n: u32| Value::cost(Puzzle::Full, CostUnit::Generator, n).unwrap();
+    let menu = |n: u32| Value::cost(Puzzle::Jumbling, CostUnit::MenuLetter, n).unwrap();
+    let half = Value::Rat(Arc::new(Ratio { num: BigInt::from(1), den: BigInt::from(2) }));
+    let list = |vs: Vec<Value>| Value::list(vs);
+    let runs: Vec<(&str, Vec<Value>, &str)> = vec![
+        ("same", vec![full(3), full(3)], "true"),
+        ("same", vec![full(3), full(5)], "false"),
+        ("same", vec![menu(3), menu(3)], "true"),
+        ("same", vec![Value::int(1), half.clone()], "false"),
+        ("both", vec![list(vec![full(1)]), list(vec![full(1), full(2)])], "false"),
+        ("both", vec![list(vec![]), list(vec![menu(2)])], "false"),
+        ("one", vec![list(vec![full(1), full(2)])], "true"),
+        ("same", vec![Value::map(vec![(Value::int(1), full(1))]), Value::map(vec![(Value::int(2), full(1))])], "false"),
+    ];
+    for (entry, args, want) in runs {
+        let j = job(&source, entry, args, JobOptions::new(WIDE));
+        let (end, _) = compare(&mut rt, &j, |_: &mut Session| {});
+        assert_eq!(output(&end), format!("{want}\n"), "{entry}");
+    }
+    let record = |name: &str, v: Value| Value::record(vec![(name, v)]);
+    let refused: Vec<(&str, Vec<Value>)> = vec![
+        ("same", vec![full(3), menu(3)]),
+        ("same", vec![full(3), Value::cost(Puzzle::Full, CostUnit::MenuLetter, 3u32).unwrap()]),
+        ("same", vec![full(3), Value::int(3)]),
+        ("same", vec![record("x", full(1)), record("x", menu(1))]),
+        ("same", vec![record("x", full(1)), record("y", full(1))]),
+        ("both", vec![list(vec![full(1)]), list(vec![menu(1)])]),
+        ("both", vec![list(vec![]), list(vec![full(1), menu(1)])]),
+        ("one", vec![list(vec![full(1), menu(1)])]),
+        ("same", vec![Value::map(vec![(Value::int(1), full(1))]), Value::map(vec![(Value::int(1), menu(1))])]),
+        ("one", vec![Value::map(vec![(Value::int(1), full(1)), (Value::int(2), menu(1))])]),
+    ];
+    for (entry, args) in refused {
+        let what = format!("{entry}{args:?}");
+        let j = job(&source, entry, args, JobOptions::new(WIDE));
+        both_refuse_at_start(&mut rt, &j, NONCANONICAL_VALUE, &what);
+    }
+}
+
+/// Review finding FREEZE-07: an argument that becomes a typed object ID lies inside its puzzle's model. For each ID
+/// kind on both puzzles, the largest ID runs alike in both executors, and the first ID past it, and u32::MAX, are
+/// refused at the start stage with `PS1:input.noncanonical_value`, whether the parameter names the ID type or a type
+/// variable. Before the finding was closed, the type check compared the puzzle only, and a Full sticker u32::MAX was
+/// admitted.
+#[test]
+fn both_executors_hold_entry_ids_to_their_model() {
+    use c600_run::tower::IdKind;
+    let mut rt = runtime();
+    let mut source = header("");
+    for kind in ["Piece", "Sticker", "Slot"] {
+        for puzzle in ["Full", "Jumbling"] {
+            source.push_str(&format!(
+                "export fn {k}_{p}(x: {kind}<{puzzle}>) -> Bool effects [] {{\n    return exact_eq(x, x);\n}}\n\n",
+                k = kind.to_lowercase(),
+                p = puzzle.to_lowercase()
+            ));
+        }
+    }
+    source.push_str("export fn any<T>(x: T) -> Bool effects [] {\n    return exact_eq(x, x);\n}\n");
+    for kind in IdKind::ALL {
+        for puzzle in Puzzle::ALL {
+            let typed = format!("{}_{}", kind.name(), if puzzle == Puzzle::Full { "full" } else { "jumbling" });
+            let last = kind.count(puzzle) - 1;
+            for entry in [typed.as_str(), "any"] {
+                let j = job(&source, entry, vec![Value::id(kind, puzzle, last)], JobOptions::new(WIDE));
+                let (end, _) = compare(&mut rt, &j, |_: &mut Session| {});
+                assert_eq!(output(&end), "true\n", "{entry} {last}");
+                for index in [last + 1, u32::MAX] {
+                    let j = job(&source, entry, vec![Value::id(kind, puzzle, index)], JobOptions::new(WIDE));
+                    both_refuse_at_start(&mut rt, &j, NONCANONICAL_VALUE, &format!("{entry} {index}"));
+                }
+            }
+        }
+    }
+}
+
+/// Review finding FREEZE-08: the frame bound holds a complete job and its result alike in both executors. A job whose
+/// `run` frame would be one byte above `MAX_FRAME` is refused at the start stage with
+/// `KN7:resource_limit.host_exhausted`, and one whose frame is exactly `MAX_FRAME` runs. A job that fits but returns a
+/// 9 MiB text, whose value and canonical output together put its `done` frame above the bound, ends as an error with
+/// that code at `entry#done`, without its value and output and with its counters and rows; a small text returns
+/// alike. Before the finding was closed, the parent refused the large job without a code while the run in process
+/// took it, and the child exited on the large result while the run in process completed.
+#[test]
+fn the_frame_bound_holds_jobs_and_results_alike_in_both_executors() {
+    use c600_runtime::message;
+    use c600_runtime::wire::{Enc, MAX_FRAME};
+    let mut rt = runtime();
+    let source = format!(
+        "{}export fn keep(t: Text) -> Text effects [] {{\n    return t;\n}}\n\n\
+         export fn drop(t: Text) -> Nat effects [] {{\n    return 1;\n}}\n",
+        header("")
+    );
+    let text = |n: usize| Value::text(&"a".repeat(n));
+    let frame = |j: &c600_runtime::Job| {
+        let mut e = Enc::new();
+        message::encode_run(1, j, &mut e).unwrap();
+        e.bytes.len()
+    };
+    let base = frame(&job(&source, "drop", vec![text(0)], JobOptions::new(WIDE)));
+    let largest = MAX_FRAME - base;
+    let fitting = job(&source, "drop", vec![text(largest)], JobOptions::new(WIDE));
+    assert_eq!(frame(&fitting), MAX_FRAME);
+    let (end, _) = compare(&mut rt, &fitting, |_: &mut Session| {});
+    assert_eq!(output(&end), "{\"int\":\"1\"}\n");
+    let over = job(&source, "drop", vec![text(largest + 1)], JobOptions::new(WIDE));
+    both_refuse_at_start(&mut rt, &over, HOST_EXHAUSTED, "a job one byte above the frame");
+
+    let small = job(&source, "keep", vec![text(5)], JobOptions::new(WIDE));
+    let (end, _) = compare(&mut rt, &small, |_: &mut Session| {});
+    assert_eq!(output(&end), "\"aaaaa\"\n");
+    let large = job(&source, "keep", vec![text(9 << 20)], JobOptions::new(WIDE));
+    assert!(frame(&large) <= MAX_FRAME);
+    let (end, _) = compare(&mut rt, &large, |_: &mut Session| {});
+    let run = ran(&end);
+    assert_eq!((run.summary.outcome, run.summary.code), (Outcome::Error, Some(HOST_EXHAUSTED)));
+    assert_eq!(run.summary.stop.as_ref().unwrap().at, "entry#done");
+    assert!(run.value.is_none() && run.output.is_none());
+    assert!(!run.summary.rows.is_empty(), "the rows fit without the value and output");
+    assert!(run.summary.used.steps > 0);
+}
+
+/// Review finding FREEZE-07, the host's side: a snapshot answer that holds an object ID outside its puzzle's model
+/// stops both runs after the read's row with `PS1:input.noncanonical_value`, where the parent's refusal of the answer
+/// stops the child's; the largest ID of the model reads alike.
+#[test]
+fn a_host_answer_with_an_id_outside_the_model_stops_both_runs_at_its_row() {
+    use c600_run::tower::IdKind;
+    let mut rt = runtime();
+    let source = format!(
+        "{}export fn read() -> Bool effects [snapshot] {{\n    \
+         let s = read_snapshot<List<Sticker<Jumbling>>>(\"s\");\n    return exact_eq(s, s);\n}}\n",
+        header("")
+    );
+    let tariff = RowTariff { kernel_cost: 5, result_bound: 4096 };
+    let last = IdKind::Sticker.count(Puzzle::Jumbling) - 1;
+    for (index, fits) in [(last, true), (last + 1, false)] {
+        let answer = Value::list(vec![Value::id(IdKind::Sticker, Puzzle::Jumbling, index)]);
+        let read = job(&source, "read", vec![], JobOptions::new(WIDE));
+        let (end, session) = compare(&mut rt, &read, |s: &mut Session| s.snapshots.push(("s", tariff, answer.clone())));
+        assert_eq!(session.log.len(), 2, "one tariff and one read");
+        if fits {
+            assert_eq!(output(&end), "true\n");
+        } else {
+            stopped_as_noncanonical(&end);
+        }
+    }
+}

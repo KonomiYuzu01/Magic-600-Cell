@@ -866,10 +866,15 @@ impl Ty {
         Ty::Record(vec![("off".into(), nat()), ("uncovered".into(), nat()), ("collisions".into(), nat())])
     }
 
-    /// Whether a sum constructor is reserved to the host (IR-07 draft).
+    /// Whether a sum constructor is reserved to the host (IR-07 draft). Of the five reachability claims a program
+    /// constructs only `promised` and `open` (KN2.14: a program-built state enters with reachability open or
+    /// promised); `witnessed`, `by_theorem` (basis `theorem`, EVD.64) and `refuted` are the host's (FREEZE-05).
+    /// Matching on any of them stays open to programs.
     pub fn host_only_ctor(&self, ctor: &str) -> bool {
-        matches!((self, ctor), (Ty::Verdict(..), "yes" | "no") | (Ty::Reachability(_), "witnessed"))
-            || matches!(self, Ty::Derivation(_))
+        matches!(
+            (self, ctor),
+            (Ty::Verdict(..), "yes" | "no") | (Ty::Reachability(_), "witnessed" | "by_theorem" | "refuted")
+        ) || matches!(self, Ty::Derivation(_))
     }
 
     /// The constructors and payload types of a built-in sum type (T1 draft): `Verdict`, `Partial`, `Reachability` and

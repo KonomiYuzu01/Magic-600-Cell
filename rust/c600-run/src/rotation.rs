@@ -37,6 +37,20 @@ pub enum FailedFact {
     SearchBoundNat { field: String, digits: usize },
 }
 
+impl FailedFact {
+    /// The fact of a rotation request literal in a run that pins no menu (ERR.8; FREEZE-15, IR-15 draft): the one the
+    /// kernel gives a binding in free mode, which pins no menu, so `expected` is none, and the literal names none, so
+    /// `held` is none too (KN3.7, KN3.8).
+    pub fn free_mode_literal() -> FailedFact {
+        FailedFact::MenuBinding {
+            source: "binding".into(),
+            differs: "free_mode_pins_no_menu".into(),
+            expected: None,
+            held: None,
+        }
+    }
+}
+
 /// The bytes a digest of the binding counts in the logical size: 64 lowercase hexadecimal digits (KN3.7).
 const DIGEST_SIZE: u128 = 64;
 

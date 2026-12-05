@@ -71,7 +71,12 @@ fn tower_values() -> Vec<Value> {
             values.push(Value::id(kind, puzzle, 7));
         }
     }
-    values.push(Value::id(IdKind::Sticker, Puzzle::Full, u32::MAX));
+    // The largest ID of each kind in each model (review finding FREEZE-07: no longer u32::MAX, which no model has).
+    for kind in IdKind::ALL {
+        for puzzle in Puzzle::ALL {
+            values.push(Value::id(kind, puzzle, kind.count(puzzle) - 1));
+        }
+    }
     values.extend([Value::PoseTableIndex(0), Value::PoseTableIndex(u32::MAX)]);
     values.push(Value::digest(Puzzle::Full, Level::Labels, "00ff").unwrap());
     values.push(Value::digest(Puzzle::Jumbling, Level::Poses, "ab").unwrap());
@@ -480,4 +485,32 @@ fn rotation_requests_cross_with_one_encoding() {
     codec::encode_row(&Row::Resolve, &mut e);
     assert_eq!(e.bytes, [9]);
     assert_eq!(codec::decode_row(&mut Dec::new(&e.bytes)).unwrap(), Row::Resolve);
+}
+
+/// Review finding FREEZE-07: an object ID crosses only inside its puzzle's model. 600-cell-Full and the jumbling
+/// puzzle have 177,120 pieces and 259,800 sticker slots, one sticker in each; the largest ID of each kind round-trips,
+/// and the first ID past it, like u32::MAX, is refused when written and malformed when read.
+#[test]
+fn object_ids_cross_only_inside_their_model() {
+    for puzzle in Puzzle::ALL {
+        assert_eq!(IdKind::Piece.count(puzzle), 177_120);
+        assert_eq!(IdKind::Sticker.count(puzzle), 259_800);
+        assert_eq!(IdKind::Slot.count(puzzle), 259_800);
+    }
+    for (k, kind) in IdKind::ALL.into_iter().enumerate() {
+        for (p, puzzle) in Puzzle::ALL.into_iter().enumerate() {
+            let last = kind.count(puzzle) - 1;
+            round_trip(&Value::id(kind, puzzle, last));
+            for index in [last + 1, u32::MAX] {
+                assert!(codec::value_bytes(&Value::id(kind, puzzle, index)).is_err(), "{kind:?} {puzzle:?} {index}");
+                let read = decoded(|e| {
+                    e.u8(28);
+                    e.u8(k as u8);
+                    e.u8(p as u8);
+                    e.u32(index);
+                });
+                assert_eq!(read.unwrap_err(), "an object ID outside its puzzle's model", "{kind:?} {puzzle:?}");
+            }
+        }
+    }
 }

@@ -68,7 +68,28 @@ impl IdKind {
             IdKind::Slot => Ty::Slot(puzzle),
         }
     }
+
+    /// How many IDs of this kind `puzzle`'s model has; a canonical ID's index is below it (KN1.5; review finding
+    /// FREEZE-07). 600-cell-Full has 177,120 pieces and 259,800 labelled sticker slots, one sticker in each slot
+    /// (`c600_kernel::PIECES` and `c600_kernel::SLOTS`); the jumbling puzzle keeps the retained geometry, so its
+    /// counts are the same (`c600_jumble::model::NP` and `NS`). `c600-jumble`'s test `id_counts` pins both.
+    pub fn count(self, puzzle: Puzzle) -> u32 {
+        match (self, puzzle) {
+            (IdKind::Piece, Puzzle::Full | Puzzle::Jumbling) => PIECES,
+            (IdKind::Sticker | IdKind::Slot, Puzzle::Full | Puzzle::Jumbling) => STICKER_SLOTS,
+        }
+    }
+
+    /// Whether `index` names an object of this kind in `puzzle`'s model.
+    pub fn holds(self, puzzle: Puzzle, index: u32) -> bool {
+        index < self.count(puzzle)
+    }
 }
+
+/// The pieces of either puzzle's model, cell centres included.
+pub const PIECES: u32 = 177_120;
+/// The labelled sticker slots of either puzzle's model.
+pub const STICKER_SLOTS: u32 = 259_800;
 
 /// A digest that names its puzzle and level (KN1.8; T1 draft): lowercase hex of whole bytes.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -411,8 +432,9 @@ impl Value {
 /// Whether a host answer or start argument has the declared type `ty` (T1 and IR-10 drafts), with
 /// every puzzle, level, goal and unit index, each constructor of a built-in sum type with its payloads, each record
 /// field by name in order and each collection element. A declared sum type is checked by its type only, since its
-/// declaration is the program's; a type variable takes any value. The check descends one type level per call, so
-/// its depth is the type's.
+/// declaration is the program's; a type variable takes any value, and [`consistent`] holds the values that one
+/// variable takes to one instantiation. An object ID's index lies inside its puzzle's model ([`IdKind::count`]). The
+/// check descends one type level per call, so its depth is the type's.
 pub fn fits(value: &Value, ty: &Ty) -> bool {
     match (ty, value) {
         (Ty::Var(_), _) => true,
@@ -449,9 +471,9 @@ pub fn fits(value: &Value, ty: &Ty) -> bool {
             .items()
             .iter()
             .all(|e| fits(crate::value::entry_key(e), &k.ty) && fits(crate::value::entry_value(e), &v.ty)),
-        (Ty::Piece(p), Value::Id(IdKind::Piece, q, _))
-        | (Ty::Sticker(p), Value::Id(IdKind::Sticker, q, _))
-        | (Ty::Slot(p), Value::Id(IdKind::Slot, q, _)) => p == q,
+        (Ty::Piece(p), Value::Id(k @ IdKind::Piece, q, i))
+        | (Ty::Sticker(p), Value::Id(k @ IdKind::Sticker, q, i))
+        | (Ty::Slot(p), Value::Id(k @ IdKind::Slot, q, i)) => p == q && k.holds(*q, *i),
         (Ty::Digest(p, l), Value::Digest(d)) => d.puzzle == *p && d.level == *l,
         (Ty::Cost(p, u), Value::Cost(q, v, _)) => p == q && u == v,
         (Ty::Holds(p, g), Value::Holds(h)) => h.puzzle() == *p && h.goal == *g,
@@ -469,6 +491,147 @@ pub fn fits(value: &Value, ty: &Ty) -> bool {
             })
         }
         _ => false,
+    }
+}
+
+/// Whether the values that a job's entry arguments bind to each type variable of the entry's parameters admit one
+/// instantiation of it (review finding FREEZE-04): a source call binds a type variable once for all its arguments,
+/// and so does a job's entry, before its first step. `args` pairs each argument with its parameter's type and has
+/// passed [`fits`]. Every value bound to one variable, as an argument, a field, a collection element, a map key or
+/// value, or a built-in sum's payload, must have the same type as the others: the same form, with the same puzzle,
+/// level, goal, unit, ID kind, field, precision, handle type and sum type, the same record field names, and, element by
+/// element, field by field and payload by payload, values of one type again. Numbers take one type across Int, Rat
+/// and Q(√5), whose exact equality compares across them, and callables are not compared. The same rule holds the
+/// elements of a collection bound to a variable to one type. `Err` names the variable. The check is as fine as the
+/// values: a form that carries no index (a word, a word key, a compressed word, a tag, a receipt) is compared by form
+/// alone, and a declared sum's payloads are compared only constructor by constructor, since no declared type takes a
+/// type argument. Both walks use explicit
+/// stacks, so their depth does not follow the value's.
+pub fn consistent<'a>(args: impl IntoIterator<Item = (&'a Value, &'a Ty)>) -> Result<(), String> {
+    use std::borrow::Cow;
+    let mut bound: std::collections::BTreeMap<String, Vec<&Value>> = Default::default();
+    let mut stack: Vec<(Cow<'a, Ty>, &'a Value)> = args.into_iter().map(|(v, t)| (Cow::Borrowed(t), v)).collect();
+    while let Some((ty, value)) = stack.pop() {
+        if let Ty::Var(name) = &*ty {
+            bound.entry(name.clone()).or_default().push(value);
+            continue;
+        }
+        if let Value::Sum(sum) = value {
+            // A built-in sum's payload types are built for the walk; a declared sum's are its declaration's.
+            let Some(ctors) = ty.builtin_ctors() else { continue };
+            if let Some((_, payload)) = ctors.into_iter().find(|(name, _)| *name == sum.ctor()) {
+                stack.extend(payload.into_iter().zip(&sum.payload).map(|(t, v)| (Cow::Owned(t.ty), v)));
+            }
+            continue;
+        }
+        match ty {
+            Cow::Borrowed(t) => stack.extend(parts(t, value).into_iter().map(|(t, v)| (Cow::Borrowed(t), v))),
+            Cow::Owned(t) => stack.extend(parts(&t, value).into_iter().map(|(t, v)| (Cow::Owned(t.clone()), v))),
+        }
+    }
+    match bound.into_iter().find(|(_, values)| !one_type(values)) {
+        Some((name, _)) => Err(name),
+        None => Ok(()),
+    }
+}
+
+/// The types and values one level below `ty` and `value`: a record's fields, a collection's elements and a map's
+/// keys and values.
+fn parts<'t, 'v>(ty: &'t Ty, value: &'v Value) -> Vec<(&'t Ty, &'v Value)> {
+    match (ty, value) {
+        (Ty::Record(fields), Value::Record(r)) => {
+            fields.iter().zip(r.fields()).map(|((_, t), (_, v))| (&t.ty, v)).collect()
+        }
+        (Ty::List(e), Value::List(l)) | (Ty::Set(e), Value::Set(l)) => l.items().iter().map(|v| (&e.ty, v)).collect(),
+        (Ty::Map(k, v), Value::Map(m)) => m
+            .items()
+            .iter()
+            .flat_map(|e| [(&k.ty, crate::value::entry_key(e)), (&v.ty, crate::value::entry_value(e))])
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+/// Whether `values` have one type, as [`consistent`] defines it.
+fn one_type(values: &[&Value]) -> bool {
+    let mut groups: Vec<Vec<&Value>> = vec![values.to_vec()];
+    while let Some(group) = groups.pop() {
+        let Some((first, rest)) = group.split_first() else { continue };
+        if !rest.iter().all(|v| same_head(first, v)) {
+            return false;
+        }
+        match first {
+            Value::Record(r) => {
+                for i in 0..r.fields().len() {
+                    groups.push(
+                        group
+                            .iter()
+                            .filter_map(|v| match v {
+                                Value::Record(r) => r.fields().get(i).map(|(_, f)| f),
+                                _ => None,
+                            })
+                            .collect(),
+                    );
+                }
+            }
+            Value::List(_) | Value::Set(_) => groups.push(
+                group
+                    .iter()
+                    .flat_map(|v| match v {
+                        Value::List(l) | Value::Set(l) => l.items().iter(),
+                        _ => [].iter(),
+                    })
+                    .collect(),
+            ),
+            Value::Map(_) => {
+                let entries: Vec<&Value> = group
+                    .iter()
+                    .flat_map(|v| match v {
+                        Value::Map(m) => m.items().iter(),
+                        _ => [].iter(),
+                    })
+                    .collect();
+                groups.push(entries.iter().map(|e| crate::value::entry_key(e)).collect());
+                groups.push(entries.iter().map(|e| crate::value::entry_value(e)).collect());
+            }
+            Value::Sum(_) => {
+                // Payloads at one position of one constructor share a type.
+                let mut by_ctor: std::collections::BTreeMap<(&str, usize), Vec<&Value>> = Default::default();
+                for v in &group {
+                    if let Value::Sum(s) = v {
+                        for (i, p) in s.payload.iter().enumerate() {
+                            by_ctor.entry((s.ctor(), i)).or_default().push(p);
+                        }
+                    }
+                }
+                groups.extend(by_ctor.into_values());
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
+/// Whether two values have the same type at their own level, as [`consistent`] defines it.
+fn same_head(a: &Value, b: &Value) -> bool {
+    use Value as V;
+    match (a, b) {
+        (V::Int(_) | V::Rat(_) | V::Q5(_), V::Int(_) | V::Rat(_) | V::Q5(_)) => true,
+        (V::Approx(x), V::Approx(y)) => x.precision == y.precision,
+        (V::Id(k, p, _), V::Id(l, q, _)) => (k, p) == (l, q),
+        (V::Cost(p, u, _), V::Cost(q, v, _)) => (p, u) == (q, v),
+        (V::Digest(x), V::Digest(y)) => (x.puzzle, x.level) == (y.puzzle, y.level),
+        (V::Holds(x), V::Holds(y)) => (x.puzzle(), x.goal) == (y.puzzle(), y.goal),
+        (V::Handle(x), V::Handle(y)) => x.ty() == y.ty(),
+        (V::EndTest(t, _), V::EndTest(u, _)) => t == u,
+        (V::Field(f, _), V::Field(g, _)) => f == g,
+        (V::Record(x), V::Record(y)) => {
+            x.fields().len() == y.fields().len()
+                && x.fields().iter().zip(y.fields()).all(|((n, _), (m, _))| n.as_str() == m.as_str())
+        }
+        (V::Sum(x), V::Sum(y)) => x.ty == y.ty,
+        (V::Fn(_) | V::Closure(_), V::Fn(_) | V::Closure(_)) => true,
+        _ => std::mem::discriminant(a) == std::mem::discriminant(b),
     }
 }
 
