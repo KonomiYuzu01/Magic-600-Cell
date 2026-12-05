@@ -792,9 +792,11 @@ impl Compiler {
         self.next_id
     }
 
-    /// A constructor of a sum type and its payload count (LG2.1; T1 draft). A program constructs verdicts, partial
-    /// results, reachability claims and declared values; a derivation comes from the host only (KN2.11), and a type
-    /// that is no sum type, such as evidence or a certificate, has no constructor.
+    /// A constructor of a sum type and its payload count (LG2.1; T1 draft). A program constructs `unknown` verdicts,
+    /// partial results, the `open` and `promised` reachability claims and declared values; the host-only constructors
+    /// (`Ty::host_only_ctor`: `yes`, `no`, `witnessed`, `by_theorem`, `refuted` and a derivation's) are refused here
+    /// as in the checker (KN2.11; FREEZE-05), and a type that is no sum type, such as evidence or a certificate, has no
+    /// constructor.
     fn sum_ctor(&self, ty: &Ty, ctor: &str) -> Result<(SumTy, usize), Refusal> {
         let sum = SumTy::of(ty).ok_or_else(|| rejected(format!("a construction of {ty:?}, which is no sum type")))?;
         if ty.host_only_ctor(ctor) {

@@ -964,7 +964,7 @@ fn read_child(value: &Json) -> Result<(), Refusal> {
         read_amounts(value.get(name))?;
     }
     for name in ["returned_memory", "live_after_return"] {
-        nat(value.get(name).expect("a checked field"))?;
+        nat128(value.get(name).expect("a checked field"))?;
     }
     let outcome = text(value, "outcome")?;
     require(OUTCOMES.contains(&outcome.as_str()), FORMAT)?;

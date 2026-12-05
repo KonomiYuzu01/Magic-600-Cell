@@ -1196,6 +1196,19 @@ fn freeze_03_a_summary_with_children_and_a_source_range_round_trips() {
     assert_eq!(refused(&with_result(&bytes, "children", Json::List(vec![no_code]))), FORMAT);
     let bad_source = with(&items[0], &["stop", "source", "start"], Some(Json::text("03")));
     assert_eq!(refused(&with_result(&bytes, "children", Json::List(vec![bad_source]))), codes_canon());
+
+    // A child's memory counts are read exactly: u128::MAX reads, a count past it is refused, not saturated.
+    for name in ["returned_memory", "live_after_return"] {
+        let at_max = with(&items[0], &[name], Some(Json::text(&u128::MAX.to_string())));
+        let at_max_bytes = with_result(&bytes, "children", Json::List(vec![at_max]));
+        assert!(Record::read(&at_max_bytes).is_ok(), "{name} at u128::MAX reads");
+        let past_max = with(&items[0], &[name], Some(Json::text("10000000000000000000000000000000000000000")));
+        assert_eq!(
+            refused(&with_result(&bytes, "children", Json::List(vec![past_max]))),
+            FORMAT,
+            "{name} past u128::MAX"
+        );
+    }
 }
 
 fn codes_canon() -> &'static str {
