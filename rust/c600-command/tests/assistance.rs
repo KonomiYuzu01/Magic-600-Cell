@@ -7,7 +7,9 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use c600_command::assistance::{label, refused, summary, JournalRow, RunInput, SOLVER_PICK};
+use c600_command::assistance::{
+    label, refused, summary, summary_under, JournalRow, RunInput, ADMITTED_CLASS, SOLVER_PICK,
+};
 use c600_command::Table;
 use c600_digest::{sha256, sha256_hex};
 use c600_kernel::json::{self, Value};
@@ -300,4 +302,64 @@ fn b3_a_refused_word_shows_its_reason() {
     let shown = json::parse(label(&provenance::canonical(&Json::Object(block)), &BTreeMap::new()).as_bytes()).unwrap();
     let program_name = shown.get("program").expect("program");
     assert_eq!((text(program_name, "module"), text(program_name, "entry")), ("unknown", "unknown"));
+}
+
+/// LP6-10 (BND.53's admitted-class declassifier, BND.35; OV-5 decision 3): under policy table version 1 a committed
+/// word that an `own` or `forked_built_in` program produced, directly or as a part of a picked word, counts the
+/// `admitted_class` declassifier in its commit row, beside its class in `classes` and the policy identity in `policy`,
+/// all recomputed from the stored block bytes. A built-in tool's word, an imported tool's word, a hand-entered word and
+/// the same journal under the interim reading (no admitted class) count none. Without the fix no row counts it.
+#[test]
+fn lp6_10_an_admitted_word_counts_the_admitted_class_declassifier() {
+    let own = program(Author::Own, Profile::Solving, "save", &[]);
+    let forked = program(Author::ForkedBuiltIn, Profile::Solving, "fork", &[]);
+    let built = program(Author::BuiltIn, Profile::Solving, "repair", &[]);
+    let imported = program(Author::Imported, Profile::Solving, "theirs", &[]);
+    let pick = picked(&[sha256(&forked)]);
+    let typed = manual();
+    let blocks: Vec<&[u8]> = vec![&own, &pick, &built, &imported, &typed];
+    // The journal holds each block's bytes as stored; the summary reads them back.
+    let stored: Vec<Vec<u8>> = blocks.iter().map(|b| String::from_utf8(b.to_vec()).unwrap().into_bytes()).collect();
+    let events = ["e1", "e2", "e3", "e4", "e5"];
+    let rows: Vec<JournalRow> =
+        stored.iter().zip(events).map(|(b, event)| JournalRow { event, commit: true, block: Some(b) }).collect();
+    let kept = kept(&[&forked]);
+    let admitted: BTreeSet<String> = ["own", "forked_built_in"].into_iter().map(String::from).collect();
+
+    let v1 = read(&summary_under("s1", 2, &rows, &[], POLICY, &admitted, &kept));
+    assert_eq!(text(&v1, "policy"), POLICY, "the summary names the policy identity");
+    let own_row = row_of(&v1, "own", "program", false);
+    assert_eq!(list(own_row, "declassifiers"), vec![ADMITTED_CLASS.to_string()]);
+    assert_eq!(list(own_row, "classes"), vec!["own".to_string()]);
+    let pick_row = row_of(&v1, "own", "manual", true);
+    assert_eq!(list(pick_row, "declassifiers"), vec![ADMITTED_CLASS.to_string(), SOLVER_PICK.to_string()]);
+    assert_eq!(list(pick_row, "classes"), vec!["forked_built_in".to_string(), "own".to_string()]);
+    for (author, producer) in [("built_in", "program"), ("imported", "program")] {
+        let row = row_of(&v1, author, producer, false);
+        assert!(!list(row, "declassifiers").contains(&ADMITTED_CLASS.to_string()), "{author}");
+    }
+    let uses: i64 = match v1.get("commits") {
+        Some(Value::Array(rows)) => {
+            rows.iter().filter(|row| list(row, "declassifiers").contains(&ADMITTED_CLASS.to_string())).map(count).sum()
+        }
+        _ => panic!("commits"),
+    };
+    assert_eq!(uses, 2, "the own word and the pick from a forked tool's list");
+
+    let interim = read(&summary("s1", 2, &rows, &[], POLICY, &kept));
+    let Some(Value::Array(rows)) = interim.get("commits") else { panic!("commits") };
+    assert!(rows.iter().all(|row| !list(row, "declassifiers").contains(&ADMITTED_CLASS.to_string())));
+}
+
+/// The one `commits` row whose author is `author`, whose producer is `producer` and that counts the solver's pick
+/// or not, whatever its other declassifiers.
+fn row_of<'a>(summary: &'a Value, author: &str, producer: &str, pick: bool) -> &'a Value {
+    let rows = summary.get("commits").and_then(Value::as_array).expect("commits");
+    let mut found = rows.iter().filter(|row| {
+        let picked = list(row, "declassifiers").contains(&SOLVER_PICK.to_string());
+        text(row, "author") == author && text(row, "producer") == producer && picked == pick
+    });
+    let row = found.next().unwrap_or_else(|| panic!("no commit row {author}/{producer}"));
+    assert!(found.next().is_none(), "one row per key");
+    row
 }

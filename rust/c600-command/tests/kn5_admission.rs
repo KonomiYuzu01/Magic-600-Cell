@@ -16,7 +16,7 @@ use c600_command::{
 use c600_digest::sha256;
 use c600_kernel::json::{self, Value};
 use c600_kernel::{codes, Kernel, Verdict};
-use c600_run::boundary::{admit_preview, Pins, Store};
+use c600_run::boundary::{admit_preview, admit_preview_under, BoundaryPolicy, Pins, Store};
 use c600_run::provenance::{self, Author, Json, Pin, Producer, Profile};
 
 const SECRET: [u8; 32] = [7; 32];
@@ -146,11 +146,13 @@ const MISSING: [u8; 32] = [9; 32];
 struct Adapter {
     pins: Pins,
     kept: Arc<Mutex<Store>>,
+    /// Policy table version 1 as the boundary applies it, or `None` for the interim reading.
+    policy: Option<BoundaryPolicy>,
 }
 
 impl Adapter {
     fn new() -> Adapter {
-        Adapter { pins: pins(), kept: Arc::default() }
+        Adapter { pins: pins(), kept: Arc::default(), policy: None }
     }
 
     /// Keeps `block` under its content digest and returns the digest.
@@ -169,7 +171,11 @@ impl Provenance for Adapter {
     }
 
     fn admit(&self, block: &[u8]) -> Result<(), Error> {
-        admit_preview(block, &self.kept(), &self.pins).map_err(|refusal| Error::new(refusal.code, refusal.detail))
+        let admitted = match &self.policy {
+            Some(policy) => admit_preview_under(block, &self.kept(), &self.pins, policy),
+            None => admit_preview(block, &self.kept(), &self.pins),
+        };
+        admitted.map_err(|refusal| Error::new(refusal.code, refusal.detail))
     }
 }
 
@@ -647,4 +653,52 @@ fn a_retyped_tool_word_is_a_new_hand_entered_word() {
     assert_eq!(format!("{:?}", f.layer.records()), records);
     assert_eq!(f.layer.record("tool").cloned(), tool_record);
     f.refused("tool", code::NOT_GRANTED, "the tool's saved word, after the retyped one was admitted");
+}
+
+/// LP6-11 (OV-5's labels, ADR-D01.8): the preview result the shell's `operation.preview` delivers for a program's word
+/// names its source, the producing program (module source digest and entry) and its author class, with the classes
+/// of its parts. A built-in tool's word under the interim reading and an `own` tool's word admitted under version 1
+/// both carry it; a hand-entered word carries none, so its result is as before.
+#[test]
+fn lp6_11_a_programs_preview_names_its_program_and_author_class() {
+    let module = provenance::hex(&sha256(b"a tool's module"));
+    let label = |f: &Fixture| f.layer.preview().expect("a preview").summary().get("source").cloned();
+    let expect = |author: &str| {
+        let program = json::object([("entry", text("save")), ("module", text(&module))]);
+        let classes = Value::Array(vec![text(author)]);
+        json::object([
+            ("author", text(author)),
+            ("classes", classes),
+            ("producer", text("program")),
+            ("program", program),
+        ])
+    };
+
+    let mut f = fixture(&[]);
+    f.write("built", &[1, 2], &program(Author::BuiltIn, Profile::Solving, &[]));
+    f.preview(record_draft("built"));
+    assert_eq!(label(&f), Some(expect("built_in")), "a built-in tool's word");
+    f.write("typed", &[1, 2], &manual(&[]));
+    f.preview(record_draft("typed"));
+    assert_eq!(label(&f), None, "a hand-entered word names no program");
+    let plain = f.layer.preview().unwrap().summary();
+    assert!(plain.get("source").is_none(), "an unlabelled result keeps its fields");
+
+    let mut f = fixture(&[]);
+    let mut admitted = std::collections::BTreeSet::new();
+    admitted.insert("own".to_owned());
+    admitted.insert("forked_built_in".to_owned());
+    let policy = BoundaryPolicy {
+        identity: "policy table version 1".into(),
+        admitted,
+        withheld: Default::default(),
+        state_independent_rows: Default::default(),
+        fixed_lists: Default::default(),
+        fixed_object_sets: Default::default(),
+    };
+    let v1 = Adapter { policy: Some(policy), ..Adapter::new() };
+    f.layer.set_provenance(Box::new(v1));
+    f.write("own", &[1, 2], &program(Author::Own, Profile::Solving, &[]));
+    f.preview(record_draft("own"));
+    assert_eq!(label(&f), Some(expect("own")), "an own tool's word admitted under version 1");
 }

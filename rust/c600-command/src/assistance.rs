@@ -16,7 +16,8 @@
 //!   and `commits` stand still. A word the solver typed or retyped appears as `own` and `manual` (BND.13). An imported
 //!   0.4 macro appears with producer `import`, its own kind, never as `manual` (BND.23). A picked word counts the
 //!   `solver_pick` declassifier, and its `classes` join the classes of its parts, so a pick from an imported tool's
-//!   list shows `imported` there (OV-5).
+//!   list shows `imported` there (OV-5). Under policy table version 1 ([`summary_under`]) a commit whose word or a
+//!   part is an admitted class's program output counts the `admitted_class` declassifier (BND.53; LP6-10).
 //! - [`label`] is the label of a shown preview (OV-5; ADR-D01.8): the program that produced the word, if any, its
 //!   author class, and the classes of its parts. [`refused`] is what a refused word shows: the refusal's code and
 //!   its reason, the refusal's detail.
@@ -46,6 +47,8 @@ const PROFILES: [&str; 4] = ["none", "solving", "research", "tool_authoring"];
 const PRODUCERS: [&str; 3] = ["manual", "import", "program"];
 /// The declassifier a pick uses (BND.53).
 pub const SOLVER_PICK: &str = "solver_pick";
+/// The admitted-class declassifier (BND.53; OV-5): a program word of a class the policy admits reached the preview.
+pub const ADMITTED_CLASS: &str = "admitted_class";
 /// How deep [`label`] and [`summary`] follow parts before reading the rest `unknown`.
 const MAX_DEPTH: usize = 64;
 
@@ -136,15 +139,16 @@ fn parts(block: &Value) -> Vec<Option<String>> {
     }
 }
 
-/// The author classes of `block` and of its parts, recursively, through `kept` (SHA-256 hex to block text). A part
-/// that `kept` does not hold, or that does not read, adds `unknown` (BND.21, BND.85). The walk ends on a cycle.
-fn classes(block: &Value, kept: &BTreeMap<String, String>) -> BTreeSet<String> {
-    let mut found = BTreeSet::from([facts(block).author]);
+/// The facts of `block` and of its parts, recursively, through `kept` (SHA-256 hex to block text); `None` for a part
+/// that `kept` does not hold or that does not read, and for the parts beyond the depth bound (BND.21, BND.85). The
+/// walk ends on a cycle.
+fn reached(block: &Value, kept: &BTreeMap<String, String>) -> Vec<Option<Facts>> {
+    let mut found = vec![Some(facts(block))];
     let mut seen = BTreeSet::new();
     let mut pending: Vec<(Option<String>, usize)> = parts(block).into_iter().map(|p| (p, 1)).collect();
     while let Some((part, depth)) = pending.pop() {
         let Some(sha) = part else {
-            found.insert("unknown".into());
+            found.push(None);
             continue;
         };
         if !seen.insert(sha.clone()) {
@@ -152,17 +156,33 @@ fn classes(block: &Value, kept: &BTreeMap<String, String>) -> BTreeSet<String> {
         }
         let held = kept.get(&sha).filter(|text| sha256_hex(text.as_bytes()) == sha);
         let Some(part) = held.and_then(|text| read(text.as_bytes())) else {
-            found.insert("unknown".into());
+            found.push(None);
             continue;
         };
-        found.insert(facts(&part).author);
+        found.push(Some(facts(&part)));
         if depth >= MAX_DEPTH {
-            found.insert("unknown".into());
+            found.push(None);
             continue;
         }
         pending.extend(parts(&part).into_iter().map(|p| (p, depth + 1)));
     }
     found
+}
+
+/// The author classes of `block` and of its parts, recursively, through `kept`. A part that `kept` does not hold, or
+/// that does not read, adds `unknown` (BND.21, BND.85).
+fn classes(block: &Value, kept: &BTreeMap<String, String>) -> BTreeSet<String> {
+    reached(block, kept).into_iter().map(|f| f.map_or_else(|| "unknown".into(), |f| f.author)).collect()
+}
+
+/// Whether a word with `block` reached its preview through the admitted-class declassifier under a policy that admits
+/// `admitted` (BND.53; OV-5): the block or a part is a program's output whose author class the policy admits. A
+/// built-in tool's output passes BND.84 by itself and uses no declassifier.
+fn admitted_use(block: &Value, kept: &BTreeMap<String, String>, admitted: &BTreeSet<String>) -> bool {
+    reached(block, kept)
+        .into_iter()
+        .flatten()
+        .any(|f| f.producer == "program" && f.author != "built_in" && admitted.contains(&f.author))
 }
 
 fn texts(items: impl IntoIterator<Item = String>) -> Value {
@@ -214,13 +234,31 @@ pub fn refused(code: &str, detail: &str) -> String {
 
 /// `AssistanceSummary` (BND.35) of the journal range `rows` of session `session` in epoch `epoch`, the run records
 /// `runs` and the policy identity `policy`, with the part blocks the session keeps (`kept`, SHA-256 hex to block
-/// text). Canonical JSON bytes with one terminal line feed.
+/// text). Canonical JSON bytes with one terminal line feed. The policy admits no class (the interim reading,
+/// BND.54); [`summary_under`] takes policy table version 1's admitted classes.
 pub fn summary(
     session: &str,
     epoch: u64,
     rows: &[JournalRow<'_>],
     runs: &[RunInput<'_>],
     policy: &str,
+    kept: &BTreeMap<String, String>,
+) -> Vec<u8> {
+    summary_under(session, epoch, rows, runs, policy, &BTreeSet::new(), kept)
+}
+
+/// [`summary`] under a policy whose admitted author classes are `admitted` (OV-5's `admitted`; LP6-10). A word commit
+/// whose block or a part is a program's output of an admitted class, other than `built_in`, counts the
+/// [`ADMITTED_CLASS`] declassifier, so the row names the class (`classes`), the summary the policy (`policy`) and the
+/// count the use, all recomputed from the journal's blocks. FP.17's block does not record the use itself yet: its
+/// `declassified` entry needs a `record` Ref that no frozen record kind serves for a class and a policy identity.
+pub fn summary_under(
+    session: &str,
+    epoch: u64,
+    rows: &[JournalRow<'_>],
+    runs: &[RunInput<'_>],
+    policy: &str,
+    admitted: &BTreeSet<String>,
     kept: &BTreeMap<String, String>,
 ) -> Vec<u8> {
     let range: Vec<Value> = rows
@@ -246,7 +284,13 @@ pub fn summary(
                 (none, BTreeSet::new())
             }
             Some(bytes) => match read(bytes) {
-                Some(block) => (facts(&block), classes(&block, kept)),
+                Some(block) => {
+                    let mut found = facts(&block);
+                    if admitted_use(&block, kept, admitted) {
+                        found.declassifiers.insert(ADMITTED_CLASS.into());
+                    }
+                    (found, classes(&block, kept))
+                }
                 None => (unknown(), BTreeSet::from(["unknown".to_string()])),
             },
         };

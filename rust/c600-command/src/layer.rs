@@ -322,6 +322,11 @@ pub struct Preview {
     /// and the commit waits out the settle interval once a frame shows this one. A preview that replaces an unseen
     /// replacement keeps its mark, since the solver has seen neither. `None` when it replaced nothing the solver saw.
     pub replaced: Option<u64>,
+    /// OV-5's label of a shown preview (ADR-D01.8; LP6-11): for a word a program produced, the program (its module's
+    /// source digest and entry), its author class and the classes of its parts, as [`crate::assistance::label`]
+    /// gives them from the word's provenance block at admission. `None` for a word no program produced: a typed or
+    /// picked word, an imported 0.4 macro, an inline recipe. The solve record's `AssistanceSummary` is apart from it.
+    pub source: Option<Value>,
 }
 
 fn rows_json(rows: &[SupportRow]) -> Value {
@@ -369,6 +374,10 @@ impl Preview {
         // ADR-D01.9's mark: only a replacement names the preview it replaced, so every other summary is as before.
         if let (Value::Object(fields), Some(replaced)) = (&mut summary, self.replaced) {
             fields.insert("replaced".to_owned(), Value::Int(replaced as i64));
+        }
+        // OV-5's label: only a program's word names its source, so every other summary is as before.
+        if let (Value::Object(fields), Some(source)) = (&mut summary, &self.source) {
+            fields.insert("source".to_owned(), source.clone());
         }
         summary
     }
@@ -3170,6 +3179,27 @@ impl<S: Store> CommandLayer<S> {
         Ok(ResolvedDraft { source: draft.clone(), letters, reads: vec![RecordRead::of(name, record)] })
     }
 
+    /// OV-5's label of the preview of `resolved` (ADR-D01.8; LP6-11): the label [`crate::assistance::label`] gives the
+    /// block of the record the draft read, when a program produced its word. A record that changed since the draft
+    /// read it gives the label of an unreadable block, every field `unknown` (BND.21); the preview is stale then
+    /// anyway (KN0.8). `None` for an inline recipe and for a word no program produced.
+    fn source_of(&self, resolved: Option<&ResolvedDraft>) -> Option<Value> {
+        let read = resolved?.reads.first()?;
+        let record = self.records.get(&read.record);
+        let block = record.and_then(|r| r.value.as_ref()).map(|value| value.provenance.as_bytes());
+        let label = if RecordRead::of(&read.record, record) == *read {
+            let block = block?;
+            let program = json::parse(block).ok().and_then(|b| b.get("producer").and_then(|p| p.get("kind")).cloned());
+            if program != Some(Value::String("program".into())) {
+                return None;
+            }
+            crate::assistance::label(block, &self.blocks)
+        } else {
+            crate::assistance::label(b"", &self.blocks)
+        };
+        json::parse(label.as_bytes()).ok()
+    }
+
     /// The draft digest of `p`'s draft as its records stand now (KN0.8). A record draft reads its records again, so a
     /// write of one, its undo included, makes the preview stale; an inline recipe's digest never changes.
     fn draft_now(&self, p: &Preview) -> String {
@@ -3241,6 +3271,7 @@ impl<S: Store> CommandLayer<S> {
                     Derivation::Derived(d) => (Some(d.state), d.effect, d.protection),
                     Derivation::Refused(r) => (None, r.effect, r.protection),
                 };
+                let source = self.source_of(resolved.as_ref());
                 let preview = Preview {
                     id,
                     command: command.to_owned(),
@@ -3255,6 +3286,7 @@ impl<S: Store> CommandLayer<S> {
                     effect,
                     protection,
                     replaced: self.replacing(),
+                    source,
                 };
                 let result = ResultRef { job: Some(id), digest: digest(&preview.summary()) };
                 if let Some(old) = self.slot.replace(preview) {
@@ -3504,6 +3536,7 @@ impl<S: Store> CommandLayer<S> {
             Derivation::Refused(r) => (None, r.effect, r.protection),
         };
         let id = self.next_job();
+        let source = self.source_of(Some(&resolved));
         let preview = Preview {
             id,
             command: invocation.command.clone(),
@@ -3518,6 +3551,7 @@ impl<S: Store> CommandLayer<S> {
             effect,
             protection,
             replaced: self.replacing(),
+            source,
         };
         if let Some(old) = self.slot.replace(preview) {
             self.history.insert(old.id, PreviewState::Replaced);
