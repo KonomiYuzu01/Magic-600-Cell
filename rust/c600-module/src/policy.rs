@@ -132,6 +132,7 @@ impl HostPolicy {
                 .map(|class| class.name().to_string())
                 .collect(),
             state_independent_rows: table.state_independent_rows(),
+            admitted_rows: table.admitted_rows(),
             fixed_lists: self.fixed_lists.clone(),
         }
     }

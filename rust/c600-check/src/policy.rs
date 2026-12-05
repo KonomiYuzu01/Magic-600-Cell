@@ -240,6 +240,17 @@ impl PolicyTable {
         self.tier_row(row).is_some_and(|item| item.ruling == Ruling::In)
     }
 
+    /// The rows the base tier rules `in` (OV-5): the engine rows a solver's tool may read.
+    pub fn admitted_rows(&self) -> BTreeSet<String> {
+        self.base_tier
+            .iter()
+            .filter_map(|entry| match &entry.item {
+                TierItem::Row(row) if entry.ruling == Ruling::In => Some(row.clone()),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub fn state_independent_rows(&self) -> BTreeSet<String> {
         self.base_tier
             .iter()

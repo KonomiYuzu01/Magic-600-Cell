@@ -138,6 +138,9 @@ pub struct BoundaryPolicy {
     pub withheld: BTreeSet<String>,
     /// Rows ruled `in` with state-independent facts (OV-5's static facts).
     pub state_independent_rows: BTreeSet<String>,
+    /// Rows the base tier rules `in` (OV-5): the only engine rows a solver's tool reads in the solving profile
+    /// ([`Boundary::engine_read`]).
+    pub admitted_rows: BTreeSet<String>,
     /// The content digests of the lists a pick may record as fixed: the shipped manifest's fixed entries (setup search
     /// for a named target, the repair list) and fixed object sets (OV-5's fork limits; BND.54). A pick record whose
     /// `fixed` is set for any other list, a fork's included, is read as a pick from a list that is not fixed. Reading
@@ -335,6 +338,23 @@ impl<'a> Boundary<'a> {
         boundary
     }
 
+    /// OV-5 at a keyless read that the store does not hold and the engine would answer: in the solving profile under
+    /// version 1, a solver's tool reads only a row the base tier rules `in`, and any other name is refused with
+    /// `LG3:capability.not_granted` before the engine is asked (BND.21, BND.64). Gives whether the read joins the run's
+    /// `read_state`: always, except a solver's read of a state-independent row under version 1. A built-in tool's
+    /// rows stay as its class lists them. The checker refuses the names it knows statically (`c600-check::admit_under`);
+    /// this is the decision for the rest, kept in one place for the engine read node.
+    fn engine_read(&self, query: &str) -> Result<bool, &'static str> {
+        let producer = &self.context.producer;
+        let Some(policy) = self.policy.as_ref().filter(|_| producer.author != Author::BuiltIn) else {
+            return Ok(true);
+        };
+        if producer.profile == Profile::Solving && !policy.admitted_rows.contains(query) {
+            return Err(NOT_GRANTED);
+        }
+        Ok(!(producer.profile == Profile::Solving && policy.state_independent_rows.contains(query)))
+    }
+
     /// Applies OV-5's policy table to this run.
     pub fn under(mut self, policy: BoundaryPolicy) -> Self {
         self.policy = Some(policy);
@@ -433,8 +453,10 @@ impl Host for Boundary<'_> {
             self.join(&block);
             return Ok(value);
         }
-        if matches!(request, Request::Snapshot { .. }) {
-            self.reads_state = true;
+        if let Request::Snapshot { query, .. } = request {
+            if self.engine_read(query)? {
+                self.reads_state = true;
+            }
         }
         self.engine.perform(request)
     }

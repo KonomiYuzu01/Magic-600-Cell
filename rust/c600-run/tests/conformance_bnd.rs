@@ -154,6 +154,7 @@ fn v1() -> BoundaryPolicy {
             .map(|class| class.name().into())
             .collect(),
         state_independent_rows: table.state_independent_rows(),
+        admitted_rows: table.admitted_rows(),
         fixed_lists: BTreeSet::new(),
     }
 }
@@ -1561,5 +1562,58 @@ fn b2_fork_limits_fixed_only_for_a_shipped_list() {
         .unwrap_err();
         assert_eq!(refusal.code, NOT_GRANTED, "{author:?}: a fork's list marked fixed is not fixed");
         assert!(refusal.detail.contains("no shipped fixed entry"), "{}", refusal.detail);
+    }
+}
+
+/// OV-5 at the engine read (BND.21, BND.64): a keyless read the store does not hold goes to the engine, so in the
+/// solving profile under version 1 a solver's tool reads only a row the base tier rules `in`; any other name is
+/// refused with `LG3:capability.not_granted` before the engine is asked. A workspace record the store holds still
+/// reads; a built-in tool, another profile and the interim reading are unaffected. Every block here records a state
+/// read: static admission counts every keyless read as one (`c600-check::admit_under`), whatever it reads.
+#[test]
+fn b1_a_keyless_engine_read_outside_the_base_tier_is_refused() {
+    let refused = Err(NOT_GRANTED);
+    let cases = [
+        ("solving_row", Author::Own, Profile::Solving, true, false, refused),
+        ("solving_row", Author::ForkedBuiltIn, Profile::Solving, true, false, refused),
+        ("solving_row", Author::Imported, Profile::Solving, true, false, refused),
+        ("positions", Author::Own, Profile::Solving, true, false, Ok(true)),
+        ("effect", Author::Own, Profile::Solving, true, false, Ok(true)),
+        ("saved", Author::Own, Profile::Solving, true, true, Ok(true)),
+        ("solving_row", Author::BuiltIn, Profile::Solving, true, false, Ok(true)),
+        ("solving_row", Author::Own, Profile::Research, true, false, Ok(true)),
+        ("solving_row", Author::Own, Profile::ToolAuthoring, true, false, Ok(true)),
+        ("solving_row", Author::Own, Profile::Solving, false, false, Ok(true)),
+    ];
+    for (query, author, profile, version_1, held, expected) in cases {
+        let what = format!("{query}, {author:?}, {profile:?}, version 1: {version_1}");
+        let source = format!(
+            "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+             export fn go() -> Int effects [snapshot, workspace] {{\n    \
+             let n = read_snapshot<Int>(\"{query}\");\n    \
+             let kept = write_workspace<Int>(\"out\", n);\n    return n;\n}}\n"
+        );
+        let mut engine = Engine { snapshot: BTreeMap::from([(query.into(), Value::int(7))]), ..Engine::default() };
+        let mut store = Store::default();
+        if held {
+            let block = output_of(Author::Own, Profile::ToolAuthoring, false);
+            store.keep(&block);
+            store.records.insert(ws(query), stored(Value::int(7), &block));
+        }
+        let policy = version_1.then(v1);
+        let ran = run_with_policy(&[&source], "go", (author, profile), vec![], vec![], &mut engine, &mut store, policy);
+        let summary = &ran.run.summary;
+        let asked = engine.log.iter().any(|line| line == &format!("snapshot {query}"));
+        match expected {
+            Err(code) => {
+                assert_eq!((summary.outcome, summary.code), (Outcome::Error, Some(code)), "{what}");
+                assert!(!asked, "{what}: the engine is not asked");
+            }
+            Ok(reads_state) => {
+                assert_eq!((summary.outcome, summary.code), (Outcome::Completed, None), "{what}");
+                assert_eq!(field::may_read_state(&block_at(&store, &ws("out"))), reads_state, "{what}");
+                assert_eq!(asked, !held, "{what}: the engine answers a name the store does not hold");
+            }
+        }
     }
 }

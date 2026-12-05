@@ -217,3 +217,30 @@ fn lp6_04_a_fork_check_reference_names_its_lineage() {
     };
     assert_ne!(check("guarded_setups"), check("protection"));
 }
+
+/// The ordinary host refuses at run time a keyless read of an engine row outside the base tier in the solving profile,
+/// before the engine answers; a base-tier row still reads.
+#[test]
+fn lp6_04_the_host_refuses_a_keyless_read_of_a_row_outside_the_base_tier() {
+    for (query, refused) in [("solving_row", true), ("positions", false)] {
+        let body =
+            format!("export fn go() -> Int effects [snapshot] {{\n    return read_snapshot<Int>(\"{query}\");\n}}\n");
+        let host = modules();
+        install(&host, &package(&module("m", &[], &[], &body), &[]), &[solving("go", Author::Own)]).unwrap();
+        let mut engine = Engine::fixture();
+        engine.rows.insert(query.into(), Value::int(7));
+        let session = Identity::full();
+        let request = RunRequest {
+            session: &session,
+            run: "run",
+            base: "rev-7",
+            args: vec![],
+            inputs: vec![],
+            pins: pins(),
+            options: Options::new(WIDE),
+        };
+        let ran = host.bind("m", "go").unwrap().run(request, &mut engine, &mut Store::default()).unwrap();
+        let code = ran.outcome.run.summary.code;
+        assert_eq!(code, refused.then_some(NOT_GRANTED), "{query}: {:?}", ran.outcome.run.summary);
+    }
+}
