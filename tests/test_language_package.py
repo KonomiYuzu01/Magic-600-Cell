@@ -190,6 +190,27 @@ fn supported(header: &Json) -> bool { header.get("version") == Some(&Json::Int(7
         self.assert_cli_error("stale member source digest: c600-session", "check", "--record", str(record),
                               "--target-dir", str(self.root / "target"))
 
+    def test_record_commit_is_informational_and_digests_bind(self):
+        # A build record's commit names the build's checkout for a reader; its digests bind it (integration read A2).
+        record = self.build_record()
+        target = ("--target-dir", str(self.root / "target"))
+        data = json.loads(record.read_text())
+        for commit in ("fedcba9876543210fedcba9876543210fedcba98", data["commit"]):
+            with self.subTest(commit=commit):
+                data["commit"] = commit
+                record.write_text(json.dumps(data))
+                self.assertEqual(self.run_cli("check", "--record", str(record), *target), (0, ""))
+        for commit in ("fedcba9876543210fedcba9876543210fedcba98", "0123456789abcdef0123456789abcdef01234567"):
+            with self.subTest(stale="inventory_sha256", commit=commit):
+                stale = dict(data, commit=commit, inventory_sha256="0" * 64)
+                record.write_text(json.dumps(stale))
+                self.assert_cli_error("stale inventory_sha256", "check", "--record", str(record), *target)
+            with self.subTest(stale="member_sources", commit=commit):
+                sources = dict(data["member_sources"], **{"c600-session": "0" * 64})
+                record.write_text(json.dumps(dict(data, commit=commit, member_sources=sources)))
+                self.assert_cli_error("stale member source digest: c600-session", "check", "--record", str(record),
+                                      *target)
+
     def test_build_rejects_changed_inputs(self):
         for path in ("rust/c600-session/src/lib.rs", self.embedded):
             with self.subTest(path=path):
