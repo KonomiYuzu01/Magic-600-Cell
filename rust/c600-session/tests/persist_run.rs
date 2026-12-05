@@ -13,10 +13,11 @@ use std::collections::BTreeMap;
 use c600_check::check;
 use c600_digest::{sha256, sha256_hex};
 use c600_kernel::IdentityBlock;
-use c600_run::interp::{load, CancelFlag, Host, Loaded, Options, Request, RowTariff, Sink};
+use c600_run::interp::{load, refuse_with_fact, CancelFlag, Host, Loaded, Options, Request, RowTariff, Sink};
 use c600_run::meter::code::GENERATOR_INPUT;
 use c600_run::meter::{self, Amounts, Interruption};
 use c600_run::provenance::{self, Author, Pin, Producer, Profile};
+use c600_run::rotation::FailedFact;
 use c600_run::value::Value;
 use c600_session::persist::codec::{self, canonical, Json};
 use c600_session::persist::codes::{DIGEST, FORMAT, PROVENANCE, VERSION};
@@ -980,4 +981,164 @@ fn ct_bnd_23_every_run_record_names_its_policy_and_reproduces_under_it_only() {
         algorithm: "sha256-counter-draft-1".into(),
     }];
     assert_eq!(Record::read(&seeded.write().unwrap()).unwrap().key.seeds, seeded.key.seeds);
+}
+
+// ------------------------------------------------------------------------------------------------- FREEZE-03
+
+/// `bytes` with the record's exact payload field `name` replaced, in canonical form.
+fn with_result(bytes: &[u8], name: &str, new: Json) -> Vec<u8> {
+    let value = codec::read_canonical(bytes).unwrap();
+    canonical(&with(&value, &["payload", "result", name], Some(new)))
+}
+
+/// FREEZE-03, DET.30, DET.6: the reader checks the result's shape before anything derives coverage from it. A
+/// `completed` result without its summary (no counters, no value) is refused with a typed refusal and never reads
+/// complete; only the two summary-less endings, a safety stop and a lost runtime, may lack the summary, each with its
+/// own code. A genuinely completed empty enumeration still reads complete and may deny.
+#[test]
+fn freeze_03_a_completed_result_without_its_summary_is_refused() {
+    // The positive control: a completed empty enumeration, as the writer records it.
+    let (empty, empty_bytes, _) = Job::new(NOTHING, "main", &[]).record();
+    assert!(empty.key.parameters.grants.iter().all(|grant| grant.kind != "clock"));
+    assert_eq!(Record::read(&empty_bytes).unwrap(), empty);
+    let read = reading(&empty, &[]);
+    assert_eq!((read.coverage.clone(), read.may_deny()), (Coverage::Complete, true));
+
+    // The review's counterexample: completed, code null, used null, value null.
+    let hollow = with_result(&with_result(&empty_bytes, "used", Json::Null), "value", Json::Null);
+    let original = hollow.clone();
+    assert_eq!(refused(&hollow), FORMAT);
+    assert_eq!(hollow, original, "a refusal leaves the bytes as they were");
+    let answer = reproduce(&hollow, &BTreeMap::new(), &Admission::of(&empty.key), watched_never);
+    assert_eq!(answer, Reproduction::Refused(FORMAT.into()), "refused before any reading");
+    // Each missing part alone is refused too: the counters, the value, the child ledger's shape.
+    assert_eq!(refused(&with_result(&empty_bytes, "used", Json::Null)), FORMAT);
+    assert_eq!(refused(&with_result(&empty_bytes, "value", Json::Null)), FORMAT);
+    assert_eq!(refused(&with_result(&empty_bytes, "children", Json::Null)), FORMAT);
+    assert_eq!(refused(&with_result(&empty_bytes, "children", Json::List(vec![Json::Null]))), FORMAT);
+    // A completed run has no stop boundary.
+    let (cut, cut_bytes, _) = {
+        let mut job = Job::new(SEARCH, "main", &[100, 49]);
+        job.limits = Amounts { steps: 20, ..WIDE };
+        job.record()
+    };
+    let boundary = field(&cut.result, &["stop"]).clone();
+    assert_ne!(boundary, Json::Null);
+    assert_eq!(refused(&with_result(&empty_bytes, "stop", boundary.clone())), FORMAT);
+
+    // A summary-ful stop keeps its boundary and counters and returns no value.
+    assert_eq!(Record::read(&cut_bytes).unwrap(), cut);
+    assert_eq!(refused(&with_result(&cut_bytes, "stop", Json::Null)), FORMAT);
+    assert_eq!(refused(&with_result(&cut_bytes, "used", Json::Null)), FORMAT);
+    let value = field(&empty.result, &["value"]).clone();
+    assert_eq!(refused(&with_result(&cut_bytes, "value", value)), FORMAT);
+    let mut stop = boundary.clone();
+    stop = with(&stop, &["phase"], Some(Json::text("nowhere")));
+    assert_eq!(refused(&with_result(&cut_bytes, "stop", stop)), FORMAT);
+
+    // Summary-less endings: only the two, each with its own outcome and code, and nothing of a summary.
+    let key = Job::new(NOTHING, "main", &[]).key(Vec::new());
+    let summary_less = |ending: Ending, safety_stop: Option<u128>| {
+        let record = Record { safety_stop, ..recorded(key.clone(), exact(&ending, &[]), NOTHING.as_bytes()) };
+        record.write()
+    };
+    assert!(summary_less(Fault::RuntimeLost.ending(), None).is_ok());
+    assert!(summary_less(Ending::SafetyStop, Some(3)).is_ok());
+    // A summary-less error under any other code is refused: it claims a stop it cannot show.
+    let other = summary_less(Ending::Fault { code: meter::code::STEPS }, None);
+    assert_eq!(other.unwrap_err().code, FORMAT);
+    let lost = summary_less(Fault::RuntimeLost.ending(), None).unwrap();
+    // A lost runtime with a summary's part, or under another outcome, is refused.
+    assert_eq!(refused(&with_result(&lost, "used", field(&empty.result, &["used"]).clone())), FORMAT);
+    assert_eq!(refused(&with_result(&lost, "outcome", Json::text("cut_off"))), FORMAT);
+    assert_eq!(refused(&with_result(&lost, "outcome", Json::text("completed"))), FORMAT);
+    // A summary-ful stop cannot carry a summary-less ending's code.
+    assert_eq!(refused(&with_result(&cut_bytes, "code", Json::text(codes::RUNTIME_LOST))), FORMAT);
+    let as_error = with_result(&cut_bytes, "outcome", Json::text("error"));
+    assert_eq!(refused(&with_result(&as_error, "code", Json::text(codes::RUNTIME_LOST))), FORMAT);
+}
+
+// ------------------------------------------------------------------------------------------------- FREEZE-15
+
+const MISMATCH: &str = "KN2:input.menu_binding_mismatch";
+
+/// A host that refuses every file read with a menu-binding mismatch and its typed fact (ERR.8).
+struct Mismatched(FailedFact);
+
+impl Host for Mismatched {
+    fn tariff(&mut self, _: &Request) -> Result<RowTariff, &'static str> {
+        Ok(RowTariff { kernel_cost: 1, result_bound: 16 })
+    }
+
+    fn perform(&mut self, _: &Request) -> Result<Value, &'static str> {
+        Err(refuse_with_fact(MISMATCH, self.0.clone()))
+    }
+
+    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8]) -> Result<(), &'static str> {
+        Err(meter::code::NOT_GRANTED)
+    }
+}
+
+/// The record of `READS` run against a host that refuses with `fact`.
+fn refused_with(fact: FailedFact) -> (Record, Vec<u8>) {
+    let job = Job::new(READS, "main", &[]);
+    let key = job.key(Vec::new());
+    let loaded = build(&job.source);
+    let run = loaded
+        .run("m", "main", Vec::new(), &mut Mismatched(fact), &Options::new(key.limits))
+        .unwrap_or_else(|r| panic!("{r:?}"));
+    let result = exact(&Ending::Run { summary: &run.summary, output: run.output.as_deref() }, &[]);
+    let record = recorded(key, result, &job.source);
+    let bytes = record.write().unwrap_or_else(|r| panic!("{r}"));
+    (record, bytes)
+}
+
+fn binding(held: &str) -> FailedFact {
+    FailedFact::MenuBinding {
+        source: "binding".into(),
+        differs: "order".into(),
+        expected: Some("a".repeat(64)),
+        held: Some(held.repeat(64)),
+    }
+}
+
+/// FREEZE-15 (the session half), DET.6, ERR.8: a stop's typed fact is part of the exact payload. A host-supplied
+/// menu-order mismatch round-trips through the session run record, and two stops that differ only in their facts
+/// serialize differently.
+#[test]
+fn freeze_15_a_stops_typed_fact_round_trips_through_the_run_record() {
+    let (record, bytes) = refused_with(binding("b"));
+    assert_eq!((record.outcome(), record.code()), ("error", Some(MISMATCH)));
+    let stop = record.stop().expect("an error keeps its boundary");
+    assert_eq!(stop.failed_fact, Some(binding("b")), "the host's fact is in the record");
+    let back = Record::read(&bytes).unwrap();
+    assert_eq!(back, record);
+    assert_eq!(back.stop(), Some(stop));
+
+    // Only the fact differs; the bytes differ with it.
+    let (other, other_bytes) = refused_with(binding("c"));
+    assert_eq!(other.key, record.key);
+    assert_ne!(other_bytes, bytes);
+    assert_ne!(canonical(&other.result), canonical(&record.result));
+
+    // Each kind of fact round-trips.
+    let facts = [
+        FailedFact::MalformedField { field: "cap".into() },
+        FailedFact::MenuBinding { source: "request".into(), differs: "free_mode".into(), expected: None, held: None },
+        FailedFact::SearchBound { n: "7".into(), d: "9".into(), limit: 1 << 100 },
+        FailedFact::SearchBoundNat { field: "n".into(), digits: 41 },
+    ];
+    for fact in facts {
+        let (_, bytes) = refused_with(fact.clone());
+        assert_eq!(Record::read(&bytes).unwrap().stop().and_then(|stop| stop.failed_fact), Some(fact));
+    }
+
+    // A fact that is not one of ERR.8's typed shapes is refused.
+    let boundary = field(&record.result, &["stop"]).clone();
+    let unknown = with(&boundary, &["failed_fact", "kind"], Some(Json::text("guess")));
+    assert_eq!(refused(&with_result(&bytes, "stop", unknown)), FORMAT);
+    let extra = with(&boundary, &["failed_fact", "note"], Some(Json::text("x")));
+    assert_eq!(refused(&with_result(&bytes, "stop", extra)), FORMAT);
+    let missing = with(&boundary, &["failed_fact"], None);
+    assert_eq!(refused(&with_result(&bytes, "stop", missing)), FORMAT);
 }
