@@ -164,8 +164,10 @@ CHECKS += LANGUAGE_DOCS_CHECKS + [
     ["tests/test_language_scans.py"],
     # LP6's packaging (K0, K1; LP6-18): the language inventory is current (its setUp runs inventory --check's checks)
     # and the build-record checker refuses an incomplete record or outputs that differ from the build directory. A
-    # real release build and its check --record stay outside the fast tier (C600_PACKAGE_REAL_BUILD=1).
+    # real release build and its check --record run in the full tier (test_language_package_build.py, over the fast
+    # budget by its recorded time below).
     ["tests/test_language_package.py"],
+    ["tests/test_language_package_build.py"],
     # LP5's archive import (R0): the Git-blob corpus granted to the c600-archive importer (PS3.10 to PS3.17).
     ["tests/test_lp5_archive.py"],
     # LP6's path B importer end to end (I7): sessions that the 0.4 engine writes, imported by a debug build of
@@ -252,6 +254,7 @@ HEAVY_AREAS: dict[str, tuple[str, ...]] = {
         "leads_repair", "leads_covers", "leads_scale")},
     "tests/test_jumbling_word_check.py": _J1 + ("docs/progress/1.0/jumbling-midstage.md",),
     "tests/test_language_rust.py": _RUST,
+    "tests/test_language_package_build.py": _RUST + ("tools/release/",),
     "tests/test_language_rust_checkers.py": _RUST,
     # LP6's path B driver: the importer in the Rust workspace, the 0.4 engine and model that write its sessions, and
     # the frozen reader that reads the packages back.
@@ -356,6 +359,7 @@ def plan_base(tier: str, base: str) -> str:
 # the full run on main of 3 November 2026; "median" marks the median of the five full runs on main of 27 to 30 November
 # 2026 (runs 45924562777, 46093329629, 46155476016, 46203033422 and 46328812291), and estimates say so.
 SECONDS = {
+    "tests/test_language_package_build.py": 600,  # estimate: a clean release build of the product on Windows
     "tests/test_jumbling_store_j1.py": 667, "tests/test_jumbling_j1_replay.py": 646,  # medians
     "tests/test_jumbling_x1_witness.py": 559, "tests/test_jumbling_observations.py": 249,
     "tests/test_jumbling_nu.py": 241, "tests/test_jumbling_straddlers.py": 172,

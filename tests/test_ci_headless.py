@@ -55,11 +55,11 @@ class SelectChecksTests(unittest.TestCase):
         def heavy(changed):
             return {c[0] for c in self.mode(changed)[2] if c[0] in rh.HEAVY_AREAS}
         ffi, core, looklab = "tests/test_render_ffi.py", "renderer/core/check_core.py", "tools/looklab/check.py"
-        path_b = "tests/test_path_b_import.py"
-        rust = {"tests/test_language_rust.py", ffi, path_b}
+        path_b, build = "tests/test_path_b_import.py", "tests/test_language_package_build.py"
+        rust = {"tests/test_language_rust.py", ffi, path_b, build}
         rust |= {p for p in rh.HEAVY_AREAS if "rust_" in p or "command_route" in p}
         j1 = set(rh.HEAVY_AREAS) - {"tests/test_language_rust.py", "tests/test_language_rust_checkers.py", ffi, core,
-                                    looklab, path_b}
+                                    looklab, path_b, build}
         self.assertEqual(heavy(["rust/c600-kernel/src/lib.rs"]), rust)
         self.assertEqual(heavy(["research/jumbling/differential/x.py"]), j1)
         self.assertEqual(heavy(["docs/wiki/log.md", "core.py"]), j1 | {path_b})
