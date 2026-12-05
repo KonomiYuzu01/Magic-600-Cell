@@ -1126,6 +1126,7 @@ fn freeze_15_a_stops_typed_fact_round_trips_through_the_run_record() {
         FailedFact::MalformedField { field: "cap".into() },
         FailedFact::MenuBinding { source: "request".into(), differs: "free_mode".into(), expected: None, held: None },
         FailedFact::SearchBound { n: "7".into(), d: "9".into(), limit: 1 << 100 },
+        FailedFact::SearchBound { n: "7".into(), d: "9".into(), limit: u128::MAX },
         FailedFact::SearchBoundNat { field: "n".into(), digits: 41 },
     ];
     for fact in facts {
@@ -1141,4 +1142,62 @@ fn freeze_15_a_stops_typed_fact_round_trips_through_the_run_record() {
     assert_eq!(refused(&with_result(&bytes, "stop", extra)), FORMAT);
     let missing = with(&boundary, &["failed_fact"], None);
     assert_eq!(refused(&with_result(&bytes, "stop", missing)), FORMAT);
+}
+
+/// FREEZE-03 and FREEZE-15 (part: a summary with a child ledger, a cancelled child, a source range and counters above
+/// `i128::MAX` round-trips through the record; a child whose code and stop disagree with its outcome is refused).
+#[test]
+fn freeze_03_a_summary_with_children_and_a_source_range_round_trips() {
+    use c600_run::meter::{ChildRecord, Outcome, Position, SourceRange, Summary};
+    let huge = Amounts { steps: u128::MAX, ..WIDE };
+    let stop = Position {
+        at: "main/0".into(),
+        phase: "interruption",
+        scope: "child".into(),
+        source: Some(SourceRange { digest: "d".repeat(64), start: 3, end: 9 }),
+        failed_fact: None,
+    };
+    let child = ChildRecord {
+        at: "main/0".into(),
+        requested: huge,
+        effective: WIDE,
+        outcome: Outcome::Cancelled,
+        code: Some(meter::code::CANCELLED_BY_USER),
+        stop: Some(stop.clone()),
+        used: WIDE,
+        returned_memory: 0,
+        live_after_return: 5,
+    };
+    let summary = Summary {
+        outcome: Outcome::Cancelled,
+        code: Some(meter::code::CANCELLED_BY_USER),
+        stop: Some(stop.clone()),
+        used: huge,
+        live_before_cleanup: 0,
+        live_after_cleanup: 0,
+        rows: Vec::new(),
+        children: vec![child],
+    };
+    let key = Job::new(NOTHING, "main", &[]).key(Vec::new());
+    let result = exact(&Ending::Run { summary: &summary, output: None }, &[]);
+    let record = recorded(key, result, NOTHING.as_bytes());
+    let bytes = record.write().unwrap_or_else(|r| panic!("{r}"));
+    let back = Record::read(&bytes).unwrap();
+    assert_eq!(back, record);
+    assert_eq!(back.stop(), Some(stop));
+    assert_eq!(field(&back.result, &["used", "steps"]), &Json::text(&u128::MAX.to_string()));
+
+    // A child's code and stop follow its outcome.
+    let children = field(&record.result, &["children"]).clone();
+    let Json::List(items) = &children else { panic!("a list") };
+    let completed = with(&items[0], &["outcome"], Some(Json::text("completed")));
+    assert_eq!(refused(&with_result(&bytes, "children", Json::List(vec![completed]))), FORMAT);
+    let no_code = with(&items[0], &["code"], Some(Json::Null));
+    assert_eq!(refused(&with_result(&bytes, "children", Json::List(vec![no_code]))), FORMAT);
+    let bad_source = with(&items[0], &["stop", "source", "start"], Some(Json::text("03")));
+    assert_eq!(refused(&with_result(&bytes, "children", Json::List(vec![bad_source]))), codes_canon());
+}
+
+fn codes_canon() -> &'static str {
+    "PS1:input.noncanonical_value"
 }

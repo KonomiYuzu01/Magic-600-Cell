@@ -674,7 +674,9 @@ impl Record {
         self.result.get("code").and_then(Json::as_text)
     }
 
-    /// The recorded stop boundary with its typed fact, if the run stopped with one (FREEZE-15, DET.6, ERR.8).
+    /// The recorded stop boundary with its typed fact, if the run stopped with one (FREEZE-15, DET.6, ERR.8). A record
+    /// that [`Record::read`] accepted always has a readable boundary here; `None` also stands for a boundary that a
+    /// hand-built [`Record`] holds in another shape.
     pub fn stop(&self) -> Option<Position> {
         self.result.get("stop").and_then(|stop| read_position(stop).ok())
     }
@@ -846,7 +848,9 @@ fn read_position(value: &Json) -> Result<Position, Refusal> {
         Json::Null => None,
         fact => Some(read_failed_fact(fact)?),
     };
-    Ok(Position { at: text(value, "at")?, phase, scope: text(value, "scope")?, source, failed_fact })
+    let read = Position { at: text(value, "at")?, phase, scope: text(value, "scope")?, source, failed_fact };
+    require(position(&read) == *value, FORMAT)?;
+    Ok(read)
 }
 
 /// ERR.8's typed rotation refusal context (IR-15 draft) in the receipt's form: an object with a `kind` key.
@@ -899,7 +903,7 @@ fn read_failed_fact(value: &Json) -> Result<FailedFact, Refusal> {
         }
         Some("search_bound") => {
             require(has_exactly(value, &["kind", "n", "d", "limit"]), FORMAT)?;
-            let limit = nat(value.get("limit").expect("a checked field"))?;
+            let limit = nat128(value.get("limit").expect("a checked field"))?;
             FailedFact::SearchBound { n: text(value, "n")?, d: text(value, "d")?, limit }
         }
         Some("search_bound_nat") => {
@@ -926,7 +930,7 @@ fn amounts(a: &Amounts) -> Json {
 fn read_amounts(value: Option<&Json>) -> Result<Amounts, Refusal> {
     let value = value.ok_or(Refusal::new(FORMAT))?;
     require(has_exactly(value, &["steps", "kernel_cost", "memory", "output"]), FORMAT)?;
-    let field = |name: &str| nat(value.get(name).expect("a checked field"));
+    let field = |name: &str| nat128(value.get(name).expect("a checked field"));
     Ok(Amounts {
         steps: field("steps")?,
         kernel_cost: field("kernel_cost")?,
@@ -1015,6 +1019,15 @@ fn read_pin(value: Option<&Json>) -> Result<Pin, Refusal> {
         *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).expect("checked hex");
     }
     Ok(Pin { version: text(value, "version")?, source })
+}
+
+/// A Nat field read exactly over the whole `u128` range: [`nat`]'s canonical decimal check, then the full value (the
+/// codec's reader saturates at `i128::MAX`, so a larger count would read back as another number).
+fn nat128(value: &Json) -> Result<u128, Refusal> {
+    nat(value)?;
+    let n = value.as_text().and_then(|text| text.parse::<u128>().ok()).ok_or(Refusal::new(FORMAT))?;
+    require(nat_text(n) == *value, FORMAT)?;
+    Ok(n)
 }
 
 /// FP.8's DigestRef of a SHA-256 hex.
