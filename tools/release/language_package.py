@@ -24,6 +24,7 @@ TOOL_MEMBERS = {
 TOOL_BINARIES = {
     "c600-jumble-adapter": "Serves the jumbling differential oracle.",
     "c600-jumble-route": "Serves the command-layer jumbling differential oracle.",
+    "c600-jumble-contacts": "Computes domain contact graphs for the Look Lab jumble samples (ADR-D02 B15).",
     "c600-lp3-oracle": "Replays the LP3 oracle cases through the command layer.",
     "c600-lp3-source": "Replays the LP3 oracle cases through the built-in script.",
     "c600-oracle-adapter": "Serves the full-model differential oracle.",
