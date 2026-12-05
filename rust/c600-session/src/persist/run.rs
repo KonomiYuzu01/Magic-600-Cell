@@ -64,8 +64,9 @@ const PAYLOAD: [&str; 7] = ["key", "key_version", "key_digest", "result", "safet
 const RESULT: [&str; 7] = ["outcome", "code", "stop", "used", "children", "value", "outputs"];
 const OUTCOMES: [&str; 4] = ["completed", "cut_off", "error", "cancelled"];
 const BUDGET_PREFIX: &str = "KN7:budget.";
-/// A stop boundary's failed phase: a metered dimension, `effect` or `interruption` (the meter's names).
-const PHASES: [&str; 6] = ["steps", "kernel_cost", "memory", "output", "effect", "interruption"];
+/// A stop boundary's failed phase: a metered dimension, `effect` or `interruption` (the meter's names), or a check
+/// job's `admission` or `check` (`c600-research`'s job, the other writer of this draft).
+const PHASES: [&str; 8] = ["steps", "kernel_cost", "memory", "output", "effect", "interruption", "admission", "check"];
 
 /// A consulted input captured before the key is sealed (DET.4, DET.41): its kind, its logical name (a granted resource
 /// scope or a record name, never a physical path, DET.40) and the SHA-256 and size of its bytes.
