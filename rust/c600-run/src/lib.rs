@@ -37,6 +37,7 @@ pub mod provenance;
 pub mod rng;
 pub mod rotation;
 pub mod step;
+pub mod stored;
 pub mod tower;
 pub mod trace;
 pub mod transfer;

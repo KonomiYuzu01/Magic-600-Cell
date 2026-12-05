@@ -18,7 +18,7 @@ use c600_run::menu::{MenuAlphabet, MenuIdentity};
 use c600_run::meter::code::NOT_GRANTED;
 use c600_run::meter::Outcome;
 use c600_run::provenance::{self, Author, Json, Profile};
-use c600_run::rotation::{RotationRequest, MENU_BINDING_MISMATCH};
+use c600_run::rotation::{FailedFact, RotationRequest, MENU_BINDING_MISMATCH};
 use c600_run::value::Value;
 use conformance::*;
 
@@ -210,6 +210,14 @@ fn ct_lg2_16_a_literal_in_free_mode_stops_before_the_step() {
         let ran = run(&source, entry, vec![], &mut host, &Options::new(WIDE));
         stopped(&ran, MENU_BINDING_MISMATCH);
         assert!(host.asked.is_empty());
+        // The stop carries ERR.8's typed fact, as the kernel's refusal of a binding in free mode does (FREEZE-15).
+        let fact = ran.summary.stop.as_ref().and_then(|p| p.failed_fact.clone());
+        assert_eq!(fact, Some(FailedFact::free_mode_literal()));
+        let Some(FailedFact::MenuBinding { source, differs, expected, held }) = fact else { panic!("a menu fact") };
+        assert_eq!(
+            (source.as_str(), differs.as_str(), expected, held),
+            ("binding", "free_mode_pins_no_menu", None, None)
+        );
     }
     let unbound = Value::RotationRequest(Arc::new(RotationRequest::literal(RotationOp::MenuDirect, 0, LINE)));
     assert_eq!(canonical(&unbound), None);

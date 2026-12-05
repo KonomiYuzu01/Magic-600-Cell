@@ -269,6 +269,14 @@ pub trait Host {
     fn perform(&mut self, request: &Request) -> Result<Value, &'static str>;
     /// Delivers an admitted value: published or written bytes, or an exact value to its sink.
     fn sink(&mut self, sink: &Sink, value: &Value, bytes: &[u8]) -> Result<(), &'static str>;
+    /// The qualified type under which the host holds the value a read takes, when it holds a stored value: a workspace
+    /// record keeps the type its writer declared (LG2.19's storage row; FREEZE-01, IR draft). `None` for state data,
+    /// which is exact, and for a host that stores nothing. [`crate::boundary::Boundary`] checks it against the read's
+    /// declared type before it performs the read ([`crate::stored::read_keeps`]), so an engine under a boundary that
+    /// holds stored values declares them here, and a host that wraps another below a boundary forwards it.
+    fn declared(&mut self, _request: &Request) -> Option<QTy> {
+        None
+    }
 }
 
 /// A host's refusal with its optional ERR.8 context (IR-15 draft).
@@ -1724,7 +1732,13 @@ impl<'a> Machine<'a> {
                             let identity = menu.shared_identity();
                             Value::RotationRequest(Arc::new(r.pinned(&identity.menu_id, &identity.menu_order)))
                         }
-                        None => return Err(self.fail(Some(n), "value", code::MENU_BINDING_MISMATCH)),
+                        // The stop carries the typed fact a host's refusal of the same binding gives (ERR.8;
+                        // FREEZE-15).
+                        None => {
+                            let mut stop = self.fail(Some(n), "value", code::MENU_BINDING_MISMATCH);
+                            stop.position.failed_fact = Some(crate::rotation::FailedFact::free_mode_literal());
+                            return Err(stop);
+                        }
                     },
                     v => v.clone(),
                 };
