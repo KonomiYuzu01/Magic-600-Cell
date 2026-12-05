@@ -171,6 +171,12 @@ impl Ready {
         let gate = Gate::default();
         let mut split = Split { engine, gate: &gate };
         let boundary = Boundary::new(&mut split, store, context);
+        // The approval's policy is the run's: under version 1 preview admission and the boundary's static facts read
+        // the same table that admitted the entry (OV-5).
+        let boundary = match &a.policy {
+            Some(policy) => boundary.under(policy.boundary()),
+            None => boundary,
+        };
         let mut outer = Outer { boundary, gate: &gate };
         let ran = execute(&mut outer);
         let shell = std::mem::take(&mut outer.boundary.shell);
