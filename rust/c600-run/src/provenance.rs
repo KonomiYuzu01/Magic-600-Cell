@@ -621,6 +621,18 @@ pub mod field {
         }
     }
 
+    /// FP.38's `list` of a version-1 `c600-pick` record that [`pick_payload`] reads: the content digest of the entry
+    /// or program that built the list (BND.54). `None` for any other record.
+    pub fn pick_list(record: &Json) -> Option<[u8; 32]> {
+        pick_payload(record)?;
+        let list = record.get("payload")?.get("list")?;
+        if is_digest_ref(list, "content") {
+            unhex(list.field_text("sha256"))
+        } else {
+            None
+        }
+    }
+
     fn pin(v: Option<&Json>) -> Option<Pin> {
         let v = v?;
         let source = unhex(v.get("source")?.field_text("sha256"))?;

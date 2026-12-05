@@ -1079,7 +1079,8 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// [`CommandLayer::new`] in the profile `profile` (BND.17; draft). The host sets it from the place the session
-    /// starts: an ordinary session, the practice copy included until LQ2 answers BND.15, is `solving`. The session's
+    /// starts: an ordinary session and the practice copy are `solving` (OV-5: the practice copy is a solving session,
+    /// BND.15). The session's
     /// start records it ([`Genesis::profile`]), a reopen reads it back ([`CommandLayer::open`]), and no row changes it.
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_profile(

@@ -4,8 +4,9 @@ use std::collections::BTreeSet;
 use std::str;
 
 use c600_check::{
-    admit_built_in, admit_under, Admission, AuthorClass, DisplayRule, Facts, Grant, Policy, PolicyError, PolicyTable,
-    PreviewRule, Reads, Ruling, Separation, TierItem, BASE_TIER_V1, EFFECT_UNDECLARED, NOT_GRANTED, TABLE_V1,
+    admit_built_in, admit_fork_under, admit_under, Admission, AuthorClass, DisplayRule, Facts, Grant, Policy,
+    PolicyError, PolicyTable, PreviewRule, Reads, Ruling, Separation, TierItem, BASE_TIER_V1, EFFECT_UNDECLARED,
+    NOT_GRANTED, TABLE_V1,
 };
 use c600_digest::sha256_hex;
 use c600_ir::build::*;
@@ -527,4 +528,45 @@ fn ct_bnd_24_v1_emits_no_flow_refusal() {
             admit_tool(&table, program, author, &["linalg"]);
         }
     }
+}
+
+/// B2, OV-5's first fork limit: a forked built-in tool is never a fork of a research-tier module in the solving
+/// profile. The same previewing fork passes when its parent is a shipped module outside the research tier (a fork of
+/// the repair list is a program) and is refused with `LG3:capability.not_granted` when its parent is a research-tier
+/// module, beside what `admit_under` finds; the fork's own admission is otherwise `admit_under`'s.
+#[test]
+fn b2_a_fork_of_a_research_tier_module_is_refused() {
+    let table = PolicyTable::v1().unwrap();
+    let program = command_tool(preview());
+    let research: BTreeSet<String> = ["search", "strategies"].into_iter().map(String::from).collect();
+    let shipped = BTreeSet::new();
+    let fork = |lineage: &[&str]| {
+        admit_fork_under(&table, &program, "tool", "go", lineage, &research, &Grant::none(), &shipped).unwrap()
+    };
+    let plain = admit_under(&table, &program, "tool", "go", AuthorClass::ForkedBuiltIn, &Grant::none(), &shipped);
+    assert!(plain.unwrap().is_admitted());
+    let repair_fork = fork(&["repair"]);
+    assert!(repair_fork.is_admitted(), "{repair_fork:#?}");
+    assert_eq!(repair_fork.separation, Separation { reads_state: false, prepares_previews: true });
+    // A fork of a fork is judged by its whole line: a research-tier module anywhere in it refuses.
+    for (parent, lineage) in [
+        ("search", &["search"][..]),
+        ("strategies", &["strategies"][..]),
+        ("search", &["my_fork", "search"][..]),
+        ("strategies", &["repair", "strategies"][..]),
+    ] {
+        let refused = fork(lineage);
+        assert_eq!(refused.codes(), [NOT_GRANTED], "{parent}");
+        let note = &refused.diagnostics[0].note;
+        assert!(note.contains(parent) && note.contains("research-tier"), "{note}");
+    }
+    let fork_of_fork = fork(&["my_fork", "repair"]);
+    assert!(fork_of_fork.is_admitted(), "{fork_of_fork:#?}");
+    let unrecorded = fork(&[]);
+    assert_eq!(unrecorded.codes(), [NOT_GRANTED], "an unrecorded lineage reads unknown");
+    assert!(unrecorded.diagnostics[0].note.contains("BND.21"));
+    // A fork whose own body is refused keeps that refusal and gains the fork limit's.
+    let reading = command_tool(preview_after(row("positions")));
+    let both = admit_fork_under(&table, &reading, "tool", "go", &["search"], &research, &Grant::none(), &shipped);
+    assert_eq!(both.unwrap().codes(), [NOT_GRANTED, NOT_GRANTED]);
 }

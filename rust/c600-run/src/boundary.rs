@@ -39,7 +39,12 @@
 //!   fixed object set (the record's `fixed` is false) is refused with `LG3:capability.not_granted`: BND.54 serves the
 //!   solver's own pick under BND.55, which stays open until the joint setting, so the interim admits none (LP2 draft;
 //!   it fails closed). A pick from a fixed entry, such as a built-in setup search or repair list, passes, and admission
-//!   follows the listed entry's block in `parts` (BND.85, CT-BND-29). Then it refuses with
+//!   follows the listed entry's block in `parts` (BND.85, CT-BND-29). Under version 1 the pick rule of BND.55 stands
+//!   and a picked word takes the class of the list's producer (OV-5): a pick is fixed only when its record says so
+//!   and its `list` is in [`BoundaryPolicy::fixed_lists`], the shipped manifest's fixed entries and object sets. Any
+//!   other pick, a fork's list marked fixed included, must hold the list's producer block among its parts, so the
+//!   traversal applies that producer's class; without it the class reads unknown and the pick is refused with
+//!   `LG3:capability.not_granted` (BND.21). Then it refuses with
 //!   `LG3:capability.not_granted` author `unknown`, research output and program output excluded by the policy. Under
 //!   version 1 the admitted-class declassifier applies to each block regardless of its `read_state`.
 //! - The engine's preview call does not take the block yet (KN5.9); the shell record keeps it beside the answer.
@@ -56,7 +61,7 @@ use c600_digest::sha256;
 use crate::interp::{Host, Refusal, Request, RowTariff, Sink};
 use crate::menu::{MenuIdentity, INCOMPATIBLE_ALPHABET};
 use crate::meter::code::NOT_GRANTED;
-use crate::provenance::{self, field, Pin, Producer, Profile, INCOMPATIBLE};
+use crate::provenance::{self, field, Author, Pin, Producer, Profile, INCOMPATIBLE};
 use crate::value::{MenuWord, Value};
 
 /// Where a stored value lives.
@@ -109,8 +114,9 @@ pub struct Pins {
 }
 
 /// Policy table version 1 as the boundary applies it (OV-5): plain data a host fills from
-/// `c600_check::PolicyTable`.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+/// `c600_check::PolicyTable`. It has no default: an empty value would admit no class and withhold none, so a host
+/// builds every field from the table.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundaryPolicy {
     /// The policy identity, the digest of the shipped table (BND.27, BND.28).
     pub identity: String,
@@ -120,6 +126,12 @@ pub struct BoundaryPolicy {
     pub withheld: BTreeSet<String>,
     /// Rows ruled `in` with state-independent facts (OV-5's static facts).
     pub state_independent_rows: BTreeSet<String>,
+    /// The content digests of the lists a pick may record as fixed: the shipped manifest's fixed entries (setup search
+    /// for a named target, the repair list) and fixed object sets (OV-5's fork limits; BND.54). A pick record whose
+    /// `fixed` is set for any other list, a fork's included, is read as a pick from a list that is not fixed. Reading
+    /// (LP6 B2): a pick record's `list` names the list's producer by the content digest of the producer's output block,
+    /// the block BND.85 keeps in the word's `parts`, so the two compare as equal digests.
+    pub fixed_lists: BTreeSet<[u8; 32]>,
 }
 
 /// Preview admission in a solving session (BND.61, BND.84, BND.85). It reads the stored blocks of the word and of
@@ -194,10 +206,27 @@ fn admit_one(
         if field::pick_chosen(&b) != Some(chosen) {
             return refuse(INCOMPATIBLE, "records a pick whose `chosen` differs from its record's (FP.38)");
         }
-        if !fixed {
-            let why = "records a pick from a list that is no fixed entry or fixed object set, which the interim \
-                       does not admit while BND.55 is open (BND.54)";
-            return refuse(NOT_GRANTED, why);
+        match policy {
+            None if !fixed => {
+                let why = "records a pick from a list that is no fixed entry or fixed object set, which the interim \
+                           does not admit while BND.55 is open (BND.54)";
+                return refuse(NOT_GRANTED, why);
+            }
+            None => {}
+            Some(policy) => {
+                // OV-5: the pick rule of BND.55 stands, and a picked word takes the class of the list's producer.
+                // Only a list in the shipped manifest's fixed set is fixed; a fork of the repair list or of setup
+                // search is a program (OV-5's fork limits). For any other list the producer's block must be one of
+                // the word's parts, so the traversal below applies its class (BND.85); otherwise it reads unknown.
+                let list = record.as_ref().and_then(field::pick_list);
+                let shipped = list.is_some_and(|list| policy.fixed_lists.contains(&list));
+                if !(fixed && shipped) && !list.is_some_and(|list| field::parts(&b).contains(&list)) {
+                    let why = "records a pick from a list that is no shipped fixed entry or fixed object set, and the \
+                               list's producer is not among its parts, so its class reads unknown (OV-5, BND.21, \
+                               BND.85)";
+                    return refuse(NOT_GRANTED, why);
+                }
+            }
         }
     }
     let author = field::author(&b);
@@ -360,7 +389,10 @@ impl Host for Boundary<'_> {
                 return Ok(self.propose(request, &[], Some(word), target));
             }
             Request::SnapshotWith { query, .. } => {
-                if !self.policy.as_ref().is_some_and(|p| p.state_independent_rows.contains(*query)) {
+                // OV-5's static facts apply to the solver's tools; a built-in tool's rows stay as its class lists
+                // them, so its keyed reads join as a state read under either policy.
+                let built_in = self.context.producer.author == Author::BuiltIn;
+                if built_in || !self.policy.as_ref().is_some_and(|p| p.state_independent_rows.contains(*query)) {
                     self.reads_state = true;
                 }
                 return self.engine.perform(request);

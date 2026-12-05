@@ -153,7 +153,13 @@ fn v1() -> BoundaryPolicy {
             .map(|class| class.name().into())
             .collect(),
         state_independent_rows: table.state_independent_rows(),
+        fixed_lists: BTreeSet::new(),
     }
+}
+
+/// [`v1`] with `lists` as the shipped manifest's fixed entries and object sets (OV-5's fork limits).
+fn v1_fixed(lists: &[&[u8]]) -> BoundaryPolicy {
+    BoundaryPolicy { fixed_lists: lists.iter().map(|list| sha256(list)).collect(), ..v1() }
 }
 
 fn producer(source: &str, entry: &str, author: Author, profile: Profile) -> Producer {
@@ -1273,11 +1279,18 @@ fn b1_research_output_is_refused_under_v1_whatever_its_author() {
     }
 }
 
-/// OV-5 static facts (BND.39, FP.17): a keyed read of `effect` leaves a preview's block independent of state.
+/// OV-5 static facts (BND.39, FP.17): a solver's tool's keyed read of `effect` leaves a preview's block independent
+/// of state. A built-in tool's rows are unchanged under version 1 (OV-5), so its keyed read of the same row still
+/// joins as a state read.
 #[test]
 fn b1_a_state_independent_row_leaves_read_state_false() {
-    for (query, version_1, reads_state) in [("effect", true, false), ("effect", false, true), ("positions", true, true)]
-    {
+    let cases = [
+        (Author::Own, "effect", true, false),
+        (Author::Own, "effect", false, true),
+        (Author::Own, "positions", true, true),
+        (Author::BuiltIn, "effect", true, true),
+    ];
+    for (author, query, version_1, reads_state) in cases {
         let source = format!(
             "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
              export fn go(w: Word) -> Text effects [snapshot, preview] {{\n    \
@@ -1289,7 +1302,7 @@ fn b1_a_state_independent_row_leaves_read_state_false() {
         let ran = run_with_policy(
             &[&source],
             "go",
-            (Author::Own, Profile::Solving),
+            (author, Profile::Solving),
             word(),
             vec![],
             &mut engine,
@@ -1297,12 +1310,12 @@ fn b1_a_state_independent_row_leaves_read_state_false() {
             version_1.then(v1),
         );
         assert_eq!(ran.run.output.as_deref(), Some(ACK));
-        let expected = if version_1 { Ok(()) } else { Err(NOT_GRANTED) };
-        assert_eq!(answer(&ran), expected, "{query}, version 1: {version_1}");
+        let expected = if version_1 || author == Author::BuiltIn { Ok(()) } else { Err(NOT_GRANTED) };
+        assert_eq!(answer(&ran), expected, "{author:?} {query}, version 1: {version_1}");
         assert_eq!(engine.previews.len(), usize::from(version_1));
         assert_eq!(engine.log.first(), Some(&format!("snapshot_with {query}")));
         let block = provenance::read(&store.blocks[&ran.shell[0].block]).unwrap();
-        assert_eq!(field::may_read_state(&block), reads_state, "{query}, version 1: {version_1}");
+        assert_eq!(field::may_read_state(&block), reads_state, "{author:?} {query}, version 1: {version_1}");
     }
 }
 
@@ -1443,4 +1456,109 @@ fn ct_kn5_13_the_adapter_refuses_tool_words_and_passes_the_rest() {
     let Answer::Previewed(Value::Receipt(receipt)) = &ran.shell[0].answer else { panic!("a preview") };
     assert!(equal(receipt.get("protection").unwrap(), &Value::tag("conflict")));
     assert_eq!(ran.run.output.as_deref(), Some(ACK));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// LP6 B2: classes and fork limits under policy table version 1 (OV-5; BND.55, BND.85).
+
+/// The admission answer for `word` with its listed `entries` and pick `record` kept, under `policy`, directly and
+/// through a built-in previewer's run. The two answers agree.
+fn admit_kept(word: &[u8], entries: &[&[u8]], record: &Json, policy: &BoundaryPolicy) -> Result<(), &'static str> {
+    let mut store = Store::default();
+    for entry in entries {
+        store.keep(entry);
+    }
+    store.keep_pick(&provenance::canonical(record));
+    let direct = admit_preview_under(word, &store, &pins(), policy).map_err(|r| r.code);
+    let run = preview_stored_with_policy(&mut store, None, Some(word), Some(policy.clone()));
+    assert_eq!(direct, run, "admission and a run agree");
+    direct
+}
+
+/// B2 (BND.55 as OV-5 settles it, BND.85): a word picked from a list that is not fixed takes the class of the list's
+/// producer. Under version 1 it builds a preview when the producer is `built_in`, `own` or `forked_built_in`, and is
+/// refused with `LG3:capability.not_granted` when the producer is `imported` or `unknown`, so a pick from an
+/// imported tool's list reads `imported` although the picked word's own block says `own` (BND.23). The interim
+/// reading refuses every such pick while BND.55 is open. A pick whose list's producer is not among the word's parts,
+/// or is replaced there by another entry, reads unknown and is refused, as is one whose producer block is not kept.
+#[test]
+fn b2_a_pick_takes_the_class_of_its_list_producer() {
+    let policy = v1();
+    let classes = [Author::BuiltIn, Author::Own, Author::ForkedBuiltIn, Author::Imported, Author::Unknown];
+    for author in classes {
+        let entry = output_of(author, Profile::Solving, true);
+        let record = pick_record(&entry, false);
+        let word = recorded(&picked(&[&entry]), &record);
+        let expected = match author {
+            Author::Imported | Author::Unknown => Err(NOT_GRANTED),
+            _ => Ok(()),
+        };
+        assert_eq!(admit_kept(&word, &[&entry], &record, &policy), expected, "version 1: {author:?}");
+        assert_eq!(field::author(&provenance::read(&word).unwrap()), "own", "BND.23: the word's own block");
+        let mut store = Store::default();
+        store.keep(&entry);
+        store.keep_pick(&provenance::canonical(&record));
+        let interim = admit_preview(&word, &store, &pins()).unwrap_err();
+        assert_eq!(interim.code, NOT_GRANTED, "interim: {author:?}");
+        assert!(interim.detail.contains("BND.55"), "interim: {}", interim.detail);
+
+        // The list's producer is not among the parts: the class reads unknown.
+        let other = output_of(Author::BuiltIn, Profile::Solving, false);
+        for (what, parts) in [("no parts", vec![]), ("another entry", vec![&other[..]])] {
+            let word = recorded(&picked(&parts), &record);
+            let refusal = {
+                let mut store = Store::default();
+                store.keep(&entry);
+                store.keep(&other);
+                store.keep_pick(&provenance::canonical(&record));
+                admit_preview_under(&word, &store, &pins(), &policy).unwrap_err()
+            };
+            assert_eq!(refusal.code, NOT_GRANTED, "{author:?}, {what}");
+            assert!(refusal.detail.contains("reads unknown"), "{author:?}, {what}: {}", refusal.detail);
+        }
+        // The producer's block is named but not kept.
+        let refusal = admit_kept(&word, &[], &record, &policy).unwrap_err();
+        assert_eq!(refusal, NOT_GRANTED, "{author:?}: the producer's block is missing");
+    }
+}
+
+/// B2, OV-5's fork limits at preview admission: `fixed` counts only for a list in the shipped manifest's fixed set.
+/// - A pick from the shipped repair list, marked fixed, passes without its producer among the parts (a fixed object
+///   set has none). The same record when the list is not shipped reads as not fixed and is refused.
+/// - A fork of the repair list is a program and inherits no declassifier. A pick from its list, even marked fixed,
+///   takes the fork's class: `forked_built_in` builds a preview, and the same fork's list in an `imported` or
+///   `unknown` tool is refused. Without the fork's block among the parts it reads unknown.
+#[test]
+fn b2_fork_limits_fixed_only_for_a_shipped_list() {
+    let shipped = output_of(Author::BuiltIn, Profile::Solving, false);
+    let record = pick_record(&shipped, true);
+    let bare = recorded(&picked(&[]), &record);
+    assert_eq!(admit_kept(&bare, &[], &record, &v1_fixed(&[&shipped])), Ok(()), "the shipped fixed list");
+    assert_eq!(admit_kept(&bare, &[], &record, &v1()), Err(NOT_GRANTED), "a list the manifest does not ship");
+    let listed = recorded(&picked(&[&shipped]), &record);
+    assert_eq!(admit_kept(&listed, &[&shipped], &record, &v1()), Ok(()), "a built-in list's own class");
+
+    for (author, expected) in
+        [(Author::ForkedBuiltIn, Ok(())), (Author::Imported, Err(NOT_GRANTED)), (Author::Unknown, Err(NOT_GRANTED))]
+    {
+        let fork = output_of(author, Profile::Solving, true);
+        let record = pick_record(&fork, true);
+        let policy = v1_fixed(&[&shipped]);
+        let word = recorded(&picked(&[&fork]), &record);
+        assert_eq!(admit_kept(&word, &[&fork], &record, &policy), expected, "{author:?}: the fork's class");
+        let bare = recorded(&picked(&[]), &record);
+        let refusal = admit_preview_under(
+            &bare,
+            &{
+                let mut store = Store::default();
+                store.keep_pick(&provenance::canonical(&record));
+                store
+            },
+            &pins(),
+            &policy,
+        )
+        .unwrap_err();
+        assert_eq!(refusal.code, NOT_GRANTED, "{author:?}: a fork's list marked fixed is not fixed");
+        assert!(refusal.detail.contains("no shipped fixed entry"), "{}", refusal.detail);
+    }
 }
