@@ -155,6 +155,9 @@ public sealed partial class SixCsEditor : VBoxContainer
     {
         if (Open?.Id != entry.Program) Show(entry.Program, entry.Line);
         else { Code.SetCaretLine(entry.Line - 1); Code.CenterViewportToCaret(); }
+        // D-F5: a reveal is the program showing where an output came from, not the solver resting the caret: it starts
+        // no follow wait, so it stages no preview and shows no other sample state.
+        follow.Stop();
         (int first, int last) = Region(entry.Line); Flash(first, last);
     }
 
