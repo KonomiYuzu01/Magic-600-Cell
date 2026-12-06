@@ -54,7 +54,7 @@ def good_dump(do: str, workspace: str = "solve") -> dict:
         "lines": [["frame", "600"], ["frame", "Workspace: Solve"], ["view:Global", "Global"],
                   ["panel:history", "History"], ["frame", "  let a = 1;\n\nshow(a);"], ["overlay:ContextMenu", "Unavailable: no preview"]],
         "errors": {"lamp": True, "count": 0, "failures": 0},
-        "d03": {"d": {"workspace": workspace, "focus_mode": False, "pair_maximised": False}},
+        "d03": {"d": {"workspace": workspace, "focus_mode": False, "pair_maximised": False, "status": []}},
     }
 
 
@@ -81,7 +81,8 @@ class D1Dumps(unittest.TestCase):
         self.assertIn('line["d"] = new SortedDictionary<string, object?>', rows)
         fields = re.findall(r'\["(\w+)"\] = frame\.', rows)
         self.assertEqual(fields, ["workspace", "focus_mode", "pair_maximised"])
-        self.assertEqual(set(fields), set(sidecar().D_FIELDS))
+        # The layout fields come from the frame in Dump; status is added to the finished line (WithStatus, CS M6).
+        self.assertEqual(set(fields) | {"status"}, set(sidecar().D_FIELDS))
         # The constructor does nothing: RowsD declares none, and its frame is set by the driver.
         self.assertNotIn("public RowsD(", rows)
         jumble = text(PROJECT / "D02" / "ShellJumble.cs")
@@ -173,6 +174,28 @@ class D1StatusPatterns(unittest.TestCase):
         problems = d.shape(dump)
         self.assertTrue(any("conflict" in problem for problem in problems), problems)
         self.assertIn("d03.d.status", text(PROJECT / "D03" / "RowsD.cs"))
+        # Listed as the change writes it: the conflict pattern alone, its shape word from status-patterns.json.
+        dump["d03"]["d"]["status"] = [{"role": "conflict", "shape": "cross_hatch", "views": ["Global"]}]
+        self.assertEqual(d.shape(dump), [])
+        self.assertEqual(d.PATTERN_SHAPES["conflict"], "cross_hatch")
+        for wrong in ([{"role": "conflict", "shape": "hatch", "views": ["Global"]}],
+                      [{"role": "conflict", "shape": "cross_hatch", "views": ["Global"]},
+                       {"role": "preview", "shape": "dashed_edge", "views": ["Global"]}],
+                      [{"role": "conflict", "shape": "cross_hatch", "views": ["Side"]}], []):
+            dump["d03"]["d"]["status"] = wrong
+            self.assertTrue(d.shape(dump), wrong)
+        # Nothing sent: nothing is on screen, whatever the counts say.
+        dump["status_patterns"]["sent"] = False
+        dump["d03"]["d"]["status"] = []
+        self.assertEqual(d.shape(dump), [])
+
+    def test_the_writer_adds_the_status_list_from_the_line_itself(self):
+        rows = text(PROJECT / "D03" / "RowsD.cs")
+        self.assertIn('d["status"] = new JsonArray(ScreenWords.Statuses(root["status_patterns"])', rows)
+        self.assertIn("stream.Write(D03.RowsD.WithStatus(buffer.ToArray()));", text(PROJECT / "D02" / "ShellJumble.cs"))
+        self.assertIn("public static IReadOnlyList<StatusOnScreen> Statuses(JsonNode? statusPatterns)",
+                      text(LAB / "app" / "Chrome" / "Model" / "Editor.cs"))
+        self.assertIn("(nameof(D03DStatusPatternsOnScreen), D03DStatusPatternsOnScreen)", text(LAB / "tests" / "D03DTests.cs"))
 
 
 if __name__ == "__main__":

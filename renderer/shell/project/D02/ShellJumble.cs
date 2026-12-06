@@ -1513,7 +1513,8 @@ internal sealed partial class D02Driver : Node
             json.WriteEndObject();
         }
         using var stream = new FileStream(path, FileMode.Append, System.IO.FileAccess.Write);
-        stream.Write(buffer.ToArray());
+        // ADR-D03 CS M6: track D lists the status patterns on screen, from the line's own status_patterns object.
+        stream.Write(D03.RowsD.WithStatus(buffer.ToArray()));
         stream.WriteByte((byte)'\n');
     }
 

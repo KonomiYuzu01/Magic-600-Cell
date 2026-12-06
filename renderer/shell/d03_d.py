@@ -23,7 +23,11 @@ WORKSPACES = tuple(w["id"] for w in json.loads(
 # ScreenText's groups: the frame, a view, a dock panel, an overlay, the key map, the rail and a free view's binding chip.
 GROUP = re.compile(r"frame|keymap|rail|(view|panel|overlay|binding):\S.*")
 # Track D's fields in the d03 object, and the keys a dump never holds there: what lies behind the screen.
-D_FIELDS = {"workspace": str, "focus_mode": bool, "pair_maximised": bool}
+D_FIELDS = {"workspace": str, "focus_mode": bool, "pair_maximised": bool, "status": list}
+# CS M6 (framework section 0.3): the status patterns' roles and their shape words, as status-patterns.json names them.
+PATTERN_SHAPES = {role: entry["shape"] for role, entry in json.loads(
+    (ROOT / "tools" / "looklab" / "data" / "design" / "status-patterns.json").read_text(encoding="utf-8"))["patterns"].items()}
+VIEWS = ("Global", "Local")
 BEHIND = frozenset({"samples", "sample_rows", "defects", "defect", "faults", "fault", "plant", "planted", "sealed",
                     "source", "sources", "expected", "answer", "answers"})
 
@@ -74,6 +78,44 @@ def shape(dump: dict) -> list[str]:
                 problems.append(f"d03.d.{key} is {fields[key]!r}, not a {kind.__name__}")
         if fields["workspace"] not in WORKSPACES:
             problems.append(f"d03.d.workspace is {fields['workspace']!r}, no workspace of workspaces.json")
+        if isinstance(fields["status"], list):
+            problems += status_problems(fields["status"], dump.get("status_patterns"))
+    return problems
+
+
+def on_screen(status_patterns) -> list[tuple[str, str, list[str]]]:
+    """CS M6: the status patterns the line's status_patterns object reports drawn: sent, with a shape, and drawn on a
+    piece in Global or Local; each as (role, shape word, views)."""
+    if not isinstance(status_patterns, dict) or status_patterns.get("sent") is not True:
+        return []
+    shown = []
+    for role, entry in (status_patterns.get("statuses") or {}).items():
+        shape = ((entry or {}).get("pattern") or {}).get("shape")
+        views = [view for view, key in zip(VIEWS, ("global", "local")) if (entry or {}).get(key, 0) > 0]
+        if shape and views:
+            shown.append((role, shape, views))
+    return shown
+
+
+def status_problems(status: list, status_patterns) -> list[str]:
+    """d03.d.status lists exactly the status patterns on screen, in order, each with its role, the shape word that
+    status-patterns.json gives that role, and the views that draw it."""
+    problems = []
+    listed = []
+    for i, entry in enumerate(status):
+        if not (isinstance(entry, dict) and set(entry) == {"role", "shape", "views"}):
+            problems.append(f"d03.d.status[{i}] is {entry!r}, not {{role, shape, views}}")
+            continue
+        if PATTERN_SHAPES.get(entry["role"]) != entry["shape"]:
+            problems.append(f"d03.d.status[{i}]: the role {entry['role']!r} with the shape {entry['shape']!r} is not "
+                            "a status pattern of status-patterns.json")
+        if not entry["views"] or any(view not in VIEWS for view in entry["views"]):
+            problems.append(f"d03.d.status[{i}]: the views {entry['views']!r}")
+        listed.append((entry["role"], entry["shape"], entry["views"]))
+    wanted = on_screen(status_patterns)
+    if listed != wanted:
+        problems.append(f"d03.d.status lists {[r for r, _, _ in listed]}, but the patterns on screen are "
+                        f"{[(r, s, v) for r, s, v in wanted]}")
     return problems
 
 
