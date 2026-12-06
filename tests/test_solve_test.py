@@ -688,6 +688,22 @@ class Fix(Sandbox):
                                           str(self.answer("novice/lv3-unknown", 1, "unknown")), "--out",
                                           str(self.out("a6")), "--seed", "4", "--ledger", str(ledger)]), 2)
 
+    def test_f3_every_dump_names_the_steps_played_since_the_one_before(self):
+        # E-F3: a step that changed the screen but wrote no dump made the next dump look like the cause (an Escape that
+        # cancelled a task was blamed on the following chord). Each dump carries the steps played since the previous
+        # dump, by kind and key or text only, so an undumped step is named. The 12-dump cap stays.
+        unit = "novice/lv3-residual"
+        steps = [{"chord": "A"}, {"chord": "Escape"}, {"chord": "B", "dump": True}, {"wait_ms": 100}, {"text": "x"}]
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, steps)), self.out("s1"), "chrome",
+                                           player=FakeShell())
+        dumps = [json.loads(line) for line in
+                 (self.out("s1") / solve_test.UNIT / "dumps.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([dump["since"] for dump in dumps], [
+            [],
+            [{"kind": "chord", "key": "A"}, {"kind": "chord", "key": "Escape"}, {"kind": "chord", "key": "B"}],
+            [{"kind": "wait_ms", "ms": 100}, {"kind": "text", "text": "x"}]])
+        self.assertEqual(solve_test.CAPS["dumps"], 12)
+
 
 class Runner(unittest.TestCase):
     """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes
