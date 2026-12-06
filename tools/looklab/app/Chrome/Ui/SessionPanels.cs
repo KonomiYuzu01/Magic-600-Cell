@@ -456,7 +456,11 @@ public sealed partial class HistoryPanel : VBoxContainer
     private readonly ScrollContainer scroll;
     // ADR-D03 A6: the entries the moves list built, by their place from the newest (LongLists.History).
     private (int First, int Count) built;
-    private (int First, int Count) Window() => LongLists.History(Moves.Entries.Count, tokens().Px("row.height"), scroll.ScrollVertical, scroll.Size.Y);
+    // A method body, not an arrow: A5's scan reads every "() =>" on the History dock as a widget's action.
+    private (int First, int Count) Window()
+    {
+        return LongLists.History(Moves.Entries.Count, tokens().Px("row.height"), scroll.ScrollVertical, scroll.Size.Y);
+    }
     private CompletionLog? completions;
     public CompletionLog? Completions
     {

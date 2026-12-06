@@ -451,6 +451,23 @@ class A6(unittest.TestCase):
         has(self, "LongHistoryBuildsTheRowsInView(host, frame, fault);", text(LAB / "app" / "Live" / "D03UiA.cs"))
 
 
+class A5Scan(unittest.TestCase):
+    def test_the_history_dock_has_no_widget_only_action(self):
+        """A local copy of A5ScreenChecksKeyboardAndWords' re-check N-7 (tools/looklab/tests/A5SolvingTests.cs) over the
+        History dock: every "() => call(" there is Send or Safe.Raise(Command, ...), outside Changed and Draw handlers.
+        It caught A6's arrow-bodied Window() in the full tier of 5855d74e."""
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        dock = body(panels, "public sealed partial class HistoryPanel", "private static Control CursorLine")
+        actions = 0
+        for m in re.finditer(r"(?P<before>[^\n]{0,24})\(\) => (?P<call>[A-Za-z_][A-Za-z_.]*)\((?P<first>[^,)]*)", dock):
+            if m["before"].endswith("Changed += ") or m["before"].endswith("Draw += "):
+                continue
+            actions += 1
+            self.assertTrue(m["call"] == "Send" or (m["call"] == "Safe.Raise" and m["first"] == "Command"),
+                            f"a widget-only action calls {m['call']}({m['first']}")
+        self.assertGreaterEqual(actions, 2)
+
+
 # A3's focus allowlist: the sites in Chrome/Ui/ that set a control's focus mode to none, counted per file, as A0 found
 # them. The list may only shrink: track A cleared its button sites in A3 (CommandPalette.cs, KeyMapPanel.cs; the commit
 # bar's scrub slider in SessionPanels.cs is no button), C6 and D4 clear theirs.
