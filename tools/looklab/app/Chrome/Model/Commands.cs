@@ -257,3 +257,18 @@ public sealed class PaletteModel
         clock = newest;
     }
 }
+
+// ADR-D03 A1 (D03-P-29; ADR-D01.17): a control that raises a row reads the host's answer for that row before the press.
+// A row the host cannot carry out now shows unavailable on its control, with the host's reason, and a press of it raises
+// nothing; the control never answers with a message after the press. The words are the palette's and the context menu's.
+public static class RowGate
+{
+    public const string Prefix = "Unavailable: ";
+
+    // The host's reason for the row, or null when it can run now or when there is no host to ask.
+    public static string? Why(Func<string, string?, string?>? unavailable, string command, string? argument) => unavailable?.Invoke(command, argument);
+
+    // The control's tooltip while its row is unavailable, or null.
+    public static string? Tip(Func<string, string?, string?>? unavailable, string command, string? argument) =>
+        Why(unavailable, command, argument) is { } why ? Prefix + why : null;
+}

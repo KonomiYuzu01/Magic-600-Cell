@@ -145,7 +145,9 @@ class A1(unittest.TestCase):
         self.assertTrue(listed, "RowsA names no History draft rows")
         drafts = set(re.findall(r'"([a-z.]+)"', listed.group(1)))
         self.assertEqual(drafts, {"history.show", "history.entry.toggle", "layout.roll"}, "CR-D03-3's rows")
-        self.assertEqual(dock - table, drafts, "a History row is registered in no mode the dock shows")
+        # CR-D03-4's session.branch.replay is A7's to register; until then the dock reads it unavailable on its control.
+        self.assertEqual(dock - table - drafts, {"session.branch.replay"}, "a History row is registered in no mode the dock shows")
+        self.assertTrue(drafts <= dock)
         add = body(text(PROJECT / "D03" / "ShellRows.cs"), "public static IReadOnlyList<string> AddDrafts", "public static bool Handles")
         has(self, "RowsA.HistoryDrafts", add)
         has(self, '"command-rows-draft.json"', add)
@@ -183,7 +185,7 @@ class A1(unittest.TestCase):
         has(self, '"operation.execute"', rows)
         has(self, "ShellPreview.CommitRow", rows)
         # The palette never commits: it passes no user event for either commit row, as for the preview's.
-        has(self, 'row.Command is ShellPreview.CommitRow or RowsA.Execute ? null : UserEvent.Click("command palette")', text(PROJECT / "ShellChrome.cs"))
+        has(self, 'row.Command is ShellPreview.CommitRow or RowsA.CommitRow ? null : UserEvent.Click("command palette")', text(PROJECT / "ShellChrome.cs"))
 
 
 # A3's focus allowlist: the sites in Chrome/Ui/ that set a control's focus mode to none, counted per file, as A0 found

@@ -2186,9 +2186,10 @@ class D02Session(unittest.TestCase):
         self.assertIn("case var session when ShellSession.Handles(session):", chrome)
         self.assertIn("ShellSession.Execute(frame, command, argument);", chrome)
         self.assertIn("ShellSession.Describe(_live && _shown <= int.MaxValue ? (int)_shown : null);", chrome)
+        # ADR-D03 A1: the History dock's one subscriber runs every row it raises, session.completion among them, through
+        # ExecuteAt as the dock's press (tests/test_d03_a.py, class A1).
         history = chrome[chrome.index("history.Command += (command, argument)"):chrome.index("var find =")]
-        self.assertIn('command == "session.completion"', history)
-        self.assertIn("Execute(command, argument);", history)
+        self.assertIn("history.Command += (command, argument) => ExecuteAt(command, argument, null, RowsA.DockPress);", history)
         session = text(PROJECT / "D02" / "ShellSession.cs")
         rows = session[session.index("Rows.UnionWith"):session.index("ShellSession.frame = frame;")]
         for row in ("session.timer.start", "session.timer.stop", "session.practice", "session.completion"):

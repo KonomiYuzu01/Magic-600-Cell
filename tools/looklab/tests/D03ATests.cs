@@ -11,6 +11,7 @@ internal static partial class Program
     private static IEnumerable<(string Name, Action Run)> D03ATests() => new (string, Action)[]
     {
         ("D03DraftRowsAbsentFromTable", D03DraftRowsAbsentFromTable),
+        ("D03A1RowsReadBeforeThePress", D03A1RowsReadBeforeThePress),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -44,5 +45,25 @@ internal static partial class Program
         // No default key: the default keymap binds none of them.
         string keymap = Read("data/design/keymap.json");
         foreach (string? id in ids) Check(!keymap.Contains("\"" + id + "\"", StringComparison.Ordinal), id + " has a default key");
+    }
+
+    // A1 (D03-P-29, D03-P-27, D03-P-24; ADR-D01.17): a control reads its row's state before the press, in the palette's
+    // and the context menu's words; the commit bar commits through the table's operation.execute, and the default keymap
+    // is unchanged (PV-7).
+    private static void D03A1RowsReadBeforeThePress()
+    {
+        Check(Magic600.Chrome.RowGate.Why(null, "macro.save", null) == null && Magic600.Chrome.RowGate.Tip(null, "macro.save", null) == null, "a control without a host is off");
+        Func<string, string?, string?> host = (command, argument) => command == "macro.save" ? "not in this build yet" : argument == null && command == "history.entry.toggle" ? "it needs the id of an entry" : null;
+        Equal(Magic600.Chrome.RowGate.Tip(host, "macro.save", null), "Unavailable: not in this build yet");
+        Equal(Magic600.Chrome.RowGate.Tip(host, "history.entry.toggle", null), "Unavailable: it needs the id of an entry");
+        Check(Magic600.Chrome.RowGate.Tip(host, "history.entry.toggle", "E3") == null && Magic600.Chrome.RowGate.Why(host, "session.redo", null) == null, "an available row reads unavailable");
+        Check(Read("app/Chrome/Ui/CommandPalette.cs").Contains("$\"Unavailable: {row.Unavailable}", StringComparison.Ordinal), "the palette's word for an unavailable row changed");
+        string panels = Read("app/Chrome/Ui/SessionPanels.cs");
+        string bar = panels.Substring(panels.IndexOf("public sealed partial class CommitBar", StringComparison.Ordinal));
+        bar = bar.Substring(0, bar.IndexOf("public sealed partial class PreviewPanel", StringComparison.Ordinal));
+        Check(bar.Contains("Safe.Raise(Command, \"operation.execute\", null)", StringComparison.Ordinal) && !bar.Contains("\"operation.preview.commit\"", StringComparison.Ordinal), "the bar does not commit through operation.execute");
+        string keymap = Read("data/design/keymap.json");
+        Check(!keymap.Contains("\"operation.execute\"", StringComparison.Ordinal) && keymap.Contains("\"operation.preview.commit\"", StringComparison.Ordinal), "the default keymap changed (PV-7)");
+        Check(Read("app/Live/LabDemo.cs").Contains("case \"operation.execute\":", StringComparison.Ordinal), "the sample host does not commit through operation.execute");
     }
 }
