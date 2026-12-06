@@ -1,0 +1,647 @@
+# ADR-D03 shell: build-direction framework, part 1
+
+Status: part 1, the build rows on frozen forms; part 2 follows A4. Written by Fable in a Linux cloud session on
+6 December 2026 for the integrator, on the subscription with no API. It is a framework only: nothing has started, it
+accepts nothing and freezes nothing, and it resolves no recorded conflict. The integrator's dispositions go in
+section 11, which is empty until the integrator fills it.
+
+Owner decision behind the framework: [25 November 2026](../../wiki/decisions/owner-decisions-2026-11-25.md), item 5:
+Fable frames, Opus builds one step per commit, and Fable reviews at checkpoints. The plan is
+[adr-d03-plan.md](adr-d03-plan.md); its section 9 names the lever this part uses: start the rows marked `build` beside
+A2 and A3. The rows are those of [A1, the gap list](adr-d03-a1-gap-list.md). The model for this page is
+[ADR-D02's framework](adr-d02-build-framework.md), revision 2.
+
+The frozen texts are cited and never edited: ADR-D01 (`docs/architecture/1.0/design/adr/ADR-D01-design-system.md` and
+its revisions 4 to 6 in the same folder) and `docs/architecture/1.0/design/adr/ADR-D02-jumble-research.md`. Clauses are
+cited by number (ADR-D01.36, R4 for revision 4, R5, R6), because several of A1's line numbers have drifted (finding
+F12).
+
+Evidence kind: source reading, plus the Python checks named in section 1 as run on Linux. Fable changed no file other
+than this one and ran no build, no C# compiler and no product window. Every statement about the code below is a lead
+until a test confirms it. Every relative path is from the repository root, except four short forms: `Chrome/` is
+`tools/looklab/app/Chrome/`, `Model/` and `Ui/` are its two folders, and `Live/` is `tools/looklab/app/Live/`.
+
+## 1. Overview
+
+**Shape (26 steps in 4 tracks and one optional step, 4 checkpoints, 1 gate sitting).**
+1. A0, the seams: one commit that gives every track its own files to add to, so that no later step edits a shared
+   file. Checkpoint C0 follows it, and only then do the tracks start.
+2. Track A, registry and reach: the History dock's and the commit bar's actions, the palette, keyboard reach.
+3. Track B, the preview and session model: release numbers, the provenance chain, sample preview sources, the tuning
+   switch, the truth and negative tests.
+4. Track C, canvas and views: the base puzzle's picks, status patterns and anchors, marks on free panes, the status
+   line, layout defects.
+5. Track D, dumps, documents and editor inputs: the agents' text dumps, document restore and problems, caret state,
+   backslash input, drag sources.
+6. GS, the one gate sitting on the owner's machine, after every track has merged.
+
+**Scope.** A1 marks 82 rows as build work. Part 1 takes 52 of them: 21 whole, 22 in part and 9 as a verifying test
+only. It leaves 30 out. Section 4 maps every one of the 82 and gives the reason for each row or part left out.
+
+**Order inside the tracks.**
+- First, what the reduced solve-test run needs and that is build work: D03-P-27 and D03-P-07 (A1, A3), D03-L-08 (A4),
+  D03-C-18 (C1) and D03-T-08 (D1). The run's other needs are not build rows and wait: D03-L-03, D03-L-06 and D03-L-04
+  go through A3's topic 5, and D03-T-03 is an owner item.
+- Next, A1's defects to verify early. Each opens with a failing check: D03-P-28 (A2), the layout undo's message (A1),
+  D03-P-16 (B2) and D03-P-18 (B1). D03-F-17 (B5) and the widget actions without rows (A1) open the same way.
+
+**The mode part 1 builds in.** ADR-D03 is on sample data with no backend and no servers. Its surfaces are read in
+`python renderer/shell/launch.py --frame --d02 --sample --puzzle jumble-off` (Track B's puzzle, 600-cell-Full) and the
+same with `--puzzle jumble-on`. Part 1 adds no new launch switch (finding F4), so every run without `--d02` and
+`--sample` is unchanged, and measured C9 runs are unchanged. A pane that has no sample content keeps its "not in this
+build yet" state without `--sample`; whether such panes should carry sample facts in every frame-mode run is a
+question for the integrator (finding F3).
+
+**Where code goes.** Reuse first, one shared library (owner, 26 November 2026, ADR-D02 build decision, section 15).
+- `tools/looklab/app/Chrome/Model/`: every rule. Pure C#, tested by console tests in `tools/looklab/tests/`.
+- `tools/looklab/app/Chrome/Ui/` and `tools/looklab/app/Live/`: thin Godot controls and sample wiring. LookLab's
+  project compiles both.
+- `renderer/shell/project/`: wiring only, a few lines per step. New shell files go in a new folder
+  `renderer/shell/project/D03/`. No CI job compiles this project (finding F1).
+- `renderer/bridge/host` and `renderer/core`: no change in part 1. The pick calls already serve the base puzzle
+  (finding F5). A step that finds it needs a host or core change stops and reports.
+
+**What a step can check, and where.** Builds run in Linux cloud sessions with no .NET SDK, no Godot, no GPU and no
+Windows.
+
+| Mark | Check | Where it runs |
+|---|---|---|
+| L | `python tests/test_renderer_shell.py` (static pins on source; 129 tests, 1 error on Linux, see F2), the track's own `tests/test_d03_<track>.py`, `python tests/test_shared_chrome.py`, `python tests/test_d02_layout.py`, `python tests/test_d02_samples.py`, `python tests/test_d02_words.py`, the Python expectations of a script (section 6), `git diff --check` | The cloud session, every step |
+| F | CI's full tier on the branch: the console tests (`python tools/looklab/check.py`) and LookLab's headless Godot lane (`python tools/looklab/check.py --godot`), which compile `Chrome/Model`, `Chrome/Ui` and `Live/` | GitHub's Windows runner, on request (`workflow_dispatch` with `tier: full`), at each checkpoint and before each merge |
+| S | `python renderer/shell/build_shell.py`: the only compiler of the shell's own C#. Headless: no window | The owner's machine, by the integrator at each merge; or CI, if step A0b lands |
+| W | A scripted product window: `python renderer/shell/d02_run.py --script <name>` | The gate sitting |
+| G | A gate measurement | The gate sitting |
+
+- A pull request's fast tier compiles no C# at all (finding F1). So a step's C# is unproven when it is committed. The
+  rule that follows: a step writes its console test in the same commit, the track asks for one full-tier run at each
+  checkpoint, and a track's pull request merges only on a green full-tier run of its final head.
+- `python tools/looklab/check.py` cannot run in the cloud session: it starts with `dotnet restore`.
+- The Python expectations of a scripted run are pure Python and run on Linux against synthetic dumps, as
+  `tests/test_d02_layout.py` does. The dump itself needs the window.
+- Headless results are never Windows/DirectX, input, long-session or performance evidence.
+
+**Every step.**
+- One step per commit. The commit message names the rows and the checks that ran, with their marks.
+- Run the L checks. Add the step's static pins to the track's own `tests/test_d03_<track>.py`, never to
+  `tests/test_renderer_shell.py` (a shared file; A0 owns its one D03 change).
+- A defect step commits its failing check first, in its own commit, with the failure recorded in the message. If the
+  check passes, the defect is not there: record that, keep the check, and skip the fix.
+- New user-visible words and new default keys are not invented. A word comes from a frozen clause, from
+  `tools/looklab/data/design/screen-words.json` or from a control that already shows it. A row that has no id in
+  `docs/progress/1.0/command-table.json` is a draft row with no key (section 5).
+- Round 3 values stay labelled placeholders; icons stay tier 1 glyphs.
+- The product rules hold in every step: no path chooses, ranks, pre-focuses or stages a move; a filter, a focus layer
+  or a mark never changes mechanical state; the 600-cell-Full profile and `assets/manifest.json` are untouched.
+- Subagent rules of the sprint apply: a writing task in its own worktree, package-level quiet commands, the same
+  error twice stops and escalates, `cargo clean` after any Rust build.
+
+## 2. Tracks and steps
+
+### File ownership
+
+No two tracks edit the same file. A0 lands first and is the only step that touches the shared files in the third
+column on behalf of the other tracks.
+
+| Track | Owns | Shared files it owns after A0 |
+|---|---|---|
+| A, registry and reach | `renderer/shell/project/ShellChrome.cs`; `renderer/shell/project/D03/ShellRows.cs` and `RowsA.cs`; `tools/looklab/app/Chrome/Model/Commands.cs`, `KeyMap.cs`, `Appearance.cs`; `tools/looklab/app/Chrome/Ui/CommandPalette.cs`, `SessionPanels.cs`, `AppearancePanel.cs`, `KeyMapPanel.cs`; `tools/looklab/app/Live/SampleMount.cs`, `LabDemo.cs`; `renderer/shell/d03_a.py`; `tests/test_d03_a.py`; `tools/looklab/tests/D03ATests.cs` | `tools/looklab/tests/Program.cs`, `tools/looklab/app/Entry.cs`, `tools/looklab/lane_d03.py`, `tools/looklab/check.py`, `tools/looklab/data/design/command-rows-d03.json`, `renderer/shell/build_shell.py`, `tests/test_renderer_shell.py` |
+| B, preview and session model | `tools/looklab/app/Chrome/Model/Session.cs`, `Boundary.cs`, `PreviewRequest.cs`, `ToolSlots.cs`, `SampleCheck.cs`, `Library.cs`, `SessionCells.cs`, `Research.cs`, `RepairList.cs`, `Tuning.cs`, `Solving.cs`; `tools/looklab/app/Chrome/Ui/TuningPanel.cs`; `renderer/shell/project/D02/ShellPreview.cs`, `ShellSession.cs`; `renderer/shell/project/D03/RowsB.cs`; `renderer/shell/d03_b.py`; `tests/test_d03_b.py`; `tools/looklab/tests/D03BTests.cs` | none |
+| C, canvas and views | `renderer/shell/project/Shell.cs`; `renderer/shell/project/D02/ShellPick.cs`, `ShellStatus.cs`, `ShellStyle.cs`, `ShellLocal.cs`, `ShellExplore.cs`; `tools/looklab/app/Chrome/Model/CorePlaces.cs`, `StatusPatterns.cs`, `ViewLink.cs`, `Frame.cs`, `Explore.cs`, `ColourMark.cs`, `Gallery.cs`; `tools/looklab/app/Chrome/Ui/ChromeFrame.cs`, `BindingChip.cs`; `renderer/shell/project/D03/RowsC.cs`; `renderer/shell/d03_c.py`; `tests/test_d03_c.py`; `tools/looklab/tests/D03CTests.cs`, `A5GalleryTests.cs` | none |
+| D, dumps, documents and editor inputs | `renderer/shell/project/D02/ShellJumble.cs`, `ShellDocuments.cs`; `tools/looklab/app/Chrome/Ui/ScreenText.cs`, `DocumentTabs.cs`, `ScriptPanels.cs`, `ScriptWidgets.cs`, `InspectorPanels.cs`, `OrbitRail.cs`, `LibraryPanel.cs`; `tools/looklab/app/Chrome/Model/Documents.cs`, `Editor.cs`, `Scripts.cs`, `Inspect.cs`; `tools/looklab/app/Live/LabScripts.cs`, `SampleInspect.cs`; `renderer/shell/project/D03/RowsD.cs`; `renderer/shell/d03_d.py`; `tests/test_d03_d.py`; `tools/looklab/tests/D03DTests.cs` | `renderer/shell/d02_run.py` |
+
+- Scripts are new files in `renderer/shell/d02_scripts/`, named `d03-<track>-<name>.json`, owned by the track in the
+  name.
+- A file in none of the lists is not edited in part 1. A step that needs one stops and asks the integrator, who names
+  its owner.
+- Where a track needs a line in another track's file, the hook and the order are named in the step ("Hook").
+
+### A0. The seams
+
+- **Goal:** every track can add rows, handlers, tests, a headless UI check, a script expectation and a dump field in
+  files of its own.
+- **Rows:** none; it carries D03-P-29's seam.
+- **Files:** the shared files of track A's third column; `renderer/shell/project/ShellChrome.cs`,
+  `renderer/shell/project/D02/ShellJumble.cs` and `renderer/shell/d02_run.py`, once each; new stubs for all four
+  tracks.
+- **Add:**
+  - `renderer/shell/project/D03/ShellRows.cs`: `interface IShellRows { bool Handles(string command, string? argument);
+    string? Unavailable(string command, string? argument); void Execute(string command, string? argument, UserEvent?
+    asked); void Dump(IDictionary<string, object?> line); }` and a static ordered list. `ShellChrome` consults the list
+    once in `Unavailable`, before its `_ => NotHere` arm, and once in `ExecuteAt`, before the end of its switch;
+    `ShellJumble`'s dump writer calls each `Dump` once per line under a `d03` key. Existing arms keep their order and
+    win over the list. `RowsA.cs` to `RowsD.cs` are empty implementations, registered in track order.
+  - `tools/looklab/data/design/command-rows-d03.json`: the draft rows of section 5, staged by `build_shell.py`'s
+    `stage()` and registered with `--d02`, with the "draft row" mark D02's rows carry.
+  - Console tests: `D03ATests.cs` to `D03DTests.cs` in `tools/looklab/tests/`, each with one registration in
+    `Program.cs`, as D02's test files are registered. One test now: `D03DraftRowsAbsentFromTable`.
+  - A headless Godot mode `d03-ui` in `Entry.cs` that mounts the frame as `Live/LiveSession.cs`'s `LiveChecks` does and
+    calls one static `Run` per track, printing `LOOKLAB_D03_UI_PASS`; `tools/looklab/lane_d03.py` in the pattern of
+    `tools/looklab/lane_a5.py`, with one injected fault that must fail; one line in `check.py`'s lane list.
+  - `renderer/shell/d02_run.py`: one call that loads the four sidecars `renderer/shell/d03_a.py` to
+    `renderer/shell/d03_d.py`, each through a `register()` function, as `renderer/shell/d02_layout.py` registers itself.
+  - `tests/test_d03_a.py` to `tests/test_d03_d.py`, each with one pin: its track's stubs exist and are registered.
+    `tests/test_d03_a.py` also holds the focus allowlist of A3.
+- **Check:** L: the four new test files, and `python tests/test_renderer_shell.py` unchanged in its count of passes.
+  F: one full-tier run; `D03DraftRowsAbsentFromTable` and `LOOKLAB_D03_UI_PASS`. S: the integrator compiles the shell.
+- **Machine:** L, F, S.
+- **Checkpoint:** yes, C0.
+- **Depends:** nothing.
+
+### A0b. A compiler for the shell's C# in CI (the integrator decides)
+
+- **Goal:** the shell project compiles on every full-tier run, so mark S no longer needs the owner's machine.
+- **Lead:** the LookLab job already downloads the pinned Godot with its packages; `renderer/shell/build_shell.py` runs
+  `dotnet build` on a staged copy. Whether the build needs the native host library first is not checked.
+- **Add, if the integrator takes it:** a compile-only call of the staged shell project in the LookLab job of
+  `.github/workflows/windows-headless.yml`.
+- **If not:** the integrator runs `python renderer/shell/build_shell.py` on each track's head before its merge, and the
+  shell files stay wiring only.
+- **Machine:** F. A change under `.github/` runs the full tier by itself.
+- **Depends:** A0.
+
+### Track A: registry and reach
+
+**A1. The History dock's and the commit bar's actions resolve through rows.** Rows D03-P-29, D03-P-27 (part),
+D03-P-21 (part).
+- **Failing check first** (`tests/test_d03_a.py`):
+  - outside sample mode the History panel's `Command` event has exactly one subscriber path, and no branch answers
+    every command but one with "not in this build yet";
+  - every literal command id that `tools/looklab/app/Chrome/Ui/` raises is a row in the command table, in
+    `command-rows-draft.json`, `command-rows-d02.json` or `command-rows-d03.json`, and is registered in the mode that
+    shows its control.
+- **Leads:** a layout undo through the dock runs and then also prints the message (`ShellChrome.cs`, near its lines
+  470 and 495 to 505). In sample mode the real dock's buttons other than `session.completion` do nothing. The draft
+  rows `history.show`, `history.entry.toggle` and `layout.roll` are registered only in sample mode, while the panel
+  raises them in every mode. `macro.save` is in the table, and nothing carries it out.
+- **Fix:** one subscriber; each button's row goes through `Execute`; a row with no handler on sample data reads
+  unavailable with its reason, through `Unavailable`, and its control shows that state instead of a message after
+  the press. Register the History draft rows wherever the panel shows.
+- **Left out:** copy as .6cs, save as macro with its name, and replay of selected lines. No row fits them, and the
+  selection gesture and words are not in the frozen text (A3 topic 3).
+- **Machine:** L, F, S; GS row 1.
+
+**A2. The sample History's undo.** Row D03-P-28.
+- **Failing check first:** a console test on the sample session model and a pin on `Live/SampleMount.cs`: the undo and
+  redo that the sample dock raises act on the history the dock shows.
+- **Leads:** two readings of the source disagree. `SampleMount.Kept` keeps `session.undo` and `session.redo` out of
+  sample mode's handlers "for the host's real session". One reading is that the dock's Undo then reaches the real
+  session; the other is that it answers "not in this build yet" and that only Ctrl+Z reaches the real session. Both
+  are wrong for a dock that lists sample moves. The check decides which holds.
+- **Fix direction:** a control acts on the history it shows (ADR-D01.15, ADR-D01.17). The integrator confirms the
+  direction at C1 before the fix lands, since the code's comment states the other intent.
+- **Machine:** L, F.
+
+**A3. Keyboard reach and high contrast.** Row D03-P-07 (part).
+- **Add:**
+  - a draft row for high contrast, with the label the Appearance panel's control already shows and no key;
+  - a console test: every row that is not internal is listed by a palette query for its label, with its unavailable
+    reason where it has one;
+  - the focus allowlist in `tests/test_d03_a.py`: the sites in `Chrome/Ui/` that set a button's focus mode to none.
+    The list may only shrink. Track A clears its own files here; C6 and D4 clear theirs.
+- **Left out:** a default key for high contrast (A3 topic 5); the traversal audit with a real keyboard (GS row 2).
+- **Machine:** L, F.
+
+**A4. The palette keeps its own uses and pins.** Row D03-L-08 (part).
+- **Add:** uses and pins held on the sample store for the session; own-use ranking reads them; a console test that
+  ranking uses only the solver's own use counts and never puzzle state (ADR-D01.4, ADR-D01.18).
+- **Left out:** the selection filter and its "show all" key (the key and the validity rule are not fixed; A3 topic 5).
+- **Machine:** L, F.
+
+**A5. The commit bar: check chip and inline parameters.** Rows D03-S-08, D03-P-21 (part).
+- **Add:** the Net and Strict chip of R4's ADR-D01.65 on the commit bar, from the model the draft line already uses;
+  it reads "unchecked" where sample data has no result. The bar's inline parameters show for a sample preview.
+- **Machine:** L, F; GS row 1.
+
+**A6. Long lists and backslash input in the palette.** Rows D03-P-41 (part), D03-E-04 (part).
+- **Add:** the History list and the palette's list use the virtual list that `Chrome/Ui/Gallery.cs` already has; a
+  console test on the row range.
+- **Hook:** the palette's typed line calls D2's shared expansion function. A6 starts after D2 has merged.
+- **Left out:** named UI scale steps (no names or values exist); per-monitor DPI (the owner's machine, K2).
+- **Machine:** L, F.
+
+**A7. Files, row requests and the shell-side checks.** Rows D03-P-02 (part), D03-P-20, D03-P-42.
+- **Add:** `file.keymap.apply` carried out on a sample keymap file, as a layout-history step; section 5's row requests
+  checked against the draft files; pins in `tests/test_d03_a.py` for ADR-D01's consequences on the shell side (settle,
+  append-only undo, history separation, run and commit keys), each pointing at the console test that holds the rule.
+- **Left out:** rows that load a theme or a layout file (new rows and words; with D03-F-11 in A3 topic 1).
+- **Machine:** L, F.
+
+### Track B: the preview and session model
+
+**B1. Release numbers on previews.** Row D03-P-18.
+- **Failing check first:** `D03PreviewLateResultDiscarded`: a result for an older release changes nothing. It fails
+  to compile today, since the preview record has no release number.
+- **Fix:** the preview takes its number from the one release sequence that checks and tool jobs use (R6 J-4, N-1).
+- **Machine:** F. The cloud session cannot compile the test; the full-tier run before C1 shows the failure and the fix
+  in two commits.
+
+**B2. Research output refused anywhere in the chain.** Row D03-P-16.
+- **Failing check first:** `D03ResearchRefusedThroughLibrary`: a word whose own origin is Library and whose source
+  was research output is refused at a solving preview.
+- **Lead:** the origin is one flat value; no record carries a parent.
+- **Fix:** a provenance list on the preview request; admission refuses when any element is research (R6 J-8). The
+  refusal sentence stays as it is.
+- **Machine:** F.
+
+**B3. Sample preview sources, the prefix commit and the provenance frame.** Rows D03-P-14, D03-P-19 (part),
+D03-P-22, D03-P-06 (part).
+- **Add:** `ShellPreview` takes a Library macro's and a program's sample preview as well as a repair, each with its
+  origin chain and release number; committing up to the scrub point rechecks the prefix as its own preview; the
+  preview overlay's frame follows the author class.
+- **Left out:** the one key that opens the source (no key or row is fixed, and where it opens is conflict 8).
+- **Machine:** L, F, S; GS row 3 for the drawn preview of a base-puzzle state.
+
+**B4. Whole-only repairs, one signature, the state digest.** Rows D03-P-23, D03-S-13 (part), D03-S-15.
+- **Add:** tests that a two-twist repair is whole-only, and that the Library, the preview and History draw one
+  signature function; the Session cell shows the sample state's digest.
+- **Left out:** Compare macros (D03-S-17).
+- **Machine:** L, F.
+
+**B5. The Advanced switch never hides an override.** Row D03-F-17.
+- **Failing check first:** `D03TuningOverrideShownWhenAdvancedOff`, on a new model method that lists the visible
+  roles.
+- **Fix:** the list moves from `Ui/TuningPanel.cs` into `Model/Tuning.cs`; the panel draws what it returns
+  (ADR-D01.44).
+- **Machine:** F.
+
+**B6. Truth round trip and the negative tests.** Rows D03-T-06 (part), D03-S-19, D03-P-36, D03-P-37.
+- **Add:** a round trip on model text: the rail's and the strip's models are written to text and read back to the
+  same state. A test that no row, label or screen word names one of the six cuts of R4's ADR-D01.78, with the word list
+  taken from that clause. Tests that script tables and trees and the missing-program placeholder exist and behave.
+- **Left out:** the pixel reading of the round trip, latency and anchored arrows (K2).
+- **Machine:** L, F.
+
+### Track C: canvas and views
+
+**C1. The base puzzle: picks, hover and selection.** Rows D03-C-18 (part), D03-C-02.
+- **Lead:** picks already resolve on the base puzzle; the gate in `Shell.cs` is D02's flag and an open session, not the
+  puzzle (finding F5). `renderer/shell/d02_scripts/base-local.json` already drives the base puzzle.
+- **Add:** a script `d03-c-base-pick` in sample mode on `--puzzle jumble-off`, with its expectation in
+  `renderer/shell/d03_c.py` and a Linux test on synthetic dumps: a pick names its slot, hover and selection show in
+  both views, and the strip's anchors are present.
+- **Left out:** grip twists on the base puzzle (conflict 1).
+- **Machine:** L; GS row 4.
+
+**C2. Anchors in every Global mode.** Row D03-C-12.
+- **Add:** a projector for the Hopf chart in `Model/CorePlaces.cs`, from the layout that
+  `tools/looklab/fixtures/hopf-rings.json` holds; console tests against that file; `Shell.cs` stops returning no
+  anchors under the Hopf chart.
+- **Machine:** F, S; GS row 5 shows the anchors on the drawing.
+
+**C3. Status patterns from the sample draft; visibility and breakthrough.** Rows D03-C-13, D03-C-11, D03-P-10 (part).
+- **Add:** a sample map, as data, from the sample draft's prefix and staleness to named pieces of the bound sample
+  state, labelled as sample; `StatusPatterns` feeds unchecked and stale from it. A pin that the core's pick ignores
+  hidden and dimmed pieces, and a console test that conflicts stay outside every focus layer.
+- **Left out:** complete-operation effects from a real operation (K2).
+- **Machine:** L, F, S; GS row 6.
+
+**C4. Marks on free panes.** Rows D03-F-13, D03-S-16, D03-F-20 (part).
+- **Add:** the Explore, practice-copy and non-standard-colours marks on every free and preview pane, drawn by the same
+  mark control with the same words, in the pane's head beside its binding chip.
+- **Flag:** the head is the only frame a free pane has, so the place follows from ADR-D01.39's "every view frame".
+  The integrator may overrule it at C2.
+- **Left out:** a token set carried by screenshots (no screenshot row exists; recordings are K2's).
+- **Machine:** L, F; GS row 7.
+
+**C5. The status line names what is hovered.** Row D03-F-02 (part).
+- **Add:** the hovered element's name from the pick, composed by the status-line model, in both main views.
+- **Left out:** gesture icons and set and effective values (ids and content are not fixed; A3 topic 1).
+- **Machine:** L, F, S; GS row 4.
+
+**C6. Layout defects, the token lint and focus.** Rows D03-G-03, D03-P-11.
+- **Failing check first:** the fit expectation of `renderer/shell/d02_layout.py`, extended in `d03_c.py`, on the three
+  recorded defects (status lines truncate, the Preview chip touches its top edge, History shows "Repai"). On Linux it
+  runs on synthetic frames; the real frames are GS row 8.
+- **Add:** the token lint's folder list gains the shell's C#; the two colour literals in `Shell.cs` become tokens;
+  track C's entries leave A3's focus allowlist.
+- **Machine:** L, F, S; GS row 8.
+
+**C7. The camera link can be switched off.** Row D03-C-04 (part).
+- **Add:** the draft row `camera.link` that the code already names, with no key, toggling the link the model has; the
+  mark on both frames follows.
+- **Left out:** a key, and a click on the mark (A3 topic 2).
+- **Machine:** L, F, S.
+
+### Track D: dumps, documents and editor inputs
+
+**D1. Text dumps of every surface.** Row D03-T-08.
+- **Lead:** `ScreenText` reads labels, buttons, line edits and rich text. It does not read item lists, the code editor
+  or button tooltips. The player needs `--d02`.
+- **Add:** those three kinds, grouped as today; a `d03` object in each dump line that the tracks' `Dump` fills; a
+  schema note in `renderer/shell/README.md`'s dump section is the integrator's. `renderer/shell/d03_d.py` checks the
+  shape on synthetic dumps.
+- **Rule:** a dump holds only what is on screen. It never holds the samples behind a slot, a defect list or source.
+- **Machine:** L, F, S; GS row 9.
+
+**D2. Backslash input wherever text is typed.** Row D03-E-04 (part).
+- **Add:** one expansion function in `Model/Editor.cs`, used by the editor, the command bar and the `=` fields; a
+  console test.
+- **Left out:** the notation check, which is a font acceptance for the art line.
+- **Machine:** F.
+
+**D3. Documents: restore, problems, the palette route, the ticks.** Rows D03-E-13 (part), D03-E-15, D03-E-20 (part),
+D03-E-18, D03-E-03, D03-E-22 (part).
+- **Add:** `ShellDocuments` calls the restore the model has, on the sample store; a restored tab whose file changed
+  shows the mark; compile problems go to the shared Problems tab; the overflow list opens from the palette through
+  `file.document.open` with an argument; tests that the 35 ticks follow R6 and that inline outputs collapse.
+- **Left out:** the way to choose between the two versions; a new row for the overflow list.
+- **Machine:** L, F, S; GS row 10.
+
+**D4. The caret's state, the pick's line and the pick's facts.** Rows D03-E-01, D03-E-02 (part), D03-P-30 (part).
+- **Add:** the preview follows the state after the caret's line, on one sample script with a sample state per line;
+  a model map from a picked output to its line, revealed without moving focus; in sample mode a real pick fills the
+  inspector's Selection facts, and a rail cell opens its orbit's catalogue entry; track D's entries leave A3's focus
+  allowlist.
+- **Hook:** the pick arrives through `IShellRows`; C1 must have merged.
+- **Machine:** L, F; GS row 10.
+
+**D5. Drag sources and the Problems list.** Rows D03-E-07 (part), D03-P-41 (part), D03-P-35, D03-L-01.
+- **Add:** rail orbits and Library macros as sources of a typed reference; the Problems list on the virtual list;
+  tests that the completion flash and the help card's word budget hold.
+- **Left out:** dragging a sticker or a cell out of a view, where a drag already turns the camera (conflict 1 is
+  next to it; A3 topic 2).
+- **Machine:** L, F; GS row 10.
+
+### GS. The gate sitting
+
+One sitting on the owner's machine, after C2, on one product build of the merged head. Scripted rows inject their
+keys inside the shell, so they prove nothing about Windows input; row 2 is the only one the owner types.
+
+| Row | What runs | Rows it serves | Mark |
+|---|---|---|---|
+| 1 | `d03-a-history`: every History and commit-bar button, each with its state or reason | D03-P-27, D03-P-29, D03-P-21, D03-S-08 | W |
+| 2 | The owner, keyboard only, five minutes: reach ten commands the integrator draws, and switch high contrast on | D03-P-07 | W, attended |
+| 3 | `d03-b-preview`: a Library macro's preview of a base-puzzle state, scrub, prefix commit | D03-P-14, D03-P-19, D03-P-22 | W |
+| 4 | `d03-c-base-pick` | D03-C-18, D03-C-02, D03-F-02 | W |
+| 5 | `d03-c-hopf-anchors` | D03-C-12 | W |
+| 6 | `d03-c-status`: the five status patterns, and a pick on a dimmed piece | D03-C-13, D03-C-11, D03-P-10 | W |
+| 7 | `d03-c-marks`: the three marks on a preview pane and a document pane | D03-F-13, D03-S-16, D03-F-20 | W |
+| 8 | `d03-c-fit`: the layout check at 1280 and 2000 wide | D03-G-03 | W |
+| 9 | `d03-d-dump`: one dump of each layout in sample mode | D03-T-08 | W |
+| 10 | `d03-d-documents`: restore, problems, caret state, a drag from the rail | D03-E-13, D03-E-15, D03-E-01, D03-E-02, D03-E-07, D03-P-30 | W |
+| 11 | The renderer gate with the full chrome, two views and the preview view: at least 30 fps on average and a 99th-percentile frame time of at most 33.3 ms, by the method of `renderer/shell/gate_d02.py` and `tools/perf/d02/gate_row.py` | regression of the frozen gate | G |
+
+- Rows 1 and 3 to 10 take about a minute each and need no quiet machine. Row 11 needs a quiet machine and the owner's
+  start. A failing row is recorded and goes to the owner; it is never tuned away.
+- D03-T-07, J0's reach half, is a run and not a build step. It runs against D02's frozen build and may share this
+  sitting (plan, section 7.5).
+- Part 2 adds its rows to this same sitting if it lands in time: the A/B wipe and the plan's other gate items.
+
+## 3. Checkpoints
+
+Each checkpoint is one read by Fable of the named diff range against the questions, about an hour. Only blockers and
+majors stop the next block.
+
+**C0, after A0.** The tracks start only after it.
+- Fable checks: the seam changes no behaviour without a registered row; existing arms win over the list; nothing D03
+  runs without `--d02`; the four tracks' stubs and files match section 2's table; the draft rows match section 5 and
+  carry no key; a full-tier run is green.
+- Tracks A, B, C and D may start.
+
+**C1, after each track's first two steps** (A1 and A2, B1 and B2, C1 and C2, D1 and D2), on one full-tier run per
+branch.
+- Fable checks: each defect step shows its failing check before its fix, and the failure is the defect and not a
+  compile error elsewhere; A2's fix direction is confirmed by the integrator; no step invented a word, a key or a
+  row beyond section 5; no file outside the track's list is in its diff; the dump holds only what is on screen.
+- The rest of each track may continue.
+
+**C2, after every track's last step, before the merges.**
+- Fable checks: every row of section 4 marked in is carried by a named test or a gate row; each "left out" part is
+  still out; no path orders, weights, pre-focuses or stages a move; no filter changes state; the shell diffs are
+  wiring only; the focus allowlist only shrank; each track's head has a green full-tier run.
+- Merge order: B, then D, then A, then C. B is model only. D carries the function A6 calls. A and C carry the shell
+  wiring, and C merges last because it edits `Shell.cs`. The integrator compiles the shell (mark S) after each merge
+  and reads each critical-path diff with a fresh smaller subagent, as the sprint rules require.
+
+**C3, after the gate sitting.**
+- Fable checks: each gate row's line against its expectation; the findings of section 8 that the build confirmed or
+  refuted; what part 2 inherits.
+
+## 4. Item map
+
+In: the whole row. Part: the named part. Test: a verifying test only. Out: not in part 1.
+
+| Row | Part 1 | Step | Reason for what is left out |
+|---|---|---|---|
+| D03-P-02 | Part | A7 | Rows that load a theme or layout file are new rows and words (A3 topic 1) |
+| D03-P-06 | Part | B3 | The open-source key has no key or row, and where it opens is conflict 8 |
+| D03-P-07 | Part | A3, GS 2 | A default key for high contrast (A3 topic 5) |
+| D03-P-10 | Part | C3 | Complete-operation effects need a real operation (K2); D03-S-07's half is out |
+| D03-P-11 | In | C6 | |
+| D03-P-13 | Out | | Which status line shows a shortened label's full text is not fixed (A3 topic 1) |
+| D03-P-14 | In | B3 | |
+| D03-P-15 | Out | | R4 fixes the transforms' meanings, not their .6cs names and signatures; a real transport needs the core (finding F9) |
+| D03-P-16 | In | B2 | |
+| D03-P-18 | In | B1 | |
+| D03-P-19 | Part | B3, GS 3 | Nothing beyond the drawn view, which is the gate row |
+| D03-P-20 | In | A7 | Default keys stay with the keymap's owner (section 5) |
+| D03-P-21 | Part | A1, A5 | Promote's name field and where the saved macro shows (A3 topic 3) |
+| D03-P-22 | In | B3 | |
+| D03-P-23 | Test | B4 | |
+| D03-P-24 | Out | | The table's row and the keymap disagree on the commit key (finding F6); a contradiction to report |
+| D03-P-27 | Part | A1, GS 1 | Copy as .6cs, save as macro and replay of lines have no row, gesture or words (A3 topic 3) |
+| D03-P-28 | In | A2 | |
+| D03-P-29 | In | A0, A1 | |
+| D03-P-30 | Part | D4, GS 10 | The inspector outside sample mode (finding F3) |
+| D03-P-33 | Out | | Depends on the editor's place (conflict 8) |
+| D03-P-34 | Out | | The health slot's words with no runtime and the panel ring's drawing are open (A3 topic 4) |
+| D03-P-35 | Test | D5 | Console and Tasks outside sample mode (finding F3) |
+| D03-P-36 | Test | B6 | |
+| D03-P-37 | Test | B6 | |
+| D03-P-38 | Out | | Instance ceilings, the graph layout and the canvas API are not fixed, and scene-anchored marks are core work (part 2) |
+| D03-P-41 | Part | A6, D5 | Scale step names and values do not exist; per-monitor DPI needs the owner's machine |
+| D03-P-42 | In | A7 | |
+| D03-F-02 | Part | C5, GS 4 | Gesture icons and set and effective values (A3 topic 1) |
+| D03-F-04 | Out | | Already real from code; reachable only when D03-F-03's pane drag lands (A3 topic 1) |
+| D03-F-06 | Out | | The command bar's key and form, and a tabbed dock, are conflict 8 and D03-E-08 |
+| D03-F-08 | Out | | Move or retire is the editor's place (conflict 8) |
+| D03-F-09 | Out | | "workspace", "reference" and the fifth layout are conflict 8; the row ids are in the frozen table |
+| D03-F-13 | In | C4 | |
+| D03-F-17 | In | B5 | |
+| D03-F-19 | Out | | Which family follows the system and whether it is a history step are open; live following needs Windows |
+| D03-F-20 | Part | C4 | Screenshots carrying the token set: no screenshot row exists |
+| D03-C-02 | Test | C1 | |
+| D03-C-04 | Part | C7 | A key, and a click on the mark (A3 topic 2) |
+| D03-C-05 | Out | | The row, its words and the script switch's name are new; "per view" is unclear with one plan (A3 topic 2) |
+| D03-C-06 | Out | | Needs D03-E-16 and D03-F-03; "saved reference" is conflict 8 |
+| D03-C-08 | Out | | Keys 6 to 0 and F10 are fixed nowhere, and 1 to 5 belong to the layouts (conflict 8) |
+| D03-C-11 | Test | C3 | |
+| D03-C-12 | In | C2 | |
+| D03-C-13 | In | C3 | |
+| D03-C-16 | Out | | No radial is named for the grip frame, and `grip.frame.next` is on none (A3 topic 5; conflict 1 is next to it) |
+| D03-C-17 | Out | | Keys, keyboard zoom and what "locate" draws are open (A3 topics 2 and 5) |
+| D03-C-18 | Part | C1, GS 4 | Grip twists on the base puzzle (conflict 1) |
+| D03-S-02 | Out | | Only the setup slot exists until D03-S-17's tools; slot states against view states is conflict 8 |
+| D03-S-06 | Out | | The completion moment's drawing, and conflict 9 |
+| D03-S-07 | Out | | The gesture and key that set a lock, and how the scene's protection maps to the sample rail (A3 topic 3) |
+| D03-S-08 | In | A5 | |
+| D03-S-10 | Out | | Needs D03-C-14's blocks; E has two meanings today (A3 topic 3) |
+| D03-S-11 | Out | | Only a default key is missing (A3 topic 3) |
+| D03-S-12 | Out | | Placing `set.kind.*` is D03-C-15 (A3 topic 2) |
+| D03-S-13 | Part | B4 | Compare macros is D03-S-17 |
+| D03-S-14 | Out | | Only a key is missing, and "one key" needs a toggle row the table lacks (A3 topic 3) |
+| D03-S-15 | In | B4 | |
+| D03-S-16 | In | C4 | |
+| D03-S-19 | In | B6 | |
+| D03-E-01 | In | D4 | |
+| D03-E-02 | Part | D4, GS 10 | Nothing beyond the window proof |
+| D03-E-03 | Test | D3 | |
+| D03-E-04 | Part | D2, A6 | The notation check is a font acceptance (art line) |
+| D03-E-05 | Out | | The editor's place, with two editors in the tree (conflict 8) |
+| D03-E-07 | Part | D5 | Dragging out of a view (A3 topic 2) |
+| D03-E-10 | Out | | Which editor mounts in a script tab is conflict 8 |
+| D03-E-13 | Part | D3 | The way to choose between the two versions |
+| D03-E-15 | In | D3 | |
+| D03-E-16 | Out | | Needs D03-C-06 and D03-F-03; what a saved sample state draws is open |
+| D03-E-18 | Test | D3 | |
+| D03-E-20 | Part | D3 | A row of its own for the overflow list |
+| D03-E-22 | Part | D3 to D5 | The sum of its rows; the rest follows A4 |
+| D03-L-01 | Test | D5 | |
+| D03-L-07 | Out | | What remains is outside sample mode (finding F3) or K2's entries |
+| D03-L-08 | Part | A4 | The selection filter and its key (A3 topic 5) |
+| D03-L-09 | Out | | The orbit-jump key is fixed nowhere (A3 topic 5) |
+| D03-T-06 | Part | B6 | Pixels, latency and arrows (K2) |
+| D03-T-07 | Out | | A run on the owner's machine with private inputs; it may share the sitting |
+| D03-T-08 | In | D1, GS 9 | |
+| D03-T-09 | Out | | The probe's code is not on this branch, and it follows D03-C-15 |
+| D03-G-03 | In | C6, GS 8 | |
+
+Totals: 21 in, 22 in part, 9 test only, 30 out.
+
+## 5. Rows and data
+
+**Draft rows** in `tools/looklab/data/design/command-rows-d03.json`, added once by A0. Each has no default key and is
+deleted when `D03DraftRowsAbsentFromTable` fails because the table gained the id. Each is a row request to the
+integrator.
+
+| Request | Row | Label | Step | Note |
+|---|---|---|---|---|
+| CR-D03-1 | `appearance.high_contrast.set` | "High contrast", the Appearance panel's own word | A3 | The id is proposed |
+| CR-D03-2 | `camera.link` | The link mark's own words in `Model/ViewLink.cs`, "rotation" and "rotation unlinked" | C7 | The id is the one the code already asks for |
+| CR-D03-3 | `history.show`, `history.entry.toggle`, `layout.roll` | As in `command-rows-draft.json` | A1 | Existing draft rows; registered wherever the panel shows |
+| CR-D03-4 | `preview.side.*`, `session.branch.replay` | As in `command-rows-draft.json` | A7 | R6 Q5 leaves their keys to the default keymap; part 1 sets none |
+
+**Rows that exist and gain a handler on sample data:** `file.keymap.apply` (A7), `file.document.open` with an argument
+(D3). `macro.save` stays unavailable with its reason (A1).
+
+**Data files.** A step that changes a file under `tools/looklab/data/design/` runs `python tests/test_d02_words.py`
+and `python tests/test_shared_chrome.py`. No step edits `docs/progress/1.0/command-table.json`,
+`tools/looklab/data/design/keymap.json` or `tools/looklab/data/design/workspaces.json`.
+
+## 6. Sample data and scripts
+
+- **States.** Part 1 adds no state. The base puzzle uses the solved 600-cell-Full state the shell opens with
+  `--puzzle jumble-off`; the Jumble surfaces keep D02's states (ADR-D02's framework, section 6).
+- **The status map** (C3): one new data file beside the samples, labelled as sample, that names the pieces of the bound
+  state standing for the sample draft's prefix and for a stale check. It is authored, not computed from a solve.
+- **The caret script** (D4): one sample script with a sample state per line, beside the samples the editor reads.
+- **Scripts.** Format `magic600-d02-script/1`, played by D02's player. Each new script has an `expect_<name>` in its
+  track's sidecar (`renderer/shell/d03_a.py` to `renderer/shell/d03_d.py`) and a Linux test on synthetic dumps.
+- **No private input.** No step reads `work/`, a Taste Lab export, a rating or a pick. A Taste Lab candidate is cited
+  by its ID only.
+
+## 7. Room for part 2
+
+Part 2 follows A4 and takes the rows A3 and A4 settle. Part 1 leaves these places for it and builds none of them:
+- **Rows and handlers:** part 2 adds `RowsE.cs` and later files to A0's list, and its draft rows to the same file.
+- **The fault switch** (D03-T-03, an owner item): planted defects will read one variable in one new file under
+  `renderer/shell/project/D03/`. Part 1 adds no fault code, and D1's dumps carry no field that tells a clean run from
+  a faulted one.
+- **The Learn ladder, Try, fixtures and disclosure** (D03-L-03, D03-L-06, D03-L-04): the Learn pane, the practice mark
+  and the key map's states are untouched by part 1.
+- **Keys:** every row part 1 adds is reachable from the palette and has no key, so A4's keymap decisions land on a
+  clean table.
+- **The conflicts:** part 1 touches no surface that conflicts 1, 8 or 9 name. The grip's click, the editor's place,
+  the layout words and the rewards default stay as they are.
+- **Step numbers:** part 2 continues the tracks' letters (A8, B7, C8, D6) or opens tracks E and later; the gate
+  sitting's table takes its rows from 12.
+
+## 8. Risks and findings
+
+Every finding is from reading source, or from the Python checks run on Linux. The build confirms each before it relies
+on it.
+
+**Findings.**
+- **F1 (major, process).** No pull request compiles C#. `tools/looklab/check.py` is recorded above the fast tier's
+  budget in `tools/ci/run_headless.py`, so it waits for the full tier, and the LookLab job runs in the full tier only
+  (`.github/workflows/windows-headless.yml`). No CI job compiles the shell's project at all:
+  `tests/test_renderer_shell.py` is static. The console tests compile `Chrome/Model` only; `Chrome/Ui` and `Live/`
+  compile in the headless Godot lane. Section 1's marks F and S, and step A0b, follow from this.
+- **F2.** `tests/test_renderer_shell.py` has one error on Linux: its launch test reaches a Windows-only start-up call
+  in `renderer/shell/launch.py`. Compare a step's result with this baseline, not with zero.
+- **F3 (question for the integrator).** Many of A1's gaps read "only in sample mode". ADR-D03 is on sample data, and
+  sample mode is the mode that stages it. Part 1 reads those halves as K2's unless the integrator rules that sample
+  panes mount in every frame-mode run under a sample mark. Rows touched: D03-P-30, D03-P-35, D03-L-07, D03-L-08,
+  D03-F-06, D03-C-08.
+- **F4.** `ShellJumble.On` is the `--d02` flag, not the puzzle. The script player, the picks, the context menus and the
+  cards all hang on it. Part 1 keeps the flag as the switch for the full chrome on either puzzle. Renaming it is the
+  integrator's.
+- **F5.** Picks already work on the base puzzle: the host's pick calls serve any puzzle and a host test covers the
+  base case (`renderer/bridge/host/tests/turns.rs`), and the core's pick ignores hidden and dimmed pieces
+  (`renderer/core/include/sa2_interop.h`). A1's rows D03-C-02, D03-C-11 and D03-C-18 overstate the gap.
+- **F6 (contradiction, reported in section 9).** The commit bar commits through `operation.preview.commit`, bound to
+  Ctrl+Enter in `tools/looklab/data/design/keymap.json`. The command table defines that row as the one-key
+  preview-and-commit of the solver's own macros with no default key, and gives the commit of a presented preview to
+  `operation.execute`. A1 reads D03-P-24 as built nowhere.
+- **F7.** D03-P-28 is not as A1 states it, and two readings disagree (step A2).
+- **F8.** The History panel raises draft rows that are registered only in sample mode (step A1).
+- **F9.** D03-P-15 cannot be built from R4 alone: the names and signatures of the transforms belong to the language
+  product. If an LP6 document fixes them, the row returns to part 1 as a model-only step in track D.
+- **F10.** A1's evidence is stale for four rows: collapsible inline outputs exist (D03-E-03), script tables and trees
+  exist (D03-P-36), a completion flash exists in sample mode (D03-P-35), and the help card's budget is tested
+  (D03-L-01). Each becomes a verifying test.
+- **F11.** The token lint already covers `Live/` as well as `Chrome/Ui`; its code is in `Model/Gallery.cs`, not where
+  A1 cites it.
+- **F12.** A1's ADR-D01 line numbers are off by two to eight lines after about line 300. Cite clauses by number.
+- **F13.** `tests/test_shared_chrome.py` and the `tests/test_d02_*.py` files are in no CI check list; they run only
+  where someone runs them. The integrator may add them and the `tests/test_d03_*.py` files to
+  `tools/ci/run_headless.py` in one commit, which also triggers a full-tier run.
+
+**Risks.**
+- **R1.** C# written without a compiler. A full-tier run takes long, so errors arrive late. Small steps, model-first
+  code and one run per checkpoint keep the loop short; a track that fails the same compile twice stops and escalates.
+- **R2.** The shell's wiring is compiled only on the owner's machine unless A0b lands. Four tracks' wiring meets at
+  the merges; C2's order and one compile per merge contain it.
+- **R3.** Part 1 takes fewer rows than A1's 82. The 30 left out move to A3 or wait for a ruling, so A3's packets
+  grow; section 4 gives each its topic.
+- **R4.** A window proof arrives only at the sitting. A row that fails there returns to its track as a fix on the same
+  branch, and its row runs again at a short second sitting.
+- **R5.** New `Ui/` code must compile in LookLab's project and in the shell's. The headless lane covers the first and
+  mark S the second.
+
+## 9. What contradicts an owner decision or a frozen text
+
+Reported, not resolved.
+1. **The commit key and row** (F6): the frozen command table's `operation.preview.commit` and `operation.execute`
+   against the keymap's Ctrl+Enter binding and the commit bar's use, with ADR-D01.11, ADR-D01.12 and ADR-D01.58.
+2. **The brief's premise that CI compiles the C# on every pull request** does not hold (F1). The tiers are the
+   owner's rule of 26 November 2026; this page changes none of them and asks for full-tier runs on request, which
+   that rule allows.
+3. **A1's count of build rows.** 30 of the 82 cannot be built without a key, a word, a row or a placement that the
+   frozen text leaves open, or touch a recorded conflict. A1 marks them as having no design question.
+4. **`ShellJumble.On`** (F4) makes "Jumble" in the code mean D02's switch. No text conflicts; the name misleads.
+
+## 10. Estimate
+
+| Step | Hours | Step | Hours | Step | Hours | Step | Hours |
+|---|---|---|---|---|---|---|---|
+| A0 | 6 | B1 | 5 | C1 | 7 | D1 | 7 |
+| A0b | 3 | B2 | 3 | C2 | 4 | D2 | 3 |
+| A1 | 6 | B3 | 8 | C3 | 6 | D3 | 6 |
+| A2 | 2 | B4 | 4 | C4 | 4 | D4 | 7 |
+| A3 | 5 | B5 | 2 | C5 | 4 | D5 | 5 |
+| A4 | 4 | B6 | 5 | C6 | 4 | | |
+| A5 | 3 | | | C7 | 2 | | |
+| A6 | 4 | | | | | | |
+| A7 | 5 | | | | | | |
+
+- **Opus:** track A about 38 agent hours (of which the seams, A0 and A0b, are 9), track B about 27, track C about 31,
+  track D about 28: about 124 in all, over 27 commits plus the failing-check commits. With four sessions after C0,
+  about two calendar days to C2 at D02's measured pace.
+- **Fable:** four checkpoints of about an hour.
+- **The integrator:** one shell compile per merge, four merges, and the reads the sprint rules require.
+- **The owner:** one gate sitting, about 30 minutes attended, of which row 2 is five minutes at the keyboard.
+
+## 11. Integrator's check and dispositions
+
+Empty until the integrator fills it.
