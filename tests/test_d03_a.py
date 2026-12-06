@@ -319,6 +319,25 @@ class A2(unittest.TestCase):
         has(self, "Demo.OwnRows = Kept;", mount, "the sample host does not keep the sample dock's undo on the sample history")
 
 
+class A5(unittest.TestCase):
+    """A5 (D03-S-08, D03-P-21 part): the commit bar's check chip and inline parameters."""
+
+    def test_the_frame_mode_bar_carries_the_check_chip(self):
+        """R4's ADR-D01.65: the frame-mode bar (D02 on) shows Net or Strict with passed, failed or unchecked, in the draft
+        line's words (CheckChipWords); with no result on sample data it reads unchecked; its policy row is unavailable
+        with its reason after its words. Console test D03A5CheckChipWords; d03-ui BarCheckChipAndParameters."""
+        bar = body(text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs"), "public sealed partial class CommitBar", "public sealed partial class PreviewPanel")
+        has(self, "public bool ShowCheck { get; set; }", bar)
+        has(self, "var check = Check?.Invoke() ?? CheckChipWords.None;", bar)
+        has(self, 'CheckChip.Pressed += () => Send("protection.policy.set", other);', bar)
+        literals = re.findall(r'"([^"\\]*)"', "\n".join(l for l in bar.splitlines() if not l.strip().startswith("//")))
+        self.assertFalse([w for w in literals if "safe" in w.lower()], "the bar shows a safe lamp")
+        has(self, "bar.ShowCheck = ShellJumble.On;", text(PROJECT / "ShellChrome.cs"))
+        has(self, "public static class CheckChipWords", text(LAB / "app" / "Chrome" / "Model" / "Commands.cs"))
+        has(self, '("D03A5CheckChipWords", D03A5CheckChipWords)', text(LAB / "tests" / "D03ATests.cs"))
+        has(self, "BarCheckChipAndParameters(host, frame, fault);", text(LAB / "app" / "Live" / "D03UiA.cs"))
+
+
 # A3's focus allowlist: the sites in Chrome/Ui/ that set a control's focus mode to none, counted per file, as A0 found
 # them. The list may only shrink: track A cleared its button sites in A3 (CommandPalette.cs, KeyMapPanel.cs; the commit
 # bar's scrub slider in SessionPanels.cs is no button), C6 and D4 clear theirs.

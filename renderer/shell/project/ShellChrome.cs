@@ -525,6 +525,9 @@ public sealed class ShellChrome
         // The commit bars read each row's state before the press as well; Commit keeps the preview's own state.
         string? BarUnavailable(string command, string? argument) => registry.Commands.ContainsKey(command) ? gated(command, argument) : NotHere;
         bar.Unavailable = BarUnavailable;
+        // ADR-D03 A5 (D03-S-08): the frame-mode bar carries the check-mode chip; with no check source on sample data it
+        // reads unchecked (K2 gives it the policy in force and the preview's results).
+        bar.ShowCheck = ShellJumble.On;
         if (sample != null) sample.Demo.Bar.Unavailable = BarUnavailable;
 
         var find = SessionWidgets.Tool("search", $"Find a command ({keymap.KeysFor("command.find", null)})", frame.Tokens, palette.Open);

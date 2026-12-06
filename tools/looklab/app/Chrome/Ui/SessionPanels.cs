@@ -84,6 +84,12 @@ public sealed partial class CommitBar : PanelContainer
     // ADR-D03 A1: the host's answer for a row the bar raises, read before the press; Commit keeps its own state, the
     // preview's (ADR-D01.9).
     public Func<string, string?, string?>? Unavailable { get; set; }
+    // ADR-D03 A5 (D03-S-08; R4's ADR-D01.65): the check-mode chip, where the host shows it (the frame-mode bar; in sample
+    // mode the draft line above the bar carries its own). Check gives the mode in force and each mode's result; without
+    // it the chip reads unchecked (CheckChipWords.None).
+    public bool ShowCheck { get; set; }
+    public Func<(CheckMode Mode, CheckResult Net, CheckResult Strict)>? Check { get; set; }
+    public Button? CheckChip { get; private set; }
     public event Action<string, string?>? Command;
     // Inline parameters (ADR-D01.11): the numbers of the staged statement, edited in place. The host rebuilds the
     // preview when one changes; the bar never does.
@@ -147,13 +153,13 @@ public sealed partial class CommitBar : PanelContainer
     }
 
     // A press raises its row when the host can carry it out (RowGate); otherwise the bar shows the row's state again.
-    private void Send(string command)
+    private void Send(string command, string? argument = null)
     {
-        if (RowGate.Why(Unavailable, command, null) != null) { Refresh(); return; }
-        Safe.Raise(Command, command, null);
+        if (RowGate.Why(Unavailable, command, argument) != null) { Refresh(); return; }
+        Safe.Raise(Command, command, argument);
     }
 
-    private Button Gate(Button button, string command) => SessionWidgets.Gate(button, Unavailable, command);
+    private Button Gate(Button button, string command, string? argument = null) => SessionWidgets.Gate(button, Unavailable, command, argument);
 
     public void Refresh()
     {
@@ -223,6 +229,19 @@ public sealed partial class CommitBar : PanelContainer
             Commit.Disabled = p.Status != PreviewStatus.Ready || (!p.WholeOnly && Model.Scrub == 0);
             FollowSettle();
             if (!Commit.Disabled) Commit.AddThemeColorOverride("font_color", t.C("accent.strong"));
+        }
+        CheckChip = null;
+        if (ShowCheck)
+        {
+            var check = Check?.Invoke() ?? CheckChipWords.None;
+            string other = check.Mode == CheckMode.Net ? "strict" : "net";
+            CheckChip = new Button { Name = "CheckChip", ThemeTypeVariation = "ToolButton", Text = CheckChipWords.Text(check), TooltipText = CheckChipWords.Tip(check) };
+            // The chip keeps its words when its row is unavailable: the reason follows them, and the chip is off.
+            if (RowGate.Tip(Unavailable, "protection.policy.set", other) is { } off) { CheckChip.Disabled = true; CheckChip.TooltipText += "\n" + off; }
+            CheckChip.AddThemeColorOverride("font_color", t.C(CheckChipWords.Colour(check)));
+            // The chip sets the policy through the command table's row, as the draft line's chip does.
+            CheckChip.Pressed += () => Send("protection.policy.set", other);
+            row.AddChild(CheckChip);
         }
         Commit.Name = "CommitButton"; row.AddChild(Commit);
         row.AddChild(new VSeparator()); row.AddChild(Tools);

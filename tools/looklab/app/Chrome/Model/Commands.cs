@@ -276,3 +276,29 @@ public static class RowGate
     public static string? Tip(Func<string, string?, string?>? unavailable, string command, string? argument) =>
         Why(unavailable, command, argument) is { } why ? Prefix + why : null;
 }
+
+// ADR-D03 A5 (D03-S-08; R4's ADR-D01.65): the commit bar's check-mode chip, in the words the draft line's chip already
+// shows. It names the mode in force with that mode's result, passed, failed or unchecked, never one "safe" lamp, and its
+// tip gives both modes' results, because a word can pass Net and fail Strict. Where the host has no result it reads the
+// draft model's default mode (OperationDraft.Mode, Net), unchecked. Provisional: the frame-mode bar has no policy source.
+public static class CheckChipWords
+{
+    public static readonly (CheckMode Mode, CheckResult Net, CheckResult Strict) None = (CheckMode.Net, CheckResult.Unchecked, CheckResult.Unchecked);
+
+    public static CheckResult Of((CheckMode Mode, CheckResult Net, CheckResult Strict) check) => check.Mode == CheckMode.Net ? check.Net : check.Strict;
+
+    public static string Text((CheckMode Mode, CheckResult Net, CheckResult Strict) check) => $"{check.Mode} \u00b7 {Word(Of(check))}";
+
+    public static string Tip((CheckMode Mode, CheckResult Net, CheckResult Strict) check) =>
+        $"Check mode. Net: {Word(check.Net)}. Strict: {Word(check.Strict)}. A word can pass Net and fail Strict.";
+
+    // The draft line's colour roles for the result.
+    public static string Colour((CheckMode Mode, CheckResult Net, CheckResult Strict) check) => Of(check) switch
+    {
+        CheckResult.Failed => "state.invalid",
+        CheckResult.Unchecked => "text.dim",
+        _ => "chip.check_mode." + check.Mode.ToString().ToLowerInvariant(),
+    };
+
+    private static string Word(CheckResult result) => result.ToString().ToLowerInvariant();
+}

@@ -13,6 +13,25 @@ internal static class D03UiA
     public static void Run(Node host, ChromeFrame frame, string fault)
     {
         DockAndBarReadRows(host, frame, fault);
+        BarCheckChipAndParameters(host, frame, fault);
+    }
+
+    // A5 (D03-S-08, D03-P-21): the frame-mode bar shows the check-mode chip, unchecked with no result and off with its
+    // reason after its words when the policy row is unavailable; a sample preview's numbers show as inline parameters.
+    private static void BarCheckChipAndParameters(Node host, ChromeFrame frame, string fault)
+    {
+        const string why = "not in this build yet";
+        var model = new PreviewModel();
+        var bar = new CommitBar(model, () => frame.Tokens) { ShowCheck = true, Unavailable = (command, argument) => command == "protection.policy.set" ? why : null };
+        host.AddChild(bar);
+        model.Show(Origin.Solver, "preview my.corner_swap(cell 40)", "sample", new[] { "a", "b" }, PreviewStatus.Ready, null, new[] { new OrbitEffect("ring 1", 2, 20) }, "", 0);
+        bar.Refresh();
+        Require(bar.CheckChip is { } chip && chip.Text == CheckChipWords.Text(CheckChipWords.None) && chip.Disabled
+            && chip.TooltipText == CheckChipWords.Tip(CheckChipWords.None) + "\n" + RowGate.Prefix + why, fault, "the bar's check chip does not read unchecked with its reason");
+        Require(bar.Parameters.Count >= 1 && bar.ParameterRow.GetChildren().OfType<SpinBox>().Any(), fault, "a sample preview's numbers show no inline parameter");
+        bar.ShowCheck = false; bar.Refresh();
+        Require(bar.CheckChip == null, fault, "a bar that shows no chip drew one");
+        bar.QueueFree();
     }
 
     // A1 (D03-P-27, D03-P-29, D03-P-24): the History dock and the commit bar read each row's state before the press. An

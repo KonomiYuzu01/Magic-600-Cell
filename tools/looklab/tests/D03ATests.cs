@@ -16,6 +16,7 @@ internal static partial class Program
         ("D03A3EveryRowListedByItsLabel", D03A3EveryRowListedByItsLabel),
         ("D03A4RankingReadsOnlyOwnUse", D03A4RankingReadsOnlyOwnUse),
         ("D03A8KeyDisclosure", D03A8KeyDisclosure),
+        ("D03A5CheckChipWords", D03A5CheckChipWords),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -172,5 +173,22 @@ internal static partial class Program
         Check(Cap(KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure), find.Key).State == KeyCapState.Bound, "a used key is still disclosed");
         Check(Cap(KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure), other.Key).State == KeyCapState.Disclosed, "a use quietened another key");
         Equal(KeyDisclosure.Word, "new");
+    }
+
+    // A5 (D03-S-08; R4's ADR-D01.65): the commit bar's check-mode chip names the mode in force with that mode's result,
+    // never one "safe" lamp, and its tip gives both modes, in the draft line's words; with no result it reads unchecked.
+    private static void D03A5CheckChipWords()
+    {
+        Equal(CheckChipWords.Text(CheckChipWords.None), "Net \u00b7 unchecked");
+        Equal(CheckChipWords.Colour(CheckChipWords.None), "text.dim");
+        var split = (Mode: CheckMode.Strict, Net: CheckResult.Passed, Strict: CheckResult.Failed);
+        Equal(CheckChipWords.Text(split), "Strict \u00b7 failed");
+        Equal(CheckChipWords.Colour(split), "state.invalid");
+        Equal(CheckChipWords.Tip(split), "Check mode. Net: passed. Strict: failed. A word can pass Net and fail Strict.");
+        Equal(CheckChipWords.Colour((CheckMode.Net, CheckResult.Passed, CheckResult.Failed)), "chip.check_mode.net");
+        Check(!CheckChipWords.Text((CheckMode.Net, CheckResult.Passed, CheckResult.Passed)).Contains("safe", StringComparison.OrdinalIgnoreCase), "the chip says safe");
+        Equal(new OperationDraft().Mode, CheckChipWords.None.Mode);
+        string line = Read("app/Chrome/Ui/DraftLine.cs");
+        Check(line.Contains("TooltipText = $\"Check mode. Net: ", StringComparison.Ordinal) && line.Contains("A word can pass Net and fail Strict.", StringComparison.Ordinal), "the draft line's chip words changed");
     }
 }
