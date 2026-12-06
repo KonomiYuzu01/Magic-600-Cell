@@ -1,7 +1,8 @@
 # ADR-D03 shell: build-direction framework, part 1
 
-Status: part 1, the build rows on frozen forms; part 2 follows A4. Written by Fable in a Linux cloud session on
-6 December 2026 for the integrator, on the subscription with no API. It is a framework only: nothing has started, it
+Status: part 1, the build rows on frozen forms; part 2 follows A4. Revision 2 of 6 December 2026: the reduced run's
+rows and the sealed defects come first (section 0). Written by Fable in a Linux cloud session for the integrator, on the
+subscription with no API. Revision 1 is commit `18f4bc40`. It is a framework only: nothing has started, it
 accepts nothing and freezes nothing, and it resolves no recorded conflict. The integrator's dispositions go in
 section 11, which is empty until the integrator fills it.
 
@@ -21,9 +22,260 @@ than this one and ran no build, no C# compiler and no product window. Every stat
 until a test confirms it. Every relative path is from the repository root, except four short forms: `Chrome/` is
 `tools/looklab/app/Chrome/`, `Model/` and `Ui/` are its two folders, and `Live/` is `tools/looklab/app/Live/`.
 
+## 0. Revision 2: the run comes first
+
+**The decision, as the integrator relayed it** (owner, 6 December 2026; it has no decision page in the repository yet,
+so this page cites it on the integrator's word). The reduced solver-agent run belongs inside A1 to A4, not after the
+build:
+1. A1, done.
+2. Build the rows the run needs (plan, section 7.6), each at the minimum the run needs.
+3. Fable writes the planted UX defects in advance and seals them.
+4. The reduced run runs on GCP with J0's reach half, while A2 runs.
+5. A3's design table takes the run's findings as input.
+6. A4's pick page carries the run's results.
+
+**The integrator's answers to revision 1,** applied below:
+- A0b is taken.
+- F3: D03 builds in sample mode; the halves outside it are K2's.
+- D03-P-28: a control acts on the history it shows, and sample mode never reaches the real session.
+- C4's placement is accepted.
+- D03-P-24: the frozen command table governs. The commit of a presented preview is `operation.execute`, and
+  `operation.preview.commit` stays the keyless one-key commit of the solver's own macros.
+
+### 0.1 The new order
+
+| Phase | Steps | Tracks at once | Ends with |
+|---|---|---|---|
+| 1. Seams | A0, A0b | one session | C0 |
+| 2. The run's rows | E1 to E5; A1, A3, A4, A8; C1; D1 | A, C, D and E | CS, the sealing checkpoint |
+| 3. The run | E6 on GCP, with J0's reach half | the integrator | the run's report, to A3 |
+| 3, beside the run | every other step of section 2: A2, A5 to A7, B1 to B6, C2 to C7, D2 to D5 | A, B, C, D | C1, C2, the gate sitting, C3 |
+
+- Track B has no run row. It starts with phase 2 anyway, since it shares no file with it.
+- Phase 2's steps keep the rules of section 1. Where a row needs a choice that belongs to A3 or A4, the step takes the
+  most neutral option the frozen text allows, and the choice is provisional (section 0.4).
+- The run reads phase 2's merged head. Phase 3's other steps merge after the run starts and never change the build
+  under the run.
+
+### 0.2 The run's rows
+
+Plan section 7.6 names seven surfaces. Each maps to rows and steps:
+
+| Surface the run needs | Rows | Step | Built to |
+|---|---|---|---|
+| The Learn ladder with Try and the practice copy | D03-L-03, D03-L-06 | E1, E2, E3 | Provisional (PV-1, PV-2, PV-4) |
+| Keyboard reach for every command through the palette | D03-P-07, D03-L-08, D03-P-27, D03-P-29 | A1, A3, A4 | Frozen form, as revision 1 |
+| The key map with disclosure | D03-L-04 | A8 | Provisional (PV-3) |
+| Level fixtures loaded in the practice copy | D03-L-06 | E2, E3 | Provisional (PV-4) |
+| Text dumps of every surface a profile reaches | D03-T-08 | D1 | Frozen form |
+| The fault switch | D03-T-03 | E4 | Planted as data; no switch in the product (section 0.5) |
+| A boundary ledger | D03-T-01 | E5 | The driver's own count |
+| The base puzzle under the surfaces | D03-C-18, D03-C-02 | C1 | Frozen form; picks need the window lane |
+| The driver, the units, the rubric and the report | D03-T-01, D03-T-02 | E5, E6 | Provisional (PV-5, PV-6) |
+| The commit of a presented preview | D03-P-24 (part) | A1 | The table's row; the key stays for A3 (PV-7) |
+
+### 0.3 Track E: learning and the run
+
+Track E owns `tools/looklab/app/Chrome/Model/Help.cs` and a new `Model/Learn.cs`;
+`tools/looklab/app/Chrome/Ui/LearnPane.cs`;
+a new folder `tools/looklab/data/learn/`; a new `tools/looklab/app/Live/RunMode.cs`; `renderer/shell/solve_test.py` and
+`renderer/shell/d03_e.py`; `renderer/shell/project/D03/RowsE.cs`; `tests/test_d03_e.py` and `tests/test_solve_test.py`;
+`tools/looklab/tests/D03ETests.cs`. A0 creates track E's stubs with the other tracks', and its staging line for the
+`learn` folder in `renderer/shell/build_shell.py`.
+
+**E1. The ladder's data and model.** Rows D03-L-03 (part), D03-T-02.
+- **Add:** three data files under `tools/looklab/data/learn/`:
+  - `levels.json`, format `magic600-d03-levels/1`: `marks` (the words for open, passed and transferred) and `levels`,
+    a list in the sequence's order, each with `id`, `name`, `card`, `discloses` (`layout`, `keys`) and `fixture` (an
+    id or null);
+  - `fixtures.json`, format `magic600-d03-fixtures/1`: `fixtures`, each with `id`, `level`, `state`, `digest`, `task`
+    and `answer` (`kind` value or predicate, and its `value`);
+  - `progress.json`: the sample store's start, `passed` and `transferred`, both empty.
+- **Add:** `Model/Learn.cs`: the ladder's rows, the selected card, the two marks per level, and a read-side check that
+  compares a reading with a fixture's answer. Console tests: the order is the file's; a mark changes only after a
+  check; the check never names a move.
+- **Source of the words:** the level's id, name and skill line from
+  [the level-game learning sequence](level-game-learning-sequence.md), sections 4 and 5, word for word (PV-2).
+- **Machine:** L for the data's shape (`tests/test_d03_e.py`), F for the model.
+
+**E2. The ladder in the Learn pane, and Try.** Rows D03-L-03 (part), D03-L-06 (part).
+- **Add:** the ladder as a third column of `LearnPane`, beside the glossary it has: one row per level with its card,
+  a Try button and the two marks. Two draft rows with no key, `learn.card.open` and `learn.level.try` (PV-1). Try runs
+  `session.practice`, an existing row, and then opens the level's fixture; every view border carries the practice mark
+  the shell already draws.
+- **Rule:** the palette always offers every command; a level enables nothing (the sequence's rule R1).
+- **Machine:** L, F; the window lane shows the practice mark on the drawn views.
+
+**E3. Fixtures.** Row D03-L-06 (part).
+- **Add:** one fixture for each level whose disclosed surface exists in sample mode, authored from the sample states
+  the solving surface already has and, for LJ levels, from D02's states. A level whose surface is not built gets a
+  fixture with `state` null and the row that blocks it; the report counts it as not built, never as a failed unit.
+- **Minimum:** three fixtures per profile of plan section 7.2 that the build can carry; the step reports the count per
+  profile, and a profile with fewer is named in the run's report.
+- **Rule:** an answer is a value the learner reads or a state predicate. It is never a word of twists, and a task
+  never names a move (the sequence's B-7).
+- **Machine:** L (shape, digests, the rule's scan), F.
+
+**E4. Planting.** Row D03-T-03 (the build half).
+- **Add:** in `renderer/shell/solve_test.py`, `plant(defect, folder)`: copy the data tree (`tools/looklab/data/design`,
+  `samples` and `learn`) into the unit's own folder and apply the defect's changes there, with the operations of
+  `plant_change` in `renderer/shell/track_j.py`, imported and not copied. The unit runs on that copy as its data root.
+  A clean run's defect has no change.
+- **Add:** the leak rules of D02's J0: the planted folder's name, the dump and the unit's record never contain the
+  words `plant`, `defect`, `fable-` or `clean-`; a test proves it on a synthetic defect.
+- **The build never sees the list.** `plant` is tested with a synthetic defect written in the test. The sealed list
+  is loaded only by the driver at run time, from a path the integrator gives.
+- **Machine:** L.
+
+**E5. The driver.** Rows D03-T-01 (part), D03-T-08's reader.
+- **Add:** `python renderer/shell/solve_test.py`, which calls no model:
+  - `--unit <profile>/<fixture> --script <file> --out <new folder> [--defects <file> --seed <n>]` plays one unit: an
+    agent's step script (the step kinds of `track_j.py`: chord, text, hold, release, wait) against one fixture, and
+    writes the dumps and a record;
+  - `--lane chrome` or `--lane window` (section 0.6); a unit names the lane it needs, and a unit the lane cannot
+    carry is refused before it starts;
+  - `--report <run folder>` writes the report: per profile, units completed, operations per task, recoveries, words
+    on the screens read and keys used; the defects found against the sealed list, with false alarms; the boundary
+    ledger; and the friction list (section 0.7);
+  - caps per unit, refused in code: one script and one revision, 400 steps, 12 dumps.
+- **The boundary ledger:** for every dump, the count of rows, labels and screen words that choose, rank or suggest a
+  move, by D02's word rule in `track_j.py` and by a check that no row was focused or staged on open. The gate is zero.
+- **Isolation:** a unit's folder holds only the brief (the cards and glossary terms of the levels the profile has
+  passed), the script and that unit's dumps. The driver refuses a brief that names a file outside it.
+- **Machine:** L for everything but the play; `tests/test_solve_test.py` runs the scoring on synthetic dumps.
+
+**E6. The reduced run.** Row D03-T-01 (the run).
+- The integrator runs it on GCP after CS: about 30 units over six profiles, clean and planted runs mixed by seed, then
+  the report. Agents are subscription subagents. J0's reach half shares the machine (plan, section 7.5).
+- The report goes to A3 as input and to A4's pick page. Scores are synthetic and never a pass criterion; the gates are
+  the catch rate of at least 80%, completion of the fixtures each profile can reach, J0's reach half and a boundary
+  count of zero.
+
+**A8. Key-map disclosure** (track A, in phase 2). Row D03-L-04.
+- **Add:** a sixth key state in `Model/KeyMap.cs`, disclosed: a key a level has opened and the solver has not yet
+  used. `keyboard.disclosure.set`, an existing row, turns disclosure on and off; off shows every key at once. The
+  state quietens at the key's first use. Console tests for the three rules.
+- **Provisional (PV-3):** the state draws as the bound state with the word "new" until the owner accepts a slot.
+- **Machine:** F.
+
+**Changes to revision 1's steps.**
+- A1 also moves the commit bar's commit from `operation.preview.commit` to `operation.execute` (D03-P-24, part), with a
+  pin that the bar raises the table's row. No step edits `tools/looklab/data/design/keymap.json`.
+- A2's direction is settled; its failing check still comes first.
+- C1 must also settle what E does on the base puzzle. Under `--d02` the shell gives E to naming a Jumble cap, while
+  the keymap gives E to `target.current.set`. On the base puzzle E follows the keymap. This is a lead to confirm
+  first, since the Novice profile's units name targets.
+- D1's dump lists, for each status pattern on screen, its role and its shape word.
+
+### 0.4 Provisional choices
+
+Each is the most neutral reading the frozen text allows, is marked provisional in its step's record, and is A3's to
+revise with the run's findings.
+
+| Id | Row | Choice | Why it is neutral | Revised by |
+|---|---|---|---|---|
+| PV-1 | D03-L-03 | The ladder is a list in the sequence's order; rows `learn.card.open` and `learn.level.try`, no keys | Order and content come from the sequence; no key is taken | A3 topic 5 |
+| PV-2 | D03-L-03 | A card is the level's skill line and its disclosed keys, word for word from the sequence, within 50 words | No new words | A3 topic 5; the art line for plates |
+| PV-3 | D03-L-04 | Disclosed draws as bound plus the word "new" | No new slot drawing; the slot stays the owner's | A3 topic 5; K2's card |
+| PV-4 | D03-L-06 | Fixtures only where the surface exists in sample mode; blocked levels are recorded | No surface is invented for a fixture | A3 topic 5 |
+| PV-5 | D03-T-02 | The six profiles of plan section 7.2 | The plan's recommendation | The owner at A4 |
+| PV-6 | D03-T-01 | The rubric of plan section 7.4, fixed in the driver before the run | The plan's text | The owner at A4 |
+| PV-7 | D03-P-24 | The bar commits through `operation.execute`; the keymap file is unchanged | The table governs; its only key for the row is a 0.4 record, not a default | A3 topic 3 |
+| PV-8 | D03-T-03 | 24 defects, all planted as data, with no fault switch in the product | D02's J0 method; no product code changes for a defect | The owner at A4 |
+| PV-9 | D03-P-07 | High contrast is a palette row with no key | No key is taken | A3 topic 5 |
+
+Rows of the run that stay out even now: D03-L-05 (rewards), and Track B's estimate method (D03-T-04), which the
+mathematician checks in A3. The run records per-operation costs; it prints no solve-time estimate.
+
+### 0.5 The sealed defects
+
+- **How they are planted.** As D02's J0 did: each defect is a change to a data file in the unit's own copy of the
+  data, with no change to product code. D03 can plant this way because its surfaces read their words, keys, layouts,
+  patterns, cards and fixtures from data files.
+- **What cannot be planted this way.** Four classes need code and are recorded as not plantable, with the reason the
+  report gives: a late result overwriting a newer one; a key whose meaning changes with the hovered view without the
+  key map saying so; a control that cannot take keyboard focus; and the commit key accepted while a preview settles.
+  Planting them would need a fault switch in the product. Part 1 builds none; if A4 wants these classes, part 2 adds
+  the switch in one file under `renderer/shell/project/D03/`.
+- **The list.** 24 defects and four clean runs, written by Fable on 6 December 2026: five each on the Newcomer's,
+  Novice's, Practitioner's and Solver's disclosed surfaces and two each on the Expert's and the Researcher's, over
+  the eight kinds of plan section 7.3.
+  - Twelve change files that exist today; each path's present value was checked on `dd89eba8`. This half is not
+    reviewed before the run.
+  - Twelve change the three files E1 creates. The integrator reviews this half at CS and binds each to the built
+    files' indexes and words. A binding may reword a defect and may never weaken it.
+- **Where the text is.** Not in this repository, and never in a build session's or an agent's reach. Fable sent it to
+  the integrator, who keeps it in the private repository under `adr-d03/sealed/`.
+- **The seal.** SHA-256 of the list as written, UTF-8 with Unix newlines and a final newline:
+  `8a638396e06fa10c88101819cd8d83cfffc6c640c477330327709d54f6d771af`. After CS the integrator records the bound
+  list's SHA-256 beside it in section 11.
+- **Isolation.** The build sessions get this framework only. The agents get briefs and their own units' dumps. The
+  driver reads the list at run time and writes defect ids only into the report, which the agents never see.
+
+### 0.6 Headless and window
+
+The run goes on a GCP Windows Spot VM. The driver has two lanes, and a unit names the one it needs.
+
+- **The chrome lane, headless.** Godot with `--headless`: the frame, the sample mount, the palette, the key map, the
+  Learn ladder, the docks, the documents and the editor, with no core, no host library, no GPU and no window. It plays
+  the step script through the frame's own key entry and writes `ScreenText` dumps.
+  - Lead, to confirm in E5's first hour: no such mode exists. Two ways to make one. The better is the product shell
+    started without its core and host, so that the run reads the product's own `ShellChrome` wiring; `Shell.cs` is
+    track C's, so C1 would carry that switch. The fallback is a LookLab mode in `Live/RunMode.cs` that mounts the frame
+    and `SampleMount` as `Live/LiveSession.cs`'s checks mount the frame; it does not run `ShellChrome`'s handlers, and
+    the report must say so.
+  - Scoring, planting, the ledger, the report and every test of them are pure Python and need nothing.
+- **The window lane.** The product window through `renderer/shell/d02_run.py`'s launcher. It needs Windows, a
+  Direct3D 12 device and a desktop session.
+
+| Needs the window lane | Why |
+|---|---|
+| Picks, hover and shared selection in Global and Local (D03-C-18, D03-C-02) | The pick is the core's ID pass |
+| Naming a Target by pick; the context menu on a pick | They follow a pick. In the chrome lane a Target is named by stepping unfinished positions |
+| Status patterns, anchors, marks and the practice mark as drawn on the views | They are drawn by the core; the chrome lane reads only their words |
+| Twists on the shell's real session (the Solver profile's exact finishes) | The session is the host library's, opened with the core |
+| J0's reach half | Its driver launches the product window for about 40 seconds |
+| The gate sitting's rows | Section 2, GS |
+
+- Whether a window-lane unit runs on the VM depends on what the integrator finds: a GPU on the Spot VM, or the
+  software adapter. A unit the VM cannot run is listed in the report as not run, with its lane, and waits for the
+  owner's machine. A cloud GPU never replaces the local gate; row 11 of the gate sitting stays on the owner's machine.
+- Nothing that leaves the machine is private: the VM gets the build, the public data and the briefs. The sealed list
+  goes only where the driver runs, and is deleted with the instance.
+
+### 0.7 Language friction
+
+The report records every place where an agent wanted to do something and could not.
+- **From the agent:** each script may carry a `friction` list. An entry has the unit, the step, what the agent
+  wanted in its own words, what it tried and the screen's answer word for word. Agents have no source, so they name no
+  layer.
+- **From the driver:** each entry gets a layer by rule, and the integrator may correct it in the report:
+
+| The screen's answer | Layer |
+|---|---|
+| No built-in name does it; a Library or tool name is missing | Built-in library |
+| A row exists and refuses, or no row exists for the action | Kernel rows |
+| Refused by capability, by origin or by a preview or commit gate | Policy table |
+| A .6cs diagnostic, or no way to write it | Syntax and IR |
+| "Not in this build yet", or a sample that holds no answer | Not language: a build gap on sample data |
+
+- Sample mode runs no language runtime, so an entry from it is marked sample. If the language product has a checker
+  that runs on a file, the driver may pass an agent's .6cs text to it and record its diagnostics; the integrator names
+  that command, and the driver adds no other.
+
+### 0.8 Checkpoint CS, the sealing checkpoint
+
+After phase 2's steps, before the run.
+- Fable checks: the run's rows are built to section 0.2; every provisional choice is recorded as section 0.4 says; the
+  ladder enables nothing; fixtures hold no word of twists; `plant` leaks nothing; the driver calls no model and
+  refuses a third attempt; phase 2's head has a green full-tier run.
+- The integrator binds the reviewed half of the list, records the bound list's SHA-256, and compiles the shell.
+- Fable does not see the build sessions' transcripts, and the build sessions never see the list.
+
 ## 1. Overview
 
-**Shape (26 steps in 4 tracks and one optional step, 4 checkpoints, 1 gate sitting).**
+**Shape (34 steps in 5 tracks, 5 checkpoints, 1 run, 1 gate sitting).** Section 0 puts the run's rows first; the
+list below is each track's content.
 1. A0, the seams: one commit that gives every track its own files to add to, so that no later step edits a shared
    file. Checkpoint C0 follows it, and only then do the tracks start.
 2. Track A, registry and reach: the History dock's and the commit bar's actions, the palette, keyboard reach.
@@ -33,15 +285,15 @@ until a test confirms it. Every relative path is from the repository root, excep
    line, layout defects.
 5. Track D, dumps, documents and editor inputs: the agents' text dumps, document restore and problems, caret state,
    backslash input, drag sources.
-6. GS, the one gate sitting on the owner's machine, after every track has merged.
+6. Track E, learning and the run (section 0.3).
+7. GS, the one gate sitting on the owner's machine, after every track has merged.
 
-**Scope.** A1 marks 82 rows as build work. Part 1 takes 52 of them: 21 whole, 22 in part and 9 as a verifying test
-only. It leaves 30 out. Section 4 maps every one of the 82 and gives the reason for each row or part left out.
+**Scope.** A1 marks 82 rows as build work. Part 1 takes 53 of them: 21 whole, 23 in part and 9 as a verifying test
+only. It leaves 29 out. Revision 2 adds six rows of the run that A1 does not mark as build work (section 0.2). Section
+4 maps every one of the 82 and gives the reason for each row or part left out.
 
 **Order inside the tracks.**
-- First, what the reduced solve-test run needs and that is build work: D03-P-27 and D03-P-07 (A1, A3), D03-L-08 (A4),
-  D03-C-18 (C1) and D03-T-08 (D1). The run's other needs are not build rows and wait: D03-L-03, D03-L-06 and D03-L-04
-  go through A3's topic 5, and D03-T-03 is an owner item.
+- First, the run's rows (section 0.2): track E's steps, A1, A3, A4 and A8, C1 and D1.
 - Next, A1's defects to verify early. Each opens with a failing check: D03-P-28 (A2), the layout undo's message (A1),
   D03-P-16 (B2) and D03-P-18 (B1). D03-F-17 (B5) and the widget actions without rows (A1) open the same way.
 
@@ -49,8 +301,7 @@ only. It leaves 30 out. Section 4 maps every one of the 82 and gives the reason 
 `python renderer/shell/launch.py --frame --d02 --sample --puzzle jumble-off` (Track B's puzzle, 600-cell-Full) and the
 same with `--puzzle jumble-on`. Part 1 adds no new launch switch (finding F4), so every run without `--d02` and
 `--sample` is unchanged, and measured C9 runs are unchanged. A pane that has no sample content keeps its "not in this
-build yet" state without `--sample`; whether such panes should carry sample facts in every frame-mode run is a
-question for the integrator (finding F3).
+build yet" state without `--sample`; those halves are K2's (the integrator's answer to finding F3).
 
 **Where code goes.** Reuse first, one shared library (owner, 26 November 2026, ADR-D02 build decision, section 15).
 - `tools/looklab/app/Chrome/Model/`: every rule. Pure C#, tested by console tests in `tools/looklab/tests/`.
@@ -68,7 +319,7 @@ Windows.
 |---|---|---|
 | L | `python tests/test_renderer_shell.py` (static pins on source; 129 tests, 1 error on Linux, see F2), the track's own `tests/test_d03_<track>.py`, `python tests/test_shared_chrome.py`, `python tests/test_d02_layout.py`, `python tests/test_d02_samples.py`, `python tests/test_d02_words.py`, the Python expectations of a script (section 6), `git diff --check` | The cloud session, every step |
 | F | CI's full tier on the branch: the console tests (`python tools/looklab/check.py`) and LookLab's headless Godot lane (`python tools/looklab/check.py --godot`), which compile `Chrome/Model`, `Chrome/Ui` and `Live/` | GitHub's Windows runner, on request (`workflow_dispatch` with `tier: full`), at each checkpoint and before each merge |
-| S | `python renderer/shell/build_shell.py`: the only compiler of the shell's own C#. Headless: no window | The owner's machine, by the integrator at each merge; or CI, if step A0b lands |
+| S | `python renderer/shell/build_shell.py`: the only compiler of the shell's own C#. Headless: no window | CI's full tier once step A0b lands; until then the owner's machine, by the integrator |
 | W | A scripted product window: `python renderer/shell/d02_run.py --script <name>` | The gate sitting |
 | G | A gate measurement | The gate sitting |
 
@@ -99,7 +350,8 @@ Windows.
 
 ### File ownership
 
-No two tracks edit the same file. A0 lands first and is the only step that touches the shared files in the third
+No two tracks edit the same file. Track E's files are in section 0.3. A0 lands first and is the only step that touches
+the shared files in the third
 column on behalf of the other tracks.
 
 | Track | Owns | Shared files it owns after A0 |
@@ -129,32 +381,34 @@ column on behalf of the other tracks.
     asked); void Dump(IDictionary<string, object?> line); }` and a static ordered list. `ShellChrome` consults the list
     once in `Unavailable`, before its `_ => NotHere` arm, and once in `ExecuteAt`, before the end of its switch;
     `ShellJumble`'s dump writer calls each `Dump` once per line under a `d03` key. Existing arms keep their order and
-    win over the list. `RowsA.cs` to `RowsD.cs` are empty implementations, registered in track order.
-  - `tools/looklab/data/design/command-rows-d03.json`: the draft rows of section 5, staged by `build_shell.py`'s
+    win over the list. `RowsA.cs` to `RowsE.cs` are empty implementations, registered in track order.
+  - `tools/looklab/data/design/command-rows-d03.json`: the draft rows of section 5 and of PV-1, staged by
+    `build_shell.py`'s
     `stage()` and registered with `--d02`, with the "draft row" mark D02's rows carry.
-  - Console tests: `D03ATests.cs` to `D03DTests.cs` in `tools/looklab/tests/`, each with one registration in
+  - Console tests: `D03ATests.cs` to `D03ETests.cs` in `tools/looklab/tests/`, each with one registration in
     `Program.cs`, as D02's test files are registered. One test now: `D03DraftRowsAbsentFromTable`.
   - A headless Godot mode `d03-ui` in `Entry.cs` that mounts the frame as `Live/LiveSession.cs`'s `LiveChecks` does and
     calls one static `Run` per track, printing `LOOKLAB_D03_UI_PASS`; `tools/looklab/lane_d03.py` in the pattern of
     `tools/looklab/lane_a5.py`, with one injected fault that must fail; one line in `check.py`'s lane list.
-  - `renderer/shell/d02_run.py`: one call that loads the four sidecars `renderer/shell/d03_a.py` to
-    `renderer/shell/d03_d.py`, each through a `register()` function, as `renderer/shell/d02_layout.py` registers itself.
-  - `tests/test_d03_a.py` to `tests/test_d03_d.py`, each with one pin: its track's stubs exist and are registered.
+  - `renderer/shell/d02_run.py`: one call that loads the five sidecars `renderer/shell/d03_a.py` to
+    `renderer/shell/d03_e.py`, each through a `register()` function, as `renderer/shell/d02_layout.py` registers itself.
+  - `tests/test_d03_a.py` to `tests/test_d03_e.py`, each with one pin: its track's stubs exist and are registered.
     `tests/test_d03_a.py` also holds the focus allowlist of A3.
-- **Check:** L: the four new test files, and `python tests/test_renderer_shell.py` unchanged in its count of passes.
+- **Check:** L: the five new test files, and `python tests/test_renderer_shell.py` unchanged in its count of passes.
   F: one full-tier run; `D03DraftRowsAbsentFromTable` and `LOOKLAB_D03_UI_PASS`. S: the integrator compiles the shell.
 - **Machine:** L, F, S.
 - **Checkpoint:** yes, C0.
 - **Depends:** nothing.
 
-### A0b. A compiler for the shell's C# in CI (the integrator decides)
+### A0b. A compiler for the shell's C# in CI (taken by the integrator)
 
 - **Goal:** the shell project compiles on every full-tier run, so mark S no longer needs the owner's machine.
 - **Lead:** the LookLab job already downloads the pinned Godot with its packages; `renderer/shell/build_shell.py` runs
   `dotnet build` on a staged copy. Whether the build needs the native host library first is not checked.
-- **Add, if the integrator takes it:** a compile-only call of the staged shell project in the LookLab job of
+- **Add:** a compile-only call of the staged shell project in the LookLab job of
   `.github/workflows/windows-headless.yml`.
-- **If not:** the integrator runs `python renderer/shell/build_shell.py` on each track's head before its merge, and the
+- **If the build needs more than the job has:** the integrator runs `python renderer/shell/build_shell.py` on each
+  track's head before its merge, and the
   shell files stay wiring only.
 - **Machine:** F. A change under `.github/` runs the full tier by itself.
 - **Depends:** A0.
@@ -187,8 +441,8 @@ D03-P-21 (part).
   sample mode's handlers "for the host's real session". One reading is that the dock's Undo then reaches the real
   session; the other is that it answers "not in this build yet" and that only Ctrl+Z reaches the real session. Both
   are wrong for a dock that lists sample moves. The check decides which holds.
-- **Fix direction:** a control acts on the history it shows (ADR-D01.15, ADR-D01.17). The integrator confirms the
-  direction at C1 before the fix lands, since the code's comment states the other intent.
+- **Fix direction, settled by the integrator:** a control acts on the history it shows (ADR-D01.15, ADR-D01.17), and
+  sample mode never reaches the real session.
 - **Machine:** L, F.
 
 **A3. Keyboard reach and high contrast.** Row D03-P-07 (part).
@@ -298,8 +552,8 @@ D03-P-22, D03-P-06 (part).
 **C4. Marks on free panes.** Rows D03-F-13, D03-S-16, D03-F-20 (part).
 - **Add:** the Explore, practice-copy and non-standard-colours marks on every free and preview pane, drawn by the same
   mark control with the same words, in the pane's head beside its binding chip.
-- **Flag:** the head is the only frame a free pane has, so the place follows from ADR-D01.39's "every view frame".
-  The integrator may overrule it at C2.
+- **Place:** the head is the only frame a free pane has, so the place follows from ADR-D01.39's "every view frame".
+  The integrator accepted it.
 - **Left out:** a token set carried by screenshots (no screenshot row exists; recordings are K2's).
 - **Machine:** L, F; GS row 7.
 
@@ -392,14 +646,16 @@ keys inside the shell, so they prove nothing about Windows input; row 2 is the o
 Each checkpoint is one read by Fable of the named diff range against the questions, about an hour. Only blockers and
 majors stop the next block.
 
+**CS, the sealing checkpoint,** is in section 0.8. It comes after phase 2 and before the run.
+
 **C0, after A0.** The tracks start only after it.
 - Fable checks: the seam changes no behaviour without a registered row; existing arms win over the list; nothing D03
   runs without `--d02`; the four tracks' stubs and files match section 2's table; the draft rows match section 5 and
   carry no key; a full-tier run is green.
-- Tracks A, B, C and D may start.
+- Tracks A to E may start.
 
-**C1, after each track's first two steps** (A1 and A2, B1 and B2, C1 and C2, D1 and D2), on one full-tier run per
-branch.
+**C1, after each track's defect steps** (A1 and A2, B1 and B2, C1 and C2, D1 and D2), on one full-tier run per
+branch. For tracks A, C and D it may fall together with CS.
 - Fable checks: each defect step shows its failing check before its fix, and the failure is the defect and not a
   compile error elsewhere; A2's fix direction is confirmed by the integrator; no step invented a word, a key or a
   row beyond section 5; no file outside the track's list is in its diff; the dump holds only what is on screen.
@@ -409,7 +665,8 @@ branch.
 - Fable checks: every row of section 4 marked in is carried by a named test or a gate row; each "left out" part is
   still out; no path orders, weights, pre-focuses or stages a move; no filter changes state; the shell diffs are
   wiring only; the focus allowlist only shrank; each track's head has a green full-tier run.
-- Merge order: B, then D, then A, then C. B is model only. D carries the function A6 calls. A and C carry the shell
+- Merge order: phase 2's steps merge before the run in the order E, D, A, C. Phase 3's steps merge at C2 in the
+  order B, then D, then A, then C. B is model only. D carries the function A6 calls. A and C carry the shell
   wiring, and C merges last because it edits `Shell.cs`. The integrator compiles the shell (mark S) after each merge
   and reads each critical-path diff with a fresh smaller subagent, as the sprint rules require.
 
@@ -438,7 +695,7 @@ In: the whole row. Part: the named part. Test: a verifying test only. Out: not i
 | D03-P-21 | Part | A1, A5 | Promote's name field and where the saved macro shows (A3 topic 3) |
 | D03-P-22 | In | B3 | |
 | D03-P-23 | Test | B4 | |
-| D03-P-24 | Out | | The table's row and the keymap disagree on the commit key (finding F6); a contradiction to report |
+| D03-P-24 | Part | A1 | The key: the table's only key for `operation.execute` is a 0.4 record, so the key question stays with A3 (PV-7) |
 | D03-P-27 | Part | A1, GS 1 | Copy as .6cs, save as macro and replay of lines have no row, gesture or words (A3 topic 3) |
 | D03-P-28 | In | A2 | |
 | D03-P-29 | In | A0, A1 | |
@@ -506,7 +763,10 @@ In: the whole row. Part: the named part. Test: a verifying test only. Out: not i
 | D03-T-09 | Out | | The probe's code is not on this branch, and it follows D03-C-15 |
 | D03-G-03 | In | C6, GS 8 | |
 
-Totals: 21 in, 22 in part, 9 test only, 30 out.
+Totals: 21 in, 23 in part, 9 test only, 29 out.
+
+Rows that A1 does not mark as build work and that revision 2 brings in for the run, each provisional (section 0.4):
+D03-L-03 (E1, E2), D03-L-06 (E2, E3), D03-L-04 (A8), D03-T-01 (E5, E6), D03-T-02 (E1) and D03-T-03 (E4, section 0.5).
 
 ## 5. Rows and data
 
@@ -543,17 +803,17 @@ and `python tests/test_shared_chrome.py`. No step edits `docs/progress/1.0/comma
 ## 7. Room for part 2
 
 Part 2 follows A4 and takes the rows A3 and A4 settle. Part 1 leaves these places for it and builds none of them:
-- **Rows and handlers:** part 2 adds `RowsE.cs` and later files to A0's list, and its draft rows to the same file.
-- **The fault switch** (D03-T-03, an owner item): planted defects will read one variable in one new file under
-  `renderer/shell/project/D03/`. Part 1 adds no fault code, and D1's dumps carry no field that tells a clean run from
-  a faulted one.
-- **The Learn ladder, Try, fixtures and disclosure** (D03-L-03, D03-L-06, D03-L-04): the Learn pane, the practice mark
-  and the key map's states are untouched by part 1.
+- **Rows and handlers:** part 2 adds `RowsF.cs` and later files to A0's list, and its draft rows to the same file.
+- **The fault switch** (D03-T-03): revision 2 plants every defect as data (section 0.5). A switch for the four classes
+  that need code would read one variable in one new file under `renderer/shell/project/D03/`. Part 1 adds no fault
+  code, and D1's dumps carry no field that tells a clean run from a faulted one.
+- **The Learn ladder, Try, fixtures and disclosure** (D03-L-03, D03-L-06, D03-L-04): built provisionally in phase 2
+  (section 0.4); part 2 replaces each provisional choice with A4's.
 - **Keys:** every row part 1 adds is reachable from the palette and has no key, so A4's keymap decisions land on a
   clean table.
 - **The conflicts:** part 1 touches no surface that conflicts 1, 8 or 9 name. The grip's click, the editor's place,
   the layout words and the rewards default stay as they are.
-- **Step numbers:** part 2 continues the tracks' letters (A8, B7, C8, D6) or opens tracks E and later; the gate
+- **Step numbers:** part 2 continues the tracks' letters (A9, B7, C8, D6, E7) or opens tracks F and later; the gate
   sitting's table takes its rows from 12.
 
 ## 8. Risks and findings
@@ -569,7 +829,8 @@ on it.
   compile in the headless Godot lane. Section 1's marks F and S, and step A0b, follow from this.
 - **F2.** `tests/test_renderer_shell.py` has one error on Linux: its launch test reaches a Windows-only start-up call
   in `renderer/shell/launch.py`. Compare a step's result with this baseline, not with zero.
-- **F3 (question for the integrator).** Many of A1's gaps read "only in sample mode". ADR-D03 is on sample data, and
+- **F3 (answered: the halves outside sample mode are K2's).** Many of A1's gaps read "only in sample mode". ADR-D03 is
+  on sample data, and
   sample mode is the mode that stages it. Part 1 reads those halves as K2's unless the integrator rules that sample
   panes mount in every frame-mode run under a sample mark. Rows touched: D03-P-30, D03-P-35, D03-L-07, D03-L-08,
   D03-F-06, D03-C-08.
@@ -602,7 +863,7 @@ on it.
   code and one run per checkpoint keep the loop short; a track that fails the same compile twice stops and escalates.
 - **R2.** The shell's wiring is compiled only on the owner's machine unless A0b lands. Four tracks' wiring meets at
   the merges; C2's order and one compile per merge contain it.
-- **R3.** Part 1 takes fewer rows than A1's 82. The 30 left out move to A3 or wait for a ruling, so A3's packets
+- **R3.** Part 1 takes fewer rows than A1's 82. The 29 left out move to A3 or wait for a ruling, so A3's packets
   grow; section 4 gives each its topic.
 - **R4.** A window proof arrives only at the sitting. A row that fails there returns to its track as a fix on the same
   branch, and its row runs again at a short second sitting.
@@ -612,12 +873,13 @@ on it.
 ## 9. What contradicts an owner decision or a frozen text
 
 Reported, not resolved.
-1. **The commit key and row** (F6): the frozen command table's `operation.preview.commit` and `operation.execute`
+1. **The commit key and row** (F6; the integrator ruled that the table governs, and A1 now carries the correction):
+   the frozen command table's `operation.preview.commit` and `operation.execute`
    against the keymap's Ctrl+Enter binding and the commit bar's use, with ADR-D01.11, ADR-D01.12 and ADR-D01.58.
 2. **The brief's premise that CI compiles the C# on every pull request** does not hold (F1). The tiers are the
    owner's rule of 26 November 2026; this page changes none of them and asks for full-tier runs on request, which
    that rule allows.
-3. **A1's count of build rows.** 30 of the 82 cannot be built without a key, a word, a row or a placement that the
+3. **A1's count of build rows.** 29 of the 82 cannot be built without a key, a word, a row or a placement that the
    frozen text leaves open, or touch a recorded conflict. A1 marks them as having no design question.
 4. **`ShellJumble.On`** (F4) makes "Jumble" in the code mean D02's switch. No text conflicts; the name misleads.
 
@@ -634,12 +896,23 @@ Reported, not resolved.
 | A5 | 3 | | | C7 | 2 | | |
 | A6 | 4 | | | | | | |
 | A7 | 5 | | | | | | |
+| A8 | 4 | | | | | | |
 
-- **Opus:** track A about 38 agent hours (of which the seams, A0 and A0b, are 9), track B about 27, track C about 31,
-  track D about 28: about 124 in all, over 27 commits plus the failing-check commits. With four sessions after C0,
-  about two calendar days to C2 at D02's measured pace.
-- **Fable:** four checkpoints of about an hour.
-- **The integrator:** one shell compile per merge, four merges, and the reads the sprint rules require.
+| Step | Hours | Step | Hours | Step | Hours |
+|---|---|---|---|---|---|
+| E1 | 6 | E3 | 8 | E5 | 9 |
+| E2 | 6 | E4 | 4 | E6 | the run |
+
+- **Opus:** track A about 42 agent hours (of which the seams, A0 and A0b, are 9), track B about 27, track C about 31,
+  track D about 28 and track E about 33: about 161 in all, over 33 commits plus the failing-check commits.
+- **Phase 2, the run's rows:** E1 to E5 (33), A1, A3, A4 and A8 (19), C1 (7) and D1 (7): about 66 agent hours after
+  the seams' 9. With four sessions, about one calendar day from C0 to CS at D02's measured pace.
+- **The run:** as plan section 7.7: about 0.6 to 1.2 million subscription tokens and 4 to 6 hours of runner time,
+  plus the VM's set-up, which the integrator measures.
+- **Phase 3's other steps:** about 86 agent hours beside the run, about one and a half calendar days to C2.
+- **Fable:** five checkpoints of about an hour; the sealed list is written.
+- **The integrator:** binding the reviewed half of the sealed list at CS, the run on GCP, the merges, and the reads
+  the sprint rules require.
 - **The owner:** one gate sitting, about 30 minutes attended, of which row 2 is five minutes at the keyboard.
 
 ## 11. Integrator's check and dispositions
