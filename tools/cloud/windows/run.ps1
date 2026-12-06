@@ -35,7 +35,8 @@
 #   1. reads the deploy key with `gcloud secrets versions access` (metadata m600-secret) into C:\m600\key\, which
 #      only SYSTEM and the run user can read, and pins github.com's host keys from GitHub's published list, checked
 #      against the published SHA-256 fingerprints;
-#   2. clones the private repository's main branch and polls it every minute for
+#   2. clones the private repository's main branch, pushes adr-d03/<tree>/<run-id>/STARTED (run id, public sha, suite
+#      and start time, so the run's folder is found by listing; E-F7), and polls it every minute for
 #      adr-d03/<tree>/<run-id>/batch-<n>/READY, n = 1, 2, ..., where <tree> is run for d03-run and rerun for
 #      d03-rerun;
 #   3. plays the batch's units through an allowlist of three command forms only (no other program, no shell):
@@ -632,6 +633,13 @@ function Invoke-Batches {
   $runDir = "$LedgerRoot\$($P.run_id)"
   $runRel = "adr-d03/$RunTree/$($P.run_id)"
   $status = 0
+  # E-F7: the run announces itself in the private repository before it polls, so its folder is found by listing
+  # adr-d03/<tree>/, not from a run id typed by hand (the launcher still prints it).
+  try {
+    New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+    Write-Utf8 "$runDir\STARTED" @(([ordered]@{ run_id = $P.run_id; sha = $P.sha; suite = $P.suite; start = $P.start } | ConvertTo-Json -Compress))
+    Push-Private "adr-d03 run $($P.run_id): started" @("$runRel/STARTED")
+  } catch { Log "pushing STARTED: $($_.Exception.Message)"; Add-Failure 'STARTED not pushed'; return 34 }
   for ($n = 1; ; $n++) {
     $batchRel = "$runRel/batch-$n"
     $batchDir = "$runDir\batch-$n"
