@@ -597,7 +597,20 @@ function Invoke-Batches {
         # that a lingering process still holds is left out and logged, as in the probe; a copy never ends the run.
         $dest = "$results\$($u.id)"
         New-Item -ItemType Directory -Force -Path $dest | Out-Null
-        foreach ($item in @("$work\$($u.id)\out", "$work\$($u.id)\unit.log", "$work\$($u.id)\unit.log.err")) {
+        $items = @("$work\$($u.id)\out", "$work\$($u.id)\unit.log", "$work\$($u.id)\unit.log.err")
+        # A unit whose record still says 'started' stopped mid-play (a crash or the 30-minute kill): the driver's
+        # withholding of out/run never ran, so only its record goes back, with the driver's own logs.
+        $record = "$work\$($u.id)\out\solve-test.json"
+        $status = $null
+        try { $status = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).status } catch { }
+        if ($status -eq 'started') {
+          New-Item -ItemType Directory -Force -Path "$dest\out" | Out-Null
+          $copyErrors = $null
+          Copy-Item -LiteralPath $record -Destination "$dest\out" -Force -ErrorAction SilentlyContinue -ErrorVariable copyErrors
+          foreach ($e in @($copyErrors)) { if ($e) { Log "batch $n unit $($u.id): not copied: $($e.Exception.Message)" } }
+          $items = @("$work\$($u.id)\unit.log", "$work\$($u.id)\unit.log.err")
+        }
+        foreach ($item in $items) {
           if (-not (Test-Path -LiteralPath $item)) { continue }
           $copyErrors = $null
           Copy-Item -LiteralPath $item -Destination $dest -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable copyErrors
