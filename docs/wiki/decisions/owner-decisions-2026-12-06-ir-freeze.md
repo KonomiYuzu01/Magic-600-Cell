@@ -100,3 +100,13 @@ These do not hold the freeze; the packet's section 5 lists them:
   minor is deferred: three crate descriptions and one inventory reason still say "typed IR draft". H-08 (pull request
   472) had one fresh Sonnet read with no blocker or major. CI's fast tier passed on `3b9a8278` for the rename and on
   `H08_HEAD` for H-08.
+
+## The rule-file pins
+
+The briefing is an input of the format packet, so its pin is refreshed under FP.1:
+- `docs/development-guide/AGENT_BRIEFING.md`, SHA-256
+  `ef9d43307025d410b59ca636870b0e75a27fcbcc729f14acb8099ebb4d213c48` to
+  `1a7f8636e412828b8a86bfc98261eadbcbcba93206ae934908c26685c34b47ca`;
+- `input_commit`, `c397b964365221b1c7c17f19b8ff69036f861b6a` to `027635ca06e8936ba1c32156423664504e6469b2`, the last commit that edits it.
+
+The packet cites none of the edited lines. The candidate files, `candidate_sha256` and every other pin are unchanged.
