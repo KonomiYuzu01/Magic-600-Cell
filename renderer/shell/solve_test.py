@@ -33,6 +33,11 @@ No silent steps (E-F3). A step that asks for no dump still changes the screen, s
 `dumps.jsonl` carries `since`: the steps played since the previous dump, by kind and key or text only (`step_name`).
 The dumps' cap is unchanged.
 
+Named items (E-F11). A fixture whose task names an item completes only when its answer is the truth and a dump of
+that attempt shows the item where the task names it (`shown`): lv5-wanted's position in the strip's Target cell,
+lv5-buffer's in its Buffer B cell, and lj1-cap's cap named with the cap map's line reading its N_c. No command run
+without its argument and no run of up to five presses of one key reaches a named item (tests/test_d03_e.py).
+
 The leak rules of D02's J0: the planted folder's name, the unit's dumps and its record never hold the words `plant`,
 `defect`, `fable-` or `clean-` (`leaks`). The build never sees the sealed list: this file is tested with synthetic
 defects written in the tests, and the driver reads the list only at run time, from the path the runner gives.
@@ -575,14 +580,41 @@ def same(read, answer) -> bool:
         return False
 
 
+# E-F11: the fixtures whose task names an item, and where a dump must show it named. A slot is the strip cell's word
+# (the cell reads its word, then its value: SolvingSurface's StripCellView); "cap" is the dump's named cap.
+SHOWN = {"lv5-wanted": "Target", "lv5-buffer": "Buffer B", "lj1-cap": "cap"}
+
+
+def shown(fixture: dict, dumps: list[dict]) -> bool:
+    """Whether a dump of the attempt shows the item the fixture's task names, where the task names it: the strip's
+    Target or Buffer B cell reading the named position, or the named cap with the cap map's line reading its true N_c.
+    A fixture that names no item needs no dump (E-F11: an answer read without naming the item completed the unit)."""
+    slot = SHOWN.get(fixture.get("id"))
+    if slot is None:
+        return True
+    task = fixture.get("task") or ""
+    if slot == "cap":
+        cap = int(re.search(r"\bcap (\d+)\b", task).group(1))
+        line = re.compile(rf"cap {cap} · .*\bN_c {re.escape(str(fixture['answer']['value']))}(?!\d)")
+        return any(dump.get("named") == cap and any(line.match(text) for text in screen_lines(dump)) for dump in dumps)
+    position = re.search(r"\bp\d{4}\b", task).group(0)
+    for dump in dumps:
+        texts = screen_lines(dump)
+        if any((word == slot or word.startswith(slot + " · ")) and value == position
+               for word, value in zip(texts, texts[1:])):
+            return True
+    return False
+
+
 def completed(fixture: dict, script: dict, dumps: list[dict]) -> bool | None:
     """Whether the unit met its fixture's answer: a value the agent read (the script's answer), or a predicate on the
-    last screen (each field a dotted path into the dump, or "screen" for a line the screen shows)."""
+    last screen (each field a dotted path into the dump, or "screen" for a line the screen shows); a fixture that names
+    an item also needs a dump that shows it named (shown, E-F11)."""
     answer = fixture.get("answer")
     if answer is None:
         return None
     if answer["kind"] == "value":
-        return script.get("answer") is not None and same(script["answer"], answer["value"])
+        return script.get("answer") is not None and same(script["answer"], answer["value"]) and shown(fixture, dumps)
     if not dumps:
         return False
     last = dumps[-1]

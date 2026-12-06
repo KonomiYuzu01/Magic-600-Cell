@@ -103,8 +103,8 @@ def unit_script(unit: str, steps: list[dict], attempt: int = 1, **more) -> dict:
 class FakeShell:
     """Plays nothing: answers one synthetic dump per dumped step, and records what the driver handed it."""
 
-    def __init__(self, lines=None, problems=None):
-        self.lines, self.problems, self.calls = lines or [], problems or [], []
+    def __init__(self, lines=None, problems=None, extra=None):
+        self.lines, self.problems, self.calls, self.extra = lines or [], problems or [], [], extra or {}
 
     def __call__(self, name, script, out, build, state, lane, data, sample):
         played = json.loads(script.read_text(encoding="utf-8"))
@@ -114,7 +114,7 @@ class FakeShell:
         dumps = [{"do": "start", "lines": [["frame", "Solve"]]}]
         for step in played["steps"]:
             if not step.get("quiet"):
-                dumps.append({"do": "step", "lines": [["frame", text] for text in self.lines]})
+                dumps.append({"do": "step", "lines": [["frame", text] for text in self.lines], **self.extra})
         return dumps, list(self.problems)
 
 
@@ -142,11 +142,11 @@ class Driver(Sandbox):
     synthetic dumps; it calls no model and never launches here."""
 
     def test_a_unit_plays_scores_and_keeps_its_folder_to_what_the_agent_reads(self):
-        shell = FakeShell(lines=["Wanted · derived", "at p2042"])
-        steps = [{"chord": "Space"}, {"text": "> target.current.set p0669"}, {"chord": "Enter", "dump": True},
+        shell = FakeShell(lines=["Target", "p3415", "Wanted · derived", "at p1188"])
+        steps = [{"chord": "Space"}, {"text": "> target.current.set p3415"}, {"chord": "Enter", "dump": True},
                  {"chord": "Escape"}, {"wait_ms": 300}]
         code, record = solve_test.run_unit("novice/lv5-wanted", self.script(unit_script(
-            "novice/lv5-wanted", steps, answer="at p2042", findings=["the strip's word is small"])),
+            "novice/lv5-wanted", steps, answer="at p1188", findings=["the strip's word is small"])),
             self.out("u01"), "chrome", player=shell)
         self.assertEqual(code, 0)
         self.assertEqual((record["status"], record["completed"]), ("played", True))
@@ -232,7 +232,7 @@ class Driver(Sandbox):
         self.addCleanup(setattr, solve_test.d02_run, "FIXTURES", kept)
         (self.root / "fixtures" / "wj-ia-300").mkdir(parents=True)
         (self.root / "fixtures" / "wj-ia-300" / "fixture.json").write_text("{}")
-        shell = FakeShell()
+        shell = FakeShell(lines=["cap 91 · above floor · N_c 957"], extra={"named": 91})
         with self.assertRaises(ValueError):  # a Jumble state needs the window lane
             solve_test.run_unit("researcher/lj1-cap", self.script(unit_script("researcher/lj1-cap", [{"chord": "A"}])),
                                 self.out("l1"), "chrome", player=shell)
@@ -676,11 +676,11 @@ class Fix(Sandbox):
         code, wrong = solve_test.answer_unit(unit, self.answer(unit, 1, "at p1"), self.out("a4"), ledgers=[ledger])
         self.assertEqual((code, wrong["completed"]), (0, False))
         unit = "novice/lv5-buffer"
-        code, own = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], answer="pc3599")),
-                                        self.out("u4"), "chrome", player=FakeShell())
+        code, own = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], answer="pc2226")),
+                                        self.out("u4"), "chrome", player=FakeShell(["Buffer B", "p3599", "pc2226"]))
         self.assertTrue(own["completed"])
         with self.assertRaises(ValueError):
-            solve_test.answer_unit(unit, self.answer(unit, 1, "pc3599"), self.out("a5"), ledgers=[ledger])
+            solve_test.answer_unit(unit, self.answer(unit, 1, "pc2226"), self.out("a5"), ledgers=[ledger])
         # Not built, not played: nothing to answer. A malformed or leaking answer file is refused.
         solve_test.run_unit("novice/lv4-protect", self.script(unit_script("novice/lv4-protect", [{"chord": "A"}])),
                             self.out("u5"), "chrome", player=FakeShell())
@@ -806,6 +806,52 @@ class Fix(Sandbox):
         self.assertEqual(doc["totals"], {"attempts": 1, "not_run": 0, "not_built": 0, "answers": 1})
         (self.root / "STARTED").unlink()
         self.assertIsNone(solve_test.report(self.root)["started"])
+
+    def test_f11_a_named_item_completes_only_when_a_dump_shows_it_named(self):
+        # E-F11: an answer read without naming the task's item completed the unit (three units completed by chance).
+        # A fixture that names an item completes only when its answer is the truth and a dump of that attempt shows
+        # the item where the task names it: the strip's Target or Buffer B reading the position, or cap 91 named with
+        # the cap map's line reading its N_c.
+        def played(unit, answer, **shell):
+            self.n += 1
+            return solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], answer=answer)),
+                                       # each case in a run of its own: a unit has at most two attempts
+                                       self.root / f"r{self.n}" / "work" / "batch-1" / "u" / "out",
+                                       "window" if "lj1" in unit else "chrome",
+                                       player=FakeShell(**shell))[1]["completed"]
+        kept = solve_test.d02_run.FIXTURES
+        solve_test.d02_run.FIXTURES = self.root / "fixtures"
+        self.addCleanup(setattr, solve_test.d02_run, "FIXTURES", kept)
+        (self.root / "fixtures" / "wj-ia-300").mkdir(parents=True)
+        (self.root / "fixtures" / "wj-ia-300" / "fixture.json").write_text("{}")
+        wanted = solve_test.unit_fixture("novice", "lv5-wanted")["answer"]["value"]
+        held = solve_test.unit_fixture("novice", "lv5-buffer")["answer"]["value"]
+        n_c = solve_test.unit_fixture("researcher", "lj1-cap")["answer"]["value"]
+        cases = [
+            ("novice/lv5-wanted", wanted, {}, False),
+            ("novice/lv5-wanted", wanted, {"lines": ["Target", "p3415", "Wanted · derived", wanted]}, True),
+            ("novice/lv5-wanted", wanted, {"lines": ["Target · invalid", "p3415"]}, True),
+            ("novice/lv5-wanted", wanted, {"lines": ["Target frame", "p3415"]}, False),
+            ("novice/lv5-wanted", wanted, {"lines": ["Target", "p0334", "p3415"]}, False),
+            ("novice/lv5-wanted", "at p0001", {"lines": ["Target", "p3415"]}, False),
+            ("novice/lv5-buffer", held, {"lines": ["Buffer B", "p3599", held]}, True),
+            ("novice/lv5-buffer", held, {"lines": ["Buffer A", "p3599", held]}, False),
+            ("researcher/lj1-cap", n_c, {"lines": [f"cap 91 · above floor · N_c {n_c} · floor 1"]}, False),
+            ("researcher/lj1-cap", n_c, {"lines": [f"cap 91 · above floor · N_c {n_c} · floor 1"],
+                                         "extra": {"named": 91}}, True),
+            ("researcher/lj1-cap", n_c, {"lines": [f"cap 91 · above floor · N_c {n_c}0"], "extra": {"named": 91}}, False),
+            ("researcher/lj1-cap", n_c, {"lines": [f"cap 9 · above floor · N_c {n_c}"], "extra": {"named": 9}}, False),
+        ]
+        for unit, answer, shell, done in cases:
+            with self.subTest(unit=unit, answer=answer, shell=shell):
+                self.assertIs(played(unit, answer, **shell), done)
+        # A fixture that names nothing keeps the answer alone; an answer after play is held to the same dumps.
+        self.assertTrue(played("novice/lv3-residual", 1235))
+        unit, ledger = "novice/lv5-buffer", self.root / "work"
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("q1"), "chrome",
+                            player=FakeShell())
+        code, answered = solve_test.answer_unit(unit, self.answer(unit, 1, held), self.out("q2"), ledgers=[ledger])
+        self.assertEqual((code, answered["completed"]), (0, False))
 
     def test_f10_the_brief_names_the_keys_of_the_passed_levels_rows(self):
         # E-F10: a card gave its rows but not their keys, so a blind attempt 1 could not know the finder's key, which

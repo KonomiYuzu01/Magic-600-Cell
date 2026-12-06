@@ -287,9 +287,31 @@ class MidSolve:
         return "in Target" if at == target else "in A" if at == self.a else "in B" if at == self.b else f"at p{at:04d}"
 
 
+# E-F11's bound (integrator, 6 December 2026): no fixture's named item is reached by a run of up to this many presses
+# of one key, or by a command run without its argument.
+PRESSES = 5
+
+
+def stepped(model: MidSolve, start: int, presses: int = PRESSES) -> list[int]:
+    """The positions a run of up to `presses` presses of E, A or B walks through from `start`: SolvingDemo.Step, the
+    next unfinished position after a place in position-id order, round and round."""
+    open_, at, walked = sorted(model.held), start, []
+    for _ in range(presses):
+        at = next((p for p in open_ if p > at), open_[0])
+        walked.append(at)
+    return walked
+
+
+def prompt_reach(caps: int = 600, presses: int = PRESSES) -> set[int]:
+    """The caps the cap prompt (jumble.cap.name without its argument) names by Enter after a run of up to `presses`
+    presses of Down or Up: it opens on every cap in cap order with no row highlighted; Down from none goes to the first
+    row and Up to the last (CapPrompt.Open, Move); Enter on no highlight names nothing."""
+    return {k - 1 for k in range(1, presses + 1)} | {caps - k for k in range(1, presses + 1)}
+
+
 def reachable_orbits(model: MidSolve) -> dict[str, int | None]:
     """E-F11: the working orbits that the start reaches with no named item, and the Residual each shows: every command
-    run once without its argument, and every run of up to 20 presses of one bound key (the default keymap's solving
+    run once without its argument, and every run of up to PRESSES presses of one bound key (the default keymap's solving
     keys E, A, B, H, N, Shift+N, Alt+N, and LabSolve's host key F11). Only orbit.switch, target.next.activate (N; the
     start's Next is order[12]) and the demo state's F11 change the working orbit; E, A and B step positions within it.
     F11 runs reach the endgame state (its working orbit order[34], Residual 2) and the fresh state (order[0])."""
@@ -300,7 +322,12 @@ def reachable_orbits(model: MidSolve) -> dict[str, int | None]:
             f"O{order[34]:02d}": 2, f"O{order[0]:02d}": fresh}
 
 
-# Words a task or an answer must not hold# Words a task or an answer must not hold: a fixture never names a move (the sequence's B-7, rule R5).
+def position(task: str) -> int:
+    """The position a task names (p0669 is 669)."""
+    return int(re.search(r"\bp(\d{4})\b", task).group(1))
+
+
+# Words a task or an answer must not hold: a fixture never names a move (the sequence's B-7, rule R5).
 MOVE_WORDS = re.compile(r"\b(twists?|turns?|rotate|moves?|macros?|solve|best|next move|recommend\w*|try this)\b", re.I)
 
 
@@ -339,8 +366,8 @@ class Fixtures(unittest.TestCase):
         wanted = {
             "lv3-residual": int(mid.residual(orbit("lv3-residual"))),
             "lv3-unknown": mid.residual(orbit("lv3-unknown")),
-            "lv5-wanted": mid.wanted_place(669),
-            "lv5-buffer": f"pc{mid.held[853]:04d}",
+            "lv5-wanted": mid.wanted_place(position(tasks["lv5-wanted"])),
+            "lv5-buffer": f"pc{mid.held[position(tasks['lv5-buffer'])]:04d}",
             "lj1-cap": rim[91]["N_c"],
         }
         built = {row["id"]: row["answer"]["value"] for row in self.rows if row["state"] is not None}
@@ -358,6 +385,59 @@ class Fixtures(unittest.TestCase):
             with self.subTest(fixture=fixture):
                 self.assertNotIn(named, reached)
                 self.assertNotIn(row["answer"]["value"], reached.values())
+
+    def test_f11_no_key_run_of_up_to_five_presses_reaches_a_named_position(self):
+        # E-F11: E, A and B each step through the 14 unfinished positions, so a run of 14 presses of one key reached
+        # every LV5 position. A named position is now at least six steps from where E, A and B start, and its answer
+        # is not degenerate: lv5-wanted's Wanted piece sits at an unfinished position that is not the Target, A or B;
+        # lv5-buffer's position holds a piece that is not its own.
+        mid, tasks = MidSolve(), {row["id"]: row["task"] for row in self.rows}
+        reached = {mid.target, mid.a, mid.b}
+        for start in (mid.target, mid.a, mid.b):
+            reached.update(stepped(mid, start))
+        wanted, buffer = position(tasks["lv5-wanted"]), position(tasks["lv5-buffer"])
+        for named in (wanted, buffer):
+            with self.subTest(position=named):
+                self.assertIn(named, mid.held, "a named position is unfinished")
+                self.assertNotIn(named, reached)
+        at = mid.where(wanted)
+        self.assertIn(at, mid.held)
+        self.assertNotIn(at, (wanted, mid.a, mid.b))
+        self.assertNotEqual(mid.held[buffer], buffer)
+        self.assertIn("as the Target", tasks["lv5-wanted"])
+        self.assertIn("as Buffer B", tasks["lv5-buffer"])
+
+    def test_f11_the_walk_is_the_demo_states_step(self):
+        # The replica above reads SolvingDemo.Step and the start tuple; a change to either re-checks the positions.
+        solving = text(LAB / "app" / "Chrome" / "Model" / "Solving.cs")
+        self.assertIn("foreach (int p in open) if (from == null || p > from) return p;\n        return open[0];", solving)
+        self.assertIn("public IReadOnlyList<int> Unfinished() => Displaced(Orbit).Keys.OrderBy(p => p).ToArray();", solving)
+        self.assertIn("int? to = argument == null ? Step(State.Target) : Number(argument);", solving)
+        self.assertIn("int? to = parts.Length > 1 ? Number(parts[1]) : Step(now);", solving)
+        self.assertEqual(PRESSES, 5)
+
+    def test_f11_no_command_without_its_argument_and_no_key_run_names_the_named_cap(self):
+        # E-F11: lj1-cap is about naming, not twisting. The prompt that jumble.cap.name opens without its number lists
+        # every cap in cap order with none highlighted; a run of up to five presses of Down or Up and Enter names one
+        # of the first or last five caps. A click, a typed number and the prompt's Enter are the only ways to name.
+        cap = int(re.search(r"\bcap (\d+)\b", next(row["task"] for row in self.rows if row["id"] == "lj1-cap")).group(1))
+        self.assertNotIn(cap, prompt_reach())
+        prompt = text(LAB / "app" / "Chrome" / "Model" / "CapPrompt.cs")
+        self.assertIn('public void Open() => Type("");', prompt)
+        self.assertIn("Query = text; Highlighted = null; First = 0; Said = null;", prompt)
+        self.assertIn("Enumerable.Range(0, CapLayout.Caps)", prompt)
+        self.assertIn("Highlight(Highlighted is int h ? Math.Clamp(h + by, 0, Rows.Count - 1) : by > 0 ? 0 : Rows.Count - 1);",
+                      prompt)
+        self.assertIn("CapPromptRow? row = Highlighted is int h ? Rows[h] : CapNaming.Typed(Query) is int typed ?", prompt)
+        host = text(LAB / "app" / "Chrome" / "Ui" / "JumbleHost.cs")
+        self.assertIn('case "jumble.cap.name": if (CapNaming.Typed(argument) is int cap) Name(cap); break;', host)
+        self.assertEqual(host.count("Naming.Name("), 1)
+        self.assertIn("CapMap.Map.Picked += cap => Click(cap);", host)
+        self.assertIn("Prompt.Picked += cap => Click(cap);", host)
+        cells = text(LAB / "app" / "Chrome" / "Ui" / "CapMapControl.cs")  # the map's keys name only a typed number
+        self.assertIn("else if (key.Keycode is Key.Enter or Key.KpEnter && CapNaming.Typed(Typed) is int typed)", cells)
+        self.assertEqual(cells.count("Picked?.Invoke("), 2)
+        self.assertEqual(len(re.findall(r"(?<![\w.])Name\((?!\))", host)), 3, "Name's definition, Click and the typed number")
 
     def test_no_task_or_answer_names_a_move(self):
         for row in self.rows:
