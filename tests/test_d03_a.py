@@ -215,7 +215,7 @@ class A3(unittest.TestCase):
         self.assertNotIn("CommandPalette.cs", FOCUS_ALLOWLIST)
         self.assertNotIn("KeyMapPanel.cs", FOCUS_ALLOWLIST)
         panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
-        self.assertLessEqual(panels.count("FocusModeEnum.None"), 1)
+        self.assertEqual(panels.count("FocusModeEnum.None"), 1)
         self.assertIn("Scrub = new HSlider", panels[:panels.index("FocusModeEnum.None")][-400:])
         has(self, "b.Pressed += () => { act(); if (Visible) Query.GrabFocus(); };", text(LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs"))
 
@@ -500,7 +500,7 @@ class A2SiblingRows(unittest.TestCase):
 
 
 # A3's focus allowlist: the sites in Chrome/Ui/ that set a control's focus mode to none, counted per file, as A0 found
-# them. The list may only shrink: track A cleared its button sites in A3 (CommandPalette.cs, KeyMapPanel.cs; the commit
+# them. The list may only shrink, and it matches the sites exactly (C2): track A cleared its button sites in A3 (CommandPalette.cs, KeyMapPanel.cs; the commit
 # bar's scrub slider in SessionPanels.cs is no button), C6 and D4 clear theirs.
 FOCUS_ALLOWLIST = {
     "ChromeFrame.cs": 1,
@@ -515,7 +515,7 @@ FOCUS_ALLOWLIST = {
 
 
 class Focus(unittest.TestCase):
-    def test_focus_none_sites_only_shrink(self):
+    def test_focus_none_sites_match_the_list(self):
         found = {}
         for path in sorted((LAB / "app" / "Chrome" / "Ui").glob("*.cs")):
             count = text(path).count("FocusModeEnum.None")
@@ -523,6 +523,8 @@ class Focus(unittest.TestCase):
                 found[path.name] = count
         for name, count in found.items():
             self.assertLessEqual(count, FOCUS_ALLOWLIST.get(name, 0), f"{name}: a new focus-none site; give it keyboard reach")
+        # C2 (integrator, phase 3 read): the list is exact, so a cleared site also removes its entry here.
+        self.assertEqual(found, FOCUS_ALLOWLIST, "the focus allowlist is not the sites in Chrome/Ui/; update it to match")
 
 
 if __name__ == "__main__":
