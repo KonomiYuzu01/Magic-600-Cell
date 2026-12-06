@@ -157,6 +157,7 @@ class D1Dumps(unittest.TestCase):
         ui = text(LAB / "app" / "Live" / "D03UiD.cs")
         self.assertIn("ScreenReadsOnlyWhatIsShown(host, fault);", ui)
         self.assertIn("tree.ScrollToItem(root.GetChild(Many - 1));", ui)
+        self.assertIn('Require(!lines.Contains("D1 hidden popup"), fault, "a hidden popup\'s contents are read");', ui)
 
 
 class D2BackslashInput(unittest.TestCase):

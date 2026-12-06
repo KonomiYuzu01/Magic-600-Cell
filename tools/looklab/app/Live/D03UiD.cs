@@ -59,9 +59,15 @@ internal static class D03UiD
             var code = new CodeEdit { Size = new Vector2(200, 100), Position = new Vector2(240, 0) };
             code.Text = string.Join("\n", Enumerable.Range(0, Many).Select(i => "D1 line " + i));
             foreach (Control control in new Control[] { button, same, list, tree, code }) probe.AddChild(control);
+            // A hidden popup (a Window, no CanvasItem), as the document row's overflow list is when closed: its
+            // contents are not on screen.
+            var popup = new PopupPanel { Visible = false };
+            popup.AddChild(new Button { Text = "D1 hidden popup" });
+            probe.AddChild(popup);
             list.ForceUpdateListSize();
             var lines = ScreenText.Of(probe).Select(line => line.Text).ToList();
             Require(lines.Contains("D1 tooltip words"), fault, "a glyph button's tooltip is not read");
+            Require(!lines.Contains("D1 hidden popup"), fault, "a hidden popup's contents are read");
             Require(lines.Count(text => text == "D1 button") == 1, fault, "a tooltip that repeats its button's text is read twice");
             Require(lines.Contains("D1 item 0") && !lines.Contains("D1 item " + (Many - 1)), fault,
                 "the item list's rows are not read as shown: " + string.Join(" | ", lines.Where(text => text.StartsWith("D1 item")).Take(3)));
