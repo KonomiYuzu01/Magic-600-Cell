@@ -24,6 +24,11 @@ Click steps (E-F2). A unit's step is a chord, text, hold, release, wait_ms or cl
 visible text (a button, a tab, an orbit rail cell), and the D02 player clicks the one visible control with that text,
 writing "(not found)" or "(ambiguous: n)" into the step's dump when none or several have it.
 
+State fixtures (E-F4). A unit on a Jumble state plays on that state's session fixture, which d02_run passes only when
+work/build/d02-fixtures/<state>/fixture.json is written (startup.ps1 writes wj-ia-300's). A unit whose fixture is not
+written there is refused before play with status not_run (exit 4), counted apart from played in the summary and the
+report, and it is not an attempt.
+
 No silent steps (E-F3). A step that asks for no dump still changes the screen, so each dump in a unit's
 `dumps.jsonl` carries `since`: the steps played since the previous dump, by kind and key or text only (`step_name`).
 The dumps' cap is unchanged.
@@ -205,6 +210,10 @@ ANSWERED = "answer.json"
 ANSWERED_FORMAT = "magic600-d03-answer-v1"
 # The driver's exit for a unit whose fixture is not built: neither passed (0) nor failed (1); run.ps1 counts it apart.
 NOT_BUILT_EXIT = 3
+# E-F4: the driver's exit for a unit whose state fixture is not written on this machine (d02_run.FIXTURES/<state>):
+# not run, counted apart, and not an attempt, so it plays once the fixture is built.
+NOT_RUN_EXIT = 4
+NO_FIXTURE = "the state's session fixture is not written on this machine"
 # The problem of a unit whose data root could not be prepared: neutral, as a clean unit can carry it too (CS M4).
 NOT_PREPARED = "the unit's data could not be prepared"
 # The problem a unit's record keeps when the unit stopped before it wrote its result: a crash or the runner's kill.
@@ -393,8 +402,9 @@ def attempts(out: Path, key: str, ledgers: list[Path] | None = None) -> int:
     runner passes as --ledger."""
     found = set()
     for _, record in nearby(out, RECORD, ledgers):
-        # One attempt counts once, wherever its record was copied (the work tree and the pushed results).
-        if record.get("key") == key:
+        # One attempt counts once, wherever its record was copied (the work tree and the pushed results). A unit not
+        # run for want of its state fixture (E-F4) never played, so it is not an attempt.
+        if record.get("key") == key and record.get("status") != "not_run":
             found.add((record.get("attempt"), record.get("script_sha256")))
     return len(found)
 
@@ -654,6 +664,11 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
         record.update(status="not_built", blocked=fixture.get("blocked"))
         write_record(out, record)
         return 0, record
+    if fixture["state"] != "mid-solve" and not (d02_run.FIXTURES / fixture["state"] / "fixture.json").is_file():
+        out.mkdir(parents=True)
+        record.update(status="not_run", problems=[NO_FIXTURE])
+        write_record(out, record)
+        return 0, record
     if fixture_lane(fixture) == "window" and lane == "chrome":
         raise ValueError(f"{fixture_id} needs the window lane (section 0.6); the chrome lane cannot carry it")
     out.mkdir(parents=True)
@@ -830,11 +845,11 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
             profiles[CHECK]["units"] += 1
             profiles[CHECK]["passed"] += record["status"] == "played"
             continue
-        p = profiles.setdefault(record["profile"], {"units": 0, "completed": 0, "not_built": 0, "failed": 0,
+        p = profiles.setdefault(record["profile"], {"units": 0, "completed": 0, "not_built": 0, "not_run": 0, "failed": 0,
                                                     "operations": [], "recoveries": 0, "words": 0, "keys": set()})
         p["units"] += 1
-        if record["status"] == "not_built":
-            p["not_built"] += 1
+        if record["status"] in ("not_built", "not_run"):
+            p[record["status"]] += 1
             continue
         p["failed"] += record["status"] != "played"
         done = record.get("completed") is True or answers.get((record["key"], record.get("attempt"))) is True
@@ -945,6 +960,9 @@ def main(argv: list[str] | None = None) -> int:
     if record["status"] == "not_built":
         print(f"M600_D03_UNIT_NOT_BUILT unit={record['unit']} blocked={record.get('blocked')}")
         return NOT_BUILT_EXIT
+    if record["status"] == "not_run":
+        print(f"M600_D03_UNIT_NOT_RUN unit={record['unit']} state={record['fixture']}")
+        return NOT_RUN_EXIT
     print(f"M600_D03_UNIT_{'PASS' if code == 0 else 'FAIL'} unit={record['unit']} status={record['status']} "
           f"completed={record.get('completed')} boundary={(record.get('boundary') or {}).get('total')}")
     return code

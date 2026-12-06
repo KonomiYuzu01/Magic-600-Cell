@@ -226,6 +226,12 @@ class Driver(Sandbox):
                                 player=shell, ledgers=[pushed])
 
     def test_lanes_profiles_and_blocked_fixtures(self):
+        # The Jumble state's session fixture is written here, as startup.ps1 writes it on the VM (E-F4).
+        kept = solve_test.d02_run.FIXTURES
+        solve_test.d02_run.FIXTURES = self.root / "fixtures"
+        self.addCleanup(setattr, solve_test.d02_run, "FIXTURES", kept)
+        (self.root / "fixtures" / "wj-ia-300").mkdir(parents=True)
+        (self.root / "fixtures" / "wj-ia-300" / "fixture.json").write_text("{}")
         shell = FakeShell()
         with self.assertRaises(ValueError):  # a Jumble state needs the window lane
             solve_test.run_unit("researcher/lj1-cap", self.script(unit_script("researcher/lj1-cap", [{"chord": "A"}])),
