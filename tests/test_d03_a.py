@@ -3,6 +3,7 @@
 Build step A0 adds this file with one pin: the track's stubs exist and are registered. The track adds its own pins here,
 never to tests/test_renderer_shell.py. Standard library only.
 """
+import json
 import re
 import sys
 import unittest
@@ -524,6 +525,26 @@ class Focus(unittest.TestCase):
             self.assertLessEqual(count, FOCUS_ALLOWLIST.get(name, 0), f"{name}: a new focus-none site; give it keyboard reach")
         # C2 (integrator, phase 3 read): the list is exact, so a cleared site also removes its entry here.
         self.assertEqual(found, FOCUS_ALLOWLIST, "the focus allowlist is not the sites in Chrome/Ui/; update it to match")
+
+
+class FixWorkspaceLabels(unittest.TestCase):
+    def test_every_workspace_label_names_its_workspace(self):
+        """Reduced run, defect 1: a workspace.set label is "Workspace: " and the name workspaces.json gives its layout id
+        (key 4 and the workspace radial read "Reference" while the workspace is "Learn"); no key changes."""
+        design = LAB / "data" / "design"
+        names = {w["id"]: w["name"] for w in json.loads(text(design / "workspaces.json"))["workspaces"]}
+        keymap = json.loads(text(design / "keymap.json"))
+        rows = [b for b in keymap["bindings"] if b["command"] == "workspace.set"]
+        rows += [e for r in keymap["radials"].values() for e in r["entries"] if e["command"] == "workspace.set"]
+        checked = 0
+        for row in rows:
+            layout = row["argument"].removeprefix("layout:")
+            if layout in names:
+                self.assertEqual(row["label"], "Workspace: " + names[layout], row["argument"])
+                checked += 1
+        self.assertEqual(checked, 10)
+        keys = {b["argument"]: b["key"] for b in keymap["bindings"] if b["command"] == "workspace.set"}
+        self.assertEqual([keys["layout:" + i] for i in ("solve", "script", "analyse", "reference", "gallery")], list("12345"))
 
 
 if __name__ == "__main__":
