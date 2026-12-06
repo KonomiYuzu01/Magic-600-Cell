@@ -1,0 +1,168 @@
+# Cloud runs on GCP
+
+These scripts run work on Google Cloud Spot VMs that delete themselves.
+
+- `gcp_run.sh` runs the heavy headless suites on Linux.
+- `gcp_run_windows.sh` runs ADR-D03's reduced solver-agent run, and its probe, on Windows.
+
+Every VM has a hard cost cap in code (`cost.sh`). A cloud result is functional evidence only. It never counts as
+Windows/DirectX, input, long-session or performance evidence.
+
+You run each command below in **Google Cloud Shell** (the `>_` button at the top of the Cloud Console). Cloud Shell
+already has `gcloud` and your sign-in. Run the commands in this order.
+
+## 0. Every time: open the repository in Cloud Shell
+
+```bash
+git clone https://github.com/KonomiYuzu01/Magic-600-Cell.git   # first time only
+cd Magic-600-Cell && git pull
+gcloud config set project <your-project-id>
+```
+
+The run scripts come from this checkout. The VM builds the product from the commit you give it, which must be pushed
+to GitHub.
+
+## 1. Once: the runner account and the bucket
+
+```bash
+bash tools/cloud/gcp_setup.sh
+```
+
+This creates the service account `m600-runner` and the private bucket `gs://<project>-m600-runs`. The account can
+use objects in that bucket and nothing else.
+
+## 2. Once: the private repository's deploy key
+
+```bash
+bash tools/cloud/gcp_setup_deploy_key.sh
+```
+
+The script:
+
+- creates a key and stores its private half as the secret `m600-private-deploy-key`;
+- lets only `m600-runner` read that secret;
+- prints the **public** half;
+- shreds its local copy of the key.
+
+Then add the public key on GitHub:
+
+1. Open https://github.com/KonomiYuzu01/magic-600-cell-private/settings/keys/new.
+2. Title: `m600-runner`.
+3. Key: paste the printed line.
+4. Tick **Allow write access**, then click **Add key**.
+
+The key works only on that repository. It is the one secret allowed on GCP.
+
+## 3. Before the run: upload J0's reach inputs from your computer
+
+Put the files of J0's out folder in `gs://<project>-m600-runs/inputs/j0-reach/`. The probe does not need them.
+
+**Option A, with gcloud on your computer.** Install the Google Cloud CLI, sign in with `gcloud auth login`, and set
+the project. Then run:
+
+```bash
+gcloud storage cp --recursive "<path to the J0 out folder>/*" gs://<project>-m600-runs/inputs/j0-reach/
+gcloud storage ls --recursive gs://<project>-m600-runs/inputs/j0-reach/
+```
+
+The second command lists what arrived.
+
+**Option B, in the browser.**
+
+1. In the Cloud Console, open **Cloud Storage**, then **Buckets**, then `<project>-m600-runs`.
+2. Click **Create folder** and name it `inputs`. Open it, and create the folder `j0-reach` inside.
+3. Open `j0-reach`, then click **Upload** and choose **Upload files** (or **Upload folder**).
+4. Choose the files of the J0 out folder.
+
+Only J0's inputs go in that folder. Never upload `work/loop-memory/`, personal databases, Taste Lab images or any
+key.
+
+## 4. The probe (1 to 2 hours)
+
+```bash
+bash tools/cloud/gcp_run_windows.sh <commit-sha> probe --dry   # shows the VM, its worst case and the budget used
+bash tools/cloud/gcp_run_windows.sh <commit-sha> probe
+```
+
+Setup takes about an hour. Then the probe runs the product window with WARP, the software renderer. When it ends,
+read the result with the command that the script printed last:
+
+```bash
+gcloud storage cat gs://<project>-m600-runs/<run-id>/logs/summary.txt
+```
+
+The `PROBE` line in that file gives:
+
+- the D3D12 adapter;
+- whether DirectComposition started;
+- pass or fail;
+- the seconds per run.
+
+If WARP fails, the fallback is `MACHINE=n1-standard-8 GPU=t4 bash tools/cloud/gcp_run_windows.sh ...`. The fallback
+stays refused on the VM until the GRID driver's hash is pinned in `windows/startup.ps1`.
+
+## 5. The run, and later the acceptance re-run
+
+```bash
+bash tools/cloud/gcp_run_windows.sh <commit-sha> d03-run      # default cap 10 hours
+bash tools/cloud/gcp_run_windows.sh <commit-sha> d03-rerun    # default cap 6 hours
+```
+
+Give the printed **run id** to the integrator. The run's agents then push their batches to the private repository,
+in `adr-d03/run/<run-id>/batch-<n>/`. The VM:
+
+1. plays each batch;
+2. pushes the results back to the private repository;
+3. stops when `adr-d03/run/<run-id>/END` appears, or 30 minutes before the cap.
+
+The batch format is in the header of `windows/run.ps1`.
+
+## The cost cap
+
+Each run is refused, before anything is created:
+
+- when its hours × the worst-case hourly price in `cost.sh` is above `COST_CAP_USD` (default 25);
+- when the D03 budget would go over USD 40 in all, counted across the probe, the run and the re-run (the budget's
+  record is `gs://<project>-m600-runs/ledger/d03.json`);
+- while any VM named `m600-*` exists.
+
+The worst cases at the defaults are:
+
+| Run | Cap | Worst case |
+| --- | --- | --- |
+| Probe | 2 hours | USD 3.48 |
+| Run | 10 hours | USD 17.40 |
+| Re-run | 6 hours | USD 10.44 |
+
+Together these come to USD 31.32 of the USD 40.
+
+To see how much of the budget is used:
+
+```bash
+gcloud storage cat gs://<project>-m600-runs/ledger/d03.json
+```
+
+## After the run: remove the key
+
+```bash
+bash tools/cloud/gcp_setup_deploy_key.sh --delete
+gcloud storage rm --recursive gs://<project>-m600-runs/inputs/j0-reach/
+```
+
+Then delete the key on GitHub. Open https://github.com/KonomiYuzu01/magic-600-cell-private/settings/keys, find the
+`m600-runner` key, and click **Delete**.
+
+## If a VM is left over
+
+A VM normally deletes itself. If one cannot, `--max-run-duration` deletes it at its cap. A VM that powered itself off
+(it could not read its settings) must be deleted by hand. To find one:
+
+```bash
+gcloud compute instances list --filter="name ~ ^m600-"
+```
+
+Then delete it:
+
+```bash
+gcloud compute instances delete <name> --zone=<zone>
+```

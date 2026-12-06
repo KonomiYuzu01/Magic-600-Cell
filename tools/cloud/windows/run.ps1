@@ -79,15 +79,15 @@ function Add-Failure([string]$Line) { Add-Content -LiteralPath "$Logs\failures.t
 # a timeout, after which the process tree is killed.
 function Invoke-Program([string]$Exe, [string[]]$Arguments, [string]$OutLog, [int]$TimeoutMinutes = 30, [string]$WorkDir = $Repo) {
   $quoted = ($Arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
-  $p = Start-Process -FilePath $Exe -ArgumentList $quoted -WorkingDirectory $WorkDir -RedirectStandardOutput $OutLog `
+  $proc = Start-Process -FilePath $Exe -ArgumentList $quoted -WorkingDirectory $WorkDir -RedirectStandardOutput $OutLog `
     -RedirectStandardError "$OutLog.err" -NoNewWindow -PassThru
-  $null = $p.Handle   # keeps the exit code readable after the process ends
-  if (-not $p.WaitForExit($TimeoutMinutes * 60000)) {
-    & taskkill.exe /T /F /PID $p.Id | Out-Null
+  $null = $proc.Handle   # keeps the exit code readable after the process ends
+  if (-not $proc.WaitForExit($TimeoutMinutes * 60000)) {
+    & taskkill.exe /T /F /PID $proc.Id | Out-Null
     return 124
   }
-  $p.WaitForExit()
-  return $p.ExitCode
+  $proc.WaitForExit()
+  return $proc.ExitCode
 }
 
 # --- desktop: begin ---
@@ -209,11 +209,13 @@ function Get-DeployKey {
   $gcloud = (Get-Command gcloud.cmd -ErrorAction SilentlyContinue)
   if (-not $gcloud) { throw 'gcloud is not on this image' }
   # https://docs.cloud.google.com/sdk/gcloud/reference/secrets/versions/access; its output is the key and goes only
-  # to the key file.
+  # to the key file. 'Continue': Windows PowerShell 5.1 would turn gcloud's redirected stderr into an error.
+  $ErrorActionPreference = 'Continue'
   $KeyLines = & $gcloud.Source secrets versions access latest "--secret=$($P.secret)" "--project=$($P.project)" 2>$null
   if ($LASTEXITCODE -ne 0 -or -not $KeyLines) { throw 'gcloud secrets versions access failed' }
   [IO.File]::WriteAllText("$KeyDir\id_ed25519", (($KeyLines -join "`n").Trim() + "`n"), (New-Object Text.UTF8Encoding $false))
   $KeyLines = $null
+  $ErrorActionPreference = 'Stop'
   [IO.File]::WriteAllText("$KeyDir\known_hosts", (($GithubHostKeys -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
   $listed = & 'C:\Program Files\Git\usr\bin\ssh-keygen.exe' -l -E sha256 -f "$KeyDir\known_hosts"
   foreach ($fingerprint in $GithubFingerprints) {

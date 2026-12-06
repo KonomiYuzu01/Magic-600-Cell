@@ -109,15 +109,16 @@ function Read-Metadata([string]$Key, [switch]$Optional) {
 function Invoke-Logged([string]$Exe, [string[]]$Arguments, [string]$LogName, [int]$TimeoutMinutes = 180) {
   $out = "$Logs\$LogName.log"; $err = "$Logs\$LogName.err.log"
   $quoted = ($Arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
-  $p = Start-Process -FilePath $Exe -ArgumentList $quoted -RedirectStandardOutput $out -RedirectStandardError $err `
+  $proc = Start-Process -FilePath $Exe -ArgumentList $quoted -RedirectStandardOutput $out -RedirectStandardError $err `
     -NoNewWindow -PassThru
-  if (-not $p.WaitForExit($TimeoutMinutes * 60000)) {
-    & taskkill.exe /T /F /PID $p.Id | Out-Null
+  $null = $proc.Handle   # keeps the exit code readable after the process ends
+  if (-not $proc.WaitForExit($TimeoutMinutes * 60000)) {
+    & taskkill.exe /T /F /PID $proc.Id | Out-Null
     Log "$LogName timed out after $TimeoutMinutes minutes"
     return 124
   }
-  $p.WaitForExit()
-  return $p.ExitCode
+  $proc.WaitForExit()
+  return $proc.ExitCode
 }
 
 # Download one pinned file and check its hash before anything uses it. A pin without a hash is refused.
@@ -153,7 +154,10 @@ function Find-Gcloud {
   return $null
 }
 # https://docs.cloud.google.com/sdk/gcloud/reference/storage/rsync
+# Windows PowerShell 5.1 turns a native program's stderr into a terminating error when it is redirected under
+# $ErrorActionPreference = 'Stop', so each function that redirects gcloud's output sets 'Continue' for itself.
 function Sync-Logs([string]$Dest) {
+  $ErrorActionPreference = 'Continue'
   $gcloud = Find-Gcloud
   if (-not $gcloud -or -not $Dest) { return $false }
   & $gcloud storage rsync $Logs "$Dest/logs" --recursive --quiet *> $null
@@ -194,6 +198,7 @@ function Write-Summary([string]$Code, $P) {
 # The end of every path: exit code, summary, final upload, then the VM deletes itself. A VM whose metadata cannot
 # be read powers off instead (Stop-Halted), as gcp_run.sh's does.
 function Complete-Run([string]$Code, $P) {
+  $ErrorActionPreference = 'Continue'
   Log "exit=$Code"
   Set-Content -LiteralPath "$Logs\exit_code" -Value $Code -Encoding ASCII
   Get-Job | Stop-Job -ErrorAction SilentlyContinue
@@ -405,6 +410,17 @@ function Register-RunTask {
   Log 'registered the at-logon task m600-run'
 }
 
+# J0's reach inputs, which the owner uploads apart (tools/cloud/README.md). A missing folder fails only the reach
+# units, in run.ps1. https://docs.cloud.google.com/sdk/gcloud/reference/storage/cp
+function Copy-Inputs($P) {
+  $ErrorActionPreference = 'Continue'
+  New-Item -ItemType Directory -Force -Path "$Root\inputs" | Out-Null
+  $gcloud = Find-Gcloud
+  if (-not $gcloud) { Log 'J0 reach inputs: gcloud is not on this image'; return }
+  & $gcloud storage cp --recursive "$($P.bucket)/inputs/j0-reach" "$Root\inputs\" *> "$Logs\inputs.log"
+  Log "J0 reach inputs: gcloud storage cp exited $LASTEXITCODE"
+}
+
 function Invoke-Setup($P) {
   $P | ConvertTo-Json | Set-Content -LiteralPath $Params -Encoding UTF8
   Log "setup of $($P.suite) at $($P.sha) on $($P.name) ($($P.machine_type), GPU $($P.gpu)) in $($P.zone)"
@@ -421,13 +437,7 @@ function Invoke-Setup($P) {
   try { $godot = Install-Pinned-By-Lockfile } catch { Fail-Setup 14 "the lockfile's tools: $($_.Exception.Message)" $P }
   try { Test-Versions } catch { Fail-Setup 15 "the tool versions: $($_.Exception.Message)" $P }
   try { Build-Product $godot } catch { Fail-Setup 16 "the product build: $($_.Exception.Message)" $P }
-  if ($P.suite -like 'd03-*') {
-    # J0's reach inputs, which the owner uploads apart (tools/cloud/README.md). A missing folder fails only the reach
-    # units, in run.ps1.
-    New-Item -ItemType Directory -Force -Path "$Root\inputs" | Out-Null
-    & (Find-Gcloud) storage cp --recursive "$($P.bucket)/inputs/j0-reach" "$Root\inputs\" *> "$Logs\inputs.log"
-    Log "J0 reach inputs: gcloud storage cp exited $LASTEXITCODE"
-  }
+  if ($P.suite -like 'd03-*') { Copy-Inputs $P }
   try {
     New-RunUser
     New-Item -ItemType Directory -Force -Path "$Root\work" | Out-Null
@@ -472,7 +482,8 @@ function Watch-Run($P) {
 
 if (Test-Path -LiteralPath $Marker) {
   try { $P = Get-Content -Raw -LiteralPath $Params | ConvertFrom-Json } catch { Stop-Halted 'C:\m600\params.json is unreadable' }
-  Watch-Run $P
+  try { Watch-Run $P } catch { Add-Content -LiteralPath "$Logs\failures.txt" -Value "startup.ps1: $($_.Exception.Message)" -Encoding UTF8; Complete-Run '39' $P }
 } else {
-  Invoke-Setup (Read-Params)
+  $P = Read-Params
+  try { Invoke-Setup $P } catch { Fail-Setup 19 "unexpected: $($_.Exception.Message)" $P }
 }
