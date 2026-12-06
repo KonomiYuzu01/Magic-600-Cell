@@ -17,23 +17,27 @@ internal static class D03UiD
         TabTakesASymbolInAField(fault);
     }
 
-    // D2 (D03-E-04): in a one-line field (the command bar, an = field) Tab after a backslash name takes its first
-    // symbol, as in the editor; with no name before the caret Tab is left alone. The field stays out of the tree.
+    // D2 (D03-E-04): in a one-line field (the command bar, an = field) a complete backslash name becomes its symbol
+    // when the next character is typed, with no key; Tab is left alone. The field stays out of the tree.
     private static void TabTakesASymbolInAField(string fault)
     {
         var field = new LineEdit();
         try
         {
+            // A listener before the field's own: the last text it sees is the field's text after the symbol.
+            string? seen = null;
+            field.TextChanged += text => seen = text;
             SymbolKeys.Attach(field);
-            field.Text = "a \\to"; field.CaretColumn = field.Text.Length;
-            field.EmitSignal(Control.SignalName.GuiInput, new InputEventKey { Keycode = Godot.Key.Tab, Pressed = true });
-            Require(field.Text == "a →" && field.CaretColumn == 3, fault, $"Tab after \\to left \"{field.Text}\" at {field.CaretColumn}");
-            field.Text = "a to"; field.CaretColumn = field.Text.Length;
-            field.EmitSignal(Control.SignalName.GuiInput, new InputEventKey { Keycode = Godot.Key.Tab, Pressed = true });
-            Require(field.Text == "a to", fault, "Tab changed a field with no backslash name");
+            field.Text = "a \\to "; field.CaretColumn = field.Text.Length;
+            field.EmitSignal(LineEdit.SignalName.TextChanged, field.Text);
+            Require(field.Text == "a → " && field.CaretColumn == 4, fault, $"a space after \\to left \"{field.Text}\" at {field.CaretColumn}");
+            Require(seen == "a → ", fault, "the field's text_changed did not see the symbol");
             field.Text = "\\in"; field.CaretColumn = 3;
-            field.EmitSignal(Control.SignalName.GuiInput, new InputEventKey { Keycode = Godot.Key.Tab, Pressed = true, ShiftPressed = true });
-            Require(field.Text == "\\in", fault, "Shift+Tab took a symbol");
+            field.EmitSignal(LineEdit.SignalName.TextChanged, field.Text);
+            Require(field.Text == "\\in", fault, "an unfinished name became a symbol");
+            var tab = new InputEventKey { Keycode = Godot.Key.Tab, Pressed = true };
+            field.EmitSignal(Control.SignalName.GuiInput, tab);
+            Require(field.Text == "\\in", fault, "Tab took a symbol in a field");
         }
         finally
         {

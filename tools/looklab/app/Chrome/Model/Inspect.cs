@@ -287,6 +287,14 @@ public static class FeedbackWindow
         (int first, int count) = VirtualRows.Range(rows, rowHeight, offset, view);
         return (first, count, first * rowHeight, (rows - first - count) * rowHeight);
     }
+
+    /// <summary>Where a long list scrolls to show the row with this id, or null when the list is short (every row is
+    /// built) or does not hold it (Find Last Error, D5).</summary>
+    public static int? Offset(IReadOnlyList<int> ids, int id, double rowHeight)
+    {
+        int at = ids.ToList().IndexOf(id);
+        return ids.Count > Built && at >= 0 && rowHeight > 0 ? (int)(at * rowHeight) : null;
+    }
 }
 
 // ADR-D03 D5 (D03-P-35, ADR-D01.27): the status flash when a long task ends, once for each task.

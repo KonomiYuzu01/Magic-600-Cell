@@ -264,20 +264,20 @@ public sealed partial class CommandBar : ChromeOverlay
     }
 }
 
-// ADR-D03 D2 (D03-E-04): backslash input in a one-line field, as in the editor: Tab takes the first symbol for the
-// backslash name before the caret (Model/Editor.cs, SymbolInput). With no name there, Tab does what it did before.
+// ADR-D03 D2 (D03-E-04): backslash input in a one-line field with no key of its own (the editor's Tab stays the
+// editor's): a backslash name that is exactly one symbol's name becomes that symbol when the next character is typed,
+// as a space or a bracket after \to does (Model/Editor.cs, SymbolInput.Complete). The field's text_changed is raised
+// again with the new text, so a listener sees the symbol.
 public static class SymbolKeys
 {
-    public static void Attach(LineEdit field) => field.GuiInput += e =>
-    {
-        if (e is InputEventKey { Pressed: true, Keycode: Godot.Key.Tab, ShiftPressed: false, CtrlPressed: false, AltPressed: false } && Take(field)) field.AcceptEvent();
-    };
+    public static void Attach(LineEdit field) => field.TextChanged += _ => Take(field);
 
-    /// <summary>Takes the first symbol for the backslash name before the caret; false when there is none.</summary>
+    /// <summary>Makes the symbol for the complete name just ended before the caret; false when there is none.</summary>
     public static bool Take(LineEdit field)
     {
-        if (SymbolInput.Expand(field.Text, field.CaretColumn) is not { } edit) return false;
-        field.Text = edit.Apply(field.Text); field.CaretColumn = edit.Caret;
+        if (SymbolInput.Complete(field.Text, field.CaretColumn) is not { } edit) return false;
+        field.Text = edit.Apply(field.Text); field.CaretColumn = edit.Caret + 1;
+        field.EmitSignal(LineEdit.SignalName.TextChanged, field.Text);
         return true;
     }
 }

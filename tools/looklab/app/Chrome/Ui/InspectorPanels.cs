@@ -346,9 +346,10 @@ public sealed partial class FeedbackPanel : VBoxContainer
     {
         if (Model.LastError is not { } last) return false;
         Model.Filter(Severity.Error, true); Found = last.Id; Refresh();
-        // D5: in a long list the found row may not be built yet; scroll to it, and the window follows.
-        int at = Model.Shown.Reverse().ToList().FindIndex(p => p.Id == last.Id);
-        if (Model.Shown.Count() > FeedbackWindow.Built && at >= 0) scroll.ScrollVertical = (int)(at * tokens().Px("row.height"));
+        // D5: in a long list the found row may not be built yet; scroll to it, and the window follows. After the next
+        // frame's layout, so the scroll is not clamped against the content height before the rebuild.
+        if (FeedbackWindow.Offset(Model.Shown.Reverse().Select(p => p.Id).ToList(), last.Id, tokens().Px("row.height")) is int offset && IsInsideTree())
+            GetTree().Connect(SceneTree.SignalName.ProcessFrame, Callable.From(() => { if (IsInstanceValid(scroll)) scroll.ScrollVertical = offset; }), (uint)ConnectFlags.OneShot);
         Safe.Raise(Opened, last);
         return true;
     }

@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Godot;
 using Magic600.Chrome;
@@ -36,5 +37,36 @@ public sealed class RowsD : IShellRows
             ["focus_mode"] = frame.Model.FocusMode,
             ["pair_maximised"] = frame.Model.PairMaximised,
         };
+    }
+}
+
+/// <summary>
+/// ADR-D03 D3 (D03-E-15): the documents' compile problems in the shared Problems tab (the sample FeedbackModel), each
+/// under its document's name with a script's line. Each report replaces the rows the previous one made; outside sample
+/// mode there is no shared tab and nothing is reported. ShellDocuments calls it after its load and after each document
+/// row.
+/// </summary>
+internal static class DocumentProblems
+{
+    private static FeedbackModel? shared;
+    private static readonly HashSet<string> Reported = new(StringComparer.Ordinal);
+
+    /// <summary>The shared tab of this run, or none; forgets what an earlier mount reported.</summary>
+    public static void Mount(FeedbackModel? feedback)
+    {
+        shared = feedback;
+        Reported.Clear();
+    }
+
+    public static void Report(DocumentSet set)
+    {
+        if (shared is not { } tab) return;
+        foreach (string source in Reported) tab.ClearSource(source);
+        Reported.Clear();
+        foreach (DocumentFeedback problem in set.Feedback())
+        {
+            tab.Report(Severity.Error, problem.Text, problem.Source, problem.Line);
+            Reported.Add(problem.Source);
+        }
     }
 }

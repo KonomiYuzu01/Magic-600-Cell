@@ -177,12 +177,16 @@ class D2BackslashInput(unittest.TestCase):
         widgets = text(LAB / "app" / "Chrome" / "Ui" / "ScriptWidgets.cs")
         bar = widgets.split("public sealed partial class CommandBar")[1].split("public void Ask(")[0]
         self.assertIn("SymbolKeys.Attach(Input);", bar)
-        self.assertIn("SymbolInput.Expand(field.Text, field.CaretColumn)", widgets)
+        self.assertIn("SymbolInput.Complete(field.Text, field.CaretColumn)", widgets)
+        self.assertIn("field.EmitSignal(LineEdit.SignalName.TextChanged, field.Text);", widgets)
         fields = text(LAB / "app" / "Chrome" / "Ui" / "InspectorPanels.cs")
         begin = fields.split("public void BeginEdit(")[1].split("public string? Type(")[0]
         self.assertIn("SymbolKeys.Attach(Editor);", begin)
-        # Tab is the editor's own key for a candidate; D2 adds no new key and no new word.
-        self.assertIn("Keycode: Godot.Key.Tab, ShiftPressed: false, CtrlPressed: false, AltPressed: false", widgets)
+        # Review point 4: no key in the fields. Tab stays the editor's own key for a candidate; D2 adds no key.
+        keys = widgets.split("public static class SymbolKeys")[1].split("public static class ScriptDrag")[0]
+        self.assertNotIn("Key.", keys)
+        self.assertIn("public static void Attach(LineEdit field) => field.TextChanged += _ => Take(field);", keys)
+        self.assertIn("public static SymbolEdit? Complete(string text, int caret)", text(LAB / "app" / "Chrome" / "Model" / "Editor.cs"))
 
     def test_console_and_headless_checks_carry_d2(self):
         self.assertIn("(nameof(D03DBackslashInputExpandsOneName), D03DBackslashInputExpandsOneName)",
@@ -199,8 +203,12 @@ class D3Documents(unittest.TestCase):
         self.assertNotIn("set.Open(SampleDocuments.MidLogPath);", documents)
         self.assertIn("set.Route(argument) == OpenRoute.List", documents)
         self.assertIn("tabs.ShowList(argument!);", documents)
-        self.assertIn("shared.Report(Severity.Error, problem.Text, problem.Source, problem.Line);", documents)
-        self.assertEqual(documents.count("ReportProblems(set);"), 2)
+        # Review point 1: the reporting is D03's (RowsD.cs), and D02's file only calls it.
+        self.assertEqual(documents.count("D03.DocumentProblems.Report(set);"), 2)
+        self.assertIn("D03.DocumentProblems.Mount(sample?.Inspect.Feedback);", documents)
+        self.assertNotIn("Reported", documents)
+        rows = text(PROJECT / "D03" / "RowsD.cs")
+        self.assertIn("tab.Report(Severity.Error, problem.Text, problem.Source, problem.Line);", rows)
         self.assertIn('json.WriteBoolean("list", tabs.ListOpen);', documents)
 
     def test_the_model_and_the_row_carry_d3(self):
@@ -247,6 +255,8 @@ class D5SourcesAndLists(unittest.TestCase):
         self.assertIn("foreach (Problem p in shown.Skip(first).Take(count))", feedback)
         self.assertIn("FeedbackWindow.Of(Model.Shown.Count(), tokens().Px(\"row.height\"), scroll.ScrollVertical, scroll.Size.Y)", feedback)
         self.assertNotIn("foreach (Problem p in Model.Shown.Reverse())", feedback)
+        # Review point 2: Find Last Error scrolls after the next frame's layout.
+        self.assertIn("GetTree().Connect(SceneTree.SignalName.ProcessFrame, Callable.From(() => { if (IsInstanceValid(scroll)) scroll.ScrollVertical = offset; }), (uint)ConnectFlags.OneShot);", feedback)
         model = text(LAB / "app" / "Chrome" / "Model" / "Inspect.cs")
         self.assertIn("(int first, int count) = VirtualRows.Range(rows, rowHeight, offset, view);", model)
 

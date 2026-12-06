@@ -38,6 +38,11 @@ internal static partial class Program
     {
         Equal(FeedbackWindow.Of(FeedbackWindow.Built, 20, 400, 100), (0, FeedbackWindow.Built, 0.0, 0.0), "a short list");
         Equal(FeedbackWindow.Of(0, 20, 0, 100), (0, 0, 0.0, 0.0), "an empty list");
+        // Find Last Error in a long list scrolls to its row; a short list builds every row and needs no scroll.
+        var ids = Enumerable.Range(1, 500).ToList();
+        Equal(FeedbackWindow.Offset(ids, 401, 20), 8000, "the found row's place");
+        Equal(FeedbackWindow.Offset(ids, 9999, 20), null, "a row the list does not hold");
+        Equal(FeedbackWindow.Offset(ids.Take(FeedbackWindow.Built).ToList(), 3, 20), null, "a short list");
         foreach (double offset in new[] { 0.0, 20 * 500.0, 20 * 9990.0 })
         {
             var (first, count, above, below) = FeedbackWindow.Of(10_000, 20, offset, 200);
@@ -216,7 +221,17 @@ internal static partial class Program
         Equal(SymbolInput.Expand("alpha", 5), null, "no backslash");
         Equal(SymbolInput.Expand("", 0), null, "an empty field");
         Equal(SymbolInput.Expand(null!, 0), null, "no text");
-        // The editor's candidates are the same list, so its Tab and a field's Tab take the same symbol.
+        // A one-line field (no key): a complete name becomes its symbol when the next character is typed.
+        Equal(SymbolInput.Complete("a \\to ", 6), new SymbolEdit(2, 5, "→"), "a space after \\to");
+        Equal(SymbolInput.Complete("a \\to ", 6)!.Apply("a \\to "), "a → ", "the space stays");
+        Equal(SymbolInput.Complete("\\in(", 4)!.Symbol, "∈", "an exact name, not the first longer one");
+        Equal(SymbolInput.Complete("\\inv)", 5)!.Symbol, "⁻¹", "the longer name");
+        Equal(SymbolInput.Complete("\\inv", 4), null, "a letter continues the name");
+        Equal(SymbolInput.Complete("\\al ", 4), null, "no symbol has that exact name");
+        Equal(SymbolInput.Complete("\\ ", 2), null, "a lone backslash");
+        Equal(SymbolInput.Complete("x ", 2), null, "no backslash");
+        Equal(SymbolInput.Complete(null!, 3), null, "no text");
+        // The editor's candidates are the same list, so its Tab takes the symbol a field makes for an exact name.
         foreach (string name in SixCsService.Symbols.Keys)
             Equal(SymbolInput.Expand("\\" + name, name.Length + 1)!.Symbol, SixCsService.SymbolCandidates(name)[0].Symbol, "the editor's first candidate for " + name);
     }

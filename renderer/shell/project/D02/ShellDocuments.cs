@@ -18,9 +18,6 @@ internal static class ShellDocuments
     private static DocumentRow? row;
     private static bool sampleOn;
     private static string? shownPane;
-    // ADR-D03 D3: the shared Problems tab in sample mode, and the sources this file reported there.
-    private static FeedbackModel? feedback;
-    private static readonly HashSet<string> Reported = new(StringComparer.Ordinal);
     private const string ChangedSinceExit = "sweep.6cs";
 
     public static void Load(ChromeFrame frame, CommandRegistry registry, SampleMount? sample)
@@ -31,8 +28,8 @@ internal static class ShellDocuments
         Bodies.Clear();
         shownPane = null;
         sampleOn = sample != null;
-        feedback = sample?.Inspect.Feedback;
-        Reported.Clear();
+        // ADR-D03 D3: compile problems go to the shared Problems tab (D03/RowsD.cs, DocumentProblems).
+        D03.DocumentProblems.Mount(sample?.Inspect.Feedback);
 
         OrbitRail? rail = sample?.Solve.Rail;
         SolvingDemo? demo = sample?.Solve.Demo;
@@ -54,7 +51,7 @@ internal static class ShellDocuments
         var set = documents = demo != null
             ? DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, ChangedSinceExit), store, compiler)
             : new DocumentSet(store, compiler);
-        ReportProblems(set);
+        D03.DocumentProblems.Report(set);
 
         var tabs = row = new DocumentRow(set, () => frame.Tokens, () => demo?.State, () => rail?.ByOrbitId ?? false);
         tabs.Activated += id => { if (set.Activate(id)) ShowActive(frame, set); };
@@ -82,23 +79,9 @@ internal static class ShellDocuments
             return;
         }
         string line = set.Execute(command, argument);
-        ReportProblems(set);
+        D03.DocumentProblems.Report(set);
         ShowActive(frame, set);
         frame.Say(line);
-    }
-
-    // ADR-D03 D3 (D03-E-15): the documents' compile problems in the shared Problems tab, under each document's name;
-    // the rows this file reported before are replaced.
-    private static void ReportProblems(DocumentSet set)
-    {
-        if (feedback is not { } shared) return;
-        foreach (string source in Reported) shared.ClearSource(source);
-        Reported.Clear();
-        foreach (DocumentFeedback problem in set.Feedback())
-        {
-            shared.Report(Severity.Error, problem.Text, problem.Source, problem.Line);
-            Reported.Add(problem.Source);
-        }
     }
 
     private static void ShowActive(ChromeFrame frame, DocumentSet set)
