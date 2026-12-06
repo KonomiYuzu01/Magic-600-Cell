@@ -348,10 +348,12 @@ practice copy; text dumps of every surface a profile reaches; the fault switch; 
 
 - **When and where:** inside A1 to A4, after the pre-run build (section 2, step b) and the sealed defects (step c), and
   before A3. It runs on a GCP Windows Spot instance with a maximum run duration, under the sprint's GCP rules: no
-  `work/loop-memory/`, personal databases, private Taste Lab images or keys are uploaded; what goes up is the product
-  build, its sample data and fixtures, the agents' briefs and J0's reach inputs. The integrator is checking whether
-  the drivers and the product window run headless there; until that check passes, the instance and its image are not
-  fixed. A result from the instance is functional evidence only: it is not Windows/DirectX evidence for the renderer
+  `work/loop-memory/`, personal databases, private Taste Lab images or keys are uploaded. The exact upload list is part
+  of the GCP plan that the owner approves on the card below; it is expected to hold only the product build or the
+  public source it is built from, its sample data and fixtures, the agents' briefs and J0's reach inputs (D02's frozen
+  build and J0's record, which today sit only on the owner's machine). The integrator is checking whether the drivers
+  and the product window run headless there; until that check passes and the owner approves the plan, the instance
+  and its image are not fixed. A result from the instance is functional evidence only: it is not Windows/DirectX evidence for the renderer
   gate, which stays on the owner's machine.
 - **The owner's card** (one card, before the run): whether the agents run on the subscription or on the API (and on
   which provider, model and budget, if the API); and whether the same driver runs again after the rest of the build as
