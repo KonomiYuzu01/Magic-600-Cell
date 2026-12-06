@@ -58,6 +58,13 @@ public sealed class RowsA : IShellRows
     /// <summary>The shell's preview of a repair (D02 on, outside sample mode), once ShellChrome has attached it.</summary>
     internal static ShellPreview? Presented { get; set; }
 
+    /// <summary>Lets go of everything ShellChrome handed over, when its frame leaves the tree, so no row reaches a shell
+    /// that is gone (the integrator's read of the phase 2 head, minor 2).</summary>
+    internal static void Forget()
+    {
+        Dock = null; Look = null; Keys = null; Palette = null; Presented = null; KeySetNames = null; ApplyKeySet = null;
+    }
+
     public bool Handles(string command, string? argument) => command switch
     {
         "history.show" or "history.entry.toggle" => GodotObject.IsInstanceValid(Dock),

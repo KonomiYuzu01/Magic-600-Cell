@@ -408,6 +408,17 @@ class A7(unittest.TestCase):
         has(self, "new CommitBar(new PreviewModel(), () => frame.Tokens)", chrome)
 
 
+class ReadMinors(unittest.TestCase):
+    def test_track_as_handed_over_state_is_let_go_with_the_shell(self):
+        """The integrator's read of the phase 2 head, minor 2: RowsA's statics are cleared when the shell's frame leaves the
+        tree, so Presented cannot outlive its shell."""
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        forget = body(rows, "internal static void Forget()", "public bool Handles")
+        for name in ("Dock", "Look", "Keys", "Palette", "Presented", "KeySetNames", "ApplyKeySet"):
+            has(self, f"{name} = null;", forget)
+        has(self, "frame.TreeExiting += RowsA.Forget;", text(PROJECT / "ShellChrome.cs"))
+
+
 # A3's focus allowlist: the sites in Chrome/Ui/ that set a control's focus mode to none, counted per file, as A0 found
 # them. The list may only shrink: track A cleared its button sites in A3 (CommandPalette.cs, KeyMapPanel.cs; the commit
 # bar's scrub slider in SessionPanels.cs is no button), C6 and D4 clear theirs.
