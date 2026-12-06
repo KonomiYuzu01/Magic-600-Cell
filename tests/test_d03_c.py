@@ -628,5 +628,30 @@ class CameraLink(unittest.TestCase):
         self.assertIn("public bool ReplaceMarks(string glyph, ViewMark? with)", text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
 
 
+class GodotConstants(unittest.TestCase):
+    """CS9135: a Godot StringName (a control's Name, ThemeTypeVariation) is no compile-time constant, so a property
+    pattern, a case label or a default parameter cannot use a string for it. Track C's C# compares it instead."""
+
+    TRACK_FILES = ("renderer/shell/project/Shell.cs", "renderer/shell/project/D03/RowsC.cs",
+                   "renderer/shell/project/D02/ShellPick.cs", "renderer/shell/project/D02/ShellStatus.cs",
+                   "renderer/shell/project/D02/ShellStyle.cs", "renderer/shell/project/D02/ShellLocal.cs",
+                   "renderer/shell/project/D02/ShellExplore.cs", "tools/looklab/app/Chrome/Ui/ChromeFrame.cs",
+                   "tools/looklab/app/Chrome/Ui/BindingChip.cs", "tools/looklab/app/Live/D03UiC.cs")
+    PATTERN = re.compile(r'\b(?:ThemeTypeVariation|Name)\s*:\s*"|case\s+"[^"]*"\s+when\s+\w+\.Name\b')
+
+    def found(self, source: str) -> list[str]:
+        return [line.strip() for line in source.split("\n") if self.PATTERN.search(line.split("//", 1)[0])]
+
+    def test_no_stringname_is_pattern_matched_against_a_string(self):
+        for path in self.TRACK_FILES:
+            with self.subTest(path):
+                self.assertEqual(self.found(text(ROOT / path)), [])
+
+    def test_the_pin_catches_the_build_error_of_4db2ede0(self):
+        broken = ('float top = control.GetParent() is PanelContainer { ThemeTypeVariation: "Chip" } ? control.Position.Y\n'
+                  '    : control.GetParent() is HBoxContainer row && row.GetParent() is PanelContainer { ThemeTypeVariation: "Chip" } ? 1 : 2;')
+        self.assertEqual(len(self.found(broken)), 2)
+
+
 if __name__ == "__main__":
     unittest.main()
