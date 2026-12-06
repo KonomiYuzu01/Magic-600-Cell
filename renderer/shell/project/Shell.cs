@@ -194,6 +194,8 @@ public partial class Shell : Control
             if (D02.ShellJumble.On)
             {
                 var frame = _chrome.Frame;
+                // ADR-D03 C4 and C6: track C's dump reads the frame (its pane heads and the texts that do not fit).
+                D03.RowsC.Frame = () => _chrome?.Frame;
                 frame.HoverName = () => D02.ShellPick.HoverAtPointer is { } hover
                     ? Magic600.Chrome.StatusLine.PickName(hover.Piece, hover.Sticker, hover.Cell) : null;
                 Action refresh = frame.RefreshHover;
@@ -205,7 +207,6 @@ public partial class Shell : Control
                 WireSample(sample);
                 // ADR-D03 C1: track C's dump reads the strip's anchors from the sample mount.
                 D03.RowsC.Sample = () => _chrome?.Sample;
-                D03.RowsC.Frame = () => _chrome?.Frame;
             }
             WireGrip();
             if (_echo is { } echo)

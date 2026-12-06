@@ -331,6 +331,50 @@ EXPECT[MARKS] = expect_marks
 IN_SAMPLE_MODE.add(MARKS)
 
 
+# C6 (D03-G-03): the art probe's three layout defects, at 1280 and 2000 wide (GS row 8).
+FIT = ("d03-c-fit-1280", "d03-c-fit-2000")
+FIT_STEPS = ["start", "wait 4000 ms", "command jumble.cap.name 150", "wait 1503 ms", "command jumble.repair.focus",
+             "wait 1005 ms", "text 2", "wait 1806 ms", "command operation.preview.commit", "wait 2000 ms"]
+FIT_STAGED, FIT_COMMITTED = 7, 9
+
+
+def fit_defects(dump: dict) -> list[str]:
+    """The recorded defects among one dump's texts that do not fit (d03.c_fit): a view's status line shortened, the
+    Preview pending chip's text at its top edge, a History row of a repair shortened."""
+    found = []
+    for entry in dump.get("d03", {}).get("c_fit") or []:
+        group, name, text, fault = (entry.get(key) or "" for key in ("group", "name", "text", "fault"))
+        if group.startswith("view:") and name == "Status" and fault == "shortened":
+            found.append(f"{group}'s status line is shortened: {text!r}")
+        elif text.startswith("Preview pending") and fault.startswith("touches"):
+            found.append(f"the Preview pending chip's text touches its top edge ({group})")
+        elif text.startswith("Repair") and fault == "shortened":
+            found.append(f"{text!r} is shortened in {group}")
+    return found
+
+
+def expect_fit(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """C6: no recorded layout defect at any wait; the preview is staged and then committed."""
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(FIT_STEPS)] != FIT_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any("c_fit" not in (dump.get("d03") or {}) for dump in dumps[1:]):
+        problems.append("a step wrote no fit list (d03.c_fit)")
+    for step, shown in enumerate(dumps):
+        if shown.get("do", "").startswith("wait "):
+            problems += [f"step {step}: {defect}" for defect in fit_defects(shown)]
+    if not (dumps[FIT_STAGED].get("preview") or {}).get("id"):
+        problems.append(f"step {FIT_STAGED}: no preview is staged")
+    print(f"d03-c-fit: {sum(len((d.get('d03') or {}).get('c_fit') or []) for d in dumps)} texts did not fit over the run")
+    return problems
+
+
+for _script in FIT:
+    EXPECT[_script] = expect_fit
+    ON_FIXTURE.add(_script)
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); never rebinds them."""
     global _RUN

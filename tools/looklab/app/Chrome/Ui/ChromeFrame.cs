@@ -54,7 +54,8 @@ public sealed partial class ViewFrame : PanelContainer
     public HBoxContainer Marks { get; } = new() { MouseFilter = MouseFilterEnum.Ignore };
     // A view's readout rows: the footer's full width, above its name line, each row wrapping by whole readouts.
     public VBoxContainer Readouts { get; } = new() { Name = "Readouts", SizeFlagsHorizontal = SizeFlags.ExpandFill };
-    public Label Status { get; } = ChromeWidgets.Text("", "DimLabel", true);
+    public Label Status { get; } = Named(ChromeWidgets.Text("", "DimLabel", true), "Status");
+    private static Label Named(Label label, string name) { label.Name = name; return label; }
     // The footer's tools and readouts wrap onto a second line rather than widen the frame past the window.
     public HFlowContainer Tools { get; } = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsStretchRatio = 4, Alignment = FlowContainer.AlignmentMode.End };
     public bool Focused { get; private set; }

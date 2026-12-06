@@ -80,7 +80,56 @@ public sealed class RowsC : IShellRows
                 }).ToArray();
         }
         line["c_views"] = views;
+        // C6 (D03-G-03): the texts on screen that do not fit their control, with D02 on (any mode).
+        if (Frame?.Invoke() is { } shown && GodotObject.IsInstanceValid(shown)) line["c_fit"] = Overruns(shown);
     }
+
+    /// <summary>
+    /// C6: each visible label or button whose one-line text is wider than the control (shortened on screen), and each
+    /// chip whose text touches the chip's top edge: its group (the nearest view or panel), its name and its full text.
+    /// Reads only.
+    /// </summary>
+    private static object?[] Overruns(Control root)
+    {
+        var found = new List<object?>();
+        void Walk(Node node, string group)
+        {
+            if (node is CanvasItem { Visible: false }) return;
+            if (node is ViewFrame view) group = "view:" + view.ViewName;
+            else if (node is PanelStateBox panel) group = "panel:" + panel.Id;
+            if (node is Control control && !control.IsQueuedForDeletion() && TextOf(control) is { Length: > 0 } text)
+            {
+                var font = control.GetThemeFont("font");
+                int size = control.GetThemeFontSize("font_size");
+                float need = font.GetStringSize(text, HorizontalAlignment.Left, -1, size).X;
+                bool wraps = control is Label { AutowrapMode: not TextServer.AutowrapMode.Off };
+                if (!wraps && need > control.Size.X + 1)
+                    found.Add(Entry(group, control, text, "shortened"));
+                // A chip's text sits in the chip (SessionWidgets.Chip) or in a row in it (ViewFrame.MarkChip).
+                float top = control.GetParent() is PanelContainer { ThemeTypeVariation: "Chip" } ? control.Position.Y
+                    : control.GetParent() is HBoxContainer row && row.GetParent() is PanelContainer { ThemeTypeVariation: "Chip" } ? row.Position.Y + control.Position.Y
+                    : float.PositiveInfinity;
+                if (top < 1 || (top < float.PositiveInfinity && font.GetHeight(size) > control.Size.Y + 1))
+                    found.Add(Entry(group, control, text, "touches the chip's top edge"));
+            }
+            foreach (Node child in node.GetChildren()) Walk(child, group);
+        }
+        Walk(root, "frame");
+        return found.ToArray();
+    }
+
+    private static string? TextOf(Control control) => control switch
+    {
+        Label label => label.Text,
+        Button button => button.Text,
+        _ => null,
+    };
+
+    private static object? Entry(string group, Control control, string text, string fault) =>
+        new SortedDictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["group"] = group, ["name"] = control.Name.ToString(), ["text"] = text, ["fault"] = fault,
+        };
 
     private static object?[]? Anchors(CorePlaces places, SolvingState state, AnchorLayer? layer) =>
         layer is null || !GodotObject.IsInstanceValid(layer) ? null

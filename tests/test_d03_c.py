@@ -53,6 +53,8 @@ def played(script: dict) -> list[str]:
             names.append("chord " + step["chord"])
         elif "drag" in step:
             names.append("drag " + " ".join(f"{v:g}" for v in step["drag"]))
+        elif "text" in step:
+            names.append("text " + step["text"])
         elif "command" in step:
             names.append("command " + step["command"] + (" " + step["argument"] if "argument" in step else ""))
         else:
@@ -174,7 +176,7 @@ class BasePick(unittest.TestCase):
             self.assertIn(field, rows)
         # RowsC carries no row yet, and its Dump writes nothing but its own key.
         self.assertIn("public bool Handles(string command, string? argument) => false;", rows)
-        self.assertEqual(re.findall(r'line\["([a-z_]+)"\]', rows), ["c_views"])
+        self.assertEqual(re.findall(r'line\["([a-z_]+)"\]', rows), ["c_views", "c_fit"])
         shell = text(PROJECT / "Shell.cs")
         self.assertEqual(shell.count("D03.RowsC.Sample = () => _chrome?.Sample;"), 1)
         model = text(LAB / "app" / "Chrome" / "Model" / "CorePlaces.cs")
@@ -485,6 +487,77 @@ class StatusLineHover(unittest.TestCase):
         self.assertIn('views["status_lines"]', text(PROJECT / "D03" / "RowsC.cs"))
         self.assertIn('("D03CStatusLineNamesTheHoveredSticker", D03CStatusLineNamesTheHoveredSticker)',
                       text(LAB / "tests" / "D03CTests.cs"))
+
+
+class LayoutFitAndTokens(unittest.TestCase):
+    """C6 (D03-G-03, D03-P-11): the art probe's three layout defects and the token lint over the shell's own C#."""
+
+    LITERAL = re.compile(r'new\s+Color\s*\(|\bColors\.[A-Z]\w+|Color\.FromHtml|"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?"')
+
+    def setUp(self):
+        self.c = imported("d03_c")
+
+    def dumps(self, staged=(), committed=()) -> list[dict]:
+        rows = []
+        for i, step in enumerate(self.c.FIT_STEPS):
+            fit = list(staged) if i == self.c.FIT_STAGED else list(committed) if i == self.c.FIT_COMMITTED else []
+            rows.append({"do": step, "preview": {"id": 3} if i >= self.c.FIT_STAGED else {}, "d03": {"c_fit": fit}})
+        return rows
+
+    def problems(self, dumps) -> list[str]:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.c.expect_fit(dumps, {}, "wj-ia-300")
+
+    def test_the_scripts_play_the_art_probes_flow_at_both_widths(self):
+        run = imported("d02_run")
+        for script, size in zip(self.c.FIT, ("1280x720", "2000x1200")):
+            with self.subTest(script):
+                written = json.loads(text(SHELL / "d02_scripts" / f"{script}.json"))
+                self.assertEqual((written["state"], written["resolution"]), ("wj-ia-300", size))
+                self.assertEqual(played(written), self.c.FIT_STEPS)
+                self.assertEqual(run.EXPECT[script].__name__, "expect_fit")
+                self.assertIn(script, run.ON_FIXTURE)
+                self.assertNotIn(script, run.IN_SAMPLE_MODE)
+
+    def test_the_expectation_names_each_recorded_defect(self):
+        """On frames like the art probe's (docs/progress/1.0/art-capacity-probe.md, 'Not the art')."""
+        recorded = [
+            {"group": "view:Local", "name": "Status", "text": "nothing hovered  ·  revision 4", "fault": "shortened"},
+            {"group": "frame", "name": "@Label@12", "text": "Preview pending", "fault": "touches the chip's top edge"},
+            {"group": "frame", "name": "@Label@40", "text": "Repair 2 at cap 150", "fault": "shortened"},
+        ]
+        found = self.problems(self.dumps(staged=recorded[:2], committed=recorded))
+        for words in ("view:Local's status line is shortened", "the Preview pending chip's text touches its top edge",
+                      "'Repair 2 at cap 150' is shortened"):
+            self.assertTrue(any(words in problem for problem in found), (words, found))
+        # A shortened text the design allows (ADR-D01.7) elsewhere is not one of these defects.
+        allowed = [{"group": "panel:library", "name": "@Label@7", "text": "a long macro name", "fault": "shortened"}]
+        self.assertEqual(self.problems(self.dumps(staged=allowed, committed=allowed)), [])
+        self.assertIn("a step wrote no fit list", self.problems([dict(d, d03={}) for d in self.dumps()])[0])
+
+    def test_the_shell_dumps_what_does_not_fit_and_names_the_status_line(self):
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn('line["c_fit"] = Overruns(shown);', rows)
+        self.assertIn('found.Add(Entry(group, control, text, "shortened"));', rows)
+        self.assertIn('found.Add(Entry(group, control, text, "touches the chip\'s top edge"));', rows)
+        self.assertIn('public Label Status { get; } = Named(ChromeWidgets.Text("", "DimLabel", true), "Status");',
+                      text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
+        gallery = text(LAB / "tests" / "A5GalleryTests.cs")
+        self.assertIn('Directory.GetFiles(Path.Combine(Root, "renderer/shell/project"), "*.cs", SearchOption.AllDirectories)', gallery)
+
+    def test_the_shells_own_csharp_names_tokens(self):
+        """The console lint's regex (TokenLint) over renderer/shell/project, as A5GalleryPalettesIconsAndTokenLint scans it."""
+        gallery = text(LAB / "app" / "Chrome" / "Model" / "Gallery.cs")
+        self.assertIn(r'new\s+Color\s*\(|\bColors\.[A-Z]\w+|Color\.FromHtml|""#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?""', gallery)
+        found = []
+        for path in sorted(PROJECT.rglob("*.cs")):
+            if any(part.startswith(".") for part in path.relative_to(PROJECT).parts):
+                continue
+            for number, line in enumerate(text(path).split("\n"), 1):
+                code = line.split("//", 1)[0]
+                if self.LITERAL.search(code) and "(float)c.R" not in code:
+                    found.append(f"{path.relative_to(ROOT).as_posix()}:{number}: {code.strip()}")
+        self.assertEqual(found, [])
 
 
 if __name__ == "__main__":
