@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json.Nodes;
 using Magic600.Chrome;
 
 // ADR-D03, track B (the preview and session model): its console tests. Program.cs registers this list once (build step A0); the track
@@ -13,6 +14,9 @@ internal static partial class Program
         ("D03ResearchRefusedThroughLibrary", D03ResearchRefusedThroughLibrary),
         ("D03LibraryMacroPreviewChainAndPrefix", D03LibraryMacroPreviewChainAndPrefix),
         ("D03SampleSourcesNameTheirAuthor", D03SampleSourcesNameTheirAuthor),
+        ("D03TwoTwistRepairIsWholeOnly", D03TwoTwistRepairIsWholeOnly),
+        ("D03OneSignatureInLibraryPreviewHistory", D03OneSignatureInLibraryPreviewHistory),
+        ("D03SessionCellShowsSampleStateHash", D03SessionCellShowsSampleStateHash),
     };
 
     private static readonly IReadOnlyList<OrbitEffect> D03BEffects = new[] { new OrbitEffect("orbit 1", 2, 10), new OrbitEffect("orbit 2", 0, 10) };
@@ -196,5 +200,89 @@ internal static partial class Program
             Check(p.Author == sample.Author && p.Frame == (sample.Author is { } a ? ScriptMarks.Frame(a) : null), $"{sample.Name}: the frame is {p.Frame}");
         }
         Equal(ScriptMarks.Frame(AuthorClass.Other), "ScriptFrameOther", "the other author's frame");
+    }
+
+    // B4, row D03-P-23 (R6 J-6): a two-twist repair (z the identity) is whole-only too. Its sealed span holds two letters,
+    // the bar says so, a prefix of it is refused, and with the scrub one letter back the commit still takes the whole
+    // word, never a prefix. The fixture is wj-ia-300's cap-150 record with row 1's z set to the identity (no sample
+    // record holds a two-twist row) and without its step records.
+    private static void D03TwoTwistRepairIsWholeOnly()
+    {
+        JsonNode record = JsonNode.Parse(Read("data/samples/jumble/wj-ia-300/cap-150.json"))!;
+        record["repair_list"]!["completed"]!["rows"]![0]![3] = RepairRow.Identity;
+        record.AsObject().Remove("repair_steps");
+        string text = record.ToJsonString();
+        RepairListModel list = RepairListModel.From(text, 300)!;
+        RepairRow two = list.Rows[0];
+        Check(two.TwoTwist && two.Steps == 2 && two.Witness(list.Cap).Count == 2 && !list.Rows[1].TwoTwist, "the fixture has no two-twist row first");
+
+        var ledger = new BoundaryLedger();
+        var stage = new RepairStage(ledger, () => true);
+        double clock = 0;
+        var model = new PreviewModel { Head = () => 300 };
+        var preview = new RepairPreview(stage, ledger, model, () => clock, word => PreviewFacts(1, word.Count), wordCommit: () => null);
+        SealedSpan span = stage.Stage(list, two, RepairSteps.From(text), UserEvent.Key("1"), Origin.Solver)!;
+        Check(span != null && span.Length == 2 && span.Row == two, "the two-twist row was not staged as one sealed span of two letters");
+        Check(stage.WholeOnly && stage.Bar == RepairListModel.WholeOnly && stage.PrefixRefusal(1) == RepairListModel.WholeOnly && stage.PrefixRefusal(2) == null,
+            "a prefix of the two-twist repair was admitted: " + stage.Bar);
+        Check(model.Pending is { WholeOnly: true, Status: PreviewStatus.Ready } p && p.Moves.Count == 2, "the two-twist preview is not whole-only");
+        preview.Scrub("back", UserEvent.Key("Left"));
+        Check(model.Scrub == 1 && !model.AtPrefix, "the scrub made a prefix of a whole-only preview");
+        clock = 1;
+        Check(preview.CommitRefusal(UserEvent.Key("Ctrl+Enter")) == null, "the whole two-twist repair cannot commit: " + model.CommitRefusal(clock));
+        Preview? taken = model.Take(clock);
+        Check(taken is { WholeOnly: true } && taken.Moves.Count == 2, "the commit did not take the whole two-twist word");
+        Check(stage.Remove(1) == 2 && stage.Word.Letters.Count == 0, "removing one letter of the span did not remove the whole repair");
+        Check(ledger.Count == 0, "the ledger counted an asked act");
+    }
+
+    // B4, row D03-S-13 (part; R4 .70): the Library row, the preview and History draw one signature function. A Library
+    // macro's signature from its word, its staged preview's from the preview's evaluated effects, and its History
+    // entry's from the committed moves are the same, slot for slot, and none is certified. The three panels call that
+    // one function, and no other code builds a signature. Compare macros is D03-S-17's.
+    private static void D03OneSignatureInLibraryPreviewHistory()
+    {
+        int[] order = Enumerable.Range(0, OrbitAtlas.Count).Reverse().ToArray();
+        var library = new LibraryModel();
+        foreach (LibraryRecord macro in library.Records.Where(r => r.IsMacro))
+        {
+            EffectSignature row = LibraryModel.Signature(macro.Word, order);
+            var history = new MoveHistory();
+            var preview = new PreviewModel { Head = () => history.Revision, SolvingSession = () => true };
+            PreviewCheck c = SampleCheck.Check(macro.Word);
+            Preview shown = preview.Show(Origin.Solver, LibraryModel.Statement(macro.Name), LibraryModel.Source, macro.Word, c.Status, c.Reason, c.Effects, c.Protection, 0);
+            EffectSignature staged = LibraryModel.Signature(shown.Effects, order);
+            Preview taken = preview.Take(1)!;
+            HistoryEntry entry = history.Commit("macro", macro.Name, "00:00", taken.Statement.Replace("preview ", "commit "), taken.Moves)!;
+            EffectSignature committed = LibraryModel.Signature(entry.Moves, order);
+            Check(row.Slots.SequenceEqual(staged.Slots) && staged.Slots.SequenceEqual(committed.Slots), macro.Name + ": the three signatures differ");
+            Check(!row.Certified && !staged.Certified && !committed.Certified, macro.Name + ": a sample signature is certified");
+            Check(row.Slots.Any(s => s.Mark == SignatureMark.Moved) && row.Slots.Any(s => s.Mark == SignatureMark.Unknown), macro.Name + ": the signature is not measured");
+        }
+        string panel = Read("app/Chrome/Ui/LibraryPanel.cs"), panels = Read("app/Chrome/Ui/SessionPanels.cs");
+        Check(panel.Contains("LibraryModel.Signature(record.Word, order)", StringComparison.Ordinal), "the Library row does not draw LibraryModel.Signature");
+        Check(panels.Contains("LibraryModel.Signature(p.Effects, order)", StringComparison.Ordinal) && panels.Contains("LibraryModel.Signature(entry.Moves, order)", StringComparison.Ordinal),
+            "the preview or History does not draw LibraryModel.Signature");
+        string[] builders = System.IO.Directory.EnumerateFiles(System.IO.Path.Combine(Lab, "app"), "*.cs", System.IO.SearchOption.AllDirectories)
+            .Where(f => System.IO.File.ReadAllText(f).Contains("EffectSignature.Of(", StringComparison.Ordinal))
+            .Select(f => System.IO.Path.GetFileName(f)).ToArray();
+        Sequence(builders, new[] { "Library.cs" }, "another file builds a signature: " + string.Join(", ", builders));
+    }
+
+    // B4, row D03-S-15 (R4 .71): the Session cell shows the sample state's digest. In sample mode on the base puzzle the
+    // state hash is the head's digest as the host reads it; on the jumbled puzzle, outside sample mode, or before a
+    // digest is read, it waits for its row, as before.
+    private static void D03SessionCellShowsSampleStateHash()
+    {
+        const string digest = "88d8b110bbf0eae42ca22a857c289ee36c5204d0f82631d5b56317611b9ab9cd";
+        Equal(SessionCellModel.SampleStateHash(true, true, digest), digest, "the base puzzle's sample state hash");
+        foreach (var (sample, basePuzzle, given) in new[] { (false, true, digest), (true, false, digest), (true, true, ""), (true, true, (string?)null) })
+            Equal(SessionCellModel.SampleStateHash(sample, basePuzzle, given), (string?)null, $"the state hash with sample {sample}, base {basePuzzle}, digest {given ?? "none"}");
+        var cell = new SessionCellModel();
+        cell.Update(new SessionFacts(0, 0, 0, null, 1, SessionCellModel.SampleStateHash(true, true, digest), "sample session", "600-cell-Full sample", null), false, false);
+        SessionFact hash = cell.Facts().Single(f => f.Name == "state hash");
+        Check(hash.Value == digest && !hash.Waiting, "the cell does not show the sample state's digest: " + hash.Value);
+        cell.Update(new SessionFacts(0, 0, 0, null, 1, SessionCellModel.SampleStateHash(true, false, digest), "sample session", "600-cell-Full sample", null), false, false);
+        Check(cell.Facts().Single(f => f.Name == "state hash") is { Waiting: true, Value: "waits for its row" }, "the jumbled puzzle's state hash stopped waiting");
     }
 }

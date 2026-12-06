@@ -107,6 +107,12 @@ public sealed class SessionCellModel
     };
 
     private static SessionFact Fact(string name, string? value) => new(name, value ?? "waits for its row", value == null);
+
+    // ADR-D03 B4 (D03-S-15, R4 .71): the state hash the cell shows on sample data. In sample mode on the base puzzle
+    // (600-cell-Full, the state the shell opens with), it is the head's full-state digest as the host reads it at each
+    // shown revision; anywhere else, or before a digest is read, the fact waits for its row (K2's).
+    public static string? SampleStateHash(bool sample, bool basePuzzle, string? digest) =>
+        sample && basePuzzle && !string.IsNullOrWhiteSpace(digest) ? digest : null;
 }
 
 public static class PracticeMark

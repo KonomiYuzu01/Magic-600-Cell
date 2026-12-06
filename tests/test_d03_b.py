@@ -182,5 +182,26 @@ class SamplePreview(unittest.TestCase):
                 self.assertTrue(problems and any(words in problem for problem in problems), problems)
 
 
+
+class WholeSignatureDigest(unittest.TestCase):
+    """B4: D03-P-23, D03-S-13 (part), D03-S-15."""
+
+    def test_b4_console_tests_are_registered(self):
+        for name in ("D03TwoTwistRepairIsWholeOnly", "D03OneSignatureInLibraryPreviewHistory", "D03SessionCellShowsSampleStateHash"):
+            self.assertTrue(registered(name), name)
+
+    def test_b4_the_cell_shows_the_sample_state_hash_on_the_base_puzzle_only(self):
+        cells = text(CHROME / "Model" / "SessionCells.cs")
+        self.assertIn("public static string? SampleStateHash(bool sample, bool basePuzzle, string? digest) =>", cells)
+        self.assertIn("sample && basePuzzle && !string.IsNullOrWhiteSpace(digest) ? digest : null;", cells)
+        session = text(PROJECT / "D02" / "ShellSession.cs")
+        self.assertIn('BasePuzzle = System.Environment.GetEnvironmentVariable("M600_PUZZLE") != EventLog.Puzzles[1];', session)
+        self.assertIn("SessionCellModel.SampleStateHash(sampleOn, BasePuzzle, ShellJumble.StateDigest)", session)
+        # D02's timer script runs on the jumbled puzzle in sample mode, where the state hash still waits for its row.
+        run = text(SHELL / "d02_run.py")
+        self.assertIn('facts[5].get("waiting") is not True', run)
+        self.assertIn('IN_SAMPLE_MODE.add("timer")\nON_FIXTURE.add("timer")', run)
+
+
 if __name__ == "__main__":
     unittest.main()
