@@ -1736,6 +1736,18 @@ class D03RehearsalTests(unittest.TestCase):
         header = RUN_PS1.read_text(encoding="utf-8")
         self.assertIn("half plays on this run's own build", header)
 
+    def test_f7_the_run_pushes_started_before_it_polls(self):
+        # E-F7: the integrator found the run folder from a run id typed by hand. When a d03 suite starts, run.ps1
+        # pushes adr-d03/<tree>/<run-id>/STARTED (run id, public sha, suite, start time) before it polls for batches.
+        code = ps_code(RUN_PS1)
+        batches = "\n".join(block(code, "function Invoke-Batches", "Log \"waiting for $batchRel/READY\""))
+        started = batches[batches.index('Write-Utf8 "$runDir\\STARTED"'):]
+        self.assertIn("[ordered]@{ run_id = $P.run_id; sha = $P.sha; suite = $P.suite; start = $P.start }", started)
+        self.assertIn('Push-Private "adr-d03 run $($P.run_id): started" @("$runRel/STARTED")', started)
+        self.assertLess(batches.index('Write-Utf8 "$runDir\\STARTED"'), batches.index("for ($n = 1; ; $n++) {"))
+        self.assertIn("catch { Log \"pushing STARTED: $($_.Exception.Message)\"; Add-Failure 'STARTED not pushed'; return 34 }", started)
+        self.assertIn('echo "run id $RUN_ID, runner', WINDOWS.read_text(encoding="utf-8"))  # the launcher still prints it
+
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
 class D03RerunSealedTests(StubbedGcloud):
