@@ -733,5 +733,26 @@ class LocalHintTypedForm(unittest.TestCase):
         self.assertTrue(self.hint().split(" › ", 1)[1].split(" <id>")[0] == "> jumble.cap.name")
 
 
+class ResidualsRow(unittest.TestCase):
+    """The reduced run's finding: view.residuals, which the LV3 card names, answered "not in this build yet" in sample
+    mode. It opens the working orbit's rail cell in place, which shows the orbit's exact residual classes and its
+    unfinished positions (Chrome/Ui/OrbitRail.cs, Expand and Expansion); an argument names another orbit."""
+
+    def test_the_lv3_card_names_the_row(self):
+        levels = text(LAB / "data" / "learn" / "levels.json")
+        self.assertIn("view.residuals", levels)
+
+    def test_rows_c_carries_it_in_sample_mode(self):
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("ResidualsView.Row", rows)
+        execute = rows[rows.index("public void Execute("):rows.index("public void Dump(")]
+        self.assertIn("rail.Expand(orbit);", execute)
+
+    def test_the_script_opens_the_working_orbits_cell(self):
+        c = imported("d03_c")
+        self.assertIn("d03-c-residuals", c.EXPECT)
+        self.assertIn("d03-c-residuals", c.IN_SAMPLE_MODE)
+
+
 if __name__ == "__main__":
     unittest.main()
