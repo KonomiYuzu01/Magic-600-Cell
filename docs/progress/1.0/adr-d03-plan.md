@@ -5,9 +5,15 @@ nothing, freezes nothing and starts nothing.** Each step after A1 starts on the 
 recorded decisions, and the owner may overrule any selection here. A1, the gap list, is written with this plan:
 [adr-d03-a1-gap-list.md](adr-d03-a1-gap-list.md).
 
+Corrected on 6 December 2026 for the owner's decision of the same day, relayed by the integrator: the reduced
+solver-agent run belongs inside A1 to A4, as it has since the owner's first decision on ADR-D03, not after the build.
+The order is A1; the rows the run needs; Fable's sealed defects; the reduced run on GCP with J0's reach half, beside
+A2; A3 with the run's findings; A4 with the run's results. The run's report also records language friction
+(section 7.4). A2 now runs in the cloud from the owner's private repository. Sections 2 and 4 to 9 follow this order.
+
 A1 is public, unlike ADR-D02's A1 to A3, which stayed private under `work/adr-d02/` on the owner's machine: D03's A1
 reads only public inputs (the frozen ADR text, public hand-overs, owner decisions and the shell's source). A2 to A4 read
-private inputs and stay private under `work/adr-d03/` in the main checkout, as D02's did.
+private inputs, so their outputs go to the owner's private repository, not to this one and not to `work/`.
 
 Inputs:
 - The owner decisions on ADR-D03:
@@ -72,25 +78,27 @@ Out of scope:
 
 ## 2. What may start and what waits
 
-| Work | State | Waits for |
-| --- | --- | --- |
-| A1, the gap list | Done with this plan | |
-| A2, the precedents | Ready to run | The owner's private tool analyses in the main checkout (section 4) |
-| A3, the design-table rounds | Packets can be drafted from A1 now | A2's precedents, before round 1 runs |
-| A4, the owner's pick page | | A3 |
-| The ADR text, its read and Fable's build framework | | A4 |
-| The ADR-D03 build | | The framework and the integrator's go |
-| The reduced solve-test run and J0's reach half | | The build; J0's reach half may run earlier (section 7.5) |
-| The decision page | | The reduced run |
-| LP6 | Runs in parallel | K2 starts only when ADR-D03 and LP6 are both done |
+| Step | Work | State | Waits for |
+| --- | --- | --- | --- |
+| a | A1, the gap list | Done | |
+| b | The pre-run build: the rows the reduced run needs (section 7.6) | Next | Fable's build framework, revised on its own branch; the integrator's go |
+| c | The planted UX defects, written by Fable and sealed | Beside b | The fault switch (D03-T-03) |
+| d | The reduced run on a GCP Windows Spot instance, with J0's reach half | | b and c; the integrator's headless check and the owner's card (section 7.7) |
+| d | A2, the precedents, in the cloud from the private repository | Ready to run now; at the latest beside the run | |
+| e | A3, the design-table rounds | Packets can be drafted from A1 now | A2's precedents and the run's findings |
+| f | A4, the owner's pick page | | A3 and the run's results |
+| | The ADR text, the rest of the build, an optional acceptance re-run and the decision page | | A4 (section 8) |
+| | LP6 | Runs in parallel | K2 starts only when ADR-D03 and LP6 are both done |
 
 Rules for A1 to A4:
-- **No paid API.** The design and art line uses no API until the owner says so (22 November 2026). A1 to A3 and the
-  reduced run use the subscription: the integrator and Claude subagents. No Codex and no Gemini.
+- **No paid API without the owner's card.** The design and art line uses no API until the owner says so
+  (22 November 2026). A2, A3 and the pre-run build use the subscription: the integrator and Claude subagents, with no
+  Codex and no Gemini. Whether the reduced run's agents use the subscription or the API is the owner's choice on one
+  card (section 7.7).
 - **No owner rating data goes to a subagent or a model:** Taste Lab exports, ratings, picks and cards, and
   `work/adr-line/a4/`. A Taste Lab candidate is cited by ID only. Comparisons that need the owner's taste go to A4.
-- **Files.** A1 is this plan's companion page. A2 to A4 write only under `work/adr-d03/` in the main checkout,
-  git-ignored. At the end of each step, one status line is added to this plan.
+- **Files.** A1 is this plan's companion page. A2 to A4 write their outputs to the owner's private repository. At the
+  end of each step, one status line is added to this plan.
 - **Owner time.** Questions reach the owner once per milestone, on one card with the recommended option first.
 
 ## 3. A1: the gap list
@@ -114,17 +122,19 @@ Acceptance:
 
 ## 4. A2: reuse of the tool analyses
 
-A2 cannot run in a cloud session: its inputs are the owner's private records, and copying them out of the owner's
-machine would be an upload. It runs in the main checkout as soon as the files below are in place.
+A2 runs in a cloud session. The owner put ADR-D01's records in the owner's private repository (6 December 2026), so
+a session with that repository attached reads them there and writes A2's output there. It runs now, or at the latest
+beside the reduced run (section 2, step d).
 
-What the owner provides (in the main checkout, as they already are):
-- `work/adr-line/out/a1/`: ADR-D01's collection of 48 professional tools;
-- `work/adr-line/out/a2/`: the reverse-engineering records;
-- `work/adr-line/out/a3/`: the pairing records;
-- `work/d03-inputs/`: the J0 reach inputs (`work/d03-inputs/j0-reach/`, used by section 7.5, not by A2).
+What A2 reads, in the private repository:
+- `adr-line/out/a1/`: ADR-D01's collection of 48 professional tools;
+- `adr-line/out/a2/`: the reverse-engineering records;
+- `adr-line/out/a3/`: the pairing records.
 
-Not read: the A4 figure folder (a4-figs), `work/adr-line/a4/` and anything from Taste Lab, which hold the owner's picks. The class rule of
-ADR-D01's evidence section holds: source and public reference only.
+J0's reach inputs (`work/d03-inputs/j0-reach/` in the main checkout) belong to the run (section 7.5), not to A2.
+
+Not read: the A4 figure folder (a4-figs), the owner's A4 picks and anything from Taste Lab. The class rule of ADR-D01's
+evidence section holds: source and public reference only.
 
 Which A1 rows need precedents: every row that is open and marked `taste: yes`, or whose gap is a layout, an
 arrangement, a default or an interaction pattern the frozen text leaves open. Rows that are pure porting of a frozen
@@ -152,7 +162,8 @@ What A2 does with each kind of record:
 - A row with nothing found reads "none found". Precedents are never invented; a precedent that is not in the records is
   not cited.
 
-Output: `work/adr-d03/a2-precedents.md`, one block per row that needs precedents.
+Output: `adr-d03/a2-precedents.md` in the owner's private repository, one block per row that needs precedents. Nothing
+from the records is copied into this repository.
 
 Acceptance:
 - Every row marked for A2 has precedents or "none found".
@@ -170,7 +181,7 @@ rounds). The changes:
 | --- | --- | --- |
 | Rounds | One round, everyone at once (three ran on the owner's allowance) | Two rounds per topic: round 1 in parallel, round 2 cross-examination by card ID; a third only on new evidence |
 | Packets | Three topics | Five topics (below) |
-| Materials | A1 rows, A2 precedents, the limits | Those, plus the as-built shell for each row (source references and, when run in the main checkout, text dumps of the sample-mode screens from `renderer/shell/d02_run.py`), the hand-overs, the level-game sequence, the art-capacity probe's layout findings and D02's carried findings that touch shared surfaces |
+| Materials | A1 rows, A2 precedents, the limits | Those, plus the reduced run's findings (below), plus the as-built shell for each row (source references and, when run in the main checkout, text dumps of the sample-mode screens from `renderer/shell/d02_run.py`), the hand-overs, the level-game sequence, the art-capacity probe's layout findings and D02's carried findings that touch shared surfaces |
 | Card limits | none set | Round 1: at most six cards per role; round 2: at most four, each answering others by ID |
 
 Who: the four roles as subscription subagents, `front-end-designer`, `interaction-artist`, `mathematician` and
@@ -191,7 +202,13 @@ The five topics, with A1's row groups:
 5. **T5 Learning and input:** the Learn layout's ladder, the help card, the key map and its disclosure, the palette,
    radial menus, the practice copy and rewards' slots (rows marked T5).
 
-Each packet holds its A1 rows and A2 precedents and these limits:
+The reduced run's findings are A3's input (owner, 6 December 2026). Each packet carries, for its rows: the planted
+defects the agents found and missed (after the seal is opened), the unplanted problems they reported, the scores per
+profile, the units that failed and why, and the language-friction entries that touch its surfaces. A finding is a lead:
+a topic answers it with options, and a found problem that is a defect in a frozen form goes to the build, not to an
+option.
+
+Each packet holds its A1 rows, A2 precedents and run findings, and these limits:
 - ADR-D01's frozen frame: framework items, slot names and the frozen document forms; the inspector tiers; the D2 states;
   `numeral.undefined`; outcome-neutral motion (J-9); the six cuts (ADR-D01.78);
 - ADR-D02's frozen surfaces, which D03 hosts and does not reopen;
@@ -216,13 +233,14 @@ text or a recorded decision settles are closed by the integrator with the citati
 What goes to A4: every option marked `owner: taste`; the solve-test choices of section 7 that are the owner's (the
 profiles, the defect count and authors, the scoring rubric, Track B's method); and any conflict with frozen text.
 
-Output: `work/adr-d03/a3-round/`: the packets, each role's cards per round, and the outcome per topic.
+Output: `adr-d03/a3-round/` in the owner's private repository: the packets, each role's cards per round, and the
+outcome per topic.
 
 Acceptance:
 - Every A1 row whose `Next` column names a topic has two or three options with a recommendation, a cost note and a
   mathematician's check.
 - No option reopens a frozen item or breaks the human-solve boundary.
-- Each surface the solve test needs (section 7.6) is in a packet.
+- Each finding of the reduced run that touches a topic's rows is answered in that topic or routed to the build.
 
 Size: about 2.5 agent days (five topics, two rounds each), against D02's 1.5 for one round of three.
 
@@ -230,7 +248,10 @@ Size: about 2.5 agent days (five topics, two rounds each), against D02's 1.5 for
 
 One card through the workbench (`tools/workbench/ask.py`), with the recommended option first, as D02's A4. It carries:
 - the taste questions from A3, grouped by topic;
-- the solve test's owner choices (section 7);
+- the reduced run's results: the catch rate of the planted defects, the units each profile completed, the scores per
+  profile, Track B's estimate with its method, J0's reach line, the boundary count and the language-friction entries
+  (section 7.4), with what A3 did with each;
+- the solve test's remaining owner choices (section 7);
 - point 12's content, if the owner has not given it by then (A1 row D03-G-01);
 - the conflicts A1 recorded, as proposals only;
 - the data each pick needs, made offline from public sources (layout drawings from the shell's own sample-mode dumps,
@@ -280,8 +301,8 @@ defect list, other runs or the samples.
 
 The template is D02's J0 find half (`adr-d02-build-framework.md`, section 7):
 - at least 24 defects, about four per profile's disclosed surfaces, behind one fault switch in the product build
-  (proposed `M600_D03_FAULT`), half written by the integrator and half by Fable, sealed at a checkpoint before any
-  agent runs;
+  (proposed `M600_D03_FAULT`), written in advance by Fable and sealed before any agent runs (owner, 6 December 2026);
+  the integrator builds the switch and does not read the sealed list before the run ends;
 - kinds: a missing or wrong state, an unreachable command, a key that changes meaning silently, a word over budget, a
   pattern that reads by colour alone, a wrong default, a broken flow step and a boundary leak (a surface that suggests
   a move);
@@ -297,67 +318,96 @@ task against the workflow's floor, recoveries, words read, keys learned and the 
 synthetic and are never a pass criterion by agreement; the gates are the defect catch rate, completion of the fixtures
 each profile can reach, J0's reach half and a boundary count of zero. UX sign-off stays the owner's.
 
+**Language friction** (owner, 6 December 2026). The run's report records every place where an agent wanted to do
+something and could not, with the attempt, what stopped it and the unit, labelled by layer:
+- **built-in library:** a missing or awkward built-in function or tool; such gaps may be fixed at any time;
+- **kernel rows:** a missing command or kernel row;
+- **policy table:** a refusal by the policy table (OV-5) that blocked a legitimate step;
+- **syntax or IR:** something the language cannot say.
+
+Entries in the last three layers change nothing now: the language product freezes after LP6. They are collected for
+one revision window after K2's full run and before stage 2 freezes, and settled there on one owner card. An entry that
+asks the program to choose or output a solving move is a boundary finding, not friction.
+
 ### 7.5 J0's reach half
 
-As [the solver-agent list](adr-d03-solver-agent-list.md) says, with no change: 30 names drawn by the integrator, one
-key script written by an isolated agent, one revision, a cap of 2 scripts, 12 dumps, 90 minutes and about 2,000 words,
-and the driver `renderer/shell/track_j.py --reach`, which calls no model. It needs `work/d03-inputs/j0-reach/` and the
-owner's Windows machine for one product window of about 40 seconds. It runs against D02's frozen build, so it can run
-before D03's build; the plan runs it with the reduced run to share the sitting.
+As [the solver-agent list](adr-d03-solver-agent-list.md) says, with no change to its rules: 30 names drawn by the
+integrator, one key script written by an isolated agent, one revision, a cap of 2 scripts, 12 dumps, 90 minutes and
+about 2,000 words, and the driver `renderer/shell/track_j.py --reach`, which calls no model. It needs
+`work/d03-inputs/j0-reach/` and one product window of about 40 seconds against D02's frozen build. It now runs on the
+same GCP Windows instance as the reduced run (owner, 6 December 2026), with the list's window rules (never topmost; the
+system log read before and after).
 
 ### 7.6 Surfaces the benchmark needs
 
-A3 checks that each is in a packet and the build carries it: the Learn ladder with "Try" and the practice copy;
+The pre-run build (section 2, step b) carries each before the run; their A1 rows are listed in section 9: the Learn ladder with "Try" and the practice copy;
 keyboard reach for every command through the palette; the key map with disclosure; the level fixtures loaded in the
 practice copy; text dumps of every surface a profile reaches; the fault switch; and a boundary ledger.
 
 ### 7.7 The reduced run, re-runs and cost
 
-- **When:** after D03's build, on sample data and the shell's real session where it has one, on the owner's machine.
+- **When and where:** inside A1 to A4, after the pre-run build (section 2, step b) and the sealed defects (step c), and
+  before A3. It runs on a GCP Windows Spot instance with a maximum run duration, under the sprint's GCP rules: no
+  `work/loop-memory/`, personal databases, private Taste Lab images or keys are uploaded; what goes up is the product
+  build, its sample data and fixtures, the agents' briefs and J0's reach inputs. The integrator is checking whether
+  the drivers and the product window run headless there; until that check passes, the instance and its image are not
+  fixed. A result from the instance is functional evidence only: it is not Windows/DirectX evidence for the renderer
+  gate, which stays on the owner's machine.
+- **The owner's card** (one card, before the run): whether the agents run on the subscription or on the API (and on
+  which provider, model and budget, if the API); and whether the same driver runs again after the rest of the build as
+  ADR-D03's acceptance (section 8).
 - **Unit:** one profile on one level fixture. Each unit is a step script written by the agent and played by a driver
   with no model calls (the J0 pattern), so a unit re-runs without re-briefing. A failed unit gets one revision; a third
   attempt is refused.
-- **Cost:** subscription only. Per unit about 15,000 to 30,000 tokens (a brief of one to three cards, two or three
-  dumps, one script and one revision). The reduced run has about 30 units (six profiles, three to eight fixtures each)
-  plus the defect-finding reads, so about 0.6 to 1.2 million tokens in all, and about 4 to 6 hours of runner time.
-- **Not proven by the reduced run:** facts from the engine where only samples exist, Track B's real-time bar, J1 to J4,
-  human evidence, performance and real keyboards. These belong to K2's runs and stage 3.
+- **Cost:** per unit about 15,000 to 30,000 tokens (a brief of one to three cards, two or three dumps, one script and
+  one revision). The reduced run has about 30 units (six profiles, three to eight fixtures each) plus the
+  defect-finding reads, so about 0.6 to 1.2 million tokens in all, and about 4 to 6 hours of runner time on the
+  instance.
+- **Report:** the catch rate, each profile's units and scores, Track B's estimate, J0's lines, the boundary count, the
+  unplanted problems and the language-friction entries (section 7.4). It feeds A3 and A4.
+- **Not proven by the reduced run:** the rows built after A4, facts from the engine where only samples exist, Track B's
+  real-time bar, J1 to J4, human evidence, performance and real keyboards. The first is the optional acceptance
+  re-run's; the rest belong to K2's runs and stage 3.
 
 ## 8. After A4
 
-1. **The ADR text.** ADR-D03 in `docs/architecture/1.0/design/adr/`, written from A4's answers, with its framework
-   items and slot names proposed for freeze round 2 with K2. One read by a fresh Claude subagent. Under the sprint
-   rules, Codex Astra reviews it only as large content, once, if the integrator or the owner calls it.
-2. **Fable's build framework,** as for D02: steps, checkpoints, the fault switch's defects (Fable's sealed half), the
-   reduced run's driver and the gate sitting. The owner settled on 25 November 2026 that Fable writes the framework and
-   Opus builds, on the subscription.
-3. **The build.** Opus builds one step per commit in the product shell and the shared library, reuse first, with the
-   per-step checks of D02's framework (`tests/test_renderer_shell.py`, `tools/looklab/check.py`, `build_product.py`).
-   Critical-path code (`renderer/*`) gets one read by a fresh smaller Claude subagent before its pull request merges.
-   One gate sitting on the owner's machine: the renderer gate with the full chrome and the preview view and A/B wipe.
-4. **The reduced run** (section 7), with J0's reach half.
-5. **The decision page.** The owner reads the run's report and decides; ADR-D03 is finished only then.
+1. **The ADR text.** ADR-D03 in `docs/architecture/1.0/design/adr/`, written from A4's answers and the run's results,
+   with its framework items and slot names proposed for freeze round 2 with K2. One read by a fresh Claude subagent.
+   Under the sprint rules, Codex Astra reviews it only as large content, once, if the integrator or the owner calls it.
+2. **The rest of the build.** The rows not built before the run, A4's picks and the defects the run found, in the
+   order of Fable's revised build framework (written on its own branch; this plan does not restate it). Opus builds
+   one step per commit in the product shell and the shared library, reuse first, with the per-step checks of D02's
+   framework (`tests/test_renderer_shell.py`, `tools/looklab/check.py`, `build_product.py`). Critical-path code
+   (`renderer/*`) gets one read by a fresh smaller Claude subagent before its pull request merges. One gate sitting on
+   the owner's machine: the renderer gate with the full chrome and the preview view and A/B wipe.
+3. **An optional acceptance re-run.** If the owner chose it on the run's card, the same driver runs again on the
+   finished build, with a fresh sealed defect set, so that no agent meets a defect it has seen.
+4. **The decision page.** It records A4's answers and, after the rest of the build (and the re-run, if chosen), the
+   owner's acceptance of ADR-D03.
 
 ## 9. Estimates
 
 These bind nothing. Per the order to release (decision 9), schedules come from measured pace: D02 went from its plan
-(23 November) through A1 to A4 (24 to 26 November) to its freeze (1 December) in about eight calendar days.
+(23 November) through A1 to A4 (24 to 26 November) to its freeze (1 December) in about eight calendar days, and its
+build of about 210 estimated agent hours ran in about five calendar days on parallel tracks. The day column counts
+from the integrator's go for step b.
 
-| Step | Agent days | Owner time |
-| --- | --- | --- |
-| A1, the gap list | done | none |
-| A2, the precedents | about 0.5 | about 10 minutes to confirm the files are in place |
-| A3, five topics, two rounds | about 2.5 | none |
-| A4, the pick page | about 0.5 | about 45 to 60 minutes |
-| The ADR text and its read | about 0.5 | none |
-| Fable's build framework | about 0.5 | none |
-| The build | about 10 to 15 (118 rows; about 420 agent hours at size midpoints, an upper bound) | one gate sitting, about 30 minutes attended |
-| The reduced run and J0's reach half | about 1 | about 30 minutes to start and close the sittings |
-| The decision page | | about 15 minutes |
+| Step | Agent days | Calendar days (measured pace) | Owner time |
+| --- | --- | --- | --- |
+| a. A1, the gap list | done | done | none |
+| b. The pre-run build: D03-L-03, L-06, T-01, L-04, L-08, P-07, C-18, T-03, T-08, P-27 | about 2 (about 70 agent hours at size midpoints, an upper bound) | days 1 to 2 | none |
+| c. Fable's sealed defects | about 0.5 | beside b | none |
+| d. The reduced run on GCP, with J0's reach half | about 1 | day 3 | the one card of section 7.7, about 10 minutes |
+| d. A2, beside the run | about 0.5 | by day 3 | none |
+| e. A3, five topics, two rounds | about 2.5 | days 4 to 5 | none |
+| f. A4, the pick page | about 0.5 | day 6 | about 45 to 60 minutes |
+| The ADR text and its read | about 0.5 | day 7 | none |
+| The rest of the build | about 8 to 12 (about 350 agent hours at size midpoints, an upper bound) | days 7 to 13 | one gate sitting, about 30 minutes attended |
+| The optional acceptance re-run | about 1 | day 14 | about 10 minutes to start it |
+| The decision page | | day 14 or 15 | about 15 minutes |
 
-At D02's measured pace (about 210 estimated agent hours built in about five calendar days on parallel tracks), A2 to
-A4 take about three to four calendar days and the build about six to ten, so ADR-D03 could finish about twelve to
-fifteen days after A2 starts. That ends after the release target of 20 December 2026 before K2 has started; the gap
-list's conflict 10 records the tension for the owner. Two levers that do not cut scope: start the build's rows marked
-`build` (82, on frozen forms with no design question) beside A2 and A3 instead of after A4, and order first what the
-reduced run needs (gap list, "Totals").
+So the run's results reach the owner about three days after step b starts, A4 about three days later, and ADR-D03
+finishes about two weeks after step b starts, or a day sooner without the re-run. From 6 December that ends around
+20 December, at the release target and before K2 has started; the gap list's conflict 10 records the tension for the
+owner. The lever that keeps the scope: build the remaining rows marked `build` (on frozen forms with no design
+question) beside steps d to f instead of after A4, which would bring the end forward by about three days.
