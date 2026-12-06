@@ -1389,7 +1389,8 @@ class D03RehearsalTests(unittest.TestCase):
         # The guard waives two things and nothing else: the URL's shape check and the deploy key's read. gcloud
         # appears only in Get-DeployKey, which is called once, in the guard's else branch.
         self.assertEqual([l.strip() for l in code if "$Rehearsal" in l and "$Rehearsal =" not in l and "RehearsalPrivate =" not in l],
-                         ["if ($Rehearsal) { Log 'rehearsal: a local bare repository stands in for the private one; no deploy key is read' }"])
+                         ["if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }",
+                          "if ($Rehearsal) { Log 'rehearsal: a local bare repository stands in for the private one; no deploy key is read' }"])
         batches = "\n".join(block(code, "function Invoke-Batches", "Invoke-Git @('clone'"))
         branch = batches.split("if ($Rehearsal) {", 1)[1].split("\n  else {\n", 1)[1].split("\n  }\n", 1)[0]
         self.assertIn("if ($P.private_repo -cnotmatch", branch)
@@ -1520,7 +1521,7 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertIn("$out = \"$Root\\work\\warm-up\"", warm)
         self.assertIn("Invoke-Program $Py @('-B', 'renderer\\shell\\d02_run.py', '--script', 'smoke', '--out', $out) "
                       "\"$Logs\\warm-up.log\" 10", warm)
-        self.assertIn('Log "warm-up: exit $code after $seconds s"', warm)
+        self.assertIn('Log "warm-up: exit $code after $seconds s ($($script:WarmUpKind))"', warm)
         for word in ("$Private", "$LedgerRoot", "Add-Failure", "$passed", "probe-smoke", "solve_test", "batch"):
             self.assertNotIn(word, warm, f"the warm-up touches {word}")
         # One call, after the desktop and before both the probe's scored runs and the first batch.
@@ -1533,8 +1534,9 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertEqual(probe.count("$WarmUp"), 1)
         self.assertIn("desktop={5} warmup={6}' -f $adapter, $dcomp, $result, ($seconds -join ','), $fps, $Desktop, $WarmUp", probe)
         self.assertIn("foreach ($n in 1, 2) {", probe)
-        self.assertEqual([l for l in code if "$WarmUp" in l and "Invoke-Probe" not in l and "PROBE" not in l],
-                         ["$WarmUp = 'none'", "      $WarmUp = Invoke-WarmUp"])
+        self.assertEqual([l.strip() for l in code if re.search(r"\$WarmUp\b", l) and "PROBE" not in l],
+                         ["$WarmUp = 'none'", "else { Add-Failure \"warm-up: $WarmUp, not the foreground rule\"; return 37 }",
+                          "$WarmUp = Invoke-WarmUp"])
 
     def test_q9_a_warm_up_that_fails_for_another_reason_stops_the_batches(self):
         # CS Q9: a foreground-only mismatch goes on; any other failure of the warm-up stops a d03 suite with 37 before
@@ -1545,12 +1547,14 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertIn("$Foreground = 'the foreground changed during the first five seconds'", text)
         self.assertIn("$mismatches = @((Get-Content -Raw -LiteralPath \"$out\\d02-run.json\" | ConvertFrom-Json).mismatches)", warm)
         self.assertIn("if ($mismatches.Count -eq 1 -and $mismatches[0] -eq $Foreground) { $script:WarmUpKind = 'foreground' }", warm)
-        main = text[text.index("    if ($desktop) {"):]
-        stop = "elseif ($WarmUpKind -eq 'failed') { Add-Failure \"warm-up: $WarmUp, not the foreground rule\"; $code = 37 }"
-        self.assertIn(stop, main)
-        self.assertLess(main.index("Invoke-Probe $desktop"), main.index(stop))
-        self.assertLess(main.index(stop), main.index("else { $code = Invoke-Batches }"))
-        self.assertIn("37 the warm-up failed for a reason other than the foreground rule", RUN_PS1.read_text(encoding="utf-8"))
+        batches = "\n".join(block(code, "function Invoke-Batches", "$runDir = "))
+        stop = "else { Add-Failure \"warm-up: $WarmUp, not the foreground rule\"; return 37 }"
+        self.assertIn("if ($WarmUpKind -eq 'failed') {", batches)
+        self.assertIn(stop, batches)
+        self.assertLess(batches.index(stop), batches.index("Invoke-Git @('clone'"), "the stop comes before the first batch")
+        # Only the rehearsal's runner, which has no GPU, goes on; the log says so.
+        self.assertIn("if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }", batches)
+        self.assertIn("37\n# the warm-up failed for a reason other than the foreground rule", RUN_PS1.read_text(encoding="utf-8"))
         report = "\n".join(block(code, "function Invoke-Report", "return 0"))
         self.assertLess(report.index("warm-up.json"), report.index("'--report'"))
         self.assertIn('@("$RunRel/report.json", "$RunRel/warm-up.json")', report)

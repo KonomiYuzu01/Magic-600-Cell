@@ -84,8 +84,9 @@
 # failed or was refused; 31 the VM restarted during the run; 32 the desktop could not reach params.json's desktop_min
 # (2000x1200; the probe then still runs at the display's largest mode and records it, and exits 32 if it passed); 33
 # the deploy key or the host keys; 34 the private repository could not be cloned or pushed; 36 END was found but the
-# report could not be written or pushed (it takes precedence over 1; failures.txt still names every failed unit); 39
-# an unexpected error; 50 stopped within 30 minutes of the cap. (35 is startup.ps1's watch.)
+# report could not be written or pushed (it takes precedence over 1; failures.txt still names every failed unit); 37
+# the warm-up failed for a reason other than the foreground rule (a d03 suite plays no batch); 39 an unexpected error;
+# 50 stopped within 30 minutes of the cap. (35 is startup.ps1's watch.)
 #
 # Windows PowerShell 5.1 syntax only. Nothing here prints the deploy key, a password or a token; a unit's own output
 # goes to the private repository's results, not to the bucket's logs.
@@ -193,8 +194,14 @@ function Set-Resolution([int]$MinWidth = 2000, [int]$MinHeight = 1200, [switch]$
 }
 # --- desktop: end ---
 
-# The unscored warm-up launch (see the header); answers "<exit>/<seconds>" for the PROBE line. It never throws.
+# The unscored warm-up launch (see the header); answers "<exit>/<seconds>" for the PROBE line, and sets $WarmUpKind:
+# ok (exit 0), foreground (d02_run's only mismatch is the foreground rule: the cold start's hold, which goes on), or
+# failed (any other failure, which stops a d03 suite with 37). It never throws.
 $WarmUp = 'none'
+$WarmUpKind = 'none'
+$WarmUpCode = 'none'
+$WarmUpSeconds = 0
+$Foreground = 'the foreground changed during the first five seconds'
 function Invoke-WarmUp {
   $out = "$Root\work\warm-up"
   $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -205,7 +212,16 @@ function Invoke-WarmUp {
   } catch { $code = "error ($($_.Exception.Message))" }
   $watch.Stop()
   $seconds = [int][Math]::Ceiling($watch.Elapsed.TotalSeconds)
-  Log "warm-up: exit $code after $seconds s"
+  $script:WarmUpKind = 'failed'
+  if ("$code" -eq '0') { $script:WarmUpKind = 'ok' }
+  else {
+    try {
+      $mismatches = @((Get-Content -Raw -LiteralPath "$out\d02-run.json" | ConvertFrom-Json).mismatches)
+      if ($mismatches.Count -eq 1 -and $mismatches[0] -eq $Foreground) { $script:WarmUpKind = 'foreground' }
+    } catch { }
+  }
+  $script:WarmUpCode = "$code"; $script:WarmUpSeconds = $seconds
+  Log "warm-up: exit $code after $seconds s ($($script:WarmUpKind))"
   return "$code/$seconds"
 }
 
@@ -325,7 +341,7 @@ $LedgerRoot = "$Private\adr-d03\$RunTree"
 # public) has no deploy key and no private repository: a local bare repository stands in for it. Both conditions are
 # needed. Only an administrator can create the marker in C:\, and no VM has it; gcp_run_windows.sh builds the private
 # URL from <owner>/<name> as git@github.com:..., so it cannot produce this file URL. $Rehearsal waives the URL's shape
-# check and the deploy key's read, and nothing else.
+# check, the deploy key's read and the stop after a failed warm-up (the runner has no GPU), and nothing else.
 $RehearsalPrivate = 'file:///C:/m600/rehearsal/private.git'
 $Rehearsal = (Test-Path -LiteralPath 'C:\m600-rehearsal.on') -and ("$($P.private_repo)" -ceq $RehearsalPrivate)
 # Text pushed to the private repository is UTF-8 without a BOM (Windows PowerShell 5.1's -Encoding UTF8 writes one).
@@ -489,13 +505,15 @@ function Invoke-Report([string]$RunDir, [string]$RunRel) {
   $sealed = $null
   try {
     $sealed = Get-SealedFile
+    # The warm-up's result beside the report, which turns a foreground-only hold into a machine finding (CS Q9).
+    Write-Utf8 "$RunDir\warm-up.json" @(([ordered]@{ exit = $WarmUpCode; seconds = $WarmUpSeconds; kind = $WarmUpKind } | ConvertTo-Json -Compress))
     $code = Invoke-Program $Py @('-B', 'renderer\shell\solve_test.py', '--report', $RunDir, '--defects', $sealed) "$Root\work\report.log" 30
   } catch { Log "report: $($_.Exception.Message)"; Add-Failure 'report: the sealed list'; return 36 }
   finally {
     if ($sealed) { Remove-Item -LiteralPath $sealed -Force -ErrorAction SilentlyContinue }
   }
   if ($code -ne 0) { Log "report: exit $code"; Add-Failure "report: exit $code"; return 36 }
-  try { Push-Private "adr-d03 run $($P.run_id): the report" @("$RunRel/report.json") }
+  try { Push-Private "adr-d03 run $($P.run_id): the report" @("$RunRel/report.json", "$RunRel/warm-up.json") }
   catch { Log "pushing the report: $($_.Exception.Message)"; Add-Failure 'report not pushed'; return 36 }
   Log 'report pushed'
   return 0
@@ -503,6 +521,12 @@ function Invoke-Report([string]$RunDir, [string]$RunRel) {
 
 function Invoke-Batches {
   if ($P.suite -notlike 'd03-*') { throw 'the private repository is for the d03 suites only' }
+  # A warm-up that failed for a reason other than the foreground rule stops the suite before its first batch (CS Q9).
+  # The rehearsal's runner has no GPU, so its window lane always fails: there the batches go on, and the log says so.
+  if ($WarmUpKind -eq 'failed') {
+    if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }
+    else { Add-Failure "warm-up: $WarmUp, not the foreground rule"; return 37 }
+  }
   # The launcher builds it from PRIVATE_REPO=<owner>/<name>; only a GitHub SSH URL of that shape is used.
   if ($Rehearsal) { Log 'rehearsal: a local bare repository stands in for the private one; no deploy key is read' }
   else {

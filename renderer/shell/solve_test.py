@@ -177,6 +177,8 @@ NOT_PREPARED = "the unit's data could not be prepared"
 # The problem a unit's record keeps when the unit stopped before it wrote its result: a crash or the runner's kill.
 STOPPED = "the unit stopped before it wrote its result"
 # Part 1 derives no transfer: the ladder shows the sample progress store's value (CS Q7, PV-10).
+# The warm-up's result, which run.ps1 writes beside the report (CS Q9): {"exit", "seconds", "kind": ok|foreground|failed}.
+WARM_UP = "warm-up.json"
 NOT_MEASURED = "not measured: part 1 derives no transfer; the ladder shows the sample progress store's value"
 UNIT, RUN = "unit", "run"
 PLAYED = "d03-unit"
@@ -634,6 +636,23 @@ def records(run: Path) -> list[tuple[Path, dict]]:
     return found
 
 
+def machine_findings(run: Path) -> list[dict]:
+    """The run machine's own findings (CS Q9): a warm-up whose only mismatch was the foreground rule is the cold start's
+    hold of the foreground. It is never a planted defect, a false alarm or an agent's finding."""
+    path = run / WARM_UP
+    try:
+        warm = load_json(path) if path.is_file() else None
+    except (OSError, ValueError):
+        warm = None
+    if not isinstance(warm, dict) or warm.get("kind") != "foreground":
+        return []
+    return [{"finding": "a cold start after logon held the foreground for more than five seconds (the warm-up's only "
+                        "mismatch)",
+             "warm_up": {key: warm.get(key) for key in ("exit", "seconds", "kind")},
+             "note": "a machine finding for the design table, functional evidence only: never a planted defect, a "
+                     "false alarm or an agent's finding"}]
+
+
 def report(run: Path, defects_path: Path | None = None, judged_path: Path | None = None) -> dict:
     """The run's report: per profile, the units and their scores; the defects found against the sealed list, with
     false alarms (from a judge's file, when given); the boundary ledger; the friction list; and the attempt audit.
@@ -693,7 +712,8 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
            "estimate": "none: the reduced run records per-operation costs and prints no solve-time estimate",
            # A profile with no built fixture among its own or its passed levels has no unit that can play (CS M1).
            "short": [profile for profile in PROFILES if not playable(profile)],
-           "transferred": NOT_MEASURED}
+           "transferred": NOT_MEASURED,
+           "machine_findings": machine_findings(run)}
     if defects is not None:
         caught = sorted(set(found))
         doc["defects"] = {"planted": planted_ids, "found": caught, "false_alarms": false_alarms,

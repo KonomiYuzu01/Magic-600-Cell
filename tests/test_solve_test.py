@@ -493,7 +493,7 @@ class Runner(unittest.TestCase):
         self.assertIn("Get-SealedFile", report)
         self.assertIn("Remove-Item -LiteralPath $sealed", report.split("finally", 1)[1])
         self.assertIn('"$Root\\work\\report.log"', report, "the report's output stays out of the uploaded logs")
-        self.assertIn('@("$RunRel/report.json")', report)
+        self.assertIn('@("$RunRel/report.json", "$RunRel/warm-up.json")', report)
         self.assertEqual(report.count("return 36"), 3, "every report failure exits 36, its own code")
         self.assertNotIn("return 1", report)
         self.assertIn("36 END was found", runner)
