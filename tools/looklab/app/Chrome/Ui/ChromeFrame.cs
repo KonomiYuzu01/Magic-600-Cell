@@ -146,6 +146,18 @@ public sealed partial class ViewFrame : PanelContainer
         Safe.Raise(MarksChanged);
     }
 
+    // ADR-D03 C7: replaces the marks with this glyph by the given mark (or removes them), in place; answers whether the
+    // frame showed one. A host's next describe draws the marks again in its own order.
+    public bool ReplaceMarks(string glyph, ViewMark? with)
+    {
+        var old = added.Where(shown => shown.Mark.Glyph == glyph && IsInstanceValid(shown.Chip)).ToArray();
+        foreach (var (chip, _) in old) { Marks.RemoveChild(chip); chip.QueueFree(); }
+        added.RemoveAll(shown => shown.Mark.Glyph == glyph);
+        if (old.Length > 0 && with != null) AddMark(with.Glyph, with.Words, with.Colour, with.Tooltip);
+        else if (old.Length > 0) Safe.Raise(MarksChanged);
+        return old.Length > 0;
+    }
+
     // ADR-D03 C4: the marks this frame shows now, each with its chip (whose "slot" meta the host may set after adding).
     private readonly List<(Control Chip, ViewMark Mark)> added = new();
     public IReadOnlyList<(Control Chip, ViewMark Mark)> Shown => added;

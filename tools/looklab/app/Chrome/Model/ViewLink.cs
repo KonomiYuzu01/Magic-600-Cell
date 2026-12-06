@@ -16,6 +16,20 @@ public static partial class ViewLink
 
     // The mark for a host's link state: none while there is no Local view (nothing is linked), the named link while
     // linked (the default), and the same glyph with its word in the dim colour while unlinked, never colour alone.
+    // ADR-D03 C7 (D03-C-04 part): the draft row camera.link (no key): on or off links or unlinks, nothing toggles; any
+    // other argument is refused with Explore's own words for the same argument rule, and the link stays.
+    public const string Row = "camera.link";
+
+    public static string? ArgumentReason(string? argument) => ExploreState.ArgumentReason(argument);
+
+    public static bool? Next(bool linked, string? argument) => argument switch
+    {
+        null => !linked,
+        "on" or "true" => true,
+        "off" or "false" => false,
+        _ => null,
+    };
+
     public static LinkMark? Of(bool? linked) => linked switch
     {
         null => null,

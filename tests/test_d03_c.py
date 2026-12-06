@@ -174,8 +174,7 @@ class BasePick(unittest.TestCase):
                       '["revision"] = ShellStyle.SentRevision', '["target"] = state.Target',
                       'sample.Solve.GlobalAnchors', 'sample.Solve.LocalAnchors', 'places.AnchorPlaces(state, layer.Project)'):
             self.assertIn(field, rows)
-        # RowsC carries no row yet, and its Dump writes nothing but its own key.
-        self.assertIn("public bool Handles(string command, string? argument) => false;", rows)
+        # RowsC's Dump writes nothing but its own keys.
         self.assertEqual(re.findall(r'line\["([a-z_]+)"\]', rows), ["c_views", "c_fit"])
         shell = text(PROJECT / "Shell.cs")
         self.assertEqual(shell.count("D03.RowsC.Sample = () => _chrome?.Sample;"), 1)
@@ -453,7 +452,7 @@ class PaneMarks(unittest.TestCase):
         head = frame[frame.index('var paneMarks = new HBoxContainer { Name = "PaneMarks"'):]
         self.assertLess(head.index("tabs.AddChild(paneMarks);"), head.index("tabs.AddChild(new BindingChip(active, binding));"))
         self.assertIn("Global.MarksChanged += QueuePaneMarks;", frame)
-        self.assertEqual(frame.count("Safe.Raise(MarksChanged);"), 2)
+        self.assertEqual(frame.count("Safe.Raise(MarksChanged);"), 3)  # AddMark, ClearMarks and C7's ReplaceMarks
         shell = text(PROJECT / "Shell.cs")
         self.assertEqual(shell.count("D03.RowsC.Frame = () => _chrome?.Frame;"), 1)
         rows = text(PROJECT / "D03" / "RowsC.cs")
@@ -573,6 +572,35 @@ class LayoutFitAndTokens(unittest.TestCase):
         self.assertIn('ChromeTheme.C(tokens, "surface.window", 0.75f)', echo)
         self.assertIn('ChromeTheme.C(tokens, "text.primary")', echo)
         self.assertEqual(shell.count("StyleEcho(_chrome.Frame.Tokens);"), 1)
+
+
+class CameraLink(unittest.TestCase):
+    """C7 (D03-C-04 part): the draft row camera.link, with no key, switches the link the shell already has."""
+
+    def test_the_row_is_a_draft_with_no_key_and_the_marks_words(self):
+        rows = json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]
+        row = next(r for r in rows if r["id"] == "camera.link")
+        self.assertNotIn("key", row)
+        self.assertNotIn("keys", row)
+        table = {r["id"] for r in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertNotIn("camera.link", table)
+        keymap = text(LAB / "data" / "design" / "keymap.json")
+        self.assertNotIn('"camera.link"', keymap)
+
+    def test_rows_c_carries_it_and_changes_only_the_link_and_its_mark(self):
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("public bool Handles(string command, string? argument) => command == ViewLink.Row;", rows)
+        self.assertIn("command == ViewLink.Row ? ViewLink.ArgumentReason(argument) : null;", rows)
+        execute = rows[rows.index("public void Execute("):rows.index("public void Dump(")]
+        self.assertIn("ShellLocal.Linked = linked;", execute)
+        self.assertIn("view.ReplaceMarks(ViewLink.Glyph, shown);", execute)
+        self.assertIn("frame.Say(mark.Tip);", execute)
+        for forbidden in ("Session", "Commit", "Twist", "Execute(", "HostLibrary"):
+            self.assertNotIn(forbidden, execute.split("{", 1)[1])
+        constructor = re.findall(r"public RowsC\(", rows)
+        self.assertEqual(constructor, [])  # the constructor does nothing (IShellRows' remarks)
+        self.assertIn('("D03CCameraLinkRowSwitchesTheLink", D03CCameraLinkRowSwitchesTheLink)', text(LAB / "tests" / "D03CTests.cs"))
+        self.assertIn("public bool ReplaceMarks(string glyph, ViewMark? with)", text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
 
 
 if __name__ == "__main__":

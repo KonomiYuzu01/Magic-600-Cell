@@ -10,7 +10,7 @@ namespace Magic600.Shell.D03;
 /// <summary>
 /// Track C's rows (canvas and views). C1 (D03-C-18, D03-C-02): no row yet; the dump's <c>c_views</c> object says what
 /// the views show of the shared pick context and where the strip's anchors sit, for the d03-c-base-pick script; C2
-/// (D03-C-12) adds the chart Global draws, for d03-c-hopf-anchors.
+/// (D03-C-12) adds the chart Global draws, for d03-c-hopf-anchors. C7 (D03-C-04 part) carries the draft row camera.link.
 /// </summary>
 public sealed class RowsC : IShellRows
 {
@@ -23,12 +23,27 @@ public sealed class RowsC : IShellRows
     /// <summary>C4: the frame whose free panes' heads carry the frame-wide marks (Shell.cs sets it; wiring only).</summary>
     internal static Func<ChromeFrame?>? Frame { get; set; }
 
-    public bool Handles(string command, string? argument) => false;
+    /// <summary>C7 (D03-C-04 part): the draft row camera.link, with no key.</summary>
+    public bool Handles(string command, string? argument) => command == ViewLink.Row;
 
-    public string? Unavailable(string command, string? argument) => null;
+    public string? Unavailable(string command, string? argument) =>
+        command == ViewLink.Row ? ViewLink.ArgumentReason(argument) : null;
 
+    /// <summary>
+    /// C7: links or unlinks Global's and Local's rotation (ShellLocal.Linked, the link the shell already has; a filter
+    /// of view only, never mechanical state). The link mark on both frames follows at once, and the frame says the
+    /// mark's own words.
+    /// </summary>
     public void Execute(string command, string? argument, UserEvent? asked)
     {
+        if (command != ViewLink.Row || ViewLink.Next(ShellLocal.Linked, argument) is not bool linked) return;
+        ShellLocal.Linked = linked;
+        if (Frame?.Invoke() is not { } frame || !GodotObject.IsInstanceValid(frame) || ViewLink.Of(linked) is not { } mark) return;
+        var shown = new ViewMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip);
+        bool marked = false;
+        foreach (ViewFrame view in new[] { frame.Global, frame.Local })
+            if (GodotObject.IsInstanceValid(view)) marked |= view.ReplaceMarks(ViewLink.Glyph, shown);
+        if (marked) frame.Say(mark.Tip);
     }
 
     /// <summary>
@@ -46,6 +61,8 @@ public sealed class RowsC : IShellRows
                 ["selection"] = ShellStyle.SentSelection,
                 ["revision"] = ShellStyle.SentRevision,
             },
+            // C7: whether Global's and Local's rotation is linked.
+            ["linked"] = ShellLocal.Linked,
             // C2: the chart Global draws (its anchors are placed by it).
             ["chart"] = ShellHopf.Drawn == ShellHopf.Rings ? "rings" : ShellHopf.Drawn == ShellHopf.Sheet ? "sheet" : "chain",
         };

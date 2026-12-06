@@ -19,6 +19,7 @@ internal static partial class Program
         ("D03CSampleMapIsSampleDataOfABoundState", D03CSampleMapIsSampleDataOfABoundState),
         ("D03CSampleDraftFeedsUncheckedAndStale", D03CSampleDraftFeedsUncheckedAndStale),
         ("D03CStatusLineNamesTheHoveredSticker", D03CStatusLineNamesTheHoveredSticker),
+        ("D03CCameraLinkRowSwitchesTheLink", D03CCameraLinkRowSwitchesTheLink),
     };
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
@@ -240,5 +241,29 @@ internal static partial class Program
         Equal(StatusLine.Hovered("not drawn", StatusLine.PickName(7, 41, 0)), "not drawn", "the host's word for the view");
         Check(StatusLine.Compose(StatusLine.Hovered(null, null), Array.Empty<string>(), null).StartsWith("nothing hovered", StringComparison.Ordinal),
             "with nothing hovered the line does not say so");
+    }
+
+    // C7 (D03-C-04 part): camera.link is a draft row with no key and the link mark's own words; on and off set the link,
+    // nothing toggles it, any other argument is refused with Explore's words for the same rule; the mark follows.
+    private static void D03CCameraLinkRowSwitchesTheLink()
+    {
+        Equal(ViewLink.Next(true, null), (bool?)false, "no argument toggles a linked rotation");
+        Equal(ViewLink.Next(false, null), (bool?)true, "no argument toggles an unlinked rotation");
+        foreach (bool from in new[] { true, false })
+        {
+            Equal(ViewLink.Next(from, "on"), (bool?)true, "on links");
+            Equal(ViewLink.Next(from, "true"), (bool?)true, "true links");
+            Equal(ViewLink.Next(from, "off"), (bool?)false, "off unlinks");
+            Equal(ViewLink.Next(from, "false"), (bool?)false, "false unlinks");
+            Equal(ViewLink.Next(from, "sideways"), (bool?)null, "a wrong argument changes the link");
+        }
+        Check(ViewLink.ArgumentReason(null) == null && ViewLink.ArgumentReason("off") == null, "a good argument is refused");
+        Equal(ViewLink.ArgumentReason("sideways"), ExploreState.ArgumentReason("sideways"), "the refusal's words");
+        Equal(ViewLink.Of(true)!.Text, ViewLink.Linked, "the linked mark's word");
+        Equal(ViewLink.Of(false)!.Text, ViewLink.Unlinked, "the unlinked mark's word");
+        Check(ViewLink.Of(false)!.Glyph == ViewLink.Of(true)!.Glyph, "the mark changes its glyph with the link");
+        using var rows = JsonDocument.Parse(Read("data/design/command-rows-d03.json"));
+        var row = rows.RootElement.GetProperty("commands").EnumerateArray().Single(r => r.GetProperty("id").GetString() == ViewLink.Row);
+        Check(!row.TryGetProperty("key", out _) && !row.TryGetProperty("keys", out _), "camera.link carries a default key");
     }
 }
