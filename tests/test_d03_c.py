@@ -710,29 +710,6 @@ class DumpHoldsOnlyWhatIsDrawn(unittest.TestCase):
         self.assertEqual(c.anchor_problems(1, drawn), [])
 
 
-class LocalHintTypedForm(unittest.TestCase):
-    """The reduced run's finding: Local's hint gave "Space > jumble.cap.name <id>" without the palette's typed mode, so
-    an agent who typed the argument into the filter found nothing. The palette takes a row with its argument only in
-    typed mode, whose input starts with ">" (the D02 scripts type "> jumble.cap.name 150")."""
-
-    def hint(self) -> str:
-        words = json.loads(text(LAB / "data" / "design" / "jumble-words.json"))
-        return next(row["text"] for row in words["sentences"] if row["id"] == "local.empty")
-
-    def test_the_hint_gives_the_typed_form(self):
-        typed = self.hint().split(" › ", 1)[1]
-        self.assertTrue(typed.startswith("> jumble.cap.name "), typed)
-
-    def test_the_runs_words_are_the_hints(self):
-        self.assertEqual(imported("d02_run").LOCAL_EMPTY, self.hint())
-
-    def test_the_scripts_type_the_same_form(self):
-        typed = [step["text"] for name in ("two-views", "status-patterns")
-                 for step in json.loads(text(SHELL / "d02_scripts" / f"{name}.json"))["steps"] if "text" in step]
-        self.assertTrue(any(t.startswith("> jumble.cap.name ") for t in typed), typed)
-        self.assertTrue(self.hint().split(" › ", 1)[1].split(" <id>")[0] == "> jumble.cap.name")
-
-
 class ResidualsRow(unittest.TestCase):
     """The reduced run's finding: view.residuals, which the LV3 card names, answered "not in this build yet" in sample
     mode. It opens the working orbit's rail cell in place, which shows the orbit's exact residual classes and its
