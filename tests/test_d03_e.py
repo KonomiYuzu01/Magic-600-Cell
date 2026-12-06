@@ -332,9 +332,13 @@ class Fixtures(unittest.TestCase):
         mid = MidSolve()
         self.assertEqual((mid.working, mid.target, mid.a, mid.b), (25, 334, 1707, 518))
         rim = {row["cap"]: row for row in load(LAB / "data" / "samples" / "jumble" / "wj-ia-300" / "rim.json")["rows"]}
+        tasks = {row["id"]: row["task"] for row in self.rows}
+
+        def orbit(fixture: str) -> int:  # the orbit the task names, so the answer follows the named item (E-F11)
+            return int(re.search(r"\bO(\d\d)\b", tasks[fixture]).group(1))
         wanted = {
-            "lv3-residual": int(mid.residual(13)),
-            "lv3-unknown": mid.residual(14),
+            "lv3-residual": int(mid.residual(orbit("lv3-residual"))),
+            "lv3-unknown": mid.residual(orbit("lv3-unknown")),
             "lv5-wanted": mid.wanted_place(669),
             "lv5-buffer": f"pc{mid.held[853]:04d}",
             "lj1-cap": rim[91]["N_c"],

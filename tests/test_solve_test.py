@@ -395,7 +395,7 @@ class Review(Sandbox):
             "researcher": ["lj1-cap"]})
         shell = FakeShell()
         unit = "practitioner/lv3-residual"
-        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], answer="6480")),
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], answer="1235")),
                                            self.out("p1"), "chrome", player=shell)
         self.assertEqual((code, record["practice"]), (0, True))
         unit = "novice/lv3-residual"
@@ -653,18 +653,18 @@ class Fix(Sandbox):
         # is not an attempt, and the ledger refuses a second one. The script's own answer stays valid.
         unit = "novice/lv3-residual"
         code, played = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("u1"),
-                                           "chrome", player=FakeShell(["Residual 6480"]))
+                                           "chrome", player=FakeShell(["Residual 1235"]))
         self.assertEqual((code, played["completed"]), (0, False))
         ledger = self.root / "work"
-        code, answered = solve_test.answer_unit(unit, self.answer(unit, 1, 6480), self.out("a1"), ledgers=[ledger])
+        code, answered = solve_test.answer_unit(unit, self.answer(unit, 1, 1235), self.out("a1"), ledgers=[ledger])
         self.assertEqual((code, answered["format"], answered["completed"]), (0, solve_test.ANSWERED_FORMAT, True))
         self.assertEqual((answered["key"], answered["attempt"], answered["script_sha256"]),
                          (played["key"], 1, played["script_sha256"]))
         self.assertEqual(solve_test.attempts(self.out("u2"), played["key"], [ledger]), 1, "an answer is not an attempt")
         with self.assertRaises(ValueError):  # one answer per attempt
-            solve_test.answer_unit(unit, self.answer(unit, 1, 6480), self.out("a2"), ledgers=[ledger])
+            solve_test.answer_unit(unit, self.answer(unit, 1, 1235), self.out("a2"), ledgers=[ledger])
         with self.assertRaises(ValueError):  # no played attempt 2
-            solve_test.answer_unit(unit, self.answer(unit, 2, 6480), self.out("a3"), ledgers=[ledger])
+            solve_test.answer_unit(unit, self.answer(unit, 2, 1235), self.out("a3"), ledgers=[ledger])
         doc = solve_test.report(self.root)
         self.assertEqual(doc["profiles"]["novice"]["completed"], 1)
         self.assertEqual(doc["answers"], 1)
@@ -685,7 +685,7 @@ class Fix(Sandbox):
         solve_test.run_unit("novice/lv4-protect", self.script(unit_script("novice/lv4-protect", [{"chord": "A"}])),
                             self.out("u5"), "chrome", player=FakeShell())
         for path in (self.answer("novice/lv4-protect", 1, 1), self.answer("novice/lv3-unknown", 1, "unknown"),
-                     self.answer("novice/lv3-residual", 1, 6480, extra=1)):
+                     self.answer("novice/lv3-residual", 1, 1235, extra=1)):
             with self.subTest(path=path.name), self.assertRaises(ValueError):
                 solve_test.answer_unit(json.loads(path.read_text())["unit"], path, self.out(f"x{path.stem}"),
                                        ledgers=[ledger])
@@ -792,7 +792,7 @@ class Fix(Sandbox):
                             player=FakeShell())
         ledger = self.root / "work"
         path = self.root / "answer.json.in"
-        path.write_text(json.dumps({"format": solve_test.ANSWER_FORMAT, "unit": unit, "attempt": 1, "answer": 6480}))
+        path.write_text(json.dumps({"format": solve_test.ANSWER_FORMAT, "unit": unit, "attempt": 1, "answer": 1235}))
         solve_test.answer_unit(unit, path, self.out("a1"), ledgers=[ledger])
         started = {"run_id": "20261206T000000Z-d03-run-0123abcd", "sha": "0" * 40, "suite": "d03-run",
                    "start": "2026-12-06T00:00:00Z"}
