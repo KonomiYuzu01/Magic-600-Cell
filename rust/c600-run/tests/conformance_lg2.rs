@@ -19,7 +19,7 @@ const TINT: &str = "export fn tint(x: Nat, y: Nat) -> Display<Colour> effects []
     display_if(approx_less(approx53(y), approx53(x)), colour(\"blue\"), colour(\"grey\")));\n}\n";
 
 /// CT-LG2-05 (part: DET.6 reproduction under form 1's terminal display isolation, LG2.20; the static mechanisms are
-/// `c600-check`'s and `c600-syntax`'s CT-LG2-05 tests; not run: form 2, which is on record and not built, LG2.21): a
+/// `c600-check`'s and `c600-syntax`'s CT-LG2-05 tests; not run: form 2, which is withdrawn from 1.0, LG2.21): a
 /// run whose display branch depends on an approximate comparison keeps its outcome, code, used budget and peak memory
 /// in the reproducible payload. Repeated runs give the same summary and bytes for each input, and the branch taken is
 /// what is charged.

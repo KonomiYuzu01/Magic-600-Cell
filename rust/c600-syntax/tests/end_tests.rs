@@ -1,7 +1,8 @@
 //! LB3.2's end tests' verdicts in source (LP2 draft until the IR freeze, PHS.49). Each end test answers a verdict of
 //! its own type, `RetainedCheckpointVerdict`, `LabelCheckpointVerdict` or `StickerTestVerdict`, read from the engine
 //! row of its test and used through a `match` on its outcomes `holds`, `fails` and `unestablished` only (LG2.9). The
-//! end tests' bare names stay chapter 02's goal names (LG2.10), which wait for the IR's goals. The checker refuses a
+//! end tests' bare names stay chapter 02's goal names (LG2.10), the IR's goals (`check<sticker_test>(s)`, T1 drafts,
+//! in `conformance_lg2.rs`). The checker refuses a
 //! verdict used as a boolean, an equality of verdicts, a read of an end test's row declared `Bool` and a `_` arm that
 //! takes `unestablished` together with another outcome (`LG2:type.verdict_required`), and one test's verdict where
 //! another's is expected (`LG2:type.mismatch`). The run-time halves are `c600-run`'s `end_tests.rs`.
@@ -10,7 +11,7 @@ use c600_check::{check, Report, TYPE_MISMATCH, VERDICT_REQUIRED};
 use c600_ir::{EndTest, Ty};
 use c600_syntax::{lower, parse, Lowered, ParsedFile};
 
-const HEADER: &str = "edition \"6cs-draft-1\";\nmodule tool requires [];\n\n";
+const HEADER: &str = "edition \"6cs-1\";\nmodule tool requires [];\n\n";
 
 fn complete(text: &str) -> ParsedFile {
     let file = parse(text.as_bytes());
@@ -93,9 +94,10 @@ fn a_verdict_is_no_set_element_or_map_key() {
 }
 
 /// CT-LG2-09 (part: unknown cannot pass as false, for LB3.2's end tests' verdicts (LP2 draft): a verdict is never a
-/// boolean, at any depth, never compared, and its `unestablished` is never taken together with another outcome; not
-/// run: an off-lattice projection passing as unknown and a goal weakening its level, which wait for the IR's domain
-/// families of partial projections and goals, and KN0.5's general verdict, which waits for M4).
+/// boolean, at any depth, never compared, and its `unestablished` is never taken together with another outcome; an
+/// off-lattice projection passing as unknown, a goal weakening its level and KN0.5's general verdict run in the
+/// identity tower's tests: `c600-check` and `c600-run` `tests/tower.rs`, `c600-syntax/tests/conformance_lg2.rs`
+/// and the hosts' `tower_rows.rs`).
 ///
 /// A verdict as a condition, an operand of `and`, `or` or `not`, an argument for a `Bool` parameter, a function's
 /// `Bool` result, or an element of a list of booleans is `LG2:type.verdict_required` with the boolean type expected
@@ -129,7 +131,7 @@ fn ct_lg2_09_a_verdict_is_never_a_boolean() {
     }
 }
 
-/// CT-LG2-09 (part: a boolean never stands for a verdict, LP2 draft; not run: as above). A boolean argument for a
+/// CT-LG2-09 (part: a boolean never stands for a verdict, LP2 draft; the rest runs as above). A boolean argument for a
 /// verdict parameter, a boolean result where a verdict is declared, and a join of a verdict and a boolean, in either
 /// order, are `LG2:type.verdict_required`: a boolean has no `unestablished`.
 #[test]
@@ -170,8 +172,8 @@ fn ct_lb3_01_only_an_end_tests_row_answers_its_verdict() {
 }
 
 /// CT-LG2-01 (part: a match over the verdict constructors with a `_` arm admits the arms that name an outcome and takes
-/// the remaining outcomes in its `_` arm; not run: matches over other algebraic types, and model, level and mode
-/// indices).
+/// the remaining outcomes in its `_` arm; the matches over other algebraic types and the indices through generics are
+/// `conformance_lg2.rs`'s).
 /// CT-LG2-09 (part: unknown cannot pass as false: a match's `_` arm on an end test's verdict takes `unestablished`
 /// alone or not at all; LP2 draft).
 ///
@@ -195,8 +197,9 @@ fn ct_lg2_09_unestablished_never_falls_together_with_another_outcome() {
 }
 
 /// CT-LG2-01 (part: a match over the verdict constructors with `holds`, `fails` and `unestablished` arms and no `_` arm
-/// is refused at lowering with the message that a match ends with a `_` arm; not run: matches over other algebraic
-/// types, and model, level and mode indices).
+/// is refused at lowering with the message that a match ends with a `_` arm, since an end test's outcomes are status
+/// tags, not constructors; the matches over other algebraic types and the indices through generics are
+/// `conformance_lg2.rs`'s).
 #[test]
 fn a_verdict_match_without_a_wildcard_arm_does_not_lower() {
     let arms = "tag(\"holds\") => 1;\n        tag(\"fails\") => 2;\n        tag(\"unestablished\") => 3;\n";

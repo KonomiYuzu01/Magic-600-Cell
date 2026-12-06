@@ -1,24 +1,30 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module completion requires [];
 
 export fn exact_completion(pieces: List<Nat>, home_slots: List<Nat>) -> Bool effects [snapshot] {
     let rows = read_snapshot<List<record { piece: Nat, orbit: Int, home: List<Nat>, slots: List<Nat>, position: Int }>>("positions", pieces);
     let labels = read_snapshot<List<Nat>>("labels", home_slots);
-    let homes = repeat(length(rows), list<List<Nat>>(), fn(done: List<List<Nat>>) -> List<List<Nat>> {
-        return push(done, index(rows, length(done)).home);
-    });
-    let slots = repeat(length(rows), list<List<Nat>>(), fn(done: List<List<Nat>>) -> List<List<Nat>> {
-        return push(done, index(rows, length(done)).slots);
-    });
-    let named = exact_eq(flatten(homes, 0), home_slots);
-    let placed = exact_eq(slots, homes);
+    let named_and_placed = homes_in_order(rows, home_slots);
     let labelled = exact_eq(labels, home_slots);
-    return and(exact_less(0, length(pieces)), and(named, and(placed, labelled)));
+    return and(exact_less(0, length(pieces)), and(named_and_placed, labelled));
 }
 
-fn flatten(lists: List<List<Nat>>, from: Nat) -> List<Nat> effects [] {
-    return match exact_less(from, length(lists)) {
-        true => concat(index(lists, from), flatten(lists, exact_add(from, 1)));
-        _ => list<Nat>();
-    };
+fn homes_in_order(rows: List<record { piece: Nat, orbit: Int, home: List<Nat>, slots: List<Nat>, position: Int }>, home_slots: List<Nat>) -> Bool effects [] {
+    let slot_count = length(home_slots);
+    let checked = repeat(length(rows), record { holds = true, next_row = 0, next_slot = 0 }, fn(s: record { holds: Bool, next_row: Nat, next_slot: Nat }) -> record { holds: Bool, next_row: Nat, next_slot: Nat } {
+        let row = index(rows, s.next_row);
+        let home = row.home;
+        let count = length(home);
+        let end = exact_add(s.next_slot, count);
+        let fits = not(exact_less(slot_count, end));
+        let holds = match and(s.holds, and(fits, exact_eq(row.slots, home))) {
+            true => repeat(count, record { holds = true, offset = 0 }, fn(t: record { holds: Bool, offset: Nat }) -> record { holds: Bool, offset: Nat } {
+                let named = index(home_slots, exact_add(s.next_slot, t.offset));
+                return record { holds = and(t.holds, exact_eq(index(home, t.offset), named)), offset = exact_add(t.offset, 1) };
+            }).holds;
+            _ => false;
+        };
+        return record { holds = holds, next_row = exact_add(s.next_row, 1), next_slot = end };
+    });
+    return and(checked.holds, exact_eq(checked.next_slot, slot_count));
 }

@@ -10,10 +10,10 @@
   "level": "L4",
   "review": "Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean; no finding. The leaf specifications and test paths are engineering bindings and were not part of the review.",
   "binding": {
-    "source_sha256": "fe30c6f55a3ce8cc577a9d5fc2a07d7f0f36343c5b8efbb710d7fe831e703dd5",
-    "closure_sha256": "bae69e6c8cbd06aae14952639da50a4af7006c94cc4a4a6bbc75518b650cecff",
+    "source_sha256": "e0562779e056c85ddfab77c2a6cccd731e52a8b7f22620ff8b7bc426358f206c",
+    "closure_sha256": "9b1b9a0e485cdbd1460b35714e92452eba62c0144ee2d87ef9e48cbc69f0ffc0",
     "model_identity": "{\"contract_rev\":null,\"menu_id\":null,\"menu_order\":null,\"model_id\":\"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9\",\"puzzle\":\"full\"}",
-    "decomposition_sha256": "02f6b856afde1fd48dfb3e014b5b07fc17c09f17df45edb31d8e9df420941f4f",
+    "decomposition_sha256": "9cd04277a16bca88771137cb3645fdd57ea10781bdf6b60ab24cafab79107180",
     "statements": [
       "two recipes with the identity effect have the same net map, and different literal words have different expansions"
     ]

@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module linalg requires [];
 
 export fn rank_f2(rows: List<List<Int>>) -> Nat effects [] {

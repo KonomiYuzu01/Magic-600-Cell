@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module cell_progress requires [];
 
 export fn closest_cells(cells: Nat, per_cell: Nat, keep: Nat) -> record { cells: Nat, closest: List<record { cell: Nat, home: Nat }>, per_cell: Nat, solved: Nat } effects [snapshot] {

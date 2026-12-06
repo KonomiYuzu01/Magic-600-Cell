@@ -271,7 +271,7 @@ fn ct_lb6_01_a_domain_outside_the_cited_scope_is_named() {
 fn ct_lb6_01_regeneration_accounts_for_transitive_library_and_kernel_calls() {
     let recipes = c600_library::RECIPES_SOURCE;
     let client = format!(
-        "edition \"6cs-draft-1\";\nmodule client requires [];\nimport recipes \"{}\";\n\n\
+        "edition \"6cs-1\";\nmodule client requires [];\nimport recipes \"{}\";\n\n\
          export fn moved(w: Word) -> Nat effects [snapshot] {{\n    \
          let step = recipes.word_step(w);\n    \
          return recipes.effect_report(list<record {{ kind: Text, moves: Word, node: Nat, orbit: Nat, sign: Int }}>(step)).moved_pieces;\n}}\n",
@@ -503,14 +503,23 @@ fn fixture_full_600_cell() {
 }
 
 /// The jumbling tool's instance under the pinned menu of W-J fixture I_a, at solved: the named word [0, 12], [0, 45]
-/// and the named twist [7, 12], each checked as a whole word by the jumbling engine.
+/// and the named twist [7, 12], each passed as a draft `MenuWord` (P2-10 (a)) and checked by the jumbling engine.
 #[test]
 fn fixture_jumble_checker() {
     let s = subject("jumble_checker");
     let input = input(&s);
-    let flat = |v: &Json| -> Vec<i32> { v.as_list().unwrap().iter().flat_map(letters).collect() };
-    let named = jumble_check(c600_jumble_tool::tool::CHECK_WORD, &flat(&field(&input, "word")));
-    let twist = jumble_check(c600_jumble_tool::tool::CHECK_TWIST, &flat(&field(&input, "twist")));
+    let pairs = |v: &Json| -> Vec<[u32; 2]> {
+        v.as_list()
+            .unwrap()
+            .iter()
+            .map(|v| {
+                let [cap, item] = ints(v)[..] else { panic!("a cap and item") };
+                [u32::try_from(cap).unwrap(), u32::try_from(item).unwrap()]
+            })
+            .collect()
+    };
+    let named = jumble_check(c600_jumble_tool::tool::CHECK_WORD, &pairs(&field(&input, "word")));
+    let twist = jumble_check(c600_jumble_tool::tool::CHECK_TWIST, &pairs(&field(&input, "twist")));
     let number = |c: &c600_kernel::json::Value, f: &str| Json::Int(c.get(f).and_then(|v| v.as_i64()).expect(f));
     let truth = |c: &c600_kernel::json::Value, f: &str| {
         Json::Bool(matches!(c.get(f), Some(c600_kernel::json::Value::Bool(true))))

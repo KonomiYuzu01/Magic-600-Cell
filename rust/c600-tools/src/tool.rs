@@ -10,12 +10,13 @@ use c600_digest::{sha256, sha256_hex};
 use c600_ir::{Expr, Function, Lit, Program};
 use c600_run::boundary::{Boundary, Capture, Context, Pins, Shown, Store};
 use c600_run::interp::{load, Host, Loaded, Options, Refusal, Run};
+use c600_run::menu::{MenuAlphabet, INCOMPATIBLE_ALPHABET};
 use c600_run::meter::Amounts;
 use c600_run::provenance::{self, Author, Pin, Producer, Profile};
 use c600_run::value::Value;
 use c600_syntax::{lower, parse};
 
-/// The tool's source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The tool's source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const SOURCE: &str = include_str!("full_600_cell.6cs");
 /// The tool's module.
 pub const MODULE: &str = "full_600_cell";
@@ -280,10 +281,39 @@ impl Tool {
         engine: &mut dyn Host,
         store: &mut Store,
     ) -> Result<Ran, Refusal> {
+        self.run_argument(Value::word(word), context, Options::new(limits), engine, store)
+    }
+
+    /// Runs a named `MenuWord` under its pinned alphabet in the solving profile (draft, P2-10 (a)).
+    pub fn run_menu(
+        &self,
+        letters: &[[u32; 2]],
+        menu: &MenuAlphabet,
+        name: &str,
+        base: &str,
+        engine: &mut dyn Host,
+        store: &mut Store,
+    ) -> Result<Ran, Refusal> {
+        let Some(word) = Value::menu_word(menu.shared_identity(), letters) else {
+            return Err(Refusal { code: INCOMPATIBLE_ALPHABET, detail: "a cap or item index is too large".into() });
+        };
+        let options = Options { menu: Some(menu), ..Options::new(LIMITS) };
+        self.run_argument(word, self.context(name, base), options, engine, store)
+    }
+
+    /// Runs one typed argument under the tool's boundary (draft).
+    fn run_argument(
+        &self,
+        argument: Value,
+        context: Context,
+        options: Options<'_>,
+        engine: &mut dyn Host,
+        store: &mut Store,
+    ) -> Result<Ran, Refusal> {
         let mut boundary = Boundary::new(engine, store, context);
         let (module, entry) = (self.manifest.module, self.manifest.entry);
-        let options = Options { record: false, ..Options::new(limits) };
-        let run = self.loaded.run(module, entry, vec![Value::word(word)], &mut boundary, &options)?;
+        let options = Options { record: false, ..options };
+        let run = self.loaded.run(module, entry, vec![argument], &mut boundary, &options)?;
         Ok(Ran { run, shell: boundary.shell, captures: boundary.captures })
     }
 

@@ -12,6 +12,7 @@ checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 name = "c600-check"
 version = "0.0.0"
 dependencies = [
+ "c600-digest",
  "c600-ir",
 ]
 
@@ -97,6 +98,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "c600-library"
+version = "0.0.0"
+dependencies = [
+ "c600-digest",
+ "c600-ir",
+ "c600-syntax",
+]
+
+[[package]]
 name = "c600-log"
 version = "0.0.0"
 dependencies = [
@@ -120,6 +130,7 @@ dependencies = [
  "c600-check",
  "c600-digest",
  "c600-ir",
+ "c600-library",
  "c600-run",
  "c600-syntax",
 ]

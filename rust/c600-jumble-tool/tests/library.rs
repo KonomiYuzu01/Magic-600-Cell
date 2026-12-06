@@ -54,7 +54,7 @@ const WIDE: Amounts = Amounts { steps: 1 << 40, kernel_cost: 1 << 40, memory: 1 
 
 /// A client of `menu_words`: it imports the module by the SHA-256 of its source (the placeholder `LIBRARY`) and builds
 /// menu words with `menu_words.power` and the IR draft's own word operations.
-const CLIENT: &str = r#"edition "6cs-draft-1";
+const CLIENT: &str = r#"edition "6cs-1";
 module client requires [];
 import menu_words "LIBRARY";
 
@@ -86,7 +86,7 @@ export fn there_and_back(w: MenuWord, n: Int) -> MenuWord effects [] {
 
 /// A client that reads `heights` with a declared type that the row's answer does not have, and with a misspelled list
 /// field, which the answer does not write.
-const MISREAD: &str = r#"edition "6cs-draft-1";
+const MISREAD: &str = r#"edition "6cs-1";
 module misread requires [];
 
 export fn lattice_key() -> Nat effects [snapshot] {
@@ -101,7 +101,7 @@ export fn misspelled() -> List<Nat> effects [snapshot] {
 "#;
 
 /// A client that passes a 600-cell-Full `Word` where `menu_words.power` takes a `MenuWord`.
-const MIXED: &str = r#"edition "6cs-draft-1";
+const MIXED: &str = r#"edition "6cs-1";
 module mixed requires [];
 import menu_words "LIBRARY";
 

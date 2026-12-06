@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module recipes requires [];
 
 export fn word_step(letters: Word) -> record { kind: Text, moves: Word, node: Nat, orbit: Nat, sign: Int } effects [] {

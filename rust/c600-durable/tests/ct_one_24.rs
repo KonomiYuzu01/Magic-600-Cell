@@ -16,7 +16,7 @@ const BIG: u64 = 1_000_000;
 
 /// Job programs in one module `m`: `tree` does 2^limit calls, so `slow` takes a while and `endless` never ends.
 const PROGRAMS: &str = "\
-edition \"6cs-draft-1\";
+edition \"6cs-1\";
 module m requires [];
 
 fn tree(level: Nat, limit: Nat) -> Nat effects [] {

@@ -140,8 +140,11 @@
 //!   rows, which are kernel rows too.
 //! - The session's profile ([`Profile`]: `solving`, `tool_authoring` or `research`; BND.14, BND.15, BND.17, KN5.26):
 //!   - The host sets it when it creates the session ([`CommandLayer::new_with_profile`]; [`CommandLayer::new`] is
-//!     `solving`). Every ordinary session is `solving`, and so is the practice copy until LQ2 answers BND.15. No
-//!     program or row sets or changes it, and a host sets a run's profile from [`CommandLayer::profile`].
+//!     `solving`). Every ordinary session is `solving`, and so is the practice copy: under policy table version 1
+//!     it is a solving session, and one policy covers it (OV-5, BND.15). No program or row sets or changes it, and a
+//!     host sets a run's profile from [`CommandLayer::profile`].
+//!   - No admission excludes a preview because its outcome is the solved state (OV-5, BND.8): a word is admitted or
+//!     refused by its blocks and its ordinary gates, never by where it leads.
 //!   - The session's start records it once ([`Genesis::profile`]), and a reopen reads it back. A journal's session
 //!     record without it reads as `solving`, so journals written before it stay valid.
 //!   - KN5.26 applies only in a solving session: there the host's reader admits a record's word at
@@ -153,6 +156,9 @@
 //!     there goes to a capture). The cells that grant a run more outside a solving session, records of the authoring
 //!     workspace and research records, are not built. The shell's rows are the same in every profile.
 //!   - M6's `Session` (`c600-session`) keeps no profile.
+//! - Labels and the `AssistanceSummary` ([`assistance`]; BND.35, OV-5; LP6 B3): the host computes a shown preview's
+//!   label and the solve record's summary from the journal's blocks, the run records and the policy identity. No row
+//!   writes either, and no badge sits on the solving view (OV-5).
 //! - `twist.apply` ([`TWIST_ROW`]; A6, ONE.46, ONE.78), a live twist with no preview.
 //!   - The argument form. `cap` is KN3.7's cap, an integer from 0 to 599. `rotation` is KN3.7's binding without its
 //!     cap: exactly `request`, `operation` and `menu`. The row's `cap` completes it to the canonical binding, so the
@@ -635,6 +641,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod assistance;
 pub mod availability;
 pub mod budget;
 pub mod disclosure;
@@ -658,6 +665,7 @@ pub mod store;
 pub mod table;
 pub mod token;
 pub mod twist;
+pub mod values;
 pub mod view;
 pub mod worksheet;
 pub mod workspace;
@@ -678,8 +686,8 @@ pub use jumble::{JUMBLE_OFF_ROW, JUMBLE_ON_ROW, JUMBLE_TWIST_ROW, JUMBLE_WORD_RO
 pub use keys::{BindingSpec, KeyMap};
 pub use layer::{
     rollback_step, Caller, Clock, CommandLayer, Invocation, JobOutput, MonotonicClock, Preview, PreviewState,
-    ProgramJob, Rollback, EXPLORE_ROW, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, ONE_KEY_ROW, PARTIAL_UNDO_ROW, POLICY_ROW,
-    ROLLBACK_ROW, SETTLE_DRAFT,
+    ProgramJob, Rollback, TowerAtHead, EXPLORE_ROW, LAYOUT_REDO_ROW, LAYOUT_UNDO_ROW, ONE_KEY_ROW, PARTIAL_UNDO_ROW,
+    POLICY_ROW, ROLLBACK_ROW, SETTLE_DRAFT,
 };
 pub use macros::{Alphabet, Macro, MACRO_SAVE_ROW};
 pub use palette::{Palette, PaletteEntry, FIND_ROW};
@@ -707,16 +715,20 @@ pub use table::{
 };
 pub use token::{PreviewBinding, Secret, Token, TokenBinding};
 pub use twist::TWIST_ROW;
+pub use values::ValueStore;
 pub use view::{ViewSourceRef, Views, VIEW_CLOSE_ROW, VIEW_OPEN_ROW};
 pub use worksheet::{
     compare_inputs, MacroVersion, Occupancy, Placement, Resolution, Role, Worksheet, WorksheetRef,
     WORKSHEET_COMPARE_ROW, WORKSHEET_LOAD_ROW, WORKSHEET_SAVE_ROW,
 };
-pub use workspace::{Provenance, RecordRead, RecordValue, RecordWrite, ResolvedDraft, WorkspaceRecord, RECORD_ROW};
+pub use workspace::{
+    PickOrigin, Provenance, RecordRead, RecordValue, RecordWrite, ResolvedDraft, WorkspaceRecord, RECORD_ROW,
+};
 
 /// The sources of the command layer and its loop runner, with the stored command table, hashed into [`build`].
 pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/Cargo.toml", include_bytes!("../Cargo.toml")),
+    ("c600-command/src/assistance.rs", include_bytes!("assistance.rs")),
     ("c600-command/src/availability.rs", include_bytes!("availability.rs")),
     ("c600-command/src/bin/c600-jumble-route.rs", include_bytes!("bin/c600-jumble-route.rs")),
     ("c600-command/src/bin/c600-lp3-oracle.rs", include_bytes!("bin/c600-lp3-oracle.rs")),
@@ -749,6 +761,7 @@ pub const SOURCES: &[(&str, &[u8])] = &[
     ("c600-command/src/table.rs", include_bytes!("table.rs")),
     ("c600-command/src/token.rs", include_bytes!("token.rs")),
     ("c600-command/src/twist.rs", include_bytes!("twist.rs")),
+    ("c600-command/src/values.rs", include_bytes!("values.rs")),
     ("c600-command/src/view.rs", include_bytes!("view.rs")),
     ("c600-command/src/worksheet.rs", include_bytes!("worksheet.rs")),
     ("c600-command/src/workspace.rs", include_bytes!("workspace.rs")),

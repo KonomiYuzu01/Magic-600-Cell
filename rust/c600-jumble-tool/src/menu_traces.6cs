@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module menu_traces requires [];
 
 export fn same_trace(x: MenuWord, y: MenuWord) -> Bool effects [] {

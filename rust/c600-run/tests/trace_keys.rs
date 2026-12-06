@@ -9,7 +9,7 @@ mod conformance;
 use std::cmp::Ordering;
 use std::sync::Arc;
 
-use c600_run::interp::code::{INCOMPATIBLE_ALPHABET, NONCANONICAL_VALUE};
+use c600_run::interp::code::NONCANONICAL_VALUE;
 use c600_run::interp::{Host, NoHost, Options, Request, RowTariff, Run, Sink};
 use c600_run::meter::code::NOT_GRANTED;
 use c600_run::meter::Outcome;
@@ -313,8 +313,9 @@ fn a_trace_key_is_priced_by_its_scan_and_needs_the_pinned_relation() {
     let unpinned = unpinned.unwrap();
     stopped(&unpinned, KEY_CONTRACT_MISMATCH);
     assert!(unpinned.value.is_none());
-    let zero = loaded.run("m", "traces", vec![Value::word(&[1, 0]), Value::word(&w)], &mut NoHost, &options).unwrap();
-    stopped(&zero, INCOMPATIBLE_ALPHABET);
+    // Astra IR-17: a zero letter is refused at start before trace key evaluation.
+    let zero = loaded.run("m", "traces", vec![Value::word(&[1, 0]), Value::word(&w)], &mut NoHost, &options);
+    assert_eq!(zero.err().expect("a start refusal").code, NONCANONICAL_VALUE);
 }
 
 const ARGS: &str = "export fn same(k: TraceEqualityKey) -> Bool effects [] {\n    return exact_eq(k, k);\n}\n\n\
@@ -399,8 +400,11 @@ fn a_host_answer_holds_trace_keys_only_under_the_pinned_relation() {
     let unordered = foreign(Arc::new(r.header().clone()), &[2, 1]);
     assert!(check_keys(&unordered, Some(&r)).unwrap_err().contains("not the key"));
     stopped(&run(unordered, &pinned(&r)), KEY_CONTRACT_MISMATCH);
-    // A letter outside the alphabet is not the key of any trace.
-    stopped(&run(foreign(Arc::new(r.header().clone()), &[0]), &pinned(&r)), KEY_CONTRACT_MISMATCH);
+    // A letter outside the alphabet is not the key of any trace. A letter outside 1 to 1200 has no transfer form
+    // either, and that check comes first: P2-10 (a) stops the run after the row with `PS1:input.noncanonical_value`,
+    // as the runtime's parent stops the child's (`c600_run::transfer::check_answer`); it used to stop here with the
+    // key contract's code.
+    stopped(&run(foreign(Arc::new(r.header().clone()), &[0]), &pinned(&r)), NONCANONICAL_VALUE);
     // Any trace key where the run pins no relation.
     assert!(check_keys(&key(&r, &[1]), None).is_err());
     stopped(&run(key(&r, &[2, 3, 1]), &Options::new(WIDE)), KEY_CONTRACT_MISMATCH);

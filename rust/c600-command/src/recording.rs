@@ -69,7 +69,7 @@ pub const DRAFT_PREFIX: &str = "draft/recording/";
 /// The record a source conversion writes, followed by the recording's name (draft).
 pub const SOURCE_PREFIX: &str = "source/recording/";
 /// The source edition a conversion to source writes (chapter 02's draft edition).
-pub const SOURCE_EDITION: &str = "6cs-draft-1";
+pub const SOURCE_EDITION: &str = "6cs-1";
 
 /// Whether `row` is one of the four `recording.*` rows, which capture never stores (EV4.11).
 pub fn recording_row(row: &str) -> bool {

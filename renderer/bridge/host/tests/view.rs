@@ -28,7 +28,7 @@ const CAMERA: [f32; 16] = [0.0, 1.0, 0.0, 0.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.
 /// How long a test waits for a run that ends at once; far below [`VIEW_DEADLINE`].
 const WAIT: Duration = Duration::from_secs(30);
 
-const HEADER: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n";
+const HEADER: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n";
 
 /// One module whose exported function returns a Nat.
 fn returning(n: u32) -> String {
@@ -331,7 +331,7 @@ fn refusals_at_parse_and_admission_end_the_run_refused_with_their_code() {
     assert_eq!(run.result(ticket).has_value, 0);
 
     // No capability is granted: a program that names one is refused at admission.
-    let random = "edition \"6cs-draft-1\";\nmodule m requires [random];\n\n\
+    let random = "edition \"6cs-1\";\nmodule m requires [random];\n\n\
                   export fn two() -> record { a: Nat, b: Nat } effects [random] {\n    \
                   return record { a = random_draw(), b = random_draw() };\n}\n";
     let ticket = run.start(random, "two");

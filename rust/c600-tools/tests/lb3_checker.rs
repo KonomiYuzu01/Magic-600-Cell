@@ -20,7 +20,7 @@ const MODULE: &str = "jumble_inspector";
 /// Four inspector entries. `outcome_table` previews two words and returns both outcomes; `check_named_word` previews
 /// the solver's word and answers the fixed acknowledgement's two fields; `check_and_skip` also previews a word of
 /// its own; `recommend` returns a word it read from state.
-const INSPECTOR: &str = "edition \"6cs-draft-1\";\nmodule jumble_inspector requires [];\n\n\
+const INSPECTOR: &str = "edition \"6cs-1\";\nmodule jumble_inspector requires [];\n\n\
 export command outcome_table(a: Word, b: Word) -> record { first: Nat, second: Nat } effects [snapshot, preview] {\n    \
 let ra = propose(a, target(\"operation.preview\"));\n    \
 let rb = propose(b, target(\"operation.preview\"));\n    \

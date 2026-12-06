@@ -209,14 +209,15 @@ class FormatInventoryTests(unittest.TestCase):
                 reader.supported({"format": name, "version": 1})
 
     def test_ct_ps2_06_code_keeps_syntax_and_ir_outside_the_freeze(self) -> None:
-        """CT-PS2-06 (whole): parser fixtures use .6cs; the syntax edition and IR identifier stay drafts, not FP.4."""
+        """CT-PS2-06 (whole): parser fixtures use .6cs; the syntax edition and IR identifier, frozen by the IR freeze,
+        stay outside FP.4."""
         fixtures = sorted(path.name for path in SYNTAX_FIXTURES.iterdir() if path.is_file())
         self.assertTrue(fixtures)
         self.assertEqual([name for name in fixtures if not name.endswith(".6cs")], [])
         edition = rust_constant(SYNTAX_LIB, "EDITION")
         ir_version = rust_constant(IR_LIB, "IR_VERSION")
-        self.assertTrue(edition.startswith("6cs-") and "-draft-" in edition, edition)
-        self.assertIn("-draft-", ir_version)
+        self.assertEqual(edition, "6cs-1")
+        self.assertEqual(ir_version, "c600-ir-1")
         _rows, frozen, drafts = fp4_split(FP_TEXT)
         reader = load_reader()
         for name in (edition, ir_version):

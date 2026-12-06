@@ -1,6 +1,6 @@
 //! The jumbling library entries as 600 Cell Script (LP3, C8; chapter 03's LB1.8, LB1.10 and LB3.1 catalogues), on
 //! the IR draft's menu words (LP2's pull request 210) and its F2 and F5 (LP2's pull request 222). Sixteen modules,
-//! each in edition `6cs-draft-1` (syntax candidate A) and in the formatter's canonical layout, checked and run by
+//! each in edition `6cs-1` (syntax candidate A) and in the formatter's canonical layout, checked and run by
 //! LP2's checker and interpreter:
 //!
 //! - `menu_words` ([`MENU_WORDS`]): LB1.8's literal words of one pinned menu, the jumbling half. `power` repeats a menu
@@ -125,7 +125,7 @@ use c600_library::{lower_sources, CatalogueRow};
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Module {
     pub name: &'static str,
-    /// Edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+    /// Edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
     pub source: &'static str,
     pub exports: &'static [&'static str],
     /// The KN2.4 rows its functions read with `read_snapshot`, in name order; none for pure code.

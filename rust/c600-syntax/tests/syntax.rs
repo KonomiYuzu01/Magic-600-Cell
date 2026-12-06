@@ -15,7 +15,7 @@ use support::json::Json;
 const LX8: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../work/experiments/language-lx/lx8-surfaces");
 /// CT-LG1-02's fixture and its SHA-256 as the checkout holds it (`* -text`, LF line ends).
 const PINNED: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/canonical.6cs");
-const PINNED_SHA256: &str = "53a5e2d303ee5d89245935d4f4dfe78c86de2bf3d57711d9f0d860a4a3ded0c2";
+const PINNED_SHA256: &str = "0fb9240c464c1654864075ed4026c6250b20e0eaf5a108cf0ff3138827e8a894";
 
 fn codes(file: &ParsedFile) -> Vec<&'static str> {
     file.diagnostics.iter().map(|d| d.code).collect()
@@ -23,7 +23,7 @@ fn codes(file: &ParsedFile) -> Vec<&'static str> {
 
 /// LX-8's draft with the product's edition header in place of LX-8's.
 fn product(bytes: &[u8]) -> Vec<u8> {
-    let (old, new) = (b"edition \"lx8-0\";".as_slice(), b"edition \"6cs-draft-1\";".as_slice());
+    let (old, new) = (b"edition \"lx8-0\";".as_slice(), b"edition \"6cs-1\";".as_slice());
     match bytes.windows(old.len()).position(|w| w == old) {
         Some(i) => [&bytes[..i], new, &bytes[i + old.len()..]].concat(),
         None => bytes.to_vec(),
@@ -243,7 +243,7 @@ fn let_values(source: &str) -> Vec<Lit> {
 fn ct_lg1_05_exact_literals_stay_exact_and_approximations_keep_their_kind() {
     let big = format!("1{}", "0".repeat(120));
     let source = format!(
-        "edition \"6cs-draft-1\";\nmodule m requires [];\n\nfn values() -> Unit effects [] {{\n    let a = +000{big};\n    \
+        "edition \"6cs-1\";\nmodule m requires [];\n\nfn values() -> Unit effects [] {{\n    let a = +000{big};\n    \
          let b = -{big};\n    let c = -6/8;\n    let d = 3/-4;\n    let e = q5(1/2, -1/3);\n    let f = ~53\"0.125\";\n    \
          let g = 1/8;\n    return ();\n}}\n"
     );
@@ -276,7 +276,9 @@ fn ct_lg1_05_a_zero_denominator_an_unmarked_decimal_and_a_bad_approximation_are_
         ("word[0]", "0"),
         ("word[+1201]", "+1201"),
     ] {
-        let source = format!("edition \"6cs-draft-1\";\nmodule m requires [];\n\nfn f() -> Int effects [] {{\n    return {literal};\n}}\n");
+        let source = format!(
+            "edition \"6cs-1\";\nmodule m requires [];\n\nfn f() -> Int effects [] {{\n    return {literal};\n}}\n"
+        );
         let file = parse(source.as_bytes());
         assert_eq!(codes(&file), [INVALID_LITERAL, RECOVERY_GAP], "{literal}");
         let span = file.diagnostics[0].span.unwrap();

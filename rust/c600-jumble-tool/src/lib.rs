@@ -1,7 +1,7 @@
 //! The built-in jumbling tool of 600 Cell Script, headless half (LP3, C8; `docs/progress/1.0/language-lp3-plan.md`,
 //! sections 8 and 9): PHS.22's built-in tool for jumbling, the counterpart of the 600-cell-Full tool in `c600-tools`.
 //!
-//! - [`tool`] holds the tool: its `.6cs` source in edition `6cs-draft-1` (syntax candidate A), its entries, its module
+//! - [`tool`] holds the tool: its `.6cs` source in edition `6cs-1` (syntax candidate A), its entries, its module
 //!   manifest with its declared class (BND.27, BND.37) and its admission under the built-in column of chapter 07
 //!   section 8, through `c600_tools::tool`. Each entry prepares a preview of a literal word the solver names and reads
 //!   no state (LG3.13, BND.39). The tool never chooses or outputs a word by itself.
@@ -82,8 +82,8 @@
 //!
 //! Each choice freezes later with the IR, the command table or BM5's review.
 //!
-//! - **Entries (LB6.5, LB3.8, LG3.6).** The module `jumble_checker` exports two commands, `check_named_twist(t: Word)`
-//!   and `check_named_word(w: Word)`, for LB6.5's candidate "Named twist/word checker and kept checks". Each proposes
+//! - **Entries (LB6.5, LB3.8, LG3.6).** The module `jumble_checker` exports `check_named_twist(t: MenuWord)` and
+//!   `check_named_word(w: MenuWord)` for LB6.5's candidate "Named twist/word checker and kept checks". Each proposes
 //!   its `Word` parameter as given. The IR draft has list types and word operations since LP2's pull request 176,
 //!   but these entries do not take them up yet, so no entry tests yet that a named twist is one letter, and the two
 //!   entries differ in name only; [`word::twist`] reads one letter, in Rust. The kept checks (DT-J1 O4) are no entry:

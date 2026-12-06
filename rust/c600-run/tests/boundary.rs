@@ -20,7 +20,7 @@ const STALE: &str = "KN5:stale.revision_changed";
 
 /// A solver's own tool: it saves a word it was given or a word it read from the state, through the workspace and a
 /// file, and tries to dress a record up as a block.
-const TOOL: &str = "edition \"6cs-draft-1\";\nmodule m requires [file];\n\n\
+const TOOL: &str = "edition \"6cs-1\";\nmodule m requires [file];\n\n\
     export fn save(w: Word) -> Unit effects [workspace, file] {\n    \
     let a = write_workspace<Word>(\"saved\", w);\n    let b = file_write(\"saved.6cw\", w);\n    return ();\n}\n\n\
     export fn launder() -> Unit effects [snapshot, workspace, file] {\n    \
@@ -34,7 +34,7 @@ const TOOL: &str = "edition \"6cs-draft-1\";\nmodule m requires [file];\n\n\
     record { author = \"built_in\", producer = \"manual\", word = w });\n}\n";
 
 /// A previewing program, run as a built-in in the solving profile or as an own tool elsewhere.
-const PREVIEWER: &str = "edition \"6cs-draft-1\";\nmodule m requires [file];\n\n\
+const PREVIEWER: &str = "edition \"6cs-1\";\nmodule m requires [file];\n\n\
     export fn go(w: Word) -> Text effects [preview] {\n    return receipt_id(propose(w, target(\"t\")));\n}\n\n\
     export fn go_saved() -> Text effects [snapshot, preview] {\n    \
     return receipt_id(propose(read_snapshot<Word>(\"saved\"), target(\"t\")));\n}\n\n\

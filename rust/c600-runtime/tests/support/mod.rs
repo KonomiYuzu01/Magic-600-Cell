@@ -16,7 +16,7 @@ pub const WIDE: Amounts = Amounts { steps: 1 << 40, kernel_cost: 1 << 40, memory
 
 /// The header of module `m`.
 pub fn header(requires: &str) -> String {
-    format!("edition \"6cs-draft-1\";\nmodule m requires [{requires}];\n\n")
+    format!("edition \"6cs-1\";\nmodule m requires [{requires}];\n\n")
 }
 
 pub fn job(source: &str, entry: &str, args: Vec<Value>, options: JobOptions) -> Job {

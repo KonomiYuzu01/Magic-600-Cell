@@ -54,7 +54,7 @@ fn source() -> String {
                   List<Nat>, node: Nat, setup: List<Int> }>, table_sha256: Text }";
     let triple = "record { node: Nat, orbit: Nat, position: Nat }";
     [
-        "edition \"6cs-draft-1\";\nmodule searches requires [];\n\n".to_owned(),
+        "edition \"6cs-1\";\nmodule searches requires [];\n\n".to_owned(),
         entry("named", TARGET, answer, SETUPS),
         entry("ordered", TARGET, ordered, SETUPS),
         entry("short", TARGET, short, SETUPS),
@@ -62,6 +62,8 @@ fn source() -> String {
         entry("of_nat", "Nat", answer, SETUPS),
         entry("of_triple", triple, answer, SETUPS),
         entry("colours", TARGET, answer, "colours"),
+        entry("colours_of_nat", "Nat", answer, "colours"),
+        entry("colours_of_triple", triple, answer, "colours"),
     ]
     .concat()
     .trim_end()
@@ -214,15 +216,16 @@ fn the_row_refuses_what_it_does_not_answer() {
     let mut layer = layer();
     let named = target(0, 6290);
     let triple = Value::record(vec![("node", Value::int(0)), ("orbit", Value::int(0)), ("position", Value::int(6290))]);
-    for (entry, arg, table, code) in [
-        ("short", named.clone(), true, TYPE_MISMATCH),
-        ("listed", named.clone(), true, TYPE_MISMATCH),
-        ("of_nat", Value::int(6290), true, code::ARGUMENT_FORM),
-        ("of_triple", triple, true, code::ARGUMENT_FORM),
-        ("named", named.clone(), false, NOT_GRANTED),
+    // The unserved read takes the same argument through an entry that declares its type (Astra IR-10).
+    for (entry, unserved, arg, table, code) in [
+        ("short", "colours", named.clone(), true, TYPE_MISMATCH),
+        ("listed", "colours", named.clone(), true, TYPE_MISMATCH),
+        ("of_nat", "colours_of_nat", Value::int(6290), true, code::ARGUMENT_FORM),
+        ("of_triple", "colours_of_triple", triple, true, code::ARGUMENT_FORM),
+        ("named", "colours", named.clone(), false, NOT_GRANTED),
     ] {
         let cost = refused(&mut layer, entry, &arg, table, code);
-        let unserved = refused(&mut layer, "colours", &arg, true, NOT_GRANTED);
+        let unserved = refused(&mut layer, unserved, &arg, true, NOT_GRANTED);
         assert_eq!(cost, unserved, "{entry}: refused before the row runs");
     }
     let charged = setups_tariff(0, table().deepest()).kernel_cost;

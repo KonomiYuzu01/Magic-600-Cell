@@ -11,10 +11,10 @@
   "level": "L5",
   "review": "Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean. It found M8 (major: -1 is the table's index for the 600 singleton position orbits of the fixed centres, not one orbit), fixed in c152350f. The mathematician's scoped re-check of 23 November 2026 confirmed the fix (Theory, hypothesis R). The leaf specifications and test paths are engineering bindings and were not part of the review.",
   "binding": {
-    "source_sha256": "57cf50c1127d096c70897272f88c0f16ac3f1b63d29922f202643383ba5bfcb9",
-    "closure_sha256": "b8d3ab5327d23ae436c0576101a6abdd0e814b390984a4a8255b4851bc7e0bb7",
+    "source_sha256": "922a10eb20f33c229ae72533edeef7131992c1ae592e4004a685f495899d799a",
+    "closure_sha256": "39b65f3c4efbc933c6de3796399987c9e5911a19ce5edc6de544f2a2e7b2bf32",
     "model_identity": "{\"contract_rev\":null,\"menu_id\":null,\"menu_order\":null,\"model_id\":\"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9\",\"puzzle\":\"full\"}",
-    "decomposition_sha256": "bc8aab7cacd3ed4928fb743d7cca1a95fc0ecca6a5632dce27defe2c3d6047dc",
+    "decomposition_sha256": "9b7c03048c41e5714b0c907a90bee63e328ee25602eb3e7eee31e71948777dfc",
     "statements": [
       "-1 is the orbit table's index for the 600 fixed cell centres, which are 600 singleton position orbits, one per cell"
     ]

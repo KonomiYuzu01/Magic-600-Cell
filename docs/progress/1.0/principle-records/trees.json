@@ -15,10 +15,10 @@
   "level": "L5",
   "review": "Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean. It found M16 (minor: pose, not orientation), fixed in c152350f. The mathematician's scoped check of 25 November 2026 confirmed the fix: both terms lists say pose. The leaf specifications and test paths are engineering bindings and were not part of the review.",
   "binding": {
-    "source_sha256": "7736d38c80d115ab07b89b5dfc466997ce62dcb211d8228fd93b54fa81796d0b",
-    "closure_sha256": "d8d169a289e9349884bdb5b4a54f05daebbf14218f241a806cae64a90793d45b",
+    "source_sha256": "5e9c8b87a0a8270895a3640f0bab5a7fa36d492e134e1debfc0e5fab1e49294c",
+    "closure_sha256": "68c6acb3c8ced132aea1d4d43c1cf8098dbae4aa8a761fe7ab27bd54bb29003c",
     "model_identity": "{\"contract_rev\":null,\"menu_id\":null,\"menu_order\":null,\"model_id\":\"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9\",\"puzzle\":\"full\"}",
-    "decomposition_sha256": "cb26e1808445c57e8214b13e997de61a77697c47bd0f76f2daad56561006938b",
+    "decomposition_sha256": "eea3e0c64d494687f8e12513d33f0d7d2ac69476d3b9a0a0ed8852e67fad11dc",
     "statements": [
       "v2 is the 2-adic valuation on Q(sqrt 5): v2(2) = 1 and v2 of a unit of Z[phi] is 0",
       "the identity pose factors as 1 x 1 and sits at the tree's root vertex"

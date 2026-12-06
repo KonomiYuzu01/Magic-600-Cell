@@ -29,7 +29,7 @@ const MODULE: &str = "reader";
 
 /// A stand-in for a library entry over the row, with variants that declare other types, pass another argument or read
 /// a row the bridge does not serve.
-const SOURCE: &str = "edition \"6cs-draft-1\";\nmodule reader requires [];\n\n\
+const SOURCE: &str = "edition \"6cs-1\";\nmodule reader requires [];\n\n\
     export fn labels_of(slots: List<Nat>) -> List<Nat> effects [snapshot] {\n    \
     return read_snapshot<List<Nat>>(\"labels\", slots);\n}\n\n\
     export fn in_set(slots: Set<Nat>) -> List<Nat> effects [snapshot] {\n    \

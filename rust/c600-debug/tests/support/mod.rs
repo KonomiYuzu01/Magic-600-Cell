@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use c600_check::check;
 use c600_debug::replay::{Event, ModuleRef, Recorded, ReproKey, RequestKey, RunRecord, SinkKey, TEST_COST_UNITS};
@@ -22,7 +23,7 @@ use c600_syntax::{lower, parse, Lowered};
 pub const WIDE: Amounts = Amounts { steps: 1 << 40, kernel_cost: 1 << 40, memory: 1 << 40, output: 1 << 40 };
 
 /// A program with an ordinary call, a host row inside a callee, a workspace write, a view and a preview.
-pub const SOURCE: &str = "edition \"6cs-draft-1\";\nmodule m requires [file];\n\n\
+pub const SOURCE: &str = "edition \"6cs-1\";\nmodule m requires [file];\n\n\
     fn add(x: Nat, y: Nat) -> Nat effects [] {\n    let s = exact_add(x, y);\n    return s;\n}\n\n\
     fn probe() -> Nat effects [snapshot] {\n    return read_snapshot<Nat>(\"pieces\");\n}\n\n\
     export fn main(a: Nat) -> Nat effects [snapshot] {\n    let b = add(a, 2);\n    return exact_add(b, probe());\n}\n\n\
@@ -86,6 +87,17 @@ pub fn mapped(lowered: &Lowered, limits: Amounts) -> RunOptions {
 pub struct Seen {
     pub performed: AtomicUsize,
     pub sinks: Mutex<Vec<String>>,
+}
+
+/// The engine's performed-row count once it reaches `n`, or after 30 seconds whatever it is then. A stepped run reports
+/// a dispatched call (`Waiting`) before its own thread enters the engine's `perform`, so the count can trail that
+/// answer by a moment on a loaded machine.
+pub fn performed_reaching(performed: &AtomicUsize, n: usize) -> usize {
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while performed.load(Ordering::SeqCst) < n && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    performed.load(Ordering::SeqCst)
 }
 
 /// A test engine: `pieces` is 40, a preview answers a receipt, and every sink succeeds. It records what reached it,

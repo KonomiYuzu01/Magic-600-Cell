@@ -58,7 +58,7 @@ fn source() -> String {
     let more = "record { cell: Nat, layer: Nat, pieces: Nat, slots: Nat, steps: Nat }";
     let listed = "record { slots: List<Int>, pieces: List<Int>, layer: Int, cell: Int }";
     [
-        "edition \"6cs-draft-1\";\nmodule structures requires [];\n\n".to_owned(),
+        "edition \"6cs-1\";\nmodule structures requires [];\n\n".to_owned(),
         entry("compare", CELLS_NAT, COMPARED, STRUCTURE_COMPARE),
         entry("compare_any", CELLS_INT, reordered, STRUCTURE_COMPARE),
         entry("compare_short", CELLS_INT, "record { first: Nat, steps: Nat }", STRUCTURE_COMPARE),

@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module jumble_units requires [];
 
 export fn off_units() -> record { complete: Bool, count: Nat, units: List<record { branches: List<Int>, domain: Text, heights: List<Nat>, members: List<Nat>, pose: Text }> } effects [snapshot] {

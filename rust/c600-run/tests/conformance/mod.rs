@@ -28,7 +28,7 @@ pub const PIECE_WOULD_MOVE: &str = "KN2:protection.piece_would_move";
 
 /// One module `m` with the given declarations and capability list.
 pub fn m_requiring(requires: &str, declarations: &str) -> String {
-    format!("edition \"6cs-draft-1\";\nmodule m requires [{requires}];\n\n{declarations}")
+    format!("edition \"6cs-1\";\nmodule m requires [{requires}];\n\n{declarations}")
 }
 
 /// One module `m` that requires nothing.

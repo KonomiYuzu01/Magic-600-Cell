@@ -101,7 +101,7 @@ internal static partial class Program
 
     private static void A5ScriptsEntriesKeysAndSlots()
     {
-        string source = "edition \"6cs-draft-1\";\n# a note with one \" in it\nexport fn reach(ring: Nat) -> Nat effects [snapshot] {\n    return ring;\n}\n" +
+        string source = "edition \"6cs-1\";\n# a note with one \" in it\nexport fn reach(ring: Nat) -> Nat effects [snapshot] {\n    return ring;\n}\n" +
             "export command ring(ring: Nat) -> Preview effects [preview] {\n    return preview(sweep(ring));\n}\nfn inner() -> Nat effects [] {\n    return 1;\n}\n";
         var entries = SixCs.Entries("sweep", source);
         Sequence(entries.Select(e => e.Command), new[] { "script.sweep.reach", "script.sweep.ring" });

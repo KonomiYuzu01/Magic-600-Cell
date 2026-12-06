@@ -14,10 +14,10 @@
   "level": "L4",
   "review": "Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean. It found M12 (minor: the failure example's hypothesis still held, since its net effect was the identity), fixed in c152350f: the failure example is now [1], whose net effect moves slot 1. The mathematician's scoped check of 25 November 2026 confirmed the fix: at solved, [1] leaves label 5 at slot 1, so a lock of [0, 1] reports a conflict, while [5, -5] is the identity. The leaf specifications and test paths are engineering bindings and were not part of the review.",
   "binding": {
-    "source_sha256": "d1f0c9262131d4da022c08f59a791745f364144ffd0a2624cf76ee17ad4b4582",
-    "closure_sha256": "efa6e4fa72f9ba9a531e34c699461f6778b2e8fb5b9fd5c87c18614fefa669d2",
+    "source_sha256": "57435acba3cf9bbc003e35272f118c29ede20268f386613289072991474a488f",
+    "closure_sha256": "fda1a0575cf49622d9161df3cc3d3f5de211ec1325a2000fdb8b6751740ca821",
     "model_identity": "{\"contract_rev\":null,\"menu_id\":null,\"menu_order\":null,\"model_id\":\"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9\",\"puzzle\":\"full\"}",
-    "decomposition_sha256": "4bda5dc03c7342b7a6bdc93de9419ff354d9e112d98153c21dc4f3053b074264",
+    "decomposition_sha256": "42ab3e0b1113af331a0dfb44309c100675c11409fe071161e76bd2e8a0b3c6d8",
     "statements": [
       "a lock captures the labels at its slots, and a recipe whose effect is the identity changes no captured label"
     ]

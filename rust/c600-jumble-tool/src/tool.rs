@@ -6,11 +6,11 @@ use std::collections::BTreeSet;
 use c600_digest::sha256_hex;
 use c600_tools::tool::{BoundaryClass, Manifest, Tool};
 
-/// The tool's source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The tool's source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const SOURCE: &str = include_str!("jumble_checker.6cs");
 /// The tool's module.
 pub const MODULE: &str = "jumble_checker";
-/// The entry the solver invokes with the twist to check: a literal word of one letter.
+/// The entry the solver invokes with the twist to check: a literal menu word of one letter (draft, P2-10 (a)).
 pub const CHECK_TWIST: &str = "check_named_twist";
 /// The entry the solver invokes with the word to check (LB3.8's `check_named_word`).
 pub const CHECK_WORD: &str = "check_named_word";

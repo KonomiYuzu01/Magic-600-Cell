@@ -296,6 +296,8 @@ pub fn complete(
                         c.doc = b.digest.as_ref().map(|d| format!("module:{d}"));
                         found.push(c);
                     }
+                    // A declared sum type names a type, not a value.
+                    NameKind::SumType => {}
                     _ => found.push(local(&index, i, &replace)),
                 }
             }

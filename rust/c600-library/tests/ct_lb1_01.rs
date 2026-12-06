@@ -337,7 +337,7 @@ fn ct_lb1_01_the_q5_sign_source_checks_and_is_pure() {
 
 /// A client of `quadratic` in the canonical layout: it imports the module by the SHA-256 of its source (the
 /// placeholder `QUADRATIC`) and widens whole numbers to `Q5` with the IR draft's `exact_add` and `exact_mul`.
-const Q5_CLIENT: &str = r#"edition "6cs-draft-1";
+const Q5_CLIENT: &str = r#"edition "6cs-1";
 module q5_client requires [];
 import quadratic "QUADRATIC";
 

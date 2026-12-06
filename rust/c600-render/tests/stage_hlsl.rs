@@ -74,7 +74,7 @@ fn repo(path: &str) -> PathBuf {
 
 /// A small fragment stage: a helper call, a `let`, a record and a lazy `display_if`.
 const TINT: &str = concat!(
-    "edition \"6cs-draft-1\";\n",
+    "edition \"6cs-1\";\n",
     "stage fragment tint ops 8 overdraw 1;\n",
     "\n",
     "fn half(v: Approx<P24>) -> Approx<P24> effects [] {\n",
@@ -171,7 +171,7 @@ fn a_small_stage_gives_its_golden_text() {
 /// fields, `let`, `index` of two declared arrays, `exclude`, `repeat`, a lazy `display_if`, `approx_and`,
 /// `approx_not`, `approx_less`, `approx_add` and every stage operation.
 const EVERY: &str = concat!(
-    "edition \"6cs-draft-1\";\n",
+    "edition \"6cs-1\";\n",
     "stage vertex every ops 64 overdraw 1 inputs [knots: 3, gains: 2];\n",
     "\n",
     "fn half(v: Approx<P24>) -> Approx<P24> effects [] {\n",
@@ -316,7 +316,7 @@ fn a_shadowing_let_gets_a_fresh_local_and_a_unit_helper_is_void() {
 
 /// A vertex stage of `x / y` and `x * x`.
 const DIVIDE: &str = concat!(
-    "edition \"6cs-draft-1\";\n",
+    "edition \"6cs-1\";\n",
     "stage vertex divide ops 8 overdraw 1;\n",
     "\n",
     "export fn main(x: Approx<P24>, y: Approx<P24>) -> record { x: Approx<P24>, y: Approx<P24>, z: Approx<P24> } ",
@@ -348,7 +348,7 @@ fn a_nonfinite_result_or_input_gives_code_2() {
 
 fn ordered(first: &str, second: &str) -> String {
     concat!(
-        "edition \"6cs-draft-1\";\n",
+        "edition \"6cs-1\";\n",
         "stage vertex order ops 8 overdraw 1;\n",
         "\n",
         "export fn main(x: Approx<P24>, y: Approx<P24>) -> record { x: Approx<P24>, y: Approx<P24>, z: Approx<P24> } ",
@@ -382,7 +382,7 @@ fn the_first_event_wins() {
 
 /// A vertex stage whose `x` divides only in one branch and whose `y` excludes only in the other.
 const LAZY: &str = concat!(
-    "edition \"6cs-draft-1\";\n",
+    "edition \"6cs-1\";\n",
     "stage vertex lazy ops 16 overdraw 1;\n",
     "\n",
     "fn guarded(v: Approx<P24>) -> Approx<P24> effects [] {\n",
@@ -422,7 +422,7 @@ fn an_event_in_an_untaken_branch_does_not_count() {
 #[test]
 fn approx_and_evaluates_both_operands() {
     let strict = concat!(
-        "edition \"6cs-draft-1\";\n",
+        "edition \"6cs-1\";\n",
         "stage vertex strict ops 16 overdraw 1;\n",
         "\n",
         "export fn main(x: Approx<P24>, y: Approx<P24>) -> record { x: Approx<P24>, y: Approx<P24>, z: Approx<P24> } ",
@@ -461,7 +461,7 @@ fn refused_at(parameter: &str, path: &str) -> Vec<(String, String)> {
 /// A one-function stage `probe` of `kind` whose entry `main(params) -> result` returns `body`.
 fn entry(kind: &str, header: &str, params: &str, result: &str, body: &str) -> String {
     format!(
-        "edition \"6cs-draft-1\";\nstage {kind} probe ops 16 overdraw 1{header};\n\nexport fn main({params}) -> \
+        "edition \"6cs-1\";\nstage {kind} probe ops 16 overdraw 1{header};\n\nexport fn main({params}) -> \
          {result} effects [] {{\n    return {body};\n}}\n"
     )
 }
@@ -497,7 +497,7 @@ fn the_binding_refuses_what_the_host_cannot_supply() {
 
     // The checker lets a call pass a scalar to a helper's array parameter; the host binds arrays to the entry only.
     let gap = concat!(
-        "edition \"6cs-draft-1\";\n",
+        "edition \"6cs-1\";\n",
         "stage vertex gap ops 16 overdraw 1 inputs [a: 2];\n",
         "\n",
         "export fn pick(a: List<Approx<P24>>) -> Approx<P24> effects [] {\n",

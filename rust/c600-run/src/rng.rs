@@ -1,4 +1,4 @@
-//! The counter-addressed generator `sha256-counter-draft-1` (DET.61). It has no host entropy and no scheduling
+//! The counter-addressed generator `sha256-counter-1` (DET.61). It has no host entropy and no scheduling
 //! input: a stream is addressed by its seed and path, and draw `i` is a hash of the stream key and `i`.
 
 use c600_digest::sha256;

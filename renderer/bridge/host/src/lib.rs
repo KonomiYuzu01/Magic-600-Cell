@@ -122,7 +122,7 @@ pub mod turns;
 pub mod view;
 use c600_run::meter::Amounts;
 use c600_runtime::parent::{Config as RuntimeConfig, Runtime};
-use c600_tools::modules::ModuleRun;
+use c600_tools::modules::{Identity, ModuleRun};
 use preload::{ExactLoad, Preload};
 use turns::{Head, Pending, Press, Puzzle, Turns};
 
@@ -1169,11 +1169,14 @@ fn hex_bytes(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// The run a program job names, as JSON for the editor library: the job, its row, the overlay's module and entry, and
-/// the run of `c600_tools::modules::ModuleRun::of_job` (its name `job-<id>`, the revision it reads, its argument
-/// blocks in hex and its limits, the job's budget, as decimal text).
+/// The run a program job names, as JSON for the editor library: the job, its row, the overlay's module and entry, the
+/// session identity and mode of the revision the layer admitted it at (KN0.2), and the run of
+/// `c600_tools::modules::ModuleRun::of_job` (its name `job-<id>`, the revision it reads, its argument blocks in hex
+/// and its limits, the job's budget, as decimal text).
 fn job_json(job: &c600_command::ProgramJob) -> Value {
-    let run = ModuleRun::of_job(job, Vec::new());
+    // Only the run's name, base and limits are read here; the session's own identity and mode travel as `identity` and
+    // `mode`, so the editor never substitutes another session for the one that admitted the job (LG5.5, FREEZE-02).
+    let run = ModuleRun::of_job(job, Vec::new(), Identity::full());
     let amount = |n: u128| Value::String(n.to_string());
     let limits = json::object([
         ("steps", amount(run.limits.steps)),
@@ -1186,6 +1189,8 @@ fn job_json(job: &c600_command::ProgramJob) -> Value {
         ("row", Value::String(job.row.clone())),
         ("module", Value::String(job.overlay.module.clone())),
         ("entry", Value::String(job.overlay.entry.clone())),
+        ("identity", Value::String(job.revision.identity.clone())),
+        ("mode", Value::String(job.revision.mode.to_owned())),
         ("run", Value::String(run.run)),
         ("base", Value::String(run.base)),
         ("inputs", Value::Array(run.inputs.iter().map(|block| Value::String(hex_bytes(block))).collect())),
@@ -2658,7 +2663,8 @@ pub unsafe extern "C" fn m6h_invoke(
 /// Takes the next program job of the session's layer (LP4-3): a language row's, which the host holds from here until
 /// [`m6h_finish_job`] reports it, and while it holds it the run is inside the command that invoked the job (ONE.34).
 /// `*out_job` gets its ID, or 0 when there is none. [`m6h_answer`] gives the run it names, for the editor library:
-/// `{"job", "row", "module", "entry", "run", "base", "inputs", "limits"}` (`c600_tools::modules::ModuleRun::of_job`:
+/// `{"job", "row", "module", "entry", "identity", "mode", "run", "base", "inputs", "limits"}` (the admitting revision's
+/// model ID and mode; `c600_tools::modules::ModuleRun::of_job`:
 /// the run `job-<id>` at the job's revision under its budget, the amounts as decimal text, the argument blocks in hex).
 ///
 /// # Safety

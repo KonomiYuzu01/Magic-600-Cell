@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module jumble_crossing requires [];
 
 export fn jumble_off_facts() -> record { label_checkpoint: LabelCheckpointVerdict, nu_defined: Bool, nu_nonzero: Nat, off_lattice: Nat } effects [snapshot] {

@@ -6,6 +6,7 @@
 //! `file` overlay row `research.obligation.export`, its file grant and the file it writes belong to `c600-research`, so
 //! each test names that half as not run. Evidence kind: source.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use c600_evidence::obligation::json::{self, Json};
@@ -125,9 +126,9 @@ const SUPPORTED: [(&str, &str); 8] = [
     ),
     (
         r#"{"hypotheses":[],"conclusion":{"kind":"forall","name":"a","sort":{"kind":"Int"},
-            "p":{"kind":"exists","name":"b","sort":{"kind":"Rat"},
+            "p":{"kind":"exists","name":"b","sort":{"kind":"Int"},
                  "p":{"kind":"lt","a":{"kind":"var","name":"a"},"b":{"kind":"var","name":"b"}}}}}"#,
-        "theorem obligation : (∀ a : Int, (∃ b : Rat, (a < b))) := by sorry\n",
+        "theorem obligation : (∀ a : Int, (∃ b : Int, (a < b))) := by sorry\n",
     ),
     (
         r#"{"hypotheses":[{"kind":"pred","name":"member","args":[{"kind":"sym","name":"orbit","args":[]},
@@ -426,9 +427,10 @@ fn ps1_46_body_bytes_and_integers_refuse_with_their_codes() {
         assert_eq!((error.code, error.reason), (NONCANONICAL_VALUE, Reason::Noncanonical), "{text}");
     }
     let long = "9".repeat(json::INTEGER_DIGITS);
-    let fits = body(&format!(r#"{{"kind":"eq","a":{{"kind":"int","value":"-{long}"}},"b":{nat0}}}"#));
+    let int0 = r#"{"kind":"int","value":"0"}"#;
+    let fits = body(&format!(r#"{{"kind":"eq","a":{{"kind":"int","value":"-{long}"}},"b":{int0}}}"#));
     assert!(export(&fits).is_ok(), "the digit limit itself is admitted");
-    let over = body(&format!(r#"{{"kind":"eq","a":{{"kind":"int","value":"{long}9"}},"b":{nat0}}}"#));
+    let over = body(&format!(r#"{{"kind":"eq","a":{{"kind":"int","value":"{long}9"}},"b":{int0}}}"#));
     let error = refused(export(&over), "over the digit limit");
     assert_eq!((error.code, error.reason), (PERSISTENCE_SIZE, Reason::Size));
 
@@ -667,5 +669,169 @@ fn ct_evd_20_obligation_module_names_no_effect() {
         ] {
             assert!(!source.contains(banned), "{name} names {banned:?}");
         }
+    }
+}
+
+/// External review P1-8: sorts are tracked through binders and checked at every operator, so that an exported theorem
+/// elaborates against the prelude with the meaning its body states. `eq`, `le` and `lt` relate terms of one sort, and
+/// the orders only numbers; each `sym` and `pred` argument has the sort of its signature, a `pred` row's result is
+/// `Prop` and a `sym` row's is not; no number is converted to another sort. Each case refuses with
+/// `LB5:input.obligation_untranslatable` and reason `Sort`, and writes nothing; the well-sorted neighbours export.
+#[test]
+fn p1_8_sorts_are_tracked_and_signatures_checked() {
+    let orbit = r#"{"kind":"sym","name":"orbit","args":[]}"#;
+    let base = r#"{"kind":"sym","name":"base","args":[]}"#;
+    let nat0 = r#"{"kind":"nat","value":"0"}"#;
+    let int0 = r#"{"kind":"int","value":"0"}"#;
+    let half = r#"{"kind":"rat","n":"1","d":"2"}"#;
+    let x = r#"{"kind":"var","name":"x"}"#;
+    let piece = r#"{"kind":"named","name":"Piece"}"#;
+    let nat = r#"{"kind":"Nat"}"#;
+    let rel = |kind: &str, a: &str, b: &str| format!(r#"{{"kind":"{kind}","a":{a},"b":{b}}}"#);
+    let app = |kind: &str, name: &str, args: &[&str]| {
+        format!(r#"{{"kind":"{kind}","name":"{name}","args":[{}]}}"#, args.join(","))
+    };
+    let all = |name: &str, sort: &str, p: &str| format!(r#"{{"kind":"forall","name":"{name}","sort":{sort},"p":{p}}}"#);
+    let grade = |arg: &str| app("sym", "grade", &[arg]);
+    let member = app("sym", "member", &[orbit, base]);
+
+    let refusals = [
+        // Numbers of different sorts are not converted to one another.
+        rel("eq", nat0, int0),
+        rel("lt", int0, half),
+        rel("le", half, nat0),
+        rel("eq", &grade(base), int0),
+        // Only numbers are ordered.
+        all("x", piece, &rel("le", x, x)),
+        rel("lt", base, base),
+        // A variable has its binder's sort, and the innermost binder decides.
+        all("x", piece, &rel("le", nat0, x)),
+        all("x", nat, &app("pred", "member", &[orbit, x])),
+        all("x", nat, &all("x", piece, &rel("eq", x, nat0))),
+        // Arguments have the sorts of the signature, in order.
+        app("pred", "member", &[base, orbit]),
+        rel("eq", &grade(nat0), nat0),
+        rel("eq", &grade(orbit), nat0),
+        rel("eq", &grade(base), base),
+        // A predicate is no term, and a term symbol is no proposition.
+        rel("eq", &member, &member),
+        app("pred", "grade", &[base]),
+        app("pred", "base", &[]),
+    ];
+    for conclusion in &refusals {
+        let text = body(conclusion);
+        let error = refused(export(&text), &text);
+        assert_eq!((error.code, error.reason), (UNTRANSLATABLE, Reason::Sort), "{text}");
+        // The same in a hypothesis.
+        let text = format!(r#"{{"hypotheses":[{conclusion}],"conclusion":{{"kind":"true"}}}}"#);
+        assert_eq!(refused(export(&text), &text).reason, Reason::Sort, "{text}");
+    }
+    // An unknown symbol and a wrong arity are found before the sorts of the arguments.
+    let error = refused(export(&body(&app("pred", "member", &[nat0]))), "arity");
+    assert_eq!(error.reason, Reason::Arity);
+    let error = refused(export(&body(&rel("eq", &app("sym", "nothing", &[]), int0))), "unknown");
+    assert_eq!(error.reason, Reason::UnknownSymbol);
+
+    let accepted = [
+        (all("x", piece, &all("x", nat, &rel("eq", x, nat0))), "(∀ x : C600.Piece, (∀ x : Nat, (x = 0)))"),
+        (rel("le", &grade(base), nat0), "((C600.grade C600.base) ≤ 0)"),
+        (all("x", piece, &rel("eq", x, base)), "(∀ x : C600.Piece, (x = C600.base))"),
+        (app("pred", "member", &[orbit, base]), "(C600.member C600.orbit C600.base)"),
+        (rel("lt", half, half), "(((1 : Rat) / 2) < ((1 : Rat) / 2))"),
+    ];
+    for (conclusion, lean) in &accepted {
+        let out = export(&body(conclusion)).unwrap_or_else(|e| panic!("{conclusion}: {e}"));
+        assert_eq!(out.source, format!("theorem obligation : {lean} := by sorry\n"));
+    }
+
+    // A table that no signature set names translates no symbol, and still translates the rest.
+    let other =
+        String::from_utf8(obligation::SYMBOLS_DRAFT_1.to_vec()).expect("UTF-8").replace("C600.grade", "C600.height");
+    let unsigned = SymbolTable::read(other.as_bytes(), None).expect("a table with no signature set reads");
+    assert!(!unsigned.signed() && unsigned.symbol("grade").expect("a row").signature.is_none());
+    assert!(draft_table().signed());
+    for conclusion in [app("pred", "member", &[orbit, base]), rel("eq", &grade(base), nat0)] {
+        let (statement, bytes) = typed(&body(&conclusion));
+        let error = refused(obligation::translate(&statement, Some(&bytes), &unsigned), &conclusion);
+        assert_eq!((error.code, error.reason), (UNTRANSLATABLE, Reason::Sort), "{conclusion}");
+    }
+    let (statement, bytes) = typed(&body(&rel("eq", nat0, nat0)));
+    let out = obligation::translate(&statement, Some(&bytes), &unsigned).expect("no symbol, so no signature needed");
+    assert_eq!(out.source, "theorem obligation : (0 = 0) := by sorry\n");
+}
+
+/// P1-8: the signature set of table draft 1 states the prelude's declarations exactly. Each row's Lean identifier is
+/// an `axiom` of the prelude whose type is the row's argument types and result, in order; the set's types are the
+/// prelude's `axiom ... : Type` declarations; the set names the table by its digest; its pin is the SHA-256 of its
+/// file; and the format packet's fixture table, which is table draft 1, takes the set.
+#[test]
+fn p1_8_signature_set_states_the_prelude() {
+    assert_eq!(c600_digest::sha256_hex(obligation::SIGNATURES_DRAFT_1), obligation::SIGNATURES_DRAFT_1_SHA256);
+    assert_eq!(read(&crate_dir().join("obligation/signatures-draft-1.json")), obligation::SIGNATURES_DRAFT_1);
+    let set = json::read_canonical(obligation::SIGNATURES_DRAFT_1).expect("the set is canonical JSON");
+    assert_eq!(text(&set, "symbols"), obligation::SYMBOLS_DRAFT_1_SHA256);
+
+    // The prelude's declarations: `axiom name : A → B → C` inside `namespace C600`.
+    let prelude = String::from_utf8(read(&crate_dir().join("obligation/prelude-draft-1.lean"))).expect("UTF-8");
+    let mut namespace: Option<&str> = None;
+    let mut types = Vec::new();
+    let mut constants = BTreeMap::new();
+    for line in prelude.lines() {
+        if let Some(name) = line.strip_prefix("namespace ") {
+            namespace = Some(name);
+        } else if line.starts_with("end ") {
+            namespace = None;
+        } else if let Some(rest) = line.strip_prefix("axiom ") {
+            let space = namespace.expect("every declaration is in the namespace");
+            let (name, of) = rest.split_once(" : ").expect("a declaration has a type");
+            let qualified = |part: &str| match part {
+                "Nat" | "Int" | "Rat" | "Prop" | "Type" => part.to_string(),
+                part => format!("{space}.{part}"),
+            };
+            let parts: Vec<String> = of.split(" → ").map(qualified).collect();
+            if parts == ["Type"] {
+                types.push(format!("{space}.{name}"));
+            } else {
+                constants.insert(format!("{space}.{name}"), parts);
+            }
+        }
+    }
+    assert_eq!(namespace, None, "the namespace ends");
+    assert!(!types.is_empty() && !constants.is_empty(), "the prelude was read");
+    types.sort();
+    let set_types: Vec<String> = set
+        .get("types")
+        .and_then(Json::as_array)
+        .expect("the types")
+        .iter()
+        .map(|name| name.as_text().expect("a type is text").to_string())
+        .collect();
+    assert_eq!(set_types, types);
+
+    let table = draft_table();
+    let rows = set.get("signatures").and_then(Json::as_object).expect("the rows");
+    assert_eq!(rows.len(), constants.len(), "one row per constant of the prelude");
+    for (name, row) in rows {
+        let symbol = table.symbol(name).unwrap_or_else(|| panic!("{name} is a row of the table"));
+        let signature = symbol.signature.as_ref().unwrap_or_else(|| panic!("{name} is signed"));
+        let mut parts = signature.args.clone();
+        parts.push(signature.result.clone());
+        assert_eq!(constants.get(&symbol.lean), Some(&parts), "{name}");
+        let written: Vec<&str> = row
+            .get("args")
+            .and_then(Json::as_array)
+            .expect("args")
+            .iter()
+            .map(|a| a.as_text().expect("text"))
+            .collect();
+        assert_eq!(written, signature.args, "{name}");
+        assert_eq!(text(row, "result"), signature.result, "{name}");
+    }
+
+    // The fixture table of the format packet's vectors is table draft 1, so it takes the set.
+    for vector in vectors() {
+        let given = vector.get("given").expect("given");
+        let table = SymbolTable::from_json(given.get("table").expect("a table"), None).expect("the table reads");
+        assert!(table.signed(), "{}", text(&vector, "id"));
     }
 }

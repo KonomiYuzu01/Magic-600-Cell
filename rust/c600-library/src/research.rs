@@ -4,7 +4,7 @@
 //! membership", "Strategies, selectors and ranks" (the ranks), "Bound calculation and compressed witnesses",
 //! "Regional-family recognition" and "Conditional models and partial actions" (chapter 03, LB1.8 and LB5.1 to LB5.6).
 //!
-//! Each module is a source in edition `6cs-draft-1` (syntax candidate A), in the formatter's canonical layout, with
+//! Each module is a source in edition `6cs-1` (syntax candidate A), in the formatter's canonical layout, with
 //! its module name, its exports in source order and the SHA-256 of its source, and each row is a [`CatalogueRow`]
 //! with LB1.2's five fields. The modules read no state: the checker infers no state read, row or capability for any
 //! export, so every answer says something about the supplied values only. The searching entries take a synthetic
@@ -119,7 +119,7 @@ pub const MARKER: &str = "research tier candidate";
 /// when the cited lemma has another family, alphabet, hypotheses, reduction or conclusion.
 pub const REDUCTION_SCOPE_MISMATCH: &str = "LB5:evidence.reduction_scope_mismatch";
 
-/// The straight-line programs source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The straight-line programs source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const SLP_SOURCE: &str = include_str!("research_slp.6cs");
 /// The straight-line programs module.
 pub const SLP_MODULE: &str = "research_slp";
@@ -127,7 +127,7 @@ pub const SLP_MODULE: &str = "research_slp";
 pub const SLP_EXPORTS: [&str; 5] =
     ["program_word", "program_length", "program_cost", "streamed_length", "admitted_expansion"];
 
-/// The big integers source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The big integers source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const BIGINT_SOURCE: &str = include_str!("research_bigint.6cs");
 /// The big integers and symbolic bounds module.
 pub const BIGINT_MODULE: &str = "research_bigint";
@@ -135,7 +135,7 @@ pub const BIGINT_MODULE: &str = "research_bigint";
 pub const BIGINT_EXPORTS: [&str; 6] =
     ["binomial", "product", "affine_recurrence", "binomial_sum", "digit_count", "symbolic_bound"];
 
-/// The finite fixed points source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The finite fixed points source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const FIXPOINTS_SOURCE: &str = include_str!("research_fixpoints.6cs");
 /// The finite fixed points module.
 pub const FIXPOINTS_MODULE: &str = "research_fixpoints";
@@ -143,14 +143,14 @@ pub const FIXPOINTS_MODULE: &str = "research_fixpoints";
 pub const FIXPOINTS_EXPORTS: [&str; 4] =
     ["least_fixed_point", "greatest_fixed_point", "apply_operator", "is_fixed_point"];
 
-/// The matching and flows source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The matching and flows source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const FLOWS_SOURCE: &str = include_str!("research_flows.6cs");
 /// The exact matching and integral flows module.
 pub const FLOWS_MODULE: &str = "research_flows";
 /// The matching and flows module's exported functions, in source order.
 pub const FLOWS_EXPORTS: [&str; 4] = ["max_matching", "check_matching", "feasible_flow", "check_flow"];
 
-/// The search source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The search source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const SEARCH_SOURCE: &str = include_str!("research_search.6cs");
 /// The search, reductions and membership module.
 pub const SEARCH_MODULE: &str = "research_search";
@@ -163,7 +163,7 @@ pub const SEARCH_REDUCTIONS: [&str; 1] = ["transport_negative"];
 /// The exported function behind LB5's row "Admitted-domain membership".
 pub const SEARCH_MEMBERSHIP: [&str; 1] = ["membership"];
 
-/// The ranks and bounds source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The ranks and bounds source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const RANKS_SOURCE: &str = include_str!("research_ranks.6cs");
 /// The ranks and bounds module.
 pub const RANKS_MODULE: &str = "research_ranks";
@@ -174,7 +174,7 @@ pub const RANKS_RANKS: [&str; 3] = ["rank", "lex_less", "block_decrease"];
 /// The exported functions behind LB5's row "Bound calculation and compressed witnesses".
 pub const RANKS_BOUNDS: [&str; 2] = ["fixed_length_bound", "conditional_cost"];
 
-/// The family recognition source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout. It
+/// The family recognition source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout. It
 /// imports [`FLOWS_SOURCE`] by its SHA-256, so it lowers together with it.
 pub const FAMILIES_SOURCE: &str = include_str!("research_families.6cs");
 /// The regional-family recognition module.
@@ -182,7 +182,7 @@ pub const FAMILIES_MODULE: &str = "research_families";
 /// The family recognition module's exported functions, in source order.
 pub const FAMILIES_EXPORTS: [&str; 1] = ["recognize"];
 
-/// The conditional models source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The conditional models source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const MODELS_SOURCE: &str = include_str!("research_models.6cs");
 /// The conditional models and partial actions module.
 pub const MODELS_MODULE: &str = "research_models";
@@ -190,7 +190,7 @@ pub const MODELS_MODULE: &str = "research_models";
 pub const MODELS_EXPORTS: [&str; 6] =
     ["restriction", "quotient", "recognize_instance", "conditional_bound", "combine", "discharge"];
 
-/// The availability preflight source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The availability preflight source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const PREFLIGHT_SOURCE: &str = include_str!("research_preflight.6cs");
 /// The availability preflight module.
 pub const PREFLIGHT_MODULE: &str = "research_preflight";

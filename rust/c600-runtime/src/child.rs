@@ -25,7 +25,7 @@ use c600_run::value::Value;
 
 use crate::codec::{self, STATIC_CODES};
 use crate::message::{self, Answer, Call, ToChild};
-use crate::program::run_in_process;
+use crate::program::execute;
 use crate::wire::{self, Enc, FrameError};
 
 /// Exit status when the parent breaks the protocol or a reply cannot be written.
@@ -166,6 +166,7 @@ impl Proxy<'_> {
 fn refused(answer: Answer) -> &'static str {
     match answer {
         Answer::Refused(code) => intern(&code),
+        Answer::RefusedWithFact { code, fact } => interp::refuse_with_fact(intern(&code), fact),
         _ => die("an answer of another kind than the call"),
     }
 }
@@ -271,7 +272,7 @@ pub fn main() {
         };
         // The input thread started the run's interruption when it read the run.
         let mut proxy = Proxy { link: &mut link, run, next_call: 0, ack: 0 };
-        let ended = run_in_process(&job, &mut proxy, Some(&*interrupt));
+        let ended = execute(&job, &mut proxy, Some(&*interrupt));
         let ack = proxy.ack;
         #[cfg(debug_assertions)]
         proxy.rehearse_before_send(ack + 1, &[]);

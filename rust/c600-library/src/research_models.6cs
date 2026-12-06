@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module research_models requires [];
 
 export fn restriction(action: List<List<Nat>>, region: List<Nat>) -> record { closed_letters: List<Nat>, map: Text, partial: List<List<Int>>, preserved: List<Text>, reachability: Text, region: List<Nat> } effects [] {

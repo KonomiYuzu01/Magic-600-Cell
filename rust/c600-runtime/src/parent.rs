@@ -39,7 +39,7 @@ use c600_run::meter::{Interruption, Outcome};
 use crate::child::{INTERNED_CODES, INTERNED_CODE_BYTES};
 use crate::codec::{Codes, STATIC_CODES};
 use crate::message::{self, Answer, Forwarded, ToParent, CONTRACT, IR};
-use crate::program::{Ended, Job, Refused, Stage};
+use crate::program::{self, Ended, Job};
 use crate::wire::{self, Enc, FrameError, MAX_FRAME, PROTOCOL};
 use crate::FAULT_VARIABLE;
 
@@ -208,6 +208,7 @@ impl CancelInput {
 /// One running child and its threads.
 struct Process {
     child: Arc<Mutex<Child>>,
+    _job: c600_platform::ChildJob,
     id: u32,
     input: SyncSender<Vec<u8>>,
     /// The run in progress as [`Canceller`]s read it, with their way to the child's input.
@@ -282,6 +283,19 @@ impl Process {
             exit: None,
             stderr: String::new(),
         })?;
+        let job = match c600_platform::ChildJob::contain(&child) {
+            Ok(job) => job,
+            Err(e) => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(Fault {
+                    kind: FaultKind::Spawn,
+                    detail: format!("the runtime's child could not be put in its job: {}", e.kind()),
+                    exit: None,
+                    stderr: String::new(),
+                });
+            }
+        };
         let (Some(mut stdin), Some(mut stdout), Some(mut stderr)) =
             (child.stdin.take(), child.stdout.take(), child.stderr.take())
         else {
@@ -294,6 +308,7 @@ impl Process {
         let (done, stderr_done) = mpsc::channel();
         let mut process = Process {
             child: Arc::new(Mutex::new(child)),
+            _job: job,
             id,
             cancel_input: Arc::new(Mutex::new(CancelInput::new(input.clone()))),
             input,
@@ -494,22 +509,28 @@ impl Record {
 }
 
 fn serve_call(host: &mut dyn Host, forwarded: &Forwarded, codes: &mut Codes) -> Answer {
-    let mut refused = |code: &'static str| {
+    let refused = |codes: &mut Codes, code: &'static str| {
         codes.admit(code);
         Answer::Refused(code.to_string())
     };
     match forwarded {
         Forwarded::Tariff(r) => match host.tariff(&r.as_request()) {
             Ok(t) => Answer::Tariff(t),
-            Err(code) => refused(code),
+            Err(code) => refused(codes, code),
         },
-        Forwarded::Perform(r) => match host.perform(&r.as_request()) {
+        Forwarded::Perform(r) => match interp::perform_with_fact(host, &r.as_request()) {
             Ok(v) => Answer::Value(v),
-            Err(code) => refused(code),
+            Err(error) => match error.failed_fact {
+                Some(fact) => {
+                    codes.admit(error.code);
+                    Answer::RefusedWithFact { code: error.code.to_string(), fact }
+                }
+                None => refused(codes, error.code),
+            },
         },
         Forwarded::Sink(sink, value, bytes) => match host.sink(&sink.as_sink(), value, bytes) {
             Ok(()) => Answer::Delivered,
-            Err(code) => refused(code),
+            Err(code) => refused(codes, code),
         },
     }
 }
@@ -596,31 +617,21 @@ impl Runtime {
     ///
     /// A job that cannot be sent never reaches the child: arguments without a canonical transfer form are refused
     /// at the start stage with `PS1:input.noncanonical_value`, and a job above the frame bound is refused at the
-    /// start stage without a code. In process `Loaded::run` refuses with that code the arguments it has no form
-    /// for; a word letter of 0 has a form there but none on the wire.
+    /// start stage with `KN7:resource_limit.host_exhausted`, as `run_in_process` refuses both (review finding
+    /// FREEZE-08). In process `Loaded::run` refuses arguments without a canonical form, including
+    /// zero word letters and negative costs (IR-17 draft).
     pub fn run(&mut self, job: &Job, host: &mut dyn Host, deadline: Option<Duration>) -> Result<Ended, Fault> {
         let started = Instant::now();
         let run = self.next_run + 1;
-        let mut e = Enc::new();
-        if message::encode_run(run, job, &mut e).is_err() {
-            return Ok(Ended::Refused(Refused {
-                stage: Stage::Start,
-                codes: vec![interp::code::NONCANONICAL_VALUE.to_string()],
-                detail: "an argument has no canonical transfer form".into(),
-            }));
-        }
-        if e.bytes.len() > MAX_FRAME {
-            return Ok(Ended::Refused(Refused {
-                stage: Stage::Start,
-                codes: Vec::new(),
-                detail: format!("the job takes {} bytes, above the frame bound of {MAX_FRAME}", e.bytes.len()),
-            }));
-        }
+        let frame = match program::job_frame(run, job) {
+            Ok(frame) => frame,
+            Err(refused) => return Ok(Ended::Refused(refused)),
+        };
         self.next_run = run;
         self.start()?;
         let mut process = self.process.take().expect("a started child");
         let mut record = Record::default();
-        let result = serve(&mut process, run, e.bytes, host, &mut record, started, deadline);
+        let result = serve(&mut process, run, frame, host, &mut record, started, deadline);
         lock(&process.cancel_input).end();
         self.repeats += record.repeats;
         match result {
@@ -686,7 +697,7 @@ fn serve(
                     continue;
                 }
                 let answer = serve_call(host, &forwarded, &mut codes);
-                if let Answer::Refused(code) = &answer {
+                if let Answer::Refused(code) | Answer::RefusedWithFact { code, .. } = &answer {
                     process.interned.admit(code)?;
                 }
                 let answer = encode_answer(run, call, &answer);

@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module full_600_cell requires [];
 
 export command preview_word(w: Word) -> record { base: Text, id: Text } effects [preview] {

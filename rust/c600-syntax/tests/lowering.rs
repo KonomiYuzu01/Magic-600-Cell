@@ -11,7 +11,7 @@ use c600_ir::{Callee, Expr as Ir};
 use c600_syntax::{lower, parse, sha256_hex, LowerError, Lowered};
 use support::{boundary_vector, fields, mismatch, Case};
 
-const HEADER: &str = "edition \"6cs-draft-1\";\nmodule tool requires [];\n\n";
+const HEADER: &str = "edition \"6cs-1\";\nmodule tool requires [];\n\n";
 
 /// One module `tool` holding `declarations`.
 fn tool(declarations: &str) -> String {
@@ -179,10 +179,10 @@ fn display_accounting_no_exact_continuation_in_source() {
 
 #[test]
 fn an_import_names_a_module_by_the_digest_of_its_source() {
-    let helpers = "edition \"6cs-draft-1\";\nmodule helpers requires [];\n\n\
+    let helpers = "edition \"6cs-1\";\nmodule helpers requires [];\n\n\
                    export fn twice(x: Nat) -> Nat effects [] {\n    return exact_add(x, x);\n}\n";
     let client = format!(
-        "edition \"6cs-draft-1\";\nmodule client requires [];\nimport h \"{}\";\n\n\
+        "edition \"6cs-1\";\nmodule client requires [];\nimport h \"{}\";\n\n\
          fn four() -> Nat effects [] {{\n    let f = h.twice;\n    return exact_add(h.twice(2), f(0));\n}}\n",
         sha256_hex(helpers.as_bytes())
     );
@@ -225,12 +225,12 @@ fn a_call_of_a_module_function_gives_one_argument_per_parameter_and_an_import_ne
          fn f() -> Word effects [] {\n    return g(1);\n}\n",
     );
     assert_eq!(refused_at(&[&own], 0), ("`g` takes 2 arguments".into(), "g(1)"));
-    let helpers = "edition \"6cs-draft-1\";\nmodule helpers requires [];\n\n\
+    let helpers = "edition \"6cs-1\";\nmodule helpers requires [];\n\n\
                    export fn twice(x: Nat) -> Nat effects [] {\n    return exact_add(x, x);\n}\n\n\
                    fn secret(x: Nat) -> Nat effects [] {\n    return twice(x);\n}\n";
     let client = |body: &str| {
         format!(
-            "edition \"6cs-draft-1\";\nmodule client requires [];\nimport h \"{}\";\n\n\
+            "edition \"6cs-1\";\nmodule client requires [];\nimport h \"{}\";\n\n\
              fn f() -> Nat effects [] {{\n    {body}\n}}\n",
             sha256_hex(helpers.as_bytes())
         )
@@ -248,19 +248,18 @@ fn a_call_of_a_module_function_gives_one_argument_per_parameter_and_an_import_ne
     assert!(check(&lowered.program).unwrap().diagnostics.is_empty());
 }
 
-/// CT-LG2-01 (part: guard; matches over other types than verdicts wait for the domain families), CT-LG2-02 (part:
-/// guard; puzzle and level indices wait for M4), CT-LG2-08 (part: guard; LX-8's fixture menu letters do not lower)
-/// and CT-LG2-09 (part: guard; verdicts wait for M4): each construct is refused at lowering and names what it waits
-/// for or what to write.
+/// CT-LG2-08 (part: guard; LX-8's fixture menu letters do not lower): each construct the IR draft cannot hold is
+/// refused at lowering and names what it waits for or what to write. LX-8's typed words are not the draft's: a Full
+/// word is `Word` and a jumbling word `MenuWord`; the identity tower's types name their indices (T1 drafts).
 #[test]
 fn lowering_refuses_what_the_ir_draft_cannot_hold_yet_and_names_what_it_waits_for() {
     let refusals = [
         ("fn f() -> Int effects [] charge [12, 0, 0, 0] {\n    return 1;\n}\n", "LG4.8"),
         ("command c() -> Unit effects [] row \"x\" kind k contexts [] permits [] {\n    return ();\n}\n", "LP3"),
-        ("fn f(v: Nat) -> Text effects [] {\n    return match v {\n        yes(p) => \"y\";\n        _ => \"n\";\n    };\n}\n", "M4"),
         ("fn f() -> Word effects [] {\n    return menu[2:spin];\n}\n", "cap:item"),
-        ("fn f(w: Word<Full,Retained>) -> Int effects [] {\n    return 1;\n}\n", "M4"),
-        ("fn f(v: Verdict) -> Int effects [] {\n    return 1;\n}\n", "M4"),
+        ("fn f(w: Word<Full,Retained>) -> Int effects [] {\n    return 1;\n}\n", "`Word` takes no type arguments"),
+        ("fn f(v: Verdict) -> Int effects [] {\n    return 1;\n}\n", "a puzzle, a level and optionally a goal"),
+        ("fn f(v: State<Full,labels>) -> Int effects [] {\n    return 1;\n}\n", "one puzzle"),
     ];
     for (declaration, waits_for) in refusals {
         let message = lowered_err(&[&tool(declaration)]);
@@ -295,14 +294,14 @@ fn lowering_refuses_unbound_reserved_and_shadowing_names() {
         assert!(message.contains(why), "{declaration}: {message}");
     }
     // `requires` lists capabilities; an effect belongs to a declaration (LG3.8, LG3.9).
-    let message = lowered_err(&["edition \"6cs-draft-1\";\nmodule m requires [workspace];\n"]);
+    let message = lowered_err(&["edition \"6cs-1\";\nmodule m requires [workspace];\n"]);
     assert!(message.contains("is an effect"), "{message}");
 }
 
 /// CT-LG3-01 (part: effects, capabilities and effect variables reach the IR's bound from source).
 #[test]
 fn effects_and_capabilities_lower_to_the_ir_bound() {
-    let source = "edition \"6cs-draft-1\";\nmodule m requires [file, clock];\n\n\
+    let source = "edition \"6cs-1\";\nmodule m requires [file, clock];\n\n\
                   fn f<E>(g: fn() -> Nat effects [E]) -> Nat effects [snapshot, file, clock, E] {\n    return g();\n}\n";
     let lowered = lowered(&[source]).unwrap();
     let module = &lowered.program.modules[0];

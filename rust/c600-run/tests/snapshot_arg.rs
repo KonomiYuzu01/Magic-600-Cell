@@ -21,7 +21,7 @@ use c600_run::value::{equal, Value};
 use c600_syntax::{lower, parse};
 
 const WIDE: Amounts = Amounts { steps: 1 << 40, kernel_cost: 1 << 40, memory: 1 << 40, output: 1 << 40 };
-const HEAD: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n";
+const HEAD: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n";
 
 /// The engine side: a literal read answers 1, a read with an argument 7; it records every argument it is handed.
 #[derive(Default)]
@@ -125,8 +125,10 @@ fn an_argument_without_canonical_bytes_or_with_an_approximation_never_reaches_th
     assert_eq!((engine.tariffs, engine.asked.len()), (0, 0));
 }
 
-/// CT-LG2-11 (part: the protection binding of a snapshot read takes no `WordEqualityKey`, bare or inside a record; not
-/// run: an execution binding, which no program has, and a key indexed by puzzle and identity).
+/// CT-LG2-11 (part: the protection binding of a snapshot read takes no `WordEqualityKey`, bare or inside a record;
+/// the key's puzzle index runs in `c600-check/tests/tower.rs` and `c600-syntax`'s
+/// `ct_lg2_11_derive_takes_literal_words_only`, a menu word key's identity block in `menu_word_keys.rs`; not run:
+/// an execution binding, which no program has (LG3.4), the freeze card's reading).
 /// The argument is exact portable data: a display-qualified value would lose its qualifier at the host (LG2.19), and a
 /// word equality key or a receipt has no portable form (owner decision of 16 November 2026 under PHS.52).
 #[test]

@@ -1,4 +1,4 @@
-//! The interpreter (LP2, M2): checked surface programs run under the `lp1-exec-draft-1` meter, one row per operation.
+//! The interpreter (LP2, M2): checked surface programs run under the `lp1-exec-1` meter, one row per operation.
 //!
 //! Rows are written out by hand from DET.55 to DET.59 and the module documentation of `c600_run::interp`; the frame
 //! layout and the operation names are M2 drafts. The contract cases named here are covered in part: the frozen traces
@@ -20,7 +20,7 @@ use c600_syntax::{lower, parse, sha256_hex, Lowered};
 use num_bigint::{BigInt, Sign};
 
 const WIDE: Amounts = Amounts { steps: 1 << 40, kernel_cost: 1 << 40, memory: 1 << 40, output: 1 << 40 };
-const HEADER: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n";
+const HEADER: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n";
 
 fn lowered(sources: &[&str]) -> Lowered {
     let files: Vec<_> = sources
@@ -188,11 +188,11 @@ fn exact_products_are_exact_end_to_end() {
     assert_eq!((r.summary.live_before_cleanup, r.summary.live_after_cleanup), (0, 0));
 }
 
-/// CT-DET-29 (part): draws come from the counter-addressed generator `sha256-counter-draft-1` (DET.61). `rng_init`
+/// CT-DET-29 (part): draws come from the counter-addressed generator `sha256-counter-1` (DET.61). `rng_init`
 /// charges the key input bytes and the 41-byte owner; each draw charges a block and reserves 33 bytes.
 #[test]
 fn generator_draws_match_the_cursor() {
-    let source = "edition \"6cs-draft-1\";\nmodule m requires [random];\n\n\
+    let source = "edition \"6cs-1\";\nmodule m requires [random];\n\n\
                   export fn two() -> record { a: Nat, b: Nat } effects [random] {\n    \
                   return record { a = random_draw(), b = random_draw() };\n}\n";
     let (_, loaded) = build(&[source]);
@@ -555,12 +555,7 @@ fn load_refuses_ir_it_cannot_run() {
     assert_eq!(ok.output.as_deref(), Some(&b"{\"int\":\"3\"}\n"[..]));
 }
 
-/// No alphabet has a letter of magnitude above 1200 (chapter 01: a generator is ±1 to ±1200, a jumbling menu letter's
-/// indices are below 600). A literal outside 1 to 1200 is refused when it is read, and a `Word` argument is captured
-/// input: a word with a letter of magnitude above 1200, also inside a list, has no canonical form, so the run is
-/// refused with `PS1:input.noncanonical_value` before it starts, and `i32::MIN` never reaches an inverse. Other words
-/// run unchanged, the empty word among them, and so does a letter of 0, which the kernel refuses as a generator when it
-/// acts and `c600-jumble-tool` reads as a grip or item index.
+/// Astra IR-17: a captured Full word, also inside a list, must name generators of magnitude 1 to 1200.
 #[test]
 fn a_word_argument_with_a_letter_of_magnitude_above_1200_is_refused() {
     let words = exact(Ty::List(Box::new(exact(Ty::Word))));
@@ -574,7 +569,7 @@ fn a_word_argument_with_a_letter_of_magnitude_above_1200_is_refused() {
     let loaded = load(&echo).unwrap();
     let options = Options::new(WIDE);
     let run = |f: &str, arg: Value| loaded.run("m", f, vec![arg], &mut NoHost, &options);
-    let bad: [&[i32]; 5] = [&[1201], &[-1201], &[1, 1201, -1], &[i32::MIN], &[i32::MAX]];
+    let bad: [&[i32]; 7] = [&[1201], &[-1201], &[1, 1201, -1], &[i32::MIN], &[i32::MAX], &[0], &[0, 12, 0, 45]];
     for letters in bad {
         let word = Value::word(letters);
         assert!(c600_run::encode::encode(&word, &mut Vec::new()).is_err(), "{letters:?}");
@@ -582,13 +577,7 @@ fn a_word_argument_with_a_letter_of_magnitude_above_1200_is_refused() {
         let listed = Value::list(vec![Value::word(&[1]), word]);
         assert_eq!(run("words", listed).map(|_| ()).unwrap_err().code, code::NONCANONICAL_VALUE, "{letters:?}");
     }
-    let good: [(&[i32], &str); 5] = [
-        (&[], "[]"),
-        (&[1, -1200, 600], "[1,-1200,600]"),
-        (&[-1, 1200], "[-1,1200]"),
-        (&[0], "[0]"),
-        (&[0, 12, 0, 45], "[0,12,0,45]"),
-    ];
+    let good: [(&[i32], &str); 3] = [(&[], "[]"), (&[1, -1200, 600], "[1,-1200,600]"), (&[-1, 1200], "[-1,1200]")];
     for (letters, text) in good {
         let ran = run("word", Value::word(letters)).unwrap();
         assert_eq!(ran.output, Some(format!("{text}\n").into_bytes()), "{letters:?}");

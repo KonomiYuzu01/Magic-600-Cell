@@ -29,7 +29,7 @@ use process_support::{fingerprint, session};
 const WIDE: Amounts = Amounts { steps: 1 << 30, kernel_cost: 1 << 30, memory: 1 << 30, output: 1 << 30 };
 
 /// A research module: a read of the input, and one entry per effect site.
-const SOURCE: &str = "edition \"6cs-draft-1\";\nmodule d requires [file];\n\n\
+const SOURCE: &str = "edition \"6cs-1\";\nmodule d requires [file];\n\n\
     export fn study(k: Int) -> Int effects [snapshot] {\n    \
     let n = read_snapshot<Int>(\"probe\");\n    return exact_add(n, k);\n}\n\n\
     export fn keep(w: Word) -> Unit effects [workspace] {\n    return write_workspace<Word>(\"kept\", w);\n}\n\n\

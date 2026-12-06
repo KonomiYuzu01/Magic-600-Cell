@@ -13,16 +13,18 @@ use std::collections::BTreeMap;
 use c600_check::check;
 use c600_digest::{sha256, sha256_hex};
 use c600_kernel::IdentityBlock;
-use c600_run::interp::{load, CancelFlag, Host, Loaded, Options, Request, RowTariff, Sink};
+use c600_run::interp::{load, refuse_with_fact, CancelFlag, Host, Loaded, Options, Request, RowTariff, Sink};
+use c600_run::meter::code::GENERATOR_INPUT;
 use c600_run::meter::{self, Amounts, Interruption};
 use c600_run::provenance::{self, Author, Pin, Producer, Profile};
+use c600_run::rotation::FailedFact;
 use c600_run::value::Value;
 use c600_session::persist::codec::{self, canonical, Json};
 use c600_session::persist::codes::{DIGEST, FORMAT, PROVENANCE, VERSION};
 use c600_session::persist::record::{self, Read};
 use c600_session::persist::run::{
-    self, capture, codes, exact, policy_identity, reading, reproduce, Admission, Captured, Coverage, Ending, Grant,
-    Inputs, Key, Parameters, Record, Reproduction, Seed,
+    self, capture, codes, exact, policy_identity, reading, reproduce, Admission, Captured, Coverage, Ending, Fault,
+    Grant, Inputs, Key, Parameters, Record, Reproduction, Seed,
 };
 use c600_syntax::{lower, parse};
 
@@ -31,15 +33,15 @@ const MODEL: &str = "fixture-model";
 /// The puzzle digest every run here reads at `labels` level.
 const PUZZLE: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 
-const ADD: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const ADD: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
                    export fn main(a: Nat) -> Nat effects [] {\n    return exact_add(a, 2);\n}\n";
 
 /// Endless recursion: only a budget stops it.
-const DOWN: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const DOWN: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
                     export fn main(n: Nat) -> Nat effects [] {\n    return main(exact_add(n, 1));\n}\n";
 
 /// Reads a granted file, a workspace record and the protection input, each served from captured bytes.
-const READS: &str = "edition \"6cs-draft-1\";\nmodule m requires [file];\n\n\
+const READS: &str = "edition \"6cs-1\";\nmodule m requires [file];\n\n\
                      export fn main() -> Nat effects [file, snapshot] {\n    \
                      let f = file_read<Nat>(\"fixtures/n\");\n    \
                      let w = read_snapshot<Nat>(\"best\");\n    \
@@ -47,7 +49,7 @@ const READS: &str = "edition \"6cs-draft-1\";\nmodule m requires [file];\n\n\
                      return exact_add(f, exact_add(w, p));\n}\n";
 
 /// Searches `0 <= n < top` for `n * n == square` and publishes each witness it finds.
-const SEARCH: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const SEARCH: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
                       fn search(n: Nat, top: Nat, square: Nat) -> Nat effects [view] {\n    \
                       return match exact_less(n, top) {\n        true => visit(n, top, square);\n        _ => n;\n    };\n}\n\n\
                       fn visit(n: Nat, top: Nat, square: Nat) -> Nat effects [view] {\n    \
@@ -58,15 +60,15 @@ const SEARCH: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
                       export fn main(top: Nat, square: Nat) -> Nat effects [view] {\n    return search(0, top, square);\n}\n";
 
 /// The search's checker: whether `w` squares to 49.
-const CHECK: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const CHECK: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
                      export fn check(w: Nat) -> Bool effects [] {\n    return exact_eq(exact_mul(w, w), 49);\n}\n";
 
 /// A "checker" that takes nothing in.
-const ALWAYS: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const ALWAYS: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
                       export fn check() -> Bool effects [] {\n    return true;\n}\n";
 
 /// One draw from a generator on the run's seed.
-const DRAW: &str = "edition \"6cs-draft-1\";\nmodule m requires [random];\n\n\
+const DRAW: &str = "edition \"6cs-1\";\nmodule m requires [random];\n\n\
                     export fn main() -> Nat effects [random] {\n    \
                     let g = rng_init(\"s\");\n    return rng_draw(g);\n}\n";
 
@@ -222,7 +224,7 @@ impl Job {
         Key {
             source: vec![source.clone()],
             modules: vec![("m".into(), source)],
-            edition: "6cs-draft-1".into(),
+            edition: "6cs-1".into(),
             ir_version: c600_ir::IR_VERSION.into(),
             identity: IdentityBlock::full(MODEL),
             level: "labels".into(),
@@ -242,7 +244,7 @@ impl Job {
                 .map(|seed| Seed {
                     sha256: sha256_hex(seed),
                     path: vec!["test".into()],
-                    algorithm: "sha256-counter-draft-1".into(),
+                    algorithm: "sha256-counter-1".into(),
                 })
                 .collect(),
             limits: self.limits,
@@ -330,6 +332,9 @@ fn refused(bytes: &[u8]) -> &'static str {
 /// edition, IR version, identity, metering revision, kernel cost table, kernel or checker set before executing; not
 /// run: the closure, manifest and lock digests, which the draft payload does not carry (PS1.31), and the record's tie
 /// to `c600-module`'s approval).
+/// CT-DET-06 and CT-DET-29 (part: a seeded run reproduces from its sealed seed, fetched by digest: a missing seed
+/// answers `not run` and other bytes are refused; not run: the seed's algorithm, length and grant checks, which
+/// `ct_det_06_*` below runs, and the generator's own vectors, in `c600-run`'s tests).
 /// CT-PS1-16 (whole), PS1.31, DET.1, DET.5 to DET.7, DET.17, KN7.10: a run record keeps chapter 09's complete key, its
 /// version and digest, and the exact payload; it reads back field for field. Reproducing a completed run or a
 /// deterministic cut-off gives the same exact bytes. Missing bytes give `not run`; other supplied bytes, another
@@ -635,10 +640,6 @@ fn ct_det_04_consulted_inputs_enter_the_key_while_the_puzzle_digest_stays() {
 /// CT-DET-09 (part: a search cut off by its step limit is kept in a run record with its stop boundary, reads as within
 /// its budget and never complete, and the same key reproduces the same cut-off (`ct_ps1_16_*` above); not run: the
 /// record under a kernel-cost, memory or output cut-off, and a cut-off that two limits reach together).
-/// CT-DET-13 (part: a record of a completed run reads complete and may deny; a cut-off within its budget, a wall-clock
-/// safety stop and a cancellation read open and never deny, and `reproduce` answers `not run` for the open ones; a
-/// checked witness counts once; not run: an empty completed enumeration read as complete, the record of a host error,
-/// and a safety stop that the runtime process produced).
 /// CT-DET-14 (whole), DET.29, DET.30, KN7.4, PS1.31: a search cut off by its budget keeps the witness it published; a
 /// separate check record confirms it, and it then counts, once; a check that reads open itself, as under a clock grant,
 /// confirms nothing. The unexamined domain stays open: the record never supports a negative claim. A continuation has
@@ -723,6 +724,193 @@ fn ct_det_14_a_checked_witness_survives_an_interrupted_search() {
     assert_eq!(wrong.write().unwrap_err().code, VERSION);
 }
 
+// ------------------------------------------------------------------------------------------------- CT-DET-06
+
+/// CT-DET-06 (part: the run record's half: a seed is sealed in the key with its stream path and its generator
+/// algorithm, and only `sha256-counter-1` is read; a key that holds a randomness grant without a sealed seed is no
+/// record, so no seed comes from host entropy or a clock during execution; a reproduction whose sealed seed is not 32
+/// bytes is refused before it runs; not run: the generator's reference vectors and the child stream assignments, in
+/// `c600-run/tests/conformance_det.rs` and `child_scopes.rs`, and other routes (RT2 and RT3, no owner yet)).
+/// CT-DET-29 (part: the run record's half, as above; not run: the generator's initialization, draws and denied draws,
+/// in `c600-run`'s tests, and RT2 and RT3 (no owner yet)).
+/// DET.11, DET.12, DET.61. Draft codes for the freeze card: `LG4:input.generator_input` for a missing or malformed
+/// seed and `PS2:input.persistence_version` for another algorithm identity.
+#[test]
+fn ct_det_06_the_seed_is_sealed_pinned_and_never_the_hosts() {
+    let seed = [7u8; 32];
+    let mut drawn = Job::new(DRAW, "main", &[]);
+    drawn.grants =
+        vec![Grant { kind: "randomness".into(), rights: vec!["draw".into()], ..file_grant("stream", DRAW.as_bytes()) }];
+    drawn.seed = Some(seed.to_vec());
+    let (seeded, seeded_bytes, available) = drawn.record();
+    assert_eq!(seeded.key.seeds[0].algorithm, run::GENERATOR);
+    assert_eq!(seeded.key.seeds[0].path, ["test"], "the named stream is sealed with the seed");
+    let value = codec::read_canonical(&seeded_bytes).unwrap();
+
+    // A randomness grant without a sealed seed is refused, when written and when read; nothing falls back to entropy
+    // or a clock.
+    let mut unsealed = seeded.clone();
+    unsealed.key.seeds.clear();
+    assert_eq!(unsealed.write().unwrap_err().code, GENERATOR_INPUT);
+    let emptied = with(&value, &["payload", "key", "seeds"], Some(Json::List(Vec::new())));
+    assert_eq!(refused(&canonical(&emptied)), GENERATOR_INPUT);
+    let mut clocked = unsealed.clone();
+    clocked.key.parameters.grants.push(Grant {
+        kind: "clock".into(),
+        rights: vec!["read".into()],
+        ..file_grant("wall", DRAW.as_bytes())
+    });
+    assert_eq!(clocked.write().unwrap_err().code, GENERATOR_INPUT, "a clock is no seed either");
+    let mut undrawing = unsealed.clone();
+    undrawing.key.parameters.grants.clear();
+    assert!(undrawing.write().is_ok(), "a run that draws nothing needs no seed");
+
+    // Another generator identity cannot reinterpret saved seeds (DET.12): it is refused, written or read.
+    let mut other = seeded.clone();
+    other.key.seeds[0].algorithm = "xorshift-draft-1".into();
+    assert_eq!(other.write().unwrap_err().code, VERSION);
+    let entry = Json::object([
+        ("seed", Json::object([("role", Json::text("bytes")), ("sha256", Json::text(&sha256_hex(&seed)))])),
+        ("path", Json::List(vec![Json::text("test")])),
+        ("algorithm", Json::text("xorshift-draft-1")),
+    ]);
+    let renamed = with(&value, &["payload", "key", "seeds"], Some(Json::List(vec![entry])));
+    assert_eq!(refused(&canonical(&renamed)), VERSION);
+
+    // A sealed seed of another length is refused before the run starts, as `rng_init` would refuse it; the exact bytes
+    // of 32 are the only seed that reproduces.
+    let short = vec![7u8; 31];
+    let mut sealed_short = seeded.clone();
+    sealed_short.key.seeds[0].sha256 = sha256_hex(&short);
+    let short_bytes = sealed_short.write().unwrap();
+    let mut with_short = available.clone();
+    with_short.insert(sha256_hex(&short), short);
+    let ran = Cell::new(false);
+    let watched = |key: &Key, inputs: &Inputs| {
+        ran.set(true);
+        rerun(key, inputs)
+    };
+    let now = Admission::of(&sealed_short.key);
+    let answer = reproduce(&short_bytes, &with_short, &now, watched);
+    assert_eq!(answer, Reproduction::Refused(GENERATOR_INPUT.into()));
+    assert!(!ran.get(), "refused before execution");
+    let now = Admission::of(&seeded.key);
+    assert_eq!(reproduce(&seeded_bytes, &available, &now, rerun), Reproduction::Same(seeded.result.clone()));
+}
+
+// ------------------------------------------------------------------------------------------------- CT-DET-13
+
+/// A completed enumeration of a declared set that finds nothing.
+const NOTHING: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
+                       export fn main() -> List<Nat> effects [] {\n    return list<Nat>();\n}\n";
+
+/// The canonical bytes of any value, as a run outputs it.
+fn value_bytes(value: &Value) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    c600_run::encode::encode(value, &mut bytes).unwrap();
+    bytes
+}
+
+/// CT-LG4-04 (part: the record half of the wall-clock safety stop, which a runtime fault reports through `run::Fault`
+/// and which reads open, never reproduces and keeps its elapsed time outside the key and the exact payload; not run:
+/// the other halves, in `conformance_lg4.rs`, `jobs.rs` (the cache) and `c600-runtime`'s `faults.rs` (the deadline)).
+/// CT-DET-13 (part: an empty completed enumeration, a deterministic cut-off without a
+/// witness and a run that did not run are three distinct readings: the first is a completed run whose value is the
+/// empty list, so it reads complete and may deny; the second reads `within budget`, publishes nothing and never denies;
+/// the third reproduces as `not run`. A host refusal ends the run as an `error` that reads open and denies nothing, and
+/// reproduces as `not run`. A runtime fault that leaves no summary is recorded through `run::Fault`: a passed deadline
+/// as a safety stop that keeps its elapsed time outside the key and the exact payload, a lost runtime as an `error`
+/// with `KN7:resource_limit.runtime_lost`; both read open and reproduce as `not run`, and what the run published before
+/// the fault stays in the record; not run: a cancellation, which `ct_ps1_16_*` above reads open with no negative
+/// claim and never reproduces, and a fault record made by a real runtime process, which no product executor writes
+/// yet and whose mapping to `run::Fault` `c600-runtime/tests/fault_records.rs` runs code for code).
+/// The record's `Empty` is the answer's: this draft has no separate coverage variant for it (a reading for the freeze
+/// card).
+#[test]
+fn ct_det_13_empty_cut_off_not_run_and_faults_read_distinctly() {
+    // An empty completed enumeration: complete, empty, may deny.
+    let (empty, empty_bytes, empty_available) = Job::new(NOTHING, "main", &[]).record();
+    assert_eq!((empty.outcome(), empty.code()), ("completed", None));
+    let nothing = sha256_hex(&value_bytes(&Value::list(Vec::new())));
+    assert_eq!(empty.value(), Some(nothing.as_str()), "the answer is the empty list");
+    assert_eq!(empty.outputs(), Vec::<&str>::new());
+    let read = reading(&empty, &[]);
+    assert_eq!((read.coverage.clone(), read.may_deny()), (Coverage::Complete, true));
+    let now = Admission::of(&empty.key);
+    assert_eq!(reproduce(&empty_bytes, &empty_available, &now, rerun), Reproduction::Same(empty.result.clone()));
+
+    // A deterministic cut-off without a witness: open for the unexamined part, never complete, never empty.
+    let mut none_yet = Job::new(SEARCH, "main", &[100, 49]);
+    none_yet.limits = Amounts { steps: 20, ..WIDE };
+    let (cut, _, _) = none_yet.record();
+    assert_eq!((cut.outcome(), cut.code()), ("cut_off", Some(meter::code::STEPS)));
+    assert_eq!((cut.value(), cut.outputs()), (None, Vec::<&str>::new()), "no answer and no witness");
+    let read = reading(&cut, &[]);
+    assert_eq!(
+        (read.coverage.clone(), read.witnesses.clone(), read.may_deny()),
+        (Coverage::WithinBudget, vec![], false)
+    );
+
+    // Not run: a stop that cannot repeat has no examined set and answers `not run`, never `Empty`.
+    let deadline = Fault::Deadline { elapsed_ms: 1_500 };
+    let stopped = |fault: Fault, published: &[Vec<u8>]| {
+        let key = Job::new(NOTHING, "main", &[]).key(Vec::new());
+        let result = exact(&fault.ending(), published);
+        let record = Record { safety_stop: fault.safety_stop(), ..recorded(key, result, NOTHING.as_bytes()) };
+        let bytes = record.write().unwrap_or_else(|r| panic!("{r}"));
+        (Record::read(&bytes).unwrap(), bytes)
+    };
+    let (timed_out, timed_out_bytes) = stopped(deadline, &[]);
+    let answer = reproduce(&timed_out_bytes, &empty_available, &now, rerun);
+    assert_eq!(answer, Reproduction::NotRun(codes::SAFETY_STOP.into()));
+    let read = reading(&timed_out, &[]);
+    assert_eq!((read.coverage.clone(), read.may_deny()), (Coverage::Open(codes::SAFETY_STOP.into()), false));
+    let readings = [reading(&empty, &[]).coverage, reading(&cut, &[]).coverage, read.coverage];
+    assert!(readings.iter().enumerate().all(|(i, a)| readings[i + 1..].iter().all(|b| a != b)), "three readings");
+
+    // A host refusal: the executor's host answers a request with a refusal, so the run ends as an error.
+    let (refused, refused_bytes, refused_available) = Job::new(READS, "main", &[]).record();
+    assert_eq!(refused.outcome(), "error", "{:?}", refused.code());
+    let code = refused.code().expect("an error has its code").to_owned();
+    assert_eq!((refused.value(), field(&refused.result, &["outcome"])), (None, &Json::text("error")));
+    let read = reading(&refused, &[]);
+    assert_eq!((read.coverage.clone(), read.may_deny()), (Coverage::Open(code.clone()), false));
+    let now = Admission::of(&refused.key);
+    let answer = reproduce(&refused_bytes, &refused_available, &now, watched_never);
+    assert_eq!(answer, Reproduction::NotRun(code), "an error is not run again");
+
+    // A passed deadline keeps its elapsed time out of the key and the exact payload (DET.17); a published output stays.
+    let published = [nat_bytes(7)];
+    let (late, late_bytes) = stopped(Fault::Deadline { elapsed_ms: 9_000 }, &published);
+    assert_eq!(late.safety_stop, Some(9_000));
+    assert_eq!(late.outputs(), [sha256_hex(&nat_bytes(7))], "what was published before the stop stays");
+    assert_eq!(late.key.digest(), timed_out.key.digest());
+    assert_ne!(late_bytes, timed_out_bytes);
+    assert_eq!(late.outcome(), "cut_off");
+
+    // A lost runtime: an error with the runtime-lost code, no boundary, no counters, no elapsed time.
+    let (lost, lost_bytes) = stopped(Fault::RuntimeLost, &published);
+    assert_eq!((lost.outcome(), lost.code()), ("error", Some(codes::RUNTIME_LOST)));
+    assert_eq!(codes::RUNTIME_LOST, "KN7:resource_limit.runtime_lost");
+    assert_eq!(lost.safety_stop, None);
+    assert_eq!(field(&lost.result, &["stop"]), &Json::Null);
+    assert_eq!(field(&lost.result, &["used"]), &Json::Null);
+    assert_eq!((lost.value(), lost.outputs()), (None, vec![sha256_hex(&nat_bytes(7)).as_str()]));
+    let read = reading(&lost, &[]);
+    assert_eq!((read.coverage.clone(), read.may_deny()), (Coverage::Open(codes::RUNTIME_LOST.into()), false));
+    let answer = reproduce(&lost_bytes, &empty_available, &now, watched_never);
+    assert_eq!(answer, Reproduction::NotRun(codes::RUNTIME_LOST.into()));
+    assert_eq!(Record::read(&lost_bytes).unwrap(), lost, "the fault record reads back");
+    // An elapsed time belongs to a safety stop only.
+    let observed = Record { safety_stop: Some(5), ..lost.clone() };
+    assert_eq!(observed.write().unwrap_err().code, FORMAT);
+}
+
+/// A reproduction runner that must never be called: admission answers `not run` first.
+fn watched_never(_: &Key, _: &Inputs) -> Result<Json, Reproduction> {
+    panic!("a record that cannot repeat is not run");
+}
+
 // ------------------------------------------------------------------------------------------------- CT-BND-23
 
 /// CT-BND-23 (whole), BND.17, DET.4, DET.40, DET.7: every run record names its policy identity in the key; reproducing
@@ -755,6 +943,7 @@ fn ct_bnd_23_every_run_record_names_its_policy_and_reproduces_under_it_only() {
     let draw =
         Grant { kind: "randomness".into(), rights: vec!["draw".into()], ..file_grant("stream", READS.as_bytes()) };
     two.grants.push(draw);
+    two.seed = Some(vec![7; 32]);
     let (two_record, two_bytes, two_available) = two.record();
     let mut reordered = Admission::of(&two_record.key);
     reordered.grants.reverse();
@@ -786,10 +975,239 @@ fn ct_bnd_23_every_run_record_names_its_policy_and_reproduces_under_it_only() {
     network.key.parameters.grants = vec![Grant { kind: "network".into(), ..file_grant("x", READS.as_bytes()) }];
     assert_eq!(network.write().unwrap_err().code, FORMAT);
     let mut seeded = record.clone();
-    seeded.key.seeds = vec![Seed {
-        sha256: sha256_hex(&[7; 32]),
-        path: vec!["test".into()],
-        algorithm: "sha256-counter-draft-1".into(),
-    }];
+    seeded.key.seeds =
+        vec![Seed { sha256: sha256_hex(&[7; 32]), path: vec!["test".into()], algorithm: "sha256-counter-1".into() }];
     assert_eq!(Record::read(&seeded.write().unwrap()).unwrap().key.seeds, seeded.key.seeds);
+}
+
+// ------------------------------------------------------------------------------------------------- FREEZE-03
+
+/// `bytes` with the record's exact payload field `name` replaced, in canonical form.
+fn with_result(bytes: &[u8], name: &str, new: Json) -> Vec<u8> {
+    let value = codec::read_canonical(bytes).unwrap();
+    canonical(&with(&value, &["payload", "result", name], Some(new)))
+}
+
+/// FREEZE-03, DET.30, DET.6: the reader checks the result's shape before anything derives coverage from it. A
+/// `completed` result without its summary (no counters, no value) is refused with a typed refusal and never reads
+/// complete; only the two summary-less endings, a safety stop and a lost runtime, may lack the summary, each with its
+/// own code. A genuinely completed empty enumeration still reads complete and may deny.
+#[test]
+fn freeze_03_a_completed_result_without_its_summary_is_refused() {
+    // The positive control: a completed empty enumeration, as the writer records it.
+    let (empty, empty_bytes, _) = Job::new(NOTHING, "main", &[]).record();
+    assert!(empty.key.parameters.grants.iter().all(|grant| grant.kind != "clock"));
+    assert_eq!(Record::read(&empty_bytes).unwrap(), empty);
+    let read = reading(&empty, &[]);
+    assert_eq!((read.coverage.clone(), read.may_deny()), (Coverage::Complete, true));
+
+    // The review's counterexample: completed, code null, used null, value null.
+    let hollow = with_result(&with_result(&empty_bytes, "used", Json::Null), "value", Json::Null);
+    let original = hollow.clone();
+    assert_eq!(refused(&hollow), FORMAT);
+    assert_eq!(hollow, original, "a refusal leaves the bytes as they were");
+    let answer = reproduce(&hollow, &BTreeMap::new(), &Admission::of(&empty.key), watched_never);
+    assert_eq!(answer, Reproduction::Refused(FORMAT.into()), "refused before any reading");
+    // Each missing part alone is refused too: the counters, the value, the child ledger's shape.
+    assert_eq!(refused(&with_result(&empty_bytes, "used", Json::Null)), FORMAT);
+    assert_eq!(refused(&with_result(&empty_bytes, "value", Json::Null)), FORMAT);
+    assert_eq!(refused(&with_result(&empty_bytes, "children", Json::Null)), FORMAT);
+    assert_eq!(refused(&with_result(&empty_bytes, "children", Json::List(vec![Json::Null]))), FORMAT);
+    // A completed run has no stop boundary.
+    let (cut, cut_bytes, _) = {
+        let mut job = Job::new(SEARCH, "main", &[100, 49]);
+        job.limits = Amounts { steps: 20, ..WIDE };
+        job.record()
+    };
+    let boundary = field(&cut.result, &["stop"]).clone();
+    assert_ne!(boundary, Json::Null);
+    assert_eq!(refused(&with_result(&empty_bytes, "stop", boundary.clone())), FORMAT);
+
+    // A summary-ful stop keeps its boundary and counters and returns no value.
+    assert_eq!(Record::read(&cut_bytes).unwrap(), cut);
+    assert_eq!(refused(&with_result(&cut_bytes, "stop", Json::Null)), FORMAT);
+    assert_eq!(refused(&with_result(&cut_bytes, "used", Json::Null)), FORMAT);
+    let value = field(&empty.result, &["value"]).clone();
+    assert_eq!(refused(&with_result(&cut_bytes, "value", value)), FORMAT);
+    let mut stop = boundary.clone();
+    stop = with(&stop, &["phase"], Some(Json::text("nowhere")));
+    assert_eq!(refused(&with_result(&cut_bytes, "stop", stop)), FORMAT);
+
+    // Summary-less endings: only the two, each with its own outcome and code, and nothing of a summary.
+    let key = Job::new(NOTHING, "main", &[]).key(Vec::new());
+    let summary_less = |ending: Ending, safety_stop: Option<u128>| {
+        let record = Record { safety_stop, ..recorded(key.clone(), exact(&ending, &[]), NOTHING.as_bytes()) };
+        record.write()
+    };
+    assert!(summary_less(Fault::RuntimeLost.ending(), None).is_ok());
+    assert!(summary_less(Ending::SafetyStop, Some(3)).is_ok());
+    // A summary-less error under any other code is refused: it claims a stop it cannot show.
+    let other = summary_less(Ending::Fault { code: meter::code::STEPS }, None);
+    assert_eq!(other.unwrap_err().code, FORMAT);
+    let lost = summary_less(Fault::RuntimeLost.ending(), None).unwrap();
+    // A lost runtime with a summary's part, or under another outcome, is refused.
+    assert_eq!(refused(&with_result(&lost, "used", field(&empty.result, &["used"]).clone())), FORMAT);
+    assert_eq!(refused(&with_result(&lost, "outcome", Json::text("cut_off"))), FORMAT);
+    assert_eq!(refused(&with_result(&lost, "outcome", Json::text("completed"))), FORMAT);
+    // A summary-ful stop cannot carry a summary-less ending's code.
+    assert_eq!(refused(&with_result(&cut_bytes, "code", Json::text(codes::RUNTIME_LOST))), FORMAT);
+    let as_error = with_result(&cut_bytes, "outcome", Json::text("error"));
+    assert_eq!(refused(&with_result(&as_error, "code", Json::text(codes::RUNTIME_LOST))), FORMAT);
+}
+
+// ------------------------------------------------------------------------------------------------- FREEZE-15
+
+const MISMATCH: &str = "KN2:input.menu_binding_mismatch";
+
+/// A host that refuses every file read with a menu-binding mismatch and its typed fact (ERR.8).
+struct Mismatched(FailedFact);
+
+impl Host for Mismatched {
+    fn tariff(&mut self, _: &Request) -> Result<RowTariff, &'static str> {
+        Ok(RowTariff { kernel_cost: 1, result_bound: 16 })
+    }
+
+    fn perform(&mut self, _: &Request) -> Result<Value, &'static str> {
+        Err(refuse_with_fact(MISMATCH, self.0.clone()))
+    }
+
+    fn sink(&mut self, _: &Sink, _: &Value, _: &[u8]) -> Result<(), &'static str> {
+        Err(meter::code::NOT_GRANTED)
+    }
+}
+
+/// The record of `READS` run against a host that refuses with `fact`.
+fn refused_with(fact: FailedFact) -> (Record, Vec<u8>) {
+    let job = Job::new(READS, "main", &[]);
+    let key = job.key(Vec::new());
+    let loaded = build(&job.source);
+    let run = loaded
+        .run("m", "main", Vec::new(), &mut Mismatched(fact), &Options::new(key.limits))
+        .unwrap_or_else(|r| panic!("{r:?}"));
+    let result = exact(&Ending::Run { summary: &run.summary, output: run.output.as_deref() }, &[]);
+    let record = recorded(key, result, &job.source);
+    let bytes = record.write().unwrap_or_else(|r| panic!("{r}"));
+    (record, bytes)
+}
+
+fn binding(held: &str) -> FailedFact {
+    FailedFact::MenuBinding {
+        source: "binding".into(),
+        differs: "order".into(),
+        expected: Some("a".repeat(64)),
+        held: Some(held.repeat(64)),
+    }
+}
+
+/// FREEZE-15 (the session half), DET.6, ERR.8: a stop's typed fact is part of the exact payload. A host-supplied
+/// menu-order mismatch round-trips through the session run record, and two stops that differ only in their facts
+/// serialize differently.
+#[test]
+fn freeze_15_a_stops_typed_fact_round_trips_through_the_run_record() {
+    let (record, bytes) = refused_with(binding("b"));
+    assert_eq!((record.outcome(), record.code()), ("error", Some(MISMATCH)));
+    let stop = record.stop().expect("an error keeps its boundary");
+    assert_eq!(stop.failed_fact, Some(binding("b")), "the host's fact is in the record");
+    let back = Record::read(&bytes).unwrap();
+    assert_eq!(back, record);
+    assert_eq!(back.stop(), Some(stop));
+
+    // Only the fact differs; the bytes differ with it.
+    let (other, other_bytes) = refused_with(binding("c"));
+    assert_eq!(other.key, record.key);
+    assert_ne!(other_bytes, bytes);
+    assert_ne!(canonical(&other.result), canonical(&record.result));
+
+    // Each kind of fact round-trips.
+    let facts = [
+        FailedFact::MalformedField { field: "cap".into() },
+        FailedFact::MenuBinding { source: "request".into(), differs: "free_mode".into(), expected: None, held: None },
+        FailedFact::SearchBound { n: "7".into(), d: "9".into(), limit: 1 << 100 },
+        FailedFact::SearchBound { n: "7".into(), d: "9".into(), limit: u128::MAX },
+        FailedFact::SearchBoundNat { field: "n".into(), digits: 41 },
+    ];
+    for fact in facts {
+        let (_, bytes) = refused_with(fact.clone());
+        assert_eq!(Record::read(&bytes).unwrap().stop().and_then(|stop| stop.failed_fact), Some(fact));
+    }
+
+    // A fact that is not one of ERR.8's typed shapes is refused.
+    let boundary = field(&record.result, &["stop"]).clone();
+    let unknown = with(&boundary, &["failed_fact", "kind"], Some(Json::text("guess")));
+    assert_eq!(refused(&with_result(&bytes, "stop", unknown)), FORMAT);
+    let extra = with(&boundary, &["failed_fact", "note"], Some(Json::text("x")));
+    assert_eq!(refused(&with_result(&bytes, "stop", extra)), FORMAT);
+    let missing = with(&boundary, &["failed_fact"], None);
+    assert_eq!(refused(&with_result(&bytes, "stop", missing)), FORMAT);
+}
+
+/// FREEZE-03 and FREEZE-15 (part: a summary with a child ledger, a cancelled child, a source range and counters above
+/// `i128::MAX` round-trips through the record; a child whose code and stop disagree with its outcome is refused).
+#[test]
+fn freeze_03_a_summary_with_children_and_a_source_range_round_trips() {
+    use c600_run::meter::{ChildRecord, Outcome, Position, SourceRange, Summary};
+    let huge = Amounts { steps: u128::MAX, ..WIDE };
+    let stop = Position {
+        at: "main/0".into(),
+        phase: "interruption",
+        scope: "child".into(),
+        source: Some(SourceRange { digest: "d".repeat(64), start: 3, end: 9 }),
+        failed_fact: None,
+    };
+    let child = ChildRecord {
+        at: "main/0".into(),
+        requested: huge,
+        effective: WIDE,
+        outcome: Outcome::Cancelled,
+        code: Some(meter::code::CANCELLED_BY_USER),
+        stop: Some(stop.clone()),
+        used: WIDE,
+        returned_memory: 0,
+        live_after_return: 5,
+    };
+    let summary = Summary {
+        outcome: Outcome::Cancelled,
+        code: Some(meter::code::CANCELLED_BY_USER),
+        stop: Some(stop.clone()),
+        used: huge,
+        live_before_cleanup: 0,
+        live_after_cleanup: 0,
+        rows: Vec::new(),
+        children: vec![child],
+    };
+    let key = Job::new(NOTHING, "main", &[]).key(Vec::new());
+    let result = exact(&Ending::Run { summary: &summary, output: None }, &[]);
+    let record = recorded(key, result, NOTHING.as_bytes());
+    let bytes = record.write().unwrap_or_else(|r| panic!("{r}"));
+    let back = Record::read(&bytes).unwrap();
+    assert_eq!(back, record);
+    assert_eq!(back.stop(), Some(stop));
+    assert_eq!(field(&back.result, &["used", "steps"]), &Json::text(&u128::MAX.to_string()));
+
+    // A child's code and stop follow its outcome.
+    let children = field(&record.result, &["children"]).clone();
+    let Json::List(items) = &children else { panic!("a list") };
+    let completed = with(&items[0], &["outcome"], Some(Json::text("completed")));
+    assert_eq!(refused(&with_result(&bytes, "children", Json::List(vec![completed]))), FORMAT);
+    let no_code = with(&items[0], &["code"], Some(Json::Null));
+    assert_eq!(refused(&with_result(&bytes, "children", Json::List(vec![no_code]))), FORMAT);
+    let bad_source = with(&items[0], &["stop", "source", "start"], Some(Json::text("03")));
+    assert_eq!(refused(&with_result(&bytes, "children", Json::List(vec![bad_source]))), codes_canon());
+
+    // A child's memory counts are read exactly: u128::MAX reads, a count past it is refused, not saturated.
+    for name in ["returned_memory", "live_after_return"] {
+        let at_max = with(&items[0], &[name], Some(Json::text(&u128::MAX.to_string())));
+        let at_max_bytes = with_result(&bytes, "children", Json::List(vec![at_max]));
+        assert!(Record::read(&at_max_bytes).is_ok(), "{name} at u128::MAX reads");
+        let past_max = with(&items[0], &[name], Some(Json::text("10000000000000000000000000000000000000000")));
+        assert_eq!(
+            refused(&with_result(&bytes, "children", Json::List(vec![past_max]))),
+            FORMAT,
+            "{name} past u128::MAX"
+        );
+    }
+}
+
+fn codes_canon() -> &'static str {
+    "PS1:input.noncanonical_value"
 }

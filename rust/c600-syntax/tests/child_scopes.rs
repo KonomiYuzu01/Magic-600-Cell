@@ -13,7 +13,7 @@ use c600_syntax::{lower, parse, Lowered};
 
 /// One module `tool` with the given capability list and declarations.
 fn source(requires: &str, declarations: &str) -> String {
-    format!("edition \"6cs-draft-1\";\nmodule tool requires [{requires}];\n\n{declarations}")
+    format!("edition \"6cs-1\";\nmodule tool requires [{requires}];\n\n{declarations}")
 }
 
 fn lowered(declarations: &str) -> Lowered {

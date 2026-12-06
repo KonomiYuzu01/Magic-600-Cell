@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 # The renderer gate's fragment stage (C9 U5a): an opaque colour from the colour class and the built-in shade, with
 # tier-1 operations only. Every weight 1 counts 6 operations: approx_add 1, approx_mul 4, approx_sub 1. The overdraw
 # is the vertex stage's, sized from W3 (C9 U5c; renderer/acceptance/README.md, "User stages").

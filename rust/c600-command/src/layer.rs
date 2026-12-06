@@ -150,12 +150,15 @@ use crate::store::{
 use crate::table::{Binding, Kind, Lane, Metadata, Overlay, Registration, Row, Table, UndoClass};
 use crate::token::{args_digest, fresh_epoch, Secret, Token, TokenBinding};
 use crate::twist::{self, Twists, TWIST_ROW};
+use crate::values::ValueStore;
 use crate::view::{ViewSourceRef, Views, VIEW_CLOSE_ROW, VIEW_OPEN_ROW};
 use crate::worksheet::{
     compare_inputs, MacroVersion, Occupancy, Placement, Resolution, Worksheet, WorksheetRef, WORKSHEET_COMPARE_ROW,
     WORKSHEET_LOAD_ROW, WORKSHEET_SAVE_ROW,
 };
-use crate::workspace::{Provenance, RecordRead, RecordValue, RecordWrite, ResolvedDraft, WorkspaceRecord, RECORD_ROW};
+use crate::workspace::{
+    PickOrigin, Provenance, RecordRead, RecordValue, RecordWrite, ResolvedDraft, WorkspaceRecord, RECORD_ROW,
+};
 
 mod documents;
 mod playback;
@@ -321,6 +324,12 @@ pub struct Preview {
     /// and the commit waits out the settle interval once a frame shows this one. A preview that replaces an unseen
     /// replacement keeps its mark, since the solver has seen neither. `None` when it replaced nothing the solver saw.
     pub replaced: Option<u64>,
+    /// OV-5's label of a shown preview (ADR-D01.8; LP6-11): for a word a program produced, the program (its module's
+    /// source digest and entry), its author class and the classes of its parts, as [`crate::assistance::label`]
+    /// gives them from the word's provenance block at admission; for a picked word, the label of the list's producer
+    /// (BND.85). `None` for a typed word, an imported 0.4 macro, an inline recipe, and a pick from a fixed object set
+    /// or one the host does not resolve. The solve record's `AssistanceSummary` is apart from it.
+    pub source: Option<Value>,
 }
 
 fn rows_json(rows: &[SupportRow]) -> Value {
@@ -368,6 +377,10 @@ impl Preview {
         // ADR-D01.9's mark: only a replacement names the preview it replaced, so every other summary is as before.
         if let (Value::Object(fields), Some(replaced)) = (&mut summary, self.replaced) {
             fields.insert("replaced".to_owned(), Value::Int(replaced as i64));
+        }
+        // OV-5's label: only a program's word names its source, so every other summary is as before.
+        if let (Value::Object(fields), Some(source)) = (&mut summary, &self.source) {
+            fields.insert("source".to_owned(), source.clone());
         }
         summary
     }
@@ -512,6 +525,8 @@ struct Node {
     /// A partial undo's place (ADR-D01.15; draft): the action order of the journal entry it steps back inside and how
     /// many of that entry's literal moves stay applied; `None` for every other node.
     partial: Option<(u64, usize)>,
+    /// Whether this Full node has a verified legal word from solved (draft, Astra IR-05).
+    full_witnessed: bool,
     digest: String,
     depth: u64,
 }
@@ -865,6 +880,17 @@ fn cut_stack(changes: &BTreeMap<u64, Change>, stack: &[u64], cut: &BTreeSet<Stri
     dropped
 }
 
+/// What the jumbling kernel rows read at a layer's head (T2 draft; [`CommandLayer::tower_at_head`]).
+pub struct TowerAtHead<'a> {
+    /// The head's jumbling value with Jumble on; `None` with Jumble off.
+    pub head: Option<&'a Derived>,
+    pub revision: &'a Revision,
+    pub policy: ProtectionMode,
+    /// The pieces that carry the protected orbits under the pinned menu, in increasing order.
+    pub protect: Vec<u32>,
+    pub values: &'a mut ValueStore,
+}
+
 /// The command layer for one session.
 pub struct CommandLayer<S: Store = MemoryStore> {
     kernel: Arc<Kernel>,
@@ -979,6 +1005,9 @@ pub struct CommandLayer<S: Store = MemoryStore> {
     rec: playback::Rec,
     /// The document and log rows (LP4-14; [`crate::documents`]): the host's document service and its answers.
     docs: documents::Docs,
+    /// The value store of the epoch (T2 draft; [`crate::values`]): the derived and imported values of the runs' kernel
+    /// rows and the handles that name them. It is not durable: a restart replaces it (ONE.70).
+    values: ValueStore,
 }
 
 impl<S: Store> CommandLayer<S> {
@@ -992,12 +1021,16 @@ impl<S: Store> CommandLayer<S> {
         protected: ProtectedSet,
     ) -> CommandLayer<S> {
         let identity = digest(&identity_json(&kernel.identity()));
+        let solved = kernel.solved();
+        let full_witnessed = initial.model_id() == solved.model_id() && initial.digest() == solved.digest();
+        let values = ValueStore::new(revision.epoch);
         let start = Node {
             parent: 0,
             recipe: None,
             twists: Vec::new(),
             exit: None,
             partial: None,
+            full_witnessed,
             digest: initial.digest().to_owned(),
             depth: 0,
         };
@@ -1060,6 +1093,7 @@ impl<S: Store> CommandLayer<S> {
             generation: 0,
             rec: playback::Rec::default(),
             docs: documents::Docs::default(),
+            values,
         }
     }
 
@@ -1079,7 +1113,8 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// [`CommandLayer::new`] in the profile `profile` (BND.17; draft). The host sets it from the place the session
-    /// starts: an ordinary session, the practice copy included until LQ2 answers BND.15, is `solving`. The session's
+    /// starts: an ordinary session and the practice copy are `solving` (OV-5: the practice copy is a solving session,
+    /// BND.15). The session's
     /// start records it ([`Genesis::profile`]), a reopen reads it back ([`CommandLayer::open`]), and no row changes it.
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_profile(
@@ -1442,6 +1477,7 @@ impl<S: Store> CommandLayer<S> {
         let epoch = fresh_epoch(&self.epochs);
         self.epochs.insert(epoch);
         self.revision.epoch = epoch;
+        self.values = ValueStore::new(epoch);
         let fate = self.store.begin_epoch(epoch);
         self.settle_fate(fate, "the new epoch");
     }
@@ -1539,9 +1575,47 @@ impl<S: Store> CommandLayer<S> {
         &self.current
     }
 
+    /// Whether the Full head has a verified witness from solved (draft, Astra IR-05).
+    /// A label-only genesis supplies no witness, and a retained replay keeps its base's claim.
+    pub fn full_head_witnessed(&self) -> bool {
+        let head = &self.nodes[&self.head];
+        head.full_witnessed && head.digest == self.current.digest()
+    }
+
     /// The jumbling engine's value at the head with Jumble on, under the pinned menu; `None` with Jumble off (draft).
     pub fn jumbled(&self) -> Option<&Derived> {
         self.jumbled.as_ref().map(|jumbled| &jumbled.derived)
+    }
+
+    /// The epoch's value store (T2 draft; [`crate::values`]): the derived and imported values that the runs' kernel
+    /// rows made in this epoch, and their handles. A restart replaces it ([`CommandLayer::restart`]).
+    pub fn values(&self) -> &ValueStore {
+        &self.values
+    }
+
+    /// The epoch's value store, for a host bridge that serves the kernel rows (T2 draft).
+    pub fn values_mut(&mut self) -> &mut ValueStore {
+        &mut self.values
+    }
+
+    /// What the jumbling kernel rows read at the head (T2 draft): the head's jumbling value with Jumble on, the
+    /// revision, the protection policy, the pieces that carry the protected orbits under the pinned menu (as a pose
+    /// move judges them, [`jumble::protected_pieces`]; none without a pin), and the epoch's value store, borrowed
+    /// together.
+    pub fn tower_at_head(&mut self) -> TowerAtHead<'_> {
+        let protect = self.tower_protected_pieces();
+        TowerAtHead {
+            head: self.jumbled.as_ref().map(|jumbled| &jumbled.derived),
+            revision: &self.revision,
+            policy: self.policy,
+            protect,
+            values: &mut self.values,
+        }
+    }
+
+    /// The pieces protected by the layer's orbits under its pinned menu (T2 draft, Astra IR-04).
+    pub fn tower_protected_pieces(&self) -> Vec<u32> {
+        self.twists.as_ref().map_or_else(Vec::new, |twists| jumble::protected_pieces(twists, self.protected.orbits()))
     }
 
     /// KN2.4's `positions` row at the head (draft; CT-LB2-04): where each named piece's stickers are, as
@@ -2363,8 +2437,8 @@ impl<S: Store> CommandLayer<S> {
     }
 
     /// Ends the epoch and starts a fresh random one with a new per-launch secret (CT-ONE-21, L10). Previews, jobs,
-    /// handles and the frame reports end; durable receipts stay; other receipts become `unknown_outcome`, and the
-    /// refusals retained for the epoch are dropped; no token of the old epoch is valid. A transaction whose fate was unknown is adopted if the
+    /// handles, the value store's values ([`CommandLayer::values`]) and the frame reports end; durable receipts stay;
+    /// other receipts become `unknown_outcome`, and the refusals retained for the epoch are dropped; no token of the old epoch is valid. A transaction whose fate was unknown is adopted if the
     /// store answers that it holds it durably and dropped if the store answers that it does not; either answer ends its
     /// recovery. While the store cannot tell, the transaction stays unknown and the layer stays in read-only recovery,
     /// so no later action takes its place in the order; a later restart settles it. An action whose write a panic
@@ -3108,6 +3182,39 @@ impl<S: Store> CommandLayer<S> {
         Ok(ResolvedDraft { source: draft.clone(), letters, reads: vec![RecordRead::of(name, record)] })
     }
 
+    /// OV-5's label of the preview of `resolved` (ADR-D01.8; LP6-11): the label [`crate::assistance::label`] gives the
+    /// block of the record the draft read, when a program produced its word, or the block of the list's producer for a
+    /// picked word, as the host's reader resolves it ([`Provenance::pick_origin`]). A record that changed since the draft
+    /// read it gives the label of an unreadable block, every field `unknown` (BND.21); the preview is stale then
+    /// anyway (KN0.8). `None` for an inline recipe and for a word no program produced.
+    fn source_of(&self, resolved: Option<&ResolvedDraft>) -> Option<Value> {
+        let read = resolved?.reads.first()?;
+        let record = self.records.get(&read.record);
+        let block = record.and_then(|r| r.value.as_ref()).map(|value| value.provenance.as_bytes());
+        let label = if RecordRead::of(&read.record, record) == *read {
+            let block = block?;
+            let parsed = json::parse(block).ok();
+            let kind = parsed.as_ref().and_then(|b| b.get("producer").and_then(|p| p.get("kind")).cloned());
+            let picked = parsed.as_ref().and_then(|b| b.get("pick")).is_some_and(|pick| *pick != Value::Null);
+            if kind == Some(Value::String("program".into())) {
+                crate::assistance::label(block, &self.blocks)
+            } else if picked {
+                // A picked word takes its list producer's class (BND.85; OV-5 decision 9), so its preview names that
+                // producer, found through its block as admission finds it. A pick from a fixed object set, which no
+                // program built, or one the host does not resolve, names none.
+                match self.provenance.as_ref()?.pick_origin(block, &self.blocks)? {
+                    PickOrigin::Producer(text) => crate::assistance::label(text.as_bytes(), &self.blocks),
+                    PickOrigin::ObjectSet => return None,
+                }
+            } else {
+                return None;
+            }
+        } else {
+            crate::assistance::label(b"", &self.blocks)
+        };
+        json::parse(label.as_bytes()).ok()
+    }
+
     /// The draft digest of `p`'s draft as its records stand now (KN0.8). A record draft reads its records again, so a
     /// write of one, its undo included, makes the preview stale; an inline recipe's digest never changes.
     fn draft_now(&self, p: &Preview) -> String {
@@ -3179,6 +3286,7 @@ impl<S: Store> CommandLayer<S> {
                     Derivation::Derived(d) => (Some(d.state), d.effect, d.protection),
                     Derivation::Refused(r) => (None, r.effect, r.protection),
                 };
+                let source = self.source_of(resolved.as_ref());
                 let preview = Preview {
                     id,
                     command: command.to_owned(),
@@ -3193,6 +3301,7 @@ impl<S: Store> CommandLayer<S> {
                     effect,
                     protection,
                     replaced: self.replacing(),
+                    source,
                 };
                 let result = ResultRef { job: Some(id), digest: digest(&preview.summary()) };
                 if let Some(old) = self.slot.replace(preview) {
@@ -3442,6 +3551,7 @@ impl<S: Store> CommandLayer<S> {
             Derivation::Refused(r) => (None, r.effect, r.protection),
         };
         let id = self.next_job();
+        let source = self.source_of(Some(&resolved));
         let preview = Preview {
             id,
             command: invocation.command.clone(),
@@ -3456,6 +3566,7 @@ impl<S: Store> CommandLayer<S> {
             effect,
             protection,
             replaced: self.replacing(),
+            source,
         };
         if let Some(old) = self.slot.replace(preview) {
             self.history.insert(old.id, PreviewState::Replaced);
@@ -3501,6 +3612,7 @@ impl<S: Store> CommandLayer<S> {
             twists: Vec::new(),
             exit: None,
             partial,
+            full_witnessed: self.full_head_witnessed(),
             digest: post.clone(),
             depth,
         };
@@ -5238,6 +5350,7 @@ impl<S: Store> CommandLayer<S> {
             twists: Vec::new(),
             exit: None,
             partial: None,
+            full_witnessed: false,
             digest: entry.digest.clone(),
             depth,
         };
@@ -5397,12 +5510,15 @@ impl<S: Store> CommandLayer<S> {
         };
         let depth = self.nodes[&self.head].depth + 1;
         let mark = Some(digest(&exit.record));
+        // A retained journal or identity labels supply a Full witness. A label checkpoint alone supplies a theorem.
+        let full_witnessed = head.derived.reachability().retained() || post == self.kernel.solved().digest();
         let node = Node {
             parent: self.head,
             recipe: None,
             twists: Vec::new(),
             exit: mark,
             partial: None,
+            full_witnessed,
             digest: post.clone(),
             depth,
         };
@@ -5662,7 +5778,16 @@ impl<S: Store> CommandLayer<S> {
         let literal = levels::word_digest(&word);
         let depth = self.nodes[&self.head].depth + 1;
         let digest = jumbled.digest.clone();
-        let node = Node { parent: self.head, recipe: None, twists: word, exit: None, partial: None, digest, depth };
+        let node = Node {
+            parent: self.head,
+            recipe: None,
+            twists: word,
+            exit: None,
+            partial: None,
+            full_witnessed: false,
+            digest,
+            depth,
+        };
         let transaction = Transaction {
             kind,
             event,

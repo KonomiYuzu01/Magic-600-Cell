@@ -1,0 +1,19 @@
+[package]
+name = "c600-migrate"
+description = "Magic 600 Cell path B importer (PS3.1 to PS3.9): a locked copy of a 0.4 session read into the C600-MIGRATE package, validated and replayed from the package alone, then published (LP6)"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+c600-digest = { path = "../c600-digest" }
+c600-kernel = { path = "../c600-kernel" }
+c600-platform = { path = "../c600-platform" }
+c600-session = { path = "../c600-session" }
+
+[build-dependencies]
+c600-digest = { path = "../c600-digest" }
+
+[dev-dependencies]
+c600-command = { path = "../c600-command" }
+c600-session = { path = "../c600-session", features = ["mem-disk"] }

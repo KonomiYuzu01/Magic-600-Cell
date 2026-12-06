@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module research_preflight requires [];
 
 export fn check_availability(plan: record { bound: Bool, checkers: List<record { id: Text, registered: Bool, source_digest: Text }>, derived: List<record { digest: Text, pointer: Text, role: Text }>, historical: List<Text>, inputs: List<record { path: Text, role: Text, sha256: Text, state: Text }>, label: Text, matrix_reasons: List<Text>, missing: List<record { cites: List<Text>, name: Text }>, resolved: List<Text>, source: Text }) -> record { checked: Bool, checkers: List<record { id: Text, source_digest: Text }>, dependencies: List<record { cites: List<Text>, kind: Text, name: Text, path: Text, pointer: Text, sha256: Text, state: Text }>, evidence_leaf: Bool, inputs: List<record { digest: Text, kind: Text, path: Text, pointer: Text, role: Text }>, kind: Text, label: Text, reasons: List<Text>, refutes: Bool } effects [] {

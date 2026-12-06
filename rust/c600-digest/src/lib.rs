@@ -1,5 +1,5 @@
 //! SHA-256 (FIPS 180-4), written here so that no crate needs a dependency for it. Source digests (LG1.3, LG4.12)
-//! and the counter-addressed generator `sha256-counter-draft-1` (DET.61) use it.
+//! and the counter-addressed generator `sha256-counter-1` (DET.61) use it.
 
 #![forbid(unsafe_code)]
 

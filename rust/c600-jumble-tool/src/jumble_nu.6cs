@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module jumble_nu requires [];
 
 export fn nu_facts() -> record { defined: Bool, nonzero: Nat, reason: List<Text>, values: List<Nat> } effects [snapshot] {

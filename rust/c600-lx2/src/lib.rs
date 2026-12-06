@@ -111,7 +111,7 @@ const ALLOCATION_FAILED: &str = "memory allocation of";
 /// What the standard library writes to standard error when a thread overflows its stack, before the process ends.
 const STACK_OVERFLOWED: &str = "has overflowed its stack";
 const WIDE: Amounts = Amounts { steps: 1 << 40, kernel_cost: 1 << 40, memory: 1 << 40, output: 1 << 40 };
-const HEADER: &str = "edition \"6cs-draft-1\";\nmodule lx2 requires [];\n\n";
+const HEADER: &str = "edition \"6cs-1\";\nmodule lx2 requires [];\n\n";
 const PROPOSE: &str = "    let p = propose(w, target(\"operation.preview\"));\n";
 
 /// A native fault of the injection device, fired from c600-runtime's fault hook.

@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module research_fixpoints requires [];
 
 export fn least_fixed_point(nodes: List<record { children: List<Nat>, kind: Text }>) -> record { holds: Bool, members: List<Nat>, rounds: Nat } effects [] {

@@ -2,6 +2,8 @@
 //! debugger's; a dispatched host row is a suspended kernel call that a duplicate request neither dispatches nor charges
 //! again. The contract cases, by ID, are in `tests/stepping.rs`.
 
+mod support;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
@@ -15,7 +17,7 @@ use c600_syntax::{lower, parse, Lowered};
 
 const WIDE: Amounts = Amounts { steps: 1 << 40, kernel_cost: 1 << 40, memory: 1 << 40, output: 1 << 40 };
 
-const SOURCE: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const SOURCE: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
     fn add(x: Nat, y: Nat) -> Nat effects [] {\n    let s = exact_add(x, y);\n    return s;\n}\n\n\
     fn probe() -> Nat effects [snapshot] {\n    return read_snapshot<Nat>(\"pieces\");\n}\n\n\
     export fn main(a: Nat) -> Nat effects [snapshot] {\n    let b = add(a, 2);\n    return exact_add(b, probe());\n}\n";
@@ -102,7 +104,7 @@ fn a_suspended_call_is_dispatched_and_charged_once() {
     };
     let dispatcher = format!("r{n}");
     let awaiting = format!("{call}/await");
-    assert_eq!(performed.load(Ordering::SeqCst), 1);
+    assert_eq!(support::performed_reaching(&performed, 1), 1);
     // A duplicate request: the same answer, no second dispatch.
     for _ in 0..3 {
         let again = stepper.step(&expected, &dispatcher);

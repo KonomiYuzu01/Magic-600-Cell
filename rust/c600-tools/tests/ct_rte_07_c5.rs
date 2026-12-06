@@ -39,7 +39,7 @@ const CORPUS: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/../../work/experiments/language-lx/lx3-sandbox-flow/corpus/");
 
 /// The corpus's loop: ten items, one tick each. The loop's value is the host's answer to the last tick.
-const TICKS: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const TICKS: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
     export fn go() -> Nat effects [snapshot] {\n    \
     return repeat(10, 0, fn(done: Nat) -> Nat {\n        return read_snapshot<Nat>(\"tick\");\n    });\n}\n";
 
@@ -148,6 +148,9 @@ fn recovers(mut rt: Runtime, limits: Amounts) {
     assert_eq!((host.served, rt.spawns()), (10, spawns + 1), "ten ticks in a fresh child");
 }
 
+/// CT-LG4-04 (part: the key B10's wall-clock safety stop ends the run cut off with `KN7:resource_limit.safety_stop` in
+/// a runtime process; not run: the stop's run record, in `c600-session/tests/persist_run.rs`, the cache's charges, in
+/// `c600-session/tests/jobs.rs`, and the four resources, in `c600-run/tests/conformance_lg4.rs`).
 /// B10: the host blocks in each tick for 20 ms; the run's safety stop of 1 ms cuts it off once a call returns.
 #[test]
 fn ct_rte_07_full_b10_safety_stop() {

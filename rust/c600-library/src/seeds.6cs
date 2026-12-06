@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module seeds requires [];
 
 export fn seed_report(orbit: Int, seed: List<record { kind: Text, moves: Word, node: Nat, orbit: Nat, sign: Int }>) -> record { collateral: List<Int>, expansion_sha256: Text, moved_pieces: Nat, moved_stickers: Nat, net_sha256: Text, orbit: Int, orbit_pieces: Nat, orbit_stickers: Nat, primitive_count: Nat, support: List<record { orbit: Int, pieces: Nat, stickers: Nat }> } effects [snapshot] {

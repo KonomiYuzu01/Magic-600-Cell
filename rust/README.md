@@ -10,11 +10,11 @@ runs on its own interpreter over the typed IR (route RT1, LQ9). The frozen archi
 
 | Crate | What it holds |
 | --- | --- |
-| `c600-ir` | The typed IR draft `c600-ir-draft-1`: data types, and short constructors for hand-built test programs |
+| `c600-ir` | The typed IR `c600-ir-1`: data types, and short constructors for hand-built test programs |
 | `c600-check` | The checker over the IR: base types (LG2.1), exactness (LG2.19 to LG2.22), effects, capabilities, views and capability separation (LG3), report order and contract refusal (LG4.1, LG4.3) |
 | `c600-syntax` | The parser of `.6cs` source files: source byte checks, parsing with recovery, the canonical layout, and lowering into the IR draft with a source map (LG1, LG4.12) |
 | `c600-digest` | SHA-256, raw and in hex, for the other crates |
-| `c600-run` | The interpreter over the IR draft (route RT1) with the `lp1-exec-draft-1` reference meter and generator (M2), and the run-time boundary under capability separation with FP.17's provenance blocks (M3) |
+| `c600-run` | The interpreter over the IR (route RT1) with the `lp1-exec-1` reference meter and generator (M2), and the run-time boundary under capability separation with FP.17's provenance blocks (M3) |
 | `c600-kernel` | The 600-cell-Full kernel read straight from `assets/`, its chapter 01 API, and the oracle adapter `c600-oracle-adapter` (M4) |
 | `c600-jumble` | The jumbling half of the kernel API (M5): exact poses over Q(√5), K⁺, piece regions, twists and menus, states with their pose tables, the observations, and the adapter `c600-jumble-adapter` that the differential harness drives |
 | `c600-session` | The session store below the language: the journal, revisions, snapshots, the commit path, undo, branches and program jobs (M6), and the document service over `c600-log` (LP4-14) |
@@ -43,6 +43,7 @@ runs on its own interpreter over the typed IR (route RT1, LQ9). The frozen archi
 | `c600-checkers` | KN6's independent checkers as kernel code: one per certificate kind, the research-archive kind as a family of sub-checkers with their own identities and mutation gates (LP5, R2 to R6; scaffold) |
 | `c600-archive` | PS3's research archive import and exchange: the versioned import table, records with no format key, manifest and member checks, the import report, the typed claim bindings and the check-bundle export; it executes nothing (LP5, R0 and R1; scaffold) |
 | `c600-research` | The research host: research overlay rows and host reads, the KN6 check job adapter, reproducible research jobs on engine-owned branches, the obligation export row and the research output panel's rows (LP5, R8 to R10; scaffold) |
+| `c600-migrate` | Path B, the importer of a 0.4 session (PS3.1 to PS3.9): the locked copy under 0.4's lock, guard and watch, a read-only SQLite and WAL reader over the copy, conversion of every PS3.3 target, FP.24's package written and read back from its bytes alone, replay with the kernel and publication through the session store (LP6; scaffold) |
 
 The checker depends on the IR crate only, and the syntax crate on the IR and digest crates; the syntax crate's tests
 also run the checker. The interpreter depends on the IR and digest crates and the big-integer crates, not on the
@@ -57,7 +58,9 @@ view model depends on the digest crate only, and the display contract on the dig
 The module crate depends on the syntax, IR, checker, interpreter and digest crates, and has no path to the command
 layer.
 The runtime depends on the syntax, checker, interpreter, IR, digest and module crates and the big-integer crates, and
-has no path to the command layer; the module crate gives it the binding a bound job is built from (LP4-2).
+has no path to the command layer; the module crate gives it the binding a bound job is built from (LP4-2). The
+session store is its dev-dependency, so that its fault-record test reports a runtime fault to a run record; the
+session store has no edge to the runtime.
 The tools crate depends on the syntax, checker, interpreter, IR, digest, kernel and module crates, on the command
 layer, and on the runtime, display and view crates: its host bridge connects the interpreter, in process or in the
 runtime's own process (C3), to the command layer as the runtime's host, its views build on the display contract and the
@@ -120,9 +123,10 @@ with the archive checksums of LX-5's crate run. The archives are vendored in `ve
 
 - The IR is a draft and changes freely until the IR freeze (PHS.49). The checker's tests build IR by hand; the syntax
   crate's tests write the nine frozen exactness cases in source as well (M7).
-- The IR and the checker advertise the exactness and execution contract `lp1-exec-draft-1` and refuse a program pinned
-  to another contract or IR version with `LG4:input.ir_version_unsupported`. Form 2 (`lp1-exec-region-draft-1`) is not
-  built, so CT-LG2-05's form-2 half is not applicable, which is no pass (PHS.63).
+- The IR and the checker advertise the exactness and execution contract `lp1-exec-1` and refuse a program pinned
+  to another contract or IR version with `LG4:input.ir_version_unsupported`. Form 2 is not
+  built and is withdrawn from 1.0 with its contract identity (the syntax and IR freeze), so CT-LG2-05's form-2 half is
+  not applicable, which is no pass (PHS.63).
 - Capability separation: the checker records each entry's separation form (reads state, prepares previews) while the
   flow rule is off (BND.41) and never emits `LG3:capability.flow_refused` before LQ2 sets that rule (CT-BND-24,
   CT-ERR-15). Under chapter 07's interim grant table an own, forked or imported tool prepares no preview in a solving
@@ -166,8 +170,14 @@ with the archive checksums of LX-5's crate run. The archives are vendored in `ve
   results, workspace writes and reads, previews, receipt reads, budgets and calls of a value that is no function. A
   result is reported at the expression it returns, the rest of the innermost `let`. A literal pattern has no path of
   its own, so a pattern that does not fit the scrutinee is reported at the match; it compares as an exact equality
-  does, so an `Int` scrutinee takes a `Nat` pattern. The IR draft has no identity-tower levels, so the types carry
-  none and `LG2:type.level_mismatch` (LG2.3) does not arise yet.
+  does, so an `Int` scrutinee takes a `Nat` pattern.
+- The identity tower (T1 draft until the IR freeze, PHS.49; `c600-check/tests/tower.rs`). The IR draft's types carry
+  puzzle, level, goal and cost-unit indices, with the built-in sum types `Verdict`, `Partial`, `Reachability` and
+  `Derivation`, declared sum types (`Module::types`), `case` and `construct`, the kernel rows (`snapshot`, `project`,
+  `digest`, `compare`, `derive`, `import`, `reachability`, `check`) and `imply` along LG2.11's edges. A misfit of the
+  tower has its own code: `LG2:type.identity_mismatch`, `level_mismatch`, `cost_unit_mix`, `reachability_missing`,
+  `mode_mismatch` or `verdict_required`, at any depth and through generics. Source syntax waits for T1b and the
+  interpreter's values and host rows for T1c: until then the interpreter refuses these nodes at load.
 - One fault, one finding. Where a value's base type does not fit and an exactness rule would also apply to it, the base
   type comes first: the finding is `LG2:type.mismatch`, and the value's exactness is not checked, because the exactness
   rules assume a value of the right base type. LG2.22's precedence orders the exactness codes only, so this is a draft
@@ -204,11 +214,11 @@ with the archive checksums of LX-5's crate run. The archives are vendored in `ve
   site instantiates with a workspace or preview effect is `LG3:effect.undeclared` at the call (LG3.5, LG3.6), also
   through a function value or a record field; recursion through a callable passed to a parameter whose bound has no
   effect variable is traced (LG2.20); and a function value or closure keeps its approximate-control bit, so an exact
-  use of its result is `LG2:type.exactness_violation` (LG2.22). Open: a callable known only by its declared type
-  carries no control bit, since the IR draft's function type has no place for one, so an exact use of its
-  approximate result is `LG2:type.exact_required`; the refusal holds and only the code differs until the IR freeze
-  (PHS.49). A further lead, not yet fixed: recursion steered inside the callee, where a helper calls its callable
-  parameter in a `display_if` branch and is passed a function that reaches the helper again, is admitted.
+  use of its result is `LG2:type.exactness_violation` (LG2.22). The IR draft's function type carries that bit (T1
+  draft), so a callable known only by its declared type keeps it too, and a callable that selects its result under
+  approximate control enters only a slot whose type keeps the bit. A further lead, not yet fixed: recursion steered
+  inside the callee, where a helper calls its callable parameter in a `display_if` branch and is passed a function
+  that reaches the helper again, is admitted.
 - Not in M1, because they need the runtime (M2, M3): the fixed acknowledgement of BND.43, the saved-word half of
   CT-LG3-07, the undo half of CT-LG3-03 and research output that never becomes a solving preview (BND.61). M3 builds
   the acknowledgement, the saved-word half and BND.61's refusal at run time (below); the undo half of CT-LG3-03 runs in
@@ -375,7 +385,7 @@ with the archive checksums of LX-5's crate run. The archives are vendored in `ve
 The syntax details below are drafts, settled under the plan's section 8. They freeze with the syntax and the IR
 (PHS.49) and may change until then.
 
-- Edition and bytes (LG1.1 to LG1.3). Every file starts with `edition "6cs-draft-1";`, the only supported edition. A
+- Edition and bytes (LG1.1 to LG1.3). Every file starts with `edition "6cs-1";`, the only supported edition. A
   missing header gives `LG1:syntax.edition_missing` at an insertion point, another edition gives
   `LG1:syntax.edition_unsupported`, and nothing after the header is read. Source is strict UTF-8 with LF line ends and
   no byte-order mark; anything else is `LG1:syntax.invalid_encoding` with no span, the digest of the raw input and the
@@ -492,16 +502,18 @@ The syntax details below are drafts, settled under the plan's section 8. They fr
   32, all in part, on RT1 only. The alias traces cross a call, since `let` scopes nest. A child trace that completes
   takes its limits at its first `child` row, so that each requested cap is cut as the trace's is.
 - The other 8 are listed with the reason the IR draft cannot express them: a call frame without a slot that holds two
-  bindings (1, generator-nested-same-name), text order (1), a flow check (1, abstract-trace-charges) and display form 2
+  bindings (1, generator-nested-same-name), a text-comparison trace whose rows charge no memory (1), a flow check (1, abstract-trace-charges) and display form 2
   (5). They still replay through the meter.
 - The product output profile is not the fixtures' (CV.5): a realisation publishes values with the fixture's byte
   counts, and `output-retained-at-cutoff`'s one-byte denied unit gets two bytes of kernel-cost headroom, since no
   `c600-json-1` unit is shorter than three bytes.
 - `load` checks the IR identity and the program's names, arities, literals and precisions
-  (`LG4:input.ir_version_unsupported`, `LG4:input.ir_rejected`). `Loaded::run` evaluates with an explicit work stack:
+  (`LG4:input.ir_version_unsupported`, `LG4:input.ir_rejected`), and refuses with `LG4:input.ir_rejected` a host row
+  (a snapshot read, a declassifier, a file read, a workspace write, a kernel row) whose type is nested deeper than
+  `c600_run::transfer::TYPE_DEPTH` (64), which the runtime's codec shares (P2-10 (a)). `Loaded::run` evaluates with an explicit work stack:
   one charge row per operation (DET.55), interruption observed before each operation (DET.56), aliases and owners
   (DET.58), each output unit as one fused row of encoding work, buffer and bytes (DET.56, DET.59), a preview
-  request's priced `encode` pass before `invoke`, the generator `sha256-counter-draft-1` (DET.61) and `display_if`
+  request's priced `encode` pass before `invoke`, the generator `sha256-counter-1` (DET.61) and `display_if`
   charging the selected branch only (DET.64). A stop names the call path, the operation and its source range.
 - Exact products and assertions (LP2 drafts). An integer `exact_mul` charges the tariffs' integer product: under
   `Tariffs::TEST` one kernel unit per pair of eight-bit limbs, and a reservation of one byte plus the operands' bits
@@ -595,14 +607,20 @@ The syntax details below are drafts, settled under the plan's section 8. They fr
   magnitude 1 to 1200 (chapter 01), and a literal with another letter is refused. No alphabet has a letter of
   magnitude above 1200, so a word with one, also inside an aggregate, has no canonical form, and `Loaded::run` refuses
   an argument that holds one with `PS1:input.noncanonical_value` before the run starts (`c600-run/tests/interp.rs`).
-  A letter of 0 still runs: the kernel refuses it as a generator when it acts, and `c600-jumble-tool` reads a `Word`
-  as flattened grip and item indices, which start at 0, until it takes menu words (an LP2 draft, below).
+  A host's answer, a read's or a receipt, that holds a word, a word key, a Full trace key or a compressed word's leaf
+  with a letter outside 1 to 1200, 0 included, stops the run after its row with `PS1:input.noncanonical_value`, as
+  the runtime's parent stops the child's (`c600_run::transfer::check_answer`, which the codec shares; P2-10 (a)). As
+  an argument a letter of 0 is refused at the start in both executors (Astra IR-17); `c600-jumble-tool`'s entries
+  take pinned menu words instead (P2-10 (a), Option A; `c600-runtime/tests/transfer_bounds.rs`).
 - Drafts, which freeze with the IR (PHS.49): operation names, the stop locator, the frame layout (parameters,
   captures, `let` and loop slots and operand temporaries; a body's own result has no slot), a value's canonical byte
   length as retained metadata (so an output unit is one fused row), the receipt request record, the JSON form of a
   word (a word key has none, LG2.13; LG2.18's key contract stays an open choice, PHS.55) and `DraftTariffs`, test-only
-  tariffs for the rows the frozen vectors do not price. The IR draft has one read construct for snapshots and
-  workspace records; the IR freeze should split it.
+  tariffs for the rows the frozen vectors do not price. The IR has one read construct for snapshots and
+  workspace records, which the freeze keeps unsplit: no static rule decides the path, since programs admitted apart
+  share one store (FREEZE-01), hosts preload records and stores carry across runs (MR04, MR07, MR08), and a name the
+  program writes can still miss. A keyless read looks in the store first and asks the engine on a miss;
+  `read_snapshot<T>("q", x)` is always an engine read.
 - Lists and words (LP2 drafts): `Value::List` (`Value::list`) and `Value::WordEqualityKey`. A list's logical size is
   a record's, after DET.57's sequence row: a 4-byte tag, 8 bytes per variable-sequence element, and the elements. Its
   JSON form is an array in written order. Each operation is one step: `length` reserves its integer; `index` lends or
@@ -1385,7 +1403,8 @@ The syntax details below are drafts, settled under the plan's section 8. They fr
   and the meter's summary. KN5.12 stays open: only the shell proposes in M6, and its proposal replaces the pending
   preview.
 - Gaps: the secret and the 64-bit epoch number come from std's randomly keyed hasher, the time and the process ID,
-  not from the operating system's generator; `FsDisk` syncs a directory entry on Unix only, and it opens a new handle
+  not from the operating system's generator; `FsDisk` syncs a directory entry through `c600_platform::sync_directory` on every platform (on Windows since LP6-05;
+  compiled and run there only by CI's Windows jobs), and it opens a new handle
   for each append, cut and sync, so on Linux a sync may miss a write-back error that the writing handle would see,
   and on Windows a scanner that holds the journal without sharing can fail a commit and its rollback alike (Fable
   lead L8); there is no historical workspace version (a snapshot of an earlier revision holds its state only); a
@@ -1450,8 +1469,10 @@ The syntax details below are drafts, settled under the plan's section 8. They fr
   and never activates (`record`); FP.13's flat menu words with their chunks, annotations and X3's expansion bound
   (`word`); FP.19's facts envelope, read into `c600-evidence`'s graph, with the display word for each recorded
   function edition (`facts`); FP.29's migration record, the function-edition change and FP.28's publication, which
-  validates a whole generation before it writes anything, writes it durably and only then appends the active pointer
-  (`migrate`); 0.4's preview certificate as a recorded claim (`legacy`, PS3.7); and the run record (`run`, PS1.31):
+  validates a whole generation before it writes anything, writes it durably and only then appends the active pointer,
+  and `Publisher::imported_head`, which verifies the active checkpoint against the retained archive and gives the
+  snapshot where a live session's undo starts and stops (PS3.8, CT-PS3-12, F19) (`migrate`); 0.4's preview
+  certificate as a recorded claim (`legacy`, PS3.7); and the run record (`run`, PS1.31):
   chapter 09's `ReproKey` with every DET.1 field, the consulted inputs captured by digest before the key is sealed,
   the grants, the profile and the policy identity, and the exact payload. A run record reads DET.30's coverage, counts
   a published witness once a check record confirms it (KN7.4), and admits a reproduction before execution, which
@@ -1592,7 +1613,9 @@ run or not applicable is no pass (PHS.63).
   reading 18's undo fix (pull request 416, in LP3's pull request 417) makes CT-LG3-03 and CT-LB7-01 whole by union,
   and the owner's exit sign-off of the same day moves reading 17's owner-machine halves to the post-freeze on-screen
   line (its reading (a)): the tool now prints 128 whole (34 by union), 7 not applicable, 8 waiting and 105 indexed
-  elsewhere, and on `0260e6b1` still the exit count.
+  elsewhere, and on `0260e6b1` still the exit count. The IR line (section "Status of the IR line") moves the 19 IDs
+  of reading 14: on its candidate the tool prints 143 whole (46 by union), 9 not applicable, 11 waiting and 85
+  indexed elsewhere.
 - The headless Linux legs of CT-DET-02, CT-DET-15 and CT-PS1-01 run in the Linux Rust job
   (`.github/workflows/linux-rust.yml`, owner decision of 16 November 2026), against the same pinned bytes as the
   Windows shards, so CT-PS1-01 is whole. The Python comparisons with J1 run there too, in the J1 job (PHS.19's
@@ -2377,9 +2400,13 @@ run or not applicable is no pass (PHS.63).
   the run checks its header against its pinned menu. A generator (LP2's draft, DET.61) stays in its run: it has no
   value tag, a value that holds one is refused whole, and its type crosses as type tag 27 (value and type tags are
   separate spaces; type tag 26 is F2 and F5's type, below). The lengths that a frame's compressed words derive are
-  bounded together by one frame's bits, so one word of up to 16,382 doublings of a letter crosses.
-  Above the bound a host's answer reaches the run in process but stops the child's run with
-  `PS1:input.noncanonical_value`, a known difference (crate draft 15).
+  bounded together by one frame's bits, so one word of up to 16,382 doublings of a letter crosses. The codec's three
+  bounds are the interpreter's too (`c600_run::transfer`; external review finding P2-10 (a)), so both executors
+  refuse alike: a host row's type nested deeper than 64 levels at the load stage with `LG4:input.ir_rejected`, and a
+  host's answer above the compressed-word bound, or with a word letter outside 1 to 1200, after its row with
+  `PS1:input.noncanonical_value` (crate drafts 7, 14 and 15; `tests/transfer_bounds.rs`). So does any other answer
+  the codec cannot write: the in-process check uses the codec's own canonical-form predicates and counts its bytes
+  (critical-path read G-2). An argument with a letter of 0 is refused at the start in both (Astra IR-17).
 - LP2's draft F2 and F5: an element crosses as value tag 24, its field's byte (0 for F2, 1 for F5) and its residue's
   byte, and the field types as type tag 26 and the field's byte. An unknown field byte or a residue at or above the
   prime is refused on both sides. As an argument an element reaches the child, which refuses it as the run in process
@@ -2422,15 +2449,16 @@ run or not applicable is no pass (PHS.63).
   before each message only, so a blocking host call is not interrupted.
 - Not built: OS isolation of the child (a job object with kill-on-close, a restricted or AppContainer token,
   filesystem and network confinement); LX-2's and LX-4's decisive runs (C9, on the owner's machine). CT-RTE-04's other
-  8 traces need what the IR draft lacks: a call frame without a slot that holds bindings, text order, a flow check and
-  an executor for `lp1-exec-region-draft-1` (LP2). At LP3's command-table freeze they leave LP3's run under PHS.52 and
-  stay on record in DET.65's vectors (owner, 20 November 2026, items 3 and 4; DET.65), so CT-RTE-04 runs whole at 32.
+  8 traces need what the IR draft lacks: a call frame without a slot that holds bindings, memory-free comparison rows,
+  a flow check and an executor for display form 2 (LP2; form 2 is withdrawn from 1.0 at the syntax and IR freeze). At LP3's command-table freeze they leave LP3's run
+  under PHS.52 and stay on record in DET.65's vectors (owner, 20 November 2026, items 3 and 4; DET.65), so CT-RTE-04
+  runs whole at 32.
 - Evidence kind: source and synthetic. The fault rehearsals are not LX-2 evidence, and no timing is measured.
 
 ## Status of LP3, C5: the source route
 
 - `c600-tools` holds the built-in 600-cell-Full tool as 600 Cell Script source,
-  [`full_600_cell.6cs`](c600-tools/src/full_600_cell.6cs), in edition `6cs-draft-1` (syntax candidate A). Its one entry,
+  [`full_600_cell.6cs`](c600-tools/src/full_600_cell.6cs), in edition `6cs-1` (syntax candidate A). Its one entry,
   the exported command `preview_word(w: Word)`, proposes the word the solver named to `operation.preview` and returns
   the acknowledgement's two fields as a record `{base, id}`. The base library's first entries, among them LB1's literal
   words, LB2's exact completion and LB2's recipes and reports, are language code in `c600-library` (section "Status of
@@ -2887,7 +2915,7 @@ run or not applicable is no pass (PHS.63).
     computed once for its inputs, and frames only read it (EV3.10).
   - `chart`: a chart's survey over camera poses, with exact verdicts at exact poses from `c600-display`'s checks and
     display data between them (LB4.2), and a user chart's admission as far as `c600-display` reaches it (LB4.3).
-  - `tool`: the source [`representations.6cs`](c600-repr/src/representations.6cs) (edition `6cs-draft-1`, syntax
+  - `tool`: the source [`representations.6cs`](c600-repr/src/representations.6cs) (edition `6cs-1`, syntax
     candidate A) with six entries, each admitted under the built-in column; the Rust manifest with the class
     `view_aid`; the review of the class against the exact entry definitions and the row set, which also finds an
     exported function the manifest does not list and source bytes other than the ones the manifest names; and the form
@@ -2986,7 +3014,7 @@ run or not applicable is no pass (PHS.63).
 ## Status of LP3, C8: the jumbling tool, headless half
 
 - `c600-jumble-tool` is LB6.5's row "Named twist/word checker and kept checks", class `checking`: PHS.22's built-in tool
-  for jumbling. Its source [`jumble_checker.6cs`](c600-jumble-tool/src/jumble_checker.6cs) (edition `6cs-draft-1`,
+  for jumbling. Its source [`jumble_checker.6cs`](c600-jumble-tool/src/jumble_checker.6cs) (edition `6cs-1`,
   syntax candidate A) has two entries, `check_named_twist` and `check_named_word`, each admitted under the checker's
   built-in column through `c600_tools::tool`. Each proposes the literal word the solver named and reads no state, so
   the tool never chooses or outputs a word by itself. `word` reads a `Word` as literal jumbling letters, cap then item,
@@ -3267,7 +3295,7 @@ run or not applicable is no pass (PHS.63).
   half of LB2's row "Residuals and exact completion", LB2's rows "Star and recipe construction", "Collateral and
   support", "Net and Strict protection", "Guarded setups and buffers" and "Named macro analysis and comparison", and
   parts of its rows "Seeds and full seed analysis" and "Orbit catalogue and collateral stage order". Its source
-  [`words.6cs`](c600-library/src/words.6cs) (edition `6cs-draft-1`, syntax candidate A, in the canonical layout) is the
+  [`words.6cs`](c600-library/src/words.6cs) (edition `6cs-1`, syntax candidate A, in the canonical layout) is the
   module `words` with one exported pure function, `power(w: Word, n: Int) -> Word`: `w` written out `n` times,
   `inverse(w)` written out `-n` times for a negative `n`, and `word[]` for `n = 0`. A power is literal: nothing cancels.
   Concatenation, inverse, conjugate and commutator are the IR draft's own operations (LG2.15), so the library adds
@@ -3682,12 +3710,14 @@ with no handle kept between calls and no callback. Like the IR, it is a draft un
 - Tests. CT-EV1-01, CT-EV1-02, CT-EV1-03, CT-EV1-05 and CT-EV1-07 run whole (`c600-editor/tests/ct_ev1_0N.rs`, each
   test named by its ID); `tests/completion.rs` covers completion contexts and `tests/dependencies.rs` EV1.9's
   dependency part.
-- DRAFT: the evidence obligation. The IR draft has no claim types, so a declaration the context requires to supply
-  evidence meets the obligation when it, or a function it calls, has an exact evidence sink (`use_evidence`).
+- DRAFT: the evidence obligation. It does not read the IR draft's claim types yet (T1 draft), so a declaration the
+  context requires to supply evidence meets the obligation when it, or a function it calls, has an exact evidence sink
+  (`use_evidence`).
 - Not built, which is no pass (PHS.63):
   - a layout that keeps comments: `format` still drops them;
   - inferred types of locals: the checker reports none, so hover gives a local's declared type or says why not;
-  - model and level on hover, and evidence references: the IR draft has no identity tower, levels or claims;
+  - model and level on hover, and evidence references: the identity tower, levels and claims exist in the IR draft
+    only (T1 draft) and have no source form yet;
   - field completion beyond the declared record types of parameters;
   - renaming a binding inside a recovery hole: such occurrences stay unchanged and are listed in `skipped`;
   - a missing dependency of a dependency is reported at the draft's import; identities are compared for the draft's
@@ -4264,10 +4294,22 @@ interpreter, the tools, representations and library crates are its dev-dependenc
     statement is typed;
   - the mathematician's check of the pass's fixes, and their review of the parts the pass left unchanged, which each
     record's `review` field names;
-  - a rendered reference or explanation page in the shell or the docs site: `render` gives Markdown text only;
+  - a rendered reference or explanation page in the shell: `render` gives Markdown text only, which D0's pages
+    commit under `docs/language/`;
   - RT4's host decomposition (RTE.80), since RT4 is not built (LB6.6).
 - Evidence kind: source and fixture. The fixtures' instances are the real model's and the research fixtures'; a pass
   proves no universal lemma and records no human comprehension result (EV5.4).
+- LP6's D0 (milestone 2) adds the generated pages of the language product documentation under `docs/language/`:
+  `reference::render_module` gives one module's page with links to its source file and its record's page, and
+  `reference::reference_unbound` gives the reference of modules with no recorded identity, which have no manifest and
+  so no closure digest (a module that imports another has a closure only with its dependencies' files). `pages`
+  renders a principle record's page from its file, with the state `admit` gave it, and a folder's index.
+  `tests/d0_docs.rs` generates a page for each of the 40 shipped `.6cs` files under the crates' `src/` (checked
+  together, imports resolving among them) and one for each of the 15 records, and fails when a committed page is
+  missing, not current or has no source; `C600_DOCS_BLESS=1` rewrites them. The product inventory's
+  (`tools/release/language-inventory.json`) compiled `.6cs` files and the pages must be one set. The state-read column
+  is computed with policy table version 1's declassifiers (`reference::shipped_policy`, OV-5), and each exported
+  function's page line names its base-tier ruling and facts, or that the tier does not list it.
 
 ## Status of LP4, LP4-11: the glossary check and the learning path
 
@@ -4682,3 +4724,79 @@ LP4-11's `c600-command` part (EV5.8, EV5.9; LQ14; DT-M1 K3), a draft under the m
   capability; the review clause of CT-EV5-02 waits for the mathematician's check (every step and LP4-11 row still says
   so in `review`); the keys' concepts are LP4-11's proposal under that review; the keyboard's and the help's display.
 - Evidence kind: source. No human or display claim.
+
+## Status of the IR line: the identity tower and the freeze candidate
+
+The IR line builds the constructs that the owner's reading 14 of 22 November 2026 indexed with the IR's freeze, and
+the candidate for the syntax and IR freeze
+([plan](../docs/progress/1.0/language-ir-freeze-plan.md),
+[packet](../docs/progress/1.0/language-ir-freeze-packet.md)). Every name below is a draft until the owner signs the
+freeze (PHS.49).
+
+- The identity tower in the IR and the checker (T1a): `c600_ir`'s `Puzzle`, `Level`, `Goal`, `CostUnit`,
+  `ReachKind` and `KernelOp`; the tower's types (`Piece<P>` to `Derivation<P>`, `Partial<T>`, `Holds<P,G>`,
+  `Cost<P,U>`), sum type declarations, `Expr::Construct`, `Expr::Case` and `Expr::Kernel`, `Prim::Imply`,
+  `Prim::ToCost` and `Prim::CostValue`. The checker refuses with LG2's type codes and follows LG2.11's `imply` edges
+  only. Tests: `c600-check/tests/tower.rs`.
+- Source forms (T1b, `c600-syntax`): the types with type arguments, the kernel calls (`snapshot<P>()`,
+  `project<L>(s)`, `compare<L>(a, b)`, `check<G>(s)`, `digest`, `derive`, `import`, `reachability`), `imply<G>`,
+  `to_cost<P,U>`, `cost_value`, `type` declarations with one constructor per line, constructors and constructor
+  matches; the formatter and the editor's outline know them. Lowering gives a kernel row the type `_`, and the
+  interpreter takes the type the row returns. Tests: `c600-syntax/tests/conformance_lg2.rs`, `sum_types.rs`.
+- The interpreter (T1c, `c600-run/src/tower.rs`): the tower's values with their canonical bytes, key orders and
+  logical sizes, construction, cases and kernel rows with their charges, and the refusals before and after a row's
+  step; the codec's value tags 28 to 34, type tags 32 to 48 and request tag 7 (`c600-runtime/src/codec.rs`). Tests:
+  `c600-run/tests/tower.rs`, `c600-runtime/tests/tower_wire.rs`.
+- The hosts (T2): the jumbling tool's rows (`c600-jumble-tool/src/rows/tower.rs`) and the bridge's 600-cell-Full rows
+  (`c600-tools/src/bridge/tower.rs`) answer every kernel row under a declared tariff; derived and imported states live
+  in `c600_command::values::ValueStore`, one per engine epoch, keyed by their derivation, so a value may be evicted and
+  recomputed (KN2.15, DET.16) and an ended epoch's handle refuses with `KN2:stale.epoch_changed`. The boundary counts
+  every kernel row as a state read (`c600-run/src/boundary.rs`). Tests: `tower_rows.rs` in both crates.
+- `exact_less` on `Text` by scalar value (T4, CT-DET-28's text half; `c600-run/tests/det65_programs.rs`).
+- Run records (R1 to R3, `c600-session/src/persist/run.rs`): `Ending::Fault` for a runtime fault that leaves no
+  summary, the generator's algorithm and a 32-byte sealed seed pinned and checked, and a fixed run's payload and
+  coverage kept among other jobs (`c600-session/tests/persist_run.rs`, `jobs.rs`, `c600-runtime/tests/fault_records.rs`).
+- Modules (M1 to M3): a run refuses an approval whose session or menu identity differs
+  (`KN1:input.identity_mismatch`); an optional manifest extension supplies no evidence (CT-LG5-07's evidence half);
+  the three KN2 rotation-request refusals carry a typed failed fact (CT-ERR-16).
+- Rotation requests (T3): the opaque exact type `RotationRequest` (jumbling only), the literal
+  `rotation<menu_direct|menu_drag>(cap, "line")` bound to the run's pinned menu, and the `resolve(r)` kernel row, which
+  the jumbling host answers with a one-letter `MenuWord` through KN3.8's resolver and records in
+  `Rows::resolutions()`; the Full bridge refuses it. `resolve` is a class row of its own (`Row::Resolve`), apart from
+  the reads and `derive` (BND.57). Codec: value tag 35, type tag 49, kernel operation 8. Tests:
+  `c600-run/tests/rotation.rs`, `c600-jumble-tool/tests/rotation_rows.rs`; CT-LG2-16 whole.
+- One set of transfer limits for both executors (external review P2-10 (a)): `c600-run/src/transfer.rs` holds the
+  type depth, the letter range and the compressed words' length bits, which the codec uses; `load` refuses a deeper
+  host-row type, and a host answer outside them stops the run at its row as the runtime's own process does
+  (`c600-runtime/tests/transfer_bounds.rs`). Both executors also check each start argument against its entry's
+  declared type and the value domain (no negative cost, letters 1 to 1,200), and an answer's whole encoded size
+  against the frame; the jumbling checker's entries take pinned `MenuWord` arguments instead of 0-based words. The
+  in-process answer check refuses every form the codec cannot write, with the codec's own canonical-form predicates,
+  so a menu key under a Full header or a menu word key out of form stops both executors with
+  `PS1:input.noncanonical_value` (critical-path read G-2).
+- The review round's fixes (gpt-6.2-astra review `20261201T014140Z-4b4e2e58`, 20 findings, all fixed): derivations
+  keyed by their base's own store key, imports by their model and menu, the value store by the engine's epoch; Full
+  reachability `witnessed` only from a verified genesis; certificates with the certified state's subject; refused
+  derivations with their certificates; host-only `yes`, `no` and `witnessed`; goal-indexed types checked where
+  written; callables' effects kept through `Partial` and sums; literal matches on verdicts covered; built-in tools
+  deriving only solver-named words; one menu pin per bound module run; ERR.8's typed fact on a language run's stop.
+- The critical-path read's fixes: a generic call binds each type variable once and consistently, a callable's
+  parameter included and contravariantly, and a returned callable takes the call's bindings, so no generic route
+  launders a value's type (G-1, `c600-check/tests/generics.rs`); the answer check and the codec share one set of
+  canonical forms (G-2, above). From the five-shard Sonnet read: a signature's type variables are fixed in its body,
+  so a generic body never supplies a concrete value as its `T`; the built-in named-word check is linear in the calls
+  (`c600-check/tests/tower.rs`); start arguments meet the codec's canonical forms, and a kernel request, sink or
+  output over the frame stops in process as in the child (`c600-runtime/tests/transfer_bounds.rs`); the debugger
+  steps a bound run under its pinned menu (`ModuleRun::options`, `c600-tools/tests/ev1_host.rs`); the value store
+  holds at most `HELD_VALUES` (64) values and evicts the least recently used (`c600-command/src/values.rs`).
+  The second read (5 December): a body's own type variable binds a callee's variable like any type, so
+  `cast<U>(a: U) -> Nat { return app(id_nat, a); }` no longer types a `U` as `Nat` (`c600-check/tests/generics.rs`);
+  the editor resolves `alias.Name` in a type to the import alias and its member, and a declared sum type's name to
+  its declaration, so renaming an alias keeps the draft lowering (`c600-editor/tests/sum_type_names.rs`). The freeze
+  packet's section 6 maps each finding to its tests and lists the deferred minors.
+- Conformance halves: CT-LG2-10's equal labels with unequal poses (`c600-jumble-tool/tests/ct_lg2_10_goals.rs`) and
+  CT-DET-12's scheduling in the runtime's own process (`c600-runtime/tests/ct_det_12_scheduling.rs`).
+- Not built: form 2 (LG2.21), proposed as not in 1.0 on the freeze card; LQ2's policy table (OV-5), which is LP6's.
+  The freeze card also carries the renames, the settle list, H-08's `reads` amendment and the readings for the IDs that
+  do not run whole.
+- Evidence kind: source and synthetic. No Windows, input, display or timing claim.
