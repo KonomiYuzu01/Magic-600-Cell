@@ -310,16 +310,16 @@ def prompt_reach(caps: int = 600, presses: int = PRESSES) -> set[int]:
 
 
 def reachable_orbits(model: MidSolve) -> dict[str, int | None]:
-    """E-F11: the working orbits that the start reaches with no named item, and the Residual each shows: every command
-    run once without its argument, and every run of up to PRESSES presses of one bound key (the default keymap's solving
-    keys E, A, B, H, N, Shift+N, Alt+N, and LabSolve's host key F11). Only orbit.switch, target.next.activate (N; the
-    start's Next is order[12]) and the demo state's F11 change the working orbit; E, A and B step positions within it.
-    F11 runs reach the endgame state (its working orbit order[34], Residual 2) and the fresh state (order[0])."""
+    """F-4: the working orbits that the start reaches with no named item, and the Residual each shows: every solving
+    row run without its argument and every run of up to PRESSES presses of one bound key (E, A, B, H, N, Shift+N,
+    Alt+N, and LabSolve's host key F11). orbit.switch without its argument steps to the next orbit in stage order
+    (SolvingDemo.SwitchOrbit), so a run of k presses reaches order[11 + k]; N activates the start's Next, order[12];
+    F11 runs reach the endgame state's working orbit (order[34], Residual 2) and the fresh state's (order[0]). The
+    console check D03EFixturesLieBeyondAFivePressWalk walks the real demo; this replica explains its numbers."""
     order, atlas = model.order, model.atlas
     fresh = atlas[order[0]]["pieces"] - 3 - order[0] % 4 * 3
-    return {f"O{model.working:02d}": int(model.residual(model.working)),
-            f"O{order[12]:02d}": int(model.residual(order[12])),
-            f"O{order[34]:02d}": 2, f"O{order[0]:02d}": fresh}
+    reached = {f"O{order[11 + k]:02d}": int(model.residual(order[11 + k])) for k in range(PRESSES + 1)}
+    return {**reached, f"O{order[34]:02d}": 2, f"O{order[0]:02d}": fresh}
 
 
 def position(task: str) -> int:
@@ -372,6 +372,25 @@ class Fixtures(unittest.TestCase):
         }
         built = {row["id"]: row["answer"]["value"] for row in self.rows if row["state"] is not None}
         self.assertEqual(built, wanted)
+
+    def test_f4_the_console_walk_is_registered_and_its_dispatch_is_labsolves(self):
+        # F-4 (Fable, gate 6): the bound is proved on the real demo by a console check, which walks every solving key
+        # of the key map, every solving row without its argument and F11, one to five presses each, for the five
+        # fixtures. Its dispatch must be LabSolve.Execute's, line for line.
+        tests = text(LAB / "tests" / "D03ETests.cs")
+        self.assertIn('("D03EFixturesLieBeyondAFivePressWalk", D03EFixturesLieBeyondAFivePressWalk)', tests)
+        self.assertIn("for (int presses = 1; presses <= 5; presses++)", tests)
+        self.assertIn('runs.Add(("F11", d => d.NextState()));', tests)
+        self.assertIn('frame.HostKeys["F11"] = Demo.NextState;', text(LAB / "app" / "Live" / "LabSolve.cs"))
+        lab = text(LAB / "app" / "Live" / "LabSolve.cs")
+        lab = lab[lab.index("string? why = command switch"):]
+        lab = [line.strip() for line in lab[:lab.index("};")].splitlines()[2:]]
+        mine = tests[tests.index("_ = command switch"):]
+        mine = [line.strip().replace("demo.", "Demo.") for line in mine[:mine.index("};")].splitlines()[2:]]
+        self.assertEqual(mine, lab)
+        commands = re.findall(r'"([a-z.]+)" =>', "\n".join(lab)) + ["target.next.activate"]
+        listed = re.search(r"D03ESolvingCommands =\s*\{([^}]*)\}", tests).group(1)
+        self.assertEqual(re.findall(r'"([a-z.]+)"', listed), commands)
 
     def test_f11_no_command_without_its_argument_and_no_key_run_reaches_a_named_orbit(self):
         # E-F11: lv3-residual's O13 was what orbit.switch with no argument (and N) reaches from the start, so three

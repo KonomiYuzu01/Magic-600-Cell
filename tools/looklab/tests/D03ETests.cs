@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Magic600.Chrome;
 
 // ADR-D03, track E (learning and the run): its console tests. Program.cs registers this list once (build step A0); the track
@@ -19,6 +20,7 @@ internal static partial class Program
         ("D03ELevelOpensItsKeys", D03ELevelOpensItsKeys),
         ("D03ELadderEnablesNothing", D03ELadderEnablesNothing),
         ("D03EPassedLevelsStartQuiet", D03EPassedLevelsStartQuiet),
+        ("D03EFixturesLieBeyondAFivePressWalk", D03EFixturesLieBeyondAFivePressWalk),
     };
 
     private static string D03ELearnFolder => FileAt("data/learn");
@@ -223,5 +225,96 @@ internal static partial class Program
         {
             if (Directory.Exists(folder)) Directory.Delete(folder, true);
         }
+    }
+
+    // F-4 (Fable, gate 6): the commands LabSolve.Execute sends to the solving demo, and its dispatch, which
+    // tests/test_d03_e.py pins against LabSolve.cs.
+    private static readonly string[] D03ESolvingCommands =
+        { "target.current.set", "buffer.assign", "target.frame.set", "orbit.switch", "target.next.set", "target.next.clear", "target.next.activate" };
+
+    private static void D03ESolve(SolvingDemo demo, string command, string? argument)
+    {
+        _ = command switch
+        {
+            "target.current.set" => demo.SetTarget(argument),
+            "buffer.assign" => demo.AssignBuffer(argument),
+            "target.frame.set" => demo.SetFrame(argument),
+            "orbit.switch" => demo.SwitchOrbit(argument),
+            "target.next.set" => demo.SetNext(argument),
+            "target.next.clear" => demo.ClearNext(),
+            _ => demo.ActivateNext(),
+        };
+    }
+
+    // F-4: on the real demo, no run of one to five presses of one key of the default key map, of one solving row run
+    // without its argument, or of LabSolve's host key F11, reaches a fixture's named item: lv3's orbit as the working
+    // orbit, lv5-wanted's position as the Target and lv5-buffer's as Buffer B in the start's working orbit; nor does a
+    // run of one to five Down or Up presses in the cap prompt, then Enter, name lj1-cap's cap. Each fixture's answer is
+    // what the strip (or the cap map) reads once its item is named.
+    private static void D03EFixturesLieBeyondAFivePressWalk()
+    {
+        OrbitAtlas atlas = Atlas;
+        var tasks = new Dictionary<string, (string Task, string Answer)>(StringComparer.Ordinal);
+        using (JsonDocument fixtures = JsonDocument.Parse(File.ReadAllText(Path.Combine(D03ELearnFolder, "fixtures.json"))))
+            foreach (JsonElement f in fixtures.RootElement.GetProperty("fixtures").EnumerateArray())
+                if (f.GetProperty("state").ValueKind == JsonValueKind.String)
+                    tasks[f.GetProperty("id").GetString()!] = (f.GetProperty("task").GetString()!, f.GetProperty("answer").GetProperty("value").ToString());
+        Sequence(tasks.Keys.OrderBy(k => k, StringComparer.Ordinal), new[] { "lj1-cap", "lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted" }, "the built fixtures changed: walk the new ones too");
+        int Named(string id, string pattern) => int.Parse(Regex.Match(tasks[id].Task, pattern).Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
+        int Orbit(string id) => Named(id, @"\bO(\d\d)\b");
+        int Position(string id) => Named(id, @"\bp(\d{4})\b");
+
+        var runs = new List<(string Name, Action<SolvingDemo> Press)>();
+        using (JsonDocument keys = JsonDocument.Parse(File.ReadAllText(FileAt("data/design/keymap.json"))))
+            foreach (JsonElement b in keys.RootElement.GetProperty("bindings").EnumerateArray())
+            {
+                string command = b.GetProperty("command").GetString()!;
+                if (!D03ESolvingCommands.Contains(command)) continue;
+                string? argument = b.TryGetProperty("argument", out JsonElement a) && a.ValueKind == JsonValueKind.String ? a.GetString() : null;
+                runs.Add((b.GetProperty("key").GetString()!, d => D03ESolve(d, command, argument)));
+            }
+        Check(runs.Count >= 7, $"the key map's solving keys were not found ({runs.Count})");
+        foreach (string command in D03ESolvingCommands) runs.Add(("row " + command, d => D03ESolve(d, command, null)));
+        runs.Add(("F11", d => d.NextState()));
+
+        int working = new SolvingDemo(atlas).State.Orbit;
+        foreach (var run in runs)
+            for (int presses = 1; presses <= 5; presses++)
+            {
+                var demo = new SolvingDemo(atlas);
+                for (int i = 0; i < presses; i++) run.Press(demo);
+                SolvingState s = demo.State;
+                string at = $"{run.Name} pressed {presses} time(s)";
+                foreach (string id in new[] { "lv3-residual", "lv3-unknown" })
+                    Check(s.Orbit != Orbit(id), $"{at} makes {id}'s orbit O{Orbit(id):00} the working orbit");
+                Check(!(s.Orbit == working && s.Target == Position("lv5-wanted")), $"{at} names lv5-wanted's position as the Target");
+                Check(!(s.Orbit == working && s.BufferB == Position("lv5-buffer")), $"{at} names lv5-buffer's position as Buffer B");
+            }
+
+        string Cell(SolvingDemo d, string slot, bool detail) { StripCell c = d.State.Cells().First(x => x.Slot == slot); return detail ? c.Detail : c.Value; }
+        foreach (string id in new[] { "lv3-residual", "lv3-unknown" })
+        {
+            var d = new SolvingDemo(atlas);
+            Check(d.SwitchOrbit($"O{Orbit(id):00}") == null, $"{id}'s orbit cannot be made the working orbit");
+            Equal(Cell(d, "residual", false), tasks[id].Answer, $"{id}'s answer is not the strip's Residual");
+        }
+        var wanted = new SolvingDemo(atlas);
+        Check(wanted.SetTarget($"p{Position("lv5-wanted"):0000}") == null, "lv5-wanted's position cannot be the Target");
+        Equal(wanted.State.WantedPlace(), tasks["lv5-wanted"].Answer, "lv5-wanted's answer is not where the strip says the Wanted piece is");
+        var buffer = new SolvingDemo(atlas);
+        Check(buffer.AssignBuffer($"B:p{Position("lv5-buffer"):0000}") == null, "lv5-buffer's position cannot be Buffer B");
+        Equal(Cell(buffer, "buffer_b", true), tasks["lv5-buffer"].Answer, "lv5-buffer's answer is not the piece the strip says Buffer B holds");
+
+        CapMapModel map = Rim("wj-ia-300");
+        int cap = Named("lj1-cap", @"\bcap (\d+)\b");
+        foreach (int by in new[] { 1, -1 })
+            for (int presses = 1; presses <= 5; presses++)
+            {
+                var prompt = new CapPrompt(() => map, c => CapNaming.Refusal(c, true, null));
+                for (int i = 0; i < presses; i++) prompt.Move(by);
+                Check(prompt.Accept() != cap, $"{(by > 0 ? "Down" : "Up")} pressed {presses} time(s) and Enter names lj1-cap's cap");
+            }
+        Check(new CapPrompt(() => map, c => CapNaming.Refusal(c, true, null)).Accept() == null, "Enter on the open prompt names a cap");
+        Equal(map.Nc(cap)?.ToString(System.Globalization.CultureInfo.InvariantCulture), tasks["lj1-cap"].Answer, "lj1-cap's answer is not the cap's N_c");
     }
 }

@@ -6,11 +6,11 @@
     {"wait_ms": 2000},
     {"chord": "Space"},
     {"wait_ms": 300},
-    {"text": "> orbit.switch O28"},
+    {"text": "> orbit.switch O33"},
     {"wait_ms": 200, "dump": true},
     {"chord": "Enter"},
     {"wait_ms": 800}
   ],
-  "answer": 1235,
-  "note": "Reference for novice/lv3-residual: the finder's typed mode makes O28 the working orbit; the last dump's strip reads Residual 1235 for O28."
+  "answer": 2058,
+  "note": "Reference for novice/lv3-residual: the finder's typed mode makes O33 the working orbit; the last dump's strip reads Residual 2058 for O33."
 }
