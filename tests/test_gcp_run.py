@@ -1596,6 +1596,19 @@ class D03RehearsalTests(unittest.TestCase):
                         self.assertNotIn(digest, text)
                 self.assertNotIn("defects-2.json.gz.b64", text, path.name)
 
+    def test_the_sealed_decode_leaves_no_file_and_names_no_digest(self):
+        # The runner read of 156bfa20: a decode that throws part way left the partial temporary file, as the caller's
+        # $sealed was still null; and a mismatch named the decoded file's SHA-256, which reached the unit's status and
+        # the log. Get-SealedFile deletes its file on any failure, and its mismatch message is fixed.
+        code = ps_code(RUN_PS1)
+        sealed = "\n".join(block(code, "function Get-SealedFile", "return $target"))
+        self.assertIn("} catch { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue; throw }", sealed)
+        guarded = sealed[sealed.index("$target = Join-Path"):sealed.index("} catch { Remove-Item -LiteralPath $target")]
+        for step in ("[IO.File]::Create($target)", "$gzip.CopyTo($out)", "Get-FileHash", "throw 'the decoded sealed list does not have the SHA-256 that the launch named'"):
+            self.assertIn(step, guarded)
+        self.assertNotIn("$digest,", sealed)
+        self.assertNotRegex(sealed, r"throw \"[^\"]*\$digest")
+
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
 class D03RerunSealedTests(StubbedGcloud):
