@@ -386,8 +386,10 @@ class TruthAndScriptWidgets(unittest.TestCase):
         """B6, D03-T-06 (part): TruthText writes the rail's and the strip's cells as text and reads them back; D03-P-36
         and D03-P-37: the headless UI check builds a table, a tree and a missing program's panel."""
         self.assertTrue(registered("D03TruthRoundTripOnModelText"))
-        solving = text(CHROME / "Model" / "Solving.cs")
+        # TruthText has its own file so that Solving.cs, whose digest track E's fixtures record, stays main's (integrator).
+        solving = text(CHROME / "Model" / "TruthText.cs")
         self.assertIn("public static class TruthText", solving)
+        self.assertNotIn("TruthText", text(CHROME / "Model" / "Solving.cs"))
         self.assertIn("public static string Write(SolvingState state, bool byId)", solving)
         self.assertIn("public static (IReadOnlyList<RailCell> Rail, IReadOnlyList<StripCell> Strip) Read(string text)", solving)
         ui = text(LAB / "app" / "Live" / "D03UiB.cs")
