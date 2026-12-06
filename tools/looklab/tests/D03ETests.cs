@@ -154,6 +154,8 @@ internal static partial class Program
             new Binding("Tab", "any", "orbit.switch", null, null),
             new Binding("R", "any", "view.residuals", null, null),
             new Binding("T", "any", "target.current.set", null, null),
+            // A working key whose row no level's discloses.keys names, so no card can ever open it (O1).
+            new Binding("H", "any", "appearance.high_contrast.set", null, null),
         };
         var disclosure = new KeyDisclosure();
         ladder.StartDisclosure(disclosure, bindings);
@@ -161,13 +163,17 @@ internal static partial class Program
         Equal(disclosure.State("orbit.switch", "Tab"), KeyCapState.Bound);
         Equal(disclosure.State("view.residuals", "R"), KeyCapState.Bound);
         Equal(disclosure.State("target.current.set", "T"), KeyCapState.Unbound);
+        Equal(disclosure.State("appearance.high_contrast.set", "H"), KeyCapState.Bound);
         // What the agent opens during the unit is new.
         ladder.Disclose(disclosure, "LV5");
         Equal(disclosure.State("target.current.set", "T"), KeyCapState.Disclosed);
-        // A profile that has passed nothing starts with nothing opened.
+        // A profile that has passed nothing opens only the rows no level names: they read quiet and bound, and every
+        // level's keys stay unopened (O1, Fable's closure check).
         var none = new KeyDisclosure();
         LearnLadder.Load(D03ELearnFolder).StartDisclosure(none, bindings);
-        Check(none.Opened.Count == 0 && none.Used.Count == 0 && !none.On, "a profile with no passed level opened keys");
+        Sequence(none.Opened, new[] { "appearance.high_contrast.set" }, "a profile with no passed level opened a level's keys");
+        Equal(none.State("appearance.high_contrast.set", "H"), KeyCapState.Bound);
+        Equal(none.State("orbit.switch", "Tab"), KeyCapState.Unbound);
     }
 
     // Rule R1, by behaviour (CS minor 5): the ladder is handed no command registry and no key binding, so it cannot
