@@ -34,6 +34,8 @@ public sealed record Preview(int Id, string Statement, string Source, IReadOnlyL
     // The preview's release number, from the session's one release sequence that checks and tool jobs also use
     // (R6 J-4, N-1; D03-P-18). A check result is current only for the latest release at the current head.
     public long Release { get; init; }
+    // The origins of the word's inputs (R6 J-8; D03-P-16): admission checked them with the word's own origin.
+    public IReadOnlyList<Origin> Provenance { get; init; } = Array.Empty<Origin>();
     // The preview's own check of a prefix, when its source has one: a draft's keeps the draft's protection policy.
     public Func<IReadOnlyList<string>, PreviewCheck>? PrefixCheck { get; init; }
     public bool WholeOnly { get; init; }
@@ -95,10 +97,13 @@ public sealed class PreviewModel
 
     public Preview Show(Origin origin, string statement, string source, IReadOnlyList<string> moves, PreviewStatus status, string? reason,
         IReadOnlyList<OrbitEffect> effects, string protection, double now, Func<IReadOnlyList<string>, PreviewCheck>? prefixCheck = null,
-        bool wholeOnly = false, IReadOnlyList<int>? movedPerStep = null, int? movedTotal = null)
+        bool wholeOnly = false, IReadOnlyList<int>? movedPerStep = null, int? movedTotal = null, IReadOnlyList<Origin>? provenance = null)
     {
         // ADR-D02.40 (C2-6): the word's origin is admitted first; a refused word shows as a refused preview with its
-        // sentence, and nothing of it can commit.
+        // sentence, and nothing of it can commit. R6 J-8 (D03-P-16): the whole provenance chain is checked, so a word
+        // with any research input is admitted as a research run's output, whoever presents it.
+        Origin[] chain = provenance?.ToArray() ?? Array.Empty<Origin>();
+        if (chain.Contains(Origin.Research)) origin = Origin.Research;
         if (Admit(origin, SolvingSession?.Invoke() ?? true) is string refused)
         {
             status = PreviewStatus.Refused; reason = refused; effects = Array.Empty<OrbitEffect>(); prefixCheck = null;
@@ -108,7 +113,7 @@ public sealed class PreviewModel
         Replaced = Pending != null; if (Replaced || wholeOnly) shownAt = now;
         Pending = new Preview(next++, statement, source, moves.ToArray(), status, status == PreviewStatus.Ready ? null : reason, effects.ToArray(), protection)
         {
-            Head = Now, Release = Releases.Next(), PrefixCheck = prefixCheck, WholeOnly = wholeOnly,
+            Head = Now, Release = Releases.Next(), Provenance = chain, PrefixCheck = prefixCheck, WholeOnly = wholeOnly,
             MovedPerStep = movedPerStep ?? Array.Empty<int>(), MovedTotal = movedTotal,
         };
         Scrub = Pending.Moves.Count;
@@ -196,7 +201,7 @@ public sealed class PreviewModel
             PreviewCheck check = taken.PrefixCheck?.Invoke(moves) ?? Recheck?.Invoke(statement, moves) ?? new PreviewCheck(PreviewStatus.Refused, NoPrefixCheck, Array.Empty<OrbitEffect>(), "Nothing was checked.");
             if (check.Status == PreviewStatus.Ready && check.Effects.Count == 0) check = check with { Status = PreviewStatus.Refused, Reason = "the recheck of the prefix gave no effects" };
             taken = new Preview(next++, statement, taken.Source, moves, check.Status, check.Status == PreviewStatus.Ready ? null : check.Reason ?? "the prefix failed its recheck",
-                check.Effects.ToArray(), check.Protection) { Head = Now, Release = Releases.Next() };
+                check.Effects.ToArray(), check.Protection) { Head = Now, Release = Releases.Next(), Provenance = taken.Provenance };
             if (taken.Status != PreviewStatus.Ready) { Pending = taken; Scrub = moves.Count; Replaced = true; shownAt = now; Safe.Raise(Changed); return null; }
         }
         Pending = null; Scrub = 0; Replaced = false; Safe.Raise(Changed);

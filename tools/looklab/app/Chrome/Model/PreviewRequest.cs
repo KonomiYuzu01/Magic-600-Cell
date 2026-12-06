@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 
 namespace Magic600.Chrome;
@@ -8,8 +9,12 @@ namespace Magic600.Chrome;
 // sentence Research's copy note promises; any other argument the preview does not know is refused too. A sample word is
 // chosen only when it is asked for: no argument (the Stage button) takes the next sample, sample:k takes sample k. A
 // refusal stages nothing, so the previous preview stays as it was.
+// The request carries the provenance chain of the word it asks for (R6 J-8; D03-P-16): the origins of the word's
+// inputs. The preview admits the chain itself, with the session's own flag (PreviewModel.Show).
 public sealed record PreviewRequest(bool Next, int? Sample, string? Refusal)
 {
+    public IReadOnlyList<Origin> Provenance { get; init; } = Array.Empty<Origin>();
+
     public const string SamplePrefix = "sample:";
     public const string ResearchPrefix = "research.";
     public static string Unrecognised(string argument) =>

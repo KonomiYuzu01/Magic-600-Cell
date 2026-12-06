@@ -60,5 +60,23 @@ class Releases(unittest.TestCase):
         self.assertIn("p.Release != release || (Head != null && p.Head != Now)", session)
 
 
+
+class Provenance(unittest.TestCase):
+    def test_b2_admission_checks_the_whole_provenance_chain(self):
+        """B2, D03-P-16 (R6 J-8): the preview request and the preview carry the word's provenance chain, admission refuses
+        any chain with a research input in a solving session, and the refusal sentence stays as it was."""
+        self.assertTrue(registered("D03ResearchRefusedThroughLibrary"))
+        boundary = text(CHROME / "Model" / "Boundary.cs")
+        self.assertIn('public const string ResearchRefused = "Refused at preview: uses a research run\'s output.";', boundary)
+        self.assertIn("(origin == Origin.Research || provenance.Contains(Origin.Research)) ? ResearchRefused : null", boundary)
+        self.assertIn("public IReadOnlyList<Origin> Provenance { get; init; } = Array.Empty<Origin>();",
+                      text(CHROME / "Model" / "PreviewRequest.cs"))
+        session = text(CHROME / "Model" / "Session.cs")
+        self.assertIn("IReadOnlyList<Origin>? provenance = null)", session)
+        self.assertIn("if (chain.Contains(Origin.Research)) origin = Origin.Research;\n"
+                      "        if (Admit(origin, SolvingSession?.Invoke() ?? true) is string refused)", session)
+        self.assertIn("Provenance = taken.Provenance", session)
+
+
 if __name__ == "__main__":
     unittest.main()
