@@ -391,5 +391,24 @@ class D4CaretAndPicks(unittest.TestCase):
             self.assertIn(f"(nameof({name}), {name})", tests)
 
 
+class RunFindings(unittest.TestCase):
+    """The reduced run's findings on D03-T-08 (D-F1 to D-F4): the dump misses things the build draws."""
+
+    def test_f1_the_dump_carries_every_drawn_rail_cell(self):
+        self.assertIn('["rail"] = ', text(PROJECT / "D03" / "RowsD.cs"))
+        self.assertIn("rail", sidecar().D_FIELDS)
+
+    def test_f2_the_dump_carries_every_drawn_key_cap_while_the_key_map_shows(self):
+        self.assertIn('["keymap"] = ', text(PROJECT / "D03" / "RowsD.cs"))
+        self.assertIn("keymap", sidecar().D_FIELDS)
+
+    def test_f3_an_empty_fields_placeholder_is_read(self):
+        self.assertIn("PlaceholderText", text(LAB / "app" / "Chrome" / "Ui" / "ScreenText.cs"))
+
+    def test_f4_the_dump_carries_the_commands_echoed_since_the_last(self):
+        self.assertIn("D03.RowsD.Finish(", text(PROJECT / "D02" / "ShellJumble.cs"))
+        self.assertIn("echo", sidecar().D_FIELDS)
+
+
 if __name__ == "__main__":
     unittest.main()
