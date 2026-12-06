@@ -113,7 +113,7 @@ public sealed partial class RadialOverlay : ChromeOverlay
             string? why = unavailable(entry.Command, entry.Argument);
             string icon = ChromeBody.Commands?.Of(entry.Command, entry.Argument) ?? "command.bar";
             var button = new Button { Text = "       " + Label(entry), Alignment = HorizontalAlignment.Left, ThemeTypeVariation = "RadialButton", Name = "RadialEntry" + (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), CustomMinimumSize = size, ClipText = true, FocusMode = FocusModeEnum.None };
-            button.TooltipText = why == null ? registry.Commands[entry.Command].Help : "Unavailable: " + why;
+            button.TooltipText = why == null ? registry.TipOf(entry) : "Unavailable: " + why;
             if (why != null) button.AddThemeColorOverride("font_color", tokens.C("text.off"));
             button.SetMeta("entry", index); button.Pressed += () => Choose(index);
             ring.AddChild(button); button.Size = size;

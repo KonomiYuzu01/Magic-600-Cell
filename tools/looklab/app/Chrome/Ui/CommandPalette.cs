@@ -145,17 +145,9 @@ public sealed partial class CommandPalette : ChromeOverlay
 
     private IReadOnlyList<PaletteRow> Find()
     {
-        string text = Query.Text;
         if (AliasFor != null) return new[] { AliasFor };
-        if (!text.StartsWith('>')) return Model.Rows(text);
-        // Typed mode: "> command.id argument" names one row exactly.
-        string[] parts = text.Substring(1).Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length == 0) return Array.Empty<PaletteRow>();
-        string? argument = parts.Length > 1 ? parts[1].Trim() : null;
-        PaletteRow[] exact = Model.Rows("").Where(r => r.Command == parts[0] && r.Argument == argument).ToArray();
-        // A command with an argument of the solver's own is a row too: "> orbit.switch O05".
-        if (exact.Length == 0 && argument != null && Model.Typed(parts[0], argument) is { } own) return new[] { own };
-        return exact.Length > 0 ? exact : Model.Rows("").Where(r => r.Command.StartsWith(parts[0], StringComparison.Ordinal) && r.Argument == null).ToArray();
+        // A search, typed mode, or a "<row id> <argument>" filter read as typed mode (PaletteModel.Find, fix 5).
+        return Model.Find(Query.Text);
     }
 
     private void Describe()

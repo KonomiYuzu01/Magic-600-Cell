@@ -442,10 +442,12 @@ public sealed class ShellChrome
                     radial.Open(sample != null ? sample.WithContext(keymap.Radials[menu]) : keymap.Radials[menu], frame.LocalPointer);
                     break;
                 case "transient.close":
-                    keyMap?.Shown.Pin(false);
+                    // One Escape does one thing: it closes the topmost transient, and cancels only when none is open
+                    // (ADR-D01.26). An open overlay closes first: it holds the keys. Then the pinned key map lets go.
                     if (frame.OpenOverlay is { } open) open.Close();
+                    else if (keyMap is { Shown.Pinned: true }) keyMap.Shown.Pin(false);
                     // ADR-D01.50: Esc reverts the tuning panel's live change and is spent on it; the other transients
-                    // close only when no change is pending. An open overlay closes first: it holds the keys.
+                    // close only when no change is pending.
                     else if (Tuning != null && Tuning.Escape()) { }
                     else if (sample != null && sample.Inspect.Feedback.CancelLatest()) { }
                     else if (frame.Model.FocusMode) frame.Model.SetFocusMode(false);

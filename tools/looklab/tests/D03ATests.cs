@@ -19,6 +19,8 @@ internal static partial class Program
         ("D03A5CheckChipWords", D03A5CheckChipWords),
         ("D03A7KeymapFileIsOneLayoutStep", D03A7KeymapFileIsOneLayoutStep),
         ("D03A6LongListsBuildTheRowsInView", D03A6LongListsBuildTheRowsInView),
+        (nameof(D03AFixRadialTipIsTheEntryLabel), D03AFixRadialTipIsTheEntryLabel),
+        (nameof(D03AFixTypedHintNamesTheCap), D03AFixTypedHintNamesTheCap),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -255,5 +257,52 @@ internal static partial class Program
         SymbolEdit? edit = SymbolInput.Expand(line, line.Length);
         Check(edit != null && !edit.Apply(line).Contains('\\') && edit.Apply(line).StartsWith("> orbit.switch ", StringComparison.Ordinal), "the expansion does not take the typed line's backslash name");
         Check(Read("app/Chrome/Ui/CommandPalette.cs").Contains("SymbolKeys.Attach(Query);", StringComparison.Ordinal), "the palette's typed line has no backslash input");
+    }
+
+    // Reduced run, defect 2: a radial entry with its own label shows that label as its tooltip, not its command's note;
+    // an entry without one keeps the command's help.
+    private static void D03AFixRadialTipIsTheEntryLabel()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        RadialEntry[] workspaces = keys.Radials["radial.workspace"].Entries.ToArray();
+        Check(workspaces.Length == 5 && workspaces.All(e => e.Label != null), "the workspace radial's entries carry their own labels");
+        foreach (RadialEntry e in workspaces)
+        {
+            Equal(registry.TipOf(e), e.Label!, "the tooltip of " + e.Argument);
+            Check(registry.TipOf(e) != registry.Commands[e.Command].Help, "the tooltip of " + e.Argument + " is the command's note");
+        }
+        Equal(workspaces.Select(registry.TipOf).Distinct().Count(), 5, "the workspace items' tooltips are told apart");
+        RadialEntry plain = keys.Radials["radial.view"].Entries.First(e => e.Label == null);
+        Equal(registry.TipOf(plain), registry.Commands[plain.Command].Help, "an entry with no label keeps the command's help");
+    }
+
+    // Fix 5: the Local view's frozen hint (ADR-D02.12) typed as written, "jumble.cap.name 91" without ">", lists the row
+    // that "> jumble.cap.name 91" lists, and that row names cap 91. Every other filter is a search (integrator's option a).
+    private static void D03AFixTypedHintNamesTheCap()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" })
+            registry.AddRows(Read(rows));
+        var model = new PaletteModel(registry, Keymap.Parse(Read("data/design/keymap.json"), registry), (command, argument) => null);
+        using var words = JsonDocument.Parse(Read("data/design/jumble-words.json"));
+        string hint = words.RootElement.GetProperty("sentences").EnumerateArray().Single(w => w.GetProperty("id").GetString() == "local.empty").GetProperty("text").GetString()!;
+        string filter = hint.Substring(hint.IndexOf("\u203a ", StringComparison.Ordinal) + 2).Replace("<id>", "91", StringComparison.Ordinal);
+        Equal(filter, "jumble.cap.name 91", "the hint's phrase");
+        // If the search ever matches the hint's phrase, the phrase stays a search and this test fails: that is the check.
+        Equal(model.Rows(filter).Count, 0, "the search matches the hint's phrase");
+        Equal(model.AsTyped(filter), "> jumble.cap.name 91", "the phrase does not read as typed mode");
+        IReadOnlyList<PaletteRow> shown = model.Find(filter), typed = model.Find("> " + filter);
+        Check(shown.Count == 1 && typed.Count == 1 && shown[0] == typed[0], "the list does not show typed mode's row");
+        Check(shown[0].Command == "jumble.cap.name" && shown[0].Argument == "91", "the row is not jumble.cap.name with 91");
+        Equal(CapNaming.Typed(shown[0].Argument), (int?)91, "the row does not name cap 91");
+        // Searches stay searches: another first word, a filter the search matches, a bare or partial id, and ">" itself.
+        foreach (string search in new[] { "cap 91", "name a cap 91", "workspace.set Learn", "jumble.cap.name", "jumble.cap 91", "jumble.cap.name  " })
+        {
+            Equal(model.AsTyped(search), null, "a search read as typed mode: " + search);
+            Check(model.Find(search).SequenceEqual(model.Rows(search)), "a search's list changed: " + search);
+        }
+        Check(model.Rows("workspace.set Learn").Count > 0, "the search no longer matches workspace.set Learn");
+        Equal(model.AsTyped("> jumble.cap.name 91"), null, "typed mode is read twice");
     }
 }

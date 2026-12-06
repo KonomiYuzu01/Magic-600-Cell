@@ -21,6 +21,9 @@ public sealed class CommandRegistry
     private readonly Dictionary<string, string> shipped = new(StringComparer.Ordinal);
     // A command's shipped search words, or null.
     public string? ShippedAlias(string id) => shipped.TryGetValue(id, out string? words) ? words : null;
+    // A radial entry's tooltip: an entry with its own label (an argument's item, such as one workspace) shows that label,
+    // which its button already draws; one without keeps the command's help.
+    public string TipOf(RadialEntry entry) => entry.Label ?? commands[entry.Command].Help;
 
     public void Add(ChromeCommand command)
     {
@@ -238,6 +241,32 @@ public sealed class PaletteModel
     // Typed mode names a command and an argument of the solver's own: a row that is in no list.
     public PaletteRow? Typed(string command, string? argument) =>
         registry.Commands.ContainsKey(command) ? Row(command, argument, argument == null ? null : registry.Commands[command].Label + ": " + argument) : null;
+
+    // ADR-D03 fix 5: a filter whose first word is exactly a row id, with an argument after it and no search hit, reads as
+    // typed mode, "> row argument", so the Local view's frozen hint (ADR-D02.12) works as written. A filter the search
+    // matches, one without an argument, or one that starts with another word stays a search. Null when it stays.
+    public string? AsTyped(string text)
+    {
+        if (text.StartsWith('>')) return null;
+        string[] parts = text.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length < 2 || !registry.Commands.ContainsKey(parts[0]) || Rows(text).Count > 0) return null;
+        return "> " + parts[0] + " " + parts[1].Trim();
+    }
+
+    // The palette's list for the text in its field (ADR-D01.18): a search, or typed mode's rows.
+    public IReadOnlyList<PaletteRow> Find(string text)
+    {
+        text = AsTyped(text) ?? text;
+        if (!text.StartsWith('>')) return Rows(text);
+        // Typed mode: "> command.id argument" names one row exactly.
+        string[] parts = text.Substring(1).Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length == 0) return Array.Empty<PaletteRow>();
+        string? argument = parts.Length > 1 ? parts[1].Trim() : null;
+        PaletteRow[] exact = Rows("").Where(r => r.Command == parts[0] && r.Argument == argument).ToArray();
+        // A command with an argument of the solver's own is a row too: "> orbit.switch O05".
+        if (exact.Length == 0 && argument != null && Typed(parts[0], argument) is { } own) return new[] { own };
+        return exact.Length > 0 ? exact : Rows("").Where(r => r.Command.StartsWith(parts[0], StringComparison.Ordinal) && r.Argument == null).ToArray();
+    }
 
     public string Store() => string.Join("\n", pins.Select(p => "pin|" + p).Concat(aliases.OrderBy(a => a.Key, StringComparer.Ordinal).Select(a => "alias|" + a.Key + "|" + a.Value))
         .Concat(uses.OrderBy(u => u.Key, StringComparer.Ordinal).Select(u => $"use|{u.Key}|{u.Value.Count.ToString(CultureInfo.InvariantCulture)}|{u.Value.Last.ToString(CultureInfo.InvariantCulture)}")));

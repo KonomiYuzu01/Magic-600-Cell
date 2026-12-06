@@ -3,6 +3,8 @@
 Build step A0 adds this file with one pin: the track's stubs exist and are registered. The track adds its own pins here,
 never to tests/test_renderer_shell.py. Standard library only.
 """
+import hashlib
+import json
 import re
 import sys
 import unittest
@@ -524,6 +526,99 @@ class Focus(unittest.TestCase):
             self.assertLessEqual(count, FOCUS_ALLOWLIST.get(name, 0), f"{name}: a new focus-none site; give it keyboard reach")
         # C2 (integrator, phase 3 read): the list is exact, so a cleared site also removes its entry here.
         self.assertEqual(found, FOCUS_ALLOWLIST, "the focus allowlist is not the sites in Chrome/Ui/; update it to match")
+
+
+class FixWorkspaceLabels(unittest.TestCase):
+    def test_every_workspace_label_names_its_workspace(self):
+        """Reduced run, defect 1: a workspace.set label is "Workspace: " and the name workspaces.json gives its layout id
+        (key 4 and the workspace radial read "Reference" while the workspace is "Learn"); no key changes."""
+        design = LAB / "data" / "design"
+        names = {w["id"]: w["name"] for w in json.loads(text(design / "workspaces.json"))["workspaces"]}
+        keymap = json.loads(text(design / "keymap.json"))
+        rows = [b for b in keymap["bindings"] if b["command"] == "workspace.set"]
+        rows += [e for r in keymap["radials"].values() for e in r["entries"] if e["command"] == "workspace.set"]
+        checked = 0
+        for row in rows:
+            layout = row["argument"].removeprefix("layout:")
+            if layout in names:
+                self.assertEqual(row["label"], "Workspace: " + names[layout], row["argument"])
+                checked += 1
+        self.assertEqual(checked, 10)
+        keys = {b["argument"]: b["key"] for b in keymap["bindings"] if b["command"] == "workspace.set"}
+        self.assertEqual([keys["layout:" + i] for i in ("solve", "script", "analyse", "reference", "gallery")], list("12345"))
+
+
+class FixRadialTip(unittest.TestCase):
+    def test_a_radial_entry_with_its_own_label_shows_it(self):
+        """Reduced run, defect 2: the workspace radial's items all showed workspace.set's registry note. An entry with its
+        own label shows that label as its tooltip; one without keeps the command's help; the unavailable branch stays."""
+        model = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
+        has(self, "public string TipOf(RadialEntry entry) => entry.Label ?? commands[entry.Command].Help;", model)
+        sheet = LAB / "app" / "Chrome" / "Ui" / "ShortcutSheet.cs"
+        line = '            button.TooltipText = why == null ? registry.TipOf(entry) : "Unavailable: " + why;'
+        has(self, line, text(sheet))
+        has(self, "(nameof(D03AFixRadialTipIsTheEntryLabel), D03AFixRadialTipIsTheEntryLabel)", text(LAB / "tests" / "D03ATests.cs"))
+
+    def test_no_other_line_of_the_shortcut_sheet_changes(self):
+        """The integrator granted ShortcutSheet.cs's tooltip line only: the rest of the file is as main had it (62dffc5b)."""
+        lines = (LAB / "app" / "Chrome" / "Ui" / "ShortcutSheet.cs").read_bytes().decode("utf-8").split("\n")
+        rest = "\n".join(l for l in lines if "button.TooltipText = why == null ?" not in l)
+        self.assertEqual(hashlib.sha256(rest.encode("utf-8")).hexdigest(),
+                         "089fe6cd81fb630dba8ba880c2cbe9d2230b49fc9f44fb9acb933c94e0545a27")
+        self.assertEqual(len(lines), 183)
+
+
+class FixEscapeDoesOneThing(unittest.TestCase):
+    def test_one_escape_closes_the_topmost_transient_or_cancels(self):
+        """Reduced run, defect 3: one Escape unpinned the key map and also cancelled the latest task, because the unpin sat
+        outside the else-if chain; after Enter ran a palette row that pinned the key map, the next Escape did both. One
+        Escape does one thing: an open overlay, then the pinned key map, then the tuning panel's live change, then cancel
+        (ADR-D01.26, "Esc cancels", when nothing is open), then focus mode, then the maximised pair."""
+        shell = text(PROJECT / "ShellChrome.cs")
+        case = shell.split('case "transient.close":')[1].split("break;")[0]
+        steps = [l.strip() for l in case.splitlines() if l.strip() and not l.strip().startswith("//")]
+        self.assertTrue(steps[0].startswith("if (frame.OpenOverlay is { } open) open.Close();"), steps)
+        self.assertTrue(all(step.startswith("else if (") for step in steps[1:]), steps)
+        self.assertEqual(steps[1], "else if (keyMap is { Shown.Pinned: true }) keyMap.Shown.Pin(false);")
+        order = ["frame.OpenOverlay", "Shown.Pinned", "Tuning.Escape()", "CancelLatest()", "frame.Model.FocusMode",
+                 "frame.Model.PairMaximised"]
+        self.assertEqual([next(i for i, step in enumerate(steps) if word in step) for word in order], list(range(6)))
+
+
+class FixTypedHint(unittest.TestCase):
+    """Reduced run, fix 5: the Local view's frozen hint (ADR-D02.12, jumble-words.json local.empty) reads
+    "... F1 › jumble.cap.name <id>"; typed as written, without ">", it was only a search filter that matched nothing.
+    A filter whose first word is exactly a row id, with an argument after it and no search hit, reads as typed mode:
+    the list shows typed mode's one row before Enter, and Enter runs it through the same path. Every other filter is a
+    search (integrator's option a)."""
+
+    def hint_filter(self):
+        words = json.loads(text(LAB / "data" / "design" / "jumble-words.json"))["sentences"]
+        hint = next(w["text"] for w in words if w["id"] == "local.empty")
+        return hint.split("\u203a ", 1)[1].replace("<id>", "91")
+
+    def test_the_hints_phrase_is_no_search_hit(self):
+        """If the search ever matches the hint's whole phrase, the phrase would stay a search: this check fails then."""
+        self.assertEqual(self.hint_filter(), "jumble.cap.name 91")
+        terms = self.hint_filter().lower().split()
+        rows = []
+        for name in (ROOT / "docs" / "progress" / "1.0" / "command-table.json",
+                     *(LAB / "data" / "design" / f for f in ("command-rows-d02.json", "command-rows-draft.json",
+                                                             "command-rows-d03.json"))):
+            rows += [(r["id"], r["label"]) for r in json.loads(text(name))["commands"]]
+        self.assertEqual([i for i, label in rows if all(t in i.lower() or t in label.lower() for t in terms)], [])
+
+    def test_the_palette_lists_and_runs_the_typed_row(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
+        has(self, "public string? AsTyped(string text)", model)
+        has(self, "public IReadOnlyList<PaletteRow> Find(string text)", model)
+        has(self, "text = AsTyped(text) ?? text;", model)
+        palette = text(LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs")
+        find = palette.split("private IReadOnlyList<PaletteRow> Find()")[1].split("\n    }\n")[0]
+        has(self, "return Model.Find(Query.Text);", find)
+        lacks(self, "Typed mode", find)
+        has(self, "(nameof(D03AFixTypedHintNamesTheCap), D03AFixTypedHintNamesTheCap)", text(LAB / "tests" / "D03ATests.cs"))
+        has(self, "PaletteRunsTheHintAsWritten(host, frame, fault);", text(LAB / "app" / "Live" / "D03UiA.cs"))
 
 
 if __name__ == "__main__":
