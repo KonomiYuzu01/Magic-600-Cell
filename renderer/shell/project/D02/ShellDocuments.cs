@@ -18,6 +18,7 @@ internal static class ShellDocuments
     private static DocumentRow? row;
     private static bool sampleOn;
     private static string? shownPane;
+    private const string ChangedSinceExit = "sweep.6cs";
 
     public static void Load(ChromeFrame frame, CommandRegistry registry, SampleMount? sample)
     {
@@ -27,6 +28,10 @@ internal static class ShellDocuments
         Bodies.Clear();
         shownPane = null;
         sampleOn = sample != null;
+        // ADR-D03 D3: compile problems go to the shared Problems tab (D03/RowsD.cs, DocumentProblems).
+        D03.DocumentProblems.Mount(sample?.Inspect.Feedback);
+        // ADR-D03 D4: in sample mode, picks, rail cells and the caret reach the inspector and the editor.
+        if (sample != null) D03.SamplePicks.Mount(frame, sample);
 
         OrbitRail? rail = sample?.Solve.Rail;
         SolvingDemo? demo = sample?.Solve.Demo;
@@ -42,16 +47,13 @@ internal static class ShellDocuments
             };
             store = SampleDocuments.Store(SampleModel, states, scripts);
         }
-        var set = documents = new DocumentSet(store, new SampleDocumentCompiler(SampleModel, states));
-        if (demo != null)
-        {
-            set.Open(SampleDocuments.MidLogPath);
-            set.Open(SampleDocuments.EndgameLogPath);
-            set.Open(SampleDocuments.BadLogPath);
-            set.Open("census.6cs");
-            set.Open("sweep.6cs");
-            set.Activate("session");
-        }
+        var compiler = new SampleDocumentCompiler(SampleModel, states);
+        // ADR-D03 D3 (D03-E-13): in sample mode the documents come back by the model's restore, from the sample
+        // session's exit inventory on the sample store; one file changed on disk since that exit.
+        var set = documents = demo != null
+            ? DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, ChangedSinceExit), store, compiler)
+            : new DocumentSet(store, compiler);
+        D03.DocumentProblems.Report(set);
 
         var tabs = row = new DocumentRow(set, () => frame.Tokens, () => demo?.State, () => rail?.ByOrbitId ?? false);
         tabs.Activated += id => { if (set.Activate(id)) ShowActive(frame, set); };
@@ -72,7 +74,14 @@ internal static class ShellDocuments
     public static void Execute(ChromeFrame frame, string command, string? argument)
     {
         if (documents is not { } set) return;
+        // ADR-D03 D3 (D03-E-20): an argument that names no file but matches open documents opens the searchable list.
+        if (command == "file.document.open" && row is { } tabs && set.Route(argument) == OpenRoute.List)
+        {
+            tabs.ShowList(argument!);
+            return;
+        }
         string line = set.Execute(command, argument);
+        D03.DocumentProblems.Report(set);
         ShowActive(frame, set);
         frame.Say(line);
     }
@@ -128,6 +137,11 @@ internal static class ShellDocuments
             }
             json.WriteEndArray();
             json.WriteNumber("overflow", tabs.OverflowCount);
+            // ADR-D03 D3: the searchable list, when it is open, and the documents it lists.
+            json.WriteBoolean("list", tabs.ListOpen);
+            json.WriteStartArray("list_rows");
+            foreach (string name in tabs.ListOpen ? tabs.ListRows : Array.Empty<string>()) json.WriteStringValue(name);
+            json.WriteEndArray();
             json.WriteStartArray("problems");
             foreach (DocumentProblem problem in set.Problems()) json.WriteStringValue(problem.Text);
             json.WriteEndArray();

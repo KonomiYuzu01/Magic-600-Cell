@@ -132,12 +132,38 @@ public static class SampleDocuments
         return store;
     }
 
+    /// <summary>The documents the sample session had open at its last exit, in their order.</summary>
+    public static readonly IReadOnlyList<string> OpenAtExit = new[] { MidLogPath, EndgameLogPath, BadLogPath, "census.6cs", "sweep.6cs" };
+
+    /// <summary>D3 (D03-E-13, rev6 R-3): the sample's exit inventory, for the restore at start. The sample session
+    /// had <see cref="OpenAtExit"/> open, the session active, nothing dirty; since that exit the file
+    /// <paramref name="changed"/> changed on disk (one more line break at its end), so its tab says so and keeps both
+    /// versions. Sample data, not a record of a real exit.</summary>
+    public static string ExitInventory(MemoryDocumentStore store, IDocumentCompiler compiler, string changed)
+    {
+        var set = new DocumentSet(store, compiler);
+        foreach (string path in OpenAtExit) set.Open(path);
+        set.Activate("session");
+        string inventory = set.ExitInventory();
+        if (store.Read(changed) is { } bytes) store.Write(changed, bytes.Concat(new[] { (byte)'\n' }).ToArray());
+        return inventory;
+    }
+
     internal static string LogHash(string stateId, IReadOnlyList<string> moves) =>
         Document.Hash(Encoding.UTF8.GetBytes(stateId + "\n" + string.Join("\n", moves)));
 
     private static string WriteLog(string model, string state, IReadOnlyList<string> moves, string time, string hash) =>
         JsonSerializer.Serialize(new { format = LogFormat, model, state, moves, time, hash });
 }
+
+// ADR-D03 D3 (D03-E-20): what file.document.open does with its argument. A document already open (by path, then
+// by id or name) is activated; a file the store holds is read into a tab; an argument that names neither but matches
+// open documents opens the searchable list with it as the query (the palette's route to the overflow list).
+public enum OpenRoute { Activate, Read, List, Missing }
+
+// ADR-D03 D3 (D03-E-15): one compile problem as the shared Problems tab lists it: its document and its line (0 when
+// the problem has none, such as a log's failed gate).
+public sealed record DocumentFeedback(string Source, int Line, string Text);
 
 public sealed record DocumentSignature(IReadOnlyList<RailCell>? Ticks, CompileLamp? Lamp, bool Recording, string Tip);
 public sealed record DocumentProblem(string DocumentId, int Number, string Text, bool Dimmed);
@@ -248,11 +274,31 @@ public sealed class DocumentSet
         return Active = doc;
     }
 
+    /// <summary>An open document named by the argument: its path first, then its id or its name.</summary>
+    public Document? Named(string argument)
+    {
+        string name = (argument ?? "").Trim();
+        if (name.Length == 0) return null;
+        return opened.FirstOrDefault(doc => SamePath(doc.Path, name))
+            ?? opened.FirstOrDefault(doc => string.Equals(doc.Id, name, StringComparison.OrdinalIgnoreCase) ||
+                                            string.Equals(doc.Name, name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    /// <summary>What file.document.open does with this argument (D3): see OpenRoute.</summary>
+    public OpenRoute Route(string? argument)
+    {
+        if (string.IsNullOrWhiteSpace(argument)) return OpenRoute.Missing;
+        if (opened.Any(doc => SamePath(doc.Path, argument.Trim()))) return OpenRoute.Activate;
+        if (store.Read(argument.Trim()) != null) return OpenRoute.Read;
+        if (Named(argument) != null) return OpenRoute.Activate;
+        return Search(argument).Count > 0 ? OpenRoute.List : OpenRoute.Missing;
+    }
+
     public Document? Open(string path)
     {
         if (string.IsNullOrWhiteSpace(path)) return null;
         if (opened.FirstOrDefault(doc => SamePath(doc.Path, path)) is { } alreadyOpen) return Active = alreadyOpen;
-        if (store.Read(path) is not { } bytes) return null;
+        if (store.Read(path) is not { } bytes) return Named(path) is { } named ? Active = named : null;
 
         DocumentKind kind = path.EndsWith(".6cs", StringComparison.OrdinalIgnoreCase) ? DocumentKind.Script : DocumentKind.Log;
         // A saved document's identity is its path (ADR-D01.80, rev 6 R-3); a path reused after Save as gets a suffix.
@@ -350,6 +396,17 @@ public sealed class DocumentSet
         }
         return rows;
     }
+
+    /// <summary>D3 (D03-E-15): the compile problems as the shared Problems tab lists them, each under its document's
+    /// name, with the line a script problem names ("line N · ..."). A stale problem keeps its compile number.</summary>
+    public IReadOnlyList<DocumentFeedback> Feedback() => Problems().Select(problem =>
+    {
+        string source = Find(problem.DocumentId)?.Name ?? problem.DocumentId;
+        Match line = Regex.Match(problem.Text, @"\Aline ([0-9]+) · ");
+        return line.Success
+            ? new DocumentFeedback(source, int.Parse(line.Groups[1].Value, CultureInfo.InvariantCulture), problem.Text.Substring(line.Length))
+            : new DocumentFeedback(source, 0, problem.Text);
+    }).ToArray();
 
     public IReadOnlyList<Document> Visible(int fit) => Documents.Take(Math.Max(1, fit)).ToArray();
     public IReadOnlyList<Document> Overflow(int fit) => Documents.Skip(Math.Max(1, fit)).ToArray();
