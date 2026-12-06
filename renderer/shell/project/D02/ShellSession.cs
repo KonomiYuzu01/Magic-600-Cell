@@ -19,8 +19,15 @@ internal static class ShellSession
     private static TimerCell? timerControl;
     private static SessionCell? cellControl;
     private static bool sampleOn, practice;
+    // ADR-D03 B4: the base puzzle (M600_PUZZLE jumble-off, as ShellLocal reads it), where sample mode shows the state hash.
+    private static readonly bool BasePuzzle = System.Environment.GetEnvironmentVariable("M600_PUZZLE") != EventLog.Puzzles[1];
     private static int? revision;
     private static string? build;
+
+    /// <summary>ADR-D03 B3: sample mode's preview (SampleMount's LabDemo), for track B's dump; null without sample
+    /// mode. The dump reads it only while the sample preview pane is open.</summary>
+    internal static PreviewModel? SamplePreview { get; private set; }
+    internal static bool SamplePreviewShown => frame?.Model.IsOpen(LabDemo.PreviewPane) == true;
 
     public static void Load(ChromeFrame frame, CommandRegistry registry, SampleMount? sample,
         HistoryPanel history, MoveHistory moves, Action<string, string?> execute)
@@ -31,6 +38,7 @@ internal static class ShellSession
         ShellSession.frame = frame;
         ShellSession.history = history;
         sampleOn = sample != null;
+        SamplePreview = sample?.Demo.Preview;
         practice = false;
         revision = null;
         string? identity = System.Environment.GetEnvironmentVariable("M600_BUILD_IDENTITY");
@@ -132,7 +140,8 @@ internal static class ShellSession
         MoveHistory moves = history.Moves;
         string head = moves.Cursor == 0 ? "none" : moves.Entries[moves.Cursor - 1].Id;
         var facts = new SessionFacts(moves.Entries.Count, moves.Entries.Sum(entry => entry.Moves.Count),
-            completions.Entries.Count, head, revision, null, sampleOn ? "sample session" : null,
+            completions.Entries.Count, head, revision, SessionCellModel.SampleStateHash(sampleOn, BasePuzzle, ShellJumble.StateDigest),
+            sampleOn ? "sample session" : null,
             sampleOn ? "600-cell-Full sample" : "600-cell-Full", build);
         cell.Update(facts, ShellDocuments.Recording, practice);
     }
