@@ -450,6 +450,12 @@ internal static partial class Program
             ("D02FrameFitAnnotationArea", D02FrameFitAnnotationArea),
             ("D02FrameFitWired", D02FrameFitWired)
         };
+        // ADR-D03 (A0): one registration per track; each track adds its tests in its own D03<track>Tests.cs.
+        tests.AddRange(D03ATests());
+        tests.AddRange(D03BTests());
+        tests.AddRange(D03CTests());
+        tests.AddRange(D03DTests());
+        tests.AddRange(D03ETests());
         int passed = 0, failed = 0, skipped = 0;
         foreach (var (name, run) in tests)
         {

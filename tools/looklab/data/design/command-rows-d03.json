@@ -1,0 +1,47 @@
+{
+ "format": "magic600-design-command-rows",
+ "version": 1,
+ "note": "ADR-D03's draft command rows (build framework, part 1, sections 0.4 and 5). Each names its row request or provisional choice. The shell registers them with D02 on (--d02) after D02's rows, and the palette marks each one \"draft row\". No key is bound here, and no default key is proposed. A row is deleted from this file the day the command table gains its id (D03DraftRowsAbsentFromTable). The existing draft rows of CR-D03-3 and CR-D03-4 (history.show, history.entry.toggle, layout.roll, preview.side.*, session.branch.replay) stay in command-rows-draft.json: a repeated id is refused, so they are not copied here.",
+ "commands": [
+  {
+   "id": "appearance.high_contrast.set",
+   "label": "High contrast",
+   "kind": "workspace",
+   "contexts": [
+    "any"
+   ],
+   "note": "Turns high contrast on or off (ADR-D01.35); a palette row with no key (PV-9). The label is the Appearance panel's own word. The id is proposed. Argument: on or off; none toggles.",
+   "request": "CR-D03-1"
+  },
+  {
+   "id": "camera.link",
+   "label": "Rotation linked",
+   "kind": "view",
+   "contexts": [
+    "puzzle"
+   ],
+   "note": "Links or unlinks the rotation of Global and Local; the label is the link mark's own words (Model/ViewLink.cs). The id is the one the code already asks for. Argument: on or off; none toggles.",
+   "request": "CR-D03-2"
+  },
+  {
+   "id": "learn.card.open",
+   "label": "Open card",
+   "kind": "view",
+   "contexts": [
+    "any"
+   ],
+   "note": "Opens a level's card in the Learn pane's ladder: the level's skill line and its disclosed keys, from the learning sequence (PV-1, PV-2). Argument: the level id.",
+   "request": "PV-1"
+  },
+  {
+   "id": "learn.level.try",
+   "label": "Try",
+   "kind": "view",
+   "contexts": [
+    "any"
+   ],
+   "note": "Runs session.practice, an existing row, and then opens the level's fixture; it enables nothing (the sequence's rule R1, PV-1). Argument: the level id.",
+   "request": "PV-1"
+  }
+ ]
+}

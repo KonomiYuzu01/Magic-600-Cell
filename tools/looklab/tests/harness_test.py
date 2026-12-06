@@ -421,7 +421,7 @@ class HarnessTests(unittest.TestCase):
             check.godot_lane("--godot", self.folder, {"NUGET_PACKAGES": str(self.folder)}, {})
             self.assertTrue(all("--headless" in args for args, _ in runs))
             self.assertEqual([kwargs.get("expected_failure") for _, kwargs in runs if "expected_failure" in kwargs], ["skip-parameter", "wrong-instance-count", "changed-preset-byte"])
-            self.assertEqual(lanes, [("lane_ll3.py", "headless"), ("lane_ll4.py", "run"), ("lane_ll5.py", "headless"), ("lane_ll6.py", "run"), ("lane_ll7.py", "run"), ("lane_ll8.py", "run"), ("lane_a5.py", "run")])
+            self.assertEqual(lanes, [("lane_ll3.py", "headless"), ("lane_ll4.py", "run"), ("lane_ll5.py", "headless"), ("lane_ll6.py", "run"), ("lane_ll7.py", "run"), ("lane_ll8.py", "run"), ("lane_a5.py", "run"), ("lane_d03.py", "run")])
             runs.clear(); lanes.clear()
             check.godot_lane("--godot-gpu", self.folder, {"NUGET_PACKAGES": str(self.folder)}, {})
         self.assertEqual(lanes, [("lane_ll3.py", "graphics"), ("lane_ll5.py", "graphics"), ("lane_ll8.py", "graphics")])

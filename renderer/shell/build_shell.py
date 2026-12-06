@@ -49,6 +49,9 @@ LIVE_FILES = ("LabDemo.cs", "LabSolve.cs", "LabScripts.cs", "SampleInspect.cs", 
 SAMPLE_ROOT_FILES = ("assets/seed_atlas.json",)
 SAMPLE_ROOT_GLOBS = ("tools/looklab/data/samples/*.6cs", "tools/looklab/data/samples/packages/*.json",
                      "tools/looklab/data/design/keymaps/*.json")
+# ADR-D03's learning ladder (track E, step E1): its data, staged as learn/ once the folder exists. ADR-D03's draft rows
+# (command-rows-d03.json) are in DESIGN and staged with it.
+LEARN = ROOT / "tools" / "looklab" / "data" / "learn"
 COMMANDS = ROOT / "docs" / "progress" / "1.0" / "command-table.json"
 CSPROJ = "Magic600Shell.csproj"
 ASSEMBLY = ".godot/mono/temp/bin/Debug/Magic600Shell.dll"
@@ -87,6 +90,8 @@ def stage(project: Path) -> None:
     shutil.copy2(COMMANDS, project / "design" / "command-table.json")
     shutil.copy2(COMMANDS.parent / "glossary" / "terms.json", project / "design" / "glossary-terms.json")
     shutil.copytree(SAMPLES, project / "samples", ignore=leave_out_harness_only)
+    if LEARN.is_dir():
+        shutil.copytree(LEARN, project / "learn")
     (project / "look").mkdir()
     shutil.copy2(OPENING, project / "look" / "opening.json")
     shutil.copy2(LOCAL_VIEW, project / "look" / "local-view.json")

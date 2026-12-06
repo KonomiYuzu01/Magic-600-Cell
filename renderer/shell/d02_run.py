@@ -4007,5 +4007,26 @@ EXPECT["preview"] = expect_preview
 ON_FIXTURE.add("preview")
 
 
+# ADR-D03 (build step A0): each track's sidecar, renderer/shell/d03_a.py to d03_e.py, registers its scripts'
+# expectations through its register(run), in track order, as d02_layout.py registers its own. The sidecar is given
+# this module, so that a run started as a script and one imported register into the same tables.
+D03_SIDECARS = ("d03_a", "d03_b", "d03_c", "d03_d", "d03_e")
+
+
+def load_d03_sidecars() -> None:
+    import importlib.util
+    from types import SimpleNamespace
+
+    for name in D03_SIDECARS:
+        spec = importlib.util.spec_from_file_location("m600_" + name, HERE / (name + ".py"))
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        # A module loaded by path may not be in sys.modules: its globals then stand in for it.
+        module.register(sys.modules.get(__name__) or SimpleNamespace(**globals()))
+
+
+load_d03_sidecars()
+
+
 if __name__ == "__main__":
     sys.exit(main())

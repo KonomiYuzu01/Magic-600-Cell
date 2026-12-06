@@ -189,6 +189,25 @@ jobs:
         # (--godot-gpu, --stills) run only on the owner's machine.
         run: python tools/looklab/check.py --godot
 
+      - name: Compile the staged product shell (compile only)
+        # ADR-D03 build step A0b: renderer/shell/build_shell.py stages the shell project with the
+        # chrome library and the design data, restores the four Godot packages from the same Godot
+        # zip's own package folder only, and runs dotnet build. It launches nothing and builds no core,
+        # no bridge and no native host library: the shell finds the host's functions at run time.
+        # It runs even when the lane failed, so each step's C# result is read on its own.
+        if: ${{ !cancelled() && env.LOOKLAB_GODOT != '' }}
+        run: python renderer/shell/build_shell.py --godot "$env:LOOKLAB_GODOT"
+
+      - name: Show the shell build's log on failure
+        if: ${{ failure() && env.LOOKLAB_GODOT != '' }}
+        shell: python
+        run: |
+          import pathlib
+          for log in sorted(pathlib.Path("work/build/c9-shell").glob("*/logs/*.txt")):
+              lines = log.read_text(encoding="utf-8", errors="replace").splitlines()
+              print(f"== {log.name}: last {min(len(lines), 80)} of {len(lines)} lines")
+              print("\n".join(lines[-80:]))
+
   headless:
     needs: [plan, shard, looklab]
     if: always()

@@ -112,6 +112,22 @@ CHECKS: list[list[str]] = [
     ["tests/test_renderer_acceptance.py"],
     # C9's product shell project (renderer/shell): static checks, no build and no launch.
     ["tests/test_renderer_shell.py"],
+    # The shared chrome and the shell's ADR-D02 and ADR-D03 lines: static pins and sample data, no build and no
+    # launch (ADR-D03 build framework, finding F13).
+    ["tests/test_shared_chrome.py"],
+    ["tests/test_d02_close.py"],
+    ["tests/test_d02_drawing.py"],
+    ["tests/test_d02_harness_only.py"],
+    ["tests/test_d02_layout.py"],
+    ["tests/test_d02_presentmon.py"],
+    ["tests/test_d02_research_sample.py"],
+    ["tests/test_d02_samples.py"],
+    ["tests/test_d02_words.py"],
+    ["tests/test_d03_a.py"],
+    ["tests/test_d03_b.py"],
+    ["tests/test_d03_c.py"],
+    ["tests/test_d03_d.py"],
+    ["tests/test_d03_e.py"],
     # The C9 measurement tools (charter E2 and E3 timers, PresentMon wrapper, runbook) on synthetic inputs.
     ["tests/test_c9_measure.py"],
     ["tests/test_feature_costs.py"],

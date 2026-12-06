@@ -26,6 +26,7 @@ public partial class Entry : Node
                 if (mode == "interactive") { Magic600.Chrome.ChromeErrors.Install(System.IO.Path.Combine(args[0], "work/loop-memory/looklab/errors.log")); AddChild(new Live.LiveSession(args[0], System.IO.Path.Combine(args[0], "work/loop-memory/looklab"))); return; }
                 if (mode == Live.Sweep.LookMode) { await Live.Sweep.Look(this, args[0], args[1], fault); Magic600.Chrome.ChromeErrors.Remove(); Shutdown.Quit(GetTree()); return; }
                 if (mode == Live.Sweep.Mode) { await Live.Sweep.Run(this, args[0], args[1], fault); Magic600.Chrome.ChromeErrors.Remove(); Shutdown.Quit(GetTree()); return; }
+                if (mode == D03UiChecks.Mode) { D03UiChecks.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 if (Live.LiveChecks.Handles(mode)) { Live.LiveChecks.Run(this, args[0], args[1], fault); Shutdown.Quit(GetTree()); return; }
                 var app = new LabApp(args[0]); AddChild(app);
                 if (mode == "smoke") { AppSmoke.Run(app, args[1], fault); Shutdown.Quit(GetTree()); }
@@ -64,5 +65,44 @@ public partial class Entry : Node
             GD.Print("LOOKLAB_FAIL " + ex.Message);
             Shutdown.Quit(GetTree(), 1);
         }
+    }
+}
+
+// ADR-D03 (build step A0): the headless check of the tracks' UI. It mounts the frame as LiveChecks does, at the desktop
+// size, and calls each track's Run once, in track order (Live/D03UiA.cs to D03UiE.cs, one file per track). A track adds
+// its checks in its own file and never here.
+internal static class D03UiChecks
+{
+    public const string Mode = "d03-ui";
+
+    private static readonly (string Track, Action<Node, Magic600.Chrome.ChromeFrame, string> Run)[] Tracks =
+    {
+        ("A", Live.D03UiA.Run), ("B", Live.D03UiB.Run), ("C", Live.D03UiC.Run), ("D", Live.D03UiD.Run), ("E", Live.D03UiE.Run),
+    };
+
+    public static void Run(Node host, string root, string scratch, string fault)
+    {
+        host.GetTree().Root.Size = Live.LiveChecks.Desktop;
+        string folder = System.IO.Path.Combine(scratch, Mode);
+        // Each run starts from no kept view, so a fault is judged by its own check and not by an earlier run's file.
+        if (System.IO.Directory.Exists(folder)) System.IO.Directory.Delete(folder, true);
+        var session = new Live.LiveSession(root, folder); host.AddChild(session);
+        Magic600.Chrome.ChromeFrame frame = session.Frame;
+        Require(frame != null && frame.IsInsideTree(), fault, "the frame is not mounted");
+        int ran = 0;
+        foreach (var (track, run) in Tracks)
+        {
+            // The lane's injected fault: a track that is not called must fail the count.
+            if (fault == "d03-track-skipped" && track == "E") continue;
+            run(host, frame!, fault);
+            ran++;
+        }
+        Require(ran == Tracks.Length, fault, $"{ran} of {Tracks.Length} tracks ran");
+        GD.Print($"LOOKLAB_D03_UI_PASS tracks={ran}");
+    }
+
+    private static void Require(bool condition, string fault, string message)
+    {
+        if (!condition) throw new Exception((fault.Length > 0 ? fault : Mode) + ": " + message);
     }
 }
