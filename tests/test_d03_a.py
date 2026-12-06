@@ -301,6 +301,24 @@ class FitDefects(unittest.TestCase):
         lacks(self, "line.AddChild(label);", row)
 
 
+class A2(unittest.TestCase):
+    """A2 (D03-P-28): the sample History's undo acts on the history the sample dock shows (ADR-D01.15, ADR-D01.17), and
+    sample mode never reaches the real session."""
+
+    def test_the_sample_docks_undo_and_redo_act_on_the_sample_history(self):
+        """The sample dock (LabDemo.History) raises session.undo and session.redo. SampleMount.Kept keeps them out of
+        sample mode's handlers for the host's real session, so a press reaches the shell's router, which has no handler
+        and answers "not in this build yet". The sample dock's own press of a kept row must be carried out on the sample
+        history (LabDemo.Execute, on Moves), and never by the host."""
+        demo = text(LAB / "app" / "Live" / "LabDemo.cs")
+        mount = text(LAB / "app" / "Live" / "SampleMount.cs")
+        has(self, 'case "session.undo": Moved(Moves.Undo(), "Nothing to undo"); break;', demo)
+        has(self, '"session.undo", "session.redo" }', mount)
+        # The press in the sample dock of a row the host keeps: carried out on the sample's own history.
+        has(self, "public IReadOnlySet<string> OwnRows", demo, "the sample dock hands every row to the host")
+        has(self, "Demo.OwnRows = Kept;", mount, "the sample host does not keep the sample dock's undo on the sample history")
+
+
 # A3's focus allowlist: the sites in Chrome/Ui/ that set a control's focus mode to none, counted per file, as A0 found
 # them. The list may only shrink: track A cleared its button sites in A3 (CommandPalette.cs, KeyMapPanel.cs; the commit
 # bar's scrub slider in SessionPanels.cs is no button), C6 and D4 clear theirs.
