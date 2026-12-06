@@ -60,6 +60,8 @@ namespace Magic600.Shell.D02
             this.frame = frame; this.bar = bar; this.library = library; this.host = host;
             this.motion = motion; this.committed = committed;
             bar.Model.Head = () => (int)revision();
+            // ADR-D03 B3 (C1, minor 2; R6 N-1): previews, twist checks and tool jobs take one release sequence.
+            bar.Model.Releases = jumble.Releases;
             bar.Clock = Now;
             // D02-06: the preview checks the marks the palette's protection row sets and the status drawing draws.
             // D02-01: a whole repair commits through the word commit only; without it Commit is off with its reason.

@@ -79,6 +79,8 @@ public sealed class SetupSearch
     public SetupNaming Naming { get; private set; } = SetupNaming.Target;
     public event Action? Changed;
     private readonly ReleaseRecord releases = new();
+    // ADR-D03 B3 (C1, minor 2; R6 N-1): the release sequence the sample session's preview shares.
+    public ReleaseRecord Releases => releases;
     private (string[] Prepare, string[] Cleanup)? filled;
 
     public SetupSearch(ToolDeclaration? tool = null) { Tool = tool ?? Declared; Slot.Changed += _ => Safe.Raise(Changed); }

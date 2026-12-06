@@ -230,6 +230,21 @@ class EveryShowCall(unittest.TestCase):
         self.assertEqual(text(LAB / "app" / "Live" / "LabSolve.cs").count("session.Preview.SourceOf = "), 1)
 
 
+class OneReleaseSequence(unittest.TestCase):
+    def test_c1_previews_checks_and_tool_jobs_share_one_release_record(self):
+        """C1, minor 2 (R6 N-1): the shell's preview takes the Jumble host's release record, which its twist checks use;
+        the sample preview takes the sample setup slot's. The accessors expose the existing records and change nothing."""
+        host = text(CHROME / "Ui" / "JumbleHost.cs")
+        self.assertIn("public ReleaseRecord Releases => releases;", host)
+        self.assertEqual(host.count("new ReleaseRecord()") + host.count("ReleaseRecord releases = new();"), 1)
+        self.assertIn("new KeptChecks(releases, named, revision)", host)
+        setup = text(CHROME / "Model" / "SetupSearch.cs")
+        self.assertIn("public ReleaseRecord Releases => releases;", setup)
+        self.assertIn("long release = releases.Next();", setup)
+        self.assertIn("bar.Model.Releases = jumble.Releases;", text(PROJECT / "D02" / "ShellPreview.cs"))
+        self.assertEqual(text(LAB / "app" / "Live" / "LabSolve.cs").count("session.Preview.Releases = Setup.Releases;"), 1)
+
+
 class WholeSignatureDigest(unittest.TestCase):
     """B4: D03-P-23, D03-S-13 (part), D03-S-15."""
 
