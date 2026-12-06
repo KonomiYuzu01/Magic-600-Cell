@@ -156,8 +156,9 @@ public sealed partial class SixCsEditor : VBoxContainer
         if (Open?.Id != entry.Program) Show(entry.Program, entry.Line);
         else { Code.SetCaretLine(entry.Line - 1); Code.CenterViewportToCaret(); }
         // D-F5: a reveal is the program showing where an output came from, not the solver resting the caret: it starts
-        // no follow wait, so it stages no preview and shows no other sample state.
-        follow.Stop();
+        // no follow wait, so it stages no preview and shows no other sample state. TextEdit raises caret_changed
+        // deferred, so the caret's place is kept and CaretMoved skips the wait when the caret is still there.
+        follow.Stop(); revealedAt = (Code.GetCaretLine(), Code.GetCaretColumn());
         (int first, int last) = Region(entry.Line); Flash(first, last);
     }
 
@@ -260,10 +261,14 @@ public sealed partial class SixCsEditor : VBoxContainer
         Safe.Raise(CaretRested, Open, Code.GetCaretLine() + 1);
     }
 
+    // D-F5: where the last reveal put the caret, until the caret's next move is seen.
+    private (int Line, int Column)? revealedAt;
+
     private void CaretMoved()
     {
         UpdateGhost(); Suggest();
-        if (follow.IsInsideTree() && !Paused && Pinned == null) follow.Start(Math.Max(.05, tokens().Duration("debounce.caret") / 1000));
+        bool revealed = revealedAt == (Code.GetCaretLine(), Code.GetCaretColumn()); revealedAt = null;
+        if (!revealed && follow.IsInsideTree() && !Paused && Pinned == null) follow.Start(Math.Max(.05, tokens().Duration("debounce.caret") / 1000));
         Redraw();
     }
 

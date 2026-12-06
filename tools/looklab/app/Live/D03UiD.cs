@@ -40,7 +40,9 @@ internal static class D03UiD
             editor.Show(program.Id);
             var rested = new System.Collections.Generic.List<int>();
             editor.CaretRested += (shown, line) => { if (shown.Id == program.Id) rested.Add(line); };
+            // TextEdit raises caret_changed deferred; the check raises it as the next frame would.
             editor.Code.SetCaretLine(9);
+            editor.Code.EmitSignal(TextEdit.SignalName.CaretChanged);
             Require(editor.Following, fault, "moving the caret did not start the follow wait");
             editor.FollowCaret();
             Require(rested.SequenceEqual(new[] { 10 }), fault, "the caret's line did not rest: " + string.Join(",", rested));
@@ -49,6 +51,7 @@ internal static class D03UiD
             Require(rested.Count == 1, fault, "Pause did not hold the caret");
             ScriptEntry entry = program.Entries[0];
             editor.Reveal(entry);
+            editor.Code.EmitSignal(TextEdit.SignalName.CaretChanged);
             Require(editor.Code.GetCaretLine() == entry.Line - 1, fault, "the reveal did not show the entry's line");
             Require(!editor.Following, fault, "a pick's reveal started the follow wait, so it switches the sample state");
         }

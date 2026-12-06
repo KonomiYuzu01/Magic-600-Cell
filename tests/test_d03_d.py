@@ -420,7 +420,8 @@ class F5Minors(unittest.TestCase):
         self.assertIn("TheCaretDrivesTheStateAndARevealDoesNot(host, frame, fault);", ui)
         self.assertIn('"a pick\'s reveal started the follow wait, so it switches the sample state"', ui)
         reveal = text(LAB / "app" / "Chrome" / "Ui" / "ScriptPanels.cs").split("public void Reveal(ScriptEntry entry)")[1].split("private (int First")[0]
-        self.assertIn("follow.Stop();", reveal)
+        self.assertIn("follow.Stop(); revealedAt = (Code.GetCaretLine(), Code.GetCaretColumn());", reveal)
+        self.assertIn("if (!revealed && follow.IsInsideTree()", text(LAB / "app" / "Chrome" / "Ui" / "ScriptPanels.cs"))
         self.assertIn("D-F5: raised on every click", text(LAB / "app" / "Chrome" / "Ui" / "OrbitRail.cs"))
 
 
