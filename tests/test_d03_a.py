@@ -268,6 +268,19 @@ class A8(unittest.TestCase):
         has(self, '("D03A8KeyDisclosure", D03A8KeyDisclosure)', text(LAB / "tests" / "D03ATests.cs"))
 
 
+class DraftNotes(unittest.TestCase):
+    def test_the_d03_draft_notes_say_what_the_row_does_and_its_argument(self):
+        """Section 11, item 11: the palette's help quotes a row's note, so the D03 draft rows' notes say what the row
+        does and its argument, as D02's read, and carry no build words; the request stays in its own field."""
+        import json
+        for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]:
+            note = row["note"]
+            for word in ("PV-", "CR-D03", "proposed", "draft", "provisional", "the id ", "own words"):
+                self.assertNotIn(word, note, row["id"])
+            self.assertIn("Argument: ", note, row["id"])
+            self.assertLessEqual(len(note.split()), 30, row["id"])
+
+
 # A3's focus allowlist: the sites in Chrome/Ui/ that set a control's focus mode to none, counted per file, as A0 found
 # them. The list may only shrink: track A cleared its button sites in A3 (CommandPalette.cs, KeyMapPanel.cs; the commit
 # bar's scrub slider in SessionPanels.cs is no button), C6 and D4 clear theirs.
