@@ -1321,6 +1321,18 @@ class D03PathTests(unittest.TestCase):
         self.assertEqual(code.count("autocrlf"), 1)
         self.assertNotIn("autocrlf", STARTUP_PS1.read_text(encoding="utf-8"))
 
+    def test_a6_a_not_built_unit_is_counted_apart_from_passed(self):
+        # The driver exits 3 for a unit whose fixture is not built (solve_test.NOT_BUILT_EXIT): DONE and summary.txt
+        # count it as "not built", neither passed nor failed, and it adds no failure.
+        unit = "\n".join(block(ps_code(RUN_PS1), "function Invoke-Unit", "function Invoke-Report"))
+        self.assertIn("if ($U.kind -eq 'solve' -and $code -eq 3) { return 'not built' }", unit)
+        body = self.batches()
+        self.assertIn("$passed = 0; $notBuilt = 0; $failed = 0", body)
+        self.assertIn("elseif ($result -eq 'not built') { $notBuilt++ }", body)
+        self.assertIn('$head = "batch $n`: $($passed + $notBuilt + $failed) units, $passed passed, $notBuilt not built, '
+                      '$failed failed or refused"', body)
+        self.assertIn("NOT_BUILT_EXIT = 3", (ROOT / "renderer" / "shell" / "solve_test.py").read_text(encoding="utf-8"))
+
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
 class D03RerunSealedTests(StubbedGcloud):

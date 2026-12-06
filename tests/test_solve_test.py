@@ -2,6 +2,8 @@
 E4 and E5). Every defect here is synthetic and written in the test: the sealed list never reaches the build.
 Standard library only.
 """
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -328,6 +330,18 @@ class Driver(unittest.TestCase):
         self.assertEqual(len(played), 1)
         self.assertEqual(solve_test.main(["--report", str(self.root)]), 0)
         self.assertTrue((self.root / "report.json").is_file())
+
+    def test_a_not_built_unit_exits_3_so_the_runner_counts_it_apart(self):
+        """Runner package A6 (integrator, 6 December 2026): a unit whose fixture is not built is neither passed nor
+        failed. The driver exits 3, and run.ps1 reports it as "not built"."""
+        script = self.script(unit_script("novice/lv4-protect", [{"chord": "A"}]))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = solve_test.main(["--unit", "novice/lv4-protect", "--script", str(script), "--out",
+                                    str(self.out("nb")), "--lane", "chrome"])
+        self.assertEqual(code, solve_test.NOT_BUILT_EXIT)
+        self.assertEqual(solve_test.NOT_BUILT_EXIT, 3)
+        self.assertIn("M600_D03_UNIT_NOT_BUILT unit=novice/lv4-protect", out.getvalue())
 
     def test_the_driver_calls_no_model(self):
         source = (ROOT / "renderer" / "shell" / "solve_test.py").read_text(encoding="utf-8")
