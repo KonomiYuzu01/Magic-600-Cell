@@ -140,7 +140,6 @@ class Split(unittest.TestCase):
             ("other attempt", json.dumps({**reply, "attempt": 1}), 2),
             ("answer true", json.dumps({**reply, "answer": True}), 2),
             ("findings not sentences", json.dumps({**reply, "findings": [{"a": 1}]}), 2),
-            ("findings with a reserved word", json.dumps({**reply, "findings": ["a defect in the strip"]}), 2),
             # R-M2: steps that are not a list are refused, never a TypeError.
             ("steps a number", json.dumps({**script(), "steps": 5}), 0),
             ("steps an object", json.dumps({**script(), "steps": {"chord": "A"}}), 0),
@@ -177,6 +176,8 @@ class Split(unittest.TestCase):
         text = d03_agent.after(UNIT, 1, 2, [], "played")
         self.assertNotIn("a key whose meaning changes", text)
         self.assertIn("text too long for its place", text)
+        # Re-check minor 1: the plantable kind is back, in the brief's own terms.
+        self.assertIn("a key that does not do what your brief says it does", text)
 
     def test_f_3_the_click_rule_says_what_matches_and_where_its_outcome_shows(self):
         # F-3: the outcome of a click shows in the next record's "since", not in a record of its own; and what a click
@@ -187,6 +188,18 @@ class Split(unittest.TestCase):
         self.assertIn("a button's text, a tab's title or an orbit rail cell's name", text)
         self.assertIn('"since"', text)
         self.assertIn("not found", text)
+
+    def test_n1_an_agents_own_words_are_never_refused_for_a_reserved_word(self):
+        # N1 (Fable, re-check of 47394699): a plain usability finding ("a defect in the strip") got the whole reply
+        # refused twice, without the word named, and the attempt lost its answer and findings. An agent cannot leak
+        # what it does not know: its answer, findings, friction and note are not checked for reserved words.
+        reply = {"format": d03_agent.REPLY_FORMAT, "unit": UNIT, "attempt": 2, "answer": "plant",
+                 "findings": ["a defect in the strip: its word is cut"], "note": "the plant icon is odd",
+                 "friction": [{"step": 1, "wanted": "a clean read", "tried": "Fable-like guess", "answer": "x"}]}
+        written = d03_agent.split(json.dumps(reply), UNIT, 2, self.out)
+        doc = json.loads(written["answer"].read_text(encoding="utf-8"))
+        self.assertEqual((doc["answer"], doc["findings"], doc["note"]),
+                         ("plant", ["a defect in the strip: its word is cut"], "the plant icon is odd"))
 
     def test_again_quotes_the_reason(self):
         self.assertIn("step 3: no key is named", d03_agent.again("step 3: no key is named 'X'"))

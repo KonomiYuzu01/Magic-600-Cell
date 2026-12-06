@@ -790,6 +790,21 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     return (0 if not problems else 1), record
 
 
+# N1 (Fable, re-check of 47394699): the fields an agent writes itself. They are exempt from the leak check (an agent
+# cannot leak what it does not know); a friction entry keeps the driver's own fields (unit, layer, sample) checked.
+AGENT_FIELDS = ("answer", "findings", "friction", "note")
+AGENT_FRICTION = ("step", "wanted", "tried", "answer", "6cs")
+
+
+def own(doc: dict) -> dict:
+    """A document without the agent's own words, for the leak check: the driver's fields only."""
+    kept = {k: v for k, v in doc.items() if k not in AGENT_FIELDS}
+    if isinstance(doc.get("friction"), list):
+        kept["friction"] = [{k: v for k, v in row.items() if k not in AGENT_FRICTION}
+                            for row in doc["friction"] if isinstance(row, dict)]
+    return kept
+
+
 def answer_unit(unit: str, answer_path: Path, out: Path, seed: int | None = None,
                 ledgers: list[Path] | None = None) -> tuple[int, dict]:
     """E-F1: answers a played attempt once, after play, from its own dumps, without replaying. The attempt is the
@@ -819,8 +834,9 @@ def answer_unit(unit: str, answer_path: Path, out: Path, seed: int | None = None
     if not isinstance(findings, list) or not all(isinstance(item, str) for item in findings) \
             or not isinstance(said, list) or not all(isinstance(item, dict) for item in said):
         raise ValueError(f"{answer_path.name}: findings are sentences and friction is a list of objects")
-    if leaks(json.dumps(doc, ensure_ascii=False)):
-        raise ValueError(f"{answer_path.name}: the answer holds a leak word")
+    # N1: only the driver's own fields are checked for leak words; the agent's words are its own (AGENT_FIELDS).
+    if leaks(json.dumps(own(doc), ensure_ascii=False)):
+        raise ValueError(f"{answer_path.name}: the answer file holds a leak word outside the agent's own words")
     if (fixture.get("answer") or {}).get("kind") != "value":
         raise ValueError(f"{fixture_id} is judged on its screen, not on an answer")
     key = unit_key(profile, fixture_id, seed, seed is not None)
@@ -852,9 +868,9 @@ def answer_unit(unit: str, answer_path: Path, out: Path, seed: int | None = None
                 "script_sha256": record.get("script_sha256"), "answer_sha256": hashlib.sha256(raw).hexdigest(),
                 "answer": doc["answer"], "completed": completed(fixture, {"answer": doc["answer"]}, dumps),
                 "findings": findings, "friction": friction(doc, unit)}
+    if leaks(json.dumps(own(answered), ensure_ascii=False)):
+        raise RuntimeError("the answer's record would hold a leak word outside the agent's own words")
     out.mkdir(parents=True)
-    if leaks(json.dumps(answered, ensure_ascii=False)):
-        raise RuntimeError("the answer's record would hold a leak word")
     write_json(out / ANSWERED, answered)
     return 0, answered
 

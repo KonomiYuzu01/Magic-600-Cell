@@ -108,7 +108,7 @@ there). Give it only if one of these records shows it, and leave it out otherwis
 {attempt}{last}.
 - "findings": the problems in the program that these records show{new}, each one short sentence: what you saw, on \
 which record, and why it is wrong. Kinds of problem to look for: a missing or wrong state, a command you cannot reach, \
-text too long for its place, something told apart by \
+a key that does not do what your brief says it does, text too long for its place, something told apart by \
 colour alone, a wrong default, a step of a flow that breaks, and a screen that suggests which move to make. Report \
 only what a record shows.
 - "friction": the places where you wanted to do something and could not, each {{"step": N, "wanted": "...", \
@@ -245,12 +245,8 @@ def split(text: str, unit: str, after_attempt: int, folder: Path) -> dict[str, P
     answer = doc.get("answer")
     if answer is not None and (isinstance(answer, bool) or not isinstance(answer, (str, int)) or answer == ""):
         raise Refused("\"answer\" is a whole number or a word, as a record shows it")
-    if answer is not None and solve_test.leaks(json.dumps(answer, ensure_ascii=False)):
-        raise Refused("the answer holds a word the test reserves")
-    # F-1: the answer file carries the findings and friction to the VM, which copies them into the answered record.
-    # That record is pushed, so it may hold no reserved word either.
-    if solve_test.leaks(json.dumps([findings, friction, note], ensure_ascii=False)):
-        raise Refused("the findings, friction or note hold a word the test reserves; write it another way")
+    # N1: the agent's own words (answer, findings, friction, note) are not checked for reserved words: an agent cannot
+    # leak what it does not know, and a plain finding must not cost the attempt its answer (solve_test.AGENT_FIELDS).
     # R-m1: everything is checked before the folder is made, so a refused reply writes nothing.
     files: dict[str, tuple[str, str]] = {}
     if "script" in doc:

@@ -744,6 +744,27 @@ class Fix(Sandbox):
         self.assertIn('json.WriteStartArray("played");', dump)
         self.assertIn("_played.Clear();", dump)
 
+    def test_f_3_outcomes_pair_with_the_players_step_index_not_its_order(self):
+        # Re-check minor 2: an outcome goes to the step whose index the player wrote, never by position, so a step the
+        # player did not record (refused or skipped) or a list out of order cannot shift outcomes onto other steps.
+        steps = [{"click": "A1"}, {"click": "B2"}, {"click": "C3", "dump": True}, {"chord": "Escape"}]
+        start = {"do": "start"}
+        cases = [
+            ([{"step": 1, "do": "click text B2 (not found)"}, {"step": 2, "do": "click text C3"}],
+             [{"kind": "click", "text": "A1"}, {"kind": "click", "text": "B2", "outcome": "not found"},
+              {"kind": "click", "text": "C3", "outcome": "clicked"}]),
+            ([{"step": 2, "do": "click text C3 (ambiguous: 3)"}, {"step": 0, "do": "click text A1"}],
+             [{"kind": "click", "text": "A1", "outcome": "clicked"}, {"kind": "click", "text": "B2"},
+              {"kind": "click", "text": "C3", "outcome": "ambiguous: 3"}]),
+            ([{"step": 7, "do": "click text A1 (not found)"}, {"do": "click text B2 (not found)"}, "x"],
+             [{"kind": "click", "text": "A1"}, {"kind": "click", "text": "B2"}, {"kind": "click", "text": "C3"}]),
+        ]
+        for played, expected in cases:
+            with self.subTest(played=played):
+                dumps = solve_test.since([start, {"do": "x", "played": played}, {"do": "y", "played": []}], steps)
+                self.assertEqual(dumps[1]["since"], expected)
+                self.assertEqual(dumps[2]["since"], [{"kind": "chord", "key": "Escape"}])
+
     def test_f2_a_click_step_clicks_the_one_visible_control_with_that_text(self):
         # E-F2: the steps were keys and text only, so the rail, the cap map, the key map's List button and the Console
         # tab were out of reach. A click step names a control by its visible text (a button, a tab, a rail cell); the
@@ -1021,6 +1042,24 @@ class Fix(Sandbox):
                                         self.out("p3"), "chrome", player=Short())
         self.assertIn("the shell wrote 2 dumps for the script's 3: the steps played are not named in them (since)",
                       record["problems"])
+
+    def test_n1_the_agents_words_pass_and_the_drivers_own_are_still_checked(self):
+        # N1: the answer file's agent-written fields (answer, findings, friction, note) are exempt from the leak check,
+        # in the file and in the answered record; what the driver itself writes (the out folder's name, the unit, its
+        # key) is still checked.
+        unit, ledger = "novice/lv5-buffer", self.root / "work"
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("p1"), "chrome",
+                            player=FakeShell())
+        said = {"step": 1, "wanted": "a clean read", "tried": "B", "answer": "Buffer B · invalid"}
+        code, answered = solve_test.answer_unit(
+            unit, self.answer(unit, 1, "plant", findings=["a defect in the strip"], friction=[said], note="fable-ish"),
+            self.out("a1"), ledgers=[ledger])
+        self.assertEqual((code, answered["findings"], answered["answer"]), (0, ["a defect in the strip"], "plant"))
+        self.assertEqual(answered["friction"][0]["wanted"], "a clean read")
+        for out in (self.root / "work" / "batch-1" / "a2" / "defect-out", self.root / "work" / "batch-1" / "a3" / "plant"):
+            with self.subTest(out=out.name), self.assertRaises(ValueError):
+                solve_test.answer_unit(unit, self.answer(unit, 1, 1), out, ledgers=[ledger])
+        self.assertEqual(solve_test.AGENT_FIELDS, ("answer", "findings", "friction", "note"))
 
     def test_r_m2_an_answer_finds_the_played_record_among_others_of_its_attempt(self):
         # R-m2: answer_unit took the first record with the key and attempt; a not_run or started record found first
