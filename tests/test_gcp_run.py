@@ -1297,5 +1297,29 @@ class D03PathTests(unittest.TestCase):
         self.assertIn("adr-d03/$TREE/$RUN_ID/batch-<n>/", launcher)
 
 
+@unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
+class D03RerunSealedTests(StubbedGcloud):
+    """Track E's runner package, A3: the acceptance re-run names its sealed list; list 2's default is the run's only."""
+
+    LIST3 = "0" * 63 + "f"
+
+    def rerun(self, *args: str, **env: str) -> tuple[int, str, str]:
+        return self.run_script(SHA, "d03-rerun", *args, script=WINDOWS, PRIVATE_REPO=PRIVATE_REPO, **env)
+
+    def test_a3_the_rerun_is_refused_without_its_sealed_list(self):
+        for env in ({}, {"SEALED_PATH": "adr-d03/sealed/defects-3.json.gz.b64"}, {"SEALED_SHA256": self.LIST3}):
+            with self.subTest(env=env):
+                (self.dir / "calls.txt").unlink(missing_ok=True)
+                code, out, err = self.rerun("--dry", **env)
+                self.assertEqual(code, 2, out + err)
+                self.assertIn("refused: d03-rerun names its sealed list", err)
+                self.assertFalse(self.calls(), "the refusal comes before any gcloud call")
+        code, out, err = self.rerun("--dry", SEALED_PATH="adr-d03/sealed/defects-3.json.gz.b64", SEALED_SHA256=self.LIST3)
+        self.assertEqual(code, 0, out + err)
+        # d03-run keeps list 2 as its default.
+        code, out, err = self.run_script(SHA, "d03-run", "--dry", script=WINDOWS, PRIVATE_REPO=PRIVATE_REPO)
+        self.assertEqual(code, 0, out + err)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
