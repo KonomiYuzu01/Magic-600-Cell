@@ -289,5 +289,94 @@ class AdvancedNeverHides(unittest.TestCase):
         self.assertNotIn("if (!Model.Advanced) return;", panel)
 
 
+
+# B6, D03-S-19: R4's ADR-D01.78, word for word: "The frame gives no surface to these 0.4 functions: a suggestion of the
+# following orbit, candidate lists with reasons, likely-use scoring of macros, the Word A operand, continuation planning
+# after a commit, and acknowledging the completion summary." The phrases below are taken from that clause; "Word A" is
+# matched as written, the others in any case.
+SIX_CUTS = ADR_D01_78 = (r"suggest", r"following orbit", r"candidate list", r"with reasons", r"likely[- ]use", r"scoring",
+                         r"\bWord A\b", r"continuation planning", r"completion summary", r"acknowledg")
+R4 = ROOT / "docs" / "architecture" / "1.0" / "design" / "adr" / "ADR-D01-rev4-solving-surface.md"
+
+
+def cut_named(words: str):
+    """The phrase of the six cuts that these words name, or None."""
+    for phrase in SIX_CUTS:
+        if re.search(phrase, words, 0 if "Word A" in phrase else re.IGNORECASE):
+            return phrase
+    return None
+
+
+def strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for inner in value.values():
+            yield from strings(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from strings(inner)
+
+
+class NoSurfaceForTheSixCuts(unittest.TestCase):
+    def test_b6_the_phrases_come_from_the_clause(self):
+        clause = next(line for line in text(R4).splitlines() if line.startswith("- **ADR-D01.78**"))
+        for words in ("suggestion of the following orbit", "candidate lists with reasons", "likely-use scoring of macros",
+                      "the Word A operand", "continuation planning after a commit", "acknowledging the completion summary"):
+            self.assertIn(words, clause)
+            self.assertTrue(cut_named(words), words)
+
+    def test_b6_no_row_label_or_screen_word_names_a_cut(self):
+        """B6, D03-S-19 (R4 .78): no command row's id or label, no draft row, no screen word and no string the chrome or
+        the shell draws names one of the six cuts."""
+        table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        rows = [(row["id"], row["label"]) for row in table["commands"]]
+        for path in sorted((LAB / "data" / "design").glob("command-rows*.json")):
+            def walk(value):
+                if isinstance(value, dict):
+                    if "id" in value and "label" in value:
+                        rows.append((value["id"], value["label"]))
+                    for inner in value.values():
+                        walk(inner)
+                elif isinstance(value, list):
+                    for inner in value:
+                        walk(inner)
+            walk(json.loads(text(path)))
+        self.assertGreater(len(rows), 250)  # the table and the draft files: 281 rows on 6 December 2026
+        for row_id, label in rows:
+            self.assertIsNone(cut_named(row_id) or cut_named(label), f"{row_id} ({label})")
+        for words in strings(json.loads(text(LAB / "data" / "design" / "screen-words.json"))):
+            self.assertIsNone(cut_named(words), words)
+        literal = re.compile(r'"((?:[^"\\]|\\.)*)"')
+        for folder in (CHROME / "Ui", PROJECT):
+            for path in sorted(folder.rglob("*.cs")):
+                for words in literal.findall(text(path)):
+                    self.assertIsNone(cut_named(words), f"{path.relative_to(ROOT)}: {words}")
+
+    def test_b6_the_check_sees_a_cut(self):
+        for words in ("Suggest the next step", "Candidate lists", "Plan: continuation planning", "Acknowledge", "Word A"):
+            self.assertTrue(cut_named(words), words)
+        self.assertIsNone(cut_named("Compare candidates"))  # Compare macros, D03-S-17: not a cut
+        self.assertIsNone(cut_named("the menu word at the snapshot"))
+
+
+class TruthAndScriptWidgets(unittest.TestCase):
+    def test_b6_the_round_trip_and_the_widget_checks_are_registered(self):
+        """B6, D03-T-06 (part): TruthText writes the rail's and the strip's cells as text and reads them back; D03-P-36
+        and D03-P-37: the headless UI check builds a table, a tree and a missing program's panel."""
+        self.assertTrue(registered("D03TruthRoundTripOnModelText"))
+        solving = text(CHROME / "Model" / "Solving.cs")
+        self.assertIn("public static class TruthText", solving)
+        self.assertIn("public static string Write(SolvingState state, bool byId)", solving)
+        self.assertIn("public static (IReadOnlyList<RailCell> Rail, IReadOnlyList<StripCell> Strip) Read(string text)", solving)
+        ui = text(LAB / "app" / "Live" / "D03UiB.cs")
+        self.assertIn("ScriptTablesTreesAndPlaceholder(host, frame, fault);", ui)
+        for needs in ("new TableWidget(", "new TreeWidget(", 'new ScriptPanelHost("gone.panel", null,', '"Program missing, slot kept"',
+                      "restored.Restore(stored);", "panel.QueueFree();", "missing.QueueFree();"):
+            self.assertIn(needs, ui)
+        # The placeholder's words are the panel's own (ScriptPanels.cs), not new ones.
+        self.assertIn('ChromeWidgets.Empty("panel.scripts", "Program missing, slot kept")', text(CHROME / "Ui" / "ScriptPanels.cs"))
+
+
 if __name__ == "__main__":
     unittest.main()

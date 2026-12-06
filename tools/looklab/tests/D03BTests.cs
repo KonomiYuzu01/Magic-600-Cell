@@ -18,6 +18,7 @@ internal static partial class Program
         ("D03OneSignatureInLibraryPreviewHistory", D03OneSignatureInLibraryPreviewHistory),
         ("D03SessionCellShowsSampleStateHash", D03SessionCellShowsSampleStateHash),
         ("D03TuningOverrideShownWhenAdvancedOff", D03TuningOverrideShownWhenAdvancedOff),
+        ("D03TruthRoundTripOnModelText", D03TruthRoundTripOnModelText),
     };
 
     private static readonly IReadOnlyList<OrbitEffect> D03BEffects = new[] { new OrbitEffect("orbit 1", 2, 10), new OrbitEffect("orbit 2", 0, 10) };
@@ -314,5 +315,46 @@ internal static partial class Program
         string panel = Read("app/Chrome/Ui/TuningPanel.cs");
         Check(panel.Contains("Model.VisibleRoles(search)", StringComparison.Ordinal) && !panel.Contains("Model.AdvancedRoles(", StringComparison.Ordinal)
             && !panel.Contains("if (!Model.Advanced) return;", StringComparison.Ordinal), "the panel keeps a role list of its own");
+    }
+
+    // B6, row D03-T-06 (part; R4 section 6 item 2): the truth round trip on model text. On each demo state (mid-solve, the
+    // endgame and a fresh scramble), in both rail orders, and after the strip's facts change (another Target frame, a
+    // Next on another orbit, a switch of orbit), the rail's and the strip's cells written to text read back to the same
+    // cells; another state writes another text; a line that is not a whole cell is refused.
+    private static void D03TruthRoundTripOnModelText()
+    {
+        var demo = new SolvingDemo(Atlas);
+        var texts = new HashSet<string>(StringComparer.Ordinal);
+        void RoundTrip(string what)
+        {
+            SolvingState state = demo.State;
+            foreach (bool byId in new[] { false, true })
+            {
+                string text = TruthText.Write(state, byId);
+                var (rail, strip) = TruthText.Read(text);
+                Check(rail.SequenceEqual(OrbitRailModel.Cells(state, byId)), $"{what} ({(byId ? "by id" : "stage order")}): the rail did not read back");
+                Check(strip.SequenceEqual(state.Cells()), $"{what}: the strip did not read back");
+                Check(rail.Count == OrbitAtlas.Count && strip.Count == 8, $"{what}: the text holds {rail.Count} rail and {strip.Count} strip cells");
+                texts.Add(text);
+            }
+        }
+        foreach (string id in new[] { "mid", "endgame", "fresh" })
+        {
+            Check(demo.Show(id), "no demo state " + id);
+            RoundTrip(id);
+        }
+        Check(demo.Show("endgame"), "the endgame");
+        Equal(demo.SetFrame("captured"), null, "the Captured frame");
+        RoundTrip("endgame, Captured");
+        Equal(demo.SwitchOrbit(null), null, "the next orbit");
+        RoundTrip("endgame, the next orbit");
+        Check(demo.Show("mid"), "mid-solve");
+        int other = demo.State.Atlas.StageOrder.First(o => o != demo.State.Orbit);
+        demo.State.Next = (other, 0);
+        RoundTrip("mid-solve, Next on another orbit");
+        Check(texts.Count >= 6, $"only {texts.Count} distinct texts: the text does not follow the state");
+        Refuse(() => TruthText.Read("rail\t1\tO01"), "truth");
+        Refuse(() => TruthText.Read("strip\ttarget\tTarget\tp0001\t\tmaybe\textra"), "truth");
+        Refuse(() => TruthText.Read(TruthText.Write(demo.State, false).Replace("\tWhole\t", "\tAll\t").Replace("\tNone\t", "\tNo\t")), "truth");
     }
 }
