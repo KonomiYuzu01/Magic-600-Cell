@@ -38,5 +38,27 @@ class Stubs(unittest.TestCase):
         self.assertIn('D03_SIDECARS = ("d03_a", "d03_b", "d03_c", "d03_d", "d03_e")', text(SHELL / "d02_run.py"))
 
 
+CHROME = LAB / "app" / "Chrome"
+TESTS = LAB / "tests" / "D03BTests.cs"
+
+
+def registered(name: str) -> bool:
+    """Whether the track's console test list registers this test once."""
+    return text(TESTS).count(f'("{name}", {name}),') == 1
+
+
+class Releases(unittest.TestCase):
+    def test_b1_previews_take_numbers_from_the_one_release_sequence(self):
+        """B1, D03-P-18 (R6 J-4, N-1): a preview and its prefix recheck take a release from the session's one sequence,
+        and a check result is taken only for the latest release at the current head."""
+        self.assertTrue(registered("D03PreviewLateResultDiscarded"))
+        session = text(CHROME / "Model" / "Session.cs")
+        self.assertIn("public long Release { get; init; }", session)
+        self.assertIn("public ReleaseRecord Releases { get; set; } = new();", session)
+        self.assertEqual(session.count("Release = Releases.Next()"), 2)
+        self.assertIn("public bool Finish(long release, PreviewCheck check, double now)", session)
+        self.assertIn("p.Release != release || (Head != null && p.Head != Now)", session)
+
+
 if __name__ == "__main__":
     unittest.main()

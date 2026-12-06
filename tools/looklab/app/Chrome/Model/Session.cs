@@ -31,6 +31,9 @@ public sealed record Preview(int Id, string Statement, string Source, IReadOnlyL
 {
     // The head of the move history the preview was built at (ADR-D01.9).
     public int Head { get; init; }
+    // The preview's release number, from the session's one release sequence that checks and tool jobs also use
+    // (R6 J-4, N-1; D03-P-18). A check result is current only for the latest release at the current head.
+    public long Release { get; init; }
     // The preview's own check of a prefix, when its source has one: a draft's keeps the draft's protection policy.
     public Func<IReadOnlyList<string>, PreviewCheck>? PrefixCheck { get; init; }
     public bool WholeOnly { get; init; }
@@ -66,6 +69,12 @@ public sealed class PreviewModel
     public const string NoPrefixCheck = "the prefix has no check of its own here, so it cannot be committed";
     private int Now => Head?.Invoke() ?? 0;
 
+    // R6 J-4, N-1 (D03-P-18): the session's one release sequence. Every preview release and every prefix recheck takes
+    // its number here, as tool jobs and twist checks do; the host shares one record between them.
+    public ReleaseRecord Releases { get; set; } = new();
+    // The release of the pending preview, or none.
+    public long? Latest => Pending?.Release;
+
     // ADR-D02.40 (build step B13): whether a word of this origin is admitted at preview; a research run's output is
     // refused in a solving session, with its sentence.
     public static string? Admit(Origin origin, bool solvingSession) => PreviewAdmission.Admit(origin, solvingSession);
@@ -99,12 +108,28 @@ public sealed class PreviewModel
         Replaced = Pending != null; if (Replaced || wholeOnly) shownAt = now;
         Pending = new Preview(next++, statement, source, moves.ToArray(), status, status == PreviewStatus.Ready ? null : reason, effects.ToArray(), protection)
         {
-            Head = Now, PrefixCheck = prefixCheck, WholeOnly = wholeOnly,
+            Head = Now, Release = Releases.Next(), PrefixCheck = prefixCheck, WholeOnly = wholeOnly,
             MovedPerStep = movedPerStep ?? Array.Empty<int>(), MovedTotal = movedTotal,
         };
         Scrub = Pending.Moves.Count;
         Safe.Raise(Changed);
         return Pending;
+    }
+
+    // A check result for a release (R6 J-4, N-1; D03-P-18). It fills the pending preview only when it answers the latest
+    // release at the current head; a result for an earlier release, for another revision, for a refused or stale
+    // preview, or with no preview, changes nothing, whatever order the results arrive in. Returns whether it was taken.
+    // A taken result changes the shown preview, so the settle interval runs again.
+    public bool Finish(long release, PreviewCheck check, double now)
+    {
+        if (Pending is not { } p || p.Release != release || (Head != null && p.Head != Now)) return false;
+        if (p.Status is PreviewStatus.Refused or PreviewStatus.Stale) return false;
+        if (check.Status != PreviewStatus.Ready && string.IsNullOrWhiteSpace(check.Reason)) throw J.Error("preview", "a preview that cannot commit states its reason");
+        if (check.Status == PreviewStatus.Ready && (check.Effects.Count == 0 || p.Moves.Count == 0)) throw J.Error("preview", "a preview that can commit has moves and evaluated effects");
+        Pending = p with { Status = check.Status, Reason = check.Status == PreviewStatus.Ready ? null : check.Reason, Effects = check.Effects.ToArray(), Protection = check.Protection };
+        shownAt = now;
+        Safe.Raise(Changed);
+        return true;
     }
 
     public void SetScrub(int moves)
@@ -171,7 +196,7 @@ public sealed class PreviewModel
             PreviewCheck check = taken.PrefixCheck?.Invoke(moves) ?? Recheck?.Invoke(statement, moves) ?? new PreviewCheck(PreviewStatus.Refused, NoPrefixCheck, Array.Empty<OrbitEffect>(), "Nothing was checked.");
             if (check.Status == PreviewStatus.Ready && check.Effects.Count == 0) check = check with { Status = PreviewStatus.Refused, Reason = "the recheck of the prefix gave no effects" };
             taken = new Preview(next++, statement, taken.Source, moves, check.Status, check.Status == PreviewStatus.Ready ? null : check.Reason ?? "the prefix failed its recheck",
-                check.Effects.ToArray(), check.Protection) { Head = Now };
+                check.Effects.ToArray(), check.Protection) { Head = Now, Release = Releases.Next() };
             if (taken.Status != PreviewStatus.Ready) { Pending = taken; Scrub = moves.Count; Replaced = true; shownAt = now; Safe.Raise(Changed); return null; }
         }
         Pending = null; Scrub = 0; Replaced = false; Safe.Raise(Changed);
