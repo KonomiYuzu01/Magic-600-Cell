@@ -318,7 +318,7 @@ class A2(unittest.TestCase):
         # The press in the sample dock of a row the host keeps: carried out on the sample's own history, never by the host
         # (both halves, the integrator's conditions). LabDemo keeps raising every History row to the run it is given
         # (A6RecheckTests pins History.Command += run), and the sample mount gives it a run that keeps the Kept rows.
-        has(self, "Demo = new LabDemo(frame, keymap, SampleDockRun(() => Demo, run), layout);", mount, "the sample dock hands every row to the host")
+        has(self, "Demo = new LabDemo(frame, keymap, SampleDockRun(() => Demo!, run), layout);", mount, "the sample dock hands every row to the host")
         has(self, "(command, argument) => { if (Kept.Contains(command)) demo().Execute(command, argument); else host(command, argument); };", mount)
         has(self, "History.Command += run;", demo)
         has(self, "public bool Handles(string command) => !Kept.Contains(command) &&", mount)

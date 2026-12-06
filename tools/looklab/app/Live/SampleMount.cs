@@ -66,7 +66,7 @@ internal sealed class SampleMount
         Action<string, string?> run, Action<Keymap> keysChanged, CommandPalette palette, ShortcutSheet sheet, LayoutHistory? layout = null)
     {
         this.frame = frame; this.registry = registry;
-        Demo = new LabDemo(frame, keymap, SampleDockRun(() => Demo, run), layout);
+        Demo = new LabDemo(frame, keymap, SampleDockRun(() => Demo!, run), layout);
         frame.AddDockPanel(DockSide.Right, HistoryPanel, "History (sample)", "panel.history", Demo.History);
         frame.SetContent(LabDemo.PreviewPane, Demo.PreviewView);
         ViewFields? views = null;
