@@ -43,7 +43,7 @@ owner, in Chinese, built from `docs/progress/1.0/language-ir-freeze-packet.md`. 
   constant ties the LP1 vectors' `lp1-exec-draft-1` to `lp1-exec-1`. No user data carries a draft name.
 - **H-08's amendment** (h08-kernel-rows): `command-table.json` gains a second table, `kernel_rows`, beside CM.18's
   `reads`. It has the packet's section 1.6 row form and appendix A's nine rows and is written by
-  `build_command_table.py` (pull request 472, `SHA_472`).
+  `build_command_table.py` (pull request 472, `33256968`).
 - **The read construct stays one node** (read-construct-unsplit). The packet proposed a split into an engine read and
   a workspace read, with no behaviour change, if a static rule could decide the path exactly. None does:
   - programs admitted apart share one store (FREEZE-01);
@@ -99,7 +99,7 @@ These do not hold the freeze; the packet's section 5 lists them:
   later commits and checked the refreshed digests against the files they pin. Neither found a blocker or a major. One
   minor is deferred: three crate descriptions and one inventory reason still say "typed IR draft". H-08 (pull request
   472) had one fresh Sonnet read with no blocker or major. CI's fast tier passed on `3b9a8278` for the rename and on
-  `H08_HEAD` for H-08.
+  `3d78c355` for H-08.
 
 ## The rule-file pins
 

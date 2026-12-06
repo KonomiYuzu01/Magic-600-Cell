@@ -2,7 +2,7 @@
 
 Status: **frozen.** The owner signed on 6 December 2026, taking every recommended option
 ([decision](../../wiki/decisions/owner-decisions-2026-12-06-ir-freeze.md)). The renames of section 1.4 merged as pull
-request 471 (`cb3d9918`) and H-08's kernel rows as pull request 472 (`SHA_472`); the read construct was not split
+request 471 (`cb3d9918`) and H-08's kernel rows as pull request 472 (`33256968`); the read construct was not split
 (section 1.5). Below, the names are the drafts the packet was signed on, and section 1.4 gives each one's frozen name.
 
 The IR line built the constructs that reading 14 (owner, [22 November 2026](../../wiki/decisions/owner-decisions-2026-11-22-lx-bars-freeze.md),
