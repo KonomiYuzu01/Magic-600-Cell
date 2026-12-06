@@ -765,7 +765,7 @@ class Fix(Sandbox):
         finally:
             solve_test.d02_run.FIXTURES = kept
         doc = solve_test.report(self.root)
-        self.assertEqual((doc["profiles"]["researcher"]["not_run"], doc["profiles"]["researcher"]["units"]), (2, 3))
+        self.assertEqual((doc["profiles"]["researcher"]["not_run"], doc["profiles"]["researcher"]["units"]), (2, 1))
         self.assertEqual(doc["totals"], {"attempts": 1, "not_run": 2, "not_built": 0, "answers": 0})
 
     def test_f5_the_judged_report_is_written_beside_the_report(self):
@@ -916,6 +916,54 @@ class Fix(Sandbox):
             with self.subTest(more=more), self.assertRaises(ValueError):
                 solve_test.answer_unit("novice/lv5-buffer", self.answer("novice/lv5-buffer", 1, None, **more),
                                        self.out(f"b{self.n}"), ledgers=[ledger])
+
+    def test_f_2_the_catch_rate_counts_only_defects_an_agent_saw(self):
+        # F-2 (Fable, gate 6): a planted defect whose attempts returned no dump to the agent cannot be caught, so it is
+        # not in the catch rate's denominator; it is listed as unseen. With the minors: catch_rate is null with no
+        # verdict; a judged file must cover every played attempt; completion is reported per unit with the attempt
+        # that completed, clean and planted units apart; a profile's units count played attempts only.
+        defects = self.root / "list.json"
+        defects.write_text(json.dumps({"format": "magic600-d03-defects/1", "defects": [
+            {"id": "fable-91", "profile": "novice", "change": [
+                {"file": "tools/looklab/data/learn/levels.json", "path": ["marks", "open"], "op": "set", "value": "shut"}]},
+            {"id": "fable-92", "profile": "solver", "change": [
+                {"file": "tools/looklab/data/learn/levels.json", "path": ["marks", "passed"], "op": "set", "value": "done"}]},
+        ]}), encoding="utf-8")
+
+        class Silent(FakeShell):  # the shell exited before its first dump: nothing reached the agent
+            def __call__(self, *args):
+                super().__call__(*args)
+                return [], ["the shell exited 3"]
+        seen, unseen, clean = "novice/lv5-wanted", "solver/lv5-buffer", "novice/lv3-residual"
+        solve_test.run_unit(seen, self.script(unit_script(seen, [{"chord": "A"}])), self.out("s1"), "chrome",
+                            defects_path=defects, seed=7, player=FakeShell(["Target", "p3415"]))
+        solve_test.run_unit(unseen, self.script(unit_script(unseen, [{"chord": "A"}])), self.out("s2"), "chrome",
+                            defects_path=defects, seed=7, player=Silent())
+        solve_test.run_unit(clean, self.script(unit_script(clean, [{"chord": "A"}], answer=2058)), self.out("s3"),
+                            "chrome", player=FakeShell(["Residual", "2058", "O33"]))
+        doc = solve_test.report(self.root, defects)
+        self.assertEqual((doc["defects"]["planted"], doc["defects"]["unseen"]), (["fable-91"], ["fable-92"]))
+        self.assertIsNone(doc["defects"]["catch_rate"])
+        self.assertEqual(doc["per_unit"][clean], {"attempts": 1, "completed_attempt": 1, "planted": False})
+        self.assertEqual(doc["per_unit"][seen], {"attempts": 1, "completed_attempt": None, "planted": True})
+        self.assertEqual(doc["split"], {"clean": {"units": 1, "completed": 1}, "planted": {"units": 2, "completed": 0}})
+        self.assertEqual(doc["profiles"]["novice"]["units"], 2)
+        # A judged file must cover every played attempt; a missing one is refused, never silently unjudged.
+        judged = self.root / "judged.json"
+        verdicts = {f"{seen}#1": {"found": ["fable-91"], "false_alarms": 0}, f"{clean}#1": {"found": [], "false_alarms": 1}}
+        judged.write_text(json.dumps({"format": solve_test.JUDGED_FORMAT, "units": verdicts}), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "solver/lv5-buffer#1"):
+            solve_test.report(self.root, defects, judged)
+        verdicts[f"{unseen}#1"] = {"found": [], "false_alarms": 0}
+        judged.write_text(json.dumps({"format": solve_test.JUDGED_FORMAT, "units": verdicts}), encoding="utf-8")
+        doc = solve_test.report(self.root, defects, judged)
+        self.assertEqual((doc["defects"]["found"], doc["defects"]["catch_rate"], doc["defects"]["false_alarms"]),
+                         (["fable-91"], 1.0, 1))
+        # No verdicts at all (nothing played): null, not 0.0.
+        empty = self.root / "empty"
+        empty.mkdir()
+        judged.write_text(json.dumps({"format": solve_test.JUDGED_FORMAT, "units": {}}), encoding="utf-8")
+        self.assertIsNone(solve_test.report(empty, defects, judged)["defects"]["catch_rate"])
 
     def test_r_m2_an_answer_finds_the_played_record_among_others_of_its_attempt(self):
         # R-m2: answer_unit took the first record with the key and attempt; a not_run or started record found first

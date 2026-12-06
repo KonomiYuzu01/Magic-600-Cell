@@ -38,6 +38,7 @@ SEALED_PATH = "adr-d03/sealed/rehearsal.json.gz.b64"
 # E-F8: the public reference batch, a batch manifest and one script per unit, beside the shell's driver.
 REFERENCE = Path(__file__).resolve().parents[3] / "renderer" / "shell" / "d03_reference"
 FIXTURES = Path(__file__).resolve().parents[3] / "tools" / "looklab" / "data" / "learn" / "fixtures.json"
+RECORD_FORMAT = "magic600-d03-unit-v1"
 JUDGED_FORMAT = "magic600-d03-judged/1"
 SYNTH = "zz-synth-"
 # One defect planted in u03's copy of the data (a word of the ladder's marks) and one clean run; select() takes the one
@@ -180,8 +181,19 @@ def end(root: Path, tree: str, run_id: str) -> None:
 
 
 def judged(root: Path, tree: str, run_id: str) -> None:
-    """The judge's file with no verdicts, so the VM writes its judged report (E-F5) without the run's wait."""
-    write_json(run_folder(root, tree, run_id) / "judged.json", {"format": JUDGED_FORMAT, "units": {}})
+    """The judge's file, so the VM writes its judged report (E-F5) without the run's wait: a neutral verdict (nothing
+    found, no false alarm) for every played attempt in the run's results, as a judged file must cover them all."""
+    run = run_folder(root, tree, run_id)
+    units = {}
+    for path in sorted(run.glob("batch-*/results/*/out/solve-test.json")):
+        try:
+            record = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if record.get("format") == RECORD_FORMAT and record.get("profile") != "check" \
+                and record.get("status") in ("played", "failed"):
+            units[f"{record['unit']}#{record.get('attempt')}"] = {"found": [], "false_alarms": 0}
+    write_json(run / "judged.json", {"format": JUDGED_FORMAT, "units": units})
 
 
 # E-F13: run.ps1's log line when the rehearsal's warm-up failed (a runner with no GPU), and what a window-lane

@@ -1683,6 +1683,27 @@ class D03RehearsalTests(unittest.TestCase):
                       loop)
         self.assertIn("if ($recordStatus -eq 'started') {", loop)
 
+    def test_the_rehearsals_judged_file_covers_every_played_attempt(self):
+        # A judged file must cover every played attempt (Fable's gate-6 minors), so the rehearsal's agent gives each
+        # one a neutral verdict; the driver's report accepts it, and refuses one with an attempt left out.
+        sys.path.insert(0, str(ROOT / "renderer" / "shell"))
+        try:
+            import solve_test
+        finally:
+            sys.path.remove(str(ROOT / "renderer" / "shell"))
+        self.assertEqual(self.gen.RECORD_FORMAT, solve_test.RECORD_FORMAT)
+        root = self.fake_run()
+        run = root / "adr-d03/run/rehearsal-1"
+        for unit, status in (("u01", "played"), ("u02", "not_built"), ("u03", "failed"), ("u04", "played")):
+            path = run / "batch-1" / "results" / unit / "out" / "solve-test.json"
+            record = {"format": solve_test.RECORD_FORMAT, "unit": f"novice/{unit}", "profile": "novice", "key": unit,
+                      "attempt": 1, "status": status, "fixture": "lv5-wanted"}
+            path.write_text(json.dumps(record), encoding="utf-8")
+        self.gen.judged(root, "run", "rehearsal-1")
+        doc = json.loads((run / "judged.json").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(doc["units"]), ["novice/u01#1", "novice/u03#1", "novice/u04#1"])
+        self.assertTrue(all(v == {"found": [], "false_alarms": 0} for v in doc["units"].values()))
+
     def test_f13_a_reference_record_is_in_no_real_units_attempt_count(self):
         # E-F13: the reference keys are the real units' keys. Under C:\m600\refcheck, a reference record is outside
         # what nearby() scans for a real unit (its out folder's parent and C:\m600\work); under the work tree it

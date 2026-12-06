@@ -914,8 +914,17 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
     judged = load_json(judged_path) if judged_path else None
     if judged is not None and judged.get("format") != JUDGED_FORMAT:
         raise ValueError(f"the judged file is not {JUDGED_FORMAT}")
+    # A judged file covers every played attempt (unit#attempt); a missing one is refused, not left unjudged.
+    if judged is not None:
+        needed = {f"{r['unit']}#{r.get('attempt')}" for _, r in units
+                  if r["profile"] != CHECK and r["status"] in ("played", "failed")}
+        missing = sorted(needed - set((judged.get("units") or {})))
+        if missing:
+            raise ValueError(f"the judged file has no verdict for {', '.join(missing)}")
     profiles: dict[str, dict] = {}
     keys: dict[str, set] = {}
+    per_unit: dict[str, dict] = {}
+    verdicts = 0
     boundary_total, frictions, planted, found, false_alarms, unjudged = 0, [], [], [], 0, []
     for folder, record in units:
         keys.setdefault(record["key"], set()).add((record.get("attempt"), record.get("script_sha256")))
@@ -926,14 +935,20 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
             continue
         p = profiles.setdefault(record["profile"], {"units": 0, "completed": 0, "not_built": 0, "not_run": 0, "failed": 0,
                                                     "operations": [], "recoveries": 0, "words": 0, "keys": set()})
-        p["units"] += 1
+        # A unit not built or not run never played: it is counted apart, not among the profile's units.
         if record["status"] in ("not_built", "not_run"):
             p[record["status"]] += 1
             continue
+        p["units"] += 1
         p["failed"] += record["status"] != "played"
         answered = answers.get((record["key"], record.get("attempt"))) or {}
         done = record.get("completed") is True or answered.get("completed") is True
         p["completed"] += done
+        # Completion per unit, with the first attempt that completed (the minors of Fable's gate-6 check).
+        row = per_unit.setdefault(record["unit"], {"attempts": 0, "completed_attempt": None, "planted": False})
+        row["attempts"] += 1
+        if done and (row["completed_attempt"] is None or record.get("attempt", 0) < row["completed_attempt"]):
+            row["completed_attempt"] = record.get("attempt")
         if done:
             p["operations"].append(record.get("operations", 0))
         p["recoveries"] += record.get("recoveries", 0)
@@ -941,11 +956,18 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
         p["keys"] |= set(record.get("keys", []))
         boundary_total += (record.get("boundary") or {}).get("total", 0)
         frictions += record.get("friction", []) + list(answered.get("friction") or [])
+        verdict = (judged or {}).get("units", {}).get(f"{record['unit']}#{record.get('attempt')}")
+        if verdict is not None:
+            verdicts += 1
+            # A false alarm counts on every judged attempt, clean or planted.
+            false_alarms += int(verdict.get("false_alarms", 0))
         if defects is not None and record.get("sealed"):
             defect = select(defects, record["profile"], record["fixture"], record["seed"])
             if defect["change"]:
-                planted.append({"unit": record["unit"], "attempt": record.get("attempt"), "defect": defect["id"]})
-            verdict = (judged or {}).get("units", {}).get(f"{record['unit']}#{record.get('attempt')}")
+                # F-2: an attempt saw its defect only when its dumps reached the agent.
+                planted.append({"unit": record["unit"], "attempt": record.get("attempt"), "defect": defect["id"],
+                                "seen": record.get("dumps", 0) > 0})
+                row["planted"] = True
             if verdict is None:
                 script = folder / UNIT / "script.json"
                 said = answered.get("findings") if "findings" in answered else \
@@ -954,13 +976,18 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
                                  "findings": said})
             else:
                 found += [d for d in verdict.get("found", []) if d == defect["id"]]
-                false_alarms += int(verdict.get("false_alarms", 0))
     for p in profiles.values():
         if "keys" in p:
             ops = p.pop("operations")
             p["operations_per_task"] = round(sum(ops) / len(ops), 1) if ops else None
             p["keys"] = len(p["keys"])
-    planted_ids = sorted({row["defect"] for row in planted})
+    # F-2: the catch rate's denominator is the defects at least one attempt saw; the others are listed as unseen.
+    planted_ids = sorted({row["defect"] for row in planted if row["seen"]})
+    unseen_ids = sorted({row["defect"] for row in planted} - set(planted_ids))
+    split = {kind: {"units": sum(1 for r in per_unit.values() if r["planted"] == (kind == "planted")),
+                    "completed": sum(1 for r in per_unit.values()
+                                     if r["planted"] == (kind == "planted") and r["completed_attempt"] is not None)}
+             for kind in ("clean", "planted")}
     doc = {"format": REPORT_FORMAT, "units": len(units), "profiles": profiles,
            "boundary": {"total": boundary_total, "gate": 0, "passed": boundary_total == 0},
            "friction": frictions,
@@ -979,11 +1006,14 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
                       "answers": len(answers)},
            # E-F9: the run this report is on, as run.ps1 announced it (E-F7), or None outside a run's folder.
            "started": started(run),
-           "machine_findings": machine_findings(run)}
+           "machine_findings": machine_findings(run),
+           "per_unit": per_unit,
+           "split": split}
     if defects is not None:
-        caught = sorted(set(found))
-        doc["defects"] = {"planted": planted_ids, "found": caught, "false_alarms": false_alarms,
-                          "catch_rate": round(len(caught) / len(planted_ids), 3) if planted_ids and judged else None,
+        caught = sorted(set(found) & set(planted_ids))
+        doc["defects"] = {"planted": planted_ids, "unseen": unseen_ids, "found": caught, "false_alarms": false_alarms,
+                          # null, not 0.0, when no verdict was given
+                          "catch_rate": round(len(caught) / len(planted_ids), 3) if planted_ids and verdicts else None,
                           "unjudged": unjudged, "units": planted,
                           "not_plantable": ["a late result overwriting a newer one",
                                             "a key whose meaning changes with the hovered view without the key map "
