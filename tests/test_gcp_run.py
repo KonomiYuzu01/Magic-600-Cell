@@ -1281,6 +1281,21 @@ class D03PathTests(unittest.TestCase):
             if "Remove-Item" in line or "Get-FileHash" in line or "Get-ChildItem" in line:
                 self.assertIn("-ErrorAction SilentlyContinue", line, line)
 
+    def test_a2_the_rerun_has_its_own_ledger_root(self):
+        # The cap counts a unit's earlier attempts under one root that spans every launch of a suite. The acceptance
+        # re-run plays its units under adr-d03/rerun/, so neither suite's attempts count against the other's.
+        code = "\n".join(ps_code(RUN_PS1))
+        self.assertEqual(code.count("$RunTree ="), 1)
+        self.assertIn("$RunTree = 'run'; if ($P.suite -eq 'd03-rerun') { $RunTree = 'rerun' }", code)
+        self.assertIn('$LedgerRoot = "$Private\\adr-d03\\$RunTree"', code)
+        self.assertIn("'--ledger', $LedgerRoot", code)
+        self.assertNotIn('"$Private\\adr-d03\\run', code, "no path names the run's tree directly")
+        self.assertIn('$runDir = "$LedgerRoot\\$($P.run_id)"', code)
+        self.assertIn('$runRel = "adr-d03/$RunTree/$($P.run_id)"', code)
+        self.assertNotIn("adr-d03/run/$($P.run_id)", code)
+        launcher = WINDOWS.read_text(encoding="utf-8")
+        self.assertIn("adr-d03/$TREE/$RUN_ID/batch-<n>/", launcher)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)
