@@ -90,9 +90,20 @@ public sealed class ShellChrome
         }
     }
 
-    /// <summary>The design folder of this build, or null when the build was staged without it.</summary>
+    /// <summary>
+    /// The design folder of this build, or null when the build was staged without it. ADR-D03 (E4): with M600_D02_DATA
+    /// set, its design/ folder when that folder holds both system.json and command-table.json, as a unit's planted data
+    /// root does (solve_test.py stages it as build_shell.py stages design/); the checkout's tools/looklab/data/design has
+    /// no command-table.json, so the watch command's --d02-data keeps reading the build's own design/.
+    /// </summary>
     public static string? DesignFolder()
     {
+        if (System.Environment.GetEnvironmentVariable("M600_D02_DATA") is { Length: > 0 } data
+            && Path.Combine(data, "design") is var planted
+            && File.Exists(Path.Combine(planted, "system.json")) && File.Exists(Path.Combine(planted, "command-table.json")))
+        {
+            return planted;
+        }
         var folder = ProjectSettings.GlobalizePath("res://design");
         return File.Exists(Path.Combine(folder, "system.json")) ? folder : null;
     }
