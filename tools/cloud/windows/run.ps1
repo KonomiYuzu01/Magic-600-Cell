@@ -466,10 +466,15 @@ function Test-Manifest($Manifest, [int]$Batch) {
   return $null
 }
 
-# One unit through the allowlist; returns "pass", "not built", "fail: ..." or "refused: ...".
+# A unit refused before the driver starts says only that in its result, which summary.txt and the agents read; its
+# reason, plain text with no digest and no decoded file's path, goes to the run's own log (integrator, 6 December
+# 2026). A seal failure can only meet a sealed unit, so its words must not reach the results.
+function Deny-Unit([string]$Id, [string]$Why) { Log "unit $Id not started: $Why"; return 'refused: the unit could not start' }
+
+# One unit through the allowlist; returns "pass", "not built", "fail: ..." or "refused: the unit could not start".
 function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
   $script = Join-Path $BatchDir ($U.script -replace '/', '\')
-  if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { return "refused: script $($U.script) is missing" }
+  if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { return (Deny-Unit $U.id "script $($U.script) is missing") }
   $out = "$WorkDir\$($U.id)\out"
   New-Item -ItemType Directory -Force -Path "$WorkDir\$($U.id)" | Out-Null
   $log = "$WorkDir\$($U.id)\unit.log"
@@ -477,18 +482,18 @@ function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
   try {
     if ($U.kind -eq 'solve') {
       if (-not (Test-Path -LiteralPath "$Repo\renderer\shell\solve_test.py")) {
-        return "refused: renderer/shell/solve_test.py does not exist at $($P.sha)"
+        return (Deny-Unit $U.id "renderer/shell/solve_test.py does not exist at $($P.sha)")
       }
       $argv = @('-B', 'renderer\shell\solve_test.py', '--unit', "$($U.profile)/$($U.fixture)", '--script', $script,
                 '--out', $out, '--lane', $U.lane, '--ledger', $LedgerRoot)
       if ($U.sealed) {
-        try { $sealed = Get-SealedFile } catch { return "refused: $($_.Exception.Message)" }
+        try { $sealed = Get-SealedFile } catch { return (Deny-Unit $U.id $_.Exception.Message) }
         $argv += @('--defects', $sealed, '--seed', "$($U.seed)")
       }
     } else {
       $names = Join-Path $BatchDir ($U.names -replace '/', '\')
-      if (-not (Test-Path -LiteralPath $names -PathType Leaf)) { return "refused: names $($U.names) is missing" }
-      if (-not (Test-Path -LiteralPath "$Root\inputs\j0-reach")) { return 'refused: J0 reach inputs were not uploaded to inputs/j0-reach/' }
+      if (-not (Test-Path -LiteralPath $names -PathType Leaf)) { return (Deny-Unit $U.id "names $($U.names) is missing") }
+      if (-not (Test-Path -LiteralPath "$Root\inputs\j0-reach")) { return (Deny-Unit $U.id 'J0 reach inputs were not uploaded to inputs/j0-reach/') }
       $j0 = "$WorkDir\$($U.id)\j0"
       Copy-Item -LiteralPath "$Root\inputs\j0-reach" -Destination $j0 -Recurse
       $argv = @('-B', 'renderer\shell\track_j.py', '--reach', $script, '--names', $names, '--out', $out, '--j0', $j0)

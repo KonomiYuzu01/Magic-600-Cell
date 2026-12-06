@@ -1651,7 +1651,7 @@ class D03RehearsalTests(unittest.TestCase):
                       "return 'refused: the unit could not start' }", text)
         unit = "\n".join(block(code, "function Invoke-Unit", "function Invoke-Report"))
         self.assertNotRegex(unit, r"return [\"']refused:", "a refusal names its reason in the unit's result")
-        self.assertEqual(unit.count("return (Deny-Unit $U.id "), 6)
+        self.assertEqual(unit.count("return (Deny-Unit $U.id "), 5)  # script, driver, seal, names, J0 inputs
 
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
