@@ -10,7 +10,33 @@ internal static partial class Program
     private static IEnumerable<(string Name, Action Run)> D03DTests() => new (string, Action)[]
     {
         (nameof(D03DScreenWordsReadOnlyWhatIsShown), D03DScreenWordsReadOnlyWhatIsShown),
+        (nameof(D03DStatusPatternsOnScreen), D03DStatusPatternsOnScreen),
     };
+
+    // CS M6 (section 0.3): the status patterns on screen, each with its role, its shape word and its views, read from
+    // a dump line's status_patterns object; a pattern fed but not drawn, or nothing sent, lists nothing.
+    private static void D03DStatusPatternsOnScreen()
+    {
+        var line = System.Text.Json.Nodes.JsonNode.Parse("""
+            {"sent": true, "statuses": {
+              "protected": {"global": 0, "local": 0, "pattern": {"shape": "hatch"}},
+              "conflict": {"global": 3, "local": 1, "pattern": {"shape": "cross_hatch"}},
+              "preview": {"global": 0, "local": 4, "pattern": {"shape": "dashed_edge"}},
+              "stale": {"global": 2, "local": 0}}}
+            """);
+        var shown = ScreenWords.Statuses(line);
+        Sequence(shown.Select(s => s.Role), new[] { "conflict", "preview" }, "the patterns on screen");
+        Sequence(shown[0].Views, new[] { "Global", "Local" }, "the conflict pattern's views");
+        Sequence(shown[1].Views, new[] { "Local" }, "the preview pattern's views");
+        Equal(shown[0].Shape, "cross_hatch", "the shape word");
+        line!["sent"] = false;
+        Equal(ScreenWords.Statuses(line).Count, 0, "nothing sent");
+        Equal(ScreenWords.Statuses(null).Count, 0, "no status object");
+        // The roles and shape words are the design file's own.
+        var file = System.Text.Json.Nodes.JsonNode.Parse(Read("data/design/status-patterns.json"))!["patterns"]!.AsObject();
+        Check(file.All(p => p.Value!["shape"]!.GetValue<string>() is { Length: > 0 }) && file["conflict"]!["shape"]!.GetValue<string>() == "cross_hatch",
+            "the status words are not status-patterns.json's");
+    }
 
     // D1 (D03-T-08): the rules by which the screen's text reads tooltips, rows in view and the editor's lines.
     private static void D03DScreenWordsReadOnlyWhatIsShown()

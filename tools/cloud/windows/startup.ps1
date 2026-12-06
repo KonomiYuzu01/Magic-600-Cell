@@ -293,6 +293,8 @@ function Read-Params {
   $p.start = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
   $p.repo_dir = $Repo
   $p.run_user = $RunUser
+  # The probe's least desktop; run.ps1 lowers it to 1920x1200 for the d03 suites ($D03Desktop), whose units play a
+  # 1880x1080 window (solve_test.py's PLAYED_RESOLUTION, CS Q10).
   $p.desktop_min = '2000x1200'   # J1 and J0 open 2000x1200 windows
   return [pscustomobject]$p
 }

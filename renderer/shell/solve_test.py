@@ -10,6 +10,8 @@ imported and not copied. A clean run's defect has no change. The unit then runs 
 A change names its file by its place in the copy (`design/keymap.json`, `samples/jumble/states.json`,
 `learn/levels.json`) or by its repository path (`tools/looklab/data/design/keymap.json`,
 `docs/progress/1.0/command-table.json`, `docs/progress/1.0/glossary/terms.json`, `tools/looklab/data/learn/...`).
+A change to a file that sample mode reads from the build's res://sample-root instead (`NOT_READ`: the sample scripts,
+the packages and the keymap presets) is refused, and the unit stops before play with a neutral record.
 
 The leak rules of D02's J0: the planted folder's name, the unit's dumps and its record never hold the words `plant`,
 `defect`, `fable-` or `clean-` (`leaks`). The build never sees the sealed list: this file is tested with synthetic
@@ -23,6 +25,7 @@ import sys
 
 sys.dont_write_bytecode = True
 
+import fnmatch
 import json
 import shutil
 from pathlib import Path
@@ -56,6 +59,10 @@ PLACES = {
 # Words that never reach a unit's folder name, dumps or record: they would name a planted copy, a defect or a run's
 # label (D02's J0 rule, track_j.LEAKS, for D03's list).
 LEAKS = ("plant", "defect", "fable-", "clean-")
+# The product's own words that hold a leak word's letters: the glossary's L6 terms "Clean-step unit" and "Clean step"
+# write "clean-step", and "Clean grip" is "clean-grip" in a definition. They name no planted copy, defect or run label,
+# so a brief, a dump or a record may hold them (the expert reaches L6 through LV15); a label such as clean-3 still leaks.
+PRODUCT_WORDS = ("clean-step", "clean-grip")
 
 
 def copy_data(folder: Path) -> Path:
@@ -71,6 +78,13 @@ def copy_data(folder: Path) -> Path:
     return data
 
 
+def not_read() -> tuple[str, ...]:
+    """The data root's places that sample mode reads from the build's staged res://sample-root instead
+    (build_shell.SAMPLE_ROOT_GLOBS): a change there never reaches the unit's shell (CS M5)."""
+    return tuple(place(pattern) for pattern in build_shell.SAMPLE_ROOT_GLOBS
+                 if place(pattern).split("/")[0] in TREES)
+
+
 def place(name: str) -> str:
     """A change's file as its place in the data root; a repository path is mapped by PLACES."""
     name = name.replace("\\", "/")
@@ -80,18 +94,28 @@ def place(name: str) -> str:
     return name
 
 
-def plant(defect: dict, folder: Path) -> list[str]:
+NOT_READ = not_read()
+
+
+def plant(defect: dict, folder: Path, passed: list[str] | None = None) -> list[str]:
     """Copies the data root into folder/data and applies the defect's changes; answers the files it changed, as
     places in the data root. A clean run's defect has no change. A change outside the three trees, to a file that is
     not JSON or not there, or one that leaves its value as it was, is refused before the unit starts."""
     data = copy_data(folder)
+    # The profile's passed levels go into the copy's progress store before any change (M2's start, Fable's answer):
+    # the shell opens and uses their keys in the key map's disclosure, and a change to the store applies on top.
+    if passed:
+        store = data / "learn" / "progress.json"
+        doc = json.loads(store.read_text(encoding="utf-8"))
+        doc["passed"] = list(passed)
+        store.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
     root = data.resolve()
     docs: dict[str, object] = {}
     for change in defect.get("change") or []:
         name = place(str(change["file"]))
         target = (data / name).resolve()
         if root not in target.parents or name.split("/")[0] not in TREES or not target.is_file() \
-                or target.suffix != ".json":
+                or target.suffix != ".json" or any(fnmatch.fnmatchcase(name, pattern) for pattern in NOT_READ):
             raise ValueError(f"{defect.get('id', 'a change')}: {change['file']} is not a JSON file of the data root")
         if name not in docs:
             docs[name] = json.loads(target.read_text(encoding="utf-8"))
@@ -105,8 +129,10 @@ def plant(defect: dict, folder: Path) -> list[str]:
 
 
 def leaks(text: str) -> list[str]:
-    """The words of LEAKS that a folder name, a dump or a record holds, in any case."""
+    """The words of LEAKS that a folder name, a dump or a record holds, in any case, outside the product's own words."""
     low = text.lower()
+    for word in PRODUCT_WORDS:
+        low = low.replace(word, " ")
     return [word for word in LEAKS if word in low]
 
 
@@ -157,6 +183,18 @@ BRIEF_FORMAT = "magic600-d03-brief/1"
 DEFECTS_FORMATS = ("magic600-d03-defects/1",)
 JUDGED_FORMAT = "magic600-d03-judged/1"
 RECORD = "solve-test.json"
+# The driver's exit for a unit whose fixture is not built: neither passed (0) nor failed (1); run.ps1 counts it apart.
+NOT_BUILT_EXIT = 3
+# The problem of a unit whose data root could not be prepared: neutral, as a clean unit can carry it too (CS M4).
+NOT_PREPARED = "the unit's data could not be prepared"
+# The problem a unit's record keeps when the unit stopped before it wrote its result: a crash or the runner's kill.
+STOPPED = "the unit stopped before it wrote its result"
+# The problem a unit's record keeps when a raw file of the shell's run held a leak word and was withheld (CS minor 7).
+WITHHELD = "a file of the shell's run holds a leak word: it is withheld"
+# Part 1 derives no transfer: the ladder shows the sample progress store's value (CS Q7, PV-10).
+# The warm-up's result, which run.ps1 writes beside the report (CS Q9): {"exit", "seconds", "kind": ok|foreground|failed}.
+WARM_UP = "warm-up.json"
+NOT_MEASURED = "not measured: part 1 derives no transfer; the ladder shows the sample progress store's value"
 UNIT, RUN = "unit", "run"
 PLAYED = "d03-unit"
 CHECK = "check"
@@ -182,6 +220,14 @@ GLOSSARY_LEVEL = {**{level: "L1" for level in ("LV1", "LV2")}, **{level: "L2" fo
 # Section 0.6: a fixture whose answer needs what the core draws or the host's session (a bound Jumble state) needs the
 # window lane; every other fixture reads the chrome's words and runs in either lane.
 WINDOW_FIXTURES = {"lj1-cap"}
+# CS Q10: the played window fits the VM's work area. GCE's display offers at most 1920x1200 (D03_DESKTOP, which run.ps1
+# takes as the d03 suites' least desktop). A window adds its frame (two 8 px borders; a 31 px title bar and an 8 px lower
+# border) and Windows Server 2025's taskbar takes 48 px at 100 %: 1880x1080 needs 1896x1167. Both dock breakpoints,
+# 1600 and 1440, stay below its width. Each record names the resolution it played.
+D03_DESKTOP = "1920x1200"
+WINDOW_FRAME = (16, 39)
+TASKBAR = 48
+PLAYED_RESOLUTION = "1880x1080"
 # Section 0.6's table: the D02 state a Jumble fixture opens on runs with the Jumble on.
 RECOVERY_KEYS = {"Escape", "Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+Y"}
 # The boundary ledger's word rule: D02's (track_j.CHOOSING), on every screen line outside the palette.
@@ -233,9 +279,26 @@ def unit_fixture(profile: str, fixture: str, folder: Path = LEARN) -> dict:
     if fixture not in fixtures:
         raise ValueError(f"no fixture {fixture} in learn/fixtures.json")
     row = fixtures[fixture]
-    if row["level"] not in PROFILES[profile]["levels"]:
+    # Its own levels' fixtures, and the built fixtures of the levels it has passed, re-run as practice (CS M1).
+    practice = row["level"] in PROFILES[profile]["passed"] and row["state"] is not None
+    if row["level"] not in PROFILES[profile]["levels"] and not practice:
         raise ValueError(f"the {profile} profile takes no fixture of {row['level']}")
     return row
+
+
+def playable(profile: str, folder: Path = LEARN) -> list[str]:
+    """The built fixtures a profile's units can play, its own levels' and its passed levels' as practice, by id."""
+    _, fixtures = ladder(folder)
+    found = []
+    for fixture_id, row in fixtures.items():
+        if row["state"] is None:
+            continue
+        try:
+            unit_fixture(profile, fixture_id, folder)
+        except ValueError:
+            continue
+        found.append(fixture_id)
+    return sorted(found)
 
 
 def fixture_lane(row: dict) -> str:
@@ -303,12 +366,16 @@ def attempts(out: Path, key: str, ledgers: list[Path] | None = None) -> int:
     """The unit's earlier attempts: records with its key in the runner's work tree on this machine
     (work/batch-<n>/<id>/out, so two levels above the out folder's parent), beside the out folder, and anywhere under
     each ledger folder. A fresh VM has no work tree, so across runs and reruns the cap holds only through a ledger: the
-    run's results as the runner pushed them (adr-d03/run/<run-id>/ in its clone of the private repository), which the
+    suite's results as the runner pushed them (adr-d03/<tree>/ in its clone of the private repository), which the
     runner passes as --ledger."""
     out = out.resolve()
+    # A ledger that is not there fails closed (CS Q3): a wrong path must not let a third attempt through.
+    for ledger in ledgers or []:
+        if not ledger.is_dir():
+            raise ValueError(f"the ledger folder {ledger.name} does not exist: the attempt cap cannot be checked")
     roots = [out.parent] + ([out.parents[2]] if len(out.parents) > 2 else [])
     patterns = [(root, pattern) for root in roots for pattern in (f"*/{RECORD}", f"*/*/{RECORD}", f"*/*/*/{RECORD}")]
-    patterns += [(ledger, f"**/{RECORD}") for ledger in ledgers or [] if ledger.is_dir()]
+    patterns += [(ledger, f"**/{RECORD}") for ledger in ledgers or []]
     found = set()
     for root, pattern in patterns:
         for path in root.glob(pattern):
@@ -334,12 +401,12 @@ def load_defects(path: Path) -> list[dict]:
     rows = doc if isinstance(doc, list) else doc.get("defects") if isinstance(doc, dict) and \
         doc.get("format") in DEFECTS_FORMATS else None
     if not isinstance(rows, list) or not rows:
-        raise ValueError(f"the defect list is not {DEFECTS_FORMATS[0]} with a nonempty defects list")
+        raise ValueError("the unit's list is not in its format, or it is empty")
     seen = set()
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not isinstance(row.get("change"), list) \
                 or row["id"] in seen:
-            raise ValueError("a defect needs a unique id and a change list")
+            raise ValueError("an entry of the unit's list needs a unique id and a change list")
         seen.add(row["id"])
     return rows
 
@@ -353,7 +420,7 @@ def select(defects: list[dict], profile: str, fixture: str, seed: int) -> dict:
     return fits[seed % len(fits)] if fits else {"id": None, "change": []}
 
 
-def played_script(fixture: dict | None, steps: list[dict], resolution: str = "2000x1200") -> dict:
+def played_script(fixture: dict | None, steps: list[dict], resolution: str = PLAYED_RESOLUTION) -> dict:
     """The D02 player's script: the agent's steps, each quiet unless it asks for a dump, the last always dumped."""
     played = []
     for n, step in enumerate(steps):
@@ -477,6 +544,24 @@ def friction(script: dict, unit: str) -> list[dict]:
     return entries
 
 
+def withhold(folder: Path) -> list[str]:
+    """Deletes each file under folder whose text holds a leak word; answers their names. Binary files are read as text
+    with replacement, so a leak word in any file is found."""
+    gone = []
+    for path in sorted(folder.rglob("*")) if folder.is_dir() else []:
+        if path.is_file() and leaks(path.read_bytes().decode("utf-8", "replace")):
+            path.unlink()
+            gone.append(path.name)
+    return gone
+
+
+def write_record(out: Path, record: dict) -> None:
+    """Writes a unit's record, refusing one that would hold a leak word (every path, CS M4)."""
+    if leaks(json.dumps(record, ensure_ascii=False)):
+        raise RuntimeError("the record would hold a leak word")
+    write_json(out / RECORD, record)
+
+
 def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | None = None,
              defects_path: Path | None = None, seed: int | None = None, player=None,
              ledgers: list[Path] | None = None) -> tuple[int, dict]:
@@ -485,7 +570,7 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     if lane not in LANES:
         raise ValueError(f"--lane is one of {', '.join(LANES)}")
     if (defects_path is None) != (seed is None):
-        raise ValueError("--defects and --seed come together")
+        raise ValueError("the unit's list and its seed come together")
     if out.exists():
         raise ValueError("--out must be a new folder")
     if leaks(out.name) or leaks(unit):
@@ -505,29 +590,34 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     if script["attempt"] != before + 1:
         raise ValueError(f"{unit}: this is attempt {before + 1}, the script says {script['attempt']}")
     record = {"format": RECORD_FORMAT, "unit": unit, "key": key, "profile": profile, "fixture": fixture_id,
-              "level": fixture["level"], "lane": lane, "seed": seed, "sealed": sealed, "attempt": script["attempt"],
+              "level": fixture["level"], "practice": fixture["level"] not in PROFILES[profile]["levels"],
+              "lane": lane, "resolution": PLAYED_RESOLUTION, "seed": seed, "sealed": sealed, "attempt": script["attempt"],
               "script_sha256": script_sha, "status": None, "completed": None, "problems": []}
     if fixture["state"] is None:
         out.mkdir(parents=True)
         record.update(status="not_built", blocked=fixture.get("blocked"))
-        write_json(out / RECORD, record)
+        write_record(out, record)
         return 0, record
     if fixture_lane(fixture) == "window" and lane == "chrome":
         raise ValueError(f"{fixture_id} needs the window lane (section 0.6); the chrome lane cannot carry it")
     out.mkdir(parents=True)
+    # A record before anything plays (CS Q3): a crash or the runner's kill leaves it, and it counts as an attempt.
+    write_record(out, {**record, "status": "started", "problems": [STOPPED]})
     folder = out / UNIT
     folder.mkdir()
     write_json(folder / "brief.json", brief(profile, fixture))
     shutil.copy2(script_path, folder / "script.json")
     # The unit's data root: planted from the sealed list's defect for this seed, or clean. Its name holds no leak.
     defect = select(load_defects(defects_path), profile, fixture_id, seed) if sealed else {"id": None, "change": []}
+    # A data root that cannot be prepared ends one way for every unit, clean or not: failed, exit 1, NOT_PREPARED. A
+    # refused change (M4) or a refused file (M5) can only meet a planted unit, so no status of its own may mark it.
     try:
-        plant(defect, out)
-    except ValueError:
+        plant(defect, out, passed=PROFILES[profile]["passed"])
+    except (ValueError, OSError):
         shutil.rmtree(out / DATA, ignore_errors=True)
-        record.update(status="refused", problems=["the unit's data could not be planted"])
-        write_json(out / RECORD, record)
-        return 2, record
+        record.update(status="failed", problems=[NOT_PREPARED])
+        write_record(out, record)
+        return 1, record
     played = out / "played.json"
     write_json(played, played_script(fixture, script["steps"]))
     state = fixture["state"] if fixture["state"] != "mid-solve" else None
@@ -542,15 +632,16 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     if leaks(text):
         problems.append("a dump holds a leak word: the dumps are withheld")
         dumps = []
+    # The shell's raw files go back whole: each one that holds a leak word is withheld too (CS minor 7).
+    if withhold(out / RUN):
+        problems.append(WITHHELD)
     with (folder / "dumps.jsonl").open("w", encoding="utf-8", newline="\n") as stream:
         for dump in dumps:
             stream.write(json.dumps(dump, ensure_ascii=False) + "\n")
     record.update(status="played" if not problems else "failed", completed=completed(fixture, script, dumps),
                   boundary=boundary(dumps), friction=friction(script, unit), findings=len(script.get("findings", [])),
                   problems=problems, **score(script, dumps))
-    if leaks(json.dumps(record, ensure_ascii=False)):
-        raise RuntimeError("the record would hold a leak word")
-    write_json(out / RECORD, record)
+    write_record(out, record)
     return (0 if not problems else 1), record
 
 
@@ -582,6 +673,23 @@ def records(run: Path) -> list[tuple[Path, dict]]:
         if doc.get("format") == RECORD_FORMAT:
             found.append((path.parent, doc))
     return found
+
+
+def machine_findings(run: Path) -> list[dict]:
+    """The run machine's own findings (CS Q9): a warm-up whose only mismatch was the foreground rule is the cold start's
+    hold of the foreground. It is never a planted defect, a false alarm or an agent's finding."""
+    path = run / WARM_UP
+    try:
+        warm = load_json(path) if path.is_file() else None
+    except (OSError, ValueError):
+        warm = None
+    if not isinstance(warm, dict) or warm.get("kind") != "foreground":
+        return []
+    return [{"finding": "a cold start after logon held the foreground for more than five seconds (the warm-up's only "
+                        "mismatch)",
+             "warm_up": {key: warm.get(key) for key in ("exit", "seconds", "kind")},
+             "note": "a machine finding for the design table, functional evidence only: never a planted defect, a "
+                     "false alarm or an agent's finding"}]
 
 
 def report(run: Path, defects_path: Path | None = None, judged_path: Path | None = None) -> dict:
@@ -640,7 +748,11 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
            "boundary": {"total": boundary_total, "gate": 0, "passed": boundary_total == 0},
            "friction": frictions,
            "attempts_over_cap": sorted(key for key, seen in keys.items() if len(seen) > CAPS["attempts"]),
-           "estimate": "none: the reduced run records per-operation costs and prints no solve-time estimate"}
+           "estimate": "none: the reduced run records per-operation costs and prints no solve-time estimate",
+           # A profile with no built fixture among its own or its passed levels has no unit that can play (CS M1).
+           "short": [profile for profile in PROFILES if not playable(profile)],
+           "transferred": NOT_MEASURED,
+           "machine_findings": machine_findings(run)}
     if defects is not None:
         caught = sorted(set(found))
         doc["defects"] = {"planted": planted_ids, "found": caught, "false_alarms": false_alarms,
@@ -654,7 +766,14 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    # Every line the driver prints goes to unit.log, which the runner pushes: none may hold a leak word, so the usage
+    # and argparse's errors (which name the options) are replaced by one fixed line (Fable's closure check).
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], usage=argparse.SUPPRESS)
+
+    def refuse(message: str):
+        print("solve_test: the command line is not one that the runner gives")
+        raise SystemExit(2)
+    parser.error = refuse
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--unit", help="PROFILE/FIXTURE")
     action.add_argument("--brief", metavar="PROFILE/FIXTURE", help="write the unit's brief into --out")
@@ -691,6 +810,12 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, OSError) as error:
         print(f"solve_test: {error}")
         return 2
+    except Exception as error:  # a crash prints no traceback, whose source lines would name the list
+        print(f"solve_test: the unit stopped: {type(error).__name__}")
+        return 1
+    if record["status"] == "not_built":
+        print(f"M600_D03_UNIT_NOT_BUILT unit={record['unit']} blocked={record.get('blocked')}")
+        return NOT_BUILT_EXIT
     print(f"M600_D03_UNIT_{'PASS' if code == 0 else 'FAIL'} unit={record['unit']} status={record['status']} "
           f"completed={record.get('completed')} boundary={(record.get('boundary') or {}).get('total')}")
     return code

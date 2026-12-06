@@ -36,10 +36,15 @@ def lines(dump: dict) -> list[str]:
     return [text for _group, text in map(tuple, dump.get("lines") or [])]
 
 
+# What the anchor layer draws of an anchor (Chrome/Ui/SolvingSurface.cs, AnchorLayer): its glyph, its place, its size.
+ANCHOR_DRAWN = {"name", "x", "y", "on_piece"}
+
+
 def anchor_problems(step: int, dump: dict) -> list[str]:
-    """The strip's anchors in Global: at least one is drawn, each inside the view with a finite place, named once, and
-    an anchor with a position names the slot it stands for. Local's anchors are listed and placed the same way; Local
-    frames one cell's turning region, so it may draw none."""
+    """The strip's anchors in Global: at least one is drawn, each inside the view with a finite place and named once.
+    Local's anchors are listed and placed the same way; Local frames one cell's turning region, so it may draw none. A
+    dump holds only what is on screen (CS, M3): an anchor carries its name (the glyph drawn), its place and whether it
+    sits on a piece (drawn larger), and no other field."""
     anchors = views(dump).get("anchors")
     if not isinstance(anchors, dict):
         return [f"step {step}: the dump carries no strip anchors (sample mode off or the model's places unread)"]
@@ -58,9 +63,9 @@ def anchor_problems(step: int, dump: dict) -> list[str]:
             x, y = anchor.get("x"), anchor.get("y")
             if not all(isinstance(v, (int, float)) and math.isfinite(v) and 0 <= v <= 1 for v in (x, y)):
                 problems.append(f"step {step}: {view}'s anchor {anchor.get('name')} sits at {x}, {y}, off the view")
-            slot = anchor.get("slot")
-            if slot is not None and not (isinstance(slot, int) and 0 <= slot < 600 * STICKERS_PER_CELL):
-                problems.append(f"step {step}: {view}'s anchor {anchor.get('name')} names slot {slot}")
+            extra = sorted(set(anchor) - ANCHOR_DRAWN)
+            if extra:
+                problems.append(f"step {step}: {view}'s anchor {anchor.get('name')} carries {extra}, not drawn on screen")
     return problems
 
 

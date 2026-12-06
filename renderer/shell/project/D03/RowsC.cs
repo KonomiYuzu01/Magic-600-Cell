@@ -64,7 +64,6 @@ public sealed class RowsC : IShellRows
                 ["name"] = anchor.Name,
                 ["x"] = anchor.X,
                 ["y"] = anchor.Y,
-                ["slot"] = anchor.Slot,
                 ["on_piece"] = anchor.OnPiece,
             }).ToArray();
 }

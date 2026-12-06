@@ -9,7 +9,8 @@
 #               on its public sample fixture. Writes a PROBE line to summary.txt. Uses no private input.
 #   d03-run     1 to 12 hours (default 10): build, then play the batches that the run's agents push to the owner's
 #               private repository, adr-d03/run/<run-id>/batch-<n>/, and push each batch's results back.
-#   d03-rerun   1 to 12 hours (default 6): the acceptance re-run, the same loop under its own run id.
+#   d03-rerun   1 to 12 hours (default 6): the acceptance re-run, the same loop under its own run id and its own
+#               tree, adr-d03/rerun/<run-id>/batch-<n>/, which is also its ledger root.
 # --dry, before or after hours, prints the VM, its worst case and the ledger's sum, and creates nothing.
 #
 # The run's agents stay in Claude Code cloud sessions; the VM only builds the product, plays their step scripts
@@ -39,8 +40,8 @@
 # it must be n1-standard-8), GPU (none or t4), COST_CAP_USD (default 25), and for the d03 suites PRIVATE_REPO
 # (required: <owner>/<name> of the private repository on GitHub, which the public files never name), SEALED_PATH and
 # SEALED_SHA256: the sealed defect list in the private repository (gzip -9n, then base64 on one line) and the SHA-256
-# of its decoded content, which run.ps1 checks before any unit uses it (defaults: list 2 of the run; the acceptance
-# re-run names list 3).
+# of its decoded content, which run.ps1 checks before any unit uses it (defaults for d03-run: list 2; d03-rerun is
+# refused unless both name its list, list 3).
 # The gcloud pages cited below were checked on 6 December 2026; cloud.google.com/... now redirects to
 # docs.cloud.google.com/....
 set -euo pipefail
@@ -49,8 +50,11 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_URL="https://github.com/KonomiYuzu01/Magic-600-Cell.git"
 PRIVATE_REPO="${PRIVATE_REPO:-}"
 SECRET=m600-private-deploy-key
-SEALED_PATH="${SEALED_PATH:-adr-d03/sealed/defects-2.json.gz.b64}"
-SEALED_SHA256="${SEALED_SHA256:-b9ac30a25c0407a811329c42fd980129cbbd826f7ee1f3705c39011ce7787e39}"
+# d03-rerun must name its list (list 3): the defaults below are list 2 as Fable bound it at CS (defects-2-bound-b), the
+# run's, and only d03-run takes them.
+SEALED_GIVEN=0; [[ -n "${SEALED_PATH:-}" && -n "${SEALED_SHA256:-}" ]] && SEALED_GIVEN=1
+SEALED_PATH="${SEALED_PATH:-adr-d03/sealed/defects-2-bound-b.json.gz.b64}"
+SEALED_SHA256="${SEALED_SHA256:-5244aac81afc7ff70fc6034ccf8bef5c1f62b4f9b6d03a48f03effd4a7c9b06f}"
 BUDGET=d03
 GPU="${GPU:-none}"
 if [[ "$GPU" == t4 ]]; then
@@ -86,6 +90,8 @@ if [[ "$SUITE" == d03-* ]]; then
   [[ -n "$PRIVATE_REPO" ]] || refuse "set PRIVATE_REPO=<owner>/<name>, the private repository of the run's batches"
   [[ "$PRIVATE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || refuse "PRIVATE_REPO must be <owner>/<name>"
   PRIVATE_URL="git@github.com:$PRIVATE_REPO.git"
+  [[ "$SUITE" != d03-rerun || "$SEALED_GIVEN" == 1 ]] \
+    || refuse "d03-rerun names its sealed list: set both SEALED_PATH and SEALED_SHA256 (list 3); list 2 is the run's"
   [[ "$SEALED_PATH" =~ ^adr-d03/sealed/[A-Za-z0-9._-]+\.json\.gz\.b64$ ]] \
     || refuse "SEALED_PATH must name adr-d03/sealed/<name>.json.gz.b64 in the private repository"
   [[ "$SEALED_SHA256" =~ ^[0-9a-f]{64}$ ]] || refuse "SEALED_SHA256 must be 64 lowercase hex digits"
@@ -196,7 +202,8 @@ if ! "${GRANT[@]}" >/dev/null; then
 fi
 echo "started $NAME. Setup takes about an hour before the suite starts. Full logs: gcloud storage ls $BUCKET/$RUN_ID/logs/"
 if [[ "$SUITE" == d03-* ]]; then
-  echo "the run's sessions push batches to adr-d03/run/$RUN_ID/batch-<n>/ of the private repository, and END when done"
+  TREE=run; [[ "$SUITE" == d03-rerun ]] && TREE=rerun
+  echo "the run's sessions push batches to adr-d03/$TREE/$RUN_ID/batch-<n>/ of the private repository, and END when done"
 fi
 echo "summary, to read once the run ends: gcloud storage cat $SUMMARY"
 exit "$STATUS"
