@@ -386,8 +386,9 @@ class A7(unittest.TestCase):
         has(self, 'public const string KeymapFileRow = "file.keymap.apply";', rows)
         has(self, "KeymapFileRow => KeySets.Unavailable(KeySetNames?.Invoke(), KeySetOf(argument)),", rows)
         chrome = text(PROJECT / "ShellChrome.cs")
-        has(self, 'steps.Run("Key bindings", () => UseKeySet(name));', chrome)
-        has(self, '() => ShellJumble.On ? keySets?.Name ?? "" : ""', chrome)
+        has(self, "RowsA.ApplyKeySet = name => KeySets.AsLayoutStep(sample != null ? sample.Demo.Tracker : layoutTracker, () => UseKeySet(name));", chrome)
+        has(self, "() => KeySets.LayoutPart(keySets, ShellJumble.On)", chrome)
+        has(self, "v => { if (KeySets.Restores(keySets, ShellJumble.On, v)) UseKeySet(v); }", chrome)
         self.assertTrue((LAB / "data" / "design" / "keymaps" / "left-hand.json").exists())
         has(self, '("D03A7KeymapFileIsOneLayoutStep", D03A7KeymapFileIsOneLayoutStep)', text(LAB / "tests" / "D03ATests.cs"))
 
@@ -424,10 +425,14 @@ class ReadMinors(unittest.TestCase):
         """The integrator's read of the phase 2 head, minor 2: RowsA's statics are cleared when the shell's frame leaves the
         tree, so Presented cannot outlive its shell."""
         rows = text(PROJECT / "D03" / "RowsA.cs")
-        forget = body(rows, "internal static void Forget()", "public bool Handles")
-        for name in ("Dock", "Look", "Keys", "Palette", "Presented", "KeySetNames", "ApplyKeySet"):
+        forget = body(rows, "internal static void Forget(object frame)", "public bool Handles")
+        # Only the shell that handed its state over lets it go (minor 2 of the phase 3 read).
+        self.assertLess(forget.index("if (!ReferenceEquals(Owner, frame))"), forget.index("Dock = null;"))
+        for name in ("Owner", "Dock", "Look", "Keys", "Palette", "Presented", "KeySetNames", "ApplyKeySet"):
             has(self, f"{name} = null;", forget)
-        has(self, "frame.TreeExiting += RowsA.Forget;", text(PROJECT / "ShellChrome.cs"))
+        chrome = text(PROJECT / "ShellChrome.cs")
+        has(self, "RowsA.Owner = frame;", chrome)
+        has(self, "frame.TreeExiting += () => RowsA.Forget(frame);", chrome)
 
 
 class A6(unittest.TestCase):
@@ -440,12 +445,16 @@ class A6(unittest.TestCase):
         so the palette and History keep their own rows and share its range rule. Console test
         D03A6LongListsBuildTheRowsInView; d03-ui LongHistoryBuildsTheRowsInView."""
         model = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
-        has(self, "entries > From ? VirtualRows.Range(entries, rowHeight, offset, viewHeight)", model)
+        has(self, "entries > From ? VirtualRows.Range(entries, rowHeight, offset, viewHeight > 0 ? viewHeight : rowHeight * Unlaid)", model)
+        history_panel = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        # The major of the phase 3 read: the dock builds again on its first layout and every resize, not only on scroll.
+        has(self, "scroll.Resized += Follow;", history_panel)
+        has(self, "scroll.GetVScrollBar().ValueChanged += _ => Follow();", history_panel)
+        has(self, "if (!LongLists.Built(place, built)) continue;", history_panel)
         palette = text(LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs")
         has(self, "SymbolKeys.Attach(Query);", palette)
         has(self, "int first = LongLists.PaletteFirst(Selected, Rows.Count, Shown);", palette)
         history = body(text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs"), "public sealed partial class HistoryPanel", "private Control CompletionRow")
-        has(self, "if (place < built.First || place >= built.First + built.Count) continue;", history)
         has(self, 'Name = "HistoryBelow"', history)
         has(self, '("D03A6LongListsBuildTheRowsInView", D03A6LongListsBuildTheRowsInView)', text(LAB / "tests" / "D03ATests.cs"))
         has(self, "LongHistoryBuildsTheRowsInView(host, frame, fault);", text(LAB / "app" / "Live" / "D03UiA.cs"))
@@ -466,6 +475,26 @@ class A5Scan(unittest.TestCase):
             self.assertTrue(m["call"] == "Send" or (m["call"] == "Safe.Raise" and m["first"] == "Command"),
                             f"a widget-only action calls {m['call']}({m['first']}")
         self.assertGreaterEqual(actions, 2)
+
+
+class A2SiblingRows(unittest.TestCase):
+    def test_the_sample_docks_other_history_rows_reach_the_sample_history(self):
+        """Minor 4 of the phase 3 read: the sample dock's other rows (partial undo, rollback, branch select and replay,
+        show and toggle) are not kept for the real session, so the host's router hands them to sample mode's arm, which
+        carries them out on the sample history (LabDemo.Execute). No arm before it takes a session row except
+        ShellSession's own four (timer, practice, completion)."""
+        mount = text(LAB / "app" / "Live" / "SampleMount.cs")
+        demo = text(LAB / "app" / "Live" / "LabDemo.cs")
+        has(self, 'Kept = new HashSet<string>(StringComparer.Ordinal) { "session.undo", "session.redo" };', mount)
+        handles = demo[demo.index("public static bool Handles"):demo.index("public InputSurface Surface")]
+        for row in ("session.undo.partial", "session.rollback", "session.branch.select", "session.branch.replay", "history.show", "history.entry.toggle"):
+            has(self, f'"{row}"', handles)
+        has(self, 'case "session.undo.partial": Moved(Moves.StepBack(), "Nothing to step back in"); break;', demo)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        has(self, "case var handled when sample != null && sample.Handles(handled): sample.Execute(command, argument); break;", chrome)
+        session = text(PROJECT / "D02" / "ShellSession.cs")
+        rows = session[session.index("Rows.UnionWith"):session.index("ShellSession.frame = frame;")]
+        self.assertEqual(set(re.findall(r'"(session\.[a-z_.]+)"', rows)), {"session.timer.start", "session.timer.stop", "session.practice", "session.completion"})
 
 
 # A3's focus allowlist: the sites in Chrome/Ui/ that set a control's focus mode to none, counted per file, as A0 found

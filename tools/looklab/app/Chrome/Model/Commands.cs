@@ -309,11 +309,18 @@ public static class CheckChipWords
 public static class LongLists
 {
     public const int From = 200;
+    // The rows a long history builds before its dock has a height (the panel is built before its first layout): a
+    // window as tall as this many rows, so the dock never shows a handful of rows over a blank spacer.
+    public const int Unlaid = 40;
 
     // The first of the palette's built rows: the highlighted row sits in the window, which never runs past the list.
     public static int PaletteFirst(int selected, int rows, int shown) => Math.Clamp(selected - shown / 2, 0, Math.Max(0, rows - shown));
 
+    // Whether the entry at this place from the newest is built in the window; the rollback cursor line, drawn just above
+    // the newest applied entry, shows with that entry, so it shows whenever that entry is scrolled into view.
+    public static bool Built(int place, (int First, int Count) window) => place >= window.First && place < window.First + window.Count;
+
     // Which History entries, by their place from the newest, are built for this scroll offset.
     public static (int First, int Count) History(int entries, double rowHeight, double offset, double viewHeight) =>
-        entries > From ? VirtualRows.Range(entries, rowHeight, offset, viewHeight) : (0, Math.Max(0, entries));
+        entries > From ? VirtualRows.Range(entries, rowHeight, offset, viewHeight > 0 ? viewHeight : rowHeight * Unlaid) : (0, Math.Max(0, entries));
 }

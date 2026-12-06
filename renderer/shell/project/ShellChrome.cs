@@ -311,11 +311,7 @@ public sealed class ShellChrome
         RowsA.Keys = keyMap;
         // ADR-D03 A7 (D03-P-02): file.keymap.apply applies a key set file as one layout-history step (ADR-D01.14).
         RowsA.KeySetNames = () => sample != null ? sample.Scripts.Presets : keySets?.Names;
-        RowsA.ApplyKeySet = name =>
-        {
-            if ((sample != null ? sample.Demo.Tracker : layoutTracker) is { } steps) steps.Run("Key bindings", () => UseKeySet(name));
-            else UseKeySet(name);
-        };
+        RowsA.ApplyKeySet = name => KeySets.AsLayoutStep(sample != null ? sample.Demo.Tracker : layoutTracker, () => UseKeySet(name));
         ShellDocuments.Load(frame, registry, sample);
         ShellSession.Load(frame, registry, sample, history, Moves, Execute);
         ShellExplore.Load(frame);
@@ -492,9 +488,9 @@ public sealed class ShellChrome
             var tracker = layoutTracker = FrameLayout.Tracker(frame, layouts);
             tracker.Restored += history.Refresh;
             // ADR-D03 A7: with D02 on, the layout history keeps the key set in force (ADR-D01.14: a keymap is a layout step).
-            Callable.From(() => tracker.Track(FrameLayout.State(frame, () => look.Store(), () => ShellJumble.On ? keySets?.Name ?? "" : ""),
+            Callable.From(() => tracker.Track(FrameLayout.State(frame, () => look.Store(), () => KeySets.LayoutPart(keySets, ShellJumble.On)),
                 FrameLayout.Apply(frame, v => { if (v.Length > 0) appearance.Edit(a => a.Restore(v), true, true); },
-                    v => { if (ShellJumble.On && keySets != null && v.Length > 0 && v != keySets.Name) UseKeySet(v); }))).CallDeferred();
+                    v => { if (KeySets.Restores(keySets, ShellJumble.On, v)) UseKeySet(v); }))).CallDeferred();
         }
         gallery.Asked += what =>
         {
@@ -523,9 +519,10 @@ public sealed class ShellChrome
         // button raises its row, and the row runs through ExecuteAt as the dock's press. The dock reads each row's state
         // before the press: a row the shell has not registered, or a move-history row that only sample mode's own
         // History carries out (on its sample moves, not on the history this dock shows), is off with its reason.
+        RowsA.Owner = frame;
         RowsA.Dock = history;
         RowsA.Look = appearance;
-        frame.TreeExiting += RowsA.Forget;
+        frame.TreeExiting += () => RowsA.Forget(frame);
         RowsA.Palette = commands;
         string? DockUnavailable(string command, string? argument) =>
             !registry.Commands.ContainsKey(command) ? NotHere

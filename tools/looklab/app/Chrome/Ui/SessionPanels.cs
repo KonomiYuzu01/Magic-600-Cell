@@ -456,6 +456,15 @@ public sealed partial class HistoryPanel : VBoxContainer
     private readonly ScrollContainer scroll;
     // ADR-D03 A6: the entries the moves list built, by their place from the newest (LongLists.History).
     private (int First, int Count) built;
+    // ADR-D03 A6: past LongLists.From entries, builds again when the entries in view are not the ones built.
+    private void Follow()
+    {
+        if (IsInstanceValid(this) && !ShowLayout && Moves.Entries.Count > LongLists.From && Window() != built) Refresh();
+    }
+
+    // The dock's scroll, so a check can bring entries into view.
+    public ScrollContainer Scroll => scroll;
+
     // A method body, not an arrow: A5's scan reads every "() =>" on the History dock as a widget's action.
     private (int First, int Count) Window()
     {
@@ -485,7 +494,9 @@ public sealed partial class HistoryPanel : VBoxContainer
         AddChild(head); AddChild(new HSeparator());
         scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
         // ADR-D03 A6: past LongLists.From entries, a scroll that brings other entries into view builds them.
-        scroll.GetVScrollBar().ValueChanged += _ => { if (!ShowLayout && Moves.Entries.Count > LongLists.From && Window() != built) Refresh(); };
+        scroll.GetVScrollBar().ValueChanged += _ => Follow();
+        // The dock's first layout and every resize change what is in view.
+        scroll.Resized += Follow;
         List.AddThemeConstantOverride("separation", 0); scroll.AddChild(List); AddChild(scroll);
         moves.Changed += Update; moves.Asked += Refresh; layout.Changed += Refresh; Refresh();
     }
@@ -549,7 +560,7 @@ public sealed partial class HistoryPanel : VBoxContainer
         for (int i = Moves.Entries.Count - 1; i >= 0; i--)
         {
             int place = Moves.Entries.Count - 1 - i;
-            if (place < built.First || place >= built.First + built.Count) continue;
+            if (!LongLists.Built(place, built)) continue;
             HistoryEntry entry = Moves.Entries[i]; bool undone = i >= Moves.Cursor;
             if (i == Moves.Cursor - 1) List.AddChild(CursorLine(t));
             if (completedAfter != null)

@@ -18,15 +18,26 @@ internal static class D03UiA
         LongHistoryBuildsTheRowsInView(host, frame, fault);
     }
 
-    // A6 (D03-P-41): a History past LongLists.From entries builds only the entries in view, with spacers for the rest.
+    // A6 (D03-P-41): a History past LongLists.From entries builds the entries in view, with spacers for the rest. Before
+    // its first layout the dock has no height, and it still builds a full window (LongLists.Unlaid rows), not a handful;
+    // the rollback cursor line shows with its entry when that entry is in the window.
     private static void LongHistoryBuildsTheRowsInView(Node host, ChromeFrame frame, string fault)
     {
         var moves = new MoveHistory();
-        for (int i = 0; i < LongLists.From * 2; i++) moves.Commit("hand", $"twist(cell {i % 120}, axis 0, +1)", "10:00", "commit twist", new[] { "t" });
+        int total = LongLists.From * 2;
+        for (int i = 0; i < total; i++) moves.Commit("hand", $"twist(cell {i % 120}, axis 0, +1)", "10:00", "commit twist", new[] { "t" });
         var dock = new HistoryPanel(moves, new LayoutHistory(), () => frame.Tokens);
         host.AddChild(dock); dock.Refresh();
-        int entries = dock.List.GetChildren().Count(row => row.HasMeta("entry"));
-        Require(entries > 0 && entries < 40 && dock.List.FindChild("HistoryBelow", false, false) != null, fault, $"a long history built {entries} entry rows");
+        int Entries() => dock.List.GetChildren().Count(row => row.HasMeta("entry"));
+        bool Cursor() => dock.List.FindChild("RollbackCursor", false, false) != null;
+        int entries = Entries();
+        Require(entries >= LongLists.Unlaid && entries < LongLists.Unlaid + 10 && dock.List.FindChild("HistoryBelow", false, false) != null, fault,
+            $"a long history built {entries} entry rows before its first layout");
+        // The cursor near the top is in the window; rolled back far, its entry is out of view and so is its line.
+        moves.RollTo(total - 3);
+        Require(Cursor(), fault, "the rollback cursor line is missing with its entry in view");
+        moves.RollTo(total / 2);
+        Require(!Cursor() && Entries() >= LongLists.Unlaid, fault, "the rollback cursor line shows without its entry, or the window shrank");
         dock.QueueFree();
     }
 

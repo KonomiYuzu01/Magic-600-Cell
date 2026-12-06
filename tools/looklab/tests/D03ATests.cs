@@ -211,6 +211,17 @@ internal static partial class Program
         Sequence(tracker.Layout.Steps.Select(step => step.Name), new[] { "Opened", "Key bindings" }, "applying the file is not one layout step");
         Check(!ReferenceEquals(sets.Keys, defaults), "the key set did not change the keys");
         Check(tracker.Execute("layout.undo", null) == null && room.Parts[4] == KeySets.Default, "an undo did not put the key set back");
+        // Where no layout history runs yet, the key set applies at once and records nothing; a history records one step.
+        int applied = 0;
+        KeySets.AsLayoutStep(null, () => applied++);
+        Check(applied == 1, "with no layout history the key set was not applied");
+        var other = new Arrangement().Tracker();
+        KeySets.AsLayoutStep(other, () => applied++);
+        Check(applied == 2 && other.Layout.Steps.Count == 2 && other.Layout.Steps[^1].Name == KeySets.Step, "the key set is not one layout step");
+        // The key set's part of the layout state, and which restored parts apply another key set.
+        Equal(KeySets.LayoutPart(sets, true), "left-hand"); Equal(KeySets.LayoutPart(sets, false), ""); Equal(KeySets.LayoutPart(null, true), "");
+        Check(KeySets.Restores(sets, true, KeySets.Default) && !KeySets.Restores(sets, true, "left-hand") && !KeySets.Restores(sets, true, "")
+            && !KeySets.Restores(sets, false, KeySets.Default) && !KeySets.Restores(null, true, KeySets.Default), "a restored part applied the wrong key set");
     }
 
     // A6 (D03-P-41, D03-E-04; ADR-D01.33): the row range of the long lists. The palette's window holds the highlighted
@@ -226,6 +237,12 @@ internal static partial class Program
             }
         Check(LongLists.History(LongLists.From, 24, 0, 600) == (0, LongLists.From), "a history up to the threshold is not built whole");
         Check(LongLists.History(0, 24, 0, 600) == (0, 0), "an empty history builds rows");
+        // Before the dock's first layout (no height) a long history still builds a full window, never a handful.
+        (int First, int Count) unlaid = LongLists.History(5000, 24, 0, 0);
+        Check(unlaid.First == 0 && unlaid.Count >= LongLists.Unlaid && unlaid.Count <= LongLists.Unlaid + 5, $"a long history before its first layout builds {unlaid.Count} rows");
+        // The rollback cursor line shows with its entry: built exactly when that entry's place is in the window.
+        (int First, int Count) deepWindow = LongLists.History(5000, 24, 24 * 3000, 600);
+        Check(LongLists.Built(3000, deepWindow) && !LongLists.Built(10, deepWindow) && LongLists.Built(10, LongLists.History(5000, 24, 0, 600)), "the cursor's entry is not built when it is in view");
         (int First, int Count) top = LongLists.History(5000, 24, 0, 600), deep = LongLists.History(5000, 24, 24 * 3000, 600);
         Check(top.First == 0 && top.Count <= 600 / 24 + 5 && top.Count >= 600 / 24, "the top of a long history");
         Check(deep.First <= 3000 && deep.First + deep.Count > 3000 + 600 / 24 && deep.Count <= 600 / 24 + 5, "a long history scrolled deep does not build the rows in view");

@@ -58,11 +58,18 @@ public sealed class RowsA : IShellRows
     /// <summary>The shell's preview of a repair (D02 on, outside sample mode), once ShellChrome has attached it.</summary>
     internal static ShellPreview? Presented { get; set; }
 
+    /// <summary>The frame of the shell that handed its state over last.</summary>
+    internal static object? Owner { get; set; }
+
     /// <summary>Lets go of everything ShellChrome handed over, when its frame leaves the tree, so no row reaches a shell
-    /// that is gone (the integrator's read of the phase 2 head, minor 2).</summary>
-    internal static void Forget()
+    /// that is gone; an older frame leaving the tree leaves a newer shell's state alone (as ShellPreview's active).</summary>
+    internal static void Forget(object frame)
     {
-        Dock = null; Look = null; Keys = null; Palette = null; Presented = null; KeySetNames = null; ApplyKeySet = null;
+        if (!ReferenceEquals(Owner, frame))
+        {
+            return;
+        }
+        Owner = null; Dock = null; Look = null; Keys = null; Palette = null; Presented = null; KeySetNames = null; ApplyKeySet = null;
     }
 
     public bool Handles(string command, string? argument) => command switch
