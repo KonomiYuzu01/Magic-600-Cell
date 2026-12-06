@@ -544,6 +544,43 @@ public static class ScreenWords
         static int Count(JsonNode? value) => value is JsonValue number && number.TryGetValue(out int n) ? n : 0;
     }
 
+    /// <summary>D-F1: the rail's cells as the rail draws them, in its draw order: each cell's id and group glyph, its
+    /// residual level (the track's length) or, when the track is hatched, the track's word ("unknown" for an unknown
+    /// level, "undefined" when the rail is undefined, OrbitResidual.Numeral's and the numerals' words), the status that
+    /// colours the track, and its three marks (solved, lock with the lock's words, Next) and the working frame.</summary>
+    public static IReadOnlyList<IReadOnlyDictionary<string, object?>> Rail(IReadOnlyList<RailCell> cells, bool undefined) =>
+        cells.Select(cell =>
+        {
+            var drawn = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["id"] = cell.Id, ["group"] = cell.Group, ["status"] = cell.Status,
+                ["solved"] = cell.Solved, ["next"] = cell.Next, ["working"] = cell.Working,
+                ["lock"] = cell.Lock == OrbitLock.None ? null : Protections.Words(cell.Protection),
+            };
+            if (cell.Level is double level && !undefined) drawn["level"] = Math.Round(level, 3);
+            else drawn["track"] = undefined ? "undefined" : OrbitResidual.Numeral(null);
+            return (IReadOnlyDictionary<string, object?>)drawn;
+        }).ToArray();
+
+    /// <summary>D-F2: the key map's caps as it draws them, row by row: the key, its legend, the label drawn under it
+    /// (with the place for a key bound elsewhere and the disclosure word for a disclosed key, as the board writes them;
+    /// none for a grip's twist key, whose cycle is drawn, or an unbound key), its state and the change mark.</summary>
+    public static IReadOnlyList<IReadOnlyDictionary<string, object?>> KeyCaps(IReadOnlyList<IReadOnlyList<KeyCap>> rows) =>
+        rows.SelectMany((row, r) => row.Select(cap => (IReadOnlyDictionary<string, object?>)new SortedDictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["row"] = r, ["key"] = cap.Key, ["legend"] = cap.Legend, ["state"] = CapState(cap.State), ["changed"] = cap.Changed,
+            ["label"] = cap.Grip != null || cap.Label == null ? null
+                : cap.State == KeyCapState.OutOfContext && cap.Context != null && KeyMapModel.Where.TryGetValue(cap.Context, out string? place) ? cap.Label + " (" + place + ")"
+                : cap.State == KeyCapState.Disclosed ? KeyDisclosure.Word + " · " + cap.Label : cap.Label,
+        })).ToArray();
+
+    private static string CapState(KeyCapState state) => state switch
+    {
+        KeyCapState.Bound => "bound", KeyCapState.Unbound => "unbound", KeyCapState.Held => "held",
+        KeyCapState.OutOfContext => "out_of_context", KeyCapState.Twist => "twist", KeyCapState.Disclosed => "disclosed",
+        _ => state.ToString().ToLowerInvariant(),
+    };
+
     /// <summary>The editor's lines in view as one text, its blank lines at either end left out.</summary>
     public static string Text(IEnumerable<string> lines)
     {

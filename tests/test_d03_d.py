@@ -54,7 +54,8 @@ def good_dump(do: str, workspace: str = "solve") -> dict:
         "lines": [["frame", "600"], ["frame", "Workspace: Solve"], ["view:Global", "Global"],
                   ["panel:history", "History"], ["frame", "  let a = 1;\n\nshow(a);"], ["overlay:ContextMenu", "Unavailable: no preview"]],
         "errors": {"lamp": True, "count": 0, "failures": 0},
-        "d03": {"d": {"workspace": workspace, "focus_mode": False, "pair_maximised": False, "status": []}},
+        "d03": {"d": {"workspace": workspace, "focus_mode": False, "pair_maximised": False, "status": [], "rail": [],
+                      "keymap": []}},
     }
 
 
@@ -80,7 +81,7 @@ class D1Dumps(unittest.TestCase):
         self.assertIn("public bool Handles(string command, string? argument) => false;", rows)
         self.assertIn('line["d"] = new SortedDictionary<string, object?>', rows)
         fields = re.findall(r'\["(\w+)"\] = frame\.', rows)
-        self.assertEqual(fields, ["workspace", "focus_mode", "pair_maximised"])
+        self.assertEqual(fields, ["workspace", "focus_mode", "pair_maximised", "rail", "keymap"])
         # The layout fields come from the frame in Dump; status is added to the finished line (WithStatus, CS M6).
         self.assertEqual(set(fields) | {"status"}, set(sidecar().D_FIELDS))
         # The constructor does nothing: RowsD declares none, and its frame is set by the driver.

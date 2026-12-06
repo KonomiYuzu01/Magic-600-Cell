@@ -23,7 +23,11 @@ WORKSPACES = tuple(w["id"] for w in json.loads(
 # ScreenText's groups: the frame, a view, a dock panel, an overlay, the key map, the rail and a free view's binding chip.
 GROUP = re.compile(r"frame|keymap|rail|(view|panel|overlay|binding):\S.*")
 # Track D's fields in the d03 object, and the keys a dump never holds there: what lies behind the screen.
-D_FIELDS = {"workspace": str, "focus_mode": bool, "pair_maximised": bool, "status": list}
+D_FIELDS = {"workspace": str, "focus_mode": bool, "pair_maximised": bool, "status": list, "rail": list, "keymap": list}
+# D-F1, D-F2: the keys of a drawn rail cell and of a drawn key cap; a cap's states as the key map draws them.
+RAIL_KEYS = {"id", "group", "status", "solved", "next", "working", "lock"}
+CAP_KEYS = {"row", "key", "legend", "state", "changed", "label"}
+CAP_STATES = {"bound", "unbound", "held", "out_of_context", "twist", "disclosed"}
 # CS M6 (framework section 0.3): the status patterns' roles and their shape words, as status-patterns.json names them.
 PATTERN_SHAPES = {role: entry["shape"] for role, entry in json.loads(
     (ROOT / "tools" / "looklab" / "data" / "design" / "status-patterns.json").read_text(encoding="utf-8"))["patterns"].items()}
@@ -83,6 +87,42 @@ def shape(dump: dict) -> list[str]:
             problems.append(f"d03.d.workspace is {fields['workspace']!r}, no workspace of workspaces.json")
         if isinstance(fields["status"], list):
             problems += status_problems(fields["status"], dump.get("status_patterns"))
+        if isinstance(fields["rail"], list):
+            problems += rail_problems(fields["rail"])
+        if isinstance(fields["keymap"], list):
+            problems += keymap_problems(fields["keymap"])
+
+    return problems
+
+
+def rail_problems(rail: list) -> list[str]:
+    """D-F1: each drawn rail cell has its id, group, status, marks and lock, and either a level from 0 to 1 or the
+    track's word; a rail draws 35 cells or none."""
+    problems = []
+    if rail and len(rail) != 35:
+        problems.append(f"d03.d.rail has {len(rail)} cells, not the rail's 35")
+    for i, cell in enumerate(rail):
+        if not isinstance(cell, dict) or not RAIL_KEYS <= set(cell) or len(set(cell) - RAIL_KEYS) != 1:
+            problems.append(f"d03.d.rail[{i}] is {cell!r}")
+            continue
+        extra = (set(cell) - RAIL_KEYS).pop()
+        if extra == "level" and not (isinstance(cell["level"], (int, float)) and 0 <= cell["level"] <= 1):
+            problems.append(f"d03.d.rail[{i}]: the level {cell['level']!r}")
+        elif extra == "track" and cell["track"] not in ("unknown", "undefined"):
+            problems.append(f"d03.d.rail[{i}]: the track {cell['track']!r}")
+        elif extra not in ("level", "track"):
+            problems.append(f"d03.d.rail[{i}] has {extra!r}, neither a level nor a track")
+    return problems
+
+
+def keymap_problems(caps: list) -> list[str]:
+    """D-F2: each drawn key cap has its row, key, legend, state (as the key map draws it), change mark and label."""
+    problems = []
+    for i, cap in enumerate(caps):
+        if not isinstance(cap, dict) or set(cap) != CAP_KEYS:
+            problems.append(f"d03.d.keymap[{i}] is {cap!r}")
+        elif cap["state"] not in CAP_STATES:
+            problems.append(f"d03.d.keymap[{i}]: the state {cap['state']!r}")
     return problems
 
 

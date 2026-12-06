@@ -24,7 +24,44 @@ internal static partial class Program
         (nameof(D03DStatusPatternsOnScreen), D03DStatusPatternsOnScreen),
         (nameof(D03DCaretShowsTheStateAfterItsLine), D03DCaretShowsTheStateAfterItsLine),
         (nameof(D03DAPickFillsSelectionFactsAndRevealsItsLine), D03DAPickFillsSelectionFactsAndRevealsItsLine),
+        (nameof(D03DTheRailAndTheKeyMapAreDumpedAsDrawn), D03DTheRailAndTheKeyMapAreDumpedAsDrawn),
     };
+
+    // D-F1, D-F2: the rail's 35 cells in its draw order with their level or track word and their marks; the key map's
+    // caps with their key, legend, drawn label (place or disclosure word added as the board draws them) and state.
+    private static void D03DTheRailAndTheKeyMapAreDumpedAsDrawn()
+    {
+        var demo = new SolvingDemo(Atlas);
+        foreach (bool byId in new[] { false, true })
+        {
+            var cells = OrbitRailModel.Cells(demo.State, byId);
+            var rail = ScreenWords.Rail(cells, false);
+            Equal(rail.Count, 35, "every cell");
+            Sequence(rail.Select(c => (string)c["id"]!), cells.Select(c => c.Id), "the draw order");
+            for (int i = 0; i < cells.Count; i++)
+            {
+                RailCell cell = cells[i]; var drawn = rail[i];
+                Check(cell.Level is double level ? (double)drawn["level"]! == Math.Round(level, 3) && !drawn.ContainsKey("track")
+                    : (string)drawn["track"]! == "unknown" && !drawn.ContainsKey("level"), "the level or track of " + cell.Id);
+                Check((bool)drawn["solved"]! == cell.Solved && (bool)drawn["next"]! == cell.Next && (bool)drawn["working"]! == cell.Working, "the marks of " + cell.Id);
+                Equal((string?)drawn["lock"], cell.Lock == OrbitLock.None ? null : Protections.Words(cell.Protection), "the lock of " + cell.Id);
+            }
+        }
+        Check(ScreenWords.Rail(OrbitRailModel.Cells(demo.State, false), true).All(c => (string)c["track"]! == "undefined"), "an undefined rail");
+        Check(ScreenWords.Rail(OrbitRailModel.Cells(demo.State, false), false).Any(c => c.ContainsKey("track")), "the mid-solve sample has an unknown orbit");
+
+        string context = KeyMapModel.Where.Keys.First();
+        var caps = ScreenWords.KeyCaps(new[]
+        {
+            new[] { new KeyCap("J", "J", 1, KeyCapState.Bound, false, "Twist", null), new KeyCap("K", "K", 1, KeyCapState.Unbound, false, null, null) },
+            new[] { new KeyCap("L", "L", 1, KeyCapState.OutOfContext, false, "Undo", context), new KeyCap("M", "M", 1, KeyCapState.Disclosed, false, "Mark", null) { Changed = true } },
+        });
+        Equal(caps.Count, 4, "every cap");
+        Sequence(caps.Select(c => (string?)c["label"]), new[] { "Twist", null, "Undo (" + KeyMapModel.Where[context] + ")", KeyDisclosure.Word + " · Mark" }, "the drawn labels");
+        Sequence(caps.Select(c => (string)c["state"]!), new[] { "bound", "unbound", "out_of_context", "disclosed" }, "the states");
+        Sequence(caps.Select(c => (int)c["row"]!), new[] { 0, 0, 1, 1 }, "the rows");
+        Check((bool)caps[3]["changed"]! && !(bool)caps[0]["changed"]!, "the change mark");
+    }
 
     // D4 (D03-E-02 part, D03-P-30 part): a pick's cell and sticker fill the Selection facts in PieceInspection.Line's
     // words; a fact set again keeps its place; a rail cell's entry sits under the orbit's name; the cells an output marks
