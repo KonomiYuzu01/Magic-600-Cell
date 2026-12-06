@@ -114,6 +114,8 @@ public sealed partial class JumbleHost
     public KeptChecks? Checks { get; private set; }
     public Func<int, IReadOnlyDictionary<int, TwistCheck>>? CheckSource { get; set; }
     private readonly ReleaseRecord releases = new();
+    // ADR-D03 B3 (C1, minor 2; R6 N-1): the session's one release sequence, which the shell's preview shares.
+    public ReleaseRecord Releases => releases;
     private readonly SampleJobs jobs = new(3);
     private IReadOnlyDictionary<int, TwistCheck> results = new Dictionary<int, TwistCheck>();
     // D02-09: the held seat's twist keys; a twist check is requested only for a twist the solver releases. Q3.b's

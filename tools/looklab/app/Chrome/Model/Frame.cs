@@ -292,6 +292,14 @@ public static class StatusLine
 {
     public const int Cap = 96;
     public const string Separator = "  ·  ";
+    // ADR-D03 C5 (D03-F-02 part): the hovered sticker's name, in the inspector's own words (PieceInspection.Line on the
+    // base terms): its piece, its sticker and its cell, or off the lattice.
+    public static string PickName(uint piece, uint sticker, int? cell) => new PieceInspection(piece, sticker, cell, false, null).Line;
+
+    // What the head of a view's status line names: the host's own word for the view when it gives one (a view not
+    // drawn), else the element under the pointer, else nothing (Compose then says "nothing hovered").
+    public static string? Hovered(string? host, string? picked) => !string.IsNullOrWhiteSpace(host) ? host : picked;
+
     public static string Compose(string? hovered, IReadOnlyList<string> gestures, string? values, int cap = Cap)
     {
         if (cap < 8) throw J.Error("cap", "a status line needs at least 8 characters");
@@ -374,4 +382,19 @@ public sealed class WorkspaceSet
     {
         Order = order.AsReadOnly(); Stored = stored; Names = names;
     }
+}
+
+// ADR-D03 C6 (D03-P-11, ADR-D01.5): the shell's input echo (route B check B1) names its two colours. The echo shows
+// with D02 off and in a bare window with no chrome and no theme, and measured runs and their screenshots depend on its
+// look, so its values are fixed here, exactly the values it has always drawn: a black backdrop at 0.75 and white text.
+public static class EchoColours
+{
+    public const string Backdrop = "echo.backdrop", Text = "echo.text";
+
+    public static (Rgb Colour, float Alpha) Of(string name) => name switch
+    {
+        Backdrop => (new Rgb(0, 0, 0), 0.75f),
+        Text => (new Rgb(1, 1, 1), 1f),
+        _ => throw new ArgumentOutOfRangeException(nameof(name), name, "the echo has no colour of this name"),
+    };
 }

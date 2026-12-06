@@ -41,6 +41,27 @@ class Stubs(unittest.TestCase):
         self.assertIn('D03_SIDECARS = ("d03_a", "d03_b", "d03_c", "d03_d", "d03_e")', text(SHELL / "d02_run.py"))
 
 
+def played(script: dict) -> list[str]:
+    """The dump names d02's player writes for a script's steps (ShellJumble's _doing)."""
+    names = ["start"]
+    for step in script["steps"]:
+        if "wait_ms" in step:
+            names.append(f"wait {step['wait_ms']} ms")
+        elif "click" in step:
+            names.append("click " + " ".join(f"{v:g}" for v in step["click"]))
+        elif "chord" in step:
+            names.append("chord " + step["chord"])
+        elif "drag" in step:
+            names.append("drag " + " ".join(f"{v:g}" for v in step["drag"]))
+        elif "text" in step:
+            names.append("text " + step["text"])
+        elif "command" in step:
+            names.append("command " + step["command"] + (" " + step["argument"] if "argument" in step else ""))
+        else:
+            names.append(f"unknown {sorted(step)}")
+    return names
+
+
 def imported(name: str):
     sys.path.insert(0, str(SHELL))
     try:
@@ -68,12 +89,15 @@ class BasePick(unittest.TestCase):
         cell = selection // 433 if selection is not None else 0
         if anchors is None:
             anchors = {"Global": [{"name": "target", "x": .4, "y": .6, "on_piece": False}], "Local": []}
+        status = (self.c.hover_name({"piece": hover, "sticker": hover, "slot": hover}) + "  ·  J K L: twist"
+                  if hover is not None else "nothing hovered")
         return {"do": step, "sample": True, "lines": [["frame", words] for words in said],
                 "pick": {"selection": sel, "hover": hov, "asked": 3, "hits": 2, "misses": 1, "stale": 0, "dropped": 0},
                 "local_plan": {"jumble": False, "cap": -1, "framed": cell, "by_selection": selection is not None,
                                "words": ""},
                 "d03": {"c_views": {"outline": {"hover": hover, "selection": selection, "revision": revision},
-                                    "target": target, "orbit": 0, "anchors": anchors}}}
+                                    "target": target, "orbit": 0, "anchors": anchors,
+                                    "status_lines": {"Global": status, "Local": status}}}}
 
     def good(self) -> list[dict]:
         s, steps = self.STICKER, self.c.BASE_PICK_STEPS
@@ -90,17 +114,7 @@ class BasePick(unittest.TestCase):
     def test_the_script_plays_the_expected_steps_in_sample_mode_on_the_base_puzzle(self):
         self.assertEqual(self.script["puzzle"], "jumble-off")
         self.assertEqual(self.script["name"], self.SCRIPT)
-        played = ["start"]
-        for step in self.script["steps"]:
-            if "wait_ms" in step:
-                played.append(f"wait {step['wait_ms']} ms")
-            elif "click" in step:
-                played.append("click " + " ".join(f"{v:g}" for v in step["click"]))
-            elif "chord" in step:
-                played.append("chord " + step["chord"])
-            elif "drag" in step:
-                played.append("drag " + " ".join(f"{v:g}" for v in step["drag"]))
-        self.assertEqual(played, self.c.BASE_PICK_STEPS)
+        self.assertEqual(played(self.script), self.c.BASE_PICK_STEPS)
         run = imported("d02_run")
         self.assertEqual(run.EXPECT[self.SCRIPT].__name__, "expect_base_pick")
         self.assertIn(self.SCRIPT, run.IN_SAMPLE_MODE)
@@ -109,12 +123,14 @@ class BasePick(unittest.TestCase):
     def test_a_good_run_passes(self):
         self.assertEqual(self.problems(self.good()), [])
 
-    def test_e_that_says_why_it_cannot_set_a_target_passes(self):
+    def test_e_that_only_refuses_fails(self):
+        """CS minor 9: the strip's refusal alone does not pass; E must move the sample Target."""
         dumps = self.good()
         for i in range(4, len(dumps)):
             dumps[i]["d03"]["c_views"]["target"] = 4
         dumps[5]["lines"] = [["frame", self.c.NO_TARGET]]
-        self.assertEqual(self.problems(dumps), [])
+        found = self.problems(dumps)
+        self.assertTrue(any("E left the strip's Target at 4 and only refused" in problem for problem in found), found)
 
     def test_each_defect_is_named(self):
         cases = {
@@ -130,6 +146,8 @@ class BasePick(unittest.TestCase):
             "hovers no sticker": lambda d: d[11]["pick"].update(hover=None),
             "as hovered, not the hovered piece": lambda d: d[11]["d03"]["c_views"]["outline"].update(hover=2),
             "the drag changed the selection": lambda d: d[11]["pick"]["selection"].update(piece=42, sticker=42, slot=42),
+            "Local's status line reads": lambda d: d[11]["d03"]["c_views"]["status_lines"].update(Local="nothing hovered"),
+            "Global's status line reads": lambda d: d[11]["d03"]["c_views"]["status_lines"].update(Global="piece 1 · sticker 1"),
             "the revision moved": lambda d: d[6]["d03"]["c_views"]["outline"].update(revision=8),
             "Global draws none of the strip's anchors": lambda d: d[1]["d03"]["c_views"]["anchors"].update(Global=[]),
             "off the view": lambda d: d[3]["d03"]["c_views"]["anchors"]["Global"][0].update(x=1.5),
@@ -146,6 +164,32 @@ class BasePick(unittest.TestCase):
                 found = self.problems(dumps)
                 self.assertTrue(any(words in problem for problem in found), found)
 
+    def test_local_draws_the_target_anchor_when_it_frames_the_targets_cell(self):
+        """The Target's slot comes from the model (CorePlaces.Slot of the strip's orbit and Target), not from the dump."""
+        self.c._RUN = imported("d02_run")
+        target = 5
+        slot = self.c.model_slot(0, target)
+        self.assertIsInstance(slot, int)
+        dump = self.dump("wait 800 ms", selection=41, target=target)
+        dump["local_plan"]["framed"] = slot // 433
+        found = self.c.local_anchor_problems(3, dump)
+        self.assertTrue(any("does not draw the Target's anchor" in problem for problem in found), found)
+        dump["d03"]["c_views"]["anchors"]["Local"] = [{"name": "target", "x": .5, "y": .5, "on_piece": False}]
+        self.assertEqual(self.c.local_anchor_problems(3, dump), [])
+        dump["local_plan"]["framed"] = (slot // 433 + 1) % 600  # another cell: Local need not draw it
+        dump["d03"]["c_views"]["anchors"]["Local"] = []
+        self.assertEqual(self.c.local_anchor_problems(3, dump), [])
+
+    def test_the_run_says_whether_the_model_piece_check_ran(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.c.expect_base_pick(self.good(), {}, None, pieces=self.PIECES)
+        self.assertIn("model piece check on", out.getvalue())
+        self.assertIn('piece_check = "on" if pieces is not None else "SKIPPED (assets/model.npz unread)"', text(SHELL / "d03_c.py"))
+
+    def test_no_target_is_the_models_own_words(self):
+        self.assertIn(f'"{self.c.NO_TARGET}"', text(LAB / "app" / "Chrome" / "Model" / "Solving.cs"))
+
     def test_other_steps_are_refused(self):
         dumps = self.good()
         dumps[4]["do"] = "chord J"
@@ -158,14 +202,485 @@ class BasePick(unittest.TestCase):
                       '["revision"] = ShellStyle.SentRevision', '["target"] = state.Target',
                       'sample.Solve.GlobalAnchors', 'sample.Solve.LocalAnchors', 'places.AnchorPlaces(state, layer.Project)'):
             self.assertIn(field, rows)
-        # RowsC carries no row yet, and its Dump writes nothing but its own key.
-        self.assertIn("public bool Handles(string command, string? argument) => false;", rows)
-        self.assertEqual(re.findall(r'line\["([a-z_]+)"\]', rows), ["c_views"])
+        # RowsC's Dump writes nothing but its own keys.
+        self.assertEqual(re.findall(r'line\["([a-z_]+)"\]', rows), ["c_views", "c_fit"])
         shell = text(PROJECT / "Shell.cs")
         self.assertEqual(shell.count("D03.RowsC.Sample = () => _chrome?.Sample;"), 1)
+        self.assertIn("if (!ReferenceEquals(_chrome, made)) return;\n                    D03.RowsC.Sample = null;\n                    D03.RowsC.Frame = null;", shell)
         model = text(LAB / "app" / "Chrome" / "Model" / "CorePlaces.cs")
         self.assertIn("public IReadOnlyList<AnchorPlace> AnchorPlaces(SolvingState state, Func<int, int, (double X, double Y)?>? project)", model)
         self.assertIn('("D03CAnchorPlacesFollowTheStrip", D03CAnchorPlacesFollowTheStrip)', text(LAB / "tests" / "D03CTests.cs"))
+
+
+class HopfAnchors(unittest.TestCase):
+    """C2 (D03-C-12): the strip's anchors under every Global chart. The chart's numbers are the console tests'
+    (D03CHopfChart*); this checks the script, its expectation on synthetic dumps and the shell's wiring."""
+
+    SCRIPT = "d03-c-hopf-anchors"
+
+    def setUp(self):
+        self.c = imported("d03_c")
+        self.script = json.loads(text(SHELL / "d02_scripts" / f"{self.SCRIPT}.json"))
+
+    def dump(self, step: str, chart: str, target) -> dict:
+        anchors = [{"name": "target", "x": target[0], "y": target[1], "on_piece": False}]
+        return {"do": step, "sample": True, "lines": [],
+                "d03": {"c_views": {"outline": {"hover": None, "selection": None, "revision": 3}, "chart": chart,
+                                    "target": 4, "orbit": 0, "anchors": {"Global": anchors, "Local": []}}}}
+
+    def good(self) -> list[dict]:
+        places = [("chain", (.3, .4)), ("chain", (.3, .4)), ("rings", (.3, .4)), ("rings", (.6, .2)),
+                  ("rings", (.6, .2)), ("rings", (.55, .3)), ("chain", (.55, .3)), ("chain", (.35, .45))]
+        return [self.dump(step, *places[i]) for i, step in enumerate(self.c.HOPF_ANCHORS_STEPS)]
+
+    def problems(self, dumps) -> list[str]:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.c.expect_hopf_anchors(dumps, {}, None)
+
+    def test_the_script_switches_global_to_the_rings_and_back_in_sample_mode(self):
+        self.assertEqual(self.script["puzzle"], "jumble-off")
+        self.assertEqual(played(self.script), self.c.HOPF_ANCHORS_STEPS)
+        run = imported("d02_run")
+        self.assertEqual(run.EXPECT[self.SCRIPT].__name__, "expect_hopf_anchors")
+        self.assertIn(self.SCRIPT, run.IN_SAMPLE_MODE)
+        rows = {row["id"] for row in json.loads(text(LAB / "data" / "design" / "command-rows-d02.json"))["commands"]}
+        self.assertTrue({"view.preset.global.hopf_rings", "view.preset.global.chain"} <= rows)
+
+    def test_a_good_run_passes(self):
+        self.assertEqual(self.problems(self.good()), [])
+
+    def test_each_defect_is_named(self):
+        def spoil_anchor(step, place):
+            return lambda d: d[step]["d03"]["c_views"]["anchors"]["Global"][0].update(x=place[0], y=place[1])
+        cases = {
+            "Global draws the chain, not the rings": lambda d: d[3]["d03"]["c_views"].update(chart="chain"),
+            "Global draws none of the strip's anchors": lambda d: d[3]["d03"]["c_views"]["anchors"].update(Global=[]),
+            "did not follow the rings": spoil_anchor(3, (.3, .4)),
+            "the drag turned the rings but not": spoil_anchor(5, (.6, .2)),
+            "the revision moved": lambda d: d[4]["d03"]["c_views"]["outline"].update(revision=4),
+            "outside sample mode": lambda d: d[0].update(sample=False),
+        }
+        for words, spoil in cases.items():
+            with self.subTest(words):
+                dumps = self.good()
+                spoil(dumps)
+                found = self.problems(dumps)
+                self.assertTrue(any(words in problem for problem in found), found)
+
+    def test_the_shell_places_global_anchors_by_the_chart_global_draws(self):
+        shell = text(PROJECT / "Shell.cs")
+        wire = shell[shell.index("sample.GlobalView = "):shell.index("sample.LocalView = ")]
+        self.assertNotIn("_hopf", wire)  # the anchors no longer vanish under the rings
+        self.assertIn("WithHopfChart(GlobalProjection(opening, (double)g.Size.X / g.Size.Y), places)", wire)
+        helper = shell[shell.index("private Magic600.Chrome.CoreView? WithHopfChart("):shell.index("private Magic600.Chrome.CoreView? LocalProjection(")]
+        self.assertIn("if (D02.ShellHopf.Drawn == D02.ShellHopf.Chain) return view;", helper)
+        self.assertIn("Magic600.Chrome.HopfChart.Load(D02.ShellHopf.RingsPath())", helper)
+        self.assertIn("catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or "
+                      "JsonException or System.IO.InvalidDataException)", helper)
+        self.assertIn("D02.ShellHopf.Drawn == D02.ShellHopf.Sheet, Transposed(_camera.Spin)", helper)
+        self.assertIn('["chart"] = ShellHopf.Drawn == ShellHopf.Rings ? "rings"', text(PROJECT / "D03" / "RowsC.cs"))
+
+    def test_the_models_chart_uses_the_cores_numbers_as_the_grips_port_does(self):
+        """The Model's chart (console-tested) and ShellGrip.Chart (the grips') are two ports of product.cpp's chart:
+        their numeric constants must stay the same."""
+        model = text(LAB / "app" / "Chrome" / "Model" / "CorePlaces.cs")
+        model = model[model.index("public Func<int, double[], (double X, double Y, double Z)> For("):]
+        grip = text(PROJECT / "D02" / "ShellGrip.cs")
+        grip = grip[grip.index("internal static Func<int, double[], (double X, double Y, double Z)> Chart("):]
+        grip = grip[:grip.index("public static void Dump(")]
+
+        for value in (".6", ".68", "14.75", ".57", "9.5", ".28", "8.063", "2.62", "30", "18", "72", "180"):
+            with self.subTest(value):
+                pattern = rf"(?<![\w.]){re.escape(value)}f?(?![\w\d])"
+                self.assertTrue(re.search(pattern, model), f"the Model's chart lacks {value}")
+                self.assertTrue(re.search(pattern, grip), f"ShellGrip.Chart lacks {value}")
+        self.assertIn("HopfChart.Load(Path.Combine(Root, \"tools/looklab/fixtures/hopf-rings.json\"))", text(LAB / "tests" / "D03CTests.cs"))
+
+
+class StatusVisibility(unittest.TestCase):
+    """C3 (D03-C-11): what a focus layer does to picks and conflicts. The core's text is pinned here; the rule that keeps
+    conflicts visible is the console test D03CConflictsBreakThroughEveryFocusLayer."""
+
+    def test_the_cores_pick_ignores_hidden_and_dimmed_pieces_and_conflicts_break_through(self):
+        header = " ".join(text(ROOT / "renderer" / "core" / "include" / "sa2_interop.h").replace("*", " ").split())
+        self.assertIn("Picking follows visibility: the ID pass of a frame, or of the pane under the point, uses the style "
+                      "slot that frame or pane drew with, and a piece that slot hides or dims (dim_amount > 0) answers no "
+                      "instance", header)
+        self.assertIn("Conflict bypasses focus dim and hide in the colour pass.", header)
+
+    def test_the_shells_focus_mask_is_the_console_tested_rule(self):
+        """ShellStyle keeps its own loop (tests/test_d02_drawing.py pins it); it must stay the rule the console test
+        holds in StatusPatterns.Outside."""
+        style = text(PROJECT / "D02" / "ShellStyle.cs")
+        focus = style[style.index("private static (InactiveMode, bool[]?) Focus("):style.index("public static void SetFocusViews(")]
+        model = text(LAB / "app" / "Chrome" / "Model" / "StatusPatterns.cs")
+        self.assertIn("outside[piece] = !member!(piece) && !conflict(piece);", focus)
+        self.assertIn("outside[piece] = !member(piece) && !conflict(piece);", model)
+        self.assertIn('("D03CConflictsBreakThroughEveryFocusLayer", D03CConflictsBreakThroughEveryFocusLayer)',
+                      text(LAB / "tests" / "D03CTests.cs"))
+
+
+class SampleStatus(unittest.TestCase):
+    """C3 (D03-C-13, D03-P-10 part): the sample status map and the d03-c-status script. The feed's rule is the console
+    test D03CSampleDraftFeedsUncheckedAndStale; this checks the data, the script, its expectation and the wiring."""
+
+    SCRIPT = "d03-c-status"
+    MAP = {"state": "wj-ia-300", "moves": [[5, 9], [7, 9, 11]], "stale": [2]}
+
+    def setUp(self):
+        self.c = imported("d03_c")
+        self.script = json.loads(text(SHELL / "d02_scripts" / f"{self.SCRIPT}.json"))
+
+    def dump(self, step: str, **patterns) -> dict:
+        statuses = {name: {"source": "fed", "count": 0, "pieces": []}
+                    for name in ("protected", "conflict", "unchecked_prefix", "preview", "stale")}
+        for name, (source, pieces) in patterns.items():
+            statuses[name] = {"source": source, "count": len(pieces), "pieces": pieces}
+        return {"do": step, "sample": True, "status_patterns": {"statuses": statuses}}
+
+    def good(self) -> list[dict]:
+        shown = {4: {"preview": ("sample", [5, 7, 9, 11]), "conflict": ("sample", [])},
+                 5: {"preview": ("sample", [5, 7, 9, 11])},
+                 6: {"unchecked_prefix": ("sample", [5, 9]), "conflict": ("sample", [])}}
+        return [self.dump(step, **shown.get(i, {})) for i, step in enumerate(self.c.STATUS_STEPS)]
+
+    def problems(self, dumps, state="wj-ia-300") -> list[str]:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.c.expect_status(dumps, {}, state, mapping=self.MAP)
+
+    def test_the_map_is_sample_data_of_a_jumble_sample_state(self):
+        mapping = self.c.sample_map()
+        self.assertEqual(mapping["format"], "magic600-d03-status-sample/1")
+        self.assertIs(mapping["sample"], True)
+        self.assertIn("Sample data", mapping["note"])
+        states = json.loads(text(LAB / "data" / "samples" / "jumble" / "states.json"))["states"]
+        self.assertIn(mapping["state"], [row["state"] for row in states])
+        lists = mapping["moves"] + [mapping["stale"]]
+        self.assertTrue(lists and all(lists))
+        for pieces in lists:
+            self.assertEqual(len(set(pieces)), len(pieces))
+            self.assertTrue(all(0 <= p < 177120 for p in pieces))
+
+    def test_the_script_stages_scrubs_and_cancels_the_sample_draft_on_the_maps_state(self):
+        self.assertEqual(self.script["state"], self.c.sample_map()["state"])
+        self.assertNotIn("puzzle", self.script)
+        self.assertEqual(played(self.script), self.c.STATUS_STEPS)
+        run = imported("d02_run")
+        self.assertEqual(run.EXPECT[self.SCRIPT].__name__, "expect_status")
+        self.assertIn(self.SCRIPT, run.IN_SAMPLE_MODE)
+        self.assertIn(self.SCRIPT, run.ON_FIXTURE)
+        table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertTrue({"operation.phase.append_twist", "view.preview.scrub", "operation.preview.cancel"} <= table)
+
+    def test_a_good_run_passes(self):
+        self.assertEqual(self.problems(self.good()), [])
+
+    def test_each_defect_is_named(self):
+        cases = {
+            "the preview pattern shows": lambda d: d[4]["status_patterns"]["statuses"].update(
+                preview={"source": "fed", "count": 4, "pieces": [5, 7, 9, 11]}),
+            "the unchecked_prefix pattern shows": lambda d: d[6]["status_patterns"]["statuses"].update(
+                unchecked_prefix={"source": "sample", "count": 1, "pieces": [5]}),
+            "step 6: the preview pattern is not empty": lambda d: d[6]["status_patterns"]["statuses"].update(
+                preview={"source": "sample", "count": 4, "pieces": [5, 7, 9, 11]}),
+            "still sourced from the sample draft": lambda d: d[8]["status_patterns"]["statuses"].update(
+                conflict={"source": "sample", "count": 0, "pieces": []}),
+            "outside sample mode": lambda d: d[1].update(sample=False),
+        }
+        for words, spoil in cases.items():
+            with self.subTest(words):
+                dumps = self.good()
+                spoil(dumps)
+                found = self.problems(dumps)
+                self.assertTrue(any(words in problem for problem in found), found)
+        self.assertIn("needs the wj-ia-300 session fixture", self.problems(self.good(), state="deep-2")[0])
+
+    def test_the_shell_feeds_the_patterns_from_the_sample_draft_and_labels_them(self):
+        # The logic lives in D03/StatusDraft.cs; ShellStatus keeps a few lines of wiring (the read's major 2).
+        status = text(PROJECT / "D02" / "ShellStatus.cs")
+        self.assertIn("D03.StatusDraft.Reset();", status)
+        self.assertIn("if (repairPreview == default && D03.StatusDraft.Feed() is { } draftFeed && draftFeed != default)", status)
+        self.assertIn("Encode(Marks, preview, repairPreview, sample, fromSample)", status)
+        self.assertIn(': D03.StatusDraft.Source(fromSample, fed[i] is not null, i);', status)
+        self.assertEqual(status.count("StatusDraft"), 3)
+        self.assertNotIn("ReadSampleMap", status)
+        draft = text(PROJECT / "D03" / "StatusDraft.cs")
+        self.assertIn('public const string MapFile = "status-sample-map.json";', draft)
+        self.assertIn('Path.Combine(Path.GetDirectoryName(ShellJumble.JumbleFolder()) ?? "", "d03", MapFile);', draft)
+        feed = draft[draft.index("public static StatusPatterns.PreviewFeed? Feed()"):draft.index("public static string Source(")]
+        self.assertIn("if (!ShellChrome.SampleOn", feed)
+        self.assertIn("map.State != ShellJumble.Bound", feed)
+        self.assertIn("StatusPatterns.SampleFeed(map, model.Pending, model.Scrub, CorePlaces.Pieces)", feed)
+        self.assertIn("catch (Exception error) when (error is IOException", feed)
+        self.assertIn("fromSample && fed && pattern != StatusPatterns.Protected - 1 ? SampleSource : \"fed\"", draft)
+        # Staged with the samples tree (build_shell.py copies tools/looklab/data/samples/), and no harness-only name.
+        build = imported("build_shell")
+        self.assertIn("shutil.copytree(SAMPLES, project / \"samples\", ignore=leave_out_harness_only)", text(SHELL / "build_shell.py"))
+        self.assertFalse(build.harness_only("status-sample-map.json"))
+        self.assertTrue((LAB / "data" / "samples" / "d03" / "status-sample-map.json").is_file())
+        self.assertFalse((LAB / "data" / "design" / "status-sample-map.json").exists())
+        # The live repair preview's rows stay with ShellPreview outside sample mode only, so scrub and cancel reach
+        # the sample draft in sample mode.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("if (sample == null && parent is Shell owner)", chrome)
+        console = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03CSampleMapIsSampleDataOfABoundState", "D03CSampleDraftFeedsUncheckedAndStale"):
+            self.assertIn(f'("{name}", {name})', console)
+
+class PaneMarks(unittest.TestCase):
+    """C4 (D03-F-13, D03-S-16, D03-F-20 part): the frame-wide marks on free and preview panes' heads."""
+
+    SCRIPT = "d03-c-marks"
+
+    def setUp(self):
+        self.c = imported("d03_c")
+        self.script = json.loads(text(SHELL / "d02_scripts" / f"{self.SCRIPT}.json"))
+
+    def good(self) -> list[dict]:
+        order = [self.c.PRACTICE, self.c.EXPLORE, self.c.COLOURS]  # Global's order: the session's marks, then Explore's
+        dumps = []
+        for i, step in enumerate(self.c.MARKS_STEPS):
+            wanted = self.c.MARKS_WANTED.get(i) or self.c.MARKS_WANTED.get(i - 1 if i - 1 in self.c.MARKS_WANTED else 3, set())
+            frame = [w for w in order if w in wanted]
+            rows = [{"pane": "preview", "words": list(frame)}] if i >= 3 else []
+            if i >= 12:
+                rows.append({"pane": "document", "words": list(frame)})
+            dumps.append({"do": step, "sample": True, "d03": {"c_views": {
+                "outline": {"revision": 1}, "frame_marks": frame, "pane_marks": rows}}})
+        return dumps
+
+    def problems(self, dumps) -> list[str]:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.c.expect_marks(dumps, {}, None)
+
+    def test_the_script_switches_each_mark_on_with_a_preview_pane_open(self):
+        self.assertEqual(self.script["puzzle"], "jumble-off")
+        self.assertEqual(played(self.script), self.c.MARKS_STEPS)
+        run = imported("d02_run")
+        self.assertEqual(run.EXPECT[self.SCRIPT].__name__, "expect_marks")
+        self.assertIn(self.SCRIPT, run.IN_SAMPLE_MODE)
+
+    def test_the_marks_words_are_the_models_own(self):
+        model = LAB / "app" / "Chrome" / "Model"
+        self.assertIn(f'"{self.c.EXPLORE}"', text(model / "Explore.cs"))
+        self.assertIn(f'"{self.c.PRACTICE}"', text(model / "SessionCells.cs"))
+        self.assertIn(f'"{self.c.COLOURS}"', text(model / "ColourMark.cs"))
+
+    def test_a_good_run_passes(self):
+        self.assertEqual(self.problems(self.good()), [])
+
+    def test_each_defect_is_named(self):
+        cases = {
+            "the preview pane's head is not shown": lambda d: d[5]["d03"]["c_views"].update(pane_marks=[]),
+            "pane's head carries": lambda d: d[10]["d03"]["c_views"]["pane_marks"][0]["words"].pop(),
+            "Global's frame-wide marks are": lambda d: d[14]["d03"]["c_views"]["frame_marks"].append(self.c.EXPLORE),
+            "the revision moved": lambda d: d[7]["d03"]["c_views"]["outline"].update(revision=2),
+            "outside sample mode": lambda d: d[2].update(sample=False),
+        }
+        for words, spoil in cases.items():
+            with self.subTest(words):
+                dumps = self.good()
+                spoil(dumps)
+                found = self.problems(dumps)
+                self.assertTrue(any(words in problem for problem in found), found)
+
+    def test_the_frame_draws_the_marks_on_every_free_pane_head_with_the_views_mark_control(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn("PanelContainer chip = MarkChip(tokens, ShowLabels, new ViewMark(glyph, text, colourToken, tooltip));", frame)
+        self.assertIn("PanelContainer chip = ViewFrame.MarkChip(Tokens, Labels, mark);", frame)
+        self.assertIn("public static readonly IReadOnlyList<string> PaneMarkSlots = new[] { ExploreState.Slot, PracticeMark.Slot, ColourMark.Slot };", frame)
+        head = frame[frame.index('var paneMarks = new HBoxContainer { Name = "PaneMarks"'):]
+        self.assertLess(head.index("tabs.AddChild(paneMarks);"), head.index("tabs.AddChild(new BindingChip(active, binding));"))
+        self.assertIn("Global.MarksChanged += QueuePaneMarks;", frame)
+        # Without --d02 no pane head carries a mark: the flag is off by default and only the shell's D02 wiring sets it.
+        self.assertIn("private bool paneMarksQueued, paneMarksShown;", frame)
+        self.assertIn("        if (PaneMarksShown)\n        {\n            var paneMarks = new HBoxContainer", frame)
+        self.assertEqual(text(PROJECT / "Shell.cs").count("frame.PaneMarksShown = true;"), 1)
+        self.assertEqual(frame.count("Safe.Raise(MarksChanged);"), 3)  # AddMark, ClearMarks and C7's ReplaceMarks
+        shell = text(PROJECT / "Shell.cs")
+        self.assertEqual(shell.count("D03.RowsC.Frame = () => _chrome?.Frame;"), 1)
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn('views["frame_marks"] = frame.PaneMarks().Select(mark => mark.Words).ToArray();', rows)
+        self.assertIn('frame.FindChildren("PaneMarks", "HBoxContainer", true, false)', rows)
+        self.assertIn("PaneMarksRepeatGlobalsFrameWideMarks(frame, fault);", text(LAB / "app" / "Live" / "D03UiC.cs"))
+
+
+class StatusLineHover(unittest.TestCase):
+    """C5 (D03-F-02 part): the status line's head names the hovered sticker in both main views. The words are the
+    inspector's (PieceInspection.Line); the console test D03CStatusLineNamesTheHoveredSticker holds the model."""
+
+    def test_the_name_is_the_inspectors_line_on_the_base_terms(self):
+        c = imported("d03_c")
+        self.assertEqual(c.hover_name({"piece": 12, "sticker": 900, "slot": 900}), "piece 12 · sticker 900 · cell 2")
+        self.assertEqual(c.hover_name({"piece": 12, "sticker": 900, "slot": None}), "piece 12 · sticker 900 · off lattice")
+        inspect = text(LAB / "app" / "Chrome" / "Model" / "Inspect.cs")
+        self.assertIn('$"piece {Id} · sticker {Sticker}"', inspect)
+        self.assertIn('$" · cell {cell}") : " · off lattice"', inspect)
+
+    def test_both_views_compose_the_hover_and_the_shell_refreshes_them_on_a_pick(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "Frame.cs")
+        self.assertIn("public static string PickName(uint piece, uint sticker, int? cell) => new PieceInspection(piece, sticker, cell, false, null).Line;", model)
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn("string? head = StatusLine.Hovered(status.Host, Hovered?.Invoke());", frame)
+        self.assertIn("Global.Hovered = Local.Hovered = () => HoverName?.Invoke();", frame)
+        shell = text(PROJECT / "Shell.cs")
+        self.assertIn("? Magic600.Chrome.StatusLine.PickName(hover.Piece, hover.Sticker, hover.Cell) : null;", shell)
+        self.assertIn("D02.ShellPick.Changed += refresh;", shell)
+        self.assertIn("frame.TreeExiting += () => D02.ShellPick.Changed -= refresh;", shell)
+        self.assertIn('views["status_lines"]', text(PROJECT / "D03" / "RowsC.cs"))
+        self.assertIn('("D03CStatusLineNamesTheHoveredSticker", D03CStatusLineNamesTheHoveredSticker)',
+                      text(LAB / "tests" / "D03CTests.cs"))
+
+
+class LayoutFitAndTokens(unittest.TestCase):
+    """C6 (D03-G-03, D03-P-11): the art probe's three layout defects and the token lint over the shell's own C#."""
+
+    LITERAL = re.compile(r'new\s+Color\s*\(|\bColors\.[A-Z]\w+|Color\.FromHtml|"#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?"')
+
+    def setUp(self):
+        self.c = imported("d03_c")
+
+    def dumps(self, staged=(), committed=()) -> list[dict]:
+        rows = []
+        for i, step in enumerate(self.c.FIT_STEPS):
+            fit = list(staged) if i == self.c.FIT_STAGED else list(committed) if i == self.c.FIT_COMMITTED else []
+            rows.append({"do": step, "preview": {"id": 3} if i >= self.c.FIT_STAGED else {}, "d03": {"c_fit": fit}})
+        return rows
+
+    def problems(self, dumps) -> list[str]:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.c.expect_fit(dumps, {}, "wj-ia-300")
+
+    def test_the_scripts_play_the_art_probes_flow_at_both_widths(self):
+        run = imported("d02_run")
+        for script, size in zip(self.c.FIT, ("1280x720", "2000x1200")):
+            with self.subTest(script):
+                written = json.loads(text(SHELL / "d02_scripts" / f"{script}.json"))
+                self.assertEqual((written["state"], written["resolution"]), ("wj-ia-300", size))
+                self.assertEqual(played(written), self.c.FIT_STEPS)
+                self.assertEqual(run.EXPECT[script].__name__, "expect_fit")
+                self.assertIn(script, run.ON_FIXTURE)
+                self.assertNotIn(script, run.IN_SAMPLE_MODE)
+
+    def test_the_expectation_names_each_recorded_defect(self):
+        """On frames like the art probe's (docs/progress/1.0/art-capacity-probe.md, 'Not the art')."""
+        recorded = [
+            {"group": "view:Local", "name": "Status", "text": "nothing hovered  ·  revision 4", "fault": "shortened"},
+            {"group": "frame", "name": "@Label@12", "text": "Preview pending", "fault": "touches the chip's top edge"},
+            {"group": "frame", "name": "@Label@40", "text": "Repair 2 at cap 150", "fault": "shortened"},
+        ]
+        found = self.problems(self.dumps(staged=recorded[:2], committed=recorded))
+        for words in ("view:Local's status line is shortened", "the Preview pending chip's text touches its top edge",
+                      "'Repair 2 at cap 150' is shortened"):
+            self.assertTrue(any(words in problem for problem in found), (words, found))
+        # A shortened text the design allows (ADR-D01.7) elsewhere is not one of these defects.
+        allowed = [{"group": "panel:library", "name": "@Label@7", "text": "a long macro name", "fault": "shortened"}]
+        self.assertEqual(self.problems(self.dumps(staged=allowed, committed=allowed)), [])
+        self.assertIn("a step wrote no fit list", self.problems([dict(d, d03={}) for d in self.dumps()])[0])
+
+    def test_the_shell_dumps_what_does_not_fit_and_names_the_status_line(self):
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn('line["c_fit"] = Overruns(shown);', rows)
+        self.assertIn('found.Add(Entry(group, control, text, "shortened"));', rows)
+        self.assertIn('found.Add(Entry(group, control, text, "touches the chip\'s top edge"));', rows)
+        self.assertIn('public Label Status { get; } = Named(ChromeWidgets.Text("", "DimLabel", true), "Status");',
+                      text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
+        gallery = text(LAB / "tests" / "A5GalleryTests.cs")
+        self.assertIn('Directory.GetFiles(Path.Combine(Root, "renderer/shell/project"), "*.cs", SearchOption.AllDirectories)', gallery)
+
+    def test_the_shells_own_csharp_names_tokens(self):
+        """The console lint's regex (TokenLint) over renderer/shell/project, as A5GalleryPalettesIconsAndTokenLint scans it."""
+        gallery = text(LAB / "app" / "Chrome" / "Model" / "Gallery.cs")
+        self.assertIn(r'new\s+Color\s*\(|\bColors\.[A-Z]\w+|Color\.FromHtml|""#[0-9a-fA-F]{6}(?:[0-9a-fA-F]{2})?""', gallery)
+        found = []
+        for path in sorted(PROJECT.rglob("*.cs")):
+            if any(part.startswith(".") for part in path.relative_to(PROJECT).parts):
+                continue
+            for number, line in enumerate(text(path).split("\n"), 1):
+                code = line.split("//", 1)[0]
+                if self.LITERAL.search(code) and "(float)c.R" not in code:
+                    found.append(f"{path.relative_to(ROOT).as_posix()}:{number}: {code.strip()}")
+        self.assertEqual(found, [])
+
+
+    def test_the_status_line_wraps_on_its_own_row_and_the_echo_names_tokens(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        footer = frame[frame.index("// ADR-D03 C6 (D03-G-03): the status line"):frame.index("Marks.Position = ")]
+        self.assertIn("Status.AutowrapMode = TextServer.AutowrapMode.WordSmart;", footer)
+        self.assertIn("Status.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;", footer)
+        self.assertIn("statusRow.AddChild(Status); lines.AddChild(statusRow);", footer)
+        self.assertIn('row.AddChild(ChromeWidgets.Text(name, "AccentLabel")); row.AddChild(Tools);', footer)
+
+    def test_the_echo_looks_as_before_in_every_mode_and_names_its_colours(self):
+        """The read's major 1: with D02 off (bare or with the chrome) the echo is exactly as before: a backdrop of
+        Color(0, 0, 0, 0.75f) and Colors.White text; its colours are named (EchoColours) and the lint still covers Shell.cs."""
+        model = text(LAB / "app" / "Chrome" / "Model" / "Frame.cs")
+        self.assertIn("Backdrop => (new Rgb(0, 0, 0), 0.75f),", model)
+        self.assertIn("Text => (new Rgb(1, 1, 1), 1f),", model)
+        shell = text(PROJECT / "Shell.cs")
+        echo = shell[shell.index("private void CreateEcho()"):shell.index("private string EchoText()")]
+        self.assertIn("BgColor = EchoColour(Magic600.Chrome.EchoColours.Backdrop)", echo)
+        self.assertIn('_echo.AddThemeColorOverride("font_color", EchoColour(Magic600.Chrome.EchoColours.Text));', echo)
+        self.assertIn("return new Color((float)c.R, (float)c.G, (float)c.B, alpha);", echo)
+        self.assertNotIn("StyleEcho", shell)  # no restyle by the chrome's theme, with D02 on or off
+        self.assertIn("ShellEchoKeepsItsColours", text(LAB / "tests" / "D03CTests.cs"))
+        self.assertIn(r'Path.Combine(Root, "renderer/shell/project"), "*.cs", SearchOption.AllDirectories', text(LAB / "tests" / "A5GalleryTests.cs"))
+
+class CameraLink(unittest.TestCase):
+    """C7 (D03-C-04 part): the draft row camera.link, with no key, switches the link the shell already has."""
+
+    def test_the_row_is_a_draft_with_no_key_and_the_marks_words(self):
+        rows = json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]
+        row = next(r for r in rows if r["id"] == "camera.link")
+        self.assertNotIn("key", row)
+        self.assertNotIn("keys", row)
+        table = {r["id"] for r in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertNotIn("camera.link", table)
+        keymap = text(LAB / "data" / "design" / "keymap.json")
+        self.assertNotIn('"camera.link"', keymap)
+
+    def test_rows_c_carries_it_and_changes_only_the_link_and_its_mark(self):
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("public bool Handles(string command, string? argument) => command == ViewLink.Row;", rows)
+        self.assertIn("command == ViewLink.Row ? ViewLink.ArgumentReason(argument) : null;", rows)
+        execute = rows[rows.index("public void Execute("):rows.index("public void Dump(")]
+        self.assertIn("ShellLocal.Linked = linked;", execute)
+        self.assertIn("view.ReplaceMarks(ViewLink.Glyph, shown);", execute)
+        self.assertIn("frame.Say(mark.Tip);", execute)
+        for forbidden in ("Session", "Commit", "Twist", "Execute(", "HostLibrary"):
+            self.assertNotIn(forbidden, execute.split("{", 1)[1])
+        constructor = re.findall(r"public RowsC\(", rows)
+        self.assertEqual(constructor, [])  # the constructor does nothing (IShellRows' remarks)
+        self.assertIn('("D03CCameraLinkRowSwitchesTheLink", D03CCameraLinkRowSwitchesTheLink)', text(LAB / "tests" / "D03CTests.cs"))
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        replace = frame[frame.index("public bool ReplaceMarks(string glyph, ViewMark? with)"):frame.index("// ADR-D03 C4: the marks this frame shows now")]
+        self.assertIn("Marks.MoveChild(chip, Math.Min(place, Marks.GetChildCount() - 1));", replace)  # in place
+        self.assertIn("added.Insert(Math.Min(at, added.Count), (chip, with));", replace)
+
+
+class GodotConstants(unittest.TestCase):
+    """CS9135: a Godot StringName (a control's Name, ThemeTypeVariation) is no compile-time constant, so a property
+    pattern, a case label or a default parameter cannot use a string for it. Track C's C# compares it instead."""
+
+    TRACK_FILES = ("renderer/shell/project/Shell.cs", "renderer/shell/project/D03/RowsC.cs",
+                   "renderer/shell/project/D02/ShellPick.cs", "renderer/shell/project/D02/ShellStatus.cs",
+                   "renderer/shell/project/D02/ShellStyle.cs", "renderer/shell/project/D02/ShellLocal.cs",
+                   "renderer/shell/project/D02/ShellExplore.cs", "tools/looklab/app/Chrome/Ui/ChromeFrame.cs",
+                   "tools/looklab/app/Chrome/Ui/BindingChip.cs", "tools/looklab/app/Live/D03UiC.cs")
+    PATTERN = re.compile(r'\b(?:ThemeTypeVariation|Name)\s*:\s*"|case\s+"[^"]*"\s+when\s+\w+\.Name\b')
+
+    def found(self, source: str) -> list[str]:
+        return [line.strip() for line in source.split("\n") if self.PATTERN.search(line.split("//", 1)[0])]
+
+    def test_no_stringname_is_pattern_matched_against_a_string(self):
+        for path in self.TRACK_FILES:
+            with self.subTest(path):
+                self.assertEqual(self.found(text(ROOT / path)), [])
+
+    def test_the_pin_catches_the_build_error_of_4db2ede0(self):
+        broken = ('float top = control.GetParent() is PanelContainer { ThemeTypeVariation: "Chip" } ? control.Position.Y\n'
+                  '    : control.GetParent() is HBoxContainer row && row.GetParent() is PanelContainer { ThemeTypeVariation: "Chip" } ? 1 : 2;')
+        self.assertEqual(len(self.found(broken)), 2)
 
 
 class DumpHoldsOnlyWhatIsDrawn(unittest.TestCase):
@@ -173,13 +688,16 @@ class DumpHoldsOnlyWhatIsDrawn(unittest.TestCase):
     draws each anchor's glyph (its name), at its place, larger when it sits on a piece; it draws no number, and the pick
     inspector strip is off in sample mode. So an anchor's dump fields are exactly name, x, y and on_piece."""
 
-    DRAWN = {"name", "x", "y", "on_piece"}
-
     def test_rows_c_dumps_only_the_anchor_fields_the_layer_draws(self):
+        """Every key the Anchors block writes, whatever its value, is one the expectation accepts (ANCHOR_DRAWN, written
+        once, in d03_c.py), and every one of those is written."""
+        c = imported("d03_c")
+        self.assertEqual(c.ANCHOR_DRAWN, {"name", "x", "y", "on_piece"})
         rows = text(PROJECT / "D03" / "RowsC.cs")
         anchors = rows[rows.index("private static object?[]? Anchors("):]
         anchors = anchors[:anchors.index("}).ToArray();")]
-        self.assertEqual(set(re.findall(r'\["([a-z_]+)"\] = anchor\.', anchors)), self.DRAWN)
+        self.assertEqual(set(re.findall(r'\["([a-z_]+)"\]\s*=', anchors)), c.ANCHOR_DRAWN)
+        self.assertNotIn("Slot", anchors)
 
     def test_the_expectation_refuses_an_anchor_field_nothing_draws(self):
         c = imported("d03_c")

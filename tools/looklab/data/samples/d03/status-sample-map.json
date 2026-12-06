@@ -1,0 +1,26 @@
+{
+  "format": "magic600-d03-status-sample/1",
+  "sample": true,
+  "state": "wj-ia-300",
+  "note": "Sample data, authored and not computed from a solve (ADR-D03 C3, rows D03-C-13 and D03-P-10). In sample mode on the wj-ia-300 sample state, the sample draft's preview marks these pieces: move i of the draft stands for entry i of moves (modulo their count), so a ready preview marks its moves' pieces as moving and, at a prefix, the prefix's moves' pieces as an unchecked prefix; a stale preview marks the stale pieces. The pieces are those of status-fixture.json (cell 0 stickers carried by pieces at the identity pose in wj-ia-300).",
+  "moves": [
+    [
+      118,
+      138,
+      262,
+      374
+    ],
+    [
+      122,
+      190,
+      273,
+      369
+    ]
+  ],
+  "stale": [
+    130,
+    134,
+    286,
+    421
+  ]
+}

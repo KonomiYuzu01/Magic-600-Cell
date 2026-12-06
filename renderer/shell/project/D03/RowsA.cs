@@ -18,6 +18,22 @@ public sealed class RowsA : IShellRows
     /// <summary>CR-D03-3: the History draft rows, registered with D02 on wherever the shell's History dock shows.</summary>
     public static readonly string[] HistoryDrafts = new[] { "history.show", "history.entry.toggle", "layout.roll" };
 
+    /// <summary>CR-D03-4: the older draft rows A7 registers with D02 on outside sample mode.</summary>
+    public static bool OlderDrafts(string id) => id == "session.branch.replay" || id.StartsWith("preview.side.", System.StringComparison.Ordinal);
+
+    /// <summary>A7 (D03-P-02): applies a key set file, a sample keymap file under design/keymaps/, as one layout step.</summary>
+    public const string KeymapFileRow = "file.keymap.apply";
+
+    /// <summary>The key sets loaded here, by name, once ShellChrome has loaded them.</summary>
+    internal static System.Func<IReadOnlyList<string>?>? KeySetNames { get; set; }
+
+    /// <summary>Applies the key set of that name as one layout-history step; ShellChrome's.</summary>
+    internal static System.Action<string>? ApplyKeySet { get; set; }
+
+    /// <summary>The key set a file argument names: its file name without the extension (keymaps/left-hand.json is left-hand).</summary>
+    public static string? KeySetOf(string? argument) =>
+        argument is { Length: > 0 } file ? System.IO.Path.GetFileNameWithoutExtension(file.Replace('\\', '/').Split('/')[^1]) : null;
+
     /// <summary>The command table's commit of a presented preview, which the commit bar raises (PV-7).</summary>
     public const string CommitRow = "operation.execute";
 
@@ -36,11 +52,23 @@ public sealed class RowsA : IShellRows
     /// <summary>A8 (D03-L-04): the shell's key map, whose disclosure keyboard.disclosure.set turns on or off.</summary>
     internal static KeyMapPanel? Keys { get; set; }
 
-    /// <summary>A4 (D03-L-08): the shell's palette, which holds the solver's own uses and pins for the session.</summary>
-    internal static PaletteModel? Palette { get; set; }
 
     /// <summary>The shell's preview of a repair (D02 on, outside sample mode), once ShellChrome has attached it.</summary>
     internal static ShellPreview? Presented { get; set; }
+
+    /// <summary>The frame of the shell that handed its state over last.</summary>
+    internal static object? Owner { get; set; }
+
+    /// <summary>Lets go of everything ShellChrome handed over, when its frame leaves the tree, so no row reaches a shell
+    /// that is gone; an older frame leaving the tree leaves a newer shell's state alone (as ShellPreview's active).</summary>
+    internal static void Forget(object frame)
+    {
+        if (!ReferenceEquals(Owner, frame))
+        {
+            return;
+        }
+        Owner = null; Dock = null; Look = null; Keys = null; Presented = null; KeySetNames = null; ApplyKeySet = null;
+    }
 
     public bool Handles(string command, string? argument) => command switch
     {
@@ -48,6 +76,7 @@ public sealed class RowsA : IShellRows
         CommitRow => Presented != null,
         ContrastRow => GodotObject.IsInstanceValid(Look),
         KeyDisclosure.Row => GodotObject.IsInstanceValid(Keys),
+        KeymapFileRow => ApplyKeySet != null,
         _ => false,
     };
 
@@ -59,6 +88,9 @@ public sealed class RowsA : IShellRows
         // Look Lab's words for an argument a row does not take.
         ContrastRow when argument is not (null or "on" or "off") => "nothing to do for " + argument,
         KeyDisclosure.Row => KeyDisclosure.Unavailable(argument),
+        // The shell's own words for a row that needs an argument, and the key sets' for a name they do not hold.
+        KeymapFileRow when argument == null => "it needs an argument; choose one of its rows",
+        KeymapFileRow => KeySets.Unavailable(KeySetNames?.Invoke(), KeySetOf(argument)),
         _ => null,
     };
 
@@ -71,6 +103,7 @@ public sealed class RowsA : IShellRows
             // The preview's own commit path, with the user event that asked: the palette passes none, so it never commits.
             case CommitRow: Presented?.Execute(ShellPreview.CommitRow, argument, asked); break;
             case KeyDisclosure.Row when GodotObject.IsInstanceValid(Keys): Keys!.Disclosure.Set(argument); break;
+            case KeymapFileRow when KeySetOf(argument) is { } name: ApplyKeySet?.Invoke(name); break;
             // As the Appearance panel's own control and the gallery's ask do: one appearance edit, kept in the layout history.
             case ContrastRow when GodotObject.IsInstanceValid(Look): Look!.Edit(a => a.HighContrast = argument == null ? !a.HighContrast : argument == "on", true, false); break;
         }

@@ -83,6 +83,13 @@ internal static partial class Program
                 var found = TokenLint.Scan(File.ReadAllText(file));
                 Check(found.Count == 0, $"{Path.GetFileName(file)}:{(found.Count > 0 ? found[0].Line : 0)} writes a colour: {(found.Count > 0 ? found[0].Text : "")}");
             }
+        // ADR-D03 C6 (D03-P-11, ADR-D01.5): the product shell's own C# names tokens too.
+        foreach (string file in Directory.GetFiles(Path.Combine(Root, "renderer/shell/project"), "*.cs", SearchOption.AllDirectories)
+                     .Where(f => !Path.GetRelativePath(Path.Combine(Root, "renderer/shell/project"), f).Split('/', '\\').Any(part => part.StartsWith('.'))))
+        {
+            var found = TokenLint.Scan(File.ReadAllText(file));
+            Check(found.Count == 0, $"{Path.GetRelativePath(Root, file)}:{(found.Count > 0 ? found[0].Line : 0)} writes a colour: {(found.Count > 0 ? found[0].Text : "")}");
+        }
         Check(TokenLint.Scan("var c = new Color(1, 0, 0);\n// new Color(0, 0, 0)\nvar d = Colors.Red;").Count == 2, "the lint misses a colour literal");
         Check(TokenLint.Words(new[] { "Ring 3 turns by 72°", "r 0142", "F9" }) == 3, "the word count");
     }

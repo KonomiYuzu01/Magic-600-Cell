@@ -3,6 +3,8 @@
 Build step A0 adds this file with one pin: the track's stubs exist and are registered. The track adds its own pins here,
 never to tests/test_renderer_shell.py. Standard library only.
 """
+import copy
+import json
 import re
 import sys
 import unittest
@@ -36,6 +38,367 @@ class Stubs(unittest.TestCase):
         sidecar = text(SHELL / f"d03_{TRACK.lower()}.py")
         self.assertIn("def register(run) -> None:", sidecar)
         self.assertIn('D03_SIDECARS = ("d03_a", "d03_b", "d03_c", "d03_d", "d03_e")', text(SHELL / "d02_run.py"))
+
+
+CHROME = LAB / "app" / "Chrome"
+TESTS = LAB / "tests" / "D03BTests.cs"
+
+
+def registered(name: str) -> bool:
+    """Whether the track's console test list registers this test once."""
+    return text(TESTS).count(f'("{name}", {name}),') == 1
+
+
+class Releases(unittest.TestCase):
+    def test_b1_previews_take_numbers_from_the_one_release_sequence(self):
+        """B1, D03-P-18 (R6 J-4, N-1): a preview and its prefix recheck take a release from the session's one sequence,
+        and a check result is taken only for the latest release at the current head."""
+        self.assertTrue(registered("D03PreviewLateResultDiscarded"))
+        session = text(CHROME / "Model" / "Session.cs")
+        self.assertIn("public long Release { get; init; }", session)
+        self.assertIn("public ReleaseRecord Releases { get; set; } = new();", session)
+        self.assertEqual(session.count("Release = Releases.Next()"), 2)
+        self.assertIn("public bool Finish(long release, PreviewCheck check, double now)", session)
+        self.assertIn("p.Release != release || (Head != null && p.Head != Now)", session)
+
+
+
+class Provenance(unittest.TestCase):
+    def test_b2_admission_checks_the_whole_provenance_chain(self):
+        """B2, D03-P-16 (R6 J-8): the preview request and the preview carry the word's provenance chain, admission refuses
+        any chain with a research input in a solving session, and the refusal sentence stays as it was."""
+        self.assertTrue(registered("D03ResearchRefusedThroughLibrary"))
+        boundary = text(CHROME / "Model" / "Boundary.cs")
+        self.assertIn('public const string ResearchRefused = "Refused at preview: uses a research run\'s output.";', boundary)
+        self.assertIn("(origin == Origin.Research || provenance.Contains(Origin.Research)) ? ResearchRefused : null", boundary)
+        self.assertIn("public IReadOnlyList<Origin> Provenance { get; init; } = Array.Empty<Origin>();",
+                      text(CHROME / "Model" / "PreviewRequest.cs"))
+        session = text(CHROME / "Model" / "Session.cs")
+        self.assertIn("IReadOnlyList<Origin>? provenance = null,", session)
+        self.assertIn("if (chain.Contains(Origin.Research)) origin = Origin.Research;\n"
+                      "        if (Admit(origin, SolvingSession?.Invoke() ?? true) is string refused)", session)
+        self.assertIn("Provenance = taken.Provenance", session)
+
+
+
+def imported(name: str):
+    sys.path.insert(0, str(SHELL))
+    try:
+        return __import__(name)
+    finally:
+        sys.path.remove(str(SHELL))
+
+
+class SamplePreview(unittest.TestCase):
+    """B3, gate row 3 (D03-P-14, D03-P-19 part, D03-P-22, D03-P-06 part)."""
+
+    def test_b3_sources_name_their_chain_and_author_class(self):
+        self.assertTrue(registered("D03LibraryMacroPreviewChainAndPrefix"))
+        self.assertTrue(registered("D03SampleSourcesNameTheirAuthor"))
+        session = text(CHROME / "Model" / "Session.cs")
+        self.assertIn("public AuthorClass? Author { get; init; }", session)
+        self.assertIn("public string? Frame => Author is { } author ? ScriptMarks.Frame(author) : null;", session)
+        self.assertIn("public Func<string, string, PreviewOrigin?>? SourceOf { get; set; }", session)
+        self.assertIn("if (provenance == null && author == null && SourceOf?.Invoke(source, statement) is { } named)", session)
+        self.assertIn("Provenance = taken.Provenance, Author = taken.Author", session)
+        library = text(CHROME / "Model" / "Library.cs")
+        self.assertIn('public const string Source = "library";', library)
+        self.assertIn("public PreviewOrigin OriginOf(string statement)", library)
+        self.assertIn("{ Provenance = template.Provenance }", library)
+        samples = text(CHROME / "Model" / "SampleCheck.cs")
+        self.assertEqual(samples.count("{ Author = AuthorClass.Own }"), 3)
+        self.assertEqual(samples.count("{ Author = AuthorClass.Other }"), 1)
+        # The hook is set in LabSolve.cs (assigned to track B for it); LabDemo.cs, track A's, is untouched.
+        solve = text(LAB / "app" / "Live" / "LabSolve.cs")
+        self.assertEqual(solve.count("session.Preview.SourceOf = "), 1)
+        self.assertNotIn("SourceOf", text(LAB / "app" / "Live" / "LabDemo.cs"))
+
+    def test_b3_the_shell_reads_the_sample_preview_and_the_frame(self):
+        shell_session = text(PROJECT / "D02" / "ShellSession.cs")
+        self.assertIn("SamplePreview = sample?.Demo.Preview;", shell_session)
+        self.assertIn("internal static bool SamplePreviewShown => frame?.Model.IsOpen(LabDemo.PreviewPane) == true;", shell_session)
+        self.assertIn("public bool Handles(string command, string? argument) => false;", text(PROJECT / "D03" / "RowsB.cs"))
+        self.assertIn("script.ThemeTypeVariation = Model.Pending?.Frame ?? ScriptMarks.Frame(AuthorClass.Own);",
+                      text(PROJECT / "D02" / "ShellPreview.cs"))
+
+    def test_b3_the_shell_preview_never_mounts_in_sample_mode(self):
+        """The product's ShellPreview (the host's repair preview) mounts only without sample mode, where previews are
+        the sample's (SampleMount's LabDemo) and RowsB.Dump reads them. ShellChrome attaches it behind one guard."""
+        chrome = text(PROJECT / "ShellChrome.cs")
+        guard = chrome.index("if (sample == null && parent is Shell owner)")
+        attach = chrome.index("owner.AttachPreview(frame, host, bar,")
+        self.assertLess(guard, attach)
+        self.assertNotIn("}", chrome[guard:attach].replace("{", "", 1))
+        self.assertEqual(chrome.count("AttachPreview("), 1)
+        self.assertEqual(text(PROJECT / "D02" / "ShellPreview.cs").count("new D02.ShellPreview("), 1)
+
+    def test_b3_the_dump_holds_only_what_is_drawn(self):
+        """A dump holds only what is on screen (section 2, D1): RowsB.Dump writes one object, while the sample preview
+        pane is open, with the fields the pane and the commit bar draw, each named beside the control that draws it. It
+        writes no release, chain, author class, frame or count the model alone holds, and it only reads."""
+        rows = text(PROJECT / "D03" / "RowsB.cs")
+        dump = rows[rows.index("public void Dump(IDictionary<string, object?> line)"):]
+        dump = dump[:dump.index("\n    }") + 6]
+        self.assertEqual(re.findall(r'line\["([a-z_]+)"\]', dump), ["sample_preview"])
+        self.assertIn("!ShellSession.SamplePreviewShown", dump)
+        fields = re.findall(r'\["([a-z_]+)"\] = [^\n]*// the (?:pane|commit bar)', dump)
+        self.assertEqual(set(fields), imported("d03_b").PREVIEW_FIELDS)
+        self.assertEqual(len(re.findall(r'^\s+\["[a-z_]+"\] = ', dump, re.M)), len(fields), "a field names no control that draws it")
+        for undrawn in ("Release", "Provenance", "Author", "Frame", "Presenter", "AtPrefix", "Effects", "Moved", "SampleMoves"):
+            self.assertNotIn(undrawn, dump)
+        for writes in ("Show(", "Take(", "Discard(", "SetScrub(", "Commit(", "Finish(", "MarkStale("):
+            self.assertNotIn(writes, dump)
+
+    def test_b3_the_script_and_its_expectation(self):
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-b-preview.json"))
+        self.assertEqual(script["format"], "magic600-d02-script/1")
+        self.assertEqual((script["name"], script["puzzle"]), ("d03-b-preview", "jumble-off"))
+        self.assertIn("Drawn pose: K2", script["note"])
+        sidecar = imported("d03_b")
+        self.assertIn("drawn pose: K2", text(SHELL / "d03_b.py"))
+        steps = ["start"] + [f"wait {step['wait_ms']} ms" if "wait_ms" in step
+                             else " ".join(filter(None, ("command", step["command"], step.get("argument"))))
+                             for step in script["steps"]]
+        self.assertEqual(steps, sidecar.PREVIEW_STEPS)
+        run = imported("d02_run")
+        # d02_run loads the sidecar by path (load_d03_sidecars), so its function is the sidecar's expect_preview, from
+        # renderer/shell/d03_b.py, under the loaded module's name; the imported module is another load of the same file.
+        registered_expect = run.EXPECT["d03-b-preview"]
+        self.assertEqual(registered_expect.__name__, sidecar.expect_preview.__name__)
+        self.assertEqual(registered_expect.__module__, "m600_d03_b")
+        self.assertEqual(Path(registered_expect.__code__.co_filename).resolve(), (SHELL / "d03_b.py").resolve())
+        self.assertEqual(registered_expect.__code__.co_code, sidecar.expect_preview.__code__.co_code)
+        self.assertIn("d03-b-preview", run.IN_SAMPLE_MODE)
+        self.assertNotIn("d03-b-preview", run.ON_FIXTURE)
+
+    @staticmethod
+    def dumps() -> list:
+        """Synthetic dumps of a good run, one per step, as RowsB.Dump and the screen text write them."""
+        staged = {"id": 1, "statement": "preview Three-cycle A", "source": "library", "status": "ready", "reason": None,
+                  "moves": 4, "scrub": 4}
+        scrubbed = dict(staged, scrub=3)
+        previews = [None, None, staged, staged, scrubbed, scrubbed, None, None]
+        said = "Committed t-0007: Three-cycle A (3 moves, a prefix rechecked as its own preview)"
+        errors = {"lamp": True, "count": 0, "failures": 0}
+        steps = imported("d03_b").PREVIEW_STEPS
+        return [{"do": do, "errors": errors, "d03": {"sample_preview": copy.deepcopy(preview)},
+                 "lines": [["frame", said]] if index >= 6 else []}
+                for index, (do, preview) in enumerate(zip(steps, previews))]
+
+    def test_b3_the_expectation_passes_a_good_run_and_names_each_fault(self):
+        expect = imported("d03_b").expect_preview
+        self.assertEqual(expect(self.dumps(), {}, None), [])
+        faults = {
+            "beyond what is drawn": lambda d: d[2]["d03"]["sample_preview"].update(release=1),
+            "the preview's source": lambda d: d[2]["d03"]["sample_preview"].update(source="own macro"),
+            "step 4: the scrub is 4 of 4": lambda d: d[4]["d03"]["sample_preview"].update(scrub=4),
+            "step 4: the scrub staged another preview": lambda d: d[4]["d03"]["sample_preview"].update(id=2),
+            "step 6: a preview is still pending": lambda d: d[6]["d03"].update(sample_preview=dict(d[5]["d03"]["sample_preview"])),
+            "the frame does not say": lambda d: [dump.update(lines=[["frame", "Committed t-0007: Three-cycle A (4 moves)"]]) for dump in d[6:]],
+            "error lamp": lambda d: d[5]["errors"].update(count=1),
+            "the steps written": lambda d: d.pop(),
+        }
+        for words, fault in faults.items():
+            with self.subTest(words):
+                dumps = self.dumps()
+                fault(dumps)
+                problems = expect(dumps, {}, None)
+                self.assertTrue(problems and any(words in problem for problem in problems), problems)
+
+
+
+# C1, M1: every call that shows a preview, and where its word's chain comes from. A call that passes no chain gets it from
+# PreviewModel.SourceOf, which the lab sets in LabSolve.cs: the Library's record (LibraryModel.OriginOf) or a sample
+# (PreviewSamples.OriginOf). A source the hook does not know has no inputs: a typed twist, a draft, a kept branch's
+# committed moves, a setup row the solver picked, a repair the solver picked from the repair list, or a refusal that
+# shows no word.
+SHOW_CALLS = {
+    "tools/looklab/app/Live/LabDemo.cs": 5,
+    "tools/looklab/app/Chrome/Model/RepairPreview.cs": 1,
+    # Track A's headless UI check (A1): a standalone PreviewModel of its own, which no session reads; no chain.
+    "tools/looklab/app/Live/D03UiA.cs": 1,
+}
+# The sources LabDemo's ShowChecked calls name, and where each word's chain comes from.
+SHOWCHECKED_SOURCES = {
+    '"kept branch"': "none: the committed moves of an old line",
+    "p.Source": "the edited preview's own source, through the hook; a rebuilt word is a typed twist",
+    '"typed twist"': "none: a typed twist has no inputs",
+    '"library"': "the hook: the Library and the record's own inputs (LibraryModel.OriginOf)",
+    '"setup search"': "none: the solver's picked setup row",
+}
+CHAIN_BY_HOOK = {"LabDemo.cs:Stage": "the hook: PreviewSamples.OriginOf", "LabDemo.cs:Refuse": "none: a refusal shows no word",
+                 "LabDemo.cs:SetParameter": "none: a refused rebuild shows no word", "LabDemo.cs:StageDraft": "none: a draft",
+                 "RepairPreview.cs:Rebuild": "none: a repair the solver picked",
+                 "D03UiA.cs:DockAndBarReadRows": "none: track A's check on a standalone model"}
+
+
+class EveryShowCall(unittest.TestCase):
+    def test_c1_every_preview_call_and_its_chain(self):
+        """C1, M1: the preview calls are the ones listed, none passes a chain of its own, the hook is set where the lab
+        makes its previews, and every source of LabDemo's checked previews is accounted for."""
+        found = {}
+        for folder in (LAB / "app", PROJECT):
+            for path in folder.rglob("*.cs"):
+                count = len(re.findall(r"\.Show\(Origin\.", text(path)))
+                if count:
+                    found[path.relative_to(ROOT).as_posix()] = count
+        self.assertEqual(found, SHOW_CALLS)
+        for name in SHOW_CALLS:
+            self.assertNotIn("provenance:", text(ROOT / name), name)
+        demo = text(LAB / "app" / "Live" / "LabDemo.cs")
+        sources = re.findall(r"ShowChecked\([^,]+, ([^,]+),", demo)
+        self.assertEqual(sorted(set(sources) - {"string statement"} - {"string source"}), sorted(SHOWCHECKED_SOURCES))
+        self.assertEqual(len(CHAIN_BY_HOOK), 6)
+        self.assertIn('"Repair list"', text(LAB / "app" / "Chrome" / "Model" / "RepairPreview.cs"))
+        # The hook knows the samples' sources and the Library's; none of them is a source listed as having no inputs.
+        samples = set(re.findall(r'new\("preview (?:[^"\\]|\\.)*", "([^"]+)"', text(CHROME / "Model" / "SampleCheck.cs")))
+        self.assertEqual(samples, {"own macro", "own program", "typed twist", "package by another author"})
+        self.assertTrue(samples.isdisjoint({"Repair list", "draft", "kept branch", "setup search", "library"}))
+        self.assertEqual(text(LAB / "app" / "Live" / "LabSolve.cs").count("session.Preview.SourceOf = "), 1)
+
+
+class OneReleaseSequence(unittest.TestCase):
+    def test_c1_previews_checks_and_tool_jobs_share_one_release_record(self):
+        """C1, minor 2 (R6 N-1): the shell's preview takes the Jumble host's release record, which its twist checks use;
+        the sample preview takes the sample setup slot's. The accessors expose the existing records and change nothing."""
+        host = text(CHROME / "Ui" / "JumbleHost.cs")
+        self.assertIn("public ReleaseRecord Releases => releases;", host)
+        self.assertEqual(host.count("new ReleaseRecord()") + host.count("ReleaseRecord releases = new();"), 1)
+        self.assertIn("new KeptChecks(releases, named, revision)", host)
+        setup = text(CHROME / "Model" / "SetupSearch.cs")
+        self.assertIn("public ReleaseRecord Releases => releases;", setup)
+        self.assertIn("long release = releases.Next();", setup)
+        self.assertIn("bar.Model.Releases = jumble.Releases;", text(PROJECT / "D02" / "ShellPreview.cs"))
+        self.assertEqual(text(LAB / "app" / "Live" / "LabSolve.cs").count("session.Preview.Releases = Setup.Releases;"), 1)
+
+
+class WholeSignatureDigest(unittest.TestCase):
+    """B4: D03-P-23, D03-S-13 (part), D03-S-15."""
+
+    def test_b4_console_tests_are_registered(self):
+        for name in ("D03TwoTwistRepairIsWholeOnly", "D03OneSignatureInLibraryPreviewHistory", "D03SessionCellShowsSampleStateHash"):
+            self.assertTrue(registered(name), name)
+
+    def test_b4_the_cell_shows_the_sample_state_hash_on_the_base_puzzle_only(self):
+        cells = text(CHROME / "Model" / "SessionCells.cs")
+        self.assertIn("public static string? SampleStateHash(bool sample, bool basePuzzle, string? digest) =>", cells)
+        self.assertIn("sample && basePuzzle && !string.IsNullOrWhiteSpace(digest) ? digest : null;", cells)
+        session = text(PROJECT / "D02" / "ShellSession.cs")
+        self.assertIn('BasePuzzle = System.Environment.GetEnvironmentVariable("M600_PUZZLE") != EventLog.Puzzles[1];', session)
+        self.assertIn("SessionCellModel.SampleStateHash(sampleOn, BasePuzzle, ShellJumble.StateDigest)", session)
+        # D02's timer script runs on the jumbled puzzle in sample mode, where the state hash still waits for its row.
+        run = text(SHELL / "d02_run.py")
+        self.assertIn('facts[5].get("waiting") is not True', run)
+        self.assertIn('IN_SAMPLE_MODE.add("timer")\nON_FIXTURE.add("timer")', run)
+
+
+
+class AdvancedNeverHides(unittest.TestCase):
+    def test_b5_the_panel_draws_the_models_role_list(self):
+        """B5, D03-F-17 (ADR-D01.44): Tuning.VisibleRoles lists the overridden roles with Advanced off, and the panel
+        draws only what it returns; the twelve-row cap never cuts an overridden role."""
+        self.assertTrue(registered("D03TuningOverrideShownWhenAdvancedOff"))
+        model = text(CHROME / "Model" / "Tuning.cs")
+        self.assertIn("public IReadOnlyList<string> VisibleRoles(string? query)", model)
+        self.assertIn("if (!Advanced) return changed.Keys.OrderBy(r => r, StringComparer.Ordinal).ToArray();", model)
+        panel = text(CHROME / "Ui" / "TuningPanel.cs")
+        self.assertIn("IReadOnlyList<string> found = Model.VisibleRoles(search);", panel)
+        self.assertIn("roles.Visible = found.Count > 0;", panel)
+        self.assertIn("int shown = Math.Max(12, these.Count(r => Model.Look.Overrides.ContainsKey(r)));", panel)
+        self.assertNotIn("Model.AdvancedRoles(", panel)
+        self.assertNotIn("if (!Model.Advanced) return;", panel)
+
+
+
+# B6, D03-S-19: R4's ADR-D01.78, word for word: "The frame gives no surface to these 0.4 functions: a suggestion of the
+# following orbit, candidate lists with reasons, likely-use scoring of macros, the Word A operand, continuation planning
+# after a commit, and acknowledging the completion summary." The phrases below are taken from that clause; "Word A" is
+# matched as written, the others in any case.
+SIX_CUTS = ADR_D01_78 = (r"suggest", r"following orbit", r"candidate list", r"with reasons", r"likely[- ]use", r"scoring",
+                         r"\bWord A\b", r"continuation planning", r"completion summary", r"acknowledg")
+R4 = ROOT / "docs" / "architecture" / "1.0" / "design" / "adr" / "ADR-D01-rev4-solving-surface.md"
+
+
+def cut_named(words: str):
+    """The phrase of the six cuts that these words name, or None."""
+    for phrase in SIX_CUTS:
+        if re.search(phrase, words, 0 if "Word A" in phrase else re.IGNORECASE):
+            return phrase
+    return None
+
+
+def strings(value):
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, dict):
+        for inner in value.values():
+            yield from strings(inner)
+    elif isinstance(value, list):
+        for inner in value:
+            yield from strings(inner)
+
+
+class NoSurfaceForTheSixCuts(unittest.TestCase):
+    def test_b6_the_phrases_come_from_the_clause(self):
+        clause = next(line for line in text(R4).splitlines() if line.startswith("- **ADR-D01.78**"))
+        for words in ("suggestion of the following orbit", "candidate lists with reasons", "likely-use scoring of macros",
+                      "the Word A operand", "continuation planning after a commit", "acknowledging the completion summary"):
+            self.assertIn(words, clause)
+            self.assertTrue(cut_named(words), words)
+
+    def test_b6_no_row_label_or_screen_word_names_a_cut(self):
+        """B6, D03-S-19 (R4 .78): no command row's id or label, no draft row, no screen word and no string literal of
+        the chrome's controls, its model (whose words reach the screen through them) or the shell names one of the six
+        cuts."""
+        table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        rows = [(row["id"], row["label"]) for row in table["commands"]]
+        for path in sorted((LAB / "data" / "design").glob("command-rows*.json")):
+            def walk(value):
+                if isinstance(value, dict):
+                    if "id" in value and "label" in value:
+                        rows.append((value["id"], value["label"]))
+                    for inner in value.values():
+                        walk(inner)
+                elif isinstance(value, list):
+                    for inner in value:
+                        walk(inner)
+            walk(json.loads(text(path)))
+        self.assertGreater(len(rows), 250)  # the table and the draft files: 281 rows on 6 December 2026
+        for row_id, label in rows:
+            self.assertIsNone(cut_named(row_id) or cut_named(label), f"{row_id} ({label})")
+        for words in strings(json.loads(text(LAB / "data" / "design" / "screen-words.json"))):
+            self.assertIsNone(cut_named(words), words)
+        literal = re.compile(r'"((?:[^"\\]|\\.)*)"')
+        for folder in (CHROME / "Ui", CHROME / "Model", PROJECT):
+            for path in sorted(folder.rglob("*.cs")):
+                for words in literal.findall(text(path)):
+                    self.assertIsNone(cut_named(words), f"{path.relative_to(ROOT)}: {words}")
+
+    def test_b6_the_check_sees_a_cut(self):
+        for words in ("Suggest the next step", "Candidate lists", "Plan: continuation planning", "Acknowledge", "Word A"):
+            self.assertTrue(cut_named(words), words)
+        self.assertIsNone(cut_named("Compare candidates"))  # Compare macros, D03-S-17: not a cut
+        self.assertIsNone(cut_named("the menu word at the snapshot"))
+
+
+class TruthAndScriptWidgets(unittest.TestCase):
+    def test_b6_the_round_trip_and_the_widget_checks_are_registered(self):
+        """B6, D03-T-06 (part): TruthText writes the rail's and the strip's cells as text and reads them back; D03-P-36
+        and D03-P-37: the headless UI check builds a table, a tree and a missing program's panel."""
+        self.assertTrue(registered("D03TruthRoundTripOnModelText"))
+        # TruthText has its own file so that Solving.cs, whose digest track E's fixtures record, stays main's (integrator).
+        solving = text(CHROME / "Model" / "TruthText.cs")
+        self.assertIn("public static class TruthText", solving)
+        self.assertNotIn("TruthText", text(CHROME / "Model" / "Solving.cs"))
+        self.assertIn("public static string Write(SolvingState state, bool byId)", solving)
+        self.assertIn("public static (IReadOnlyList<RailCell> Rail, IReadOnlyList<StripCell> Strip) Read(string text)", solving)
+        ui = text(LAB / "app" / "Live" / "D03UiB.cs")
+        self.assertIn("ScriptTablesTreesAndPlaceholder(host, frame, fault);", ui)
+        for needs in ("new TableWidget(", "new TreeWidget(", 'new ScriptPanelHost("gone.panel", null,', '"Program missing, slot kept"',
+                      "restored.Restore(stored);", "panel.QueueFree();", "missing.QueueFree();"):
+            self.assertIn(needs, ui)
+        # The placeholder's words are the panel's own (ScriptPanels.cs), not new ones.
+        self.assertIn('ChromeWidgets.Empty("panel.scripts", "Program missing, slot kept")', text(CHROME / "Ui" / "ScriptPanels.cs"))
 
 
 if __name__ == "__main__":

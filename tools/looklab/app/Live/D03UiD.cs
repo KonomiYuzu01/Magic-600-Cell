@@ -14,6 +14,35 @@ internal static class D03UiD
     public static void Run(Node host, ChromeFrame frame, string fault)
     {
         ScreenReadsOnlyWhatIsShown(host, fault);
+        TabTakesASymbolInAField(fault);
+    }
+
+    // D2 (D03-E-04): in a one-line field (the command bar, an = field) a complete backslash name becomes its symbol
+    // when the next character is typed, with no key; Tab is left alone. The field stays out of the tree.
+    private static void TabTakesASymbolInAField(string fault)
+    {
+        var field = new LineEdit();
+        try
+        {
+            // A listener before the field's own: the last text it sees is the field's text after the symbol.
+            string? seen = null;
+            field.TextChanged += text => seen = text;
+            SymbolKeys.Attach(field);
+            field.Text = "a \\to "; field.CaretColumn = field.Text.Length;
+            field.EmitSignal(LineEdit.SignalName.TextChanged, field.Text);
+            Require(field.Text == "a → " && field.CaretColumn == 4, fault, $"a space after \\to left \"{field.Text}\" at {field.CaretColumn}");
+            Require(seen == "a → ", fault, "the field's text_changed did not see the symbol");
+            field.Text = "\\in"; field.CaretColumn = 3;
+            field.EmitSignal(LineEdit.SignalName.TextChanged, field.Text);
+            Require(field.Text == "\\in", fault, "an unfinished name became a symbol");
+            var tab = new InputEventKey { Keycode = Godot.Key.Tab, Pressed = true };
+            field.EmitSignal(Control.SignalName.GuiInput, tab);
+            Require(field.Text == "\\in", fault, "Tab took a symbol in a field");
+        }
+        finally
+        {
+            field.Free();
+        }
     }
 
     // D1 (D03-T-08): the screen's text reads an item list's, a tree's and the code editor's rows in view and a
@@ -51,6 +80,19 @@ internal static class D03UiD
             Require(editor != null && !editor.Contains("D1 line " + (Many - 1)), fault, "the code editor's lines are not read as shown");
             Require(lines.Count(text => text.StartsWith("D1 item")) < Many && lines.Count(text => text.StartsWith("D1 node")) < Many,
                 fault, "rows scrolled out of view are read");
+            // Review minor 1: a scrolled tree. Its rows are clipped against its scroll (ScreenText subtracts GetScroll
+            // from GetItemAreaRect): after scrolling to the last row, the first is out of view and the last is in it.
+            // Headless, the scroll may not take before a frame is drawn; then the line below says so and the case is
+            // left to the first window run.
+            tree.ScrollToItem(root.GetChild(Many - 1));
+            if (tree.GetScroll().Y > 0)
+            {
+                var scrolled = ScreenText.Of(probe).Select(line => line.Text).ToList();
+                Require(!scrolled.Contains("D1 node 0") && scrolled.Contains("D1 node " + (Many - 1)), fault,
+                    "a scrolled tree is mis-clipped: " + string.Join(" | ", scrolled.Where(text => text.StartsWith("D1 node")).Take(3)));
+                GD.Print("D03 D: scrolled tree checked");
+            }
+            else GD.Print("D03 D: scrolled tree not laid out headless; left to the window run");
         }
         finally
         {

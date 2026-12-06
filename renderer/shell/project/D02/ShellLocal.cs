@@ -100,8 +100,8 @@ public static class ShellLocal
     /// ADR-D01.41: the 4D rotation of Global and Local is linked by default and can be unlinked. While linked both
     /// views draw from the one camera (<see cref="ShellJumble.Camera"/>), which a drag starting in either view turns,
     /// so both turn together. Unlinked, Local draws from <see cref="Own"/>, which starts where the shared rotation was
-    /// and only a drag in Local turns; linking again returns Local to the shared rotation. No command row switches the
-    /// link yet (row request <c>camera.link</c>); a D02 run's <c>link</c> step sets it.
+    /// and only a drag in Local turns; linking again returns Local to the shared rotation. ADR-D03 C7: the draft row
+    /// <c>camera.link</c> (no key; D03/RowsC.cs) switches it, as a D02 run's <c>link</c> step does.
     /// </summary>
     public static bool Linked
     {

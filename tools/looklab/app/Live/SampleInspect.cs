@@ -35,6 +35,8 @@ internal sealed class SampleInspect
         Inspector.AddFact("selection.slots", "Sticker slots", (cells * StickersPerCell).ToString("N0", System.Globalization.CultureInfo.InvariantCulture));
         Inspector.AddFact("selection.all", "Of all slots", "259,800");
         Inspector.AddFact("selection.source", "Chosen by", "the current twist");
+        defaults = (Inspector[PickFacts.Cells].Display, Inspector[PickFacts.Slots].Display);
+        defaultCells = cells;
         viewFields?.Invoke(Inspector);
         Inspector.Edited += field =>
         {
@@ -68,7 +70,7 @@ internal sealed class SampleInspect
         Feedback.Report(Severity.Info, "3 definitions are unused", "my.6cs", 1);
         Feedback.Report(Severity.Error, "expected `}` before the end of the file", "draft.6cs", 7);
         foreach (string line in new[] { "> preview my.corner_swap(cell 117)", "prepared 8 moves, 9 pieces move, protection holds", "> check sweep.6cs", "sweep.6cs:12 unknown word `swep`" }) Feedback.Log(line);
-        Feedback.Changed += Badges; Feedback.Ended += task => frame.Say($"Task {task.State.ToString().ToLowerInvariant()}: {task.Name}", task.State != TaskState.Ok);
+        Feedback.Changed += Badges; Feedback.Ended += task => frame.Say(TaskFlash.Words(task), task.State != TaskState.Ok);
         demo.Moves.Changed += () => { if (Feedback.StateChanged() is > 0 and int n) Feedback.Log($"cancelled {n} task(s) that read the state the commit changed"); };
         Panel.SizeFlagsVertical = Control.SizeFlags.ExpandFill; InspectorColumn.AddChild(Panel); frame.SetContent("inspector", InspectorColumn); frame.SetContent("problems", Problems); frame.SetContent("console", Console); frame.SetContent("tasks", Tasks);
         frame.SetTopStrip(Strip);
@@ -77,6 +79,21 @@ internal sealed class SampleInspect
         var timer = new Timer { WaitTime = .2, Autostart = true, Name = "SampleTaskClock" }; timer.Timeout += () => Tick(.2); frame.AddChild(timer);
         StartTask();
     }
+
+    // D4 (D03-P-30, part): a real pick fills the Selection facts and Tier 1's piece line; no pick restores the sample's.
+    public void Picked(PieceInspection? piece)
+    {
+        var (cells, slots) = PickFacts.Of(piece) ?? defaults;
+        Inspector.SetFact(PickFacts.Cells, "Cells", cells);
+        Inspector.SetFact(PickFacts.Slots, "Sticker slots", slots);
+        if (piece is null) Inspector.Select(defaultCells, "cells"); else Inspector.SelectPiece(piece);
+    }
+
+    // D4: a chosen rail cell's orbit catalogue entry, under the orbit's name, in the rail tip's own words.
+    public void Orbit(string name, string entry) => Inspector.SetFact(PickFacts.Orbit, name, entry);
+
+    private (string Cells, string Slots) defaults;
+    private int defaultCells;
 
     private void Rebuilt() { Strip.Refresh(); Panel.Refresh(); Problems.Refresh(); Console.Refresh(); Tasks.Refresh(); }
 

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
+using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace Magic600.Chrome;
@@ -232,4 +233,54 @@ public static class ScriptMarks
         AuthorClass.Own => "your own script",
         _ => "a package by another author, or a module of unknown origin",
     };
+}
+
+/// <summary>
+/// ADR-D03 D4 (D03-E-02, part; ADR-D01.43): the cells each script output marks in the views, so a pick on one of them
+/// names the output (its entry's command) and the editor reveals the line that drew it. One output for each cell: the
+/// last output to mark a cell names it.
+/// </summary>
+public sealed class OutputCells
+{
+    private readonly Dictionary<int, string> byCell = new();
+
+    public void Mark(string command, IEnumerable<int> cells) { Clear(command); foreach (int cell in cells) byCell[cell] = command; }
+
+    public void Clear(string command) { foreach (int cell in byCell.Where(p => p.Value == command).Select(p => p.Key).ToArray()) byCell.Remove(cell); }
+
+    /// <summary>The output that marks the picked cell, or null (no pick, off the lattice, or no output there).</summary>
+    public string? At(int? cell) => cell is int c && byCell.TryGetValue(c, out string? command) ? command : null;
+}
+
+/// <summary>
+/// ADR-D03 D4 (D03-E-01, ADR-D01.43): the caret drives the preview of the state after the caret's line. Sample data
+/// (data/samples/caret-states.json) gives one sample state for each line of one sample script; the state after a line
+/// is that line's. Lines past the file's end take the last line's state. Sample only: it names a demo state to show,
+/// and nothing here commits or changes mechanical state.
+/// </summary>
+public sealed class CaretStates
+{
+    public const string Format = "magic600-caret-states/1";
+    public string Program { get; }
+    public IReadOnlyList<string> States { get; }
+
+    private CaretStates(string program, IReadOnlyList<string> states) { Program = program; States = states; }
+
+    /// <summary>Reads the file; a wrong format, no program, no line or (when <paramref name="known"/> is given) a state
+    /// that is not known refuses it with a FormatException.</summary>
+    public static CaretStates Parse(string json, IReadOnlySet<string>? known = null)
+    {
+        using JsonDocument d = J.Parse(json);
+        JsonElement root = d.RootElement;
+        if (J.Text(root, "format") != Format) throw J.Error("caret-states", "expected the " + Format + " format");
+        string program = J.Text(root, "program");
+        string[] states = root.GetProperty("states").EnumerateArray().Select(e => J.String(e, program)).ToArray();
+        if (states.Length == 0) throw J.Error(program, "a caret state file names a state for each line");
+        if (known != null && states.FirstOrDefault(s => !known.Contains(s)) is { } unknown) throw J.Error(program, "unknown sample state " + unknown);
+        return new CaretStates(program, Array.AsReadOnly(states));
+    }
+
+    /// <summary>The state after the caret's line (1-based) in this program, or null for another program or no line.</summary>
+    public string? StateAt(string program, int line) =>
+        program != Program || line < 1 ? null : States[Math.Min(line, States.Count) - 1];
 }

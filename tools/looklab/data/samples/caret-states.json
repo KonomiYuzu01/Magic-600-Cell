@@ -1,0 +1,23 @@
+{
+  "format": "magic600-caret-states/1",
+  "note": "Sample data, not a run of the script: for each line of sweep.6cs, the demo state the preview shows after that line when the caret rests on it (ADR-D03 D4, D03-E-01). The three states are SolvingDemo's: fresh, mid and endgame.",
+  "program": "sweep.6cs",
+  "states": [
+    "fresh",
+    "fresh",
+    "fresh",
+    "fresh",
+    "mid",
+    "mid",
+    "mid",
+    "mid",
+    "mid",
+    "endgame",
+    "endgame",
+    "endgame",
+    "endgame",
+    "endgame",
+    "endgame",
+    "endgame"
+  ]
+}

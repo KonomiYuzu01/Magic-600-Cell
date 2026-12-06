@@ -30,10 +30,16 @@ internal static class SessionWidgets
         return button;
     }
 
+    // The room a chip's label keeps above and below its text, in pixels.
+    public const float ChipInset = 2;
+
     public static PanelContainer Chip(string text, Color colour, string tooltip = "")
     {
         var chip = new PanelContainer { ThemeTypeVariation = "Chip", TooltipText = tooltip };
         Label label = ChromeWidgets.Text(text, "MicroLabel"); label.AddThemeColorOverride("font_color", colour); chip.AddChild(label);
+        // ADR-D03 (C6's fit check, GS row 8): the label keeps its own room above and below, so its text never touches the
+        // chip's edge, also where a caller replaces the chip's panel style with one that has no content margin.
+        label.AddThemeStyleboxOverride("normal", new StyleBoxEmpty { ContentMarginTop = ChipInset, ContentMarginBottom = ChipInset });
         return chip;
     }
 
@@ -78,6 +84,12 @@ public sealed partial class CommitBar : PanelContainer
     // ADR-D03 A1: the host's answer for a row the bar raises, read before the press; Commit keeps its own state, the
     // preview's (ADR-D01.9).
     public Func<string, string?, string?>? Unavailable { get; set; }
+    // ADR-D03 A5 (D03-S-08; R4's ADR-D01.65): the check-mode chip, where the host shows it (the frame-mode bar; in sample
+    // mode the draft line above the bar carries its own). Check gives the mode in force and each mode's result; without
+    // it the chip reads unchecked (CheckChipWords.None).
+    public bool ShowCheck { get; set; }
+    public Func<(CheckMode Mode, CheckResult Net, CheckResult Strict)>? Check { get; set; }
+    public Button? CheckChip { get; private set; }
     public event Action<string, string?>? Command;
     // Inline parameters (ADR-D01.11): the numbers of the staged statement, edited in place. The host rebuilds the
     // preview when one changes; the bar never does.
@@ -141,13 +153,13 @@ public sealed partial class CommitBar : PanelContainer
     }
 
     // A press raises its row when the host can carry it out (RowGate); otherwise the bar shows the row's state again.
-    private void Send(string command)
+    private void Send(string command, string? argument = null)
     {
-        if (RowGate.Why(Unavailable, command, null) != null) { Refresh(); return; }
-        Safe.Raise(Command, command, null);
+        if (RowGate.Why(Unavailable, command, argument) != null) { Refresh(); return; }
+        Safe.Raise(Command, command, argument);
     }
 
-    private Button Gate(Button button, string command) => SessionWidgets.Gate(button, Unavailable, command);
+    private Button Gate(Button button, string command, string? argument = null) => SessionWidgets.Gate(button, Unavailable, command, argument);
 
     public void Refresh()
     {
@@ -217,6 +229,19 @@ public sealed partial class CommitBar : PanelContainer
             Commit.Disabled = p.Status != PreviewStatus.Ready || (!p.WholeOnly && Model.Scrub == 0);
             FollowSettle();
             if (!Commit.Disabled) Commit.AddThemeColorOverride("font_color", t.C("accent.strong"));
+        }
+        CheckChip = null;
+        if (ShowCheck)
+        {
+            var check = Check?.Invoke() ?? CheckChipWords.None;
+            string other = check.Mode == CheckMode.Net ? "strict" : "net";
+            CheckChip = new Button { Name = "CheckChip", ThemeTypeVariation = "ToolButton", Text = CheckChipWords.Text(check), TooltipText = CheckChipWords.Tip(check) };
+            // The chip keeps its words when its row is unavailable: the reason follows them, and the chip is off.
+            if (RowGate.Tip(Unavailable, "protection.policy.set", other) is { } off) { CheckChip.Disabled = true; CheckChip.TooltipText += "\n" + off; }
+            CheckChip.AddThemeColorOverride("font_color", t.C(CheckChipWords.Colour(check)));
+            // The chip sets the policy through the command table's row, as the draft line's chip does.
+            CheckChip.Pressed += () => Send("protection.policy.set", other);
+            row.AddChild(CheckChip);
         }
         Commit.Name = "CommitButton"; row.AddChild(Commit);
         row.AddChild(new VSeparator()); row.AddChild(Tools);
@@ -428,6 +453,23 @@ public sealed partial class HistoryPanel : VBoxContainer
     private readonly Func<TokenSet> tokens;
     private readonly HBoxContainer head = new();
     private readonly HashSet<string> open = new(StringComparer.Ordinal);
+    private readonly ScrollContainer scroll;
+    // ADR-D03 A6: the entries the moves list built, by their place from the newest (LongLists.History).
+    private (int First, int Count) built;
+    // ADR-D03 A6: past LongLists.From entries, builds again when the entries in view are not the ones built.
+    private void Follow()
+    {
+        if (IsInstanceValid(this) && !ShowLayout && Moves.Entries.Count > LongLists.From && Window() != built) Refresh();
+    }
+
+    // The dock's scroll, so a check can bring entries into view.
+    public ScrollContainer Scroll => scroll;
+
+    // A method body, not an arrow: A5's scan reads every "() =>" on the History dock as a widget's action.
+    private (int First, int Count) Window()
+    {
+        return LongLists.History(Moves.Entries.Count, tokens().Px("row.height"), scroll.ScrollVertical, scroll.Size.Y);
+    }
     private CompletionLog? completions;
     public CompletionLog? Completions
     {
@@ -450,7 +492,11 @@ public sealed partial class HistoryPanel : VBoxContainer
     {
         Moves = moves; Layout = layout; this.tokens = tokens; Name = "HistoryPanel";
         AddChild(head); AddChild(new HSeparator());
-        var scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        // ADR-D03 A6: past LongLists.From entries, a scroll that brings other entries into view builds them.
+        scroll.GetVScrollBar().ValueChanged += _ => Follow();
+        // The dock's first layout and every resize change what is in view.
+        scroll.Resized += Follow;
         List.AddThemeConstantOverride("separation", 0); scroll.AddChild(List); AddChild(scroll);
         moves.Changed += Update; moves.Asked += Refresh; layout.Changed += Refresh; Refresh();
     }
@@ -506,9 +552,15 @@ public sealed partial class HistoryPanel : VBoxContainer
             completedAfter = log.Entries.Reverse().ToLookup(e => e.AfterEntry is { } id && moveIds.Contains(id) ? id : null);
         }
         IReadOnlyList<int>? order = RailOrder?.Invoke();
+        // ADR-D03 A6: a long history builds only the entries in view; spacers stand in for the others' height.
+        built = Window();
+        float rowHeight = t.Px("row.height");
+        if (built.First > 0) List.AddChild(new Control { Name = "HistoryAbove", CustomMinimumSize = new Vector2(0, built.First * rowHeight) });
         // Newest first; the rollback cursor sits between the applied entries and the undone ones.
         for (int i = Moves.Entries.Count - 1; i >= 0; i--)
         {
+            int place = Moves.Entries.Count - 1 - i;
+            if (!LongLists.Built(place, built)) continue;
             HistoryEntry entry = Moves.Entries[i]; bool undone = i >= Moves.Cursor;
             if (i == Moves.Cursor - 1) List.AddChild(CursorLine(t));
             if (completedAfter != null)
@@ -524,6 +576,8 @@ public sealed partial class HistoryPanel : VBoxContainer
                 List.AddChild(move);
             }
         }
+        int below = Moves.Entries.Count - built.First - built.Count;
+        if (below > 0) List.AddChild(new Control { Name = "HistoryBelow", CustomMinimumSize = new Vector2(0, below * rowHeight) });
         if (Moves.Cursor == 0 && Moves.Entries.Count > 0) List.AddChild(CursorLine(t));
         if (completedAfter != null)
             foreach (CompletionEntry completion in completedAfter[null]) List.AddChild(CompletionRow(t, completion));
@@ -586,7 +640,8 @@ public sealed partial class HistoryPanel : VBoxContainer
         if (!IsInstanceValid(this)) return;
         TokenSet t = tokens();
         IReadOnlyList<int>? order = RailOrder?.Invoke();
-        if (ShowLayout || shown is not { } was || !ReferenceEquals(was.Tokens, t) || was.Plain != PlainList
+        // ADR-D03 A6: a long history is built by its window, so any change builds it again.
+        if (ShowLayout || shown is not { } was || !ReferenceEquals(was.Tokens, t) || was.Plain != PlainList || Moves.Entries.Count > LongLists.From
             || (was.Order == null) != (order == null) || (order != null && !order.SequenceEqual(was.Order!)))
         {
             Refresh();
@@ -664,8 +719,12 @@ public sealed partial class HistoryPanel : VBoxContainer
         }
         if (origin != null) line.AddChild(SessionWidgets.Chip(origin, t.C(origin == "hand" ? "text.dim" : origin == "macro" ? "accent.strong" : "state.preview"), "Origin: " + origin));
         if (signature != null) line.AddChild(signature);
-        Label label = ChromeWidgets.Text(name, dim ? "DimLabel" : "", true); label.SizeFlagsHorizontal = SizeFlags.ExpandFill; label.TooltipText = name; line.AddChild(label);
-        if (detail.Length > 0) line.AddChild(ChromeWidgets.Text(detail, "MicroLabel"));
+        // ADR-D03 (C6's fit check, GS row 8): the name takes the row's whole middle width, with its id and time on a line
+        // below it, so a narrow dock shortens the name only when the name itself does not fit (ADR-D01.7).
+        var words = new VBoxContainer { Name = "EntryWords", SizeFlagsHorizontal = SizeFlags.ExpandFill }; words.AddThemeConstantOverride("separation", 0);
+        Label label = ChromeWidgets.Text(name, dim ? "DimLabel" : "", true); label.SizeFlagsHorizontal = SizeFlags.ExpandFill; label.TooltipText = name; words.AddChild(label);
+        if (detail.Length > 0) words.AddChild(ChromeWidgets.Text(detail, "MicroLabel", true));
+        line.AddChild(words);
         Button here = SessionWidgets.Tool("history.roll", "Roll to here", t, roll); here.SetMeta("roll", true); line.AddChild(rollRow is { } rolled ? Gate(here, rolled.Command, rolled.Argument) : here);
         return holder;
     }

@@ -53,6 +53,11 @@ internal sealed class LabSolve
             else if (session.Preview.Pending.Source != "draft") staged = false;
         };
         session.Named = preview => preview.Source == "draft" ? ("hand", $"operation ({preview.Moves.Count} twists)") : null;
+        // ADR-D03 B3 (D03-P-14, D03-P-06): a Library macro's preview names the Library and the record's inputs as its chain,
+        // and a sample's names its author class; admission reads the chain and the overlay's frame follows the class.
+        // C1, minor 2 (R6 N-1): the sample preview and the sample setup slot take one release sequence.
+        session.Preview.Releases = Setup.Releases;
+        session.Preview.SourceOf = (source, statement) => source == LibraryModel.Source ? Library.OriginOf(statement) : PreviewSamples.OriginOf(source);
         // A parameter of a staged draft belongs to one of its twists: the draft changes and stages itself again.
         session.Reparam = (preview, index, value) =>
         {

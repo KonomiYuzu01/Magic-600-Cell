@@ -209,6 +209,16 @@ public sealed class Tuning
     public IReadOnlyList<string> AdvancedRoles(string? query) => Look.Family.Roles.Keys
         .Where(r => string.IsNullOrWhiteSpace(query) || r.Contains(query.Trim(), StringComparison.OrdinalIgnoreCase)).OrderBy(r => r, StringComparer.Ordinal).ToArray();
 
+    // ADR-D03 B5 (D03-F-17, ADR-D01.44): the roles the panel shows. The Advanced switch never hides a value that differs
+    // from its default: with Advanced off, every overridden role of the family in force, and only those (the search box
+    // is hidden then, so no search narrows them); with Advanced on, the search's roles, the overridden ones first.
+    public IReadOnlyList<string> VisibleRoles(string? query)
+    {
+        IReadOnlyDictionary<string, Oklch> changed = Look.Overrides;
+        if (!Advanced) return changed.Keys.OrderBy(r => r, StringComparer.Ordinal).ToArray();
+        return AdvancedRoles(query).OrderBy(r => changed.ContainsKey(r) ? 0 : 1).ThenBy(r => r, StringComparer.Ordinal).ToArray();
+    }
+
     // The table's token.override.set (role=L C h) and token.override.reset (role=reset) for the family in force. It
     // switches Advanced on, so the panel shows what it changed.
     public string? Override(string? argument) => Select(() =>
