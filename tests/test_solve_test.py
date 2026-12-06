@@ -349,6 +349,30 @@ class Runner(unittest.TestCase):
         self.assertIn("check units only", runner)
         self.assertIn("passes its own ledger root", runner)
 
+    def test_the_report_runs_after_end_never_from_a_batch_and_on_the_runs_own_folder(self):
+        """The integrator's ruling on --report (6 December 2026): run.ps1 itself writes the report once, after END,
+        with the decoded list, on the run's own folder; no batch can ask for it."""
+        runner = (ROOT / "tools" / "cloud" / "windows" / "run.ps1").read_text(encoding="utf-8")
+        unit = runner[runner.index("function Invoke-Unit"):runner.index("function Invoke-Report")]
+        self.assertNotIn("--report", unit, "the batch allowlist has no --report form")
+        report = runner[runner.index("function Invoke-Report"):runner.index("function Invoke-Batches")]
+        self.assertIn("'--report', $RunDir, '--defects', $sealed", report)
+        self.assertIn("Get-SealedFile", report)
+        self.assertIn("Remove-Item -LiteralPath $sealed", report.split("finally", 1)[1])
+        self.assertIn('"$Root\\work\\report.log"', report, "the report's output stays out of the uploaded logs")
+        self.assertIn('@("$RunRel/report.json")', report)
+        self.assertEqual(report.count("return 36"), 3, "every report failure exits 36, its own code")
+        self.assertNotIn("return 1", report)
+        self.assertIn("36 END was found but the report", runner)
+        self.assertNotIn("returns 0, or 1", report)
+        batches = runner[runner.index("function Invoke-Batches"):]
+        self.assertEqual(runner.count("Invoke-Report $"), 1, "one call, from the END branch only")
+        end = batches[batches.index('Test-Path -LiteralPath "$runDir\\END"'):]
+        end = end[:end.index("return $status")]
+        self.assertIn('$reported = Invoke-Report $runDir "adr-d03/run/$($P.run_id)"', end)
+        self.assertIn("$status = $reported", end)
+        self.assertIn('$runDir = "$Private\\adr-d03\\run\\$($P.run_id)"', batches, "the run's own ledger root")
+
 
 if __name__ == "__main__":
     unittest.main()

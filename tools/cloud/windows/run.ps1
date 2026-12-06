@@ -47,7 +47,13 @@
 #   5. commits each unit's out folder and log to batch-<n>/results/<unit id>/, with results/summary.txt and
 #      batch-<n>/DONE, then pulls with rebase and pushes to main, at most five times;
 #   6. stops when adr-d03/run/<run-id>/END appears, and starts no new batch within 30 minutes of the cap
-#      (metadata m600-deadline).
+#      (metadata m600-deadline);
+#   7. once END has been seen and every batch's results are pushed, writes the run's report once, itself:
+#        python -B renderer/shell/solve_test.py --report <private clone>\adr-d03\run\<run-id> --defects <file>
+#      with the sealed list decoded as in 4 and deleted afterwards, and pushes adr-d03/run/<run-id>/report.json. The
+#      report reads the run's own folder only. No batch can ask for it: --report is not one of the allowlist's
+#      forms, and only the driver decodes the list, on the run's machine (framework 0.5). The report's own output
+#      stays in C:\m600\work, which is neither pushed nor uploaded, so the decoded list's path reaches no log.
 #
 # The manifest, adr-d03/run/<run-id>/batch-<n>/manifest.json (format m600-d03-batch/1):
 #   {
@@ -64,10 +70,11 @@
 # 2147483647; lane: chrome or window; sealed: true or false, and always false for a reach unit. At most 50 units. A
 # manifest that breaks any of these is refused whole: the batch gets DONE with the reason and no unit runs.
 #
-# Exit codes: 0 the suite ended (END found, or the probe passed); 1 the probe failed or a unit failed or was
-# refused; 31 the VM restarted during the run; 32 the desktop could not reach 2000x1200; 33 the deploy key or the
-# host keys; 34 the private repository could not be cloned or pushed; 39 an unexpected error; 50 stopped within 30
-# minutes of the cap.
+# Exit codes: 0 the suite ended (END found and the report pushed, or the probe passed); 1 the probe failed or a unit
+# failed or was refused; 31 the VM restarted during the run; 32 the desktop could not reach 2000x1200; 33 the deploy
+# key or the host keys; 34 the private repository could not be cloned or pushed; 36 END was found but the report
+# could not be written or pushed (it takes precedence over 1; failures.txt still names every failed unit); 39 an
+# unexpected error; 50 stopped within 30 minutes of the cap. (35 is startup.ps1's watch.)
 #
 # Windows PowerShell 5.1 syntax only. Nothing here prints the deploy key, a password or a token; a unit's own output
 # goes to the private repository's results, not to the bucket's logs.
@@ -405,6 +412,24 @@ function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
   }
 }
 
+# The run's report (step 7 above), after END only; returns 0, or 36 when it could not be written or pushed.
+function Invoke-Report([string]$RunDir, [string]$RunRel) {
+  New-Item -ItemType Directory -Force -Path "$Root\work" | Out-Null
+  $sealed = $null
+  try {
+    $sealed = Get-SealedFile
+    $code = Invoke-Program $Py @('-B', 'renderer\shell\solve_test.py', '--report', $RunDir, '--defects', $sealed) "$Root\work\report.log" 30
+  } catch { Log "report: $($_.Exception.Message)"; Add-Failure 'report: the sealed list'; return 36 }
+  finally {
+    if ($sealed) { Remove-Item -LiteralPath $sealed -Force -ErrorAction SilentlyContinue }
+  }
+  if ($code -ne 0) { Log "report: exit $code"; Add-Failure "report: exit $code"; return 36 }
+  try { Push-Private "adr-d03 run $($P.run_id): the report" @("$RunRel/report.json") }
+  catch { Log "pushing the report: $($_.Exception.Message)"; Add-Failure 'report not pushed'; return 36 }
+  Log 'report pushed'
+  return 0
+}
+
 function Invoke-Batches {
   if ($P.suite -notlike 'd03-*') { throw 'the private repository is for the d03 suites only' }
   # The launcher builds it from PRIVATE_REPO=<owner>/<name>; only a GitHub SSH URL of that shape is used.
@@ -424,7 +449,12 @@ function Invoke-Batches {
     $batchDir = "$runDir\batch-$n"
     Log "waiting for $batchRel/READY"
     while (-not (Test-Path -LiteralPath "$batchDir\READY")) {
-      if (Test-Path -LiteralPath "$runDir\END") { Log 'END found: the run is over'; return $status }
+      if (Test-Path -LiteralPath "$runDir\END") {
+        Log 'END found: the run is over'
+        $reported = Invoke-Report $runDir "adr-d03/run/$($P.run_id)"
+        if ($reported -ne 0) { $status = $reported }
+        return $status
+      }
       if ((Get-Date).ToUniversalTime() -gt $deadline.AddMinutes(-30)) {
         Log 'within 30 minutes of the cap: no new batch'; Add-Failure "stopped before batch $n`: within 30 minutes of the cap"; return 50
       }
