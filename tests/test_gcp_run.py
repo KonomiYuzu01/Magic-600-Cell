@@ -1433,7 +1433,7 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertNotIn("secrets.", REHEARSAL_YML.read_text(encoding="utf-8"))
         yml = REHEARSAL_YML.read_text(encoding="utf-8")
         self.assertIn("fail-fast: false", yml)
-        self.assertIn("suite: [probe, d03-run, d03-rerun]", yml)
+        self.assertIn("mode: [probe, d03-run, d03-rerun, d03-reference]", yml)
         self.assertLess(yml.index("-Phase setup -AsSystem"), yml.index("-Phase seed"))
         self.assertLess(yml.index("-Phase seed"), yml.index("-Phase start"))
 
@@ -1483,6 +1483,7 @@ class D03RehearsalTests(unittest.TestCase):
             (out / "unit" / "dumps.jsonl").write_text(json.dumps({"do": "start", "since": []}) + "\n", encoding="utf-8")
         (run / "END").write_text("end\n", encoding="utf-8")
         (run / "report.json").write_text("{}", encoding="utf-8")
+        (run / "report-judged.json").write_text("{}", encoding="utf-8")
         (self.dir / "logs").mkdir(exist_ok=True)
         self.assertEqual(self.gen.reference_verdict(root, "run", "rehearsal-9", 0), [])
         first = batch / "results" / units[0]["id"] / "out"
@@ -1526,6 +1527,7 @@ class D03RehearsalTests(unittest.TestCase):
         (two / "DONE").write_text("batch 2: 1 units, 0 passed, 0 answered, 0 not built, 0 not run, 1 failed or refused\n", encoding="utf-8")
         self.gen.end(root, tree, "rehearsal-1")
         (run / "report.json").write_text(json.dumps({"defects": {"planted": ["zz-synth-1"]}}), encoding="utf-8")
+        (run / "report-judged.json").write_text("{}", encoding="utf-8")  # E-F5: the agent's judged.json, then this
         (self.dir / "logs").mkdir(exist_ok=True)
         (self.dir / "logs" / "run.log").write_text("unit r01 not started: J0 reach inputs were not uploaded to "
                                                    "inputs/j0-reach/\nEND found: the run is over\n", encoding="utf-8")
@@ -1814,7 +1816,7 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertIn("if ($Batch -eq 'reference') { $seed += '--reference' }", rehearse)
         agent = "\n".join(block(ps_code(REHEARSE_PS1), "function Step-Agent", "catch { Write-Host \"rehearsal: the agent:"))
         self.assertIn("if ((Get-RehearsalBatch) -eq 'reference') {", agent)
-        verdict = "\n".join(block(ps_code(REHEARSE_PS1), "function Get-D03Verdict", "return 1"))
+        verdict = "\n".join(block(ps_code(REHEARSE_PS1), "function Get-D03Verdict", "if ($verdict -eq 0)"))
         self.assertIn("$kind = 'verdict'; if ((Get-RehearsalBatch) -eq 'reference') { $kind = 'reference-verdict' }", verdict)
 
 

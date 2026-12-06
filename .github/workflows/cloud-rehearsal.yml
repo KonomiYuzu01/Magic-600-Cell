@@ -40,13 +40,14 @@ jobs:
           exit $LASTEXITCODE
 
   rehearsal:
-    name: Rehearsal (${{ matrix.suite }})
+    name: Rehearsal (${{ matrix.mode }})
     runs-on: windows-2025
     timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
-        suite: [probe, d03-run, d03-rerun]
+        # d03-reference (E-F8) is a d03-run suite whose batch-1 is the public reference batch, renderer/shell/d03_reference/.
+        mode: [probe, d03-run, d03-rerun, d03-reference]
     env:
       SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
@@ -64,13 +65,13 @@ jobs:
       - name: Setup (startup.ps1 as SYSTEM, up to the reboot)
         shell: powershell
         run: |
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\cloud\windows\rehearse.ps1 -Phase setup -AsSystem -Sha $env:SHA -RepoUrl $env:REPO_URL -RunId $env:GITHUB_RUN_ID -Suite ${{ matrix.suite }}
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\cloud\windows\rehearse.ps1 -Phase setup -AsSystem -Sha $env:SHA -RepoUrl $env:REPO_URL -RunId $env:GITHUB_RUN_ID -Suite ${{ matrix.mode == 'd03-reference' && 'd03-run' || matrix.mode }}
           exit $LASTEXITCODE
       - name: Seed the stand-in private repository (d03 suites)
-        if: matrix.suite != 'probe'
+        if: matrix.mode != 'probe'
         shell: powershell
         run: |
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\cloud\windows\rehearse.ps1 -Phase seed
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\cloud\windows\rehearse.ps1 -Phase seed -Batch ${{ matrix.mode == 'd03-reference' && 'reference' || 'synthetic' }}
           exit $LASTEXITCODE
       - name: Start run.ps1 as the run user
         shell: powershell
@@ -127,6 +128,6 @@ jobs:
           if (Test-Path -LiteralPath "$logs\exit_code") { $code = (Get-Content -LiteralPath "$logs\exit_code" -Raw).Trim() }
           $probe = @()
           if (Test-Path -LiteralPath "$logs\probe.txt") { $probe = @(Get-Content -LiteralPath "$logs\probe.txt") }
-          $lines = @("### Cloud runner rehearsal (${{ matrix.suite }})", "", "exit code $code (rehearse.ps1 replaces only the cloud calls; functional evidence only)", "")
+          $lines = @("### Cloud runner rehearsal (${{ matrix.mode }})", "", "exit code $code (rehearse.ps1 replaces only the cloud calls; functional evidence only)", "")
           $lines += $probe | ForEach-Object { "    $_" }
           $lines | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding UTF8

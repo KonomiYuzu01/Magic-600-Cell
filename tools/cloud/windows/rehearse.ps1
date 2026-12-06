@@ -60,6 +60,8 @@
 param(
   [Parameter(Mandatory = $true)][ValidateSet('facts', 'prepare', 'setup', 'seed', 'start', 'watch')][string]$Phase,
   [ValidateSet('probe', 'd03-run', 'd03-rerun')][string]$Suite = 'probe',
+  # The seed's batch-1 (E-F8): the synthetic units, or the public reference batch renderer/shell/d03_reference/.
+  [ValidateSet('synthetic', 'reference')][string]$Batch = 'synthetic',
   [switch]$AsSystem,
   [ValidatePattern('^[0-9a-f]{40}$')][string]$Sha,
   [ValidatePattern('^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git$')][string]$RepoUrl,
@@ -78,6 +80,8 @@ $RehearsalSealedSha = 'bb0b9293f72732154a0017ceccc23a3842afabdc518d739919a64d3f6
 $RehearsalGit = 'C:\Program Files\Git\cmd\git.exe'
 $RehearsalPy = 'C:\m600\repo\tools\.venv\engine\Scripts\python.exe'
 $RehearsalGenerator = "$PSScriptRoot\rehearsal_d03.py"
+# Which batch-1 the seed wrote, for the agent and the verdict, which run in other phases (E-F8).
+$RehearsalBatchFile = 'C:\m600\rehearsal\batch.txt'
 $TaskPending = 267011   # SCHED_S_TASK_HAS_NOT_RUN
 $TaskRunning = 267009   # SCHED_S_TASK_RUNNING
 
@@ -211,6 +215,9 @@ function Invoke-Generator([string[]]$Arguments) {
   return $LASTEXITCODE
 }
 function Get-RehearsalParams { return (Get-Content -Raw -LiteralPath 'C:\m600\params.json' | ConvertFrom-Json) }
+function Get-RehearsalBatch {
+  try { return ((Get-Content -Raw -LiteralPath $RehearsalBatchFile -ErrorAction Stop) + '').Trim() } catch { return 'synthetic' }
+}
 function Get-RunTree($P) { if ($P.suite -eq 'd03-rerun') { return 'rerun' } else { return 'run' } }
 function Push-Agent([string]$Message) {
   Invoke-RehearsalGit @('-C', $RehearsalAgent, 'add', '-A')
@@ -244,8 +251,11 @@ function Initialize-Private {
   Invoke-RehearsalGit @('config', '--system', '--add', 'safe.directory', ($RehearsalBare -replace '\\', '/'))
   Invoke-RehearsalGit @('init', '--quiet', '--bare', '--initial-branch=main', $RehearsalBare)
   Invoke-RehearsalGit @('clone', '--quiet', '-c', 'core.autocrlf=false', $RehearsalPrivate, $RehearsalAgent)
-  if ((Invoke-Generator @('seed', $RehearsalAgent, '--tree', (Get-RunTree $P), '--run-id', $P.run_id)) -ne 0) { throw 'rehearsal_d03.py seed failed' }
-  Push-Agent 'rehearsal: the synthetic sealed list and batch-1'
+  Set-Content -LiteralPath $RehearsalBatchFile -Value $Batch -Encoding ASCII
+  $seed = @('seed', $RehearsalAgent, '--tree', (Get-RunTree $P), '--run-id', $P.run_id)
+  if ($Batch -eq 'reference') { $seed += '--reference' }
+  if ((Invoke-Generator $seed) -ne 0) { throw 'rehearsal_d03.py seed failed' }
+  Push-Agent "rehearsal: the synthetic sealed list and the $Batch batch-1"
   & icacls.exe $RehearsalBare /setowner $RunUser /T /C /Q | Out-Null
   if ($LASTEXITCODE -ne 0) { throw "icacls /setowner exited $LASTEXITCODE" }
   & icacls.exe $RehearsalBare /grant "${RunUser}:(OI)(CI)F" /T /C /Q | Out-Null
@@ -263,6 +273,22 @@ function Step-Agent {
     $tree = Get-RunTree $P
     $run = Join-Path $RehearsalAgent "adr-d03\$tree\$($P.run_id)"
     $where = @($RehearsalAgent, '--tree', $tree, '--run-id', $P.run_id)
+    # After END the VM writes report.json; the judge's file then lets it write the judged report (E-F5) at once.
+    if ((Test-Path -LiteralPath "$run\report.json") -and -not (Test-Path -LiteralPath "$run\judged.json")) {
+      if ((Invoke-Generator (@('judged') + $where)) -ne 0) { throw 'rehearsal_d03.py judged failed' }
+      Push-Agent 'rehearsal: judged.json'
+      Write-Host 'rehearsal: the agent pushed judged.json'
+      return
+    }
+    # The reference batch (E-F8) has no batch-2: END follows batch-1's DONE.
+    if ((Get-RehearsalBatch) -eq 'reference') {
+      if ((Test-Path -LiteralPath "$run\batch-1\DONE") -and -not (Test-Path -LiteralPath "$run\END")) {
+        if ((Invoke-Generator (@('end') + $where)) -ne 0) { throw 'rehearsal_d03.py end failed' }
+        Push-Agent 'rehearsal: END'
+        Write-Host 'rehearsal: the agent pushed END'
+      }
+      return
+    }
     if ((Test-Path -LiteralPath "$run\batch-1\DONE") -and -not (Test-Path -LiteralPath "$run\batch-2")) {
       if ((Invoke-Generator (@('batch2') + $where)) -ne 0) { throw 'rehearsal_d03.py batch2 failed' }
       Push-Agent 'rehearsal: batch-2, in a wrong format'
@@ -282,8 +308,13 @@ function Get-D03Verdict([int]$Code) {
   catch { Write-Host "rehearsal: $($_.Exception.Message)"; return 1 }
   $temps = @(Get-ChildItem -LiteralPath 'C:\Users' -Directory -Filter 'm600run*' -ErrorAction SilentlyContinue |
     ForEach-Object { '--temp'; "$($_.FullName)\AppData\Local\Temp" })
-  $verdict = Invoke-Generator (@('verdict', $check, '--tree', (Get-RunTree $P), '--run-id', $P.run_id, '--code', "$Code",
-    '--logs', 'C:\m600\logs', '--key', 'C:\m600\key') + $temps)
+  $kind = 'verdict'; if ((Get-RehearsalBatch) -eq 'reference') { $kind = 'reference-verdict' }
+  if ($kind -eq 'reference-verdict') {
+    $verdict = Invoke-Generator @($kind, $check, '--tree', (Get-RunTree $P), '--run-id', $P.run_id, '--code', "$Code")
+  } else {
+    $verdict = Invoke-Generator (@($kind, $check, '--tree', (Get-RunTree $P), '--run-id', $P.run_id, '--code', "$Code",
+      '--logs', 'C:\m600\logs', '--key', 'C:\m600\key') + $temps)
+  }
   if ($verdict -eq 0) { return 0 }
   return 1
 }

@@ -1,0 +1,8 @@
+{
+  "format": "magic600-d03-unit-script/1",
+  "unit": "novice/lv3-residual",
+  "attempt": 1,
+  "steps": [{"wait_ms": 1500}, {"chord": "Escape", "dump": true}, {"wait_ms": 500}],
+  "answer": 6480,
+  "note": "The reference example: the fixture's own answer, so the unit completes when it plays."
+}
