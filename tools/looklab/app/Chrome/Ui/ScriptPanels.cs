@@ -46,6 +46,8 @@ public sealed partial class SixCsEditor : VBoxContainer
     public event Action? CommitKey;
     public event Action<ScriptProgram>? Edited;
     public event Action<ScriptProgram, ScriptEntry>? Focused;
+    // D4 (D03-E-01): the caret rested on a line (1-based) after the follow wait, unless paused or pinned.
+    public event Action<ScriptProgram, int>? CaretRested;
     public event Action? Abort;
     public event Action<ScriptResult>? Rerun;
     private readonly List<ScriptProgram> programs = new();
@@ -61,7 +63,6 @@ public sealed partial class SixCsEditor : VBoxContainer
     private readonly int marks;
     private bool loading;
     private int fixAt, dismissed = -1;
-    private string symbol = "";
     private double flashLeft;
     public (int First, int Last) Flashed { get; private set; }
 
@@ -88,7 +89,13 @@ public sealed partial class SixCsEditor : VBoxContainer
         Code.GetVScrollBar().ValueChanged += _ => notesOverlay.QueueRedraw();
         // Diagnostics run when editing pauses (ADR-D01.25); the host follows the caret after its own wait.
         pause.Timeout += Check;
-        follow.Timeout += () => { notesOverlay.QueueRedraw(); if (!Paused && Pinned == null && Open != null && EntryAtCaret() is { } entry && InRegion(entry, Code.GetCaretLine() + 1)) Safe.Raise(Focused, Open, entry); };
+        follow.Timeout += () =>
+        {
+            notesOverlay.QueueRedraw();
+            if (Paused || Pinned != null || Open == null) return;
+            if (EntryAtCaret() is { } entry && InRegion(entry, Code.GetCaretLine() + 1)) Safe.Raise(Focused, Open, entry);
+            Safe.Raise(CaretRested, Open, Code.GetCaretLine() + 1);
+        };
         Code.GuiInput += Keys;
         Queue.Changed += Redraw; Results.Changed += Redraw;
         Queue.Finished += item => { if (item.Program == Open?.Id) Flash(item.First, item.Last); };
@@ -255,7 +262,7 @@ public sealed partial class SixCsEditor : VBoxContainer
     {
         string line = Code.GetLine(Code.GetCaretLine()); int column = Math.Min(Code.GetCaretColumn(), line.Length);
         string? prefix = SixCsService.SymbolPrefix(line.Substring(0, column));
-        SessionWidgets.Clear(Candidates); symbol = prefix ?? "";
+        SessionWidgets.Clear(Candidates);
         var found = prefix == null ? Array.Empty<(string Name, string Symbol)>() : SixCsService.SymbolCandidates(prefix);
         Candidates.Visible = found.Count > 0;
         if (found.Count == 0) return;
@@ -270,10 +277,10 @@ public sealed partial class SixCsEditor : VBoxContainer
     public bool TakeCandidate(int index)
     {
         if (!Candidates.Visible) return false;
-        var found = SixCsService.SymbolCandidates(symbol);
-        if (index >= found.Count) return false;
+        // D2: the shared expansion (Model/Editor.cs, SymbolInput), applied to the caret's line as one edit.
         int line = Code.GetCaretLine(), column = Code.GetCaretColumn();
-        Code.Select(line, Math.Max(0, column - symbol.Length - 1), line, column); Code.InsertTextAtCaret(found[index].Symbol);
+        if (SymbolInput.Expand(Code.GetLine(line), column, index) is not { } edit) return false;
+        Code.Select(line, edit.Start, line, edit.End); Code.InsertTextAtCaret(edit.Symbol);
         Candidates.Visible = false;
         return true;
     }

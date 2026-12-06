@@ -22,8 +22,16 @@ public sealed partial class DocumentRow : PanelContainer
     private readonly VBoxContainer matches = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
     private readonly List<(Button Tab, float Width)> buttons = new();
     private int fit;
+    // D3: opened from the palette (file.document.open with an argument), the list searches every open document.
+    private bool every;
+
+    /// <summary>The slot of a tab's mark for a file changed on disk since the exit (D3).</summary>
+    public const string DiskSlot = "document.tab.disk";
 
     public int OverflowCount => buttons.Count - fit;
+    /// <summary>Whether the searchable list is open, and the documents it lists (D3).</summary>
+    public bool ListOpen => popup.Visible;
+    public IReadOnlyList<string> ListRows => matches.GetChildren().OfType<Button>().Select(button => button.Text).ToArray();
     public event Action<string>? Activated;
 
     public DocumentRow(DocumentSet documents, Func<TokenSet> tokens, Func<SolvingState?> live, Func<bool> byId)
@@ -92,6 +100,13 @@ public sealed partial class DocumentRow : PanelContainer
             head.AddChild(pin);
         }
         if (signature.Recording) head.AddChild(Mark("◉", "lamp.attention", "document.tab.recording"));
+        // D3 (rev6 R-3): a file changed on disk since the exit; the tab's tooltip says so and both versions are kept.
+        if (document.DiskText != null)
+        {
+            Label disk = Mark("", "severity.warning", DiskSlot);
+            ChromeIcons.Apply(disk, "severity.warning", t.Px("icon.small"));
+            head.AddChild(disk);
+        }
 
         float signatureWidth = (signature.Ticks?.Count ?? 0) * TickStep;
         if (signature.Ticks != null || signature.Lamp != null)
@@ -158,17 +173,25 @@ public sealed partial class DocumentRow : PanelContainer
         overflow.Visible = needsOverflow;
         if (popup.Visible)
         {
-            if (needsOverflow) FilterOverflow();
+            if (needsOverflow || every) FilterOverflow();
             else popup.Hide();
         }
     }
 
-    private void OpenOverflow()
+    private void OpenOverflow() => OpenList("", false);
+
+    /// <summary>D3 (D03-E-20): the palette's route to the list: file.document.open with an argument that names no file
+    /// opens the searchable list with that argument as its query, over every open document.</summary>
+    public void ShowList(string search) => OpenList(search.Trim(), true);
+
+    private void OpenList(string search, bool everyDocument)
     {
-        query.Text = "";
+        every = everyDocument;
+        query.Text = search;
         FilterOverflow();
         const int width = 280, height = 220;
-        Vector2 end = overflow.GetGlobalRect().End;
+        // Under the More… button, or under the row's end when every tab fits and the button is hidden.
+        Vector2 end = (overflow.Visible ? overflow : (Control)this).GetGlobalRect().End;
         popup.Popup(new Rect2I(Math.Max(0, (int)end.X - width), (int)end.Y, width, height));
         query.GrabFocus();
     }
@@ -177,7 +200,7 @@ public sealed partial class DocumentRow : PanelContainer
     {
         foreach (Node child in matches.GetChildren()) { matches.RemoveChild(child); child.QueueFree(); }
         var hidden = documents.Overflow(fit).ToHashSet();
-        foreach (Document document in documents.Search(query.Text).Where(hidden.Contains))
+        foreach (Document document in documents.Search(query.Text).Where(document => every || hidden.Contains(document)))
         {
             Button choice = ChromeWidgets.Tool(document.Name, Tooltip(document, Signature(document)), true, "TabButton");
             choice.SetPressedNoSignal(document == documents.Active);

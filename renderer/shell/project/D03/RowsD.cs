@@ -1,9 +1,11 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Text;
 using System.Text.Json.Nodes;
 using Godot;
 using Magic600.Chrome;
+using Magic600.Shell.D02;
 
 namespace Magic600.Shell.D03;
 
@@ -57,5 +59,68 @@ public sealed class RowsD : IShellRows
             ["views"] = new JsonArray(pattern.Views.Select(view => (JsonNode?)JsonValue.Create(view)).ToArray()),
         }).ToArray());
         return Encoding.UTF8.GetBytes(root.ToJsonString());
+    }
+}
+
+/// <summary>
+/// ADR-D03 D3 (D03-E-15): the documents' compile problems in the shared Problems tab (the sample FeedbackModel), each
+/// under its document's name with a script's line. Each report replaces the rows the previous one made; outside sample
+/// mode there is no shared tab and nothing is reported. ShellDocuments calls it after its load and after each document
+/// row.
+/// </summary>
+internal static class DocumentProblems
+{
+    private static FeedbackModel? shared;
+    private static readonly HashSet<string> Reported = new(StringComparer.Ordinal);
+
+    /// <summary>The shared tab of this run, or none; forgets what an earlier mount reported.</summary>
+    public static void Mount(FeedbackModel? feedback)
+    {
+        shared = feedback;
+        Reported.Clear();
+    }
+
+    public static void Report(DocumentSet set)
+    {
+        if (shared is not { } tab) return;
+        foreach (string source in Reported) tab.ClearSource(source);
+        Reported.Clear();
+        foreach (DocumentFeedback problem in set.Feedback())
+        {
+            tab.Report(Severity.Error, problem.Text, problem.Source, problem.Line);
+            Reported.Add(problem.Source);
+        }
+    }
+}
+
+/// <summary>
+/// ADR-D03 D4, in sample mode (D03-E-01, D03-E-02 part, D03-P-30 part): wiring only. A real pick (ShellPick's
+/// SelectionChanged) fills the sample inspector's Selection facts and reveals the line of a script output that marks
+/// the picked cell; a chosen rail cell shows its orbit's catalogue entry in Selection facts; the caret's line shows the
+/// sample state after it. Unsubscribed when the frame leaves the tree. Nothing here commits or changes mechanical state.
+/// </summary>
+internal static class SamplePicks
+{
+    public static void Mount(ChromeFrame frame, LookLab.App.Live.SampleMount sample)
+    {
+        void Picked()
+        {
+            PieceInspection? piece = ShellPick.Selection is { } picked && picked.Revision == (ulong)ShellJumble.Feed.State.Revision
+                ? new PieceInspection(picked.Piece, picked.Sticker, picked.Cell, ShellJumble.Feed.State.Mode, null) : null;
+            sample.Inspect.Picked(piece);
+            sample.Scripts.Picked(piece?.Cell);
+        }
+        OrbitRail? rail = sample.Solve.Rail;
+        void Chosen(int orbit) => sample.Inspect.Orbit(OrbitAtlas.Name(orbit), rail!.Tip(orbit));
+        void Caret(string state) => sample.Solve.Demo.Show(state);
+        ShellPick.SelectionChanged += Picked;
+        if (rail != null) rail.Chosen += Chosen;
+        sample.Scripts.CaretState += Caret;
+        frame.TreeExiting += () =>
+        {
+            ShellPick.SelectionChanged -= Picked;
+            if (rail != null) rail.Chosen -= Chosen;
+            sample.Scripts.CaretState -= Caret;
+        };
     }
 }

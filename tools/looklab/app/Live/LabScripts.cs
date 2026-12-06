@@ -70,6 +70,13 @@ internal sealed class LabScripts
     private readonly Button presetButton, safeButton, solvingButton;
     private ScriptPanelHost? facts;
     private string? followed;
+    // D4 (D03-E-02, part): the cells each script output marks; a pick on one reveals the line that drew it.
+    public OutputCells Outputs { get; } = new();
+    private const string RingOutput = "script.mounts.annotate_ring", RingCell = "117";
+    // D4 (D03-E-01): the sample states after each line of the caret's sample script, or none if its file is unreadable.
+    private CaretStates? caret;
+    // The caret rested on a line whose sample state is this one; the host shows it (sample mode only).
+    public event Action<string>? CaretState;
     private bool quiet;
     private string exported = "";
 
@@ -107,6 +114,8 @@ internal sealed class LabScripts
         Editor.CommitKey += () => run("operation.preview.commit", null);
         Editor.Abort += AbortRuns;
         Editor.Rerun += result => run(result.Command, null);
+        // D4: the caret's line names the sample state after it, which the host shows.
+        Editor.CaretRested += (program, line) => { if (caret?.StateAt(program.File, line) is { } state) Safe.Raise(CaretState, state); };
         // The caret is the focus source: resting in a preview entry point stages its preview.
         Editor.Focused += (program, entry) =>
         {
@@ -190,6 +199,12 @@ internal sealed class LabScripts
     private void Load()
     {
         programs.Clear();
+        // D4: the caret's sample states; an unreadable or refused file leaves the caret without a state, and says why.
+        try { caret = CaretStates.Parse(File.ReadAllText(Path.Combine(root, "tools/looklab/data/samples/caret-states.json"))); }
+        catch (Exception error) when (error is IOException or FormatException or System.Text.Json.JsonException or UnauthorizedAccessException)
+        {
+            caret = null; Safe.Report(error);
+        }
         foreach (string path in Directory.GetFiles(Path.Combine(root, "tools/looklab/data/samples"), "*.6cs").OrderBy(p => p, StringComparer.Ordinal))
             programs.Add(new ScriptProgram(Path.GetFileNameWithoutExtension(path), Path.GetFileName(path), File.ReadAllText(path).Replace("\r\n", "\n")));
         foreach (PackageManifest package in packages.Where(p => Installed.Installed.Contains(p.Id)))
@@ -411,8 +426,17 @@ internal sealed class LabScripts
     // The overlay annotation: a display-only drawing over both views with a legend that leads to its line. D02-CU-03:
     // each view's drawing lies in that view's drawn opening, in its normalised coordinates, clipped there: never over
     // the controls below Local's opening, and gone while that opening is closed.
+    // D4 (D03-E-02, part): a real pick on a cell that a script output marks reveals the output's line in the editor,
+    // without taking focus (Reveal moves the caret and flashes the region; it never grabs focus).
+    public void Picked(int? cell)
+    {
+        if (Outputs.At(cell) is { } command && Find(command) is { } entry) Editor.Reveal(entry);
+    }
+
     private void ShowOverlay()
     {
+        // The ring annotation marks the cell its legend references (the sample's one output with cells).
+        if (Annotated) Outputs.Mark(RingOutput, new[] { int.Parse(RingCell, CultureInfo.InvariantCulture) }); else Outputs.Clear(RingOutput);
         foreach (ViewFrame view in new[] { frame.Global, frame.Local })
         {
             if (view.Slot.FindChild("ScriptOverlay", false, false) is { } old) { view.Slot.RemoveChild(old); old.QueueFree(); }
@@ -427,7 +451,7 @@ internal sealed class LabScripts
             legend.Position = new Vector2(frame.Tokens.Px("space.2"), frame.Tokens.Px("control.height") + 3 * frame.Tokens.Px("space.2"));
             Button reveal = SessionWidgets.Tool("script.mark", "Drawn by mounts.6cs, a schematic mark in this view's opening: show its line. Drag it into the editor for a reference.", frame.Tokens,
                 () => { if (Find("script.mounts.annotate_ring") is { } entry) { Open(entry.Program, entry.Line); Editor.Reveal(entry); } }, "ring " + tuner["ring"]);
-            ScriptDrag.Source(reveal, () => SixCsService.Reference("cell", "117")); legend.AddChild(reveal);
+            ScriptDrag.Source(reveal, () => SixCsService.Reference("cell", RingCell)); legend.AddChild(reveal);
         }
     }
 
