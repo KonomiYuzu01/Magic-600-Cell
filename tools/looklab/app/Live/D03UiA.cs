@@ -46,7 +46,7 @@ internal static class D03UiA
         var asked = new List<string>();
         bar.Command += (command, argument) => asked.Add(command);
         host.AddChild(bar);
-        model.Show(Origin.Solver, "preview my.corner_swap(cell 40)", "sample", new[] { "a", "b" }, PreviewStatus.Ready, null, Array.Empty<OrbitEffect>(), "", 0);
+        model.Show(Origin.Solver, "preview my.corner_swap(cell 40)", "sample", new[] { "a", "b" }, PreviewStatus.Ready, null, new[] { new OrbitEffect("ring 1", 2, 20) }, "", 0);
         bar.Refresh();
         Button promote = Buttons(bar).Single(b => b.TooltipText.StartsWith(RowGate.Prefix, StringComparison.Ordinal));
         Require(promote.Disabled && promote.TooltipText == RowGate.Prefix + why, fault, "Promote does not read unavailable before the press");

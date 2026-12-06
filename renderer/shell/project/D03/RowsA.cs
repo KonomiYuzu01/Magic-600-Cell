@@ -98,7 +98,7 @@ public sealed class RowsA : IShellRows
         line["palette"] = new SortedDictionary<string, object?>(System.StringComparer.Ordinal)
         {
             ["pins"] = Palette.Pins.ToArray(),
-            ["uses"] = new SortedDictionary<string, int>(Palette.UseCounts, System.StringComparer.Ordinal),
+            ["uses"] = new SortedDictionary<string, int>(Palette.UseCounts.ToDictionary(use => use.Key, use => use.Value), System.StringComparer.Ordinal),
         };
     }
 }
