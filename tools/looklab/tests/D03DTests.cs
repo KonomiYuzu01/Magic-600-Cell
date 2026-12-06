@@ -22,7 +22,30 @@ internal static partial class Program
         (nameof(D03DCompletionFlashOncePerTask), D03DCompletionFlashOncePerTask),
         (nameof(D03DHelpCardKeepsItsWordBudget), D03DHelpCardKeepsItsWordBudget),
         (nameof(D03DStatusPatternsOnScreen), D03DStatusPatternsOnScreen),
+        (nameof(D03DCaretShowsTheStateAfterItsLine), D03DCaretShowsTheStateAfterItsLine),
     };
+
+    // D4 (D03-E-01): the sample caret states give one demo state for each line of their script; the caret's line names
+    // the state after it, another program none; a file that names an unknown state is refused.
+    private static void D03DCaretShowsTheStateAfterItsLine()
+    {
+        var demo = new SolvingDemo(Atlas);
+        var known = demo.States.Select(s => s.Id).ToHashSet();
+        CaretStates caret = CaretStates.Parse(Read("data/samples/caret-states.json"), known);
+        int lines = Read("data/samples/" + caret.Program).Split('\n').Length - (Read("data/samples/" + caret.Program).EndsWith('\n') ? 1 : 0);
+        Equal(caret.States.Count, lines, "one state for each line of " + caret.Program);
+        Check(caret.States.Distinct().Count() > 1, "the caret states never change");
+        for (int line = 1; line <= lines; line++)
+        {
+            string? state = caret.StateAt(caret.Program, line);
+            Check(state != null && known.Contains(state) && demo.Show(state) && demo.State.Id == state, $"line {line} names no demo state");
+        }
+        Equal(caret.StateAt(caret.Program, lines + 5), caret.States[^1], "a line past the end");
+        Equal(caret.StateAt(caret.Program, 0), null, "no line");
+        Equal(caret.StateAt("census.6cs", 1), null, "another program");
+        Refuse(() => CaretStates.Parse("{\"format\": \"magic600-caret-states/1\", \"program\": \"sweep.6cs\", \"states\": [\"solved\"]}", known), "sweep.6cs");
+        Refuse(() => CaretStates.Parse("{\"format\": \"other/1\", \"program\": \"sweep.6cs\", \"states\": [\"mid\"]}", known), "caret-states");
+    }
 
     // D5 (D03-E-07): a rail orbit and a Library macro drag into the editor as typed references.
     private static void D03DRailOrbitsAndMacrosAreReferences()

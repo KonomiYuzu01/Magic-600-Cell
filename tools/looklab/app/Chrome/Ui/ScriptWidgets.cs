@@ -112,7 +112,8 @@ public static class ScriptWidgets
             case ChoiceWidget c:
             {
                 HBoxContainer row = Row(c);
-                var pick = new OptionButton { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, FocusMode = Control.FocusModeEnum.None };
+                // D4: keyboard reach (A3's focus allowlist shrinks): the choice and the switch take focus like any control.
+                var pick = new OptionButton { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, FocusMode = Control.FocusModeEnum.All };
                 foreach (string option in c.Options) pick.AddItem(option);
                 pick.Selected = Math.Clamp(c.Chosen, 0, Math.Max(0, c.Options.Count - 1)); pick.ItemSelected += i => changed(c.Id, i.ToString(CultureInfo.InvariantCulture)); row.AddChild(pick);
                 return row;
@@ -120,7 +121,7 @@ public static class ScriptWidgets
             case SwitchWidget s:
             {
                 HBoxContainer row = Row(s);
-                var toggle = new CheckButton { ButtonPressed = s.On, FocusMode = Control.FocusModeEnum.None }; toggle.Toggled += on => changed(s.Id, on ? "on" : "off"); row.AddChild(toggle);
+                var toggle = new CheckButton { ButtonPressed = s.On, FocusMode = Control.FocusModeEnum.All }; toggle.Toggled += on => changed(s.Id, on ? "on" : "off"); row.AddChild(toggle);
                 return row;
             }
             case ReferenceWidget r:
