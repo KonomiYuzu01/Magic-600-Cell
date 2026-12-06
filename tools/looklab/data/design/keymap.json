@@ -46,7 +46,7 @@
         {
           "command": "workspace.set",
           "argument": "layout:reference",
-          "label": "Workspace: Reference"
+          "label": "Workspace: Learn"
         },
         {
           "command": "workspace.set",
@@ -105,7 +105,7 @@
       "context": "global",
       "command": "workspace.set",
       "argument": "layout:reference",
-      "label": "Workspace: Reference"
+      "label": "Workspace: Learn"
     },
     {
       "key": "5",
