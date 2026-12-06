@@ -551,12 +551,14 @@ class Review(Sandbox):
         finally:
             solve_test.copy_data = kept
         keymap = sorted((solve_test.ROOT / "tools/looklab/data/design/keymaps").glob("*.json"))[0].name
-        for name, change in (("m4", {"file": "learn/levels.json", "path": ["marks", "open"], "op": "set", "value": "open"}),
-                             ("m5", {"file": f"design/keymaps/{keymap}", "path": ["format"], "op": "set", "value": "x"})):
+        for seed, name, change in ((1, "m4", {"file": "learn/levels.json", "path": ["marks", "open"], "op": "set",
+                                              "value": "open"}),
+                                   (2, "m5", {"file": f"design/keymaps/{keymap}", "path": ["format"], "op": "set",
+                                              "value": "x"})):
             defects = self.root / f"{name}.json"
             defects.write_text(json.dumps({"format": "magic600-d03-defects/1", "defects": [{"id": "zz", "change": [change]}]}))
             records[name] = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out(name),
-                                                "chrome", defects_path=defects, seed=1, player=FakeShell())
+                                                "chrome", defects_path=defects, seed=seed, player=FakeShell())
         identity = ("key", "seed", "sealed")
         clean_code, clean = records["clean"]
         self.assertEqual((clean_code, clean["status"], clean["problems"]), (1, "failed", [solve_test.NOT_PREPARED]))

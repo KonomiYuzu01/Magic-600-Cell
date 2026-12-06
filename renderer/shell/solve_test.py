@@ -603,13 +603,15 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     shutil.copy2(script_path, folder / "script.json")
     # The unit's data root: planted from the sealed list's defect for this seed, or clean. Its name holds no leak.
     defect = select(load_defects(defects_path), profile, fixture_id, seed) if sealed else {"id": None, "change": []}
+    # A data root that cannot be prepared ends one way for every unit, clean or not: failed, exit 1, NOT_PREPARED. A
+    # refused change (M4) or a refused file (M5) can only meet a planted unit, so no status of its own may mark it.
     try:
         plant(defect, out, passed=PROFILES[profile]["passed"])
-    except ValueError:
+    except (ValueError, OSError):
         shutil.rmtree(out / DATA, ignore_errors=True)
-        record.update(status="refused", problems=[NOT_PREPARED])
+        record.update(status="failed", problems=[NOT_PREPARED])
         write_record(out, record)
-        return 2, record
+        return 1, record
     played = out / "played.json"
     write_json(played, played_script(fixture, script["steps"]))
     state = fixture["state"] if fixture["state"] != "mid-solve" else None
