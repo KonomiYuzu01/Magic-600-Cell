@@ -33,8 +33,10 @@ No silent steps (E-F3). A step that asks for no dump still changes the screen, s
 `dumps.jsonl` carries `since`: the steps played since the previous dump, by kind and key or text only (`step_name`).
 The dumps' cap is unchanged.
 
-Named items (E-F11). A fixture whose task names an item completes only when its answer is the truth and a dump of
-that attempt shows the item where the task names it (`shown`): lv5-wanted's position in the strip's Target cell,
+Named items (E-F11, E-F12). Every value fixture names an item, and completes only when its answer is the truth and a
+dump of that attempt shows the item where the task names it (`shown`), so a script that only writes the answer
+completes none: the LV3 orbit as the working orbit, its true Residual in the strip's Residual cell (the cell's value,
+then the orbit), lv5-wanted's position in the strip's Target cell,
 lv5-buffer's in its Buffer B cell, and lj1-cap's cap named with the cap map's line reading its N_c. No command run
 without its argument and no run of up to five presses of one key reaches a named item (tests/test_d03_e.py).
 
@@ -580,9 +582,11 @@ def same(read, answer) -> bool:
         return False
 
 
-# E-F11: the fixtures whose task names an item, and where a dump must show it named. A slot is the strip cell's word
-# (the cell reads its word, then its value: SolvingSurface's StripCellView); "cap" is the dump's named cap.
-SHOWN = {"lv5-wanted": "Target", "lv5-buffer": "Buffer B", "lj1-cap": "cap"}
+# E-F11, E-F12: the fixtures whose task names an item, and where a dump must show it named. A slot is the strip
+# cell's word (the cell reads its word, its value, then its detail: SolvingSurface's StripCellView); "cap" is the
+# dump's named cap. Every value fixture is here, so an answer alone completes none.
+SHOWN = {"lv3-residual": "Residual", "lv3-unknown": "Residual", "lv5-wanted": "Target", "lv5-buffer": "Buffer B",
+         "lj1-cap": "cap"}
 
 
 def shown(fixture: dict, dumps: list[dict]) -> bool:
@@ -597,13 +601,15 @@ def shown(fixture: dict, dumps: list[dict]) -> bool:
         cap = int(re.search(r"\bcap (\d+)\b", task).group(1))
         line = re.compile(rf"cap {cap} · .*\bN_c {re.escape(str(fixture['answer']['value']))}(?!\d)")
         return any(dump.get("named") == cap and any(line.match(text) for text in screen_lines(dump)) for dump in dumps)
+    def cell(word: str) -> bool:
+        return word == slot or word.startswith(slot + " · ")
+    if slot == "Residual":  # the working orbit's Residual: the cell's value is the truth and its detail the orbit
+        orbit, truth = re.search(r"\bO\d\d\b", task).group(0), fixture["answer"]["value"]
+        return any(cell(word) and same(value, truth) and detail == orbit
+                   for dump in dumps for word, value, detail in zip(*(screen_lines(dump)[i:] for i in range(3))))
     position = re.search(r"\bp\d{4}\b", task).group(0)
-    for dump in dumps:
-        texts = screen_lines(dump)
-        if any((word == slot or word.startswith(slot + " · ")) and value == position
-               for word, value in zip(texts, texts[1:])):
-            return True
-    return False
+    return any(cell(word) and value == position
+               for dump in dumps for word, value in zip(*(screen_lines(dump)[i:] for i in range(2))))
 
 
 def completed(fixture: dict, script: dict, dumps: list[dict]) -> bool | None:

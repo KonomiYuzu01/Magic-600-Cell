@@ -653,7 +653,7 @@ class Fix(Sandbox):
         # is not an attempt, and the ledger refuses a second one. The script's own answer stays valid.
         unit = "novice/lv3-residual"
         code, played = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("u1"),
-                                           "chrome", player=FakeShell(["Residual 1235"]))
+                                           "chrome", player=FakeShell(["Residual", "1235", "O28"]))
         self.assertEqual((code, played["completed"]), (0, False))
         ledger = self.root / "work"
         code, answered = solve_test.answer_unit(unit, self.answer(unit, 1, 1235), self.out("a1"), ledgers=[ledger])
@@ -789,7 +789,7 @@ class Fix(Sandbox):
         # STARTED facts (E-F7), so it names the run it reports on.
         unit = "novice/lv3-residual"
         solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("p1"), "chrome",
-                            player=FakeShell())
+                            player=FakeShell(["Residual", "1235", "O28"]))
         ledger = self.root / "work"
         path = self.root / "answer.json.in"
         path.write_text(json.dumps({"format": solve_test.ANSWER_FORMAT, "unit": unit, "attempt": 1, "answer": 1235}))
@@ -846,12 +846,45 @@ class Fix(Sandbox):
             with self.subTest(unit=unit, answer=answer, shell=shell):
                 self.assertIs(played(unit, answer, **shell), done)
         # A fixture that names nothing keeps the answer alone; an answer after play is held to the same dumps.
-        self.assertTrue(played("novice/lv3-residual", 1235))
+        self.assertTrue(played("novice/lv3-residual", 1235, lines=["Residual", "1235", "O28"]))
         unit, ledger = "novice/lv5-buffer", self.root / "work"
         solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("q1"), "chrome",
                             player=FakeShell())
         code, answered = solve_test.answer_unit(unit, self.answer(unit, 1, held), self.out("q2"), ledgers=[ledger])
         self.assertEqual((code, answered["completed"]), (0, False))
+
+    def test_f12_every_value_fixture_needs_its_item_shown_and_an_answer_alone_completes_none(self):
+        # E-F12: lv3-residual and lv3-unknown completed on the answer alone, so a script that only wrote the answer
+        # completed (the reference batch's ref01 did). Each completes now only when a dump shows the named orbit as the
+        # working orbit with that Residual on the strip, in the cell's own words: its word, its value, then the orbit.
+        def played(unit, answer, lines=(), n=[0]):
+            n[0] += 1
+            return solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "Escape"}], answer=answer)),
+                                       self.root / f"t{n[0]}" / "work" / "batch-1" / "u" / "out", "chrome",
+                                       player=FakeShell(list(lines)))[1]["completed"]
+        residual = solve_test.unit_fixture("novice", "lv3-residual")["answer"]["value"]
+        cases = [
+            ("novice/lv3-residual", residual, [], False),
+            ("novice/lv3-residual", residual, [f"Residual {residual}"], False),
+            ("novice/lv3-residual", residual, ["Residual", str(residual), "O28"], True),
+            ("novice/lv3-residual", residual, ["Residual · derived", str(residual), "O28"], True),
+            ("novice/lv3-residual", residual, ["Residual", str(residual), "O13"], False),
+            ("novice/lv3-residual", residual, ["Residual", "14", "O28"], False),
+            ("novice/lv3-residual", 14, ["Residual", "14", "O28"], False),
+            ("novice/lv3-unknown", "unknown", ["Residual", "unknown", "O14"], True),
+            ("novice/lv3-unknown", "unknown", ["Residual", "unknown", "O27"], False),
+            ("novice/lv3-unknown", "unknown", ["Next", "unknown", "O14"], False),
+        ]
+        for unit, answer, lines, done in cases:
+            with self.subTest(unit=unit, lines=lines):
+                self.assertIs(played(unit, answer, lines), done)
+        # No value fixture completes on its answer alone, whatever its answer: every one names its item.
+        values = [row for row in json.loads((solve_test.LEARN / "fixtures.json").read_text())["fixtures"]
+                  if row["answer"] and row["answer"]["kind"] == "value"]
+        self.assertEqual({row["id"] for row in values}, set(solve_test.SHOWN))
+        for row in values:
+            with self.subTest(fixture=row["id"]):
+                self.assertFalse(solve_test.shown(row, [{"lines": [["frame", "Solve"]], "named": -1}]))
 
     def test_f10_the_brief_names_the_keys_of_the_passed_levels_rows(self):
         # E-F10: a card gave its rows but not their keys, so a blind attempt 1 could not know the finder's key, which

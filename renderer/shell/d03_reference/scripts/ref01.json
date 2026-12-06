@@ -2,7 +2,8 @@
   "format": "magic600-d03-unit-script/1",
   "unit": "novice/lv3-residual",
   "attempt": 1,
-  "steps": [{"wait_ms": 1500}, {"chord": "Escape", "dump": true}, {"wait_ms": 500}],
+  "steps": [{"wait_ms": 1500}, {"chord": "Space"}, {"text": "> orbit.switch O28"}, {"chord": "Enter", "dump": true},
+            {"wait_ms": 800}],
   "answer": 1235,
-  "note": "The reference example: the fixture's own answer, so the unit completes when it plays."
+  "note": "The reference example: it makes the task's orbit the working orbit through the palette and answers what the strip's Residual cell then reads, so it completes only when a dump shows that (E-F12); a script that only writes the answer completes no value fixture."
 }
