@@ -6,6 +6,7 @@ STUB_* environment variables and keeps a copy of the VM's startup script.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import shutil
@@ -17,6 +18,16 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 RUN = ROOT / "tools" / "cloud" / "gcp_run.sh"
 SETUP = ROOT / "tools" / "cloud" / "gcp_setup.sh"
+WINDOWS = ROOT / "tools" / "cloud" / "gcp_run_windows.sh"
+DEPLOY_KEY = ROOT / "tools" / "cloud" / "gcp_setup_deploy_key.sh"
+COST = ROOT / "tools" / "cloud" / "cost.sh"
+STARTUP_PS1 = ROOT / "tools" / "cloud" / "windows" / "startup.ps1"
+RUN_PS1 = ROOT / "tools" / "cloud" / "windows" / "run.ps1"
+SECRET = "m600-private-deploy-key"
+PRIVATE_URL = "git@github.com:KonomiYuzu01/magic-600-cell-private.git"
+# The worst-case hourly prices of tools/cloud/cost.sh in cents: Windows on c2d-standard-16 (94 + 74 + 3 + 1 + 2),
+# Windows on n1-standard-8 with the T4 Virtual Workstation (49 + 37 + 61 + 3 + 1 + 2), Linux on c2d-standard-16.
+RATE_WINDOWS_C2D, RATE_WINDOWS_T4, RATE_LINUX_C2D = 174, 153, 100
 SHA = "0123456789abcdef0123456789abcdef01234567"
 PROJECT = "m600-test-project"
 RUNNER = f"m600-runner@{PROJECT}.iam.gserviceaccount.com"
@@ -25,7 +36,7 @@ BUCKET = f"gs://{PROJECT}-m600-runs"
 STUB = r"""#!/usr/bin/env bash
 # Stub gcloud for tests/test_gcp_run.py: records each call, answers from STUB_* variables.
 { echo CALL; for arg in "$@"; do printf 'ARG %s\n' "$arg"; done; } >> "$STUB_DIR/calls.txt"
-case "$1 $2 $3" in
+case "$1 $2 ${3-}" in
   "config get project")
     [[ -z "${STUB_PROJECT_FAILS:-}" ]] || exit 1
     [[ -z "${STUB_PROJECT:-}" ]] || echo "$STUB_PROJECT"
@@ -36,13 +47,51 @@ case "$1 $2 $3" in
   "storage buckets create"|"storage buckets update"|"storage buckets add-iam-policy-binding") exit 0 ;;
   "compute instances create")
     for arg in "$@"; do
-      case "$arg" in --metadata-from-file=startup-script=*) cp "${arg#*=startup-script=}" "$STUB_DIR/startup-script.sh" ;; esac
+      case "$arg" in
+        --metadata-from-file=startup-script=*) cp "${arg#*=startup-script=}" "$STUB_DIR/startup-script.sh" ;;
+        --metadata-from-file=windows-startup-script-ps1=*)
+          files="${arg#--metadata-from-file=}"
+          IFS=, read -r -a pairs <<< "$files"
+          for pair in "${pairs[@]}"; do cp "${pair#*=}" "$STUB_DIR/meta-${pair%%=*}"; done ;;
+      esac
     done
     exit 0 ;;
   "compute instances add-iam-policy-binding") [[ -z "${STUB_GRANT_FAILS:-}" ]] || exit 1; exit 0 ;;
+  "compute instances list")
+    [[ -z "${STUB_LIST_FAILS:-}" ]] || exit 1
+    [[ -z "${STUB_RUNNING:-}" ]] || echo "$STUB_RUNNING"
+    exit 0 ;;
+  "compute machine-types describe") [[ -z "${STUB_NO_MACHINE:-}" ]] || exit 1; exit 0 ;;
+  "compute accelerator-types describe") [[ -z "${STUB_NO_T4:-}" ]] || exit 1; exit 0 ;;
+  "storage ls "*) [[ -z "${STUB_NO_INPUTS:-}" ]] || exit 1; echo "$3x"; exit 0 ;;
+  "storage objects describe")
+    [[ -f "$STUB_DIR/ledger.json" ]] || exit 1
+    echo "${STUB_LEDGER_GEN:-17}"; exit 0 ;;
+  "storage cat "*) cat "$STUB_DIR/ledger.json"; exit 0 ;;
+  "storage cp "*)
+    [[ -z "${STUB_CP_FAILS:-}" ]] || exit 1
+    cp "$3" "$STUB_DIR/ledger.json"; exit 0 ;;
+  "services enable secretmanager.googleapis.com") exit 0 ;;
+  "secrets describe "*) [[ -z "${STUB_NO_SECRET:-}" ]] || exit 1; exit 0 ;;
+  "secrets create "*)
+    for arg in "$@"; do case "$arg" in --data-file=*) cp "${arg#--data-file=}" "$STUB_DIR/secret-data" ;; esac; done
+    exit 0 ;;
+  "secrets versions add")
+    for arg in "$@"; do case "$arg" in --data-file=*) cp "${arg#--data-file=}" "$STUB_DIR/secret-data" ;; esac; done
+    echo "projects/123/secrets/$4/versions/3"; exit 0 ;;
+  "secrets versions list") printf 'projects/123/secrets/%s/versions/%s\n' "$4" 3 "$4" 2 "$4" 1; exit 0 ;;
+  "secrets versions destroy"|"secrets add-iam-policy-binding "*|"secrets delete "*) exit 0 ;;
 esac
 echo "stub gcloud: unexpected call: $*" >&2
 exit 3
+"""
+
+SSH_KEYGEN = r"""#!/usr/bin/env bash
+# Stub ssh-keygen: writes a fake key pair whose private half carries a marker the tests look for.
+while (( $# )); do [[ "$1" == -f ]] && { out="$2"; shift; }; shift; done
+printf '%s\n' '-----BEGIN OPENSSH PRIVATE KEY-----' PRIVATE-HALF-MARKER '-----END OPENSSH PRIVATE KEY-----' > "$out"
+echo 'ssh-ed25519 AAAAPUBLICHALFMARKER m600-runner' > "$out.pub"
+echo "$out" > "$STUB_DIR/keypath"
 """
 
 
@@ -81,12 +130,15 @@ class StubbedGcloud(unittest.TestCase):
         stub = self.dir / "bin" / "gcloud"
         stub.write_bytes(STUB.encode("ascii"))
         stub.chmod(0o755)
+        keygen = self.dir / "bin" / "ssh-keygen"
+        keygen.write_bytes(SSH_KEYGEN.encode("ascii"))
+        keygen.chmod(0o755)
 
     def tearDown(self):
         self.tmp.cleanup()
 
     def run_script(self, *args: str, script: Path = RUN, **stub: str) -> tuple[int, str, str]:
-        env = {k: v for k, v in os.environ.items() if not k.startswith("STUB_") and k not in ("ZONE", "MACHINE", "LOCATION")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("STUB_") and k not in ("ZONE", "MACHINE", "LOCATION", "GPU", "COST_CAP_USD")}
         env.update({"PATH": str(self.dir / "bin") + os.pathsep + env.get("PATH", ""), "STUB_DIR": self.dir.as_posix(),
                     "STUB_PROJECT": PROJECT})
         env.update(stub)
@@ -332,10 +384,450 @@ class GcpSetupTests(StubbedGcloud):
         self.call("storage", "buckets", "add-iam-policy-binding")
 
 
+def ledger_text(*worst: int, budget: str = "d03") -> str:
+    """A ledger as cost.sh writes it, with one run line per worst case."""
+    lines = [f'    {{"run_id": "20261206T00000{i}Z-probe-01234567", "vm": "m600-w-probe-1206000{i}", "suite": "probe", '
+             f'"machine": "c2d-standard-16", "gpu": "none", "hours": 1, "rate_cents": {w}, "worst_cents": {w}, '
+             f'"created": "2026-12-06T00:00:0{i}Z"}}' for i, w in enumerate(worst)]
+    body = ",\n".join(lines)
+    return ('{\n  "format": "m600-cost-ledger/1",\n' f'  "budget": "{budget}",\n  "cap_cents": 4000,\n  "runs": [\n'
+            f"{body}\n  ]\n}}\n")
+
+
+def ledger_sum(text: str) -> int:
+    return sum(int(m) for m in re.findall(r'"worst_cents": (\d+)', text))
+
+
+@unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
+class GcpRunCostCapTests(StubbedGcloud):
+    """gcp_run.sh with the shared per-run cap of cost.sh: refused before any gcloud call."""
+
+    def test_the_cap_refuses_before_calling_gcloud(self):
+        for env, words in (({"COST_CAP_USD": "11"}, "is above COST_CAP_USD=11"),
+                           ({"COST_CAP_USD": "abc"}, "COST_CAP_USD must be a whole number"),
+                           ({"COST_CAP_USD": "0"}, "COST_CAP_USD must be a whole number"),
+                           ({"MACHINE": "e2-standard-2"}, "machine type e2-standard-2 is not in the price table"),
+                           ({"ZONE": "us-central1-a"}, "zone us-central1-a is outside europe-west2")):
+            with self.subTest(env=env):
+                self.assert_refused(words, SHA, "rust-full", "12", **env)
+        self.assertEqual(self.calls(), [])
+
+    def test_the_default_cap_admits_twelve_hours(self):
+        code, out, err = self.run_script(SHA, "rust-full", "12", "--dry")
+        self.assertEqual(code, 0, err)
+        self.assertIn(f"worst case USD {RATE_LINUX_C2D * 12 // 100}.{RATE_LINUX_C2D * 12 % 100:02d}", out)
+        self.assertIn("cap USD 25", out)
+        code, _, err = self.run_script(SHA, "rust-full", "11", COST_CAP_USD="11")
+        self.assertEqual(code, 0, err)  # 11 h x USD 1.00 = USD 11.00, at the cap and not above it
+
+
+@unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
+class GcpRunWindowsTests(StubbedGcloud):
+    def run_windows(self, *args: str, **stub: str) -> tuple[int, str, str]:
+        return self.run_script(*args, script=WINDOWS, **stub)
+
+    def refused(self, words: str, *args: str, **stub: str) -> None:
+        (self.dir / "calls.txt").unlink(missing_ok=True)
+        ledger = self.dir / "ledger.json"
+        before = ledger.read_bytes() if ledger.exists() else None
+        code, out, err = self.run_windows(*args, **stub)
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("refused:", err)
+        self.assertIn(words, err)
+        self.assertFalse([c for c in self.calls() if c[:3] == ["compute", "instances", "create"]], "a refusal created a VM")
+        if not stub.get("STUB_CP_FAILS"):
+            self.assertFalse([c for c in self.calls() if c[:2] == ["storage", "cp"]], "a refusal wrote the ledger")
+        self.assertEqual(ledger.read_bytes() if ledger.exists() else None, before, "a refusal changed the ledger")
+
+    def write_ledger(self, text: str) -> None:
+        (self.dir / "ledger.json").write_bytes(text.encode("utf-8"))
+
+    def test_refuses_bad_arguments_before_calling_gcloud(self):
+        cases = [((SHA,), {}, "usage"),
+                 (("abc", "probe"), {}, "40-character commit sha"),
+                 ((SHA, "rust-full"), {}, "unknown suite"),
+                 ((SHA, "probe", "3"), {}, "hours must be 1 or 2 for the probe"),
+                 ((SHA, "d03-run", "13"), {}, "hours must be 1 to 12"),
+                 ((SHA, "d03-run", "08"), {}, "hours must be 1 to 12"),
+                 ((SHA, "d03-run", ""), {}, "hours must not be empty"),
+                 ((SHA, "d03-run", "8", "9"), {}, "unexpected argument 9"),
+                 ((SHA, "probe"), {"MACHINE": "e2-standard-8"}, "is not one of the owner's two"),
+                 ((SHA, "probe"), {"GPU": "t4", "MACHINE": "c2d-standard-16"}, "runs on n1-standard-8"),
+                 ((SHA, "probe"), {"GPU": "a100"}, "GPU must be none or t4"),
+                 ((SHA, "probe"), {"ZONE": "us-central1-a"}, "outside europe-west2"),
+                 ((SHA, "d03-run", "10"), {"COST_CAP_USD": "17"}, "is above COST_CAP_USD=17"),
+                 ((SHA, "probe"), {"COST_CAP_USD": "1.5"}, "COST_CAP_USD must be a whole number")]
+        for args, env, words in cases:
+            with self.subTest(args=args, env=env):
+                self.refused(words, *args, **env)
+        self.assertFalse((self.dir / "calls.txt").exists())
+
+    def test_refuses_without_setup_secret_zone_or_with_a_running_vm(self):
+        for args, stub, words in (((SHA, "probe"), {"STUB_PROJECT": ""}, "no gcloud project is set"),
+                                  ((SHA, "probe"), {"STUB_NO_ACCOUNT": "1"}, "gcp_setup.sh"),
+                                  ((SHA, "probe"), {"STUB_NO_BUCKET": "1"}, "the log bucket"),
+                                  ((SHA, "d03-run"), {"STUB_NO_SECRET": "1"}, "gcp_setup_deploy_key.sh"),
+                                  ((SHA, "probe"), {"STUB_NO_MACHINE": "1"}, "does not offer c2d-standard-16"),
+                                  ((SHA, "probe"), {"GPU": "t4", "STUB_NO_T4": "1"}, "does not offer nvidia-tesla-t4-vws"),
+                                  ((SHA, "probe"), {"STUB_RUNNING": "m600-full-replay-12060000"}, "a VM named m600-* exists"),
+                                  ((SHA, "probe"), {"STUB_LIST_FAILS": "1"}, "could not list the project's VMs")):
+            with self.subTest(stub=stub):
+                self.refused(words, *args, **stub)
+        # The probe never asks for the secret.
+        (self.dir / "calls.txt").unlink(missing_ok=True)
+        self.assertEqual(self.run_windows(SHA, "probe", "--dry", STUB_NO_SECRET="1")[0], 0)
+        self.assertFalse([c for c in self.calls() if c[:1] == ["secrets"]])
+
+    def test_dry_prints_the_worst_case_and_the_ledger_and_creates_nothing(self):
+        self.write_ledger(ledger_text(348, 1740))
+        before = (self.dir / "ledger.json").read_bytes()
+        for args in ((SHA, "d03-rerun", "--dry"), (SHA, "d03-rerun", "--dry", "6"), (SHA, "d03-rerun", "6", "--dry")):
+            with self.subTest(args=args):
+                code, out, err = self.run_windows(*args)
+                self.assertEqual(code, 0, err)
+                self.assertIn("worst case USD 10.44 (USD 1.74 an hour", out)
+                self.assertIn("the ledger holds USD 20.88 of USD 40.00; after this run USD 31.32", out)
+                self.assertIn("dry run, nothing created and nothing added to the ledger", out)
+                self.assertIn("--max-run-duration=6h", out)
+                self.assertFalse([c for c in self.calls() if c[:3] == ["compute", "instances", "create"]])
+                self.assertFalse([c for c in self.calls() if c[:2] == ["storage", "cp"]])
+        self.assertEqual((self.dir / "ledger.json").read_bytes(), before)
+
+    def test_probe_create_flags(self):
+        code, out, err = self.run_windows(SHA, "probe")
+        self.assertEqual(code, 0, err)
+        create = self.call("compute", "instances", "create")
+        name = create[3]
+        self.assertRegex(name, r"^m600-w-probe-\d{8}$")
+        metadata_arg = next(a for a in create if a.startswith("--metadata="))
+        expected = ["compute", "instances", "create", name, f"--project={PROJECT}", "--zone=europe-west2-c",
+                    "--machine-type=c2d-standard-16", "--provisioning-model=SPOT",
+                    "--instance-termination-action=DELETE", "--max-run-duration=2h", f"--service-account={RUNNER}",
+                    "--scopes=cloud-platform", "--image-family=windows-2025", "--image-project=windows-cloud",
+                    "--boot-disk-size=150GB", "--boot-disk-type=pd-balanced", "--enable-display-device",
+                    metadata_arg,
+                    f"--metadata-from-file=windows-startup-script-ps1={STARTUP_PS1.as_posix()},m600-run-ps1={RUN_PS1.as_posix()}"]
+        self.assertEqual(create, expected)
+        metadata = dict(item.split("=", 1) for item in metadata_arg[len("--metadata="):].split(","))
+        self.assertEqual(set(metadata), {"m600-sha", "m600-suite", "m600-run-id", "m600-dest", "m600-bucket",
+                                         "m600-repo", "m600-deadline", "m600-gpu"})
+        self.assertEqual((metadata["m600-sha"], metadata["m600-suite"], metadata["m600-gpu"]), (SHA, "probe", "none"))
+        self.assertRegex(metadata["m600-run-id"], rf"^\d{{8}}T\d{{6}}Z-probe-{SHA[:8]}$")
+        self.assertEqual(metadata["m600-dest"], f"{BUCKET}/{metadata['m600-run-id']}")
+        self.assertRegex(metadata["m600-deadline"], r"^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$")
+        self.assertEqual(metadata["m600-repo"], "https://github.com/KonomiYuzu01/Magic-600-Cell.git")
+        self.assertEqual((self.dir / "meta-windows-startup-script-ps1").read_bytes(), STARTUP_PS1.read_bytes())
+        self.assertEqual((self.dir / "meta-m600-run-ps1").read_bytes(), RUN_PS1.read_bytes())
+        grant = self.call("compute", "instances", "add-iam-policy-binding")
+        self.assertEqual(grant[3:], [name, f"--project={PROJECT}", "--zone=europe-west2-c",
+                                     f"--member=serviceAccount:{RUNNER}", "--role=roles/compute.instanceAdmin.v1"])
+        self.assertFalse([c for c in self.calls() if c[:1] == ["secrets"]])
+        # The ledger is written before the VM is created.
+        order = [i for i, c in enumerate(self.calls()) if c[:2] == ["storage", "cp"] or c[:3] == ["compute", "instances", "create"]]
+        self.assertEqual([self.calls()[i][:2] for i in order], [["storage", "cp"], ["compute", "instances"]])
+        self.assertTrue(out.rstrip("\n").splitlines()[-1].endswith(f"gcloud storage cat {metadata['m600-dest']}/logs/summary.txt"))
+
+    def test_d03_metadata_names_the_private_repository_and_the_secret(self):
+        code, out, err = self.run_windows(SHA, "d03-run", "8")
+        self.assertEqual(code, 0, err)
+        create = self.call("compute", "instances", "create")
+        metadata = dict(item.split("=", 1) for item in next(a for a in create if a.startswith("--metadata="))[11:].split(","))
+        self.assertEqual(metadata["m600-private-repo"], PRIVATE_URL)
+        self.assertEqual(metadata["m600-secret"], SECRET)
+        self.assertIn("--max-run-duration=8h", create)
+        self.assertIn(f"adr-d03/run/{metadata['m600-run-id']}/batch-<n>/", out)
+
+    def test_t4_fallback_flags(self):
+        code, out, err = self.run_windows(SHA, "probe", "1", GPU="t4")
+        self.assertEqual(code, 0, err)
+        create = self.call("compute", "instances", "create")
+        for flag in ("--machine-type=n1-standard-8", "--zone=europe-west2-b", "--accelerator=type=nvidia-tesla-t4-vws,count=1",
+                     "--maintenance-policy=TERMINATE", "--provisioning-model=SPOT", "--max-run-duration=1h"):
+            self.assertIn(flag, create)
+        self.assertIn("m600-gpu=t4", next(a for a in create if a.startswith("--metadata=")))
+        self.assertIn(f"worst case USD 1.{RATE_WINDOWS_T4 - 100}", out)
+        self.call("compute", "accelerator-types", "describe")
+
+    def test_ledger_arithmetic(self):
+        # No ledger yet: the first run writes it, on the condition that it still does not exist.
+        self.assertEqual(self.run_windows(SHA, "probe")[0], 0)
+        cp = self.call("storage", "cp")
+        self.assertEqual(cp[3], f"{BUCKET}/ledger/d03.json")
+        self.assertIn("--if-generation-match=0", cp)
+        text = (self.dir / "ledger.json").read_text(encoding="utf-8")
+        self.assertEqual(ledger_sum(text), 2 * RATE_WINDOWS_C2D)
+        self.assertIn('"cap_cents": 4000', text)
+        json.loads(text)
+        # Later runs add their worst case, conditional on the generation they read.
+        (self.dir / "calls.txt").unlink()
+        self.assertEqual(self.run_windows(SHA, "d03-run", "10", STUB_LEDGER_GEN="42")[0], 0)
+        self.assertIn("--if-generation-match=42", self.call("storage", "cp"))
+        text = (self.dir / "ledger.json").read_text(encoding="utf-8")
+        runs = json.loads(text)["runs"]
+        self.assertEqual([r["worst_cents"] for r in runs], [348, 1740])
+        self.assertEqual([r["suite"] for r in runs], ["probe", "d03-run"])
+        self.assertEqual(ledger_sum(text), 2088)
+        # 2088 + 6 h x 174 = 3132 is admitted; then 3132 + 10 h x 174 = 4872 is above USD 40.
+        self.assertEqual(self.run_windows(SHA, "d03-rerun", "6")[0], 0)
+        self.assertEqual(ledger_sum((self.dir / "ledger.json").read_text(encoding="utf-8")), 3132)
+        self.refused("would pass its cap of USD 40.00", SHA, "d03-run", "10")
+        self.refused("would pass its cap of USD 40.00", SHA, "d03-run", "6", COST_CAP_USD="99")
+
+    def test_the_budget_admits_a_run_that_reaches_the_cap_exactly(self):
+        self.write_ledger(ledger_text(2956))
+        code, out, err = self.run_windows(SHA, "d03-rerun", "6")  # 2956 + 1044 = 4000
+        self.assertEqual(code, 0, err)
+        self.assertEqual(ledger_sum((self.dir / "ledger.json").read_text(encoding="utf-8")), 4000)
+        self.write_ledger(ledger_text(2957))
+        self.refused("would pass its cap", SHA, "d03-rerun", "6")
+
+    def test_an_unreadable_ledger_or_a_failed_write_refuses(self):
+        for text, words in ((ledger_text(100).replace('"worst_cents": 100', '"worst_cents": "100"'), "cannot read"),
+                            (ledger_text(100, budget="other"), "is not a d03 ledger"),
+                            ("not json\n", "is not a d03 ledger")):
+            with self.subTest(text=text[:40]):
+                self.write_ledger(text)
+                self.refused(words, SHA, "probe")
+        self.write_ledger(ledger_text(100))
+        self.refused("could not write the ledger", SHA, "probe", STUB_CP_FAILS="1")
+        self.refused("no readable generation", SHA, "probe", STUB_LEDGER_GEN="x")
+
+
+@unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
+class DeployKeyTests(StubbedGcloud):
+    def run_key(self, *args: str, **stub: str) -> tuple[int, str, str]:
+        return self.run_script(*args, script=DEPLOY_KEY, **stub)
+
+    def test_bad_arguments_are_refused_before_gcloud(self):
+        for args in (("--dry",), ("--rotate", "--delete"), ("x",)):
+            with self.subTest(args=args):
+                code, _, err = self.run_key(*args)
+                self.assertEqual(code, 2)
+                self.assertIn("usage", err)
+        self.assertEqual(self.calls(), [])
+
+    def test_create_stores_the_private_half_only_in_the_secret(self):
+        code, out, err = self.run_key(STUB_NO_SECRET="1")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("PRIVATE-HALF-MARKER", out + err)
+        self.assertNotIn("PRIVATE KEY", out + err)
+        self.assertIn("PRIVATE-HALF-MARKER", (self.dir / "secret-data").read_text())
+        self.assertIn("ssh-ed25519 AAAAPUBLICHALFMARKER", out)
+        self.assertIn("https://github.com/KonomiYuzu01/magic-600-cell-private/settings/keys/new", out)
+        self.assertIn("Allow write access", out)
+        keypath = Path((self.dir / "keypath").read_text().strip())
+        self.assertFalse(keypath.exists() or keypath.with_name("key.pub").exists() or keypath.parent.exists(),
+                         "the local key was not shredded")
+        self.call("services", "enable", "secretmanager.googleapis.com", f"--project={PROJECT}")
+        create = self.call("secrets", "create", SECRET)
+        self.assertIn("--replication-policy=automatic", create)
+        bindings = [c for c in self.calls() if "add-iam-policy-binding" in c]
+        self.assertEqual(bindings, [["secrets", "add-iam-policy-binding", SECRET, f"--project={PROJECT}",
+                                     f"--member=serviceAccount:{RUNNER}", "--role=roles/secretmanager.secretAccessor"]])
+
+    def test_an_existing_secret_is_refused_without_rotate(self):
+        code, _, err = self.run_key()
+        self.assertEqual(code, 2)
+        self.assertIn("exists already; use --rotate", err)
+        self.assertFalse((self.dir / "keypath").exists())
+        self.assertFalse([c for c in self.calls() if c[:2] in (["secrets", "create"], ["services", "enable"])
+                          or "add-iam-policy-binding" in c])
+
+    def test_rotate_adds_a_version_and_destroys_the_older_ones(self):
+        code, out, err = self.run_key("--rotate")
+        self.assertEqual(code, 0, err)
+        self.assertNotIn("PRIVATE-HALF-MARKER", out + err)
+        self.call("secrets", "versions", "add", SECRET)
+        destroyed = sorted(c[3] for c in self.calls() if c[:3] == ["secrets", "versions", "destroy"])
+        self.assertEqual(destroyed, ["1", "2"])
+        self.assertIn("added version 3", out)
+        self.assertFalse([c for c in self.calls() if c[:2] == ["secrets", "create"]])
+        self.assertEqual(self.run_key("--rotate", STUB_NO_SECRET="1")[0], 2)
+
+    def test_delete_removes_the_secret_and_reminds_the_owner(self):
+        code, out, err = self.run_key("--delete")
+        self.assertEqual(code, 0, err)
+        self.call("secrets", "delete", SECRET)
+        self.assertIn("remove the deploy key on GitHub", out)
+        self.assertFalse((self.dir / "keypath").exists())
+
+
+def ps_code(path: Path) -> list[str]:
+    """The script's lines with # comments removed (a # inside quotes is kept), for the static checks."""
+    lines = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        out, quote = [], None
+        for ch in line:
+            if quote:
+                if ch == quote:
+                    quote = None
+            elif ch in "'\"":
+                quote = ch
+            elif ch == "#":
+                break
+            out.append(ch)
+        lines.append("".join(out))
+    return lines
+
+
+def block(lines: list[str], start: str, end: str) -> list[str]:
+    first = next(i for i, line in enumerate(lines) if start in line)
+    last = next(i for i, line in enumerate(lines) if i > first and end in line)
+    return lines[first:last + 1]
+
+
+class WindowsScriptStaticTests(unittest.TestCase):
+    """Static checks of startup.ps1 and run.ps1 (no PowerShell needed)."""
+
+    PINS = {"git": ("SHA256", "4666c08263a3d9e2b2631cc27a4b4b4fac67ce9815470b8fe10219dc09bd8b1f"),
+            "python": ("SHA256", "9d9eb2709ef81bf5cd30db3c2096bdbc4ea10087c22e62f27d356b36f6ae9649"),
+            "dotnet": ("SHA512", "24b670ad3d923bfcf47df6c3b034152398b42f6dbc388e10d783aee1cfb5e5817d399fc0ae2a12cfa822a55e61d34830ccb15c50ef6efee437ab874bb7c79430"),
+            "rustup": ("SHA256", "38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db"),
+            "vsbuildtools": ("SHA256", "310c13b8238876afb4e823a91112230ee2d2c5a45c431d4062af7aadedff9c4c")}
+
+    def test_every_download_is_pinned_and_checked_before_use(self):
+        text = STARTUP_PS1.read_text(encoding="utf-8")
+        code = ps_code(STARTUP_PS1)
+        pins = "\n".join(block(text.splitlines(), "# --- pins: begin", "# --- pins: end"))
+        for name, (algorithm, digest) in self.PINS.items():
+            with self.subTest(pin=name):
+                m = re.search(rf"^  {name} = @\{{ Url = '([^']+)'\s+Algorithm = '(\w+)';?\s+Hash = '([0-9a-f]+)' }}", pins, re.M)
+                self.assertIsNotNone(m, name)
+                self.assertTrue(m.group(1).startswith("https://"))
+                self.assertEqual((m.group(2), m.group(3)), (algorithm, digest))
+        self.assertIn("grid = @{ Url = $null; Algorithm = 'SHA256'; Hash = $null }", pins)  # refused: fails closed
+        # One download call, in Get-Pinned, followed by the hash check before the function returns.
+        downloads = [line for line in code if re.search(r"Invoke-WebRequest|Start-BitsTransfer|WebClient|curl|wget", line, re.I)]
+        self.assertEqual(len(downloads), 1, downloads)
+        get_pinned = "\n".join(block(code, "function Get-Pinned", "Log \"verified"))
+        self.assertIn("if (-not $Pin.Url -or -not $Pin.Hash) { throw", get_pinned)
+        self.assertLess(get_pinned.index("Invoke-WebRequest"), get_pinned.index("Get-FileHash"))
+        self.assertIn("if ($actual -ne $Pin.Hash)", get_pinned)
+        # Every file used from the downloads folder was written by a Get-Pinned call earlier in the script.
+        joined = "\n".join(code)
+        for m in re.finditer(r'"\$Downloads\\([\w.-]+)"', joined):
+            pinned = re.search(rf"Get-Pinned '[\w-]+' .+ \"\$Downloads\\{re.escape(m.group(1))}\"", joined)
+            self.assertIsNotNone(pinned, m.group(1))
+            self.assertLessEqual(pinned.start(), m.start(), f"{m.group(1)} is used before it is pinned")
+        # Godot and dxc take their pins from the lockfile, as windows-headless.yml does.
+        self.assertIn("Hash = $godot.installer_sha256", joined)
+        self.assertIn("Hash = $dxc.sha256", joined)
+        self.assertIn("-notlike \"*/download/$($godot.version)-stable/*\"", joined)
+        lock = json.loads((ROOT / "tools" / "toolchain.lock.json").read_text(encoding="utf-8"))["tools"]
+        godot = next(t for t in lock if t["id"] == "godot")
+        self.assertIn(f"/download/{godot['version']}-stable/", text)
+        engine = next(t for t in lock if t["id"] == "engine-python")
+        self.assertIn(f"$PythonVersion = '{engine['python']['version']}'", text)
+        self.assertIn("'--require-hashes'", joined)
+        self.assertEqual([line for line in ps_code(RUN_PS1) if re.search(r"Invoke-WebRequest|Invoke-RestMethod|BitsTransfer|WebClient|curl|wget", line, re.I)], [])
+
+    def test_no_password_key_or_token_reaches_a_log(self):
+        writers = re.compile(r"\bLog\b|Add-Content|Set-Content|Out-File|Write-(Host|Output|Verbose|Information)|Start-Transcript|\*>|>>")
+        for path, secrets in ((STARTUP_PS1, ("$Password",)), (RUN_PS1, ("$KeyLines",))):
+            code = ps_code(path)
+            with self.subTest(script=path.name):
+                self.assertFalse([l for l in code if "Start-Transcript" in l])
+                for line in code:
+                    if any(s in line for s in secrets):
+                        self.assertNotRegex(line, writers, line)
+                        self.assertNotIn("Log ", line)
+                for line in code:
+                    self.assertNotRegex(line, r"(?i)\b(Write-Host|Write-Output)\b.*\$(Password|KeyLines|token)", line)
+        startup = ps_code(STARTUP_PS1)
+        uses = [l.strip() for l in startup if "$Password" in l]
+        self.assertEqual(len(uses), 4, uses)  # made, given to New-LocalUser, given to Winlogon, cleared
+        self.assertEqual(uses[-1], "$Password = $null")
+        run = [l.strip() for l in ps_code(RUN_PS1) if "$KeyLines" in l]
+        self.assertEqual(len(run), 4, run)  # read, checked, written to the key file only, cleared
+        self.assertIn("WriteAllText(\"$KeyDir\\id_ed25519\"", run[2])
+        self.assertEqual(run[3], "$KeyLines = $null")
+
+    def test_the_private_repository_is_used_only_by_the_d03_suites(self):
+        code = ps_code(RUN_PS1)
+        raw = RUN_PS1.read_text(encoding="utf-8").splitlines()
+        first = next(i for i, l in enumerate(raw) if l.startswith("# --- private repository: begin"))
+        last = next(i for i, l in enumerate(raw) if l.startswith("# --- private repository: end"))
+        inside = set(range(first, last + 1))
+        for i, line in enumerate(code):
+            if re.search(r"private_repo|\$Private\b|secrets versions access|Get-DeployKey|Get-SealedFile|GIT_SSH_COMMAND|\$P\.secret", line):
+                self.assertIn(i, inside, f"run.ps1:{i + 1} uses the private repository outside its section: {line}")
+        dispatch = [l.strip() for l in code if "Invoke-Batches" in l and not l.strip().startswith("function")]
+        self.assertEqual(dispatch, ["else { $code = Invoke-Batches }"])
+        self.assertIn("if ($P.suite -eq 'probe') { $code = Invoke-Probe $desktop }", "\n".join(l.strip() for l in code))
+        batches = "\n".join(block(code, "function Invoke-Batches", "Get-DeployKey"))
+        self.assertIn("if ($P.suite -notlike 'd03-*') { throw", batches)
+        self.assertIn("$ExpectedPrivate = 'git@github.com:KonomiYuzu01/magic-600-cell-private.git'", "\n".join(code))
+        # startup.ps1 reads the two keys, refuses them for the probe and never reads the secret itself.
+        startup = "\n".join(ps_code(STARTUP_PS1))
+        self.assertNotIn("secrets versions access", startup)
+        self.assertIn("if ($p.suite -eq 'probe' -and ($p.private_repo -or $p.secret)) { Stop-Halted", startup)
+        # The allowlist: run.ps1 starts only python (the two drivers and the probe's d02_run.py), git, taskkill, icacls
+        # and ssh-keygen, and only these driver scripts.
+        drivers = set(re.findall(r"'(renderer\\shell\\\w+\.py)'", "\n".join(code)))
+        self.assertEqual(drivers, {r"renderer\shell\solve_test.py", r"renderer\shell\track_j.py", r"renderer\shell\d02_run.py"})
+        self.assertNotRegex("\n".join(code), r"Invoke-Expression|\biex\b|cmd(\.exe)? /c|Start-Process -FilePath (?!\$Exe)")
+
+    def test_scripts_are_balanced(self):
+        for path in (STARTUP_PS1, RUN_PS1):
+            with self.subTest(script=path.name):
+                text = path.read_text(encoding="utf-8")
+                self.assertNotIn("\r\n", text)
+                # Drop the C# here-string, comments and quoted strings, then check bracket balance.
+                text = re.sub(r"@'\n.*?\n'@", "", text, flags=re.S)
+                stack = []
+                pairs = {")": "(", "}": "{", "]": "["}
+                for lineno, line in enumerate(text.splitlines(), 1):
+                    quote = None
+                    prev = ""
+                    for ch in line:
+                        if quote:
+                            if ch == quote and prev != "`":
+                                quote = None
+                        elif ch in "'\"":
+                            quote = ch
+                        elif ch == "#":
+                            break
+                        elif ch in "({[":
+                            stack.append((ch, lineno))
+                        elif ch in ")}]":
+                            self.assertTrue(stack and stack[-1][0] == pairs[ch], f"{path.name}:{lineno}: unbalanced {ch}")
+                            stack.pop()
+                        prev = ch
+                    self.assertIsNone(quote, f"{path.name}:{lineno}: unterminated string")
+                self.assertEqual(stack, [], f"{path.name}: unclosed {stack[-3:]}")
+
+
+@unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
+class CostTests(unittest.TestCase):
+    """cost.sh's arithmetic on its own."""
+
+    def rate(self, *args: str) -> tuple[int, str]:
+        harness = 'refuse() { echo "refused: $*" >&2; exit 2; }\nsource "$1"; shift\ncost_rate "$@"; echo "$COST_RATE_CENTS"\n'
+        r = subprocess.run([BASH, "-c", harness, "cost", COST.as_posix(), *args], capture_output=True, timeout=60)
+        return r.returncode, (r.stdout + r.stderr).decode()
+
+    def test_rates(self):
+        self.assertEqual(self.rate("windows", "c2d-standard-16", "none", "europe-west2-c"), (0, f"{RATE_WINDOWS_C2D}\n"))
+        self.assertEqual(self.rate("windows", "n1-standard-8", "t4", "europe-west2-b"), (0, f"{RATE_WINDOWS_T4}\n"))
+        self.assertEqual(self.rate("linux", "c2d-standard-16", "none", "europe-west2-c"), (0, f"{RATE_LINUX_C2D}\n"))
+        self.assertEqual(self.rate("linux", "n1-standard-8", "none", "europe-west2-a"), (0, "55\n"))
+        for args, words in ((("windows", "c2d-standard-16", "t4", "europe-west2-c"), "attaches only to an N1"),
+                            (("windows", "n2-standard-8", "none", "europe-west2-c"), "not in the price table"),
+                            (("macos", "c2d-standard-16", "none", "europe-west2-c"), "operating system macos"),
+                            (("windows", "c2d-standard-16", "none", "europe-west2"), "outside europe-west2")):
+            with self.subTest(args=args):
+                code, out = self.rate(*args)
+                self.assertEqual(code, 2)
+                self.assertIn(words, out)
+        text = COST.read_text(encoding="utf-8")
+        self.assertIn("COST_TABLE_DATE=2026-12-06", text)
+        self.assertIn("worst-case bound kept on the high side", text)
+
+
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
 class SyntaxTests(unittest.TestCase):
     def test_scripts_parse(self):
-        for script in (RUN, SETUP):
+        for script in (RUN, SETUP, WINDOWS, DEPLOY_KEY, COST):
             with self.subTest(script=script.name):
                 r = subprocess.run([BASH, "-n", script.as_posix()], capture_output=True, timeout=60)
                 self.assertEqual(r.returncode, 0, r.stderr)
