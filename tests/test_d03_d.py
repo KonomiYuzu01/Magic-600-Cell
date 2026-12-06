@@ -233,7 +233,10 @@ class D5SourcesAndLists(unittest.TestCase):
         rail = text(LAB / "app" / "Chrome" / "Ui" / "OrbitRail.cs")
         self.assertIn('ScriptDrag.Source(this, at => At(at) is int orbit ? SixCsService.Reference("orbit", OrbitAtlas.Name(orbit)) : null);', rail)
         library = text(LAB / "app" / "Chrome" / "Ui" / "LibraryPanel.cs")
-        self.assertIn('if (record.IsMacro) ScriptDrag.Source(name, () => SixCsService.Reference("macro", record.Name));', library)
+        self.assertIn('if (record.IsMacro) { string reference = SixCsService.Reference("macro", record.Name); ScriptDrag.Source(name, () => reference); }', library)
+        # A5's scan reads every `() => Call(` in the Library as an action that must send a registry row.
+        panel = library.split("public sealed partial class LibraryPanel")[1].split("public sealed partial class SignatureMarks")[0]
+        self.assertNotRegex(panel, r"\(\) => SixCsService")
         self.assertIn("public static void Source(Control control, Func<Vector2, string?> reference)", text(LAB / "app" / "Chrome" / "Ui" / "ScriptWidgets.cs"))
         # Left out: dragging a sticker or a cell out of a view, where a drag turns the camera.
         self.assertNotIn("ScriptDrag", text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))

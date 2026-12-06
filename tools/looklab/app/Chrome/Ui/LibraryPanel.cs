@@ -98,8 +98,9 @@ public sealed partial class LibraryPanel : VBoxContainer
         }
         Button name = ChromeWidgets.Tool(record.Name, $"{record.Name}: {LibraryModel.Word(record.Kind)}, {record.Note}{LibraryModel.Mark}");
         name.Alignment = HorizontalAlignment.Left; name.ClipText = true; name.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        // D5 (D03-E-07): a macro's row drags into the editor as its typed reference.
-        if (record.IsMacro) ScriptDrag.Source(name, () => SixCsService.Reference("macro", record.Name));
+        // D5 (D03-E-07): a macro's row drags into the editor as its typed reference. A drag source, not an action: the
+        // reference is made first, so no lambda here calls anything (A5's scan: every action sends a registry row).
+        if (record.IsMacro) { string reference = SixCsService.Reference("macro", record.Name); ScriptDrag.Source(name, () => reference); }
         name.Pressed += () => Send("macro.select", record.Name); line.AddChild(name);
         return holder;
     }
