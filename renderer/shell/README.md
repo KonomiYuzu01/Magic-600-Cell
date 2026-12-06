@@ -71,8 +71,8 @@ These window settings are the route-B probe's (`work/experiments/c9-present-prob
     tracks' `Dump` methods fill. A field appears only while the control that draws it exists, so the object can be
     empty:
     - `c_views` (track C): the pieces that the last sent outline marks as hovered and selected, and the outline's
-      revision. In sample mode it adds the strip's target and orbit, and each view's anchors (name, position, slot and
-      whether the anchor is on a piece).
+      revision. In sample mode it adds the strip's target and orbit, and each view's anchors (name, position and
+      whether the anchor is on a piece: what the anchor layer draws, and no slot, which nothing on screen shows).
     - `d` (track D): the workspace shown, whether focus mode is on, and whether the pair is maximised.
     - `learn` (track E): the open card's level, and the level whose fixture task shows under it.
     - Tracks A and B write no field.

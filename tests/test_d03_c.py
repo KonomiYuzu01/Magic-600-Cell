@@ -67,7 +67,7 @@ class BasePick(unittest.TestCase):
         sel, hov = picked(selection), picked(hover)
         cell = selection // 433 if selection is not None else 0
         if anchors is None:
-            anchors = {"Global": [{"name": "target", "x": .4, "y": .6, "slot": 1299, "on_piece": False}], "Local": []}
+            anchors = {"Global": [{"name": "target", "x": .4, "y": .6, "on_piece": False}], "Local": []}
         return {"do": step, "sample": True, "lines": [["frame", words] for words in said],
                 "pick": {"selection": sel, "hover": hov, "asked": 3, "hits": 2, "misses": 1, "stale": 0, "dropped": 0},
                 "local_plan": {"jumble": False, "cap": -1, "framed": cell, "by_selection": selection is not None,
