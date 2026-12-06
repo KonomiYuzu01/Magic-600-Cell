@@ -1,0 +1,16 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-c-residuals",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "The LV3 card's view.residuals (reduced run's finding) in sample mode on the base puzzle: with no argument it opens the working orbit's rail cell in place, with the orbit's exact residual classes and its unfinished positions; with O07 it opens orbit O07's cell; with O99 it is refused with the orbit switch's own words and the open cell stays. Nothing here changes mechanical state.",
+  "steps": [
+    {"wait_ms": 3000},
+    {"command": "view.residuals"},
+    {"wait_ms": 800},
+    {"command": "view.residuals", "argument": "O07"},
+    {"wait_ms": 800},
+    {"command": "view.residuals", "argument": "O99"},
+    {"wait_ms": 800}
+  ]
+}

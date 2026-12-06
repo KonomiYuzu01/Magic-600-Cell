@@ -21,6 +21,7 @@ internal static partial class Program
         ("D03CStatusLineNamesTheHoveredSticker", D03CStatusLineNamesTheHoveredSticker),
         ("D03CCameraLinkRowSwitchesTheLink", D03CCameraLinkRowSwitchesTheLink),
         ("ShellEchoKeepsItsColours", ShellEchoKeepsItsColours),
+        ("D03CResidualsRowOpensTheOrbitsCell", D03CResidualsRowOpensTheOrbitsCell),
     };
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
@@ -279,5 +280,23 @@ internal static partial class Program
         bool refused = false;
         try { EchoColours.Of("echo.other"); } catch (ArgumentOutOfRangeException) { refused = true; }
         Check(refused, "the echo answers a colour it does not have");
+    }
+
+    // The LV3 card's view.residuals: no argument names the working orbit; O07 or 7 names orbit 7; an orbit outside the
+    // atlas is refused with the orbit switch's own words, and nothing else is.
+    private static void D03CResidualsRowOpensTheOrbitsCell()
+    {
+        Equal(ResidualsView.Orbit(12, null), (int?)12, "no argument: the working orbit");
+        Equal(ResidualsView.Orbit(12, "O07"), (int?)7, "O07");
+        Equal(ResidualsView.Orbit(12, "7"), (int?)7, "7");
+        Equal(ResidualsView.Orbit(12, "O34"), (int?)(OrbitAtlas.Count - 1), "the last orbit");
+        foreach (string bad in new[] { "O35", "O99", "-1", "seven", "" })
+        {
+            Equal(ResidualsView.Orbit(12, bad), (int?)null, "orbit " + bad);
+            Equal(ResidualsView.ArgumentReason(bad), ResidualsView.NoOrbit, "the refusal of " + bad);
+        }
+        Check(ResidualsView.ArgumentReason(null) == null && ResidualsView.ArgumentReason("O07") == null, "a good argument is refused");
+        var demo = new SolvingDemo(Atlas);
+        Equal(demo.SwitchOrbit("O99"), ResidualsView.NoOrbit, "the orbit switch's own words");
     }
 }
