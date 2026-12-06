@@ -164,6 +164,13 @@ public sealed class LearnLadder
 
     public LearnLevel? Level(string id) => byId.GetValueOrDefault(id);
 
+    /// <summary>CS M2: a level opens its commands' keys (its discloses.keys) in the key map's disclosure, when its card
+    /// is opened or it is tried; an unknown level opens nothing. Disclosure shows keys and never enables a row (R1).</summary>
+    public void Disclose(KeyDisclosure disclosure, string id)
+    {
+        if (Level(id) is { } level) disclosure.Open(level.Keys);
+    }
+
     public bool Passed(string level) => passed.Contains(level);
     public bool Transferred(string level) => transferred.Contains(level);
 
