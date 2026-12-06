@@ -224,6 +224,10 @@ public sealed class PaletteModel
     }
 
     public void Used(PaletteRow row) { uses[row.Id] = ((uses.TryGetValue(row.Id, out var u) ? u.Count : 0) + 1, ++clock); }
+    // ADR-D03 A4 (D03-L-08): what the session holds of the solver's own use, read only: the pinned rows and each used
+    // row's count, by row id (command|argument). Ranking reads these and nothing else (ADR-D01.4, ADR-D01.18).
+    public IReadOnlyCollection<string> Pins => pins;
+    public IReadOnlyDictionary<string, int> UseCounts => uses.ToDictionary(u => u.Key, u => u.Value.Count, StringComparer.Ordinal);
     public void Pin(PaletteRow row, bool pinned) { if (pinned) pins.Add(row.Id); else pins.Remove(row.Id); }
     // An alias is one line of the solver's own words; an empty one takes it away. It never reorders the rows.
     public void Alias(PaletteRow row, string text)
@@ -256,4 +260,19 @@ public sealed class PaletteModel
         aliases.Clear(); foreach (var a in newAliases) aliases[a.Key] = a.Value;
         clock = newest;
     }
+}
+
+// ADR-D03 A1 (D03-P-29; ADR-D01.17): a control that raises a row reads the host's answer for that row before the press.
+// A row the host cannot carry out now shows unavailable on its control, with the host's reason, and a press of it raises
+// nothing; the control never answers with a message after the press. The words are the palette's and the context menu's.
+public static class RowGate
+{
+    public const string Prefix = "Unavailable: ";
+
+    // The host's reason for the row, or null when it can run now or when there is no host to ask.
+    public static string? Why(Func<string, string?, string?>? unavailable, string command, string? argument) => unavailable?.Invoke(command, argument);
+
+    // The control's tooltip while its row is unavailable, or null.
+    public static string? Tip(Func<string, string?, string?>? unavailable, string command, string? argument) =>
+        Why(unavailable, command, argument) is { } why ? Prefix + why : null;
 }

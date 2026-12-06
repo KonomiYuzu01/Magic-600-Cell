@@ -203,7 +203,8 @@ public sealed partial class CommandPalette : ChromeOverlay
             list.AddChild(holder);
             if (i != MenuRow || AliasFor != null) continue;
             var menu = new HBoxContainer { Name = "PaletteRowMenu", Alignment = BoxContainer.AlignmentMode.End };
-            void Item(string name, string text, string tip, Action act) { Button b = ChromeWidgets.Tool(text, tip); b.Name = name; b.FocusMode = FocusModeEnum.None; b.Pressed += act; menu.AddChild(b); }
+            // ADR-D03 A3 (D03-P-07): the row menu's buttons take keyboard focus; after a press the typed line has it again.
+            void Item(string name, string text, string tip, Action act) { Button b = ChromeWidgets.Tool(text, tip); b.Name = name; b.FocusMode = FocusModeEnum.All; b.Pressed += () => { act(); if (Visible) Query.GrabFocus(); }; menu.AddChild(b); }
             Item("RowPin", row.Pinned ? "Unpin (P)" : "Pin (P)", "A pinned row stays at the top", MenuPin);
             Item("RowAlias", "Alias (A)", "Give the row a second name of your own", MenuAlias);
             Item("RowBind", "Bind a key (B)", "The next key you press runs this command", MenuBind);

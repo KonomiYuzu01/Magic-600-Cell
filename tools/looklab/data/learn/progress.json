@@ -1,0 +1,6 @@
+{
+  "format": "magic600-d03-progress/1",
+  "note": "The sample store's start for the Learn ladder's two marks (build framework, part 1, step E1): the levels passed by a fixture check and the levels transferred, read from the solver's own sessions. Both start empty; the marks stay local.",
+  "passed": [],
+  "transferred": []
+}

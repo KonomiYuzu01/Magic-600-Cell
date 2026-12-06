@@ -64,6 +64,26 @@ These window settings are the route-B probe's (`work/experiments/c9-present-prob
     calls the shell makes itself and the table does not hold: `sa2_adapter_luid`, `sa2_create`, `sa2_scene_load`, the three surface
     calls, `sa2_resize`, `sa2_drain`, `sa2_scene_unload` and `sa2_detach`. The bridge crates load no library
     (CT-RPI-20), so the shell is the only place that loads the core.
+  - `D03/ShellRows.cs` is ADR-D03's seam (`docs/progress/1.0/adr-d03-build-framework.md`, A0), and `D03/RowsA.cs`
+    to `RowsE.cs` are its five tracks. Only with `--d02`, `ShellChrome` asks the list for the rows that its existing
+    arms do not carry, and for the History dock's presses, which go to the list first; the first track whose `Handles`
+    claims a row carries it out. Every D02 dump line then gains a `d03` object, with its keys in sorted order, which the
+    tracks' `Dump` methods fill. A field appears only while the control that draws it exists, so the object can be
+    empty:
+    - `c_views` (track C): the pieces that the last sent outline marks as hovered and selected, and the outline's
+      revision. In sample mode it adds the strip's target and orbit, and each view's anchors (name, position, slot and
+      whether the anchor is on a piece).
+    - `d` (track D): the workspace shown, whether focus mode is on, and whether the pair is maximised.
+    - `learn` (track E): the open card's level, and the level whose fixture task shows under it.
+    - Tracks A and B write no field.
+
+    The dump line's `lines` are `ScreenText`'s `[group, text]` pairs. Under ADR-D03 they also carry:
+    - a button's tooltip, when it adds words to the button's text;
+    - the rows of lists and trees in view;
+    - the code editor's lines in view, as one text.
+
+    A dump holds only what is on screen. It never holds the samples behind a slot, a defect list or source.
+    `d03_d.py` checks each line's shape, and checks that no key under `d03` names what lies behind the screen.
 - `build_product.py`: the product build on route B, offline, into `work/build/c9-product/<stamp>/`: the core
   (`renderer/core/build.cmd`, the DLL with its shaders) in `native/`, a release build of `c600-shell-host` in
   `host/`, the shell (`build_shell.py`) in `shell/`, a copy of the model's tracked files in `assets/`, and a copy of

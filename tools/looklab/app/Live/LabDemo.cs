@@ -29,7 +29,7 @@ internal sealed class LabDemo
     // The sample that is staged, or -1.
     public int Current { get; private set; } = -1;
 
-    public static bool Handles(string command) => command is "operation.preview" or "operation.preview.commit" or "operation.preview.cancel" or "view.preview.open" or
+    public static bool Handles(string command) => command is "operation.preview" or "operation.execute" or "operation.preview.commit" or "operation.preview.cancel" or "view.preview.open" or
         "view.preview.scrub" or "session.undo" or "session.redo" or "session.undo.partial" or "session.branch.select" or "session.branch.replay" or "session.rollback" or
         "layout.undo" or "layout.redo" or "layout.roll" or "history.dock.mode" or "history.show" or "history.entry.toggle" or "preview.side.both" or "preview.side.before" or "preview.side.after" or "preview.side.next";
 
@@ -196,6 +196,9 @@ internal sealed class LabDemo
                 if (request.Refusal is { } refused) { frame.Say(refused, true); break; }
                 Stage(request.Sample); break;
             case "operation.preview.cancel": Nothing(Preview.Discard(), "There is no preview to discard"); break;
+            // PV-7 (ADR-D03 A1, D03-P-24): the commit bar commits the presented preview through the table's operation.execute;
+            // the keymap's key keeps operation.preview.commit, and both commit the presented preview here.
+            case "operation.execute":
             case "operation.preview.commit":
             {
                 if (Surface == InputSurface.TypedLine) { frame.Say("Not committed: " + CommitPaths.TypedNeverCommits, true); break; }

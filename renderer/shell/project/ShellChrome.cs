@@ -90,9 +90,20 @@ public sealed class ShellChrome
         }
     }
 
-    /// <summary>The design folder of this build, or null when the build was staged without it.</summary>
+    /// <summary>
+    /// The design folder of this build, or null when the build was staged without it. ADR-D03 (E4): with M600_D02_DATA
+    /// set, its design/ folder when that folder holds both system.json and command-table.json, as a unit's planted data
+    /// root does (solve_test.py stages it as build_shell.py stages design/); the checkout's tools/looklab/data/design has
+    /// no command-table.json, so the watch command's --d02-data keeps reading the build's own design/.
+    /// </summary>
     public static string? DesignFolder()
     {
+        if (System.Environment.GetEnvironmentVariable("M600_D02_DATA") is { Length: > 0 } data
+            && Path.Combine(data, "design") is var planted
+            && File.Exists(Path.Combine(planted, "system.json")) && File.Exists(Path.Combine(planted, "command-table.json")))
+        {
+            return planted;
+        }
         var folder = ProjectSettings.GlobalizePath("res://design");
         return File.Exists(Path.Combine(folder, "system.json")) ? folder : null;
     }
@@ -211,7 +222,8 @@ public sealed class ShellChrome
         var keymap = Keymap.Load(Path.Combine(folder, "keymap.json"), registry);
         var contextMenus = ShellJumble.On ? ContextMenuSet.Parse(File.ReadAllText(Path.Combine(folder, "context-menus.json")), registry) : null;
         var helpCatalog = HelpCatalog.Load(Path.Combine(folder, "glossary-terms.json"), Path.Combine(folder, "help-figures.json"), registry);
-        var learnPane = new LearnPane(new LearnModel(helpCatalog), () => frame.Tokens);
+        // ADR-D03 (E2): the Learn ladder, with D02 on only; without --d02 the pane is as it was.
+        var learnPane = new LearnPane(new LearnModel(helpCatalog, findLadder: ShellJumble.On), () => frame.Tokens);
         frame.AddPane("reference", "Learn", learnPane);
         SampleMount? sample = null;
         ShellPreview? preview = null;
@@ -305,6 +317,8 @@ public sealed class ShellChrome
         {
             keyMap = sample.Keys;
         }
+        // ADR-D03 A8: keyboard.disclosure.set acts on this key map (RowsA, D02 on).
+        RowsA.Keys = keyMap;
         ShellDocuments.Load(frame, registry, sample);
         ShellSession.Load(frame, registry, sample, history, Moves, Execute);
         ShellExplore.Load(frame);
@@ -371,6 +385,9 @@ public sealed class ShellChrome
             sample?.Echo(command, argument);
             switch (command)
             {
+                // ADR-D03 A1 (D03-P-27): a press in the shell's History dock acts on the history that dock shows (ADR-D01.15):
+                // its own view rows go to the track that carries them out on this dock, before sample mode's History.
+                case var own when asked == RowsA.DockPress && ShellRows.Handles(own, argument): ShellRows.Execute(command, argument, asked); break;
                 case var p when preview != null && ShellPreview.Handles(p):
                     preview.Execute(command, argument, asked);
                     break;
@@ -457,9 +474,11 @@ public sealed class ShellChrome
         {
             researchPane.Command += Execute;
         }
+        // The palette never commits a preview: it passes no user event for either commit row (PV-7).
         palette.Run += row => ExecuteAt(row.Command, row.Argument, null,
-            row.Command == ShellPreview.CommitRow ? null : UserEvent.Click("command palette"));
+            row.Command is ShellPreview.CommitRow or RowsA.CommitRow ? null : UserEvent.Click("command palette"));
         helpCard.Learn += link => { Execute(link.Command, link.Argument); learnPane.Select(link.TopicId); };
+        if (ShellJumble.On) learnPane.Command += Execute;
         radial.Chosen += entry => Execute(entry.Command, entry.Argument);
         radial.Let += menu => frame.Say(RadialHold.Let(menu.Label));
         if (contextMenu != null) contextMenu.Chosen += entry => Execute(entry.Command, entry.Argument);
@@ -476,13 +495,14 @@ public sealed class ShellChrome
         {
             var tracker = layoutTracker = FrameLayout.Tracker(frame, layouts);
             tracker.Restored += history.Refresh;
-            history.Command += Execute;
             Callable.From(() => tracker.Track(FrameLayout.State(frame, () => look.Store(), () => ""),
                 FrameLayout.Apply(frame, v => { if (v.Length > 0) appearance.Edit(a => a.Restore(v), true, true); }, _ => { }))).CallDeferred();
         }
         gallery.Asked += what =>
         {
             if (what == "preset") NextPreset();
+            // ADR-D03 A3: with D02 on, the gallery's ask runs the high contrast row (CR-D03-1).
+            else if (what == "contrast" && ShellRows.Handles(RowsA.ContrastRow, null)) Execute(RowsA.ContrastRow, null);
             else if (what == "contrast") appearance.Edit(a => a.HighContrast = !a.HighContrast, true, false);
             else if (what == "character") appearance.Edit(a => a.OtherCharacter = !a.OtherCharacter, true, false);
             else NextDensity();
@@ -501,17 +521,24 @@ public sealed class ShellChrome
         {
             frame.SetStrip(bar);
         }
-        history.Command += (command, argument) =>
-        {
-            if (command == "session.completion")
-            {
-                Execute(command, argument);
-            }
-            else
-            {
-                frame.Say(registry.Commands.TryGetValue(command, out var named) ? named.Label + ": " + NotHere : NotHere, true);
-            }
-        };
+        // ADR-D03 A1 (D03-P-27, D03-P-29; ADR-D01.15, ADR-D01.17): the History dock's one subscriber, in every mode. Each
+        // button raises its row, and the row runs through ExecuteAt as the dock's press. The dock reads each row's state
+        // before the press: a row the shell has not registered, or a move-history row that only sample mode's own
+        // History carries out (on its sample moves, not on the history this dock shows), is off with its reason.
+        RowsA.Dock = history;
+        RowsA.Look = appearance;
+        RowsA.Palette = commands;
+        string? DockUnavailable(string command, string? argument) =>
+            !registry.Commands.ContainsKey(command) ? NotHere
+            : sample != null && sample.Handles(command) && !LayoutTracker.Handles(command) && !ShellRows.Handles(command, argument) ? NotHere
+            : gated(command, argument);
+        history.Unavailable = DockUnavailable;
+        history.Command += (command, argument) => ExecuteAt(command, argument, null, RowsA.DockPress);
+        history.Refresh();
+        // The commit bars read each row's state before the press as well; Commit keeps the preview's own state.
+        string? BarUnavailable(string command, string? argument) => registry.Commands.ContainsKey(command) ? gated(command, argument) : NotHere;
+        bar.Unavailable = BarUnavailable;
+        if (sample != null) sample.Demo.Bar.Unavailable = BarUnavailable;
 
         var find = SessionWidgets.Tool("search", $"Find a command ({keymap.KeysFor("command.find", null)})", frame.Tokens, palette.Open);
         find.Name = "FindButton";
@@ -575,6 +602,8 @@ public sealed class ShellChrome
                 _preview = preview = owner.AttachPreview(frame, host, bar,
                     () => (motions.Seconds("twist.preview", design, look.ReducedMotion), design.Curves[motions["twist.preview"].Curve]),
                     CommitPreviewLetter, (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("preview")));
+                // PV-7: the bar's operation.execute commits this preview (RowsA).
+                RowsA.Presented = preview;
             }
             var layout = ShellJumble.Layout();
             // B11: the focus layers of Global and Local take the three predicates; the pose rows count them.
