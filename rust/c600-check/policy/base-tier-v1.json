@@ -835,7 +835,7 @@
     {
       "kind": "row",
       "row": "snapshot",
-      "source": "rust/c600-ir/src/lib.rs:656",
+      "source": "rust/c600-ir/src/lib.rs:654",
       "definition": "snapshot<P>() gives a handle to the run's state of puzzle P at its revision: on 600-cell-Full the head's labelling with Jumble off, on the jumbling puzzle the head's poses with Jumble on, kept in the value store as a root under the revision (session, head event and state digest).",
       "facts": "state-dependent",
       "ruling": "in",
@@ -853,7 +853,7 @@
     {
       "kind": "row",
       "row": "project",
-      "source": "rust/c600-ir/src/lib.rs:658",
+      "source": "rust/c600-ir/src/lib.rs:656",
       "definition": "project(s, L) gives KN1.9's projection of the state s to the level L as a Partial: total(v), v the level value as a handle; partial(v, {off, uncovered, collisions}) for the jumbling labels and position off the lattice, v the covered part; or undefined(reason). 600-cell-Full serves labels and position, both total; the jumbling puzzle serves poses, labels, region_class, position, coset, tree_data and shape, and refuses sticker_class with KN1:input.level_not_held.",
       "facts": "state-dependent",
       "ruling": "in",
@@ -873,7 +873,7 @@
     {
       "kind": "row",
       "row": "digest",
-      "source": "rust/c600-ir/src/lib.rs:660",
+      "source": "rust/c600-ir/src/lib.rs:658",
       "definition": "digest(v) gives Digest<P, L> of the level value v at v's puzzle and level: on 600-cell-Full, for labels the kernel's state hash, the SHA-256 of the 259,800 labels as int32, and for position the SHA-256 of each piece's position as little-endian u32 in piece order; on the jumbling puzzle the level value's digest, of the covered part when the value is partial.",
       "facts": "state-dependent",
       "ruling": "in",
@@ -890,7 +890,7 @@
     {
       "kind": "row",
       "row": "compare",
-      "source": "rust/c600-ir/src/lib.rs:662",
+      "source": "rust/c600-ir/src/lib.rs:660",
       "definition": "compare(a, b, L) gives ONE.25's comparison of two states of one puzzle and identity block at the level L as Partial<Verdict<P, L>>: total(yes) when their level-L values are equal and total(no) otherwise, judged by digest; for the jumbling labels and position off the lattice, partial(the verdict on the keys both cover, unknown when none, with both sides' missing counts added); or undefined(reason). States of two identities stop with KN1:input.identity_mismatch.",
       "facts": "state-dependent",
       "ruling": "in",
@@ -911,7 +911,7 @@
     {
       "kind": "row",
       "row": "derive",
-      "source": "rust/c600-ir/src/lib.rs:664",
+      "source": "rust/c600-ir/src/lib.rs:662",
       "definition": "derive(s, w) executes the literal letters of w (a Word on 600-cell-Full, a MenuWord of the state's pinned menu on the jumbling puzzle) on a copy of the state s in chronological order, under the session's protection set and mode, and gives derived(t), t the reached state kept in the value store with s's identity block and s's claim carried along w, or refused({prefix, outcome, code, certificates}) with the first refused prefix (the word's length for a Net protection refusal), the kernel's code and its certificates. It commits nothing: a derived state has no revision and is never adopted. A word of another alphabet stops with LB1:input.incompatible_alphabet.",
       "facts": "state-dependent",
       "ruling": "in",
@@ -932,7 +932,7 @@
     {
       "kind": "row",
       "row": "import",
-      "source": "rust/c600-ir/src/lib.rs:666",
+      "source": "rust/c600-ir/src/lib.rs:664",
       "definition": "import(t, r) reads the raw pose table t under the jumbling head's pinned menu, validates it for form and identity only, and gives a jumbling state with no derivation, whose claim is r, which must be open or promised, and whose lineage is the table's pose digest (KN2.14). 600-cell-Full refuses it with LG3:capability.not_granted.",
       "facts": "state-independent",
       "ruling": "in",
@@ -950,7 +950,7 @@
     {
       "kind": "row",
       "row": "reachability",
-      "source": "rust/c600-ir/src/lib.rs:668",
+      "source": "rust/c600-ir/src/lib.rs:666",
       "definition": "reachability(s) gives the reachability claim of the state s (KN2.13): witnessed, by_theorem, promised, refuted or open, with its evidence. On 600-cell-Full a head is witnessed when its recorded lineage replays a legal word from solved and open otherwise; on the jumbling puzzle it is the claim the state holds; a derived state keeps its base's claim carried along its word, and an imported state its stated claim.",
       "facts": "state-dependent",
       "ruling": "in",
@@ -968,7 +968,7 @@
     {
       "kind": "row",
       "row": "check:exact_pose",
-      "source": "rust/c600-ir/src/lib.rs:508",
+      "source": "rust/c600-ir/src/lib.rs:506",
       "definition": "check(exact_pose, s), for a jumbling state s, gives yes with Holds<Jumbling, exact_pose> when every piece has its solved pose, and otherwise no with the number of pieces whose pose differs.",
       "facts": "state-dependent",
       "ruling": "in",
@@ -986,7 +986,7 @@
     {
       "kind": "row",
       "row": "check:sticker_test",
-      "source": "rust/c600-ir/src/lib.rs:509",
+      "source": "rust/c600-ir/src/lib.rs:507",
       "definition": "check(sticker_test, s) gives yes with Holds<P, sticker_test> when every slot of s carries its home label (on the jumbling puzzle with no piece off the lattice), otherwise no with evidence (the number of slots whose label differs; on the jumbling puzzle also the off count or the collisions), and unknown when the jumbling labels are undefined.",
       "facts": "state-dependent",
       "ruling": "in",
@@ -1005,7 +1005,7 @@
     {
       "kind": "row",
       "row": "check:lattice_placement",
-      "source": "rust/c600-ir/src/lib.rs:510",
+      "source": "rust/c600-ir/src/lib.rs:508",
       "definition": "check(lattice_placement, s), for a jumbling state s, gives yes with Holds when no piece's pose is off the lattice, and otherwise no with the number of pieces off it.",
       "facts": "state-dependent",
       "ruling": "in",
@@ -1023,7 +1023,7 @@
     {
       "kind": "row",
       "row": "check:low_height",
-      "source": "rust/c600-ir/src/lib.rs:512",
+      "source": "rust/c600-ir/src/lib.rs:510",
       "definition": "check(low_height, s, b), for a jumbling state s and an exact bound b : Nat, gives yes with Holds carrying b when max_left_height(s), the entry of JI.6's heights map, is at most b, and otherwise no with max_left_height and b; a bound beyond the 64-bit range is above every height.",
       "facts": "state-dependent",
       "ruling": "in",
@@ -1041,7 +1041,7 @@
     {
       "kind": "row",
       "row": "check:retained_checkpoint",
-      "source": "rust/c600-ir/src/lib.rs:513",
+      "source": "rust/c600-ir/src/lib.rs:511",
       "definition": "check(retained_checkpoint, s), for a jumbling state s, gives no when a piece is off the lattice (with the off count) or a centre lies outside its own chamber (with those centres), yes with Holds when s's own claim is witnessed by a retained word at s's pose digest, and otherwise unknown.",
       "facts": "state-dependent",
       "ruling": "in",
@@ -1060,7 +1060,7 @@
     {
       "kind": "row",
       "row": "check:label_checkpoint",
-      "source": "rust/c600-ir/src/lib.rs:514",
+      "source": "rust/c600-ir/src/lib.rs:512",
       "definition": "check(label_checkpoint, s), for a jumbling state s, gives A5's label checkpoint: no when a piece is off the lattice, a centre is displaced, two pieces share a chamber or ν is known to be nonzero; yes with Holds only when s's claim is witnessed at s and ν = 0, ν taken from the ν row when the labels and the claim leave it unknown; otherwise unknown.",
       "facts": "state-dependent",
       "ruling": "in",
@@ -1081,7 +1081,7 @@
     {
       "kind": "row",
       "row": "resolve",
-      "source": "rust/c600-ir/src/lib.rs:674",
+      "source": "rust/c600-ir/src/lib.rs:672",
       "definition": "resolve(r) resolves the rotation request r, KN3.7's binding of a request line, its cap, a menu_direct or menu_drag operation and the menu's set and order digests, against the jumbling head's pinned menu (KN3.8): when the binding's digests are the pinned menu's, it gives the one-letter MenuWord [cap, i], i the direct member's index or, for a drag, the smallest index among the cap's items nearest the request's rotation in squared Frobenius distance over Q(√5), and the host records the resolution for replay (KN3.9). 600-cell-Full refuses it with LG3:capability.not_granted.",
       "facts": "state-independent",
       "ruling": "in",
