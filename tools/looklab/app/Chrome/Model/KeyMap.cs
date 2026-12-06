@@ -178,7 +178,7 @@ public static class KeyMapModel
             if (cap.State is not (KeyCapState.Bound or KeyCapState.OutOfContext) || cap.Context is Host or SeatKeys.Context) return cap;
             string full = Keymap.KeyName(ctrl, alt, shift, cap.Key);
             Binding? binding = cap.State == KeyCapState.Bound ? keymap.Resolve(full, contexts) : keymap.Bindings.FirstOrDefault(b => b.Key == full);
-            return disclosure.State(binding?.Command, full) switch
+            return disclosure!.State(binding?.Command, full) switch
             {
                 KeyCapState.Unbound => cap with { State = KeyCapState.Unbound, Label = null, Context = null },
                 KeyCapState.Disclosed when cap.State == KeyCapState.Bound => cap with { State = KeyCapState.Disclosed },

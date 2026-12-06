@@ -71,8 +71,8 @@ public sealed class RowsA : IShellRows
             case "history.entry.toggle" when argument != null && GodotObject.IsInstanceValid(Dock): Dock!.Toggle(argument); break;
             // The preview's own commit path, with the user event that asked: the palette passes none, so it never commits.
             case CommitRow: Presented?.Execute(ShellPreview.CommitRow, argument, asked); break;
-            // As the Appearance panel's own control and the gallery's ask do: one appearance edit, kept in the layout history.
             case KeyDisclosure.Row when GodotObject.IsInstanceValid(Keys): Keys!.Disclosure.Set(argument); break;
+            // As the Appearance panel's own control and the gallery's ask do: one appearance edit, kept in the layout history.
             case ContrastRow when GodotObject.IsInstanceValid(Look): Look!.Edit(a => a.HighContrast = argument == null ? !a.HighContrast : argument == "on", true, false); break;
         }
     }
