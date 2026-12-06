@@ -651,7 +651,7 @@ class Fix(Sandbox):
         self.assertEqual((code, played["completed"]), (0, False))
         ledger = self.root / "work"
         code, answered = solve_test.answer_unit(unit, self.answer(unit, 1, 6480), self.out("a1"), ledgers=[ledger])
-        self.assertEqual((code, answered["format"], answered["completed"]), (0, solve_test.ANSWER_FORMAT, True))
+        self.assertEqual((code, answered["format"], answered["completed"]), (0, solve_test.ANSWERED_FORMAT, True))
         self.assertEqual((answered["key"], answered["attempt"], answered["script_sha256"]),
                          (played["key"], 1, played["script_sha256"]))
         self.assertEqual(solve_test.attempts(self.out("u2"), played["key"], [ledger]), 1, "an answer is not an attempt")

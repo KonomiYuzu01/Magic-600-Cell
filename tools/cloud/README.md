@@ -131,6 +131,20 @@ in `adr-d03/run/<run-id>/batch-<n>/`. The VM:
 
 The batch format is in the header of `windows/run.ps1`.
 
+### An answer after play (E-F1)
+
+A batch may hold `answer` units beside `solve` units. An answer unit answers one attempt that has already been played,
+from that attempt's own dumps, without playing again. Its `script` is an answer file, format
+`magic600-d03-unit-answer/1`, with `unit` (`<profile>/<fixture>`), `attempt` (1 or 2), `answer` and an optional `note`.
+The manifest gives the unit's `profile` and `fixture`, `sealed`, and, for a sealed unit, its `seed`, which names the
+attempt's key. The VM runs `solve_test.py --answer` for it, with the suite's ledger, and decodes no list.
+
+- The attempt must have been played, with its dumps kept, and its script must not have answered already.
+- Each attempt takes one answer. A second answer to the same attempt is refused.
+- An answer is not an attempt: the two-attempt cap is unchanged.
+- The answer's record, `answer.json`, gives the attempt's completion in the report. A wrong answer is recorded and does
+  not complete.
+
 ## The cost cap
 
 Each run is refused, before anything is created:

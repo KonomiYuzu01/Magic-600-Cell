@@ -38,7 +38,7 @@
 #   2. clones the private repository's main branch and polls it every minute for
 #      adr-d03/<tree>/<run-id>/batch-<n>/READY, n = 1, 2, ..., where <tree> is run for d03-run and rerun for
 #      d03-rerun;
-#   3. plays the batch's units through an allowlist of two command forms only (no other program, no shell):
+#   3. plays the batch's units through an allowlist of three command forms only (no other program, no shell):
 #        python -B renderer/shell/solve_test.py --unit <profile>/<fixture> --script <file> --out <new folder>
 #               --lane <chrome|window> --ledger <private clone>\adr-d03\<tree> [--defects <file> --seed <n>]
 #          (ADR-D03's driver, step E5 of docs/progress/1.0/adr-d03-build-framework.md; --defects and --seed only for
@@ -50,6 +50,10 @@
 #      launches. Only real attempts may land there with a solve unit's key: a pipeline smoke batch before the run uses
 #      check units only (profile "check", whose key never matches a solve unit's). The acceptance re-run after the
 #      build (list 3) passes its own ledger root, adr-d03/rerun/, or its units would be refused.
+#        python -B renderer/shell/solve_test.py --answer <profile>/<fixture> --script <answer file> --out <new folder>
+#               --ledger <private clone>\adr-d03\<tree> [--seed <n>]
+#          (E-F1: an answer after play to one played attempt, from its own dumps; not an attempt, and one per attempt;
+#          --seed only for a unit with "sealed": true, to name its key; no list is decoded for it)
 #        python -B renderer/shell/track_j.py --reach <script> --names <names> --out <new folder> --j0 <J0 out folder>
 #          (J0's reach half; the J0 folder is a fresh copy of the owner's upload, inputs/j0-reach/ in the bucket)
 #      A unit whose driver is missing at the commit is refused and reported, and the batch goes on;
@@ -75,9 +79,13 @@
 #     "units": [
 #       {"id": "u01", "kind": "solve", "profile": "<profile>", "fixture": "<fixture>",
 #        "script": "scripts/u01.json", "seed": 7001, "lane": "chrome", "sealed": false},
+#       {"id": "a01", "kind": "answer", "profile": "<profile>", "fixture": "<fixture>",
+#        "script": "answers/u01.json", "seed": 7001, "sealed": false},
 #       {"id": "r01", "kind": "reach", "script": "scripts/r01.json", "names": "names.json", "sealed": false}
 #     ]
 #   }
+# An answer unit's script is its answer file (magic600-d03-unit-answer/1: unit, attempt, answer, note); it answers the
+# played attempt of the same profile, fixture and, when sealed, seed (E-F1).
 # id: 1 to 40 of a-z, 0-9 and -, unique in the batch; profile and fixture: 1 to 64 of a-z, 0-9, _ and -; script and
 # names: paths inside the batch folder of A-Z, a-z, 0-9, ., _, - and /, ending .json, with no .. part; seed: 0 to
 # 2147483647; lane: chrome or window; sealed: true or false, and always false for a reach unit. At most 50 units. A
@@ -458,11 +466,18 @@ function Test-Manifest($Manifest, [int]$Batch) {
         if ($u.seed -isnot [int] -and $u.seed -isnot [long]) { return "unit $($u.id): seed must be a whole number" }
         if ($u.seed -lt 0 -or $u.seed -gt 2147483647) { return "unit $($u.id): seed is out of range" }
       }
+      'answer' {
+        # E-F1: an answer after play; script is the answer file. Its key needs the seed only when sealed.
+        if ($u.profile -notmatch $Name -or $u.fixture -notmatch $Name) { return "unit $($u.id): profile or fixture is malformed" }
+        if ($u.sealed -and (($u.seed -isnot [int] -and $u.seed -isnot [long]) -or $u.seed -lt 0 -or $u.seed -gt 2147483647)) {
+          return "unit $($u.id): a sealed answer names its unit's seed"
+        }
+      }
       'reach' {
         if ($u.names -notmatch $RelJson -or $u.names.StartsWith('/')) { return "unit $($u.id): names must be a .json path inside the batch" }
         if ($u.sealed) { return "unit $($u.id): a reach unit never takes the sealed list" }
       }
-      default { return "unit $($u.id): kind must be solve or reach" }
+      default { return "unit $($u.id): kind must be solve, answer or reach" }
     }
   }
   return $null
@@ -492,6 +507,13 @@ function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
         try { $sealed = Get-SealedFile } catch { return (Deny-Unit $U.id $_.Exception.Message) }
         $argv += @('--defects', $sealed, '--seed', "$($U.seed)")
       }
+    } elseif ($U.kind -eq 'answer') {
+      if (-not (Test-Path -LiteralPath "$Repo\renderer\shell\solve_test.py")) {
+        return (Deny-Unit $U.id "renderer/shell/solve_test.py does not exist at $($P.sha)")
+      }
+      $argv = @('-B', 'renderer\shell\solve_test.py', '--answer', "$($U.profile)/$($U.fixture)", '--script', $script,
+                '--out', $out, '--ledger', $LedgerRoot)
+      if ($U.sealed) { $argv += @('--seed', "$($U.seed)") }
     } else {
       $names = Join-Path $BatchDir ($U.names -replace '/', '\')
       if (-not (Test-Path -LiteralPath $names -PathType Leaf)) { return (Deny-Unit $U.id "names $($U.names) is missing") }

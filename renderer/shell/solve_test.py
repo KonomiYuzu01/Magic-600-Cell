@@ -13,6 +13,13 @@ A change names its file by its place in the copy (`design/keymap.json`, `samples
 A change to a file that sample mode reads from the build's res://sample-root instead (`NOT_READ`: the sample scripts,
 the packages and the keymap presets) is refused, and the unit stops before play with a neutral record.
 
+An answer after play (E-F1). A unit's script may give its answer before play, as it always could; or the played
+attempt may be answered once, after play, from its own dumps, without replaying (`--answer`, `answer_unit`): an answer
+file (`ANSWER_FORMAT`: unit, attempt, answer, note) names the attempt, which must have played with its dumps kept and
+whose script gave no answer. Its record, `answer.json` (`ANSWERED_FORMAT`), is not an attempt, as `attempts()` reads
+only `solve-test.json`; the ledger refuses a second answer to the same attempt; and the report counts the answer for
+that attempt's completion. A sealed unit's answer names its seed for the key and reads no list.
+
 The leak rules of D02's J0: the planted folder's name, the unit's dumps and its record never hold the words `plant`,
 `defect`, `fable-` or `clean-` (`leaks`). The build never sees the sealed list: this file is tested with synthetic
 defects written in the tests, and the driver reads the list only at run time, from the path the runner gives.
@@ -183,6 +190,11 @@ BRIEF_FORMAT = "magic600-d03-brief/1"
 DEFECTS_FORMATS = ("magic600-d03-defects/1",)
 JUDGED_FORMAT = "magic600-d03-judged/1"
 RECORD = "solve-test.json"
+# E-F1: an answer after play. ANSWER_FORMAT is the agent's answer file; ANSWERED is the record it leaves, which is not an
+# attempt (attempts() reads only RECORD) and which the report reads for that attempt's completion.
+ANSWER_FORMAT = "magic600-d03-unit-answer/1"
+ANSWERED = "answer.json"
+ANSWERED_FORMAT = "magic600-d03-answer-v1"
 # The driver's exit for a unit whose fixture is not built: neither passed (0) nor failed (1); run.ps1 counts it apart.
 NOT_BUILT_EXIT = 3
 # The problem of a unit whose data root could not be prepared: neutral, as a clean unit can carry it too (CS M4).
@@ -368,25 +380,37 @@ def attempts(out: Path, key: str, ledgers: list[Path] | None = None) -> int:
     each ledger folder. A fresh VM has no work tree, so across runs and reruns the cap holds only through a ledger: the
     suite's results as the runner pushed them (adr-d03/<tree>/ in its clone of the private repository), which the
     runner passes as --ledger."""
+    found = set()
+    for _, record in nearby(out, RECORD, ledgers):
+        # One attempt counts once, wherever its record was copied (the work tree and the pushed results).
+        if record.get("key") == key:
+            found.add((record.get("attempt"), record.get("script_sha256")))
+    return len(found)
+
+
+def nearby(out: Path, name: str, ledgers: list[Path] | None = None) -> list[tuple[Path, dict]]:
+    """The JSON files called name in the runner's work tree on this machine (as attempts() reads it) and anywhere
+    under each ledger folder, as (folder, document). A ledger that is not there fails closed (CS Q3)."""
     out = out.resolve()
-    # A ledger that is not there fails closed (CS Q3): a wrong path must not let a third attempt through.
     for ledger in ledgers or []:
         if not ledger.is_dir():
             raise ValueError(f"the ledger folder {ledger.name} does not exist: the attempt cap cannot be checked")
     roots = [out.parent] + ([out.parents[2]] if len(out.parents) > 2 else [])
-    patterns = [(root, pattern) for root in roots for pattern in (f"*/{RECORD}", f"*/*/{RECORD}", f"*/*/*/{RECORD}")]
-    patterns += [(ledger, f"**/{RECORD}") for ledger in ledgers or []]
-    found = set()
+    patterns = [(root, pattern) for root in roots for pattern in (f"*/{name}", f"*/*/{name}", f"*/*/*/{name}")]
+    patterns += [(ledger, f"**/{name}") for ledger in ledgers or []]
+    found, seen = [], set()
     for root, pattern in patterns:
         for path in root.glob(pattern):
+            if path.resolve() in seen:
+                continue
+            seen.add(path.resolve())
             try:
-                record = load_json(path)
+                doc = load_json(path)
             except (OSError, ValueError):
                 continue
-            # One attempt counts once, wherever its record was copied (the work tree and the pushed results).
-            if isinstance(record, dict) and record.get("key") == key:
-                found.add((record.get("attempt"), record.get("script_sha256")))
-    return len(found)
+            if isinstance(doc, dict):
+                found.append((path.parent, doc))
+    return found
 
 
 def unit_key(profile: str, fixture: str, seed: int | None, sealed: bool) -> str:
@@ -645,6 +669,59 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     return (0 if not problems else 1), record
 
 
+def answer_unit(unit: str, answer_path: Path, out: Path, seed: int | None = None,
+                ledgers: list[Path] | None = None) -> tuple[int, dict]:
+    """E-F1: answers a played attempt once, after play, from its own dumps, without replaying. The attempt is the
+    unit's record with the answer file's attempt number under the unit's key (sealed when a seed is given; no list is
+    read). It must have played or failed after play with its dumps kept, its script must have given no answer, and no
+    answer to it may exist yet. Completion counts the answer; the answer is not an attempt."""
+    if out.exists():
+        raise ValueError("--out must be a new folder")
+    if leaks(out.name) or leaks(unit):
+        raise ValueError("the out folder's name or the unit names a leak word")
+    profile, fixture_id = parse_unit(unit)
+    if profile == CHECK:
+        raise ValueError("a check unit takes no answer")
+    fixture = unit_fixture(profile, fixture_id)
+    raw = answer_path.read_bytes()
+    doc = json.loads(raw.decode("utf-8"))
+    if not isinstance(doc, dict) or doc.get("format") != ANSWER_FORMAT or set(doc) - {"format", "unit", "attempt",
+                                                                                       "answer", "note"}:
+        raise ValueError(f"{answer_path.name}: an answer file is {ANSWER_FORMAT} with unit, attempt, answer and note")
+    if doc.get("unit") != unit or doc.get("attempt") not in (1, 2) or "answer" not in doc:
+        raise ValueError(f"{answer_path.name}: the answer names another unit, no attempt 1 or 2, or no answer")
+    if leaks(json.dumps(doc, ensure_ascii=False)):
+        raise ValueError(f"{answer_path.name}: the answer holds a leak word")
+    if (fixture.get("answer") or {}).get("kind") != "value":
+        raise ValueError(f"{fixture_id} is judged on its screen, not on an answer")
+    key = unit_key(profile, fixture_id, seed, seed is not None)
+    attempt = doc["attempt"]
+    played = [(folder, record) for folder, record in nearby(out, RECORD, ledgers)
+              if record.get("format") == RECORD_FORMAT and record.get("key") == key
+              and record.get("attempt") == attempt]
+    if not played:
+        raise ValueError(f"{unit} has no attempt {attempt} under its key to answer")
+    folder, record = played[0]
+    dumps_file = folder / UNIT / "dumps.jsonl"
+    if record.get("status") not in ("played", "failed") or not dumps_file.is_file():
+        raise ValueError(f"{unit}'s attempt {attempt} was not played, or its dumps were not kept")
+    script = folder / UNIT / "script.json"
+    if script.is_file() and load_json(script).get("answer") is not None:
+        raise ValueError(f"{unit}'s attempt {attempt} answered in its script: one answer per attempt")
+    if any(other.get("key") == key and other.get("attempt") == attempt
+           for _, other in nearby(out, ANSWERED, ledgers) if other.get("format") == ANSWERED_FORMAT):
+        raise ValueError(f"{unit}'s attempt {attempt} has an answer already: one answer per attempt")
+    dumps = [json.loads(line) for line in dumps_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    answered = {"format": ANSWERED_FORMAT, "unit": unit, "key": key, "attempt": attempt,
+                "script_sha256": record.get("script_sha256"), "answer_sha256": hashlib.sha256(raw).hexdigest(),
+                "answer": doc["answer"], "completed": completed(fixture, {"answer": doc["answer"]}, dumps)}
+    out.mkdir(parents=True)
+    if leaks(json.dumps(answered, ensure_ascii=False)):
+        raise RuntimeError("the answer's record would hold a leak word")
+    write_json(out / ANSWERED, answered)
+    return 0, answered
+
+
 def run_check(unit: str, name: str, script_path: Path, out: Path, lane: str, build: Path | None,
               player) -> tuple[int, dict]:
     """A check unit with no agent: a D02 script played as d02_run plays it, judged by d02_run's own expectations."""
@@ -697,6 +774,15 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
     false alarms (from a judge's file, when given); the boundary ledger; the friction list; and the attempt audit.
     Only the report names defects."""
     units = records(run)
+    # E-F1: an answer after play gives its attempt's completion (one per attempt; the first found counts).
+    answers: dict[tuple, bool] = {}
+    for path in sorted(run.rglob(ANSWERED)):
+        try:
+            doc = load_json(path)
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict) and doc.get("format") == ANSWERED_FORMAT:
+            answers.setdefault((doc.get("key"), doc.get("attempt")), doc.get("completed") is True)
     defects = load_defects(defects_path) if defects_path else None
     judged = load_json(judged_path) if judged_path else None
     if judged is not None and judged.get("format") != JUDGED_FORMAT:
@@ -718,8 +804,9 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
             p["not_built"] += 1
             continue
         p["failed"] += record["status"] != "played"
-        p["completed"] += record.get("completed") is True
-        if record.get("completed"):
+        done = record.get("completed") is True or answers.get((record["key"], record.get("attempt"))) is True
+        p["completed"] += done
+        if done:
             p["operations"].append(record.get("operations", 0))
         p["recoveries"] += record.get("recoveries", 0)
         p["words"] += record.get("words", 0)
@@ -752,6 +839,7 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
            # A profile with no built fixture among its own or its passed levels has no unit that can play (CS M1).
            "short": [profile for profile in PROFILES if not playable(profile)],
            "transferred": NOT_MEASURED,
+           "answers": len(answers),
            "machine_findings": machine_findings(run)}
     if defects is not None:
         caught = sorted(set(found))
@@ -778,6 +866,7 @@ def main(argv: list[str] | None = None) -> int:
     action.add_argument("--unit", help="PROFILE/FIXTURE")
     action.add_argument("--brief", metavar="PROFILE/FIXTURE", help="write the unit's brief into --out")
     action.add_argument("--report", type=Path, metavar="RUN_FOLDER")
+    action.add_argument("--answer", metavar="PROFILE/FIXTURE", help="answer a played attempt (--script: its file)")
     parser.add_argument("--script", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--lane", choices=LANES)
@@ -801,6 +890,13 @@ def main(argv: list[str] | None = None) -> int:
             args.out.mkdir(parents=True)
             write_json(args.out / "brief.json", brief(profile, unit_fixture(profile, fixture)))
             return 0
+        if args.answer:
+            if args.script is None or args.out is None or args.defects is not None:
+                raise ValueError("--answer needs --script and --out, and reads no list")
+            code, answered = answer_unit(args.answer, args.script, args.out.resolve(), args.seed, args.ledger)
+            print(f"M600_D03_ANSWER unit={answered['unit']} attempt={answered['attempt']} "
+                  f"completed={answered['completed']}")
+            return code
         if args.script is None or args.out is None or args.lane is None:
             raise ValueError("--unit needs --script, --out and --lane")
         if args.seed is not None and not 0 <= args.seed <= 2147483647:

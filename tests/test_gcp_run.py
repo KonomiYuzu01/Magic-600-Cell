@@ -1651,7 +1651,7 @@ class D03RehearsalTests(unittest.TestCase):
                       "return 'refused: the unit could not start' }", text)
         unit = "\n".join(block(code, "function Invoke-Unit", "function Invoke-Report"))
         self.assertNotRegex(unit, r"return [\"']refused:", "a refusal names its reason in the unit's result")
-        self.assertEqual(unit.count("return (Deny-Unit $U.id "), 5)  # script, driver, seal, names, J0 inputs
+        self.assertEqual(unit.count("return (Deny-Unit $U.id "), 6)  # script, driver twice, seal, names, J0 inputs
 
     def test_a_unit_that_stopped_mid_play_sends_back_its_record_only(self):
         # Fable's closure check: after a crash or the 30-minute kill the driver's withholding of out/run never ran, so
@@ -1666,6 +1666,21 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertIn('$items = @("$work\\$($u.id)\\unit.log", "$work\\$($u.id)\\unit.log.err")', stopped)
         self.assertNotIn("\\out\"", stopped.split("$items = ", 1)[1])
         self.assertLess(body.index("if ($status -eq 'started') {"), body.index("foreach ($item in $items) {"))
+
+    def test_f1_an_answer_unit_is_a_third_command_form_with_no_list(self):
+        # E-F1: an answer after play runs solve_test.py --answer, with the suite's ledger root and, when sealed, the
+        # unit's seed to name its key; it never decodes the sealed list.
+        code = ps_code(RUN_PS1)
+        manifest = "\n".join(block(code, "function Test-Manifest", "return $null"))
+        self.assertIn("'answer' {", manifest)
+        self.assertIn("return \"unit $($u.id): kind must be solve, answer or reach\"", manifest)
+        unit = "\n".join(block(code, "function Invoke-Unit", "function Invoke-Report"))
+        answer = unit[unit.index("} elseif ($U.kind -eq 'answer') {"):unit.index("} else {\n      $names")]
+        self.assertIn("$argv = @('-B', 'renderer\\shell\\solve_test.py', '--answer', \"$($U.profile)/$($U.fixture)\", "
+                      "'--script', $script,\n                '--out', $out, '--ledger', $LedgerRoot)", answer)
+        self.assertIn("if ($U.sealed) { $argv += @('--seed', \"$($U.seed)\") }", answer)
+        self.assertNotIn("Get-SealedFile", answer)
+        self.assertNotIn("--defects", answer)
 
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
