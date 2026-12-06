@@ -1,9 +1,9 @@
 # LP6: the narrow Lean line, items L1 to L3
 
-**Status: UNBUILT.** Every statement and proof here is a draft that no Lean compiler has checked. The
-session that wrote them could not install the Lean toolchain (elan is not on the allowlist,
-`tools/toolchain.lock.json`; the owner decides under `AGENTS.md` "Ask the owner"). Nothing here is
-evidence until `lake build` and `#print axioms` below have run.
+**Status: built** (6 December 2026). `lake build` succeeds for all three libraries with no `sorry`,
+`admit`, `native_decide` or new axiom. `#print axioms` on all 54 theorems of `LP6` lists only
+`propext`, `Classical.choice` and `Quot.sound` (some fewer); the output is below. No CI job builds
+Lean.
 
 Plan: `docs/progress/1.0/language-lp6-plan.md` on the LP6 branch, sections 1, 5 (L1 to L3) and 7.
 
@@ -48,16 +48,84 @@ Plan: `docs/progress/1.0/language-lp6-plan.md` on the LP6 branch, sections 1, 5 
 - The link from restoration.md's rim sets to the code's occupancy codes (both readings are stated,
   separately).
 
-## What a build must confirm
+## Build
 
-1. Install elan and `leanprover/lean4:v4.36.0`, then run `lake exe cache get` and `lake build` in
-   `research/lean/full600-theory`. All three libraries, `LP6` included, build with no errors and no
-   `sorry`.
-2. Run `#print axioms` on every theorem in the table above. Only `propext`, `Classical.choice` and
-   `Quot.sound` may appear.
-3. Mathlib names that drafting could not check, the most likely fixes:
-   - `Finset.card_union_of_disjoint`;
-   - `Matrix.rank_submatrix`, `Matrix.submatrix_map`;
-   - `Module.natCard_eq_pow_finrank`, `Module.finrank_fintype_fun_eq_card`;
-   - `List.chain'_cons`, `List.filter_eq_nil_iff`;
-   - `Int.abs_negSucc`, `zpow_negSucc`.
+- Toolchain: elan 4.1.2 (`elan-x86_64-unknown-linux-gnu.tar.gz` from the v4.1.2 GitHub release,
+  SHA-256 `f81c2e48c1588d4612cd2c8851947898a45ac8d72748a07dff3a5694f1cf589b`) and Lean 4.36.0
+  (commit `611c117b`, `lean-4.36.0-linux.zip` from the v4.36.0 GitHub release, SHA-256
+  `92a996be487b48e1c2f2985be6b150490475c94d02f5a5e26665a9dab780902a`), linked into elan with
+  `elan toolchain link` because elan's self-update check could not reach GitHub's release page.
+  Lake 5.0.0; Mathlib at the pinned `fc4f59e5`.
+- Commands, in `research/lean/full600-theory`: `lake exe cache get`, then `lake build` (167 s with the
+  Mathlib cache, building `ArchonFull600Theory`, `Jumbling` and `LP6`).
+- Axioms: a file importing `LP6` with `#print axioms` for each theorem, run with `lake env lean`.
+
+## Changes made while building
+
+The proofs were repaired; no proposition's meaning changed. Four statements changed in form only:
+
+- `Linalg.solutions_eq_add_ker` and `card_solutions`: the right-hand side `b` had the wrong type
+  (`n → K`); it is now `m → K`, the only type for which `M *ᵥ x = b` is well formed.
+- `RepairList.descent_length_le`: `List.Chain'` is named `List.IsChain` in the pinned Mathlib.
+- `Letters.holds_prefixes_iff`: the bound `k ≤ w.length` is a named hypothesis, so the index proof
+  in the statement can use it.
+- `Letters.holds_after_iff`: takes `[DecidableEq S]`, which the conflict filter's `decide` needs.
+
+## Axioms
+
+```text
+LP6.Floor.Code.inv_add: [propext, Classical.choice, Quot.sound]
+LP6.Floor.Code.inv_foldl: [propext, Classical.choice, Quot.sound]
+LP6.Floor.Code.inv_rimOf: [propext, Classical.choice, Quot.sound]
+LP6.Floor.Code.floor_le_n: [propext, Classical.choice, Quot.sound]
+LP6.Floor.Code.n_sub_floor: [propext, Quot.sound]
+LP6.Floor.Code.atFloor_iff: [propext, Classical.choice, Quot.sound]
+LP6.Floor.Rim.card_symmDiff_add: [propext, Classical.choice, Quot.sound]
+LP6.Floor.Rim.nC_add: [propext, Classical.choice, Quot.sound]
+LP6.Floor.Rim.nC_eq: [propext, Classical.choice, Quot.sound]
+LP6.Floor.Rim.aC_le_inC: [propext, Classical.choice, Quot.sound]
+LP6.Floor.Rim.aC_le_outC: [propext, Classical.choice, Quot.sound]
+LP6.Floor.Rim.floor_le_nC: [propext, Classical.choice, Quot.sound]
+LP6.Floor.Rim.faceMatch: [propext, Classical.choice, Quot.sound]
+LP6.Floor.Rim.inC_twist: [propext, Classical.choice, Quot.sound]
+LP6.Floor.Rim.outC_twist: [propext, Classical.choice, Quot.sound]
+LP6.Floor.Rim.inC_twists: [propext, Classical.choice, Quot.sound]
+LP6.Floor.Rim.floor_le_nC_twists: [propext, Classical.choice, Quot.sound]
+LP6.RepairList.Locality.threeTwist_delta: [propext, Classical.choice, Quot.sound]
+LP6.RepairList.Locality.lowers_of_delta: [propext, Classical.choice, Quot.sound]
+LP6.RepairList.mem_repairList: [propext, Quot.sound]
+LP6.RepairList.repairList_eq_nil_iff: [propext, Classical.choice, Quot.sound]
+LP6.RepairList.pairs_repairList: [propext, Classical.choice, Quot.sound]
+LP6.RepairList.pairs_repairList_congr: [propext, Classical.choice, Quot.sound]
+LP6.RepairList.descent_length_le: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Letters.wordAct_nil: [Quot.sound]
+LP6.BaseTier.Letters.wordAct_cons: [Quot.sound]
+LP6.BaseTier.Letters.wordAct_append: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Letters.wordAct_invWord: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Letters.length_invWord: [propext]
+LP6.BaseTier.Letters.wordAct_replicate: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Letters.length_replicate_flatten: [propext]
+LP6.BaseTier.Letters.length_power: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Letters.wordAct_power: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Letters.wordAct_starWord: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Letters.length_starWord: [propext]
+LP6.BaseTier.Letters.wordAct_swap: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Letters.wordAct_of_traceEquiv: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Letters.same_word_act: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Letters.length_of_traceEquiv: [propext]
+LP6.BaseTier.Letters.same_word_converse_fails: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Letters.holds_after_iff: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Letters.holds_step: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Letters.prefixState_succ: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Letters.holds_prefixes_iff: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Letters.strict_iff: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Letters.orbit_wordAct: [Quot.sound]
+LP6.BaseTier.Letters.orbit_wordAct_inv: [propext, Quot.sound]
+LP6.BaseTier.Letters.orbit_label: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Letters.moves_orbit_iff: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Linalg.rankMod_reindex: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Linalg.mulVec_eq_sum_columns: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Linalg.solutions_eq_add_ker: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Linalg.card_ker: [propext, Classical.choice, Quot.sound]
+LP6.BaseTier.Linalg.card_solutions: [propext, Classical.choice, Quot.sound]
+```

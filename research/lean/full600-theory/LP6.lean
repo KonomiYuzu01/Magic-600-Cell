@@ -1,4 +1,3 @@
--- UNBUILT DRAFT: not yet checked by Lean; see LP6/README.md "What a build must confirm".
 import LP6.Floor
 import LP6.RepairList
 import LP6.BaseTier.Words

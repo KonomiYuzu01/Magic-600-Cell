@@ -1,4 +1,3 @@
--- UNBUILT DRAFT: not yet checked by Lean; see LP6/README.md "What a build must confirm".
 import Mathlib
 
 set_option linter.style.header false in
@@ -121,13 +120,12 @@ theorem mem_repairList (items : List X) (meeting : List D) (outcome : X → D �
     · rw [ho] at h; simp at h
     · rw [ho] at h
       by_cases hδ : δ' < 0
-      · rw [if_pos hδ] at h
-        simp only [Option.some.injEq, Prod.mk.injEq] at h
+      · simp only [hδ, if_true, Option.some.injEq, Prod.mk.injEq] at h
         obtain ⟨rfl, rfl, rfl, rfl, rfl⟩ := h
         exact ⟨hx', hd', ho, hδ⟩
-      · rw [if_neg hδ] at h; simp at h
+      · simp [hδ] at h
   · rintro ⟨hx, hd, ho, hδ⟩
-    exact ⟨x, hx, d, hd, by rw [ho, if_pos hδ]⟩
+    exact ⟨x, hx, d, hd, by simp [ho, hδ]⟩
 
 /-- **L2, the empty list.** The list is empty exactly when no pair at the cap lowers N
 ("An empty list says that no pair at that cap lowers N"). -/
@@ -197,13 +195,13 @@ theorem pairs_repairList_congr (items : List X) (meeting : List D)
 /-- **L2, descent** (restoration.md M4's argument). A sequence of states in which every step lowers
 N, as every kept repair does, has at most `N` of its first state steps. -/
 theorem descent_length_le {S : Type*} (N : S → ℕ) :
-    ∀ (l : List S), l.Chain' (fun a b => N b < N a) → ∀ s ∈ l.head?, l.length ≤ N s + 1
+    ∀ (l : List S), l.IsChain (fun a b => N b < N a) → ∀ s ∈ l.head?, l.length ≤ N s + 1
   | [], _, s, hs => by simp at hs
   | [a], _, s, hs => by simp
   | a :: b :: l, h, s, hs => by
     simp only [List.head?_cons, Option.mem_def, Option.some.injEq] at hs
     subst hs
-    rw [List.chain'_cons] at h
+    rw [List.isChain_cons_cons] at h
     have := descent_length_le N (b :: l) h.2 b rfl
     simp only [List.length_cons] at this ⊢
     omega

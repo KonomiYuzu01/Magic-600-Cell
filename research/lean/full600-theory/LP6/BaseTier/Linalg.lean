@@ -1,4 +1,3 @@
--- UNBUILT DRAFT: not yet checked by Lean; see LP6/README.md "What a build must confirm".
 import Mathlib
 
 set_option linter.style.header false in
@@ -25,6 +24,8 @@ about the rank and the solution set, which the code's output is specified to be.
 
 namespace LP6.BaseTier.Linalg
 
+open Matrix
+
 variable {m n : Type*} [Fintype m] [Fintype n] [DecidableEq n]
 
 /-- `rank_f2` (`p = 2`) and `rank_f5` (`p = 5`): the rank over `ZMod p` of the integer matrix reduced
@@ -50,7 +51,7 @@ theorem mulVec_eq_sum_columns (M : Matrix m n K) (x : n → K) :
   simp [Matrix.mulVec, dotProduct, Finset.sum_apply, mul_comm]
 
 /-- **`solve_f2`, `solve_f5`** ("the solution set is x + ker M"). -/
-theorem solutions_eq_add_ker (M : Matrix m n K) (b x : n → K) (hx : M *ᵥ x = b) (y : n → K) :
+theorem solutions_eq_add_ker (M : Matrix m n K) (b : m → K) (x : n → K) (hx : M *ᵥ x = b) (y : n → K) :
     M *ᵥ y = b ↔ y - x ∈ LinearMap.ker M.mulVecLin := by
   rw [LinearMap.mem_ker, Matrix.mulVecLin_apply, Matrix.mulVec_sub, hx, sub_eq_zero]
 
@@ -67,14 +68,14 @@ theorem card_ker [Fintype K] [DecidableEq K] (M : Matrix m n K) :
 /-- **`solve_f2`, `solve_f5`** ("|ker M| = 2^(36 − 34) = 4", "5^(36 − 2)"): when `M x = b` has a
 solution, it has exactly `|K| ^ (n − rank M)` solutions; with fewer than `n` independent columns the
 free-unknowns-0 rule selects one of several combinations. -/
-theorem card_solutions [Fintype K] [DecidableEq K] (M : Matrix m n K) (b x : n → K)
+theorem card_solutions [Fintype K] [DecidableEq K] (M : Matrix m n K) (b : m → K) (x : n → K)
     (hx : M *ᵥ x = b) :
     Nat.card {y : n → K // M *ᵥ y = b} = Fintype.card K ^ (Fintype.card n - M.rank) := by
   rw [← card_ker M]
   apply Nat.card_congr
   exact
     { toFun := fun y => ⟨y.1 - x, (solutions_eq_add_ker M b x hx y.1).1 y.2⟩
-      invFun := fun z => ⟨z.1 + x, (solutions_eq_add_ker M b x hx _).2 (by simpa using z.2)⟩
+      invFun := fun z => ⟨z.1 + x, (solutions_eq_add_ker M b x hx _).2 (by rw [add_sub_cancel_right]; exact z.2)⟩
       left_inv := fun y => by ext; simp
       right_inv := fun z => by ext; simp }
 

@@ -1,4 +1,3 @@
--- UNBUILT DRAFT: not yet checked by Lean; see LP6/README.md "What a build must confirm".
 import Mathlib
 
 set_option linter.style.header false in

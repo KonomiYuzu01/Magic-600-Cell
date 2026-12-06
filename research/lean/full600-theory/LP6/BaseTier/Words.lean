@@ -1,4 +1,3 @@
--- UNBUILT DRAFT: not yet checked by Lean; see LP6/README.md "What a build must confirm".
 import Mathlib
 
 set_option linter.style.header false in
@@ -37,7 +36,7 @@ variable (M : Letters S L)
 /-- The net map `σ_w` of a chronological word. -/
 def wordAct : List L → Equiv.Perm S
   | [] => 1
-  | a :: w => M.wordAct w * M.act a
+  | a :: w => wordAct w * M.act a
 
 /-- The inverse word: the letters reversed, each inverted (the code's `inverse`). -/
 def invWord (w : List L) : List L := (w.map M.inv).reverse
@@ -56,8 +55,8 @@ theorem wordAct_invWord (w : List L) : M.wordAct (M.invWord w) = (M.wordAct w)�
   | nil => simp [invWord]
   | cons a w ih =>
     have : M.invWord (a :: w) = M.invWord w ++ [M.inv a] := by simp [invWord]
-    rw [this, wordAct_append, ih, wordAct_cons, mul_inv_rev]
-    simp [wordAct, M.act_inv]
+    rw [this, wordAct_append, ih]
+    simp only [wordAct_cons, wordAct_nil, one_mul, M.act_inv, mul_inv_rev]
 
 theorem length_invWord (w : List L) : (M.invWord w).length = w.length := by simp [invWord]
 
@@ -86,9 +85,11 @@ theorem length_replicate_flatten (w : List L) (n : ℕ) :
 /-- **`words.power`** ("length (power w n) = |n| · length w"). -/
 theorem length_power (w : List L) (n : ℤ) : ((M.power w n).length : ℤ) = |n| * w.length := by
   cases n with
-  | ofNat n => simp [power, length_replicate_flatten]
+  | ofNat n => simp [power]
   | negSucc n =>
-    simp only [power, length_replicate_flatten, length_invWord, Int.abs_negSucc]
+    have habs : |Int.negSucc n| = (n : ℤ) + 1 := by
+      rw [Int.negSucc_eq, abs_neg]; exact abs_of_nonneg (by positivity)
+    simp only [power, length_replicate_flatten, length_invWord, habs]
     push_cast; ring
 
 /-- **`words.power`** ("power w n acts as the n-th power of w's action"). -/
@@ -131,8 +132,8 @@ theorem wordAct_swap {I : L → L → Prop} (hI : M.DisjointSupport I) {x y : Li
     (h : Swap I x y) : M.wordAct x = M.wordAct y := by
   cases h with
   | swap u v a b hab =>
-    rw [wordAct_append, wordAct_append, wordAct_cons, wordAct_cons, wordAct_cons, wordAct_cons,
-      mul_assoc, mul_assoc, (hI a b hab).commute.eq]
+    simp only [wordAct_append, wordAct_cons, mul_assoc]
+    rw [← mul_assoc (M.act b) (M.act a), ← (hI a b hab).commute.eq, mul_assoc]
 
 /-- **`word_keys.key`** ("since I only relates letters with disjoint slot supports, x ~_I y implies
 that x and y act identically on every state"). -/
@@ -178,7 +179,7 @@ def after (ℓ : Equiv.Perm S) (w : List L) : Equiv.Perm S := ℓ * (M.wordAct w
 
 /-- **`net_check`** ("conflicts = the s in L with ℓ(σ_r⁻¹ s) ≠ λ"): the lock holds after the word
 exactly when no pair of the lock is a conflict. -/
-theorem holds_after_iff (Lk : List (S × S)) (ℓ : Equiv.Perm S) (w : List L) :
+theorem holds_after_iff [DecidableEq S] (Lk : List (S × S)) (ℓ : Equiv.Perm S) (w : List L) :
     Holds Lk (M.after ℓ w) ↔ (Lk.filter fun p => decide (ℓ ((M.wordAct w)⁻¹ p.1) ≠ p.2)) = [] := by
   rw [List.filter_eq_nil_iff]
   simp [Holds, after]
@@ -208,15 +209,16 @@ def prefixState (ℓ : Equiv.Perm S) (w : List L) (k : ℕ) : Equiv.Perm S := M.
 theorem prefixState_succ (ℓ : Equiv.Perm S) (w : List L) (k : ℕ) (hk : k < w.length) :
     M.prefixState ℓ w (k + 1) = M.prefixState ℓ w k * (M.act (w.get ⟨k, hk⟩))⁻¹ := by
   unfold prefixState after
-  rw [List.take_succ, List.getElem?_eq_getElem hk]
-  simp [wordAct_append, wordAct, mul_inv_rev, mul_assoc]
+  rw [List.take_add_one, List.getElem?_eq_getElem hk, Option.toList_some, wordAct_append,
+    wordAct_cons, wordAct_nil, one_mul, mul_inv_rev, mul_assoc]
+  rfl
 
 /-- **`strict_check`** ("refused_prefix = 0 if L fails at the head, else the least k ≥ 1 with
 supp(m_k) ∩ slots(L) ≠ ∅ (labels are distinct)"): when the lock holds at the head, it holds at every
 prefix of length at most `k` exactly when none of the first `k` letters moves a slot of the lock. So
 the first failing prefix is the first letter whose support meets the lock's slots. -/
 theorem holds_prefixes_iff (Lk : List (S × S)) (ℓ : Equiv.Perm S) (h0 : Holds Lk ℓ) (w : List L) :
-    ∀ k ≤ w.length, ((∀ j ≤ k, Holds Lk (M.prefixState ℓ w j)) ↔
+    ∀ k, (hk : k ≤ w.length) → ((∀ j ≤ k, Holds Lk (M.prefixState ℓ w j)) ↔
       ∀ (i : ℕ) (hi : i < k), ∀ p ∈ Lk, M.act (w.get ⟨i, by omega⟩) p.1 = p.1) := by
   intro k
   induction k with
@@ -271,8 +273,8 @@ theorem orbit_wordAct {O : Type*} {orbit : S → O} (h : M.OrbitInvariant orbit)
 
 theorem orbit_wordAct_inv {O : Type*} {orbit : S → O} (h : M.OrbitInvariant orbit) (w : List L)
     (s : S) : orbit ((M.wordAct w)⁻¹ s) = orbit s := by
-  conv_rhs => rw [← Equiv.Perm.apply_inv_self (M.wordAct w) s]
-  rw [M.orbit_wordAct h]
+  have h2 : M.wordAct w ((M.wordAct w)⁻¹ s) = s := by simp
+  rw [← M.orbit_wordAct h w ((M.wordAct w)⁻¹ s), h2]
 
 /-- **`orbit_catalogue`, `orbits`** ("every generator maps the positions of each orbit onto
 themselves, so orbit_catalogue O is the same at every state"): at every state reached from the
