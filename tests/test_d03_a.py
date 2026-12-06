@@ -214,7 +214,7 @@ class A3(unittest.TestCase):
         self.assertNotIn("CommandPalette.cs", FOCUS_ALLOWLIST)
         self.assertNotIn("KeyMapPanel.cs", FOCUS_ALLOWLIST)
         panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
-        self.assertEqual(panels.count("FocusModeEnum.None"), 1)
+        self.assertLessEqual(panels.count("FocusModeEnum.None"), 1)
         self.assertIn("Scrub = new HSlider", panels[:panels.index("FocusModeEnum.None")][-400:])
         has(self, "b.Pressed += () => { act(); if (Visible) Query.GrabFocus(); };", text(LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs"))
 
@@ -222,9 +222,11 @@ class A3(unittest.TestCase):
 class A4(unittest.TestCase):
     """A4 (D03-L-08 part): the palette keeps its own uses and pins."""
 
-    def test_the_palette_holds_and_dumps_only_its_own_use(self):
-        """The shell's palette holds the solver's uses and pins for the session; the dump shows them and nothing of the
-        puzzle; ranking reads only them (console test D03A4RankingReadsOnlyOwnUse)."""
+    def test_the_palette_holds_its_own_use_and_the_dump_holds_nothing_undrawn(self):
+        """The shell's palette holds the solver's uses and pins for the session, and ranking reads only them (console test
+        D03A4RankingReadsOnlyOwnUse). A dump holds only what is on screen (section 2, D1): the palette draws its order,
+        not its use counts, and the key map draws a disclosed key as bound with the word "new", not the opened and used
+        sets. So track A's Dump writes no field; D1's screen text reads what is drawn."""
         model = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
         palette = body(model, "public sealed class PaletteModel", "public static class RowGate")
         has(self, "public IReadOnlyCollection<string> Pins => pins;", palette)
@@ -234,9 +236,12 @@ class A4(unittest.TestCase):
             has(self, allowed, order)
         for word in ("unavailable", "Unavailable", "registry", "keymap"):
             lacks(self, word, order, f"ranking reads {word}")
-        a = text(PROJECT / "D03" / "RowsA.cs")
-        has(self, 'line["palette"] = new SortedDictionary<string, object?>', a)
-        has(self, '["pins"] = Palette.Pins.ToArray(),', a)
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        dump = rows[rows.index("public void Dump(IDictionary<string, object?> line)"):]
+        dump = dump[:dump.index("\n    }") + 6]
+        self.assertNotRegex(dump, r"line\s*\[", "track A's dump writes a field")
+        for undrawn in ("Opened", "Used", "UseCounts", "Pins", "Palette", "Disclosure"):
+            lacks(self, undrawn, dump, f"the dump reads {undrawn}, which no control draws")
         has(self, "RowsA.Palette = commands;", text(PROJECT / "ShellChrome.cs"))
         has(self, '("D03A4RankingReadsOnlyOwnUse", D03A4RankingReadsOnlyOwnUse)', text(LAB / "tests" / "D03ATests.cs"))
 

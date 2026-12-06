@@ -1,5 +1,4 @@
 using System.Collections.Generic;
-using System.Linq;
 using Godot;
 using Magic600.Chrome;
 using Magic600.Shell.D02;
@@ -77,28 +76,10 @@ public sealed class RowsA : IShellRows
         }
     }
 
-    /// <summary>A4: the palette's own uses and pins, as the session holds them; nothing else of the palette. A8: the key
-    /// map's disclosure, whether it is on and the commands opened and the keys used.</summary>
+    /// <summary>Track A writes no dump field. A dump holds only what is on screen (section 2, D1), and D1's screen
+    /// text already reads what the key map and the palette draw, the disclosed key's word "new" included. The opened
+    /// commands, the used keys and the palette's use counts are drawn nowhere, so they stay out of the dump.</summary>
     public void Dump(IDictionary<string, object?> line)
     {
-        if (GodotObject.IsInstanceValid(Keys))
-        {
-            KeyDisclosure disclosure = Keys!.Disclosure;
-            line["disclosure"] = new SortedDictionary<string, object?>(System.StringComparer.Ordinal)
-            {
-                ["on"] = disclosure.On,
-                ["opened"] = disclosure.Opened.OrderBy(id => id, System.StringComparer.Ordinal).ToArray(),
-                ["used"] = disclosure.Used.OrderBy(key => key, System.StringComparer.Ordinal).ToArray(),
-            };
-        }
-        if (Palette == null)
-        {
-            return;
-        }
-        line["palette"] = new SortedDictionary<string, object?>(System.StringComparer.Ordinal)
-        {
-            ["pins"] = Palette.Pins.ToArray(),
-            ["uses"] = new SortedDictionary<string, int>(Palette.UseCounts.ToDictionary(use => use.Key, use => use.Value), System.StringComparer.Ordinal),
-        };
     }
 }
