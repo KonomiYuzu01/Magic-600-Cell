@@ -418,6 +418,32 @@ class Review(Sandbox):
                                            "chrome", defects_path=defects, seed=1, player=shell)
         self.assertEqual((code, record["problems"], shell.calls), (2, [solve_test.NOT_PREPARED], []))
 
+    def test_q3_a_missing_ledger_fails_closed_and_a_crash_still_counts(self):
+        # A ledger folder that does not exist was skipped silently (the cap failed open), and a crash or the runner's
+        # 30-minute kill wrote no record, so that play did not count as an attempt.
+        unit = "novice/lv5-wanted"
+        script = self.script(unit_script(unit, [{"chord": "A"}]))
+        with self.assertRaises(ValueError):
+            solve_test.run_unit(unit, script, self.out("q0"), "chrome", player=FakeShell(),
+                                ledgers=[self.root / "no-such-ledger"])
+        self.assertFalse(self.out("q0").exists(), "a refused unit started")
+
+        def crash(*args):
+            raise RuntimeError("the shell died")
+        with self.assertRaises(RuntimeError):
+            solve_test.run_unit(unit, script, self.out("q1"), "chrome", player=crash)
+        record = json.loads((self.out("q1") / solve_test.RECORD).read_text(encoding="utf-8"))
+        self.assertEqual((record["status"], record["attempt"]), ("started", 1))
+        self.assertEqual(solve_test.leaks(json.dumps(record)), [])
+        self.assertEqual(solve_test.attempts(self.out("q2"), record["key"]), 1)
+        second = self.script(unit_script(unit, [{"chord": "A"}], attempt=2))
+        code, done = solve_test.run_unit(unit, second, self.out("q2"), "chrome", player=FakeShell())
+        self.assertEqual(done["status"], "played")
+        with self.assertRaises(ValueError):  # a third attempt is refused: the crash counted
+            solve_test.run_unit(unit, second, self.out("q3"), "chrome", player=FakeShell())
+        doc = solve_test.report(self.root)
+        self.assertEqual(doc["profiles"]["novice"]["failed"], 1)
+
 
 class Runner(unittest.TestCase):
     """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes
