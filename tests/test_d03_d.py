@@ -104,6 +104,7 @@ class D1Dumps(unittest.TestCase):
             (lambda dump: dump["d03"].update(c=[{"source": "x"}]), "d03.c[0].source"),
             (lambda dump: dump["d03"]["d"].update(focus_mode="no"), "focus_mode"),
             (lambda dump: dump["d03"]["d"].update(workspace="nowhere"), "workspace"),
+            (lambda dump: dump["d03"].pop("d"), "RowsD.Frame is not set"),
         ):
             dump = good_dump("start")
             change(dump)
@@ -153,7 +154,9 @@ class D1Dumps(unittest.TestCase):
     def test_console_and_headless_checks_carry_d1(self):
         self.assertIn("(nameof(D03DScreenWordsReadOnlyWhatIsShown), D03DScreenWordsReadOnlyWhatIsShown)",
                       text(LAB / "tests" / "D03DTests.cs"))
-        self.assertIn("ScreenReadsOnlyWhatIsShown(host, fault);", text(LAB / "app" / "Live" / "D03UiD.cs"))
+        ui = text(LAB / "app" / "Live" / "D03UiD.cs")
+        self.assertIn("ScreenReadsOnlyWhatIsShown(host, fault);", ui)
+        self.assertIn("tree.ScrollToItem(root.GetChild(Many - 1));", ui)
 
 
 class D2BackslashInput(unittest.TestCase):

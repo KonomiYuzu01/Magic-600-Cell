@@ -66,7 +66,10 @@ def shape(dump: dict) -> list[str]:
         return problems + ["the dump has no d03 object"]
     problems += [f"the dump holds {path}, which is not on screen" for path in hidden_keys(d03)]
     fields = d03.get("d")
-    if not isinstance(fields, dict) or set(fields) != set(D_FIELDS):
+    if fields is None:
+        # Review minor 3: RowsD writes its fields only once ShellJumble's D02Driver has handed it the frame.
+        problems.append("track D's fields are missing: RowsD.Frame is not set (D02Driver sets it when a scripted run starts)")
+    elif not isinstance(fields, dict) or set(fields) != set(D_FIELDS):
         problems.append(f"track D's fields are {fields!r}, expected {sorted(D_FIELDS)}")
     else:
         for key, kind in D_FIELDS.items():
