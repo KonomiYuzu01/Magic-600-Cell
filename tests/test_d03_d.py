@@ -159,5 +159,21 @@ class D1Dumps(unittest.TestCase):
         self.assertIn('Require(!lines.Contains("D1 hidden popup"), fault, "a hidden popup\'s contents are read");', ui)
 
 
+class D1StatusPatterns(unittest.TestCase):
+    """CS finding M6 (section 0.3): D1's dump lists, for each status pattern on screen, its role and its shape word."""
+
+    def test_a_status_pattern_on_screen_is_listed_with_its_role_and_shape(self):
+        d = sidecar()
+        dump = good_dump("start")
+        # The host reports the conflict pattern drawn on 3 pieces in Global; the preview pattern is fed but not drawn.
+        dump["status_patterns"] = {"sent": True, "statuses": {
+            "conflict": {"count": 3, "global": 3, "local": 0, "pattern": {"shape": "cross_hatch"}},
+            "preview": {"count": 9, "global": 0, "local": 0, "pattern": {"shape": "dashed_edge"}},
+        }}
+        problems = d.shape(dump)
+        self.assertTrue(any("conflict" in problem for problem in problems), problems)
+        self.assertIn("d03.d.status", text(PROJECT / "D03" / "RowsD.cs"))
+
+
 if __name__ == "__main__":
     unittest.main()
