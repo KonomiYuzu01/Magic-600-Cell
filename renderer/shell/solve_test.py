@@ -13,6 +13,33 @@ A change names its file by its place in the copy (`design/keymap.json`, `samples
 A change to a file that sample mode reads from the build's res://sample-root instead (`NOT_READ`: the sample scripts,
 the packages and the keymap presets) is refused, and the unit stops before play with a neutral record.
 
+An answer after play (E-F1). A unit's script may give its answer before play, as it always could; or the played
+attempt may be answered once, after play, from its own dumps, without replaying (`--answer`, `answer_unit`): an answer
+file (`ANSWER_FORMAT`: unit, attempt, answer, note) names the attempt, which must have played with its dumps kept and
+whose script gave no answer. Its record, `answer.json` (`ANSWERED_FORMAT`), is not an attempt, as `attempts()` reads
+only `solve-test.json`; the ledger refuses a second answer to the same attempt; and the report counts the answer for
+that attempt's completion. A sealed unit's answer names its seed for the key and reads no list.
+
+Click steps (E-F2). A unit's step is a chord, text, hold, release, wait_ms or click; a click names a control by its
+visible text (a button, a tab, an orbit rail cell), and the D02 player clicks the one visible control with that text,
+writing "(not found)" or "(ambiguous: n)" into the step's dump when none or several have it.
+
+State fixtures (E-F4). A unit on a Jumble state plays on that state's session fixture, which d02_run passes only when
+work/build/d02-fixtures/<state>/fixture.json is written (startup.ps1 writes wj-ia-300's). A unit whose fixture is not
+written there is refused before play with status not_run (exit 4), counted apart from played in the summary and the
+report, and it is not an attempt.
+
+No silent steps (E-F3). A step that asks for no dump still changes the screen, so each dump in a unit's
+`dumps.jsonl` carries `since`: the steps played since the previous dump, by kind and key or text only (`step_name`).
+The dumps' cap is unchanged.
+
+Named items (E-F11, E-F12). Every value fixture names an item, and completes only when its answer is the truth and a
+dump of that attempt shows the item where the task names it (`shown`), so a script that only writes the answer
+completes none: the LV3 orbit as the working orbit, its true Residual in the strip's Residual cell (the cell's value,
+then the orbit), lv5-wanted's position in the strip's Target cell,
+lv5-buffer's in its Buffer B cell, and lj1-cap's cap named with the cap map's line reading its N_c. No command run
+without its argument and no run of up to five presses of one key reaches a named item (tests/test_d03_e.py).
+
 The leak rules of D02's J0: the planted folder's name, the unit's dumps and its record never hold the words `plant`,
 `defect`, `fable-` or `clean-` (`leaks`). The build never sees the sealed list: this file is tested with synthetic
 defects written in the tests, and the driver reads the list only at run time, from the path the runner gives.
@@ -176,15 +203,29 @@ import launch  # noqa: E402
 
 LEARN = ROOT / "tools" / "looklab" / "data" / "learn"
 GLOSSARY = ROOT / "docs" / "progress" / "1.0" / "glossary" / "terms.json"
+# E-F10: the default key set the units play with, read clean from the repository, so a planted change to a unit's copy
+# never reaches its brief.
+KEYMAP = ROOT / "tools" / "looklab" / "data" / "design" / "keymap.json"
 SCRIPT_FORMAT = "magic600-d03-unit-script/1"
 RECORD_FORMAT = "magic600-d03-unit-v1"
 REPORT_FORMAT = "magic600-d03-report-v1"
 BRIEF_FORMAT = "magic600-d03-brief/1"
 DEFECTS_FORMATS = ("magic600-d03-defects/1",)
 JUDGED_FORMAT = "magic600-d03-judged/1"
+# E-F5: the report with a judge's file goes beside report.json, which it leaves as it was.
+JUDGED_REPORT = "report-judged.json"
 RECORD = "solve-test.json"
+# E-F1: an answer after play. ANSWER_FORMAT is the agent's answer file; ANSWERED is the record it leaves, which is not an
+# attempt (attempts() reads only RECORD) and which the report reads for that attempt's completion.
+ANSWER_FORMAT = "magic600-d03-unit-answer/1"
+ANSWERED = "answer.json"
+ANSWERED_FORMAT = "magic600-d03-answer-v1"
 # The driver's exit for a unit whose fixture is not built: neither passed (0) nor failed (1); run.ps1 counts it apart.
 NOT_BUILT_EXIT = 3
+# E-F4: the driver's exit for a unit whose state fixture is not written on this machine (d02_run.FIXTURES/<state>):
+# not run, counted apart, and not an attempt, so it plays once the fixture is built.
+NOT_RUN_EXIT = 4
+NO_FIXTURE = "the state's session fixture is not written on this machine"
 # The problem of a unit whose data root could not be prepared: neutral, as a clean unit can carry it too (CS M4).
 NOT_PREPARED = "the unit's data could not be prepared"
 # The problem a unit's record keeps when the unit stopped before it wrote its result: a crash or the runner's kill.
@@ -199,7 +240,10 @@ UNIT, RUN = "unit", "run"
 PLAYED = "d03-unit"
 CHECK = "check"
 CAPS = {"attempts": 2, "steps": 400, "dumps": 12}
-STEP_KINDS = ("chord", "text", "hold", "release", "wait_ms")
+STEP_KINDS = ("chord", "text", "hold", "release", "wait_ms", "click")
+# E-F2: a unit's click step names a control by its visible text; the D02 player's click_text clicks the one visible
+# control with that text (a button, a tab, an orbit rail cell) and refuses none or several.
+PLAYED_KIND = {"click": "click_text"}
 LANES = ("chrome", "window")
 # PV-5: the six profiles of plan section 7.2. passed: the levels whose cards and glossary terms the brief holds;
 # levels: the levels whose fixtures its units take (the levels it is asked to do, and passed ones re-run as practice).
@@ -310,8 +354,21 @@ def brief(profile: str, fixture: dict, folder: Path = LEARN) -> dict:
     names no file; a brief that would is refused."""
     levels, _ = ladder(folder)
     passed = PROFILES[profile]["passed"]
+    bindings = load_json(KEYMAP)["bindings"]
+
+    def keys(rows: list[str]) -> list[dict]:
+        """E-F10: each row's default bindings, as {row, key, context} with argument and label when the binding has
+        them; a row with no binding is {row, key: None}."""
+        found = []
+        for row in rows:
+            bound = [b for b in bindings if b.get("command") == row]
+            found += [{"row": row, "key": b["key"], "context": b["context"],
+                       **{k: b[k] for k in ("argument", "label") if b.get(k) is not None}} for b in bound] \
+                or [{"row": row, "key": None}]
+        return found
     cards = [{"level": level, "name": levels[level]["name"], "card": levels[level]["card"],
-              "rows": levels[level]["discloses"]["keys"]} for level in passed]
+              "rows": levels[level]["discloses"]["keys"], "keys": keys(levels[level]["discloses"]["keys"])}
+             for level in passed]
     reach = sorted({GLOSSARY_LEVEL[level] for level in passed if level in GLOSSARY_LEVEL})
     top = reach[-1] if reach else None
     terms = [{"term": term["term"], "definition": term["definition"]} for term in load_json(GLOSSARY)["terms"]
@@ -368,25 +425,38 @@ def attempts(out: Path, key: str, ledgers: list[Path] | None = None) -> int:
     each ledger folder. A fresh VM has no work tree, so across runs and reruns the cap holds only through a ledger: the
     suite's results as the runner pushed them (adr-d03/<tree>/ in its clone of the private repository), which the
     runner passes as --ledger."""
+    found = set()
+    for _, record in nearby(out, RECORD, ledgers):
+        # One attempt counts once, wherever its record was copied (the work tree and the pushed results). A unit not
+        # run for want of its state fixture (E-F4) never played, so it is not an attempt.
+        if record.get("key") == key and record.get("status") != "not_run":
+            found.add((record.get("attempt"), record.get("script_sha256")))
+    return len(found)
+
+
+def nearby(out: Path, name: str, ledgers: list[Path] | None = None) -> list[tuple[Path, dict]]:
+    """The JSON files called name in the runner's work tree on this machine (as attempts() reads it) and anywhere
+    under each ledger folder, as (folder, document). A ledger that is not there fails closed (CS Q3)."""
     out = out.resolve()
-    # A ledger that is not there fails closed (CS Q3): a wrong path must not let a third attempt through.
     for ledger in ledgers or []:
         if not ledger.is_dir():
             raise ValueError(f"the ledger folder {ledger.name} does not exist: the attempt cap cannot be checked")
     roots = [out.parent] + ([out.parents[2]] if len(out.parents) > 2 else [])
-    patterns = [(root, pattern) for root in roots for pattern in (f"*/{RECORD}", f"*/*/{RECORD}", f"*/*/*/{RECORD}")]
-    patterns += [(ledger, f"**/{RECORD}") for ledger in ledgers or []]
-    found = set()
+    patterns = [(root, pattern) for root in roots for pattern in (f"*/{name}", f"*/*/{name}", f"*/*/*/{name}")]
+    patterns += [(ledger, f"**/{name}") for ledger in ledgers or []]
+    found, seen = [], set()
     for root, pattern in patterns:
         for path in root.glob(pattern):
+            if path.resolve() in seen:
+                continue
+            seen.add(path.resolve())
             try:
-                record = load_json(path)
+                doc = load_json(path)
             except (OSError, ValueError):
                 continue
-            # One attempt counts once, wherever its record was copied (the work tree and the pushed results).
-            if isinstance(record, dict) and record.get("key") == key:
-                found.add((record.get("attempt"), record.get("script_sha256")))
-    return len(found)
+            if isinstance(doc, dict):
+                found.append((path.parent, doc))
+    return found
 
 
 def unit_key(profile: str, fixture: str, seed: int | None, sealed: bool) -> str:
@@ -425,7 +495,7 @@ def played_script(fixture: dict | None, steps: list[dict], resolution: str = PLA
     played = []
     for n, step in enumerate(steps):
         kind = next(kind for kind in STEP_KINDS if kind in step)
-        entry = {kind: step[kind]}
+        entry = {PLAYED_KIND.get(kind, kind): step[kind]}
         if n < len(steps) - 1 and not step.get("dump"):
             entry["quiet"] = True
         played.append(entry)
@@ -436,6 +506,43 @@ def played_script(fixture: dict | None, steps: list[dict], resolution: str = PLA
     if jumble:
         doc["state"] = fixture["state"]
     return doc
+
+
+def step_name(step: dict) -> dict:
+    """A step as a dump names it (E-F3): its kind and its key or text, never more."""
+    kind = next(kind for kind in STEP_KINDS if kind in step)
+    field = {"wait_ms": "ms", "text": "text", "click": "text"}.get(kind, "key")
+    return {"kind": kind, field: step[kind]}
+
+
+def since(dumps: list[dict], steps: list[dict]) -> list[dict]:
+    """E-F3: each dump with the steps played since the previous dump ("since"), so an undumped step is named. The
+    start's dump has none; each later dump is the next dumped step's (the steps that ask for one, and the last). When
+    the shell wrote another count of dumps, the steps cannot be placed and nothing is added."""
+    dumped = [n for n, step in enumerate(steps) if step.get("dump") or n == len(steps) - 1]
+    if len(dumps) != len(dumped) + 1:
+        return dumps
+    named, first = [{**without(dumps[0], "played"), "since": []}], 0
+    for dump, last in zip(dumps[1:], dumped):
+        # F-3: the player's outcome of each step since the previous dump ("played"); a click's goes on its entry.
+        said = {row.get("step"): str(row.get("do", "")) for row in dump.get("played") or [] if isinstance(row, dict)}
+        named.append({**without(dump, "played"),
+                      "since": [outcome(step_name(step), said.get(n)) for n, step in enumerate(steps) if first <= n <= last]})
+        first = last + 1
+    return named
+
+
+def without(dump: dict, key: str) -> dict:
+    return {k: v for k, v in dump.items() if k != key}
+
+
+def outcome(name: dict, said: str | None) -> dict:
+    """F-3: a click step's entry in "since" with what became of it, from the player's "do" line: clicked, not found, or
+    ambiguous with the count of controls that matched. Other steps keep their name only."""
+    if name["kind"] != "click" or said is None:
+        return name
+    note = re.search(r" \((not found|ambiguous: \d+)\)$", said)
+    return {**name, "outcome": note.group(1) if note else "clicked"}
 
 
 def headless(arguments, popen, out_stream):
@@ -491,14 +598,45 @@ def same(read, answer) -> bool:
         return False
 
 
+# E-F11, E-F12: the fixtures whose task names an item, and where a dump must show it named. A slot is the strip
+# cell's word (the cell reads its word, its value, then its detail: SolvingSurface's StripCellView); "cap" is the
+# dump's named cap. Every value fixture is here, so an answer alone completes none.
+SHOWN = {"lv3-residual": "Residual", "lv3-unknown": "Residual", "lv5-wanted": "Target", "lv5-buffer": "Buffer B",
+         "lj1-cap": "cap"}
+
+
+def shown(fixture: dict, dumps: list[dict]) -> bool:
+    """Whether a dump of the attempt shows the item the fixture's task names, where the task names it: the strip's
+    Target or Buffer B cell reading the named position, or the named cap with the cap map's line reading its true N_c.
+    A fixture that names no item needs no dump (E-F11: an answer read without naming the item completed the unit)."""
+    slot = SHOWN.get(fixture.get("id"))
+    if slot is None:
+        return True
+    task = fixture.get("task") or ""
+    if slot == "cap":
+        cap = int(re.search(r"\bcap (\d+)\b", task).group(1))
+        line = re.compile(rf"cap {cap} · .*\bN_c {re.escape(str(fixture['answer']['value']))}(?!\d)")
+        return any(dump.get("named") == cap and any(line.match(text) for text in screen_lines(dump)) for dump in dumps)
+    def cell(word: str) -> bool:
+        return word == slot or word.startswith(slot + " · ")
+    if slot == "Residual":  # the working orbit's Residual: the cell's value is the truth and its detail the orbit
+        orbit, truth = re.search(r"\bO\d\d\b", task).group(0), fixture["answer"]["value"]
+        return any(cell(word) and same(value, truth) and detail == orbit
+                   for dump in dumps for word, value, detail in zip(*(screen_lines(dump)[i:] for i in range(3))))
+    position = re.search(r"\bp\d{4}\b", task).group(0)
+    return any(cell(word) and value == position
+               for dump in dumps for word, value in zip(*(screen_lines(dump)[i:] for i in range(2))))
+
+
 def completed(fixture: dict, script: dict, dumps: list[dict]) -> bool | None:
     """Whether the unit met its fixture's answer: a value the agent read (the script's answer), or a predicate on the
-    last screen (each field a dotted path into the dump, or "screen" for a line the screen shows)."""
+    last screen (each field a dotted path into the dump, or "screen" for a line the screen shows); a fixture that names
+    an item also needs a dump that shows it named (shown, E-F11)."""
     answer = fixture.get("answer")
     if answer is None:
         return None
     if answer["kind"] == "value":
-        return script.get("answer") is not None and same(script["answer"], answer["value"])
+        return script.get("answer") is not None and same(script["answer"], answer["value"]) and shown(fixture, dumps)
     if not dumps:
         return False
     last = dumps[-1]
@@ -598,6 +736,11 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
         record.update(status="not_built", blocked=fixture.get("blocked"))
         write_record(out, record)
         return 0, record
+    if fixture["state"] != "mid-solve" and not (d02_run.FIXTURES / fixture["state"] / "fixture.json").is_file():
+        out.mkdir(parents=True)
+        record.update(status="not_run", problems=[NO_FIXTURE])
+        write_record(out, record)
+        return 0, record
     if fixture_lane(fixture) == "window" and lane == "chrome":
         raise ValueError(f"{fixture_id} needs the window lane (section 0.6); the chrome lane cannot carry it")
     out.mkdir(parents=True)
@@ -627,7 +770,9 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
         shutil.rmtree(out / DATA, ignore_errors=True)
         played.unlink(missing_ok=True)
     if dumps and len(dumps) != dump_count(script["steps"]):
-        problems.append(f"the shell wrote {len(dumps)} dumps for the script's {dump_count(script['steps'])}")
+        problems.append(f"the shell wrote {len(dumps)} dumps for the script's {dump_count(script['steps'])}: the steps "
+                        "played are not named in them (since)")
+    dumps = since(dumps, script["steps"])
     text = json.dumps(dumps, ensure_ascii=False)
     if leaks(text):
         problems.append("a dump holds a leak word: the dumps are withheld")
@@ -643,6 +788,91 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
                   problems=problems, **score(script, dumps))
     write_record(out, record)
     return (0 if not problems else 1), record
+
+
+# N1 (Fable, re-check of 47394699): the fields an agent writes itself. They are exempt from the leak check (an agent
+# cannot leak what it does not know); a friction entry keeps the driver's own fields (unit, layer, sample) checked.
+AGENT_FIELDS = ("answer", "findings", "friction", "note")
+AGENT_FRICTION = ("step", "wanted", "tried", "answer", "6cs")
+
+
+def own(doc: dict) -> dict:
+    """A document without the agent's own words, for the leak check: the driver's fields only."""
+    kept = {k: v for k, v in doc.items() if k not in AGENT_FIELDS}
+    if isinstance(doc.get("friction"), list):
+        kept["friction"] = [{k: v for k, v in row.items() if k not in AGENT_FRICTION}
+                            for row in doc["friction"] if isinstance(row, dict)]
+    return kept
+
+
+def answer_unit(unit: str, answer_path: Path, out: Path, seed: int | None = None,
+                ledgers: list[Path] | None = None) -> tuple[int, dict]:
+    """E-F1: answers a played attempt once, after play, from its own dumps, without replaying. The attempt is the
+    unit's record with the answer file's attempt number under the unit's key (sealed when a seed is given; no list is
+    read). It must have played or failed after play with its dumps kept, its script must have given no answer, and no
+    answer to it may exist yet. Completion counts the answer; the answer is not an attempt."""
+    if out.exists():
+        raise ValueError("--out must be a new folder")
+    if leaks(out.name) or leaks(unit):
+        raise ValueError("the out folder's name or the unit names a leak word")
+    profile, fixture_id = parse_unit(unit)
+    if profile == CHECK:
+        raise ValueError("a check unit takes no answer")
+    fixture = unit_fixture(profile, fixture_id)
+    raw = answer_path.read_bytes()
+    doc = json.loads(raw.decode("utf-8"))
+    if not isinstance(doc, dict) or doc.get("format") != ANSWER_FORMAT or set(doc) - {"format", "unit", "attempt",
+                                                                                       "answer", "findings", "friction",
+                                                                                       "note"}:
+        raise ValueError(f"{answer_path.name}: an answer file is {ANSWER_FORMAT} with unit, attempt, answer, findings, "
+                         "friction and note")
+    if doc.get("unit") != unit or doc.get("attempt") not in (1, 2) or "answer" not in doc:
+        raise ValueError(f"{answer_path.name}: the answer names another unit, no attempt 1 or 2, or no answer")
+    # F-1: the agent's findings (sentences) and friction (objects) for the attempt travel with its answer, which may be
+    # null when no record showed the value.
+    findings, said = doc.get("findings", []), doc.get("friction", [])
+    if not isinstance(findings, list) or not all(isinstance(item, str) for item in findings) \
+            or not isinstance(said, list) or not all(isinstance(item, dict) for item in said):
+        raise ValueError(f"{answer_path.name}: findings are sentences and friction is a list of objects")
+    # N1: only the driver's own fields are checked for leak words; the agent's words are its own (AGENT_FIELDS).
+    if leaks(json.dumps(own(doc), ensure_ascii=False)):
+        raise ValueError(f"{answer_path.name}: the answer file holds a leak word outside the agent's own words")
+    if (fixture.get("answer") or {}).get("kind") != "value":
+        raise ValueError(f"{fixture_id} is judged on its screen, not on an answer")
+    key = unit_key(profile, fixture_id, seed, seed is not None)
+    attempt = doc["attempt"]
+    played = [(folder, record) for folder, record in nearby(out, RECORD, ledgers)
+              if record.get("format") == RECORD_FORMAT and record.get("key") == key
+              and record.get("attempt") == attempt]
+    if not played:
+        raise ValueError(f"{unit} has no attempt {attempt} under its key to answer")
+    # Fable's gate-6 minor: once the next attempt has a record, the agent has seen more than this attempt showed.
+    if any(r.get("format") == RECORD_FORMAT and r.get("key") == key and r.get("attempt") == attempt + 1
+           and r.get("status") != "not_run" for _, r in nearby(out, RECORD, ledgers)):
+        raise ValueError(f"{unit}'s attempt {attempt + 1} has a record: attempt {attempt} takes no answer any more")
+    # R-m2: a not_run or started record of the same key and attempt (a copy, or a launch that stopped) may be found
+    # first; the record that played is the one answered, and only when none played is the answer refused.
+    folder, record = next(((f, r) for f, r in played if r.get("status") in ("played", "failed")
+                           and (f / UNIT / "dumps.jsonl").is_file()), played[0])
+    dumps_file = folder / UNIT / "dumps.jsonl"
+    if record.get("status") not in ("played", "failed") or not dumps_file.is_file():
+        raise ValueError(f"{unit}'s attempt {attempt} was not played, or its dumps were not kept")
+    script = folder / UNIT / "script.json"
+    if script.is_file() and load_json(script).get("answer") is not None:
+        raise ValueError(f"{unit}'s attempt {attempt} answered in its script: one answer per attempt")
+    if any(other.get("key") == key and other.get("attempt") == attempt
+           for _, other in nearby(out, ANSWERED, ledgers) if other.get("format") == ANSWERED_FORMAT):
+        raise ValueError(f"{unit}'s attempt {attempt} has an answer already: one answer per attempt")
+    dumps = [json.loads(line) for line in dumps_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+    answered = {"format": ANSWERED_FORMAT, "unit": unit, "key": key, "attempt": attempt,
+                "script_sha256": record.get("script_sha256"), "answer_sha256": hashlib.sha256(raw).hexdigest(),
+                "answer": doc["answer"], "completed": completed(fixture, {"answer": doc["answer"]}, dumps),
+                "findings": findings, "friction": friction(doc, unit)}
+    if leaks(json.dumps(own(answered), ensure_ascii=False)):
+        raise RuntimeError("the answer's record would hold a leak word outside the agent's own words")
+    out.mkdir(parents=True)
+    write_json(out / ANSWERED, answered)
+    return 0, answered
 
 
 def run_check(unit: str, name: str, script_path: Path, out: Path, lane: str, build: Path | None,
@@ -692,17 +922,46 @@ def machine_findings(run: Path) -> list[dict]:
                      "false alarm or an agent's finding"}]
 
 
+def started(run: Path) -> dict | None:
+    """The run's STARTED facts (run_id, sha, suite, start), which run.ps1 pushes before it polls (E-F7)."""
+    path = run / "STARTED"
+    try:
+        doc = load_json(path) if path.is_file() else None
+    except (OSError, ValueError):
+        return None
+    return {key: doc.get(key) for key in ("run_id", "sha", "suite", "start")} if isinstance(doc, dict) else None
+
+
 def report(run: Path, defects_path: Path | None = None, judged_path: Path | None = None) -> dict:
     """The run's report: per profile, the units and their scores; the defects found against the sealed list, with
     false alarms (from a judge's file, when given); the boundary ledger; the friction list; and the attempt audit.
     Only the report names defects."""
     units = records(run)
+    # E-F1: an answer after play gives its attempt's completion (one per attempt; the first found counts), and (F-1)
+    # its findings and friction.
+    answers: dict[tuple, dict] = {}
+    for path in sorted(run.rglob(ANSWERED)):
+        try:
+            doc = load_json(path)
+        except (OSError, ValueError):
+            continue
+        if isinstance(doc, dict) and doc.get("format") == ANSWERED_FORMAT:
+            answers.setdefault((doc.get("key"), doc.get("attempt")), doc)
     defects = load_defects(defects_path) if defects_path else None
     judged = load_json(judged_path) if judged_path else None
     if judged is not None and judged.get("format") != JUDGED_FORMAT:
         raise ValueError(f"the judged file is not {JUDGED_FORMAT}")
+    # A judged file covers every played attempt (unit#attempt); a missing one is refused, not left unjudged.
+    if judged is not None:
+        needed = {f"{r['unit']}#{r.get('attempt')}" for _, r in units
+                  if r["profile"] != CHECK and r["status"] in ("played", "failed")}
+        missing = sorted(needed - set((judged.get("units") or {})))
+        if missing:
+            raise ValueError(f"the judged file has no verdict for {', '.join(missing)}")
     profiles: dict[str, dict] = {}
     keys: dict[str, set] = {}
+    per_unit: dict[str, dict] = {}
+    verdicts = 0
     boundary_total, frictions, planted, found, false_alarms, unjudged = 0, [], [], [], 0, []
     for folder, record in units:
         keys.setdefault(record["key"], set()).add((record.get("attempt"), record.get("script_sha256")))
@@ -711,39 +970,61 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
             profiles[CHECK]["units"] += 1
             profiles[CHECK]["passed"] += record["status"] == "played"
             continue
-        p = profiles.setdefault(record["profile"], {"units": 0, "completed": 0, "not_built": 0, "failed": 0,
+        p = profiles.setdefault(record["profile"], {"units": 0, "completed": 0, "not_built": 0, "not_run": 0, "failed": 0,
                                                     "operations": [], "recoveries": 0, "words": 0, "keys": set()})
-        p["units"] += 1
-        if record["status"] == "not_built":
-            p["not_built"] += 1
+        # A unit not built or not run never played: it is counted apart, not among the profile's units.
+        if record["status"] in ("not_built", "not_run"):
+            p[record["status"]] += 1
             continue
+        p["units"] += 1
         p["failed"] += record["status"] != "played"
-        p["completed"] += record.get("completed") is True
-        if record.get("completed"):
+        answered = answers.get((record["key"], record.get("attempt"))) or {}
+        done = record.get("completed") is True or answered.get("completed") is True
+        p["completed"] += done
+        # Completion per unit, with the first attempt that completed (the minors of Fable's gate-6 check).
+        row = per_unit.setdefault(record["unit"], {"attempts": 0, "completed_attempt": None, "planted": False})
+        row["attempts"] += 1
+        if done and (row["completed_attempt"] is None or record.get("attempt", 0) < row["completed_attempt"]):
+            row["completed_attempt"] = record.get("attempt")
+        if done:
             p["operations"].append(record.get("operations", 0))
         p["recoveries"] += record.get("recoveries", 0)
         p["words"] += record.get("words", 0)
         p["keys"] |= set(record.get("keys", []))
         boundary_total += (record.get("boundary") or {}).get("total", 0)
-        frictions += record.get("friction", [])
+        frictions += record.get("friction", []) + list(answered.get("friction") or [])
+        verdict = (judged or {}).get("units", {}).get(f"{record['unit']}#{record.get('attempt')}")
+        if verdict is not None:
+            verdicts += 1
+            # A false alarm counts on every judged attempt, clean or planted.
+            false_alarms += int(verdict.get("false_alarms", 0))
         if defects is not None and record.get("sealed"):
             defect = select(defects, record["profile"], record["fixture"], record["seed"])
             if defect["change"]:
-                planted.append({"unit": record["unit"], "attempt": record.get("attempt"), "defect": defect["id"]})
-            verdict = (judged or {}).get("units", {}).get(f"{record['unit']}#{record.get('attempt')}")
+                # F-2: an attempt saw its defect only when its dumps reached the agent.
+                planted.append({"unit": record["unit"], "attempt": record.get("attempt"), "defect": defect["id"],
+                                "seen": record.get("dumps", 0) > 0})
+                row["planted"] = True
             if verdict is None:
                 script = folder / UNIT / "script.json"
+                said = answered.get("findings") if "findings" in answered else \
+                    load_json(script).get("findings", []) if script.is_file() else []
                 unjudged.append({"unit": record["unit"], "attempt": record.get("attempt"), "defect": defect["id"],
-                                 "findings": load_json(script).get("findings", []) if script.is_file() else []})
+                                 "findings": said})
             else:
                 found += [d for d in verdict.get("found", []) if d == defect["id"]]
-                false_alarms += int(verdict.get("false_alarms", 0))
     for p in profiles.values():
         if "keys" in p:
             ops = p.pop("operations")
             p["operations_per_task"] = round(sum(ops) / len(ops), 1) if ops else None
             p["keys"] = len(p["keys"])
-    planted_ids = sorted({row["defect"] for row in planted})
+    # F-2: the catch rate's denominator is the defects at least one attempt saw; the others are listed as unseen.
+    planted_ids = sorted({row["defect"] for row in planted if row["seen"]})
+    unseen_ids = sorted({row["defect"] for row in planted} - set(planted_ids))
+    split = {kind: {"units": sum(1 for r in per_unit.values() if r["planted"] == (kind == "planted")),
+                    "completed": sum(1 for r in per_unit.values()
+                                     if r["planted"] == (kind == "planted") and r["completed_attempt"] is not None)}
+             for kind in ("clean", "planted")}
     doc = {"format": REPORT_FORMAT, "units": len(units), "profiles": profiles,
            "boundary": {"total": boundary_total, "gate": 0, "passed": boundary_total == 0},
            "friction": frictions,
@@ -752,11 +1033,24 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
            # A profile with no built fixture among its own or its passed levels has no unit that can play (CS M1).
            "short": [profile for profile in PROFILES if not playable(profile)],
            "transferred": NOT_MEASURED,
-           "machine_findings": machine_findings(run)}
+           "answers": len(answers),
+           # E-F9: the totals count attempts (played or failed after starting) apart from units not run, units not
+           # built and answers, none of which is an attempt's play.
+           "totals": {"attempts": sum(1 for _, r in units if r["profile"] != CHECK and r["status"] not in ("not_built",
+                                                                                                         "not_run")),
+                      "not_run": sum(1 for _, r in units if r["status"] == "not_run"),
+                      "not_built": sum(1 for _, r in units if r["status"] == "not_built"),
+                      "answers": len(answers)},
+           # E-F9: the run this report is on, as run.ps1 announced it (E-F7), or None outside a run's folder.
+           "started": started(run),
+           "machine_findings": machine_findings(run),
+           "per_unit": per_unit,
+           "split": split}
     if defects is not None:
-        caught = sorted(set(found))
-        doc["defects"] = {"planted": planted_ids, "found": caught, "false_alarms": false_alarms,
-                          "catch_rate": round(len(caught) / len(planted_ids), 3) if planted_ids and judged else None,
+        caught = sorted(set(found) & set(planted_ids))
+        doc["defects"] = {"planted": planted_ids, "unseen": unseen_ids, "found": caught, "false_alarms": false_alarms,
+                          # null, not 0.0, when no verdict was given
+                          "catch_rate": round(len(caught) / len(planted_ids), 3) if planted_ids and verdicts else None,
                           "unjudged": unjudged, "units": planted,
                           "not_plantable": ["a late result overwriting a newer one",
                                             "a key whose meaning changes with the hovered view without the key map "
@@ -778,6 +1072,7 @@ def main(argv: list[str] | None = None) -> int:
     action.add_argument("--unit", help="PROFILE/FIXTURE")
     action.add_argument("--brief", metavar="PROFILE/FIXTURE", help="write the unit's brief into --out")
     action.add_argument("--report", type=Path, metavar="RUN_FOLDER")
+    action.add_argument("--answer", metavar="PROFILE/FIXTURE", help="answer a played attempt (--script: its file)")
     parser.add_argument("--script", type=Path)
     parser.add_argument("--out", type=Path)
     parser.add_argument("--lane", choices=LANES)
@@ -791,7 +1086,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.report:
             doc = report(args.report, args.defects, args.judged)
-            write_json(args.report / "report.json", doc)
+            write_json(args.report / (JUDGED_REPORT if args.judged else "report.json"), doc)
             print(f"M600_D03_REPORT units={doc['units']} boundary={doc['boundary']['total']}")
             return 0
         if args.brief:
@@ -801,6 +1096,13 @@ def main(argv: list[str] | None = None) -> int:
             args.out.mkdir(parents=True)
             write_json(args.out / "brief.json", brief(profile, unit_fixture(profile, fixture)))
             return 0
+        if args.answer:
+            if args.script is None or args.out is None or args.defects is not None:
+                raise ValueError("--answer needs --script and --out, and reads no list")
+            code, answered = answer_unit(args.answer, args.script, args.out.resolve(), args.seed, args.ledger)
+            print(f"M600_D03_ANSWER unit={answered['unit']} attempt={answered['attempt']} "
+                  f"completed={answered['completed']}")
+            return code
         if args.script is None or args.out is None or args.lane is None:
             raise ValueError("--unit needs --script, --out and --lane")
         if args.seed is not None and not 0 <= args.seed <= 2147483647:
@@ -816,6 +1118,9 @@ def main(argv: list[str] | None = None) -> int:
     if record["status"] == "not_built":
         print(f"M600_D03_UNIT_NOT_BUILT unit={record['unit']} blocked={record.get('blocked')}")
         return NOT_BUILT_EXIT
+    if record["status"] == "not_run":
+        print(f"M600_D03_UNIT_NOT_RUN unit={record['unit']} state={record['fixture']}")
+        return NOT_RUN_EXIT
     print(f"M600_D03_UNIT_{'PASS' if code == 0 else 'FAIL'} unit={record['unit']} status={record['status']} "
           f"completed={record.get('completed')} boundary={(record.get('boundary') or {}).get('total')}")
     return code

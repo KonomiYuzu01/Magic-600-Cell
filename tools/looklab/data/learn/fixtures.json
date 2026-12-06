@@ -25,10 +25,10 @@
       "level": "LV3",
       "state": "mid-solve",
       "digest": "468b81f464b9ae5d8794fb6954991d5259ec0c4b4e1068e05cbe22289c7983ac",
-      "task": "Make O13 the working orbit and read the strip's Residual: how many of its positions are not at Home.",
+      "task": "Make O33 the working orbit and read the strip's Residual: how many of its positions are not at Home.",
       "answer": {
         "kind": "value",
-        "value": 6480
+        "value": 2058
       }
     },
     {
@@ -56,10 +56,10 @@
       "level": "LV5",
       "state": "mid-solve",
       "digest": "468b81f464b9ae5d8794fb6954991d5259ec0c4b4e1068e05cbe22289c7983ac",
-      "task": "Name p0669 as the Target and read from the strip where its Wanted piece is now.",
+      "task": "Name p3415 as the Target and read from the strip where its Wanted piece is now.",
       "answer": {
         "kind": "value",
-        "value": "at p2042"
+        "value": "at p1188"
       }
     },
     {
@@ -67,10 +67,10 @@
       "level": "LV5",
       "state": "mid-solve",
       "digest": "468b81f464b9ae5d8794fb6954991d5259ec0c4b4e1068e05cbe22289c7983ac",
-      "task": "Assign p0853 as Buffer B and read from the strip which piece it holds.",
+      "task": "Assign p3599 as Buffer B and read from the strip which piece it holds.",
       "answer": {
         "kind": "value",
-        "value": "pc3599"
+        "value": "pc2226"
       }
     },
     {

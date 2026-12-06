@@ -5,6 +5,7 @@ Standard library only.
 import contextlib
 import io
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -103,8 +104,8 @@ def unit_script(unit: str, steps: list[dict], attempt: int = 1, **more) -> dict:
 class FakeShell:
     """Plays nothing: answers one synthetic dump per dumped step, and records what the driver handed it."""
 
-    def __init__(self, lines=None, problems=None):
-        self.lines, self.problems, self.calls = lines or [], problems or [], []
+    def __init__(self, lines=None, problems=None, extra=None):
+        self.lines, self.problems, self.calls, self.extra = lines or [], problems or [], [], extra or {}
 
     def __call__(self, name, script, out, build, state, lane, data, sample):
         played = json.loads(script.read_text(encoding="utf-8"))
@@ -114,7 +115,7 @@ class FakeShell:
         dumps = [{"do": "start", "lines": [["frame", "Solve"]]}]
         for step in played["steps"]:
             if not step.get("quiet"):
-                dumps.append({"do": "step", "lines": [["frame", text] for text in self.lines]})
+                dumps.append({"do": "step", "lines": [["frame", text] for text in self.lines], **self.extra})
         return dumps, list(self.problems)
 
 
@@ -142,11 +143,11 @@ class Driver(Sandbox):
     synthetic dumps; it calls no model and never launches here."""
 
     def test_a_unit_plays_scores_and_keeps_its_folder_to_what_the_agent_reads(self):
-        shell = FakeShell(lines=["Wanted · derived", "at p2042"])
-        steps = [{"chord": "Space"}, {"text": "> target.current.set p0669"}, {"chord": "Enter", "dump": True},
+        shell = FakeShell(lines=["Target", "p3415", "Wanted · derived", "at p1188"])
+        steps = [{"chord": "Space"}, {"text": "> target.current.set p3415"}, {"chord": "Enter", "dump": True},
                  {"chord": "Escape"}, {"wait_ms": 300}]
         code, record = solve_test.run_unit("novice/lv5-wanted", self.script(unit_script(
-            "novice/lv5-wanted", steps, answer="at p2042", findings=["the strip's word is small"])),
+            "novice/lv5-wanted", steps, answer="at p1188", findings=["the strip's word is small"])),
             self.out("u01"), "chrome", player=shell)
         self.assertEqual(code, 0)
         self.assertEqual((record["status"], record["completed"]), ("played", True))
@@ -226,7 +227,13 @@ class Driver(Sandbox):
                                 player=shell, ledgers=[pushed])
 
     def test_lanes_profiles_and_blocked_fixtures(self):
-        shell = FakeShell()
+        # The Jumble state's session fixture is written here, as startup.ps1 writes it on the VM (E-F4).
+        kept = solve_test.d02_run.FIXTURES
+        solve_test.d02_run.FIXTURES = self.root / "fixtures"
+        self.addCleanup(setattr, solve_test.d02_run, "FIXTURES", kept)
+        (self.root / "fixtures" / "wj-ia-300").mkdir(parents=True)
+        (self.root / "fixtures" / "wj-ia-300" / "fixture.json").write_text("{}")
+        shell = FakeShell(lines=["cap 91 · above floor · N_c 957"], extra={"named": 91})
         with self.assertRaises(ValueError):  # a Jumble state needs the window lane
             solve_test.run_unit("researcher/lj1-cap", self.script(unit_script("researcher/lj1-cap", [{"chord": "A"}])),
                                 self.out("l1"), "chrome", player=shell)
@@ -389,7 +396,7 @@ class Review(Sandbox):
             "researcher": ["lj1-cap"]})
         shell = FakeShell()
         unit = "practitioner/lv3-residual"
-        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], answer="6480")),
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], answer="2058")),
                                            self.out("p1"), "chrome", player=shell)
         self.assertEqual((code, record["practice"]), (0, True))
         unit = "novice/lv3-residual"
@@ -629,6 +636,471 @@ class Review(Sandbox):
                     solve_test.play = kept
                 self.assertNotEqual(code, 0)
                 self.assertEqual(solve_test.leaks(out.getvalue() + err.getvalue()), [], out.getvalue() + err.getvalue())
+
+
+class Fix(Sandbox):
+    """The fix of the instrument after the reduced run (integrator, 6 December 2026): each step a failing check first."""
+
+    def answer(self, unit: str, attempt: int, value, **more) -> Path:
+        self.n += 1
+        path = self.root / f"a{self.n}.json"
+        path.write_text(json.dumps({"format": solve_test.ANSWER_FORMAT, "unit": unit, "attempt": attempt,
+                                    "answer": value, **more}), encoding="utf-8")
+        return path
+
+    def test_f1_a_played_attempt_may_be_answered_once_after_play(self):
+        # E-F1: completion was judged only on the script's own answer, fixed before play, so attempt 1 was blind. A
+        # played attempt may now be answered once, after play, from its own dumps; that answer counts for completion,
+        # is not an attempt, and the ledger refuses a second one. The script's own answer stays valid.
+        unit = "novice/lv3-residual"
+        code, played = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("u1"),
+                                           "chrome", player=FakeShell(["Residual", "2058", "O33"]))
+        self.assertEqual((code, played["completed"]), (0, False))
+        ledger = self.root / "work"
+        code, answered = solve_test.answer_unit(unit, self.answer(unit, 1, 2058), self.out("a1"), ledgers=[ledger])
+        self.assertEqual((code, answered["format"], answered["completed"]), (0, solve_test.ANSWERED_FORMAT, True))
+        self.assertEqual((answered["key"], answered["attempt"], answered["script_sha256"]),
+                         (played["key"], 1, played["script_sha256"]))
+        self.assertEqual(solve_test.attempts(self.out("u2"), played["key"], [ledger]), 1, "an answer is not an attempt")
+        with self.assertRaises(ValueError):  # one answer per attempt
+            solve_test.answer_unit(unit, self.answer(unit, 1, 2058), self.out("a2"), ledgers=[ledger])
+        with self.assertRaises(ValueError):  # no played attempt 2
+            solve_test.answer_unit(unit, self.answer(unit, 2, 2058), self.out("a3"), ledgers=[ledger])
+        doc = solve_test.report(self.root)
+        self.assertEqual(doc["profiles"]["novice"]["completed"], 1)
+        self.assertEqual(doc["answers"], 1)
+        # A wrong answer is counted and does not complete; the script's own answer stays valid, and an attempt that
+        # answered in its script takes no second answer.
+        unit = "novice/lv5-wanted"
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("u3"), "chrome",
+                            player=FakeShell())
+        code, wrong = solve_test.answer_unit(unit, self.answer(unit, 1, "at p1"), self.out("a4"), ledgers=[ledger])
+        self.assertEqual((code, wrong["completed"]), (0, False))
+        unit = "novice/lv5-buffer"
+        code, own = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], answer="pc2226")),
+                                        self.out("u4"), "chrome", player=FakeShell(["Buffer B", "p3599", "pc2226"]))
+        self.assertTrue(own["completed"])
+        with self.assertRaises(ValueError):
+            solve_test.answer_unit(unit, self.answer(unit, 1, "pc2226"), self.out("a5"), ledgers=[ledger])
+        # Not built, not played: nothing to answer. A malformed or leaking answer file is refused.
+        solve_test.run_unit("novice/lv4-protect", self.script(unit_script("novice/lv4-protect", [{"chord": "A"}])),
+                            self.out("u5"), "chrome", player=FakeShell())
+        for path in (self.answer("novice/lv4-protect", 1, 1), self.answer("novice/lv3-unknown", 1, "unknown"),
+                     self.answer("novice/lv3-residual", 1, 2058, extra=1)):
+            with self.subTest(path=path.name), self.assertRaises(ValueError):
+                solve_test.answer_unit(json.loads(path.read_text())["unit"], path, self.out(f"x{path.stem}"),
+                                       ledgers=[ledger])
+        # A sealed attempt is answered under its own key: the seed names it, and no list is read.
+        self.assertEqual(solve_test.main(["--answer", "novice/lv3-unknown", "--script",
+                                          str(self.answer("novice/lv3-unknown", 1, "unknown")), "--out",
+                                          str(self.out("a6")), "--seed", "4", "--ledger", str(ledger)]), 2)
+
+    def test_f3_every_dump_names_the_steps_played_since_the_one_before(self):
+        # E-F3: a step that changed the screen but wrote no dump made the next dump look like the cause (an Escape that
+        # cancelled a task was blamed on the following chord). Each dump carries the steps played since the previous
+        # dump, by kind and key or text only, so an undumped step is named. The 12-dump cap stays.
+        unit = "novice/lv3-residual"
+        steps = [{"chord": "A"}, {"chord": "Escape"}, {"chord": "B", "dump": True}, {"wait_ms": 100}, {"text": "x"}]
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, steps)), self.out("s1"), "chrome",
+                                           player=FakeShell())
+        dumps = [json.loads(line) for line in
+                 (self.out("s1") / solve_test.UNIT / "dumps.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([dump["since"] for dump in dumps], [
+            [],
+            [{"kind": "chord", "key": "A"}, {"kind": "chord", "key": "Escape"}, {"kind": "chord", "key": "B"}],
+            [{"kind": "wait_ms", "ms": 100}, {"kind": "text", "text": "x"}]])
+        self.assertEqual(solve_test.CAPS["dumps"], 12)
+
+    def test_f_3_a_clicks_outcome_reaches_the_next_dumps_since(self):
+        # F-3 (Fable, gate 6): a click that matched nothing marked only its own dump, which a quiet click never writes,
+        # so the agent could not tell. The player keeps every step's outcome until the next dump ("played"), and the
+        # driver puts a click's outcome on its entry in "since": clicked, not found, or ambiguous with the count.
+        class Telling(FakeShell):
+            def __call__(self, *args):
+                dumps, problems = super().__call__(*args)
+                dumps[1]["played"] = [{"step": 0, "do": "click text List (not found)"},
+                                      {"step": 1, "do": "click text O33"}]
+                dumps[2]["played"] = [{"step": 2, "do": "click text Console (ambiguous: 2)"},
+                                      {"step": 3, "do": "chord Escape"}]
+                return dumps, problems
+        unit = "novice/lv3-residual"
+        steps = [{"click": "List"}, {"click": "O33", "dump": True}, {"click": "Console"}, {"chord": "Escape"}]
+        solve_test.run_unit(unit, self.script(unit_script(unit, steps)), self.out("s1"), "chrome", player=Telling())
+        dumps = [json.loads(line) for line in
+                 (self.out("s1") / solve_test.UNIT / "dumps.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([dump["since"] for dump in dumps], [
+            [],
+            [{"kind": "click", "text": "List", "outcome": "not found"}, {"kind": "click", "text": "O33", "outcome": "clicked"}],
+            [{"kind": "click", "text": "Console", "outcome": "ambiguous: 2"}, {"kind": "chord", "key": "Escape"}]])
+        self.assertFalse(any("played" in dump for dump in dumps), "the player's raw list stays out of the agent's dumps")
+        # The player keeps each step's outcome, quiet ones too, and writes them into the next dump.
+        player = (ROOT / "renderer" / "shell" / "project" / "D02" / "ShellJumble.cs").read_text(encoding="utf-8")
+        self.assertIn("private readonly List<(int Step, string Do)> _played = new();", player)
+        tail = player[player.index('throw new FormatException("Unknown D02 script step: " + step);'):]
+        tail = tail[:tail.index("private static string GripPointer")]
+        self.assertIn("_played.Add((_next - 1, _doing));", tail)
+        dump = player[player.index("private void Dump()"):]
+        dump = dump[:dump.index('json.WriteBoolean("sample"')]
+        self.assertIn('json.WriteStartArray("played");', dump)
+        self.assertIn("_played.Clear();", dump)
+
+    def test_f_3_outcomes_pair_with_the_players_step_index_not_its_order(self):
+        # Re-check minor 2: an outcome goes to the step whose index the player wrote, never by position, so a step the
+        # player did not record (refused or skipped) or a list out of order cannot shift outcomes onto other steps.
+        steps = [{"click": "A1"}, {"click": "B2"}, {"click": "C3", "dump": True}, {"chord": "Escape"}]
+        start = {"do": "start"}
+        cases = [
+            ([{"step": 1, "do": "click text B2 (not found)"}, {"step": 2, "do": "click text C3"}],
+             [{"kind": "click", "text": "A1"}, {"kind": "click", "text": "B2", "outcome": "not found"},
+              {"kind": "click", "text": "C3", "outcome": "clicked"}]),
+            ([{"step": 2, "do": "click text C3 (ambiguous: 3)"}, {"step": 0, "do": "click text A1"}],
+             [{"kind": "click", "text": "A1", "outcome": "clicked"}, {"kind": "click", "text": "B2"},
+              {"kind": "click", "text": "C3", "outcome": "ambiguous: 3"}]),
+            ([{"step": 7, "do": "click text A1 (not found)"}, {"do": "click text B2 (not found)"}, "x"],
+             [{"kind": "click", "text": "A1"}, {"kind": "click", "text": "B2"}, {"kind": "click", "text": "C3"}]),
+        ]
+        for played, expected in cases:
+            with self.subTest(played=played):
+                dumps = solve_test.since([start, {"do": "x", "played": played}, {"do": "y", "played": []}], steps)
+                self.assertEqual(dumps[1]["since"], expected)
+                self.assertEqual(dumps[2]["since"], [{"kind": "chord", "key": "Escape"}])
+
+    def test_f2_a_click_step_clicks_the_one_visible_control_with_that_text(self):
+        # E-F2: the steps were keys and text only, so the rail, the cap map, the key map's List button and the Console
+        # tab were out of reach. A click step names a control by its visible text (a button, a tab, a rail cell); the
+        # player clicks the one visible control with that text and refuses when none or more than one has it.
+        unit = "novice/lv3-residual"
+        steps = [{"click": "List"}, {"click": "Console", "dump": True}, {"chord": "Escape"}]
+        script = self.script(unit_script(unit, steps))
+        self.assertEqual(solve_test.load_script(script, unit)[0]["steps"], steps)
+        played = solve_test.played_script(None, steps)["steps"]
+        self.assertEqual(played, [{"click_text": "List", "quiet": True}, {"click_text": "Console"}, {"chord": "Escape"}])
+        self.assertEqual(solve_test.step_name({"click": "List"}), {"kind": "click", "text": "List"})
+        for bad in ({"click": ""}, {"click": 3}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                solve_test.load_script(self.script(unit_script(unit, [bad])), unit)
+        player = (ROOT / "renderer" / "shell" / "project" / "D02" / "ShellJumble.cs").read_text(encoding="utf-8")
+        branch = player[player.index('else if (step.TryGetProperty("click_text", out var clickText))'):]
+        branch = branch[:branch.index("else if (step.TryGetProperty(", 1)]
+        self.assertIn("if (found.Count == 1) Click(found[0]);", branch)
+        self.assertIn('" (not found)"', branch)
+        self.assertIn('" (ambiguous: "', branch)
+        helper = player[player.index("private static void VisibleText("):]
+        for kind in ("case Button button when button.Text == wanted:", "case TabBar bar:", "case OrbitRail rail when"):
+            self.assertIn(kind, helper)
+        self.assertIn("foreach (Node child in node.GetChildren(true))", helper)
+        self.assertLess(player.index('TryGetProperty("click_control"'), player.index('TryGetProperty("click_text"'))
+
+    def test_f4_a_unit_whose_state_fixture_is_missing_is_not_run(self):
+        # E-F4: researcher/lj1-cap ran without its state fixture (d02_run adds --d02-fixture only when the fixture is
+        # written), so the generic Jumble-on session launched and the unit measured nothing. Such a unit is now refused
+        # before play with status not_run, counted apart from played, and it is not an attempt.
+        unit = "researcher/lj1-cap"
+        kept = solve_test.d02_run.FIXTURES
+        solve_test.d02_run.FIXTURES = self.root / "no-fixtures"
+        try:
+            shell = FakeShell()
+            code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("n1"),
+                                               "window", player=shell)
+            self.assertEqual((code, record["status"], shell.calls), (0, "not_run", []))
+            self.assertEqual(solve_test.attempts(self.out("n2"), record["key"]), 0, "a unit not run is not an attempt")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                exit_code = solve_test.main(["--unit", unit, "--script", str(self.script(unit_script(unit, [{"chord": "A"}]))),
+                                             "--out", str(self.out("n3")), "--lane", "window"])
+            self.assertEqual(exit_code, solve_test.NOT_RUN_EXIT)
+            self.assertEqual(solve_test.NOT_RUN_EXIT, 4)
+            self.assertIn("M600_D03_UNIT_NOT_RUN", out.getvalue())
+            (solve_test.d02_run.FIXTURES / "wj-ia-300").mkdir(parents=True)
+            (solve_test.d02_run.FIXTURES / "wj-ia-300" / "fixture.json").write_text("{}")
+            code, played = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("n4"),
+                                               "window", player=shell)
+            self.assertEqual(played["status"], "played")
+        finally:
+            solve_test.d02_run.FIXTURES = kept
+        doc = solve_test.report(self.root)
+        self.assertEqual((doc["profiles"]["researcher"]["not_run"], doc["profiles"]["researcher"]["units"]), (2, 1))
+        self.assertEqual(doc["totals"], {"attempts": 1, "not_run": 2, "not_built": 0, "answers": 0})
+
+    def test_f5_the_judged_report_is_written_beside_the_report(self):
+        # E-F5: the judged report could run only where the list may be decoded, the VM, and it never ran there. With
+        # --judged the driver writes report-judged.json and leaves report.json as it was.
+        (self.root / "report.json").write_text('{"kept": true}', encoding="utf-8")
+        defects = self.root / "list.json"
+        defects.write_text(json.dumps({"format": "magic600-d03-defects/1", "defects": [{"id": "zz-1", "change": []}]}))
+        judged = self.root / "judged.json"
+        judged.write_text(json.dumps({"format": solve_test.JUDGED_FORMAT, "units": {}}))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = solve_test.main(["--report", str(self.root), "--defects", str(defects), "--judged", str(judged)])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads((self.root / "report.json").read_text(encoding="utf-8")), {"kept": True})
+        self.assertEqual(json.loads((self.root / solve_test.JUDGED_REPORT).read_text(encoding="utf-8"))["format"],
+                         solve_test.REPORT_FORMAT)
+        self.assertEqual(solve_test.JUDGED_REPORT, "report-judged.json")
+
+    def test_f9_the_report_counts_answers_and_units_not_run_apart_and_carries_started(self):
+        # E-F9: answers and units not run are counted apart from played units, and the report carries the run's
+        # STARTED facts (E-F7), so it names the run it reports on.
+        unit = "novice/lv3-residual"
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("p1"), "chrome",
+                            player=FakeShell(["Residual", "2058", "O33"]))
+        ledger = self.root / "work"
+        path = self.root / "answer.json.in"
+        path.write_text(json.dumps({"format": solve_test.ANSWER_FORMAT, "unit": unit, "attempt": 1, "answer": 2058}))
+        solve_test.answer_unit(unit, path, self.out("a1"), ledgers=[ledger])
+        started = {"run_id": "20261206T000000Z-d03-run-0123abcd", "sha": "0" * 40, "suite": "d03-run",
+                   "start": "2026-12-06T00:00:00Z"}
+        (self.root / "STARTED").write_text(json.dumps(started), encoding="utf-8")
+        doc = solve_test.report(self.root)
+        self.assertEqual(doc["started"], started)
+        novice = doc["profiles"]["novice"]
+        self.assertEqual((novice["units"], novice["completed"], novice["not_run"]), (1, 1, 0))
+        self.assertEqual(doc["answers"], 1)
+        # The totals count attempts apart from units not run, units not built and answers.
+        self.assertEqual(doc["totals"], {"attempts": 1, "not_run": 0, "not_built": 0, "answers": 1})
+        (self.root / "STARTED").unlink()
+        self.assertIsNone(solve_test.report(self.root)["started"])
+
+    def test_f11_a_named_item_completes_only_when_a_dump_shows_it_named(self):
+        # E-F11: an answer read without naming the task's item completed the unit (three units completed by chance).
+        # A fixture that names an item completes only when its answer is the truth and a dump of that attempt shows
+        # the item where the task names it: the strip's Target or Buffer B reading the position, or cap 91 named with
+        # the cap map's line reading its N_c.
+        def played(unit, answer, **shell):
+            self.n += 1
+            return solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], answer=answer)),
+                                       # each case in a run of its own: a unit has at most two attempts
+                                       self.root / f"r{self.n}" / "work" / "batch-1" / "u" / "out",
+                                       "window" if "lj1" in unit else "chrome",
+                                       player=FakeShell(**shell))[1]["completed"]
+        kept = solve_test.d02_run.FIXTURES
+        solve_test.d02_run.FIXTURES = self.root / "fixtures"
+        self.addCleanup(setattr, solve_test.d02_run, "FIXTURES", kept)
+        (self.root / "fixtures" / "wj-ia-300").mkdir(parents=True)
+        (self.root / "fixtures" / "wj-ia-300" / "fixture.json").write_text("{}")
+        wanted = solve_test.unit_fixture("novice", "lv5-wanted")["answer"]["value"]
+        held = solve_test.unit_fixture("novice", "lv5-buffer")["answer"]["value"]
+        n_c = solve_test.unit_fixture("researcher", "lj1-cap")["answer"]["value"]
+        cases = [
+            ("novice/lv5-wanted", wanted, {}, False),
+            ("novice/lv5-wanted", wanted, {"lines": ["Target", "p3415", "Wanted · derived", wanted]}, True),
+            ("novice/lv5-wanted", wanted, {"lines": ["Target · invalid", "p3415"]}, True),
+            ("novice/lv5-wanted", wanted, {"lines": ["Target frame", "p3415"]}, False),
+            ("novice/lv5-wanted", wanted, {"lines": ["Target", "p0334", "p3415"]}, False),
+            ("novice/lv5-wanted", "at p0001", {"lines": ["Target", "p3415"]}, False),
+            ("novice/lv5-buffer", held, {"lines": ["Buffer B", "p3599", held]}, True),
+            ("novice/lv5-buffer", held, {"lines": ["Buffer A", "p3599", held]}, False),
+            ("researcher/lj1-cap", n_c, {"lines": [f"cap 91 · above floor · N_c {n_c} · floor 1"]}, False),
+            ("researcher/lj1-cap", n_c, {"lines": [f"cap 91 · above floor · N_c {n_c} · floor 1"],
+                                         "extra": {"named": 91}}, True),
+            ("researcher/lj1-cap", n_c, {"lines": [f"cap 91 · above floor · N_c {n_c}0"], "extra": {"named": 91}}, False),
+            ("researcher/lj1-cap", n_c, {"lines": [f"cap 9 · above floor · N_c {n_c}"], "extra": {"named": 9}}, False),
+        ]
+        for unit, answer, shell, done in cases:
+            with self.subTest(unit=unit, answer=answer, shell=shell):
+                self.assertIs(played(unit, answer, **shell), done)
+        # A fixture that names nothing keeps the answer alone; an answer after play is held to the same dumps.
+        self.assertTrue(played("novice/lv3-residual", 2058, lines=["Residual", "2058", "O33"]))
+        unit, ledger = "novice/lv5-buffer", self.root / "work"
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("q1"), "chrome",
+                            player=FakeShell())
+        code, answered = solve_test.answer_unit(unit, self.answer(unit, 1, held), self.out("q2"), ledgers=[ledger])
+        self.assertEqual((code, answered["completed"]), (0, False))
+
+    def test_f12_every_value_fixture_needs_its_item_shown_and_an_answer_alone_completes_none(self):
+        # E-F12: lv3-residual and lv3-unknown completed on the answer alone, so a script that only wrote the answer
+        # completed (the reference batch's ref01 did). Each completes now only when a dump shows the named orbit as the
+        # working orbit with that Residual on the strip, in the cell's own words: its word, its value, then the orbit.
+        def played(unit, answer, lines=(), n=[0]):
+            n[0] += 1
+            return solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "Escape"}], answer=answer)),
+                                       self.root / f"t{n[0]}" / "work" / "batch-1" / "u" / "out", "chrome",
+                                       player=FakeShell(list(lines)))[1]["completed"]
+        residual = solve_test.unit_fixture("novice", "lv3-residual")["answer"]["value"]
+        cases = [
+            ("novice/lv3-residual", residual, [], False),
+            ("novice/lv3-residual", residual, [f"Residual {residual}"], False),
+            ("novice/lv3-residual", residual, ["Residual", str(residual), "O33"], True),
+            ("novice/lv3-residual", residual, ["Residual · derived", str(residual), "O33"], True),
+            ("novice/lv3-residual", residual, ["Residual", str(residual), "O13"], False),
+            ("novice/lv3-residual", residual, ["Residual", "14", "O33"], False),
+            ("novice/lv3-residual", 14, ["Residual", "14", "O33"], False),
+            ("novice/lv3-unknown", "unknown", ["Residual", "unknown", "O14"], True),
+            ("novice/lv3-unknown", "unknown", ["Residual", "unknown", "O27"], False),
+            ("novice/lv3-unknown", "unknown", ["Next", "unknown", "O14"], False),
+        ]
+        for unit, answer, lines, done in cases:
+            with self.subTest(unit=unit, lines=lines):
+                self.assertIs(played(unit, answer, lines), done)
+        # No value fixture completes on its answer alone, whatever its answer: every one names its item.
+        values = [row for row in json.loads((solve_test.LEARN / "fixtures.json").read_text())["fixtures"]
+                  if row["answer"] and row["answer"]["kind"] == "value"]
+        self.assertEqual({row["id"] for row in values}, set(solve_test.SHOWN))
+        for row in values:
+            with self.subTest(fixture=row["id"]):
+                self.assertFalse(solve_test.shown(row, [{"lines": [["frame", "Solve"]], "named": -1}]))
+
+    def test_f_1_findings_and_friction_reach_the_report_through_the_answer(self):
+        # F-1 (Fable, gate 6): the agents' findings and friction were written to a file nothing read, and the report
+        # took them from the script, which never carries them. The answer after play carries them: answer_unit copies
+        # them into the answered record, and the report reads them from there. An answer may be null (none given).
+        defects = self.root / "list.json"
+        defects.write_text(json.dumps({"format": "magic600-d03-defects/1", "defects": [
+            {"id": "fable-91", "profile": "Novice", "kind": "wrong state",
+             "change": [{"file": "tools/looklab/data/learn/levels.json", "path": ["marks", "open"], "op": "set",
+                         "value": "shut"}]}]}), encoding="utf-8")
+        unit, ledger = "novice/lv5-wanted", self.root / "work"
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("s1"), "chrome",
+                            defects_path=defects, seed=7, player=FakeShell())
+        said = {"step": 1, "wanted": "name a Target", "tried": "E", "answer": "Target p0334"}
+        code, answered = solve_test.answer_unit(unit, self.answer(unit, 1, None, findings=["the mark reads shut"],
+                                                                  friction=[said]),
+                                                self.out("a1"), seed=7, ledgers=[ledger])
+        self.assertEqual((code, answered["completed"], answered["findings"]), (0, False, ["the mark reads shut"]))
+        self.assertEqual([(f["unit"], f["wanted"], f["answer"]) for f in answered["friction"]],
+                         [(unit, "name a Target", "Target p0334")])
+        doc = solve_test.report(self.root, defects)
+        self.assertEqual(doc["defects"]["unjudged"][0]["findings"], ["the mark reads shut"])
+        self.assertEqual([f["wanted"] for f in doc["friction"]], ["name a Target"])
+        # Findings that are not sentences, or friction that is not objects, are refused.
+        solve_test.run_unit("novice/lv5-buffer", self.script(unit_script("novice/lv5-buffer", [{"chord": "A"}])),
+                            self.out("s2"), "chrome", player=FakeShell())
+        for more in ({"findings": [1]}, {"findings": "a sentence"}, {"friction": ["x"]}):
+            with self.subTest(more=more), self.assertRaises(ValueError):
+                solve_test.answer_unit("novice/lv5-buffer", self.answer("novice/lv5-buffer", 1, None, **more),
+                                       self.out(f"b{self.n}"), ledgers=[ledger])
+
+    def test_f_2_the_catch_rate_counts_only_defects_an_agent_saw(self):
+        # F-2 (Fable, gate 6): a planted defect whose attempts returned no dump to the agent cannot be caught, so it is
+        # not in the catch rate's denominator; it is listed as unseen. With the minors: catch_rate is null with no
+        # verdict; a judged file must cover every played attempt; completion is reported per unit with the attempt
+        # that completed, clean and planted units apart; a profile's units count played attempts only.
+        defects = self.root / "list.json"
+        defects.write_text(json.dumps({"format": "magic600-d03-defects/1", "defects": [
+            {"id": "fable-91", "profile": "novice", "change": [
+                {"file": "tools/looklab/data/learn/levels.json", "path": ["marks", "open"], "op": "set", "value": "shut"}]},
+            {"id": "fable-92", "profile": "solver", "change": [
+                {"file": "tools/looklab/data/learn/levels.json", "path": ["marks", "passed"], "op": "set", "value": "done"}]},
+        ]}), encoding="utf-8")
+
+        class Silent(FakeShell):  # the shell exited before its first dump: nothing reached the agent
+            def __call__(self, *args):
+                super().__call__(*args)
+                return [], ["the shell exited 3"]
+        seen, unseen, clean = "novice/lv5-wanted", "solver/lv5-buffer", "novice/lv3-residual"
+        solve_test.run_unit(seen, self.script(unit_script(seen, [{"chord": "A"}])), self.out("s1"), "chrome",
+                            defects_path=defects, seed=7, player=FakeShell(["Target", "p3415"]))
+        solve_test.run_unit(unseen, self.script(unit_script(unseen, [{"chord": "A"}])), self.out("s2"), "chrome",
+                            defects_path=defects, seed=7, player=Silent())
+        solve_test.run_unit(clean, self.script(unit_script(clean, [{"chord": "A"}], answer=2058)), self.out("s3"),
+                            "chrome", player=FakeShell(["Residual", "2058", "O33"]))
+        doc = solve_test.report(self.root, defects)
+        self.assertEqual((doc["defects"]["planted"], doc["defects"]["unseen"]), (["fable-91"], ["fable-92"]))
+        self.assertIsNone(doc["defects"]["catch_rate"])
+        self.assertEqual(doc["per_unit"][clean], {"attempts": 1, "completed_attempt": 1, "planted": False})
+        self.assertEqual(doc["per_unit"][seen], {"attempts": 1, "completed_attempt": None, "planted": True})
+        self.assertEqual(doc["split"], {"clean": {"units": 1, "completed": 1}, "planted": {"units": 2, "completed": 0}})
+        self.assertEqual(doc["profiles"]["novice"]["units"], 2)
+        # A judged file must cover every played attempt; a missing one is refused, never silently unjudged.
+        judged = self.root / "judged.json"
+        verdicts = {f"{seen}#1": {"found": ["fable-91"], "false_alarms": 0}, f"{clean}#1": {"found": [], "false_alarms": 1}}
+        judged.write_text(json.dumps({"format": solve_test.JUDGED_FORMAT, "units": verdicts}), encoding="utf-8")
+        with self.assertRaisesRegex(ValueError, "solver/lv5-buffer#1"):
+            solve_test.report(self.root, defects, judged)
+        verdicts[f"{unseen}#1"] = {"found": [], "false_alarms": 0}
+        judged.write_text(json.dumps({"format": solve_test.JUDGED_FORMAT, "units": verdicts}), encoding="utf-8")
+        doc = solve_test.report(self.root, defects, judged)
+        self.assertEqual((doc["defects"]["found"], doc["defects"]["catch_rate"], doc["defects"]["false_alarms"]),
+                         (["fable-91"], 1.0, 1))
+        # No verdicts at all (nothing played): null, not 0.0.
+        empty = self.root / "empty"
+        empty.mkdir()
+        judged.write_text(json.dumps({"format": solve_test.JUDGED_FORMAT, "units": {}}), encoding="utf-8")
+        self.assertIsNone(solve_test.report(empty, defects, judged)["defects"]["catch_rate"])
+
+    def test_minors_a_late_answer_and_a_short_dump_count(self):
+        # Fable's gate-6 minors. An answer to attempt N is refused once attempt N+1 has a record: the agent has seen
+        # more by then. A shell that wrote another count of dumps than asked leaves "since" off, and the problem line
+        # says so.
+        unit, ledger = "novice/lv3-residual", self.root / "work"
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("p1"), "chrome",
+                            player=FakeShell(["Residual", "2058", "O33"]))
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], attempt=2)), self.out("p2"), "chrome",
+                            player=FakeShell(["Residual", "2058", "O33"]))
+        with self.assertRaisesRegex(ValueError, "attempt 2"):
+            solve_test.answer_unit(unit, self.answer(unit, 1, 2058), self.out("x1"), ledgers=[ledger])
+        code, answered = solve_test.answer_unit(unit, self.answer(unit, 2, 2058), self.out("x2"), ledgers=[ledger])
+        self.assertEqual((code, answered["completed"]), (0, True))
+
+        class Short(FakeShell):
+            def __call__(self, *args):
+                dumps, problems = super().__call__(*args)
+                return dumps[:-1], problems
+        unit = "novice/lv5-wanted"
+        _, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A", "dump": True}, {"chord": "B"}])),
+                                        self.out("p3"), "chrome", player=Short())
+        self.assertIn("the shell wrote 2 dumps for the script's 3: the steps played are not named in them (since)",
+                      record["problems"])
+
+    def test_n1_the_agents_words_pass_and_the_drivers_own_are_still_checked(self):
+        # N1: the answer file's agent-written fields (answer, findings, friction, note) are exempt from the leak check,
+        # in the file and in the answered record; what the driver itself writes (the out folder's name, the unit, its
+        # key) is still checked.
+        unit, ledger = "novice/lv5-buffer", self.root / "work"
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("p1"), "chrome",
+                            player=FakeShell())
+        said = {"step": 1, "wanted": "a clean read", "tried": "B", "answer": "Buffer B · invalid"}
+        code, answered = solve_test.answer_unit(
+            unit, self.answer(unit, 1, "plant", findings=["a defect in the strip"], friction=[said], note="fable-ish"),
+            self.out("a1"), ledgers=[ledger])
+        self.assertEqual((code, answered["findings"], answered["answer"]), (0, ["a defect in the strip"], "plant"))
+        self.assertEqual(answered["friction"][0]["wanted"], "a clean read")
+        for out in (self.root / "work" / "batch-1" / "a2" / "defect-out", self.root / "work" / "batch-1" / "a3" / "plant"):
+            with self.subTest(out=out.name), self.assertRaises(ValueError):
+                solve_test.answer_unit(unit, self.answer(unit, 1, 1), out, ledgers=[ledger])
+        self.assertEqual(solve_test.AGENT_FIELDS, ("answer", "findings", "friction", "note"))
+
+    def test_r_m2_an_answer_finds_the_played_record_among_others_of_its_attempt(self):
+        # R-m2: answer_unit took the first record with the key and attempt; a not_run or started record found first
+        # refused a valid answer. The played record is preferred; only when none played is the answer refused.
+        unit, ledger = "novice/lv3-residual", self.root / "work"
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("p1"), "chrome",
+                            player=FakeShell(["Residual", "2058", "O33"]))
+        played = json.loads((self.out("p1") / solve_test.RECORD).read_text(encoding="utf-8"))
+        for name, status in (("a0", "not_run"), ("a1", "started"), ("zz", "started")):
+            (self.root / "work" / "batch-1" / name / "out").mkdir(parents=True)
+            (self.root / "work" / "batch-1" / name / "out" / solve_test.RECORD).write_text(
+                json.dumps({**played, "status": status}), encoding="utf-8")
+        code, answered = solve_test.answer_unit(unit, self.answer(unit, 1, 2058), self.out("x1"), ledgers=[ledger])
+        self.assertEqual((code, answered["completed"]), (0, True))
+        # With no played record among them, the answer is refused.
+        shutil.rmtree(self.out("p1").parent)
+        with self.assertRaises(ValueError):
+            solve_test.answer_unit(unit, self.answer(unit, 1, 2058), self.out("x2"), ledgers=[ledger])
+
+    def test_f10_the_brief_names_the_keys_of_the_passed_levels_rows(self):
+        # E-F10: a card gave its rows but not their keys, so a blind attempt 1 could not know the finder's key, which
+        # the profile has been taught. Each card's keys list every default binding of its rows; a row with no binding
+        # gets a null key; a brief holds no key of a row outside the passed levels' cards.
+        doc = solve_test.brief("novice", solve_test.unit_fixture("novice", "lv3-residual"))
+        lv0 = next(card for card in doc["cards"] if card["level"] == "LV0")
+        self.assertIn({"row": "command.find", "key": "Space", "context": "global"}, lv0["keys"])
+        self.assertIn({"row": "help.open", "key": "Shift+Slash", "context": "global", "argument": "keys",
+                       "label": "Keyboard shortcuts"}, lv0["keys"])
+        keymap = json.loads((solve_test.ROOT / "tools/looklab/data/design/keymap.json").read_text(encoding="utf-8"))
+        for card in doc["cards"]:
+            rows = set(card["rows"])
+            self.assertEqual({key["row"] for key in card["keys"]}, rows, card["level"])
+            for key in card["keys"]:
+                bound = [b for b in keymap["bindings"] if b["command"] == key["row"]]
+                if key["key"] is None:
+                    self.assertEqual((bound, key), ([], {"row": key["row"], "key": None}))
+                else:
+                    self.assertIn(key["key"], [b["key"] for b in bound])
+        named = {key["row"] for card in doc["cards"] for key in card["keys"]}
+        self.assertEqual(named, {row for card in doc["cards"] for row in card["rows"]})
+        self.assertEqual(solve_test.brief("newcomer", solve_test.unit_fixture("newcomer", "lv1-locate"))["cards"], [])
 
 
 class Runner(unittest.TestCase):

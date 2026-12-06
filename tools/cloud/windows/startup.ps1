@@ -9,7 +9,8 @@
 #     SDK 10.0.401 and Rust 1.100.0 through rustup-init, unpacks Godot 4.7.2 .NET and dxc as the lockfile pins them,
 #     and installs the engine environment and the renderer-spike environment's CMake and Ninja from their hashed
 #     requirements (tools/cloud/requirements_subset.py copies those two entries);
-#   - clones the public repository at the commit and builds the product with renderer/shell/build_product.py;
+#   - clones the public repository at the commit and builds the product with renderer/shell/build_product.py, and for the
+#     d03 suites the D02 session fixture of state wj-ia-300 with renderer/shell/build_d02_fixtures.py (E-F4);
 #   - for the d03 suites, copies J0's reach inputs from gs://<project>-m600-runs/inputs/j0-reach/;
 #   - creates the local user m600run with a random password that is never logged, sets AutoAdminLogon, keeps
 #     Server Manager from opening, and asks run.ps1 for a desktop of at least 2000x1200 (a console session's mode is
@@ -424,6 +425,18 @@ function Build-Product([string]$GodotConsole) {
   if ($code -ne 0) { throw "build_product.py exited $code" }
 }
 
+# E-F4: the D02 session fixtures the d03 suites' units need, written by renderer/shell/build_d02_fixtures.py with the
+# bridge's release writer that build_product.py built (no window and no GPU). wj-ia-300 is the state of
+# researcher/lj1-cap. A fixture that fails leaves its units not run (solve_test.py exits 4); setup goes on.
+function Build-Fixtures {
+  Push-Location $Repo
+  try {
+    $code = Invoke-Logged "$Repo\tools\.venv\engine\Scripts\python.exe" @('-B', 'renderer\shell\build_d02_fixtures.py',
+      '--state', 'wj-ia-300') 'build-fixtures'
+  } catch { $code = "error ($($_.Exception.Message))" } finally { Pop-Location }
+  Log "D02 fixtures: build_d02_fixtures.py exited $code"
+}
+
 function New-RunUser {
   # A random password that is never logged and is kept only where AutoAdminLogon reads it: Winlogon's DefaultPassword,
   # a plain registry value that local users can generally read, the run user included. The VM is deleted with it,
@@ -516,6 +529,7 @@ function Invoke-Setup($P) {
   try { $godot = Install-Pinned-By-Lockfile } catch { Fail-Setup 14 "the lockfile's tools: $($_.Exception.Message)" $P }
   try { Test-Versions } catch { Fail-Setup 15 "the tool versions: $($_.Exception.Message)" $P }
   try { Build-Product $godot } catch { Fail-Setup 16 "the product build: $($_.Exception.Message)" $P }
+  if ($P.suite -like 'd03-*') { Build-Fixtures }
   if ($P.suite -like 'd03-*') { Copy-Inputs $P }
   try {
     New-RunUser

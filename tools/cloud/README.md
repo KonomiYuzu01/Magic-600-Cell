@@ -125,11 +125,63 @@ integrator gives you that hash.
 Give the printed **run id** to the integrator. The run's agents then push their batches to the private repository,
 in `adr-d03/run/<run-id>/batch-<n>/`. The VM:
 
-1. plays each batch;
-2. pushes the results back to the private repository;
-3. stops when `adr-d03/run/<run-id>/END` appears, or 30 minutes before the cap.
+1. plays the public reference batch (`renderer/shell/d03_reference/`) before any batch, and pushes
+   `adr-d03/run/<run-id>/REFERENCE`, one line per unit (E-F13). If a unit fails, the VM plays no batch and ends with
+   exit code 40; REFERENCE says which unit failed and why. This is the only place the window lane is proved, as the
+   free rehearsal runner has no GPU. Wait for REFERENCE before the agents start;
+2. plays each batch;
+3. pushes the results back to the private repository;
+4. stops when `adr-d03/run/<run-id>/END` appears, or 30 minutes before the cap.
 
 The batch format is in the header of `windows/run.ps1`.
+
+### An answer after play (E-F1)
+
+A batch may hold `answer` units beside `solve` units. An answer unit answers one attempt that has already been played,
+from that attempt's own dumps, without playing again. Its `script` is an answer file, format
+`magic600-d03-unit-answer/1`, with `unit` (`<profile>/<fixture>`), `attempt` (1 or 2), `answer` and an optional `note`.
+The manifest gives the unit's `profile` and `fixture`, `sealed`, and, for a sealed unit, its `seed`, which names the
+attempt's key. The VM runs `solve_test.py --answer` for it, with the suite's ledger, and decodes no list.
+
+- The attempt must have been played, with its dumps kept, and its script must not have answered already.
+- Each attempt takes one answer. A second answer to the same attempt is refused.
+- An answer is not an attempt: the two-attempt cap is unchanged.
+- The answer's record, `answer.json`, gives the attempt's completion in the report. A wrong answer is recorded and does
+  not complete.
+
+### The judged report (E-F5)
+
+After `END` the VM writes `report.json` and pushes it. Then it waits for the judge's verdicts on that report:
+`adr-d03/<tree>/<run-id>/judged.json`, format `magic600-d03-judged/1`. It waits up to 90 minutes, and never past 30
+minutes before the cap.
+
+When the file arrives, the VM decodes the sealed list again and writes `report-judged.json`, with the catch rate and
+false alarms. Then it pushes that file. Choose the run's hours so that the wait fits.
+
+### J0's reach half (E-F6): what is ready and what waits
+
+What the VM now has for a reach unit:
+
+- **The fixture.** Setup writes the D02 session fixture of `wj-ia-300` (E-F4).
+- **The build.** The reach half plays on the run's own build, the one setup builds at the run's commit. No frozen D02
+  build is on the VM. `run.ps1` passes no `--build`, `track_j.py` takes the newest build, and J0's record keeps the
+  build that each half used.
+- **A guard on the desktop.** A reach unit is refused before it starts when the desktop cannot hold its names file's
+  window.
+
+What waits: **a desktop of at least 2000x1200.** The names file fixes the window at J1's 2000x1200, and J0's record
+binds the file by its SHA-256. GCE's display, the Google Graphics Array, offers at most 1920x1200, with or without the
+T4's GRID driver. The free GitHub runner offers less. So no reach unit can run on either, and the guard refuses it.
+Three ways out, each beyond track E:
+
+1. **A virtual display driver on the VM** (an IddCx indirect display) that adds a 2000x1200 or larger mode. Cost: a
+   pinned, hash-checked driver and a setup step to install it, and a probe run to show that Godot's D3D12 window and
+   DirectComposition use it. Installing a driver is an owner decision (AGENTS.md, "Ask the owner"), and the driver is
+   not on the allowlist.
+2. **A Remote Desktop session to the VM itself at 2000x1200**, with the GPU used for remote sessions. Cost: a new
+   session model (the logon, the run task, the foreground rule, the warm-up and the probe), and a new rehearsal.
+3. **A new J0 draw by the owner at a resolution the VM holds** (for example 1880x1080). This changes J0's protocol, so
+   it needs Fable and the owner.
 
 ## The cost cap
 

@@ -35,10 +35,21 @@
 #   1. reads the deploy key with `gcloud secrets versions access` (metadata m600-secret) into C:\m600\key\, which
 #      only SYSTEM and the run user can read, and pins github.com's host keys from GitHub's published list, checked
 #      against the published SHA-256 fingerprints;
-#   2. clones the private repository's main branch and polls it every minute for
+#   2. clones the private repository's main branch, pushes adr-d03/<tree>/<run-id>/STARTED (run id, public sha, suite
+#      and start time, so the run's folder is found by listing; E-F7), applies the warm-up's verdict (37 below, after
+#      STARTED: R-M1), then plays the reference gate (E-F13): every
+#      unit of renderer/shell/d03_reference/manifest.json at the run's commit, through the solve form below with its
+#      own lane, into C:\m600\refcheck\<id>\out with a fresh empty --ledger, outside C:\m600\work, so no real
+#      unit's attempt count sees one; a unit passes when the driver exits 0, its record says completed true and every
+#      dump carries "since", and one whose state fixture is not built (exit 4) is not run and counted apart (F-5);
+#      adr-d03/<tree>/<run-id>/REFERENCE ("reference: N units, P passed, R not run", then one line per
+#      unit: id, unit, lane, seconds, pass or the reason) is pushed and kept as C:\m600\logs\reference.txt, and no
+#      reference record or out folder is pushed; any failure, or a missing, empty or malformed reference manifest,
+#      stops the suite with 40 after REFERENCE is pushed; the rehearsal alone, after a failed warm-up (no GPU), logs
+#      a window-lane failure and goes on. Then it polls the private clone every minute for
 #      adr-d03/<tree>/<run-id>/batch-<n>/READY, n = 1, 2, ..., where <tree> is run for d03-run and rerun for
 #      d03-rerun;
-#   3. plays the batch's units through an allowlist of two command forms only (no other program, no shell):
+#   3. plays the batch's units through an allowlist of three command forms only (no other program, no shell):
 #        python -B renderer/shell/solve_test.py --unit <profile>/<fixture> --script <file> --out <new folder>
 #               --lane <chrome|window> --ledger <private clone>\adr-d03\<tree> [--defects <file> --seed <n>]
 #          (ADR-D03's driver, step E5 of docs/progress/1.0/adr-d03-build-framework.md; --defects and --seed only for
@@ -50,8 +61,16 @@
 #      launches. Only real attempts may land there with a solve unit's key: a pipeline smoke batch before the run uses
 #      check units only (profile "check", whose key never matches a solve unit's). The acceptance re-run after the
 #      build (list 3) passes its own ledger root, adr-d03/rerun/, or its units would be refused.
+#        python -B renderer/shell/solve_test.py --answer <profile>/<fixture> --script <answer file> --out <new folder>
+#               --ledger <private clone>\adr-d03\<tree> [--seed <n>]
+#          (E-F1: an answer after play to one played attempt, from its own dumps; not an attempt, and one per attempt;
+#          --seed only for a unit with "sealed": true, to name its key; no list is decoded for it)
 #        python -B renderer/shell/track_j.py --reach <script> --names <names> --out <new folder> --j0 <J0 out folder>
-#          (J0's reach half; the J0 folder is a fresh copy of the owner's upload, inputs/j0-reach/ in the bucket)
+#          (J0's reach half; the J0 folder is a fresh copy of the owner's upload, inputs/j0-reach/ in the bucket. The reach
+#          half plays on this run's own build, the one startup.ps1 builds at the run's commit, as no frozen D02 build is
+#          on the VM: run.ps1 passes no --build, track_j.py takes the newest build, and J0's record keeps the build each
+#          half used. A reach unit whose desktop cannot hold its names file's window is not run, counted apart, with its
+#          reason in the run's log (E-F6).)
 #      A unit whose driver is missing at the commit is refused and reported, and the batch goes on;
 #   4. decodes the sealed defect list (metadata m600-sealed-path, default adr-d03/sealed/defects-2-bound-b.json.gz.b64: gzip,
 #      then base64 on one line) to a temporary file only for a unit that names it, checks the decoded file's SHA-256
@@ -67,6 +86,10 @@
 #      forms, and the runner decodes the list only on the run's machine, into a temporary file that the driver reads
 #      (framework 0.5). The report's own output
 #      stays in C:\m600\work, which is neither pushed nor uploaded, so the decoded list's path reaches no log.
+#   8. then waits, up to 90 minutes ($JudgedMinutes) and never past 30 minutes before the cap, for the judge's
+#      adr-d03/<tree>/<run-id>/judged.json, and runs the same report with --judged <that file>, which writes
+#      report-judged.json beside report.json, with the list decoded only for that call; it pushes the judged report
+#      (E-F5). No judged.json within the wait changes no exit code; the run's hours must leave room for the wait.
 #
 # The manifest, adr-d03/<tree>/<run-id>/batch-<n>/manifest.json (format m600-d03-batch/1):
 #   {
@@ -75,9 +98,14 @@
 #     "units": [
 #       {"id": "u01", "kind": "solve", "profile": "<profile>", "fixture": "<fixture>",
 #        "script": "scripts/u01.json", "seed": 7001, "lane": "chrome", "sealed": false},
+#       {"id": "a01", "kind": "answer", "profile": "<profile>", "fixture": "<fixture>",
+#        "script": "answers/u01.json", "seed": 7001, "sealed": false},
 #       {"id": "r01", "kind": "reach", "script": "scripts/r01.json", "names": "names.json", "sealed": false}
 #     ]
 #   }
+# An answer unit's script is its answer file (magic600-d03-unit-answer/1: unit, attempt, answer (null when none was
+# given), findings, friction and note; F-1); it answers the
+# played attempt of the same profile, fixture and, when sealed, seed (E-F1).
 # id: 1 to 40 of a-z, 0-9 and -, unique in the batch; profile and fixture: 1 to 64 of a-z, 0-9, _ and -; script and
 # names: paths inside the batch folder of A-Z, a-z, 0-9, ., _, - and /, ending .json, with no .. part; seed: 0 to
 # 2147483647; lane: chrome or window; sealed: true or false, and always false for a reach unit. At most 50 units. A
@@ -87,9 +115,12 @@
 # failed or was refused; 31 the VM restarted during the run; 32 the desktop could not reach its least mode (the
 # probe: params.json's desktop_min, 2000x1200; the d03 suites: 1920x1200, the VM's whole desktop; the probe then still runs at the display's largest mode and records it, and exits 32 if it passed); 33
 # the deploy key or the host keys; 34 the private repository could not be cloned or pushed; 36 END was found but the
-# report could not be written or pushed (it takes precedence over 1; failures.txt still names every failed unit); 37
+# report could not be written or pushed (it takes precedence over 1; failures.txt still names every failed unit); 38
+# the judged report could not be written or pushed (also over 1); 37
 # the warm-up failed for a reason other than the foreground rule (a d03 suite plays no batch); 39 an unexpected error;
-# 50 stopped within 30 minutes of the cap. (35 is startup.ps1's watch.)
+# 40 the reference batch failed: no batch played (E-F13; REFERENCE names each unit); 50 stopped within 30 minutes of
+# the cap. A stop with 37 or 50 after STARTED also pushes adr-d03/<tree>/<run-id>/STOPPED, one line with the code and
+# the failure line, as a best effort (R-M1). (35 is startup.ps1's watch.)
 #
 # Windows PowerShell 5.1 syntax only. Nothing here prints the deploy key, a password or a token; a unit's own output
 # goes to the private repository's results, not to the bucket's logs.
@@ -458,11 +489,18 @@ function Test-Manifest($Manifest, [int]$Batch) {
         if ($u.seed -isnot [int] -and $u.seed -isnot [long]) { return "unit $($u.id): seed must be a whole number" }
         if ($u.seed -lt 0 -or $u.seed -gt 2147483647) { return "unit $($u.id): seed is out of range" }
       }
+      'answer' {
+        # E-F1: an answer after play; script is the answer file. Its key needs the seed only when sealed.
+        if ($u.profile -notmatch $Name -or $u.fixture -notmatch $Name) { return "unit $($u.id): profile or fixture is malformed" }
+        if ($u.sealed -and (($u.seed -isnot [int] -and $u.seed -isnot [long]) -or $u.seed -lt 0 -or $u.seed -gt 2147483647)) {
+          return "unit $($u.id): a sealed answer names its unit's seed"
+        }
+      }
       'reach' {
         if ($u.names -notmatch $RelJson -or $u.names.StartsWith('/')) { return "unit $($u.id): names must be a .json path inside the batch" }
         if ($u.sealed) { return "unit $($u.id): a reach unit never takes the sealed list" }
       }
-      default { return "unit $($u.id): kind must be solve or reach" }
+      default { return "unit $($u.id): kind must be solve, answer or reach" }
     }
   }
   return $null
@@ -473,7 +511,8 @@ function Test-Manifest($Manifest, [int]$Batch) {
 # 2026). A seal failure can only meet a sealed unit, so its words must not reach the results.
 function Deny-Unit([string]$Id, [string]$Why) { Log "unit $Id not started: $Why"; return 'refused: the unit could not start' }
 
-# One unit through the allowlist; returns "pass", "not built", "fail: ..." or "refused: the unit could not start".
+# One unit through the allowlist; returns "pass", "answered" (an answer unit, E-F9), "not built", "not run",
+# "fail: ..." or "refused: the unit could not start".
 function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
   $script = Join-Path $BatchDir ($U.script -replace '/', '\')
   if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { return (Deny-Unit $U.id "script $($U.script) is missing") }
@@ -492,18 +531,37 @@ function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
         try { $sealed = Get-SealedFile } catch { return (Deny-Unit $U.id $_.Exception.Message) }
         $argv += @('--defects', $sealed, '--seed', "$($U.seed)")
       }
+    } elseif ($U.kind -eq 'answer') {
+      if (-not (Test-Path -LiteralPath "$Repo\renderer\shell\solve_test.py")) {
+        return (Deny-Unit $U.id "renderer/shell/solve_test.py does not exist at $($P.sha)")
+      }
+      $argv = @('-B', 'renderer\shell\solve_test.py', '--answer', "$($U.profile)/$($U.fixture)", '--script', $script,
+                '--out', $out, '--ledger', $LedgerRoot)
+      if ($U.sealed) { $argv += @('--seed', "$($U.seed)") }
     } else {
       $names = Join-Path $BatchDir ($U.names -replace '/', '\')
       if (-not (Test-Path -LiteralPath $names -PathType Leaf)) { return (Deny-Unit $U.id "names $($U.names) is missing") }
       if (-not (Test-Path -LiteralPath "$Root\inputs\j0-reach")) { return (Deny-Unit $U.id 'J0 reach inputs were not uploaded to inputs/j0-reach/') }
+      # E-F6: the reach half plays at its names file's resolution, which J0's record binds by the file's sha256; a
+      # desktop that cannot hold that window would measure another one, so the unit does not start.
+      $wanted = $null
+      try { $wanted = (Get-Content -Raw -LiteralPath $names | ConvertFrom-Json).resolution } catch { }
+      $need = [regex]::Match("$wanted", '^([0-9]{2,5})x([0-9]{2,5})$')
+      $have = [regex]::Match("$desktop", '^([0-9]{2,5})x([0-9]{2,5})$')
+      if (-not $need.Success -or -not $have.Success -or [int]$have.Groups[1].Value -lt [int]$need.Groups[1].Value -or
+          [int]$have.Groups[2].Value -lt [int]$need.Groups[2].Value) {
+        Log "unit $($U.id) not run: the desktop $desktop cannot hold the names file's window $wanted"; return 'not run'
+      }
       $j0 = "$WorkDir\$($U.id)\j0"
       Copy-Item -LiteralPath "$Root\inputs\j0-reach" -Destination $j0 -Recurse
       $argv = @('-B', 'renderer\shell\track_j.py', '--reach', $script, '--names', $names, '--out', $out, '--j0', $j0)
     }
     $code = Invoke-Program $Py $argv $log 30
-    if ($code -eq 0) { return 'pass' }
+    if ($code -eq 0) { if ($U.kind -eq 'answer') { return 'answered' } return 'pass' }
     # The driver exits 3 for a unit whose fixture is not built: neither passed nor failed.
     if ($U.kind -eq 'solve' -and $code -eq 3) { return 'not built' }
+    # It exits 4 for a unit whose state fixture is not written on this machine (E-F4): not run, and not an attempt.
+    if ($U.kind -eq 'solve' -and $code -eq 4) { return 'not run' }
     return "fail: exit $code"
   } finally {
     if ($sealed) { Remove-Item -LiteralPath $sealed -Force -ErrorAction SilentlyContinue }
@@ -530,14 +588,145 @@ function Invoke-Report([string]$RunDir, [string]$RunRel) {
   return 0
 }
 
+# E-F5: the judged report, on the VM, where the list may be decoded. After report.json is pushed the runner waits, up
+# to $JudgedMinutes and never past 30 minutes before the cap, for the judge's adr-d03/<tree>/<run-id>/judged.json
+# (format magic600-d03-judged/1), then runs --report --defects --judged into report-judged.json and pushes it. No
+# judged.json within the wait is logged as a failure line and changes no exit code; a judged report that cannot be
+# written or pushed exits 38.
+$JudgedMinutes = 90
+function Invoke-Judged([string]$RunDir, [string]$RunRel, [DateTime]$Deadline) {
+  $until = (Get-Date).ToUniversalTime().AddMinutes($JudgedMinutes)
+  if ($Deadline.AddMinutes(-30) -lt $until) { $until = $Deadline.AddMinutes(-30) }
+  Log "waiting until $($until.ToString('yyyy-MM-ddTHH:mm:ssZ')) for $RunRel/judged.json"
+  while (-not (Test-Path -LiteralPath "$RunDir\judged.json")) {
+    if ((Get-Date).ToUniversalTime() -gt $until) {
+      Log 'no judged.json within the wait: no judged report'; Add-Failure 'judged report: no judged.json within its wait'
+      return 0
+    }
+    Start-Sleep -Seconds 60
+    Update-Private
+  }
+  $sealed = $null
+  try {
+    $sealed = Get-SealedFile
+    $code = Invoke-Program $Py @('-B', 'renderer\shell\solve_test.py', '--report', $RunDir, '--defects', $sealed, '--judged', "$RunDir\judged.json") "$Root\work\report-judged.log" 30
+  } catch { Log "judged report: $($_.Exception.Message)"; Add-Failure 'judged report: the sealed list'; return 38 }
+  finally {
+    if ($sealed) { Remove-Item -LiteralPath $sealed -Force -ErrorAction SilentlyContinue }
+  }
+  if ($code -ne 0) { Log "judged report: exit $code"; Add-Failure "judged report: exit $code"; return 38 }
+  try { Push-Private "adr-d03 run $($P.run_id): the judged report" @("$RunRel/report-judged.json") }
+  catch { Log "pushing the judged report: $($_.Exception.Message)"; Add-Failure 'judged report not pushed'; return 38 }
+  Log 'judged report pushed'
+  return 0
+}
+
+# E-F13: the VM reference gate (step 2 in the header). Every unit of the public reference batch,
+# renderer/shell/d03_reference/manifest.json at the run's commit, plays through the allowlist's solve form with its own
+# lane, into C:\m600\refcheck\<id>\out with a fresh empty folder as --ledger: outside C:\m600\work and the private
+# clone, so no real unit's attempt count sees a reference record (the reference keys are the real units' keys). A
+# unit passes only when the driver exits 0, its record says completed true and every line of its dumps carries
+# "since" (rehearsal_d03.reference_verdict's rule); a unit that exits 4 (its state fixture not built here) is not run,
+# logged and counted apart, and the run goes on (F-5). REFERENCE (a head line "reference: N units, P passed, R not run", then one
+# line per unit: id, unit, lane, seconds and pass or the reason) is pushed to the private repository and written to
+# C:\m600\logs\reference.txt; no reference record or out folder is pushed. Returns 0; 40 when a unit failed or the
+# manifest is missing, empty or malformed (fail closed), after REFERENCE is pushed; 34 when REFERENCE could not be
+# pushed. In the rehearsal only, after a failed warm-up (a runner with no GPU), a window-lane failure is logged and
+# the batches go on; a chrome-lane failure stops the rehearsal too.
+$RefRoot = "$Root\refcheck"
+
+# Why a played reference unit did not pass, or $null: its record says completed true and each dump names its steps.
+# The dumps are matched as text, not parsed, as a dump line can be large.
+function Test-ReferenceRun([string]$Out) {
+  $record = $null
+  try { $record = Get-Content -Raw -LiteralPath "$Out\solve-test.json" -Encoding UTF8 | ConvertFrom-Json } catch { return 'its record is unreadable' }
+  $done = $record.PSObject.Properties['completed']
+  if ($null -eq $done -or $done.Value -ne $true) { return 'it did not complete' }
+  $dumps = @()
+  try { $dumps = @(Get-Content -LiteralPath "$Out\unit\dumps.jsonl" -Encoding UTF8 -ErrorAction Stop | Where-Object { "$_".Trim() }) } catch { }
+  if ($dumps.Count -eq 0) { return 'it wrote no dump' }
+  foreach ($line in $dumps) { if ($line -notmatch '"since"\s*:') { return 'a dump does not name its steps (since)' } }
+  return $null
+}
+
+function Invoke-ReferenceGate([string]$RunDir, [string]$RunRel) {
+  $refDir = "$Repo\renderer\shell\d03_reference"
+  $lines = New-Object System.Collections.Generic.List[string]
+  $units = @()
+  $reason = $null
+  try {
+    $manifest = Get-Content -Raw -LiteralPath "$refDir\manifest.json" -Encoding UTF8 | ConvertFrom-Json
+    $reason = Test-Manifest $manifest 1
+    if (-not $reason) {
+      $units = @($manifest.units)
+      foreach ($u in $units) { if ($u.kind -ne 'solve' -or $u.sealed) { $reason = "unit $($u.id) is not an unsealed solve unit"; break } }
+    }
+  } catch { $reason = 'manifest.json is missing or unreadable' }
+  Remove-Item -LiteralPath $RefRoot -Recurse -Force -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Force -Path "$RefRoot\ledger" | Out-Null
+  $passed = 0; $failed = 0; $notRun = 0
+  if ($reason) {
+    $units = @(); $failed = 1; $lines.Add("refused: the reference manifest: $reason")
+  } else {
+    foreach ($u in $units) {
+      $watch = [Diagnostics.Stopwatch]::StartNew()
+      $why = $null
+      $code = $null
+      try {
+        $script = Join-Path $refDir ($u.script -replace '/', '\')
+        if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { $why = "script $($u.script) is missing" }
+        else {
+          New-Item -ItemType Directory -Force -Path "$RefRoot\$($u.id)" | Out-Null
+          $out = "$RefRoot\$($u.id)\out"
+          $argv = @('-B', 'renderer\shell\solve_test.py', '--unit', "$($u.profile)/$($u.fixture)", '--script', $script,
+                    '--out', $out, '--lane', $u.lane, '--ledger', "$RefRoot\ledger")
+          $code = Invoke-Program $Py $argv "$RefRoot\$($u.id)\unit.log" 30
+          if ($code -ne 0) { $why = "exit $code" } else { $why = Test-ReferenceRun $out }
+        }
+      } catch { $why = $_.Exception.Message }
+      $watch.Stop()
+      $result = 'pass'
+      # F-5: the driver exits 4 for a unit whose state fixture is not built here (E-F4): not run, counted apart, and
+      # the run goes on.
+      if ($code -eq 4) { $notRun++; $result = 'not run'; Log "reference $($u.id) not run: its state fixture is not built on this machine" }
+      elseif (-not $why) { $passed++ }
+      else {
+        $result = "fail: $why"
+        if ($Rehearsal -and $WarmUpKind -eq 'failed' -and $u.lane -eq 'window') {
+          Log "rehearsal: reference $($u.id) failed in the window lane ($why) on a runner with no GPU; the batches go on"
+        } else { $failed++ }
+      }
+      $lines.Add(('{0} {1}/{2} {3} {4} s: {5}' -f $u.id, $u.profile, $u.fixture, $u.lane, [int]$watch.Elapsed.TotalSeconds, $result))
+    }
+  }
+  $lines.Insert(0, ('reference: {0} units, {1} passed, {2} not run' -f $units.Count, $passed, $notRun))
+  Write-Utf8 "$Logs\reference.txt" $lines.ToArray()
+  Log $lines[0]
+  try {
+    Write-Utf8 "$RunDir\REFERENCE" $lines.ToArray()
+    Push-Private "adr-d03 run $($P.run_id): the reference gate" @("$RunRel/REFERENCE")
+  } catch { Log "pushing REFERENCE: $($_.Exception.Message)"; Add-Failure 'REFERENCE not pushed'; return 34 }
+  if ($failed -gt 0) {
+    Log 'the reference batch failed: no batch played'
+    Add-Failure "the reference batch failed: no batch played ($($lines[0]))"
+    return 40
+  }
+  return 0
+}
+
+# R-M1: an early stop after STARTED that leaves no file of its own (37 the warm-up, 50 the cap) pushes
+# adr-d03/<tree>/<run-id>/STOPPED, one line with the code and the failure line, so the stop is seen from the private
+# repository and not only in the bucket's logs. Best effort: a failed push is logged and the code stays. (40 has
+# REFERENCE, and END marks the normal end.)
+function Push-Stopped([string]$RunDir, [string]$RunRel, [int]$Code, [string]$Line) {
+  try {
+    Write-Utf8 "$RunDir\STOPPED" @("$Code $Line")
+    Push-Private "adr-d03 run $($P.run_id): stopped with $Code" @("$RunRel/STOPPED")
+  } catch { Log "pushing STOPPED: $($_.Exception.Message)" }
+}
+
 function Invoke-Batches {
   if ($P.suite -notlike 'd03-*') { throw 'the private repository is for the d03 suites only' }
-  # A warm-up that failed for a reason other than the foreground rule stops the suite before its first batch (CS Q9).
-  # The rehearsal's runner has no GPU, so its window lane always fails: there the batches go on, and the log says so.
-  if ($WarmUpKind -eq 'failed') {
-    if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }
-    else { Add-Failure "warm-up: $WarmUp, not the foreground rule"; return 37 }
-  }
   # The launcher builds it from PRIVATE_REPO=<owner>/<name>; only a GitHub SSH URL of that shape is used.
   if ($Rehearsal) { Log 'rehearsal: a local bare repository stands in for the private one; no deploy key is read' }
   else {
@@ -556,6 +745,26 @@ function Invoke-Batches {
   $runDir = "$LedgerRoot\$($P.run_id)"
   $runRel = "adr-d03/$RunTree/$($P.run_id)"
   $status = 0
+  # E-F7: the run announces itself in the private repository before it polls, so its folder is found by listing
+  # adr-d03/<tree>/, not from a run id typed by hand (the launcher still prints it).
+  try {
+    New-Item -ItemType Directory -Force -Path $runDir | Out-Null
+    Write-Utf8 "$runDir\STARTED" @(([ordered]@{ run_id = $P.run_id; sha = $P.sha; suite = $P.suite; start = $P.start } | ConvertTo-Json -Compress))
+    Push-Private "adr-d03 run $($P.run_id): started" @("$runRel/STARTED")
+  } catch { Log "pushing STARTED: $($_.Exception.Message)"; Add-Failure 'STARTED not pushed'; return 34 }
+  # A warm-up that failed for a reason other than the foreground rule stops the suite before its first batch (CS Q9),
+  # after STARTED, so the stop is seen in the private repository (R-M1: STOPPED). The rehearsal's runner has no GPU,
+  # so its window lane always fails: there the batches go on, and the log says so.
+  if ($WarmUpKind -eq 'failed') {
+    if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }
+    else {
+      $line = "warm-up: $WarmUp, not the foreground rule"
+      Add-Failure $line; Push-Stopped $runDir $runRel 37 $line; return 37
+    }
+  }
+  # E-F13: the reference batch plays and passes on this machine before any batch is polled for.
+  $gate = Invoke-ReferenceGate $runDir $runRel
+  if ($gate -ne 0) { return $gate }
   for ($n = 1; ; $n++) {
     $batchRel = "$runRel/batch-$n"
     $batchDir = "$runDir\batch-$n"
@@ -565,16 +774,22 @@ function Invoke-Batches {
         Log 'END found: the run is over'
         $reported = Invoke-Report $runDir $runRel
         if ($reported -ne 0) { $status = $reported }
+        if ($reported -eq 0) {
+          $judgedCode = Invoke-Judged $runDir $runRel $deadline
+          if ($judgedCode -ne 0) { $status = $judgedCode }
+        }
         return $status
       }
       if ((Get-Date).ToUniversalTime() -gt $deadline.AddMinutes(-30)) {
-        Log 'within 30 minutes of the cap: no new batch'; Add-Failure "stopped before batch $n`: within 30 minutes of the cap"; return 50
+        $line = "stopped before batch $n`: within 30 minutes of the cap"
+        Log 'within 30 minutes of the cap: no new batch'; Add-Failure $line; Push-Stopped $runDir $runRel 50 $line; return 50
       }
       Start-Sleep -Seconds 60
       Update-Private
     }
     if ((Get-Date).ToUniversalTime() -gt $deadline.AddMinutes(-30)) {
-      Log "batch $n is ready, but the cap is within 30 minutes: not started"; Add-Failure "batch $n not started: within 30 minutes of the cap"; return 50
+      $line = "batch $n not started: within 30 minutes of the cap"
+      Log "batch $n is ready, but the cap is within 30 minutes: not started"; Add-Failure $line; Push-Stopped $runDir $runRel 50 $line; return 50
     }
     $results = "$batchDir\results"
     New-Item -ItemType Directory -Force -Path $results | Out-Null
@@ -582,7 +797,7 @@ function Invoke-Batches {
     $reason = $null
     try { $manifest = Get-Content -Raw -LiteralPath "$batchDir\manifest.json" | ConvertFrom-Json; $reason = Test-Manifest $manifest $n }
     catch { $reason = "manifest.json is unreadable: $($_.Exception.Message)" }
-    $passed = 0; $notBuilt = 0; $failed = 0
+    $passed = 0; $answered = 0; $notBuilt = 0; $notRun = 0; $failed = 0
     if ($reason) {
       $lines.Add("refused: $reason"); $failed = 1; Add-Failure "batch $n`: manifest refused: $reason"
     } else {
@@ -593,7 +808,9 @@ function Invoke-Batches {
         $watch.Stop()
         $lines.Add(('{0} {1} {2} s: {3}' -f $u.id, $u.kind, [int]$watch.Elapsed.TotalSeconds, $result))
         if ($result -eq 'pass') { $passed++ }
+        elseif ($result -eq 'answered') { $answered++ }
         elseif ($result -eq 'not built') { $notBuilt++ }
+        elseif ($result -eq 'not run') { $notRun++ }
         else { $failed++; Add-Failure "batch $n unit $($u.id): $result" }
         # The unit's out folder and log, as the driver wrote them, go back to the private repository only. A file
         # that a lingering process still holds is left out and logged, as in the probe; a copy never ends the run.
@@ -603,9 +820,11 @@ function Invoke-Batches {
         # A unit whose record still says 'started' stopped mid-play (a crash or the 30-minute kill): the driver's
         # withholding of out/run never ran, so only its record goes back, with the driver's own logs.
         $record = "$work\$($u.id)\out\solve-test.json"
-        $status = $null
-        try { $status = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).status } catch { }
-        if ($status -eq 'started') {
+        # Its own variable: $status is the suite's exit status, and a record's status there made a clean run's exit
+        # code 'played', which startup.ps1 reads as no exit code (35).
+        $recordStatus = $null
+        try { $recordStatus = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).status } catch { }
+        if ($recordStatus -eq 'started') {
           New-Item -ItemType Directory -Force -Path "$dest\out" | Out-Null
           $copyErrors = $null
           Copy-Item -LiteralPath $record -Destination "$dest\out" -Force -ErrorAction SilentlyContinue -ErrorVariable copyErrors
@@ -628,7 +847,7 @@ function Invoke-Batches {
         } catch { Log "batch $n unit $($u.id): the size check: $($_.Exception.Message)" }
       }
     }
-    $head = "batch $n`: $($passed + $notBuilt + $failed) units, $passed passed, $notBuilt not built, $failed failed or refused"
+    $head = "batch $n`: $($passed + $answered + $notBuilt + $notRun + $failed) units, $passed passed, $answered answered, $notBuilt not built, $notRun not run, $failed failed or refused"
     Write-Utf8 "$results\summary.txt" (@($head) + $lines)
     Write-Utf8 "$batchDir\DONE" @($head)
     Add-Content -LiteralPath "$Logs\batches.txt" -Value $head -Encoding UTF8

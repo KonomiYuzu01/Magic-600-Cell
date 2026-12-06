@@ -1,0 +1,16 @@
+{
+  "format": "magic600-d03-unit-script/1",
+  "unit": "practitioner/lv5-buffer",
+  "attempt": 1,
+  "steps": [
+    {"wait_ms": 2000},
+    {"chord": "Space"},
+    {"wait_ms": 300},
+    {"text": "> buffer.assign B:p3599"},
+    {"wait_ms": 200, "dump": true},
+    {"chord": "Enter"},
+    {"wait_ms": 800}
+  ],
+  "answer": "pc2226",
+  "note": "Reference for practitioner/lv5-buffer: the finder's typed mode assigns p3599 as Buffer B; the last dump's strip reads Buffer B p3599 holding pc2226."
+}

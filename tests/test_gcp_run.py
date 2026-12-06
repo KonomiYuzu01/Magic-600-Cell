@@ -1352,10 +1352,10 @@ class D03PathTests(unittest.TestCase):
         unit = "\n".join(block(ps_code(RUN_PS1), "function Invoke-Unit", "function Invoke-Report"))
         self.assertIn("if ($U.kind -eq 'solve' -and $code -eq 3) { return 'not built' }", unit)
         body = self.batches()
-        self.assertIn("$passed = 0; $notBuilt = 0; $failed = 0", body)
+        self.assertIn("$passed = 0; $answered = 0; $notBuilt = 0; $notRun = 0; $failed = 0", body)
         self.assertIn("elseif ($result -eq 'not built') { $notBuilt++ }", body)
-        self.assertIn('$head = "batch $n`: $($passed + $notBuilt + $failed) units, $passed passed, $notBuilt not built, '
-                      '$failed failed or refused"', body)
+        self.assertIn('$head = "batch $n`: $($passed + $answered + $notBuilt + $notRun + $failed) units, $passed passed, '
+                      '$answered answered, $notBuilt not built, $notRun not run, $failed failed or refused"', body)
         self.assertIn("NOT_BUILT_EXIT = 3", (ROOT / "renderer" / "shell" / "solve_test.py").read_text(encoding="utf-8"))
 
 
@@ -1395,11 +1395,13 @@ class D03RehearsalTests(unittest.TestCase):
         for i, line in enumerate(code):
             if re.search(r"\$Rehearsal\b|\$RehearsalPrivate\b", line):
                 self.assertTrue(first < i < last, f"run.ps1:{i + 1} uses the rehearsal guard outside the private section")
-        # The guard waives two things and nothing else: the URL's shape check and the deploy key's read. gcloud
+        # The guard waives three things and nothing else: the URL's shape check, the deploy key's read and (E-F13) a
+        # window-lane reference failure after a failed warm-up, besides the warm-up's own stop. gcloud
         # appears only in Get-DeployKey, which is called once, in the guard's else branch.
         self.assertEqual([l.strip() for l in code if "$Rehearsal" in l and "$Rehearsal =" not in l and "RehearsalPrivate =" not in l],
-                         ["if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }",
-                          "if ($Rehearsal) { Log 'rehearsal: a local bare repository stands in for the private one; no deploy key is read' }"])
+                         ["if ($Rehearsal -and $WarmUpKind -eq 'failed' -and $u.lane -eq 'window') {",
+                          "if ($Rehearsal) { Log 'rehearsal: a local bare repository stands in for the private one; no deploy key is read' }",
+                          "if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }"])
         batches = "\n".join(block(code, "function Invoke-Batches", "Invoke-Git @('clone'"))
         branch = batches.split("if ($Rehearsal) {", 1)[1].split("\n  else {\n", 1)[1].split("\n  }\n", 1)[0]
         self.assertIn("if ($P.private_repo -cnotmatch", branch)
@@ -1433,7 +1435,7 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertNotIn("secrets.", REHEARSAL_YML.read_text(encoding="utf-8"))
         yml = REHEARSAL_YML.read_text(encoding="utf-8")
         self.assertIn("fail-fast: false", yml)
-        self.assertIn("suite: [probe, d03-run, d03-rerun]", yml)
+        self.assertIn("mode: [probe, d03-run, d03-rerun, d03-reference]", yml)
         self.assertLess(yml.index("-Phase setup -AsSystem"), yml.index("-Phase seed"))
         self.assertLess(yml.index("-Phase seed"), yml.index("-Phase start"))
 
@@ -1454,13 +1456,72 @@ class D03RehearsalTests(unittest.TestCase):
         self.gen.seed(self.dir / "re", "rerun", "rehearsal-2")
         self.assertTrue((self.dir / "re/adr-d03/rerun/rehearsal-2/batch-1/READY").is_file())
 
+    def test_f8_the_reference_batch_is_well_formed_and_its_example_completes(self):
+        # E-F8: the rehearsal plays a public reference batch, renderer/shell/d03_reference/, through solve_test.py as
+        # run.ps1 does. Its manifest is a batch manifest of unsealed solve units, each script a unit script on a built
+        # fixture; the example unit gives its fixture's answer, so it completes when it plays.
+        units = self.gen.reference_units()
+        self.assertTrue(units)
+        # An empty or missing reference batch is a clear failure, never a pass.
+        kept = self.gen.REFERENCE
+        try:
+            self.gen.REFERENCE = self.dir / "empty"
+            self.gen.REFERENCE.mkdir()
+            self.assertEqual(self.gen.check_reference(), ["the reference batch has no manifest.json: it is empty"])
+            with self.assertRaises(ValueError):
+                self.gen.seed(self.dir / "none", "run", "rehearsal-0", reference=True)
+            (self.gen.REFERENCE / "manifest.json").write_text(json.dumps({"format": self.gen.BATCH_FORMAT, "batch": 1,
+                                                                           "units": []}))
+            self.assertIn("the reference batch lists no unit: it is empty", self.gen.check_reference())
+        finally:
+            self.gen.REFERENCE = kept
+        for unit in units:
+            self.assertEqual((unit["kind"], unit["sealed"]), ("solve", False))
+        self.assertEqual(self.gen.check_reference(), [])
+        root = self.dir / "ref"
+        self.gen.seed(root, "run", "rehearsal-9", reference=True)
+        batch = root / "adr-d03/run/rehearsal-9/batch-1"
+        manifest = json.loads((batch / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["format"], self.gen.BATCH_FORMAT)
+        self.assertEqual([u["id"] for u in manifest["units"]], [u["id"] for u in units])
+        self.assertTrue((batch / "READY").is_file() and (root / self.gen.SEALED_PATH).is_file())
+        # The verdict: every unit played and completed, none not run, every dump names its steps (E-F3).
+        run = root / "adr-d03/run/rehearsal-9"
+        head = f"batch 1: {len(units)} units, {len(units)} passed, 0 answered, 0 not built, 0 not run, 0 failed or refused"
+        (batch / "DONE").write_text(head + "\n", encoding="utf-8")
+        (batch / "results").mkdir()
+        (batch / "results" / "summary.txt").write_text(head + "\n", encoding="utf-8")
+        for unit in units:
+            out = batch / "results" / unit["id"] / "out"
+            (out / "unit").mkdir(parents=True)
+            (out / "solve-test.json").write_text(json.dumps({"status": "played", "completed": True}), encoding="utf-8")
+            (out / "unit" / "dumps.jsonl").write_text(json.dumps({"do": "start", "since": []}) + "\n", encoding="utf-8")
+        (run / "END").write_text("end\n", encoding="utf-8")
+        (run / "report.json").write_text("{}", encoding="utf-8")
+        (run / "report-judged.json").write_text("{}", encoding="utf-8")
+        self.write_gate(run)
+        (self.dir / "logs").mkdir(exist_ok=True)
+        self.assertEqual(self.gen.reference_verdict(root, "run", "rehearsal-9", 0), [])
+        first = batch / "results" / units[0]["id"] / "out"
+        for change, words in ((lambda: (first / "solve-test.json").write_text('{"status": "not_run"}'), "not run"),
+                              (lambda: (first / "solve-test.json").write_text('{"status": "played", "completed": false}'),
+                               "did not complete"),
+                              (lambda: (first / "unit" / "dumps.jsonl").write_text('{"do": "start"}\n'), "since")):
+            with self.subTest(words=words):
+                kept = {p: p.read_text(encoding="utf-8") for p in (first / "solve-test.json", first / "unit" / "dumps.jsonl")}
+                change()
+                self.assertTrue(any(words in line for line in self.gen.reference_verdict(root, "run", "rehearsal-9", 0)))
+                for path, text in kept.items():
+                    path.write_text(text, encoding="utf-8")
+        self.assertTrue(self.gen.reference_verdict(root, "run", "rehearsal-9", 1))
+
     def fake_run(self, tree: str = "run") -> Path:
         """What run.ps1 leaves on main after batch-1, batch-2 and END, as the rehearsal expects it."""
         root = self.dir / "main"
         self.gen.seed(root, tree, "rehearsal-1")
         run = root / "adr-d03" / tree / "rehearsal-1"
         one = run / "batch-1"
-        head = "batch 1: 5 units, 1 passed, 1 not built, 3 failed or refused"
+        head = "batch 1: 5 units, 1 passed, 0 answered, 1 not built, 0 not run, 3 failed or refused"
         lines = [head, "u01 solve 41 s: pass", "u02 solve 2 s: not built", "u03 solve 44 s: fail: exit 1",
                  "u04 solve 60 s: fail: exit 1", "r01 reach 0 s: refused: the unit could not start"]
         (one / "results").mkdir()
@@ -1477,15 +1538,27 @@ class D03RehearsalTests(unittest.TestCase):
         two = run / "batch-2"
         self.gen.batch2(root, tree, "rehearsal-1")
         (two / "results").mkdir()
-        (two / "results" / "summary.txt").write_text("batch 2: 1 units, 0 passed, 0 not built, 1 failed or refused\n"
+        (two / "results" / "summary.txt").write_text("batch 2: 1 units, 0 passed, 0 answered, 0 not built, 0 not run, 1 failed or refused\n"
                                                      "refused: format is not m600-d03-batch/1\n", encoding="utf-8")
-        (two / "DONE").write_text("batch 2: 1 units, 0 passed, 0 not built, 1 failed or refused\n", encoding="utf-8")
+        (two / "DONE").write_text("batch 2: 1 units, 0 passed, 0 answered, 0 not built, 0 not run, 1 failed or refused\n", encoding="utf-8")
         self.gen.end(root, tree, "rehearsal-1")
         (run / "report.json").write_text(json.dumps({"defects": {"planted": ["zz-synth-1"]}}), encoding="utf-8")
+        (run / "report-judged.json").write_text("{}", encoding="utf-8")  # E-F5: the agent's judged.json, then this
+        self.write_gate(run)
         (self.dir / "logs").mkdir(exist_ok=True)
         (self.dir / "logs" / "run.log").write_text("unit r01 not started: J0 reach inputs were not uploaded to "
                                                    "inputs/j0-reach/\nEND found: the run is over\n", encoding="utf-8")
         return root
+
+    def write_gate(self, run: Path, results: dict | None = None) -> None:
+        """REFERENCE as run.ps1's gate pushes it (E-F13): every reference unit passed, unless results says otherwise."""
+        units = self.gen.reference_units()
+        lines = [f"{u['id']} {u['profile']}/{u['fixture']} {u['lane']} 40 s: {(results or {}).get(u['id'], 'pass')}"
+                 for u in units]
+        passed = sum(line.endswith(": pass") for line in lines)
+        not_run = sum(line.endswith(": not run") for line in lines)
+        (run / "REFERENCE").write_text("\n".join([f"reference: {len(units)} units, {passed} passed, {not_run} not run"]
+                                                 + lines) + "\n", encoding="utf-8")
 
     def judge(self, root: Path, code: int = 1, tree: str = "run") -> list[str]:
         return self.gen.verdict(root, tree, "rehearsal-1", code, self.dir / "logs", [self.dir / "temp"], self.dir / "key")
@@ -1522,6 +1595,235 @@ class D03RehearsalTests(unittest.TestCase):
                 bad = self.judge(root, code)
                 self.assertTrue(any(words in line for line in bad), bad)
 
+    def test_f13_run_ps1_plays_the_reference_gate_before_any_batch(self):
+        # E-F13: the window lane failed on the rehearsal's runner (no GPU), so it can only be proved on the VM. After
+        # STARTED is pushed and before batch-1 is polled for, run.ps1 plays every unit of the public reference batch
+        # at the run's commit, outside the work tree, and stops the suite with 40 when one fails.
+        code = ps_code(RUN_PS1)
+        text = "\n".join(code)
+        gate = "\n".join(block(code, "function Invoke-ReferenceGate", "function Push-Stopped"))
+        batches = "\n".join(block(code, "function Invoke-Batches", "Log \"waiting for $batchRel/READY\""))
+        self.assertLess(batches.index('Push-Private "adr-d03 run $($P.run_id): started"'),
+                        batches.index("$gate = Invoke-ReferenceGate $runDir $runRel"))
+        self.assertIn("if ($gate -ne 0) { return $gate }", batches)
+        self.assertEqual(sum("Invoke-ReferenceGate $" in l for l in code), 1)
+        self.assertIn('$RefRoot = "$Root\\refcheck"', text)
+        self.assertIn('$refDir = "$Repo\\renderer\\shell\\d03_reference"', gate)
+        self.assertIn('$manifest = Get-Content -Raw -LiteralPath "$refDir\\manifest.json"', gate)
+        self.assertIn("$reason = Test-Manifest $manifest 1", gate)  # an empty or malformed manifest fails closed
+        self.assertIn("if ($u.kind -ne 'solve' -or $u.sealed)", gate)
+        self.assertIn("} catch { $reason = 'manifest.json is missing or unreadable' }", gate)
+        # A fresh folder each time, a fresh empty ledger, and the allowlist's solve form with the unit's own lane.
+        self.assertLess(gate.index("Remove-Item -LiteralPath $RefRoot -Recurse -Force"), gate.index("Invoke-Program"))
+        self.assertIn('New-Item -ItemType Directory -Force -Path "$RefRoot\\ledger"', gate)
+        self.assertIn("$argv = @('-B', 'renderer\\shell\\solve_test.py', '--unit', \"$($u.profile)/$($u.fixture)\", "
+                      "'--script', $script,\n                    '--out', $out, '--lane', $u.lane, '--ledger', "
+                      "\"$RefRoot\\ledger\")", gate)
+        self.assertIn('$out = "$RefRoot\\$($u.id)\\out"', gate)
+        self.assertNotIn("$Root\\work", gate)
+        self.assertNotIn("$LedgerRoot", gate)
+        self.assertNotIn("--defects", gate)
+        # The pass rule: exit 0, completed true, "since" on every dump line.
+        self.assertIn('if ($code -ne 0) { $why = "exit $code" } else { $why = Test-ReferenceRun $out }', gate)
+        run = "\n".join(block(code, "function Test-ReferenceRun", "return $null"))
+        self.assertIn("$done = $record.PSObject.Properties['completed']", run)
+        self.assertIn("if ($null -eq $done -or $done.Value -ne $true) { return 'it did not complete' }", run)
+        self.assertIn("""foreach ($line in $dumps) { if ($line -notmatch '"since"\\s*:') {""", run)
+        self.assertIn("if ($dumps.Count -eq 0) { return 'it wrote no dump' }", run)
+        # REFERENCE: its head and one line per unit, in the log and pushed; nothing else is pushed; 40 after the push.
+        self.assertIn("$lines.Insert(0, ('reference: {0} units, {1} passed, {2} not run' -f $units.Count, $passed, $notRun))",
+                      gate)
+        self.assertIn("$lines.Add(('{0} {1}/{2} {3} {4} s: {5}' -f $u.id, $u.profile, $u.fixture, $u.lane, "
+                      "[int]$watch.Elapsed.TotalSeconds, $result))", gate)
+        self.assertIn('Write-Utf8 "$Logs\\reference.txt" $lines.ToArray()', gate)
+        self.assertEqual([l.strip() for l in gate.splitlines() if "Push-Private" in l],
+                         ['Push-Private "adr-d03 run $($P.run_id): the reference gate" @("$RunRel/REFERENCE")'])
+        self.assertIn("Add-Failure 'REFERENCE not pushed'; return 34", gate)
+        self.assertLess(gate.index("Push-Private"), gate.index("return 40"))
+        self.assertLess(gate.index("Push-Private"), gate.index('Add-Failure "the reference batch failed: no batch played'))
+        # The rehearsal alone, after a failed warm-up, excuses a window-lane failure; a chrome-lane failure counts.
+        self.assertIn("if ($Rehearsal -and $WarmUpKind -eq 'failed' -and $u.lane -eq 'window') {", gate)
+        header = RUN_PS1.read_text(encoding="utf-8")
+        self.assertIn("# 40 the reference batch failed: no batch played (E-F13; REFERENCE names each unit)", header)
+        self.assertIn("then plays the reference gate (E-F13)", header)
+
+    def test_r_m1_an_early_stop_after_started_pushes_stopped(self):
+        # R-M1: a warm-up stop (37) came before the key, the clone and STARTED, so nothing reached the private
+        # repository. The key, the clone and STARTED now come first, and a stop with 37 or 50 pushes STOPPED, one
+        # line with the code and the failure line, best effort: a failed push keeps the code.
+        code = ps_code(RUN_PS1)
+        stopped = "\n".join(block(code, "function Push-Stopped", "} catch { Log \"pushing STOPPED"))
+        self.assertIn('Write-Utf8 "$RunDir\\STOPPED" @("$Code $Line")', stopped)
+        self.assertIn('Push-Private "adr-d03 run $($P.run_id): stopped with $Code" @("$RunRel/STOPPED")', stopped)
+        self.assertIn("} catch { Log \"pushing STOPPED: $($_.Exception.Message)\" }", stopped)
+        self.assertNotIn("return", stopped)
+        self.assertNotIn("Add-Failure", stopped)
+        batches = "\n".join(block(code, "function Invoke-Batches", "Log 'END found: the run is over'"))
+        whole = "\n".join(block(code, "function Invoke-Batches", "Log \"batch $n is ready, but the cap is within 30 minutes"))
+        order = ["Get-DeployKey", "Invoke-Git @('clone'", 'Push-Private "adr-d03 run $($P.run_id): started"',
+                 "if ($WarmUpKind -eq 'failed') {", "$gate = Invoke-ReferenceGate"]
+        self.assertEqual(order, sorted(order, key=batches.index))
+        calls = [l.strip() for l in whole.splitlines() if "Push-Stopped" in l]
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(all(l.endswith("return 37") or l.endswith("return 50") for l in calls), calls)
+        self.assertEqual(sum("Push-Stopped $runDir $runRel 50 $line; return 50" in l for l in calls), 2)
+        self.assertNotIn("return 37", batches[:batches.index('Push-Private "adr-d03 run $($P.run_id): started"')])
+        header = RUN_PS1.read_text(encoding="utf-8")
+        self.assertIn("A stop with 37 or 50 after STARTED also pushes adr-d03/<tree>/<run-id>/STOPPED", header)
+
+    def test_the_suites_status_holds_only_an_exit_code(self):
+        # The reference rehearsal of 370b6854 ended with 35: the unit loop read each record's status into $status, the
+        # suite's own exit status, so a batch with no failure returned 'played' and exit_code held no number. On the
+        # VM a clean run would have ended the same way. $status takes only 0, 1 and the codes the report returns.
+        code = ps_code(RUN_PS1)
+        batches = block(code, "function Invoke-Batches", "if ($failed -gt 0) { $status = 1 }")
+        sets = [l.strip() for l in batches if re.search(r"\$status\s*=[^=]", l)]
+        self.assertEqual(sets, ["$status = 0", "if ($reported -ne 0) { $status = $reported }",
+                                "if ($judgedCode -ne 0) { $status = $judgedCode }", "if ($failed -gt 0) { $status = 1 }"])
+        loop = "\n".join(batches)
+        self.assertIn("try { $recordStatus = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).status } catch { }",
+                      loop)
+        self.assertIn("if ($recordStatus -eq 'started') {", loop)
+
+    def test_f_5_a_reference_unit_not_run_goes_on_and_excused_units_reach_the_summary(self):
+        # F-5 (Fable, gate 6): a reference unit whose state fixture is not built (the driver exits 4) is not run, as
+        # E-F4 says: logged, counted in REFERENCE, and the run goes on. On the free runner, a window-lane unit excused
+        # for want of a GPU is listed with its real status in the job summary, not only in the log.
+        code = ps_code(RUN_PS1)
+        gate = "\n".join(block(code, "function Invoke-ReferenceGate", "function Push-Stopped"))
+        self.assertIn("if ($code -eq 4) { $notRun++; $result = 'not run'; Log \"reference $($u.id) not run: its state "
+                      "fixture is not built on this machine\" }", gate)
+        self.assertIn("$lines.Insert(0, ('reference: {0} units, {1} passed, {2} not run' -f $units.Count, $passed, $notRun))",
+                      gate)
+        units = self.gen.reference_units()
+        window = next(u for u in units if u["lane"] == "window")
+        chrome = next(u for u in units if u["lane"] == "chrome")
+        root = self.fake_run()
+        run = root / "adr-d03/run/rehearsal-1"
+        self.write_gate(run, {window["id"]: "fail: exit 1", chrome["id"]: "not run"})
+        bad = self.judge(root)
+        self.assertTrue(any(f"{chrome['id']} (chrome lane) did not pass: not run" in line for line in bad), bad)
+        self.write_gate(run, {window["id"]: "not run"})
+        log = self.dir / "logs" / "run.log"
+        log.write_text(log.read_text(encoding="utf-8") + self.gen.NO_GPU + "\n", encoding="utf-8")
+        self.assertEqual(self.judge(root), [])
+        self.assertEqual(self.gen.excused(root, "run", "rehearsal-1", self.dir / "logs"),
+                         [f"{window['id']} {window['profile']}/{window['fixture']} (window lane): not checked here: no GPU; "
+                          "the VM's reference gate plays it. Here, the gate: not run"])
+        self.assertEqual(self.gen.excused(root, "run", "rehearsal-1", self.dir / "none"), [])
+        workflow = (ROOT / ".github" / "workflows" / "cloud-rehearsal.yml").read_text(encoding="utf-8")
+        for name in ("excused.txt", "reference.txt"):
+            self.assertIn(f"'{name}'", workflow[workflow.index("GITHUB_STEP_SUMMARY") - 2000:])
+        generator = (ROOT / "tools" / "cloud" / "windows" / "rehearsal_d03.py").read_text(encoding="utf-8")
+        self.assertIn('(args.logs / "excused.txt").write_text', generator)
+
+    def test_the_rehearsals_judged_file_covers_every_played_attempt(self):
+        # A judged file must cover every played attempt (Fable's gate-6 minors), so the rehearsal's agent gives each
+        # one a neutral verdict; the driver's report accepts it, and refuses one with an attempt left out.
+        sys.path.insert(0, str(ROOT / "renderer" / "shell"))
+        try:
+            import solve_test
+        finally:
+            sys.path.remove(str(ROOT / "renderer" / "shell"))
+        self.assertEqual(self.gen.RECORD_FORMAT, solve_test.RECORD_FORMAT)
+        root = self.fake_run()
+        run = root / "adr-d03/run/rehearsal-1"
+        for unit, status in (("u01", "played"), ("u02", "not_built"), ("u03", "failed"), ("u04", "played")):
+            path = run / "batch-1" / "results" / unit / "out" / "solve-test.json"
+            record = {"format": solve_test.RECORD_FORMAT, "unit": f"novice/{unit}", "profile": "novice", "key": unit,
+                      "attempt": 1, "status": status, "fixture": "lv5-wanted"}
+            path.write_text(json.dumps(record), encoding="utf-8")
+        self.gen.judged(root, "run", "rehearsal-1")
+        doc = json.loads((run / "judged.json").read_text(encoding="utf-8"))
+        self.assertEqual(sorted(doc["units"]), ["novice/u01#1", "novice/u03#1", "novice/u04#1"])
+        self.assertTrue(all(v == {"found": [], "false_alarms": 0} for v in doc["units"].values()))
+
+    def test_f13_a_reference_record_is_in_no_real_units_attempt_count(self):
+        # E-F13: the reference keys are the real units' keys. Under C:\m600\refcheck, a reference record is outside
+        # what nearby() scans for a real unit (its out folder's parent and C:\m600\work); under the work tree it
+        # would have counted as an attempt.
+        sys.path.insert(0, str(ROOT / "renderer" / "shell"))
+        try:
+            import solve_test
+        finally:
+            sys.path.remove(str(ROOT / "renderer" / "shell"))
+        root = self.dir / "m600"
+        ledger = root / "private" / "adr-d03" / "run"
+        ledger.mkdir(parents=True)
+        key = solve_test.unit_key("novice", "lv3-residual", None, False)
+        record = json.dumps({"format": solve_test.RECORD_FORMAT, "key": key, "status": "played"})
+        real = root / "work" / "batch-1" / "u01" / "out"
+        for where, counted in ((root / "refcheck" / "ref01" / "out", 0), (root / "work" / "refcheck" / "ref01" / "out", 1)):
+            with self.subTest(where=str(where.relative_to(root))):
+                where.mkdir(parents=True)
+                (where / "solve-test.json").write_text(record, encoding="utf-8")
+                self.assertEqual(solve_test.attempts(real, key, [ledger]), counted)
+                shutil.rmtree(where.parents[1])
+
+    def test_f13_the_verdicts_read_the_reference_gate(self):
+        # E-F13: d03-run and d03-rerun need REFERENCE with every chrome-lane unit passed; a window-lane unit fails
+        # nothing only on a runner whose warm-up failed. The reference mode reports that unit as not checked here.
+        units = self.gen.reference_units()
+        window = [u["id"] for u in units if u["lane"] == "window"]
+        chrome = [u["id"] for u in units if u["lane"] == "chrome"]
+        self.assertTrue(window and chrome)
+        root = self.fake_run()
+        run = root / "adr-d03/run/rehearsal-1"
+        log = self.dir / "logs" / "run.log"
+        gpu_less = log.read_text(encoding="utf-8") + self.gen.NO_GPU + "\n"
+        cases = [({}, False, None), ({window[0]: "fail: exit 1"}, True, None),
+                 ({window[0]: "fail: exit 1"}, False, f"{window[0]} (window lane) did not pass"),
+                 ({chrome[0]: "fail: it did not complete"}, True, f"{chrome[0]} (chrome lane) did not pass"),
+                 ("missing", False, "REFERENCE was not pushed")]
+        for results, no_gpu, words in cases:
+            with self.subTest(results=results, no_gpu=no_gpu):
+                if results == "missing":
+                    (run / "REFERENCE").unlink()
+                else:
+                    self.write_gate(run, results)
+                if no_gpu:
+                    log.write_text(gpu_less, encoding="utf-8")
+                bad = self.judge(root)
+                if words is None:
+                    self.assertEqual(bad, [])
+                else:
+                    self.assertTrue(any(words in line for line in bad), bad)
+                shutil.rmtree(root)
+                shutil.rmtree(self.dir / "logs")
+                root = self.fake_run()
+                run = root / "adr-d03/run/rehearsal-1"
+        # The reference mode: with no GPU, the window unit's failed play fails nothing, the watch may end 1 for it,
+        # and it is reported as not checked here; with a GPU it fails the verdict.
+        ref = self.dir / "ref"
+        self.gen.seed(ref, "run", "rehearsal-9", reference=True)
+        run = ref / "adr-d03/run/rehearsal-9"
+        batch = run / "batch-1"
+        n = len(units)
+        (batch / "DONE").write_text(f"batch 1: {n} units, {n - 1} passed, 0 answered, 0 not built, 0 not run, "
+                                    "1 failed or refused\n", encoding="utf-8")
+        for unit in units:
+            out = batch / "results" / unit["id"] / "out"
+            (out / "unit").mkdir(parents=True)
+            done = unit["lane"] == "chrome"
+            (out / "solve-test.json").write_text(json.dumps({"status": "played" if done else "failed",
+                                                             "completed": done}), encoding="utf-8")
+            (out / "unit" / "dumps.jsonl").write_text(json.dumps({"do": "start", "since": []}) + "\n" if done else "",
+                                                      encoding="utf-8")
+        for name in ("END", "report.json", "report-judged.json"):
+            (run / name).write_text("{}", encoding="utf-8")
+        self.write_gate(run, {window[0]: "fail: exit 1"})
+        logs = self.dir / "ref-logs"
+        logs.mkdir()
+        self.assertTrue(self.gen.reference_verdict(ref, "run", "rehearsal-9", 1, logs))
+        (logs / "run.log").write_text(self.gen.NO_GPU + "\n", encoding="utf-8")
+        self.assertEqual(self.gen.reference_verdict(ref, "run", "rehearsal-9", 1, logs), [])
+        self.assertEqual(self.gen.reference_verdict(ref, "run", "rehearsal-9", 0, logs), [])
+        self.assertEqual(self.gen.not_checked(logs), [f"{window[0]} not checked here: no GPU; the VM's reference gate plays it"])
+        self.assertEqual(self.gen.not_checked(self.dir / "none"), [])
+        self.assertTrue(self.gen.reference_verdict(ref, "run", "rehearsal-9", 2, logs))
+        self.write_gate(run, {chrome[0]: "fail: exit 1"})
+        self.assertTrue(any("REFERENCE" in line for line in self.gen.reference_verdict(ref, "run", "rehearsal-9", 1, logs)))
+
     def test_a7_every_suite_warms_up_once_unscored(self):
         # The T4 probe of 6 December 2026 failed its first, cold smoke run only because the window held the foreground
         # past five seconds. Every suite now starts with one unscored warm-up launch in the window lane.
@@ -1545,7 +1847,7 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertIn("desktop={5} warmup={6}' -f $adapter, $dcomp, $result, ($seconds -join ','), $fps, $Desktop, $WarmUp", probe)
         self.assertIn("foreach ($n in 1, 2) {", probe)
         self.assertEqual([l.strip() for l in code if re.search(r"\$WarmUp\b", l) and "PROBE" not in l],
-                         ["$WarmUp = 'none'", "else { Add-Failure \"warm-up: $WarmUp, not the foreground rule\"; return 37 }",
+                         ["$WarmUp = 'none'", "$line = \"warm-up: $WarmUp, not the foreground rule\"",
                           "$WarmUp = Invoke-WarmUp"])
 
     def test_q9_a_warm_up_that_fails_for_another_reason_stops_the_batches(self):
@@ -1557,11 +1859,14 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertIn("$Foreground = 'the foreground changed during the first five seconds'", text)
         self.assertIn("$mismatches = @((Get-Content -Raw -LiteralPath \"$out\\d02-run.json\" | ConvertFrom-Json).mismatches)", warm)
         self.assertIn("if ($mismatches.Count -eq 1 -and $mismatches[0] -eq $Foreground) { $script:WarmUpKind = 'foreground' }", warm)
-        batches = "\n".join(block(code, "function Invoke-Batches", "$runDir = "))
-        stop = "else { Add-Failure \"warm-up: $WarmUp, not the foreground rule\"; return 37 }"
+        batches = "\n".join(block(code, "function Invoke-Batches", "Log \"waiting for $batchRel/READY\""))
+        stop = "Add-Failure $line; Push-Stopped $runDir $runRel 37 $line; return 37"
         self.assertIn("if ($WarmUpKind -eq 'failed') {", batches)
+        self.assertIn("$line = \"warm-up: $WarmUp, not the foreground rule\"", batches)
         self.assertIn(stop, batches)
-        self.assertLess(batches.index(stop), batches.index("Invoke-Git @('clone'"), "the stop comes before the first batch")
+        # R-M1: after STARTED (so the stop is seen in the private repository) and before the gate and the first batch.
+        self.assertLess(batches.index('Push-Private "adr-d03 run $($P.run_id): started"'), batches.index(stop))
+        self.assertLess(batches.index(stop), batches.index("$gate = Invoke-ReferenceGate"), "the stop comes before the gate")
         # Only the rehearsal's runner, which has no GPU, goes on; the log says so.
         self.assertIn("if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }", batches)
         self.assertIn("37\n# the warm-up failed for a reason other than the foreground rule", RUN_PS1.read_text(encoding="utf-8"))
@@ -1632,13 +1937,13 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertIn("Set-Content -LiteralPath $RehearsalMarker", "\n".join(ps_code(REHEARSE_PS1)))
         # So on the VM the else branch always runs: a warm-up that is not foreground-only stops the suite with 37,
         # and the rehearsal's own branch only logs.
-        batches = "\n".join(block(ps_code(RUN_PS1), "function Invoke-Batches", "$runDir = "))
+        batches = "\n".join(block(ps_code(RUN_PS1), "function Invoke-Batches", "Log \"waiting for $batchRel/READY\""))
         waiver = batches[batches.index("if ($WarmUpKind -eq 'failed') {"):]
-        waiver = waiver[:waiver.index("return 37 }") + len("return 37 }")]
-        self.assertEqual(waiver.splitlines()[1].strip(),
-                         "if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }")
-        self.assertEqual(waiver.splitlines()[2].strip(),
-                         "else { Add-Failure \"warm-up: $WarmUp, not the foreground rule\"; return 37 }")
+        waiver = waiver[:waiver.index("return 37") + len("return 37")]
+        self.assertEqual([line.strip() for line in waiver.splitlines()[1:]],
+                         ["if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }",
+                          "else {", "$line = \"warm-up: $WarmUp, not the foreground rule\"",
+                          "Add-Failure $line; Push-Stopped $runDir $runRel 37 $line; return 37"])
 
     def test_a_unit_refused_before_it_starts_says_only_that(self):
         # The integrator, 6 December 2026: a seal failure read "refused: the decoded sealed list ..." in summary.txt,
@@ -1651,7 +1956,7 @@ class D03RehearsalTests(unittest.TestCase):
                       "return 'refused: the unit could not start' }", text)
         unit = "\n".join(block(code, "function Invoke-Unit", "function Invoke-Report"))
         self.assertNotRegex(unit, r"return [\"']refused:", "a refusal names its reason in the unit's result")
-        self.assertEqual(unit.count("return (Deny-Unit $U.id "), 5)  # script, driver, seal, names, J0 inputs
+        self.assertEqual(unit.count("return (Deny-Unit $U.id "), 6)  # script, driver twice, seal, names, J0 inputs
 
     def test_a_unit_that_stopped_mid_play_sends_back_its_record_only(self):
         # Fable's closure check: after a crash or the 30-minute kill the driver's withholding of out/run never ran, so
@@ -1659,13 +1964,120 @@ class D03RehearsalTests(unittest.TestCase):
         # driver's own logs, whose lines hold no leak word) goes back, never out/run.
         body = "\n".join(block(RUN_PS1.read_text(encoding="utf-8").splitlines(), "function Invoke-Batches",
                                "# --- private repository: end"))
-        self.assertIn('$status = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).status', body)
-        stopped = body[body.index("if ($status -eq 'started') {"):]
+        self.assertIn('$recordStatus = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).status', body)
+        stopped = body[body.index("if ($recordStatus -eq 'started') {"):]
         stopped = stopped[:stopped.index("\n        }\n")]
         self.assertIn('Copy-Item -LiteralPath $record -Destination "$dest\\out" -Force -ErrorAction SilentlyContinue -ErrorVariable copyErrors', stopped)
         self.assertIn('$items = @("$work\\$($u.id)\\unit.log", "$work\\$($u.id)\\unit.log.err")', stopped)
         self.assertNotIn("\\out\"", stopped.split("$items = ", 1)[1])
-        self.assertLess(body.index("if ($status -eq 'started') {"), body.index("foreach ($item in $items) {"))
+        self.assertLess(body.index("if ($recordStatus -eq 'started') {"), body.index("foreach ($item in $items) {"))
+
+    def test_f1_an_answer_unit_is_a_third_command_form_with_no_list(self):
+        # E-F1: an answer after play runs solve_test.py --answer, with the suite's ledger root and, when sealed, the
+        # unit's seed to name its key; it never decodes the sealed list.
+        code = ps_code(RUN_PS1)
+        manifest = "\n".join(block(code, "function Test-Manifest", "return $null"))
+        self.assertIn("'answer' {", manifest)
+        self.assertIn("return \"unit $($u.id): kind must be solve, answer or reach\"", manifest)
+        unit = "\n".join(block(code, "function Invoke-Unit", "function Invoke-Report"))
+        answer = unit[unit.index("} elseif ($U.kind -eq 'answer') {"):unit.index("} else {\n      $names")]
+        self.assertIn("$argv = @('-B', 'renderer\\shell\\solve_test.py', '--answer', \"$($U.profile)/$($U.fixture)\", "
+                      "'--script', $script,\n                '--out', $out, '--ledger', $LedgerRoot)", answer)
+        self.assertIn("if ($U.sealed) { $argv += @('--seed', \"$($U.seed)\") }", answer)
+        self.assertNotIn("Get-SealedFile", answer)
+        self.assertNotIn("--defects", answer)
+
+    def test_f4_setup_builds_the_d02_fixtures_and_a_unit_not_run_is_counted_apart(self):
+        # E-F4: no VM step ran build_d02_fixtures.py, so researcher/lj1-cap launched without wj-ia-300's fixture.
+        startup = "\n".join(ps_code(STARTUP_PS1))
+        fixtures = "\n".join(block(ps_code(STARTUP_PS1), "function Build-Fixtures", "Log \"D02 fixtures:"))
+        self.assertIn("'renderer\\shell\\build_d02_fixtures.py'", fixtures)
+        for state in ("'--state', 'wj-ia-300'",):
+            self.assertIn(state, fixtures)
+        setup = "\n".join(block(ps_code(STARTUP_PS1), "function Invoke-Setup", "Restart-Computer -Force"))
+        self.assertLess(setup.index("Build-Product $godot"), setup.index("Build-Fixtures"))
+        self.assertIn("if ($P.suite -like 'd03-*') { Build-Fixtures }", setup)
+        self.assertNotIn("Fail-Setup", fixtures)  # a missing fixture leaves its units not run; setup goes on
+        unit = "\n".join(block(ps_code(RUN_PS1), "function Invoke-Unit", "function Invoke-Report"))
+        self.assertIn("if ($U.kind -eq 'solve' -and $code -eq 4) { return 'not run' }", unit)
+        body = "\n".join(block(RUN_PS1.read_text(encoding="utf-8").splitlines(), "function Invoke-Batches",
+                               "# --- private repository: end"))
+        self.assertIn("elseif ($result -eq 'not run') { $notRun++ }", body)
+        self.assertIn('$passed passed, $answered answered, $notBuilt not built, $notRun not run, $failed failed or refused"', body)
+
+    def test_f5_the_vm_waits_for_judged_json_and_writes_the_judged_report(self):
+        # E-F5: after report.json the runner waits, up to $JudgedMinutes (90) and never past 30 minutes before the
+        # cap, for adr-d03/<tree>/<run-id>/judged.json, then runs --report --defects --judged into report-judged.json
+        # and pushes it. The list is decoded only for that call and deleted after it.
+        code = ps_code(RUN_PS1)
+        text = "\n".join(code)
+        self.assertIn("$JudgedMinutes = 90", text)
+        judged = "\n".join(block(code, "function Invoke-Judged", "Log 'judged report pushed'"))
+        self.assertIn("$until = (Get-Date).ToUniversalTime().AddMinutes($JudgedMinutes)", judged)
+        self.assertIn("if ($Deadline.AddMinutes(-30) -lt $until) { $until = $Deadline.AddMinutes(-30) }", judged)
+        self.assertIn('while (-not (Test-Path -LiteralPath "$RunDir\\judged.json")) {', judged)
+        self.assertIn("Update-Private", judged)
+        self.assertIn("'--report', $RunDir, '--defects', $sealed, '--judged', \"$RunDir\\judged.json\"", judged)
+        self.assertIn('@("$RunRel/report-judged.json")', judged)
+        self.assertIn("Remove-Item -LiteralPath $sealed", judged.split("finally", 1)[1])
+        batches = "\n".join(block(code, "function Invoke-Batches", "$runDir = "))
+        end = text[text.index("$reported = Invoke-Report $runDir $runRel"):]
+        end = end[:end.index("return $status")]
+        self.assertIn("if ($reported -eq 0) {", end)
+        self.assertIn("$judgedCode = Invoke-Judged $runDir $runRel $deadline", end)
+        self.assertIn("38\n# the judged report could not be written or pushed", RUN_PS1.read_text(encoding="utf-8"))
+        self.assertIn("#   8. then waits, up to 90 minutes", RUN_PS1.read_text(encoding="utf-8"))
+        self.assertTrue(batches)
+
+    def test_f6_a_reach_unit_is_refused_when_the_desktop_cannot_hold_its_window(self):
+        # E-F6: J0's reach half plays at its names file's resolution (J1's session: 2000x1200), and the names' sha256
+        # is in J0's record, so it cannot be played smaller. GCE's display offers at most 1920x1200, so a reach unit
+        # is refused before it starts when the desktop cannot hold that window, instead of measuring another one.
+        unit = "\n".join(block(ps_code(RUN_PS1), "function Invoke-Unit", "function Invoke-Report"))
+        reach = unit[unit.index("} else {\n      $names"):]
+        self.assertIn("$wanted = (Get-Content -Raw -LiteralPath $names | ConvertFrom-Json).resolution", reach)
+        # Reported not run, with its reason in the run's log, and counted apart (the integrator, 6 December 2026).
+        self.assertIn('Log "unit $($U.id) not run: the desktop $desktop cannot hold the names file\'s window $wanted"; return \'not run\'', reach)
+        self.assertLess(reach.index("cannot hold the names file"), reach.index("'renderer\\shell\\track_j.py'"))
+        header = RUN_PS1.read_text(encoding="utf-8")
+        self.assertIn("half plays on this run's own build", header)
+
+    def test_f7_the_run_pushes_started_before_it_polls(self):
+        # E-F7: the integrator found the run folder from a run id typed by hand. When a d03 suite starts, run.ps1
+        # pushes adr-d03/<tree>/<run-id>/STARTED (run id, public sha, suite, start time) before it polls for batches.
+        code = ps_code(RUN_PS1)
+        batches = "\n".join(block(code, "function Invoke-Batches", "Log \"waiting for $batchRel/READY\""))
+        started = batches[batches.index('Write-Utf8 "$runDir\\STARTED"'):]
+        self.assertIn("[ordered]@{ run_id = $P.run_id; sha = $P.sha; suite = $P.suite; start = $P.start }", started)
+        self.assertIn('Push-Private "adr-d03 run $($P.run_id): started" @("$runRel/STARTED")', started)
+        self.assertLess(batches.index('Write-Utf8 "$runDir\\STARTED"'), batches.index("for ($n = 1; ; $n++) {"))
+        self.assertIn("catch { Log \"pushing STARTED: $($_.Exception.Message)\"; Add-Failure 'STARTED not pushed'; return 34 }", started)
+        self.assertIn('echo "run id $RUN_ID, runner', WINDOWS.read_text(encoding="utf-8"))  # the launcher still prints it
+
+    def test_f9_an_answer_unit_is_counted_apart_from_played(self):
+        # E-F9: an answer unit that wrote its answer is 'answered', counted apart from passed (played) units.
+        unit = "\n".join(block(ps_code(RUN_PS1), "function Invoke-Unit", "function Invoke-Report"))
+        self.assertIn("if ($code -eq 0) { if ($U.kind -eq 'answer') { return 'answered' } return 'pass' }", unit)
+        body = "\n".join(block(RUN_PS1.read_text(encoding="utf-8").splitlines(), "function Invoke-Batches",
+                               "# --- private repository: end"))
+        self.assertIn("elseif ($result -eq 'answered') { $answered++ }", body)
+        self.assertIn('$passed passed, $answered answered, $notBuilt not built, $notRun not run, $failed failed or refused"', body)
+
+    def test_f8_the_rehearsal_has_a_reference_mode(self):
+        # E-F8: a d03-reference mode of the cloud rehearsal plays renderer/shell/d03_reference/ as batch-1 of a d03-run
+        # suite, ends after it, and passes only on rehearsal_d03.py's reference verdict.
+        yml = REHEARSAL_YML.read_text(encoding="utf-8")
+        self.assertIn("mode: [probe, d03-run, d03-rerun, d03-reference]", yml)
+        self.assertIn("-Suite ${{ matrix.mode == 'd03-reference' && 'd03-run' || matrix.mode }}", yml)
+        self.assertIn("-Phase seed -Batch ${{ matrix.mode == 'd03-reference' && 'reference' || 'synthetic' }}", yml)
+        rehearse = "\n".join(ps_code(REHEARSE_PS1))
+        self.assertIn("[ValidateSet('synthetic', 'reference')][string]$Batch = 'synthetic'", rehearse)
+        self.assertIn("Set-Content -LiteralPath $RehearsalBatchFile -Value $Batch -Encoding ASCII", rehearse)
+        self.assertIn("if ($Batch -eq 'reference') { $seed += '--reference' }", rehearse)
+        agent = "\n".join(block(ps_code(REHEARSE_PS1), "function Step-Agent", "catch { Write-Host \"rehearsal: the agent:"))
+        self.assertIn("if ((Get-RehearsalBatch) -eq 'reference') {", agent)
+        verdict = "\n".join(block(ps_code(REHEARSE_PS1), "function Get-D03Verdict", "if ($verdict -eq 0)"))
+        self.assertIn("$kind = 'verdict'; if ((Get-RehearsalBatch) -eq 'reference') { $kind = 'reference-verdict' }", verdict)
 
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
