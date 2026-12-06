@@ -2,6 +2,8 @@
 E4 and E5). Every defect here is synthetic and written in the test: the sealed list never reaches the build.
 Standard library only.
 """
+import contextlib
+import io
 import json
 import sys
 import tempfile
@@ -116,9 +118,8 @@ class FakeShell:
         return dumps, list(self.problems)
 
 
-class Driver(unittest.TestCase):
-    """E5 (rows D03-T-01, part, and D03-T-08's reader; PV-5, PV-6): the driver's caps, lanes, scoring and report on
-    synthetic dumps; it calls no model and never launches here."""
+class Sandbox(unittest.TestCase):
+    """A fresh folder in the runner's layout, and unit scripts written into it."""
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
@@ -134,6 +135,11 @@ class Driver(unittest.TestCase):
     def out(self, name: str) -> Path:
         # The runner's layout: work/batch-<n>/<unit id>/out.
         return self.root / "work" / "batch-1" / name / "out"
+
+
+class Driver(Sandbox):
+    """E5 (rows D03-T-01, part, and D03-T-08's reader; PV-5, PV-6): the driver's caps, lanes, scoring and report on
+    synthetic dumps; it calls no model and never launches here."""
 
     def test_a_unit_plays_scores_and_keeps_its_folder_to_what_the_agent_reads(self):
         shell = FakeShell(lines=["Wanted · derived", "at p2042"])
@@ -329,10 +335,204 @@ class Driver(unittest.TestCase):
         self.assertEqual(solve_test.main(["--report", str(self.root)]), 0)
         self.assertTrue((self.root / "report.json").is_file())
 
+    def test_a_not_built_unit_exits_3_so_the_runner_counts_it_apart(self):
+        """Runner package A6 (integrator, 6 December 2026): a unit whose fixture is not built is neither passed nor
+        failed. The driver exits 3, and run.ps1 reports it as "not built"."""
+        script = self.script(unit_script("novice/lv4-protect", [{"chord": "A"}]))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = solve_test.main(["--unit", "novice/lv4-protect", "--script", str(script), "--out",
+                                    str(self.out("nb")), "--lane", "chrome"])
+        self.assertEqual(code, solve_test.NOT_BUILT_EXIT)
+        self.assertEqual(solve_test.NOT_BUILT_EXIT, 3)
+        self.assertIn("M600_D03_UNIT_NOT_BUILT unit=novice/lv4-protect", out.getvalue())
+
     def test_the_driver_calls_no_model(self):
         source = (ROOT / "renderer" / "shell" / "solve_test.py").read_text(encoding="utf-8")
         for word in ("anthropic", "openai", "gemini", "requests", "urllib", "http.client", "socket", "API_KEY"):
             self.assertNotIn(word, source)
+
+
+class Review(Sandbox):
+    """Fable's CS on edf9caaf (6 December 2026), the driver's majors: each a failing check first, then its fix."""
+
+    def test_m1_each_profile_takes_its_passed_levels_built_fixtures_as_practice(self):
+        # Four of six profiles had no unit that could play: only five fixtures are built, and a profile took only its
+        # own levels' fixtures. A profile also takes the built fixtures of the levels it has passed, as practice.
+        self.assertEqual({profile: solve_test.playable(profile) for profile in solve_test.PROFILES}, {
+            "newcomer": [],
+            "novice": ["lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted"],
+            "practitioner": ["lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted"],
+            "solver": ["lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted"],
+            "expert": ["lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted"],
+            "researcher": ["lj1-cap"]})
+        shell = FakeShell()
+        unit = "practitioner/lv3-residual"
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], answer="6480")),
+                                           self.out("p1"), "chrome", player=shell)
+        self.assertEqual((code, record["practice"]), (0, True))
+        unit = "novice/lv3-residual"
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("p2"),
+                                           "chrome", player=shell)
+        self.assertEqual((code, record["practice"]), (0, False))
+        with self.assertRaises(ValueError):  # a passed level's fixture that is not built is still not a practice unit
+            solve_test.unit_fixture("practitioner", "lv4-protect")
+        self.assertEqual(solve_test.report(self.root)["short"], ["newcomer"])
+
+    def test_m4_a_unit_whose_data_cannot_be_prepared_carries_no_leak_word(self):
+        # A failed planting wrote "the unit's data could not be planted" with no leak check: only a sealed unit can
+        # meet it, so the word marked the unit. Its problem is neutral, one a clean unit could carry, and checked.
+        defects = self.root / "list.json"
+        defects.write_text(json.dumps({"format": "magic600-d03-defects/1", "defects": [
+            {"id": "zz-1", "profile": "novice", "change": [
+                {"file": "learn/levels.json", "path": ["marks", "open"], "op": "set", "value": "open"}]}]}))
+        unit = "novice/lv5-wanted"
+        shell = FakeShell()
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("m4"),
+                                           "chrome", defects_path=defects, seed=1, player=shell)
+        self.assertEqual((code, record["status"]), (2, "refused"))
+        self.assertEqual(shell.calls, [], "the unit stops before play")
+        self.assertEqual(record["problems"], [solve_test.NOT_PREPARED])
+        for path in self.out("m4").rglob("*"):
+            if path.is_file():
+                self.assertEqual(solve_test.leaks(path.read_text(encoding="utf-8")), [], path.name)
+        self.assertNotIn("zz-1", json.dumps(record))
+
+    def test_m5_plant_refuses_the_files_the_shell_reads_from_its_build(self):
+        # Sample mode reads the packages, the keymap presets and the sample scripts from the build's staged
+        # res://sample-root, not from the unit's data root: a change there would never reach the shell.
+        self.assertEqual(solve_test.NOT_READ, ("samples/*.6cs", "samples/packages/*.json", "design/keymaps/*.json"))
+        package = sorted((solve_test.ROOT / "tools/looklab/data/samples/packages").glob("*.json"))[0].name
+        keymap = sorted((solve_test.ROOT / "tools/looklab/data/design/keymaps").glob("*.json"))[0].name
+        for name in (f"samples/packages/{package}", f"tools/looklab/data/design/keymaps/{keymap}"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
+                with self.assertRaises(ValueError):
+                    solve_test.plant({"id": "zz-5", "change": [
+                        {"file": name, "path": ["format"], "op": "set", "value": "x"}]}, Path(folder))
+        defects = self.root / "list.json"
+        defects.write_text(json.dumps({"format": "magic600-d03-defects/1", "defects": [{"id": "zz-5", "change": [
+            {"file": f"design/keymaps/{keymap}", "path": ["format"], "op": "set", "value": "x"}]}]}))
+        unit = "novice/lv5-wanted"
+        shell = FakeShell()
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("m5"),
+                                           "chrome", defects_path=defects, seed=1, player=shell)
+        self.assertEqual((code, record["problems"], shell.calls), (2, [solve_test.NOT_PREPARED], []))
+
+    def test_q3_a_missing_ledger_fails_closed_and_a_crash_still_counts(self):
+        # A ledger folder that does not exist was skipped silently (the cap failed open), and a crash or the runner's
+        # 30-minute kill wrote no record, so that play did not count as an attempt.
+        unit = "novice/lv5-wanted"
+        script = self.script(unit_script(unit, [{"chord": "A"}]))
+        with self.assertRaises(ValueError):
+            solve_test.run_unit(unit, script, self.out("q0"), "chrome", player=FakeShell(),
+                                ledgers=[self.root / "no-such-ledger"])
+        self.assertFalse(self.out("q0").exists(), "a refused unit started")
+
+        def crash(*args):
+            raise RuntimeError("the shell died")
+        with self.assertRaises(RuntimeError):
+            solve_test.run_unit(unit, script, self.out("q1"), "chrome", player=crash)
+        record = json.loads((self.out("q1") / solve_test.RECORD).read_text(encoding="utf-8"))
+        self.assertEqual((record["status"], record["attempt"]), ("started", 1))
+        self.assertEqual(solve_test.leaks(json.dumps(record)), [])
+        self.assertEqual(solve_test.attempts(self.out("q2"), record["key"]), 1)
+        second = self.script(unit_script(unit, [{"chord": "A"}], attempt=2))
+        code, done = solve_test.run_unit(unit, second, self.out("q2"), "chrome", player=FakeShell())
+        self.assertEqual(done["status"], "played")
+        with self.assertRaises(ValueError):  # a third attempt is refused: the crash counted
+            solve_test.run_unit(unit, second, self.out("q3"), "chrome", player=FakeShell())
+        doc = solve_test.report(self.root)
+        self.assertEqual(doc["profiles"]["novice"]["failed"], 1)
+
+    def test_q7_transferred_is_not_measured_in_part_1(self):
+        # Part 1 derives no transfer: the ladder shows the sample store's value, and the report says so.
+        self.assertEqual(solve_test.report(self.root)["transferred"], solve_test.NOT_MEASURED)
+        self.assertTrue(solve_test.NOT_MEASURED.startswith("not measured"))
+        note = json.loads((solve_test.LEARN / "levels.json").read_text(encoding="utf-8"))["note"]
+        self.assertIn("read only from the progress store", note)
+        self.assertNotIn("derived from the sequence", note)
+
+    def test_q9_the_cold_start_hold_is_a_machine_finding(self):
+        # The warm-up's foreground-only mismatch reaches the report as a machine finding, never as a defect, a false
+        # alarm or an agent's finding; with no warm-up file the report has none.
+        self.assertEqual(solve_test.report(self.root)["machine_findings"], [])
+        (self.root / solve_test.WARM_UP).write_text(json.dumps({"exit": 1, "seconds": 33, "kind": "foreground"}))
+        doc = solve_test.report(self.root)
+        self.assertEqual(len(doc["machine_findings"]), 1)
+        finding = doc["machine_findings"][0]
+        self.assertEqual(finding["warm_up"], {"exit": 1, "seconds": 33, "kind": "foreground"})
+        self.assertIn("foreground", finding["finding"])
+        self.assertIn("never a planted defect, a false alarm or an agent's finding", finding["note"])
+        (self.root / solve_test.WARM_UP).write_text(json.dumps({"exit": 0, "seconds": 16, "kind": "ok"}))
+        self.assertEqual(solve_test.report(self.root)["machine_findings"], [])
+
+    def test_q10_the_played_window_fits_the_vms_work_area(self):
+        # The VM's desktop is 1920x1200 and no mode is larger; every played script asked for 2000x1200. The played
+        # window, with its frame and the taskbar, fits that desktop, both dock breakpoints stay below its width, and
+        # each record says which resolution it played.
+        width, height = map(int, solve_test.PLAYED_RESOLUTION.split("x"))
+        frame_w, frame_h, taskbar = solve_test.WINDOW_FRAME + (solve_test.TASKBAR,)
+        desk_w, desk_h = map(int, solve_test.D03_DESKTOP.split("x"))
+        self.assertLessEqual(width + frame_w, desk_w)
+        self.assertLessEqual(height + frame_h + taskbar, desk_h)
+        self.assertEqual(solve_test.D03_DESKTOP, "1920x1200")
+        self.assertTrue(all(width > breakpoint for breakpoint in (1600, 1440)))
+        self.assertEqual(solve_test.played_script(None, [{"chord": "A"}])["resolution"], solve_test.PLAYED_RESOLUTION)
+        shell = FakeShell()
+        unit = "novice/lv5-wanted"
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("r1"),
+                                           "chrome", player=shell)
+        self.assertEqual(shell.calls[0]["played"]["resolution"], solve_test.PLAYED_RESOLUTION)
+        self.assertEqual(record["resolution"], solve_test.PLAYED_RESOLUTION)
+        # run.ps1 lowers the d03 suites' desktop minimum to the same desktop; the probe keeps params.json's.
+        runner = (ROOT / "tools" / "cloud" / "windows" / "run.ps1").read_text(encoding="utf-8")
+        self.assertIn(f"$D03Desktop = '{solve_test.D03_DESKTOP}'", runner)
+
+    def test_minor_7_a_raw_run_file_with_a_leak_word_is_withheld_too(self):
+        # The withholding covered unit/dumps.jsonl only; the shell's raw screens and run record in out/run/ are pushed
+        # whole. Every file there that holds a leak word is withheld as well, and the record says a file was.
+        def player(name, script, out, build, state, lane, data, sample):
+            out.mkdir(parents=True)
+            (out / "d02-screen.jsonl").write_text(json.dumps({"lines": [["frame", "a defect"]]}) + "\n")
+            (out / "d02-run.json").write_text(json.dumps({"mismatches": ["the plant was seen"]}))
+            (out / "godot.log").write_text("started\n")
+            return [{"do": "start", "lines": [["frame", "a defect"]]}, {"do": "step", "lines": []}], []
+        unit = "novice/lv5-wanted"
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("w1"),
+                                           "chrome", player=player)
+        for path in self.out("w1").rglob("*"):
+            if path.is_file():
+                self.assertEqual(solve_test.leaks(path.read_text(encoding="utf-8")), [], path.name)
+        self.assertTrue((self.out("w1") / solve_test.RUN / "godot.log").is_file(), "a clean file was withheld")
+        self.assertIn(solve_test.WITHHELD, record["problems"])
+
+    def test_m2_the_units_copy_holds_the_profiles_passed_levels(self):
+        # Fable's answer to M2's open point: the shell starts a unit with the profile's passed levels opened and used
+        # in the key map's disclosure. It learns them from the unit's own learn/progress.json, which the driver writes
+        # before any planted change, so a change to the store still applies on top.
+        seen = []
+
+        def player(name, script, out, build, state, lane, data, sample):
+            seen.append(json.loads((data / "learn" / "progress.json").read_text(encoding="utf-8"))["passed"])
+            return [{"do": "start", "lines": []}, {"do": "step", "lines": []}], []
+        unit = "practitioner/lv3-residual"
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("k1"), "chrome",
+                            player=player)
+        self.assertEqual(seen, [solve_test.PROFILES["practitioner"]["passed"]])
+        with tempfile.TemporaryDirectory() as folder:
+            solve_test.plant({"id": "u", "change": []}, Path(folder), passed=solve_test.PROFILES["practitioner"]["passed"])
+            store = json.loads((Path(folder) / "data" / "learn" / "progress.json").read_text(encoding="utf-8"))
+            self.assertEqual(store["passed"], [f"LV{n}" for n in range(10)])
+            self.assertEqual(store["transferred"], [])
+        with tempfile.TemporaryDirectory() as folder:
+            solve_test.plant({"id": "u", "change": [{"file": "learn/progress.json", "path": ["passed", 0], "op": "set",
+                                                     "value": "LV9"}]}, Path(folder), passed=["LV0", "LV1"])
+            store = json.loads((Path(folder) / "data" / "learn" / "progress.json").read_text(encoding="utf-8"))
+            self.assertEqual(store["passed"], ["LV9", "LV1"])
+        with tempfile.TemporaryDirectory() as folder:  # the newcomer's store stays the sample's
+            solve_test.plant({"id": "u", "change": []}, Path(folder), passed=[])
+            store = json.loads((Path(folder) / "data" / "learn" / "progress.json").read_text(encoding="utf-8"))
+            self.assertEqual(store["passed"], [])
 
 
 class Runner(unittest.TestCase):
@@ -343,11 +543,36 @@ class Runner(unittest.TestCase):
         runner = (ROOT / "tools" / "cloud" / "windows" / "run.ps1").read_text(encoding="utf-8")
         start = runner.index("$argv = @('-B', 'renderer\\shell\\solve_test.py'")
         argv = runner[start:runner.index(")", runner.index("'--lane', $U.lane", start)) + 1]
-        self.assertIn("'--ledger', \"$Private\\adr-d03\\run\"", argv)
+        self.assertIn("'--ledger', $LedgerRoot", argv)
+        self.assertIn('$LedgerRoot = "$Private\\adr-d03\\$RunTree"', runner)
         self.assertNotIn("run_id", argv, "a ledger of one run's folder resets on a relaunch")
-        self.assertIn("--ledger <private clone>\\adr-d03\\run", runner)
+        self.assertIn("--ledger <private clone>\\adr-d03\\<tree>", runner)
         self.assertIn("check units only", runner)
         self.assertIn("passes its own ledger root", runner)
+
+    def test_the_report_runs_after_end_never_from_a_batch_and_on_the_runs_own_folder(self):
+        """The integrator's ruling on --report (6 December 2026): run.ps1 itself writes the report once, after END,
+        with the decoded list, on the run's own folder; no batch can ask for it."""
+        runner = (ROOT / "tools" / "cloud" / "windows" / "run.ps1").read_text(encoding="utf-8")
+        unit = runner[runner.index("function Invoke-Unit"):runner.index("function Invoke-Report")]
+        self.assertNotIn("--report", unit, "the batch allowlist has no --report form")
+        report = runner[runner.index("function Invoke-Report"):runner.index("function Invoke-Batches")]
+        self.assertIn("'--report', $RunDir, '--defects', $sealed", report)
+        self.assertIn("Get-SealedFile", report)
+        self.assertIn("Remove-Item -LiteralPath $sealed", report.split("finally", 1)[1])
+        self.assertIn('"$Root\\work\\report.log"', report, "the report's output stays out of the uploaded logs")
+        self.assertIn('@("$RunRel/report.json", "$RunRel/warm-up.json")', report)
+        self.assertEqual(report.count("return 36"), 3, "every report failure exits 36, its own code")
+        self.assertNotIn("return 1", report)
+        self.assertIn("36 END was found", runner)
+        self.assertNotIn("returns 0, or 1", report)
+        batches = runner[runner.index("function Invoke-Batches"):]
+        self.assertEqual(runner.count("Invoke-Report $"), 1, "one call, from the END branch only")
+        end = batches[batches.index('Test-Path -LiteralPath "$runDir\\END"'):]
+        end = end[:end.index("return $status")]
+        self.assertIn('$reported = Invoke-Report $runDir $runRel', end)
+        self.assertIn("$status = $reported", end)
+        self.assertIn('$runDir = "$LedgerRoot\\$($P.run_id)"', batches, "the run's own folder")
 
 
 if __name__ == "__main__":

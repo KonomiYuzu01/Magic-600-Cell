@@ -16,6 +16,9 @@ internal static partial class Program
         ("D03ELadderCheckNamesNoMove", D03ELadderCheckNamesNoMove),
         ("D03ELadderTryOpensTheFixtureAndNoMark", D03ELadderTryOpensTheFixtureAndNoMark),
         ("D03ELadderOnlyWhenTheHostAsks", D03ELadderOnlyWhenTheHostAsks),
+        ("D03ELevelOpensItsKeys", D03ELevelOpensItsKeys),
+        ("D03ELadderEnablesNothing", D03ELadderEnablesNothing),
+        ("D03EPassedLevelsStartQuiet", D03EPassedLevelsStartQuiet),
     };
 
     private static string D03ELearnFolder => FileAt("data/learn");
@@ -115,6 +118,75 @@ internal static partial class Program
         Check(ladder.Try("LV5") && ladder.OpenFixture == null, "a blocked fixture opened");
         Check(!ladder.Try("LV99"), "Try ran on an unknown level");
         Sequence(ladder.Levels.Select(level => ladder.MarkWords(level.Id)[0]), new[] { "transferred", "open", "open", "open" });
+    }
+
+    // CS M2 (Fable, 6 December 2026): a level opens its commands' keys in the key map's disclosure when its card is
+    // opened or it is tried. With disclosure on, an opened level's keys read disclosed and an unopened level's unbound.
+    private static void D03ELevelOpensItsKeys()
+    {
+        LearnLadder ladder = LearnLadder.Load(D03ELearnFolder);
+        var disclosure = new KeyDisclosure();
+        Check(disclosure.State("orbit.switch", "Tab") == null, "disclosure is on before a level opened a key");
+        ladder.Disclose(disclosure, "LV3");
+        Check(disclosure.On, "opening a level left disclosure off");
+        Sequence(disclosure.Opened.OrderBy(c => c, StringComparer.Ordinal), ladder.Level("LV3")!.Keys.OrderBy(c => c, StringComparer.Ordinal), "LV3 opened other keys");
+        Equal(disclosure.State("orbit.switch", "Tab"), KeyCapState.Disclosed);
+        Equal(disclosure.State("view.residuals", "R"), KeyCapState.Disclosed);
+        Equal(disclosure.State("target.current.set", "T"), KeyCapState.Unbound);
+        ladder.Disclose(disclosure, "LV99");
+        Equal(disclosure.Opened.Count, ladder.Level("LV3")!.Keys.Count);
+        // A level with no key opens nothing; the user's own choice stays.
+        disclosure.Set("off");
+        ladder.Disclose(disclosure, "LV8");
+        Check(!disclosure.On, "a level turned disclosure back on after the user turned it off");
+    }
+
+    // Fable's answer to M2's open point (6 December 2026): a unit starts with the levels its profile has passed opened
+    // and used in the key map's disclosure, so their keys read as quiet bound keys; the levels it has not passed start
+    // unopened, and only what the agent opens during the unit shows as new (PV-3's word).
+    private static void D03EPassedLevelsStartQuiet()
+    {
+        const string progress = """{"format":"magic600-d03-progress/1","note":"","passed":["LV3"],"transferred":[]}""";
+        var ladder = new LearnLadder(File.ReadAllText(Path.Combine(D03ELearnFolder, LearnLadder.LevelsFile)),
+            File.ReadAllText(Path.Combine(D03ELearnFolder, LearnLadder.FixturesFile)), progress);
+        var bindings = new[]
+        {
+            new Binding("Tab", "any", "orbit.switch", null, null),
+            new Binding("R", "any", "view.residuals", null, null),
+            new Binding("T", "any", "target.current.set", null, null),
+        };
+        var disclosure = new KeyDisclosure();
+        ladder.StartDisclosure(disclosure, bindings);
+        Check(disclosure.On, "a passed level left disclosure off");
+        Equal(disclosure.State("orbit.switch", "Tab"), KeyCapState.Bound);
+        Equal(disclosure.State("view.residuals", "R"), KeyCapState.Bound);
+        Equal(disclosure.State("target.current.set", "T"), KeyCapState.Unbound);
+        // What the agent opens during the unit is new.
+        ladder.Disclose(disclosure, "LV5");
+        Equal(disclosure.State("target.current.set", "T"), KeyCapState.Disclosed);
+        // A profile that has passed nothing starts with nothing opened.
+        var none = new KeyDisclosure();
+        LearnLadder.Load(D03ELearnFolder).StartDisclosure(none, bindings);
+        Check(none.Opened.Count == 0 && none.Used.Count == 0 && !none.On, "a profile with no passed level opened keys");
+    }
+
+    // Rule R1, by behaviour (CS minor 5): the ladder is handed no command registry and no key binding, so it cannot
+    // change a row's availability or a key; trying and disclosing every level leaves a registry's rows as they were,
+    // and the disclosure holds only the commands the levels disclose, never a used key.
+    private static void D03ELadderEnablesNothing()
+    {
+        Check(!typeof(LearnLadder).GetMethods().SelectMany(m => m.GetParameters()).Any(p =>
+            p.ParameterType == typeof(CommandRegistry) || p.ParameterType == typeof(Keymap) || p.ParameterType == typeof(ChromeCommand)),
+            "the ladder takes a registry, a key map or a command");
+        var registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        string Rows() => string.Join("|", registry.Commands.Keys.OrderBy(id => id, StringComparer.Ordinal));
+        string before = Rows();
+        LearnLadder ladder = LearnLadder.Load(D03ELearnFolder);
+        var disclosure = new KeyDisclosure();
+        foreach (LearnLevel level in ladder.Levels) { ladder.Try(level.Id); ladder.Disclose(disclosure, level.Id); }
+        Equal(Rows(), before);
+        Check(disclosure.Used.Count == 0, "the ladder used a key");
+        Check(disclosure.Opened.All(command => ladder.Levels.Any(level => level.Keys.Contains(command))), "the ladder opened a command no level discloses");
     }
 
     // E2 after the fresh read: the ladder exists only when the host asks (the shell with D02 on). A design folder staged

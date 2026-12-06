@@ -25,8 +25,8 @@ def _lines(dump: dict) -> list[str]:
 
 def expect_ladder(dumps: list[dict], source: dict, state: str | None) -> list[str]:
     """E2 in the window (rows D03-L-03, D03-L-06; PV-1): Open card shows the card and opens no fixture; Try runs
-    session.practice once, so each view carries one practice mark, opens the level's fixture and says its task; a
-    second Try neither marks again nor is refused."""
+    session.practice once, so each view carries one practice mark, opens the level's layout and says its fixture's
+    task, and the hidden Learn pane writes no ladder line; a second Try neither marks again nor is refused."""
     steps = [dump["do"] for dump in dumps]
     if steps != LADDER_STEPS:
         return [f"the steps written were {steps}"]
@@ -40,8 +40,9 @@ def expect_ladder(dumps: list[dict], source: dict, state: str | None) -> list[st
         problems.append("Open card did not show LV3's card")
     if (opened.get("session") or {}).get("practice", {}).get("on"):
         problems.append("Open card made a practice copy")
-    if (tried.get("d03") or {}).get("learn") != {"card": "LV3", "task": "LV3"}:
-        problems.append(f"after Try the ladder reads {(tried.get('d03') or {}).get('learn')!r}")
+    # Try opens the level's layout, solve, which has no Learn tab: the ladder writes nothing while hidden (CS Q6).
+    if any("learn" in (dump.get("d03") or {}) for dump in (tried, again, dumps[5])):
+        problems.append("after Try the ladder wrote its card and task while the Learn pane was not shown")
     if (tried.get("session") or {}).get("practice") != PRACTICE_ON:
         problems.append(f"after Try practice is {(tried.get('session') or {}).get('practice')!r}")
     if task not in _lines(tried):
