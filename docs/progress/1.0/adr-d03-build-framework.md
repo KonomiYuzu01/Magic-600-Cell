@@ -208,13 +208,18 @@ mathematician checks in A3. The run records per-operation costs; it prints no so
 - **Where the text is.** Not in this repository, and never in a build session's or an agent's reach. Fable sends it
   compressed and encoded (`gzip -9n`, then base64, one line) with its file name and SHA-256. It is stored undecoded in
   the private repository under `adr-d03/sealed/`, and only the driver decodes it, at run time on the run's machine.
-- **The seal.** SHA-256 of the list as written, UTF-8 with Unix newlines and a final newline:
-  `8a638396e06fa10c88101819cd8d83cfffc6c640c477330327709d54f6d771af`. After CS, Fable sends the bound list the same
-  way, and its SHA-256 is recorded beside this one in section 11.
+- **The seal.** SHA-256 of a list as written, UTF-8 with Unix newlines and a final newline:
+  - List 1, `8a638396e06fa10c88101819cd8d83cfffc6c640c477330327709d54f6d771af`: void, because it was exposed (below).
+    No run uses it.
+  - List 2, `b9ac30a25c0407a811329c42fd980129cbbd826f7ee1f3705c39011ce7787e39`: the reduced run's list. Same format,
+    the same count per profile, the eight kinds and four clean runs. It repeats no defect of list 1: no same file and
+    path, and no same mechanism moved elsewhere. Its first half was checked on main at `d51df483`.
+  - After CS, Fable sends the bound list 2 the same way, and its SHA-256 is recorded beside these in section 11.
+  - If the owner chooses an acceptance re-run after the build, a list 3 is written then, in the same way.
 - **An exposure, recorded** (6 December 2026). Before the rule above reached Fable, Fable sent the list in plain text
   to the integrator's session, and a summary of it in revision 2's report (counts by profile and kind, no single
-  defect). The integrator was told at once. The session that received them counts as having read the list: the
-  briefs, the run and every blind task go to a session that has read neither message.
+  defect). The integrator was told at once. The session that received them counts as having read list 1, so list 1 is void, and list 2
+  replaces it. The integrator's session has seen nothing of list 2 but its hash.
 - **Isolation.** The build sessions get this framework only. The agents get briefs and their own units' dumps. The
   driver reads the list at run time and writes defect ids only into the report, which the agents never see.
 
@@ -225,7 +230,10 @@ The run goes on a GCP Windows Spot VM. The driver has two lanes, and a unit name
 - **The chrome lane, headless.** Godot with `--headless`: the frame, the sample mount, the palette, the key map, the
   Learn ladder, the docks, the documents and the editor, with no core, no host library, no GPU and no window. It plays
   the step script through the frame's own key entry and writes `ScreenText` dumps.
-  - Lead, to confirm in E5's first hour: no such mode exists. Two ways to make one. The better is the product shell
+  - Lead from the integrator's read of `renderer/shell/project/Shell.cs`: under `--headless` Godot has no rendering
+    device, and the shell catches that failure, closes the core and opens only the chrome. So a chrome-only mode may
+    already exist. E5's first hour tests that before building anything.
+  - If it does not hold, there are two ways to make one. The better is the product shell
     started without its core and host, so that the run reads the product's own `ShellChrome` wiring; `Shell.cs` is
     track C's, so C1 would carry that switch. The fallback is a LookLab mode in `Live/RunMode.cs` that mounts the frame
     and `SampleMount` as `Live/LiveSession.cs`'s checks mount the frame; it does not run `ShellChrome`'s handlers, and
