@@ -1,9 +1,149 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text.Json;
+using Magic600.Chrome;
 
 // ADR-D03, track E (learning and the run): its console tests. Program.cs registers this list once (build step A0); the track
 // adds its tests here and never to Program.cs.
 internal static partial class Program
 {
-    private static IEnumerable<(string Name, Action Run)> D03ETests() => Array.Empty<(string, Action)>();
+    private static IEnumerable<(string Name, Action Run)> D03ETests() => new (string, Action)[]
+    {
+        ("D03ELadderKeepsTheFilesOrder", D03ELadderKeepsTheFilesOrder),
+        ("D03ELadderMarksChangeOnlyAfterACheck", D03ELadderMarksChangeOnlyAfterACheck),
+        ("D03ELadderCheckNamesNoMove", D03ELadderCheckNamesNoMove),
+        ("D03ELadderTryOpensTheFixtureAndNoMark", D03ELadderTryOpensTheFixtureAndNoMark),
+        ("D03ELadderOnlyWhenTheHostAsks", D03ELadderOnlyWhenTheHostAsks),
+    };
+
+    private static string D03ELearnFolder => FileAt("data/learn");
+
+    // A small ladder for the rules: two levels, a value fixture, a predicate fixture and a blocked one.
+    private const string D03ELevels = """
+        {"format":"magic600-d03-levels/1","note":"","marks":{"open":"open","passed":"passed","transferred":"transferred"},
+         "levels":[
+          {"id":"LV0","name":"Arrive","card":"Find any command.","discloses":{"layout":"solve","keys":["command.find"]},"fixture":null},
+          {"id":"LV3","name":"Read the rail","card":"Read a residual level.","discloses":{"layout":"solve","keys":[]},"fixture":"f-lv3"},
+          {"id":"LV4","name":"Protect","card":"Lock an orbit.","discloses":{"layout":"solve","keys":[]},"fixture":"f-lv4"},
+          {"id":"LV5","name":"Name a target","card":"Name a Target.","discloses":{"layout":"solve","keys":[]},"fixture":"f-lv5"}
+         ]}
+        """;
+    private const string D03EFixtures = """
+        {"format":"magic600-d03-fixtures/1","note":"","fixtures":[
+          {"id":"f-lv3","level":"LV3","state":"s1","digest":"d1","task":"Read the count.","answer":{"kind":"value","value":12}},
+          {"id":"f-lv4","level":"LV4","state":"s1","digest":"d1","task":"Lock it.","answer":{"kind":"predicate","value":{"locked":"orbit 3","digest":"d1"}}},
+          {"id":"f-lv5","level":"LV5","state":null,"digest":null,"task":null,"answer":null,"blocked":"target.current.set"}
+        ]}
+        """;
+    private const string D03EProgress = """{"format":"magic600-d03-progress/1","note":"","passed":[],"transferred":["LV0"]}""";
+
+    // E1: the ladder's rows are levels.json's, in the file's order; the folder is found beside the design folder.
+    private static void D03ELadderKeepsTheFilesOrder()
+    {
+        Equal(LearnLadder.FolderBeside(FileAt("data/design")), Path.GetFullPath(D03ELearnFolder));
+        LearnLadder ladder = LearnLadder.Load(D03ELearnFolder);
+        using var file = JsonDocument.Parse(File.ReadAllText(Path.Combine(D03ELearnFolder, LearnLadder.LevelsFile)));
+        var ids = file.RootElement.GetProperty("levels").EnumerateArray().Select(row => row.GetProperty("id").GetString()).ToArray();
+        Sequence(ladder.Levels.Select(level => level.Id), ids, "the ladder does not keep the file's order");
+        Equal(ladder.Levels.Count, 22);
+        Equal(ladder.Levels[0].Id, "LV0"); Equal(ladder.Levels[15].Id, "LV15"); Equal(ladder.Levels[^1].Id, "LJ6");
+        Check(ladder.Levels.All(level => LearnLadder.Words(level.Card) <= LearnLadder.CardWords), "a card is over its words");
+        Check(ladder.Levels.All(level => !ladder.Passed(level.Id) && !ladder.Transferred(level.Id)), "the sample store starts with a mark");
+        Check(ladder.Selected == null && ladder.LastCheck == null, "a card or a check is open on load");
+        // E3: five built fixtures and nine blocked ones; a level's Try opens its named fixture, and LV3 owns a second.
+        Equal(ladder.Fixtures.Values.Count(fixture => fixture.Built), 5);
+        Equal(ladder.Fixtures.Values.Count(fixture => !fixture.Built), 9);
+        Check(ladder.Try("LV3") && ladder.OpenFixture?.Id == "lv3-residual" && ladder.Fixtures["lv3-unknown"].Level == "LV3", "LV3's fixtures");
+        Check(ladder.Blocked("LV4")?.Blocked == "protection.orbit.set" && !ladder.Passed("LV3"), "LV4 is not blocked by its row");
+        // A repeated level, an over-long card and a fixture its level does not name are refused.
+        Refuse(() => new LearnLadder(D03ELevels.Replace("\"id\":\"LV3\"", "\"id\":\"LV0\""), D03EFixtures.Replace("\"level\":\"LV3\"", "\"level\":\"LV0\""), D03EProgress), "LV0");
+        Refuse(() => new LearnLadder(D03ELevels.Replace("Find any command.", string.Join(' ', Enumerable.Repeat("word", 51))), D03EFixtures, D03EProgress), "LV0");
+        Refuse(() => new LearnLadder(D03ELevels.Replace("\"fixture\":\"f-lv3\"", "\"fixture\":\"f-lv4\""), D03EFixtures, D03EProgress), "LV3");
+        Refuse(() => new LearnLadder(D03ELevels, D03EFixtures.Replace(",\"blocked\":\"target.current.set\"", ""), D03EProgress), "f-lv5");
+        Refuse(() => new LearnLadder(D03ELevels, D03EFixtures.Replace("\"task\":null,\"answer\":null", "\"task\":\"Name it.\",\"answer\":null"), D03EProgress), "f-lv5");
+    }
+
+    // E1: opening a card changes no mark; passed changes only after a check that matches; transferred comes from the store.
+    private static void D03ELadderMarksChangeOnlyAfterACheck()
+    {
+        var ladder = new LearnLadder(D03ELevels, D03EFixtures, D03EProgress);
+        Sequence(ladder.MarkWords("LV3"), new[] { "open" });
+        Sequence(ladder.MarkWords("LV0"), new[] { "transferred" });
+        Check(ladder.Select("LV3") && ladder.Selected?.Id == "LV3" && !ladder.Passed("LV3"), "opening a card changed a mark");
+        Check(!ladder.Select("LV99") && ladder.Selected?.Id == "LV3", "an unknown card opened");
+        Equal(ladder.Check("f-lv3", LearnReading.Of("11")), new LearnCheck("LV3", "f-lv3", false));
+        Check(!ladder.Passed("LV3"), "a missed check marked the level");
+        Equal(ladder.Check("f-lv3", LearnReading.Of(" 12 ")), new LearnCheck("LV3", "f-lv3", true));
+        Sequence(ladder.MarkWords("LV3"), new[] { "passed" });
+        var unlocked = new Dictionary<string, string> { ["digest"] = "d1" };
+        Equal(ladder.Check("f-lv4", LearnReading.State(unlocked))?.Passed, false);
+        unlocked["locked"] = "orbit 3";
+        Equal(ladder.Check("f-lv4", LearnReading.State(unlocked))?.Passed, true);
+        // A blocked or unknown fixture runs no check and changes nothing.
+        Check(ladder.Check("f-lv5", LearnReading.Of("7")) == null && !ladder.Passed("LV5"), "a blocked fixture was checked");
+        Check(ladder.Check("f-none", LearnReading.Of("7")) == null, "an unknown fixture was checked");
+        Equal(ladder.LastCheck, new LearnCheck("LV4", "f-lv4", true));
+        Check(!ladder.Transferred("LV3") && !ladder.Transferred("LV4"), "a check marked a transfer");
+    }
+
+    // E1: a check's result carries the level, the fixture and the outcome, and nothing that could name a move; the ladder
+    // exposes no member that enables, gates or stages anything.
+    private static void D03ELadderCheckNamesNoMove()
+    {
+        Sequence(typeof(LearnCheck).GetProperties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal),
+            new[] { "Fixture", "Level", "Passed" }, "a check's result carries more than its outcome");
+        // The compiler's own accessors (add_Changed, remove_Changed, get_ and set_) are not the ladder's names.
+        string[] members = typeof(LearnLadder).GetMembers()
+            .Where(member => member is not System.Reflection.MethodInfo { IsSpecialName: true })
+            .Select(member => member.Name).Distinct().ToArray();
+        foreach (string word in new[] { "Enable", "Unlock", "Grant", "Gate", "Stage", "Suggest", "Next", "Hint", "Move", "Twist" })
+            Check(!members.Any(name => name.Contains(word, StringComparison.OrdinalIgnoreCase)), "the ladder has a member named " + word);
+    }
+
+    // E2: Try opens the level's card and its built fixture and changes no mark; a level with no fixture opens its card
+    // only; a blocked fixture is named for the host's refusal and never opens.
+    private static void D03ELadderTryOpensTheFixtureAndNoMark()
+    {
+        var ladder = new LearnLadder(D03ELevels, D03EFixtures, D03EProgress);
+        Check(ladder.Try("LV3") && ladder.Selected?.Id == "LV3" && ladder.OpenFixture?.Id == "f-lv3", "Try did not open the fixture");
+        Check(!ladder.Passed("LV3") && ladder.LastCheck == null, "Try changed a mark or ran a check");
+        Check(ladder.Try("LV0") && ladder.Selected?.Id == "LV0" && ladder.OpenFixture == null, "Try on a level without a fixture opened one");
+        Equal(ladder.Blocked("LV5")?.Blocked, "target.current.set");
+        Check(ladder.Blocked("LV3") == null && ladder.Blocked("LV0") == null && ladder.Blocked("LV99") == null, "a level that Try can run is blocked");
+        Check(ladder.Try("LV5") && ladder.OpenFixture == null, "a blocked fixture opened");
+        Check(!ladder.Try("LV99"), "Try ran on an unknown level");
+        Sequence(ladder.Levels.Select(level => ladder.MarkWords(level.Id)[0]), new[] { "transferred", "open", "open", "open" });
+    }
+
+    // E2 after the fresh read: the ladder exists only when the host asks (the shell with D02 on). A design folder staged
+    // as the shell stages it, with learn/ beside it, gives no ladder by default, and the ladder when asked.
+    private static void D03ELadderOnlyWhenTheHostAsks()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "d03e-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string design = Path.Combine(folder, "design"), learn = Path.Combine(folder, "learn");
+            Directory.CreateDirectory(design); Directory.CreateDirectory(learn);
+            File.Copy(Path.Combine(Root, "docs/progress/1.0/glossary/terms.json"), Path.Combine(design, "glossary-terms.json"));
+            File.Copy(FileAt("data/design/help-figures.json"), Path.Combine(design, "help-figures.json"));
+            foreach (string name in new[] { LearnLadder.LevelsFile, LearnLadder.FixturesFile, LearnLadder.ProgressFile })
+                File.Copy(Path.Combine(D03ELearnFolder, name), Path.Combine(learn, name));
+            var commands = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+            var catalog = HelpCatalog.Load(Path.Combine(design, "glossary-terms.json"), Path.Combine(design, "help-figures.json"), commands);
+            var off = new LearnModel(catalog);
+            Check(off.Ladder == null && off.LadderProblem == null, "the ladder showed without the host asking");
+            var on = new LearnModel(catalog, findLadder: true);
+            Equal(on.Ladder?.Levels.Count, 22);
+            // A broken ladder file leaves no ladder and says why; the glossary is unchanged.
+            File.WriteAllText(Path.Combine(learn, LearnLadder.LevelsFile), "{}");
+            var broken = new LearnModel(catalog, findLadder: true);
+            Check(broken.Ladder == null && broken.LadderProblem != null && broken.Levels.Count == off.Levels.Count, "a broken ladder file was not contained");
+        }
+        finally
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, true);
+        }
+    }
 }

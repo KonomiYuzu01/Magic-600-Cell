@@ -1,14 +1,161 @@
 """ADR-D03, track C (canvas and views): the expectations of the track's scripts (d02_scripts/d03-c-<name>.json).
 
 d02_run.py loads this file and calls register() once, in track order (build step A0). The track adds its expectations
-here, as d02_layout.py adds its own, and never edits d02_run.py. Empty until the track's first script.
+here, as d02_layout.py adds its own, and never edits d02_run.py.
 """
 from __future__ import annotations
 
+import math
+
 # The track's scripts and their expectations: {script name: expect(dumps, source, state) -> problems}.
 EXPECT: dict = {}
+# The track's scripts that run in sample mode (--sample) and those that run on a state's session fixture.
+IN_SAMPLE_MODE: set = set()
+ON_FIXTURE: set = set()
+
+# The d02_run module register() was given, for its model readers (slot_pieces).
+_RUN = None
+
+STICKERS_PER_CELL = 433  # 259,800 sticker slots over 600 cells (ShellPick.Picked.Cell)
+
+# C1 (D03-C-18, D03-C-02): the base puzzle's picks, hover and selection in sample mode, and the strip's anchors.
+BASE_PICK = "d03-c-base-pick"
+BASE_PICK_STEPS = ["start", "wait 2500 ms", "click 0.02 0.02", "wait 800 ms", "chord E", "wait 800 ms",
+                   "click 0.5 0.5", "wait 800 ms", "click 0.02 0.02", "wait 800 ms", "drag -600 -360", "wait 800 ms"]
+# The waits after which a sticker is selected, and the one after the centre click, which clears the selection.
+SELECTED_AT, CLEARED_AT, HOVER_AT, E_AT = (3, 9, 11), 7, 11, 5
+# Sample.Demo.SetTarget's answer when no unfinished position is listed in the strip's orbit (Chrome/Model/Solving.cs).
+NO_TARGET = "no unfinished position is listed in this orbit"
+
+
+def views(dump: dict) -> dict:
+    return (dump.get("d03") or {}).get("c_views") or {}
+
+
+def lines(dump: dict) -> list[str]:
+    return [text for _group, text in map(tuple, dump.get("lines") or [])]
+
+
+def anchor_problems(step: int, dump: dict) -> list[str]:
+    """The strip's anchors in Global: at least one is drawn, each inside the view with a finite place, named once, and
+    an anchor with a position names the slot it stands for. Local's anchors are listed and placed the same way; Local
+    frames one cell's turning region, so it may draw none."""
+    anchors = views(dump).get("anchors")
+    if not isinstance(anchors, dict):
+        return [f"step {step}: the dump carries no strip anchors (sample mode off or the model's places unread)"]
+    problems = []
+    for view in ("Global", "Local"):
+        shown = anchors.get(view)
+        if shown is None:
+            problems.append(f"step {step}: {view} has no anchor layer")
+            continue
+        if view == "Global" and not shown:
+            problems.append(f"step {step}: Global draws none of the strip's anchors")
+        names = [anchor.get("name") for anchor in shown]
+        if len(set(names)) != len(names):
+            problems.append(f"step {step}: {view} draws an anchor twice: {names}")
+        for anchor in shown:
+            x, y = anchor.get("x"), anchor.get("y")
+            if not all(isinstance(v, (int, float)) and math.isfinite(v) and 0 <= v <= 1 for v in (x, y)):
+                problems.append(f"step {step}: {view}'s anchor {anchor.get('name')} sits at {x}, {y}, off the view")
+            slot = anchor.get("slot")
+            if slot is not None and not (isinstance(slot, int) and 0 <= slot < 600 * STICKERS_PER_CELL):
+                problems.append(f"step {step}: {view}'s anchor {anchor.get('name')} names slot {slot}")
+    return problems
+
+
+def selection_problems(step: int, dump: dict, pieces: list[int] | None) -> list[str]:
+    """A hit names its slot: on the solved base state the sticker sits on its home slot, on the lattice, in Global
+    (view 1); its piece is the model's piece of that slot; the outline every view draws marks it as selected; and Local
+    frames its cell."""
+    selection = (dump.get("pick") or {}).get("selection")
+    if selection is None:
+        return [f"step {step}: the corner click selected no sticker"]
+    problems = []
+    slot, sticker = selection.get("slot"), selection.get("sticker")
+    if slot is None or slot != sticker or selection.get("lattice") is not True:
+        problems.append(f"step {step}: the pick names slot {slot} for sticker {sticker} (lattice "
+                        f"{selection.get('lattice')}), not the sticker's home slot on the solved state")
+    if selection.get("view") != 1:
+        problems.append(f"step {step}: the click in Global selected in view {selection.get('view')}")
+    if pieces is not None and isinstance(sticker, int) and 0 <= sticker < len(pieces) \
+            and pieces[sticker] != selection.get("piece"):
+        problems.append(f"step {step}: sticker {sticker} names piece {selection.get('piece')}, not the model's "
+                        f"{pieces[sticker]}")
+    if views(dump).get("outline", {}).get("selection") != selection.get("piece"):
+        problems.append(f"step {step}: the views' outline marks piece {views(dump).get('outline', {}).get('selection')} "
+                        f"as selected, not the picked piece {selection.get('piece')}")
+    plan = dump.get("local_plan") or {}
+    if isinstance(slot, int) and (plan.get("framed") != slot // STICKERS_PER_CELL or plan.get("by_selection") is not True):
+        problems.append(f"step {step}: Local frames cell {plan.get('framed')} (by selection: {plan.get('by_selection')}),"
+                        f" not the selected sticker's cell {slot // STICKERS_PER_CELL}")
+    return problems
+
+
+def expect_base_pick(dumps: list[dict], source: dict, state: str | None, pieces: list[int] | None = None) -> list[str]:
+    """C1 (D03-C-18, D03-C-02), sample mode on the base puzzle. `pieces` is the model's slot_piece (d02_run's
+    slot_pieces); the run passes none and the check reads it when the model is present."""
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(BASE_PICK_STEPS)] != BASE_PICK_STEPS:
+        return [f"the steps written were {steps}"]
+    if pieces is None and _RUN is not None:
+        try:
+            pieces = _RUN.slot_pieces()
+        except (OSError, KeyError):  # the model is not in this checkout: the piece check is left to the run
+            pieces = None
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    if any((dump.get("local_plan") or {}).get("jumble") is not False for dump in dumps[1:]):
+        problems.append("Local's plan is not the base puzzle's (Jumble on or missing)")
+    for step in range(1, len(BASE_PICK_STEPS), 2):
+        problems += anchor_problems(step, dumps[step])
+    for step in SELECTED_AT:
+        problems += selection_problems(step, dumps[step], pieces)
+    # E follows the key map's Set Target on the sample strip: the Target moves or the strip says why it cannot. It
+    # changes neither the selection nor anything the session holds, and names no Jumble cap.
+    before, after = views(dumps[E_AT - 2]), views(dumps[E_AT])
+    if after.get("target") == before.get("target") and NO_TARGET not in lines(dumps[E_AT]):
+        problems.append(f"step {E_AT}: E left the strip's Target at {after.get('target')} and said nothing")
+    if (dumps[E_AT].get("pick") or {}).get("selection") != (dumps[E_AT - 2].get("pick") or {}).get("selection"):
+        problems.append(f"step {E_AT}: E changed the selection")
+    if dumps[E_AT].get("named", -1) != dumps[E_AT - 2].get("named", -1):
+        problems.append(f"step {E_AT}: E named a Jumble cap on the base puzzle")
+    cleared = dumps[CLEARED_AT]
+    if (cleared.get("pick") or {}).get("selection") is not None or views(cleared).get("outline", {}).get("selection") is not None:
+        problems.append(f"step {CLEARED_AT}: the click at the opening's centre did not clear the selection and its outline")
+    # The pointer at rest on Global after the drag hovers a sticker; the same outline marks it as hovered, and the
+    # selection stays.
+    rest = dumps[HOVER_AT]
+    hover = (rest.get("pick") or {}).get("hover")
+    if hover is None:
+        problems.append(f"step {HOVER_AT}: the pointer at rest on Global hovers no sticker")
+    elif views(rest).get("outline", {}).get("hover") != hover.get("piece"):
+        problems.append(f"step {HOVER_AT}: the views' outline marks piece {views(rest).get('outline', {}).get('hover')} "
+                        f"as hovered, not the hovered piece {hover.get('piece')}")
+    if (rest.get("pick") or {}).get("selection") != (dumps[HOVER_AT - 2].get("pick") or {}).get("selection"):
+        problems.append(f"step {HOVER_AT}: the drag changed the selection")
+    # No step changes mechanical state: the outline's revision is the opening's throughout.
+    revisions = {views(dump).get("outline", {}).get("revision") for dump in dumps[1:]}
+    if len(revisions) != 1:
+        problems.append(f"the revision moved during the run: {sorted(revisions, key=str)}")
+    final = (dumps[-1].get("pick") or {})
+    if final.get("stale", 0) != 0 or final.get("dropped", 0) != 0:
+        problems.append(f"{final.get('stale')} stale and {final.get('dropped')} dropped picks")
+    anchors = (views(dumps[-1]).get("anchors") or {})
+    print(f"{BASE_PICK}: {final.get('hits')} hits, {final.get('misses')} misses; anchors in Global "
+          f"{len(anchors.get('Global') or [])}, in Local {len(anchors.get('Local') or [])}")
+    return problems
+
+
+EXPECT[BASE_PICK] = expect_base_pick
+IN_SAMPLE_MODE.add(BASE_PICK)
 
 
 def register(run) -> None:
-    """Registers the track's expectations in d02_run's tables (run is the d02_run module)."""
+    """Registers the track's expectations in d02_run's tables (run is the d02_run module); never rebinds them."""
+    global _RUN
+    _RUN = run
     run.EXPECT.update(EXPECT)
+    run.IN_SAMPLE_MODE.update(IN_SAMPLE_MODE)
+    run.ON_FIXTURE.update(ON_FIXTURE)

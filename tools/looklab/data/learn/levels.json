@@ -1,0 +1,339 @@
+{
+  "format": "magic600-d03-levels/1",
+  "note": "ADR-D03's Learn ladder (build framework, part 1, step E1; provisional choices PV-1 and PV-2). One row per level of docs/progress/1.0/level-game-learning-sequence.md, sections 4 and 5, in that record's order. id and name are the level's heading; card is its skill line, word for word; discloses names the layout that holds the level's surface and the command rows its Discloses line names that the table or a draft file carries. A level discloses and never enables (the sequence's rule R1). fixture names a fixture of fixtures.json, or null.",
+  "marks": {
+    "open": "open",
+    "passed": "passed",
+    "transferred": "transferred"
+  },
+  "levels": [
+    {
+      "id": "LV0",
+      "name": "Arrive",
+      "card": "Find any command and any explanation without knowing a key.",
+      "discloses": {
+        "layout": "solve",
+        "keys": [
+          "command.find",
+          "help.open"
+        ]
+      },
+      "fixture": null
+    },
+    {
+      "id": "LV1",
+      "name": "Look: two linked views",
+      "card": "Turn Global in 4D and Local in 3D, zoom and pan, and read Global as \"how do these two places relate\" and Local as \"does this piece match its target here\" (solving-workflow section 6). Hover only inspects.",
+      "discloses": {
+        "layout": "solve",
+        "keys": [
+          "object.inspect",
+          "object.locate",
+          "view.local",
+          "view.global",
+          "camera.center"
+        ]
+      },
+      "fixture": "lv1-locate"
+    },
+    {
+      "id": "LV2",
+      "name": "Grip and twist",
+      "card": "Select a grip, read its Grip frame marks, twist with the keys, invert, undo and redo; Direct only.",
+      "discloses": {
+        "layout": "solve",
+        "keys": [
+          "grip.select",
+          "twist.apply",
+          "twist.inverse.toggle",
+          "session.undo",
+          "session.redo"
+        ]
+      },
+      "fixture": "lv2-return"
+    },
+    {
+      "id": "LV3",
+      "name": "Read the rail: orbits and residuals",
+      "card": "Know the 35 orbits, select the working orbit, read a residual level and expand a rail cell into its exact classes.",
+      "discloses": {
+        "layout": "solve",
+        "keys": [
+          "orbit.switch",
+          "view.residuals"
+        ]
+      },
+      "fixture": "lv3-residual"
+    },
+    {
+      "id": "LV4",
+      "name": "Protect what is done",
+      "card": "Lock an orbit or a position, read the five status patterns, and read Net and Strict apart.",
+      "discloses": {
+        "layout": "solve",
+        "keys": [
+          "protection.orbit.set",
+          "protection.orbit.unlock",
+          "protection.position.protect",
+          "protection.position.release",
+          "protection.policy.set"
+        ]
+      },
+      "fixture": "lv4-protect"
+    },
+    {
+      "id": "LV5",
+      "name": "Name a target: the relationship strip",
+      "card": "Name a Target, see the Wanted piece and where it is, assign Buffers A and B, set the Target frame, and set Next.",
+      "discloses": {
+        "layout": "solve",
+        "keys": [
+          "target.current.set",
+          "buffer.assign",
+          "target.frame.set",
+          "target.next.set",
+          "target.next.activate",
+          "target.next.clear"
+        ]
+      },
+      "fixture": "lv5-wanted"
+    },
+    {
+      "id": "LV6",
+      "name": "Draft, check, commit",
+      "card": "Switch Draft and Direct, fill Prepare and Cleanup, make Cleanup the inverse of Prepare, check the complete operation, scrub the preview, commit and undo.",
+      "discloses": {
+        "layout": "solve",
+        "keys": [
+          "operation.phase.select",
+          "operation.phase.append_twist",
+          "operation.cleanup.from_prepare",
+          "operation.check",
+          "operation.preview",
+          "view.preview.scrub",
+          "operation.execute"
+        ]
+      },
+      "fixture": "lv6-draft"
+    },
+    {
+      "id": "LV7",
+      "name": "Your first macro",
+      "card": "Record or type a macro, save it to the Library, and read its effect: its signature, its cycles and whether it is a three-cycle on the Target and the buffers.",
+      "discloses": {
+        "layout": "solve",
+        "keys": [
+          "recording.start",
+          "recording.stop",
+          "recording.convert",
+          "macro.save"
+        ]
+      },
+      "fixture": "lv7-macro"
+    },
+    {
+      "id": "LV8",
+      "name": "First placement",
+      "card": "The whole loop for one piece: Target, piece and buffers, the solver's macro in Core, a setup from setup search in Prepare and Cleanup, the complete check, preview and commit.",
+      "discloses": {
+        "layout": "solve",
+        "keys": []
+      },
+      "fixture": null
+    },
+    {
+      "id": "LV9",
+      "name": "Templates and reuse",
+      "card": "Turn a macro into a Template whose role parameters bind to the strip, save and load work sheets, and reuse one with a new Target, reading its fresh analysis.",
+      "discloses": {
+        "layout": "solve",
+        "keys": [
+          "macro.variant.create",
+          "macro.compose",
+          "worksheet.save",
+          "worksheet.load",
+          "worksheet.compare",
+          "operation.reuse"
+        ]
+      },
+      "fixture": "lv9-reuse"
+    },
+    {
+      "id": "LV10",
+      "name": "Blocks and frames",
+      "card": "Declare an achievement block, Home or referenced, extend it, protect it, and work under a Captured Target frame.",
+      "discloses": {
+        "layout": "solve",
+        "keys": [
+          "block.add_current",
+          "block.add_home",
+          "block.reference.set",
+          "block.remove",
+          "reference.set"
+        ]
+      },
+      "fixture": null
+    },
+    {
+      "id": "LV11",
+      "name": "Sets and filters",
+      "card": "Keep the three scopes apart (full analysis, work filter, reference display), and save a query set, a piece set or a position set.",
+      "discloses": {
+        "layout": "solve",
+        "keys": [
+          "filter.open",
+          "filter.apply",
+          "filter.edit",
+          "filter.save",
+          "filter.load",
+          "set.save"
+        ]
+      },
+      "fixture": "lv11-sets"
+    },
+    {
+      "id": "LV12",
+      "name": "Your own keyboard",
+      "card": "Edit keys, build radial menus, keep key sets per orbit as keymap presets, pin and alias palette rows, and export the keymap.",
+      "discloses": {
+        "layout": "solve",
+        "keys": [
+          "keymap.edit",
+          "keymap.save",
+          "keymap.name",
+          "radial.edit",
+          "palette.pin",
+          "palette.alias",
+          "file.keymap.export",
+          "file.keymap.check",
+          "file.keymap.apply"
+        ]
+      },
+      "fixture": "lv12-keys"
+    },
+    {
+      "id": "LV13",
+      "name": "Orientation",
+      "card": "Read orientation errors by group (trivial, C2, C5, D5, A5) and give the solver's own orientation values to a tool that evaluates them.",
+      "discloses": {
+        "layout": "solve",
+        "keys": []
+      },
+      "fixture": "lv13-orient"
+    },
+    {
+      "id": "LV14",
+      "name": "The endgame and an exact orbit",
+      "card": "Open the endgame, read the last buffer as identity, permitted or impossible, and reach an orbit's exact completion.",
+      "discloses": {
+        "layout": "solve",
+        "keys": [
+          "endgame.configure",
+          "endgame.choices",
+          "endgame.check"
+        ]
+      },
+      "fixture": null
+    },
+    {
+      "id": "LV15",
+      "name": "The whole solve",
+      "card": "Work across orbits in an admissible stage order, keep per-orbit context with Next, recover from interruptions, and move from raw seeds towards pure controllers (solving-workflow section 2).",
+      "discloses": {
+        "layout": "solve",
+        "keys": [
+          "session.timer.start",
+          "session.timer.stop",
+          "session.checkpoint.save",
+          "session.checkpoint.restore",
+          "session.report"
+        ]
+      },
+      "fixture": null
+    },
+    {
+      "id": "LJ1",
+      "name": "Enter Jumble and name a cap",
+      "card": "Switch Jumble on and off, name a cap, and read N_c and the floor.",
+      "discloses": {
+        "layout": "solve",
+        "keys": [
+          "jumble.on",
+          "jumble.off",
+          "view.preset.jumble_entry"
+        ]
+      },
+      "fixture": "lj1-cap"
+    },
+    {
+      "id": "LJ2",
+      "name": "Read a deep state",
+      "card": "Switch tint modes (contact class, height, off-lattice), read the cut slice and the raw view, read straddlers and cap covers, and switch chart presets.",
+      "discloses": {
+        "layout": "solve",
+        "keys": [
+          "view.mode.raw",
+          "jumble.straddlers",
+          "jumble.covers",
+          "view.preset.global.ring_sheet",
+          "view.preset.global.hopf_rings"
+        ]
+      },
+      "fixture": null
+    },
+    {
+      "id": "LJ3",
+      "name": "Seats, twist checks and words",
+      "card": "Hold a seat key, twist with its 12 keys, read the kept twist checks and a folded \"not checked\" row, and read a word's length, spans and playback.",
+      "discloses": {
+        "layout": "solve",
+        "keys": [
+          "jumble.twist.append",
+          "jumble.release.check"
+        ]
+      },
+      "fixture": null
+    },
+    {
+      "id": "LJ4",
+      "name": "The repair list",
+      "card": "At a cap the solver names, open the repair list, focus rows, step a row's moving sets, copy one row as a sealed span and commit it whole.",
+      "discloses": {
+        "layout": "solve",
+        "keys": [
+          "jumble.repair.list"
+        ]
+      },
+      "fixture": null
+    },
+    {
+      "id": "LJ5",
+      "name": "Reaching the lattice",
+      "card": "Read the totals and the ν band at N = 0, build a set of ν-corrections with signed multiplicities and check it, see a word cross to 600-cell-Full, and switch Jumble off.",
+      "discloses": {
+        "layout": "solve",
+        "keys": [
+          "jumble.nu",
+          "jumble.corrections.check",
+          "jumble.checkpoint.check"
+        ]
+      },
+      "fixture": null
+    },
+    {
+      "id": "LJ6",
+      "name": "Open research",
+      "card": "Declare a budget and run research, read verdict words with their scope, keep one's own named records, reproduce a run, and script module rows in any order.",
+      "discloses": {
+        "layout": "analyse",
+        "keys": [
+          "research.runs",
+          "research.claims",
+          "research.run.reproduce",
+          "research.bundle.export"
+        ]
+      },
+      "fixture": null
+    }
+  ]
+}

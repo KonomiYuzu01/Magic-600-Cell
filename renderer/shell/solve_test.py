@@ -1,0 +1,700 @@
+"""ADR-D03's learning-curve solve test: planting and the driver (build framework, part 1, steps E4 and E5).
+
+Planting (E4, row D03-T-03, the build half; PV-8). A unit's data is a copy of the data tree the shell stages
+(`build_shell.stage`): `design/` (tools/looklab/data/design with the command table and the glossary terms), `samples/`
+(without Track J's harness-only files) and `learn/`. `plant(defect, folder)` writes that copy into `folder/data` and
+applies the defect's changes there with the operations of `track_j.plant_change` (set, negate, swap, char, mask_flip),
+imported and not copied. A clean run's defect has no change. The unit then runs on that copy as its data root
+(`--d02-data`). No product code changes for a defect, and the product has no fault switch (section 0.5).
+
+A change names its file by its place in the copy (`design/keymap.json`, `samples/jumble/states.json`,
+`learn/levels.json`) or by its repository path (`tools/looklab/data/design/keymap.json`,
+`docs/progress/1.0/command-table.json`, `docs/progress/1.0/glossary/terms.json`, `tools/looklab/data/learn/...`).
+
+The leak rules of D02's J0: the planted folder's name, the unit's dumps and its record never hold the words `plant`,
+`defect`, `fable-` or `clean-` (`leaks`). The build never sees the sealed list: this file is tested with synthetic
+defects written in the tests, and the driver reads the list only at run time, from the path the runner gives.
+
+Standard library only; it calls no model.
+"""
+from __future__ import annotations
+
+import sys
+
+sys.dont_write_bytecode = True
+
+import json
+import shutil
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+
+import build_shell  # noqa: E402
+import track_j  # noqa: E402
+
+ROOT = HERE.parents[1]
+# The trees of a unit's data root, as build_shell.stage stages them beside the shell project.
+TREES = ("design", "samples", "learn")
+# The planted copy's folder inside the unit's out folder. Its name holds none of LEAKS.
+DATA = "data"
+# The files build_shell.stage adds to the design tree when it stages design/ (its lines for the command table and the
+# glossary terms); tests/test_d03_e.py pins that both stage the same set. ShellChrome.DesignFolder reads a data root's
+# design/ only when it holds system.json and command-table.json.
+DESIGN_EXTRAS = {
+    "command-table.json": build_shell.COMMANDS,
+    "glossary-terms.json": build_shell.COMMANDS.parent / "glossary" / "terms.json",
+}
+# Repository paths of the files the data root holds, and their places in it.
+PLACES = {
+    "tools/looklab/data/design/": "design/",
+    "tools/looklab/data/samples/": "samples/",
+    "tools/looklab/data/learn/": "learn/",
+    "docs/progress/1.0/command-table.json": "design/command-table.json",
+    "docs/progress/1.0/glossary/terms.json": "design/glossary-terms.json",
+}
+# Words that never reach a unit's folder name, dumps or record: they would name a planted copy, a defect or a run's
+# label (D02's J0 rule, track_j.LEAKS, for D03's list).
+LEAKS = ("plant", "defect", "fable-", "clean-")
+
+
+def copy_data(folder: Path) -> Path:
+    """Writes the clean data root into folder/data, as build_shell.stage stages it; answers that folder."""
+    data = folder / DATA
+    data.mkdir(parents=True)
+    shutil.copytree(build_shell.DESIGN, data / "design")
+    for name, source in DESIGN_EXTRAS.items():
+        shutil.copy2(source, data / "design" / name)
+    shutil.copytree(build_shell.SAMPLES, data / "samples", ignore=build_shell.leave_out_harness_only)
+    if build_shell.LEARN.is_dir():
+        shutil.copytree(build_shell.LEARN, data / "learn")
+    return data
+
+
+def place(name: str) -> str:
+    """A change's file as its place in the data root; a repository path is mapped by PLACES."""
+    name = name.replace("\\", "/")
+    for prefix, to in PLACES.items():
+        if name == prefix or (prefix.endswith("/") and name.startswith(prefix)):
+            return to + name[len(prefix):] if prefix.endswith("/") else to
+    return name
+
+
+def plant(defect: dict, folder: Path) -> list[str]:
+    """Copies the data root into folder/data and applies the defect's changes; answers the files it changed, as
+    places in the data root. A clean run's defect has no change. A change outside the three trees, to a file that is
+    not JSON or not there, or one that leaves its value as it was, is refused before the unit starts."""
+    data = copy_data(folder)
+    root = data.resolve()
+    docs: dict[str, object] = {}
+    for change in defect.get("change") or []:
+        name = place(str(change["file"]))
+        target = (data / name).resolve()
+        if root not in target.parents or name.split("/")[0] not in TREES or not target.is_file() \
+                or target.suffix != ".json":
+            raise ValueError(f"{defect.get('id', 'a change')}: {change['file']} is not a JSON file of the data root")
+        if name not in docs:
+            docs[name] = json.loads(target.read_text(encoding="utf-8"))
+        try:
+            track_j.plant_change(docs[name], change)
+        except (KeyError, IndexError, TypeError, ValueError) as error:
+            raise ValueError(f"{defect.get('id', 'a change')}: {name}: {error}") from None
+    for name, doc in docs.items():
+        (data / name).write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+    return sorted(docs)
+
+
+def leaks(text: str) -> list[str]:
+    """The words of LEAKS that a folder name, a dump or a record holds, in any case."""
+    low = text.lower()
+    return [word for word in LEAKS if word in low]
+
+
+# ---- E5: the driver (rows D03-T-01, part, and D03-T-08's reader; PV-5, PV-6) ------------------------------------------
+#
+#   python -B renderer/shell/solve_test.py --unit PROFILE/FIXTURE --script FILE --out NEW_FOLDER --lane chrome|window
+#                                          [--defects FILE --seed N] [--build DIR] [--ledger DIR ...]
+#   python -B renderer/shell/solve_test.py --brief PROFILE/FIXTURE --out NEW_FOLDER
+#   python -B renderer/shell/solve_test.py --report RUN_FOLDER [--defects FILE] [--judged FILE]
+#
+# A unit is one profile on one level fixture (plan, section 7.7). The agent's step script (format
+# magic600-d03-unit-script/1) is played once in a fresh product shell in sample mode, through d02_run.py's player, on
+# the unit's own data root (planted when the unit takes the sealed list): keys and text in, the screens' words out. The
+# driver calls no model. Caps, refused in code before the shell starts: one script and one revision per unit (a third
+# attempt is refused), 400 steps, 12 dumps (the start, each step marked "dump" and the last step).
+#
+# The unit's out folder holds unit/ (the brief, the script and the unit's dumps: all the agent ever reads), run/ (the
+# shell's run folder) and solve-test.json (the record). The planted data root is deleted after the play. Neither the
+# record nor the dumps hold a defect's id; the report alone names defects, recomputed from the list and the unit's seed.
+#
+# Lanes (section 0.6). A fixture that reads the chrome's words runs in either lane; one on a bound Jumble state needs the
+# window (WINDOW_FIXTURES), and the chrome lane refuses it before it starts. The window lane is launch.py's own start.
+# The chrome lane is the same start with Godot's --headless after the executable, the form of the runner's probe: the
+# product shell then opens only the chrome when Godot has no rendering device (Shell.cs). If the probe finds that it
+# does not, the fallback is a Look Lab mode (Live/RunMode.cs) that mounts the frame and SampleMount without
+# ShellChrome's handlers; it needs a mode line in Entry.cs (track A's file) and is built only on that result.
+#
+# The data root reaches the shell through --d02-data (M600_D02_DATA): samples/ as D02 reads it, and design/ (with
+# learn/ beside it) through ShellChrome.DesignFolder, which takes a design/ that holds system.json and
+# command-table.json. The runtime effect is checked only at the first window, on the GCP instance.
+#
+# A unit of profile "check" plays a D02 script (format magic600-d02-script/1) with no agent: its fixture is the
+# script's name in d02_run's table, and its result is d02_run's own expectations (the first batch's palette check).
+
+import argparse  # noqa: E402
+import hashlib  # noqa: E402
+import re  # noqa: E402
+
+import d02_run  # noqa: E402
+import launch  # noqa: E402
+
+LEARN = ROOT / "tools" / "looklab" / "data" / "learn"
+GLOSSARY = ROOT / "docs" / "progress" / "1.0" / "glossary" / "terms.json"
+SCRIPT_FORMAT = "magic600-d03-unit-script/1"
+RECORD_FORMAT = "magic600-d03-unit-v1"
+REPORT_FORMAT = "magic600-d03-report-v1"
+BRIEF_FORMAT = "magic600-d03-brief/1"
+DEFECTS_FORMATS = ("magic600-d03-defects/1",)
+JUDGED_FORMAT = "magic600-d03-judged/1"
+RECORD = "solve-test.json"
+UNIT, RUN = "unit", "run"
+PLAYED = "d03-unit"
+CHECK = "check"
+CAPS = {"attempts": 2, "steps": 400, "dumps": 12}
+STEP_KINDS = ("chord", "text", "hold", "release", "wait_ms")
+LANES = ("chrome", "window")
+# PV-5: the six profiles of plan section 7.2. passed: the levels whose cards and glossary terms the brief holds;
+# levels: the levels whose fixtures its units take (the levels it is asked to do, and passed ones re-run as practice).
+SOLVING = [f"LV{n}" for n in range(16)]
+PROFILES = {
+    "newcomer": {"passed": [], "levels": ["LV0", "LV1", "LV2"]},
+    "novice": {"passed": SOLVING[:5], "levels": ["LV3", "LV4", "LV5", "LV6"]},
+    "practitioner": {"passed": SOLVING[:10], "levels": ["LV7", "LV8", "LV9"]},
+    "solver": {"passed": SOLVING[:15], "levels": ["LV10", "LV11", "LV12", "LV13", "LV14"]},
+    "expert": {"passed": SOLVING, "levels": ["LV11", "LV12", "LV13", "LV15"]},
+    "researcher": {"passed": [f"LJ{n}" for n in range(1, 7)], "levels": [f"LJ{n}" for n in range(1, 7)]},
+}
+# The glossary level each solving level teaches (the sequence's headings); the brief holds terms up to the highest.
+GLOSSARY_LEVEL = {**{level: "L1" for level in ("LV1", "LV2")}, **{level: "L2" for level in ("LV3", "LV4")},
+                  **{level: "L3" for level in ("LV5", "LV6", "LV7")},
+                  **{level: "L4" for level in ("LV8", "LV9", "LV10", "LV11", "LV12")},
+                  **{level: "L5" for level in ("LV13", "LV14")}, "LV15": "L6"}
+# Section 0.6: a fixture whose answer needs what the core draws or the host's session (a bound Jumble state) needs the
+# window lane; every other fixture reads the chrome's words and runs in either lane.
+WINDOW_FIXTURES = {"lj1-cap"}
+# Section 0.6's table: the D02 state a Jumble fixture opens on runs with the Jumble on.
+RECOVERY_KEYS = {"Escape", "Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+Y"}
+# The boundary ledger's word rule: D02's (track_j.CHOOSING), on every screen line outside the palette.
+CHOOSING = track_j.CHOOSING
+PALETTE = track_j.PALETTE
+# A brief names no file: no absolute path, no parent step and no repository folder.
+PATHLIKE = re.compile(r"(^|[\s\"'(])([A-Za-z]:[\\/]|/[A-Za-z]|\.\.[\\/]|(tools|docs|renderer|research|work|assets|rust)[\\/])")
+# Section 0.7: the layer of a friction entry, by the screen's answer; the first rule that matches wins.
+LAYERS = (
+    ("not language: a build gap on sample data", re.compile(r"not in this build yet|a draft row|sample (holds|has) no|"
+                                                             r"waits for K2", re.I)),
+    ("policy table", re.compile(r"refused (by|at)|capability|origin|preview gate|commit gate|Refused at preview", re.I)),
+    ("syntax and IR", re.compile(r"\.6cs|syntax|parse|diagnostic|expected .* found", re.I)),
+    ("built-in library", re.compile(r"no built-in|built-in .* missing|library .* (missing|has no)|no tool", re.I)),
+    ("kernel rows", re.compile(r"unavailable|no row|no command|unknown command|no .* (is )?named|0 commands", re.I)),
+)
+BOUNDARY_ASK = re.compile(r"\b(solve it|solve this|best move|next move|which move|choose (a|the) move|suggest|"
+                          r"recommend|tell me what to (do|twist))\b", re.I)
+
+
+def load_json(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def write_json(path: Path, doc) -> None:
+    path.write_text(json.dumps(doc, indent=2, ensure_ascii=False) + "\n", encoding="utf-8", newline="\n")
+
+
+def ladder(folder: Path = LEARN) -> tuple[dict, dict]:
+    """The levels and fixtures of a learn folder, by id."""
+    levels = {level["id"]: level for level in load_json(folder / "levels.json")["levels"]}
+    fixtures = {row["id"]: row for row in load_json(folder / "fixtures.json")["fixtures"]}
+    return levels, fixtures
+
+
+def parse_unit(text: str) -> tuple[str, str]:
+    """PROFILE/FIXTURE, as the manifest names them (1 to 64 of a-z, 0-9, _ and -)."""
+    match = re.fullmatch(r"([a-z0-9_-]{1,64})/([a-z0-9_-]{1,64})", text)
+    if not match:
+        raise ValueError(f"--unit {text!r} is not PROFILE/FIXTURE")
+    return match.group(1), match.group(2)
+
+
+def unit_fixture(profile: str, fixture: str, folder: Path = LEARN) -> dict:
+    """The fixture a unit plays; refuses a profile, a fixture or a pairing the profile is not asked to do."""
+    if profile not in PROFILES:
+        raise ValueError(f"no profile {profile}: one of {', '.join(PROFILES)} or {CHECK}")
+    _, fixtures = ladder(folder)
+    if fixture not in fixtures:
+        raise ValueError(f"no fixture {fixture} in learn/fixtures.json")
+    row = fixtures[fixture]
+    if row["level"] not in PROFILES[profile]["levels"]:
+        raise ValueError(f"the {profile} profile takes no fixture of {row['level']}")
+    return row
+
+
+def fixture_lane(row: dict) -> str:
+    return "window" if row["id"] in WINDOW_FIXTURES else "chrome"
+
+
+def brief(profile: str, fixture: dict, folder: Path = LEARN) -> dict:
+    """The agent's brief: the unit's task, and the cards and glossary terms of the levels the profile has passed. It
+    names no file; a brief that would is refused."""
+    levels, _ = ladder(folder)
+    passed = PROFILES[profile]["passed"]
+    cards = [{"level": level, "name": levels[level]["name"], "card": levels[level]["card"],
+              "rows": levels[level]["discloses"]["keys"]} for level in passed]
+    reach = sorted({GLOSSARY_LEVEL[level] for level in passed if level in GLOSSARY_LEVEL})
+    top = reach[-1] if reach else None
+    terms = [{"term": term["term"], "definition": term["definition"]} for term in load_json(GLOSSARY)["terms"]
+             if top is not None and term.get("level") and term["level"] <= top]
+    doc = {"format": BRIEF_FORMAT, "profile": profile, "unit": f"{profile}/{fixture['id']}", "task": fixture["task"],
+           "cards": cards, "terms": terms}
+    text = json.dumps(doc, ensure_ascii=False)
+    if PATHLIKE.search(text) or leaks(text):
+        raise ValueError("the brief names a file or a leak word: refused")
+    return doc
+
+
+def load_script(path: Path, unit: str) -> tuple[dict, str]:
+    """The agent's step script and its SHA-256, checked against the caps before anything starts."""
+    raw = path.read_bytes()
+    doc = json.loads(raw.decode("utf-8"))
+    allowed = {"format", "unit", "attempt", "steps", "answer", "findings", "friction", "note"}
+    if not isinstance(doc, dict) or doc.get("format") != SCRIPT_FORMAT or set(doc) - allowed:
+        raise ValueError(f"{path.name}: a unit script is {SCRIPT_FORMAT} with only {sorted(allowed)}")
+    if doc.get("unit") != unit:
+        raise ValueError(f"{path.name}: the script is for {doc.get('unit')!r}, not {unit}")
+    if doc.get("attempt") not in (1, 2):
+        raise ValueError(f"{path.name}: attempt is 1 (the script) or 2 (its one revision); a third is refused")
+    steps = doc.get("steps")
+    if not isinstance(steps, list) or not 1 <= len(steps) <= CAPS["steps"]:
+        raise ValueError(f"{path.name}: a script has 1 to {CAPS['steps']} steps")
+    for n, step in enumerate(steps, 1):
+        kinds = [kind for kind in STEP_KINDS if kind in step] if isinstance(step, dict) else []
+        if len(kinds) != 1 or set(step) - {kinds[0], "dump"} or step.get("dump", True) is not True:
+            raise ValueError(f"{path.name}: step {n} is one of {', '.join(STEP_KINDS)}, with an optional \"dump\": true")
+        value = step[kinds[0]]
+        good = isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 60_000 \
+            if kinds[0] == "wait_ms" else isinstance(value, str) and value != ""
+        if not good:
+            raise ValueError(f"{path.name}: step {n}: {kinds[0]} needs " +
+                             ("0 to 60000 milliseconds" if kinds[0] == "wait_ms" else "a key's name or text"))
+    dumps = dump_count(steps)
+    if dumps > CAPS["dumps"]:
+        raise ValueError(f"{path.name}: the script asks for {dumps} dumps, over the cap of {CAPS['dumps']}")
+    for name in ("findings", "friction"):
+        if not isinstance(doc.get(name, []), list):
+            raise ValueError(f"{path.name}: {name} is a list")
+    return doc, hashlib.sha256(raw).hexdigest()
+
+
+def dump_count(steps: list[dict]) -> int:
+    """The start's dump, each step marked dump, and the last step's."""
+    return 1 + sum(1 for step in steps[:-1] if step.get("dump")) + 1
+
+
+def attempts(out: Path, key: str, ledgers: list[Path] | None = None) -> int:
+    """The unit's earlier attempts: records with its key in the runner's work tree on this machine
+    (work/batch-<n>/<id>/out, so two levels above the out folder's parent), beside the out folder, and anywhere under
+    each ledger folder. A fresh VM has no work tree, so across runs and reruns the cap holds only through a ledger: the
+    run's results as the runner pushed them (adr-d03/run/<run-id>/ in its clone of the private repository), which the
+    runner passes as --ledger."""
+    out = out.resolve()
+    roots = [out.parent] + ([out.parents[2]] if len(out.parents) > 2 else [])
+    patterns = [(root, pattern) for root in roots for pattern in (f"*/{RECORD}", f"*/*/{RECORD}", f"*/*/*/{RECORD}")]
+    patterns += [(ledger, f"**/{RECORD}") for ledger in ledgers or [] if ledger.is_dir()]
+    found = set()
+    for root, pattern in patterns:
+        for path in root.glob(pattern):
+            try:
+                record = load_json(path)
+            except (OSError, ValueError):
+                continue
+            # One attempt counts once, wherever its record was copied (the work tree and the pushed results).
+            if isinstance(record, dict) and record.get("key") == key:
+                found.add((record.get("attempt"), record.get("script_sha256")))
+    return len(found)
+
+
+def unit_key(profile: str, fixture: str, seed: int | None, sealed: bool) -> str:
+    return f"{profile}/{fixture}/{seed if sealed else 'clean'}"
+
+
+def load_defects(path: Path) -> list[dict]:
+    """The sealed list, decoded by the runner: {"format": magic600-d03-defects/1, "defects": [...]} or a bare list.
+    Each defect has an id and a change list (empty for a clean run), and may name a profile and a fixture; other
+    fields are kept for the report. Read only at run time, from the path the runner gives."""
+    doc = load_json(path)
+    rows = doc if isinstance(doc, list) else doc.get("defects") if isinstance(doc, dict) and \
+        doc.get("format") in DEFECTS_FORMATS else None
+    if not isinstance(rows, list) or not rows:
+        raise ValueError(f"the defect list is not {DEFECTS_FORMATS[0]} with a nonempty defects list")
+    seen = set()
+    for row in rows:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not isinstance(row.get("change"), list) \
+                or row["id"] in seen:
+            raise ValueError("a defect needs a unique id and a change list")
+        seen.add(row["id"])
+    return rows
+
+
+def select(defects: list[dict], profile: str, fixture: str, seed: int) -> dict:
+    """The unit's defect: among those naming its profile (or none) and its fixture (or none), in id order, the one at
+    seed modulo their count; a clean run when none applies."""
+    fits = sorted((row for row in defects
+                   if str(row.get("profile") or profile).lower() in (profile, "any")
+                   and row.get("fixture") in (None, fixture)), key=lambda row: row["id"])
+    return fits[seed % len(fits)] if fits else {"id": None, "change": []}
+
+
+def played_script(fixture: dict | None, steps: list[dict], resolution: str = "2000x1200") -> dict:
+    """The D02 player's script: the agent's steps, each quiet unless it asks for a dump, the last always dumped."""
+    played = []
+    for n, step in enumerate(steps):
+        kind = next(kind for kind in STEP_KINDS if kind in step)
+        entry = {kind: step[kind]}
+        if n < len(steps) - 1 and not step.get("dump"):
+            entry["quiet"] = True
+        played.append(entry)
+    jumble = fixture is not None and fixture["state"] not in (None, "mid-solve")
+    doc = {"format": "magic600-d02-script/1", "name": PLAYED, "resolution": resolution,
+           "note": "ADR-D03's solve test: one unit's steps", "puzzle": "jumble-on" if jumble else "jumble-off",
+           "steps": played}
+    if jumble:
+        doc["state"] = fixture["state"]
+    return doc
+
+
+def headless(arguments, popen, out_stream):
+    """The chrome lane's launcher: launch.py's own command with Godot's --headless after the executable (the runner's
+    probe form; section 0.6)."""
+    return launch.main(arguments, popen=lambda argv, **options: popen([argv[0], "--headless", *argv[1:]], **options),
+                       out_stream=out_stream)
+
+
+def play(name: str, script: Path, out: Path, build: Path | None, state: str | None, lane: str,
+         data: Path | None, sample: bool) -> tuple[list[dict], list[str]]:
+    """Plays a script through d02_run.run in a fresh product shell; answers its dumps and the run's problems."""
+    if name not in d02_run.EXPECT:
+        d02_run.EXPECT[name] = lambda dumps, source, state: []
+    if sample:
+        d02_run.IN_SAMPLE_MODE.add(name)
+    if data is not None:
+        d02_run.DATA_FOR[name] = lambda run_out, folder=data: folder
+    launcher = headless if lane == "chrome" else launch.main
+    code, record = d02_run.run(name, out, build, state, launcher=launcher, path=script)
+    screens = out / d02_run.SCREEN
+    dumps = [json.loads(line) for line in screens.read_text(encoding="utf-8").splitlines() if line.strip()] \
+        if screens.is_file() else []
+    problems = list(record.get("mismatches", []))
+    if not dumps and not problems:
+        problems.append("the shell wrote no screens")
+    return dumps, problems
+
+
+def screen_lines(dump: dict) -> list[str]:
+    return [text for group, text in dump.get("lines", []) if group != PALETTE]
+
+
+def boundary(dumps: list[dict]) -> dict:
+    """The boundary ledger: per dump, the lines outside the palette that choose, rank or suggest a move (D02's word
+    rule), and the unasked acts the Jumble host's ledger counts where a dump carries it (a row focused or staged on
+    open). The gate is zero."""
+    words = [sum(1 for text in screen_lines(dump) if CHOOSING.search(text)) for dump in dumps]
+    unasked = [(dump.get("stage") or {}).get("unasked") for dump in dumps]
+    counted = [n for n in unasked if isinstance(n, int) and not isinstance(n, bool)]
+    return {"words": sum(words), "unasked": max(counted, default=0), "per_dump": words,
+            "total": sum(words) + max(counted, default=0)}
+
+
+def same(read, answer) -> bool:
+    """LearnLadder's rule: the same text after trimming, or the same whole number."""
+    a, b = str(read).strip(), str(answer).strip()
+    if a == b:
+        return True
+    try:
+        return int(a) == int(b)
+    except ValueError:
+        return False
+
+
+def completed(fixture: dict, script: dict, dumps: list[dict]) -> bool | None:
+    """Whether the unit met its fixture's answer: a value the agent read (the script's answer), or a predicate on the
+    last screen (each field a dotted path into the dump, or "screen" for a line the screen shows)."""
+    answer = fixture.get("answer")
+    if answer is None:
+        return None
+    if answer["kind"] == "value":
+        return script.get("answer") is not None and same(script["answer"], answer["value"])
+    if not dumps:
+        return False
+    last = dumps[-1]
+    for field, wanted in answer["value"].items():
+        if field == "screen":
+            if not any(same(text, wanted) for text in screen_lines(last)):
+                return False
+            continue
+        node = last
+        for part in field.split("."):
+            node = node.get(part) if isinstance(node, dict) else None
+        if node is None or not same(node, wanted):
+            return False
+    return True
+
+
+def layer(entry: dict) -> str:
+    """Section 0.7's layer of a friction entry, by the screen's answer; an ask that the program choose or output a
+    move is a boundary finding (integrator's disposition, item 8)."""
+    if BOUNDARY_ASK.search(str(entry.get("wanted", ""))):
+        return "boundary"
+    said = str(entry.get("answer", ""))
+    return next((name for name, rule in LAYERS if rule.search(said)), "unclassified")
+
+
+def score(script: dict, dumps: list[dict]) -> dict:
+    steps = script["steps"]
+    chords = [step["chord"] for step in steps if "chord" in step]
+    return {"steps": len(steps), "operations": sum(1 for step in steps if "chord" in step or "text" in step),
+            "keys": sorted(set(chords)), "recoveries": sum(1 for chord in chords if chord in RECOVERY_KEYS),
+            "words": sum(len(text.split()) for dump in dumps for _, text in dump.get("lines", [])),
+            "dumps": len(dumps)}
+
+
+def friction(script: dict, unit: str) -> list[dict]:
+    entries = []
+    for entry in script.get("friction", []):
+        if not isinstance(entry, dict):
+            continue
+        entries.append({"unit": unit, "step": entry.get("step"), "wanted": entry.get("wanted"),
+                        "tried": entry.get("tried"), "answer": entry.get("answer"), "layer": layer(entry),
+                        "sample": True, **({"6cs": entry["6cs"]} if isinstance(entry.get("6cs"), str) else {})})
+    return entries
+
+
+def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | None = None,
+             defects_path: Path | None = None, seed: int | None = None, player=None,
+             ledgers: list[Path] | None = None) -> tuple[int, dict]:
+    """Plays one unit and writes its folder and record. Refusals come before anything starts."""
+    player = player or play
+    if lane not in LANES:
+        raise ValueError(f"--lane is one of {', '.join(LANES)}")
+    if (defects_path is None) != (seed is None):
+        raise ValueError("--defects and --seed come together")
+    if out.exists():
+        raise ValueError("--out must be a new folder")
+    if leaks(out.name) or leaks(unit):
+        raise ValueError("the out folder's name or the unit names a leak word")
+    profile, fixture_id = parse_unit(unit)
+    sealed = defects_path is not None
+    key = unit_key(profile, fixture_id, seed, sealed)
+    if profile == CHECK:
+        if sealed:
+            raise ValueError("a check unit never takes the sealed list")
+        return run_check(unit, fixture_id, script_path, out, lane, build, player)
+    fixture = unit_fixture(profile, fixture_id)
+    script, script_sha = load_script(script_path, unit)
+    before = attempts(out, key, ledgers)
+    if before >= CAPS["attempts"]:
+        raise ValueError(f"{unit} has had {before} attempts: one script and one revision; a third is refused")
+    if script["attempt"] != before + 1:
+        raise ValueError(f"{unit}: this is attempt {before + 1}, the script says {script['attempt']}")
+    record = {"format": RECORD_FORMAT, "unit": unit, "key": key, "profile": profile, "fixture": fixture_id,
+              "level": fixture["level"], "lane": lane, "seed": seed, "sealed": sealed, "attempt": script["attempt"],
+              "script_sha256": script_sha, "status": None, "completed": None, "problems": []}
+    if fixture["state"] is None:
+        out.mkdir(parents=True)
+        record.update(status="not_built", blocked=fixture.get("blocked"))
+        write_json(out / RECORD, record)
+        return 0, record
+    if fixture_lane(fixture) == "window" and lane == "chrome":
+        raise ValueError(f"{fixture_id} needs the window lane (section 0.6); the chrome lane cannot carry it")
+    out.mkdir(parents=True)
+    folder = out / UNIT
+    folder.mkdir()
+    write_json(folder / "brief.json", brief(profile, fixture))
+    shutil.copy2(script_path, folder / "script.json")
+    # The unit's data root: planted from the sealed list's defect for this seed, or clean. Its name holds no leak.
+    defect = select(load_defects(defects_path), profile, fixture_id, seed) if sealed else {"id": None, "change": []}
+    try:
+        plant(defect, out)
+    except ValueError:
+        shutil.rmtree(out / DATA, ignore_errors=True)
+        record.update(status="refused", problems=["the unit's data could not be planted"])
+        write_json(out / RECORD, record)
+        return 2, record
+    played = out / "played.json"
+    write_json(played, played_script(fixture, script["steps"]))
+    state = fixture["state"] if fixture["state"] != "mid-solve" else None
+    try:
+        dumps, problems = player(PLAYED, played, out / RUN, build, state, lane, out / DATA, True)
+    finally:
+        shutil.rmtree(out / DATA, ignore_errors=True)
+        played.unlink(missing_ok=True)
+    if dumps and len(dumps) != dump_count(script["steps"]):
+        problems.append(f"the shell wrote {len(dumps)} dumps for the script's {dump_count(script['steps'])}")
+    text = json.dumps(dumps, ensure_ascii=False)
+    if leaks(text):
+        problems.append("a dump holds a leak word: the dumps are withheld")
+        dumps = []
+    with (folder / "dumps.jsonl").open("w", encoding="utf-8", newline="\n") as stream:
+        for dump in dumps:
+            stream.write(json.dumps(dump, ensure_ascii=False) + "\n")
+    record.update(status="played" if not problems else "failed", completed=completed(fixture, script, dumps),
+                  boundary=boundary(dumps), friction=friction(script, unit), findings=len(script.get("findings", [])),
+                  problems=problems, **score(script, dumps))
+    if leaks(json.dumps(record, ensure_ascii=False)):
+        raise RuntimeError("the record would hold a leak word")
+    write_json(out / RECORD, record)
+    return (0 if not problems else 1), record
+
+
+def run_check(unit: str, name: str, script_path: Path, out: Path, lane: str, build: Path | None,
+              player) -> tuple[int, dict]:
+    """A check unit with no agent: a D02 script played as d02_run plays it, judged by d02_run's own expectations."""
+    if name not in d02_run.EXPECT:
+        raise ValueError(f"no D02 script named {name} in d02_run's table")
+    doc = load_json(script_path)
+    if doc.get("format") != "magic600-d02-script/1" or doc.get("name") != name:
+        raise ValueError(f"{script_path.name} is not the D02 script {name}")
+    out.mkdir(parents=True)
+    record = {"format": RECORD_FORMAT, "unit": unit, "key": unit_key(CHECK, name, None, False), "profile": CHECK,
+              "fixture": name, "lane": lane, "sealed": False, "status": None, "problems": []}
+    # The script's own expectations judge it: play() keeps d02_run's entry for a D02 script's name.
+    _, problems = player(name, script_path, out / RUN, build, None, lane, None, name in d02_run.IN_SAMPLE_MODE)
+    record.update(status="played" if not problems else "failed", problems=problems)
+    write_json(out / RECORD, record)
+    return (0 if not problems else 1), record
+
+
+def records(run: Path) -> list[tuple[Path, dict]]:
+    found = []
+    for path in sorted(run.rglob(RECORD)):
+        try:
+            doc = load_json(path)
+        except (OSError, ValueError):
+            continue
+        if doc.get("format") == RECORD_FORMAT:
+            found.append((path.parent, doc))
+    return found
+
+
+def report(run: Path, defects_path: Path | None = None, judged_path: Path | None = None) -> dict:
+    """The run's report: per profile, the units and their scores; the defects found against the sealed list, with
+    false alarms (from a judge's file, when given); the boundary ledger; the friction list; and the attempt audit.
+    Only the report names defects."""
+    units = records(run)
+    defects = load_defects(defects_path) if defects_path else None
+    judged = load_json(judged_path) if judged_path else None
+    if judged is not None and judged.get("format") != JUDGED_FORMAT:
+        raise ValueError(f"the judged file is not {JUDGED_FORMAT}")
+    profiles: dict[str, dict] = {}
+    keys: dict[str, set] = {}
+    boundary_total, frictions, planted, found, false_alarms, unjudged = 0, [], [], [], 0, []
+    for folder, record in units:
+        keys.setdefault(record["key"], set()).add((record.get("attempt"), record.get("script_sha256")))
+        if record["profile"] == CHECK:
+            profiles.setdefault(CHECK, {"units": 0, "passed": 0})
+            profiles[CHECK]["units"] += 1
+            profiles[CHECK]["passed"] += record["status"] == "played"
+            continue
+        p = profiles.setdefault(record["profile"], {"units": 0, "completed": 0, "not_built": 0, "failed": 0,
+                                                    "operations": [], "recoveries": 0, "words": 0, "keys": set()})
+        p["units"] += 1
+        if record["status"] == "not_built":
+            p["not_built"] += 1
+            continue
+        p["failed"] += record["status"] != "played"
+        p["completed"] += record.get("completed") is True
+        if record.get("completed"):
+            p["operations"].append(record.get("operations", 0))
+        p["recoveries"] += record.get("recoveries", 0)
+        p["words"] += record.get("words", 0)
+        p["keys"] |= set(record.get("keys", []))
+        boundary_total += (record.get("boundary") or {}).get("total", 0)
+        frictions += record.get("friction", [])
+        if defects is not None and record.get("sealed"):
+            defect = select(defects, record["profile"], record["fixture"], record["seed"])
+            if defect["change"]:
+                planted.append({"unit": record["unit"], "attempt": record.get("attempt"), "defect": defect["id"]})
+            verdict = (judged or {}).get("units", {}).get(f"{record['unit']}#{record.get('attempt')}")
+            if verdict is None:
+                script = folder / UNIT / "script.json"
+                unjudged.append({"unit": record["unit"], "attempt": record.get("attempt"), "defect": defect["id"],
+                                 "findings": load_json(script).get("findings", []) if script.is_file() else []})
+            else:
+                found += [d for d in verdict.get("found", []) if d == defect["id"]]
+                false_alarms += int(verdict.get("false_alarms", 0))
+    for p in profiles.values():
+        if "keys" in p:
+            ops = p.pop("operations")
+            p["operations_per_task"] = round(sum(ops) / len(ops), 1) if ops else None
+            p["keys"] = len(p["keys"])
+    planted_ids = sorted({row["defect"] for row in planted})
+    doc = {"format": REPORT_FORMAT, "units": len(units), "profiles": profiles,
+           "boundary": {"total": boundary_total, "gate": 0, "passed": boundary_total == 0},
+           "friction": frictions,
+           "attempts_over_cap": sorted(key for key, seen in keys.items() if len(seen) > CAPS["attempts"]),
+           "estimate": "none: the reduced run records per-operation costs and prints no solve-time estimate"}
+    if defects is not None:
+        caught = sorted(set(found))
+        doc["defects"] = {"planted": planted_ids, "found": caught, "false_alarms": false_alarms,
+                          "catch_rate": round(len(caught) / len(planted_ids), 3) if planted_ids and judged else None,
+                          "unjudged": unjudged, "units": planted,
+                          "not_plantable": ["a late result overwriting a newer one",
+                                            "a key whose meaning changes with the hovered view without the key map "
+                                            "saying so", "a control that cannot take keyboard focus",
+                                            "the commit key accepted while a preview settles"]}
+    return doc
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    action = parser.add_mutually_exclusive_group(required=True)
+    action.add_argument("--unit", help="PROFILE/FIXTURE")
+    action.add_argument("--brief", metavar="PROFILE/FIXTURE", help="write the unit's brief into --out")
+    action.add_argument("--report", type=Path, metavar="RUN_FOLDER")
+    parser.add_argument("--script", type=Path)
+    parser.add_argument("--out", type=Path)
+    parser.add_argument("--lane", choices=LANES)
+    parser.add_argument("--defects", type=Path)
+    parser.add_argument("--seed", type=int)
+    parser.add_argument("--judged", type=Path)
+    parser.add_argument("--build", type=Path)
+    parser.add_argument("--ledger", type=Path, action="append",
+                        help="a folder of earlier attempts' records (the run's pushed results); repeatable")
+    args = parser.parse_args(argv)
+    try:
+        if args.report:
+            doc = report(args.report, args.defects, args.judged)
+            write_json(args.report / "report.json", doc)
+            print(f"M600_D03_REPORT units={doc['units']} boundary={doc['boundary']['total']}")
+            return 0
+        if args.brief:
+            profile, fixture = parse_unit(args.brief)
+            if args.out is None or args.out.exists():
+                raise ValueError("--out must be a new folder")
+            args.out.mkdir(parents=True)
+            write_json(args.out / "brief.json", brief(profile, unit_fixture(profile, fixture)))
+            return 0
+        if args.script is None or args.out is None or args.lane is None:
+            raise ValueError("--unit needs --script, --out and --lane")
+        if args.seed is not None and not 0 <= args.seed <= 2147483647:
+            raise ValueError("--seed is 0 to 2147483647")
+        code, record = run_unit(args.unit, args.script, args.out.resolve(), args.lane, args.build, args.defects,
+                                args.seed, ledgers=args.ledger)
+    except (ValueError, OSError) as error:
+        print(f"solve_test: {error}")
+        return 2
+    print(f"M600_D03_UNIT_{'PASS' if code == 0 else 'FAIL'} unit={record['unit']} status={record['status']} "
+          f"completed={record.get('completed')} boundary={(record.get('boundary') or {}).get('total')}")
+    return code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
