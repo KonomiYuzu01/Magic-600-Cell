@@ -61,6 +61,11 @@ internal static class D03UiA
         demo.History.QueueFree(); demo.Bar.Free(); demo.PreviewView.Free();
     }
 
+    // One ready sample preview on a standalone PreviewModel that no session reads; it passes no chain (track B's C1 lists this
+    // file's one preview call).
+    private static void ShowSample(PreviewModel model) =>
+        model.Show(Origin.Solver, "preview my.corner_swap(cell 40)", "sample", new[] { "a", "b" }, PreviewStatus.Ready, null, new[] { new OrbitEffect("ring 1", 2, 20) }, "", 0);
+
     // A5 (D03-S-08, D03-P-21): the frame-mode bar shows the check-mode chip, unchecked with no result and off with its
     // reason after its words when the policy row is unavailable; a sample preview's numbers show as inline parameters.
     private static void BarCheckChipAndParameters(Node host, ChromeFrame frame, string fault)
@@ -69,7 +74,7 @@ internal static class D03UiA
         var model = new PreviewModel();
         var bar = new CommitBar(model, () => frame.Tokens) { ShowCheck = true, Unavailable = (command, argument) => command == "protection.policy.set" ? why : null };
         host.AddChild(bar);
-        model.Show(Origin.Solver, "preview my.corner_swap(cell 40)", "sample", new[] { "a", "b" }, PreviewStatus.Ready, null, new[] { new OrbitEffect("ring 1", 2, 20) }, "", 0);
+        ShowSample(model);
         bar.Refresh();
         Require(bar.CheckChip is { } chip && chip.Text == CheckChipWords.Text(CheckChipWords.None) && chip.Disabled
             && chip.TooltipText == CheckChipWords.Tip(CheckChipWords.None) + "\n" + RowGate.Prefix + why, fault, "the bar's check chip does not read unchecked with its reason");
@@ -110,7 +115,7 @@ internal static class D03UiA
         var asked = new List<string>();
         bar.Command += (command, argument) => asked.Add(command);
         host.AddChild(bar);
-        model.Show(Origin.Solver, "preview my.corner_swap(cell 40)", "sample", new[] { "a", "b" }, PreviewStatus.Ready, null, new[] { new OrbitEffect("ring 1", 2, 20) }, "", 0);
+        ShowSample(model);
         bar.Refresh();
         Button promote = Buttons(bar).Single(b => b.TooltipText.StartsWith(RowGate.Prefix, StringComparison.Ordinal));
         Require(promote.Disabled && promote.TooltipText == RowGate.Prefix + why, fault, "Promote does not read unavailable before the press");
