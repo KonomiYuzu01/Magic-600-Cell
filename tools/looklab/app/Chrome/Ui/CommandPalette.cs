@@ -92,7 +92,7 @@ public sealed partial class CommandPalette : ChromeOverlay
         list.AddThemeConstantOverride("separation", 0);
         Query.TextChanged += _ => { Selected = 0; Refresh(); };
         Query.GuiInput += Typed;
-        // ADR-D03 A6 (D03-E-04): backslash input in the typed line, by D2's one expansion (Tab takes the first symbol).
+        // ADR-D03 A6 (D03-E-04): backslash input in the typed line, by D2's one expansion for one-line fields (SymbolKeys).
         SymbolKeys.Attach(Query);
     }
 
