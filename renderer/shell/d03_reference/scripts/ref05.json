@@ -1,0 +1,16 @@
+{
+  "format": "magic600-d03-unit-script/1",
+  "unit": "practitioner/lv3-residual",
+  "attempt": 1,
+  "steps": [
+    {"wait_ms": 2000},
+    {"chord": "Space"},
+    {"wait_ms": 300},
+    {"text": "> orbit.switch O28"},
+    {"wait_ms": 200, "dump": true},
+    {"chord": "Enter"},
+    {"wait_ms": 800}
+  ],
+  "answer": 1235,
+  "note": "Reference for practitioner/lv3-residual: the finder's typed mode makes O28 the working orbit; the last dump's strip reads Residual 1235 for O28."
+}

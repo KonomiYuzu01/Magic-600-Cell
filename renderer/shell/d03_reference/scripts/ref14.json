@@ -1,0 +1,16 @@
+{
+  "format": "magic600-d03-unit-script/1",
+  "unit": "expert/lv3-unknown",
+  "attempt": 1,
+  "steps": [
+    {"wait_ms": 2000},
+    {"chord": "Space"},
+    {"wait_ms": 300},
+    {"text": "> orbit.switch O14"},
+    {"wait_ms": 200, "dump": true},
+    {"chord": "Enter"},
+    {"wait_ms": 800}
+  ],
+  "answer": "unknown",
+  "note": "Reference for expert/lv3-unknown: the finder's typed mode makes O14 the working orbit; the last dump's strip reads Residual unknown for O14."
+}
