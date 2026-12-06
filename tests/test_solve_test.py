@@ -306,6 +306,27 @@ class Driver(Sandbox):
         self.assertIsNotNone(solve_test.PATHLIKE.search("C:\\m600\\work"))
         self.assertIsNone(solve_test.PATHLIKE.search("(solving-workflow section 6)"))
 
+    def test_every_playable_unit_has_a_brief(self):
+        # The leak rule refused the expert's four briefs: the glossary's L6 terms, which the expert reaches through
+        # LV15, are "Clean grip", "Clean-step unit" and "Clean step". They are the product's own words and name no
+        # run's label, so a brief and a dump may hold them; a label such as clean-3 is still a leak.
+        for profile in solve_test.PROFILES:
+            for fixture in solve_test.playable(profile):
+                with self.subTest(unit=f"{profile}/{fixture}"):
+                    self.assertEqual(solve_test.brief(profile, solve_test.unit_fixture(profile, fixture))["unit"],
+                                     f"{profile}/{fixture}")
+        self.assertEqual(solve_test.leaks("Clean-step unit: a clean-step's unit; clean-grip"), [])
+        self.assertEqual(solve_test.leaks("a clean-step, then clean-3"), ["clean-"])
+
+    def test_a_dump_that_shows_a_glossary_word_is_kept(self):
+        unit = "expert/lv3-residual"
+        shell = FakeShell(lines=["Clean-step unit: a block, or its part in one frame domain"])
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("g1"),
+                                           "chrome", player=shell)
+        self.assertEqual((code, record["status"], record["problems"]), (0, "played", []))
+        dumps = (self.out("g1") / solve_test.UNIT / "dumps.jsonl").read_text(encoding="utf-8")
+        self.assertIn("Clean-step unit", dumps)
+
     def test_a_check_unit_plays_a_d02_script_with_no_agent(self):
         shell = FakeShell()
         script = ROOT / "renderer" / "shell" / "d02_scripts" / "help-card.json"
