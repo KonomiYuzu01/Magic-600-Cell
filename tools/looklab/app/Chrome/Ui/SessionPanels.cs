@@ -30,16 +30,10 @@ internal static class SessionWidgets
         return button;
     }
 
-    // The room a chip's label keeps above and below its text, in pixels.
-    public const float ChipInset = 2;
-
     public static PanelContainer Chip(string text, Color colour, string tooltip = "")
     {
         var chip = new PanelContainer { ThemeTypeVariation = "Chip", TooltipText = tooltip };
         Label label = ChromeWidgets.Text(text, "MicroLabel"); label.AddThemeColorOverride("font_color", colour); chip.AddChild(label);
-        // ADR-D03 (C6's fit check, GS row 8): the label keeps its own room above and below, so its text never touches the
-        // chip's edge, also where a caller replaces the chip's panel style with one that has no content margin.
-        label.AddThemeStyleboxOverride("normal", new StyleBoxEmpty { ContentMarginTop = ChipInset, ContentMarginBottom = ChipInset });
         return chip;
     }
 
@@ -670,12 +664,8 @@ public sealed partial class HistoryPanel : VBoxContainer
         }
         if (origin != null) line.AddChild(SessionWidgets.Chip(origin, t.C(origin == "hand" ? "text.dim" : origin == "macro" ? "accent.strong" : "state.preview"), "Origin: " + origin));
         if (signature != null) line.AddChild(signature);
-        // ADR-D03 (C6's fit check, GS row 8): the name takes the row's whole middle width, with its id and time on a line
-        // below it, so a narrow dock shortens the name only when the name itself does not fit (ADR-D01.7).
-        var words = new VBoxContainer { Name = "EntryWords", SizeFlagsHorizontal = SizeFlags.ExpandFill }; words.AddThemeConstantOverride("separation", 0);
-        Label label = ChromeWidgets.Text(name, dim ? "DimLabel" : "", true); label.SizeFlagsHorizontal = SizeFlags.ExpandFill; label.TooltipText = name; words.AddChild(label);
-        if (detail.Length > 0) words.AddChild(ChromeWidgets.Text(detail, "MicroLabel", true));
-        line.AddChild(words);
+        Label label = ChromeWidgets.Text(name, dim ? "DimLabel" : "", true); label.SizeFlagsHorizontal = SizeFlags.ExpandFill; label.TooltipText = name; line.AddChild(label);
+        if (detail.Length > 0) line.AddChild(ChromeWidgets.Text(detail, "MicroLabel"));
         Button here = SessionWidgets.Tool("history.roll", "Roll to here", t, roll); here.SetMeta("roll", true); line.AddChild(rollRow is { } rolled ? Gate(here, rolled.Command, rolled.Argument) : here);
         return holder;
     }

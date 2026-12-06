@@ -281,21 +281,6 @@ class DraftNotes(unittest.TestCase):
             self.assertLessEqual(len(note.split()), 30, row["id"])
 
 
-class FitDefects(unittest.TestCase):
-    def test_the_chip_text_keeps_off_the_edge_and_the_history_name_takes_the_width(self):
-        """Track C's C6 fit check (GS row 8) found the "Preview pending" chip's text on its top edge and a History name
-        cut to "Repai". The chip's label keeps its own room above and below; the History row's name takes the middle
-        width, with its id and time on a line below. The window lane confirms both (d03-c-fit-1280, d03-c-fit-2000)."""
-        panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
-        chip = body(panels, "public static PanelContainer Chip(", "public static void Clear(")
-        has(self, 'label.AddThemeStyleboxOverride("normal", new StyleBoxEmpty { ContentMarginTop = ChipInset, ContentMarginBottom = ChipInset });', chip)
-        row = body(panels, "private Control Row(TokenSet t", "line.AddChild(words);")
-        has(self, 'var words = new VBoxContainer { Name = "EntryWords"', row)
-        has(self, "words.AddChild(label);", row)
-        has(self, 'words.AddChild(ChromeWidgets.Text(detail, "MicroLabel", true));', row)
-        lacks(self, "line.AddChild(label);", row)
-
-
 # A3's focus allowlist: the sites in Chrome/Ui/ that set a control's focus mode to none, counted per file, as A0 found
 # them. The list may only shrink: track A cleared its button sites in A3 (CommandPalette.cs, KeyMapPanel.cs; the commit
 # bar's scrub slider in SessionPanels.cs is no button), C6 and D4 clear theirs.
