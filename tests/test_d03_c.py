@@ -168,5 +168,29 @@ class BasePick(unittest.TestCase):
         self.assertIn('("D03CAnchorPlacesFollowTheStrip", D03CAnchorPlacesFollowTheStrip)', text(LAB / "tests" / "D03CTests.cs"))
 
 
+class DumpHoldsOnlyWhatIsDrawn(unittest.TestCase):
+    """CS, Fable's M3: a dump holds only what is on screen. The anchor layer (Chrome/Ui/SolvingSurface.cs, AnchorLayer)
+    draws each anchor's glyph (its name), at its place, larger when it sits on a piece; it draws no number, and the pick
+    inspector strip is off in sample mode. So an anchor's dump fields are exactly name, x, y and on_piece."""
+
+    DRAWN = {"name", "x", "y", "on_piece"}
+
+    def test_rows_c_dumps_only_the_anchor_fields_the_layer_draws(self):
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        anchors = rows[rows.index("private static object?[]? Anchors("):]
+        anchors = anchors[:anchors.index("}).ToArray();")]
+        self.assertEqual(set(re.findall(r'\["([a-z_]+)"\] = anchor\.', anchors)), self.DRAWN)
+
+    def test_the_expectation_refuses_an_anchor_field_nothing_draws(self):
+        c = imported("d03_c")
+        dump = {"d03": {"c_views": {"anchors": {
+            "Global": [{"name": "target", "x": .4, "y": .6, "on_piece": False, "slot": 1299}], "Local": []}}}}
+        found = c.anchor_problems(1, dump)
+        self.assertTrue(any("not drawn" in problem for problem in found), found)
+        drawn = {"d03": {"c_views": {"anchors": {
+            "Global": [{"name": "target", "x": .4, "y": .6, "on_piece": False}], "Local": []}}}}
+        self.assertEqual(c.anchor_problems(1, drawn), [])
+
+
 if __name__ == "__main__":
     unittest.main()
