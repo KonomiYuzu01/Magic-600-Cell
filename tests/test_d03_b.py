@@ -3,6 +3,8 @@
 Build step A0 adds this file with one pin: the track's stubs exist and are registered. The track adds its own pins here,
 never to tests/test_renderer_shell.py. Standard library only.
 """
+import copy
+import json
 import re
 import sys
 import unittest
@@ -72,10 +74,112 @@ class Provenance(unittest.TestCase):
         self.assertIn("public IReadOnlyList<Origin> Provenance { get; init; } = Array.Empty<Origin>();",
                       text(CHROME / "Model" / "PreviewRequest.cs"))
         session = text(CHROME / "Model" / "Session.cs")
-        self.assertIn("IReadOnlyList<Origin>? provenance = null)", session)
+        self.assertIn("IReadOnlyList<Origin>? provenance = null,", session)
         self.assertIn("if (chain.Contains(Origin.Research)) origin = Origin.Research;\n"
                       "        if (Admit(origin, SolvingSession?.Invoke() ?? true) is string refused)", session)
         self.assertIn("Provenance = taken.Provenance", session)
+
+
+
+def imported(name: str):
+    sys.path.insert(0, str(SHELL))
+    try:
+        return __import__(name)
+    finally:
+        sys.path.remove(str(SHELL))
+
+
+class SamplePreview(unittest.TestCase):
+    """B3, gate row 3 (D03-P-14, D03-P-19 part, D03-P-22, D03-P-06 part)."""
+
+    def test_b3_sources_name_their_chain_and_author_class(self):
+        self.assertTrue(registered("D03LibraryMacroPreviewChainAndPrefix"))
+        self.assertTrue(registered("D03SampleSourcesNameTheirAuthor"))
+        session = text(CHROME / "Model" / "Session.cs")
+        self.assertIn("public AuthorClass? Author { get; init; }", session)
+        self.assertIn("public string? Frame => Author is { } author ? ScriptMarks.Frame(author) : null;", session)
+        self.assertIn("public Func<string, string, PreviewOrigin?>? SourceOf { get; set; }", session)
+        self.assertIn("if (provenance == null && author == null && SourceOf?.Invoke(source, statement) is { } named)", session)
+        self.assertIn("Provenance = taken.Provenance, Author = taken.Author", session)
+        library = text(CHROME / "Model" / "Library.cs")
+        self.assertIn('public const string Source = "library";', library)
+        self.assertIn("public PreviewOrigin OriginOf(string statement)", library)
+        self.assertIn("{ Provenance = template.Provenance }", library)
+        samples = text(CHROME / "Model" / "SampleCheck.cs")
+        self.assertEqual(samples.count("{ Author = AuthorClass.Own }"), 3)
+        self.assertEqual(samples.count("{ Author = AuthorClass.Other }"), 1)
+        # The hook is set in LabSolve.cs (assigned to track B for it); LabDemo.cs, track A's, is untouched.
+        solve = text(LAB / "app" / "Live" / "LabSolve.cs")
+        self.assertEqual(solve.count("session.Preview.SourceOf = "), 1)
+        self.assertNotIn("SourceOf", text(LAB / "app" / "Live" / "LabDemo.cs"))
+
+    def test_b3_the_shell_reads_the_sample_preview_and_the_frame(self):
+        shell_session = text(PROJECT / "D02" / "ShellSession.cs")
+        self.assertIn("SamplePreview = sample?.Demo.Preview;", shell_session)
+        self.assertIn("SampleMoves = sample?.Demo.Moves;", shell_session)
+        rows = text(PROJECT / "D03" / "RowsB.cs")
+        self.assertIn("public bool Handles(string command, string? argument) => false;", rows)
+        self.assertIn('line["sample_preview"]', rows)
+        self.assertIn('line["sample_last_commit"]', rows)
+        # Dump only reads: no setter or command of the preview or the history is called.
+        dump = rows[rows.index("public void Dump"):]
+        for writes in ("Show(", "Take(", "Discard(", "SetScrub(", "Commit(", "Finish(", "MarkStale("):
+            self.assertNotIn(writes, dump)
+        self.assertIn("script.ThemeTypeVariation = Model.Pending?.Frame ?? ScriptMarks.Frame(AuthorClass.Own);",
+                      text(PROJECT / "D02" / "ShellPreview.cs"))
+
+    def test_b3_the_script_and_its_expectation(self):
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-b-preview.json"))
+        self.assertEqual(script["format"], "magic600-d02-script/1")
+        self.assertEqual((script["name"], script["puzzle"]), ("d03-b-preview", "jumble-off"))
+        self.assertIn("Drawn pose: K2", script["note"])
+        sidecar = imported("d03_b")
+        self.assertIn("drawn pose: K2", text(SHELL / "d03_b.py"))
+        steps = ["start"] + [f"wait {step['wait_ms']} ms" if "wait_ms" in step
+                             else " ".join(filter(None, ("command", step["command"], step.get("argument"))))
+                             for step in script["steps"]]
+        self.assertEqual(steps, sidecar.PREVIEW_STEPS)
+        run = imported("d02_run")
+        self.assertIs(run.EXPECT["d03-b-preview"], run.EXPECT["d03-b-preview"])
+        self.assertIn("d03-b-preview", run.IN_SAMPLE_MODE)
+        self.assertNotIn("d03-b-preview", run.ON_FIXTURE)
+
+    @staticmethod
+    def dumps() -> list:
+        """Synthetic dumps of a good run, one per step, as RowsB.Dump writes them."""
+        staged = {"id": 1, "release": 1, "statement": "preview Three-cycle A", "source": "library", "status": "ready",
+                  "reason": None, "provenance": ["library"], "author": "Own", "frame": "ScriptFrame", "moves": 4,
+                  "scrub": 4, "at_prefix": False, "moved": 14}
+        scrubbed = dict(staged, scrub=3, at_prefix=True)
+        commit = {"id": "t-0001", "origin": "macro", "name": "Three-cycle A", "statement": "commit Three-cycle A |> prefix(3)",
+                  "moves": 3}
+        previews = [None, None, staged, staged, scrubbed, scrubbed, None, None]
+        commits = [None] * 6 + [commit, commit]
+        errors = {"lamp": True, "count": 0, "failures": 0}
+        steps = imported("d03_b").PREVIEW_STEPS
+        return [{"do": do, "errors": errors, "d03": {"sample_preview": copy.deepcopy(preview), "sample_last_commit": copy.deepcopy(last)}}
+                for do, preview, last in zip(steps, previews, commits)]
+
+    def test_b3_the_expectation_passes_a_good_run_and_names_each_fault(self):
+        expect = imported("d03_b").expect_preview
+        self.assertEqual(expect(self.dumps(), {}, None), [])
+        faults = {
+            "provenance": lambda d: d[2]["d03"]["sample_preview"].update(provenance=[]),
+            "release": lambda d: d[2]["d03"]["sample_preview"].update(release=None),
+            "frame": lambda d: d[2]["d03"]["sample_preview"].update(frame="ScriptFrameOther"),
+            "step 4: the scrub is 4": lambda d: d[4]["d03"]["sample_preview"].update(scrub=4, at_prefix=False),
+            "step 4: the scrub staged another preview": lambda d: d[4]["d03"]["sample_preview"].update(release=2),
+            "step 6: a preview is still pending": lambda d: d[6]["d03"].update(sample_preview={"id": 2}),
+            "not the prefix": lambda d: d[6]["d03"]["sample_last_commit"].update(moves=4),
+            "error lamp": lambda d: d[5]["errors"].update(count=1),
+            "the steps written": lambda d: d.pop(),
+        }
+        for words, fault in faults.items():
+            with self.subTest(words):
+                dumps = self.dumps()
+                fault(dumps)
+                problems = expect(dumps, {}, None)
+                self.assertTrue(problems and any(words in problem for problem in problems), problems)
 
 
 if __name__ == "__main__":

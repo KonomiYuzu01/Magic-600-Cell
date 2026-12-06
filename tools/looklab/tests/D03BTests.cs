@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Magic600.Chrome;
 
 // ADR-D03, track B (the preview and session model): its console tests. Program.cs registers this list once (build step A0); the track
@@ -10,6 +11,8 @@ internal static partial class Program
     {
         ("D03PreviewLateResultDiscarded", D03PreviewLateResultDiscarded),
         ("D03ResearchRefusedThroughLibrary", D03ResearchRefusedThroughLibrary),
+        ("D03LibraryMacroPreviewChainAndPrefix", D03LibraryMacroPreviewChainAndPrefix),
+        ("D03SampleSourcesNameTheirAuthor", D03SampleSourcesNameTheirAuthor),
     };
 
     private static readonly IReadOnlyList<OrbitEffect> D03BEffects = new[] { new OrbitEffect("orbit 1", 2, 10), new OrbitEffect("orbit 2", 0, 10) };
@@ -111,5 +114,87 @@ internal static partial class Program
         Preview asked = preview.Show(Origin.Solver, "preview sample 1", "sample", new[] { "s1" }, PreviewStatus.Ready, null, D03BEffects, D03BProtection, 4,
             provenance: request.Provenance);
         Check(asked.Status == PreviewStatus.Refused && asked.Reason == PreviewAdmission.ResearchRefused, "the request's chain was not admitted at the preview");
+    }
+
+    // The source hook as the lab sets it (LabSolve's constructor): the Library's chain, or a sample's author class.
+    private static Func<string, string, PreviewOrigin?> D03BSourceOf(LibraryModel library) =>
+        (source, statement) => source == LibraryModel.Source ? library.OriginOf(statement) : PreviewSamples.OriginOf(source);
+
+    // B3, rows D03-P-14, D03-P-19 (part), D03-P-22 and D03-P-06 (part): a Library macro's preview, staged as the lab
+    // stages it (LabDemo.StageMacro: its statement, the source "library", its sample-rule check), carries a release, the
+    // Library in its chain and the solver's own author class, whose frame the overlay takes. Committed with the scrub
+    // short of the end, the prefix is rechecked as its own preview (the sample rule, as LabDemo's Recheck), takes its own
+    // release and keeps the chain and the class. A Library record saved from research output is refused at a solving
+    // preview, through the same hook.
+    private static void D03LibraryMacroPreviewChainAndPrefix()
+    {
+        var library = new LibraryModel();
+        var history = new MoveHistory();
+        var preview = new PreviewModel { Head = () => history.Revision, SolvingSession = () => true, SourceOf = D03BSourceOf(library) };
+        preview.Recheck = (_, moves) => SampleCheck.Check(moves);
+        var (macro, why) = library.Macro("Three-cycle A");
+        Check(why == null && macro is { IsMacro: true } && macro.Word.Count == 4, "the fixture: " + why);
+        PreviewCheck whole = SampleCheck.Check(macro!.Word);
+        Preview shown = preview.Show(Origin.Solver, LibraryModel.Statement(macro.Name), LibraryModel.Source, macro.Word, whole.Status, whole.Reason,
+            whole.Effects, whole.Protection, 0);
+        Check(shown.Status == PreviewStatus.Ready && shown.Release > 0, "the Library macro's preview is " + shown.Status + " " + shown.Reason);
+        Sequence(shown.Provenance, new[] { Origin.Library }, "the Library macro's chain");
+        Check(shown.Author == AuthorClass.Own && shown.Frame == ScriptMarks.Frame(AuthorClass.Own) && shown.Frame == "ScriptFrame",
+            $"the Library macro's author class is {shown.Author} and its frame {shown.Frame}");
+        Sequence(shown.Effects, whole.Effects, "the preview's effects are not the sample rule's");
+
+        preview.SetScrub(3);
+        Check(preview.AtPrefix && preview.CommitRefusal(1) == null, "the prefix cannot be committed: " + preview.CommitRefusal(1));
+        Preview? taken = preview.Take(1);
+        string[] prefix = macro.Word.Take(3).ToArray();
+        Check(taken != null && taken.Moves.SequenceEqual(prefix) && taken.Statement == shown.Statement + " |> prefix(3)" && taken.Status == PreviewStatus.Ready &&
+            taken.Effects.SequenceEqual(SampleCheck.Check(prefix).Effects), "the prefix was not rechecked as its own preview");
+        Check(taken!.Release > shown.Release && taken.Id != shown.Id && taken.Source == LibraryModel.Source, "the prefix's recheck has no release of its own");
+        Sequence(taken.Provenance, shown.Provenance, "the prefix lost its chain");
+        Check(taken.Author == AuthorClass.Own && preview.Pending == null, "the prefix lost its author class or stayed pending");
+        Check(library.OriginOf(taken.Statement).Provenance.SequenceEqual(new[] { Origin.Library }), "the prefix's statement does not name its macro");
+
+        // A record saved from a research run's output: the hook names Research in its chain, and admission refuses it.
+        var saved = new LibraryModel(new[]
+        {
+            new LibraryRecord("From the run", LibraryKind.Macro, new[] { "twist(cell 5, axis 1, +1)" }, "saved from a research run") { Provenance = new[] { Origin.Research } },
+        });
+        preview.SourceOf = D03BSourceOf(saved);
+        PreviewCheck one = SampleCheck.Check(new[] { "twist(cell 5, axis 1, +1)" });
+        Preview refused = preview.Show(Origin.Solver, LibraryModel.Statement("From the run"), LibraryModel.Source, new[] { "twist(cell 5, axis 1, +1)" },
+            one.Status, one.Reason, one.Effects, one.Protection, 2);
+        Check(refused.Status == PreviewStatus.Refused && refused.Reason == PreviewAdmission.ResearchRefused, "a Library record saved from research output was admitted");
+        Sequence(refused.Provenance, new[] { Origin.Library, Origin.Research }, "the saved record's chain");
+
+        // An explicit chain wins over the hook; the hook is asked only when the caller names neither.
+        Preview own = preview.Show(Origin.Solver, LibraryModel.Statement("From the run"), LibraryModel.Source, new[] { "twist(cell 5, axis 1, +1)" },
+            one.Status, one.Reason, one.Effects, one.Protection, 3, provenance: new[] { Origin.Solver });
+        Check(own.Status == PreviewStatus.Ready && own.Author == null, "the hook overrode an explicit chain");
+
+        // The lab stages a Library macro with this statement and source, and sets this hook (LabDemo, LabSolve).
+        Equal(LibraryModel.Statement("x"), "preview x", "the Library statement");
+        Check(Read("app/Live/LabDemo.cs").Contains("ShowChecked(\"preview \" + name, \"library\", word,", StringComparison.Ordinal) && LibraryModel.Source == "library",
+            "the lab stages a Library macro under another statement or source than the hook reads");
+        Check(Read("app/Live/LabSolve.cs").Contains("session.Preview.SourceOf = (source, statement) => source == LibraryModel.Source ? Library.OriginOf(statement) : PreviewSamples.OriginOf(source);", StringComparison.Ordinal),
+            "the lab does not set the source hook");
+    }
+
+    // B3, D03-P-14 and D03-P-06 (part): the sample sources name their author class, and the overlay's frame follows it: an
+    // own macro or program has the solver's own frame, a package by another author the patterned one, a typed twist none.
+    private static void D03SampleSourcesNameTheirAuthor()
+    {
+        Equal(PreviewSamples.OriginOf("own macro")!.Author, (AuthorClass?)AuthorClass.Own, "an own macro's class");
+        Equal(PreviewSamples.OriginOf("own program")!.Author, (AuthorClass?)AuthorClass.Own, "an own program's class");
+        Equal(PreviewSamples.OriginOf("package by another author")!.Author, (AuthorClass?)AuthorClass.Other, "a package's class");
+        Equal(PreviewSamples.OriginOf("typed twist")!.Author, (AuthorClass?)null, "a typed twist's class");
+        Check(PreviewSamples.OriginOf("no such source") == null && PreviewSamples.All.All(s => s.Provenance.Count == 0), "a sample names a chain or an unknown source an origin");
+        var preview = new PreviewModel { SolvingSession = () => false, SourceOf = D03BSourceOf(new LibraryModel()) };
+        foreach (PreviewSample sample in PreviewSamples.All)
+        {
+            PreviewCheck c = sample.Check();
+            Preview p = preview.Show(Origin.Solver, sample.Statement, sample.Source, sample.Moves, c.Status, c.Reason, c.Effects, c.Protection, 0);
+            Check(p.Author == sample.Author && p.Frame == (sample.Author is { } a ? ScriptMarks.Frame(a) : null), $"{sample.Name}: the frame is {p.Frame}");
+        }
+        Equal(ScriptMarks.Frame(AuthorClass.Other), "ScriptFrameOther", "the other author's frame");
     }
 }

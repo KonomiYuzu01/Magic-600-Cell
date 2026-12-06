@@ -1,0 +1,16 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-b-preview",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 B3, gate row 3 (D03-P-14, D03-P-19 part, D03-P-22, D03-P-06 part), in sample mode on the base puzzle (600-cell-Full): operation.preview macro:Three-cycle A stages the Library macro alone as the sample preview pane's preview, with a release number, the Library as its chain, the solver's own author class and its frame, and the sample rule's effects; view.preview.scrub back puts the scrub one twist short of the end; operation.preview.commit commits that prefix, rechecked as its own preview, as one sample History entry named for the macro. The dump's d03 object carries the preview and the last commit (track B). Drawn pose: K2. Part 1 draws no base-puzzle pose, since the host's preview builds Jumble repairs only (integrator's ruling on B3). The error lamp counts no failure.",
+  "steps": [
+    {"wait_ms": 2000},
+    {"command": "operation.preview", "argument": "macro:Three-cycle A"},
+    {"wait_ms": 1500},
+    {"command": "view.preview.scrub", "argument": "back"},
+    {"wait_ms": 1000},
+    {"command": "operation.preview.commit"},
+    {"wait_ms": 1500}
+  ]
+}

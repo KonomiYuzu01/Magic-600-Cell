@@ -279,7 +279,9 @@ namespace Magic600.Shell.D02
                 view.Tools.AddChild(chip); marks.Add(chip);
                 if (overlay == null) continue;
                 var script = SessionWidgets.Chip("script", frame.Tokens.C("script.frame"), "Pending preview overlay");
-                script.ThemeTypeVariation = "ScriptFrame";
+                // ADR-D03 B3 (D03-P-06): the overlay's frame follows the author class of what presents the word; a word no
+                // program presents keeps the solver's own frame.
+                script.ThemeTypeVariation = Model.Pending?.Frame ?? ScriptMarks.Frame(AuthorClass.Own);
                 view.Tools.AddChild(script); marks.Add(script);
                 var edge = new Control { MouseFilter = Control.MouseFilterEnum.Ignore };
                 view.Slot.AddChild(edge); edge.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
