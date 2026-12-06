@@ -15,6 +15,9 @@ internal static partial class Program
         ("D03CHopfChartReadsTheRingFile", D03CHopfChartReadsTheRingFile),
         ("D03CHopfChartPlacesCellsOnTheirRings", D03CHopfChartPlacesCellsOnTheirRings),
         ("D03CAnchorsInEveryGlobalChart", D03CAnchorsInEveryGlobalChart),
+        ("D03CConflictsBreakThroughEveryFocusLayer", D03CConflictsBreakThroughEveryFocusLayer),
+        ("D03CSampleMapIsSampleDataOfABoundState", D03CSampleMapIsSampleDataOfABoundState),
+        ("D03CSampleDraftFeedsUncheckedAndStale", D03CSampleDraftFeedsUncheckedAndStale),
     };
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
@@ -137,5 +140,90 @@ internal static partial class Program
         Check(Math.Abs(target["rings"]!.X - target["chain"]!.X) + Math.Abs(target["rings"]!.Y - target["chain"]!.Y) > 1e-6
             && Math.Abs(target["sheet"]!.X - target["rings"]!.X) + Math.Abs(target["sheet"]!.Y - target["rings"]!.Y) > 1e-6,
             "the chart does not move the Target's anchor");
+    }
+
+    // C3 (D03-C-11): under every focus layer a protection conflict stays fully visible (never dimmed or hidden), a member
+    // stays drawn and every other piece is outside the pane; the rule reads its inputs and changes none of them.
+    private static void D03CConflictsBreakThroughEveryFocusLayer()
+    {
+        const int pieces = 2000;
+        var conflicts = new HashSet<int> { 3, 17, 640, 1999 };
+        foreach (var (layer, index) in FocusLayers.Layers.Select((layer, index) => (layer, index)))
+        {
+            bool Member(int piece) => (piece * 7 + index) % 5 == 0;
+            var outside = StatusPatterns.Outside(pieces, Member, conflicts.Contains);
+            Equal(outside.Length, pieces, layer.Id + ": the mask's length");
+            for (int piece = 0; piece < pieces; piece++)
+            {
+                bool want = !Member(piece) && !conflicts.Contains(piece);
+                Check(outside[piece] == want, $"{layer.Id}: piece {piece} (member {Member(piece)}, conflict {conflicts.Contains(piece)}) outside {outside[piece]}");
+            }
+            Check(conflicts.All(piece => !outside[piece]), layer.Id + ": a conflict is dimmed or hidden");
+        }
+        Check(conflicts.SetEquals(new[] { 3, 17, 640, 1999 }), "the rule changed the conflicts");
+        var none = StatusPatterns.Outside(pieces, _ => false, _ => false);
+        Check(none.All(o => o), "with no member and no conflict every piece is outside");
+    }
+
+    private static StatusPatterns.SampleMap SampleMap => StatusPatterns.ReadSampleMap(Read("data/design/status-sample-map.json"), CorePlaces.Pieces);
+
+    // C3 (D03-C-13): the sample status map is labelled as sample, names a sample state of the Jumble samples and lists
+    // distinct valid pieces; a map without its label, with an empty or repeated list or a piece out of range is refused.
+    private static void D03CSampleMapIsSampleDataOfABoundState()
+    {
+        var map = SampleMap;
+        using (var states = JsonDocument.Parse(Read("data/samples/jumble/states.json")))
+            Check(states.RootElement.GetProperty("states").EnumerateArray().Any(row => row.GetProperty("state").GetString() == map.State),
+                $"the map names {map.State}, which is not a Jumble sample state");
+        Check(map.Moves.Count > 0 && map.Stale.Length > 0, "the map names no pieces");
+        string good = Read("data/design/status-sample-map.json");
+        foreach (var (bad, why) in new[]
+        {
+            (good.Replace("\"sample\": true", "\"sample\": false"), "no sample label"),
+            (good.Replace("magic600-d03-status-sample/1", "magic600-status-fixture/1"), "another format"),
+            ("{\"format\": \"magic600-d03-status-sample/1\", \"sample\": true, \"state\": \"wj-ia-300\", \"moves\": [[1, 1]], \"stale\": [2]}", "a repeated piece"),
+            ("{\"format\": \"magic600-d03-status-sample/1\", \"sample\": true, \"state\": \"wj-ia-300\", \"moves\": [[]], \"stale\": [2]}", "an empty move"),
+            ("{\"format\": \"magic600-d03-status-sample/1\", \"sample\": true, \"state\": \"wj-ia-300\", \"moves\": [[177120]], \"stale\": [2]}", "a piece out of range"),
+            ("{\"format\": \"magic600-d03-status-sample/1\", \"sample\": true, \"state\": \"\", \"moves\": [[1]], \"stale\": [2]}", "no state"),
+        })
+        {
+            bool refused = false;
+            try { StatusPatterns.ReadSampleMap(bad, CorePlaces.Pieces); } catch (InvalidDataException) { refused = true; }
+            Check(refused, "a sample map with " + why + " was read");
+        }
+    }
+
+    // C3 (D03-C-13, D03-P-10 part): the sample draft's preview feeds the patterns as the repair's does. Ready: its moves'
+    // pieces move; at a prefix the prefix's pieces are an unchecked prefix; stale: the map's stale pieces; impossible,
+    // refused, empty or none: nothing. The feed reads the preview and changes nothing.
+    private static void D03CSampleDraftFeedsUncheckedAndStale()
+    {
+        var map = SampleMap;
+        const int pieces = CorePlaces.Pieces;
+        Preview Draft(PreviewStatus status, int moves, bool wholeOnly = false) =>
+            new(1, "draft", "draft", Enumerable.Range(0, moves).Select(i => "R" + i).ToArray(), status, null, Array.Empty<OrbitEffect>(), "")
+            { WholeOnly = wholeOnly };
+        int[] On(byte[]? mask) => mask == null ? Array.Empty<int>() : Enumerable.Range(0, pieces).Where(p => mask[p] > 0).ToArray();
+        int[] Union(int moves) => Enumerable.Range(0, moves).SelectMany(i => map.Moves[i % map.Moves.Count]).Distinct().OrderBy(p => p).ToArray();
+
+        Check(StatusPatterns.SampleFeed(map, null, 0, pieces) == default, "no preview fed the patterns");
+        var whole = Draft(PreviewStatus.Ready, 3);
+        var fed = StatusPatterns.SampleFeed(map, whole, 3, pieces);
+        Check(On(fed.Moving).SequenceEqual(Union(3)) && fed.Unchecked == null && fed.Stale == null, "a whole ready preview does not move its moves' pieces only");
+        var prefix = StatusPatterns.SampleFeed(map, whole, 1, pieces);
+        Check(On(prefix.Unchecked).SequenceEqual(Union(1)) && On(prefix.Moving).SequenceEqual(Union(3)) && prefix.Stale == null,
+            "a prefix does not mark its own moves' pieces as an unchecked prefix");
+        Check(StatusPatterns.SampleFeed(map, whole, 0, pieces).Unchecked == null, "the scrub at the start marks a prefix");
+        Check(StatusPatterns.SampleFeed(map, Draft(PreviewStatus.Ready, 3, wholeOnly: true), 1, pieces).Unchecked == null, "a whole-only preview marks a prefix");
+        var stale = StatusPatterns.SampleFeed(map, Draft(PreviewStatus.Stale, 3), 1, pieces);
+        Check(On(stale.Stale).SequenceEqual(map.Stale.OrderBy(p => p)) && stale.Moving == null && stale.Unchecked == null, "a stale preview does not mark the stale pieces only");
+        foreach (var status in new[] { PreviewStatus.Impossible, PreviewStatus.Refused })
+            Check(StatusPatterns.SampleFeed(map, Draft(status, 2), 1, pieces) == default, status + " fed the patterns");
+        Check(StatusPatterns.SampleFeed(map, Draft(PreviewStatus.Ready, 0), 0, pieces) == default, "an empty preview fed the patterns");
+        // Through the shared status rule, a prefix shows as the unchecked prefix and not as a preview.
+        var statuses = StatusPatterns.PreviewStatuses(pieces, Array.Empty<int>(), null, prefix);
+        Check(statuses[StatusPatterns.UncheckedPrefix - 1]!.SequenceEqual(Union(1)) && statuses[StatusPatterns.Preview - 1] == null,
+            "the prefix's feed does not draw as the unchecked prefix pattern");
+        Check(whole.Status == PreviewStatus.Ready && whole.Moves.Count == 3, "the feed changed the preview");
     }
 }

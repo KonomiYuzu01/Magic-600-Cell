@@ -5,7 +5,9 @@ here, as d02_layout.py adds its own, and never edits d02_run.py.
 """
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 
 # The track's scripts and their expectations: {script name: expect(dumps, source, state) -> problems}.
 EXPECT: dict = {}
@@ -202,6 +204,69 @@ def expect_hopf_anchors(dumps: list[dict], source: dict, state: str | None) -> l
 
 EXPECT[HOPF_ANCHORS] = expect_hopf_anchors
 IN_SAMPLE_MODE.add(HOPF_ANCHORS)
+
+
+# C3 (D03-C-13, D03-P-10 part): status patterns fed by the sample draft through the sample status map.
+STATUS = "d03-c-status"
+STATUS_STEPS = ["start", "wait 4000 ms", "command operation.phase.append_twist", "command operation.phase.append_twist",
+                "wait 1500 ms", "command view.preview.scrub back", "wait 1500 ms", "command operation.preview.cancel",
+                "wait 1500 ms"]
+STATUS_STAGED, STATUS_PREFIX, STATUS_CANCELLED = 4, 6, 8
+SAMPLE_MAP = Path(__file__).resolve().parents[2] / "tools" / "looklab" / "data" / "design" / "status-sample-map.json"
+
+
+def sample_map() -> dict:
+    return json.loads(SAMPLE_MAP.read_text(encoding="utf-8"))
+
+
+def pattern(dump: dict, name: str) -> dict:
+    return ((dump.get("status_patterns") or {}).get("statuses") or {}).get(name) or {}
+
+
+def expect_status(dumps: list[dict], source: dict, state: str | None, mapping: dict | None = None) -> list[str]:
+    """C3: the staged sample draft marks its moves' pieces as the preview pattern, sourced as sample; at a prefix the
+    first move's pieces are the unchecked prefix and the preview pattern is empty; after the cancel no pattern is
+    sourced as sample. The sample state is the map's, bound through its session fixture."""
+    mapping = mapping if mapping is not None else sample_map()
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(STATUS_STEPS)] != STATUS_STEPS:
+        return [f"the steps written were {steps}"]
+    if state != mapping["state"]:
+        return [f"{STATUS} needs the {mapping['state']} session fixture, not {state}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    moves = mapping["moves"]
+    both = sorted(set(moves[0]) | set(moves[1 % len(moves)]))
+    first = sorted(set(moves[0]))
+
+    def shows(step: int, name: str, pieces: list[int]) -> None:
+        entry = pattern(dumps[step], name)
+        if entry.get("source") != "sample" or entry.get("count") != len(pieces) or entry.get("pieces") != pieces[:32]:
+            problems.append(f"step {step}: the {name} pattern shows {entry.get('count')} pieces from "
+                            f"{entry.get('source')!r}, not the sample map's {len(pieces)}")
+
+    def empty(step: int, name: str) -> None:
+        if pattern(dumps[step], name).get("count", 0) != 0:
+            problems.append(f"step {step}: the {name} pattern is not empty")
+
+    shows(STATUS_STAGED, "preview", both)
+    empty(STATUS_STAGED, "unchecked_prefix")
+    shows(STATUS_PREFIX, "unchecked_prefix", first)
+    empty(STATUS_PREFIX, "preview")
+    cancelled = (dumps[STATUS_CANCELLED].get("status_patterns") or {}).get("statuses") or {}
+    if any((entry or {}).get("source") == "sample" for entry in cancelled.values()):
+        problems.append(f"step {STATUS_CANCELLED}: a pattern is still sourced from the sample draft after the cancel")
+    for name in ("preview", "unchecked_prefix", "stale"):
+        empty(STATUS_CANCELLED, name)
+    print(f"{STATUS}: preview {pattern(dumps[STATUS_STAGED], 'preview').get('count')}, unchecked prefix "
+          f"{pattern(dumps[STATUS_PREFIX], 'unchecked_prefix').get('count')}")
+    return problems
+
+
+EXPECT[STATUS] = expect_status
+IN_SAMPLE_MODE.add(STATUS)
+ON_FIXTURE.add(STATUS)
 
 
 def register(run) -> None:

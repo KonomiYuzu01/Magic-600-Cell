@@ -1,0 +1,17 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-c-status",
+  "state": "wj-ia-300",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 C3 (D03-C-13, D03-P-10 part) in sample mode on wj-ia-300's session fixture. Two sample twists join the sample draft, which stages it as the preview: the status channel marks the sample map's pieces of both moves as the preview pattern, sourced as sample. One move back puts the scrub at a prefix: the first move's pieces show as the unchecked prefix, and the preview pattern gives way to it. Cancelling the preview leaves no sample-sourced pattern. The map is sample data (tools/looklab/data/design/status-sample-map.json). Stale and the pick on a dimmed piece are left to the console tests and the core's pinned text (no sample row moves the sample head without moving the session).",
+  "steps": [
+    {"wait_ms": 4000},
+    {"command": "operation.phase.append_twist"},
+    {"command": "operation.phase.append_twist"},
+    {"wait_ms": 1500},
+    {"command": "view.preview.scrub", "argument": "back"},
+    {"wait_ms": 1500},
+    {"command": "operation.preview.cancel"},
+    {"wait_ms": 1500}
+  ]
+}

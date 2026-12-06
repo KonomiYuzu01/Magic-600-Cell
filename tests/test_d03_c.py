@@ -262,5 +262,124 @@ class HopfAnchors(unittest.TestCase):
         self.assertIn("HopfChart.Load(Path.Combine(Root, \"tools/looklab/fixtures/hopf-rings.json\"))", text(LAB / "tests" / "D03CTests.cs"))
 
 
+class StatusVisibility(unittest.TestCase):
+    """C3 (D03-C-11): what a focus layer does to picks and conflicts. The core's text is pinned here; the rule that keeps
+    conflicts visible is the console test D03CConflictsBreakThroughEveryFocusLayer."""
+
+    def test_the_cores_pick_ignores_hidden_and_dimmed_pieces_and_conflicts_break_through(self):
+        header = " ".join(text(ROOT / "renderer" / "core" / "include" / "sa2_interop.h").replace("*", " ").split())
+        self.assertIn("Picking follows visibility: the ID pass of a frame, or of the pane under the point, uses the style "
+                      "slot that frame or pane drew with, and a piece that slot hides or dims (dim_amount > 0) answers no "
+                      "instance", header)
+        self.assertIn("Conflict bypasses focus dim and hide in the colour pass.", header)
+
+    def test_the_shells_focus_mask_is_the_console_tested_rule(self):
+        """ShellStyle keeps its own loop (tests/test_d02_drawing.py pins it); it must stay the rule the console test
+        holds in StatusPatterns.Outside."""
+        style = text(PROJECT / "D02" / "ShellStyle.cs")
+        focus = style[style.index("private static (InactiveMode, bool[]?) Focus("):style.index("public static void SetFocusViews(")]
+        model = text(LAB / "app" / "Chrome" / "Model" / "StatusPatterns.cs")
+        self.assertIn("outside[piece] = !member!(piece) && !conflict(piece);", focus)
+        self.assertIn("outside[piece] = !member(piece) && !conflict(piece);", model)
+        self.assertIn('("D03CConflictsBreakThroughEveryFocusLayer", D03CConflictsBreakThroughEveryFocusLayer)',
+                      text(LAB / "tests" / "D03CTests.cs"))
+
+
+class SampleStatus(unittest.TestCase):
+    """C3 (D03-C-13, D03-P-10 part): the sample status map and the d03-c-status script. The feed's rule is the console
+    test D03CSampleDraftFeedsUncheckedAndStale; this checks the data, the script, its expectation and the wiring."""
+
+    SCRIPT = "d03-c-status"
+    MAP = {"state": "wj-ia-300", "moves": [[5, 9], [7, 9, 11]], "stale": [2]}
+
+    def setUp(self):
+        self.c = imported("d03_c")
+        self.script = json.loads(text(SHELL / "d02_scripts" / f"{self.SCRIPT}.json"))
+
+    def dump(self, step: str, **patterns) -> dict:
+        statuses = {name: {"source": "fed", "count": 0, "pieces": []}
+                    for name in ("protected", "conflict", "unchecked_prefix", "preview", "stale")}
+        for name, (source, pieces) in patterns.items():
+            statuses[name] = {"source": source, "count": len(pieces), "pieces": pieces}
+        return {"do": step, "sample": True, "status_patterns": {"statuses": statuses}}
+
+    def good(self) -> list[dict]:
+        shown = {4: {"preview": ("sample", [5, 7, 9, 11]), "conflict": ("sample", [])},
+                 5: {"preview": ("sample", [5, 7, 9, 11])},
+                 6: {"unchecked_prefix": ("sample", [5, 9]), "conflict": ("sample", [])}}
+        return [self.dump(step, **shown.get(i, {})) for i, step in enumerate(self.c.STATUS_STEPS)]
+
+    def problems(self, dumps, state="wj-ia-300") -> list[str]:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.c.expect_status(dumps, {}, state, mapping=self.MAP)
+
+    def test_the_map_is_sample_data_of_a_jumble_sample_state(self):
+        mapping = self.c.sample_map()
+        self.assertEqual(mapping["format"], "magic600-d03-status-sample/1")
+        self.assertIs(mapping["sample"], True)
+        self.assertIn("Sample data", mapping["note"])
+        states = json.loads(text(LAB / "data" / "samples" / "jumble" / "states.json"))["states"]
+        self.assertIn(mapping["state"], [row["state"] for row in states])
+        lists = mapping["moves"] + [mapping["stale"]]
+        self.assertTrue(lists and all(lists))
+        for pieces in lists:
+            self.assertEqual(len(set(pieces)), len(pieces))
+            self.assertTrue(all(0 <= p < 177120 for p in pieces))
+
+    def test_the_script_stages_scrubs_and_cancels_the_sample_draft_on_the_maps_state(self):
+        self.assertEqual(self.script["state"], self.c.sample_map()["state"])
+        self.assertNotIn("puzzle", self.script)
+        self.assertEqual(played(self.script), self.c.STATUS_STEPS)
+        run = imported("d02_run")
+        self.assertEqual(run.EXPECT[self.SCRIPT].__name__, "expect_status")
+        self.assertIn(self.SCRIPT, run.IN_SAMPLE_MODE)
+        self.assertIn(self.SCRIPT, run.ON_FIXTURE)
+        table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertTrue({"operation.phase.append_twist", "view.preview.scrub", "operation.preview.cancel"} <= table)
+
+    def test_a_good_run_passes(self):
+        self.assertEqual(self.problems(self.good()), [])
+
+    def test_each_defect_is_named(self):
+        cases = {
+            "the preview pattern shows": lambda d: d[4]["status_patterns"]["statuses"].update(
+                preview={"source": "fed", "count": 4, "pieces": [5, 7, 9, 11]}),
+            "the unchecked_prefix pattern shows": lambda d: d[6]["status_patterns"]["statuses"].update(
+                unchecked_prefix={"source": "sample", "count": 1, "pieces": [5]}),
+            "step 6: the preview pattern is not empty": lambda d: d[6]["status_patterns"]["statuses"].update(
+                preview={"source": "sample", "count": 4, "pieces": [5, 7, 9, 11]}),
+            "still sourced from the sample draft": lambda d: d[8]["status_patterns"]["statuses"].update(
+                conflict={"source": "sample", "count": 0, "pieces": []}),
+            "outside sample mode": lambda d: d[1].update(sample=False),
+        }
+        for words, spoil in cases.items():
+            with self.subTest(words):
+                dumps = self.good()
+                spoil(dumps)
+                found = self.problems(dumps)
+                self.assertTrue(any(words in problem for problem in found), found)
+        self.assertIn("needs the wj-ia-300 session fixture", self.problems(self.good(), state="deep-2")[0])
+
+    def test_the_shell_feeds_the_patterns_from_the_sample_draft_and_labels_them(self):
+        status = text(PROJECT / "D02" / "ShellStatus.cs")
+        self.assertIn('public const string SampleMapFile = "status-sample-map.json";', status)
+        self.assertIn("if (repairPreview == default && SampleDraftFeed() is { } draftFeed && draftFeed != default)", status)
+        self.assertIn("Encode(Marks, preview, repairPreview, sample, fromSample)", status)
+        self.assertIn(': fromSample && fed[i] is not null && i != StatusPatterns.Protected - 1 ? "sample" : "fed";', status)
+        feed = status[status.index("private static StatusPatterns.PreviewFeed? SampleDraftFeed()"):]
+        feed = feed[:feed.index("\n    }\n") + 6]
+        self.assertIn("if (!ShellChrome.SampleOn", feed)
+        self.assertIn("map.State != ShellJumble.Bound", feed)
+        self.assertIn("StatusPatterns.SampleFeed(map, model.Pending, model.Scrub, Pieces)", feed)
+        self.assertIn("catch (Exception error) when (error is IOException", feed)
+        # The live repair preview's rows stay with ShellPreview outside sample mode only, so scrub and cancel reach
+        # the sample draft in sample mode.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("if (sample == null && parent is Shell owner)", chrome)
+        console = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03CSampleMapIsSampleDataOfABoundState", "D03CSampleDraftFeedsUncheckedAndStale"):
+            self.assertIn(f'("{name}", {name})', console)
+
+
 if __name__ == "__main__":
     unittest.main()
