@@ -91,6 +91,28 @@ public static class ShellRows
         return ids;
     }
 
+    /// <summary>
+    /// A7 (CR-D03-4): with D02 on outside sample mode, registers the older draft rows preview.side.* and
+    /// session.branch.replay that no earlier step registered (D02's preview registers the sides where the core runs);
+    /// returns their ids. Sample mode registers the whole draft file itself.
+    /// </summary>
+    public static IReadOnlyList<string> AddOlderDrafts(CommandRegistry registry, string folder)
+    {
+        if (!On || ShellChrome.SampleOn)
+        {
+            return Array.Empty<string>();
+        }
+        var older = new CommandRegistry();
+        older.AddRows(File.ReadAllText(Path.Combine(folder, "command-rows-draft.json")));
+        var ids = older.Order.Where(id => RowsA.OlderDrafts(id) && !registry.Commands.ContainsKey(id)).ToArray();
+        foreach (string id in ids)
+        {
+            registry.Add(older.Commands[id]);
+            DraftIds.Add(id);
+        }
+        return ids;
+    }
+
     /// <summary>Whether a track's rows carry out this row now (D02 on only).</summary>
     public static bool Handles(string command, string? argument) => On && Owner(command, argument) != null;
 

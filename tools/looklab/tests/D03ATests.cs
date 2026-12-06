@@ -17,6 +17,7 @@ internal static partial class Program
         ("D03A4RankingReadsOnlyOwnUse", D03A4RankingReadsOnlyOwnUse),
         ("D03A8KeyDisclosure", D03A8KeyDisclosure),
         ("D03A5CheckChipWords", D03A5CheckChipWords),
+        ("D03A7KeymapFileIsOneLayoutStep", D03A7KeymapFileIsOneLayoutStep),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -190,5 +191,24 @@ internal static partial class Program
         Equal(new OperationDraft().Mode, CheckChipWords.None.Mode);
         string line = Read("app/Chrome/Ui/DraftLine.cs");
         Check(line.Contains("TooltipText = $\"Check mode. Net: ", StringComparison.Ordinal) && line.Contains("A word can pass Net and fail Strict.", StringComparison.Ordinal), "the draft line's chip words changed");
+    }
+
+    // A7 (D03-P-02; ADR-D01.14): file.keymap.apply on the sample keymap file. The file is a key set over the defaults, a
+    // name it does not hold is refused in the key sets' words, and applying it is one layout-history step named "Key
+    // bindings", which an undo puts back.
+    private static void D03A7KeymapFileIsOneLayoutStep()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Check(registry.Commands.ContainsKey("file.keymap.apply"), "the row is not in the table");
+        Keymap defaults = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        var sets = new KeySets(defaults, new[] { ("left-hand", Read("data/design/keymaps/left-hand.json")) }, registry);
+        Check(sets.Names.Contains("left-hand") && KeySets.Unavailable(sets.Names, "left-hand") == null && KeySets.Unavailable(sets.Names, "right-hand") != null, "the sample keymap file is not a key set");
+        var room = new Arrangement();
+        room.Parts[4] = KeySets.Default;
+        LayoutTracker tracker = room.Tracker();
+        tracker.Run("Key bindings", () => { sets.Choose("left-hand"); room.Parts[4] = sets.Name; });
+        Sequence(tracker.Layout.Steps.Select(step => step.Name), new[] { "Opened", "Key bindings" }, "applying the file is not one layout step");
+        Check(!ReferenceEquals(sets.Keys, defaults), "the key set did not change the keys");
+        Check(tracker.Execute("layout.undo", null) == null && room.Parts[4] == KeySets.Default, "an undo did not put the key set back");
     }
 }

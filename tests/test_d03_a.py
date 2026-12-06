@@ -145,8 +145,9 @@ class A1(unittest.TestCase):
         self.assertTrue(listed, "RowsA names no History draft rows")
         drafts = set(re.findall(r'"([a-z.]+)"', listed.group(1)))
         self.assertEqual(drafts, {"history.show", "history.entry.toggle", "layout.roll"}, "CR-D03-3's rows")
-        # CR-D03-4's session.branch.replay is A7's to register; until then the dock reads it unavailable on its control.
+        # CR-D03-4's session.branch.replay: A7 registers it (ShellRows.AddOlderDrafts, RowsA.OlderDrafts).
         self.assertEqual(dock - table - drafts, {"session.branch.replay"}, "a History row is registered in no mode the dock shows")
+        has(self, 'id == "session.branch.replay" || id.StartsWith("preview.side.", System.StringComparison.Ordinal)', text(PROJECT / "D03" / "RowsA.cs"))
         self.assertTrue(drafts <= dock)
         add = body(text(PROJECT / "D03" / "ShellRows.cs"), "public static IReadOnlyList<string> AddDrafts", "public static bool Handles")
         has(self, "RowsA.HistoryDrafts", add)
@@ -336,6 +337,75 @@ class A5(unittest.TestCase):
         has(self, "public static class CheckChipWords", text(LAB / "app" / "Chrome" / "Model" / "Commands.cs"))
         has(self, '("D03A5CheckChipWords", D03A5CheckChipWords)', text(LAB / "tests" / "D03ATests.cs"))
         has(self, "BarCheckChipAndParameters(host, frame, fault);", text(LAB / "app" / "Live" / "D03UiA.cs"))
+
+
+class A7(unittest.TestCase):
+    """A7 (D03-P-02 part, D03-P-20, D03-P-42)."""
+
+    def test_the_row_requests_match_the_draft_files(self):
+        """Section 5's row requests against the draft files: CR-D03-1 and CR-D03-2 in command-rows-d03.json with their
+        request; CR-D03-3 and CR-D03-4 in command-rows-draft.json; none in the command table, none with a key; and with
+        D02 on outside sample mode the shell registers CR-D03-3 (A1) and CR-D03-4 (A7) after D02's preview rows."""
+        import json
+        design = LAB / "data" / "design"
+        d03 = {row["id"]: row for row in json.loads(text(design / "command-rows-d03.json"))["commands"]}
+        draft = {row["id"] for row in json.loads(text(design / "command-rows-draft.json"))["commands"]}
+        table = rows_of(ROOT / "docs" / "progress" / "1.0" / "command-table.json")
+        keymap = text(design / "keymap.json")
+        self.assertEqual(d03["appearance.high_contrast.set"]["request"], "CR-D03-1")
+        self.assertEqual(d03["camera.link"]["request"], "CR-D03-2")
+        cr3 = {"history.show", "history.entry.toggle", "layout.roll"}
+        cr4 = {"preview.side.both", "preview.side.before", "preview.side.after", "preview.side.next", "session.branch.replay"}
+        self.assertTrue(cr3 <= draft and cr4 <= draft, "a CR-D03-3 or CR-D03-4 row left command-rows-draft.json")
+        for row in cr3 | cr4 | set(d03):
+            self.assertNotIn(row, table, row + " is in the command table: delete its draft row")
+            lacks(self, f'"{row}"', keymap, row + " has a default key")
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertLess(chrome.index("previewDrafts = ShellPreview.AddRows(registry, folder);"),
+                        chrome.index("d03Drafts = [.. d03Drafts, .. ShellRows.AddOlderDrafts(registry, folder)];"))
+        older = body(text(PROJECT / "D03" / "ShellRows.cs"), "public static IReadOnlyList<string> AddOlderDrafts", "public static bool Handles")
+        has(self, "if (!On || ShellChrome.SampleOn)", older)
+        has(self, "!registry.Commands.ContainsKey(id)", older)
+
+    def test_the_keymap_file_is_applied_as_a_layout_step(self):
+        """file.keymap.apply (D03-P-02): the sample keymap file under design/keymaps/ applied as one layout-history step
+        named "Key bindings"; with D02 on, the shell's layout history keeps the key set in force. Console test
+        D03A7KeymapFileIsOneLayoutStep."""
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        has(self, 'public const string KeymapFileRow = "file.keymap.apply";', rows)
+        has(self, "KeymapFileRow => KeySets.Unavailable(KeySetNames?.Invoke(), KeySetOf(argument)),", rows)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        has(self, 'steps.Run("Key bindings", () => UseKeySet(name));', chrome)
+        has(self, '() => ShellJumble.On ? keySets?.Name ?? "" : ""', chrome)
+        self.assertTrue((LAB / "data" / "design" / "keymaps" / "left-hand.json").exists())
+        has(self, '("D03A7KeymapFileIsOneLayoutStep", D03A7KeymapFileIsOneLayoutStep)', text(LAB / "tests" / "D03ATests.cs"))
+
+    def test_the_consequence_checks_point_at_their_console_tests(self):
+        """ADR-D01's engineering checks on the shell side (D03-P-42): each rule is held by a console test that the shell
+        shares through its model; the shell uses that model. Live bindings adding no undo step has no console test yet
+        (reported, not claimed here)."""
+        program = text(LAB / "tests" / "Program.cs")
+        held = (
+            # the settle interval: no commit of a preview replaced within it
+            ("A5SessionPreviewAndTwoHistories", "tests/A5FrameTests.cs", '"settle"'),
+            # partial undo and multi-step rollback are append-only
+            ("A5SessionPreviewAndTwoHistories", "tests/A5FrameTests.cs", '"roll"'),
+            # the two histories never mix
+            ("A5SessionPreviewAndTwoHistories", "tests/A5FrameTests.cs", '"layout undo and redo"'),
+            # no key both runs and commits in one context
+            ("A5EditorQueueResultsAndKeyRules", "tests/A5EditorTests.cs", '"a shipped key both runs and commits"'),
+            # a package from others is refused at solving preview
+            ("A5EditorPackagesMountsSlotsAndConsole", "tests/A5EditorTests.cs", '"a package preview in a solving session was not refused"'),
+        )
+        for name, path, message in held:
+            has(self, f"private static void {name}()", text(LAB / path), f"{name} is gone")
+            has(self, message, text(LAB / path), f"{name} no longer holds its rule")
+        chrome = text(PROJECT / "ShellChrome.cs")
+        # The shell carries the same models: one move history and one layout history, apart; the keymap the key rule
+        # checks; the preview model whose settle the bar shows.
+        has(self, "var history = new HistoryPanel(Moves, layouts, () => frame.Tokens);", chrome)
+        has(self, 'Keymap.Load(Path.Combine(folder, "keymap.json"), registry)', chrome)
+        has(self, "new CommitBar(new PreviewModel(), () => frame.Tokens)", chrome)
 
 
 # A3's focus allowlist: the sites in Chrome/Ui/ that set a control's focus mode to none, counted per file, as A0 found
