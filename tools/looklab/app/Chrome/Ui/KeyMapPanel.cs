@@ -126,9 +126,10 @@ public sealed partial class KeyMapPanel : PanelContainer
         var top = new HBoxContainer(); column.AddChild(top);
         top.AddChild(ChromeWidgets.Text("Key map", "HeadingLabel"));
         head = ChromeWidgets.Text("", "DimLabel", true); head.SizeFlagsHorizontal = SizeFlags.ExpandFill; top.AddChild(head);
-        var list = new Button { Text = "List", ThemeTypeVariation = "ToolButton", TooltipText = "Every binding as a list", FocusMode = FocusModeEnum.None, Name = "KeyMapList" };
+        // ADR-D03 A3 (D03-P-07): List and Pin take keyboard focus.
+        var list = new Button { Text = "List", ThemeTypeVariation = "ToolButton", TooltipText = "Every binding as a list", Name = "KeyMapList" };
         list.Pressed += () => Safe.Raise(List); top.AddChild(list);
-        PinButton = new Button { Text = "Pin", ToggleMode = true, ThemeTypeVariation = "ToolButton", TooltipText = "Keep the key map open. A short press of its key does the same.", FocusMode = FocusModeEnum.None, Name = "KeyMapPin" };
+        PinButton = new Button { Text = "Pin", ToggleMode = true, ThemeTypeVariation = "ToolButton", TooltipText = "Keep the key map open. A short press of its key does the same.", Name = "KeyMapPin" };
         PinButton.Pressed += () => Shown.Pin(PinButton.ButtonPressed); top.AddChild(PinButton);
         board = new Board(this); column.AddChild(board);
         legend = ChromeWidgets.Text(LegendWords, "MicroLabel", true);

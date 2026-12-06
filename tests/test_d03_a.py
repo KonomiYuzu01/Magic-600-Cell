@@ -188,13 +188,43 @@ class A1(unittest.TestCase):
         has(self, 'row.Command is ShellPreview.CommitRow or RowsA.CommitRow ? null : UserEvent.Click("command palette")', text(PROJECT / "ShellChrome.cs"))
 
 
+class A3(unittest.TestCase):
+    """A3 (D03-P-07 part): keyboard reach and high contrast."""
+
+    def test_high_contrast_is_a_palette_row_with_no_key(self):
+        """CR-D03-1 (PV-9): the draft row carries the Appearance panel's own word, has a handler with D02 on, binds no
+        key, and the gallery's ask runs it; the console test D03A3EveryRowListedByItsLabel lists every row by its label."""
+        import json
+        rows = {row["id"]: row for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
+        has(self, 'Text = "' + rows["appearance.high_contrast.set"]["label"] + '"', text(LAB / "app" / "Chrome" / "Ui" / "AppearancePanel.cs"))
+        lacks(self, '"appearance.high_contrast.set"', text(LAB / "data" / "design" / "keymap.json"))
+        a = text(PROJECT / "D03" / "RowsA.cs")
+        has(self, 'public const string ContrastRow = "appearance.high_contrast.set";', a)
+        has(self, "ContrastRow => GodotObject.IsInstanceValid(Look),", a)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        has(self, 'else if (what == "contrast" && ShellRows.Handles(RowsA.ContrastRow, null)) Execute(RowsA.ContrastRow, null);', chrome)
+        has(self, "RowsA.Look = appearance;", chrome)
+        has(self, '("D03A3EveryRowListedByItsLabel", D03A3EveryRowListedByItsLabel)', text(LAB / "tests" / "D03ATests.cs"))
+
+    def test_track_a_buttons_take_focus(self):
+        """Track A's button sites with focus none are cleared: the palette's row menu and the key map's List and Pin; the
+        commit bar's scrub slider is no button and stays."""
+        for name in ("CommandPalette.cs", "KeyMapPanel.cs", "AppearancePanel.cs"):
+            lacks(self, "FocusModeEnum.None", text(LAB / "app" / "Chrome" / "Ui" / name), name)
+        self.assertNotIn("CommandPalette.cs", FOCUS_ALLOWLIST)
+        self.assertNotIn("KeyMapPanel.cs", FOCUS_ALLOWLIST)
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        self.assertEqual(panels.count("FocusModeEnum.None"), 1)
+        self.assertIn("Scrub = new HSlider", panels[:panels.index("FocusModeEnum.None")][-400:])
+        has(self, "b.Pressed += () => { act(); if (Visible) Query.GrabFocus(); };", text(LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs"))
+
+
 # A3's focus allowlist: the sites in Chrome/Ui/ that set a control's focus mode to none, counted per file, as A0 found
-# them. The list may only shrink: track A clears its own files in A3, C6 and D4 clear theirs.
+# them. The list may only shrink: track A cleared its button sites in A3 (CommandPalette.cs, KeyMapPanel.cs; the commit
+# bar's scrub slider in SessionPanels.cs is no button), C6 and D4 clear theirs.
 FOCUS_ALLOWLIST = {
     "ChromeFrame.cs": 1,
-    "CommandPalette.cs": 1,
     "DraftLine.cs": 4,
-    "KeyMapPanel.cs": 2,
     "NuBand.cs": 1,
     "PanelStateBox.cs": 1,
     "ScriptWidgets.cs": 2,

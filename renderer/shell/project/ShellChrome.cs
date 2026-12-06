@@ -486,6 +486,8 @@ public sealed class ShellChrome
         gallery.Asked += what =>
         {
             if (what == "preset") NextPreset();
+            // ADR-D03 A3: with D02 on, the gallery's ask runs the high contrast row (CR-D03-1).
+            else if (what == "contrast" && ShellRows.Handles(RowsA.ContrastRow, null)) Execute(RowsA.ContrastRow, null);
             else if (what == "contrast") appearance.Edit(a => a.HighContrast = !a.HighContrast, true, false);
             else if (what == "character") appearance.Edit(a => a.OtherCharacter = !a.OtherCharacter, true, false);
             else NextDensity();
@@ -509,6 +511,7 @@ public sealed class ShellChrome
         // before the press: a row the shell has not registered, or a move-history row that only sample mode's own
         // History carries out (on its sample moves, not on the history this dock shows), is off with its reason.
         RowsA.Dock = history;
+        RowsA.Look = appearance;
         string? DockUnavailable(string command, string? argument) =>
             !registry.Commands.ContainsKey(command) ? NotHere
             : sample != null && sample.Handles(command) && !LayoutTracker.Handles(command) && !ShellRows.Handles(command, argument) ? NotHere

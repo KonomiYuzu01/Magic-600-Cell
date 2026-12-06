@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using Magic600.Chrome;
 
 // ADR-D03, track A (registry and reach): its console tests. Program.cs registers this list once (build step A0); the
 // track adds its tests here and never to Program.cs.
@@ -12,6 +13,7 @@ internal static partial class Program
     {
         ("D03DraftRowsAbsentFromTable", D03DraftRowsAbsentFromTable),
         ("D03A1RowsReadBeforeThePress", D03A1RowsReadBeforeThePress),
+        ("D03A3EveryRowListedByItsLabel", D03A3EveryRowListedByItsLabel),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -65,5 +67,30 @@ internal static partial class Program
         string keymap = Read("data/design/keymap.json");
         Check(!keymap.Contains("\"operation.execute\"", StringComparison.Ordinal) && keymap.Contains("\"operation.preview.commit\"", StringComparison.Ordinal), "the default keymap changed (PV-7)");
         Check(Read("app/Live/LabDemo.cs").Contains("case \"operation.execute\":", StringComparison.Ordinal), "the sample host does not commit through operation.execute");
+    }
+
+    // A3 (D03-P-07; ADR-D01.4, ADR-D01.17): keyboard reach through the palette. Every row of the registry the shell builds
+    // with D02 on (the table's, the draft files' and ADR-D03's) is listed by a palette query for its own label, with the
+    // host's unavailable reason where it has one; high contrast is among them, by the Appearance panel's own word.
+    private static void D03A3EveryRowListedByItsLabel()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string file in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-d03.json", "data/design/command-rows-draft.json" })
+            registry.AddRows(Read(file));
+        Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        Func<string, string?, string?> unavailable = (command, argument) => command.StartsWith("session.", StringComparison.Ordinal) ? "not in this build yet" : null;
+        var palette = new PaletteModel(registry, keys, unavailable);
+        Check(registry.Order.Count > 250, "the registry lost rows");
+        foreach (string id in registry.Order)
+        {
+            ChromeCommand row = registry.Commands[id];
+            Check(row.Label.Trim().Length > 0, id + " has no label");
+            PaletteRow? listed = palette.Rows(row.Label).FirstOrDefault(r => r.Command == id && r.Argument == null);
+            Check(listed != null, id + " is not listed by a query for its label: " + row.Label);
+            Check(listed!.Unavailable == unavailable(id, null), id + " does not carry its unavailable reason");
+        }
+        Check(Read("app/Chrome/Ui/AppearancePanel.cs").Contains("Text = \"High contrast\"", StringComparison.Ordinal), "the Appearance panel's word changed");
+        PaletteRow contrast = palette.Rows("High contrast").Single(r => r.Command == "appearance.high_contrast.set");
+        Check(contrast.Keys.Length == 0 && contrast.Unavailable == null, "high contrast carries a key or is unavailable (PV-9)");
     }
 }

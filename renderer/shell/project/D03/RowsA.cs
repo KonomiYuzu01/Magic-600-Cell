@@ -27,6 +27,12 @@ public sealed class RowsA : IShellRows
     /// <summary>The shell's History dock, once ShellChrome has made it.</summary>
     internal static HistoryPanel? Dock { get; set; }
 
+    /// <summary>CR-D03-1 (A3, PV-9): high contrast as a palette row with no key; on, off, or none to toggle.</summary>
+    public const string ContrastRow = "appearance.high_contrast.set";
+
+    /// <summary>The shell's Appearance panel, once ShellChrome has made it.</summary>
+    internal static AppearancePanel? Look { get; set; }
+
     /// <summary>The shell's preview of a repair (D02 on, outside sample mode), once ShellChrome has attached it.</summary>
     internal static ShellPreview? Presented { get; set; }
 
@@ -34,6 +40,7 @@ public sealed class RowsA : IShellRows
     {
         "history.show" or "history.entry.toggle" => GodotObject.IsInstanceValid(Dock),
         CommitRow => Presented != null,
+        ContrastRow => GodotObject.IsInstanceValid(Look),
         _ => false,
     };
 
@@ -42,6 +49,8 @@ public sealed class RowsA : IShellRows
         // LabDemo's own words for the sample History's row.
         "history.entry.toggle" when argument == null => "it needs the id of an entry",
         CommitRow => Presented?.Unavailable(ShellPreview.CommitRow),
+        // Look Lab's words for an argument a row does not take.
+        ContrastRow when argument is not (null or "on" or "off") => "nothing to do for " + argument,
         _ => null,
     };
 
@@ -53,6 +62,8 @@ public sealed class RowsA : IShellRows
             case "history.entry.toggle" when argument != null && GodotObject.IsInstanceValid(Dock): Dock!.Toggle(argument); break;
             // The preview's own commit path, with the user event that asked: the palette passes none, so it never commits.
             case CommitRow: Presented?.Execute(ShellPreview.CommitRow, argument, asked); break;
+            // As the Appearance panel's own control and the gallery's ask do: one appearance edit, kept in the layout history.
+            case ContrastRow when GodotObject.IsInstanceValid(Look): Look!.Edit(a => a.HighContrast = argument == null ? !a.HighContrast : argument == "on", true, false); break;
         }
     }
 
