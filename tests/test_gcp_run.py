@@ -875,7 +875,8 @@ class WindowsScriptStaticTests(unittest.TestCase):
         # A mismatch throws inside the guarded block, whose catch deletes the file (track E, the runner read of 156bfa20).
         self.assertIn("if ($digest -ne $P.sealed_sha256) { throw 'the decoded sealed list does not have the SHA-256 that "
                       "the launch named' }\n  } catch { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue; throw }", sealed)
-        self.assertIn("try { $sealed = Get-SealedFile } catch { return \"refused: $($_.Exception.Message)\" }", code)
+        # A refusal before the driver starts says only that (track E): its reason goes to the run's own log.
+        self.assertIn("try { $sealed = Get-SealedFile } catch { return (Deny-Unit $U.id $_.Exception.Message) }", code)
         push = "\n".join(block(ps_code(RUN_PS1), "function Push-Private", "throw 'git push failed five times'"))
         self.assertIn("for ($try = 1; $try -le 5; $try++)", push)
         self.assertLess(push.index("'pull', '--rebase'"), push.index("'push'"))
@@ -1461,7 +1462,7 @@ class D03RehearsalTests(unittest.TestCase):
         one = run / "batch-1"
         head = "batch 1: 5 units, 1 passed, 1 not built, 3 failed or refused"
         lines = [head, "u01 solve 41 s: pass", "u02 solve 2 s: not built", "u03 solve 44 s: fail: exit 1",
-                 "u04 solve 60 s: fail: exit 1", "r01 reach 0 s: refused: J0 reach inputs were not uploaded to inputs/j0-reach/"]
+                 "u04 solve 60 s: fail: exit 1", "r01 reach 0 s: refused: the unit could not start"]
         (one / "results").mkdir()
         (one / "results" / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
         (one / "DONE").write_text(head + "\n", encoding="utf-8")
@@ -1482,7 +1483,8 @@ class D03RehearsalTests(unittest.TestCase):
         self.gen.end(root, tree, "rehearsal-1")
         (run / "report.json").write_text(json.dumps({"defects": {"planted": ["zz-synth-1"]}}), encoding="utf-8")
         (self.dir / "logs").mkdir(exist_ok=True)
-        (self.dir / "logs" / "run.log").write_text("END found: the run is over\n", encoding="utf-8")
+        (self.dir / "logs" / "run.log").write_text("unit r01 not started: J0 reach inputs were not uploaded to "
+                                                   "inputs/j0-reach/\nEND found: the run is over\n", encoding="utf-8")
         return root
 
     def judge(self, root: Path, code: int = 1, tree: str = "run") -> list[str]:
@@ -1637,6 +1639,19 @@ class D03RehearsalTests(unittest.TestCase):
                          "if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }")
         self.assertEqual(waiver.splitlines()[2].strip(),
                          "else { Add-Failure \"warm-up: $WarmUp, not the foreground rule\"; return 37 }")
+
+    def test_a_unit_refused_before_it_starts_says_only_that(self):
+        # The integrator, 6 December 2026: a seal failure read "refused: the decoded sealed list ..." in summary.txt,
+        # which the agents read and only a sealed unit could show. Every refusal before the driver starts (the seal's
+        # decode or hash, a missing list, script or names, a missing driver, no J0 inputs) reads "refused: the unit could
+        # not start"; the reason goes to the run's own log, as plain text with no digest and no decoded file's path.
+        code = ps_code(RUN_PS1)
+        text = "\n".join(code)
+        self.assertIn("function Deny-Unit([string]$Id, [string]$Why) { Log \"unit $Id not started: $Why\"; "
+                      "return 'refused: the unit could not start' }", text)
+        unit = "\n".join(block(code, "function Invoke-Unit", "function Invoke-Report"))
+        self.assertNotRegex(unit, r"return [\"']refused:", "a refusal names its reason in the unit's result")
+        self.assertEqual(unit.count("return (Deny-Unit $U.id "), 6)
 
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")

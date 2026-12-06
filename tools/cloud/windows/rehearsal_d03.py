@@ -60,7 +60,7 @@ EXPECTED = {
     "u02": r"not built",
     "u03": r"pass|fail: exit \d+",
     "u04": r"pass|fail: exit \d+",
-    "r01": re.escape("refused: J0 reach inputs were not uploaded to inputs/j0-reach/"),
+    "r01": re.escape("refused: the unit could not start"),
 }
 
 
@@ -163,6 +163,9 @@ def verdict(root: Path, tree: str, run_id: str, code: int, logs: Path, temps: li
             script = (one / unit["script"]).read_bytes() if (one / unit["script"]).is_file() else b""
             if hashlib.sha256(script).hexdigest() not in record:
                 bad.append(f"{unit['id']}'s record holds another script_sha256 than the pushed script's")
+    # A refusal says only that in the results; its reason is in the run's own log.
+    if "unit r01 not started: J0 reach inputs were not uploaded" not in text_of(logs / "run.log"):
+        bad.append("run.log does not give r01's reason")
     two = run / "batch-2"
     if "refused: format is not m600-d03-batch/1" not in text_of(two / "results" / "summary.txt"):
         bad.append("batch-2 was not refused for its format")
