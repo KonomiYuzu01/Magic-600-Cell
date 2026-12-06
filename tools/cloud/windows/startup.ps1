@@ -7,7 +7,8 @@
 #   - downloads each installer and checks its pinned hash before it runs it; a mismatch stops the run and is logged;
 #   - installs Visual Studio Build Tools (C++ workload and a Windows SDK), Git for Windows, CPython 3.14.7, the .NET
 #     SDK 10.0.401 and Rust 1.100.0 through rustup-init, unpacks Godot 4.7.2 .NET and dxc as the lockfile pins them,
-#     and installs the engine and renderer-spike environments (CMake and Ninja) from their hashed requirements;
+#     and installs the engine environment and the renderer-spike environment's CMake and Ninja from their hashed
+#     requirements (tools/cloud/requirements_subset.py copies those two entries);
 #   - clones the public repository at the commit and builds the product with renderer/shell/build_product.py;
 #   - for the d03 suites, copies J0's reach inputs from gs://<project>-m600-runs/inputs/j0-reach/;
 #   - creates the local user m600run with a random password that is never logged, sets AutoAdminLogon, keeps
@@ -20,11 +21,17 @@
 #
 # Exit codes in summary.txt: 0 the suite passed; 1 the suite ran and failed; 10 to 19 setup (see Fail-Setup calls);
 # 20 halted on unreadable or malformed metadata (Stop-Halted);
-# 30 run.ps1 did not start within 20 minutes of the reboot; 31 to 59 run.ps1 (see run.ps1); 60 the cap was near and
-# the suite had not ended.
+# 30 run.ps1 did not start within 20 minutes of the reboot (setup.log then records the task, the sessions and the
+# logon values, never the password); 31 the VM restarted during the run (from run.ps1's start time, which is before
+# this boot); 35 run.ps1's process ended without writing an exit code; 32 to 59 otherwise run.ps1 (see run.ps1);
+# 60 the cap was near and the suite had not ended.
 #
 # Windows PowerShell 5.1 syntax only (the image's powershell.exe). Nothing here prints the run user's password, the
 # deploy key or a token.
+#
+# A change to this file or run.ps1 is rehearsed for free before a VM runs it: .github/workflows/cloud-rehearsal.yml
+# runs this file's own setup and watch, and run.ps1's probe, on a GitHub-hosted windows-2025 runner through
+# rehearse.ps1.
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest's progress bar slows downloads many times over
@@ -311,8 +318,10 @@ function Install-Tools($P) {
   Add-MachinePath 'C:\Program Files\Git\cmd'
 
   Get-Pinned 'python' $Pins.python "$Downloads\python.exe"
+  # The installer prints nothing; its bundle log, with each package's log beside it, says why an install failed
+  # (an MSI error such as 1603 does not).
   $code = Invoke-Logged "$Downloads\python.exe" @('/quiet', 'InstallAllUsers=1', 'TargetDir=C:\Python314', 'PrependPath=0',
-    'Include_test=0', 'Include_launcher=0', 'Shortcuts=0') 'install-python'
+    'Include_test=0', 'Include_launcher=0', 'Shortcuts=0', '/log', "$Logs\install-python-bundle.log") 'install-python'
   if ($code -ne 0) { throw "CPython exited $code" }
 
   Get-Pinned 'dotnet' $Pins.dotnet "$Downloads\dotnet.zip"
@@ -365,14 +374,20 @@ function Install-Pinned-By-Lockfile {
     if (-not (Test-Path -LiteralPath (Join-Path $dest ($file -replace '/', '\')))) { throw "dxc: $file is missing" }
   }
 
-  # The engine environment (NumPy) and the renderer-spike environment (CMake and Ninja), from their hashed
-  # requirements only, as CI installs the engine environment: every wheel is checked against its pinned hash.
-  foreach ($venv in @(@('engine', 'tools\python\engine.txt'), @('renderer-spike', 'tools\python\renderer-spike.txt'))) {
+  # The engine environment (NumPy) from its hashed requirements, as CI installs it, and the renderer-spike
+  # environment with only the CMake and Ninja that renderer/core/build.cmd uses, copied with their hashes from its
+  # requirements: the file also pins flip-evaluator, which has no wheel for CPython 3.14 on Windows. Every wheel is
+  # checked against its pinned hash.
+  $spike = "$Root\renderer-spike-build.txt"
+  $code = Invoke-Logged 'C:\Python314\python.exe' @('-I', '-B', "$Repo\tools\cloud\requirements_subset.py",
+    "$Repo\tools\python\renderer-spike.txt", $spike, 'cmake', 'ninja') 'requirements-subset'
+  if ($code -ne 0) { throw "requirements_subset.py exited $code" }
+  foreach ($venv in @(@('engine', "$Repo\tools\python\engine.txt"), @('renderer-spike', $spike))) {
     $dir = "$Repo\tools\.venv\$($venv[0])"
     $code = Invoke-Logged 'C:\Python314\python.exe' @('-m', 'venv', $dir) "venv-$($venv[0])"
     if ($code -ne 0) { throw "python -m venv $($venv[0]) exited $code" }
     $code = Invoke-Logged "$dir\Scripts\python.exe" @('-m', 'pip', 'install', '--no-deps', '--only-binary=:all:',
-      '--require-hashes', '--disable-pip-version-check', '-r', "$Repo\$($venv[1])") "pip-$($venv[0])"
+      '--require-hashes', '--disable-pip-version-check', '-r', $venv[1]) "pip-$($venv[0])"
     if ($code -ne 0) { throw "pip install for $($venv[0]) exited $code" }
   }
   return $consoles[0].FullName
@@ -414,16 +429,33 @@ function New-RunUser {
   Log "created the local user $RunUser and set AutoAdminLogon (the password is not logged)"
 }
 
+function Set-RegistryDword([string]$Key, [string]$Name, [int]$Value) {
+  # The key is created only when it is missing. New-Item -Force on a key that already exists replaces it, deleting its
+  # values and subkeys first; the probe of 6 December 2026 failed in Set-Desktop with that delete's error ("Cannot
+  # delete a subkey tree because the subkey does not exist."), after the product build had passed.
+  if (-not (Test-Path -LiteralPath $Key)) { New-Item -Path $Key -Force | Out-Null }
+  Set-ItemProperty -LiteralPath $Key -Name $Name -Value $Value -Type DWord
+}
+
+# Each step is logged and recorded as a failure when it fails, and never ends setup: the run user needs none of them
+# to start, and the probe shows what a missing one costs.
 function Set-Desktop {
-  # Server Manager stays closed at logon: the per-machine value and its scheduled task.
-  New-Item -Path 'HKLM:\SOFTWARE\Microsoft\ServerManager' -Force | Out-Null
-  Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\ServerManager' -Name 'DoNotOpenServerManagerAtLogon' -Value 1 -Type DWord
-  Disable-ScheduledTask -TaskPath '\Microsoft\Windows\Server Manager\' -TaskName 'ServerManager' -ErrorAction SilentlyContinue | Out-Null
-  # No lock screen, no display or sleep timeout: a locked console has no DWM composition for the product window.
-  New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization' -Force | Out-Null
-  Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization' -Name 'NoLockScreen' -Value 1 -Type DWord
-  & powercfg.exe /change monitor-timeout-ac 0 | Out-Null
-  & powercfg.exe /change standby-timeout-ac 0 | Out-Null
+  $steps = [ordered]@{
+    # Server Manager stays closed at logon: the per-machine value and its scheduled task.
+    'Server Manager value' = { Set-RegistryDword 'HKLM:\SOFTWARE\Microsoft\ServerManager' 'DoNotOpenServerManagerAtLogon' 1 }
+    'Server Manager task' = { Disable-ScheduledTask -TaskPath '\Microsoft\Windows\Server Manager\' -TaskName 'ServerManager' -ErrorAction SilentlyContinue | Out-Null }
+    # No lock screen, no display or sleep timeout: a locked console has no DWM composition for the product window.
+    'no lock screen' = { Set-RegistryDword 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization' 'NoLockScreen' 1 }
+    'no display timeout' = { & powercfg.exe /change monitor-timeout-ac 0 | Out-Null; if ($LASTEXITCODE -ne 0) { throw "powercfg exited $LASTEXITCODE" } }
+    'no sleep timeout' = { & powercfg.exe /change standby-timeout-ac 0 | Out-Null; if ($LASTEXITCODE -ne 0) { throw "powercfg exited $LASTEXITCODE" } }
+  }
+  foreach ($name in $steps.Keys) {
+    try { & $steps[$name]; Log "desktop: $name" }
+    catch {
+      Log "desktop: $name failed: $($_.Exception.Message)"
+      Add-Content -LiteralPath "$Logs\failures.txt" -Value "setup: desktop: $name failed: $($_.Exception.Message)" -Encoding UTF8
+    }
+  }
 }
 
 function Register-RunTask {
@@ -434,6 +466,7 @@ function Register-RunTask {
   $user = "$env:COMPUTERNAME\$RunUser"
   $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File $Root\run.ps1"
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+  $trigger.Delay = 'PT1M'   # the first sign-in of a new profile settles before run.ps1 sets the desktop
   $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
   Register-ScheduledTask -TaskName 'm600-run' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
@@ -486,21 +519,75 @@ function Invoke-Setup($P) {
   exit 0
 }
 
+# What a run that never started leaves to go on: the at-logon task's last run, the sessions and the Winlogon values
+# (never the password), into setup.log.
+function Write-LogonFacts {
+  $ErrorActionPreference = 'Continue'
+  try {
+    $info = Get-ScheduledTaskInfo -TaskName 'm600-run'
+    Log ("task m600-run: state {0}, last run {1}, last result {2}, next run {3}" -f (Get-ScheduledTask -TaskName 'm600-run').State,
+      $info.LastRunTime, $info.LastTaskResult, $info.NextRunTime)
+  } catch { Log "task m600-run: $($_.Exception.Message)" }
+  try { & quser.exe 2>&1 | ForEach-Object { Log "quser: $_" } } catch { Log "quser: $($_.Exception.Message)" }
+  try {
+    $winlogon = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+    foreach ($name in 'AutoAdminLogon', 'DefaultUserName', 'DefaultDomainName', 'AutoLogonCount', 'LastUsedUsername') {
+      if ($winlogon.PSObject.Properties[$name]) { Log "Winlogon $name = $($winlogon.$name)" }
+    }
+    Log "Winlogon DefaultPassword is set: $([bool]$winlogon.PSObject.Properties['DefaultPassword'])"
+  } catch { Log "Winlogon: $($_.Exception.Message)" }
+  Get-Process -Name explorer, LogonUI -ErrorAction SilentlyContinue | ForEach-Object { Log "process $($_.Name) in session $($_.SessionId)" }
+}
+
 # Later boots: wait for run.ps1, keep the logs synced, then summary, upload and self-delete.
+# run.ps1's exit code, or $null while there is none: a read that meets run.ps1 writing the file, or a file not yet
+# written whole, waits for the next check instead of ending the run with a wrong code.
+function Read-ExitCode {
+  if (-not (Test-Path -LiteralPath "$Logs\exit_code")) { return $null }
+  try { $text = ((Get-Content -LiteralPath "$Logs\exit_code" -Raw -ErrorAction Stop) + '').Trim() } catch { return $null }
+  if ($text -match '^[0-9]{1,3}$') { return $text }
+  return $null
+}
+
 function Watch-Run($P) {
   Log "boot after setup: watching the run"
   Start-Uploader $P.dest
   $boot = Get-Date
+  # A run that started before this boot was cut by a restart (31), whichever of this loop and run.ps1 sees it first.
+  $lastBoot = (Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()
+  $gone = 0
   $deadline = [DateTime]::Parse($P.deadline, [Globalization.CultureInfo]::InvariantCulture,
     [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)
   while ($true) {
-    if (Test-Path -LiteralPath "$Logs\exit_code") {
-      $code = (Get-Content -LiteralPath "$Logs\exit_code" -Raw).Trim()
-      Complete-Run $code $P
-    }
+    $code = Read-ExitCode
+    if ($null -ne $code) { Complete-Run $code $P }
     if (-not (Test-Path -LiteralPath "$Logs\run-started") -and ((Get-Date) - $boot).TotalMinutes -gt 20) {
       Add-Content -LiteralPath "$Logs\failures.txt" -Value 'run.ps1 did not start: AutoAdminLogon or the at-logon task failed' -Encoding UTF8
+      Write-LogonFacts
       Complete-Run '30' $P
+    }
+    # run.ps1 writes its start time and its process id into run-started. A start before this boot ends the run with
+    # 31; a process gone for two checks in a row with no exit code ends it with 35, now instead of at the cap. A read
+    # that meets run.ps1 writing the file waits for the next check.
+    $fields = @()
+    if (Test-Path -LiteralPath "$Logs\run-started") {
+      try { $fields = @(((Get-Content -LiteralPath "$Logs\run-started" -Raw -ErrorAction Stop) + '').Trim() -split ' ') } catch { $fields = @() }
+    }
+    $started = [DateTime]::MinValue
+    $runPid = 0
+    if ($fields.Count -ge 2 -and [DateTime]::TryParse($fields[0], [Globalization.CultureInfo]::InvariantCulture,
+        [Globalization.DateTimeStyles]::RoundtripKind, [ref]$started)) { [void][int]::TryParse($fields[1], [ref]$runPid) }
+    if ($runPid -gt 0) {
+      if ($started.ToUniversalTime() -lt $lastBoot) {
+        Add-Content -LiteralPath "$Logs\failures.txt" -Value 'the VM restarted during the run' -Encoding UTF8
+        Complete-Run '31' $P
+      }
+      $alive = [bool](Get-Process -Id $runPid -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq 'powershell' })
+      if ($alive) { $gone = 0 } else { $gone++ }
+      if ($gone -ge 2 -and $null -eq (Read-ExitCode)) {
+        Add-Content -LiteralPath "$Logs\failures.txt" -Value "run.ps1 (process $runPid) ended without an exit code" -Encoding UTF8
+        Complete-Run '35' $P
+      }
     }
     if ((Get-Date).ToUniversalTime() -gt $deadline.AddMinutes(-10)) {
       Add-Content -LiteralPath "$Logs\failures.txt" -Value 'the cap was near and the suite had not ended' -Encoding UTF8
@@ -510,10 +597,17 @@ function Watch-Run($P) {
   }
 }
 
-if (Test-Path -LiteralPath $Marker) {
-  try { $P = Get-Content -Raw -LiteralPath $Params | ConvertFrom-Json } catch { Stop-Halted 'C:\m600\params.json is unreadable' }
-  try { Watch-Run $P } catch { Add-Content -LiteralPath "$Logs\failures.txt" -Value "startup.ps1: $($_.Exception.Message)" -Encoding UTF8; Complete-Run '39' $P }
-} else {
-  $P = Read-Params
-  try { Invoke-Setup $P } catch { Fail-Setup 19 "unexpected: $($_.Exception.Message)" $P }
+function Invoke-Main {
+  if (Test-Path -LiteralPath $Marker) {
+    try { $P = Get-Content -Raw -LiteralPath $Params | ConvertFrom-Json } catch { Stop-Halted 'C:\m600\params.json is unreadable' }
+    try { Watch-Run $P } catch { Add-Content -LiteralPath "$Logs\failures.txt" -Value "startup.ps1: $($_.Exception.Message)" -Encoding UTF8; Complete-Run '39' $P }
+  } else {
+    $P = Read-Params
+    try { Invoke-Setup $P } catch { Fail-Setup 19 "unexpected: $($_.Exception.Message)" $P }
+  }
 }
+
+# The guest agent runs this file and Invoke-Main runs here. tools/cloud/windows/rehearse.ps1 sets $M600Rehearsal,
+# dot-sources the file on a GitHub-hosted runner, replaces only the calls that a runner cannot make, and calls
+# Invoke-Main itself.
+if (-not (Test-Path -LiteralPath 'Variable:\M600Rehearsal')) { Invoke-Main }

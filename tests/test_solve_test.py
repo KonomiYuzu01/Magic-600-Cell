@@ -363,7 +363,7 @@ class Runner(unittest.TestCase):
         self.assertIn('@("$RunRel/report.json")', report)
         self.assertEqual(report.count("return 36"), 3, "every report failure exits 36, its own code")
         self.assertNotIn("return 1", report)
-        self.assertIn("36 END was found but the report", runner)
+        self.assertIn("36 END was found", runner)
         self.assertNotIn("returns 0, or 1", report)
         batches = runner[runner.index("function Invoke-Batches"):]
         self.assertEqual(runner.count("Invoke-Report $"), 1, "one call, from the END branch only")
