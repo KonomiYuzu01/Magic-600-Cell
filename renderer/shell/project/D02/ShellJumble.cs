@@ -26,6 +26,8 @@ public static class ShellJumble
     // The sample states by their pose-array digests ("<pose ids>/<lattice>"), in the index's order.
     private static readonly Dictionary<string, List<string>> Samples = new(StringComparer.Ordinal);
 
+    /// <summary>D02's switch, the launch's --d02 (M600_D02=1), and not the puzzle (finding F4): ADR-D03 keeps the name
+    /// in part 1 (framework section 11, item 9).</summary>
     public static bool On => System.Environment.GetEnvironmentVariable("M600_D02") == "1";
     public static IReadOnlyCollection<string> Drafts => DraftIds;
     /// <summary>The sample state the launch asked for (M600_D02_STATE), or null.</summary>
@@ -584,6 +586,8 @@ internal sealed partial class D02Driver : Node
     {
         _frame = frame;
         _observePicks = observePicks;
+        // ADR-D03 D1: track D's dump fields read the layout of the frame this run dumps.
+        D03.RowsD.Frame = frame;
         frame.Rebuilt += () => _rebuilds++;
         Name = "D02Driver";
         _folder = System.Environment.GetEnvironmentVariable("M600_EVENTS_DIR") is { Length: > 0 } folder && Directory.Exists(folder) ? folder : null;

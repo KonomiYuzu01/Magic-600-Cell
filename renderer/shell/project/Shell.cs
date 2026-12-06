@@ -193,6 +193,8 @@ public partial class Shell : Control
             if (_chrome.Sample is { } sample && D02.ShellJumble.On)
             {
                 WireSample(sample);
+                // ADR-D03 C1: track C's dump reads the strip's anchors from the sample mount.
+                D03.RowsC.Sample = () => _chrome?.Sample;
             }
             WireGrip();
             if (_echo is { } echo)

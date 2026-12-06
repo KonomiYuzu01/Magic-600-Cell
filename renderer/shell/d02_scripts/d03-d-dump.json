@@ -1,0 +1,46 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-d-dump",
+  "resolution": "1280x720",
+  "note": "ADR-D03 D1 (D03-T-08) in sample mode: one dump of each layout. Each workspace is set in the order of workspaces.json and dumped after a wait. Every dump has its screen lines in their groups and track D's d03 fields name the layout shown; the error lamp counts no failure.",
+  "steps": [
+    {
+      "wait_ms": 3000
+    },
+    {
+      "command": "workspace.set",
+      "argument": "layout:solve"
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "command": "workspace.set",
+      "argument": "layout:script"
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "command": "workspace.set",
+      "argument": "layout:analyse"
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "command": "workspace.set",
+      "argument": "layout:reference"
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "command": "workspace.set",
+      "argument": "layout:gallery"
+    },
+    {
+      "wait_ms": 1500
+    }
+  ]
+}

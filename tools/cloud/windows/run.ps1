@@ -28,9 +28,16 @@
 #      adr-d03/run/<run-id>/batch-<n>/READY, n = 1, 2, ...;
 #   3. plays the batch's units through an allowlist of two command forms only (no other program, no shell):
 #        python -B renderer/shell/solve_test.py --unit <profile>/<fixture> --script <file> --out <new folder>
-#               --lane <chrome|window> [--defects <file> --seed <n>]
+#               --lane <chrome|window> --ledger <private clone>\adr-d03\run [--defects <file> --seed <n>]
 #          (ADR-D03's driver, step E5 of docs/progress/1.0/adr-d03-build-framework.md; --defects and --seed only for
 #          a unit with "sealed": true)
+#      The ledger: the driver refuses a unit's third attempt (one script and one revision) by counting the records
+#      with the unit's key that it finds in this VM's work tree and under --ledger. A fresh VM has no work tree, and
+#      run_id changes on every launch (a relaunch after a Spot preemption included), so the ledger is every run's
+#      pushed results, adr-d03/run/ in the private clone, not this run's folder alone: the cap fails closed across
+#      launches. Only real attempts may land there with a solve unit's key: a pipeline smoke batch before the run uses
+#      check units only (profile "check", whose key never matches a solve unit's). The acceptance re-run after the
+#      build (list 3) passes its own ledger root, or its units would be refused.
 #        python -B renderer/shell/track_j.py --reach <script> --names <names> --out <new folder> --j0 <J0 out folder>
 #          (J0's reach half; the J0 folder is a fresh copy of the owner's upload, inputs/j0-reach/ in the bucket)
 #      A unit whose driver is missing at the commit is refused and reported, and the batch goes on;
@@ -58,7 +65,8 @@
 # manifest that breaks any of these is refused whole: the batch gets DONE with the reason and no unit runs.
 #
 # Exit codes: 0 the suite ended (END found, or the probe passed); 1 the probe failed or a unit failed or was
-# refused; 31 the VM restarted during the run; 32 the desktop could not reach 2000x1200; 33 the deploy key or the
+# refused; 31 the VM restarted during the run; 32 the desktop could not reach params.json's desktop_min (2000x1200; the
+# probe then still runs at the display's largest mode and records it, and exits 32 if it passed); 33 the deploy key or the
 # host keys; 34 the private repository could not be cloned or pushed; 39 an unexpected error; 50 stopped within 30
 # minutes of the cap.
 #
@@ -71,6 +79,13 @@ Set-StrictMode -Version 3
 
 $Root = 'C:\m600'
 $Logs = "$Root\logs"
+# An error outside the main block's try (reading params.json, compiling the display helper) ends the run at once with
+# 39, so that startup.ps1 does not wait twenty minutes and then blame the logon.
+trap {
+  Add-Content -LiteralPath "$Logs\failures.txt" -Value "run.ps1, outside its main block: $($_.Exception.Message)" -Encoding UTF8
+  Set-Content -LiteralPath "$Logs\exit_code" -Value '39' -Encoding ASCII
+  exit 39
+}
 $P = Get-Content -Raw -LiteralPath "$Root\params.json" | ConvertFrom-Json
 $Repo = $P.repo_dir
 $Py = "$Repo\tools\.venv\engine\Scripts\python.exe"
@@ -119,6 +134,9 @@ public static class M600Display {
   public static extern bool EnumDisplaySettings(string deviceName, int modeNum, ref DEVMODE devMode);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   public static extern int ChangeDisplaySettings(ref DEVMODE devMode, int flags);
+  // The primary display's mode modeNum (-1, ENUM_CURRENT_SETTINGS, is the current one). The device name must be NULL,
+  // and PowerShell passes $null to a string parameter as "", so the call is made here.
+  public static bool Mode(int modeNum, ref DEVMODE devMode) { return EnumDisplaySettings(null, modeNum, ref devMode); }
 }
 '@
 function New-DevMode {
@@ -126,34 +144,50 @@ function New-DevMode {
   $dm.dmSize = [System.Runtime.InteropServices.Marshal]::SizeOf([type]'M600Display+DEVMODE')
   return $dm
 }
-# The smallest mode of the primary display with at least 2000x1200, set for this session; returns "WxH".
+# The smallest mode of the primary display with at least MinWidth x MinHeight, set for this session; returns "WxH".
+# With -BestEffort (the probe), a display without such a mode is set to its largest mode, and the caller compares.
 # https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaysettingsw and
 # https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsw
-function Set-Resolution([int]$MinWidth = 2000, [int]$MinHeight = 1200) {
+function Set-Resolution([int]$MinWidth = 2000, [int]$MinHeight = 1200, [switch]$BestEffort) {
   $current = New-DevMode
-  [void][M600Display]::EnumDisplaySettings($null, -1, [ref]$current)
+  [void][M600Display]::Mode(-1, [ref]$current)
   if ($current.dmPelsWidth -ge $MinWidth -and $current.dmPelsHeight -ge $MinHeight) {
     return "$($current.dmPelsWidth)x$($current.dmPelsHeight)"
   }
-  $best = $null
+  $best = $null; $largest = $null; $modes = @()
   for ($i = 0; $i -lt 2000; $i++) {
     $dm = New-DevMode
-    if (-not [M600Display]::EnumDisplaySettings($null, $i, [ref]$dm)) { break }
+    if (-not [M600Display]::Mode($i, [ref]$dm)) { break }
+    $modes += "$($dm.dmPelsWidth)x$($dm.dmPelsHeight)"
     if ($dm.dmPelsWidth -ge $MinWidth -and $dm.dmPelsHeight -ge $MinHeight -and
         ($null -eq $best -or $dm.dmPelsWidth * $dm.dmPelsHeight -lt $best.dmPelsWidth * $best.dmPelsHeight)) { $best = $dm }
+    if ($null -eq $largest -or $dm.dmPelsWidth * $dm.dmPelsHeight -gt $largest.dmPelsWidth * $largest.dmPelsHeight) { $largest = $dm }
   }
+  Log ("display modes: " + (($modes | Select-Object -Unique) -join ' ') + " (current $($current.dmPelsWidth)x$($current.dmPelsHeight))")
+  if ($null -eq $best -and $BestEffort -and $null -ne $largest) { $best = $largest }
   if ($null -eq $best) { throw "the display offers no mode of at least ${MinWidth}x${MinHeight}" }
   $best.dmFields = 0x00080000 -bor 0x00100000   # DM_PELSWIDTH | DM_PELSHEIGHT
   $result = [M600Display]::ChangeDisplaySettings([ref]$best, 0)
+  Log "ChangeDisplaySettings to $($best.dmPelsWidth)x$($best.dmPelsHeight) returned $result"
   if ($result -ne 0) { throw "ChangeDisplaySettings returned $result for $($best.dmPelsWidth)x$($best.dmPelsHeight)" }
   $now = New-DevMode
-  [void][M600Display]::EnumDisplaySettings($null, -1, [ref]$now)
+  [void][M600Display]::Mode(-1, [ref]$now)
   return "$($now.dmPelsWidth)x$($now.dmPelsHeight)"
 }
 # --- desktop: end ---
 
 function Invoke-Probe([string]$Desktop) {
   Get-CimInstance Win32_VideoController | ForEach-Object { Log "display adapter: $($_.Name) ($($_.DriverVersion))" }
+  # On the T4 fallback: the GRID driver's licence and driver model. D3D12 needs the RTX vWS licence and WDDM.
+  # Through Invoke-Program, so that nothing nvidia-smi writes to stderr can stop the run.
+  $smi = Join-Path $env:SystemRoot 'System32\nvidia-smi.exe'
+  if (Test-Path -LiteralPath $smi) {
+    $smiCode = Invoke-Program $smi @('-q') "$Logs\nvidia-smi.log" 2
+    Log "nvidia-smi -q exited $smiCode"
+    Get-Content -LiteralPath "$Logs\nvidia-smi.log" -ErrorAction SilentlyContinue |
+      Where-Object { $_ -match '^\s*(Driver Version|Product Name|License Status|Current)\s*:' } |
+      Select-Object -First 12 | ForEach-Object { Log "nvidia-smi: $($_.Trim())" }
+  }
   $seconds = @(); $passed = $true; $text = ''
   foreach ($n in 1, 2) {
     $out = "$Root\work\probe-smoke-$n"
@@ -164,9 +198,12 @@ function Invoke-Probe([string]$Desktop) {
     Log "probe run $n`: d02_run.py --script smoke exited $code after $($seconds[-1]) s"
     if ($code -ne 0) { $passed = $false; Add-Failure "probe run $n`: d02_run.py --script smoke exited $code" }
     # The run folder's text files (the shell's logs and d02-run.json) are public sample-fixture output: keep them.
+    # A file that a lingering process still holds is left out and logged; it never ends the probe.
     if (Test-Path -LiteralPath $out) {
-      Copy-Item -LiteralPath $out -Destination "$Logs\probe-smoke-$n" -Recurse -Force
-      Get-ChildItem -LiteralPath $out -Recurse -File -Include *.log, *.txt, *.json, *.jsonl | ForEach-Object {
+      $copyErrors = $null
+      Copy-Item -LiteralPath $out -Destination "$Logs\probe-smoke-$n" -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable copyErrors
+      foreach ($e in @($copyErrors)) { if ($e) { Log "probe run $n`: not copied: $($e.Exception.Message)" } }
+      Get-ChildItem -LiteralPath $out -Recurse -File -Include *.log, *.txt, *.json, *.jsonl -ErrorAction SilentlyContinue | ForEach-Object {
         $text += (Get-Content -LiteralPath $_.FullName -Raw -ErrorAction SilentlyContinue) + "`n"
       }
     }
@@ -377,7 +414,7 @@ function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
         return "refused: renderer/shell/solve_test.py does not exist at $($P.sha)"
       }
       $argv = @('-B', 'renderer\shell\solve_test.py', '--unit', "$($U.profile)/$($U.fixture)", '--script', $script,
-                '--out', $out, '--lane', $U.lane)
+                '--out', $out, '--lane', $U.lane, '--ledger', "$Private\adr-d03\run")
       if ($U.sealed) {
         try { $sealed = Get-SealedFile } catch { return "refused: $($_.Exception.Message)" }
         $argv += @('--defects', $sealed, '--seed', "$($U.seed)")
@@ -477,15 +514,38 @@ try {
     Add-Failure 'the VM restarted during the run'
     $code = 31
   } else {
-    Set-Content -LiteralPath "$Logs\run-started" -Value (Get-Date).ToUniversalTime().ToString('o') -Encoding ASCII
+    # The start time and this process's id: startup.ps1 ends the run if the process is gone without an exit code.
+    Set-Content -LiteralPath "$Logs\run-started" -Value ('{0} {1}' -f (Get-Date).ToUniversalTime().ToString('o'), $PID) -Encoding ASCII
     Log "run $($P.suite) at $($P.sha) as $env:USERNAME"
     # No screen saver in this session; the lock screen and the display timeout are off machine-wide (startup.ps1).
     Set-ItemProperty -Path 'HKCU:\Control Panel\Desktop' -Name 'ScreenSaveActive' -Value '0'
-    try { $desktop = Set-Resolution 2000 1200; Log "desktop $desktop" }
+    # The least desktop mode is params.json's desktop_min: startup.ps1 writes 2000x1200, and only the rehearsal on a
+    # GitHub-hosted runner (rehearse.ps1) lowers it, to the largest mode that runner's display offers. The d03 suites
+    # stop without it; the probe goes on at the largest mode, so that one run also answers whether the window lane
+    # works, and records the shortfall.
+    $short = $null
+    try {
+      $min = [regex]::Match("$($P.desktop_min)", '^([1-9][0-9]{2,4})x([1-9][0-9]{2,4})$')
+      if (-not $min.Success) { throw "params.json's desktop_min is not <width>x<height>" }
+      $minWidth = [int]$min.Groups[1].Value; $minHeight = [int]$min.Groups[2].Value
+      # A first sign-in can still hold the screen for a moment: up to six tries, ten seconds apart.
+      $desktop = $null
+      for ($try = 1; -not $desktop; $try++) {
+        try { $desktop = Set-Resolution $minWidth $minHeight -BestEffort:($P.suite -eq 'probe') }
+        catch { if ($try -ge 6) { throw }; Log "desktop, try $try`: $($_.Exception.Message)"; Start-Sleep -Seconds 10 }
+      }
+      Log "desktop $desktop"
+      $size = @($desktop -split 'x' | ForEach-Object { [int]$_ })
+      if ($size[0] -lt $minWidth -or $size[1] -lt $minHeight) {
+        $short = "desktop: the display's largest mode is $desktop, below $($P.desktop_min); the probe goes on, and the d03 suites would stop with 32"
+        Log $short; Add-Failure $short
+      }
+    }
     catch { Log "desktop: $($_.Exception.Message)"; Add-Failure "desktop: $($_.Exception.Message)"; $desktop = $null; $code = 32 }
     if ($desktop) {
       if ($P.suite -eq 'probe') { $code = Invoke-Probe $desktop }
       else { $code = Invoke-Batches }
+      if ($short -and $code -eq 0) { $code = 32 }
     }
   }
 } catch {

@@ -476,3 +476,49 @@ public sealed class SlotTabs
         Safe.Raise(Changed);
     }
 }
+
+// ADR-D03 D1 (D03-T-08): the rules by which the screen's text reads item lists, trees, the code editor and a button's
+// tooltip (Chrome/Ui/ScreenText.cs). A dump holds only what is on screen: the rows and lines in view, never the rows
+// scrolled away, a folded line or the data behind a control.
+public static class ScreenWords
+{
+    /// <summary>A button's tooltip as a line of its own: null when it is blank or says what the button already says.</summary>
+    public static string? Tip(string? text, string? tooltip)
+    {
+        string tip = (tooltip ?? "").Trim();
+        return tip.Length == 0 || tip == (text ?? "").Trim() ? null : tip;
+    }
+
+    /// <summary>The rows from <paramref name="first"/> to <paramref name="last"/> in view, inside 0 to count - 1; empty
+    /// (to below from) when there are none.</summary>
+    public static (int From, int To) Range(int first, int last, int count)
+    {
+        if (count <= 0) return (0, -1);
+        int from = Math.Clamp(first, 0, count - 1);
+        int to = Math.Clamp(Math.Max(last, from), 0, count - 1);
+        return (from, to);
+    }
+
+    /// <summary>Whether a row at <paramref name="top"/> (from the view's top) with this height shows in a view this high.</summary>
+    public static bool InView(float top, float height, float view) => top + height > 0 && top < view;
+
+    /// <summary>A row's cells in order, the blank ones left out, apart by two spaces.</summary>
+    public static string Join(IEnumerable<string?> cells) =>
+        string.Join("  ", cells.Select(cell => (cell ?? "").Trim()).Where(cell => cell.Length > 0));
+
+    /// <summary>How far the next shown line is from <paramref name="line"/>: <paramref name="offset"/>(line + 1, 1)
+    /// counts from the next line, itself included, to the first one not hidden (TextEdit's
+    /// GetNextVisibleLineOffsetFrom); at least 1.</summary>
+    public static int Step(int line, int count, Func<int, int, int> offset) =>
+        line + 1 >= count ? 1 : Math.Max(1, offset(line + 1, 1));
+
+    /// <summary>The editor's lines in view as one text, its blank lines at either end left out.</summary>
+    public static string Text(IEnumerable<string> lines)
+    {
+        var shown = lines.ToList();
+        int start = shown.FindIndex(line => !string.IsNullOrWhiteSpace(line));
+        if (start < 0) return "";
+        int end = shown.FindLastIndex(line => !string.IsNullOrWhiteSpace(line));
+        return string.Join("\n", shown.GetRange(start, end - start + 1).Select(line => line.TrimEnd()));
+    }
+}

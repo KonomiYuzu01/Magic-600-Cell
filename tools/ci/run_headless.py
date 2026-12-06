@@ -128,6 +128,7 @@ CHECKS: list[list[str]] = [
     ["tests/test_d03_c.py"],
     ["tests/test_d03_d.py"],
     ["tests/test_d03_e.py"],
+    ["tests/test_solve_test.py"],
     # The C9 measurement tools (charter E2 and E3 timers, PresentMon wrapper, runbook) on synthetic inputs.
     ["tests/test_c9_measure.py"],
     ["tests/test_feature_costs.py"],
