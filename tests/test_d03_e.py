@@ -287,7 +287,20 @@ class MidSolve:
         return "in Target" if at == target else "in A" if at == self.a else "in B" if at == self.b else f"at p{at:04d}"
 
 
-# Words a task or an answer must not hold: a fixture never names a move (the sequence's B-7, rule R5).
+def reachable_orbits(model: MidSolve) -> dict[str, int | None]:
+    """E-F11: the working orbits that the start reaches with no named item, and the Residual each shows: every command
+    run once without its argument, and every run of up to 20 presses of one bound key (the default keymap's solving
+    keys E, A, B, H, N, Shift+N, Alt+N, and LabSolve's host key F11). Only orbit.switch, target.next.activate (N; the
+    start's Next is order[12]) and the demo state's F11 change the working orbit; E, A and B step positions within it.
+    F11 runs reach the endgame state (its working orbit order[34], Residual 2) and the fresh state (order[0])."""
+    order, atlas = model.order, model.atlas
+    fresh = atlas[order[0]]["pieces"] - 3 - order[0] % 4 * 3
+    return {f"O{model.working:02d}": int(model.residual(model.working)),
+            f"O{order[12]:02d}": int(model.residual(order[12])),
+            f"O{order[34]:02d}": 2, f"O{order[0]:02d}": fresh}
+
+
+# Words a task or an answer must not hold# Words a task or an answer must not hold: a fixture never names a move (the sequence's B-7, rule R5).
 MOVE_WORDS = re.compile(r"\b(twists?|turns?|rotate|moves?|macros?|solve|best|next move|recommend\w*|try this)\b", re.I)
 
 
@@ -328,6 +341,19 @@ class Fixtures(unittest.TestCase):
         }
         built = {row["id"]: row["answer"]["value"] for row in self.rows if row["state"] is not None}
         self.assertEqual(built, wanted)
+
+    def test_f11_no_command_without_its_argument_and_no_key_run_reaches_a_named_orbit(self):
+        # E-F11: lv3-residual's O13 was what orbit.switch with no argument (and N) reaches from the start, so three
+        # units completed by chance. A named orbit is reached by none of the start's argument-less commands and key
+        # runs, and its answer differs from every Residual those reach.
+        reached = reachable_orbits(MidSolve())
+        fixtures = {row["id"]: row for row in self.rows}
+        for fixture in ("lv3-residual", "lv3-unknown"):
+            row = fixtures[fixture]
+            named = re.search(r"\bO\d\d\b", row["task"]).group(0)
+            with self.subTest(fixture=fixture):
+                self.assertNotIn(named, reached)
+                self.assertNotIn(row["answer"]["value"], reached.values())
 
     def test_no_task_or_answer_names_a_move(self):
         for row in self.rows:
