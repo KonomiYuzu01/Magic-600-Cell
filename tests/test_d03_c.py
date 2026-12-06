@@ -41,6 +41,25 @@ class Stubs(unittest.TestCase):
         self.assertIn('D03_SIDECARS = ("d03_a", "d03_b", "d03_c", "d03_d", "d03_e")', text(SHELL / "d02_run.py"))
 
 
+def played(script: dict) -> list[str]:
+    """The dump names d02's player writes for a script's steps (ShellJumble's _doing)."""
+    names = ["start"]
+    for step in script["steps"]:
+        if "wait_ms" in step:
+            names.append(f"wait {step['wait_ms']} ms")
+        elif "click" in step:
+            names.append("click " + " ".join(f"{v:g}" for v in step["click"]))
+        elif "chord" in step:
+            names.append("chord " + step["chord"])
+        elif "drag" in step:
+            names.append("drag " + " ".join(f"{v:g}" for v in step["drag"]))
+        elif "command" in step:
+            names.append("command " + step["command"] + (" " + step["argument"] if "argument" in step else ""))
+        else:
+            names.append(f"unknown {sorted(step)}")
+    return names
+
+
 def imported(name: str):
     sys.path.insert(0, str(SHELL))
     try:
@@ -90,17 +109,7 @@ class BasePick(unittest.TestCase):
     def test_the_script_plays_the_expected_steps_in_sample_mode_on_the_base_puzzle(self):
         self.assertEqual(self.script["puzzle"], "jumble-off")
         self.assertEqual(self.script["name"], self.SCRIPT)
-        played = ["start"]
-        for step in self.script["steps"]:
-            if "wait_ms" in step:
-                played.append(f"wait {step['wait_ms']} ms")
-            elif "click" in step:
-                played.append("click " + " ".join(f"{v:g}" for v in step["click"]))
-            elif "chord" in step:
-                played.append("chord " + step["chord"])
-            elif "drag" in step:
-                played.append("drag " + " ".join(f"{v:g}" for v in step["drag"]))
-        self.assertEqual(played, self.c.BASE_PICK_STEPS)
+        self.assertEqual(played(self.script), self.c.BASE_PICK_STEPS)
         run = imported("d02_run")
         self.assertEqual(run.EXPECT[self.SCRIPT].__name__, "expect_base_pick")
         self.assertIn(self.SCRIPT, run.IN_SAMPLE_MODE)
@@ -166,6 +175,91 @@ class BasePick(unittest.TestCase):
         model = text(LAB / "app" / "Chrome" / "Model" / "CorePlaces.cs")
         self.assertIn("public IReadOnlyList<AnchorPlace> AnchorPlaces(SolvingState state, Func<int, int, (double X, double Y)?>? project)", model)
         self.assertIn('("D03CAnchorPlacesFollowTheStrip", D03CAnchorPlacesFollowTheStrip)', text(LAB / "tests" / "D03CTests.cs"))
+
+
+class HopfAnchors(unittest.TestCase):
+    """C2 (D03-C-12): the strip's anchors under every Global chart. The chart's numbers are the console tests'
+    (D03CHopfChart*); this checks the script, its expectation on synthetic dumps and the shell's wiring."""
+
+    SCRIPT = "d03-c-hopf-anchors"
+
+    def setUp(self):
+        self.c = imported("d03_c")
+        self.script = json.loads(text(SHELL / "d02_scripts" / f"{self.SCRIPT}.json"))
+
+    def dump(self, step: str, chart: str, target) -> dict:
+        anchors = [{"name": "target", "x": target[0], "y": target[1], "slot": 1299, "on_piece": False}]
+        return {"do": step, "sample": True, "lines": [],
+                "d03": {"c_views": {"outline": {"hover": None, "selection": None, "revision": 3}, "chart": chart,
+                                    "target": 4, "orbit": 0, "anchors": {"Global": anchors, "Local": []}}}}
+
+    def good(self) -> list[dict]:
+        places = [("chain", (.3, .4)), ("chain", (.3, .4)), ("rings", (.3, .4)), ("rings", (.6, .2)),
+                  ("rings", (.6, .2)), ("rings", (.55, .3)), ("chain", (.55, .3)), ("chain", (.35, .45))]
+        return [self.dump(step, *places[i]) for i, step in enumerate(self.c.HOPF_ANCHORS_STEPS)]
+
+    def problems(self, dumps) -> list[str]:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.c.expect_hopf_anchors(dumps, {}, None)
+
+    def test_the_script_switches_global_to_the_rings_and_back_in_sample_mode(self):
+        self.assertEqual(self.script["puzzle"], "jumble-off")
+        self.assertEqual(played(self.script), self.c.HOPF_ANCHORS_STEPS)
+        run = imported("d02_run")
+        self.assertEqual(run.EXPECT[self.SCRIPT].__name__, "expect_hopf_anchors")
+        self.assertIn(self.SCRIPT, run.IN_SAMPLE_MODE)
+        rows = {row["id"] for row in json.loads(text(LAB / "data" / "design" / "command-rows-d02.json"))["commands"]}
+        self.assertTrue({"view.preset.global.hopf_rings", "view.preset.global.chain"} <= rows)
+
+    def test_a_good_run_passes(self):
+        self.assertEqual(self.problems(self.good()), [])
+
+    def test_each_defect_is_named(self):
+        def spoil_anchor(step, place):
+            return lambda d: d[step]["d03"]["c_views"]["anchors"]["Global"][0].update(x=place[0], y=place[1])
+        cases = {
+            "Global draws the chain, not the rings": lambda d: d[3]["d03"]["c_views"].update(chart="chain"),
+            "Global draws none of the strip's anchors": lambda d: d[3]["d03"]["c_views"]["anchors"].update(Global=[]),
+            "did not follow the rings": spoil_anchor(3, (.3, .4)),
+            "the drag turned the rings but not": spoil_anchor(5, (.6, .2)),
+            "the revision moved": lambda d: d[4]["d03"]["c_views"]["outline"].update(revision=4),
+            "outside sample mode": lambda d: d[0].update(sample=False),
+        }
+        for words, spoil in cases.items():
+            with self.subTest(words):
+                dumps = self.good()
+                spoil(dumps)
+                found = self.problems(dumps)
+                self.assertTrue(any(words in problem for problem in found), found)
+
+    def test_the_shell_places_global_anchors_by_the_chart_global_draws(self):
+        shell = text(PROJECT / "Shell.cs")
+        wire = shell[shell.index("sample.GlobalView = "):shell.index("sample.LocalView = ")]
+        self.assertNotIn("_hopf", wire)  # the anchors no longer vanish under the rings
+        self.assertIn("WithHopfChart(GlobalProjection(opening, (double)g.Size.X / g.Size.Y), places)", wire)
+        helper = shell[shell.index("private Magic600.Chrome.CoreView? WithHopfChart("):shell.index("private Magic600.Chrome.CoreView? LocalProjection(")]
+        self.assertIn("if (D02.ShellHopf.Drawn == D02.ShellHopf.Chain) return view;", helper)
+        self.assertIn("Magic600.Chrome.HopfChart.Load(D02.ShellHopf.RingsPath())", helper)
+        self.assertIn("catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or "
+                      "JsonException or System.IO.InvalidDataException)", helper)
+        self.assertIn("D02.ShellHopf.Drawn == D02.ShellHopf.Sheet, Transposed(_camera.Spin)", helper)
+        self.assertIn('["chart"] = ShellHopf.Drawn == ShellHopf.Rings ? "rings"', text(PROJECT / "D03" / "RowsC.cs"))
+
+    def test_the_models_chart_uses_the_cores_numbers_as_the_grips_port_does(self):
+        """The Model's chart (console-tested) and ShellGrip.Chart (the grips') are two ports of product.cpp's chart:
+        their numeric constants must stay the same."""
+        model = text(LAB / "app" / "Chrome" / "Model" / "CorePlaces.cs")
+        model = model[model.index("public Func<int, double[], (double X, double Y, double Z)> For("):]
+        grip = text(PROJECT / "D02" / "ShellGrip.cs")
+        grip = grip[grip.index("internal static Func<int, double[], (double X, double Y, double Z)> Chart("):]
+        grip = grip[:grip.index("public static void Dump(")]
+
+        for value in (".6", ".68", "14.75", ".57", "9.5", ".28", "8.063", "2.62", "30", "18", "72", "180"):
+            with self.subTest(value):
+                pattern = rf"(?<![\w.]){re.escape(value)}f?(?![\w\d])"
+                self.assertTrue(re.search(pattern, model), f"the Model's chart lacks {value}")
+                self.assertTrue(re.search(pattern, grip), f"ShellGrip.Chart lacks {value}")
+        self.assertIn("HopfChart.Load(Path.Combine(Root, \"tools/looklab/fixtures/hopf-rings.json\"))", text(LAB / "tests" / "D03CTests.cs"))
 
 
 if __name__ == "__main__":

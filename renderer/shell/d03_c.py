@@ -152,6 +152,58 @@ EXPECT[BASE_PICK] = expect_base_pick
 IN_SAMPLE_MODE.add(BASE_PICK)
 
 
+# C2 (D03-C-12): the strip's anchors in every Global chart, by the chart's own projection.
+HOPF_ANCHORS = "d03-c-hopf-anchors"
+HOPF_ANCHORS_STEPS = ["start", "wait 2500 ms", "command view.preset.global.hopf_rings", "wait 1500 ms", "drag 160 0",
+                      "wait 800 ms", "command view.preset.global.chain", "wait 1500 ms"]
+# The wait after each phase and the chart Global draws there.
+HOPF_CHARTS = {1: "chain", 3: "rings", 5: "rings", 7: "chain"}
+
+
+def global_anchor(dump: dict, name: str):
+    for anchor in ((views(dump).get("anchors") or {}).get("Global") or []):
+        if anchor.get("name") == name:
+            return anchor.get("x"), anchor.get("y")
+    return None
+
+
+def expect_hopf_anchors(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """C2: Global draws the strip's anchors on the chain, on the Hopf rings, after a drag turns the rings, and on the
+    chain again. The chart moves them: the Target's anchor sits elsewhere on the rings than on the chain, and the drag
+    moves it on the rings. Back on the chain they are drawn again (the drag turned the linked camera, so not where they
+    first sat). The revision never moves."""
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(HOPF_ANCHORS_STEPS)] != HOPF_ANCHORS_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    for step, chart in HOPF_CHARTS.items():
+        drawn = views(dumps[step]).get("chart")
+        if drawn != chart:
+            problems.append(f"step {step}: Global draws the {drawn}, not the {chart}")
+        problems += anchor_problems(step, dumps[step])
+    at = {step: global_anchor(dumps[step], "target") for step in HOPF_CHARTS}
+    if any(place is None for place in at.values()):
+        problems.append(f"the Target's anchor is missing in Global at a step: {at}")
+    else:
+        def moved(a, b) -> bool:
+            return abs(a[0] - b[0]) + abs(a[1] - b[1]) > 1e-4
+        if not moved(at[1], at[3]):
+            problems.append("step 3: the Target's anchor did not follow the rings (it sits where the chain put it)")
+        if not moved(at[3], at[5]):
+            problems.append("step 5: the drag turned the rings but not the Target's anchor")
+    revisions = {views(dump).get("outline", {}).get("revision") for dump in dumps[1:]}
+    if len(revisions) != 1:
+        problems.append(f"the revision moved during the run: {sorted(revisions, key=str)}")
+    print(f"{HOPF_ANCHORS}: Target's anchor in Global {at}")
+    return problems
+
+
+EXPECT[HOPF_ANCHORS] = expect_hopf_anchors
+IN_SAMPLE_MODE.add(HOPF_ANCHORS)
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); never rebinds them."""
     global _RUN

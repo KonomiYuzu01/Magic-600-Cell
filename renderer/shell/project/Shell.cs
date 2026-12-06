@@ -227,8 +227,9 @@ public partial class Shell : Control
         var opening = D02.ShellShape.Read(D02.ShellShape.OpeningPath());
         if (sample.Places is { } places)
         {
-            sample.GlobalView = () => _hopf || _chrome?.Opening() is not { Size.X: > 0, Size.Y: > 0 } g ? null
-                : GlobalProjection(opening, (double)g.Size.X / g.Size.Y);
+            // ADR-D03 C2: under a Hopf chart the anchors are placed by the chart Global draws (Chrome/Model HopfChart).
+            sample.GlobalView = () => _chrome?.Opening() is not { Size.X: > 0, Size.Y: > 0 } g ? null
+                : WithHopfChart(GlobalProjection(opening, (double)g.Size.X / g.Size.Y), places);
             sample.LocalView = () => _chrome?.LocalOpening() is { Size.X: > 0, Size.Y: > 0 } l
                 ? LocalProjection(places, (double)l.Size.X / l.Size.Y) : null;
         }
@@ -1036,6 +1037,27 @@ public partial class Shell : Control
         var shape = _globalShape ?? opening;
         return new(_camera.Q, shape[0], shape[1], shape[2], D02.ShellShape.SentZoom(HostLibrary.View) ?? shape[3],
             aspect, _globalProjection == HostLibrary.ProjectionOrthographic);
+    }
+
+    // ADR-D03 C2: the chart Global draws now (none on the chain), read once from the ring file the layout came from; a
+    // file that cannot be read places no anchor under the chart.
+    private Magic600.Chrome.HopfChart? _hopfChart;
+    private bool _hopfChartFailed;
+
+    private Magic600.Chrome.CoreView? WithHopfChart(Magic600.Chrome.CoreView view, Magic600.Chrome.CorePlaces places)
+    {
+        if (D02.ShellHopf.Drawn == D02.ShellHopf.Chain) return view;
+        if (_hopfChart is null && !_hopfChartFailed)
+        {
+            try { _hopfChart = Magic600.Chrome.HopfChart.Load(D02.ShellHopf.RingsPath()); }
+            catch (Exception error) when (error is System.IO.IOException or UnauthorizedAccessException or JsonException or System.IO.InvalidDataException)
+            {
+                _hopfChartFailed = true;
+                Magic600.Chrome.Safe.Report(error);
+            }
+        }
+        return _hopfChart is { } chart
+            ? view with { Chart = chart.For(places, D02.ShellHopf.Drawn == D02.ShellHopf.Sheet, Transposed(_camera.Spin)) } : null;
     }
 
     private Magic600.Chrome.CoreView? LocalProjection(Magic600.Chrome.CorePlaces places, double aspect)

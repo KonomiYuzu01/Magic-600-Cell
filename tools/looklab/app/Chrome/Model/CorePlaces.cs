@@ -13,7 +13,7 @@ namespace Magic600.Chrome;
 // A view as the product's core draws it (renderer/core/shaders/geometry.hlsl, projectWorld and focusVertex): the 4D
 // camera Q (row-major, x' = Q x, as the shell's camera keeps it), the view's shape (cell shrink, sticker shrink, d4,
 // zoom), the pane's aspect, the projection and, for a focused view (Local), the focus cell's unit centre, the cap's
-// cosine and the spread. A view under the Hopf rings has no place here (the chart is not ported).
+// cosine and the spread. A view under a Hopf chart carries the chart (HopfChart.For) and is placed by it.
 public sealed record CoreView(IReadOnlyList<double> Q, double CellShrink, double StickerShrink, double D4, double Zoom, double Aspect,
     bool Orthographic = false, IReadOnlyList<double>? FocusPole = null, double FocusCos = -2, double Spread = 1)
 {
@@ -301,4 +301,88 @@ public sealed class CorePlaces
         return ((x + 1) / 2, (1 - y) / 2);
     }
 
+}
+
+// ADR-D03 C2 (D03-C-12): Global's Hopf charts, the 20 rings and the ring sheet, as the core places a point of a cell
+// (product.cpp's chart, as D02/ShellGrip.Chart ports it for the grips), from Look Lab's ring file
+// (tools/looklab/fixtures/hopf-rings.json, the same file the shell sends as Global's layout): J, K, each ring's origin
+// and each cell's ring and half-step. Quaternions here are (w, x, y, z), the file's order. A point is placed by its own
+// cell's row; the rings turn with the view's 3D spin, the sheet lies flat. It reads the file once and changes nothing.
+public sealed class HopfChart
+{
+    public const int Rings = 20, Cells = 600, HalfSteps = 60;
+    private readonly double[] j, k;
+    private readonly double[][] origins;
+    private readonly int[] ringOf, halfStep;
+
+    private HopfChart(double[] j, double[] k, double[][] origins, int[] ringOf, int[] halfStep)
+    {
+        this.j = j; this.k = k; this.origins = origins; this.ringOf = ringOf; this.halfStep = halfStep;
+    }
+
+    // Throws InvalidDataException (or the JSON reader's JsonException) for a file that is not a ring file of this shape.
+    public static HopfChart Parse(string json)
+    {
+        using var document = JsonDocument.Parse(json);
+        var root = document.RootElement;
+        if (!root.TryGetProperty("format", out var format) || format.GetString() is not { } name || !name.Contains("hopf", StringComparison.OrdinalIgnoreCase))
+            throw new InvalidDataException("not a Look Lab Hopf ring file");
+        double[] Numbers(JsonElement values, int count)
+        {
+            if (values.ValueKind != JsonValueKind.Array || values.GetArrayLength() != count) throw new InvalidDataException($"expected {count} numbers");
+            return values.EnumerateArray().Select(v => v.GetDouble()).ToArray();
+        }
+        int[] Cellwise(string field, int below)
+        {
+            var values = root.GetProperty(field);
+            if (values.ValueKind != JsonValueKind.Array || values.GetArrayLength() != Cells) throw new InvalidDataException($"{field}: expected {Cells} cells");
+            var read = values.EnumerateArray().Select(v => v.GetInt32()).ToArray();
+            if (read.Any(v => v < 0 || v >= below)) throw new InvalidDataException($"{field}: a value outside 0 to {below - 1}");
+            return read;
+        }
+        var rings = root.GetProperty("rings");
+        if (rings.ValueKind != JsonValueKind.Array || rings.GetArrayLength() != Rings) throw new InvalidDataException($"expected {Rings} rings");
+        return new HopfChart(Numbers(root.GetProperty("J"), 4), Numbers(root.GetProperty("K"), 4),
+            rings.EnumerateArray().Select(ring => Numbers(ring.GetProperty("origin"), 4)).ToArray(),
+            Cellwise("ringOf", Rings), Cellwise("halfStep", HalfSteps));
+    }
+
+    public static HopfChart Load(string path) => Parse(File.ReadAllText(path));
+
+    public int RingOf(int cell) => ringOf[cell];
+    public int HalfStep(int cell) => halfStep[cell];
+
+    private static double[] Times(double[] a, double[] b) => new[]
+    {
+        a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+        a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+        a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+        a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+    };
+    private static double Dot(double[] a, IReadOnlyList<double> b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2] + a[3] * b[3];
+    private static double[] Conjugate(double[] q) => new[] { q[0], -q[1], -q[2], -q[3] };
+    // The vector part of o q o*.
+    private static double[] Turn(double[] o, double[] q) { var t = Times(Times(o, q), Conjugate(o)); return new[] { t[1], t[2], t[3] }; }
+    private static double Dot3(double[] a, double[] b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+
+    // The chart of a view: a point of a cell (in the world, unit radius) to the core's 3D chart point. spin is the 3D
+    // spin the shell sends with the rings, row-major (row r is spin[4r] to spin[4r + 2]), as GripPanes passes it.
+    public Func<int, double[], (double X, double Y, double Z)> For(CorePlaces places, bool sheet, IReadOnlyList<double> spin) =>
+        (cell, point) =>
+        {
+            int ring = ringOf[cell], half = halfStep[cell];
+            double[] c = places.CellCentre(cell);
+            double a = (18 - 72 * half) * Math.PI / 180;
+            double[] e = Times(c, new[] { Math.Cos(a), j[1] * Math.Sin(a), j[2] * Math.Sin(a), j[3] * Math.Sin(a) });
+            double x = Dot(Times(c, j), point), y = Dot(Times(e, k), point), z = Dot(Times(e, Times(j, k)), point);
+            if (sheet) return (.6 * (x + .68 * (half / 2.0 - 14.75)), .6 * (y - .57 * (ring - 9.5)), .6 * z);
+            double[] origin = origins[ring], first = origins[0];
+            double[] basis = Turn(origin, j), n = Turn(origin, k), t = Turn(origin, Times(j, k));
+            double angle = half * Math.PI / 30, cos = Math.Cos(angle), sin = Math.Sin(angle);
+            var position = new double[3];
+            for (int i = 0; i < 3; i++)
+                position[i] = .28 * ((8.063 - z) * basis[i] + (2.62 + y) * (cos * n[i] + sin * t[i]) + x * (-sin * n[i] + cos * t[i]));
+            double px = Dot3(Turn(first, k), position), py = Dot3(Turn(first, Times(j, k)), position), pz = Dot3(Turn(first, j), position);
+            return (spin[0] * px + spin[1] * py + spin[2] * pz, spin[4] * px + spin[5] * py + spin[6] * pz, spin[8] * px + spin[9] * py + spin[10] * pz);
+        };
 }
