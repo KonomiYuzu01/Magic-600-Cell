@@ -27,7 +27,9 @@
 # A VM that cannot read its own metadata uploads what it has and powers itself off. Stopping a VM clears
 # its termination time, so --max-run-duration does not delete it then; find and delete such a VM by hand:
 #   gcloud compute instances list --filter="name ~ ^m600-"
-# Overrides: ZONE (default europe-west2-c), MACHINE (default c2d-standard-16).
+# Overrides: ZONE (default europe-west2-c), MACHINE (default c2d-standard-16), COST_CAP_USD (default 25): the run
+# is refused, before any gcloud call, when hours x the worst-case hourly price of tools/cloud/cost.sh is above it,
+# or when the machine type or zone is not in that price table.
 # The gcloud pages cited below were checked on 30 November 2026; cloud.google.com/... now redirects to
 # docs.cloud.google.com/....
 set -euo pipefail
@@ -47,6 +49,10 @@ done
 [[ "$SHA" =~ ^[0-9a-f]{40}$ ]] || refuse "give the full 40-character commit sha"
 case "$SUITE" in full-replay|jumble-on-layer|rust-full) ;; *) refuse "unknown suite $SUITE";; esac
 [[ "$HOURS" =~ ^([1-9]|1[0-2])$ ]] || refuse "hours must be 1 to 12, without leading zeros"
+# The hard cost cap: hours x the table's worst-case hourly price, at most COST_CAP_USD (default 25).
+source "$(dirname "${BASH_SOURCE[0]}")/cost.sh"
+cost_rate linux "$MACHINE" none "$ZONE"
+cost_check_cap "$HOURS"
 
 # https://docs.cloud.google.com/sdk/gcloud/reference/config/get
 if ! PROJECT="$(gcloud config get project 2>/dev/null)"; then
@@ -259,6 +265,7 @@ finish "$code"
 VM
 
 echo "project $PROJECT, zone $ZONE, machine $MACHINE (Spot), cap ${HOURS} h, suite $SUITE at $SHA"
+echo "worst case $(cost_fmt "$COST_WORST_CENTS") ($(cost_fmt "$COST_RATE_CENTS") an hour, prices of $COST_TABLE_DATE), cap USD $COST_CAP_USD"
 echo "runner $RUNNER, logs $BUCKET/$RUN_ID/logs/"
 # https://docs.cloud.google.com/sdk/gcloud/reference/compute/instances/create, with
 #   --provisioning-model=SPOT --instance-termination-action=DELETE:
