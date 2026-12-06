@@ -3,12 +3,12 @@
 Generated from checked metadata (EV5.2); edit the source, not this page.
 
 - Source file: [`rust/c600-library/src/setups.6cs`](../../../rust/c600-library/src/setups.6cs)
-- Source: `d9e0c3696071fb270a6e88f0c47fc5338e6f1fe2adf2f643e71b974150e8aad2`
-- Closure: `6e573f9bee4fce8e16c92bf83c6f76a86298abc87bb2a9f51fb01973c3bd2c16`
-- Edition `6cs-draft-1`, IR `c600-ir-draft-1`, contract `lp1-exec-draft-1`
+- Source: `6d7b697579dd0c9ecd5addf85400ecb6233443e84da2a7f745d8eab9085dd9fc`
+- Closure: `250bade61ac60dba36392dbf34ac91a36a07372a3483eacec15a3ecd91d151aa`
+- Edition `6cs-1`, IR `c600-ir-1`, contract `lp1-exec-1`
 - Capabilities requested: []
 - Supports: `{"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"full"}`
-- Principle record: [`docs/progress/1.0/principle-records/guarded_setups.json`](../principles/guarded_setups.md) (`36ed4656aea4d76a7b8a40302b0e48d4581bb80984ed18a337e5bbbfb472e469`)
+- Principle record: [`docs/progress/1.0/principle-records/guarded_setups.json`](../principles/guarded_setups.md) (`35597120d343a98a0287100c960058bf004e1a56204b340f295fd61e13e1d8e8`)
 
 ## `export fn setups_for(goal: Record) -> Record`
 
@@ -18,4 +18,4 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: [Read("setups")]
 - Reads state: true
 - Base tier (policy table 1): in; state-independent facts
-- Declaration: `d9e0c3696071fb270a6e88f0c47fc5338e6f1fe2adf2f643e71b974150e8aad2` line 4, column 1 (bytes 59..508)
+- Declaration: `6d7b697579dd0c9ecd5addf85400ecb6233443e84da2a7f745d8eab9085dd9fc` line 4, column 1 (bytes 53..502)

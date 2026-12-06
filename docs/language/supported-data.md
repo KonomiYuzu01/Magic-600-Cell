@@ -14,9 +14,9 @@ Every module, record and session names the model it belongs to (KN0.1, FP.11). A
 
 | What | Value |
 | --- | --- |
-| Source edition of the shipped modules | `6cs-draft-1` |
-| IR version | `c600-ir-draft-1` |
-| Executor contract | `lp1-exec-draft-1` |
+| Source edition of the shipped modules | `6cs-1` |
+| IR version | `c600-ir-1` |
+| Executor contract | `lp1-exec-1` |
 
 ## Record and file editions
 

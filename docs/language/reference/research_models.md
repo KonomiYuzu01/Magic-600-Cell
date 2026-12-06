@@ -3,9 +3,9 @@
 Generated from checked metadata (EV5.2); edit the source, not this page.
 
 - Source file: [`rust/c600-library/src/research_models.6cs`](../../../rust/c600-library/src/research_models.6cs)
-- Source: `bd888cee135c478c977ef7eea87310e13113d9329fb2ba9282f58149bff9a25b`
+- Source: `22a39fcd7bd116c9e88f73f4f1431bcbef56ea148a19891c282e205f0b40bf6a`
 - Closure: none: no supported identity is recorded for this module, so no manifest is computed
-- Edition `6cs-draft-1`, IR `c600-ir-draft-1`, contract `lp1-exec-draft-1`
+- Edition `6cs-1`, IR `c600-ir-1`, contract `lp1-exec-1`
 - Capabilities requested: []
 - Principle record: none
 
@@ -17,7 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: []
 - Reads state: false
 - Base tier (policy table 1): not listed
-- Declaration: `bd888cee135c478c977ef7eea87310e13113d9329fb2ba9282f58149bff9a25b` line 4, column 1 (bytes 60..1365)
+- Declaration: `22a39fcd7bd116c9e88f73f4f1431bcbef56ea148a19891c282e205f0b40bf6a` line 4, column 1 (bytes 54..1359)
 
 ## `export fn quotient(action: List, blocks: List, block_count: Nat) -> Record`
 
@@ -27,7 +27,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: []
 - Reads state: false
 - Base tier (policy table 1): not listed
-- Declaration: `bd888cee135c478c977ef7eea87310e13113d9329fb2ba9282f58149bff9a25b` line 25, column 1 (bytes 1367..2332)
+- Declaration: `22a39fcd7bd116c9e88f73f4f1431bcbef56ea148a19891c282e205f0b40bf6a` line 25, column 1 (bytes 1361..2326)
 
 ## `export fn recognize_instance(region: List, point: Nat) -> Record`
 
@@ -37,7 +37,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: []
 - Reads state: false
 - Base tier (policy table 1): not listed
-- Declaration: `bd888cee135c478c977ef7eea87310e13113d9329fb2ba9282f58149bff9a25b` line 38, column 1 (bytes 2334..2543)
+- Declaration: `22a39fcd7bd116c9e88f73f4f1431bcbef56ea148a19891c282e205f0b40bf6a` line 38, column 1 (bytes 2328..2537)
 
 ## `export fn conditional_bound(name: Text, value: Int, premises: List, scope: Text) -> Record`
 
@@ -47,7 +47,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: []
 - Reads state: false
 - Base tier (policy table 1): not listed
-- Declaration: `bd888cee135c478c977ef7eea87310e13113d9329fb2ba9282f58149bff9a25b` line 42, column 1 (bytes 2545..2902)
+- Declaration: `22a39fcd7bd116c9e88f73f4f1431bcbef56ea148a19891c282e205f0b40bf6a` line 42, column 1 (bytes 2539..2896)
 
 ## `export fn combine(name: Text, a: Record, b: Record) -> Record`
 
@@ -57,7 +57,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: []
 - Reads state: false
 - Base tier (policy table 1): not listed
-- Declaration: `bd888cee135c478c977ef7eea87310e13113d9329fb2ba9282f58149bff9a25b` line 47, column 1 (bytes 2904..3386)
+- Declaration: `22a39fcd7bd116c9e88f73f4f1431bcbef56ea148a19891c282e205f0b40bf6a` line 47, column 1 (bytes 2898..3380)
 
 ## `export fn discharge(bound: Record, statement: Record) -> Record`
 
@@ -67,7 +67,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: []
 - Reads state: false
 - Base tier (policy table 1): not listed
-- Declaration: `bd888cee135c478c977ef7eea87310e13113d9329fb2ba9282f58149bff9a25b` line 52, column 1 (bytes 3388..4400)
+- Declaration: `22a39fcd7bd116c9e88f73f4f1431bcbef56ea148a19891c282e205f0b40bf6a` line 52, column 1 (bytes 3382..4394)
 
 ## `fn block_row(images: List, blocks: List, block_count: Nat) -> Record`
 
@@ -76,7 +76,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `bd888cee135c478c977ef7eea87310e13113d9329fb2ba9282f58149bff9a25b` line 65, column 1 (bytes 4402..5633)
+- Declaration: `22a39fcd7bd116c9e88f73f4f1431bcbef56ea148a19891c282e205f0b40bf6a` line 65, column 1 (bytes 4396..5627)
 
 ## `fn set_int(values: List, at: Nat, value: Int) -> List`
 
@@ -85,7 +85,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `bd888cee135c478c977ef7eea87310e13113d9329fb2ba9282f58149bff9a25b` line 85, column 1 (bytes 5635..5949)
+- Declaration: `22a39fcd7bd116c9e88f73f4f1431bcbef56ea148a19891c282e205f0b40bf6a` line 85, column 1 (bytes 5629..5943)
 
 ## `fn normalized(premises: List) -> List`
 
@@ -94,7 +94,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `bd888cee135c478c977ef7eea87310e13113d9329fb2ba9282f58149bff9a25b` line 94, column 1 (bytes 5951..6338)
+- Declaration: `22a39fcd7bd116c9e88f73f4f1431bcbef56ea148a19891c282e205f0b40bf6a` line 94, column 1 (bytes 5945..6332)
 
 ## `fn listed_in(values: List, v: Nat) -> Bool`
 
@@ -103,7 +103,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `bd888cee135c478c977ef7eea87310e13113d9329fb2ba9282f58149bff9a25b` line 101, column 1 (bytes 6340..6678)
+- Declaration: `22a39fcd7bd116c9e88f73f4f1431bcbef56ea148a19891c282e205f0b40bf6a` line 101, column 1 (bytes 6334..6672)
 
 ## `fn listed_int(values: List, v: Int) -> Bool`
 
@@ -112,7 +112,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `bd888cee135c478c977ef7eea87310e13113d9329fb2ba9282f58149bff9a25b` line 107, column 1 (bytes 6680..7019)
+- Declaration: `22a39fcd7bd116c9e88f73f4f1431bcbef56ea148a19891c282e205f0b40bf6a` line 107, column 1 (bytes 6674..7013)
 
 ## `fn listed_text(values: List, v: Text) -> Bool`
 
@@ -121,4 +121,4 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `bd888cee135c478c977ef7eea87310e13113d9329fb2ba9282f58149bff9a25b` line 113, column 1 (bytes 7021..7363)
+- Declaration: `22a39fcd7bd116c9e88f73f4f1431bcbef56ea148a19891c282e205f0b40bf6a` line 113, column 1 (bytes 7015..7357)

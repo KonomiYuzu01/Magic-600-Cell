@@ -2,7 +2,7 @@
 
 Generated from the record file (D0, EV5.3); edit the record, not this page.
 
-- Record file: [`docs/progress/1.0/principle-records/trees.json`](../../../docs/progress/1.0/principle-records/trees.json) (`111709b453e5a46744b380b714bfd1aff7e7f7e5b10036366a90262fe5244363`)
+- Record file: [`docs/progress/1.0/principle-records/trees.json`](../../../docs/progress/1.0/principle-records/trees.json) (`c512c77033bd59c5deaf9eb2246f35dfa887560466f93137f78ff392a58d04b5`)
 - Module reference: [`trees`](../reference/trees.md)
 - Tool: library
 - Format: `c600-principle-record-draft` version 1
@@ -371,10 +371,10 @@ A record supplies the means of understanding a tool's principle. It does not cer
 
 ## Binding
 
-- Source sha256: 7736d38c80d115ab07b89b5dfc466997ce62dcb211d8228fd93b54fa81796d0b
-- Closure sha256: d8d169a289e9349884bdb5b4a54f05daebbf14218f241a806cae64a90793d45b
+- Source sha256: 5e9c8b87a0a8270895a3640f0bab5a7fa36d492e134e1debfc0e5fab1e49294c
+- Closure sha256: 68c6acb3c8ced132aea1d4d43c1cf8098dbae4aa8a761fe7ab27bd54bb29003c
 - Model identity: {"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"full"}
-- Decomposition sha256: cb26e1808445c57e8214b13e997de61a77697c47bd0f76f2daad56561006938b
+- Decomposition sha256: eea3e0c64d494687f8e12513d33f0d7d2ac69476d3b9a0a0ed8852e67fad11dc
 - Statements:
   - v2 is the 2-adic valuation on Q(sqrt 5): v2(2) = 1 and v2 of a unit of Z[phi] is 0
   - the identity pose factors as 1 x 1 and sits at the tree's root vertex

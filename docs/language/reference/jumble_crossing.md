@@ -3,9 +3,9 @@
 Generated from checked metadata (EV5.2); edit the source, not this page.
 
 - Source file: [`rust/c600-jumble-tool/src/jumble_crossing.6cs`](../../../rust/c600-jumble-tool/src/jumble_crossing.6cs)
-- Source: `9f355f092a1279caa48c4814a72039ef99d930bccf244bc59a62683dc4499769`
+- Source: `c2c31fa493ae6c677dfa24f598c7f5c7fb6818731c2cb07a7f40f0a26870c63b`
 - Closure: none: no supported identity is recorded for this module, so no manifest is computed
-- Edition `6cs-draft-1`, IR `c600-ir-draft-1`, contract `lp1-exec-draft-1`
+- Edition `6cs-1`, IR `c600-ir-1`, contract `lp1-exec-1`
 - Capabilities requested: []
 - Principle record: none
 
@@ -17,7 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: [Read("label_checkpoint"), Read("nu"), Read("units")]
 - Reads state: true
 - Base tier (policy table 1): not listed
-- Declaration: `9f355f092a1279caa48c4814a72039ef99d930bccf244bc59a62683dc4499769` line 4, column 1 (bytes 60..648)
+- Declaration: `c2c31fa493ae6c677dfa24f598c7f5c7fb6818731c2cb07a7f40f0a26870c63b` line 4, column 1 (bytes 54..642)
 
 ## `export fn jumble_on_facts() -> Record`
 
@@ -27,7 +27,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: [Read("journal")]
 - Reads state: true
 - Base tier (policy table 1): not listed
-- Declaration: `9f355f092a1279caa48c4814a72039ef99d930bccf244bc59a62683dc4499769` line 11, column 1 (bytes 650..1784)
+- Declaration: `c2c31fa493ae6c677dfa24f598c7f5c7fb6818731c2cb07a7f40f0a26870c63b` line 11, column 1 (bytes 644..1778)
 
 ## `fn page(s: Record, read: Record) -> Record`
 
@@ -36,7 +36,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `9f355f092a1279caa48c4814a72039ef99d930bccf244bc59a62683dc4499769` line 22, column 1 (bytes 1786..2945)
+- Declaration: `c2c31fa493ae6c677dfa24f598c7f5c7fb6818731c2cb07a7f40f0a26870c63b` line 22, column 1 (bytes 1780..2939)
 
 ## `fn advance(w: Record, e: Record) -> Record`
 
@@ -45,7 +45,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `9f355f092a1279caa48c4814a72039ef99d930bccf244bc59a62683dc4499769` line 29, column 1 (bytes 2947..3401)
+- Declaration: `c2c31fa493ae6c677dfa24f598c7f5c7fb6818731c2cb07a7f40f0a26870c63b` line 29, column 1 (bytes 2941..3395)
 
 ## `fn visit(w: Record, e: Record) -> Record`
 
@@ -54,7 +54,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `9f355f092a1279caa48c4814a72039ef99d930bccf244bc59a62683dc4499769` line 36, column 1 (bytes 3403..4580)
+- Declaration: `c2c31fa493ae6c677dfa24f598c7f5c7fb6818731c2cb07a7f40f0a26870c63b` line 36, column 1 (bytes 3397..4574)
 
 ## `fn witness(solved: Bool) -> Text`
 
@@ -63,7 +63,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `9f355f092a1279caa48c4814a72039ef99d930bccf244bc59a62683dc4499769` line 45, column 1 (bytes 4582..4713)
+- Declaration: `c2c31fa493ae6c677dfa24f598c7f5c7fb6818731c2cb07a7f40f0a26870c63b` line 45, column 1 (bytes 4576..4707)
 
 ## `fn pieces(units: List) -> Nat`
 
@@ -72,7 +72,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `9f355f092a1279caa48c4814a72039ef99d930bccf244bc59a62683dc4499769` line 52, column 1 (bytes 4715..5056)
+- Declaration: `c2c31fa493ae6c677dfa24f598c7f5c7fb6818731c2cb07a7f40f0a26870c63b` line 52, column 1 (bytes 4709..5050)
 
 ## `fn nonzero(values: List) -> Nat`
 
@@ -81,4 +81,4 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `9f355f092a1279caa48c4814a72039ef99d930bccf244bc59a62683dc4499769` line 58, column 1 (bytes 5058..5460)
+- Declaration: `c2c31fa493ae6c677dfa24f598c7f5c7fb6818731c2cb07a7f40f0a26870c63b` line 58, column 1 (bytes 5052..5454)

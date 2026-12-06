@@ -2,7 +2,7 @@
 
 Generated from the record file (D0, EV5.3); edit the record, not this page.
 
-- Record file: [`docs/progress/1.0/principle-records/quadratic.json`](../../../docs/progress/1.0/principle-records/quadratic.json) (`024f4c5ac7cc0f334955efe97922dd6ecb4436b80b716b2d2e28d183f458ade4`)
+- Record file: [`docs/progress/1.0/principle-records/quadratic.json`](../../../docs/progress/1.0/principle-records/quadratic.json) (`c62d14ec9835d5fb4528d02d60f4084d6adb2e340f4aea1628a9b28c524e1827`)
 - Module reference: [`quadratic`](../reference/quadratic.md)
 - Tool: library
 - Format: `c600-principle-record-draft` version 1
@@ -58,7 +58,7 @@ A record supplies the means of understanding a tool's principle. It does not cer
   - Text: Since 4 < 5 < 9, 2 < √5 < 3. A number a + b√5 with a and b of the same sign has that sign; with opposite signs its sign is that of the larger of a² and 5b², taken with its own term's sign.
   - Evidence:
     - Path: rust/c600-library/tests/ct_lb1_01.rs
-    - Sha256: c997e92dd988e792e122071fbefa1726b14efd2ebf840f8c461798a3a5f8df1c
+    - Sha256: f91ff19a795e497c598d7509c974345187ada1646e111f0d15c79c62be67f1cc
     - Basis: exact_computation
     - Check: producer
     - Label: LB1 Q5 signs against the kernel (LP2 test)
@@ -137,10 +137,10 @@ A record supplies the means of understanding a tool's principle. It does not cer
 
 ## Binding
 
-- Source sha256: 6c82146b6e3014019e47f5ee63687a28c3d646d4daed868c1d116a7c38974070
-- Closure sha256: d509c57986274ed42d5504cca4f5af09628cd3480a155eca5328476c9dcc925e
+- Source sha256: 977355831afcd1ccf94202dbe1adb96177afef4b0b884aedf8f988401d9f3f51
+- Closure sha256: e37ce314b5e5a7fc1eb86ebf0bb884e0f5e60026ebb60721137e56c2577d4f7d
 - Model identity: {"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"full"}
-- Decomposition sha256: ca315c1facc385682610abfde43ae87e242c09a751c00266cc328d619f9327ac
+- Decomposition sha256: bf933a9f7d75ea7ffef9ca8d9c57c9d3dd02ba44e1f20b7c2f9d5bf0030e93ce
 - Statements:
   - 2 < sqrt(5) < 3, and the sign of a + b sqrt(5) is decided by exact comparison of rationals
 

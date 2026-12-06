@@ -2,7 +2,7 @@
 
 Generated from the record file (D0, EV5.3); edit the record, not this page.
 
-- Record file: [`docs/progress/1.0/principle-records/completion.json`](../../../docs/progress/1.0/principle-records/completion.json) (`a4204a28188bacc0ef3529effd53306f2c51f2775bbaf2f097a5d5aac92bbe29`)
+- Record file: [`docs/progress/1.0/principle-records/completion.json`](../../../docs/progress/1.0/principle-records/completion.json) (`9b12d239ed62d605e32cec49df3ca758592f43e99b85e9f1dff0ae8688343556`)
 - Module reference: [`completion`](../reference/completion.md)
 - Tool: library
 - Format: `c600-principle-record-draft` version 1
@@ -133,10 +133,10 @@ A record supplies the means of understanding a tool's principle. It does not cer
 
 ## Binding
 
-- Source sha256: 7b7f95bab0c5782f4469a9c6a0f5a864736bef6e79d1a7b9ed648312a174c7ea
-- Closure sha256: 59b31f5953afaf0bd6165f07cfd0e7f074e2883f60c8ec5a91abb735493a07f8
+- Source sha256: db6a05bd5fd427b29b2a419232069796a8c96f20929a3035698ad09286867812
+- Closure sha256: feaa168350cf54e6d32da48f2055f98303a307b1237993a48bf655917fa888d1
 - Model identity: {"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"full"}
-- Decomposition sha256: 7be88b082341c87848a1b88a7944105c210801f5c76dccd647cec4fdfa074cf0
+- Decomposition sha256: a324a5414931487975024e2a9892a742deb2ccec53767b64da1dbff36956ee81
 - Statements:
   - in the solved state every slot holds its own label
 

@@ -5,10 +5,10 @@ This page is a short overview with links to where things are defined. The frozen
 contracts. The syntax and IR as built are in the
 [syntax and IR freeze packet](../progress/1.0/language-ir-freeze-packet.md).
 
-Status: **the edition, IR and executor contract names that the sources carry are drafts until the owner signs the
-syntax and IR freeze.** The freeze packet's section 1.4 lists the frozen name each one takes in one rename commit after
-the signature. The example below is copied from the source and the generated pages are regenerated from the sources,
-so all of them show whichever names the sources carry.
+Status: **the edition `6cs-1`, the IR `c600-ir-1` and the executor contract `lp1-exec-1` are frozen** (the owner
+signed the syntax and IR freeze on 6 December 2026; the freeze packet's section 1.4 lists the renames). The example
+below is copied from the source and the generated pages are regenerated from the sources, so all of them show the
+names the sources carry.
 
 ## What a module looks like
 
@@ -17,7 +17,7 @@ requires; then come its declarations. Here is the whole of the base library's
 [`words`](reference/words.md) module ([source](../../rust/c600-library/src/words.6cs)):
 
 ```text
-edition "6cs-draft-1";
+edition "6cs-1";
 module words requires [];
 
 export fn power(w: Word, n: Int) -> Word effects [] {

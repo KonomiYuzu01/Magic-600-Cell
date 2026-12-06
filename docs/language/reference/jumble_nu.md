@@ -3,9 +3,9 @@
 Generated from checked metadata (EV5.2); edit the source, not this page.
 
 - Source file: [`rust/c600-jumble-tool/src/jumble_nu.6cs`](../../../rust/c600-jumble-tool/src/jumble_nu.6cs)
-- Source: `45dc0f93d80eafea0d7eba3466cea9789e61ba3198dec35016ee1ba7953ebf84`
+- Source: `37d5df7ef73c586fb73ddc33b421d28536cf5fbb3947eb564e870218b0ca69db`
 - Closure: none: no supported identity is recorded for this module, so no manifest is computed
-- Edition `6cs-draft-1`, IR `c600-ir-draft-1`, contract `lp1-exec-draft-1`
+- Edition `6cs-1`, IR `c600-ir-1`, contract `lp1-exec-1`
 - Capabilities requested: []
 - Principle record: none
 
@@ -17,7 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: [Read("nu")]
 - Reads state: true
 - Base tier (policy table 1): not listed
-- Declaration: `45dc0f93d80eafea0d7eba3466cea9789e61ba3198dec35016ee1ba7953ebf84` line 4, column 1 (bytes 54..421)
+- Declaration: `37d5df7ef73c586fb73ddc33b421d28536cf5fbb3947eb564e870218b0ca69db` line 4, column 1 (bytes 48..415)
 
 ## `export fn drafted_check(drafted: List) -> Record`
 
@@ -27,7 +27,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: [Read("correction_set_check"), Read("nu")]
 - Reads state: true
 - Base tier (policy table 1): not listed
-- Declaration: `45dc0f93d80eafea0d7eba3466cea9789e61ba3198dec35016ee1ba7953ebf84` line 10, column 1 (bytes 423..1190)
+- Declaration: `37d5df7ef73c586fb73ddc33b421d28536cf5fbb3947eb564e870218b0ca69db` line 10, column 1 (bytes 417..1184)
 
 ## `fn defined(values: List) -> Bool`
 
@@ -36,7 +36,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `45dc0f93d80eafea0d7eba3466cea9789e61ba3198dec35016ee1ba7953ebf84` line 22, column 1 (bytes 1192..1285)
+- Declaration: `37d5df7ef73c586fb73ddc33b421d28536cf5fbb3947eb564e870218b0ca69db` line 22, column 1 (bytes 1186..1279)
 
 ## `fn lifted(values: List) -> Record`
 
@@ -45,7 +45,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `45dc0f93d80eafea0d7eba3466cea9789e61ba3198dec35016ee1ba7953ebf84` line 26, column 1 (bytes 1287..1869)
+- Declaration: `37d5df7ef73c586fb73ddc33b421d28536cf5fbb3947eb564e870218b0ca69db` line 26, column 1 (bytes 1281..1863)
 
 ## `fn difference(a: Record, b: Record) -> Record`
 
@@ -54,7 +54,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `45dc0f93d80eafea0d7eba3466cea9789e61ba3198dec35016ee1ba7953ebf84` line 44, column 1 (bytes 1871..2456)
+- Declaration: `37d5df7ef73c586fb73ddc33b421d28536cf5fbb3947eb564e870218b0ca69db` line 44, column 1 (bytes 1865..2450)
 
 ## `fn residues(v: Record) -> List`
 
@@ -63,7 +63,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `45dc0f93d80eafea0d7eba3466cea9789e61ba3198dec35016ee1ba7953ebf84` line 56, column 1 (bytes 2458..2967)
+- Declaration: `37d5df7ef73c586fb73ddc33b421d28536cf5fbb3947eb564e870218b0ca69db` line 56, column 1 (bytes 2452..2961)
 
 ## `fn nonzero(v: Record) -> Nat`
 
@@ -72,4 +72,4 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `45dc0f93d80eafea0d7eba3466cea9789e61ba3198dec35016ee1ba7953ebf84` line 65, column 1 (bytes 2969..3429)
+- Declaration: `37d5df7ef73c586fb73ddc33b421d28536cf5fbb3947eb564e870218b0ca69db` line 65, column 1 (bytes 2963..3423)

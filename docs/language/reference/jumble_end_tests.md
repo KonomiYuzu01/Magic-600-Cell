@@ -3,9 +3,9 @@
 Generated from checked metadata (EV5.2); edit the source, not this page.
 
 - Source file: [`rust/c600-jumble-tool/src/jumble_end_tests.6cs`](../../../rust/c600-jumble-tool/src/jumble_end_tests.6cs)
-- Source: `b76be8e8f1ae8d3ce60079e5ce647ae187d211e3ccccc74bf47324ae0b0a19c8`
+- Source: `e07e03e2227b50f77c835ee226b274952015a3b57072be69ccbd1b85da58cece`
 - Closure: none: no supported identity is recorded for this module, so no manifest is computed
-- Edition `6cs-draft-1`, IR `c600-ir-draft-1`, contract `lp1-exec-draft-1`
+- Edition `6cs-1`, IR `c600-ir-1`, contract `lp1-exec-1`
 - Capabilities requested: []
 - Principle record: none
 
@@ -17,7 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: [Read("sticker_test")]
 - Reads state: true
 - Base tier (policy table 1): not listed
-- Declaration: `b76be8e8f1ae8d3ce60079e5ce647ae187d211e3ccccc74bf47324ae0b0a19c8` line 4, column 1 (bytes 61..192)
+- Declaration: `e07e03e2227b50f77c835ee226b274952015a3b57072be69ccbd1b85da58cece` line 4, column 1 (bytes 55..186)
 
 ## `export fn retained_checkpoint(w: Word) -> RetainedCheckpointVerdict`
 
@@ -27,7 +27,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: [Read("retained_checkpoint")]
 - Reads state: true
 - Base tier (policy table 1): not listed
-- Declaration: `b76be8e8f1ae8d3ce60079e5ce647ae187d211e3ccccc74bf47324ae0b0a19c8` line 8, column 1 (bytes 194..363)
+- Declaration: `e07e03e2227b50f77c835ee226b274952015a3b57072be69ccbd1b85da58cece` line 8, column 1 (bytes 188..357)
 
 ## `export fn label_checkpoint() -> LabelCheckpointVerdict`
 
@@ -37,4 +37,4 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: [Read("label_checkpoint")]
 - Reads state: true
 - Base tier (policy table 1): not listed
-- Declaration: `b76be8e8f1ae8d3ce60079e5ce647ae187d211e3ccccc74bf47324ae0b0a19c8` line 12, column 1 (bytes 365..512)
+- Declaration: `e07e03e2227b50f77c835ee226b274952015a3b57072be69ccbd1b85da58cece` line 12, column 1 (bytes 359..506)

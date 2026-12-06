@@ -2,7 +2,7 @@
 
 Generated from the record file (D0, EV5.3); edit the record, not this page.
 
-- Record file: [`docs/progress/1.0/principle-records/guarded_setups.json`](../../../docs/progress/1.0/principle-records/guarded_setups.json) (`36ed4656aea4d76a7b8a40302b0e48d4581bb80984ed18a337e5bbbfb472e469`)
+- Record file: [`docs/progress/1.0/principle-records/guarded_setups.json`](../../../docs/progress/1.0/principle-records/guarded_setups.json) (`35597120d343a98a0287100c960058bf004e1a56204b340f295fd61e13e1d8e8`)
 - Module reference: [`guarded_setups`](../reference/guarded_setups.md)
 - Tool: library
 - Format: `c600-principle-record-draft` version 1
@@ -111,10 +111,10 @@ A record supplies the means of understanding a tool's principle. It does not cer
 
 ## Binding
 
-- Source sha256: d9e0c3696071fb270a6e88f0c47fc5338e6f1fe2adf2f643e71b974150e8aad2
-- Closure sha256: 6e573f9bee4fce8e16c92bf83c6f76a86298abc87bb2a9f51fb01973c3bd2c16
+- Source sha256: 6d7b697579dd0c9ecd5addf85400ecb6233443e84da2a7f745d8eab9085dd9fc
+- Closure sha256: 250bade61ac60dba36392dbf34ac91a36a07372a3483eacec15a3ecd91d151aa
 - Model identity: {"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"full"}
-- Decomposition sha256: 23fc9a11f28850e2b87b82365b153d7a34cb78578500c80d260ed2e5afc03fa5
+- Decomposition sha256: f5e2ab8eac0d880a5e1115cd7b8bf029c06e0db194b2b683b70931a1d4b469a7
 - Statements:
   - a buffer position of an orbit has no guarded setup
 

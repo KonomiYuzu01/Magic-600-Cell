@@ -3,9 +3,9 @@
 Generated from checked metadata (EV5.2); edit the source, not this page.
 
 - Source file: [`rust/c600-library/src/research_bigint.6cs`](../../../rust/c600-library/src/research_bigint.6cs)
-- Source: `2bc46452dc26d9e5de777ca9545335f63f1900ad674ccc17f95ea46ce4d89f38`
+- Source: `506a3b8a9db1fb56f47ee814c141578ae3c3186e08304df1471546ba77cbeb20`
 - Closure: none: no supported identity is recorded for this module, so no manifest is computed
-- Edition `6cs-draft-1`, IR `c600-ir-draft-1`, contract `lp1-exec-draft-1`
+- Edition `6cs-1`, IR `c600-ir-1`, contract `lp1-exec-1`
 - Capabilities requested: []
 - Principle record: none
 
@@ -17,7 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: []
 - Reads state: false
 - Base tier (policy table 1): not listed
-- Declaration: `2bc46452dc26d9e5de777ca9545335f63f1900ad674ccc17f95ea46ce4d89f38` line 4, column 1 (bytes 60..621)
+- Declaration: `506a3b8a9db1fb56f47ee814c141578ae3c3186e08304df1471546ba77cbeb20` line 4, column 1 (bytes 54..615)
 
 ## `export fn product(factors: List) -> Int`
 
@@ -27,7 +27,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: []
 - Reads state: false
 - Base tier (policy table 1): not listed
-- Declaration: `2bc46452dc26d9e5de777ca9545335f63f1900ad674ccc17f95ea46ce4d89f38` line 13, column 1 (bytes 623..936)
+- Declaration: `506a3b8a9db1fb56f47ee814c141578ae3c3186e08304df1471546ba77cbeb20` line 13, column 1 (bytes 617..930)
 
 ## `export fn affine_recurrence(start: Int, multiplier: Int, increment: Int, steps: Nat) -> Int`
 
@@ -37,7 +37,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: []
 - Reads state: false
 - Base tier (policy table 1): not listed
-- Declaration: `2bc46452dc26d9e5de777ca9545335f63f1900ad674ccc17f95ea46ce4d89f38` line 19, column 1 (bytes 938..1167)
+- Declaration: `506a3b8a9db1fb56f47ee814c141578ae3c3186e08304df1471546ba77cbeb20` line 19, column 1 (bytes 932..1161)
 
 ## `export fn binomial_sum(n: Nat, terms: List, constant: Int) -> Int`
 
@@ -47,7 +47,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: []
 - Reads state: false
 - Base tier (policy table 1): not listed
-- Declaration: `2bc46452dc26d9e5de777ca9545335f63f1900ad674ccc17f95ea46ce4d89f38` line 25, column 1 (bytes 1169..1612)
+- Declaration: `506a3b8a9db1fb56f47ee814c141578ae3c3186e08304df1471546ba77cbeb20` line 25, column 1 (bytes 1163..1606)
 
 ## `export fn digit_count(x: Int) -> Nat`
 
@@ -57,7 +57,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: []
 - Reads state: false
 - Base tier (policy table 1): not listed
-- Declaration: `2bc46452dc26d9e5de777ca9545335f63f1900ad674ccc17f95ea46ce4d89f38` line 32, column 1 (bytes 1614..2586)
+- Declaration: `506a3b8a9db1fb56f47ee814c141578ae3c3186e08304df1471546ba77cbeb20` line 32, column 1 (bytes 1608..2580)
 
 ## `export fn symbolic_bound(name: Text, value: Int, premises: List) -> Record`
 
@@ -67,7 +67,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: []
 - Reads state: false
 - Base tier (policy table 1): not listed
-- Declaration: `2bc46452dc26d9e5de777ca9545335f63f1900ad674ccc17f95ea46ce4d89f38` line 49, column 1 (bytes 2588..2913)
+- Declaration: `506a3b8a9db1fb56f47ee814c141578ae3c3186e08304df1471546ba77cbeb20` line 49, column 1 (bytes 2582..2907)
 
 ## `fn magnitude(x: Int) -> Int`
 
@@ -76,7 +76,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `2bc46452dc26d9e5de777ca9545335f63f1900ad674ccc17f95ea46ce4d89f38` line 53, column 1 (bytes 2915..3050)
+- Declaration: `506a3b8a9db1fb56f47ee814c141578ae3c3186e08304df1471546ba77cbeb20` line 53, column 1 (bytes 2909..3044)
 
 ## `fn climb(s: Record, m: Int) -> Record`
 
@@ -85,4 +85,4 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `2bc46452dc26d9e5de777ca9545335f63f1900ad674ccc17f95ea46ce4d89f38` line 60, column 1 (bytes 3052..3768)
+- Declaration: `506a3b8a9db1fb56f47ee814c141578ae3c3186e08304df1471546ba77cbeb20` line 60, column 1 (bytes 3046..3762)

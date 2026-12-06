@@ -2,7 +2,7 @@
 
 Generated from the record file (D0, EV5.3); edit the record, not this page.
 
-- Record file: [`docs/progress/1.0/principle-records/orbits.json`](../../../docs/progress/1.0/principle-records/orbits.json) (`b7600869ae939ae17a0a2aa8e42484bd92f3daece3bb0a110cff19e88a4f06da`)
+- Record file: [`docs/progress/1.0/principle-records/orbits.json`](../../../docs/progress/1.0/principle-records/orbits.json) (`8b2c3d1795f8209dc7d96955b96011d33da87a97a070ddfc27077550812bde53`)
 - Module reference: [`orbits`](../reference/orbits.md)
 - Tool: library
 - Format: `c600-principle-record-draft` version 1
@@ -166,10 +166,10 @@ A record supplies the means of understanding a tool's principle. It does not cer
 
 ## Binding
 
-- Source sha256: 57cf50c1127d096c70897272f88c0f16ac3f1b63d29922f202643383ba5bfcb9
-- Closure sha256: b8d3ab5327d23ae436c0576101a6abdd0e814b390984a4a8255b4851bc7e0bb7
+- Source sha256: 922a10eb20f33c229ae72533edeef7131992c1ae592e4004a685f495899d799a
+- Closure sha256: 39b65f3c4efbc933c6de3796399987c9e5911a19ce5edc6de544f2a2e7b2bf32
 - Model identity: {"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"full"}
-- Decomposition sha256: bc8aab7cacd3ed4928fb743d7cca1a95fc0ecca6a5632dce27defe2c3d6047dc
+- Decomposition sha256: 9b7c03048c41e5714b0c907a90bee63e328ee25602eb3e7eee31e71948777dfc
 - Statements:
   - -1 is the orbit table's index for the 600 fixed cell centres, which are 600 singleton position orbits, one per cell
 

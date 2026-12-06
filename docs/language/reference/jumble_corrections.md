@@ -3,9 +3,9 @@
 Generated from checked metadata (EV5.2); edit the source, not this page.
 
 - Source file: [`rust/c600-jumble-tool/src/jumble_corrections.6cs`](../../../rust/c600-jumble-tool/src/jumble_corrections.6cs)
-- Source: `125434ee481fb903b781b1c786b580b10b8ec7881447705b38b235906ce08fe3`
+- Source: `f0345d160682859ecc9bdd36a2e6a05cd46501530c02d0e0557c5f72759081b9`
 - Closure: none: no supported identity is recorded for this module, so no manifest is computed
-- Edition `6cs-draft-1`, IR `c600-ir-draft-1`, contract `lp1-exec-draft-1`
+- Edition `6cs-1`, IR `c600-ir-1`, contract `lp1-exec-1`
 - Capabilities requested: []
 - Principle record: none
 
@@ -17,4 +17,4 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: [Read("correction_lookup")]
 - Reads state: true
 - Base tier (policy table 1): not listed
-- Declaration: `125434ee481fb903b781b1c786b580b10b8ec7881447705b38b235906ce08fe3` line 4, column 1 (bytes 63..881)
+- Declaration: `f0345d160682859ecc9bdd36a2e6a05cd46501530c02d0e0557c5f72759081b9` line 4, column 1 (bytes 57..875)
