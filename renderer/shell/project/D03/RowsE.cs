@@ -87,7 +87,9 @@ public sealed class RowsE : IShellRows
 
     public void Dump(IDictionary<string, object?> line)
     {
-        if (FindPane()?.Ladder is not { } ladder)
+        // Only while the Learn pane is shown (CS Q6): a dump holds what the screen shows, and a layout without the
+        // Learn tab shows no card and no task.
+        if (FindPane() is not { Ladder: { } ladder } pane || !pane.IsVisibleInTree())
         {
             return;
         }
