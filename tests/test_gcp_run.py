@@ -1536,6 +1536,25 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertEqual([l for l in code if "$WarmUp" in l and "Invoke-Probe" not in l and "PROBE" not in l],
                          ["$WarmUp = 'none'", "      $WarmUp = Invoke-WarmUp"])
 
+    def test_q9_a_warm_up_that_fails_for_another_reason_stops_the_batches(self):
+        # CS Q9: a foreground-only mismatch goes on; any other failure of the warm-up stops a d03 suite with 37 before
+        # its first batch. The warm-up's result goes beside the report as warm-up.json, pushed with it.
+        code = ps_code(RUN_PS1)
+        text = "\n".join(code)
+        warm = "\n".join(block(code, "function Invoke-WarmUp", 'return "$code/$seconds"'))
+        self.assertIn("$Foreground = 'the foreground changed during the first five seconds'", text)
+        self.assertIn("$mismatches = @((Get-Content -Raw -LiteralPath \"$out\\d02-run.json\" | ConvertFrom-Json).mismatches)", warm)
+        self.assertIn("if ($mismatches.Count -eq 1 -and $mismatches[0] -eq $Foreground) { $script:WarmUpKind = 'foreground' }", warm)
+        main = text[text.index("    if ($desktop) {"):]
+        stop = "elseif ($WarmUpKind -eq 'failed') { Add-Failure \"warm-up: $WarmUp, not the foreground rule\"; $code = 37 }"
+        self.assertIn(stop, main)
+        self.assertLess(main.index("Invoke-Probe $desktop"), main.index(stop))
+        self.assertLess(main.index(stop), main.index("else { $code = Invoke-Batches }"))
+        self.assertIn("37 the warm-up failed for a reason other than the foreground rule", RUN_PS1.read_text(encoding="utf-8"))
+        report = "\n".join(block(code, "function Invoke-Report", "return 0"))
+        self.assertLess(report.index("warm-up.json"), report.index("'--report'"))
+        self.assertIn('@("$RunRel/report.json", "$RunRel/warm-up.json")', report)
+
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
 class D03RerunSealedTests(StubbedGcloud):

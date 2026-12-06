@@ -452,6 +452,20 @@ class Review(Sandbox):
         self.assertIn("read only from the progress store", note)
         self.assertNotIn("derived from the sequence", note)
 
+    def test_q9_the_cold_start_hold_is_a_machine_finding(self):
+        # The warm-up's foreground-only mismatch reaches the report as a machine finding, never as a defect, a false
+        # alarm or an agent's finding; with no warm-up file the report has none.
+        self.assertEqual(solve_test.report(self.root)["machine_findings"], [])
+        (self.root / solve_test.WARM_UP).write_text(json.dumps({"exit": 1, "seconds": 33, "kind": "foreground"}))
+        doc = solve_test.report(self.root)
+        self.assertEqual(len(doc["machine_findings"]), 1)
+        finding = doc["machine_findings"][0]
+        self.assertEqual(finding["warm_up"], {"exit": 1, "seconds": 33, "kind": "foreground"})
+        self.assertIn("foreground", finding["finding"])
+        self.assertIn("never a planted defect, a false alarm or an agent's finding", finding["note"])
+        (self.root / solve_test.WARM_UP).write_text(json.dumps({"exit": 0, "seconds": 16, "kind": "ok"}))
+        self.assertEqual(solve_test.report(self.root)["machine_findings"], [])
+
 
 class Runner(unittest.TestCase):
     """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes
