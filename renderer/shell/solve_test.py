@@ -790,10 +790,18 @@ def answer_unit(unit: str, answer_path: Path, out: Path, seed: int | None = None
     raw = answer_path.read_bytes()
     doc = json.loads(raw.decode("utf-8"))
     if not isinstance(doc, dict) or doc.get("format") != ANSWER_FORMAT or set(doc) - {"format", "unit", "attempt",
-                                                                                       "answer", "note"}:
-        raise ValueError(f"{answer_path.name}: an answer file is {ANSWER_FORMAT} with unit, attempt, answer and note")
+                                                                                       "answer", "findings", "friction",
+                                                                                       "note"}:
+        raise ValueError(f"{answer_path.name}: an answer file is {ANSWER_FORMAT} with unit, attempt, answer, findings, "
+                         "friction and note")
     if doc.get("unit") != unit or doc.get("attempt") not in (1, 2) or "answer" not in doc:
         raise ValueError(f"{answer_path.name}: the answer names another unit, no attempt 1 or 2, or no answer")
+    # F-1: the agent's findings (sentences) and friction (objects) for the attempt travel with its answer, which may be
+    # null when no record showed the value.
+    findings, said = doc.get("findings", []), doc.get("friction", [])
+    if not isinstance(findings, list) or not all(isinstance(item, str) for item in findings) \
+            or not isinstance(said, list) or not all(isinstance(item, dict) for item in said):
+        raise ValueError(f"{answer_path.name}: findings are sentences and friction is a list of objects")
     if leaks(json.dumps(doc, ensure_ascii=False)):
         raise ValueError(f"{answer_path.name}: the answer holds a leak word")
     if (fixture.get("answer") or {}).get("kind") != "value":
@@ -821,7 +829,8 @@ def answer_unit(unit: str, answer_path: Path, out: Path, seed: int | None = None
     dumps = [json.loads(line) for line in dumps_file.read_text(encoding="utf-8").splitlines() if line.strip()]
     answered = {"format": ANSWERED_FORMAT, "unit": unit, "key": key, "attempt": attempt,
                 "script_sha256": record.get("script_sha256"), "answer_sha256": hashlib.sha256(raw).hexdigest(),
-                "answer": doc["answer"], "completed": completed(fixture, {"answer": doc["answer"]}, dumps)}
+                "answer": doc["answer"], "completed": completed(fixture, {"answer": doc["answer"]}, dumps),
+                "findings": findings, "friction": friction(doc, unit)}
     out.mkdir(parents=True)
     if leaks(json.dumps(answered, ensure_ascii=False)):
         raise RuntimeError("the answer's record would hold a leak word")
@@ -891,15 +900,16 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
     false alarms (from a judge's file, when given); the boundary ledger; the friction list; and the attempt audit.
     Only the report names defects."""
     units = records(run)
-    # E-F1: an answer after play gives its attempt's completion (one per attempt; the first found counts).
-    answers: dict[tuple, bool] = {}
+    # E-F1: an answer after play gives its attempt's completion (one per attempt; the first found counts), and (F-1)
+    # its findings and friction.
+    answers: dict[tuple, dict] = {}
     for path in sorted(run.rglob(ANSWERED)):
         try:
             doc = load_json(path)
         except (OSError, ValueError):
             continue
         if isinstance(doc, dict) and doc.get("format") == ANSWERED_FORMAT:
-            answers.setdefault((doc.get("key"), doc.get("attempt")), doc.get("completed") is True)
+            answers.setdefault((doc.get("key"), doc.get("attempt")), doc)
     defects = load_defects(defects_path) if defects_path else None
     judged = load_json(judged_path) if judged_path else None
     if judged is not None and judged.get("format") != JUDGED_FORMAT:
@@ -921,7 +931,8 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
             p[record["status"]] += 1
             continue
         p["failed"] += record["status"] != "played"
-        done = record.get("completed") is True or answers.get((record["key"], record.get("attempt"))) is True
+        answered = answers.get((record["key"], record.get("attempt"))) or {}
+        done = record.get("completed") is True or answered.get("completed") is True
         p["completed"] += done
         if done:
             p["operations"].append(record.get("operations", 0))
@@ -929,7 +940,7 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
         p["words"] += record.get("words", 0)
         p["keys"] |= set(record.get("keys", []))
         boundary_total += (record.get("boundary") or {}).get("total", 0)
-        frictions += record.get("friction", [])
+        frictions += record.get("friction", []) + list(answered.get("friction") or [])
         if defects is not None and record.get("sealed"):
             defect = select(defects, record["profile"], record["fixture"], record["seed"])
             if defect["change"]:
@@ -937,8 +948,10 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
             verdict = (judged or {}).get("units", {}).get(f"{record['unit']}#{record.get('attempt')}")
             if verdict is None:
                 script = folder / UNIT / "script.json"
+                said = answered.get("findings") if "findings" in answered else \
+                    load_json(script).get("findings", []) if script.is_file() else []
                 unjudged.append({"unit": record["unit"], "attempt": record.get("attempt"), "defect": defect["id"],
-                                 "findings": load_json(script).get("findings", []) if script.is_file() else []})
+                                 "findings": said})
             else:
                 found += [d for d in verdict.get("found", []) if d == defect["id"]]
                 false_alarms += int(verdict.get("false_alarms", 0))

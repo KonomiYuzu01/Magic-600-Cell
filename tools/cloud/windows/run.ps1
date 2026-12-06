@@ -102,7 +102,8 @@
 #       {"id": "r01", "kind": "reach", "script": "scripts/r01.json", "names": "names.json", "sealed": false}
 #     ]
 #   }
-# An answer unit's script is its answer file (magic600-d03-unit-answer/1: unit, attempt, answer, note); it answers the
+# An answer unit's script is its answer file (magic600-d03-unit-answer/1: unit, attempt, answer (null when none was
+# given), findings, friction and note; F-1); it answers the
 # played attempt of the same profile, fixture and, when sealed, seed (E-F1).
 # id: 1 to 40 of a-z, 0-9 and -, unique in the batch; profile and fixture: 1 to 64 of a-z, 0-9, _ and -; script and
 # names: paths inside the batch folder of A-Z, a-z, 0-9, ., _, - and /, ending .json, with no .. part; seed: 0 to

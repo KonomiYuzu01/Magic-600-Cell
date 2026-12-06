@@ -8,9 +8,10 @@ it is told; they live here, in the repository, beside the driver whose formats t
    record shows the value), its findings and friction, and, if it wants one, attempt 2's script.
 3. `after`, attempt 2: attempt 2's records. The agent replies with its answer for attempt 2, its findings and friction.
 
-`split` turns a reply into the files the run takes: a script (`solve_test.SCRIPT_FORMAT`) and an answer
-(`solve_test.ANSWER_FORMAT`) for the VM, and a findings file for the judge. A script carries no answer, findings or
-friction: the answer comes after play, from the records (E-F1). A reply that breaks a rule is refused with its reason,
+`split` turns a reply into the files the run takes: a script (`solve_test.SCRIPT_FORMAT`) and, after each played
+attempt, one answer file (`solve_test.ANSWER_FORMAT`) for the VM with the answer (null when none was given), the
+findings and the friction; the VM copies them into the answered record, which the report reads (F-1). A script carries
+no answer, findings or friction: they come after play, from the records (E-F1). A reply that breaks a rule is refused with its reason,
 and `again` asks for it once more.
 
 No message names a key, a chord or a binding by way of example: the keys an agent knows are the ones its brief lists,
@@ -39,7 +40,6 @@ sys.path.insert(0, str(HERE))
 import solve_test  # noqa: E402
 
 REPLY_FORMAT = "magic600-d03-agent-reply/1"
-FINDINGS_FORMAT = "magic600-d03-agent-findings/1"
 MODIFIERS = ("Ctrl", "Shift", "Alt")
 # The key names the D02 player presses (Godot's names, OS.FindKeycodeFromString), in the order the rules list them.
 KEY_NAMES = ("A to Z, 0 to 9, F1 to F12, Space, Enter, Escape, Tab, Backspace, Delete, Home, End, PageUp, PageDown, "
@@ -246,17 +246,19 @@ def split(text: str, unit: str, after_attempt: int, folder: Path) -> dict[str, P
         raise Refused("\"answer\" is a whole number or a word, as a record shows it")
     if answer is not None and solve_test.leaks(json.dumps(answer, ensure_ascii=False)):
         raise Refused("the answer holds a word the test reserves")
+    # F-1: the answer file carries the findings and friction to the VM, which copies them into the answered record.
+    # That record is pushed, so it may hold no reserved word either.
+    if solve_test.leaks(json.dumps([findings, friction, note], ensure_ascii=False)):
+        raise Refused("the findings, friction or note hold a word the test reserves; write it another way")
     # R-m1: everything is checked before the folder is made, so a refused reply writes nothing.
     files: dict[str, tuple[str, str]] = {}
     if "script" in doc:
         files["script"] = ("script-2.json", check_script(doc["script"], unit, 2))
-    if answer is not None:
-        files["answer"] = (f"answer-{after_attempt}.json", json.dumps(
-            {"format": solve_test.ANSWER_FORMAT, "unit": unit, "attempt": after_attempt, "answer": answer},
-            ensure_ascii=False, indent=1) + "\n")
-    files["findings"] = (f"findings-{after_attempt}.json", json.dumps(
-        {"format": FINDINGS_FORMAT, "unit": unit, "attempt": after_attempt, "findings": findings,
-         "friction": friction, **({"note": note} if note else {})}, ensure_ascii=False, indent=1) + "\n")
+    # F-1: one answer file per played attempt, with its answer (null when none was given), findings and friction.
+    files["answer"] = (f"answer-{after_attempt}.json", json.dumps(
+        {"format": solve_test.ANSWER_FORMAT, "unit": unit, "attempt": after_attempt, "answer": answer,
+         "findings": findings, "friction": friction, **({"note": note} if note else {})},
+        ensure_ascii=False, indent=1) + "\n")
     return write(folder, files)
 
 

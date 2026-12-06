@@ -110,10 +110,20 @@ class Split(unittest.TestCase):
                  "findings": ["A sentence."], "friction": [{"step": 2, "wanted": "x", "tried": "y", "answer": "z"}],
                  "script": script(2)}
         written = d03_agent.split(json.dumps(reply), UNIT, 1, self.out)
-        answer = json.loads(written["answer"].read_text(encoding="utf-8"))
-        self.assertEqual(answer, {"format": solve_test.ANSWER_FORMAT, "unit": UNIT, "attempt": 1, "answer": 6480})
         self.assertEqual(solve_test.load_script(written["script"], UNIT)[0]["attempt"], 2)
-        self.assertEqual(json.loads(written["findings"].read_text(encoding="utf-8"))["findings"], ["A sentence."])
+        # F-1: the findings and friction travel in the answer file, which the VM answers with; no other file.
+        self.assertEqual(sorted(written), ["answer", "script"])
+        self.assertEqual(json.loads(written["answer"].read_text(encoding="utf-8")),
+                         {"format": solve_test.ANSWER_FORMAT, "unit": UNIT, "attempt": 1, "answer": 6480,
+                          "findings": ["A sentence."], "friction": [{"step": 2, "wanted": "x", "tried": "y", "answer": "z"}]})
+        self.assertEqual(sorted(p.name for p in self.out.iterdir()), ["answer-1.json", "script-2.json"])
+
+    def test_a_reply_with_no_answer_still_carries_its_findings(self):
+        reply = {"format": d03_agent.REPLY_FORMAT, "unit": UNIT, "attempt": 2, "findings": ["A sentence."]}
+        written = d03_agent.split(json.dumps(reply), UNIT, 2, self.out)
+        self.assertEqual(json.loads(written["answer"].read_text(encoding="utf-8")),
+                         {"format": solve_test.ANSWER_FORMAT, "unit": UNIT, "attempt": 2, "answer": None,
+                          "findings": ["A sentence."], "friction": []})
 
     def test_refusals(self):
         reply = {"format": d03_agent.REPLY_FORMAT, "unit": UNIT, "attempt": 2}
@@ -130,6 +140,7 @@ class Split(unittest.TestCase):
             ("other attempt", json.dumps({**reply, "attempt": 1}), 2),
             ("answer true", json.dumps({**reply, "answer": True}), 2),
             ("findings not sentences", json.dumps({**reply, "findings": [{"a": 1}]}), 2),
+            ("findings with a reserved word", json.dumps({**reply, "findings": ["a defect in the strip"]}), 2),
             # R-M2: steps that are not a list are refused, never a TypeError.
             ("steps a number", json.dumps({**script(), "steps": 5}), 0),
             ("steps an object", json.dumps({**script(), "steps": {"chord": "A"}}), 0),

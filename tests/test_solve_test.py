@@ -887,6 +887,36 @@ class Fix(Sandbox):
             with self.subTest(fixture=row["id"]):
                 self.assertFalse(solve_test.shown(row, [{"lines": [["frame", "Solve"]], "named": -1}]))
 
+    def test_f_1_findings_and_friction_reach_the_report_through_the_answer(self):
+        # F-1 (Fable, gate 6): the agents' findings and friction were written to a file nothing read, and the report
+        # took them from the script, which never carries them. The answer after play carries them: answer_unit copies
+        # them into the answered record, and the report reads them from there. An answer may be null (none given).
+        defects = self.root / "list.json"
+        defects.write_text(json.dumps({"format": "magic600-d03-defects/1", "defects": [
+            {"id": "fable-91", "profile": "Novice", "kind": "wrong state",
+             "change": [{"file": "tools/looklab/data/learn/levels.json", "path": ["marks", "open"], "op": "set",
+                         "value": "shut"}]}]}), encoding="utf-8")
+        unit, ledger = "novice/lv5-wanted", self.root / "work"
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("s1"), "chrome",
+                            defects_path=defects, seed=7, player=FakeShell())
+        said = {"step": 1, "wanted": "name a Target", "tried": "E", "answer": "Target p0334"}
+        code, answered = solve_test.answer_unit(unit, self.answer(unit, 1, None, findings=["the mark reads shut"],
+                                                                  friction=[said]),
+                                                self.out("a1"), seed=7, ledgers=[ledger])
+        self.assertEqual((code, answered["completed"], answered["findings"]), (0, False, ["the mark reads shut"]))
+        self.assertEqual([(f["unit"], f["wanted"], f["answer"]) for f in answered["friction"]],
+                         [(unit, "name a Target", "Target p0334")])
+        doc = solve_test.report(self.root, defects)
+        self.assertEqual(doc["defects"]["unjudged"][0]["findings"], ["the mark reads shut"])
+        self.assertEqual([f["wanted"] for f in doc["friction"]], ["name a Target"])
+        # Findings that are not sentences, or friction that is not objects, are refused.
+        solve_test.run_unit("novice/lv5-buffer", self.script(unit_script("novice/lv5-buffer", [{"chord": "A"}])),
+                            self.out("s2"), "chrome", player=FakeShell())
+        for more in ({"findings": [1]}, {"findings": "a sentence"}, {"friction": ["x"]}):
+            with self.subTest(more=more), self.assertRaises(ValueError):
+                solve_test.answer_unit("novice/lv5-buffer", self.answer("novice/lv5-buffer", 1, None, **more),
+                                       self.out(f"b{self.n}"), ledgers=[ledger])
+
     def test_r_m2_an_answer_finds_the_played_record_among_others_of_its_attempt(self):
         # R-m2: answer_unit took the first record with the key and attempt; a not_run or started record found first
         # refused a valid answer. The played record is preferred; only when none played is the answer refused.
