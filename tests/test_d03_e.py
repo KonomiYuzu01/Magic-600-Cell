@@ -191,6 +191,21 @@ class LadderPane(unittest.TestCase):
         self.assertIn("catch (Exception error) when (error is IOException or UnauthorizedAccessException or "
                       "JsonException or FormatException", help_)
 
+    def test_m2_a_level_opens_its_keys_in_the_key_maps_disclosure(self):
+        # Fable's CS on edf9caaf, M2: KeyDisclosure.Open ("A level opens its commands' keys") had no caller. Open card
+        # and Try open the level's keys (levels.json's discloses.keys) in the shell's key map, through LearnLadder.
+        learn = text(LAB / "app" / "Chrome" / "Model" / "Learn.cs")
+        self.assertIn("public void Disclose(KeyDisclosure disclosure, string id)", learn)
+        self.assertIn("disclosure.Open(level.Keys);", learn)
+        rows = text(PROJECT / "D03" / "RowsE.cs")
+        execute = rows[rows.index("public void Execute("):rows.index("public void Dump(")]
+        self.assertEqual(execute.count("Disclose(ladder, id);"), 2)
+        for row in ("case LearnPane.CardRow:", "case LearnPane.TryRow:"):
+            case = execute.split(row, 1)[1].split("break;", 1)[0]
+            self.assertIn("Disclose(ladder, id);", case, row)
+        self.assertIn("if (GodotObject.IsInstanceValid(RowsA.Keys)) ladder.Disclose(RowsA.Keys!.Disclosure, id);", rows)
+        self.assertIn('("D03ELevelOpensItsKeys", D03ELevelOpensItsKeys)', text(LAB / "tests" / "D03ETests.cs"))
+
     def test_the_ladder_enables_nothing(self):
         """Rule R1: no ladder code names a command's availability, a key or a layout's vocabulary."""
         for path in (LAB / "app" / "Chrome" / "Model" / "Learn.cs", LAB / "app" / "Chrome" / "Ui" / "LearnPane.cs",

@@ -16,6 +16,7 @@ internal static partial class Program
         ("D03ELadderCheckNamesNoMove", D03ELadderCheckNamesNoMove),
         ("D03ELadderTryOpensTheFixtureAndNoMark", D03ELadderTryOpensTheFixtureAndNoMark),
         ("D03ELadderOnlyWhenTheHostAsks", D03ELadderOnlyWhenTheHostAsks),
+        ("D03ELevelOpensItsKeys", D03ELevelOpensItsKeys),
     };
 
     private static string D03ELearnFolder => FileAt("data/learn");
@@ -115,6 +116,27 @@ internal static partial class Program
         Check(ladder.Try("LV5") && ladder.OpenFixture == null, "a blocked fixture opened");
         Check(!ladder.Try("LV99"), "Try ran on an unknown level");
         Sequence(ladder.Levels.Select(level => ladder.MarkWords(level.Id)[0]), new[] { "transferred", "open", "open", "open" });
+    }
+
+    // CS M2 (Fable, 6 December 2026): a level opens its commands' keys in the key map's disclosure when its card is
+    // opened or it is tried. With disclosure on, an opened level's keys read disclosed and an unopened level's unbound.
+    private static void D03ELevelOpensItsKeys()
+    {
+        LearnLadder ladder = LearnLadder.Load(D03ELearnFolder);
+        var disclosure = new KeyDisclosure();
+        Check(disclosure.State("orbit.switch", "Tab") == null, "disclosure is on before a level opened a key");
+        ladder.Disclose(disclosure, "LV3");
+        Check(disclosure.On, "opening a level left disclosure off");
+        Sequence(disclosure.Opened.OrderBy(c => c, StringComparer.Ordinal), ladder.Level("LV3")!.Keys.OrderBy(c => c, StringComparer.Ordinal), "LV3 opened other keys");
+        Equal(disclosure.State("orbit.switch", "Tab"), KeyCapState.Disclosed);
+        Equal(disclosure.State("view.residuals", "R"), KeyCapState.Disclosed);
+        Equal(disclosure.State("target.current.set", "T"), KeyCapState.Unbound);
+        ladder.Disclose(disclosure, "LV99");
+        Equal(disclosure.Opened.Count, ladder.Level("LV3")!.Keys.Count);
+        // A level with no key opens nothing; the user's own choice stays.
+        disclosure.Set("off");
+        ladder.Disclose(disclosure, "LV8");
+        Check(!disclosure.On, "a level turned disclosure back on after the user turned it off");
     }
 
     // E2 after the fresh read: the ladder exists only when the host asks (the shell with D02 on). A design folder staged
