@@ -55,10 +55,7 @@ def expect_ladder(dumps: list[dict], source: dict, state: str | None) -> list[st
 
 # The track's scripts and their expectations: {script name: expect(dumps, source, state) -> problems}.
 EXPECT: dict = {"d03-e-ladder": expect_ladder}
-# d03-e-ladder needs sample mode (session.practice runs only there), but tests/test_renderer_shell.py's D02Host pin
-# asserts d02_run.IN_SAMPLE_MODE exactly, so an entry here would fail that shared test. Until the integrator widens the
-# pin, the script is played in sample mode by solve_test.py's check unit (play's sample flag) and stays out of the set.
-IN_SAMPLE_MODE: set = set()
+IN_SAMPLE_MODE = {"d03-e-ladder"}
 ON_FIXTURE: set = set()
 
 

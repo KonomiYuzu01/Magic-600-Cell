@@ -333,7 +333,7 @@ class LadderScript(unittest.TestCase):
         sidecar = text(SHELL / "d03_e.py")
         self.assertIn('EXPECT: dict = {"d03-e-ladder": expect_ladder}', sidecar)
         self.assertIn("run.IN_SAMPLE_MODE.update(IN_SAMPLE_MODE)", sidecar)
-        self.assertIn("IN_SAMPLE_MODE: set = set()", sidecar)  # held out until the shared pin allows sidecar entries
+        self.assertIn('IN_SAMPLE_MODE = {"d03-e-ladder"}', sidecar)
         self.assertNotRegex(sidecar, r"run\.(EXPECT|ON_FIXTURE|IN_SAMPLE_MODE)\s*=")
 
     def test_the_expectation_passes_a_good_run_and_names_each_fault(self):

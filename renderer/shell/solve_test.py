@@ -558,10 +558,8 @@ def run_check(unit: str, name: str, script_path: Path, out: Path, lane: str, bui
     out.mkdir(parents=True)
     record = {"format": RECORD_FORMAT, "unit": unit, "key": unit_key(CHECK, name, None, False), "profile": CHECK,
               "fixture": name, "lane": lane, "sealed": False, "status": None, "problems": []}
-    # The script's own expectations judge it: play() keeps d02_run's entry for a D02 script's name. Track E's own
-    # scripts (d03-e-*) run in sample mode, which d03_e.py cannot yet declare (its IN_SAMPLE_MODE note).
-    sample = name in d02_run.IN_SAMPLE_MODE or name.startswith("d03-e-")
-    _, problems = player(name, script_path, out / RUN, build, None, lane, None, sample)
+    # The script's own expectations judge it: play() keeps d02_run's entry for a D02 script's name.
+    _, problems = player(name, script_path, out / RUN, build, None, lane, None, name in d02_run.IN_SAMPLE_MODE)
     record.update(status="played" if not problems else "failed", problems=problems)
     write_json(out / RECORD, record)
     return (0 if not problems else 1), record
