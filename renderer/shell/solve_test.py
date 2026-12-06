@@ -93,11 +93,18 @@ def place(name: str) -> str:
 NOT_READ = not_read()
 
 
-def plant(defect: dict, folder: Path) -> list[str]:
+def plant(defect: dict, folder: Path, passed: list[str] | None = None) -> list[str]:
     """Copies the data root into folder/data and applies the defect's changes; answers the files it changed, as
     places in the data root. A clean run's defect has no change. A change outside the three trees, to a file that is
     not JSON or not there, or one that leaves its value as it was, is refused before the unit starts."""
     data = copy_data(folder)
+    # The profile's passed levels go into the copy's progress store before any change (M2's start, Fable's answer):
+    # the shell opens and uses their keys in the key map's disclosure, and a change to the store applies on top.
+    if passed:
+        store = data / "learn" / "progress.json"
+        doc = json.loads(store.read_text(encoding="utf-8"))
+        doc["passed"] = list(passed)
+        store.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
     root = data.resolve()
     docs: dict[str, object] = {}
     for change in defect.get("change") or []:
@@ -597,7 +604,7 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     # The unit's data root: planted from the sealed list's defect for this seed, or clean. Its name holds no leak.
     defect = select(load_defects(defects_path), profile, fixture_id, seed) if sealed else {"id": None, "change": []}
     try:
-        plant(defect, out)
+        plant(defect, out, passed=PROFILES[profile]["passed"])
     except ValueError:
         shutil.rmtree(out / DATA, ignore_errors=True)
         record.update(status="refused", problems=[NOT_PREPARED])

@@ -164,6 +164,18 @@ public sealed class LearnLadder
 
     public LearnLevel? Level(string id) => byId.GetValueOrDefault(id);
 
+    /// <summary>M2's start (Fable's answer): the levels the store marks passed start opened and used in the key map's
+    /// disclosure, so their bound keys read quiet; the levels not passed stay unopened, and only what is opened during
+    /// the session shows as new. The host calls it once, with the key map's bindings.</summary>
+    public void StartDisclosure(KeyDisclosure disclosure, IEnumerable<Binding> bindings)
+    {
+        var commands = new HashSet<string>(Levels.Where(level => Passed(level.Id)).SelectMany(level => level.Keys), StringComparer.Ordinal);
+        if (commands.Count == 0) return;
+        disclosure.Open(commands);
+        foreach (Binding binding in bindings)
+            if (commands.Contains(binding.Command)) disclosure.Use(binding.Key);
+    }
+
     /// <summary>CS M2: a level opens its commands' keys (its discloses.keys) in the key map's disclosure, when its card
     /// is opened or it is tried; an unknown level opens nothing. Disclosure shows keys and never enables a row (R1).</summary>
     public void Disclose(KeyDisclosure disclosure, string id)
