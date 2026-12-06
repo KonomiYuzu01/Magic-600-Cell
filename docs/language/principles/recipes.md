@@ -1,0 +1,327 @@
+# Principle record: `recipes`
+
+Generated from the record file (D0, EV5.3); edit the record, not this page.
+
+- Record file: [`docs/progress/1.0/principle-records/recipes.json`](../../../docs/progress/1.0/principle-records/recipes.json) (`6807ad313e10126be304e720ee6c72761be78e6a8bffa284a2182f81975b8477`)
+- Module reference: [`recipes`](../reference/recipes.md)
+- Tool: library
+- Format: `c600-principle-record-draft` version 1
+- Admission: current: complete, bound to this module and written against its current decomposition
+
+A record supplies the means of understanding a tool's principle. It does not certify that anyone understands it (EV5.3, EV5.16), and a cited statement's word is that statement's word only.
+
+## Specification
+
+- Entry: word_step
+  - Function: the recipe step that applies the literal word `letters`
+  - Inputs: letters: a literal word
+  - Parameters:
+    - None: the entry has no parameter beyond its inputs
+  - Budget:
+    - None: the entry sets no budget of its own: a run is bounded by the run limits of the job that runs it (KN7.7)
+  - Output: a recipe step of kind word
+  - Puzzle: any: the entry reads no puzzle state; the instance's values are 600-cell-Full's
+  - Menu:
+    - None: 600-cell-Full has no menu: its 1,200 generators are the model's
+  - Level: L4
+  - Domain: every literal word
+  - Tie rule:
+    - None: the answer is one value: the entry ranks nothing and chooses among nothing
+  - Empty answer:
+    - None: the answer is one value, never an empty collection
+  - Negative scope:
+    - None: the entry answers no yes-or-no question, so it has no negative answer
+  - Outside scope: nothing lies outside: the step is built from the caller's letters as given
+- Entry: star_step
+  - Function: the recipe step of the kernel's star at frame node `node` of orbit `orbit`, with sign
+  - Inputs: orbit, node, sign
+  - Parameters:
+    - None: the entry has no parameter beyond its inputs
+  - Budget:
+    - None: the entry sets no budget of its own: a run is bounded by the run limits of the job that runs it (KN7.7)
+  - Output: a recipe step of kind star
+  - Puzzle: 600-cell-Full
+  - Menu:
+    - None: 600-cell-Full has no menu: its 1,200 generators are the model's
+  - Level: L4
+  - Domain: every orbit, node and sign
+  - Tie rule:
+    - None: the answer is one value: the entry ranks nothing and chooses among nothing
+  - Empty answer:
+    - None: the answer is one value, never an empty collection
+  - Negative scope:
+    - None: the entry answers no yes-or-no question, so it has no negative answer
+  - Outside scope: The test evidence covers its recorded recipes. A recipe the kernel cannot expand (a star whose certificate fails) is outside: the row refuses it and the run stops with that code.
+- Entry: star_word
+  - Function: the literal word setup⁻¹ relocation⁻¹ seed relocation setup
+  - Inputs: setup, relocation, seed: literal words
+  - Parameters:
+    - None: the entry has no parameter beyond its inputs
+  - Budget:
+    - None: the entry sets no budget of its own: a run is bounded by the run limits of the job that runs it (KN7.7)
+  - Output: a literal word
+  - Puzzle: any: the entry reads no puzzle state; the instance's values are 600-cell-Full's
+  - Menu:
+    - None: 600-cell-Full has no menu: its 1,200 generators are the model's
+  - Level: L4
+  - Domain: every three literal words
+  - Tie rule:
+    - None: the answer is one value: the entry ranks nothing and chooses among nothing
+  - Empty answer: The result is empty exactly when all three words are empty.
+  - Negative scope:
+    - None: the entry answers no yes-or-no question, so it has no negative answer
+  - Outside scope: nothing lies outside: the word is built from the caller's words as given
+- Entry: frame_image
+  - Function: the slots the recipe's net effect sends the frame's slots to
+  - Inputs: recipe: a list of steps, each a word step or a star step; frame: slots
+  - Parameters:
+    - None: the entry has no parameter beyond its inputs
+  - Budget:
+    - None: the entry sets no budget of its own: a run is bounded by the run limits of the job that runs it (KN7.7)
+  - Output: List<Nat>
+  - Puzzle: 600-cell-Full
+  - Menu:
+    - None: 600-cell-Full has no menu: its 1,200 generators are the model's
+  - Level: L4
+  - Domain: every recipe and frame at the session's head
+  - Tie rule:
+    - None: the answer is one value: the entry ranks nothing and chooses among nothing
+  - Empty answer: An empty image goes with an empty frame.
+  - Negative scope:
+    - None: the entry answers no yes-or-no question, so it has no negative answer
+  - Outside scope: The test evidence covers its recorded recipes. A recipe the kernel cannot expand (a star whose certificate fails) is outside: the row refuses it and the run stops with that code.
+- Entry: frame_maps
+  - Function: whether the recipe's net effect sends the slots `from` to `to`, in order
+  - Inputs: recipe: a list of steps, each a word step or a star step; from, to: slots
+  - Parameters:
+    - None: the entry has no parameter beyond its inputs
+  - Budget:
+    - None: the entry sets no budget of its own: a run is bounded by the run limits of the job that runs it (KN7.7)
+  - Output: Bool
+  - Puzzle: 600-cell-Full
+  - Menu:
+    - None: 600-cell-Full has no menu: its 1,200 generators are the model's
+  - Level: L4
+  - Domain: every recipe and two slot lists
+  - Tie rule:
+    - None: the answer is one value: the entry ranks nothing and chooses among nothing
+  - Empty answer:
+    - None: the answer is one value, never an empty collection
+  - Negative scope: false means the images of `from` are not `to`; it says nothing about other recipes.
+  - Outside scope: The test evidence covers its recorded recipes. A recipe the kernel cannot expand (a star whose certificate fails) is outside: the row refuses it and the run stops with that code.
+- Entry: effect_report
+  - Function: the recipe's complete effect: moved pieces and stickers, the support per orbit, the net map and the expansion's digest
+  - Inputs: recipe: a list of steps, each a word step or a star step
+  - Parameters:
+    - None: the entry has no parameter beyond its inputs
+  - Budget:
+    - None: the entry sets no budget of its own: a run is bounded by the run limits of the job that runs it (KN7.7)
+  - Output: the effect row's record
+  - Puzzle: 600-cell-Full
+  - Menu:
+    - None: 600-cell-Full has no menu: its 1,200 generators are the model's
+  - Level: L4
+  - Domain: every recipe at the session's head
+  - Tie rule:
+    - None: the answer is one value: the entry ranks nothing and chooses among nothing
+  - Empty answer:
+    - None: the answer is one value, never an empty collection
+  - Negative scope:
+    - None: the entry answers no yes-or-no question, so it has no negative answer
+  - Outside scope: The test evidence covers its recorded recipes. A recipe the kernel cannot expand (a star whose certificate fails) is outside: the row refuses it and the run stops with that code.
+- Entry: orbit_report
+  - Function: the recipe's support split into the orbits the caller selected and the others
+  - Inputs: recipe: a list of steps, each a word step or a star step; orbits: the selected orbits
+  - Parameters:
+    - None: the entry has no parameter beyond its inputs
+  - Budget:
+    - None: the entry sets no budget of its own: a run is bounded by the run limits of the job that runs it (KN7.7)
+  - Output: record {moved_stickers, net_sha256, others, selected, support}
+  - Puzzle: 600-cell-Full
+  - Menu:
+    - None: 600-cell-Full has no menu: its 1,200 generators are the model's
+  - Level: L4
+  - Domain: every recipe and orbit list
+  - Tie rule:
+    - None: the answer is one value: the entry ranks nothing and chooses among nothing
+  - Empty answer:
+    - None: the report is one record; an empty `selected` list means the recipe moves no selected orbit
+  - Negative scope:
+    - None: the entry answers no yes-or-no question, so it has no negative answer
+  - Outside scope: The test evidence covers its recorded recipes. A recipe the kernel cannot expand (a star whose certificate fails) is outside: the row refuses it and the run stops with that code.
+
+## Justification
+
+- Kind: by_definition
+  - Statement: a star is setup^-1 relocation^-1 seed relocation setup in chronological order
+  - Text: star_word concatenates the inverse of the setup, the inverse of the relocation, the seed, the relocation and the setup, in that chronological order.
+  - Evidence:
+    - Path: rust/c600-library/tests/recipes.rs
+    - Sha256: e00850b267a5af6e3cdfa6e0ceabc5be8fac52bc1d1e23d24ef87ff2a08f5a90
+    - Basis: exact_computation
+    - Check: producer
+    - Label: LB2 recipe constructors (LP3 test)
+- Kind: lemma
+  - Statement: a word followed by its inverse has the identity effect
+  - Text: Every generator is a permutation of the slots and its negative letter is the inverse permutation, so a word followed by its inverse moves nothing.
+  - Evidence:
+    - None: a definition: the inverse of a permutation undoes it
+
+## Worked instance
+
+- Model identity: {"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"full"}
+- Level: L4
+- Input:
+  - Setup:
+    - 1
+  - Relocation:
+    - 2
+  - Seed:
+    - 3
+  - Recipe word:
+    - 5
+    - -5
+  - Base: solved
+  - Roles: generators 1, 2 and 3 stand in the setup, relocation and seed roles; generator 3 is no seed of the atlas, whose seeds have 46 letters or more
+- Expected:
+  - Claim: star_word
+    - Value:
+      - -1
+      - -2
+      - 3
+      - 2
+      - 1
+    - From step: 1
+  - Claim: effect_primitive_count
+    - Value: 2
+    - From step: 2
+  - Claim: effect_moved_pieces
+    - Value: 0
+    - From step: 3
+  - Claim: effect_support_rows
+    - Value: 0
+    - From step: 4
+- Fixture: rust/c600-docs/tests/ct_lb6_01.rs::fixture_recipes
+
+## By hand
+
+- Step map:
+  - Map:
+    - Node: recipes.star_word
+      - Statement: a star is setup^-1 relocation^-1 seed relocation setup in chronological order
+      - Step: step 1
+    - Node: recipes.effect_report
+      - Statement: a word followed by its inverse has the identity effect
+      - Step: step 2
+    - Node: kernel:read_snapshot(effect)
+      - Statement: a word followed by its inverse has the identity effect
+      - Step: step 3
+  - Unmapped nodes:
+    - base:Concat
+    - base:ExactAdd
+    - base:ExactEq
+    - base:ExactLess
+    - base:Index
+    - base:Inverse
+    - base:Length
+    - base:Or
+    - base:Push
+    - base:Repeat
+    - recipes.below
+    - recipes.frame_image
+    - recipes.frame_maps
+    - recipes.image
+    - recipes.images
+    - recipes.named
+    - recipes.orbit_report
+    - recipes.rows_in
+    - recipes.star_step
+    - recipes.word_step
+  - Unmapped steps:
+    - step 4
+- Reason:
+  - Statement: a star is setup^-1 relocation^-1 seed relocation setup in chronological order
+  - Idea: A star carries the seed to the place you named and carries everything back afterwards, so what remains is the seed's whole effect carried there: its cycle and any collateral.
+  - Terms:
+    - star
+    - setup
+    - relocation
+    - seed
+- Failure:
+  - Hypothesis: the relocation and the setup are applied again after the seed
+    - Outcome: counterexample: without them the word [-1, -2, 3] leaves setup⁻¹ and relocation⁻¹ uncompensated: it moves 6,493 slots, the star 4,600 (counted with core.py on the model)
+- Not meant: A star word built from the solver's setup, relocation and seed is a literal word; recipes never chooses a setup or a target, and an effect report shows what a recipe does, not whether it helps.
+- Givens:
+  - Name: the setup role
+    - Value:
+      - 1
+    - Leaf: input named by the caller
+  - Name: the relocation role
+    - Value:
+      - 2
+    - Leaf: input named by the caller
+  - Name: the seed role
+    - Value:
+      - 3
+    - Leaf: input named by the caller
+  - Name: recipe word
+    - Value:
+      - 5
+      - -5
+    - Leaf: kernel:read_snapshot(effect)
+- Steps:
+  - Check: With [1] in the setup role and [2] in the relocation role: setup⁻¹ = [-1], relocation⁻¹ = [-2], then [3] in the seed role, the relocation [2] and the setup [1]: [-1, -2, 3, 2, 1].
+    - Result:
+      - -1
+      - -2
+      - 3
+      - 2
+      - 1
+  - Check: The recipe is one word step of two letters, 5 and -5: 2 primitive moves.
+    - Result: 2
+  - Check: Generator 5 followed by its inverse is the identity: 0 pieces move.
+    - Result: 0
+  - Check: No piece moves, so no orbit has a support row: 0 rows.
+    - Result: 0
+- Prerequisites:
+  - Terms:
+    - star
+    - setup
+    - relocation
+    - seed
+    - complete-effect
+    - frame
+  - Records:
+    - words
+- Leaf specs:
+  - Leaf: kernel:read_snapshot(effect)
+    - Spec: KN2.4's effect row: the complete effect of a recipe at the head, with its net map, support and expansion digest; a read changes nothing.
+    - Test: rust/c600-tools/tests/effect_row.rs::a_library_entry_reads_a_recipes_effect
+
+## Binding
+
+- Source sha256: 0d40695d5ac113896a28347ffc77a86b91ffcd2459d213060e7f177eee448582
+- Closure sha256: 929c8ff62cdee9977f381bc6531cf6d1d4dd9f48226df11e3fcb76f1b3de30f8
+- Model identity: {"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"full"}
+- Decomposition sha256: 0df827be4ab51679ceeda3121c4f11234cb9ad18daa86ef638b91fa1642b9d7f
+- Statements:
+  - a star is setup^-1 relocation^-1 seed relocation setup in chronological order
+  - a word followed by its inverse has the identity effect
+
+## Review
+
+Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean. It found M3 (blocker: what remains of a star is the seed's whole effect, its cycle and any collateral, not the cycle alone) and M13 (minor: generator 3 stands in the seed role; the conjugate claim was unsupported), both fixed in c152350f. The mathematician's scoped re-check of 23 November 2026 confirmed the M3 fix (a star of [3] moves the same 4,600 slots as [3]); the scoped check of 25 November 2026 confirmed the M13 fix (the atlas's shortest seed has 46 letters) and raised two nits, fixed the same day: the setup and relocation givens are named by their roles, and the failure example says the word leaves setup⁻¹ and relocation⁻¹ uncompensated (6,493 slots against the star's 4,600). The leaf specifications and test paths are engineering bindings and were not part of the review.
+
+## Entries
+
+- word_step
+- star_step
+- star_word
+- frame_image
+- frame_maps
+- effect_report
+- orbit_report
+
+## Level
+
+L4
