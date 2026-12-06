@@ -631,6 +631,64 @@ class Review(Sandbox):
                 self.assertEqual(solve_test.leaks(out.getvalue() + err.getvalue()), [], out.getvalue() + err.getvalue())
 
 
+class Fix(Sandbox):
+    """The fix of the instrument after the reduced run (integrator, 6 December 2026): each step a failing check first."""
+
+    def answer(self, unit: str, attempt: int, value, **more) -> Path:
+        self.n += 1
+        path = self.root / f"a{self.n}.json"
+        path.write_text(json.dumps({"format": solve_test.ANSWER_FORMAT, "unit": unit, "attempt": attempt,
+                                    "answer": value, **more}), encoding="utf-8")
+        return path
+
+    def test_f1_a_played_attempt_may_be_answered_once_after_play(self):
+        # E-F1: completion was judged only on the script's own answer, fixed before play, so attempt 1 was blind. A
+        # played attempt may now be answered once, after play, from its own dumps; that answer counts for completion,
+        # is not an attempt, and the ledger refuses a second one. The script's own answer stays valid.
+        unit = "novice/lv3-residual"
+        code, played = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("u1"),
+                                           "chrome", player=FakeShell(["Residual 6480"]))
+        self.assertEqual((code, played["completed"]), (0, False))
+        ledger = self.root / "work"
+        code, answered = solve_test.answer_unit(unit, self.answer(unit, 1, 6480), self.out("a1"), ledgers=[ledger])
+        self.assertEqual((code, answered["format"], answered["completed"]), (0, solve_test.ANSWER_FORMAT, True))
+        self.assertEqual((answered["key"], answered["attempt"], answered["script_sha256"]),
+                         (played["key"], 1, played["script_sha256"]))
+        self.assertEqual(solve_test.attempts(self.out("u2"), played["key"], [ledger]), 1, "an answer is not an attempt")
+        with self.assertRaises(ValueError):  # one answer per attempt
+            solve_test.answer_unit(unit, self.answer(unit, 1, 6480), self.out("a2"), ledgers=[ledger])
+        with self.assertRaises(ValueError):  # no played attempt 2
+            solve_test.answer_unit(unit, self.answer(unit, 2, 6480), self.out("a3"), ledgers=[ledger])
+        doc = solve_test.report(self.root)
+        self.assertEqual(doc["profiles"]["novice"]["completed"], 1)
+        self.assertEqual(doc["answers"], 1)
+        # A wrong answer is counted and does not complete; the script's own answer stays valid, and an attempt that
+        # answered in its script takes no second answer.
+        unit = "novice/lv5-wanted"
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("u3"), "chrome",
+                            player=FakeShell())
+        code, wrong = solve_test.answer_unit(unit, self.answer(unit, 1, "at p1"), self.out("a4"), ledgers=[ledger])
+        self.assertEqual((code, wrong["completed"]), (0, False))
+        unit = "novice/lv5-buffer"
+        code, own = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], answer="pc3599")),
+                                        self.out("u4"), "chrome", player=FakeShell())
+        self.assertTrue(own["completed"])
+        with self.assertRaises(ValueError):
+            solve_test.answer_unit(unit, self.answer(unit, 1, "pc3599"), self.out("a5"), ledgers=[ledger])
+        # Not built, not played: nothing to answer. A malformed or leaking answer file is refused.
+        solve_test.run_unit("novice/lv4-protect", self.script(unit_script("novice/lv4-protect", [{"chord": "A"}])),
+                            self.out("u5"), "chrome", player=FakeShell())
+        for path in (self.answer("novice/lv4-protect", 1, 1), self.answer("novice/lv3-unknown", 1, "unknown"),
+                     self.answer("novice/lv3-residual", 1, 6480, extra=1)):
+            with self.subTest(path=path.name), self.assertRaises(ValueError):
+                solve_test.answer_unit(json.loads(path.read_text())["unit"], path, self.out(f"x{path.stem}"),
+                                       ledgers=[ledger])
+        # A sealed attempt is answered under its own key: the seed names it, and no list is read.
+        self.assertEqual(solve_test.main(["--answer", "novice/lv3-unknown", "--script",
+                                          str(self.answer("novice/lv3-unknown", 1, "unknown")), "--out",
+                                          str(self.out("a6")), "--seed", "4", "--ledger", str(ledger)]), 2)
+
+
 class Runner(unittest.TestCase):
     """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes
     --ledger, rooted at every run's pushed results so that a relaunch with a new run_id still sees earlier attempts."""
