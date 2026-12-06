@@ -23,19 +23,38 @@ public sealed class RowsC : IShellRows
     /// <summary>C4: the frame whose free panes' heads carry the frame-wide marks (Shell.cs sets it; wiring only).</summary>
     internal static Func<ChromeFrame?>? Frame { get; set; }
 
-    /// <summary>C7 (D03-C-04 part): the draft row camera.link, with no key.</summary>
-    public bool Handles(string command, string? argument) => command == ViewLink.Row;
+    /// <summary>
+    /// C7 (D03-C-04 part): the draft row camera.link, with no key; and, in sample mode, view.residuals (the LV3 card's
+    /// row, a table row): it opens an orbit's rail cell in place.
+    /// </summary>
+    public bool Handles(string command, string? argument) =>
+        command == ViewLink.Row || (command == ResidualsView.Row && Sample?.Invoke() != null);
 
-    public string? Unavailable(string command, string? argument) =>
-        command == ViewLink.Row ? ViewLink.ArgumentReason(argument) : null;
+    public string? Unavailable(string command, string? argument) => command switch
+    {
+        ViewLink.Row => ViewLink.ArgumentReason(argument),
+        ResidualsView.Row => ResidualsView.ArgumentReason(argument),
+        _ => null,
+    };
 
     /// <summary>
-    /// C7: links or unlinks Global's and Local's rotation (ShellLocal.Linked, the link the shell already has; a filter
+    /// view.residuals opens the orbit's rail cell (below). C7: links or unlinks Global's and Local's rotation (ShellLocal.Linked, the link the shell already has; a filter
     /// of view only, never mechanical state). The link mark on both frames follows at once, and the frame says the
     /// mark's own words.
     /// </summary>
     public void Execute(string command, string? argument, UserEvent? asked)
     {
+        // The LV3 card's view.residuals, in sample mode: the orbit's rail cell opens in place, with its exact residual
+        // classes and its unfinished positions (OrbitRail.Expansion). Outside sample mode the row is not handled here.
+        if (command == ResidualsView.Row)
+        {
+            if (Sample?.Invoke() is { } sample && ResidualsView.Orbit(sample.Solve.Demo.State.Orbit, argument) is int orbit)
+            {
+                var rail = sample.Solve.Rail;
+                rail.Expand(orbit);
+            }
+            return;
+        }
         if (command != ViewLink.Row || ViewLink.Next(ShellLocal.Linked, argument) is not bool linked) return;
         ShellLocal.Linked = linked;
         if (Frame?.Invoke() is not { } frame || !GodotObject.IsInstanceValid(frame) || ViewLink.Of(linked) is not { } mark) return;
@@ -71,6 +90,8 @@ public sealed class RowsC : IShellRows
             var state = sample.Solve.Demo.State;
             views["target"] = state.Target;
             views["orbit"] = state.Orbit;
+            // The rail cell opened in place (view.residuals, or the solver's own click), or none.
+            views["rail_expanded"] = sample.Solve.Rail.Expanded;
             views["anchors"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
             {
                 ["Global"] = Anchors(places, state, sample.Solve.GlobalAnchors),

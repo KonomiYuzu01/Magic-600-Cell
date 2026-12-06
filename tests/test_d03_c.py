@@ -641,8 +641,8 @@ class CameraLink(unittest.TestCase):
 
     def test_rows_c_carries_it_and_changes_only_the_link_and_its_mark(self):
         rows = text(PROJECT / "D03" / "RowsC.cs")
-        self.assertIn("public bool Handles(string command, string? argument) => command == ViewLink.Row;", rows)
-        self.assertIn("command == ViewLink.Row ? ViewLink.ArgumentReason(argument) : null;", rows)
+        self.assertIn("command == ViewLink.Row || (command == ResidualsView.Row && Sample?.Invoke() != null);", rows)
+        self.assertIn("ViewLink.Row => ViewLink.ArgumentReason(argument),", rows)
         execute = rows[rows.index("public void Execute("):rows.index("public void Dump(")]
         self.assertIn("ShellLocal.Linked = linked;", execute)
         self.assertIn("view.ReplaceMarks(ViewLink.Glyph, shown);", execute)
@@ -708,6 +708,72 @@ class DumpHoldsOnlyWhatIsDrawn(unittest.TestCase):
         drawn = {"d03": {"c_views": {"anchors": {
             "Global": [{"name": "target", "x": .4, "y": .6, "on_piece": False}], "Local": []}}}}
         self.assertEqual(c.anchor_problems(1, drawn), [])
+
+
+class ResidualsRow(unittest.TestCase):
+    """The reduced run's finding: view.residuals, which the LV3 card names, answered "not in this build yet" in sample
+    mode. It opens the working orbit's rail cell in place, which shows the orbit's exact residual classes and its
+    unfinished positions (Chrome/Ui/OrbitRail.cs, Expand and Expansion); an argument names another orbit."""
+
+    def test_the_lv3_card_names_the_row(self):
+        levels = text(LAB / "data" / "learn" / "levels.json")
+        self.assertIn("view.residuals", levels)
+
+    def test_rows_c_carries_it_in_sample_mode(self):
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("ResidualsView.Row", rows)
+        execute = rows[rows.index("public void Execute("):rows.index("public void Dump(")]
+        self.assertIn("rail.Expand(orbit);", execute)
+
+    def test_the_script_opens_the_working_orbits_cell(self):
+        c = imported("d03_c")
+        self.assertIn("d03-c-residuals", c.EXPECT)
+        self.assertIn("d03-c-residuals", c.IN_SAMPLE_MODE)
+
+
+    def dumps(self, working=3) -> list[dict]:
+        c = imported("d03_c")
+        opened = {0: None, 1: None, 2: working, 3: working, 4: 7, 5: 7, 6: 7, 7: 7}
+        rows = []
+        for i, step in enumerate(c.RESIDUALS_STEPS):
+            shown = opened[i]
+            words = [["frame", f"O{shown:02d} · triad · 120 pieces · stage 4 of 35"]] if shown is not None else []
+            if i == 7:
+                words.append(["frame", "View residuals: " + c.NO_ORBIT])
+            rows.append({"do": step, "sample": True, "lines": words, "d03": {"c_views": {
+                "outline": {"revision": 2}, "orbit": working, "rail_expanded": shown}}})
+        return rows
+
+    def problems(self, dumps) -> list[str]:
+        return imported("d03_c").expect_residuals(dumps, {}, None)
+
+    def test_a_good_run_passes_and_each_defect_is_named(self):
+        self.assertEqual(self.problems(self.dumps()), [])
+        cases = {
+            "the rail cell open is None, not orbit 3": lambda d: d[3]["d03"]["c_views"].update(rail_expanded=None),
+            "orbit O07's cell is not on screen": lambda d: d[5].update(lines=[]),
+            "O99 was not refused": lambda d: d[7].update(lines=[["frame", "O07 · triad"]]),
+            "a rail cell is open before the row ran": lambda d: d[1]["d03"]["c_views"].update(rail_expanded=3),
+        }
+        for words, spoil in cases.items():
+            with self.subTest(words):
+                dumps = self.dumps()
+                spoil(dumps)
+                found = self.problems(dumps)
+                self.assertTrue(any(words in problem for problem in found), found)
+
+    def test_the_script_and_the_words(self):
+        c = imported("d03_c")
+        self.assertEqual(played(json.loads(text(SHELL / "d02_scripts" / "d03-c-residuals.json"))), c.RESIDUALS_STEPS)
+        solving = text(LAB / "app" / "Chrome" / "Model" / "Solving.cs")
+        self.assertIn(f'"{c.NO_ORBIT}"', solving)
+        self.assertIn(f'public const string NoOrbit = "{c.NO_ORBIT}";', text(LAB / "app" / "Chrome" / "Model" / "Frame.cs"))
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("command == ViewLink.Row || (command == ResidualsView.Row && Sample?.Invoke() != null);", rows)
+        self.assertIn('views["rail_expanded"] = sample.Solve.Rail.Expanded;', rows)
+        self.assertIn('("D03CResidualsRowOpensTheOrbitsCell", D03CResidualsRowOpensTheOrbitsCell)', text(LAB / "tests" / "D03CTests.cs"))
+        run = imported("d02_run")
+        self.assertIn("d03-c-residuals", run.IN_SAMPLE_MODE)
 
 
 if __name__ == "__main__":

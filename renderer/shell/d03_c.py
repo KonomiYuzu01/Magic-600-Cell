@@ -435,6 +435,43 @@ for _script in FIT:
     ON_FIXTURE.add(_script)
 
 
+# The LV3 card's view.residuals (the reduced run's finding): the rail cell opened in place.
+RESIDUALS = "d03-c-residuals"
+RESIDUALS_STEPS = ["start", "wait 3000 ms", "command view.residuals", "wait 800 ms", "command view.residuals O07",
+                   "wait 800 ms", "command view.residuals O99", "wait 800 ms"]
+NO_ORBIT = "it needs an orbit from O00 to O34"  # SolvingDemo.SwitchOrbit's words (pinned)
+
+
+def expect_residuals(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """No argument opens the working orbit's rail cell, which names the orbit first ("O07 · ..."); O07 opens O07's; O99
+    is refused with the orbit switch's words and O07's cell stays open. The revision never moves."""
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(RESIDUALS_STEPS)] != RESIDUALS_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    if views(dumps[1]).get("rail_expanded") is not None:
+        problems.append("step 1: a rail cell is open before the row ran")
+    working = views(dumps[3]).get("orbit")
+    for step, orbit in ((3, working), (5, 7), (7, 7)):
+        shown = views(dumps[step]).get("rail_expanded")
+        if not isinstance(orbit, int) or shown != orbit:
+            problems.append(f"step {step}: the rail cell open is {shown}, not orbit {orbit}")
+        elif not any(line.startswith(f"O{orbit:02d} · ") for line in lines(dumps[step])):
+            problems.append(f"step {step}: orbit O{orbit:02d}'s cell is not on screen")
+    if not any(NO_ORBIT in line for line in lines(dumps[7])):
+        problems.append(f"step 7: O99 was not refused with {NO_ORBIT!r}")
+    revisions = {views(dump).get("outline", {}).get("revision") for dump in dumps[1:]}
+    if len(revisions) != 1:
+        problems.append(f"the revision moved during the run: {sorted(revisions, key=str)}")
+    return problems
+
+
+EXPECT[RESIDUALS] = expect_residuals
+IN_SAMPLE_MODE.add(RESIDUALS)
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); never rebinds them."""
     global _RUN

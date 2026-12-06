@@ -398,3 +398,23 @@ public static class EchoColours
         _ => throw new ArgumentOutOfRangeException(nameof(name), name, "the echo has no colour of this name"),
     };
 }
+
+// ADR-D03 fix (the LV3 card's view.residuals; reduced run's finding): the orbit whose residuals the row shows by
+// opening its rail cell in place: the working orbit with no argument, else the orbit named (O07 or 7). An orbit outside
+// the atlas is refused with the words the strip's orbit switch already uses (SolvingDemo.SwitchOrbit).
+public static class ResidualsView
+{
+    public const string Row = "view.residuals";
+    public const string NoOrbit = "it needs an orbit from O00 to O34";
+
+    public static int? Orbit(int working, string? argument)
+    {
+        if (argument == null) return working;
+        string named = argument.Trim();
+        if (named.StartsWith('O')) named = named.Substring(1);
+        return int.TryParse(named, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int orbit)
+            && orbit >= 0 && orbit < OrbitAtlas.Count ? orbit : null;
+    }
+
+    public static string? ArgumentReason(string? argument) => Orbit(0, argument) == null ? NoOrbit : null;
+}
