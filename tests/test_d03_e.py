@@ -206,6 +206,24 @@ class LadderPane(unittest.TestCase):
         self.assertIn("if (GodotObject.IsInstanceValid(RowsA.Keys)) ladder.Disclose(RowsA.Keys!.Disclosure, id);", rows)
         self.assertIn('("D03ELevelOpensItsKeys", D03ELevelOpensItsKeys)', text(LAB / "tests" / "D03ETests.cs"))
 
+    def test_m2_start_passed_levels_open_quiet_once_with_d02_on(self):
+        # Fable's answer to M2's open point: at the shell's start the store's passed levels are opened and used in the
+        # key map's disclosure (quiet, bound), and the rest stay unopened until a level opens them ("new"). The console
+        # check D03EPassedLevelsStartQuiet pins both halves; the shell makes the one call, after the key map exists.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        line = ("if (ShellJumble.On && learnPane.Ladder is { } startLadder && keyMap != null) "
+                "startLadder.StartDisclosure(keyMap.Disclosure, keymap.Bindings);")
+        self.assertEqual(chrome.count("StartDisclosure("), 1)
+        self.assertIn(line, chrome)
+        self.assertLess(chrome.index("RowsA.Keys = keyMap;"), chrome.index(line))
+        self.assertLess(chrome.index("var learnPane = new LearnPane("), chrome.index(line))
+        tests = text(LAB / "tests" / "D03ETests.cs")
+        self.assertIn('("D03EPassedLevelsStartQuiet", D03EPassedLevelsStartQuiet)', tests)
+        start = tests[tests.index("private static void D03EPassedLevelsStartQuiet"):]
+        self.assertIn('Equal(disclosure.State("orbit.switch", "Tab"), KeyCapState.Bound);', start)
+        self.assertIn('Equal(disclosure.State("target.current.set", "T"), KeyCapState.Unbound);', start)
+        self.assertIn('Equal(disclosure.State("target.current.set", "T"), KeyCapState.Disclosed);', start)
+
     def test_the_ladder_enables_nothing(self):
         """Rule R1: no ladder code names a command's availability, a key or a layout's vocabulary. The behavioural half
         is the console check D03ELadderEnablesNothing (CS minor 5)."""

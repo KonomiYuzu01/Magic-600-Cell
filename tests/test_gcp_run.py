@@ -1585,6 +1585,9 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertIn(f'SEALED_PATH="${{SEALED_PATH:-{SEALED_2_PATH}}}"', launcher)
         self.assertIn(f'SEALED_SHA256="${{SEALED_SHA256:-{SEALED_2}}}"', launcher)
         self.assertIn(f"default {SEALED_2_PATH}", RUN_PS1.read_text(encoding="utf-8"))
+        readme = (ROOT / "tools" / "cloud" / "README.md").read_text(encoding="utf-8")
+        self.assertIn(f"`{SEALED_2_PATH}`, by default", readme)
+        self.assertNotIn("defects-2.json.gz.b64", readme)
         for path in sorted((ROOT / "tools" / "cloud").rglob("*")) + [ROOT / ".github" / "workflows" / "cloud-rehearsal.yml"]:
             if path.is_file() and path.suffix in (".sh", ".ps1", ".py", ".yml", ".json"):
                 text = path.read_text(encoding="utf-8")
