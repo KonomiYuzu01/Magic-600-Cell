@@ -89,13 +89,7 @@ public sealed partial class SixCsEditor : VBoxContainer
         Code.GetVScrollBar().ValueChanged += _ => notesOverlay.QueueRedraw();
         // Diagnostics run when editing pauses (ADR-D01.25); the host follows the caret after its own wait.
         pause.Timeout += Check;
-        follow.Timeout += () =>
-        {
-            notesOverlay.QueueRedraw();
-            if (Paused || Pinned != null || Open == null) return;
-            if (EntryAtCaret() is { } entry && InRegion(entry, Code.GetCaretLine() + 1)) Safe.Raise(Focused, Open, entry);
-            Safe.Raise(CaretRested, Open, Code.GetCaretLine() + 1);
-        };
+        follow.Timeout += FollowCaret;
         Code.GuiInput += Keys;
         Queue.Changed += Redraw; Results.Changed += Redraw;
         Queue.Finished += item => { if (item.Program == Open?.Id) Flash(item.First, item.Last); };
@@ -248,6 +242,19 @@ public sealed partial class SixCsEditor : VBoxContainer
         if (Ghost != null) { dismissed = Ghost.Line; Ghost = null; Redraw(); return true; }
         if (Queue.Active.Any()) { Safe.Raise(Abort); return true; }
         return false;
+    }
+
+    /// <summary>D-F5: whether the drawn wait before the host follows the caret is running.</summary>
+    public bool Following => !follow.IsStopped();
+
+    /// <summary>The follow wait's end: the host follows the caret (Focused for a preview entry point in its region,
+    /// and CaretRested with the caret's line), unless paused or pinned.</summary>
+    public void FollowCaret()
+    {
+        notesOverlay.QueueRedraw();
+        if (Paused || Pinned != null || Open == null) return;
+        if (EntryAtCaret() is { } entry && InRegion(entry, Code.GetCaretLine() + 1)) Safe.Raise(Focused, Open, entry);
+        Safe.Raise(CaretRested, Open, Code.GetCaretLine() + 1);
     }
 
     private void CaretMoved()

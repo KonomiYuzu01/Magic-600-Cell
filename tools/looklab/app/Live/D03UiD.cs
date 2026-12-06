@@ -15,6 +15,48 @@ internal static class D03UiD
     {
         ScreenReadsOnlyWhatIsShown(host, fault);
         TabTakesASymbolInAField(fault);
+        TheCaretDrivesTheStateAndARevealDoesNot(host, frame, fault);
+    }
+
+    // D4 and D-F5: the caret's resting line reaches CaretRested and names the sample state after it; Pause holds it; a
+    // pick's reveal moves the caret without starting the follow wait, so it switches no state.
+    private static void TheCaretDrivesTheStateAndARevealDoesNot(Node host, ChromeFrame frame, string fault)
+    {
+        // A program of its own and states of its own: the wiring is under test, not the sample files.
+        string source = string.Join("\n", new[]
+        {
+            "edition \"6cs-1\";", "# A program for the caret.", "", "export fn reach(ring: Nat) -> Nat effects [snapshot] {",
+            "    return count(ring_cells(ring));", "}", "", "export fn again(ring: Nat) -> Nat effects [snapshot] {",
+            "    return count(ring_cells(ring));", "}", "",
+        });
+        var program = new ScriptProgram("caretcheck", "caretcheck.6cs", source);
+        CaretStates caret = CaretStates.Parse("{\"format\": \"magic600-caret-states/1\", \"program\": \"caretcheck.6cs\", \"states\": "
+            + "[\"fresh\", \"fresh\", \"fresh\", \"mid\", \"mid\", \"mid\", \"mid\", \"endgame\", \"endgame\", \"endgame\", \"endgame\"]}");
+        var editor = new SixCsEditor(() => frame.Tokens) { Size = new Vector2(400, 300) };
+        host.AddChild(editor);
+        try
+        {
+            editor.SetPrograms(new[] { program });
+            editor.Show(program.Id);
+            var rested = new System.Collections.Generic.List<int>();
+            editor.CaretRested += (shown, line) => { if (shown.Id == program.Id) rested.Add(line); };
+            editor.Code.SetCaretLine(9);
+            Require(editor.Following, fault, "moving the caret did not start the follow wait");
+            editor.FollowCaret();
+            Require(rested.SequenceEqual(new[] { 10 }), fault, "the caret's line did not rest: " + string.Join(",", rested));
+            Require(caret.StateAt(program.File, 10) == "endgame", fault, "the caret's line names no state");
+            editor.SetPaused(true); editor.FollowCaret(); editor.SetPaused(false);
+            Require(rested.Count == 1, fault, "Pause did not hold the caret");
+            ScriptEntry entry = program.Entries[0];
+            editor.Reveal(entry);
+            Require(editor.Code.GetCaretLine() == entry.Line - 1, fault, "the reveal did not show the entry's line");
+            Require(!editor.Following, fault, "a pick's reveal started the follow wait, so it switches the sample state");
+        }
+        finally
+        {
+            host.RemoveChild(editor);
+            editor.QueueFree();
+        }
     }
 
     // D2 (D03-E-04): in a one-line field (the command bar, an = field) a complete backslash name becomes its symbol

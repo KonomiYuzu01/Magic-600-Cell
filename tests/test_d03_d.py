@@ -412,5 +412,14 @@ class RunFindings(unittest.TestCase):
         self.assertIn("echo", sidecar().D_FIELDS)
 
 
+class F5Minors(unittest.TestCase):
+    """D-F5: the read's minors on D4."""
+
+    def test_a_behaviour_check_of_the_caret_and_the_reveal(self):
+        ui = text(LAB / "app" / "Live" / "D03UiD.cs")
+        self.assertIn("TheCaretDrivesTheStateAndARevealDoesNot(host, frame, fault);", ui)
+        self.assertIn('"a pick\'s reveal started the follow wait, so it switches the sample state"', ui)
+
+
 if __name__ == "__main__":
     unittest.main()
