@@ -23,7 +23,41 @@ internal static partial class Program
         (nameof(D03DHelpCardKeepsItsWordBudget), D03DHelpCardKeepsItsWordBudget),
         (nameof(D03DStatusPatternsOnScreen), D03DStatusPatternsOnScreen),
         (nameof(D03DCaretShowsTheStateAfterItsLine), D03DCaretShowsTheStateAfterItsLine),
+        (nameof(D03DAPickFillsSelectionFactsAndRevealsItsLine), D03DAPickFillsSelectionFactsAndRevealsItsLine),
     };
+
+    // D4 (D03-E-02 part, D03-P-30 part): a pick's cell and sticker fill the Selection facts in PieceInspection.Line's
+    // words; a fact set again keeps its place; a rail cell's entry sits under the orbit's name; the cells an output marks
+    // name it, so a pick there reveals its line; no pick, or a cell no output marks, names none.
+    private static void D03DAPickFillsSelectionFactsAndRevealsItsLine()
+    {
+        var piece = new PieceInspection(4021, 17, 117, false, null);
+        Equal(PickFacts.Of(piece), ("cell 117", "sticker 17"), "a pick on the lattice");
+        Check(piece.Line.Contains("cell 117", StringComparison.Ordinal) && piece.Line.Contains("sticker 17", StringComparison.Ordinal), "the words are not the piece line's");
+        Equal(PickFacts.Of(piece with { Cell = null }), ("off lattice", "sticker 17"), "a pick off the lattice");
+        Equal(PickFacts.Of(null), null, "no pick");
+
+        var model = new InspectorModel();
+        model.AddFact(PickFacts.Cells, "Cells", "1"); model.AddFact(PickFacts.Slots, "Sticker slots", "433"); model.AddFact("selection.source", "Chosen by", "the current twist");
+        int changes = 0; model.Changed += () => changes++;
+        model.SetFact(PickFacts.Cells, "Cells", "cell 117");
+        Sequence(model.Fields.Select(f => f.Id), new[] { PickFacts.Cells, PickFacts.Slots, "selection.source" }, "a fact set again moved");
+        Equal(model[PickFacts.Cells].Display, "cell 117", "the fact's words");
+        Equal(model["selection.source"].Display, "the current twist", "Chosen by keeps its words");
+        model.SetFact(PickFacts.Orbit, "O05", "O05 · trivial · 120 pieces");
+        Check(model[PickFacts.Orbit].Label == "O05" && model[PickFacts.Orbit].IsFact, "the orbit's entry");
+        model.RemoveFact(PickFacts.Orbit); model.RemoveFact(PickFacts.Orbit);
+        Check(model.Fields.All(f => f.Id != PickFacts.Orbit) && changes == 3, "the fact was not removed once");
+
+        var outputs = new OutputCells();
+        outputs.Mark("script.mounts.annotate_ring", new[] { 117 });
+        Equal(outputs.At(117), "script.mounts.annotate_ring", "the output that marks the cell");
+        Equal(outputs.At(118), null, "a cell no output marks"); Equal(outputs.At(null), null, "off the lattice or no pick");
+        outputs.Mark("script.mounts.annotate_ring", new[] { 118 });
+        Check(outputs.At(117) == null && outputs.At(118) == "script.mounts.annotate_ring", "a mark again keeps its old cells");
+        outputs.Clear("script.mounts.annotate_ring");
+        Equal(outputs.At(118), null, "a cleared output still marks");
+    }
 
     // D4 (D03-E-01): the sample caret states give one demo state for each line of their script; the caret's line names
     // the state after it, another program none; a file that names an unknown state is refused.

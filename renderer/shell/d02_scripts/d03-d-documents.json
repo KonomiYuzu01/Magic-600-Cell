@@ -1,0 +1,28 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-d-documents",
+  "resolution": "1280x720",
+  "note": "ADR-D03 D3 and D4 in sample mode (gate sitting row 10). The documents come back by the restore, sweep.6cs with the mark of a file changed on disk; file.document.open with an argument that names no file opens the searchable list over the open documents; the same row with a document's name activates it; a compile's problems reach the shared Problems tab. The caret's state and a drag from the rail have no row a script can send: the attended row does them.",
+  "steps": [
+    {
+      "wait_ms": 3000
+    },
+    {
+      "command": "file.document.open",
+      "argument": "sample-log"
+    },
+    {
+      "wait_ms": 1000
+    },
+    {
+      "command": "file.document.open",
+      "argument": "sweep.6cs"
+    },
+    {
+      "command": "file.document.compile"
+    },
+    {
+      "wait_ms": 1500
+    }
+  ]
+}

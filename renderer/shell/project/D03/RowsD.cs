@@ -5,6 +5,7 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Godot;
 using Magic600.Chrome;
+using Magic600.Shell.D02;
 
 namespace Magic600.Shell.D03;
 
@@ -89,5 +90,37 @@ internal static class DocumentProblems
             tab.Report(Severity.Error, problem.Text, problem.Source, problem.Line);
             Reported.Add(problem.Source);
         }
+    }
+}
+
+/// <summary>
+/// ADR-D03 D4, in sample mode (D03-E-01, D03-E-02 part, D03-P-30 part): wiring only. A real pick (ShellPick's
+/// SelectionChanged) fills the sample inspector's Selection facts and reveals the line of a script output that marks
+/// the picked cell; a chosen rail cell shows its orbit's catalogue entry in Selection facts; the caret's line shows the
+/// sample state after it. Unsubscribed when the frame leaves the tree. Nothing here commits or changes mechanical state.
+/// </summary>
+internal static class SamplePicks
+{
+    public static void Mount(ChromeFrame frame, LookLab.App.Live.SampleMount sample)
+    {
+        void Picked()
+        {
+            PieceInspection? piece = ShellPick.Selection is { } picked && picked.Revision == (ulong)ShellJumble.Feed.State.Revision
+                ? new PieceInspection(picked.Piece, picked.Sticker, picked.Cell, ShellJumble.Feed.State.Mode, null) : null;
+            sample.Inspect.Picked(piece);
+            sample.Scripts.Picked(piece?.Cell);
+        }
+        OrbitRail? rail = sample.Solve.Rail;
+        void Chosen(int orbit) => sample.Inspect.Orbit(OrbitAtlas.Name(orbit), rail!.Tip(orbit));
+        void Caret(string state) => sample.Solve.Demo.Show(state);
+        ShellPick.SelectionChanged += Picked;
+        if (rail != null) rail.Chosen += Chosen;
+        sample.Scripts.CaretState += Caret;
+        frame.TreeExiting += () =>
+        {
+            ShellPick.SelectionChanged -= Picked;
+            if (rail != null) rail.Chosen -= Chosen;
+            sample.Scripts.CaretState -= Caret;
+        };
     }
 }

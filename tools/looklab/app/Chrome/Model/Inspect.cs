@@ -155,6 +155,18 @@ public sealed class InspectorModel
         fields.Add(field); Safe.Raise(Changed);
     }
 
+    /// <summary>D4 (D03-P-30): sets a Selection fact's label and words, adding it when it is not there.</summary>
+    public void SetFact(string id, string label, string fact)
+    {
+        var field = new InspectField(id, Selection, label, fact);
+        int at = fields.FindIndex(f => f.Id == id);
+        if (at >= 0) fields[at] = field; else fields.Add(field);
+        Safe.Raise(Changed);
+    }
+
+    /// <summary>D4: removes one fact, if it is there.</summary>
+    public void RemoveFact(string id) { if (fields.RemoveAll(f => f.Id == id) > 0) Safe.Raise(Changed); }
+
     // Removes the fields of a section, for parameters that follow what is staged.
     public void Clear(string section) { if (fields.RemoveAll(f => f.Section == section) > 0) Safe.Raise(Changed); }
 
@@ -272,6 +284,22 @@ public enum Severity { Error, Warning, Info }
 public sealed record Problem(int Id, Severity Severity, string Text, string Source, int Line, string? Element, int Count);
 
 public enum TaskState { Running, Ok, Failed, Cancelled }
+
+/// <summary>
+/// ADR-D03 D4 (D03-P-30, part): what a real pick and a chosen rail cell put in the inspector's Selection facts in
+/// sample mode, in words the screen already has: a pick's cell and sticker as PieceInspection.Line spells them, under the
+/// facts' own labels (Cells, Sticker slots); a rail cell's orbit catalogue entry as the rail's tip spells it, under a
+/// fact labelled with the orbit's name. "Chosen by" keeps its words. Provisional: K2 wires the library's orbit_catalogue.
+/// </summary>
+public static class PickFacts
+{
+    public const string Cells = "selection.cells", Slots = "selection.slots", Orbit = "selection.orbit";
+
+    /// <summary>The Cells and Sticker slots facts' words for a pick, or null for no pick.</summary>
+    public static (string Cells, string Slots)? Of(PieceInspection? piece) => piece is null ? null
+        : (piece.Cell is int cell ? FormattableString.Invariant($"cell {cell}") : "off lattice",
+           FormattableString.Invariant($"sticker {piece.Sticker}"));
+}
 
 // ADR-D03 D5 (D03-P-41, D03-P-35): the rows of a long list that are built, and the room left above and below them, so
 // the list scrolls as if every row were there (ADR-D01.33's virtualised lists; VirtualRows gives the range).

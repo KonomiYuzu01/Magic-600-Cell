@@ -46,6 +46,8 @@ public sealed partial class SixCsEditor : VBoxContainer
     public event Action? CommitKey;
     public event Action<ScriptProgram>? Edited;
     public event Action<ScriptProgram, ScriptEntry>? Focused;
+    // D4 (D03-E-01): the caret rested on a line (1-based) after the follow wait, unless paused or pinned.
+    public event Action<ScriptProgram, int>? CaretRested;
     public event Action? Abort;
     public event Action<ScriptResult>? Rerun;
     private readonly List<ScriptProgram> programs = new();
@@ -87,7 +89,13 @@ public sealed partial class SixCsEditor : VBoxContainer
         Code.GetVScrollBar().ValueChanged += _ => notesOverlay.QueueRedraw();
         // Diagnostics run when editing pauses (ADR-D01.25); the host follows the caret after its own wait.
         pause.Timeout += Check;
-        follow.Timeout += () => { notesOverlay.QueueRedraw(); if (!Paused && Pinned == null && Open != null && EntryAtCaret() is { } entry && InRegion(entry, Code.GetCaretLine() + 1)) Safe.Raise(Focused, Open, entry); };
+        follow.Timeout += () =>
+        {
+            notesOverlay.QueueRedraw();
+            if (Paused || Pinned != null || Open == null) return;
+            if (EntryAtCaret() is { } entry && InRegion(entry, Code.GetCaretLine() + 1)) Safe.Raise(Focused, Open, entry);
+            Safe.Raise(CaretRested, Open, Code.GetCaretLine() + 1);
+        };
         Code.GuiInput += Keys;
         Queue.Changed += Redraw; Results.Changed += Redraw;
         Queue.Finished += item => { if (item.Program == Open?.Id) Flash(item.First, item.Last); };

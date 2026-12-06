@@ -30,6 +30,8 @@ internal static class ShellDocuments
         sampleOn = sample != null;
         // ADR-D03 D3: compile problems go to the shared Problems tab (D03/RowsD.cs, DocumentProblems).
         D03.DocumentProblems.Mount(sample?.Inspect.Feedback);
+        // ADR-D03 D4: in sample mode, picks, rail cells and the caret reach the inspector and the editor.
+        if (sample != null) D03.SamplePicks.Mount(frame, sample);
 
         OrbitRail? rail = sample?.Solve.Rail;
         SolvingDemo? demo = sample?.Solve.Demo;

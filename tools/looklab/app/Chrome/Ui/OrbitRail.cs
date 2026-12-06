@@ -37,6 +37,8 @@ public sealed partial class OrbitRail : PanelContainer
 
     // Raised when the order setting changes, so the signatures drawn elsewhere follow the rail.
     public event Action? OrderChanged;
+    // D4 (D03-P-30, part): a cell was chosen; the host shows that orbit's catalogue entry in Selection facts.
+    public event Action<int>? Chosen;
     public void SetOrder(bool byId) { ByOrbitId = byId; Refresh(); Safe.Raise(OrderChanged); }
     public IReadOnlyList<RailCell> Cells() => OrbitRailModel.Cells(Demo.State, ByOrbitId);
     public void Recolour() => Refresh();
@@ -44,6 +46,7 @@ public sealed partial class OrbitRail : PanelContainer
     // A click selects the working orbit; a click on the working orbit opens and closes its cell in place.
     public void Choose(int orbit)
     {
+        Safe.Raise(Chosen, orbit);
         if (orbit == Demo.State.Orbit) { Expanded = Expanded == orbit ? null : orbit; Refresh(); }
         else Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(orbit));
     }

@@ -35,6 +35,8 @@ internal sealed class SampleInspect
         Inspector.AddFact("selection.slots", "Sticker slots", (cells * StickersPerCell).ToString("N0", System.Globalization.CultureInfo.InvariantCulture));
         Inspector.AddFact("selection.all", "Of all slots", "259,800");
         Inspector.AddFact("selection.source", "Chosen by", "the current twist");
+        defaults = (Inspector[PickFacts.Cells].Display, Inspector[PickFacts.Slots].Display);
+        defaultCells = cells;
         viewFields?.Invoke(Inspector);
         Inspector.Edited += field =>
         {
@@ -77,6 +79,21 @@ internal sealed class SampleInspect
         var timer = new Timer { WaitTime = .2, Autostart = true, Name = "SampleTaskClock" }; timer.Timeout += () => Tick(.2); frame.AddChild(timer);
         StartTask();
     }
+
+    // D4 (D03-P-30, part): a real pick fills the Selection facts and Tier 1's piece line; no pick restores the sample's.
+    public void Picked(PieceInspection? piece)
+    {
+        var (cells, slots) = PickFacts.Of(piece) ?? defaults;
+        Inspector.SetFact(PickFacts.Cells, "Cells", cells);
+        Inspector.SetFact(PickFacts.Slots, "Sticker slots", slots);
+        if (piece is null) Inspector.Select(defaultCells, "cells"); else Inspector.SelectPiece(piece);
+    }
+
+    // D4: a chosen rail cell's orbit catalogue entry, under the orbit's name, in the rail tip's own words.
+    public void Orbit(string name, string entry) => Inspector.SetFact(PickFacts.Orbit, name, entry);
+
+    private (string Cells, string Slots) defaults;
+    private int defaultCells;
 
     private void Rebuilt() { Strip.Refresh(); Panel.Refresh(); Problems.Refresh(); Console.Refresh(); Tasks.Refresh(); }
 
