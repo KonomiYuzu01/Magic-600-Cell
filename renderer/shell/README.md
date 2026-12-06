@@ -73,7 +73,11 @@ These window settings are the route-B probe's (`work/experiments/c9-present-prob
     - `c_views` (track C): the pieces that the last sent outline marks as hovered and selected, and the outline's
       revision. In sample mode it adds the strip's target and orbit, and each view's anchors (name, position, slot and
       whether the anchor is on a piece).
-    - `d` (track D): the workspace shown, whether focus mode is on, and whether the pair is maximised.
+    - `d` (track D): the workspace shown, whether focus mode is on, and whether the pair is maximised; and `status`,
+      each status pattern on screen as `{role, shape, views}`. The role is the pattern's key and the shape word its
+      `shape` in `tools/looklab/data/design/status-patterns.json` (for example `conflict` and `cross_hatch`); the views
+      are `Global` and `Local`. A pattern is listed only when the line's `status_patterns` object reports its bytes
+      sent and the host reports it drawn on a piece in that view; a pattern fed but not drawn is not listed.
     - `learn` (track E): the open card's level, and the level whose fixture task shows under it.
     - Tracks A and B write no field.
 
