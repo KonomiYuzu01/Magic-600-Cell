@@ -243,7 +243,9 @@ class A4(unittest.TestCase):
         self.assertNotRegex(dump, r"line\s*\[", "track A's dump writes a field")
         for undrawn in ("Opened", "Used", "UseCounts", "Pins", "Palette", "Disclosure"):
             lacks(self, undrawn, dump, f"the dump reads {undrawn}, which no control draws")
-        has(self, "RowsA.Palette = commands;", text(PROJECT / "ShellChrome.cs"))
+        # Minor 10 of Fable's CS: nothing in the shell reads the palette for track A, so RowsA holds none.
+        lacks(self, "Palette", rows)
+        lacks(self, "RowsA.Palette", text(PROJECT / "ShellChrome.cs"))
         has(self, '("D03A4RankingReadsOnlyOwnUse", D03A4RankingReadsOnlyOwnUse)', text(LAB / "tests" / "D03ATests.cs"))
 
 
@@ -428,7 +430,7 @@ class ReadMinors(unittest.TestCase):
         forget = body(rows, "internal static void Forget(object frame)", "public bool Handles")
         # Only the shell that handed its state over lets it go (minor 2 of the phase 3 read).
         self.assertLess(forget.index("if (!ReferenceEquals(Owner, frame))"), forget.index("Dock = null;"))
-        for name in ("Owner", "Dock", "Look", "Keys", "Palette", "Presented", "KeySetNames", "ApplyKeySet"):
+        for name in ("Owner", "Dock", "Look", "Keys", "Presented", "KeySetNames", "ApplyKeySet"):
             has(self, f"{name} = null;", forget)
         chrome = text(PROJECT / "ShellChrome.cs")
         has(self, "RowsA.Owner = frame;", chrome)

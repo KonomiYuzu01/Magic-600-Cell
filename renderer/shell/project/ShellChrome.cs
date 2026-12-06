@@ -523,7 +523,6 @@ public sealed class ShellChrome
         RowsA.Dock = history;
         RowsA.Look = appearance;
         frame.TreeExiting += () => RowsA.Forget(frame);
-        RowsA.Palette = commands;
         string? DockUnavailable(string command, string? argument) =>
             !registry.Commands.ContainsKey(command) ? NotHere
             : sample != null && sample.Handles(command) && !LayoutTracker.Handles(command) && !ShellRows.Handles(command, argument) ? NotHere

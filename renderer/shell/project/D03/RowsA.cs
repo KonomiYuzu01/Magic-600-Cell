@@ -52,8 +52,6 @@ public sealed class RowsA : IShellRows
     /// <summary>A8 (D03-L-04): the shell's key map, whose disclosure keyboard.disclosure.set turns on or off.</summary>
     internal static KeyMapPanel? Keys { get; set; }
 
-    /// <summary>A4 (D03-L-08): the shell's palette, which holds the solver's own uses and pins for the session.</summary>
-    internal static PaletteModel? Palette { get; set; }
 
     /// <summary>The shell's preview of a repair (D02 on, outside sample mode), once ShellChrome has attached it.</summary>
     internal static ShellPreview? Presented { get; set; }
@@ -69,7 +67,7 @@ public sealed class RowsA : IShellRows
         {
             return;
         }
-        Owner = null; Dock = null; Look = null; Keys = null; Palette = null; Presented = null; KeySetNames = null; ApplyKeySet = null;
+        Owner = null; Dock = null; Look = null; Keys = null; Presented = null; KeySetNames = null; ApplyKeySet = null;
     }
 
     public bool Handles(string command, string? argument) => command switch
