@@ -1,0 +1,20 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-c-base-pick",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 C1 (D03-C-18, D03-C-02) in sample mode on the base puzzle (600-cell-Full, Jumble off, its solved opening state). The corner click, first, lands on a sticker (as in base-local): the pick names its slot (on the solved state the sticker's home slot) and the model's piece of it, the outline that every view's style draws marks it as selected, and Local frames its cell. E then follows the key map's Set Target (target.current.set) on the sample strip, not a Jumble cap, and changes neither the selection nor the revision. The click at the opening's centre (no sticker there on the opening state) clears the selection, and the corner click selects again. The drag turns the linked views and leaves the pointer at rest off the centre, where the hover pick marks the hovered piece on the same outline. At every wait the strip's anchors sit in Global, and the revision never moves: a pick, a hover, a mark and E change no mechanical state.",
+  "steps": [
+    {"wait_ms": 2500},
+    {"click": [0.02, 0.02]},
+    {"wait_ms": 800},
+    {"chord": "E"},
+    {"wait_ms": 800},
+    {"click": [0.5, 0.5]},
+    {"wait_ms": 800},
+    {"click": [0.02, 0.02]},
+    {"wait_ms": 800},
+    {"drag": [-600, -360]},
+    {"wait_ms": 800}
+  ]
+}
