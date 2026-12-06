@@ -94,6 +94,7 @@ internal static partial class Program
             "a Library macro saved from research output was admitted at a solving preview: " + macro.Status + " " + macro.Reason);
         Equal(preview.CommitRefusal(10), PreviewAdmission.ResearchRefused, "the commit refusal");
         Sequence(macro.Provenance, fromResearch, "the preview does not keep its chain");
+        Check(macro.Presenter == Origin.Library, "the presenter's origin was overwritten by the chain: " + macro.Presenter);
 
         // The solver's own program wrapping that macro: the research input is two links down, and still refused.
         Preview wrapped = preview.Show(Origin.Solver, "preview wrapped", "program", new[] { "saved" }, PreviewStatus.Ready, null, D03BEffects, D03BProtection, 1,
@@ -168,6 +169,9 @@ internal static partial class Program
         Preview refused = preview.Show(Origin.Solver, LibraryModel.Statement("From the run"), LibraryModel.Source, new[] { "twist(cell 5, axis 1, +1)" },
             one.Status, one.Reason, one.Effects, one.Protection, 2);
         Check(refused.Status == PreviewStatus.Refused && refused.Reason == PreviewAdmission.ResearchRefused, "a Library record saved from research output was admitted");
+        // C1, minor 1: the presenter keeps its own origin and the frame its class; admission alone reads the chain.
+        Check(refused.Presenter == Origin.Solver && refused.Author == AuthorClass.Own && refused.Frame == "ScriptFrame",
+            $"the refused macro is presented by {refused.Presenter}, of class {refused.Author}, in frame {refused.Frame}");
         Sequence(refused.Provenance, new[] { Origin.Library, Origin.Research }, "the saved record's chain");
 
         // An explicit chain wins over the hook; the hook is asked only when the caller names neither.

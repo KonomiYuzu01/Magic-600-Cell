@@ -183,6 +183,53 @@ class SamplePreview(unittest.TestCase):
 
 
 
+# C1, M1: every call that shows a preview, and where its word's chain comes from. A call that passes no chain gets it from
+# PreviewModel.SourceOf, which the lab sets in LabSolve.cs: the Library's record (LibraryModel.OriginOf) or a sample
+# (PreviewSamples.OriginOf). A source the hook does not know has no inputs: a typed twist, a draft, a kept branch's
+# committed moves, a setup row the solver picked, a repair the solver picked from the repair list, or a refusal that
+# shows no word.
+SHOW_CALLS = {
+    "tools/looklab/app/Live/LabDemo.cs": 5,
+    "tools/looklab/app/Chrome/Model/RepairPreview.cs": 1,
+}
+# The sources LabDemo's ShowChecked calls name, and where each word's chain comes from.
+SHOWCHECKED_SOURCES = {
+    '"kept branch"': "none: the committed moves of an old line",
+    "p.Source": "the edited preview's own source, through the hook; a rebuilt word is a typed twist",
+    '"typed twist"': "none: a typed twist has no inputs",
+    '"library"': "the hook: the Library and the record's own inputs (LibraryModel.OriginOf)",
+    '"setup search"': "none: the solver's picked setup row",
+}
+CHAIN_BY_HOOK = {"LabDemo.cs:Stage": "the hook: PreviewSamples.OriginOf", "LabDemo.cs:Refuse": "none: a refusal shows no word",
+                 "LabDemo.cs:SetParameter": "none: a refused rebuild shows no word", "LabDemo.cs:StageDraft": "none: a draft",
+                 "RepairPreview.cs:Rebuild": "none: a repair the solver picked"}
+
+
+class EveryShowCall(unittest.TestCase):
+    def test_c1_every_preview_call_and_its_chain(self):
+        """C1, M1: the preview calls are the ones listed, none passes a chain of its own, the hook is set where the lab
+        makes its previews, and every source of LabDemo's checked previews is accounted for."""
+        found = {}
+        for folder in (LAB / "app", PROJECT):
+            for path in folder.rglob("*.cs"):
+                count = len(re.findall(r"\.Show\(Origin\.", text(path)))
+                if count:
+                    found[path.relative_to(ROOT).as_posix()] = count
+        self.assertEqual(found, SHOW_CALLS)
+        for name in SHOW_CALLS:
+            self.assertNotIn("provenance:", text(ROOT / name), name)
+        demo = text(LAB / "app" / "Live" / "LabDemo.cs")
+        sources = re.findall(r"ShowChecked\([^,]+, ([^,]+),", demo)
+        self.assertEqual(sorted(set(sources) - {"string statement"} - {"string source"}), sorted(SHOWCHECKED_SOURCES))
+        self.assertEqual(len(CHAIN_BY_HOOK), 5)
+        self.assertIn('"Repair list"', text(LAB / "app" / "Chrome" / "Model" / "RepairPreview.cs"))
+        # The hook knows the samples' sources and the Library's; none of them is a source listed as having no inputs.
+        samples = set(re.findall(r'new\("preview (?:[^"\\]|\\.)*", "([^"]+)"', text(CHROME / "Model" / "SampleCheck.cs")))
+        self.assertEqual(samples, {"own macro", "own program", "typed twist", "package by another author"})
+        self.assertTrue(samples.isdisjoint({"Repair list", "draft", "kept branch", "setup search", "library"}))
+        self.assertEqual(text(LAB / "app" / "Live" / "LabSolve.cs").count("session.Preview.SourceOf = "), 1)
+
+
 class WholeSignatureDigest(unittest.TestCase):
     """B4: D03-P-23, D03-S-13 (part), D03-S-15."""
 

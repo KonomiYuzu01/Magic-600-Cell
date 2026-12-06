@@ -39,6 +39,9 @@ public sealed record Preview(int Id, string Statement, string Source, IReadOnlyL
     // The author class of the program or macro that presents the word (ADR-D01.4 item 4, rev4; D03-P-06), or none for
     // a word that no program presents (a typed twist, a draft). The overlay's frame follows it.
     public AuthorClass? Author { get; init; }
+    // The origin of what presents the word, as its caller named it (C1, minor 1). Admission may read the word as a
+    // research run's output when its chain holds one; the presenter stays as it was, and the frame never reads origin.
+    public Origin Presenter { get; init; }
     public string? Frame => Author is { } author ? ScriptMarks.Frame(author) : null;
     // The preview's own check of a prefix, when its source has one: a draft's keeps the draft's protection policy.
     public Func<IReadOnlyList<string>, PreviewCheck>? PrefixCheck { get; init; }
@@ -121,6 +124,7 @@ public sealed class PreviewModel
         // sentence, and nothing of it can commit. R6 J-8 (D03-P-16): the whole provenance chain is checked, so a word
         // with any research input is admitted as a research run's output, whoever presents it.
         Origin[] chain = provenance?.ToArray() ?? Array.Empty<Origin>();
+        Origin presenter = origin;
         if (chain.Contains(Origin.Research)) origin = Origin.Research;
         if (Admit(origin, SolvingSession?.Invoke() ?? true) is string refused)
         {
@@ -131,7 +135,7 @@ public sealed class PreviewModel
         Replaced = Pending != null; if (Replaced || wholeOnly) shownAt = now;
         Pending = new Preview(next++, statement, source, moves.ToArray(), status, status == PreviewStatus.Ready ? null : reason, effects.ToArray(), protection)
         {
-            Head = Now, Release = Releases.Next(), Provenance = chain, Author = author, PrefixCheck = prefixCheck, WholeOnly = wholeOnly,
+            Head = Now, Release = Releases.Next(), Provenance = chain, Author = author, Presenter = presenter, PrefixCheck = prefixCheck, WholeOnly = wholeOnly,
             MovedPerStep = movedPerStep ?? Array.Empty<int>(), MovedTotal = movedTotal,
         };
         Scrub = Pending.Moves.Count;
@@ -143,6 +147,10 @@ public sealed class PreviewModel
     // release at the current head; a result for an earlier release, for another revision, for a refused or stale
     // preview, or with no preview, changes nothing, whatever order the results arrive in. Returns whether it was taken.
     // A taken result changes the shown preview, so the settle interval runs again.
+    // For K2 (C1, minors 3 and 4): nothing calls Finish on sample data, where a preview's check is made at Show; K2 wires
+    // it to the host's asynchronous check results. A result that is not current is discarded before it is read, so a
+    // late malformed result is dropped silently, while a current malformed one (a ready result without effects, or a
+    // refusal without its reason) throws as Show does: a malformed current result is a bug in the host.
     public bool Finish(long release, PreviewCheck check, double now)
     {
         if (Pending is not { } p || p.Release != release || (Head != null && p.Head != Now)) return false;
@@ -219,7 +227,7 @@ public sealed class PreviewModel
             PreviewCheck check = taken.PrefixCheck?.Invoke(moves) ?? Recheck?.Invoke(statement, moves) ?? new PreviewCheck(PreviewStatus.Refused, NoPrefixCheck, Array.Empty<OrbitEffect>(), "Nothing was checked.");
             if (check.Status == PreviewStatus.Ready && check.Effects.Count == 0) check = check with { Status = PreviewStatus.Refused, Reason = "the recheck of the prefix gave no effects" };
             taken = new Preview(next++, statement, taken.Source, moves, check.Status, check.Status == PreviewStatus.Ready ? null : check.Reason ?? "the prefix failed its recheck",
-                check.Effects.ToArray(), check.Protection) { Head = Now, Release = Releases.Next(), Provenance = taken.Provenance, Author = taken.Author };
+                check.Effects.ToArray(), check.Protection) { Head = Now, Release = Releases.Next(), Provenance = taken.Provenance, Author = taken.Author, Presenter = taken.Presenter };
             if (taken.Status != PreviewStatus.Ready) { Pending = taken; Scrub = moves.Count; Replaced = true; shownAt = now; Safe.Raise(Changed); return null; }
         }
         Pending = null; Scrub = 0; Replaced = false; Safe.Raise(Changed);
