@@ -20,6 +20,10 @@ whose script gave no answer. Its record, `answer.json` (`ANSWERED_FORMAT`), is n
 only `solve-test.json`; the ledger refuses a second answer to the same attempt; and the report counts the answer for
 that attempt's completion. A sealed unit's answer names its seed for the key and reads no list.
 
+Click steps (E-F2). A unit's step is a chord, text, hold, release, wait_ms or click; a click names a control by its
+visible text (a button, a tab, an orbit rail cell), and the D02 player clicks the one visible control with that text,
+writing "(not found)" or "(ambiguous: n)" into the step's dump when none or several have it.
+
 No silent steps (E-F3). A step that asks for no dump still changes the screen, so each dump in a unit's
 `dumps.jsonl` carries `since`: the steps played since the previous dump, by kind and key or text only (`step_name`).
 The dumps' cap is unchanged.
@@ -215,7 +219,10 @@ UNIT, RUN = "unit", "run"
 PLAYED = "d03-unit"
 CHECK = "check"
 CAPS = {"attempts": 2, "steps": 400, "dumps": 12}
-STEP_KINDS = ("chord", "text", "hold", "release", "wait_ms")
+STEP_KINDS = ("chord", "text", "hold", "release", "wait_ms", "click")
+# E-F2: a unit's click step names a control by its visible text; the D02 player's click_text clicks the one visible
+# control with that text (a button, a tab, an orbit rail cell) and refuses none or several.
+PLAYED_KIND = {"click": "click_text"}
 LANES = ("chrome", "window")
 # PV-5: the six profiles of plan section 7.2. passed: the levels whose cards and glossary terms the brief holds;
 # levels: the levels whose fixtures its units take (the levels it is asked to do, and passed ones re-run as practice).
@@ -453,7 +460,7 @@ def played_script(fixture: dict | None, steps: list[dict], resolution: str = PLA
     played = []
     for n, step in enumerate(steps):
         kind = next(kind for kind in STEP_KINDS if kind in step)
-        entry = {kind: step[kind]}
+        entry = {PLAYED_KIND.get(kind, kind): step[kind]}
         if n < len(steps) - 1 and not step.get("dump"):
             entry["quiet"] = True
         played.append(entry)
@@ -469,7 +476,7 @@ def played_script(fixture: dict | None, steps: list[dict], resolution: str = PLA
 def step_name(step: dict) -> dict:
     """A step as a dump names it (E-F3): its kind and its key or text, never more."""
     kind = next(kind for kind in STEP_KINDS if kind in step)
-    field = {"wait_ms": "ms", "text": "text"}.get(kind, "key")
+    field = {"wait_ms": "ms", "text": "text", "click": "text"}.get(kind, "key")
     return {"kind": kind, field: step[kind]}
 
 

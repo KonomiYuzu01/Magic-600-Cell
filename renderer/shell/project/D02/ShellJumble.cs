@@ -967,6 +967,17 @@ internal sealed partial class D02Driver : Node
                 _doing += " (not found)";
             }
         }
+        else if (step.TryGetProperty("click_text", out var clickText))
+        {
+            // ADR-D03 E-F2 (track E): a left click at the centre of the one visible control whose visible text is the
+            // step's: a button's text, a tab's title or an orbit rail cell's id. None, or more than one, clicks nothing.
+            var wanted = clickText.GetString()!;
+            _doing = "click text " + wanted;
+            var found = new List<Vector2>();
+            VisibleText(_frame.GetTree().Root, wanted, found);
+            if (found.Count == 1) Click(found[0]);
+            else _doing += found.Count == 0 ? " (not found)" : " (ambiguous: " + found.Count.ToString(CultureInfo.InvariantCulture) + ")";
+        }
         else if (step.TryGetProperty("command", out var command))
         {
             // A row run as the palette runs it (ShellChrome.Run: the unavailable reason, the echo, then the row), with
@@ -1065,6 +1076,43 @@ internal sealed partial class D02Driver : Node
         Input.ParseInputEvent(new InputEventMouseMotion { Position = at, GlobalPosition = at });
         Input.ParseInputEvent(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = at, GlobalPosition = at, ButtonMask = MouseButtonMask.Left });
         Input.ParseInputEvent(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = at, GlobalPosition = at });
+    }
+
+    // ADR-D03 E-F2 (track E): the screen points of the visible controls whose visible text is wanted, for click_text:
+    // a Button's text, a TabBar's tab titles (a TabContainer's own bar included) and an orbit rail's cell ids, each at
+    // the centre of its visible part (inside the viewport and every clipping parent).
+    private static void VisibleText(Node node, string wanted, List<Vector2> found)
+    {
+        if (node is CanvasItem item && !item.IsVisibleInTree()) return;
+        switch (node)
+        {
+            case Button button when button.Text == wanted:
+                Add(button, button.GetGlobalRect());
+                break;
+            case TabBar bar:
+                for (int i = 0; i < bar.TabCount; i++)
+                    if (!bar.IsTabHidden(i) && bar.GetTabTitle(i) == wanted)
+                    {
+                        Rect2 tab = bar.GetTabRect(i);
+                        Add(bar, new Rect2(bar.GlobalPosition + tab.Position, tab.Size));
+                    }
+                break;
+            case OrbitRail rail when rail.FindChild("RailCells", true, false) is Control cells:
+                var all = rail.Cells();
+                float width = cells.Size.X / Math.Max(1, all.Count);
+                for (int i = 0; i < all.Count; i++)
+                    if (all[i].Id == wanted) Add(cells, new Rect2(cells.GlobalPosition + new Vector2(i * width, 0), new Vector2(width, cells.Size.Y)));
+                break;
+        }
+        foreach (Node child in node.GetChildren(true)) VisibleText(child, wanted, found);
+
+        void Add(Control owner, Rect2 rect)
+        {
+            var visible = rect.Intersection(owner.GetViewportRect());
+            for (Node? parent = owner.GetParent(); parent != null; parent = parent.GetParent())
+                if (parent is Control { ClipContents: true } clip) visible = visible.Intersection(clip.GetGlobalRect());
+            if (visible.HasArea()) found.Add(visible.HasPoint(rect.GetCenter()) ? rect.GetCenter() : visible.GetCenter());
+        }
     }
 
     /// <summary>The pointer to a cap map cell's centre, and for a click a press and a release there; "" when the cell

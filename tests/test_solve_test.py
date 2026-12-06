@@ -720,7 +720,7 @@ class Fix(Sandbox):
                 solve_test.load_script(self.script(unit_script(unit, [bad])), unit)
         player = (ROOT / "renderer" / "shell" / "project" / "D02" / "ShellJumble.cs").read_text(encoding="utf-8")
         branch = player[player.index('else if (step.TryGetProperty("click_text", out var clickText))'):]
-        branch = branch[:branch.index("else if (step.TryGetProperty(")]
+        branch = branch[:branch.index("else if (step.TryGetProperty(", 1)]
         self.assertIn("if (found.Count == 1) Click(found[0]);", branch)
         self.assertIn('" (not found)"', branch)
         self.assertIn('" (ambiguous: "', branch)
