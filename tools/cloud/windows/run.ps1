@@ -286,6 +286,8 @@ $Private = "$Root\private"
 # pushed results, so the cap holds across relaunches, and neither suite's attempts count against the other's.
 $RunTree = 'run'; if ($P.suite -eq 'd03-rerun') { $RunTree = 'rerun' }
 $LedgerRoot = "$Private\adr-d03\$RunTree"
+# Text pushed to the private repository is UTF-8 without a BOM (Windows PowerShell 5.1's -Encoding UTF8 writes one).
+function Write-Utf8([string]$Path, [string[]]$Lines) { [IO.File]::WriteAllLines($Path, $Lines, (New-Object Text.UTF8Encoding $false)) }
 # github.com's SSH host keys and their SHA-256 fingerprints as GitHub publishes them:
 # https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
 # (read on 6 December 2026; each key below hashes to the fingerprint beside it).
@@ -521,15 +523,15 @@ function Invoke-Batches {
         try {
           Get-ChildItem -LiteralPath $dest -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 95MB } | ForEach-Object {
             $note = 'too large for the repository: {0} bytes, sha256 {1}' -f $_.Length, "$((Get-FileHash -LiteralPath $_.FullName -ErrorAction SilentlyContinue).Hash)".ToLowerInvariant()
-            Set-Content -LiteralPath "$($_.FullName).too-large.txt" -Value $note -Encoding UTF8
+            Write-Utf8 "$($_.FullName).too-large.txt" @($note)
             Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
           }
         } catch { Log "batch $n unit $($u.id): the size check: $($_.Exception.Message)" }
       }
     }
     $head = "batch $n`: $($passed + $failed) units, $passed passed, $failed failed or refused"
-    Set-Content -LiteralPath "$results\summary.txt" -Value (@($head) + $lines) -Encoding UTF8
-    Set-Content -LiteralPath "$batchDir\DONE" -Value $head -Encoding UTF8
+    Write-Utf8 "$results\summary.txt" (@($head) + $lines)
+    Write-Utf8 "$batchDir\DONE" @($head)
     Add-Content -LiteralPath "$Logs\batches.txt" -Value $head -Encoding UTF8
     Log $head
     if ($failed -gt 0) { $status = 1 }
