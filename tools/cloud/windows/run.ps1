@@ -28,9 +28,16 @@
 #      adr-d03/run/<run-id>/batch-<n>/READY, n = 1, 2, ...;
 #   3. plays the batch's units through an allowlist of two command forms only (no other program, no shell):
 #        python -B renderer/shell/solve_test.py --unit <profile>/<fixture> --script <file> --out <new folder>
-#               --lane <chrome|window> [--defects <file> --seed <n>]
+#               --lane <chrome|window> --ledger <private clone>\adr-d03\run [--defects <file> --seed <n>]
 #          (ADR-D03's driver, step E5 of docs/progress/1.0/adr-d03-build-framework.md; --defects and --seed only for
 #          a unit with "sealed": true)
+#      The ledger: the driver refuses a unit's third attempt (one script and one revision) by counting the records
+#      with the unit's key that it finds in this VM's work tree and under --ledger. A fresh VM has no work tree, and
+#      run_id changes on every launch (a relaunch after a Spot preemption included), so the ledger is every run's
+#      pushed results, adr-d03/run/ in the private clone, not this run's folder alone: the cap fails closed across
+#      launches. Only real attempts may land there with a solve unit's key: a pipeline smoke batch before the run uses
+#      check units only (profile "check", whose key never matches a solve unit's). The acceptance re-run after the
+#      build (list 3) passes its own ledger root, or its units would be refused.
 #        python -B renderer/shell/track_j.py --reach <script> --names <names> --out <new folder> --j0 <J0 out folder>
 #          (J0's reach half; the J0 folder is a fresh copy of the owner's upload, inputs/j0-reach/ in the bucket)
 #      A unit whose driver is missing at the commit is refused and reported, and the batch goes on;
@@ -377,7 +384,7 @@ function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
         return "refused: renderer/shell/solve_test.py does not exist at $($P.sha)"
       }
       $argv = @('-B', 'renderer\shell\solve_test.py', '--unit', "$($U.profile)/$($U.fixture)", '--script', $script,
-                '--out', $out, '--lane', $U.lane)
+                '--out', $out, '--lane', $U.lane, '--ledger', "$Private\adr-d03\run")
       if ($U.sealed) {
         try { $sealed = Get-SealedFile } catch { return "refused: $($_.Exception.Message)" }
         $argv += @('--defects', $sealed, '--seed', "$($U.seed)")

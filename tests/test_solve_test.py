@@ -335,5 +335,20 @@ class Driver(unittest.TestCase):
             self.assertNotIn(word, source)
 
 
+class Runner(unittest.TestCase):
+    """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes
+    --ledger, rooted at every run's pushed results so that a relaunch with a new run_id still sees earlier attempts."""
+
+    def test_the_runners_solve_argv_carries_the_ledger(self):
+        runner = (ROOT / "tools" / "cloud" / "windows" / "run.ps1").read_text(encoding="utf-8")
+        start = runner.index("$argv = @('-B', 'renderer\\shell\\solve_test.py'")
+        argv = runner[start:runner.index(")", runner.index("'--lane', $U.lane", start)) + 1]
+        self.assertIn("'--ledger', \"$Private\\adr-d03\\run\"", argv)
+        self.assertNotIn("run_id", argv, "a ledger of one run's folder resets on a relaunch")
+        self.assertIn("--ledger <private clone>\\adr-d03\\run", runner)
+        self.assertIn("check units only", runner)
+        self.assertIn("passes its own ledger root", runner)
+
+
 if __name__ == "__main__":
     unittest.main()
