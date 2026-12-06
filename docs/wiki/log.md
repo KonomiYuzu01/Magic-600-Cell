@@ -2,6 +2,15 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-06] decision | LP6 exited: the language product frozen
+The owner signed LP6's freeze card on every recommended option ([decision](decisions/owner-decisions-2026-12-06-lp6-freeze.md)): the product inventory, policy table version 1 (OV-5) with all fourteen identity-tower rows in the base tier, the path B importer and the packaging freeze as the card's candidate (`8215ffa8`) with the IR renames; Lean's L1 to L3 are built in a cloud session.
+
+## [2026-12-06] decision | ADR-D03's reduced run inside A1 to A4, on GCP
+The reduced solver-agent run moves inside ADR-D03's A1 to A4 and runs on a GCP Windows Spot instance with its agents on the subscription in a Claude cloud session, one deploy key for the private repository, a USD 40 cap and an acceptance re-run; both solver-agent runs record language friction by layer ([decision](decisions/owner-decisions-2026-12-06-d03-run-and-language.md)).
+
+## [2026-12-06] decision | The exact boundary of a solver's own aids
+The owner set the boundary of the 3 November principle as B1 to B8: own tools on the base tier may search and rank, their results reach the puzzle only as previews the solver commits, built-in functions still never choose, and the solve record is the evidence ([decision](decisions/owner-decisions-2026-12-06-solving-aid-boundary.md)).
+
 ## [2026-12-06] decision | Syntax and IR frozen
 The owner signed the syntax and IR freeze on every recommended option ([decision](decisions/owner-decisions-2026-12-06-ir-freeze.md)): `6cs-1`, `c600-ir-1`, `lp1-exec-1` and `sha256-counter-1` freeze as built, the renames and H-08's kernel rows merged as pull requests 471 (`cb3d9918`) and 472 (`33256968`), and form 2 (LG2.21) is not in 1.0.
 
