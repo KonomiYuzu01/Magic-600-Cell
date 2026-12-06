@@ -21,6 +21,9 @@ public sealed class CommandRegistry
     private readonly Dictionary<string, string> shipped = new(StringComparer.Ordinal);
     // A command's shipped search words, or null.
     public string? ShippedAlias(string id) => shipped.TryGetValue(id, out string? words) ? words : null;
+    // A radial entry's tooltip: an entry with its own label (an argument's item, such as one workspace) shows that label,
+    // which its button already draws; one without keeps the command's help.
+    public string TipOf(RadialEntry entry) => entry.Label ?? commands[entry.Command].Help;
 
     public void Add(ChromeCommand command)
     {
