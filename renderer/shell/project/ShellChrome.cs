@@ -324,6 +324,9 @@ public sealed class ShellChrome
         // ADR-D03 A7 (D03-P-02): file.keymap.apply applies a key set file as one layout-history step (ADR-D01.14).
         RowsA.KeySetNames = () => sample != null ? sample.Scripts.Presets : keySets?.Names;
         RowsA.ApplyKeySet = name => KeySets.AsLayoutStep(sample != null ? sample.Demo.Tracker : layoutTracker, () => UseKeySet(name));
+        // ADR-D03 track E, M2's start (Fable's answer; integrator's exception): the levels the ladder's store marks passed
+        // start opened and used in the key map's disclosure, so their keys read quiet; the rest start unopened.
+        if (ShellJumble.On && learnPane.Ladder is { } startLadder && keyMap != null) startLadder.StartDisclosure(keyMap.Disclosure, keymap.Bindings);
         ShellDocuments.Load(frame, registry, sample);
         ShellSession.Load(frame, registry, sample, history, Moves, Execute);
         ShellExplore.Load(frame);

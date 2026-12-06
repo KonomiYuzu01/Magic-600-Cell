@@ -10,8 +10,9 @@ namespace Magic600.Shell.D03;
 /// Track E's rows (learning and the run): the Learn ladder's two draft rows, learn.card.open and learn.level.try (step
 /// E2; PV-1), each with a level id. Open card brings Learn into view and opens the level's card. Try runs
 /// session.practice, an existing row, unless the views already carry the practice mark, then opens the level's card and
-/// its fixture in the level's layout and says the fixture's task. A level discloses and never enables (the learning
-/// sequence's rule R1): no row here changes another row's availability.
+/// its fixture in the level's layout and says the fixture's task. Both open the level's keys in the key map's disclosure
+/// (CS M2). A level discloses and never enables (the learning sequence's rule R1): no row here changes another row's
+/// availability.
 /// </summary>
 /// <remarks>
 /// The class keeps no state: it finds the Learn pane and the frame in the scene tree each time, so Handles, Unavailable
@@ -69,6 +70,7 @@ public sealed class RowsE : IShellRows
             case LearnPane.CardRow:
                 frame?.SelectWorkspace(Learn);
                 pane.OpenCard(id);
+                Disclose(ladder, id);
                 break;
             case LearnPane.TryRow:
                 if (frame == null || !Practising(frame))
@@ -81,13 +83,16 @@ public sealed class RowsE : IShellRows
                 {
                     frame?.Say(task);
                 }
+                Disclose(ladder, id);
                 break;
         }
     }
 
     public void Dump(IDictionary<string, object?> line)
     {
-        if (FindPane()?.Ladder is not { } ladder)
+        // Only while the Learn pane is shown (CS Q6): a dump holds what the screen shows, and a layout without the
+        // Learn tab shows no card and no task.
+        if (FindPane() is not { Ladder: { } ladder } pane || !pane.IsVisibleInTree())
         {
             return;
         }
@@ -104,6 +109,12 @@ public sealed class RowsE : IShellRows
     {
         string? id = string.IsNullOrWhiteSpace(argument) ? ladder.Selected?.Id : argument.Trim();
         return id != null && ladder.Level(id) != null ? id : null;
+    }
+
+    /// <summary>CS M2: the level's keys open in the shell's key map (track A's, A8), when the shell has one.</summary>
+    private static void Disclose(LearnLadder ladder, string id)
+    {
+        if (GodotObject.IsInstanceValid(RowsA.Keys)) ladder.Disclose(RowsA.Keys!.Disclosure, id);
     }
 
     /// <summary>Whether the views carry the practice mark that session.practice adds (ShellSession.Marks).</summary>

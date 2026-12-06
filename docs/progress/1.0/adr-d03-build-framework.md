@@ -183,6 +183,7 @@ revise with the run's findings.
 | PV-7 | D03-P-24 | The bar commits through `operation.execute`; the keymap file is unchanged | The table governs; its only key for the row is a 0.4 record, not a default | A3 topic 3 |
 | PV-8 | D03-T-03 | 24 defects, all planted as data, with no fault switch in the product | D02's J0 method; no product code changes for a defect | The owner at A4 |
 | PV-9 | D03-P-07 | High contrast is a palette row with no key | No key is taken | A3 topic 5 |
+| PV-10 | D03-L-03 | "Transferred" is read only from the progress store and never set by a check; part 1 derives none, so the ladder shows the sample store's value and the run's report says "not measured" | Part 1 has no later real session to derive it from (section 11, item 13) | K2, from the command log |
 
 Rows of the run that stay out even now: D03-L-05 (rewards), and Track B's estimate method (D03-T-04), which the
 mathematician checks in A3. The run records per-operation costs; it prints no solve-time estimate.
@@ -207,7 +208,8 @@ mathematician checks in A3. The run records per-operation costs; it prints no so
   the integrator does not read the list or its bound form (plan, section 7.3).
 - **Where the text is.** Not in this repository, and never in a build session's or an agent's reach. Fable sends it
   compressed and encoded (`gzip -9n`, then base64, one line) with its file name and SHA-256. It is stored undecoded in
-  the private repository under `adr-d03/sealed/`, and only the driver decodes it, at run time on the run's machine.
+  the private repository under `adr-d03/sealed/`, and only the run's machine decodes it, at run time: the runner,
+  `run.ps1`, decodes it into a temporary file of the run user's own that the driver reads (section 11, item 13).
 - **The seal.** SHA-256 of a list as written, UTF-8 with Unix newlines and a final newline:
   - List 1, `8a638396e06fa10c88101819cd8d83cfffc6c640c477330327709d54f6d771af`: void, because it was exposed (below).
     No run uses it.
@@ -1121,3 +1123,112 @@ plan as corrected in pull request 476. Nothing blocks. The dispositions:
         on WARP, as on the free runner, and the cloud display reaches only 1920x1200, below `desktop_min` (2000x1200).
         The T4 fallback's GRID driver is pinned in `5b17601a` (vGPU 20.2, Windows driver 596.86), and the T4 probe is
         its first test. Whether the cloud desktop may stay below `desktop_min` goes to Fable at CS.
+13. **Checkpoint CS** (Fable, 6 December 2026, on `edf9caaf`, phase 2's merged head, with C1 for tracks A, C and D).
+    Fable read `cb0f9b34..edf9caaf` with two fresh read-only reviewers, neither of whom saw a list. Its verdict: no
+    blocker in the product code; the build goes on, and the run waits until M1 to M6 are closed. Each is closed before
+    the run as a defect step, its failing check first, on a branch from `edf9caaf`.
+    - **M1, profiles with no playable unit (track E).** Five fixtures are built: `lv3-residual`, `lv3-unknown`,
+      `lv5-wanted`, `lv5-buffer` and `lj1-cap`. The other ten are blocked by rows that sample mode does not carry out. A
+      profile's units now also take the built fixtures of the levels it has passed, as practice, as the profile table's
+      comment says. Novice, practitioner, solver and expert get four units each, and the researcher gets `lj1-cap`.
+      Newcomer has none, because LV0 to LV2's surfaces wait for K2; the report names it as a short profile. The failing
+      check is `9381238b`, the fix `38c98d9d`.
+    - **M2, disclosure never opened (track E).** No level called `KeyDisclosure.Open`, so the row "the key map with
+      disclosure" had no source. Open card and Try now open the level's `discloses.keys`. A's model is unchanged: with
+      disclosure on, the build shows each bound key whose row is not opened as unbound. That is track A's reading of A8,
+      which says only that disclosure off shows every key at once. The failing checks are `3f6596e2`, the fix
+      `d5344578`; the start rule below is `8690caef` (its failing checks), `e6c5c69f` and `d799ea74`.
+    - **M3, an anchor's slot in the dump (track C).** `RowsC.Dump` wrote each anchor's `slot`, which nothing on screen
+      draws in sample mode; the pick inspector strip is off there. The field is dropped. The failing check is
+      `cbdc4728`, the fix `66ef7e86`: an anchor's dump fields are its name, its place and whether it sits on a piece,
+      which is what the anchor layer draws, and `d03_c.py` refuses any other field. The model keeps the slot for the
+      console test that ties it to the core's places.
+    - **M4, a word in a planting failure (track E).** The record's problem when planting fails now passes the played
+      path's leak check, in a wording that a clean unit can carry too. The failing check is `b4a0a81e`, the fix
+      `fe3ee53c`.
+    - **M5, planted files the shell never reads (track E).** Sample mode reads packages, key map presets and the sample
+      scripts from the build's staged `res://sample-root`, not from the unit's data root. `plant` refuses a file there
+      and stops that unit before play, with a neutral record. The failing check is `1db19b03`, the fix `65233d40`, and a
+      test pins the refused set.
+    - **M6, status patterns (track D).** D1's dump lists each status pattern on screen with its role and shape word, as
+      section 0.3 says. The failing check is `96eb8111`, the fix `791b2d82`, with a read's minor in `8bed5e0c`. Each
+      line's `d.status` lists `{role, shape, views}` for each pattern that the line's own `status_patterns` object
+      reports sent and drawn on a piece in Global or Local, in the words of `status-patterns.json`. A pattern fed but
+      not drawn is not listed.
+    - **Closure (Fable, on `152a5906` with track E's delta).** M1, M3, M4, M5 and M6 are closed, and M2 is closed as a
+      mechanism with one consequence, O1. With disclosure on, the keys of rows that no level's `discloses.keys` names
+      read as unbound in every unit but a newcomer's: working keys that no card can open. At a unit's start, for every
+      profile, `StartDisclosure` also opens those rows and marks them used (`42af2f24`, `0e1cf6ab`). Before the run,
+      track E also closed these: a planting failure or a refused planted file reads like a clean unit whose data could
+      not be copied (`failed`, exit 1; `d377cfb0`, `5f7d7b67`); a unit refused before the driver starts reads only
+      "refused: the unit could not start", with its reason in the run's own log (`14759c0f`, `4d4fd519`); the seal's
+      temporary file is deleted on every failure, and no message carries a digest (`8df6fd74`, `4f374270`); no message
+      the driver prints holds a leak word (`4e7b5cac`, `140a22d8`); and a unit stopped by a crash or the kill sends back
+      its record and not its raw files (`67384ba4`, `b9d5445b`). Whether disclosure should ever blank a bound key goes
+      to A3 under PV-3: the briefing calls it soft disclosure, and ADR-D01.74 says the key map never changes silently.
+      The binding holds through these changes.
+    - **Run-side items (track E, before the run).**
+      - A missing ledger folder fails closed. A crash or the 30-minute kill writes a record that counts as an attempt
+        (`b9ccf785`, `3d3530c7`).
+      - `learn` is written only while the Learn pane is shown (`30a56f3b`, `7e0802b8`).
+      - "Transferred" is reported "not measured" (`8ced99d3`, `11331048`; PV-10). Fable's definition, for the record: a
+        level is transferred when, in a session that is not a practice copy, the solver's own command log shows the act
+        that the level's "Transfer" line in the learning sequence names. It is a local in-situ metric of later real
+        sessions. Sample data has no later session, so part 1 never derives it, and K2 derives it from the command log.
+      - The warm-up runs after every boot and is logged (`933f2611`, `d41e58fe`). It stops the batch when it fails for
+        any reason other than the foreground rule. The report carries the cold-start hold in a machine-findings note,
+        never as a planted defect, a false alarm or an agent's finding. It contradicts the owner's window rule of 26
+        November 2026 on a cold start. It is Windows evidence from a cloud T4, not from the owner's machine.
+      - The run's window units are `lj1-cap`'s units and J0's reach half; the four base-puzzle fixtures read the
+        chrome's words and run headless.
+      - The desktop: no unit of the run needs 2000x1200. The played resolution fits the VM's work area and is recorded
+        in each unit's record, and the d03 suites' `desktop_min` follows it (`c66b3b59`, `841f3473`). Both dock
+        breakpoints, 1600 and 1440, stay below it. The 2000-wide fit checks belong to the gate sitting on the owner's
+        machine.
+      - The runner package and the report merge before the run, not at C2. The launcher's default sealed list is the
+        bound list (`5294e11e`).
+    - **A test-isolation fix (integrator).** `e185c360` ends each preview test's folder name with a process-wide
+      counter. The tests run on parallel threads and all open a `control` session in their folder, and two of them can
+      read the same clock tick. One Windows shard failed that way: the second test found the folder in use.
+    - **The report and the seal (0.5, item 12).** The runner, `run.ps1`, decodes the sealed list into a temporary file
+      of the run user's own that the driver reads. Nothing prints it, and the file is deleted in a `finally`. The VM's
+      report is the unjudged one. The catch rate needs a judged file that matches the agents' findings to the defects,
+      and only someone who knows the list can write it. So Fable judges after END, and the report is re-run with the
+      judged file. Fable accepts the report on the VM on three conditions: no agent has a revision pending when it is
+      written, it is pushed once after the last batch, and the integrator does not read it before the run ends.
+    - **The bound list.** List 2's first half still holds at `edf9caaf`: every recorded value is unchanged. Fable bound
+      the second half to E1's built files at `edf9caaf`, then rebound it the same day for M1's practice units. The
+      rebound list is stored undecoded in the private repository as `adr-d03/sealed/defects-2-bound-b.json.gz.b64`. The
+      SHA-256 of the decoded file is `5244aac81afc7ff70fc6034ccf8bef5c1f62b4f9b6d03a48f03effd4a7c9b06f`. The integrator
+      checked it only with `base64 -d | gunzip | sha256sum`. It is the list the run uses. Neither the unbound list 2 nor
+      the first bound list (`ca813f91…`) is for the driver. Fable checked in code that every change in it lies under the
+      unit's data root's `design` or `learn` tree and that none is in M5's refusal set. The driver writes a profile's
+      passed levels into the unit's own `learn/progress.json` after it copies the data root and before any planted
+      change, and track E changed only the `note` string of `levels.json`. Fable rechecked the binding with both facts:
+      it holds. Fable rechecks again only if a later commit changes anything under `tools/looklab/data/design/` or
+      `tools/looklab/data/learn/` other than a `note` string, or the ladder loader's rules in `Model/Learn.cs`.
+    - **Disclosure at a unit's start (Fable).** A unit starts with the levels its profile has passed already opened and
+      already used, so their keys read as quiet bound keys: a solver who has passed a level has used its keys, and a
+      disclosed key quietens at first use. Only what the agent opens during the unit shows as new. The levels the
+      profile has not passed start unopened.
+    - **Dump rule.** A and B write no field. D's fields, its status list included, and C's outline hover and selection
+      are on screen. C's revision is not; Fable accepted it because it is a sync counter with no puzzle content. C's
+      anchor slot is dropped (M3). E's `learn` is written only while shown.
+    - **Minors.**
+      - `29e3097c` edited two lines of A1's failing check: it now allows `session.branch.replay`, and a pin was renamed.
+        Fable confirmed that the check still fails on the defect.
+      - `c3199e93` relaxed A3's own `assertEqual` to `assertLessEqual`. The focus allowlist stays `<=` until phase 3
+        ends, and then becomes equality.
+      - Track E edited `ShellChrome.cs`, track A's file, in three commits in phase 2, and adds one line before the run:
+        the start of each unit's disclosure (`LearnLadder.StartDisclosure`, with D02 on only). Track C's merge refreshed
+        the digest in `docs/wiki/evidence/owner-sitting-2026-11-25-results.md`. Both are recorded here as exceptions to
+        section 11 item 12's file table.
+      - PV-4's record: Try shows the task and switches the layout; it does not load a fixture's state. That is enough
+        while every base fixture uses the one sample state.
+      - Track E: `tests/test_gcp_run.py` says that its PowerShell skip is an environment skip. With minor 5, R1 gains a
+        behavioural check (`73d58b27`). Minor 7: a raw run file that carries a leak word is withheld too (`a37a38ac`,
+        `6780a4c9`).
+      - Phase 3: `D03ELadderEnablesNothing` compares command ids, not each row's availability (E). Friction entries'
+        fields are not checked and no .6cs checker is wired (E). `StartDisclosure` marks a key name used in every
+        context, and a later key set keeps the old names (E). C1's check must fail when the strip only prints its
+        refusal (C). `RowsA.Palette` is set and never read (A).

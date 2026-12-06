@@ -4,6 +4,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 
 namespace Magic600.Chrome;
@@ -480,6 +481,9 @@ public sealed class SlotTabs
 // ADR-D03 D1 (D03-T-08): the rules by which the screen's text reads item lists, trees, the code editor and a button's
 // tooltip (Chrome/Ui/ScreenText.cs). A dump holds only what is on screen: the rows and lines in view, never the rows
 // scrolled away, a folded line or the data behind a control.
+/// <summary>A status pattern on screen (CS M6): its role, its shape word and the views that draw it.</summary>
+public sealed record StatusOnScreen(string Role, string Shape, IReadOnlyList<string> Views);
+
 public static class ScreenWords
 {
     /// <summary>A button's tooltip as a line of its own: null when it is blank or says what the button already says.</summary>
@@ -511,6 +515,29 @@ public static class ScreenWords
     /// GetNextVisibleLineOffsetFrom); at least 1.</summary>
     public static int Step(int line, int count, Func<int, int, int> offset) =>
         line + 1 >= count ? 1 : Math.Max(1, offset(line + 1, 1));
+
+    /// <summary>CS M6 (framework section 0.3): the status patterns on screen, each with its role, its shape word and
+    /// the views that draw it, from a dump line's status_patterns object (ShellStatus). A pattern is on screen when the
+    /// status bytes were sent and the host reports it drawn on at least one piece in Global or in Local; a pattern fed
+    /// but not drawn is not listed. The role is the pattern's key and the shape word its shape, both from
+    /// data/design/status-patterns.json, as the object carries them; the views are the panes' own names.</summary>
+    public static IReadOnlyList<StatusOnScreen> Statuses(JsonNode? statusPatterns)
+    {
+        if (statusPatterns is not JsonObject status || status["sent"] is not JsonValue sent || !sent.TryGetValue(out bool isSent) || !isSent
+            || status["statuses"] is not JsonObject entries) return Array.Empty<StatusOnScreen>();
+        var shown = new List<StatusOnScreen>();
+        foreach ((string role, JsonNode? entry) in entries)
+        {
+            if (entry?["pattern"]?["shape"] is not JsonValue shapeValue || !shapeValue.TryGetValue(out string? shape) || string.IsNullOrEmpty(shape)) continue;
+            var views = new List<string>();
+            if (Count(entry["global"]) > 0) views.Add("Global");
+            if (Count(entry["local"]) > 0) views.Add("Local");
+            if (views.Count > 0) shown.Add(new StatusOnScreen(role, shape, views));
+        }
+        return shown;
+
+        static int Count(JsonNode? value) => value is JsonValue number && number.TryGetValue(out int n) ? n : 0;
+    }
 
     /// <summary>The editor's lines in view as one text, its blank lines at either end left out.</summary>
     public static string Text(IEnumerable<string> lines)

@@ -191,8 +191,52 @@ class LadderPane(unittest.TestCase):
         self.assertIn("catch (Exception error) when (error is IOException or UnauthorizedAccessException or "
                       "JsonException or FormatException", help_)
 
+    def test_m2_a_level_opens_its_keys_in_the_key_maps_disclosure(self):
+        # Fable's CS on edf9caaf, M2: KeyDisclosure.Open ("A level opens its commands' keys") had no caller. Open card
+        # and Try open the level's keys (levels.json's discloses.keys) in the shell's key map, through LearnLadder.
+        learn = text(LAB / "app" / "Chrome" / "Model" / "Learn.cs")
+        self.assertIn("public void Disclose(KeyDisclosure disclosure, string id)", learn)
+        self.assertIn("disclosure.Open(level.Keys);", learn)
+        rows = text(PROJECT / "D03" / "RowsE.cs")
+        execute = rows[rows.index("public void Execute("):rows.index("public void Dump(")]
+        self.assertEqual(execute.count("Disclose(ladder, id);"), 2)
+        for row in ("case LearnPane.CardRow:", "case LearnPane.TryRow:"):
+            case = execute.split(row, 1)[1].split("break;", 1)[0]
+            self.assertIn("Disclose(ladder, id);", case, row)
+        self.assertIn("if (GodotObject.IsInstanceValid(RowsA.Keys)) ladder.Disclose(RowsA.Keys!.Disclosure, id);", rows)
+        self.assertIn('("D03ELevelOpensItsKeys", D03ELevelOpensItsKeys)', text(LAB / "tests" / "D03ETests.cs"))
+
+    def test_m2_start_passed_levels_open_quiet_once_with_d02_on(self):
+        # Fable's answer to M2's open point: at the shell's start the store's passed levels are opened and used in the
+        # key map's disclosure (quiet, bound), and the rest stay unopened until a level opens them ("new"). The console
+        # check D03EPassedLevelsStartQuiet pins both halves; the shell makes the one call, after the key map exists.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        line = ("if (ShellJumble.On && learnPane.Ladder is { } startLadder && keyMap != null) "
+                "startLadder.StartDisclosure(keyMap.Disclosure, keymap.Bindings);")
+        self.assertEqual(chrome.count("StartDisclosure("), 1)
+        self.assertIn(line, chrome)
+        self.assertLess(chrome.index("RowsA.Keys = keyMap;"), chrome.index(line))
+        self.assertLess(chrome.index("var learnPane = new LearnPane("), chrome.index(line))
+        tests = text(LAB / "tests" / "D03ETests.cs")
+        self.assertIn('("D03EPassedLevelsStartQuiet", D03EPassedLevelsStartQuiet)', tests)
+        start = tests[tests.index("private static void D03EPassedLevelsStartQuiet"):]
+        self.assertIn('Equal(disclosure.State("orbit.switch", "Tab"), KeyCapState.Bound);', start)
+        self.assertIn('Equal(disclosure.State("target.current.set", "T"), KeyCapState.Unbound);', start)
+        self.assertIn('Equal(disclosure.State("target.current.set", "T"), KeyCapState.Disclosed);', start)
+        # O1 (Fable's closure check): a bound row that no level names opens quiet at the start, for every profile.
+        self.assertIn('Equal(disclosure.State("appearance.high_contrast.set", "H"), KeyCapState.Bound);', start)
+        self.assertIn('Equal(none.State("appearance.high_contrast.set", "H"), KeyCapState.Bound);', start)
+        self.assertIn('Equal(none.State("orbit.switch", "Tab"), KeyCapState.Unbound);', start)
+        learn = text(LAB / "app" / "Chrome" / "Model" / "Learn.cs")
+        method = learn[learn.index("public void StartDisclosure("):]
+        method = method[:method.index("\n    }\n")]
+        self.assertIn("var named = new HashSet<string>(Levels.SelectMany(level => level.Keys), StringComparer.Ordinal);", method)
+        self.assertIn("if (!named.Contains(binding.Command)) commands.Add(binding.Command);", method)
+
     def test_the_ladder_enables_nothing(self):
-        """Rule R1: no ladder code names a command's availability, a key or a layout's vocabulary."""
+        """Rule R1: no ladder code names a command's availability, a key or a layout's vocabulary. The behavioural half
+        is the console check D03ELadderEnablesNothing (CS minor 5)."""
+        self.assertIn('("D03ELadderEnablesNothing", D03ELadderEnablesNothing)', text(LAB / "tests" / "D03ETests.cs"))
         for path in (LAB / "app" / "Chrome" / "Model" / "Learn.cs", LAB / "app" / "Chrome" / "Ui" / "LearnPane.cs",
                      PROJECT / "D03" / "RowsE.cs"):
             source = text(path)
@@ -306,7 +350,7 @@ class Fixtures(unittest.TestCase):
 class LadderScript(unittest.TestCase):
     """E2's window check (d02_scripts/d03-e-ladder.json) and its expectation in the sidecar, on synthetic dumps."""
 
-    def dumps(self, practice_after=None, task_said=True, second=None):
+    def dumps(self, practice_after=None, task_said=True, second=None, hidden_learn=None):
         sys.path.insert(0, str(SHELL))
         try:
             import d03_e
@@ -318,15 +362,16 @@ class LadderScript(unittest.TestCase):
         off = {"on": False, "global": 0, "local": 0}
 
         def dump(do, learn, practice, lines):
-            return {"do": do, "lines": [["frame", line] for line in lines], "session": {"practice": practice},
-                    "d03": {"learn": learn}}
+            row = {"do": do, "lines": [["frame", line] for line in lines], "session": {"practice": practice}}
+            if learn is not None:  # the Learn pane is shown (CS Q6): Try's layout, solve, has no Learn tab
+                row["d03"] = {"learn": learn}
+            return row
         rows = [dump("start", {"card": None, "task": None}, off, []),
                 dump("wait 2000 ms", {"card": None, "task": None}, off, []),
                 dump("command learn.card.open LV3", {"card": "LV3", "task": None}, off, [card]),
-                dump("command learn.level.try LV3", {"card": "LV3", "task": "LV3"}, practice_after or on,
-                     [task] if task_said else []),
-                dump("command learn.level.try LV3", {"card": "LV3", "task": "LV3"}, second or on, [task]),
-                dump("wait 1500 ms", {"card": "LV3", "task": "LV3"}, on, [])]
+                dump("command learn.level.try LV3", hidden_learn, practice_after or on, [task] if task_said else []),
+                dump("command learn.level.try LV3", None, second or on, [task]),
+                dump("wait 1500 ms", None, on, [])]
         return d03_e, rows
 
     def test_the_script_and_its_expectation_are_registered(self):
@@ -348,6 +393,17 @@ class LadderScript(unittest.TestCase):
         self.assertEqual(d03_e.expect_ladder(silent, {}, None), ["Try did not say the fixture's task"])
         d03_e, twice = self.dumps(second={"on": True, "global": 2, "local": 2})
         self.assertTrue(any("second Try" in problem for problem in d03_e.expect_ladder(twice, {}, None)))
+
+    def test_q6_the_ladder_writes_its_card_and_task_only_while_the_pane_is_shown(self):
+        # Fable's CS on edf9caaf, Q6: RowsE wrote the card and the task into every dump, also when the Learn pane is
+        # not shown. Try opens the level's layout, solve, which has no Learn tab, so its dumps carry no ladder line.
+        d03_e, shown = self.dumps(hidden_learn={"card": "LV3", "task": "LV3"})
+        self.assertIn("after Try the ladder wrote its card and task while the Learn pane was not shown",
+                      d03_e.expect_ladder(shown, {}, None))
+        rows = text(PROJECT / "D03" / "RowsE.cs")
+        dump = rows[rows.index("public void Dump("):]
+        self.assertIn("if (FindPane() is not { Ladder: { } ladder } pane || !pane.IsVisibleInTree())", dump)
+        self.assertLess(dump.index("IsVisibleInTree"), dump.index('line["learn"]'))
 
 
 class DataRoot(unittest.TestCase):
