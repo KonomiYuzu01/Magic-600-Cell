@@ -276,3 +276,51 @@ public static class RowGate
     public static string? Tip(Func<string, string?, string?>? unavailable, string command, string? argument) =>
         Why(unavailable, command, argument) is { } why ? Prefix + why : null;
 }
+
+// ADR-D03 A5 (D03-S-08; R4's ADR-D01.65): the commit bar's check-mode chip, in the words the draft line's chip already
+// shows. It names the mode in force with that mode's result, passed, failed or unchecked, never one "safe" lamp, and its
+// tip gives both modes' results, because a word can pass Net and fail Strict. Where the host has no result it reads the
+// draft model's default mode (OperationDraft.Mode, Net), unchecked. Provisional: the frame-mode bar has no policy source.
+public static class CheckChipWords
+{
+    public static readonly (CheckMode Mode, CheckResult Net, CheckResult Strict) None = (CheckMode.Net, CheckResult.Unchecked, CheckResult.Unchecked);
+
+    public static CheckResult Of((CheckMode Mode, CheckResult Net, CheckResult Strict) check) => check.Mode == CheckMode.Net ? check.Net : check.Strict;
+
+    public static string Text((CheckMode Mode, CheckResult Net, CheckResult Strict) check) => $"{check.Mode} \u00b7 {Word(Of(check))}";
+
+    public static string Tip((CheckMode Mode, CheckResult Net, CheckResult Strict) check) =>
+        $"Check mode. Net: {Word(check.Net)}. Strict: {Word(check.Strict)}. A word can pass Net and fail Strict.";
+
+    // The draft line's colour roles for the result.
+    public static string Colour((CheckMode Mode, CheckResult Net, CheckResult Strict) check) => Of(check) switch
+    {
+        CheckResult.Failed => "state.invalid",
+        CheckResult.Unchecked => "text.dim",
+        _ => "chip.check_mode." + check.Mode.ToString().ToLowerInvariant(),
+    };
+
+    private static string Word(CheckResult result) => result.ToString().ToLowerInvariant();
+}
+
+// ADR-D03 A6 (D03-P-41; ADR-D01.33): a long list builds only the rows in view. The palette builds a window of Shown rows
+// around the highlighted row; History, past From entries, builds the entries in view by the scroll offset
+// (VirtualRows.Range) and stands the rest in with their height. Below From, History builds every entry, as before.
+public static class LongLists
+{
+    public const int From = 200;
+    // The rows a long history builds before its dock has a height (the panel is built before its first layout): a
+    // window as tall as this many rows, so the dock never shows a handful of rows over a blank spacer.
+    public const int Unlaid = 40;
+
+    // The first of the palette's built rows: the highlighted row sits in the window, which never runs past the list.
+    public static int PaletteFirst(int selected, int rows, int shown) => Math.Clamp(selected - shown / 2, 0, Math.Max(0, rows - shown));
+
+    // Whether the entry at this place from the newest is built in the window; the rollback cursor line, drawn just above
+    // the newest applied entry, shows with that entry, so it shows whenever that entry is scrolled into view.
+    public static bool Built(int place, (int First, int Count) window) => place >= window.First && place < window.First + window.Count;
+
+    // Which History entries, by their place from the newest, are built for this scroll offset.
+    public static (int First, int Count) History(int entries, double rowHeight, double offset, double viewHeight) =>
+        entries > From ? VirtualRows.Range(entries, rowHeight, offset, viewHeight > 0 ? viewHeight : rowHeight * Unlaid) : (0, Math.Max(0, entries));
+}
