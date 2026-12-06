@@ -215,9 +215,13 @@ internal static partial class Program
         int applied = 0;
         KeySets.AsLayoutStep(null, () => applied++);
         Check(applied == 1, "with no layout history the key set was not applied");
-        var other = new Arrangement().Tracker();
+        // A key set that changes the keys records one step; one that changes nothing records none (the history keeps
+        // no step equal to the one before it).
+        var otherRoom = new Arrangement(); LayoutTracker other = otherRoom.Tracker();
         KeySets.AsLayoutStep(other, () => applied++);
-        Check(applied == 2 && other.Layout.Steps.Count == 2 && other.Layout.Steps[^1].Name == KeySets.Step, "the key set is not one layout step");
+        Check(applied == 2 && other.Layout.Steps.Count == 1, "a key set that changed nothing recorded a step");
+        KeySets.AsLayoutStep(other, () => { applied++; otherRoom.Parts[4] = "keys:2"; });
+        Check(applied == 3 && other.Layout.Steps.Count == 2 && other.Layout.Steps[^1].Name == KeySets.Step, "the key set is not one layout step");
         // The key set's part of the layout state, and which restored parts apply another key set.
         Equal(KeySets.LayoutPart(sets, true), "left-hand"); Equal(KeySets.LayoutPart(sets, false), ""); Equal(KeySets.LayoutPart(null, true), "");
         Check(KeySets.Restores(sets, true, KeySets.Default) && !KeySets.Restores(sets, true, "left-hand") && !KeySets.Restores(sets, true, "")
