@@ -965,6 +965,30 @@ class Fix(Sandbox):
         judged.write_text(json.dumps({"format": solve_test.JUDGED_FORMAT, "units": {}}), encoding="utf-8")
         self.assertIsNone(solve_test.report(empty, defects, judged)["defects"]["catch_rate"])
 
+    def test_minors_a_late_answer_and_a_short_dump_count(self):
+        # Fable's gate-6 minors. An answer to attempt N is refused once attempt N+1 has a record: the agent has seen
+        # more by then. A shell that wrote another count of dumps than asked leaves "since" off, and the problem line
+        # says so.
+        unit, ledger = "novice/lv3-residual", self.root / "work"
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("p1"), "chrome",
+                            player=FakeShell(["Residual", "2058", "O33"]))
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], attempt=2)), self.out("p2"), "chrome",
+                            player=FakeShell(["Residual", "2058", "O33"]))
+        with self.assertRaisesRegex(ValueError, "attempt 2"):
+            solve_test.answer_unit(unit, self.answer(unit, 1, 2058), self.out("x1"), ledgers=[ledger])
+        code, answered = solve_test.answer_unit(unit, self.answer(unit, 2, 2058), self.out("x2"), ledgers=[ledger])
+        self.assertEqual((code, answered["completed"]), (0, True))
+
+        class Short(FakeShell):
+            def __call__(self, *args):
+                dumps, problems = super().__call__(*args)
+                return dumps[:-1], problems
+        unit = "novice/lv5-wanted"
+        _, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A", "dump": True}, {"chord": "B"}])),
+                                        self.out("p3"), "chrome", player=Short())
+        self.assertIn("the shell wrote 2 dumps for the script's 3: the steps played are not named in them (since)",
+                      record["problems"])
+
     def test_r_m2_an_answer_finds_the_played_record_among_others_of_its_attempt(self):
         # R-m2: answer_unit took the first record with the key and attempt; a not_run or started record found first
         # refused a valid answer. The played record is preferred; only when none played is the answer refused.

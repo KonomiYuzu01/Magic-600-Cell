@@ -754,7 +754,8 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
         shutil.rmtree(out / DATA, ignore_errors=True)
         played.unlink(missing_ok=True)
     if dumps and len(dumps) != dump_count(script["steps"]):
-        problems.append(f"the shell wrote {len(dumps)} dumps for the script's {dump_count(script['steps'])}")
+        problems.append(f"the shell wrote {len(dumps)} dumps for the script's {dump_count(script['steps'])}: the steps "
+                        "played are not named in them (since)")
     dumps = since(dumps, script["steps"])
     text = json.dumps(dumps, ensure_ascii=False)
     if leaks(text):
@@ -813,6 +814,10 @@ def answer_unit(unit: str, answer_path: Path, out: Path, seed: int | None = None
               and record.get("attempt") == attempt]
     if not played:
         raise ValueError(f"{unit} has no attempt {attempt} under its key to answer")
+    # Fable's gate-6 minor: once the next attempt has a record, the agent has seen more than this attempt showed.
+    if any(r.get("format") == RECORD_FORMAT and r.get("key") == key and r.get("attempt") == attempt + 1
+           and r.get("status") != "not_run" for _, r in nearby(out, RECORD, ledgers)):
+        raise ValueError(f"{unit}'s attempt {attempt + 1} has a record: attempt {attempt} takes no answer any more")
     # R-m2: a not_run or started record of the same key and attempt (a copy, or a launch that stopped) may be found
     # first; the record that played is the one answered, and only when none played is the answer refused.
     folder, record = next(((f, r) for f, r in played if r.get("status") in ("played", "failed")

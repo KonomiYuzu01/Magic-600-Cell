@@ -107,7 +107,7 @@ there). Give it only if one of these records shows it, and leave it out otherwis
 {attempt}{last}.
 - "findings": the problems in the program that these records show{new}, each one short sentence: what you saw, on \
 which record, and why it is wrong. Kinds of problem to look for: a missing or wrong state, a command you cannot reach, \
-a key whose meaning changes without the key map saying so, text too long for its place, something told apart by \
+text too long for its place, something told apart by \
 colour alone, a wrong default, a step of a flow that breaks, and a screen that suggests which move to make. Report \
 only what a record shows.
 - "friction": the places where you wanted to do something and could not, each {{"step": N, "wanted": "...", \

@@ -171,6 +171,13 @@ class Split(unittest.TestCase):
         self.assertTrue(said.getvalue().startswith("refused: "), said.getvalue())
         self.assertFalse((self.out / "unit").exists())
 
+    def test_the_findings_rule_invites_no_class_that_cannot_be_planted(self):
+        # Fable's gate-6 minor: a key whose meaning changes without the key map saying so cannot be planted, so the
+        # message must not invite it; it would only breed false alarms.
+        text = d03_agent.after(UNIT, 1, 2, [], "played")
+        self.assertNotIn("a key whose meaning changes", text)
+        self.assertIn("text too long for its place", text)
+
     def test_again_quotes_the_reason(self):
         self.assertIn("step 3: no key is named", d03_agent.again("step 3: no key is named 'X'"))
 
