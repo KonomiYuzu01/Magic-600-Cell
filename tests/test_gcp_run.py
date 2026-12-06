@@ -1669,6 +1669,20 @@ class D03RehearsalTests(unittest.TestCase):
         header = RUN_PS1.read_text(encoding="utf-8")
         self.assertIn("A stop with 37 or 50 after STARTED also pushes adr-d03/<tree>/<run-id>/STOPPED", header)
 
+    def test_the_suites_status_holds_only_an_exit_code(self):
+        # The reference rehearsal of 370b6854 ended with 35: the unit loop read each record's status into $status, the
+        # suite's own exit status, so a batch with no failure returned 'played' and exit_code held no number. On the
+        # VM a clean run would have ended the same way. $status takes only 0, 1 and the codes the report returns.
+        code = ps_code(RUN_PS1)
+        batches = block(code, "function Invoke-Batches", "if ($failed -gt 0) { $status = 1 }")
+        sets = [l.strip() for l in batches if re.search(r"\$status\s*=[^=]", l)]
+        self.assertEqual(sets, ["$status = 0", "if ($reported -ne 0) { $status = $reported }",
+                                "if ($judgedCode -ne 0) { $status = $judgedCode }", "if ($failed -gt 0) { $status = 1 }"])
+        loop = "\n".join(batches)
+        self.assertIn("try { $recordStatus = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).status } catch { }",
+                      loop)
+        self.assertIn("if ($recordStatus -eq 'started') {", loop)
+
     def test_f13_a_reference_record_is_in_no_real_units_attempt_count(self):
         # E-F13: the reference keys are the real units' keys. Under C:\m600\refcheck, a reference record is outside
         # what nearby() scans for a real unit (its out folder's parent and C:\m600\work); under the work tree it
@@ -1895,13 +1909,13 @@ class D03RehearsalTests(unittest.TestCase):
         # driver's own logs, whose lines hold no leak word) goes back, never out/run.
         body = "\n".join(block(RUN_PS1.read_text(encoding="utf-8").splitlines(), "function Invoke-Batches",
                                "# --- private repository: end"))
-        self.assertIn('$status = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).status', body)
-        stopped = body[body.index("if ($status -eq 'started') {"):]
+        self.assertIn('$recordStatus = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).status', body)
+        stopped = body[body.index("if ($recordStatus -eq 'started') {"):]
         stopped = stopped[:stopped.index("\n        }\n")]
         self.assertIn('Copy-Item -LiteralPath $record -Destination "$dest\\out" -Force -ErrorAction SilentlyContinue -ErrorVariable copyErrors', stopped)
         self.assertIn('$items = @("$work\\$($u.id)\\unit.log", "$work\\$($u.id)\\unit.log.err")', stopped)
         self.assertNotIn("\\out\"", stopped.split("$items = ", 1)[1])
-        self.assertLess(body.index("if ($status -eq 'started') {"), body.index("foreach ($item in $items) {"))
+        self.assertLess(body.index("if ($recordStatus -eq 'started') {"), body.index("foreach ($item in $items) {"))
 
     def test_f1_an_answer_unit_is_a_third_command_form_with_no_list(self):
         # E-F1: an answer after play runs solve_test.py --answer, with the suite's ledger root and, when sealed, the

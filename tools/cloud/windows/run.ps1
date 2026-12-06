@@ -813,9 +813,11 @@ function Invoke-Batches {
         # A unit whose record still says 'started' stopped mid-play (a crash or the 30-minute kill): the driver's
         # withholding of out/run never ran, so only its record goes back, with the driver's own logs.
         $record = "$work\$($u.id)\out\solve-test.json"
-        $status = $null
-        try { $status = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).status } catch { }
-        if ($status -eq 'started') {
+        # Its own variable: $status is the suite's exit status, and a record's status there made a clean run's exit
+        # code 'played', which startup.ps1 reads as no exit code (35).
+        $recordStatus = $null
+        try { $recordStatus = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).status } catch { }
+        if ($recordStatus -eq 'started') {
           New-Item -ItemType Directory -Force -Path "$dest\out" | Out-Null
           $copyErrors = $null
           Copy-Item -LiteralPath $record -Destination "$dest\out" -Force -ErrorAction SilentlyContinue -ErrorVariable copyErrors
