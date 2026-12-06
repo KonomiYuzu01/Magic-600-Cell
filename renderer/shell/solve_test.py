@@ -900,6 +900,13 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
            "short": [profile for profile in PROFILES if not playable(profile)],
            "transferred": NOT_MEASURED,
            "answers": len(answers),
+           # E-F9: the totals count attempts (played or failed after starting) apart from units not run, units not
+           # built and answers, none of which is an attempt's play.
+           "totals": {"attempts": sum(1 for _, r in units if r["profile"] != CHECK and r["status"] not in ("not_built",
+                                                                                                         "not_run")),
+                      "not_run": sum(1 for _, r in units if r["status"] == "not_run"),
+                      "not_built": sum(1 for _, r in units if r["status"] == "not_built"),
+                      "answers": len(answers)},
            # E-F9: the run this report is on, as run.ps1 announced it (E-F7), or None outside a run's folder.
            "started": started(run),
            "machine_findings": machine_findings(run)}

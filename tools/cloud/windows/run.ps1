@@ -59,7 +59,8 @@
 #          (J0's reach half; the J0 folder is a fresh copy of the owner's upload, inputs/j0-reach/ in the bucket. The reach
 #          half plays on this run's own build, the one startup.ps1 builds at the run's commit, as no frozen D02 build is
 #          on the VM: run.ps1 passes no --build, track_j.py takes the newest build, and J0's record keeps the build each
-#          half used. A reach unit whose desktop cannot hold its names file's window is refused (E-F6).)
+#          half used. A reach unit whose desktop cannot hold its names file's window is not run, counted apart, with its
+#          reason in the run's log (E-F6).)
 #      A unit whose driver is missing at the commit is refused and reported, and the batch goes on;
 #   4. decodes the sealed defect list (metadata m600-sealed-path, default adr-d03/sealed/defects-2-bound-b.json.gz.b64: gzip,
 #      then base64 on one line) to a temporary file only for a unit that names it, checks the decoded file's SHA-256
@@ -536,7 +537,7 @@ function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
       $have = [regex]::Match("$desktop", '^([0-9]{2,5})x([0-9]{2,5})$')
       if (-not $need.Success -or -not $have.Success -or [int]$have.Groups[1].Value -lt [int]$need.Groups[1].Value -or
           [int]$have.Groups[2].Value -lt [int]$need.Groups[2].Value) {
-        return (Deny-Unit $U.id "the desktop $desktop cannot hold the names file's window $wanted")
+        Log "unit $($U.id) not run: the desktop $desktop cannot hold the names file's window $wanted"; return 'not run'
       }
       $j0 = "$WorkDir\$($U.id)\j0"
       Copy-Item -LiteralPath "$Root\inputs\j0-reach" -Destination $j0 -Recurse

@@ -109,9 +109,13 @@ def check_reference() -> list[str]:
     """The reference batch's own checks: a batch manifest of unsealed solve units, each script a unit script for its
     unit on a built fixture, and each answer its fixture's, so each unit completes when it plays."""
     bad = []
+    if not (REFERENCE / "manifest.json").is_file():
+        return ["the reference batch has no manifest.json: it is empty"]
     manifest = json.loads((REFERENCE / "manifest.json").read_text(encoding="utf-8"))
-    if manifest.get("format") != BATCH_FORMAT or manifest.get("batch") != 1 or not manifest.get("units"):
-        bad.append(f"the reference manifest is not a {BATCH_FORMAT} batch 1 with units")
+    if not manifest.get("units"):
+        bad.append("the reference batch lists no unit: it is empty")
+    if manifest.get("format") != BATCH_FORMAT or manifest.get("batch") != 1:
+        bad.append(f"the reference manifest is not a {BATCH_FORMAT} batch 1")
     fixtures = {row["id"]: row for row in json.loads(FIXTURES.read_text(encoding="utf-8"))["fixtures"]}
     seen = set()
     for unit in manifest.get("units", []):
@@ -143,6 +147,10 @@ def seed(root: Path, tree: str, run_id: str, reference: bool = False) -> None:
     write(root / SEALED_PATH, base64.b64encode(packed).decode("ascii") + "\n")
     batch = run_folder(root, tree, run_id) / "batch-1"
     if reference:
+        # An empty or broken reference batch fails here, clearly, before anything is pushed: never a pass.
+        problems = check_reference()
+        if problems:
+            raise ValueError("the reference batch cannot be played: " + "; ".join(problems))
         manifest = json.loads((REFERENCE / "manifest.json").read_text(encoding="utf-8"))
         write_json(batch / "manifest.json", {"format": BATCH_FORMAT, "batch": 1, "units": manifest["units"]})
         for unit in manifest["units"]:
@@ -315,7 +323,11 @@ def main(argv: list[str] | None = None) -> int:
         print("rehearsal: the reference batch went as it must" if not bad else f"rehearsal: {len(bad)} check(s) failed")
         return 0 if not bad else 1
     if args.command == "seed":
-        seed(args.dir, args.tree, args.run_id, reference=args.reference)
+        try:
+            seed(args.dir, args.tree, args.run_id, reference=args.reference)
+        except ValueError as error:
+            print(f"rehearsal: {error}")
+            return 1
         return 0
     if args.command == "verdict":
         if args.code is None or args.logs is None:
