@@ -984,7 +984,7 @@ class RehearsalTests(unittest.TestCase):
         for start in ("if ($Phase -eq 'facts') {", "if ($AsSystem) {", "if ($Phase -eq 'start') {"):
             self.assertEqual(code.split(start, 1)[1].lstrip().splitlines()[0], "Assert-Runner", start)
         # The SYSTEM phases need the marker that -AsSystem leaves after its check, and run only as SYSTEM.
-        self.assertLess(code.index("Set-Content -LiteralPath $RehearsalMarker"), code.index("exit (Invoke-AsSystem $arguments)"))
+        self.assertLess(code.index("Set-Content -LiteralPath $RehearsalMarker"), code.index("$result = Invoke-AsSystem $arguments"))
         self.assertIn("if (-not (Test-Path -LiteralPath $RehearsalMarker)) {", code)
         self.assertIn("if (-not [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem)", code)
         self.assertLess(code.index("if (-not (Test-Path -LiteralPath $RehearsalMarker)) {"), code.index('. "$PSScriptRoot\\startup.ps1"'))
@@ -1070,6 +1070,24 @@ class RehearsalTests(unittest.TestCase):
         self.assertLess(text.index("-Phase prepare"), text.index("-Phase setup -AsSystem"))
         self.assertLess(text.index("-Phase setup -AsSystem"), text.index("-Phase start"))
         self.assertLess(text.index("-Phase start"), text.index("-Phase watch -AsSystem"))
+
+    def test_the_rehearsal_judges_the_scripts_not_the_runner(self):
+        # The rehearsal of fa38fb47 ran both scripts end to end, and the probe failed on the runner's software adapter
+        # (the shell exited 3): a finding about a runner with no GPU, which the summary reports, not a failure of the
+        # scripts. The watch passes only on the probe's own codes with both of probe.txt's lines.
+        code = ps_code(REHEARSE_PS1)
+        verdict = "\n".join(block(code, "function Get-RehearsalVerdict", "return 1"))
+        self.assertIn("if ($Code -in @(0, 1, 32) -and $window.Count -eq 1 -and $headless.Count -eq 1) {", verdict)
+        self.assertIn("$window = @($probe | Where-Object { $_ -like 'PROBE adapter=*' })", verdict)
+        self.assertIn("$headless = @($probe | Where-Object { $_ -like 'PROBE-HEADLESS *' })", verdict)
+        self.assertEqual(verdict.count("return 0"), 1)
+        main = "\n".join(code)
+        self.assertIn("if ($Phase -eq 'watch') { exit (Get-RehearsalVerdict $result) }", main)
+        # Only the watch is judged so; setup and start fail on any error.
+        self.assertEqual(main.count("Get-RehearsalVerdict $result"), 1)
+        # run.ps1's probe ends only with 0 or 1, or 32 for a small desktop.
+        run = "\n".join(block(ps_code(RUN_PS1), "function Invoke-Probe", "return 1"))
+        self.assertEqual(re.findall(r"return (\d+)", run), ["0", "1"])
 
     def test_prepare_removes_only_the_preinstalled_python_314(self):
         # The rehearsal of 6 December 2026 stopped in setup: the runner image holds CPython 3.14.10 for all users, as

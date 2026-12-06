@@ -85,6 +85,15 @@ jobs:
             $file = Join-Path $logs $name
             if (Test-Path -LiteralPath $file) { Write-Host "===== $name (last 60 lines)"; Get-Content -LiteralPath $file -Tail 60 | ForEach-Object { Write-Host $_ } }
           }
+          # The shell's own logs from each probe run (public sample-fixture output, which run.ps1 keeps).
+          foreach ($dir in 'probe-smoke-1', 'probe-smoke-2') {
+            foreach ($name in 'godot.log', 'errors.log', 'startup.jsonl', 'd02-run.json', 'launch.json') {
+              $file = Join-Path $logs "$dir\$name"
+              if ((Test-Path -LiteralPath $file) -and (Get-Item -LiteralPath $file).Length -gt 0) {
+                Write-Host "===== $dir\$name (last 40 lines)"; Get-Content -LiteralPath $file -Tail 40 | ForEach-Object { Write-Host $_ }
+              }
+            }
+          }
           Get-ChildItem -LiteralPath $logs -Filter '*.err.log' -File | Where-Object { $_.Length -gt 0 } | ForEach-Object {
             Write-Host "===== $($_.Name) (last 30 lines)"; Get-Content -LiteralPath $_.FullName -Tail 30 | ForEach-Object { Write-Host $_ }
           }

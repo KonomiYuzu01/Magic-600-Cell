@@ -28,7 +28,10 @@
 #            password that setup gave Winlogon. If the display offers no 2000x1200 mode, it first lowers
 #            params.json's desktop_min to the largest mode and says so.
 #   watch    Invoke-Main with the marker, as SYSTEM in a scheduled task: the real Watch-Run, which ends through
-#            Complete-Run once run.ps1 writes exit_code.
+#            Complete-Run once run.ps1 writes exit_code. The rehearsal checks the two scripts, not the machine: it
+#            passes when the watch ends with the probe's own code, 0 (passed), 1 (failed) or 32 (a desktop below
+#            desktop_min), and probe.txt holds its PROBE and PROBE-HEADLESS lines. The probe's result is a finding about
+#            the runner, which has no GPU, and the job summary reports it. Any other code fails the rehearsal.
 # -AsSystem runs setup or watch in that scheduled task, prints the new lines of setup.log and run.log while it waits,
 # and exits with the task's result.
 #
@@ -171,6 +174,20 @@ function Remove-PreinstalledPython {
   if ($left.Count -gt 0) { throw 'a preinstalled Python 3.14 is still installed; setup would fail to install CPython 3.14.7' }
 }
 
+# The watch phase's verdict on the scripts (see the header): 0 when the watch ended with the probe's own code and
+# probe.txt holds both lines, else 1.
+function Get-RehearsalVerdict([int]$Code) {
+  $probe = @(Get-Content -LiteralPath 'C:\m600\logs\probe.txt' -ErrorAction SilentlyContinue)
+  $window = @($probe | Where-Object { $_ -like 'PROBE adapter=*' })
+  $headless = @($probe | Where-Object { $_ -like 'PROBE-HEADLESS *' })
+  if ($Code -in @(0, 1, 32) -and $window.Count -eq 1 -and $headless.Count -eq 1) {
+    Write-Host "rehearsal: the scripts ran end to end; the probe ended with $Code, a finding about this runner"
+    return 0
+  }
+  Write-Host "rehearsal: the watch ended with $Code, and probe.txt has $($window.Count) PROBE and $($headless.Count) PROBE-HEADLESS lines"
+  return 1
+}
+
 # The lines of a log that are new since the last call.
 function Show-NewLines([string]$Path, [hashtable]$Shown) {
   if (-not (Test-Path -LiteralPath $Path)) { return }
@@ -231,7 +248,9 @@ if ($AsSystem) {
     $arguments += " -Sha $Sha -RepoUrl $RepoUrl -RunId $RunId"
   }
   Set-Content -LiteralPath $RehearsalMarker -Value $RunId -Encoding ASCII
-  exit (Invoke-AsSystem $arguments)
+  $result = Invoke-AsSystem $arguments
+  if ($Phase -eq 'watch') { exit (Get-RehearsalVerdict $result) }
+  exit $result
 }
 
 if ($Phase -eq 'start') {
