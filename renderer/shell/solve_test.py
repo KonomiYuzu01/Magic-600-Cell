@@ -235,9 +235,26 @@ def unit_fixture(profile: str, fixture: str, folder: Path = LEARN) -> dict:
     if fixture not in fixtures:
         raise ValueError(f"no fixture {fixture} in learn/fixtures.json")
     row = fixtures[fixture]
-    if row["level"] not in PROFILES[profile]["levels"]:
+    # Its own levels' fixtures, and the built fixtures of the levels it has passed, re-run as practice (CS M1).
+    practice = row["level"] in PROFILES[profile]["passed"] and row["state"] is not None
+    if row["level"] not in PROFILES[profile]["levels"] and not practice:
         raise ValueError(f"the {profile} profile takes no fixture of {row['level']}")
     return row
+
+
+def playable(profile: str, folder: Path = LEARN) -> list[str]:
+    """The built fixtures a profile's units can play, its own levels' and its passed levels' as practice, by id."""
+    _, fixtures = ladder(folder)
+    found = []
+    for fixture_id, row in fixtures.items():
+        if row["state"] is None:
+            continue
+        try:
+            unit_fixture(profile, fixture_id, folder)
+        except ValueError:
+            continue
+        found.append(fixture_id)
+    return sorted(found)
 
 
 def fixture_lane(row: dict) -> str:
@@ -507,7 +524,8 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     if script["attempt"] != before + 1:
         raise ValueError(f"{unit}: this is attempt {before + 1}, the script says {script['attempt']}")
     record = {"format": RECORD_FORMAT, "unit": unit, "key": key, "profile": profile, "fixture": fixture_id,
-              "level": fixture["level"], "lane": lane, "seed": seed, "sealed": sealed, "attempt": script["attempt"],
+              "level": fixture["level"], "practice": fixture["level"] not in PROFILES[profile]["levels"],
+              "lane": lane, "seed": seed, "sealed": sealed, "attempt": script["attempt"],
               "script_sha256": script_sha, "status": None, "completed": None, "problems": []}
     if fixture["state"] is None:
         out.mkdir(parents=True)
@@ -642,7 +660,9 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
            "boundary": {"total": boundary_total, "gate": 0, "passed": boundary_total == 0},
            "friction": frictions,
            "attempts_over_cap": sorted(key for key, seen in keys.items() if len(seen) > CAPS["attempts"]),
-           "estimate": "none: the reduced run records per-operation costs and prints no solve-time estimate"}
+           "estimate": "none: the reduced run records per-operation costs and prints no solve-time estimate",
+           # A profile with no built fixture among its own or its passed levels has no unit that can play (CS M1).
+           "short": [profile for profile in PROFILES if not playable(profile)]}
     if defects is not None:
         caught = sorted(set(found))
         doc["defects"] = {"planted": planted_ids, "found": caught, "false_alarms": false_alarms,
