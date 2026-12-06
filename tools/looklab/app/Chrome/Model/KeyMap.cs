@@ -347,6 +347,19 @@ public sealed class KeySets
             : Array.Empty<(string, string)>(), registry);
 
     // Why the key set row cannot run here: no key sets, or none with that name. Null: it runs; no name takes the next.
+    // ADR-D03 A7 (ADR-D01.14): a key set is a layout-history step. Step names it; LayoutPart is the key set's part of
+    // the layout state where the host keeps it there (kept), else empty; Restores says whether a restored part names a
+    // key set other than the one in force; AsLayoutStep applies one as a single step, or at once where no layout
+    // history runs yet.
+    public const string Step = "Key bindings";
+    public static string LayoutPart(KeySets? sets, bool kept) => kept ? sets?.Name ?? "" : "";
+    public static bool Restores(KeySets? sets, bool kept, string part) => kept && sets != null && part.Length > 0 && part != sets.Name;
+    public static void AsLayoutStep(LayoutTracker? steps, Action apply)
+    {
+        if (steps != null) steps.Run(Step, apply);
+        else apply();
+    }
+
     public static string? Unavailable(IReadOnlyList<string>? names, string? argument) =>
         names == null ? "no key sets are loaded here"
         : argument == null || names.Contains(argument) ? null

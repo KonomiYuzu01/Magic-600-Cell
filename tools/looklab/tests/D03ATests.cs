@@ -16,6 +16,9 @@ internal static partial class Program
         ("D03A3EveryRowListedByItsLabel", D03A3EveryRowListedByItsLabel),
         ("D03A4RankingReadsOnlyOwnUse", D03A4RankingReadsOnlyOwnUse),
         ("D03A8KeyDisclosure", D03A8KeyDisclosure),
+        ("D03A5CheckChipWords", D03A5CheckChipWords),
+        ("D03A7KeymapFileIsOneLayoutStep", D03A7KeymapFileIsOneLayoutStep),
+        ("D03A6LongListsBuildTheRowsInView", D03A6LongListsBuildTheRowsInView),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -172,5 +175,85 @@ internal static partial class Program
         Check(Cap(KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure), find.Key).State == KeyCapState.Bound, "a used key is still disclosed");
         Check(Cap(KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure), other.Key).State == KeyCapState.Disclosed, "a use quietened another key");
         Equal(KeyDisclosure.Word, "new");
+    }
+
+    // A5 (D03-S-08; R4's ADR-D01.65): the commit bar's check-mode chip names the mode in force with that mode's result,
+    // never one "safe" lamp, and its tip gives both modes, in the draft line's words; with no result it reads unchecked.
+    private static void D03A5CheckChipWords()
+    {
+        Equal(CheckChipWords.Text(CheckChipWords.None), "Net \u00b7 unchecked");
+        Equal(CheckChipWords.Colour(CheckChipWords.None), "text.dim");
+        var split = (Mode: CheckMode.Strict, Net: CheckResult.Passed, Strict: CheckResult.Failed);
+        Equal(CheckChipWords.Text(split), "Strict \u00b7 failed");
+        Equal(CheckChipWords.Colour(split), "state.invalid");
+        Equal(CheckChipWords.Tip(split), "Check mode. Net: passed. Strict: failed. A word can pass Net and fail Strict.");
+        Equal(CheckChipWords.Colour((CheckMode.Net, CheckResult.Passed, CheckResult.Failed)), "chip.check_mode.net");
+        Check(!CheckChipWords.Text((CheckMode.Net, CheckResult.Passed, CheckResult.Passed)).Contains("safe", StringComparison.OrdinalIgnoreCase), "the chip says safe");
+        Equal(new OperationDraft().Mode, CheckChipWords.None.Mode);
+        string line = Read("app/Chrome/Ui/DraftLine.cs");
+        Check(line.Contains("TooltipText = $\"Check mode. Net: ", StringComparison.Ordinal) && line.Contains("A word can pass Net and fail Strict.", StringComparison.Ordinal), "the draft line's chip words changed");
+    }
+
+    // A7 (D03-P-02; ADR-D01.14): file.keymap.apply on the sample keymap file. The file is a key set over the defaults, a
+    // name it does not hold is refused in the key sets' words, and applying it is one layout-history step named "Key
+    // bindings", which an undo puts back.
+    private static void D03A7KeymapFileIsOneLayoutStep()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Check(registry.Commands.ContainsKey("file.keymap.apply"), "the row is not in the table");
+        Keymap defaults = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        var sets = new KeySets(defaults, new[] { ("left-hand", Read("data/design/keymaps/left-hand.json")) }, registry);
+        Check(sets.Names.Contains("left-hand") && KeySets.Unavailable(sets.Names, "left-hand") == null && KeySets.Unavailable(sets.Names, "right-hand") != null, "the sample keymap file is not a key set");
+        var room = new Arrangement();
+        room.Parts[4] = KeySets.Default;
+        LayoutTracker tracker = room.Tracker();
+        tracker.Run("Key bindings", () => { sets.Choose("left-hand"); room.Parts[4] = sets.Name; });
+        Sequence(tracker.Layout.Steps.Select(step => step.Name), new[] { "Opened", "Key bindings" }, "applying the file is not one layout step");
+        Check(!ReferenceEquals(sets.Keys, defaults), "the key set did not change the keys");
+        Check(tracker.Execute("layout.undo", null) == null && room.Parts[4] == KeySets.Default, "an undo did not put the key set back");
+        // Where no layout history runs yet, the key set applies at once and records nothing; a history records one step.
+        int applied = 0;
+        KeySets.AsLayoutStep(null, () => applied++);
+        Check(applied == 1, "with no layout history the key set was not applied");
+        // A key set that changes the keys records one step; one that changes nothing records none (the history keeps
+        // no step equal to the one before it).
+        var otherRoom = new Arrangement(); LayoutTracker other = otherRoom.Tracker();
+        KeySets.AsLayoutStep(other, () => applied++);
+        Check(applied == 2 && other.Layout.Steps.Count == 1, "a key set that changed nothing recorded a step");
+        KeySets.AsLayoutStep(other, () => { applied++; otherRoom.Parts[4] = "keys:2"; });
+        Check(applied == 3 && other.Layout.Steps.Count == 2 && other.Layout.Steps[^1].Name == KeySets.Step, "the key set is not one layout step");
+        // The key set's part of the layout state, and which restored parts apply another key set.
+        Equal(KeySets.LayoutPart(sets, true), "left-hand"); Equal(KeySets.LayoutPart(sets, false), ""); Equal(KeySets.LayoutPart(null, true), "");
+        Check(KeySets.Restores(sets, true, KeySets.Default) && !KeySets.Restores(sets, true, "left-hand") && !KeySets.Restores(sets, true, "")
+            && !KeySets.Restores(sets, false, KeySets.Default) && !KeySets.Restores(null, true, KeySets.Default), "a restored part applied the wrong key set");
+    }
+
+    // A6 (D03-P-41, D03-E-04; ADR-D01.33): the row range of the long lists. The palette's window holds the highlighted
+    // row, never runs past the list and never builds more than its shown rows; History builds every entry up to
+    // LongLists.From and past it only the entries in view, which follow the scroll.
+    private static void D03A6LongListsBuildTheRowsInView()
+    {
+        foreach (int rows in new[] { 0, 1, 5, 12, 13, 40, 5000 })
+            for (int selected = 0; selected < Math.Max(1, rows); selected += Math.Max(1, rows / 17))
+            {
+                int first = LongLists.PaletteFirst(selected, rows, 12);
+                Check(first >= 0 && first <= Math.Max(0, rows - 12) && (rows == 0 || (selected >= first && selected < first + 12)), $"palette window {rows}/{selected}: {first}");
+            }
+        Check(LongLists.History(LongLists.From, 24, 0, 600) == (0, LongLists.From), "a history up to the threshold is not built whole");
+        Check(LongLists.History(0, 24, 0, 600) == (0, 0), "an empty history builds rows");
+        // Before the dock's first layout (no height) a long history still builds a full window, never a handful.
+        (int First, int Count) unlaid = LongLists.History(5000, 24, 0, 0);
+        Check(unlaid.First == 0 && unlaid.Count >= LongLists.Unlaid && unlaid.Count <= LongLists.Unlaid + 5, $"a long history before its first layout builds {unlaid.Count} rows");
+        // The rollback cursor line shows with its entry: built exactly when that entry's place is in the window.
+        (int First, int Count) deepWindow = LongLists.History(5000, 24, 24 * 3000, 600);
+        Check(LongLists.Built(3000, deepWindow) && !LongLists.Built(10, deepWindow) && LongLists.Built(10, LongLists.History(5000, 24, 0, 600)), "the cursor's entry is not built when it is in view");
+        (int First, int Count) top = LongLists.History(5000, 24, 0, 600), deep = LongLists.History(5000, 24, 24 * 3000, 600);
+        Check(top.First == 0 && top.Count <= 600 / 24 + 5 && top.Count >= 600 / 24, "the top of a long history");
+        Check(deep.First <= 3000 && deep.First + deep.Count > 3000 + 600 / 24 && deep.Count <= 600 / 24 + 5, "a long history scrolled deep does not build the rows in view");
+        // The palette's typed line takes D2's one expansion.
+        string line = "> orbit.switch \\" + SixCsService.Symbols.Keys.First();
+        SymbolEdit? edit = SymbolInput.Expand(line, line.Length);
+        Check(edit != null && !edit.Apply(line).Contains('\\') && edit.Apply(line).StartsWith("> orbit.switch ", StringComparison.Ordinal), "the expansion does not take the typed line's backslash name");
+        Check(Read("app/Chrome/Ui/CommandPalette.cs").Contains("SymbolKeys.Attach(Query);", StringComparison.Ordinal), "the palette's typed line has no backslash input");
     }
 }
