@@ -8,7 +8,8 @@
 #   probe       records the display adapters, sets the desktop mode, runs d02_run.py's smoke script (the shortest
 #               scripted product run, on its public sample fixture) twice, and writes one PROBE line to probe.txt:
 #                 PROBE adapter="<Godot's D3D12 device>" dcomp=<started|failed|unknown> result=<pass|fail>
-#                       seconds=<run 1>,<run 2> fps=<value|none> desktop=<WxH>
+#                       seconds=<run 1>,<run 2> fps=<value|none> desktop=<WxH> warmup=<exit>/<seconds>
+#               seconds and result are the two scored runs'; warmup is the unscored warm-up's (below).
 #               The adapter, DirectComposition and fps fields come from the lines the product writes into its run
 #               folder; a field the product does not log reads "unknown" or "none". Then it starts the built shell
 #               once through launch.py with `--frame --d02 --sample --puzzle jumble-off` and Godot's --headless flag
@@ -18,6 +19,14 @@
 #               rendering device and it opens only the chrome. It uses no private input.
 #   d03-run, d03-rerun
 #               the batch loop below. Only these two suites read the deploy key or the private repository.
+#
+# The warm-up. Every suite (probe, d03-run, d03-rerun) starts, after logon and the desktop, with one unscored launch
+# in the window lane: d02_run.py --script smoke into C:\m600\work\warm-up. The first, cold launch after a logon can
+# hold the foreground for more than five seconds (Godot activates its window at show, and the shell hands the
+# foreground back only when its scene is ready), which d02_run's window rule counts as a mismatch: the T4 probe of
+# 6 December 2026 failed its first smoke run on that alone and passed its second. The warm-up is logged as
+# "warm-up: exit N after S s", is never scored or counted, never reaches the probe's result, a batch or the ledger
+# root, and never stops the suite. A relaunch after a Spot preemption is a fresh VM, whose run.ps1 warms up again.
 #
 # The batch loop. The run's agents, in Claude Code cloud sessions, push step scripts to the owner's private
 # repository (metadata m600-private-repo). This script:
@@ -184,6 +193,22 @@ function Set-Resolution([int]$MinWidth = 2000, [int]$MinHeight = 1200, [switch]$
 }
 # --- desktop: end ---
 
+# The unscored warm-up launch (see the header); answers "<exit>/<seconds>" for the PROBE line. It never throws.
+$WarmUp = 'none'
+function Invoke-WarmUp {
+  $out = "$Root\work\warm-up"
+  $watch = [Diagnostics.Stopwatch]::StartNew()
+  try {
+    New-Item -ItemType Directory -Force -Path "$Root\work" | Out-Null
+    Remove-Item -LiteralPath $out -Recurse -Force -ErrorAction SilentlyContinue
+    $code = Invoke-Program $Py @('-B', 'renderer\shell\d02_run.py', '--script', 'smoke', '--out', $out) "$Logs\warm-up.log" 10
+  } catch { $code = "error ($($_.Exception.Message))" }
+  $watch.Stop()
+  $seconds = [int][Math]::Ceiling($watch.Elapsed.TotalSeconds)
+  Log "warm-up: exit $code after $seconds s"
+  return "$code/$seconds"
+}
+
 function Invoke-Probe([string]$Desktop) {
   Get-CimInstance Win32_VideoController | ForEach-Object { Log "display adapter: $($_.Name) ($($_.DriverVersion))" }
   $seconds = @(); $passed = $true; $text = ''
@@ -218,7 +243,7 @@ function Invoke-Probe([string]$Desktop) {
   $f = [regex]::Match($text, '(?i)\bfps[=: ]+([0-9]+(\.[0-9]+)?)')
   if ($f.Success) { $fps = $f.Groups[1].Value }
   $result = 'fail'; if ($passed) { $result = 'pass' }
-  $line = 'PROBE adapter="{0}" dcomp={1} result={2} seconds={3} fps={4} desktop={5}' -f $adapter, $dcomp, $result, ($seconds -join ','), $fps, $Desktop
+  $line = 'PROBE adapter="{0}" dcomp={1} result={2} seconds={3} fps={4} desktop={5} warmup={6}' -f $adapter, $dcomp, $result, ($seconds -join ','), $fps, $Desktop, $WarmUp
   Set-Content -LiteralPath "$Logs\probe.txt" -Value $line -Encoding UTF8
   Log $line
   $headless = Invoke-HeadlessProbe
@@ -593,6 +618,7 @@ try {
     }
     catch { Log "desktop: $($_.Exception.Message)"; Add-Failure "desktop: $($_.Exception.Message)"; $desktop = $null; $code = 32 }
     if ($desktop) {
+      $WarmUp = Invoke-WarmUp
       if ($P.suite -eq 'probe') { $code = Invoke-Probe $desktop }
       else { $code = Invoke-Batches }
       if ($short -and $code -eq 0) { $code = 32 }

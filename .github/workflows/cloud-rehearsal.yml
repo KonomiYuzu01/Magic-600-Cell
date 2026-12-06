@@ -93,7 +93,7 @@ jobs:
             $file = Join-Path $logs $name
             if (Test-Path -LiteralPath $file) { Write-Host "===== $name"; Get-Content -LiteralPath $file | Select-Object -First 80 | ForEach-Object { Write-Host $_ } }
           }
-          foreach ($name in 'setup.log', 'run.log', 'build.log', 'probe-smoke-1.log', 'probe-smoke-1.log.err', 'probe-smoke-2.log', 'probe-smoke-2.log.err', 'probe-headless.log', 'probe-headless.log.err', 'probe-headless-godot.log') {
+          foreach ($name in 'setup.log', 'run.log', 'build.log', 'warm-up.log', 'warm-up.log.err', 'probe-smoke-1.log', 'probe-smoke-1.log.err', 'probe-smoke-2.log', 'probe-smoke-2.log.err', 'probe-headless.log', 'probe-headless.log.err', 'probe-headless-godot.log') {
             $file = Join-Path $logs $name
             if (Test-Path -LiteralPath $file) { Write-Host "===== $name (last 60 lines)"; Get-Content -LiteralPath $file -Tail 60 | ForEach-Object { Write-Host $_ } }
           }

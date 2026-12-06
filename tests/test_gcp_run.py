@@ -1499,6 +1499,31 @@ class D03RehearsalTests(unittest.TestCase):
                 bad = self.judge(root, code)
                 self.assertTrue(any(words in line for line in bad), bad)
 
+    def test_a7_every_suite_warms_up_once_unscored(self):
+        # The T4 probe of 6 December 2026 failed its first, cold smoke run only because the window held the foreground
+        # past five seconds. Every suite now starts with one unscored warm-up launch in the window lane.
+        code = ps_code(RUN_PS1)
+        text = "\n".join(code)
+        warm = "\n".join(block(code, "function Invoke-WarmUp", 'return "$code/$seconds"'))
+        self.assertIn("$out = \"$Root\\work\\warm-up\"", warm)
+        self.assertIn("Invoke-Program $Py @('-B', 'renderer\\shell\\d02_run.py', '--script', 'smoke', '--out', $out) "
+                      "\"$Logs\\warm-up.log\" 10", warm)
+        self.assertIn('Log "warm-up: exit $code after $seconds s"', warm)
+        for word in ("$Private", "$LedgerRoot", "Add-Failure", "$passed", "probe-smoke", "solve_test", "batch"):
+            self.assertNotIn(word, warm, f"the warm-up touches {word}")
+        # One call, after the desktop and before both the probe's scored runs and the first batch.
+        self.assertEqual(sum("Invoke-WarmUp" in l and "function" not in l for l in code), 1)
+        main = text[text.index("    if ($desktop) {"):]
+        self.assertLess(main.index("$WarmUp = Invoke-WarmUp"), main.index("Invoke-Probe $desktop"))
+        self.assertLess(main.index("$WarmUp = Invoke-WarmUp"), main.index("Invoke-Batches"))
+        # In the probe it reaches the PROBE line's warmup field only: seconds and result stay the two scored runs'.
+        probe = "\n".join(block(code, "function Invoke-Probe", "return 1"))
+        self.assertEqual(probe.count("$WarmUp"), 1)
+        self.assertIn("desktop={5} warmup={6}' -f $adapter, $dcomp, $result, ($seconds -join ','), $fps, $Desktop, $WarmUp", probe)
+        self.assertIn("foreach ($n in 1, 2) {", probe)
+        self.assertEqual([l for l in code if "$WarmUp" in l and "Invoke-Probe" not in l and "PROBE" not in l],
+                         ["$WarmUp = 'none'", "      $WarmUp = Invoke-WarmUp"])
+
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
 class D03RerunSealedTests(StubbedGcloud):
