@@ -506,6 +506,34 @@ class Review(Sandbox):
         self.assertTrue((self.out("w1") / solve_test.RUN / "godot.log").is_file(), "a clean file was withheld")
         self.assertIn(solve_test.WITHHELD, record["problems"])
 
+    def test_m2_the_units_copy_holds_the_profiles_passed_levels(self):
+        # Fable's answer to M2's open point: the shell starts a unit with the profile's passed levels opened and used
+        # in the key map's disclosure. It learns them from the unit's own learn/progress.json, which the driver writes
+        # before any planted change, so a change to the store still applies on top.
+        seen = []
+
+        def player(name, script, out, build, state, lane, data, sample):
+            seen.append(json.loads((data / "learn" / "progress.json").read_text(encoding="utf-8"))["passed"])
+            return [{"do": "start", "lines": []}, {"do": "step", "lines": []}], []
+        unit = "practitioner/lv3-residual"
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("k1"), "chrome",
+                            player=player)
+        self.assertEqual(seen, [solve_test.PROFILES["practitioner"]["passed"]])
+        with tempfile.TemporaryDirectory() as folder:
+            solve_test.plant({"id": "u", "change": []}, Path(folder), passed=solve_test.PROFILES["practitioner"]["passed"])
+            store = json.loads((Path(folder) / "data" / "learn" / "progress.json").read_text(encoding="utf-8"))
+            self.assertEqual(store["passed"], [f"LV{n}" for n in range(10)])
+            self.assertEqual(store["transferred"], [])
+        with tempfile.TemporaryDirectory() as folder:
+            solve_test.plant({"id": "u", "change": [{"file": "learn/progress.json", "path": ["passed", 0], "op": "set",
+                                                     "value": "LV9"}]}, Path(folder), passed=["LV0", "LV1"])
+            store = json.loads((Path(folder) / "data" / "learn" / "progress.json").read_text(encoding="utf-8"))
+            self.assertEqual(store["passed"], ["LV9", "LV1"])
+        with tempfile.TemporaryDirectory() as folder:  # the newcomer's store stays the sample's
+            solve_test.plant({"id": "u", "change": []}, Path(folder), passed=[])
+            store = json.loads((Path(folder) / "data" / "learn" / "progress.json").read_text(encoding="utf-8"))
+            self.assertEqual(store["passed"], [])
+
 
 class Runner(unittest.TestCase):
     """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes
