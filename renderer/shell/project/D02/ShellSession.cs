@@ -24,10 +24,10 @@ internal static class ShellSession
     private static int? revision;
     private static string? build;
 
-    /// <summary>ADR-D03 B3: sample mode's preview and move history (SampleMount's LabDemo), for track B's dump; null
-    /// without sample mode.</summary>
+    /// <summary>ADR-D03 B3: sample mode's preview (SampleMount's LabDemo), for track B's dump; null without sample
+    /// mode. The dump reads it only while the sample preview pane is open.</summary>
     internal static PreviewModel? SamplePreview { get; private set; }
-    internal static MoveHistory? SampleMoves { get; private set; }
+    internal static bool SamplePreviewShown => frame?.Model.IsOpen(LabDemo.PreviewPane) == true;
 
     public static void Load(ChromeFrame frame, CommandRegistry registry, SampleMount? sample,
         HistoryPanel history, MoveHistory moves, Action<string, string?> execute)
@@ -39,7 +39,6 @@ internal static class ShellSession
         ShellSession.history = history;
         sampleOn = sample != null;
         SamplePreview = sample?.Demo.Preview;
-        SampleMoves = sample?.Demo.Moves;
         practice = false;
         revision = null;
         string? identity = System.Environment.GetEnvironmentVariable("M600_BUILD_IDENTITY");

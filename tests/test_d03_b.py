@@ -116,17 +116,27 @@ class SamplePreview(unittest.TestCase):
     def test_b3_the_shell_reads_the_sample_preview_and_the_frame(self):
         shell_session = text(PROJECT / "D02" / "ShellSession.cs")
         self.assertIn("SamplePreview = sample?.Demo.Preview;", shell_session)
-        self.assertIn("SampleMoves = sample?.Demo.Moves;", shell_session)
-        rows = text(PROJECT / "D03" / "RowsB.cs")
-        self.assertIn("public bool Handles(string command, string? argument) => false;", rows)
-        self.assertIn('line["sample_preview"]', rows)
-        self.assertIn('line["sample_last_commit"]', rows)
-        # Dump only reads: no setter or command of the preview or the history is called.
-        dump = rows[rows.index("public void Dump"):]
-        for writes in ("Show(", "Take(", "Discard(", "SetScrub(", "Commit(", "Finish(", "MarkStale("):
-            self.assertNotIn(writes, dump)
+        self.assertIn("internal static bool SamplePreviewShown => frame?.Model.IsOpen(LabDemo.PreviewPane) == true;", shell_session)
+        self.assertIn("public bool Handles(string command, string? argument) => false;", text(PROJECT / "D03" / "RowsB.cs"))
         self.assertIn("script.ThemeTypeVariation = Model.Pending?.Frame ?? ScriptMarks.Frame(AuthorClass.Own);",
                       text(PROJECT / "D02" / "ShellPreview.cs"))
+
+    def test_b3_the_dump_holds_only_what_is_drawn(self):
+        """A dump holds only what is on screen (section 2, D1): RowsB.Dump writes one object, while the sample preview
+        pane is open, with the fields the pane and the commit bar draw, each named beside the control that draws it. It
+        writes no release, chain, author class, frame or count the model alone holds, and it only reads."""
+        rows = text(PROJECT / "D03" / "RowsB.cs")
+        dump = rows[rows.index("public void Dump(IDictionary<string, object?> line)"):]
+        dump = dump[:dump.index("\n    }") + 6]
+        self.assertEqual(re.findall(r'line\["([a-z_]+)"\]', dump), ["sample_preview"])
+        self.assertIn("!ShellSession.SamplePreviewShown", dump)
+        fields = re.findall(r'\["([a-z_]+)"\] = [^\n]*// the (?:pane|commit bar)', dump)
+        self.assertEqual(set(fields), imported("d03_b").PREVIEW_FIELDS)
+        self.assertEqual(len(re.findall(r'^\s+\["[a-z_]+"\] = ', dump, re.M)), len(fields), "a field names no control that draws it")
+        for undrawn in ("Release", "Provenance", "Author", "Frame", "Presenter", "AtPrefix", "Effects", "Moved", "SampleMoves"):
+            self.assertNotIn(undrawn, dump)
+        for writes in ("Show(", "Take(", "Discard(", "SetScrub(", "Commit(", "Finish(", "MarkStale("):
+            self.assertNotIn(writes, dump)
 
     def test_b3_the_script_and_its_expectation(self):
         script = json.loads(text(SHELL / "d02_scripts" / "d03-b-preview.json"))
@@ -146,31 +156,28 @@ class SamplePreview(unittest.TestCase):
 
     @staticmethod
     def dumps() -> list:
-        """Synthetic dumps of a good run, one per step, as RowsB.Dump writes them."""
-        staged = {"id": 1, "release": 1, "statement": "preview Three-cycle A", "source": "library", "status": "ready",
-                  "reason": None, "provenance": ["library"], "author": "Own", "frame": "ScriptFrame", "moves": 4,
-                  "scrub": 4, "at_prefix": False, "moved": 14}
-        scrubbed = dict(staged, scrub=3, at_prefix=True)
-        commit = {"id": "t-0001", "origin": "macro", "name": "Three-cycle A", "statement": "commit Three-cycle A |> prefix(3)",
-                  "moves": 3}
+        """Synthetic dumps of a good run, one per step, as RowsB.Dump and the screen text write them."""
+        staged = {"id": 1, "statement": "preview Three-cycle A", "source": "library", "status": "ready", "reason": None,
+                  "moves": 4, "scrub": 4}
+        scrubbed = dict(staged, scrub=3)
         previews = [None, None, staged, staged, scrubbed, scrubbed, None, None]
-        commits = [None] * 6 + [commit, commit]
+        said = "Committed t-0007: Three-cycle A (3 moves, a prefix rechecked as its own preview)"
         errors = {"lamp": True, "count": 0, "failures": 0}
         steps = imported("d03_b").PREVIEW_STEPS
-        return [{"do": do, "errors": errors, "d03": {"sample_preview": copy.deepcopy(preview), "sample_last_commit": copy.deepcopy(last)}}
-                for do, preview, last in zip(steps, previews, commits)]
+        return [{"do": do, "errors": errors, "d03": {"sample_preview": copy.deepcopy(preview)},
+                 "lines": [["frame", said]] if index >= 6 else []}
+                for index, (do, preview) in enumerate(zip(steps, previews))]
 
     def test_b3_the_expectation_passes_a_good_run_and_names_each_fault(self):
         expect = imported("d03_b").expect_preview
         self.assertEqual(expect(self.dumps(), {}, None), [])
         faults = {
-            "provenance": lambda d: d[2]["d03"]["sample_preview"].update(provenance=[]),
-            "release": lambda d: d[2]["d03"]["sample_preview"].update(release=None),
-            "frame": lambda d: d[2]["d03"]["sample_preview"].update(frame="ScriptFrameOther"),
-            "step 4: the scrub is 4": lambda d: d[4]["d03"]["sample_preview"].update(scrub=4, at_prefix=False),
-            "step 4: the scrub staged another preview": lambda d: d[4]["d03"]["sample_preview"].update(release=2),
-            "step 6: a preview is still pending": lambda d: d[6]["d03"].update(sample_preview={"id": 2}),
-            "not the prefix": lambda d: d[6]["d03"]["sample_last_commit"].update(moves=4),
+            "beyond what is drawn": lambda d: d[2]["d03"]["sample_preview"].update(release=1),
+            "the preview's source": lambda d: d[2]["d03"]["sample_preview"].update(source="own macro"),
+            "step 4: the scrub is 4 of 4": lambda d: d[4]["d03"]["sample_preview"].update(scrub=4),
+            "step 4: the scrub staged another preview": lambda d: d[4]["d03"]["sample_preview"].update(id=2),
+            "step 6: a preview is still pending": lambda d: d[6]["d03"].update(sample_preview=dict(d[5]["d03"]["sample_preview"])),
+            "the frame does not say": lambda d: [dump.update(lines=[["frame", "Committed t-0007: Three-cycle A (4 moves)"]]) for dump in d[6:]],
             "error lamp": lambda d: d[5]["errors"].update(count=1),
             "the steps written": lambda d: d.pop(),
         }
