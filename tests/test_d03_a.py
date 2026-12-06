@@ -3,6 +3,7 @@
 Build step A0 adds this file with one pin: the track's stubs exist and are registered. The track adds its own pins here,
 never to tests/test_renderer_shell.py. Standard library only.
 """
+import hashlib
 import json
 import re
 import sys
@@ -545,6 +546,26 @@ class FixWorkspaceLabels(unittest.TestCase):
         self.assertEqual(checked, 10)
         keys = {b["argument"]: b["key"] for b in keymap["bindings"] if b["command"] == "workspace.set"}
         self.assertEqual([keys["layout:" + i] for i in ("solve", "script", "analyse", "reference", "gallery")], list("12345"))
+
+
+class FixRadialTip(unittest.TestCase):
+    def test_a_radial_entry_with_its_own_label_shows_it(self):
+        """Reduced run, defect 2: the workspace radial's items all showed workspace.set's registry note. An entry with its
+        own label shows that label as its tooltip; one without keeps the command's help; the unavailable branch stays."""
+        model = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
+        has(self, "public string TipOf(RadialEntry entry) => entry.Label ?? commands[entry.Command].Help;", model)
+        sheet = LAB / "app" / "Chrome" / "Ui" / "ShortcutSheet.cs"
+        line = '            button.TooltipText = why == null ? registry.TipOf(entry) : "Unavailable: " + why;'
+        has(self, line, text(sheet))
+        has(self, "(nameof(D03AFixRadialTipIsTheEntryLabel), D03AFixRadialTipIsTheEntryLabel)", text(LAB / "tests" / "D03ATests.cs"))
+
+    def test_no_other_line_of_the_shortcut_sheet_changes(self):
+        """The integrator granted ShortcutSheet.cs's tooltip line only: the rest of the file is as main had it (62dffc5b)."""
+        lines = (LAB / "app" / "Chrome" / "Ui" / "ShortcutSheet.cs").read_bytes().decode("utf-8").split("\n")
+        rest = "\n".join(l for l in lines if "button.TooltipText = why == null ?" not in l)
+        self.assertEqual(hashlib.sha256(rest.encode("utf-8")).hexdigest(),
+                         "089fe6cd81fb630dba8ba880c2cbe9d2230b49fc9f44fb9acb933c94e0545a27")
+        self.assertEqual(len(lines), 183)
 
 
 if __name__ == "__main__":
