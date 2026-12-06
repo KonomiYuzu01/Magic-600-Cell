@@ -196,6 +196,9 @@ import launch  # noqa: E402
 
 LEARN = ROOT / "tools" / "looklab" / "data" / "learn"
 GLOSSARY = ROOT / "docs" / "progress" / "1.0" / "glossary" / "terms.json"
+# E-F10: the default key set the units play with, read clean from the repository, so a planted change to a unit's copy
+# never reaches its brief.
+KEYMAP = ROOT / "tools" / "looklab" / "data" / "design" / "keymap.json"
 SCRIPT_FORMAT = "magic600-d03-unit-script/1"
 RECORD_FORMAT = "magic600-d03-unit-v1"
 REPORT_FORMAT = "magic600-d03-report-v1"
@@ -344,8 +347,21 @@ def brief(profile: str, fixture: dict, folder: Path = LEARN) -> dict:
     names no file; a brief that would is refused."""
     levels, _ = ladder(folder)
     passed = PROFILES[profile]["passed"]
+    bindings = load_json(KEYMAP)["bindings"]
+
+    def keys(rows: list[str]) -> list[dict]:
+        """E-F10: each row's default bindings, as {row, key, context} with argument and label when the binding has
+        them; a row with no binding is {row, key: None}."""
+        found = []
+        for row in rows:
+            bound = [b for b in bindings if b.get("command") == row]
+            found += [{"row": row, "key": b["key"], "context": b["context"],
+                       **{k: b[k] for k in ("argument", "label") if b.get(k) is not None}} for b in bound] \
+                or [{"row": row, "key": None}]
+        return found
     cards = [{"level": level, "name": levels[level]["name"], "card": levels[level]["card"],
-              "rows": levels[level]["discloses"]["keys"]} for level in passed]
+              "rows": levels[level]["discloses"]["keys"], "keys": keys(levels[level]["discloses"]["keys"])}
+             for level in passed]
     reach = sorted({GLOSSARY_LEVEL[level] for level in passed if level in GLOSSARY_LEVEL})
     top = reach[-1] if reach else None
     terms = [{"term": term["term"], "definition": term["definition"]} for term in load_json(GLOSSARY)["terms"]
