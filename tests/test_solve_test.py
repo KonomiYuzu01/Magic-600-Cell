@@ -118,9 +118,8 @@ class FakeShell:
         return dumps, list(self.problems)
 
 
-class Driver(unittest.TestCase):
-    """E5 (rows D03-T-01, part, and D03-T-08's reader; PV-5, PV-6): the driver's caps, lanes, scoring and report on
-    synthetic dumps; it calls no model and never launches here."""
+class Sandbox(unittest.TestCase):
+    """A fresh folder in the runner's layout, and unit scripts written into it."""
 
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
@@ -136,6 +135,11 @@ class Driver(unittest.TestCase):
     def out(self, name: str) -> Path:
         # The runner's layout: work/batch-<n>/<unit id>/out.
         return self.root / "work" / "batch-1" / name / "out"
+
+
+class Driver(Sandbox):
+    """E5 (rows D03-T-01, part, and D03-T-08's reader; PV-5, PV-6): the driver's caps, lanes, scoring and report on
+    synthetic dumps; it calls no model and never launches here."""
 
     def test_a_unit_plays_scores_and_keeps_its_folder_to_what_the_agent_reads(self):
         shell = FakeShell(lines=["Wanted · derived", "at p2042"])
@@ -347,6 +351,33 @@ class Driver(unittest.TestCase):
         source = (ROOT / "renderer" / "shell" / "solve_test.py").read_text(encoding="utf-8")
         for word in ("anthropic", "openai", "gemini", "requests", "urllib", "http.client", "socket", "API_KEY"):
             self.assertNotIn(word, source)
+
+
+class Review(Sandbox):
+    """Fable's CS on edf9caaf (6 December 2026), the driver's majors: each a failing check first, then its fix."""
+
+    def test_m1_each_profile_takes_its_passed_levels_built_fixtures_as_practice(self):
+        # Four of six profiles had no unit that could play: only five fixtures are built, and a profile took only its
+        # own levels' fixtures. A profile also takes the built fixtures of the levels it has passed, as practice.
+        self.assertEqual({profile: solve_test.playable(profile) for profile in solve_test.PROFILES}, {
+            "newcomer": [],
+            "novice": ["lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted"],
+            "practitioner": ["lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted"],
+            "solver": ["lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted"],
+            "expert": ["lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted"],
+            "researcher": ["lj1-cap"]})
+        shell = FakeShell()
+        unit = "practitioner/lv3-residual"
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], answer="6480")),
+                                           self.out("p1"), "chrome", player=shell)
+        self.assertEqual((code, record["practice"]), (0, True))
+        unit = "novice/lv3-residual"
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("p2"),
+                                           "chrome", player=shell)
+        self.assertEqual((code, record["practice"]), (0, False))
+        with self.assertRaises(ValueError):  # a passed level's fixture that is not built is still not a practice unit
+            solve_test.unit_fixture("practitioner", "lv4-protect")
+        self.assertEqual(solve_test.report(self.root)["short"], ["newcomer"])
 
 
 class Runner(unittest.TestCase):
