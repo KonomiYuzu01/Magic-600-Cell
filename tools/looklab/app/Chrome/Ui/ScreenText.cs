@@ -28,7 +28,8 @@ public static class ScreenText
         {
             Label label => label.Text,
             Button button => button.Text,
-            LineEdit field => field.Text,
+            // D-F3: an empty field shows its placeholder, so the screen reads it.
+            LineEdit field => string.IsNullOrEmpty(field.Text) ? field.PlaceholderText : field.Text,
             RichTextLabel rich => rich.GetParsedText(),
             // ADR-D01.70: an effect signature is drawn, not spelled; its words are its tooltip, as a view mark's are.
             SignatureMarks marks => marks.TooltipText,
@@ -88,6 +89,8 @@ public static class ScreenText
     // D1: the editor's lines in view, folded lines left out, as one text with its line breaks.
     private static string Shown(TextEdit edit)
     {
+        // D-F3: an empty editor shows its placeholder.
+        if (edit.Text.Length == 0) return edit.PlaceholderText ?? "";
         int count = edit.GetLineCount();
         if (count == 0) return "";
         var (from, to) = ScreenWords.Range(edit.GetFirstVisibleLine(), edit.GetLastFullVisibleLine(), count);

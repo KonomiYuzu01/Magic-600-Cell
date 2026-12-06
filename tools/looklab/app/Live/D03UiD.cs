@@ -62,7 +62,11 @@ internal static class D03UiD
             for (int i = 0; i < Many; i++) tree.CreateItem(root).SetText(0, "D1 node " + i);
             var code = new CodeEdit { Size = new Vector2(200, 100), Position = new Vector2(240, 0) };
             code.Text = string.Join("\n", Enumerable.Range(0, Many).Select(i => "D1 line " + i));
-            foreach (Control control in new Control[] { button, same, list, tree, code }) probe.AddChild(control);
+            // D-F3: an empty field and an empty editor are read by their placeholders; a filled field by its text.
+            var empty = new LineEdit { PlaceholderText = "D1 placeholder field" };
+            var filled = new LineEdit { PlaceholderText = "D1 hidden placeholder", Text = "D1 typed" };
+            var blank = new TextEdit { PlaceholderText = "D1 placeholder editor", Size = new Vector2(80, 40), Position = new Vector2(0, 100) };
+            foreach (Control control in new Control[] { button, same, list, tree, code, empty, filled, blank }) probe.AddChild(control);
             // A hidden popup (a Window, no CanvasItem), as the document row's overflow list is when closed: its
             // contents are not on screen.
             var popup = new PopupPanel { Visible = false };
@@ -72,6 +76,8 @@ internal static class D03UiD
             var lines = ScreenText.Of(probe).Select(line => line.Text).ToList();
             Require(lines.Contains("D1 tooltip words"), fault, "a glyph button's tooltip is not read");
             Require(!lines.Contains("D1 hidden popup"), fault, "a hidden popup's contents are read");
+            Require(lines.Contains("D1 placeholder field") && lines.Contains("D1 placeholder editor"), fault, "an empty field's placeholder is not read");
+            Require(lines.Contains("D1 typed") && !lines.Contains("D1 hidden placeholder"), fault, "a filled field is read by its placeholder");
             Require(lines.Count(text => text == "D1 button") == 1, fault, "a tooltip that repeats its button's text is read twice");
             Require(lines.Contains("D1 item 0") && !lines.Contains("D1 item " + (Many - 1)), fault,
                 "the item list's rows are not read as shown: " + string.Join(" | ", lines.Where(text => text.StartsWith("D1 item")).Take(3)));

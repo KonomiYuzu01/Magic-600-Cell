@@ -405,6 +405,7 @@ class RunFindings(unittest.TestCase):
 
     def test_f3_an_empty_fields_placeholder_is_read(self):
         self.assertIn("PlaceholderText", text(LAB / "app" / "Chrome" / "Ui" / "ScreenText.cs"))
+        self.assertIn('Require(lines.Contains("D1 placeholder field")', text(LAB / "app" / "Live" / "D03UiD.cs"))
 
     def test_f4_the_dump_carries_the_commands_echoed_since_the_last(self):
         self.assertIn("D03.RowsD.Finish(", text(PROJECT / "D02" / "ShellJumble.cs"))
