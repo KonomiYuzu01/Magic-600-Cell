@@ -34,6 +34,9 @@ public sealed class RowsA : IShellRows
     /// <summary>The shell's Appearance panel, once ShellChrome has made it.</summary>
     internal static AppearancePanel? Look { get; set; }
 
+    /// <summary>A8 (D03-L-04): the shell's key map, whose disclosure keyboard.disclosure.set turns on or off.</summary>
+    internal static KeyMapPanel? Keys { get; set; }
+
     /// <summary>A4 (D03-L-08): the shell's palette, which holds the solver's own uses and pins for the session.</summary>
     internal static PaletteModel? Palette { get; set; }
 
@@ -45,6 +48,7 @@ public sealed class RowsA : IShellRows
         "history.show" or "history.entry.toggle" => GodotObject.IsInstanceValid(Dock),
         CommitRow => Presented != null,
         ContrastRow => GodotObject.IsInstanceValid(Look),
+        KeyDisclosure.Row => GodotObject.IsInstanceValid(Keys),
         _ => false,
     };
 
@@ -55,6 +59,7 @@ public sealed class RowsA : IShellRows
         CommitRow => Presented?.Unavailable(ShellPreview.CommitRow),
         // Look Lab's words for an argument a row does not take.
         ContrastRow when argument is not (null or "on" or "off") => "nothing to do for " + argument,
+        KeyDisclosure.Row => KeyDisclosure.Unavailable(argument),
         _ => null,
     };
 
@@ -67,13 +72,25 @@ public sealed class RowsA : IShellRows
             // The preview's own commit path, with the user event that asked: the palette passes none, so it never commits.
             case CommitRow: Presented?.Execute(ShellPreview.CommitRow, argument, asked); break;
             // As the Appearance panel's own control and the gallery's ask do: one appearance edit, kept in the layout history.
+            case KeyDisclosure.Row when GodotObject.IsInstanceValid(Keys): Keys!.Disclosure.Set(argument); break;
             case ContrastRow when GodotObject.IsInstanceValid(Look): Look!.Edit(a => a.HighContrast = argument == null ? !a.HighContrast : argument == "on", true, false); break;
         }
     }
 
-    /// <summary>A4: the palette's own uses and pins, as the session holds them; nothing else of the palette.</summary>
+    /// <summary>A4: the palette's own uses and pins, as the session holds them; nothing else of the palette. A8: the key
+    /// map's disclosure, whether it is on and the commands opened and the keys used.</summary>
     public void Dump(IDictionary<string, object?> line)
     {
+        if (GodotObject.IsInstanceValid(Keys))
+        {
+            KeyDisclosure disclosure = Keys!.Disclosure;
+            line["disclosure"] = new SortedDictionary<string, object?>(System.StringComparer.Ordinal)
+            {
+                ["on"] = disclosure.On,
+                ["opened"] = disclosure.Opened.OrderBy(id => id, System.StringComparer.Ordinal).ToArray(),
+                ["used"] = disclosure.Used.OrderBy(key => key, System.StringComparer.Ordinal).ToArray(),
+            };
+        }
         if (Palette == null)
         {
             return;

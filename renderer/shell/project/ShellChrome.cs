@@ -305,6 +305,8 @@ public sealed class ShellChrome
         {
             keyMap = sample.Keys;
         }
+        // ADR-D03 A8: keyboard.disclosure.set acts on this key map (RowsA, D02 on).
+        RowsA.Keys = keyMap;
         ShellDocuments.Load(frame, registry, sample);
         ShellSession.Load(frame, registry, sample, history, Moves, Execute);
         ShellExplore.Load(frame);

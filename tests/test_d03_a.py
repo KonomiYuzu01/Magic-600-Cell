@@ -241,6 +241,33 @@ class A4(unittest.TestCase):
         has(self, '("D03A4RankingReadsOnlyOwnUse", D03A4RankingReadsOnlyOwnUse)', text(LAB / "tests" / "D03ATests.cs"))
 
 
+class A8(unittest.TestCase):
+    """A8 (D03-L-04, PV-3): key-map disclosure."""
+
+    def test_disclosure_is_a_sixth_state_with_the_tables_row(self):
+        """The sixth state, the existing row, the first use from the frame's keys, and the word "new" on the bound
+        drawing; the keymap file is unchanged and no slot is invented (console test D03A8KeyDisclosure)."""
+        import json
+        model = text(LAB / "app" / "Chrome" / "Model" / "KeyMap.cs")
+        has(self, "public enum KeyCapState { Bound, Unbound, Held, OutOfContext, Twist, Disclosed }", model)
+        has(self, 'public const string Row = "keyboard.disclosure.set";', model)
+        has(self, 'public const string Word = "new";', model)
+        table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertIn("keyboard.disclosure.set", table)
+        panel = text(LAB / "app" / "Chrome" / "Ui" / "KeyMapPanel.cs")
+        has(self, "frame.KeyCommand += binding => { if (IsInstanceValid(this)) Disclosure.Use(binding.Key); };", panel)
+        has(self, "KeyMapModel.Disclose(KeyMapModel.Mark(", panel)
+        has(self, 'cap.State == KeyCapState.Disclosed ? KeyDisclosure.Word + " · " + cap.Label', panel)
+        # PV-3: the disclosed cap draws with the bound state's colour and outline: no new slot.
+        lacks(self, "keymap.key.disclosed", panel)
+        lacks(self, "KeyCapState.Disclosed =>", panel)
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        has(self, "KeyDisclosure.Row => GodotObject.IsInstanceValid(Keys),", rows)
+        has(self, "case KeyDisclosure.Row when GodotObject.IsInstanceValid(Keys): Keys!.Disclosure.Set(argument); break;", rows)
+        has(self, "RowsA.Keys = keyMap;", text(PROJECT / "ShellChrome.cs"))
+        has(self, '("D03A8KeyDisclosure", D03A8KeyDisclosure)', text(LAB / "tests" / "D03ATests.cs"))
+
+
 # A3's focus allowlist: the sites in Chrome/Ui/ that set a control's focus mode to none, counted per file, as A0 found
 # them. The list may only shrink: track A cleared its button sites in A3 (CommandPalette.cs, KeyMapPanel.cs; the commit
 # bar's scrub slider in SessionPanels.cs is no button), C6 and D4 clear theirs.

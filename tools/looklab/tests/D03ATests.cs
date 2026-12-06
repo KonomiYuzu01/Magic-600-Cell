@@ -15,6 +15,7 @@ internal static partial class Program
         ("D03A1RowsReadBeforeThePress", D03A1RowsReadBeforeThePress),
         ("D03A3EveryRowListedByItsLabel", D03A3EveryRowListedByItsLabel),
         ("D03A4RankingReadsOnlyOwnUse", D03A4RankingReadsOnlyOwnUse),
+        ("D03A8KeyDisclosure", D03A8KeyDisclosure),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -125,5 +126,51 @@ internal static partial class Program
         var again = new PaletteModel(registry, keys, (_, _) => "not in this build yet");
         again.Restore(palette.Store());
         Sequence(again.Rows("").Select(r => r.Id), Order(), "the session's store does not keep the order");
+    }
+
+    // A8 (D03-L-04; the learning sequence's rule R1; PV-3): the sixth key state. A key a level opened and the solver has
+    // not used reads disclosed; keyboard.disclosure.set turns disclosure off, which shows every key at once, and on again;
+    // the key's first use quietens it. To disclose never grants: the keymap and its bindings are untouched.
+    private static void D03A8KeyDisclosure()
+    {
+        Equal(Enum.GetValues<KeyCapState>().Length, 6);
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Check(registry.Commands.ContainsKey(KeyDisclosure.Row), "the disclosure row is not in the table");
+        Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        string[] here = { Keymap.Global };
+        IReadOnlyList<IReadOnlyList<KeyCap>> Caps(IReadOnlyCollection<string> down) => KeyMapModel.Caps(keys, registry, here, false, false, false, down);
+        var none = Array.Empty<string>();
+        KeyCap Cap(IReadOnlyList<IReadOnlyList<KeyCap>> caps, string key) => caps.SelectMany(row => row).Single(c => c.Key == key);
+        var all = Caps(none);
+        var disclosure = new KeyDisclosure();
+        Check(!disclosure.On && ReferenceEquals(KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure), all), "disclosure changes the map before any level opened a key");
+        Binding find = keys.Bindings.Single(b => b.Command == "command.find" && b.Context == Keymap.Global && b.Argument == null);
+        Check(Cap(all, find.Key).State == KeyCapState.Bound, "the find key is not bound here");
+        // Another key bound here, as the map resolves it.
+        Binding other = all.SelectMany(row => row).Where(c => c.State == KeyCapState.Bound && c.Context == Keymap.Global && c.Key != find.Key)
+            .Select(c => keys.Resolve(c.Key, here)).First(b => b != null && b.Command != find.Command && !KeyMapModel.IsTwist(b.Command))!;
+        int bindings = keys.Bindings.Count;
+        // Rule 1: a level opens a key: it reads disclosed; a key no level opened reads unbound with no label, and still acts.
+        disclosure.Open(new[] { find.Command });
+        var shown = KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure);
+        Check(disclosure.On && Cap(shown, find.Key).State == KeyCapState.Disclosed && Cap(shown, find.Key).Label == Cap(all, find.Key).Label, "an opened key is not disclosed");
+        Check(Cap(shown, other.Key) is { State: KeyCapState.Unbound, Label: null }, other.Key + " shows although no level opened it");
+        Check(keys.Bindings.Count == bindings && keys.Resolve(other.Key, here)?.Command == other.Command, "disclosure changed a binding");
+        Check(Cap(KeyMapModel.Disclose(Caps(new[] { find.Key }), keys, here, false, false, false, disclosure), find.Key).State == KeyCapState.Held, "a held key is not held");
+        // Rule 2: off shows every key at once; on again, and the solver's choice stands when a level opens more.
+        disclosure.Set("off");
+        Check(!disclosure.On && ReferenceEquals(KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure), all), "off does not show every key");
+        disclosure.Open(new[] { other.Command });
+        Check(!disclosure.On, "a level's opening overrode the solver's choice");
+        disclosure.Set(null);
+        Check(disclosure.On && Cap(KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure), other.Key).State == KeyCapState.Disclosed, "on again does not disclose");
+        Check(KeyDisclosure.Unavailable("maybe") != null && KeyDisclosure.Unavailable("on") == null && KeyDisclosure.Unavailable(null) == null, "the row's argument");
+        int version = disclosure.Version; disclosure.Set("maybe");
+        Check(disclosure.On && disclosure.Version == version, "an argument the row does not take changed the state");
+        // Rule 3: the first use quietens the key to bound.
+        disclosure.Use(find.Key);
+        Check(Cap(KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure), find.Key).State == KeyCapState.Bound, "a used key is still disclosed");
+        Check(Cap(KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure), other.Key).State == KeyCapState.Disclosed, "a use quietened another key");
+        Equal(KeyDisclosure.Word, "new");
     }
 }

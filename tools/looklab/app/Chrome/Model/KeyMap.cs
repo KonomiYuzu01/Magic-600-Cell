@@ -7,7 +7,8 @@ using System.Text.Json;
 
 namespace Magic600.Chrome;
 
-public enum KeyCapState { Bound, Unbound, Held, OutOfContext, Twist }
+// Disclosed (ADR-D03 A8, D03-L-04): a key a level has opened and the solver has not yet used (KeyDisclosure).
+public enum KeyCapState { Bound, Unbound, Held, OutOfContext, Twist, Disclosed }
 
 // One keycap of the key map: what the key does now, in the contexts and with the modifiers given.
 public sealed record KeyCap(string Key, string Legend, float Width, KeyCapState State, bool Down, string? Label, string? Context)
@@ -163,6 +164,27 @@ public static class KeyMapModel
         string One(KeyChange c) => $"{c.Key} was {c.Before ?? "unbound"}, now {c.After ?? "unbound"}" + (Where.TryGetValue(c.Context, out string? place) ? $" ({place})" : "");
         string more = changes.Count > named ? $"; {changes.Count - named} more marked on the key map" : "";
         return $"Key set: {keySet} · {changes.Count} {(changes.Count == 1 ? "key changed" : "keys changed")} meaning: {string.Join("; ", changes.Take(named).Select(One))}{more}";
+    }
+
+    // ADR-D03 A8 (D03-L-04): soft disclosure over the caps, while it is on. A cap bound here to a command a level opened
+    // reads disclosed until the key's first use, then bound; a cap bound to a command no level opened reads unbound, with
+    // no label, and still acts. Held, twist, host and seat caps are the chrome's own and stay as they are.
+    public static IReadOnlyList<IReadOnlyList<KeyCap>> Disclose(IReadOnlyList<IReadOnlyList<KeyCap>> caps, Keymap keymap, IReadOnlyList<string> contexts,
+        bool ctrl, bool alt, bool shift, KeyDisclosure? disclosure)
+    {
+        if (disclosure is not { On: true }) return caps;
+        return caps.Select(row => (IReadOnlyList<KeyCap>)row.Select(cap =>
+        {
+            if (cap.State is not (KeyCapState.Bound or KeyCapState.OutOfContext) || cap.Context is Host or SeatKeys.Context) return cap;
+            string full = Keymap.KeyName(ctrl, alt, shift, cap.Key);
+            Binding? binding = cap.State == KeyCapState.Bound ? keymap.Resolve(full, contexts) : keymap.Bindings.FirstOrDefault(b => b.Key == full);
+            return disclosure.State(binding?.Command, full) switch
+            {
+                KeyCapState.Unbound => cap with { State = KeyCapState.Unbound, Label = null, Context = null },
+                KeyCapState.Disclosed when cap.State == KeyCapState.Bound => cap with { State = KeyCapState.Disclosed },
+                _ => cap,
+            };
+        }).ToArray()).ToArray();
     }
 
     // The caps a change marks under the held modifiers: each cap whose key, with them, changed meaning in any context.
@@ -338,4 +360,52 @@ public sealed class KeySets
         Name = next; Keys = next == Default ? defaults : Keymap.Parse(presets[next], registry, defaults);
         return Keys;
     }
+}
+
+// ADR-D03 A8 (D03-L-04; the level-game learning sequence, rule R1): soft key disclosure. To disclose never grants: a key
+// acts whether or not it is disclosed, and the palette offers every command. A level opens commands; while disclosure is
+// on, a key bound to an opened command reads disclosed until the solver's first use of that key, which quietens it. The
+// first opening starts disclosure, unless the solver has already chosen; keyboard.disclosure.set turns it off, which
+// shows every key at once, or on again, and the solver's choice stands. Provisional (PV-3): the state draws as bound with
+// the word "new" until the owner accepts a slot.
+public sealed class KeyDisclosure
+{
+    public const string Row = "keyboard.disclosure.set";
+    // The word the cap carries while disclosed (PV-3).
+    public const string Word = "new";
+    private readonly HashSet<string> opened = new(StringComparer.Ordinal);
+    private readonly HashSet<string> used = new(StringComparer.Ordinal);
+    private bool chosen;
+    public bool On { get; private set; }
+    public IReadOnlyCollection<string> Opened => opened;
+    public IReadOnlyCollection<string> Used => used;
+    public int Version { get; private set; }
+    public event Action? Changed;
+
+    // A level opens its commands' keys.
+    public void Open(IEnumerable<string> commands)
+    {
+        bool added = false;
+        foreach (string command in commands) added |= opened.Add(command);
+        if (!chosen) On = true;
+        if (added || !chosen) Bump();
+    }
+
+    // keyboard.disclosure.set: "on", "off", or none to toggle; why another argument does nothing, or null.
+    public static string? Unavailable(string? argument) => argument is null or "on" or "off" ? null : "nothing to do for " + argument;
+
+    public void Set(string? argument)
+    {
+        if (Unavailable(argument) != null) return;
+        chosen = true; On = argument == null ? !On : argument == "on"; Bump();
+    }
+
+    // A key's use (its full name, as Keymap.KeyName writes it): the first one quietens a disclosed key.
+    public void Use(string key) { if (used.Add(key)) Bump(); }
+
+    // What disclosure makes of a key bound to this command, or null when it changes nothing.
+    public KeyCapState? State(string? command, string key) =>
+        !On || command == null ? null : !opened.Contains(command) ? KeyCapState.Unbound : used.Contains(key) ? KeyCapState.Bound : KeyCapState.Disclosed;
+
+    private void Bump() { Version++; Safe.Raise(Changed); }
 }
