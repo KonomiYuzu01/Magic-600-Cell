@@ -54,6 +54,7 @@ class NoExamples(unittest.TestCase):
         fixture = next(row for row in solve_test.load_json(solve_test.LEARN / "fixtures.json")["fixtures"]
                        if row["id"] == "lv3-residual")
         brief = solve_test.brief("novice", fixture)
+        self.assertTrue(brief["cards"] and all("keys" in card for card in brief["cards"]))
         text = d03_agent.first(brief).replace(json.dumps(brief, ensure_ascii=False, separators=(",", ":")), "")
         self.assertIsNone(CHORD.search(text))
         self.assertIsNone(NAMED.search(text.replace(d03_agent.KEY_NAMES, "")))
