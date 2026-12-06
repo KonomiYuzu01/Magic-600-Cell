@@ -11,6 +11,9 @@ namespace Magic600.Chrome;
 public sealed partial class KeyMapPanel : PanelContainer
 {
     public KeyMapShow Shown { get; } = new();
+    // ADR-D03 A8: soft key disclosure; a level opens keys here, keyboard.disclosure.set turns it on or off, and a key
+    // the frame carries out is a use.
+    public KeyDisclosure Disclosure { get; } = new();
     public IDictionary<string, string> Host { get; } = new Dictionary<string, string>(StringComparer.Ordinal);
     public IReadOnlyList<IReadOnlyList<KeyCap>> Caps { get; private set; } = Array.Empty<IReadOnlyList<KeyCap>>();
     public string Header => head.Text;
@@ -122,13 +125,17 @@ public sealed partial class KeyMapPanel : PanelContainer
     public KeyMapPanel(ChromeFrame frame, CommandRegistry registry)
     {
         this.frame = frame; this.registry = registry; Name = "KeyMap"; ThemeTypeVariation = "KeyMapBody"; Visible = false;
+        // ADR-D03 A8: a key the frame carries out is that key's use; its first use quietens it, and the map draws again.
+        frame.KeyCommand += binding => { if (IsInstanceValid(this)) Disclosure.Use(binding.Key); };
+        Disclosure.Changed += () => { if (IsInstanceValid(this) && Visible) Refresh(); };
         var column = new VBoxContainer(); AddChild(column);
         var top = new HBoxContainer(); column.AddChild(top);
         top.AddChild(ChromeWidgets.Text("Key map", "HeadingLabel"));
         head = ChromeWidgets.Text("", "DimLabel", true); head.SizeFlagsHorizontal = SizeFlags.ExpandFill; top.AddChild(head);
-        var list = new Button { Text = "List", ThemeTypeVariation = "ToolButton", TooltipText = "Every binding as a list", FocusMode = FocusModeEnum.None, Name = "KeyMapList" };
+        // ADR-D03 A3 (D03-P-07): List and Pin take keyboard focus.
+        var list = new Button { Text = "List", ThemeTypeVariation = "ToolButton", TooltipText = "Every binding as a list", Name = "KeyMapList" };
         list.Pressed += () => Safe.Raise(List); top.AddChild(list);
-        PinButton = new Button { Text = "Pin", ToggleMode = true, ThemeTypeVariation = "ToolButton", TooltipText = "Keep the key map open. A short press of its key does the same.", FocusMode = FocusModeEnum.None, Name = "KeyMapPin" };
+        PinButton = new Button { Text = "Pin", ToggleMode = true, ThemeTypeVariation = "ToolButton", TooltipText = "Keep the key map open. A short press of its key does the same.", Name = "KeyMapPin" };
         PinButton.Pressed += () => Shown.Pin(PinButton.ButtonPressed); top.AddChild(PinButton);
         board = new Board(this); column.AddChild(board);
         legend = ChromeWidgets.Text(LegendWords, "MicroLabel", true);
@@ -180,11 +187,12 @@ public sealed partial class KeyMapPanel : PanelContainer
         IReadOnlyList<string> contexts = ContextsOverride ?? frame.KeyContexts();
         (bool ctrl, bool alt, bool shift) = ModifiersOverride ?? (Input.IsKeyPressed(Key.Ctrl), Input.IsKeyPressed(Key.Alt), Input.IsKeyPressed(Key.Shift) && !Shown.Held);
         string gripNow = grip is { Ready: true } g ? $"{g.Cap}:{g.Frame}:{string.Join(",", g.KeyMeanings.Select(k => k.Item))}" : "-";
-        string now = string.Join("/", contexts) + $"|{ctrl}{alt}{shift}|{string.Join(",", down.OrderBy(k => k, StringComparer.Ordinal))}|{keySet}|{keys.Bindings.Count}|{frame.Tokens.GetHashCode()}|{gripNow}";
+        string now = string.Join("/", contexts) + $"|{ctrl}{alt}{shift}|{string.Join(",", down.OrderBy(k => k, StringComparer.Ordinal))}|{keySet}|{keys.Bindings.Count}|{frame.Tokens.GetHashCode()}|{gripNow}|{Disclosure.Version}";
         Vector2 room = GetParent() is Control parent ? parent.Size : new Vector2(1600, 900);
         if (now != seen || Caps.Count == 0)
         {
-            seen = now; Caps = KeyMapModel.Mark(KeyMapModel.Caps(keys, registry, contexts, ctrl, alt, shift, down, (IReadOnlyDictionary<string, string>)new Dictionary<string, string>(Host), seats, grip), Changed, ctrl, alt, shift);
+            seen = now; Caps = KeyMapModel.Disclose(KeyMapModel.Mark(KeyMapModel.Caps(keys, registry, contexts, ctrl, alt, shift, down, (IReadOnlyDictionary<string, string>)new Dictionary<string, string>(Host), seats, grip), Changed, ctrl, alt, shift),
+                keys, contexts, ctrl, alt, shift, Disclosure);
             head.Text = "  " + KeyMapModel.Header(keySet, contexts, ctrl, alt, shift, grip);
             board.Unit = Math.Clamp(room.X * .86f / 13.2f, 46, 96); board.CustomMinimumSize = new Vector2(board.Unit * 13.2f, board.Unit * .82f * KeyMapModel.Rows.Count); board.QueueRedraw();
         }
@@ -238,7 +246,8 @@ public sealed partial class KeyMapPanel : PanelContainer
                         continue;
                     }
                     if (cap.Label == null) continue;
-                    string said = cap.State == KeyCapState.OutOfContext && cap.Context != null && KeyMapModel.Where.TryGetValue(cap.Context, out string? place) ? cap.Label + " (" + place + ")" : cap.Label;
+                    string said = cap.State == KeyCapState.OutOfContext && cap.Context != null && KeyMapModel.Where.TryGetValue(cap.Context, out string? place) ? cap.Label + " (" + place + ")"
+                        : cap.State == KeyCapState.Disclosed ? KeyDisclosure.Word + " · " + cap.Label : cap.Label;
                     DrawMultilineString(font, box.Position + new Vector2(5, size * 2 + 4), said, HorizontalAlignment.Left, box.Size.X - 8, size - 1, 2, cap.State == KeyCapState.OutOfContext ? colour : t.C("text.dim"));
                 }
             }

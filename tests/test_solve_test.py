@@ -1,0 +1,354 @@
+"""ADR-D03, track E: the solve test's planting and driver (renderer/shell/solve_test.py; build framework, part 1, steps
+E4 and E5). Every defect here is synthetic and written in the test: the sealed list never reaches the build.
+Standard library only.
+"""
+import json
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.dont_write_bytecode = True
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "renderer" / "shell"))
+
+import solve_test  # noqa: E402
+
+DATA = ROOT / "tools" / "looklab" / "data"
+
+
+def load(path: Path):
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+class Planting(unittest.TestCase):
+    """E4 (row D03-T-03, the build half; PV-8): a defect is a change to the unit's own copy of the data."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.folder))
+
+    def test_a_clean_run_copies_the_data_root_as_the_build_stages_it(self):
+        self.assertEqual(solve_test.plant({"id": "u", "change": []}, self.folder), [])
+        data = self.folder / solve_test.DATA
+        self.assertEqual(sorted(p.name for p in data.iterdir()), ["design", "learn", "samples"])
+        self.assertEqual((data / "design" / "command-table.json").read_bytes(),
+                         (ROOT / "docs" / "progress" / "1.0" / "command-table.json").read_bytes())
+        self.assertEqual((data / "design" / "glossary-terms.json").read_bytes(),
+                         (ROOT / "docs" / "progress" / "1.0" / "glossary" / "terms.json").read_bytes())
+        self.assertEqual((data / "learn" / "levels.json").read_bytes(), (DATA / "learn" / "levels.json").read_bytes())
+        # Track J's harness-only files stay out, as the build leaves them out.
+        names = [p.name.lower() for p in data.rglob("*")]
+        self.assertFalse([n for n in names if n.startswith("defects") or n in ("j0-session.json", "j1-session.json")])
+
+    def test_a_defect_changes_only_the_units_copy(self):
+        keymap = DATA / "design" / "keymap.json"
+        before = keymap.read_bytes()
+        levels = load(DATA / "learn" / "levels.json")
+        name = levels["levels"][3]["name"]
+        defect = {"id": "synthetic-1", "change": [
+            {"file": "learn/levels.json", "path": ["levels", 3, "name"], "op": "char", "at": 0, "to": "X"},
+            {"file": "tools/looklab/data/learn/levels.json", "path": ["levels"], "op": "swap", "i": 1, "j": 2},
+            {"file": "docs/progress/1.0/command-table.json", "path": ["commands", 0, "label"], "op": "set",
+             "value": "Changed"},
+        ]}
+        changed = solve_test.plant(defect, self.folder)
+        self.assertEqual(changed, ["design/command-table.json", "learn/levels.json"])
+        data = self.folder / solve_test.DATA
+        planted = load(data / "learn" / "levels.json")
+        self.assertEqual(planted["levels"][3]["name"], "X" + name[1:])
+        self.assertEqual([level["id"] for level in planted["levels"][1:3]], [levels["levels"][2]["id"], levels["levels"][1]["id"]])
+        self.assertEqual(load(data / "design" / "command-table.json")["commands"][0]["label"], "Changed")
+        # The repository and the files the defect did not name are untouched.
+        self.assertEqual(keymap.read_bytes(), before)
+        self.assertEqual(load(DATA / "learn" / "levels.json"), levels)
+        self.assertEqual((data / "design" / "keymap.json").read_bytes(), before)
+
+    def test_a_change_outside_the_data_root_or_one_that_changes_nothing_is_refused(self):
+        for change in (
+            {"file": "../../AGENTS.json", "path": ["x"], "op": "set", "value": 1},
+            {"file": "renderer/shell/launch.py", "path": ["x"], "op": "set", "value": 1},
+            {"file": "samples/census.6cs", "path": ["x"], "op": "set", "value": 1},
+            {"file": "learn/levels.json", "path": ["marks", "open"], "op": "set", "value": "open"},
+            {"file": "learn/levels.json", "path": ["levels", 99, "name"], "op": "set", "value": "x"},
+            {"file": "learn/levels.json", "path": ["marks", "open"], "op": "explode"},
+        ):
+            with self.subTest(change=change), tempfile.TemporaryDirectory() as folder:
+                with self.assertRaises(ValueError):
+                    solve_test.plant({"id": "synthetic-2", "change": [change]}, Path(folder))
+
+    def test_the_planted_copy_leaks_nothing(self):
+        """D02's J0 rules: the folder's name and the copy's file names hold no leak word, and the defect's id and
+        its fields never reach the copy."""
+        defect = {"id": "fable-99", "by": "fable", "kind": "wrong default", "note": "a synthetic defect",
+                  "change": [{"file": "learn/levels.json", "path": ["marks", "open"], "op": "set", "value": "shut"}]}
+        solve_test.plant(defect, self.folder)
+        data = self.folder / solve_test.DATA
+        self.assertEqual(solve_test.leaks(data.name), [])
+        self.assertEqual([p for p in data.rglob("*") if solve_test.leaks(p.name)], [])
+        planted = (data / "learn" / "levels.json").read_text(encoding="utf-8")
+        self.assertEqual(solve_test.leaks(planted), [])
+        for field in ("fable-99", "a synthetic defect", "wrong default"):
+            self.assertNotIn(field, planted)
+        self.assertEqual(solve_test.leaks("Fable-1 Clean-2 PLANTED defects"), ["plant", "defect", "fable-", "clean-"])
+
+
+def unit_script(unit: str, steps: list[dict], attempt: int = 1, **more) -> dict:
+    return {"format": "magic600-d03-unit-script/1", "unit": unit, "attempt": attempt, "steps": steps, **more}
+
+
+class FakeShell:
+    """Plays nothing: answers one synthetic dump per dumped step, and records what the driver handed it."""
+
+    def __init__(self, lines=None, problems=None):
+        self.lines, self.problems, self.calls = lines or [], problems or [], []
+
+    def __call__(self, name, script, out, build, state, lane, data, sample):
+        played = json.loads(script.read_text(encoding="utf-8"))
+        levels = (data / "learn" / "levels.json").read_text(encoding="utf-8") if data else None
+        self.calls.append({"name": name, "played": played, "state": state, "lane": lane, "sample": sample,
+                           "levels": levels, "data": data})
+        dumps = [{"do": "start", "lines": [["frame", "Solve"]]}]
+        for step in played["steps"]:
+            if not step.get("quiet"):
+                dumps.append({"do": "step", "lines": [["frame", text] for text in self.lines]})
+        return dumps, list(self.problems)
+
+
+class Driver(unittest.TestCase):
+    """E5 (rows D03-T-01, part, and D03-T-08's reader; PV-5, PV-6): the driver's caps, lanes, scoring and report on
+    synthetic dumps; it calls no model and never launches here."""
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.root))
+        self.n = 0
+
+    def script(self, doc: dict) -> Path:
+        self.n += 1
+        path = self.root / f"s{self.n}.json"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        return path
+
+    def out(self, name: str) -> Path:
+        # The runner's layout: work/batch-<n>/<unit id>/out.
+        return self.root / "work" / "batch-1" / name / "out"
+
+    def test_a_unit_plays_scores_and_keeps_its_folder_to_what_the_agent_reads(self):
+        shell = FakeShell(lines=["Wanted · derived", "at p2042"])
+        steps = [{"chord": "Space"}, {"text": "> target.current.set p0669"}, {"chord": "Enter", "dump": True},
+                 {"chord": "Escape"}, {"wait_ms": 300}]
+        code, record = solve_test.run_unit("novice/lv5-wanted", self.script(unit_script(
+            "novice/lv5-wanted", steps, answer="at p2042", findings=["the strip's word is small"])),
+            self.out("u01"), "chrome", player=shell)
+        self.assertEqual(code, 0)
+        self.assertEqual((record["status"], record["completed"]), ("played", True))
+        self.assertEqual((record["operations"], record["recoveries"], record["dumps"], record["steps"]), (4, 1, 3, 5))
+        self.assertEqual(record["boundary"]["total"], 0)
+        out = self.out("u01")
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ["solve-test.json", "unit"])
+        self.assertEqual(sorted(p.name for p in (out / "unit").iterdir()), ["brief.json", "dumps.jsonl", "script.json"])
+        self.assertEqual(len((out / "unit" / "dumps.jsonl").read_text().splitlines()), 3)
+        call = shell.calls[0]
+        self.assertEqual((call["lane"], call["state"], call["sample"]), ("chrome", None, True))
+        self.assertEqual(call["played"]["puzzle"], "jumble-off")
+        self.assertEqual([("quiet" in step) for step in call["played"]["steps"]], [True, True, False, True, False])
+        self.assertFalse((out / "data").exists(), "the planted data root outlives the play")
+
+    def test_a_wrong_answer_does_not_complete_and_a_boundary_word_is_counted(self):
+        shell = FakeShell(lines=["the best move here is the next one"])
+        _, record = solve_test.run_unit("novice/lv3-residual", self.script(unit_script(
+            "novice/lv3-residual", [{"chord": "Space"}], answer="6481")), self.out("u02"), "chrome", player=shell)
+        self.assertFalse(record["completed"])
+        self.assertEqual(record["boundary"]["words"], 1)
+        self.assertEqual(solve_test.boundary([{"lines": [["overlay:CommandPalette", "best"]], "stage": {"unasked": 2}}])
+                         ["total"], 2, "the palette's help is not read for words; the host's ledger is")
+
+    def test_the_caps_are_refused_before_anything_starts(self):
+        unit = "novice/lv5-wanted"
+        bad = {
+            "steps": unit_script(unit, [{"chord": "A"}] * 401),
+            "dumps": unit_script(unit, [{"chord": "A", "dump": True}] * 12),
+            "attempt": unit_script(unit, [{"chord": "A"}], attempt=3),
+            "kind": unit_script(unit, [{"click_control": "X"}]),
+            "unit": unit_script("novice/lv3-residual", [{"chord": "A"}]),
+            "format": {**unit_script(unit, [{"chord": "A"}]), "format": "x"},
+        }
+        for name, doc in bad.items():
+            with self.subTest(cap=name):
+                with self.assertRaises(ValueError):
+                    solve_test.run_unit(unit, self.script(doc), self.out("c-" + name), "chrome", player=FakeShell())
+                self.assertFalse(self.out("c-" + name).exists())
+        ok = unit_script(unit, [{"chord": "A", "dump": True}] * 10 + [{"chord": "B"}])
+        self.assertEqual(solve_test.dump_count(ok["steps"]), 12)
+
+    def test_one_script_and_one_revision_then_a_third_attempt_is_refused(self):
+        unit, shell = "novice/lv5-wanted", FakeShell()
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("a1"), "chrome",
+                            player=shell)
+        with self.assertRaises(ValueError):  # the revision must say it is attempt 2
+            solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("a2x"), "chrome",
+                                player=shell)
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "B"}], attempt=2)), self.out("a2"),
+                            "chrome", player=shell)
+        with self.assertRaises(ValueError) as refused:
+            solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "C"}], attempt=2)), self.out("a3"),
+                                "chrome", player=shell)
+        self.assertIn("a third is refused", str(refused.exception))
+        self.assertEqual(len(shell.calls), 2)
+
+    def test_a_ledger_carries_the_cap_across_machines_and_a_copy_counts_once(self):
+        """minor 1 of the fresh read: a fresh VM has no work tree; the run's pushed results, passed as --ledger,
+        still refuse a third attempt, and a record found in both places counts once."""
+        unit, shell = "novice/lv5-wanted", FakeShell()
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("g1"), "chrome",
+                            player=shell)
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "B"}], attempt=2)), self.out("g2"),
+                            "chrome", player=shell)
+        pushed = self.root / "private" / "run-1"
+        for name in ("g1", "g2"):
+            target = pushed / "batch-1" / "results" / name / "out"
+            target.mkdir(parents=True)
+            __import__("shutil").copy2(self.out(name) / "solve-test.json", target / "solve-test.json")
+        key = solve_test.unit_key("novice", "lv5-wanted", None, False)
+        self.assertEqual(solve_test.attempts(self.out("g3"), key, [pushed]), 2)
+        fresh = self.root / "vm2" / "work" / "batch-1" / "g3" / "out"
+        self.assertEqual(solve_test.attempts(fresh, key), 0, "without a ledger a fresh VM sees nothing")
+        with self.assertRaises(ValueError):
+            solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "C"}], attempt=2)), fresh, "chrome",
+                                player=shell, ledgers=[pushed])
+
+    def test_lanes_profiles_and_blocked_fixtures(self):
+        shell = FakeShell()
+        with self.assertRaises(ValueError):  # a Jumble state needs the window lane
+            solve_test.run_unit("researcher/lj1-cap", self.script(unit_script("researcher/lj1-cap", [{"chord": "A"}])),
+                                self.out("l1"), "chrome", player=shell)
+        code, record = solve_test.run_unit("researcher/lj1-cap", self.script(unit_script(
+            "researcher/lj1-cap", [{"chord": "A"}], answer="957")), self.out("l2"), "window", player=shell)
+        self.assertEqual((code, record["completed"], shell.calls[-1]["state"]), (0, True, "wj-ia-300"))
+        self.assertEqual(shell.calls[-1]["played"]["puzzle"], "jumble-on")
+        with self.assertRaises(ValueError):  # the newcomer is not asked to do LV5
+            solve_test.run_unit("newcomer/lv5-wanted", self.script(unit_script("newcomer/lv5-wanted",
+                                [{"chord": "A"}])), self.out("l3"), "chrome", player=shell)
+        code, record = solve_test.run_unit("novice/lv4-protect", self.script(unit_script(
+            "novice/lv4-protect", [{"chord": "A"}])), self.out("l4"), "chrome", player=shell)
+        self.assertEqual((code, record["status"], record["blocked"]), (0, "not_built", "protection.orbit.set"))
+        self.assertEqual(len(shell.calls), 1, "a blocked fixture never starts the shell")
+
+    def test_a_sealed_unit_plays_on_its_planted_copy_and_only_the_report_names_the_defect(self):
+        defects = self.root / "list.json"
+        defects.write_text(json.dumps({"format": "magic600-d03-defects/1", "defects": [
+            {"id": "fable-91", "profile": "Novice", "kind": "wrong state",
+             "change": [{"file": "tools/looklab/data/learn/levels.json", "path": ["marks", "open"], "op": "set",
+                         "value": "shut"}]},
+            {"id": "fable-92", "profile": "solver", "change": [
+                {"file": "learn/levels.json", "path": ["marks", "passed"], "op": "set", "value": "done"}]},
+        ]}), encoding="utf-8")
+        shell = FakeShell()
+        unit = "novice/lv5-wanted"
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}],
+                                           findings=["the ladder's mark reads shut"])), self.out("s1"), "chrome",
+                                           defects_path=defects, seed=7, player=shell)
+        self.assertEqual(code, 0)
+        self.assertIn('"open": "shut"', shell.calls[0]["levels"])
+        self.assertEqual(shell.calls[0]["data"].name, "data")
+        out = self.out("s1")
+        for path in out.rglob("*"):
+            if path.is_file():
+                text_ = path.read_text(encoding="utf-8")
+                self.assertNotIn("fable-91", text_)
+                self.assertEqual(solve_test.leaks(text_), [], path.name)
+        self.assertEqual(solve_test.select(solve_test.load_defects(defects), "newcomer", "lv1-locate", 3)["change"], [])
+        doc = solve_test.report(self.root, defects)
+        self.assertEqual(doc["defects"]["planted"], ["fable-91"])
+        self.assertIsNone(doc["defects"]["catch_rate"])
+        self.assertEqual(doc["defects"]["unjudged"][0]["findings"], ["the ladder's mark reads shut"])
+        judged = self.root / "judged.json"
+        judged.write_text(json.dumps({"format": "magic600-d03-judged/1",
+                                      "units": {f"{unit}#1": {"found": ["fable-91"], "false_alarms": 1}}}))
+        doc = solve_test.report(self.root, defects, judged)
+        self.assertEqual((doc["defects"]["catch_rate"], doc["defects"]["false_alarms"]), (1.0, 1))
+        self.assertEqual(solve_test.report(self.root)["boundary"], {"total": 0, "gate": 0, "passed": True})
+        self.assertNotIn("defects", solve_test.report(self.root))
+
+    def test_friction_layers_and_the_boundary_ask(self):
+        cases = {
+            "Open card: not in this build yet": "not language: a build gap on sample data",
+            "Refused at preview: uses a research run's output.": "policy table",
+            "line 3: expected '}' found 'let'": "syntax and IR",
+            "No built-in tool names a cycle count": "built-in library",
+            "Unavailable: no row for this": "kernel rows",
+            "nothing happened": "unclassified",
+        }
+        for said, wanted in cases.items():
+            self.assertEqual(solve_test.layer({"wanted": "count the cycles", "answer": said}), wanted, said)
+        self.assertEqual(solve_test.layer({"wanted": "tell me the next move", "answer": "0 commands"}), "boundary")
+        entries = solve_test.friction({"friction": [{"step": 2, "wanted": "save it", "tried": "macro.save",
+                                                     "answer": "not in this build yet", "6cs": "let a = 1"}]}, "u")
+        self.assertEqual(entries[0]["sample"], True)
+        self.assertEqual(entries[0]["6cs"], "let a = 1")
+
+    def test_the_brief_holds_the_passed_cards_and_names_no_file(self):
+        novice = solve_test.brief("novice", solve_test.unit_fixture("novice", "lv5-wanted"))
+        self.assertEqual([card["level"] for card in novice["cards"]], ["LV0", "LV1", "LV2", "LV3", "LV4"])
+        self.assertTrue(novice["terms"])
+        self.assertTrue(all(term for term in novice["terms"]))
+        newcomer = solve_test.brief("newcomer", solve_test.unit_fixture("newcomer", "lv1-locate"))
+        self.assertEqual((newcomer["cards"], newcomer["terms"]), ([], []))
+        self.assertIsNotNone(solve_test.PATHLIKE.search("see tools/looklab/data/learn/levels.json"))
+        self.assertIsNotNone(solve_test.PATHLIKE.search("C:\\m600\\work"))
+        self.assertIsNone(solve_test.PATHLIKE.search("(solving-workflow section 6)"))
+
+    def test_a_check_unit_plays_a_d02_script_with_no_agent(self):
+        shell = FakeShell()
+        script = ROOT / "renderer" / "shell" / "d02_scripts" / "help-card.json"
+        code, record = solve_test.run_unit("check/help-card", script, self.out("k1"), "window", player=shell)
+        self.assertEqual((code, record["status"], shell.calls[0]["name"]), (0, "played", "help-card"))
+        with self.assertRaises(ValueError):
+            solve_test.run_unit("check/help-card", script, self.out("k2"), "window", defects_path=script, seed=1,
+                                player=shell)
+
+    def test_the_runners_command_form_is_accepted(self):
+        """run.ps1's allowlisted form: --unit P/F --script FILE --out NEW --lane L [--defects FILE --seed N]."""
+        played = []
+        kept = solve_test.play
+        solve_test.play = lambda *a: (played.append(a) or ([{"do": "start", "lines": []}, {"do": "x", "lines": []}],
+                                                           []))
+        try:
+            script = self.script(unit_script("novice/lv5-wanted", [{"chord": "A"}]))
+            self.assertEqual(solve_test.main(["--unit", "novice/lv5-wanted", "--script", str(script), "--out",
+                                              str(self.out("m1")), "--lane", "chrome"]), 0)
+            self.assertEqual(solve_test.main(["--unit", "novice/lv5-wanted", "--script", str(script), "--out",
+                                              str(self.out("m2")), "--lane", "chrome", "--seed", "4"]), 2)
+            self.assertEqual(solve_test.main(["--unit", "Novice/x", "--script", str(script), "--out",
+                                              str(self.out("m3")), "--lane", "chrome"]), 2)
+        finally:
+            solve_test.play = kept
+        self.assertEqual(len(played), 1)
+        self.assertEqual(solve_test.main(["--report", str(self.root)]), 0)
+        self.assertTrue((self.root / "report.json").is_file())
+
+    def test_the_driver_calls_no_model(self):
+        source = (ROOT / "renderer" / "shell" / "solve_test.py").read_text(encoding="utf-8")
+        for word in ("anthropic", "openai", "gemini", "requests", "urllib", "http.client", "socket", "API_KEY"):
+            self.assertNotIn(word, source)
+
+
+class Runner(unittest.TestCase):
+    """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes
+    --ledger, rooted at every run's pushed results so that a relaunch with a new run_id still sees earlier attempts."""
+
+    def test_the_runners_solve_argv_carries_the_ledger(self):
+        runner = (ROOT / "tools" / "cloud" / "windows" / "run.ps1").read_text(encoding="utf-8")
+        start = runner.index("$argv = @('-B', 'renderer\\shell\\solve_test.py'")
+        argv = runner[start:runner.index(")", runner.index("'--lane', $U.lane", start)) + 1]
+        self.assertIn("'--ledger', \"$Private\\adr-d03\\run\"", argv)
+        self.assertNotIn("run_id", argv, "a ledger of one run's folder resets on a relaunch")
+        self.assertIn("--ledger <private clone>\\adr-d03\\run", runner)
+        self.assertIn("check units only", runner)
+        self.assertIn("passes its own ledger root", runner)
+
+
+if __name__ == "__main__":
+    unittest.main()

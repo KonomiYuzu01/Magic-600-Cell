@@ -21,11 +21,17 @@
 #
 # Exit codes in summary.txt: 0 the suite passed; 1 the suite ran and failed; 10 to 19 setup (see Fail-Setup calls);
 # 20 halted on unreadable or malformed metadata (Stop-Halted);
-# 30 run.ps1 did not start within 20 minutes of the reboot; 31 to 59 run.ps1 (see run.ps1); 60 the cap was near and
-# the suite had not ended.
+# 30 run.ps1 did not start within 20 minutes of the reboot (setup.log then records the task, the sessions and the
+# logon values, never the password); 31 the VM restarted during the run (from run.ps1's start time, which is before
+# this boot); 35 run.ps1's process ended without writing an exit code; 32 to 59 otherwise run.ps1 (see run.ps1);
+# 60 the cap was near and the suite had not ended.
 #
 # Windows PowerShell 5.1 syntax only (the image's powershell.exe). Nothing here prints the run user's password, the
 # deploy key or a token.
+#
+# A change to this file or run.ps1 is rehearsed for free before a VM runs it: .github/workflows/cloud-rehearsal.yml
+# runs this file's own setup and watch, and run.ps1's probe, on a GitHub-hosted windows-2025 runner through
+# rehearse.ps1.
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest's progress bar slows downloads many times over
@@ -72,10 +78,13 @@ $Pins = @{
   # (https://learn.microsoft.com/en-us/visualstudio/install/use-command-line-parameters-to-install-visual-studio).
   vsbuildtools = @{ Url = 'https://download.visualstudio.microsoft.com/download/pr/95995f57-8355-4ff5-8d90-a7e1669fb3b3/310c13b8238876afb4e823a91112230ee2d2c5a45c431d4062af7aadedff9c4c/vs_BuildTools.exe'
                     Algorithm = 'SHA256'; Hash = '310c13b8238876afb4e823a91112230ee2d2c5a45c431d4062af7aadedff9c4c' }
-  # The NVIDIA GRID (RTX vWS) driver of the T4 fallback: refused. Google lists the GRID drivers for Compute Engine on
-  # https://docs.cloud.google.com/compute/docs/gpus/grid-drivers-table, but no Windows Server 2025 build and its
-  # SHA-256 could be confirmed on 6 December 2026, so a T4 run fails closed until a pin is added here.
-  grid = @{ Url = $null; Algorithm = 'SHA256'; Hash = $null }
+  # The NVIDIA GRID (RTX vWS) driver of the T4 fallback: vGPU 20.2, Windows driver 596.86, the Windows example of
+  # https://docs.cloud.google.com/compute/docs/gpus/install-grid-drivers. NVIDIA validates release 20.2 on Windows
+  # Server 2025 guests (https://docs.nvidia.com/vgpu/20.0/grid-vgpu-release-notes-vmware-vsphere/validated-platforms.html).
+  # The hash is Google's own, from the .sha256 file beside the installer; checked on 6 December 2026 against a download
+  # (749,032,456 bytes) and the object's MD5 and CRC32C.
+  grid = @{ Url = 'https://storage.googleapis.com/nvidia-drivers-us-public/GRID/vGPU20.2/596.86_grid_win10_win11_server2022_server_2025_dch_64bit_international.exe'
+            Algorithm = 'SHA256'; Hash = '4b926d9e8f6ba1f391da436a1724e1d104081d6ea6a9604c77738caa201a9627' }
 }
 # Godot 4.7.2 .NET and dxc are pinned by tools/toolchain.lock.json at the commit (entries godot and dxc), and read
 # from it after the clone; Godot is the zip that .github/workflows/windows-headless.yml checks against the godot
@@ -295,8 +304,19 @@ function Grant-Folder([string]$Path, [string]$Right) {
 
 function Install-Tools($P) {
   if ($P.gpu -eq 't4') {
-    # The fallback's GRID driver comes first, so that a T4 run without a pinned driver stops before an hour of setup.
+    # The fallback's GRID driver comes first, so that a T4 run whose driver fails stops before an hour of setup. Google's
+    # Windows script (GoogleCloudPlatform/compute-gpu-installation, windows/install_gpu_driver.ps1) runs the package with
+    # /s /n (silent, no restart) and only warns on an exit code other than 0. NVIDIA's setup answers 0, or 1 when it
+    # needs a restart (https://docs.nvidia.com/datacenter/tesla/driver-installation-guide/latest/windows.html). Any
+    # other code stops the run only when no NVIDIA display adapter came up. Setup restarts the VM into the run user's
+    # session later in any case, and run.ps1's probe logs nvidia-smi's licence and driver model.
     Get-Pinned 'grid' $Pins.grid "$Downloads\grid.exe"
+    $code = Invoke-Logged "$Downloads\grid.exe" @('/s', '/n') 'install-grid' 30
+    $nvidia = @(Get-CimInstance Win32_VideoController | Where-Object { $_.Name -like 'NVIDIA*' })
+    foreach ($a in $nvidia) { Log "display adapter after the GRID install: $($a.Name) ($($a.DriverVersion))" }
+    if ($code -ne 0 -and $code -ne 1 -and $nvidia.Count -eq 0) {
+      throw "the GRID driver installer exited $code, and no NVIDIA display adapter came up" }
+    Log "installed the GRID driver (exit $code)"
   }
   # Visual Studio Build Tools before rustup-init, which otherwise offers to install Visual Studio itself.
   Get-Pinned 'vsbuildtools' $Pins.vsbuildtools "$Downloads\vs_BuildTools.exe"
@@ -312,8 +332,10 @@ function Install-Tools($P) {
   Add-MachinePath 'C:\Program Files\Git\cmd'
 
   Get-Pinned 'python' $Pins.python "$Downloads\python.exe"
+  # The installer prints nothing; its bundle log, with each package's log beside it, says why an install failed
+  # (an MSI error such as 1603 does not).
   $code = Invoke-Logged "$Downloads\python.exe" @('/quiet', 'InstallAllUsers=1', 'TargetDir=C:\Python314', 'PrependPath=0',
-    'Include_test=0', 'Include_launcher=0', 'Shortcuts=0') 'install-python'
+    'Include_test=0', 'Include_launcher=0', 'Shortcuts=0', '/log', "$Logs\install-python-bundle.log") 'install-python'
   if ($code -ne 0) { throw "CPython exited $code" }
 
   Get-Pinned 'dotnet' $Pins.dotnet "$Downloads\dotnet.zip"
@@ -421,16 +443,33 @@ function New-RunUser {
   Log "created the local user $RunUser and set AutoAdminLogon (the password is not logged)"
 }
 
+function Set-RegistryDword([string]$Key, [string]$Name, [int]$Value) {
+  # The key is created only when it is missing. New-Item -Force on a key that already exists replaces it, deleting its
+  # values and subkeys first; the probe of 6 December 2026 failed in Set-Desktop with that delete's error ("Cannot
+  # delete a subkey tree because the subkey does not exist."), after the product build had passed.
+  if (-not (Test-Path -LiteralPath $Key)) { New-Item -Path $Key -Force | Out-Null }
+  Set-ItemProperty -LiteralPath $Key -Name $Name -Value $Value -Type DWord
+}
+
+# Each step is logged and recorded as a failure when it fails, and never ends setup: the run user needs none of them
+# to start, and the probe shows what a missing one costs.
 function Set-Desktop {
-  # Server Manager stays closed at logon: the per-machine value and its scheduled task.
-  New-Item -Path 'HKLM:\SOFTWARE\Microsoft\ServerManager' -Force | Out-Null
-  Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\ServerManager' -Name 'DoNotOpenServerManagerAtLogon' -Value 1 -Type DWord
-  Disable-ScheduledTask -TaskPath '\Microsoft\Windows\Server Manager\' -TaskName 'ServerManager' -ErrorAction SilentlyContinue | Out-Null
-  # No lock screen, no display or sleep timeout: a locked console has no DWM composition for the product window.
-  New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization' -Force | Out-Null
-  Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization' -Name 'NoLockScreen' -Value 1 -Type DWord
-  & powercfg.exe /change monitor-timeout-ac 0 | Out-Null
-  & powercfg.exe /change standby-timeout-ac 0 | Out-Null
+  $steps = [ordered]@{
+    # Server Manager stays closed at logon: the per-machine value and its scheduled task.
+    'Server Manager value' = { Set-RegistryDword 'HKLM:\SOFTWARE\Microsoft\ServerManager' 'DoNotOpenServerManagerAtLogon' 1 }
+    'Server Manager task' = { Disable-ScheduledTask -TaskPath '\Microsoft\Windows\Server Manager\' -TaskName 'ServerManager' -ErrorAction SilentlyContinue | Out-Null }
+    # No lock screen, no display or sleep timeout: a locked console has no DWM composition for the product window.
+    'no lock screen' = { Set-RegistryDword 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization' 'NoLockScreen' 1 }
+    'no display timeout' = { & powercfg.exe /change monitor-timeout-ac 0 | Out-Null; if ($LASTEXITCODE -ne 0) { throw "powercfg exited $LASTEXITCODE" } }
+    'no sleep timeout' = { & powercfg.exe /change standby-timeout-ac 0 | Out-Null; if ($LASTEXITCODE -ne 0) { throw "powercfg exited $LASTEXITCODE" } }
+  }
+  foreach ($name in $steps.Keys) {
+    try { & $steps[$name]; Log "desktop: $name" }
+    catch {
+      Log "desktop: $name failed: $($_.Exception.Message)"
+      Add-Content -LiteralPath "$Logs\failures.txt" -Value "setup: desktop: $name failed: $($_.Exception.Message)" -Encoding UTF8
+    }
+  }
 }
 
 function Register-RunTask {
@@ -441,6 +480,7 @@ function Register-RunTask {
   $user = "$env:COMPUTERNAME\$RunUser"
   $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File $Root\run.ps1"
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+  $trigger.Delay = 'PT1M'   # the first sign-in of a new profile settles before run.ps1 sets the desktop
   $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
   Register-ScheduledTask -TaskName 'm600-run' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
@@ -493,21 +533,75 @@ function Invoke-Setup($P) {
   exit 0
 }
 
+# What a run that never started leaves to go on: the at-logon task's last run, the sessions and the Winlogon values
+# (never the password), into setup.log.
+function Write-LogonFacts {
+  $ErrorActionPreference = 'Continue'
+  try {
+    $info = Get-ScheduledTaskInfo -TaskName 'm600-run'
+    Log ("task m600-run: state {0}, last run {1}, last result {2}, next run {3}" -f (Get-ScheduledTask -TaskName 'm600-run').State,
+      $info.LastRunTime, $info.LastTaskResult, $info.NextRunTime)
+  } catch { Log "task m600-run: $($_.Exception.Message)" }
+  try { & quser.exe 2>&1 | ForEach-Object { Log "quser: $_" } } catch { Log "quser: $($_.Exception.Message)" }
+  try {
+    $winlogon = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+    foreach ($name in 'AutoAdminLogon', 'DefaultUserName', 'DefaultDomainName', 'AutoLogonCount', 'LastUsedUsername') {
+      if ($winlogon.PSObject.Properties[$name]) { Log "Winlogon $name = $($winlogon.$name)" }
+    }
+    Log "Winlogon DefaultPassword is set: $([bool]$winlogon.PSObject.Properties['DefaultPassword'])"
+  } catch { Log "Winlogon: $($_.Exception.Message)" }
+  Get-Process -Name explorer, LogonUI -ErrorAction SilentlyContinue | ForEach-Object { Log "process $($_.Name) in session $($_.SessionId)" }
+}
+
 # Later boots: wait for run.ps1, keep the logs synced, then summary, upload and self-delete.
+# run.ps1's exit code, or $null while there is none: a read that meets run.ps1 writing the file, or a file not yet
+# written whole, waits for the next check instead of ending the run with a wrong code.
+function Read-ExitCode {
+  if (-not (Test-Path -LiteralPath "$Logs\exit_code")) { return $null }
+  try { $text = ((Get-Content -LiteralPath "$Logs\exit_code" -Raw -ErrorAction Stop) + '').Trim() } catch { return $null }
+  if ($text -match '^[0-9]{1,3}$') { return $text }
+  return $null
+}
+
 function Watch-Run($P) {
   Log "boot after setup: watching the run"
   Start-Uploader $P.dest
   $boot = Get-Date
+  # A run that started before this boot was cut by a restart (31), whichever of this loop and run.ps1 sees it first.
+  $lastBoot = (Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()
+  $gone = 0
   $deadline = [DateTime]::Parse($P.deadline, [Globalization.CultureInfo]::InvariantCulture,
     [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)
   while ($true) {
-    if (Test-Path -LiteralPath "$Logs\exit_code") {
-      $code = (Get-Content -LiteralPath "$Logs\exit_code" -Raw).Trim()
-      Complete-Run $code $P
-    }
+    $code = Read-ExitCode
+    if ($null -ne $code) { Complete-Run $code $P }
     if (-not (Test-Path -LiteralPath "$Logs\run-started") -and ((Get-Date) - $boot).TotalMinutes -gt 20) {
       Add-Content -LiteralPath "$Logs\failures.txt" -Value 'run.ps1 did not start: AutoAdminLogon or the at-logon task failed' -Encoding UTF8
+      Write-LogonFacts
       Complete-Run '30' $P
+    }
+    # run.ps1 writes its start time and its process id into run-started. A start before this boot ends the run with
+    # 31; a process gone for two checks in a row with no exit code ends it with 35, now instead of at the cap. A read
+    # that meets run.ps1 writing the file waits for the next check.
+    $fields = @()
+    if (Test-Path -LiteralPath "$Logs\run-started") {
+      try { $fields = @(((Get-Content -LiteralPath "$Logs\run-started" -Raw -ErrorAction Stop) + '').Trim() -split ' ') } catch { $fields = @() }
+    }
+    $started = [DateTime]::MinValue
+    $runPid = 0
+    if ($fields.Count -ge 2 -and [DateTime]::TryParse($fields[0], [Globalization.CultureInfo]::InvariantCulture,
+        [Globalization.DateTimeStyles]::RoundtripKind, [ref]$started)) { [void][int]::TryParse($fields[1], [ref]$runPid) }
+    if ($runPid -gt 0) {
+      if ($started.ToUniversalTime() -lt $lastBoot) {
+        Add-Content -LiteralPath "$Logs\failures.txt" -Value 'the VM restarted during the run' -Encoding UTF8
+        Complete-Run '31' $P
+      }
+      $alive = [bool](Get-Process -Id $runPid -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq 'powershell' })
+      if ($alive) { $gone = 0 } else { $gone++ }
+      if ($gone -ge 2 -and $null -eq (Read-ExitCode)) {
+        Add-Content -LiteralPath "$Logs\failures.txt" -Value "run.ps1 (process $runPid) ended without an exit code" -Encoding UTF8
+        Complete-Run '35' $P
+      }
     }
     if ((Get-Date).ToUniversalTime() -gt $deadline.AddMinutes(-10)) {
       Add-Content -LiteralPath "$Logs\failures.txt" -Value 'the cap was near and the suite had not ended' -Encoding UTF8
@@ -517,10 +611,17 @@ function Watch-Run($P) {
   }
 }
 
-if (Test-Path -LiteralPath $Marker) {
-  try { $P = Get-Content -Raw -LiteralPath $Params | ConvertFrom-Json } catch { Stop-Halted 'C:\m600\params.json is unreadable' }
-  try { Watch-Run $P } catch { Add-Content -LiteralPath "$Logs\failures.txt" -Value "startup.ps1: $($_.Exception.Message)" -Encoding UTF8; Complete-Run '39' $P }
-} else {
-  $P = Read-Params
-  try { Invoke-Setup $P } catch { Fail-Setup 19 "unexpected: $($_.Exception.Message)" $P }
+function Invoke-Main {
+  if (Test-Path -LiteralPath $Marker) {
+    try { $P = Get-Content -Raw -LiteralPath $Params | ConvertFrom-Json } catch { Stop-Halted 'C:\m600\params.json is unreadable' }
+    try { Watch-Run $P } catch { Add-Content -LiteralPath "$Logs\failures.txt" -Value "startup.ps1: $($_.Exception.Message)" -Encoding UTF8; Complete-Run '39' $P }
+  } else {
+    $P = Read-Params
+    try { Invoke-Setup $P } catch { Fail-Setup 19 "unexpected: $($_.Exception.Message)" $P }
+  }
 }
+
+# The guest agent runs this file and Invoke-Main runs here. tools/cloud/windows/rehearse.ps1 sets $M600Rehearsal,
+# dot-sources the file on a GitHub-hosted runner, replaces only the calls that a runner cannot make, and calls
+# Invoke-Main itself.
+if (-not (Test-Path -LiteralPath 'Variable:\M600Rehearsal')) { Invoke-Main }

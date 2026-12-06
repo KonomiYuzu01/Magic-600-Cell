@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text.Json;
+using Magic600.Chrome;
 
 // ADR-D03, track A (registry and reach): its console tests. Program.cs registers this list once (build step A0); the
 // track adds its tests here and never to Program.cs.
@@ -11,6 +12,10 @@ internal static partial class Program
     private static IEnumerable<(string Name, Action Run)> D03ATests() => new (string, Action)[]
     {
         ("D03DraftRowsAbsentFromTable", D03DraftRowsAbsentFromTable),
+        ("D03A1RowsReadBeforeThePress", D03A1RowsReadBeforeThePress),
+        ("D03A3EveryRowListedByItsLabel", D03A3EveryRowListedByItsLabel),
+        ("D03A4RankingReadsOnlyOwnUse", D03A4RankingReadsOnlyOwnUse),
+        ("D03A8KeyDisclosure", D03A8KeyDisclosure),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -44,5 +49,128 @@ internal static partial class Program
         // No default key: the default keymap binds none of them.
         string keymap = Read("data/design/keymap.json");
         foreach (string? id in ids) Check(!keymap.Contains("\"" + id + "\"", StringComparison.Ordinal), id + " has a default key");
+    }
+
+    // A1 (D03-P-29, D03-P-27, D03-P-24; ADR-D01.17): a control reads its row's state before the press, in the palette's
+    // and the context menu's words; the commit bar commits through the table's operation.execute, and the default keymap
+    // is unchanged (PV-7).
+    private static void D03A1RowsReadBeforeThePress()
+    {
+        Check(Magic600.Chrome.RowGate.Why(null, "macro.save", null) == null && Magic600.Chrome.RowGate.Tip(null, "macro.save", null) == null, "a control without a host is off");
+        Func<string, string?, string?> host = (command, argument) => command == "macro.save" ? "not in this build yet" : argument == null && command == "history.entry.toggle" ? "it needs the id of an entry" : null;
+        Equal(Magic600.Chrome.RowGate.Tip(host, "macro.save", null), "Unavailable: not in this build yet");
+        Equal(Magic600.Chrome.RowGate.Tip(host, "history.entry.toggle", null), "Unavailable: it needs the id of an entry");
+        Check(Magic600.Chrome.RowGate.Tip(host, "history.entry.toggle", "E3") == null && Magic600.Chrome.RowGate.Why(host, "session.redo", null) == null, "an available row reads unavailable");
+        Check(Read("app/Chrome/Ui/CommandPalette.cs").Contains("$\"Unavailable: {row.Unavailable}", StringComparison.Ordinal), "the palette's word for an unavailable row changed");
+        string panels = Read("app/Chrome/Ui/SessionPanels.cs");
+        string bar = panels.Substring(panels.IndexOf("public sealed partial class CommitBar", StringComparison.Ordinal));
+        bar = bar.Substring(0, bar.IndexOf("public sealed partial class PreviewPanel", StringComparison.Ordinal));
+        Check(bar.Contains("Safe.Raise(Command, \"operation.execute\", null)", StringComparison.Ordinal) && !bar.Contains("\"operation.preview.commit\"", StringComparison.Ordinal), "the bar does not commit through operation.execute");
+        string keymap = Read("data/design/keymap.json");
+        Check(!keymap.Contains("\"operation.execute\"", StringComparison.Ordinal) && keymap.Contains("\"operation.preview.commit\"", StringComparison.Ordinal), "the default keymap changed (PV-7)");
+        Check(Read("app/Live/LabDemo.cs").Contains("case \"operation.execute\":", StringComparison.Ordinal), "the sample host does not commit through operation.execute");
+    }
+
+    // A3 (D03-P-07; ADR-D01.4, ADR-D01.17): keyboard reach through the palette. Every row of the registry the shell builds
+    // with D02 on (the table's, the draft files' and ADR-D03's) is listed by a palette query for its own label, with the
+    // host's unavailable reason where it has one; high contrast is among them, by the Appearance panel's own word.
+    private static void D03A3EveryRowListedByItsLabel()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string file in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-d03.json", "data/design/command-rows-draft.json" })
+            registry.AddRows(Read(file));
+        Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        Func<string, string?, string?> unavailable = (command, argument) => command.StartsWith("session.", StringComparison.Ordinal) ? "not in this build yet" : null;
+        var palette = new PaletteModel(registry, keys, unavailable);
+        Check(registry.Order.Count > 250, "the registry lost rows");
+        foreach (string id in registry.Order)
+        {
+            ChromeCommand row = registry.Commands[id];
+            Check(row.Label.Trim().Length > 0, id + " has no label");
+            PaletteRow? listed = palette.Rows(row.Label).FirstOrDefault(r => r.Command == id && r.Argument == null);
+            Check(listed != null, id + " is not listed by a query for its label: " + row.Label);
+            Check(listed!.Unavailable == unavailable(id, null), id + " does not carry its unavailable reason");
+        }
+        Check(Read("app/Chrome/Ui/AppearancePanel.cs").Contains("Text = \"High contrast\"", StringComparison.Ordinal), "the Appearance panel's word changed");
+        PaletteRow contrast = palette.Rows("High contrast").Single(r => r.Command == "appearance.high_contrast.set");
+        Check(contrast.Keys.Length == 0 && contrast.Unavailable == null, "high contrast carries a key or is unavailable (PV-9)");
+    }
+
+    // A4 (D03-L-08; ADR-D01.4, ADR-D01.18): the palette ranks by the solver's own recency, frequency and pins, held for the
+    // session, and by nothing of the puzzle. The model takes no state to rank by; a change of what is unavailable (which
+    // follows the puzzle) never moves a row; a use or a pin does, and the session's store keeps the order.
+    private static void D03A4RankingReadsOnlyOwnUse()
+    {
+        var parameters = typeof(PaletteModel).GetConstructors().Single().GetParameters().Select(p => p.ParameterType).ToArray();
+        Sequence(parameters.Select(t => t.Name), new[] { nameof(CommandRegistry), nameof(Keymap), typeof(Func<string, string?, string?>).Name }, "the palette takes something to rank by");
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        bool solved = false;
+        // A stand-in for puzzle state: which rows are unavailable flips with it.
+        var palette = new PaletteModel(registry, keys, (command, argument) => solved == command.StartsWith("operation.", StringComparison.Ordinal) ? "not in this build yet" : null);
+        string[] Order() => palette.Rows("").Select(r => r.Id).ToArray();
+        string[] start = Order();
+        solved = true;
+        Sequence(Order(), start, "a change of what is unavailable moved a row");
+        Check(palette.Pins.Count == 0 && palette.UseCounts.Count == 0, "a new palette holds uses or pins");
+        PaletteRow undo = palette.Rows("").First(r => r.Command == "session.undo" && r.Argument == null);
+        PaletteRow find = palette.Rows("").First(r => r.Command == "command.find");
+        palette.Used(find); palette.Used(find); palette.Used(undo);
+        string[] used = Order();
+        Check(used[0] == undo.Id && used[1] == find.Id, "the most recent own use is not first");
+        Equal(palette.UseCounts[find.Id], 2); Equal(palette.UseCounts[undo.Id], 1);
+        solved = false;
+        Sequence(Order(), used, "a change of what is unavailable moved a used row");
+        palette.Pin(find, true);
+        Check(Order()[0] == find.Id && palette.Pins.Single() == find.Id, "a pin is not first");
+        var again = new PaletteModel(registry, keys, (_, _) => "not in this build yet");
+        again.Restore(palette.Store());
+        Sequence(again.Rows("").Select(r => r.Id), Order(), "the session's store does not keep the order");
+    }
+
+    // A8 (D03-L-04; the learning sequence's rule R1; PV-3): the sixth key state. A key a level opened and the solver has
+    // not used reads disclosed; keyboard.disclosure.set turns disclosure off, which shows every key at once, and on again;
+    // the key's first use quietens it. To disclose never grants: the keymap and its bindings are untouched.
+    private static void D03A8KeyDisclosure()
+    {
+        Equal(Enum.GetValues<KeyCapState>().Length, 6);
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Check(registry.Commands.ContainsKey(KeyDisclosure.Row), "the disclosure row is not in the table");
+        Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        string[] here = { Keymap.Global };
+        IReadOnlyList<IReadOnlyList<KeyCap>> Caps(IReadOnlyCollection<string> down) => KeyMapModel.Caps(keys, registry, here, false, false, false, down);
+        var none = Array.Empty<string>();
+        KeyCap Cap(IReadOnlyList<IReadOnlyList<KeyCap>> caps, string key) => caps.SelectMany(row => row).Single(c => c.Key == key);
+        var all = Caps(none);
+        var disclosure = new KeyDisclosure();
+        Check(!disclosure.On && ReferenceEquals(KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure), all), "disclosure changes the map before any level opened a key");
+        Binding find = keys.Bindings.Single(b => b.Command == "command.find" && b.Context == Keymap.Global && b.Argument == null);
+        Check(Cap(all, find.Key).State == KeyCapState.Bound, "the find key is not bound here");
+        // Another key bound here, as the map resolves it.
+        Binding other = all.SelectMany(row => row).Where(c => c.State == KeyCapState.Bound && c.Context == Keymap.Global && c.Key != find.Key)
+            .Select(c => keys.Resolve(c.Key, here)).First(b => b != null && b.Command != find.Command && !KeyMapModel.IsTwist(b.Command))!;
+        int bindings = keys.Bindings.Count;
+        // Rule 1: a level opens a key: it reads disclosed; a key no level opened reads unbound with no label, and still acts.
+        disclosure.Open(new[] { find.Command });
+        var shown = KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure);
+        Check(disclosure.On && Cap(shown, find.Key).State == KeyCapState.Disclosed && Cap(shown, find.Key).Label == Cap(all, find.Key).Label, "an opened key is not disclosed");
+        Check(Cap(shown, other.Key) is { State: KeyCapState.Unbound, Label: null }, other.Key + " shows although no level opened it");
+        Check(keys.Bindings.Count == bindings && keys.Resolve(other.Key, here)?.Command == other.Command, "disclosure changed a binding");
+        Check(Cap(KeyMapModel.Disclose(Caps(new[] { find.Key }), keys, here, false, false, false, disclosure), find.Key).State == KeyCapState.Held, "a held key is not held");
+        // Rule 2: off shows every key at once; on again, and the solver's choice stands when a level opens more.
+        disclosure.Set("off");
+        Check(!disclosure.On && ReferenceEquals(KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure), all), "off does not show every key");
+        disclosure.Open(new[] { other.Command });
+        Check(!disclosure.On, "a level's opening overrode the solver's choice");
+        disclosure.Set(null);
+        Check(disclosure.On && Cap(KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure), other.Key).State == KeyCapState.Disclosed, "on again does not disclose");
+        Check(KeyDisclosure.Unavailable("maybe") != null && KeyDisclosure.Unavailable("on") == null && KeyDisclosure.Unavailable(null) == null, "the row's argument");
+        int version = disclosure.Version; disclosure.Set("maybe");
+        Check(disclosure.On && disclosure.Version == version, "an argument the row does not take changed the state");
+        // Rule 3: the first use quietens the key to bound.
+        disclosure.Use(find.Key);
+        Check(Cap(KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure), find.Key).State == KeyCapState.Bound, "a used key is still disclosed");
+        Check(Cap(KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure), other.Key).State == KeyCapState.Disclosed, "a use quietened another key");
+        Equal(KeyDisclosure.Word, "new");
     }
 }

@@ -30,6 +30,11 @@ public sealed record CoreView(IReadOnlyList<double> Q, double CellShrink, double
     public double FocusCosMax { get; init; } = double.PositiveInfinity;
 }
 
+// ADR-D03 C1: one anchor of the strip as a view draws it (CorePlaces.AnchorPlaces): the anchor's name, its place in the
+// view from 0 to 1 (y down), the slot its position stands for (sample data; none when it has no position) and whether
+// it sits on a piece.
+public sealed record AnchorPlace(string Name, double X, double Y, int? Slot, bool OnPiece);
+
 // Where the solving surface's anchors sit in a view the core draws (ADR-D01.62): the core's own projection of a
 // position's home point, so an anchor stays on its position when the camera turns. Which slot stands for a position
 // of an orbit is sample data, as in Look Lab (ScenePlaces): position p of an orbit is the orbit's p-th piece in
@@ -223,6 +228,25 @@ public sealed class CorePlaces
     // The anchors' projection for a view the host describes (null: the view is not drawn).
     public Func<int, int, (double X, double Y)?> Projector(Func<CoreView?> view) =>
         (orbit, position) => Slot(orbit, position) is { } slot && view() is { } shown ? Place(slot, shown) : null;
+
+    // ADR-D03 C1 (D03-C-18, D03-C-02): the strip's anchors as a view draws them, for a run's dump, in name order: each
+    // anchor's name, its place in the view (0 to 1, y down, from the same projection the view's anchor layer uses), the
+    // slot its position stands for and whether it sits on a piece. An anchor the view does not draw is absent; with no
+    // projection none is. It reads the state and changes nothing.
+    public IReadOnlyList<AnchorPlace> AnchorPlaces(SolvingState state, Func<int, int, (double X, double Y)?>? project)
+    {
+        var positions = new Dictionary<string, int?>(StringComparer.Ordinal)
+        {
+            ["target"] = state.Target, ["buffer_a"] = state.BufferA, ["buffer_b"] = state.BufferB, ["wanted"] = state.WantedAt,
+        };
+        if (state.Next is { } next && next.Orbit == state.Orbit && next.Piece >= 0 && next.Piece < state.Facts.Pieces)
+            positions["next"] = state.Where(next.Piece);
+        var drawn = StripAnchors.Of(state, project);
+        return drawn.OrderBy(anchor => anchor.Key, StringComparer.Ordinal)
+            .Select(anchor => new AnchorPlace(anchor.Key, anchor.Value.X, anchor.Value.Y,
+                positions.TryGetValue(anchor.Key, out var position) && position is int p ? Slot(state.Orbit, p) : null, anchor.Value.OnPiece))
+            .ToArray();
+    }
 
     // A retained corner in model units, or the cap centre when the point is null. The core's cell shrink and
     // clip apply to these fixed positions, with no sticker shrink or piece pose.
