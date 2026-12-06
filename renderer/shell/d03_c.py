@@ -136,11 +136,13 @@ def expect_base_pick(dumps: list[dict], source: dict, state: str | None, pieces:
     for step in SELECTED_AT:
         problems += selection_problems(step, dumps[step], pieces)
         problems += local_anchor_problems(step, dumps[step])
-    # E follows the key map's Set Target on the sample strip: the Target moves or the strip says why it cannot. It
+    # E follows the key map's Set Target on the sample strip: the Target moves (CS minor 9: a refusal alone, such as
+    # "no unfinished position is listed in this orbit", does not show that E reached target.current.set and set it). It
     # changes neither the selection nor anything the session holds, and names no Jumble cap.
     before, after = views(dumps[E_AT - 2]), views(dumps[E_AT])
-    if after.get("target") == before.get("target") and NO_TARGET not in lines(dumps[E_AT]):
-        problems.append(f"step {E_AT}: E left the strip's Target at {after.get('target')} and said nothing")
+    if after.get("target") is None or after.get("target") == before.get("target"):
+        said = " and only refused" if NO_TARGET in lines(dumps[E_AT]) else ""
+        problems.append(f"step {E_AT}: E left the strip's Target at {after.get('target')}{said}")
     if (dumps[E_AT].get("pick") or {}).get("selection") != (dumps[E_AT - 2].get("pick") or {}).get("selection"):
         problems.append(f"step {E_AT}: E changed the selection")
     if dumps[E_AT].get("named", -1) != dumps[E_AT - 2].get("named", -1):

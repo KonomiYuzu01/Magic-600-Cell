@@ -123,12 +123,14 @@ class BasePick(unittest.TestCase):
     def test_a_good_run_passes(self):
         self.assertEqual(self.problems(self.good()), [])
 
-    def test_e_that_says_why_it_cannot_set_a_target_passes(self):
+    def test_e_that_only_refuses_fails(self):
+        """CS minor 9: the strip's refusal alone does not pass; E must move the sample Target."""
         dumps = self.good()
         for i in range(4, len(dumps)):
             dumps[i]["d03"]["c_views"]["target"] = 4
         dumps[5]["lines"] = [["frame", self.c.NO_TARGET]]
-        self.assertEqual(self.problems(dumps), [])
+        found = self.problems(dumps)
+        self.assertTrue(any("E left the strip's Target at 4 and only refused" in problem for problem in found), found)
 
     def test_each_defect_is_named(self):
         cases = {
