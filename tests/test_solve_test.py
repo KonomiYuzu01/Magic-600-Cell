@@ -5,6 +5,7 @@ Standard library only.
 import contextlib
 import io
 import json
+import shutil
 import sys
 import tempfile
 import unittest
@@ -885,6 +886,24 @@ class Fix(Sandbox):
         for row in values:
             with self.subTest(fixture=row["id"]):
                 self.assertFalse(solve_test.shown(row, [{"lines": [["frame", "Solve"]], "named": -1}]))
+
+    def test_r_m2_an_answer_finds_the_played_record_among_others_of_its_attempt(self):
+        # R-m2: answer_unit took the first record with the key and attempt; a not_run or started record found first
+        # refused a valid answer. The played record is preferred; only when none played is the answer refused.
+        unit, ledger = "novice/lv3-residual", self.root / "work"
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("p1"), "chrome",
+                            player=FakeShell(["Residual", "1235", "O28"]))
+        played = json.loads((self.out("p1") / solve_test.RECORD).read_text(encoding="utf-8"))
+        for name, status in (("a0", "not_run"), ("a1", "started"), ("zz", "started")):
+            (self.root / "work" / "batch-1" / name / "out").mkdir(parents=True)
+            (self.root / "work" / "batch-1" / name / "out" / solve_test.RECORD).write_text(
+                json.dumps({**played, "status": status}), encoding="utf-8")
+        code, answered = solve_test.answer_unit(unit, self.answer(unit, 1, 1235), self.out("x1"), ledgers=[ledger])
+        self.assertEqual((code, answered["completed"]), (0, True))
+        # With no played record among them, the answer is refused.
+        shutil.rmtree(self.out("p1").parent)
+        with self.assertRaises(ValueError):
+            solve_test.answer_unit(unit, self.answer(unit, 1, 1235), self.out("x2"), ledgers=[ledger])
 
     def test_f10_the_brief_names_the_keys_of_the_passed_levels_rows(self):
         # E-F10: a card gave its rows but not their keys, so a blind attempt 1 could not know the finder's key, which

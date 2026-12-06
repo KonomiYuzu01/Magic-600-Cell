@@ -30,6 +30,7 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import tempfile
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -188,9 +189,10 @@ def chord_name(value: str) -> bool:
     return all(part in MODIFIERS for part in parts[:-1]) and parts[-1] in KEYS
 
 
-def check_script(doc: object, unit: str, attempt: int, folder: Path) -> Path:
+def check_script(doc: object, unit: str, attempt: int) -> str:
     """A script as the driver loads it (solve_test.load_script), for this unit and attempt, with key names the player
-    presses and no answer, findings or friction; written as script-<attempt>.json."""
+    presses and no answer, findings or friction; answers its text for script-<attempt>.json. Nothing is written to the
+    unit's folder here: the driver's check reads a copy in a temporary folder (R-m1)."""
     if not isinstance(doc, dict):
         raise Refused(f"attempt {attempt}'s script is not a JSON object")
     if doc.get("attempt") != attempt:
@@ -198,32 +200,33 @@ def check_script(doc: object, unit: str, attempt: int, folder: Path) -> Path:
     extra = sorted({"answer", "findings", "friction"} & set(doc))
     if extra:
         raise Refused(f"a script holds no {', '.join(repr(name) for name in extra)}: they come after play")
-    for n, step in enumerate(doc.get("steps") or [], 1):
+    if not isinstance(doc.get("steps"), list):  # R-M2: a refusal, never a TypeError
+        raise Refused("the script's \"steps\" is a list of steps")
+    for n, step in enumerate(doc["steps"], 1):
         for kind in ("chord", "hold", "release"):
             if isinstance(step, dict) and isinstance(step.get(kind), str) and not chord_name(step[kind]):
                 raise Refused(f"step {n}: no key is named {step[kind]!r}; the key names are {KEY_NAMES}")
     text = json.dumps(doc, ensure_ascii=False, indent=1) + "\n"
     if solve_test.leaks(text):
         raise Refused("the script holds a word the test reserves; write it another way")
-    path = folder / f"script-{attempt}.json"
-    folder.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    try:
-        solve_test.load_script(path, unit)
-    except ValueError as error:
-        path.unlink()
-        raise Refused(str(error).replace(path.name + ": ", "")) from None
-    return path
+    with tempfile.TemporaryDirectory() as scratch:
+        path = Path(scratch) / f"script-{attempt}.json"
+        path.write_text(text, encoding="utf-8")
+        try:
+            solve_test.load_script(path, unit)
+        except ValueError as error:
+            raise Refused(str(error).replace(path.name + ": ", "")) from None
+    return text
 
 
 def split(text: str, unit: str, after_attempt: int, folder: Path) -> dict[str, Path]:
     """Reads a reply and writes its files. after_attempt 0 is the reply to the first message (attempt 1's script);
     1 and 2 are the replies after those attempts played. Returns the files written, by kind."""
+    if after_attempt not in (0, 1, 2):
+        raise ValueError("a reply follows attempt 1 or 2, or is the first (0)")
     doc = reply_object(text)
     if after_attempt == 0:
-        return {"script": check_script(doc, unit, 1, folder)}
-    if after_attempt not in (1, 2):
-        raise ValueError("a reply follows attempt 1 or 2")
+        return write(folder, {"script": ("script-1.json", check_script(doc, unit, 1))})
     allowed = {"format", "unit", "attempt", "answer", "findings", "friction", "note"} | (
         {"script"} if after_attempt == 1 else set())
     if doc.get("format") != REPLY_FORMAT or set(doc) - allowed:
@@ -243,20 +246,27 @@ def split(text: str, unit: str, after_attempt: int, folder: Path) -> dict[str, P
         raise Refused("\"answer\" is a whole number or a word, as a record shows it")
     if answer is not None and solve_test.leaks(json.dumps(answer, ensure_ascii=False)):
         raise Refused("the answer holds a word the test reserves")
-    written: dict[str, Path] = {}
+    # R-m1: everything is checked before the folder is made, so a refused reply writes nothing.
+    files: dict[str, tuple[str, str]] = {}
     if "script" in doc:
-        written["script"] = check_script(doc["script"], unit, 2, folder)
-    folder.mkdir(parents=True, exist_ok=True)
+        files["script"] = ("script-2.json", check_script(doc["script"], unit, 2))
     if answer is not None:
-        written["answer"] = folder / f"answer-{after_attempt}.json"
-        written["answer"].write_text(json.dumps(
+        files["answer"] = (f"answer-{after_attempt}.json", json.dumps(
             {"format": solve_test.ANSWER_FORMAT, "unit": unit, "attempt": after_attempt, "answer": answer},
-            ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    written["findings"] = folder / f"findings-{after_attempt}.json"
-    written["findings"].write_text(json.dumps(
+            ensure_ascii=False, indent=1) + "\n")
+    files["findings"] = (f"findings-{after_attempt}.json", json.dumps(
         {"format": FINDINGS_FORMAT, "unit": unit, "attempt": after_attempt, "findings": findings,
-         "friction": friction, **({"note": note} if note else {})}, ensure_ascii=False, indent=1) + "\n",
-        encoding="utf-8")
+         "friction": friction, **({"note": note} if note else {})}, ensure_ascii=False, indent=1) + "\n")
+    return write(folder, files)
+
+
+def write(folder: Path, files: dict[str, tuple[str, str]]) -> dict[str, Path]:
+    """Writes checked files into the unit's folder, made only now; answers their paths by kind."""
+    folder.mkdir(parents=True, exist_ok=True)
+    written = {}
+    for kind, (name, text) in files.items():
+        written[kind] = folder / name
+        written[kind].write_text(text, encoding="utf-8")
     return written
 
 
@@ -294,7 +304,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         try:
             written = split(args.reply.read_text(encoding="utf-8"), args.unit, args.after, args.out)
-        except Refused as error:
+        except (Refused, ValueError) as error:  # R-m3: an --after outside 0 to 2 is the caller's error
             print(f"refused: {error}")
             return 2
         for kind, path in written.items():

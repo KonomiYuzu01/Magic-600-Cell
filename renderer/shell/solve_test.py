@@ -805,7 +805,10 @@ def answer_unit(unit: str, answer_path: Path, out: Path, seed: int | None = None
               and record.get("attempt") == attempt]
     if not played:
         raise ValueError(f"{unit} has no attempt {attempt} under its key to answer")
-    folder, record = played[0]
+    # R-m2: a not_run or started record of the same key and attempt (a copy, or a launch that stopped) may be found
+    # first; the record that played is the one answered, and only when none played is the answer refused.
+    folder, record = next(((f, r) for f, r in played if r.get("status") in ("played", "failed")
+                           and (f / UNIT / "dumps.jsonl").is_file()), played[0])
     dumps_file = folder / UNIT / "dumps.jsonl"
     if record.get("status") not in ("played", "failed") or not dumps_file.is_file():
         raise ValueError(f"{unit}'s attempt {attempt} was not played, or its dumps were not kept")

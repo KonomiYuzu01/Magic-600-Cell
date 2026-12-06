@@ -130,12 +130,35 @@ class Split(unittest.TestCase):
             ("other attempt", json.dumps({**reply, "attempt": 1}), 2),
             ("answer true", json.dumps({**reply, "answer": True}), 2),
             ("findings not sentences", json.dumps({**reply, "findings": [{"a": 1}]}), 2),
+            # R-M2: steps that are not a list are refused, never a TypeError.
+            ("steps a number", json.dumps({**script(), "steps": 5}), 0),
+            ("steps an object", json.dumps({**script(), "steps": {"chord": "A"}}), 0),
+            ("attempt 2's steps a number", json.dumps({**reply, "attempt": 1, "script": {**script(2), "steps": 5}}), 1),
+            # R-m1: a reply after attempt 1 whose script is refused writes neither its answer nor its findings.
+            ("bad script after an answer", json.dumps({**reply, "attempt": 1, "answer": 1,
+                                                       "script": {**script(2), "steps": [{"chord": "ctrl+A"}]}}), 1),
         ]
+        folder = self.out / "unit"  # R-m1: a refused reply leaves no folder, not even an empty one
         for name, text, after_attempt in cases:
             with self.subTest(name):
                 with self.assertRaises(d03_agent.Refused):
-                    d03_agent.split(text, UNIT, after_attempt, self.out)
+                    d03_agent.split(text, UNIT, after_attempt, folder)
+                self.assertFalse(folder.exists())
         self.assertEqual(list(self.out.iterdir()), [])
+
+    def test_an_attempt_outside_0_to_2_is_a_callers_error(self):
+        # R-m3: main prints a refusal-style line and exits 2, not a traceback.
+        reply = self.out / "reply.json"
+        reply.write_text(json.dumps(script()), encoding="utf-8")
+        import contextlib
+        import io
+        said = io.StringIO()
+        with contextlib.redirect_stdout(said):
+            code = d03_agent.main(["split", "--unit", UNIT, "--after", "3", "--reply", str(reply),
+                                   "--out", str(self.out / "unit")])
+        self.assertEqual(code, 2)
+        self.assertTrue(said.getvalue().startswith("refused: "), said.getvalue())
+        self.assertFalse((self.out / "unit").exists())
 
     def test_again_quotes_the_reason(self):
         self.assertIn("step 3: no key is named", d03_agent.again("step 3: no key is named 'X'"))
