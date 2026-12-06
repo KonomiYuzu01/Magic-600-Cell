@@ -1311,6 +1311,16 @@ class D03PathTests(unittest.TestCase):
         self.assertIn('Write-Utf8 "$batchDir\\DONE" @($head)', body)
         self.assertIn('Write-Utf8 "$($_.FullName).too-large.txt" @($note)', body)
 
+    def test_a5_the_private_clone_keeps_lf(self):
+        # Git for Windows defaults to core.autocrlf=true, which would check the agents' scripts out with CRLF and make
+        # a record's script_sha256 differ from the pushed blob's. The private clone sets autocrlf=false in its own
+        # config, before its checkout (git clone -c); nothing sets it globally, and the public clone is left alone.
+        code = "\n".join(ps_code(RUN_PS1))
+        self.assertIn("Invoke-Git @('clone', '-c', 'core.autocrlf=false', '--quiet', '--branch', 'main', $P.private_repo, "
+                      "$Private) 'clone'", code)
+        self.assertEqual(code.count("autocrlf"), 1)
+        self.assertNotIn("autocrlf", STARTUP_PS1.read_text(encoding="utf-8"))
+
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
 class D03RerunSealedTests(StubbedGcloud):
