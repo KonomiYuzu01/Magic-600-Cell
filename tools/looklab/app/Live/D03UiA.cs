@@ -14,6 +14,27 @@ internal static class D03UiA
     {
         DockAndBarReadRows(host, frame, fault);
         BarCheckChipAndParameters(host, frame, fault);
+        SampleDockUndoActsOnTheSampleHistory(host, frame, fault);
+    }
+
+    // A2 (D03-P-28): the sample dock's Undo and Redo, through the sample mount's run (SampleMount.SampleDockRun), move the
+    // sample cursor and raise nothing to the host; a row the host does not keep still goes to the host. A standalone
+    // sample session with a recording host stands in for the product shell's.
+    private static void SampleDockUndoActsOnTheSampleHistory(Node host, ChromeFrame frame, string fault)
+    {
+        var hosted = new List<string>();
+        LabDemo? demo = null;
+        demo = new LabDemo(frame, frame.Keys!, SampleMount.SampleDockRun(() => demo!, (command, argument) => hosted.Add(command)));
+        host.AddChild(demo.History); demo.History.Refresh();
+        int cursor = demo.Moves.Cursor;
+        Button Tool(string tip) => Buttons(demo.History).Single(b => b.TooltipText == tip);
+        Tool("Undo the last entry (Ctrl+Z)").EmitSignal(BaseButton.SignalName.Pressed);
+        Require(demo.Moves.Cursor == cursor - 1 && hosted.Count == 0, fault, "the sample dock's Undo did not move the sample cursor alone: " + string.Join(", ", hosted));
+        Tool("Redo (Ctrl+Y)").EmitSignal(BaseButton.SignalName.Pressed);
+        Require(demo.Moves.Cursor == cursor && hosted.Count == 0, fault, "the sample dock's Redo reached the host or left the cursor");
+        Tool("Step back one move inside the last entry").EmitSignal(BaseButton.SignalName.Pressed);
+        Require(hosted.SequenceEqual(new[] { "session.undo.partial" }), fault, "a row the dock does not own did not go to the host");
+        demo.History.QueueFree(); demo.Bar.Free(); demo.PreviewView.Free();
     }
 
     // A5 (D03-S-08, D03-P-21): the frame-mode bar shows the check-mode chip, unchecked with no result and off with its

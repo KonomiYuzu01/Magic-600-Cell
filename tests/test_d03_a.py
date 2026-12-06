@@ -315,9 +315,20 @@ class A2(unittest.TestCase):
         mount = text(LAB / "app" / "Live" / "SampleMount.cs")
         has(self, 'case "session.undo": Moved(Moves.Undo(), "Nothing to undo"); break;', demo)
         has(self, '"session.undo", "session.redo" }', mount)
-        # The press in the sample dock of a row the host keeps: carried out on the sample's own history.
-        has(self, "public IReadOnlySet<string> OwnRows", demo, "the sample dock hands every row to the host")
-        has(self, "Demo.OwnRows = Kept;", mount, "the sample host does not keep the sample dock's undo on the sample history")
+        # The press in the sample dock of a row the host keeps: carried out on the sample's own history, never by the host
+        # (both halves, the integrator's conditions). LabDemo keeps raising every History row to the run it is given
+        # (A6RecheckTests pins History.Command += run), and the sample mount gives it a run that keeps the Kept rows.
+        has(self, "Demo = new LabDemo(frame, keymap, SampleDockRun(() => Demo, run), layout);", mount, "the sample dock hands every row to the host")
+        has(self, "(command, argument) => { if (Kept.Contains(command)) demo().Execute(command, argument); else host(command, argument); };", mount)
+        has(self, "History.Command += run;", demo)
+        has(self, "public bool Handles(string command) => !Kept.Contains(command) &&", mount)
+        has(self, 'case "session.redo": Moved(Moves.Redo(), "Nothing to redo"); break;', demo)
+        # Only the History dock raises the kept rows among the sample session's controls.
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        for row in ('"session.undo"', '"session.redo"'):
+            raised = [m.start() for m in re.finditer(r"Send\(" + re.escape(row), panels)]
+            self.assertTrue(raised and all(panels.rindex("public sealed partial class", 0, at) == panels.index("public sealed partial class HistoryPanel") for at in raised), row)
+        has(self, "SampleDockUndoActsOnTheSampleHistory(host, frame, fault);", text(LAB / "app" / "Live" / "D03UiA.cs"))
 
 
 class A5(unittest.TestCase):
