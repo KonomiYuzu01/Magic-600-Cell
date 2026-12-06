@@ -190,6 +190,16 @@ public partial class Shell : Control
         try
         {
             _chrome = new ShellChrome(this, folder, _host != IntPtr.Zero, () => RotationLinked);
+            // ADR-D03 C5: both main views' status lines name the sticker under the pointer (the shared pick's hover).
+            if (D02.ShellJumble.On)
+            {
+                var frame = _chrome.Frame;
+                frame.HoverName = () => D02.ShellPick.HoverAtPointer is { } hover
+                    ? Magic600.Chrome.StatusLine.PickName(hover.Piece, hover.Sticker, hover.Cell) : null;
+                Action refresh = frame.RefreshHover;
+                D02.ShellPick.Changed += refresh;
+                frame.TreeExiting += () => D02.ShellPick.Changed -= refresh;
+            }
             if (_chrome.Sample is { } sample && D02.ShellJumble.On)
             {
                 WireSample(sample);

@@ -94,6 +94,13 @@ def selection_problems(step: int, dump: dict, pieces: list[int] | None) -> list[
     return problems
 
 
+def hover_name(picked: dict) -> str:
+    """StatusLine.PickName: the inspector's line on the base terms (PieceInspection.Line, Jumble off)."""
+    slot = picked.get("slot")
+    return (f"piece {picked.get('piece')} · sticker {picked.get('sticker')} · "
+            + (f"cell {slot // STICKERS_PER_CELL}" if slot is not None else "off lattice"))
+
+
 def expect_base_pick(dumps: list[dict], source: dict, state: str | None, pieces: list[int] | None = None) -> list[str]:
     """C1 (D03-C-18, D03-C-02), sample mode on the base puzzle. `pieces` is the model's slot_piece (d02_run's
     slot_pieces); the run passes none and the check reads it when the model is present."""
@@ -135,6 +142,14 @@ def expect_base_pick(dumps: list[dict], source: dict, state: str | None, pieces:
     elif views(rest).get("outline", {}).get("hover") != hover.get("piece"):
         problems.append(f"step {HOVER_AT}: the views' outline marks piece {views(rest).get('outline', {}).get('hover')} "
                         f"as hovered, not the hovered piece {hover.get('piece')}")
+    # C5 (D03-F-02 part): both main views' status lines open with the hovered sticker's name, in the inspector's words.
+    if hover is not None:
+        name = hover_name(hover)
+        lines_shown = views(rest).get("status_lines") or {}
+        for view in ("Global", "Local"):
+            if not str(lines_shown.get(view) or "").startswith(name):
+                problems.append(f"step {HOVER_AT}: {view}'s status line reads {lines_shown.get(view)!r}, not the hovered "
+                                f"{name!r} first")
     if (rest.get("pick") or {}).get("selection") != (dumps[HOVER_AT - 2].get("pick") or {}).get("selection"):
         problems.append(f"step {HOVER_AT}: the drag changed the selection")
     # No step changes mechanical state: the outline's revision is the opening's throughout.

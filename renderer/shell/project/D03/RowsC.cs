@@ -63,6 +63,12 @@ public sealed class RowsC : IShellRows
         // C4: the frame-wide marks Global shows, and each shown free pane head's marks, by their words.
         if (Frame?.Invoke() is { } frame && GodotObject.IsInstanceValid(frame))
         {
+            // C5: each main view's status line as shown.
+            views["status_lines"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["Global"] = GodotObject.IsInstanceValid(frame.Global) ? frame.Global.Status.Text : null,
+                ["Local"] = GodotObject.IsInstanceValid(frame.Local) ? frame.Local.Status.Text : null,
+            };
             views["frame_marks"] = frame.PaneMarks().Select(mark => mark.Words).ToArray();
             views["pane_marks"] = frame.FindChildren("PaneMarks", "HBoxContainer", true, false).OfType<HBoxContainer>()
                 .Where(row => !row.IsQueuedForDeletion() && row.IsVisibleInTree())

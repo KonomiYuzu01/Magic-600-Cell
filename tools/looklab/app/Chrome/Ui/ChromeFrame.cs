@@ -97,8 +97,20 @@ public sealed partial class ViewFrame : PanelContainer
     // Hovered element, gestures, then set and effective values; the full line stays on hover of the line itself.
     public void SetStatus(string? hovered, IReadOnlyList<string> gestures, string? values)
     {
-        Status.Text = StatusLine.Compose(hovered, gestures, values);
-        Status.TooltipText = StatusLine.Compose(hovered, gestures, values, 4096);
+        status = (hovered, gestures, values);
+        RefreshStatus();
+    }
+
+    // ADR-D03 C5 (D03-F-02 part): the element under the pointer, named for the status line's head when the host gives
+    // the view no word of its own; the line is composed again when it changes.
+    public Func<string?>? Hovered { get; set; }
+    private (string? Host, IReadOnlyList<string> Gestures, string? Values) status = (null, Array.Empty<string>(), null);
+
+    public void RefreshStatus()
+    {
+        string? head = StatusLine.Hovered(status.Host, Hovered?.Invoke());
+        Status.Text = StatusLine.Compose(head, status.Gestures, status.Values);
+        Status.TooltipText = StatusLine.Compose(head, status.Gestures, status.Values, 4096);
     }
 
     // A mark on the view frame: a state role in its colour with its cue as a glyph and a word, never colour alone.
@@ -532,6 +544,7 @@ public sealed partial class ChromeFrame : Control
         bool localDrawn = OpenGround && LocalDrawn;
         Global = View("Global", globalContent); Local = View("Local", localDrawn ? LocalWrap(localContent) : localContent);
         Global.MarksChanged += QueuePaneMarks;
+        Global.Hovered = Local.Hovered = () => HoverName?.Invoke();
         if (OpenGround) { Global.Open = true; Global.SetFocused(false); }
         if (localDrawn) { Local.Open = true; Local.SetFocused(false); }
         // The views would like PairShare of the centre's height: the strips, the rail and the bottom dock give way first.
@@ -789,6 +802,16 @@ public sealed partial class ChromeFrame : Control
         scroll.AddChild(content); body.AddChild(scroll);
         if (pane != null) paneScrolls[active] = scroll;
         return group;
+    }
+
+    // ADR-D03 C5: the name of the element under the pointer in either main view (the host's pick), or null.
+    public Func<string?>? HoverName { get; set; }
+
+    // The hovered element changed: both main views compose their status lines again.
+    public void RefreshHover()
+    {
+        foreach (ViewFrame? view in new[] { Global, Local })
+            if (view != null && IsInstanceValid(view)) view.RefreshStatus();
     }
 
     // ADR-D03 C4: the marks of the whole frame (the Explore state, the practice copy and non-standard colours), as

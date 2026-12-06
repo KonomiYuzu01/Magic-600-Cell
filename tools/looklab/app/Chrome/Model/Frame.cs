@@ -292,6 +292,14 @@ public static class StatusLine
 {
     public const int Cap = 96;
     public const string Separator = "  ·  ";
+    // ADR-D03 C5 (D03-F-02 part): the hovered sticker's name, in the inspector's own words (PieceInspection.Line on the
+    // base terms): its piece, its sticker and its cell, or off the lattice.
+    public static string PickName(uint piece, uint sticker, int? cell) => new PieceInspection(piece, sticker, cell, false, null).Line;
+
+    // What the head of a view's status line names: the host's own word for the view when it gives one (a view not
+    // drawn), else the element under the pointer, else nothing (Compose then says "nothing hovered").
+    public static string? Hovered(string? host, string? picked) => !string.IsNullOrWhiteSpace(host) ? host : picked;
+
     public static string Compose(string? hovered, IReadOnlyList<string> gestures, string? values, int cap = Cap)
     {
         if (cap < 8) throw J.Error("cap", "a status line needs at least 8 characters");

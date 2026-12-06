@@ -87,12 +87,15 @@ class BasePick(unittest.TestCase):
         cell = selection // 433 if selection is not None else 0
         if anchors is None:
             anchors = {"Global": [{"name": "target", "x": .4, "y": .6, "slot": 1299, "on_piece": False}], "Local": []}
+        status = (self.c.hover_name({"piece": hover, "sticker": hover, "slot": hover}) + "  ·  J K L: twist"
+                  if hover is not None else "nothing hovered")
         return {"do": step, "sample": True, "lines": [["frame", words] for words in said],
                 "pick": {"selection": sel, "hover": hov, "asked": 3, "hits": 2, "misses": 1, "stale": 0, "dropped": 0},
                 "local_plan": {"jumble": False, "cap": -1, "framed": cell, "by_selection": selection is not None,
                                "words": ""},
                 "d03": {"c_views": {"outline": {"hover": hover, "selection": selection, "revision": revision},
-                                    "target": target, "orbit": 0, "anchors": anchors}}}
+                                    "target": target, "orbit": 0, "anchors": anchors,
+                                    "status_lines": {"Global": status, "Local": status}}}}
 
     def good(self) -> list[dict]:
         s, steps = self.STICKER, self.c.BASE_PICK_STEPS
@@ -139,6 +142,8 @@ class BasePick(unittest.TestCase):
             "hovers no sticker": lambda d: d[11]["pick"].update(hover=None),
             "as hovered, not the hovered piece": lambda d: d[11]["d03"]["c_views"]["outline"].update(hover=2),
             "the drag changed the selection": lambda d: d[11]["pick"]["selection"].update(piece=42, sticker=42, slot=42),
+            "Local's status line reads": lambda d: d[11]["d03"]["c_views"]["status_lines"].update(Local="nothing hovered"),
+            "Global's status line reads": lambda d: d[11]["d03"]["c_views"]["status_lines"].update(Global="piece 1 · sticker 1"),
             "the revision moved": lambda d: d[6]["d03"]["c_views"]["outline"].update(revision=8),
             "Global draws none of the strip's anchors": lambda d: d[1]["d03"]["c_views"]["anchors"].update(Global=[]),
             "off the view": lambda d: d[3]["d03"]["c_views"]["anchors"]["Global"][0].update(x=1.5),
@@ -453,6 +458,33 @@ class PaneMarks(unittest.TestCase):
         self.assertIn('views["frame_marks"] = frame.PaneMarks().Select(mark => mark.Words).ToArray();', rows)
         self.assertIn('frame.FindChildren("PaneMarks", "HBoxContainer", true, false)', rows)
         self.assertIn("PaneMarksRepeatGlobalsFrameWideMarks(frame, fault);", text(LAB / "app" / "Live" / "D03UiC.cs"))
+
+
+class StatusLineHover(unittest.TestCase):
+    """C5 (D03-F-02 part): the status line's head names the hovered sticker in both main views. The words are the
+    inspector's (PieceInspection.Line); the console test D03CStatusLineNamesTheHoveredSticker holds the model."""
+
+    def test_the_name_is_the_inspectors_line_on_the_base_terms(self):
+        c = imported("d03_c")
+        self.assertEqual(c.hover_name({"piece": 12, "sticker": 900, "slot": 900}), "piece 12 · sticker 900 · cell 2")
+        self.assertEqual(c.hover_name({"piece": 12, "sticker": 900, "slot": None}), "piece 12 · sticker 900 · off lattice")
+        inspect = text(LAB / "app" / "Chrome" / "Model" / "Inspect.cs")
+        self.assertIn('$"piece {Id} · sticker {Sticker}"', inspect)
+        self.assertIn('$" · cell {cell}") : " · off lattice"', inspect)
+
+    def test_both_views_compose_the_hover_and_the_shell_refreshes_them_on_a_pick(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "Frame.cs")
+        self.assertIn("public static string PickName(uint piece, uint sticker, int? cell) => new PieceInspection(piece, sticker, cell, false, null).Line;", model)
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn("string? head = StatusLine.Hovered(status.Host, Hovered?.Invoke());", frame)
+        self.assertIn("Global.Hovered = Local.Hovered = () => HoverName?.Invoke();", frame)
+        shell = text(PROJECT / "Shell.cs")
+        self.assertIn("? Magic600.Chrome.StatusLine.PickName(hover.Piece, hover.Sticker, hover.Cell) : null;", shell)
+        self.assertIn("D02.ShellPick.Changed += refresh;", shell)
+        self.assertIn("frame.TreeExiting += () => D02.ShellPick.Changed -= refresh;", shell)
+        self.assertIn('views["status_lines"]', text(PROJECT / "D03" / "RowsC.cs"))
+        self.assertIn('("D03CStatusLineNamesTheHoveredSticker", D03CStatusLineNamesTheHoveredSticker)',
+                      text(LAB / "tests" / "D03CTests.cs"))
 
 
 if __name__ == "__main__":

@@ -18,6 +18,7 @@ internal static partial class Program
         ("D03CConflictsBreakThroughEveryFocusLayer", D03CConflictsBreakThroughEveryFocusLayer),
         ("D03CSampleMapIsSampleDataOfABoundState", D03CSampleMapIsSampleDataOfABoundState),
         ("D03CSampleDraftFeedsUncheckedAndStale", D03CSampleDraftFeedsUncheckedAndStale),
+        ("D03CStatusLineNamesTheHoveredSticker", D03CStatusLineNamesTheHoveredSticker),
     };
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
@@ -225,5 +226,19 @@ internal static partial class Program
         Check(statuses[StatusPatterns.UncheckedPrefix - 1]!.SequenceEqual(Union(1)) && statuses[StatusPatterns.Preview - 1] == null,
             "the prefix's feed does not draw as the unchecked prefix pattern");
         Check(whole.Status == PreviewStatus.Ready && whole.Moves.Count == 3, "the feed changed the preview");
+    }
+
+    // C5 (D03-F-02 part): the status line's head names the sticker under the pointer in the inspector's words; the
+    // host's own word for a view (not drawn) wins; with nothing under the pointer the line says nothing is hovered.
+    private static void D03CStatusLineNamesTheHoveredSticker()
+    {
+        Equal(StatusLine.PickName(12, 900, 2), "piece 12 · sticker 900 · cell 2", "a hovered sticker's name");
+        Equal(StatusLine.PickName(12, 900, null), "piece 12 · sticker 900 · off lattice", "an off-lattice sticker's name");
+        Equal(StatusLine.PickName(7, 41, 0), new PieceInspection(7, 41, 0, false, null).Line, "the inspector's words");
+        string hovered = StatusLine.Compose(StatusLine.Hovered(null, StatusLine.PickName(7, 41, 0)), new[] { "J K L: twist" }, "revision 3");
+        Check(hovered.StartsWith("piece 7 · sticker 41 · cell 0" + StatusLine.Separator, StringComparison.Ordinal), "the line does not open with the hover: " + hovered);
+        Equal(StatusLine.Hovered("not drawn", StatusLine.PickName(7, 41, 0)), "not drawn", "the host's word for the view");
+        Check(StatusLine.Compose(StatusLine.Hovered(null, null), Array.Empty<string>(), null).StartsWith("nothing hovered", StringComparison.Ordinal),
+            "with nothing hovered the line does not say so");
     }
 }
