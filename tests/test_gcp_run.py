@@ -36,7 +36,12 @@ SPIKE = ROOT / "tools" / "python" / "renderer-spike.txt"
 SECRET = "m600-private-deploy-key"
 PRIVATE_REPO = "example-owner/example-private"  # a dummy: the public files never name the real private repository
 PRIVATE_URL = f"git@github.com:{PRIVATE_REPO}.git"
-SEALED_2 = "b9ac30a25c0407a811329c42fd980129cbbd826f7ee1f3705c39011ce7787e39"  # the decoded list 2 (integrator)
+# The decoded list 2 as Fable bound it at CS (defects-2-bound-b, private main bfd32c6), the run's default (integrator).
+SEALED_2 = "5244aac81afc7ff70fc6034ccf8bef5c1f62b4f9b6d03a48f03effd4a7c9b06f"
+SEALED_2_PATH = "adr-d03/sealed/defects-2-bound-b.json.gz.b64"
+# Never the default: the unbound list 2 and the first bound list, which bound-b supersedes.
+NOT_THE_DEFAULT = ("b9ac30a25c0407a811329c42fd980129cbbd826f7ee1f3705c39011ce7787e39",
+                   "ca813f91be196bdad56507fd0c76b191ff1ae7d5cb695b47ac128c239ef73beb")
 # The worst-case hourly prices of tools/cloud/cost.sh in cents: Windows on c2d-standard-16 (94 + 74 + 3 + 1 + 2),
 # Windows on n1-standard-8 with the T4 Virtual Workstation (49 + 37 + 61 + 3 + 1 + 2), Linux on c2d-standard-16.
 RATE_WINDOWS_C2D, RATE_WINDOWS_T4, RATE_LINUX_C2D = 174, 153, 100
@@ -558,7 +563,7 @@ class GcpRunWindowsTests(StubbedGcloud):
         metadata = dict(item.split("=", 1) for item in next(a for a in create if a.startswith("--metadata="))[11:].split(","))
         self.assertEqual(metadata["m600-private-repo"], PRIVATE_URL)
         self.assertEqual(metadata["m600-secret"], SECRET)
-        self.assertEqual(metadata["m600-sealed-path"], "adr-d03/sealed/defects-2.json.gz.b64")
+        self.assertEqual(metadata["m600-sealed-path"], SEALED_2_PATH)
         self.assertEqual(metadata["m600-sealed-sha256"], SEALED_2)
         self.assertIn("--max-run-duration=8h", create)
         self.assertIn(f"adr-d03/run/{metadata['m600-run-id']}/batch-<n>/", out)
@@ -1572,6 +1577,21 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertLess(text.index("$minWidth = [int]$min.Groups[1].Value"), text.index(lower))
         self.assertLess(text.index(lower), text.index("$desktop = Set-Resolution $minWidth $minHeight"))
         self.assertIn("$p.desktop_min = '2000x1200'", "\n".join(ps_code(STARTUP_PS1)))
+
+    def test_the_run_defaults_to_list_2_as_fable_bound_it(self):
+        # Fable bound list 2 at CS and rebound it for M1's practice units: the run's default is defects-2-bound-b.
+        # The unbound list 2 and the first bound list are named only here, as never the default.
+        launcher = WINDOWS.read_text(encoding="utf-8")
+        self.assertIn(f'SEALED_PATH="${{SEALED_PATH:-{SEALED_2_PATH}}}"', launcher)
+        self.assertIn(f'SEALED_SHA256="${{SEALED_SHA256:-{SEALED_2}}}"', launcher)
+        self.assertIn(f"default {SEALED_2_PATH}", RUN_PS1.read_text(encoding="utf-8"))
+        for path in sorted((ROOT / "tools" / "cloud").rglob("*")) + [ROOT / ".github" / "workflows" / "cloud-rehearsal.yml"]:
+            if path.is_file() and path.suffix in (".sh", ".ps1", ".py", ".yml", ".json"):
+                text = path.read_text(encoding="utf-8")
+                for digest in NOT_THE_DEFAULT:
+                    with self.subTest(path=path.name, digest=digest[:8]):
+                        self.assertNotIn(digest, text)
+                self.assertNotIn("defects-2.json.gz.b64", text, path.name)
 
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")

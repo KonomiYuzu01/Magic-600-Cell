@@ -50,10 +50,11 @@ HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_URL="https://github.com/KonomiYuzu01/Magic-600-Cell.git"
 PRIVATE_REPO="${PRIVATE_REPO:-}"
 SECRET=m600-private-deploy-key
-# d03-rerun must name its list (list 3): the defaults below are list 2, the run's, and only d03-run takes them.
+# d03-rerun must name its list (list 3): the defaults below are list 2 as Fable bound it at CS (defects-2-bound-b), the
+# run's, and only d03-run takes them.
 SEALED_GIVEN=0; [[ -n "${SEALED_PATH:-}" && -n "${SEALED_SHA256:-}" ]] && SEALED_GIVEN=1
-SEALED_PATH="${SEALED_PATH:-adr-d03/sealed/defects-2.json.gz.b64}"
-SEALED_SHA256="${SEALED_SHA256:-b9ac30a25c0407a811329c42fd980129cbbd826f7ee1f3705c39011ce7787e39}"
+SEALED_PATH="${SEALED_PATH:-adr-d03/sealed/defects-2-bound-b.json.gz.b64}"
+SEALED_SHA256="${SEALED_SHA256:-5244aac81afc7ff70fc6034ccf8bef5c1f62b4f9b6d03a48f03effd4a7c9b06f}"
 BUDGET=d03
 GPU="${GPU:-none}"
 if [[ "$GPU" == t4 ]]; then

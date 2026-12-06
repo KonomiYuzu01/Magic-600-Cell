@@ -51,7 +51,7 @@
 #        python -B renderer/shell/track_j.py --reach <script> --names <names> --out <new folder> --j0 <J0 out folder>
 #          (J0's reach half; the J0 folder is a fresh copy of the owner's upload, inputs/j0-reach/ in the bucket)
 #      A unit whose driver is missing at the commit is refused and reported, and the batch goes on;
-#   4. decodes the sealed defect list (metadata m600-sealed-path, default adr-d03/sealed/defects-2.json.gz.b64: gzip,
+#   4. decodes the sealed defect list (metadata m600-sealed-path, default adr-d03/sealed/defects-2-bound-b.json.gz.b64: gzip,
 #      then base64 on one line) to a temporary file only for a unit that names it, checks the decoded file's SHA-256
 #      against metadata m600-sealed-sha256 and refuses the unit on a mismatch, and deletes the file after that unit;
 #   5. commits each unit's out folder and log to batch-<n>/results/<unit id>/, with results/summary.txt and
