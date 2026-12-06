@@ -217,7 +217,7 @@ def gate_problems(run: Path, units: list[dict], gpu_missing: bool) -> list[str]:
     bad = []
     if raw.startswith("\ufeff"):
         bad.append("REFERENCE starts with a BOM")
-    head = re.fullmatch(r"reference: (\d+) units, (\d+) passed", lines[0].lstrip("\ufeff"))
+    head = re.fullmatch(r"reference: (\d+) units, (\d+) passed, (\d+) not run", lines[0].lstrip("\ufeff"))
     if not head or int(head.group(1)) != len(units):
         bad.append(f"REFERENCE's head reads {lines[0]!r}")
     got = {}
@@ -232,6 +232,26 @@ def gate_problems(run: Path, units: list[dict], gpu_missing: bool) -> list[str]:
         elif m.group(5) != "pass" and not (gpu_missing and unit["lane"] == "window"):
             bad.append(f"REFERENCE: {unit['id']} ({unit['lane']} lane) did not pass: {m.group(5)}")
     return bad
+
+
+def excused(root: Path, tree: str, run_id: str, logs: Path | None) -> list[str]:
+    """F-5: each window-lane reference unit this runner excuses for want of a GPU, with its real status here: the
+    gate's line in REFERENCE and, in the reference mode, its line in batch-1's summary. The job summary shows them."""
+    if not no_gpu(logs):
+        return []
+    run = run_folder(root, tree, run_id)
+    gate = {line.split(" ", 1)[0]: line.split(": ", 1)[1] for line in text_of(run / GATE).splitlines()[1:] if ": " in line}
+    batch = {}
+    for line in text_of(run / "batch-1" / "results" / "summary.txt").splitlines()[1:]:
+        if ": " in line:
+            batch[line.split(" ", 1)[0]] = line.split(": ", 1)[1]
+    rows = []
+    for unit in reference_units():
+        if unit["lane"] != "window":
+            continue
+        here = f"the gate: {gate.get(unit['id'], 'no line')}" + (f"; batch-1: {batch[unit['id']]}" if unit["id"] in batch else "")
+        rows.append(f"{unit['id']} {unit['profile']}/{unit['fixture']} (window lane): {NOT_CHECKED}. Here, {here}")
+    return rows
 
 
 def not_checked(logs: Path | None) -> list[str]:
@@ -364,6 +384,15 @@ def verdict(root: Path, tree: str, run_id: str, code: int, logs: Path, temps: li
     return bad
 
 
+def report_excused(args) -> None:
+    """Prints the excused units and writes them to the logs' excused.txt, which the workflow's job summary shows."""
+    rows = excused(args.dir, args.tree, args.run_id, args.logs)
+    for line in rows:
+        print(f"rehearsal: {line}")
+    if args.logs is not None and rows:
+        (args.logs / "excused.txt").write_text("\n".join(rows) + "\n", encoding="utf-8")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("command", choices=("seed", "batch2", "end", "judged", "sealed-sha", "verdict",
@@ -386,8 +415,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.code is None:
             parser.error("reference-verdict needs --code")
         bad = reference_verdict(args.dir, args.tree, args.run_id, args.code, args.logs)
-        for line in not_checked(args.logs):
-            print(f"rehearsal: {line}")
+        report_excused(args)
         for line in bad:
             print(f"rehearsal: {line}")
         print("rehearsal: the reference batch went as it must" if not bad else f"rehearsal: {len(bad)} check(s) failed")
@@ -403,6 +431,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.code is None or args.logs is None:
             parser.error("verdict needs --code and --logs")
         bad = verdict(args.dir, args.tree, args.run_id, args.code, args.logs, args.temp, args.key)
+        report_excused(args)
         for line in bad:
             print(f"rehearsal: {line}")
         print("rehearsal: the d03 run went as it must" if not bad else f"rehearsal: {len(bad)} check(s) failed")

@@ -130,4 +130,10 @@ jobs:
           if (Test-Path -LiteralPath "$logs\probe.txt") { $probe = @(Get-Content -LiteralPath "$logs\probe.txt") }
           $lines = @("### Cloud runner rehearsal (${{ matrix.mode }})", "", "exit code $code (rehearse.ps1 replaces only the cloud calls; functional evidence only)", "")
           $lines += $probe | ForEach-Object { "    $_" }
+          # F-5: the reference gate's REFERENCE (E-F13), and each window-lane unit excused here for want of a GPU with
+          # its real status, in the summary and not only in the log.
+          foreach ($name in 'reference.txt', 'excused.txt') {
+            $file = Join-Path $logs $name
+            if (Test-Path -LiteralPath $file) { $lines += @("", "$name"); $lines += @(Get-Content -LiteralPath $file) | ForEach-Object { "    $_" } }
+          }
           $lines | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding UTF8

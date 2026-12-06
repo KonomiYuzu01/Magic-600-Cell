@@ -1556,8 +1556,9 @@ class D03RehearsalTests(unittest.TestCase):
         lines = [f"{u['id']} {u['profile']}/{u['fixture']} {u['lane']} 40 s: {(results or {}).get(u['id'], 'pass')}"
                  for u in units]
         passed = sum(line.endswith(": pass") for line in lines)
-        (run / "REFERENCE").write_text("\n".join([f"reference: {len(units)} units, {passed} passed"] + lines) + "\n",
-                                       encoding="utf-8")
+        not_run = sum(line.endswith(": not run") for line in lines)
+        (run / "REFERENCE").write_text("\n".join([f"reference: {len(units)} units, {passed} passed, {not_run} not run"]
+                                                 + lines) + "\n", encoding="utf-8")
 
     def judge(self, root: Path, code: int = 1, tree: str = "run") -> list[str]:
         return self.gen.verdict(root, tree, "rehearsal-1", code, self.dir / "logs", [self.dir / "temp"], self.dir / "key")
@@ -1630,7 +1631,8 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertIn("""foreach ($line in $dumps) { if ($line -notmatch '"since"\\s*:') {""", run)
         self.assertIn("if ($dumps.Count -eq 0) { return 'it wrote no dump' }", run)
         # REFERENCE: its head and one line per unit, in the log and pushed; nothing else is pushed; 40 after the push.
-        self.assertIn("$lines.Insert(0, ('reference: {0} units, {1} passed' -f $units.Count, $passed))", gate)
+        self.assertIn("$lines.Insert(0, ('reference: {0} units, {1} passed, {2} not run' -f $units.Count, $passed, $notRun))",
+                      gate)
         self.assertIn("$lines.Add(('{0} {1}/{2} {3} {4} s: {5}' -f $u.id, $u.profile, $u.fixture, $u.lane, "
                       "[int]$watch.Elapsed.TotalSeconds, $result))", gate)
         self.assertIn('Write-Utf8 "$Logs\\reference.txt" $lines.ToArray()', gate)
@@ -1682,6 +1684,38 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertIn("try { $recordStatus = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).status } catch { }",
                       loop)
         self.assertIn("if ($recordStatus -eq 'started') {", loop)
+
+    def test_f_5_a_reference_unit_not_run_goes_on_and_excused_units_reach_the_summary(self):
+        # F-5 (Fable, gate 6): a reference unit whose state fixture is not built (the driver exits 4) is not run, as
+        # E-F4 says: logged, counted in REFERENCE, and the run goes on. On the free runner, a window-lane unit excused
+        # for want of a GPU is listed with its real status in the job summary, not only in the log.
+        code = ps_code(RUN_PS1)
+        gate = "\n".join(block(code, "function Invoke-ReferenceGate", "function Push-Stopped"))
+        self.assertIn("if ($code -eq 4) { $notRun++; $result = 'not run'; Log \"reference $($u.id) not run: its state "
+                      "fixture is not built on this machine\" }", gate)
+        self.assertIn("$lines.Insert(0, ('reference: {0} units, {1} passed, {2} not run' -f $units.Count, $passed, $notRun))",
+                      gate)
+        units = self.gen.reference_units()
+        window = next(u for u in units if u["lane"] == "window")
+        chrome = next(u for u in units if u["lane"] == "chrome")
+        root = self.fake_run()
+        run = root / "adr-d03/run/rehearsal-1"
+        self.write_gate(run, {window["id"]: "fail: exit 1", chrome["id"]: "not run"})
+        bad = self.judge(root)
+        self.assertTrue(any(f"{chrome['id']} (chrome lane) did not pass: not run" in line for line in bad), bad)
+        self.write_gate(run, {window["id"]: "not run"})
+        log = self.dir / "logs" / "run.log"
+        log.write_text(log.read_text(encoding="utf-8") + self.gen.NO_GPU + "\n", encoding="utf-8")
+        self.assertEqual(self.judge(root), [])
+        self.assertEqual(self.gen.excused(root, "run", "rehearsal-1", self.dir / "logs"),
+                         [f"{window['id']} {window['profile']}/{window['fixture']} (window lane): not checked here: no GPU; "
+                          "the VM's reference gate plays it. Here, the gate: not run"])
+        self.assertEqual(self.gen.excused(root, "run", "rehearsal-1", self.dir / "none"), [])
+        workflow = (ROOT / ".github" / "workflows" / "cloud-rehearsal.yml").read_text(encoding="utf-8")
+        for name in ("excused.txt", "reference.txt"):
+            self.assertIn(f"'{name}'", workflow[workflow.index("GITHUB_STEP_SUMMARY") - 2000:])
+        generator = (ROOT / "tools" / "cloud" / "windows" / "rehearsal_d03.py").read_text(encoding="utf-8")
+        self.assertIn('(args.logs / "excused.txt").write_text', generator)
 
     def test_the_rehearsals_judged_file_covers_every_played_attempt(self):
         # A judged file must cover every played attempt (Fable's gate-6 minors), so the rehearsal's agent gives each

@@ -41,7 +41,8 @@
 #      unit of renderer/shell/d03_reference/manifest.json at the run's commit, through the solve form below with its
 #      own lane, into C:\m600\refcheck\<id>\out with a fresh empty --ledger, outside C:\m600\work, so no real
 #      unit's attempt count sees one; a unit passes when the driver exits 0, its record says completed true and every
-#      dump carries "since"; adr-d03/<tree>/<run-id>/REFERENCE ("reference: N units, P passed", then one line per
+#      dump carries "since", and one whose state fixture is not built (exit 4) is not run and counted apart (F-5);
+#      adr-d03/<tree>/<run-id>/REFERENCE ("reference: N units, P passed, R not run", then one line per
 #      unit: id, unit, lane, seconds, pass or the reason) is pushed and kept as C:\m600\logs\reference.txt, and no
 #      reference record or out folder is pushed; any failure, or a missing, empty or malformed reference manifest,
 #      stops the suite with 40 after REFERENCE is pushed; the rehearsal alone, after a failed warm-up (no GPU), logs
@@ -625,7 +626,8 @@ function Invoke-Judged([string]$RunDir, [string]$RunRel, [DateTime]$Deadline) {
 # lane, into C:\m600\refcheck\<id>\out with a fresh empty folder as --ledger: outside C:\m600\work and the private
 # clone, so no real unit's attempt count sees a reference record (the reference keys are the real units' keys). A
 # unit passes only when the driver exits 0, its record says completed true and every line of its dumps carries
-# "since" (rehearsal_d03.reference_verdict's rule). REFERENCE (a head line "reference: N units, P passed", then one
+# "since" (rehearsal_d03.reference_verdict's rule); a unit that exits 4 (its state fixture not built here) is not run,
+# logged and counted apart, and the run goes on (F-5). REFERENCE (a head line "reference: N units, P passed, R not run", then one
 # line per unit: id, unit, lane, seconds and pass or the reason) is pushed to the private repository and written to
 # C:\m600\logs\reference.txt; no reference record or out folder is pushed. Returns 0; 40 when a unit failed or the
 # manifest is missing, empty or malformed (fail closed), after REFERENCE is pushed; 34 when REFERENCE could not be
@@ -662,13 +664,14 @@ function Invoke-ReferenceGate([string]$RunDir, [string]$RunRel) {
   } catch { $reason = 'manifest.json is missing or unreadable' }
   Remove-Item -LiteralPath $RefRoot -Recurse -Force -ErrorAction SilentlyContinue
   New-Item -ItemType Directory -Force -Path "$RefRoot\ledger" | Out-Null
-  $passed = 0; $failed = 0
+  $passed = 0; $failed = 0; $notRun = 0
   if ($reason) {
     $units = @(); $failed = 1; $lines.Add("refused: the reference manifest: $reason")
   } else {
     foreach ($u in $units) {
       $watch = [Diagnostics.Stopwatch]::StartNew()
       $why = $null
+      $code = $null
       try {
         $script = Join-Path $refDir ($u.script -replace '/', '\')
         if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { $why = "script $($u.script) is missing" }
@@ -683,7 +686,10 @@ function Invoke-ReferenceGate([string]$RunDir, [string]$RunRel) {
       } catch { $why = $_.Exception.Message }
       $watch.Stop()
       $result = 'pass'
-      if (-not $why) { $passed++ }
+      # F-5: the driver exits 4 for a unit whose state fixture is not built here (E-F4): not run, counted apart, and
+      # the run goes on.
+      if ($code -eq 4) { $notRun++; $result = 'not run'; Log "reference $($u.id) not run: its state fixture is not built on this machine" }
+      elseif (-not $why) { $passed++ }
       else {
         $result = "fail: $why"
         if ($Rehearsal -and $WarmUpKind -eq 'failed' -and $u.lane -eq 'window') {
@@ -693,7 +699,7 @@ function Invoke-ReferenceGate([string]$RunDir, [string]$RunRel) {
       $lines.Add(('{0} {1}/{2} {3} {4} s: {5}' -f $u.id, $u.profile, $u.fixture, $u.lane, [int]$watch.Elapsed.TotalSeconds, $result))
     }
   }
-  $lines.Insert(0, ('reference: {0} units, {1} passed' -f $units.Count, $passed))
+  $lines.Insert(0, ('reference: {0} units, {1} passed, {2} not run' -f $units.Count, $passed, $notRun))
   Write-Utf8 "$Logs\reference.txt" $lines.ToArray()
   Log $lines[0]
   try {
