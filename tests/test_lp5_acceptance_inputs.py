@@ -130,12 +130,15 @@ class AcceptanceInputs(unittest.TestCase):
 
     def test_lp5_changes_nothing_under_research(self) -> None:
         # The line's own changes, against the default branch it started from. Without that ref the check cannot be
-        # made here, which is reported as a skip, never as a pass.
+        # made here, which is reported as a skip, never as a pass. The Lean theory under research/lean/ is source that
+        # other lines extend by owner decision (LP6's Lean line, 6 December 2026), so it is not counted here; any
+        # research path that LP5's acceptance tests read stays pinned to the frozen commit by the test above.
         try:
             base = git("merge-base", "HEAD", "origin/main").strip()
         except subprocess.CalledProcessError:
             self.skipTest("no origin/main to compare with")
-        self.assertEqual(lines(git("diff", "--name-only", base, "HEAD", "--", "research/")), [])
+        changed = git("diff", "--name-only", base, "HEAD", "--", "research/", ":(exclude)research/lean/")
+        self.assertEqual(lines(changed), [])
 
     def test_no_acceptance_test_starts_a_process_on_research_files(self) -> None:
         for file in self.files:
