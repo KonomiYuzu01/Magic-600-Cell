@@ -1651,7 +1651,7 @@ class D03RehearsalTests(unittest.TestCase):
                       "return 'refused: the unit could not start' }", text)
         unit = "\n".join(block(code, "function Invoke-Unit", "function Invoke-Report"))
         self.assertNotRegex(unit, r"return [\"']refused:", "a refusal names its reason in the unit's result")
-        self.assertEqual(unit.count("return (Deny-Unit $U.id "), 6)  # script, driver twice, seal, names, J0 inputs
+        self.assertEqual(unit.count("return (Deny-Unit $U.id "), 7)  # script, driver twice, seal, names, J0, desktop
 
     def test_a_unit_that_stopped_mid_play_sends_back_its_record_only(self):
         # Fable's closure check: after a crash or the 30-minute kill the driver's withholding of out/run never ran, so
@@ -1723,6 +1723,18 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertIn("38\n# the judged report could not be written or pushed", RUN_PS1.read_text(encoding="utf-8"))
         self.assertIn("#   8. then waits, up to 90 minutes", RUN_PS1.read_text(encoding="utf-8"))
         self.assertTrue(batches)
+
+    def test_f6_a_reach_unit_is_refused_when_the_desktop_cannot_hold_its_window(self):
+        # E-F6: J0's reach half plays at its names file's resolution (J1's session: 2000x1200), and the names' sha256
+        # is in J0's record, so it cannot be played smaller. GCE's display offers at most 1920x1200, so a reach unit
+        # is refused before it starts when the desktop cannot hold that window, instead of measuring another one.
+        unit = "\n".join(block(ps_code(RUN_PS1), "function Invoke-Unit", "function Invoke-Report"))
+        reach = unit[unit.index("} else {\n      $names"):]
+        self.assertIn("$wanted = (Get-Content -Raw -LiteralPath $names | ConvertFrom-Json).resolution", reach)
+        self.assertIn('return (Deny-Unit $U.id "the desktop $desktop cannot hold the names file\'s window $wanted")', reach)
+        self.assertLess(reach.index("cannot hold the names file"), reach.index("'renderer\\shell\\track_j.py'"))
+        header = RUN_PS1.read_text(encoding="utf-8")
+        self.assertIn("The reach half plays on this run's own build", header)
 
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
