@@ -25,6 +25,7 @@ STARTUP_PS1 = ROOT / "tools" / "cloud" / "windows" / "startup.ps1"
 RUN_PS1 = ROOT / "tools" / "cloud" / "windows" / "run.ps1"
 SECRET = "m600-private-deploy-key"
 PRIVATE_URL = "git@github.com:KonomiYuzu01/magic-600-cell-private.git"
+SEALED_2 = "b9ac30a25c0407a811329c42fd980129cbbd826f7ee1f3705c39011ce7787e39"  # the decoded list 2 (integrator)
 # The worst-case hourly prices of tools/cloud/cost.sh in cents: Windows on c2d-standard-16 (94 + 74 + 3 + 1 + 2),
 # Windows on n1-standard-8 with the T4 Virtual Workstation (49 + 37 + 61 + 3 + 1 + 2), Linux on c2d-standard-16.
 RATE_WINDOWS_C2D, RATE_WINDOWS_T4, RATE_LINUX_C2D = 174, 153, 100
@@ -534,8 +535,29 @@ class GcpRunWindowsTests(StubbedGcloud):
         metadata = dict(item.split("=", 1) for item in next(a for a in create if a.startswith("--metadata="))[11:].split(","))
         self.assertEqual(metadata["m600-private-repo"], PRIVATE_URL)
         self.assertEqual(metadata["m600-secret"], SECRET)
+        self.assertEqual(metadata["m600-sealed-path"], "adr-d03/sealed/defects-2.json.gz.b64")
+        self.assertEqual(metadata["m600-sealed-sha256"], SEALED_2)
         self.assertIn("--max-run-duration=8h", create)
         self.assertIn(f"adr-d03/run/{metadata['m600-run-id']}/batch-<n>/", out)
+
+    def test_the_sealed_list_is_named_by_metadata_with_overrides(self):
+        list3 = "0" * 63 + "f"
+        code, _, err = self.run_windows(SHA, "d03-rerun", SEALED_PATH="adr-d03/sealed/defects-3.json.gz.b64",
+                                        SEALED_SHA256=list3)
+        self.assertEqual(code, 0, err)
+        metadata = next(a for a in self.call("compute", "instances", "create") if a.startswith("--metadata="))
+        self.assertIn("m600-sealed-path=adr-d03/sealed/defects-3.json.gz.b64,", metadata)
+        self.assertTrue(metadata.endswith(f"m600-sealed-sha256={list3}"))
+        for env, words in (({"SEALED_PATH": "../defects.json.gz.b64"}, "SEALED_PATH must name"),
+                           ({"SEALED_PATH": "adr-d03/sealed/a,b.json.gz.b64"}, "SEALED_PATH must name"),
+                           ({"SEALED_SHA256": SEALED_2.upper()}, "SEALED_SHA256 must be"),
+                           ({"SEALED_SHA256": SEALED_2[:-1]}, "SEALED_SHA256 must be")):
+            with self.subTest(env=env):
+                self.refused(words, SHA, "d03-run", **env)
+        # The probe ignores them and never carries them.
+        self.assertEqual(self.run_windows(SHA, "probe", SEALED_SHA256="bad")[0], 0)
+        probe = [a for c in self.calls() if c[:3] == ["compute", "instances", "create"] for a in c if a.startswith("--metadata=")]
+        self.assertNotIn("sealed", probe[-1])
 
     def test_t4_fallback_flags(self):
         code, out, err = self.run_windows(SHA, "probe", "1", GPU="t4")
@@ -749,7 +771,7 @@ class WindowsScriptStaticTests(unittest.TestCase):
         last = next(i for i, l in enumerate(raw) if l.startswith("# --- private repository: end"))
         inside = set(range(first, last + 1))
         for i, line in enumerate(code):
-            if re.search(r"private_repo|\$Private\b|secrets versions access|Get-DeployKey|Get-SealedFile|GIT_SSH_COMMAND|\$P\.secret", line):
+            if re.search(r"private_repo|\$Private\b|secrets versions access|Get-DeployKey|Get-SealedFile|GIT_SSH_COMMAND|\$P\.secret|\$P\.sealed", line):
                 self.assertIn(i, inside, f"run.ps1:{i + 1} uses the private repository outside its section: {line}")
         dispatch = [l.strip() for l in code if "Invoke-Batches" in l and not l.strip().startswith("function")]
         self.assertEqual(dispatch, ["else { $code = Invoke-Batches }"])
@@ -760,12 +782,34 @@ class WindowsScriptStaticTests(unittest.TestCase):
         # startup.ps1 reads the two keys, refuses them for the probe and never reads the secret itself.
         startup = "\n".join(ps_code(STARTUP_PS1))
         self.assertNotIn("secrets versions access", startup)
-        self.assertIn("if ($p.suite -eq 'probe' -and ($p.private_repo -or $p.secret)) { Stop-Halted", startup)
+        self.assertIn("if ($p.suite -eq 'probe' -and ($p.private_repo -or $p.secret -or $p.sealed_path -or $p.sealed_sha256)) {\n"
+                      "    Stop-Halted 'the probe never reads the private repository'", startup)
         # The allowlist: run.ps1 starts only python (the two drivers and the probe's d02_run.py), git, taskkill, icacls
         # and ssh-keygen, and only these driver scripts.
         drivers = set(re.findall(r"'(renderer\\shell\\\w+\.py)'", "\n".join(code)))
         self.assertEqual(drivers, {r"renderer\shell\solve_test.py", r"renderer\shell\track_j.py", r"renderer\shell\d02_run.py"})
         self.assertNotRegex("\n".join(code), r"Invoke-Expression|\biex\b|cmd(\.exe)? /c|Start-Process -FilePath (?!\$Exe)")
+
+    def test_sealed_hash_push_order_and_headless_probe(self):
+        code = "\n".join(ps_code(RUN_PS1))
+        sealed = "\n".join(block(ps_code(RUN_PS1), "function Get-SealedFile", "return $target"))
+        self.assertLess(sealed.index("$gzip.CopyTo($out)"), sealed.index("Get-FileHash -Algorithm SHA256 -LiteralPath $target"))
+        self.assertIn("if ($digest -ne $P.sealed_sha256) {\n    Remove-Item -LiteralPath $target -Force\n    throw", sealed)
+        self.assertIn("try { $sealed = Get-SealedFile } catch { return \"refused: $($_.Exception.Message)\" }", code)
+        push = "\n".join(block(ps_code(RUN_PS1), "function Push-Private", "throw 'git push failed five times'"))
+        self.assertIn("for ($try = 1; $try -le 5; $try++)", push)
+        self.assertLess(push.index("'pull', '--rebase'"), push.index("'push'"))
+        self.assertIn("'HEAD:main'", push)
+        self.assertIn("'clone', '--quiet', '--branch', 'main'", code)
+        self.assertIn("PROBE-HEADLESS started={0} chrome-only={1} exit={2}", code)
+        self.assertIn("'--frame', '--d02', '--sample',\n    '--puzzle', 'jumble-off'", code)
+        helper = RUN_PS1.read_text(encoding="utf-8").split("$HeadlessHelper = @'\n", 1)[1].split("\n'@", 1)[0]
+        compile(helper, "probe_headless.py", "exec")
+        self.assertIn('[arguments[0], "--headless", *arguments[1:]]', helper)
+        self.assertIn("timeout=120", helper)
+        self.assertIn("the core did not open", code)
+        # The text the check looks for is the shell's own.
+        self.assertIn('the core did not open: {error.Message}', (ROOT / "renderer" / "shell" / "project" / "Shell.cs").read_text(encoding="utf-8"))
 
     def test_scripts_are_balanced(self):
         for path in (STARTUP_PS1, RUN_PS1):

@@ -98,6 +98,9 @@ The `PROBE` line in that file gives:
 - pass or fail;
 - the seconds per run.
 
+A second line, `PROBE-HEADLESS`, records whether the shell started with Godot's `--headless` flag, whether it
+opened only the chrome, and its exit code.
+
 If WARP fails, the fallback is `MACHINE=n1-standard-8 GPU=t4 bash tools/cloud/gcp_run_windows.sh ...`. The fallback
 stays refused on the VM until the GRID driver's hash is pinned in `windows/startup.ps1`.
 
@@ -105,8 +108,13 @@ stays refused on the VM until the GRID driver's hash is pinned in `windows/start
 
 ```bash
 bash tools/cloud/gcp_run_windows.sh <commit-sha> d03-run      # default cap 10 hours
-bash tools/cloud/gcp_run_windows.sh <commit-sha> d03-rerun    # default cap 6 hours
+SEALED_PATH=adr-d03/sealed/defects-3.json.gz.b64 SEALED_SHA256=<hash of list 3> \
+  bash tools/cloud/gcp_run_windows.sh <commit-sha> d03-rerun   # default cap 6 hours
 ```
+
+The run uses sealed list 2, `adr-d03/sealed/defects-2.json.gz.b64`, by default. The VM checks the list's SHA-256 after
+decoding it, and refuses the unit on a mismatch. The acceptance re-run names list 3 and its hash, as shown above. The
+integrator gives you that hash.
 
 Give the printed **run id** to the integrator. The run's agents then push their batches to the private repository,
 in `adr-d03/run/<run-id>/batch-<n>/`. The VM:

@@ -243,14 +243,22 @@ function Read-Params {
     }
     $p.private_repo = Read-Metadata 'instance/attributes/m600-private-repo' -Optional
     $p.secret = Read-Metadata 'instance/attributes/m600-secret' -Optional
+    $p.sealed_path = Read-Metadata 'instance/attributes/m600-sealed-path' -Optional
+    $p.sealed_sha256 = Read-Metadata 'instance/attributes/m600-sealed-sha256' -Optional
   } catch {
     Stop-Halted "$($_.Exception.Message)"
   }
   if ($p.sha -notmatch '^[0-9a-f]{40}$') { Stop-Halted 'metadata m600-sha is not a commit sha' }
   if ($p.suite -notin @('probe', 'd03-run', 'd03-rerun')) { Stop-Halted "unknown suite $($p.suite)" }
   if ($p.gpu -notin @('none', 't4')) { Stop-Halted "unknown GPU $($p.gpu)" }
-  if ($p.suite -eq 'probe' -and ($p.private_repo -or $p.secret)) { Stop-Halted 'the probe never reads the private repository' }
-  if ($p.suite -like 'd03-*' -and (-not $p.private_repo -or -not $p.secret)) { Stop-Halted 'a d03 suite needs m600-private-repo and m600-secret' }
+  if ($p.suite -eq 'probe' -and ($p.private_repo -or $p.secret -or $p.sealed_path -or $p.sealed_sha256)) {
+    Stop-Halted 'the probe never reads the private repository'
+  }
+  if ($p.suite -like 'd03-*') {
+    if (-not $p.private_repo -or -not $p.secret) { Stop-Halted 'a d03 suite needs m600-private-repo and m600-secret' }
+    if ($p.sealed_path -notmatch '^adr-d03/sealed/[A-Za-z0-9._-]+\.json\.gz\.b64$') { Stop-Halted 'metadata m600-sealed-path is malformed' }
+    if ($p.sealed_sha256 -cnotmatch '^[0-9a-f]{64}$') { Stop-Halted 'metadata m600-sealed-sha256 is not a SHA-256' }
+  }
   $p.start = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')
   $p.repo_dir = $Repo
   $p.run_user = $RunUser

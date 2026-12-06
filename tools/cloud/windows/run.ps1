@@ -10,7 +10,12 @@
 #                 PROBE adapter="<Godot's D3D12 device>" dcomp=<started|failed|unknown> result=<pass|fail>
 #                       seconds=<run 1>,<run 2> fps=<value|none> desktop=<WxH>
 #               The adapter, DirectComposition and fps fields come from the lines the product writes into its run
-#               folder; a field the product does not log reads "unknown" or "none". It uses no private input.
+#               folder; a field the product does not log reads "unknown" or "none". Then it starts the built shell
+#               once through launch.py with `--frame --d02 --sample --puzzle jumble-off` and Godot's --headless flag
+#               added (no window), under a 120 s timeout, and writes a second line:
+#                 PROBE-HEADLESS started=<yes|no> chrome-only=<yes|no> exit=<code>
+#               chrome-only is yes when godot.log says the core did not open, which Shell.cs logs when Godot has no
+#               rendering device and it opens only the chrome. It uses no private input.
 #   d03-run, d03-rerun
 #               the batch loop below. Only these two suites read the deploy key or the private repository.
 #
@@ -19,7 +24,8 @@
 #   1. reads the deploy key with `gcloud secrets versions access` (metadata m600-secret) into C:\m600\key\, which
 #      only SYSTEM and the run user can read, and pins github.com's host keys from GitHub's published list, checked
 #      against the published SHA-256 fingerprints;
-#   2. clones the private repository and polls it every minute for adr-d03/run/<run-id>/batch-<n>/READY, n = 1, 2, ...;
+#   2. clones the private repository's main branch and polls it every minute for
+#      adr-d03/run/<run-id>/batch-<n>/READY, n = 1, 2, ...;
 #   3. plays the batch's units through an allowlist of two command forms only (no other program, no shell):
 #        python -B renderer/shell/solve_test.py --unit <profile>/<fixture> --script <file> --out <new folder>
 #               --lane <chrome|window> [--defects <file> --seed <n>]
@@ -28,10 +34,11 @@
 #        python -B renderer/shell/track_j.py --reach <script> --names <names> --out <new folder> --j0 <J0 out folder>
 #          (J0's reach half; the J0 folder is a fresh copy of the owner's upload, inputs/j0-reach/ in the bucket)
 #      A unit whose driver is missing at the commit is refused and reported, and the batch goes on;
-#   4. decodes the sealed defect list, adr-d03/sealed/defects.json.gz.b64 (gzip, then base64) in the private
-#      repository, to a temporary file only for a unit that names it, and deletes it after that unit;
+#   4. decodes the sealed defect list (metadata m600-sealed-path, default adr-d03/sealed/defects-2.json.gz.b64: gzip,
+#      then base64 on one line) to a temporary file only for a unit that names it, checks the decoded file's SHA-256
+#      against metadata m600-sealed-sha256 and refuses the unit on a mismatch, and deletes the file after that unit;
 #   5. commits each unit's out folder and log to batch-<n>/results/<unit id>/, with results/summary.txt and
-#      batch-<n>/DONE, and pushes;
+#      batch-<n>/DONE, then pulls with rebase and pushes to main, at most five times;
 #   6. stops when adr-d03/run/<run-id>/END appears, and starts no new batch within 30 minutes of the cap
 #      (metadata m600-deadline).
 #
@@ -179,8 +186,62 @@ function Invoke-Probe([string]$Desktop) {
   $line = 'PROBE adapter="{0}" dcomp={1} result={2} seconds={3} fps={4} desktop={5}' -f $adapter, $dcomp, $result, ($seconds -join ','), $fps, $Desktop
   Set-Content -LiteralPath "$Logs\probe.txt" -Value $line -Encoding UTF8
   Log $line
+  $headless = Invoke-HeadlessProbe
+  Add-Content -LiteralPath "$Logs\probe.txt" -Value $headless -Encoding UTF8
+  Log $headless
   if ($passed) { return 0 }
   return 1
+}
+
+# The headless check for ADR-D03's chrome lane: launch.py's own command and environment for
+# `--frame --d02 --sample --puzzle jumble-off`, with Godot's --headless inserted after the executable and a 120 s
+# timeout, through launch.main's popen parameter. The helper is written here because the commit under test may not
+# carry it. Its result is a lead only: it never changes the PROBE line's pass or fail.
+$HeadlessHelper = @'
+import subprocess, sys
+sys.path.insert(0, sys.argv[1])
+import launch
+
+class Timed:
+    def __init__(self, process):
+        self.process = process
+    def wait(self):
+        try:
+            return self.process.wait(timeout=120)
+        except subprocess.TimeoutExpired:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(self.process.pid)], capture_output=True)
+            self.process.wait()
+            print("M600_PROBE_HEADLESS_TIMEOUT", flush=True)
+            return 124
+    def __getattr__(self, name):
+        return getattr(self.process, name)
+
+def popen(arguments, **options):
+    print("M600_PROBE_HEADLESS_START", flush=True)
+    return Timed(subprocess.Popen([arguments[0], "--headless", *arguments[1:]], **options))
+
+sys.exit(launch.main(sys.argv[2:], popen=popen))
+'@
+function Invoke-HeadlessProbe {
+  $helper = "$Root\work\probe_headless.py"
+  $out = "$Root\work\probe-headless"
+  [IO.File]::WriteAllText($helper, $HeadlessHelper, (New-Object Text.UTF8Encoding $false))
+  $log = "$Logs\probe-headless.log"
+  $code = Invoke-Program $Py @('-B', $helper, "$Repo\renderer\shell", '--out', $out, '--frame', '--d02', '--sample',
+    '--puzzle', 'jumble-off') $log 5
+  $text = (Get-Content -LiteralPath $log -Raw -ErrorAction SilentlyContinue) + ''
+  $started = 'no'; if ($text -match 'M600_PROBE_HEADLESS_START') { $started = 'yes' }
+  $exit = "$code"
+  $m = [regex]::Match($text, 'the shell exited (-?\d+) after')
+  if ($m.Success) { $exit = $m.Groups[1].Value }
+  if ($text -match 'M600_PROBE_HEADLESS_TIMEOUT') { $exit = 'timeout' }
+  $godot = ''
+  if (Test-Path -LiteralPath "$out\godot.log") {
+    Copy-Item -LiteralPath "$out\godot.log" -Destination "$Logs\probe-headless-godot.log" -Force
+    $godot = Get-Content -LiteralPath "$out\godot.log" -Raw -ErrorAction SilentlyContinue
+  }
+  $chrome = 'no'; if ("$godot" -match 'the core did not open') { $chrome = 'yes' }
+  return ('PROBE-HEADLESS started={0} chrome-only={1} exit={2}' -f $started, $chrome, $exit)
 }
 
 # --- private repository: begin (only the d03 suites reach this part) ---
@@ -232,30 +293,43 @@ function Invoke-Git([string[]]$Arguments, [string]$Name) {
   return (Invoke-Program $Git $Arguments "$Root\work\git-$Name.log" 10 $Root)
 }
 function Update-Private {
-  $code = Invoke-Git @('-C', $Private, 'pull', '--ff-only', '--quiet') 'pull'
+  $code = Invoke-Git @('-C', $Private, 'pull', '--ff-only', '--quiet', 'origin', 'main') 'pull'
   if ($code -ne 0) { Log "git pull exited $code; retrying at the next poll" }
 }
 function Push-Private([string]$Message, [string[]]$Paths) {
   if ((Invoke-Git (@('-C', $Private, 'add', '--') + $Paths) 'add') -ne 0) { throw 'git add failed' }
   if ((Invoke-Git @('-C', $Private, 'commit', '--quiet', '-m', $Message) 'commit') -ne 0) { throw 'git commit failed' }
+  # Pull with rebase before each push; a rejected push is retried, five attempts in all.
   for ($try = 1; $try -le 5; $try++) {
-    if ((Invoke-Git @('-C', $Private, 'push', '--quiet', 'origin', 'HEAD') 'push') -eq 0) { return }
-    [void](Invoke-Git @('-C', $Private, 'pull', '--rebase', '--quiet') 'rebase')
+    if ((Invoke-Git @('-C', $Private, 'pull', '--rebase', '--quiet', 'origin', 'main') 'rebase') -ne 0) {
+      [void](Invoke-Git @('-C', $Private, 'rebase', '--abort') 'rebase-abort')
+    } elseif ((Invoke-Git @('-C', $Private, 'push', '--quiet', 'origin', 'HEAD:main') 'push') -eq 0) {
+      return
+    }
     Start-Sleep -Seconds (15 * $try)
   }
   throw 'git push failed five times'
 }
 
 function Get-SealedFile {
-  # The sealed list, gzip then base64 in the private repository, decoded to a temporary file of the run user's own.
-  $source = "$Private\adr-d03\sealed\defects.json.gz.b64"
-  if (-not (Test-Path -LiteralPath $source)) { throw 'the sealed list adr-d03/sealed/defects.json.gz.b64 is missing' }
+  # The sealed list, gzip then base64 in the private repository, decoded to a temporary file of the run user's own,
+  # and refused unless the decoded content has the SHA-256 the launch named.
+  if ($P.sealed_path -notmatch '^adr-d03/sealed/[A-Za-z0-9._-]+\.json\.gz\.b64$' -or $P.sealed_sha256 -cnotmatch '^[0-9a-f]{64}$') {
+    throw 'the sealed list path or hash in params.json is malformed'
+  }
+  $source = Join-Path $Private ($P.sealed_path -replace '/', '\')
+  if (-not (Test-Path -LiteralPath $source)) { throw "the sealed list $($P.sealed_path) is missing" }
   $bytes = [Convert]::FromBase64String((Get-Content -Raw -LiteralPath $source).Trim())
   $target = Join-Path $env:TEMP ('m600-' + [Guid]::NewGuid().ToString('N') + '.json')
   $in = New-Object IO.MemoryStream (, $bytes)
   $gzip = New-Object IO.Compression.GZipStream ($in, [IO.Compression.CompressionMode]::Decompress)
   $out = [IO.File]::Create($target)
   try { $gzip.CopyTo($out) } finally { $out.Dispose(); $gzip.Dispose(); $in.Dispose() }
+  $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant()
+  if ($digest -ne $P.sealed_sha256) {
+    Remove-Item -LiteralPath $target -Force
+    throw "the decoded sealed list has SHA-256 $digest, not $($P.sealed_sha256)"
+  }
   return $target
 }
 
@@ -306,7 +380,7 @@ function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
       $argv = @('-B', 'renderer\shell\solve_test.py', '--unit', "$($U.profile)/$($U.fixture)", '--script', $script,
                 '--out', $out, '--lane', $U.lane)
       if ($U.sealed) {
-        $sealed = Get-SealedFile
+        try { $sealed = Get-SealedFile } catch { return "refused: $($_.Exception.Message)" }
         $argv += @('--defects', $sealed, '--seed', "$($U.seed)")
       }
     } else {
@@ -330,7 +404,7 @@ function Invoke-Batches {
   if ($P.private_repo -ne $ExpectedPrivate) { throw "unexpected private repository $($P.private_repo)" }
   try { Get-DeployKey } catch { Log "deploy key: $($_.Exception.Message)"; Add-Failure 'deploy key or host keys'; return 33 }
   try {
-    if ((Invoke-Git @('clone', '--quiet', $P.private_repo, $Private) 'clone') -ne 0) { throw 'git clone failed' }
+    if ((Invoke-Git @('clone', '--quiet', '--branch', 'main', $P.private_repo, $Private) 'clone') -ne 0) { throw 'git clone failed' }
     [void](Invoke-Git @('-C', $Private, 'config', 'user.name', 'm600 runner') 'config')
     [void](Invoke-Git @('-C', $Private, 'config', 'user.email', 'm600-runner@invalid') 'config')
   } catch { Log "private repository: $($_.Exception.Message)"; Add-Failure 'private repository clone'; return 34 }
