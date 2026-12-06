@@ -176,6 +176,8 @@ NOT_BUILT_EXIT = 3
 NOT_PREPARED = "the unit's data could not be prepared"
 # The problem a unit's record keeps when the unit stopped before it wrote its result: a crash or the runner's kill.
 STOPPED = "the unit stopped before it wrote its result"
+# The problem a unit's record keeps when a raw file of the shell's run held a leak word and was withheld (CS minor 7).
+WITHHELD = "a file of the shell's run holds a leak word: it is withheld"
 # Part 1 derives no transfer: the ladder shows the sample progress store's value (CS Q7, PV-10).
 # The warm-up's result, which run.ps1 writes beside the report (CS Q9): {"exit", "seconds", "kind": ok|foreground|failed}.
 WARM_UP = "warm-up.json"
@@ -529,6 +531,17 @@ def friction(script: dict, unit: str) -> list[dict]:
     return entries
 
 
+def withhold(folder: Path) -> list[str]:
+    """Deletes each file under folder whose text holds a leak word; answers their names. Binary files are read as text
+    with replacement, so a leak word in any file is found."""
+    gone = []
+    for path in sorted(folder.rglob("*")) if folder.is_dir() else []:
+        if path.is_file() and leaks(path.read_bytes().decode("utf-8", "replace")):
+            path.unlink()
+            gone.append(path.name)
+    return gone
+
+
 def write_record(out: Path, record: dict) -> None:
     """Writes a unit's record, refusing one that would hold a leak word (every path, CS M4)."""
     if leaks(json.dumps(record, ensure_ascii=False)):
@@ -604,6 +617,9 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     if leaks(text):
         problems.append("a dump holds a leak word: the dumps are withheld")
         dumps = []
+    # The shell's raw files go back whole: each one that holds a leak word is withheld too (CS minor 7).
+    if withhold(out / RUN):
+        problems.append(WITHHELD)
     with (folder / "dumps.jsonl").open("w", encoding="utf-8", newline="\n") as stream:
         for dump in dumps:
             stream.write(json.dumps(dump, ensure_ascii=False) + "\n")
