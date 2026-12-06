@@ -10,6 +10,8 @@ imported and not copied. A clean run's defect has no change. The unit then runs 
 A change names its file by its place in the copy (`design/keymap.json`, `samples/jumble/states.json`,
 `learn/levels.json`) or by its repository path (`tools/looklab/data/design/keymap.json`,
 `docs/progress/1.0/command-table.json`, `docs/progress/1.0/glossary/terms.json`, `tools/looklab/data/learn/...`).
+A change to a file that sample mode reads from the build's res://sample-root instead (`NOT_READ`: the sample scripts,
+the packages and the keymap presets) is refused, and the unit stops before play with a neutral record.
 
 The leak rules of D02's J0: the planted folder's name, the unit's dumps and its record never hold the words `plant`,
 `defect`, `fable-` or `clean-` (`leaks`). The build never sees the sealed list: this file is tested with synthetic
@@ -23,6 +25,7 @@ import sys
 
 sys.dont_write_bytecode = True
 
+import fnmatch
 import json
 import shutil
 from pathlib import Path
@@ -71,6 +74,13 @@ def copy_data(folder: Path) -> Path:
     return data
 
 
+def not_read() -> tuple[str, ...]:
+    """The data root's places that sample mode reads from the build's staged res://sample-root instead
+    (build_shell.SAMPLE_ROOT_GLOBS): a change there never reaches the unit's shell (CS M5)."""
+    return tuple(place(pattern) for pattern in build_shell.SAMPLE_ROOT_GLOBS
+                 if place(pattern).split("/")[0] in TREES)
+
+
 def place(name: str) -> str:
     """A change's file as its place in the data root; a repository path is mapped by PLACES."""
     name = name.replace("\\", "/")
@@ -78,6 +88,9 @@ def place(name: str) -> str:
         if name == prefix or (prefix.endswith("/") and name.startswith(prefix)):
             return to + name[len(prefix):] if prefix.endswith("/") else to
     return name
+
+
+NOT_READ = not_read()
 
 
 def plant(defect: dict, folder: Path) -> list[str]:
@@ -91,7 +104,7 @@ def plant(defect: dict, folder: Path) -> list[str]:
         name = place(str(change["file"]))
         target = (data / name).resolve()
         if root not in target.parents or name.split("/")[0] not in TREES or not target.is_file() \
-                or target.suffix != ".json":
+                or target.suffix != ".json" or any(fnmatch.fnmatchcase(name, pattern) for pattern in NOT_READ):
             raise ValueError(f"{defect.get('id', 'a change')}: {change['file']} is not a JSON file of the data root")
         if name not in docs:
             docs[name] = json.loads(target.read_text(encoding="utf-8"))
