@@ -272,5 +272,22 @@ class WholeSignatureDigest(unittest.TestCase):
         self.assertIn('IN_SAMPLE_MODE.add("timer")\nON_FIXTURE.add("timer")', run)
 
 
+
+class AdvancedNeverHides(unittest.TestCase):
+    def test_b5_the_panel_draws_the_models_role_list(self):
+        """B5, D03-F-17 (ADR-D01.44): Tuning.VisibleRoles lists the overridden roles with Advanced off, and the panel
+        draws only what it returns; the twelve-row cap never cuts an overridden role."""
+        self.assertTrue(registered("D03TuningOverrideShownWhenAdvancedOff"))
+        model = text(CHROME / "Model" / "Tuning.cs")
+        self.assertIn("public IReadOnlyList<string> VisibleRoles(string? query)", model)
+        self.assertIn("if (!Advanced) return changed.Keys.OrderBy(r => r, StringComparer.Ordinal).ToArray();", model)
+        panel = text(CHROME / "Ui" / "TuningPanel.cs")
+        self.assertIn("IReadOnlyList<string> found = Model.VisibleRoles(search);", panel)
+        self.assertIn("roles.Visible = found.Count > 0;", panel)
+        self.assertIn("int shown = Math.Max(12, these.Count(r => Model.Look.Overrides.ContainsKey(r)));", panel)
+        self.assertNotIn("Model.AdvancedRoles(", panel)
+        self.assertNotIn("if (!Model.Advanced) return;", panel)
+
+
 if __name__ == "__main__":
     unittest.main()
