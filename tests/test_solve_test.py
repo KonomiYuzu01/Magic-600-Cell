@@ -379,6 +379,25 @@ class Review(Sandbox):
             solve_test.unit_fixture("practitioner", "lv4-protect")
         self.assertEqual(solve_test.report(self.root)["short"], ["newcomer"])
 
+    def test_m4_a_unit_whose_data_cannot_be_prepared_carries_no_leak_word(self):
+        # A failed planting wrote "the unit's data could not be planted" with no leak check: only a sealed unit can
+        # meet it, so the word marked the unit. Its problem is neutral, one a clean unit could carry, and checked.
+        defects = self.root / "list.json"
+        defects.write_text(json.dumps({"format": "magic600-d03-defects/1", "defects": [
+            {"id": "zz-1", "profile": "novice", "change": [
+                {"file": "learn/levels.json", "path": ["marks", "open"], "op": "set", "value": "open"}]}]}))
+        unit = "novice/lv5-wanted"
+        shell = FakeShell()
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("m4"),
+                                           "chrome", defects_path=defects, seed=1, player=shell)
+        self.assertEqual((code, record["status"]), (2, "refused"))
+        self.assertEqual(shell.calls, [], "the unit stops before play")
+        self.assertEqual(record["problems"], [solve_test.NOT_PREPARED])
+        for path in self.out("m4").rglob("*"):
+            if path.is_file():
+                self.assertEqual(solve_test.leaks(path.read_text(encoding="utf-8")), [], path.name)
+        self.assertNotIn("zz-1", json.dumps(record))
+
 
 class Runner(unittest.TestCase):
     """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes
