@@ -977,3 +977,42 @@ plan as corrected in pull request 476. Nothing blocks. The dispositions:
 10. **Merges.** Each track's pull request merges only after a green full-tier run of its final head. One that touches
     `renderer/` also gets one read of its diff by a fresh smaller-model subagent, as the sprint rules require. The
     pull request body names the checks that ran.
+11. **After A0** (merged as `cb0f9b34`, pull request 482). C0 passed on 6 December 2026 with no blocker
+    and no major. The read of A0's diff found one major: a track's exception reaches ShellChrome and the dump writer,
+    and nothing said why. The seam now says why, and `Dump` returns at once with D02 off.
+    - **File ownership.** Section 2's table gains one file per track, each owned by its track: the five `d03-ui` checks
+      `tools/looklab/app/Live/D03UiA.cs` to `D03UiE.cs`.
+    - **The tracks' contract** (`IShellRows`, in `renderer/shell/project/D03/ShellRows.cs`):
+      - Handles, Unavailable and Dump change no state.
+      - Handles returns false, and never throws, for a row its track does not own.
+      - A track's constructor does nothing. Its state is made when it first handles a row.
+      - A throw from a track is a bug and is not caught.
+    - **Sidecars.** A track's `renderer/shell/d03_<track>.py` adds entries to `EXPECT`, `ON_FIXTURE` and
+      `IN_SAMPLE_MODE` and never rebinds those names.
+    - **Pinned lane list.** The one-tuple pin of the headless lanes, in `tools/looklab/tests/harness_test.py` and in
+      `ll6`, `ll7` and `ll8_harness_test.py`, is A0's.
+    - **Draft rows.** Section 5's CR-D03-3 and CR-D03-4 rows already live in `command-rows-draft.json`, so
+      `command-rows-d03.json` carries only the four new rows. Track A's A1 and A7 handle the older drafts'
+      registration without `--sample`.
+    - **Notes.** The palette's help text quotes a row's note. Before CS, track A cuts the notes of the D03 draft rows
+      to what the row does and its argument, as D02's notes read. The build words ("PV-1", "CR-D03-1", "the id is
+      proposed") leave the screen.
+    - **Labels.** These labels are provisional, and the design table revises them:
+      - "Open card" and "Try", on the PV-1 rows, under PV-1 (A3 topic 5). "Open" is a word that existing controls
+        already show, and "card" and "Try" come from the learning sequence's section 3.
+      - "Rotation linked", on `camera.link`, reads as a state rather than an action (A3 topic 2). It is the link
+        mark's own words, as section 5 asked.
+    - **Focus allowlist.** The allowlist in `tests/test_d03_a.py` counts every `FocusModeEnum.None` site per file,
+      including two that are not buttons. Step A3 and tracks C and D remove button sites only. The test asserts at
+      most the allowlist, so a track that removes sites in its own files does not edit track A's test. After the last
+      of tracks A, C and D merges, the integrator lowers the allowlist to the counts at that point and makes the test
+      assert equality, so that no count can creep back.
+    - **What the checks show.**
+      - Mark S: A0b compiles the staged shell on every full-tier run, with no native host library, so mark S comes
+        from CI.
+      - The `d03-ui` mode mounts LookLab's `LiveSession`, not the shell's `ShellChrome`. A green
+        `LOOKLAB_D03_UI_PASS` therefore says nothing about the shell's wiring. Only mark S and the window cover that.
+      - With `--d02`, the palette lists the four new rows, and every dump line gains a `d03` object. One D02 palette
+        script runs at the first window, before the gate relies on D02's scripts.
+    - **CI** (finding F13). `tests/test_shared_chrome.py`, the `tests/test_d02_*.py` files and the `tests/test_d03_*.py`
+      files now run in the Windows headless checks on every pull request.
