@@ -59,6 +59,10 @@ PLACES = {
 # Words that never reach a unit's folder name, dumps or record: they would name a planted copy, a defect or a run's
 # label (D02's J0 rule, track_j.LEAKS, for D03's list).
 LEAKS = ("plant", "defect", "fable-", "clean-")
+# The product's own words that hold a leak word's letters: the glossary's L6 terms "Clean-step unit" and "Clean step"
+# write "clean-step", and "Clean grip" is "clean-grip" in a definition. They name no planted copy, defect or run label,
+# so a brief, a dump or a record may hold them (the expert reaches L6 through LV15); a label such as clean-3 still leaks.
+PRODUCT_WORDS = ("clean-step", "clean-grip")
 
 
 def copy_data(folder: Path) -> Path:
@@ -125,8 +129,10 @@ def plant(defect: dict, folder: Path, passed: list[str] | None = None) -> list[s
 
 
 def leaks(text: str) -> list[str]:
-    """The words of LEAKS that a folder name, a dump or a record holds, in any case."""
+    """The words of LEAKS that a folder name, a dump or a record holds, in any case, outside the product's own words."""
     low = text.lower()
+    for word in PRODUCT_WORDS:
+        low = low.replace(word, " ")
     return [word for word in LEAKS if word in low]
 
 
