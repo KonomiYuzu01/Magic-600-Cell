@@ -347,5 +347,42 @@ class LadderScript(unittest.TestCase):
         self.assertTrue(any("second Try" in problem for problem in d03_e.expect_ladder(twice, {}, None)))
 
 
+class DataRoot(unittest.TestCase):
+    """E4's data root (integrator, 6 December 2026): the shell reads a unit's planted design/ (and learn/ beside it)."""
+
+    def test_the_guard_names_both_files(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        body = chrome[chrome.index("public static string? DesignFolder()"):]
+        body = body[:body.index("\n    }\n") + 6]
+        self.assertIn('GetEnvironmentVariable("M600_D02_DATA")', body)
+        self.assertIn('File.Exists(Path.Combine(planted, "system.json"))', body)
+        self.assertIn('File.Exists(Path.Combine(planted, "command-table.json"))', body)
+        self.assertIn('ProjectSettings.GlobalizePath("res://design")', body)
+
+    def test_the_checkouts_design_folder_does_not_meet_the_guard(self):
+        """The watch command passes the checkout's tools/looklab/data: its design/ must keep the build's own."""
+        self.assertTrue((DESIGN / "system.json").is_file())
+        self.assertFalse((DESIGN / "command-table.json").exists())
+
+    def test_a_planted_folder_meets_the_guard_and_stages_design_as_the_build_does(self):
+        import tempfile
+        sys.path.insert(0, str(SHELL))
+        try:
+            import build_shell
+            import solve_test
+        finally:
+            sys.path.remove(str(SHELL))
+        with tempfile.TemporaryDirectory() as folder:
+            solve_test.plant({"id": "u", "change": []}, Path(folder) / "unit")
+            planted = Path(folder) / "unit" / solve_test.DATA / "design"
+            self.assertTrue((planted / "system.json").is_file() and (planted / "command-table.json").is_file())
+            build_shell.stage(Path(folder) / "project")
+            staged = Path(folder) / "project" / "design"
+            self.assertEqual(sorted(p.relative_to(planted).as_posix() for p in planted.rglob("*")),
+                             sorted(p.relative_to(staged).as_posix() for p in staged.rglob("*")))
+            for name in solve_test.DESIGN_EXTRAS:
+                self.assertEqual((planted / name).read_bytes(), (staged / name).read_bytes())
+
+
 if __name__ == "__main__":
     unittest.main()

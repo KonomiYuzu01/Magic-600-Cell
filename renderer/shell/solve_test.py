@@ -38,6 +38,13 @@ ROOT = HERE.parents[1]
 TREES = ("design", "samples", "learn")
 # The planted copy's folder inside the unit's out folder. Its name holds none of LEAKS.
 DATA = "data"
+# The files build_shell.stage adds to the design tree when it stages design/ (its lines for the command table and the
+# glossary terms); tests/test_d03_e.py pins that both stage the same set. ShellChrome.DesignFolder reads a data root's
+# design/ only when it holds system.json and command-table.json.
+DESIGN_EXTRAS = {
+    "command-table.json": build_shell.COMMANDS,
+    "glossary-terms.json": build_shell.COMMANDS.parent / "glossary" / "terms.json",
+}
 # Repository paths of the files the data root holds, and their places in it.
 PLACES = {
     "tools/looklab/data/design/": "design/",
@@ -56,8 +63,8 @@ def copy_data(folder: Path) -> Path:
     data = folder / DATA
     data.mkdir(parents=True)
     shutil.copytree(build_shell.DESIGN, data / "design")
-    shutil.copy2(build_shell.COMMANDS, data / "design" / "command-table.json")
-    shutil.copy2(build_shell.COMMANDS.parent / "glossary" / "terms.json", data / "design" / "glossary-terms.json")
+    for name, source in DESIGN_EXTRAS.items():
+        shutil.copy2(source, data / "design" / name)
     shutil.copytree(build_shell.SAMPLES, data / "samples", ignore=build_shell.leave_out_harness_only)
     if build_shell.LEARN.is_dir():
         shutil.copytree(build_shell.LEARN, data / "learn")
@@ -127,8 +134,9 @@ def leaks(text: str) -> list[str]:
 # does not, the fallback is a Look Lab mode (Live/RunMode.cs) that mounts the frame and SampleMount without
 # ShellChrome's handlers; it needs a mode line in Entry.cs (track A's file) and is built only on that result.
 #
-# The data root reaches the shell through --d02-data (M600_D02_DATA): today the shell reads only samples/ from it; a
-# planted design/ or learn/ file reaches the screen once the shell reads design/ from it too (asked of the integrator).
+# The data root reaches the shell through --d02-data (M600_D02_DATA): samples/ as D02 reads it, and design/ (with
+# learn/ beside it) through ShellChrome.DesignFolder, which takes a design/ that holds system.json and
+# command-table.json. The runtime effect is checked only at the first window, on the GCP instance.
 #
 # A unit of profile "check" plays a D02 script (format magic600-d02-script/1) with no agent: its fixture is the
 # script's name in d02_run's table, and its result is d02_run's own expectations (the first batch's palette check).
