@@ -33,8 +33,11 @@ use objects in that bucket and nothing else.
 
 ## 2. Once: the private repository's deploy key
 
+`<owner>/<name>` stands for the private repository of the run's batches. The integrator gives you its real name in
+chat; this page never names it. The d03 suites and the deploy-key script refuse to run without `PRIVATE_REPO`.
+
 ```bash
-bash tools/cloud/gcp_setup_deploy_key.sh
+PRIVATE_REPO=<owner>/<name> bash tools/cloud/gcp_setup_deploy_key.sh
 ```
 
 The script:
@@ -46,7 +49,7 @@ The script:
 
 Then add the public key on GitHub:
 
-1. Open https://github.com/KonomiYuzu01/magic-600-cell-private/settings/keys/new.
+1. Open `https://github.com/<owner>/<name>/settings/keys/new`.
 2. Title: `m600-runner`.
 3. Key: paste the printed line.
 4. Tick **Allow write access**, then click **Add key**.
@@ -107,8 +110,8 @@ stays refused on the VM until the GRID driver's hash is pinned in `windows/start
 ## 5. The run, and later the acceptance re-run
 
 ```bash
-bash tools/cloud/gcp_run_windows.sh <commit-sha> d03-run      # default cap 10 hours
-SEALED_PATH=adr-d03/sealed/defects-3.json.gz.b64 SEALED_SHA256=<hash of list 3> \
+PRIVATE_REPO=<owner>/<name> bash tools/cloud/gcp_run_windows.sh <commit-sha> d03-run   # default cap 10 hours
+PRIVATE_REPO=<owner>/<name> SEALED_PATH=adr-d03/sealed/defects-3.json.gz.b64 SEALED_SHA256=<hash of list 3> \
   bash tools/cloud/gcp_run_windows.sh <commit-sha> d03-rerun   # default cap 6 hours
 ```
 
@@ -153,17 +156,17 @@ gcloud storage cat gs://<project>-m600-runs/ledger/d03.json
 ## After the run: remove the key
 
 ```bash
-bash tools/cloud/gcp_setup_deploy_key.sh --delete
+PRIVATE_REPO=<owner>/<name> bash tools/cloud/gcp_setup_deploy_key.sh --delete
 gcloud storage rm --recursive gs://<project>-m600-runs/inputs/j0-reach/
 ```
 
-Then delete the key on GitHub. Open https://github.com/KonomiYuzu01/magic-600-cell-private/settings/keys, find the
+Then delete the key on GitHub. Open `https://github.com/<owner>/<name>/settings/keys`, find the
 `m600-runner` key, and click **Delete**.
 
 ## If a VM is left over
 
 A VM normally deletes itself. If one cannot, `--max-run-duration` deletes it at its cap. A VM that powered itself off
-(it could not read its settings) must be deleted by hand. To find one:
+(it could not read its own name or zone) must be deleted by hand. To find one:
 
 ```bash
 gcloud compute instances list --filter="name ~ ^m600-"

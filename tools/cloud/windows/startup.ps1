@@ -18,7 +18,8 @@
 # Later boots see the marker and skip setup: they sync the logs every ten minutes while run.ps1 plays the suite in
 # the logged-on session, then write summary.txt, upload the logs and delete the VM.
 #
-# Exit codes in summary.txt: 0 the suite passed; 1 the suite ran and failed; 10 to 29 setup (see Fail-Setup calls);
+# Exit codes in summary.txt: 0 the suite passed; 1 the suite ran and failed; 10 to 19 setup (see Fail-Setup calls);
+# 20 halted on unreadable or malformed metadata (Stop-Halted);
 # 30 run.ps1 did not start within 20 minutes of the reboot; 31 to 59 run.ps1 (see run.ps1); 60 the cap was near and
 # the suite had not ended.
 #
@@ -195,8 +196,8 @@ function Write-Summary([string]$Code, $P) {
   }
   Set-Content -LiteralPath "$Logs\summary.txt" -Value $lines -Encoding UTF8
 }
-# The end of every path: exit code, summary, final upload, then the VM deletes itself. A VM whose metadata cannot
-# be read powers off instead (Stop-Halted), as gcp_run.sh's does.
+# The end of every path: exit code, summary, final upload, then the VM deletes itself. A halt (Stop-Halted) ends the
+# same way.
 function Complete-Run([string]$Code, $P) {
   $ErrorActionPreference = 'Continue'
   Log "exit=$Code"
@@ -217,8 +218,28 @@ function Complete-Run([string]$Code, $P) {
   Log 'the VM could not delete itself; --max-run-duration deletes it at the cap'
   exit 1
 }
+# A halt: metadata or params.json that cannot be read or is malformed. The run never goes on with a bad value, but
+# it still writes its summary, uploads its logs and deletes its VM through Complete-Run, from the metadata keys it can
+# read, so a halted run costs nothing more and leaves no m600-* VM to block the next one. Only when the VM's own name
+# or zone cannot be read does it power off; that VM must then be deleted by hand (tools/cloud/README.md).
 function Stop-Halted([string]$Why) {
-  Log "stopping: $Why; powering off (--max-run-duration does not delete a stopped VM: delete it by hand)"
+  $ErrorActionPreference = 'Continue'
+  Log "stopping: $Why"
+  Add-Content -LiteralPath "$Logs\failures.txt" -Value "halted: $Why" -Encoding UTF8
+  $known = [ordered]@{ suite = 'unknown'; sha = 'unknown'; gpu = 'unknown'; machine_type = 'unknown'; dest = $null
+                       name = $null; zone = $null; start = (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+  $name = Read-Metadata 'instance/name' -Optional
+  if ($name -match '^m600-[a-z0-9-]+$') { $known.name = $name }
+  $zone = (Read-Metadata 'instance/zone' -Optional) -replace '^.*/', ''
+  if ($zone -match '^[a-z]+-[a-z]+[0-9]+-[a-z]$') { $known.zone = $zone }
+  $dest = Read-Metadata 'instance/attributes/m600-dest' -Optional
+  if ($dest -match '^gs://[a-z0-9-]+-m600-runs/[A-Za-z0-9-]+$') { $known.dest = $dest }
+  $sha = Read-Metadata 'instance/attributes/m600-sha' -Optional
+  if ($sha -match '^[0-9a-f]{40}$') { $known.sha = $sha }
+  $suite = Read-Metadata 'instance/attributes/m600-suite' -Optional
+  if ($suite -in @('probe', 'd03-run', 'd03-rerun')) { $known.suite = $suite }
+  if ($known.name -and $known.zone) { Complete-Run '20' ([pscustomobject]$known) }
+  Log 'the VM cannot read its own name or zone: powering off (--max-run-duration does not delete a stopped VM: delete it by hand)'
   Set-Content -LiteralPath "$Logs\exit_code" -Value '20' -Encoding ASCII
   Stop-Computer -Force
   exit 1
@@ -373,8 +394,9 @@ function Build-Product([string]$GodotConsole) {
 }
 
 function New-RunUser {
-  # A random password that is never logged and is kept only where AutoAdminLogon reads it (Winlogon's
-  # DefaultPassword, readable by administrators only). The VM is deleted with it.
+  # A random password that is never logged and is kept only where AutoAdminLogon reads it: Winlogon's DefaultPassword,
+  # a plain registry value that local users can generally read, the run user included. The VM is deleted with it,
+  # and the account is a standard user of this VM only.
   $bytes = New-Object byte[] 30
   [Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
   $Password = [Convert]::ToBase64String($bytes) + 'a9!'

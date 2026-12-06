@@ -24,7 +24,8 @@ COST = ROOT / "tools" / "cloud" / "cost.sh"
 STARTUP_PS1 = ROOT / "tools" / "cloud" / "windows" / "startup.ps1"
 RUN_PS1 = ROOT / "tools" / "cloud" / "windows" / "run.ps1"
 SECRET = "m600-private-deploy-key"
-PRIVATE_URL = "git@github.com:KonomiYuzu01/magic-600-cell-private.git"
+PRIVATE_REPO = "example-owner/example-private"  # a dummy: the public files never name the real private repository
+PRIVATE_URL = f"git@github.com:{PRIVATE_REPO}.git"
 SEALED_2 = "b9ac30a25c0407a811329c42fd980129cbbd826f7ee1f3705c39011ce7787e39"  # the decoded list 2 (integrator)
 # The worst-case hourly prices of tools/cloud/cost.sh in cents: Windows on c2d-standard-16 (94 + 74 + 3 + 1 + 2),
 # Windows on n1-standard-8 with the T4 Virtual Workstation (49 + 37 + 61 + 3 + 1 + 2), Linux on c2d-standard-16.
@@ -139,7 +140,8 @@ class StubbedGcloud(unittest.TestCase):
         self.tmp.cleanup()
 
     def run_script(self, *args: str, script: Path = RUN, **stub: str) -> tuple[int, str, str]:
-        env = {k: v for k, v in os.environ.items() if not k.startswith("STUB_") and k not in ("ZONE", "MACHINE", "LOCATION", "GPU", "COST_CAP_USD")}
+        env = {k: v for k, v in os.environ.items() if not k.startswith("STUB_") and k not in ("ZONE", "MACHINE", "LOCATION", "GPU", "COST_CAP_USD",
+                                                                          "PRIVATE_REPO", "SEALED_PATH", "SEALED_SHA256")}
         env.update({"PATH": str(self.dir / "bin") + os.pathsep + env.get("PATH", ""), "STUB_DIR": self.dir.as_posix(),
                     "STUB_PROJECT": PROJECT})
         env.update(stub)
@@ -425,6 +427,7 @@ class GcpRunCostCapTests(StubbedGcloud):
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
 class GcpRunWindowsTests(StubbedGcloud):
     def run_windows(self, *args: str, **stub: str) -> tuple[int, str, str]:
+        stub.setdefault("PRIVATE_REPO", PRIVATE_REPO)
         return self.run_script(*args, script=WINDOWS, **stub)
 
     def refused(self, words: str, *args: str, **stub: str) -> None:
@@ -457,7 +460,10 @@ class GcpRunWindowsTests(StubbedGcloud):
                  ((SHA, "probe"), {"GPU": "a100"}, "GPU must be none or t4"),
                  ((SHA, "probe"), {"ZONE": "us-central1-a"}, "outside europe-west2"),
                  ((SHA, "d03-run", "10"), {"COST_CAP_USD": "17"}, "is above COST_CAP_USD=17"),
-                 ((SHA, "probe"), {"COST_CAP_USD": "1.5"}, "COST_CAP_USD must be a whole number")]
+                 ((SHA, "probe"), {"COST_CAP_USD": "1.5"}, "COST_CAP_USD must be a whole number"),
+                 ((SHA, "d03-run"), {"PRIVATE_REPO": ""}, "set PRIVATE_REPO=<owner>/<name>"),
+                 ((SHA, "d03-rerun"), {"PRIVATE_REPO": "owner"}, "PRIVATE_REPO must be <owner>/<name>"),
+                 ((SHA, "d03-run"), {"PRIVATE_REPO": "owner/name,m600-x=y"}, "PRIVATE_REPO must be <owner>/<name>")]
         for args, env, words in cases:
             with self.subTest(args=args, env=env):
                 self.refused(words, *args, **env)
@@ -555,7 +561,7 @@ class GcpRunWindowsTests(StubbedGcloud):
             with self.subTest(env=env):
                 self.refused(words, SHA, "d03-run", **env)
         # The probe ignores them and never carries them.
-        self.assertEqual(self.run_windows(SHA, "probe", SEALED_SHA256="bad")[0], 0)
+        self.assertEqual(self.run_windows(SHA, "probe", SEALED_SHA256="bad", PRIVATE_REPO="")[0], 0)
         probe = [a for c in self.calls() if c[:3] == ["compute", "instances", "create"] for a in c if a.startswith("--metadata=")]
         self.assertNotIn("sealed", probe[-1])
 
@@ -618,7 +624,18 @@ class GcpRunWindowsTests(StubbedGcloud):
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
 class DeployKeyTests(StubbedGcloud):
     def run_key(self, *args: str, **stub: str) -> tuple[int, str, str]:
+        stub.setdefault("PRIVATE_REPO", PRIVATE_REPO)
         return self.run_script(*args, script=DEPLOY_KEY, **stub)
+
+    def test_private_repo_is_required_before_gcloud(self):
+        for mode in ((), ("--rotate",), ("--delete",)):
+            for value, words in (("", "set PRIVATE_REPO=<owner>/<name>"), ("no-slash", "PRIVATE_REPO must be"),
+                                 ("a/b/c", "PRIVATE_REPO must be"), ("a/b c", "PRIVATE_REPO must be")):
+                with self.subTest(mode=mode, value=value):
+                    code, _, err = self.run_key(*mode, PRIVATE_REPO=value)
+                    self.assertEqual(code, 2)
+                    self.assertIn(words, err)
+        self.assertEqual(self.calls(), [])
 
     def test_bad_arguments_are_refused_before_gcloud(self):
         for args in (("--dry",), ("--rotate", "--delete"), ("x",)):
@@ -635,7 +652,7 @@ class DeployKeyTests(StubbedGcloud):
         self.assertNotIn("PRIVATE KEY", out + err)
         self.assertIn("PRIVATE-HALF-MARKER", (self.dir / "secret-data").read_text())
         self.assertIn("ssh-ed25519 AAAAPUBLICHALFMARKER", out)
-        self.assertIn("https://github.com/KonomiYuzu01/magic-600-cell-private/settings/keys/new", out)
+        self.assertIn(f"https://github.com/{PRIVATE_REPO}/settings/keys/new", out)
         self.assertIn("Allow write access", out)
         keypath = Path((self.dir / "keypath").read_text().strip())
         self.assertFalse(keypath.exists() or keypath.with_name("key.pub").exists() or keypath.parent.exists(),
@@ -778,7 +795,7 @@ class WindowsScriptStaticTests(unittest.TestCase):
         self.assertIn("if ($P.suite -eq 'probe') { $code = Invoke-Probe $desktop }", "\n".join(l.strip() for l in code))
         batches = "\n".join(block(code, "function Invoke-Batches", "Get-DeployKey"))
         self.assertIn("if ($P.suite -notlike 'd03-*') { throw", batches)
-        self.assertIn("$ExpectedPrivate = 'git@github.com:KonomiYuzu01/magic-600-cell-private.git'", "\n".join(code))
+        self.assertIn("if ($P.private_repo -cnotmatch '^git@github\\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\\.git$') { throw", "\n".join(code))
         # startup.ps1 reads the two keys, refuses them for the probe and never reads the secret itself.
         startup = "\n".join(ps_code(STARTUP_PS1))
         self.assertNotIn("secrets versions access", startup)
@@ -789,6 +806,22 @@ class WindowsScriptStaticTests(unittest.TestCase):
         drivers = set(re.findall(r"'(renderer\\shell\\\w+\.py)'", "\n".join(code)))
         self.assertEqual(drivers, {r"renderer\shell\solve_test.py", r"renderer\shell\track_j.py", r"renderer\shell\d02_run.py"})
         self.assertNotRegex("\n".join(code), r"Invoke-Expression|\biex\b|cmd(\.exe)? /c|Start-Process -FilePath (?!\$Exe)")
+
+    def test_a_halt_deletes_the_vm_unless_its_name_or_zone_is_unknown(self):
+        halt = "\n".join(block(ps_code(STARTUP_PS1), "function Stop-Halted", "exit 1"))
+        self.assertLess(halt.index("Complete-Run '20'"), halt.index("Stop-Computer -Force"))
+        self.assertIn("if ($known.name -and $known.zone) { Complete-Run '20'", halt)
+        self.assertIn("if ($name -match '^m600-[a-z0-9-]+$') { $known.name = $name }", halt)  # deletes only m600-* VMs
+        complete = "\n".join(block(ps_code(STARTUP_PS1), "function Complete-Run", "exit 1"))
+        self.assertNotIn("Stop-Halted", complete)
+        self.assertEqual(sum("Stop-Computer" in line for line in ps_code(STARTUP_PS1)), 1)
+
+    def test_no_public_file_names_the_private_repository(self):
+        needle = "cell" + "-private"
+        for path in [*(ROOT / "tools" / "cloud").rglob("*"), Path(__file__)]:
+            if path.is_file():
+                with self.subTest(path=path.name):
+                    self.assertNotIn(needle, path.read_text(encoding="utf-8").lower())
 
     def test_sealed_hash_push_order_and_headless_probe(self):
         code = "\n".join(ps_code(RUN_PS1))

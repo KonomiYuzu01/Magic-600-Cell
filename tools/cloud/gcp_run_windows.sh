@@ -37,7 +37,8 @@
 # deletes itself when the suite ends; --max-run-duration deletes it at the cap in any case, and a Spot preemption
 # deletes it too.
 # Overrides: ZONE (default europe-west2-c; europe-west2-b with GPU=t4), MACHINE (default c2d-standard-16; with GPU=t4
-# it must be n1-standard-8), GPU (none or t4), COST_CAP_USD (default 25), and for the d03 suites SEALED_PATH and
+# it must be n1-standard-8), GPU (none or t4), COST_CAP_USD (default 25), and for the d03 suites PRIVATE_REPO
+# (required: <owner>/<name> of the private repository on GitHub, which the public files never name), SEALED_PATH and
 # SEALED_SHA256: the sealed defect list in the private repository (gzip -9n, then base64 on one line) and the SHA-256
 # of its decoded content, which run.ps1 checks before any unit uses it (defaults: list 2 of the run; the acceptance
 # re-run names list 3).
@@ -47,7 +48,7 @@ set -euo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_URL="https://github.com/KonomiYuzu01/Magic-600-Cell.git"
-PRIVATE_URL="git@github.com:KonomiYuzu01/magic-600-cell-private.git"
+PRIVATE_REPO="${PRIVATE_REPO:-}"
 SECRET=m600-private-deploy-key
 SEALED_PATH="${SEALED_PATH:-adr-d03/sealed/defects-2.json.gz.b64}"
 SEALED_SHA256="${SEALED_SHA256:-b9ac30a25c0407a811329c42fd980129cbbd826f7ee1f3705c39011ce7787e39}"
@@ -83,6 +84,9 @@ case "$GPU" in
   *) refuse "GPU must be none or t4" ;;
 esac
 if [[ "$SUITE" == d03-* ]]; then
+  [[ -n "$PRIVATE_REPO" ]] || refuse "set PRIVATE_REPO=<owner>/<name>, the private repository of the run's batches"
+  [[ "$PRIVATE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || refuse "PRIVATE_REPO must be <owner>/<name>"
+  PRIVATE_URL="git@github.com:$PRIVATE_REPO.git"
   [[ "$SEALED_PATH" =~ ^adr-d03/sealed/[A-Za-z0-9._-]+\.json\.gz\.b64$ ]] \
     || refuse "SEALED_PATH must name adr-d03/sealed/<name>.json.gz.b64 in the private repository"
   [[ "$SEALED_SHA256" =~ ^[0-9a-f]{64}$ ]] || refuse "SEALED_SHA256 must be 64 lowercase hex digits"

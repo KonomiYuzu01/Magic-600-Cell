@@ -1,14 +1,17 @@
 #!/usr/bin/env bash
 # The private repository's deploy key for ADR-D03's Windows run (owner, 6 December 2026). The owner runs it once in
 # Google Cloud Shell, after tools/cloud/gcp_setup.sh:
-#   bash gcp_setup_deploy_key.sh             create the key and the secret; refused when the secret exists
-#   bash gcp_setup_deploy_key.sh --rotate    a new key as a new version of the secret; older versions are destroyed
-#   bash gcp_setup_deploy_key.sh --delete    delete the secret after the run
+#   PRIVATE_REPO=<owner>/<name> bash gcp_setup_deploy_key.sh             create the key and the secret; refused
+#                                                                        when the secret exists
+#   PRIVATE_REPO=<owner>/<name> bash gcp_setup_deploy_key.sh --rotate    a new key as a new version of the secret;
+#                                                                        older versions are destroyed
+#   PRIVATE_REPO=<owner>/<name> bash gcp_setup_deploy_key.sh --delete    delete the secret after the run
+# PRIVATE_REPO, the private repository on GitHub, is required; the public files never name it.
 #
 # It enables the Secret Manager API, generates an ed25519 key in a private temporary folder, stores the private half
 # as the secret m600-private-deploy-key, grants roles/secretmanager.secretAccessor on that one secret to
 # m600-runner@<project>.iam.gserviceaccount.com and nothing else, prints the public half and the page where the
-# owner adds it to KonomiYuzu01/magic-600-cell-private (Settings, Deploy keys, Add deploy key, with write access),
+# owner adds it to the private repository (Settings, Deploy keys, Add deploy key, with write access),
 # and shreds the local copy. The private half is never printed. This key is the one secret the owner allowed on
 # GCP; it works only on that repository, only the runner account can read it, and it is deleted after the run.
 # The gcloud pages cited below were checked on 6 December 2026.
@@ -16,17 +19,20 @@ set -euo pipefail
 
 refuse() { echo "refused: $*" >&2; exit 2; }
 SECRET=m600-private-deploy-key
-PRIVATE_REPO=KonomiYuzu01/magic-600-cell-private
-KEYS_PAGE="https://github.com/$PRIVATE_REPO/settings/keys"
+USAGE="usage: PRIVATE_REPO=<owner>/<name> bash gcp_setup_deploy_key.sh [--rotate | --delete]"
 
 MODE=create
-(( $# <= 1 )) || refuse "usage: bash gcp_setup_deploy_key.sh [--rotate | --delete]"
+(( $# <= 1 )) || refuse "$USAGE"
 case "${1-}" in
   "") ;;
   --rotate) MODE=rotate ;;
   --delete) MODE=delete ;;
-  *) refuse "usage: bash gcp_setup_deploy_key.sh [--rotate | --delete]" ;;
+  *) refuse "$USAGE" ;;
 esac
+PRIVATE_REPO="${PRIVATE_REPO:-}"
+[[ -n "$PRIVATE_REPO" ]] || refuse "set PRIVATE_REPO=<owner>/<name>, the private repository of the run's batches; $USAGE"
+[[ "$PRIVATE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || refuse "PRIVATE_REPO must be <owner>/<name>"
+KEYS_PAGE="https://github.com/$PRIVATE_REPO/settings/keys"
 if [[ "$MODE" != delete ]]; then
   command -v ssh-keygen >/dev/null || refuse "ssh-keygen is not installed (Cloud Shell has it)"
   command -v shred >/dev/null || refuse "shred is not installed (Cloud Shell has it)"

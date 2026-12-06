@@ -247,7 +247,6 @@ function Invoke-HeadlessProbe {
 # --- private repository: begin (only the d03 suites reach this part) ---
 $KeyDir = "$Root\key"
 $Private = "$Root\private"
-$ExpectedPrivate = 'git@github.com:KonomiYuzu01/magic-600-cell-private.git'
 # github.com's SSH host keys and their SHA-256 fingerprints as GitHub publishes them:
 # https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
 # (read on 6 December 2026; each key below hashes to the fingerprint beside it).
@@ -401,7 +400,8 @@ function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
 
 function Invoke-Batches {
   if ($P.suite -notlike 'd03-*') { throw 'the private repository is for the d03 suites only' }
-  if ($P.private_repo -ne $ExpectedPrivate) { throw "unexpected private repository $($P.private_repo)" }
+  # The launcher builds it from PRIVATE_REPO=<owner>/<name>; only a GitHub SSH URL of that shape is used.
+  if ($P.private_repo -cnotmatch '^git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git$') { throw 'the private repository URL is malformed' }
   try { Get-DeployKey } catch { Log "deploy key: $($_.Exception.Message)"; Add-Failure 'deploy key or host keys'; return 33 }
   try {
     if ((Invoke-Git @('clone', '--quiet', '--branch', 'main', $P.private_repo, $Private) 'clone') -ne 0) { throw 'git clone failed' }
