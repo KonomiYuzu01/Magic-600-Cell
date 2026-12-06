@@ -154,6 +154,31 @@ minutes before the cap.
 When the file arrives, the VM decodes the sealed list again and writes `report-judged.json`, with the catch rate and
 false alarms. Then it pushes that file. Choose the run's hours so that the wait fits.
 
+### J0's reach half (E-F6): what is ready and what waits
+
+What the VM now has for a reach unit:
+
+- **The fixture.** Setup writes the D02 session fixture of `wj-ia-300` (E-F4).
+- **The build.** The reach half plays on the run's own build, the one setup builds at the run's commit. No frozen D02
+  build is on the VM. `run.ps1` passes no `--build`, `track_j.py` takes the newest build, and J0's record keeps the
+  build that each half used.
+- **A guard on the desktop.** A reach unit is refused before it starts when the desktop cannot hold its names file's
+  window.
+
+What waits: **a desktop of at least 2000x1200.** The names file fixes the window at J1's 2000x1200, and J0's record
+binds the file by its SHA-256. GCE's display, the Google Graphics Array, offers at most 1920x1200, with or without the
+T4's GRID driver. The free GitHub runner offers less. So no reach unit can run on either, and the guard refuses it.
+Three ways out, each beyond track E:
+
+1. **A virtual display driver on the VM** (an IddCx indirect display) that adds a 2000x1200 or larger mode. Cost: a
+   pinned, hash-checked driver and a setup step to install it, and a probe run to show that Godot's D3D12 window and
+   DirectComposition use it. Installing a driver is an owner decision (AGENTS.md, "Ask the owner"), and the driver is
+   not on the allowlist.
+2. **A Remote Desktop session to the VM itself at 2000x1200**, with the GPU used for remote sessions. Cost: a new
+   session model (the logon, the run task, the foreground rule, the warm-up and the probe), and a new rehearsal.
+3. **A new J0 draw by the owner at a resolution the VM holds** (for example 1880x1080). This changes J0's protocol, so
+   it needs Fable and the owner.
+
 ## The cost cap
 
 Each run is refused, before anything is created:

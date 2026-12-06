@@ -55,7 +55,10 @@
 #          (E-F1: an answer after play to one played attempt, from its own dumps; not an attempt, and one per attempt;
 #          --seed only for a unit with "sealed": true, to name its key; no list is decoded for it)
 #        python -B renderer/shell/track_j.py --reach <script> --names <names> --out <new folder> --j0 <J0 out folder>
-#          (J0's reach half; the J0 folder is a fresh copy of the owner's upload, inputs/j0-reach/ in the bucket)
+#          (J0's reach half; the J0 folder is a fresh copy of the owner's upload, inputs/j0-reach/ in the bucket. The reach
+#          half plays on this run's own build, the one startup.ps1 builds at the run's commit, as no frozen D02 build is
+#          on the VM: run.ps1 passes no --build, track_j.py takes the newest build, and J0's record keeps the build each
+#          half used. A reach unit whose desktop cannot hold its names file's window is refused (E-F6).)
 #      A unit whose driver is missing at the commit is refused and reported, and the batch goes on;
 #   4. decodes the sealed defect list (metadata m600-sealed-path, default adr-d03/sealed/defects-2-bound-b.json.gz.b64: gzip,
 #      then base64 on one line) to a temporary file only for a unit that names it, checks the decoded file's SHA-256
@@ -524,6 +527,16 @@ function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
       $names = Join-Path $BatchDir ($U.names -replace '/', '\')
       if (-not (Test-Path -LiteralPath $names -PathType Leaf)) { return (Deny-Unit $U.id "names $($U.names) is missing") }
       if (-not (Test-Path -LiteralPath "$Root\inputs\j0-reach")) { return (Deny-Unit $U.id 'J0 reach inputs were not uploaded to inputs/j0-reach/') }
+      # E-F6: the reach half plays at its names file's resolution, which J0's record binds by the file's sha256; a
+      # desktop that cannot hold that window would measure another one, so the unit does not start.
+      $wanted = $null
+      try { $wanted = (Get-Content -Raw -LiteralPath $names | ConvertFrom-Json).resolution } catch { }
+      $need = [regex]::Match("$wanted", '^([0-9]{2,5})x([0-9]{2,5})$')
+      $have = [regex]::Match("$desktop", '^([0-9]{2,5})x([0-9]{2,5})$')
+      if (-not $need.Success -or -not $have.Success -or [int]$have.Groups[1].Value -lt [int]$need.Groups[1].Value -or
+          [int]$have.Groups[2].Value -lt [int]$need.Groups[2].Value) {
+        return (Deny-Unit $U.id "the desktop $desktop cannot hold the names file's window $wanted")
+      }
       $j0 = "$WorkDir\$($U.id)\j0"
       Copy-Item -LiteralPath "$Root\inputs\j0-reach" -Destination $j0 -Recurse
       $argv = @('-B', 'renderer\shell\track_j.py', '--reach', $script, '--names', $names, '--out', $out, '--j0', $j0)

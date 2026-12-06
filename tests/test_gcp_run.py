@@ -1734,7 +1734,7 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertIn('return (Deny-Unit $U.id "the desktop $desktop cannot hold the names file\'s window $wanted")', reach)
         self.assertLess(reach.index("cannot hold the names file"), reach.index("'renderer\\shell\\track_j.py'"))
         header = RUN_PS1.read_text(encoding="utf-8")
-        self.assertIn("The reach half plays on this run's own build", header)
+        self.assertIn("half plays on this run's own build", header)
 
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
