@@ -875,6 +875,20 @@ class WindowsScriptStaticTests(unittest.TestCase):
         build = (ROOT / "renderer" / "core" / "build.cmd").read_text(encoding="utf-8")
         self.assertEqual(set(re.findall(r"%VENV%\\(\w+\.exe)", build)), {"cmake.exe", "ninja.exe"})
 
+    def test_registry_keys_are_created_only_when_missing(self):
+        # The probe of 6 December 2026 failed in Set-Desktop: New-Item -Force on a key that exists deletes and
+        # recreates it, and that delete threw. Every registry New-Item sits behind a Test-Path guard.
+        for path in (STARTUP_PS1, RUN_PS1):
+            code = "\n".join(ps_code(path))
+            for line in code.splitlines():
+                if "New-Item" in line and re.search(r"HK(LM|CU|CR|U|CC):", line):
+                    self.fail(f"{path.name}: a registry key made by New-Item outside the guard: {line.strip()}")
+        code = "\n".join(ps_code(STARTUP_PS1))
+        self.assertIn("if (-not (Test-Path -LiteralPath $Key)) { New-Item -Path $Key -Force | Out-Null }", code)
+        self.assertEqual(code.count("New-Item -Path $Key"), 1)
+        self.assertIn("Set-RegistryDword 'HKLM:\\SOFTWARE\\Microsoft\\ServerManager' 'DoNotOpenServerManagerAtLogon' 1", code)
+        self.assertIn("Set-RegistryDword 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Personalization' 'NoLockScreen' 1", code)
+
     def test_scripts_are_balanced(self):
         for path in (STARTUP_PS1, RUN_PS1):
             with self.subTest(script=path.name):

@@ -421,14 +421,20 @@ function New-RunUser {
   Log "created the local user $RunUser and set AutoAdminLogon (the password is not logged)"
 }
 
+function Set-RegistryDword([string]$Key, [string]$Name, [int]$Value) {
+  # The key is created only when it is missing. New-Item -Force on a key that already exists replaces it, deleting its
+  # values and subkeys first; the probe of 6 December 2026 failed in Set-Desktop with that delete's error ("Cannot
+  # delete a subkey tree because the subkey does not exist."), after the product build had passed.
+  if (-not (Test-Path -LiteralPath $Key)) { New-Item -Path $Key -Force | Out-Null }
+  Set-ItemProperty -LiteralPath $Key -Name $Name -Value $Value -Type DWord
+}
+
 function Set-Desktop {
   # Server Manager stays closed at logon: the per-machine value and its scheduled task.
-  New-Item -Path 'HKLM:\SOFTWARE\Microsoft\ServerManager' -Force | Out-Null
-  Set-ItemProperty -Path 'HKLM:\SOFTWARE\Microsoft\ServerManager' -Name 'DoNotOpenServerManagerAtLogon' -Value 1 -Type DWord
+  Set-RegistryDword 'HKLM:\SOFTWARE\Microsoft\ServerManager' 'DoNotOpenServerManagerAtLogon' 1
   Disable-ScheduledTask -TaskPath '\Microsoft\Windows\Server Manager\' -TaskName 'ServerManager' -ErrorAction SilentlyContinue | Out-Null
   # No lock screen, no display or sleep timeout: a locked console has no DWM composition for the product window.
-  New-Item -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization' -Force | Out-Null
-  Set-ItemProperty -Path 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization' -Name 'NoLockScreen' -Value 1 -Type DWord
+  Set-RegistryDword 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization' 'NoLockScreen' 1
   & powercfg.exe /change monitor-timeout-ac 0 | Out-Null
   & powercfg.exe /change standby-timeout-ac 0 | Out-Null
 }
