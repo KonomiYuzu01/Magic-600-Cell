@@ -121,15 +121,16 @@ What the owner provides (in the main checkout, as they already are):
 - `work/adr-line/out/a1/`: ADR-D01's collection of 48 professional tools;
 - `work/adr-line/out/a2/`: the reverse-engineering records;
 - `work/adr-line/out/a3/`: the pairing records;
-- `work/d03-inputs/`: the J0 reach inputs (`j0-reach/`, used by section 7.5, not by A2).
+- `work/d03-inputs/`: the J0 reach inputs (`work/d03-inputs/j0-reach/`, used by section 7.5, not by A2).
 
-Not read: `a4-figs/`, `work/adr-line/a4/` and anything from Taste Lab, which hold the owner's picks. The class rule of
+Not read: the A4 figure folder (a4-figs), `work/adr-line/a4/` and anything from Taste Lab, which hold the owner's picks. The class rule of
 ADR-D01's evidence section holds: source and public reference only.
 
 Which A1 rows need precedents: every row that is open and marked `taste: yes`, or whose gap is a layout, an
 arrangement, a default or an interaction pattern the frozen text leaves open. Rows that are pure porting of a frozen
-form (`gap: port`), K2 rows and value rows need none. The gap list marks each row that needs precedents in its `A2`
-column. The patterns to look for:
+form (`gap: port`), K2 rows and value rows need none. The gap list marks each row that needs precedents with `A2+T<n>` in its
+`Next` column: 20 rows (D03-P-12, P-25, P-32, F-03, F-07, F-11, F-12, F-16, C-01, C-03, C-07, C-10, C-14, S-01, S-05,
+S-17, E-08, E-21, L-03 and L-10). The patterns to look for:
 - dock and layout models with named presets, layout undo and refused drops (D01.36 to D01.38);
 - linked views with an unlinkable camera, a binding chip and an A/B wipe (D01.41, D01.42);
 - inspector tiers, numeric fields with a value ladder, pinned cards (D01.22 to D01.24);
@@ -179,15 +180,16 @@ demonstrated engineering failure, then the core workflow, legibility, cost and n
 
 The five topics, with A1's row groups:
 1. **T1 Frame and layouts:** the window, docks, the centre pane group, the four layouts, focus mode, maximise, density,
-   labels and settings search (A1 group F).
+   labels, settings search and the D2 states (A1 rows marked T1).
 2. **T2 Canvas:** linked Global and Local, free views, the binding chip, the A/B wipe, camera links, the instruments'
-   placement, anchors and markers, focus layers (group C).
+   placement, anchors and markers, focus layers, blocks in the views (rows marked T2).
 3. **T3 Solving surface:** the strip, the rail, the draft line and commit bar, the Library, the tools, the setup slot,
-   the top-bar cells, History and branches (group S).
+   the top-bar cells, direct twists, pinned cards and the completion moment (rows marked T3), with Track B's
+   method (D03-T-04) and the glance test (D03-T-05).
 4. **T4 Documents, editor and diagnostics:** the tabs, the editor pane, the console, the bottom panel, the command bar
-   (group E).
+   (rows marked T4).
 5. **T5 Learning and input:** the Learn layout's ladder, the help card, the key map and its disclosure, the palette,
-   radial menus, the practice copy and rewards' slots (group L and the input rows of group F).
+   radial menus, the practice copy and rewards' slots (rows marked T5).
 
 Each packet holds its A1 rows and A2 precedents and these limits:
 - ADR-D01's frozen frame: framework items, slot names and the frozen document forms; the inspector tiers; the D2 states;
@@ -217,7 +219,7 @@ profiles, the defect count and authors, the scoring rubric, Track B's method); a
 Output: `work/adr-d03/a3-round/`: the packets, each role's cards per round, and the outcome per topic.
 
 Acceptance:
-- Every A1 row marked `taste: yes` or `A3` has two or three options with a recommendation, a cost note and a
+- Every A1 row whose `Next` column names a topic has two or three options with a recommendation, a cost note and a
   mathematician's check.
 - No option reopens a frozen item or breaks the human-solve boundary.
 - Each surface the solve test needs (section 7.6) is in a packet.
@@ -283,7 +285,7 @@ The template is D02's J0 find half (`adr-d02-build-framework.md`, section 7):
 - kinds: a missing or wrong state, an unreachable command, a key that changes meaning silently, a word over budget, a
   pattern that reads by colour alone, a wrong default, a broken flow step and a boundary leak (a surface that suggests
   a move);
-- each agent sees text dumps of the screens it reaches (`run/d02-screen.jsonl` style), clean and faulted runs mixed;
+- each agent sees text dumps of the screens it reaches (as D02's run folders keep `d02-screen.jsonl`), clean and faulted runs mixed;
 - bar: at least 80% of planted defects found, with false alarms counted and reported;
 - isolation is enforced: the agent works where it can read only its brief and its run's dumps (D02-05's lesson,
   `adr-d02-astra-round-1.md`, "The freeze review").
@@ -349,9 +351,13 @@ These bind nothing. Per the order to release (decision 9), schedules come from m
 | A4, the pick page | about 0.5 | about 45 to 60 minutes |
 | The ADR text and its read | about 0.5 | none |
 | Fable's build framework | about 0.5 | none |
-| The build | see the gap list's totals | one gate sitting, about 30 minutes attended |
+| The build | about 10 to 15 (118 rows; about 420 agent hours at size midpoints, an upper bound) | one gate sitting, about 30 minutes attended |
 | The reduced run and J0's reach half | about 1 | about 30 minutes to start and close the sittings |
 | The decision page | | about 15 minutes |
 
-At D02's measured pace, A2 to A4 take about three to four calendar days and the build about four to six, so ADR-D03
-could finish about ten to twelve days after A2 starts.
+At D02's measured pace (about 210 estimated agent hours built in about five calendar days on parallel tracks), A2 to
+A4 take about three to four calendar days and the build about six to ten, so ADR-D03 could finish about twelve to
+fifteen days after A2 starts. That ends after the release target of 20 December 2026 before K2 has started; the gap
+list's conflict 10 records the tension for the owner. Two levers that do not cut scope: start the build's rows marked
+`build` (82, on frozen forms with no design question) beside A2 and A3 instead of after A4, and order first what the
+reduced run needs (gap list, "Totals").
