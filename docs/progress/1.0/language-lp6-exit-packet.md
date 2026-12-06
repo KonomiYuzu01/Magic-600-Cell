@@ -1,12 +1,22 @@
 # LP6 exit: the packet for the owner's language-product freeze card
 
-Status: **draft for the owner's sign-off; nothing here is frozen until the owner signs.** LP6 builds the language
-product's last parts (PHS.34): the path B importer, packaging and policy table version 1 under OV-5. Its plan is
-[language-lp6-plan.md](language-lp6-plan.md); acceptance is the owner's sign-off (plan section 2, PHS.35). The
-candidate is the head of milestone 1's pull request (#467, branch `claude/lp6-m1`) at `745ff917` (the code; the packet's own commit on top changes only this file), after the fixes for
-the candidate's review (section 6). Every result in this packet is for that head unless a row names another revision.
-The top integrator puts one card to the owner with the IR line's freeze card
-([language-ir-freeze-packet.md](language-ir-freeze-packet.md)). D0's documents merge before the card (section 4).
+Status: **frozen.** The owner signed on 6 December 2026, taking every recommended option: all fourteen rows of the
+identity tower join the base tier, Lean's L1 to L3 are built in a cloud session, and the Windows evidence is CI's
+([decision](../../wiki/decisions/owner-decisions-2026-12-06-lp6-freeze.md)). Milestone 1 merged as pull request 467
+(`b99856a2`). Its final code head is `ceb9d4de`, which differs from `745ff917` only by `c600-import`'s check for a
+parent component in an output path, on Windows (`9226efa2`), and one wiki claim's digest. D0's documents merged as pull
+request 473 (`8215ffa8`). After the IR freeze's renames (pull request 471, `cb3d9918`), policy table version 1's
+identity is `f61457a29f54f4e23bacc70b1d2bc1bf915596ec1fa97b0d93331ef1ed1b8866` and the base tier's digest is
+`80cafbe0b0c34c2522c04dce55d9353ff487bdcdde80fd7644fba8e78cba35ef`. The renames changed only the IR identifiers and
+line pointers in the base tier's entries.
+
+LP6 built the language product's last parts (PHS.34): the path B importer, packaging and policy table version 1 under
+OV-5. Its plan is [language-lp6-plan.md](language-lp6-plan.md); acceptance is the owner's sign-off (plan section 2,
+PHS.35). The candidate was the head of milestone 1's pull request (#467, branch `claude/lp6-m1`) at `745ff917` (the
+code; the packet's own commit on top changes only this file), after the fixes for the candidate's review (section 6).
+Every result in this packet is for that head unless a row names another revision. The integrator put the card to the
+owner after the IR line's freeze card ([language-ir-freeze-packet.md](language-ir-freeze-packet.md)). D0's documents
+merged before the card (section 4).
 
 ## 1. What the owner accepts
 
