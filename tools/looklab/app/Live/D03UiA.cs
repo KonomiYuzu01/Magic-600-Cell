@@ -16,6 +16,31 @@ internal static class D03UiA
         BarCheckChipAndParameters(host, frame, fault);
         SampleDockUndoActsOnTheSampleHistory(host, frame, fault);
         LongHistoryBuildsTheRowsInView(host, frame, fault);
+        PaletteRunsTheHintAsWritten(host, frame, fault);
+    }
+
+    // Fix 5: in the palette, the hint's phrase "jumble.cap.name 91" without ">" shows typed mode's one row before Enter,
+    // and Enter runs that row, the same as "> jumble.cap.name 91"; a search is unchanged.
+    private static void PaletteRunsTheHintAsWritten(Node host, ChromeFrame frame, string fault)
+    {
+        string root = OS.GetCmdlineUserArgs()[0];
+        var registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "docs/progress/1.0/command-table.json")));
+        registry.AddRows(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "tools/looklab/data/design/command-rows-d02.json")));
+        var keymap = Keymap.Parse(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "tools/looklab/data/design/keymap.json")), registry);
+        var model = new PaletteModel(registry, keymap, (command, argument) => null);
+        var palette = new CommandPalette(model, () => frame.Tokens);
+        var ran = new List<PaletteRow>();
+        palette.Run += ran.Add;
+        host.AddChild(palette);
+        palette.Open(); palette.Type("> jumble.cap.name 91");
+        PaletteRow[] typed = palette.Rows.ToArray();
+        palette.Open(); palette.Type("jumble.cap.name 91");
+        Require(palette.Rows.Count == 1 && typed.Length == 1 && palette.Rows[0] == typed[0] && palette.Rows[0].Argument == "91", fault,
+            "the hint's phrase does not list typed mode's row before Enter");
+        Require(palette.Accept() && ran.Count == 1 && ran[0] == typed[0] && !palette.IsOpen, fault, "Enter on the hint's phrase did not run its row");
+        palette.Open(); palette.Type("cap 91");
+        Require(palette.Rows.SequenceEqual(model.Rows("cap 91")), fault, "a filter with another first word is no longer a search");
+        palette.Close(); palette.QueueFree();
     }
 
     // A6 (D03-P-41): a History past LongLists.From entries builds the entries in view, with spacers for the rest. Before
