@@ -184,6 +184,11 @@ class D1StatusPatterns(unittest.TestCase):
                       [{"role": "conflict", "shape": "cross_hatch", "views": ["Side"]}], []):
             dump["d03"]["d"]["status"] = wrong
             self.assertTrue(d.shape(dump), wrong)
+        # Review minor 1: a count that is no number gives a problem line, not a TypeError.
+        dump["d03"]["d"]["status"] = [{"role": "conflict", "shape": "cross_hatch", "views": ["Global"]}]
+        dump["status_patterns"]["statuses"]["preview"]["local"] = "many"
+        self.assertTrue(any("preview.local is 'many'" in problem for problem in d.shape(dump)), d.shape(dump))
+        dump["status_patterns"]["statuses"]["preview"]["local"] = 0
         # Nothing sent: nothing is on screen, whatever the counts say.
         dump["status_patterns"]["sent"] = False
         dump["d03"]["d"]["status"] = []

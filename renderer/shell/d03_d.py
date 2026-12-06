@@ -91,16 +91,28 @@ def on_screen(status_patterns) -> list[tuple[str, str, list[str]]]:
     shown = []
     for role, entry in (status_patterns.get("statuses") or {}).items():
         shape = ((entry or {}).get("pattern") or {}).get("shape")
-        views = [view for view, key in zip(VIEWS, ("global", "local")) if (entry or {}).get(key, 0) > 0]
+        views = [view for view, key in zip(VIEWS, ("global", "local")) if drawn((entry or {}).get(key))]
         if shape and views:
             shown.append((role, shape, views))
     return shown
+
+
+def drawn(count) -> bool:
+    """A view's count of drawn pieces: a positive integer is drawn; anything else (a missing, negative or non-numeric
+    value) is not, and status_problems names the bad value."""
+    return isinstance(count, int) and not isinstance(count, bool) and count > 0
 
 
 def status_problems(status: list, status_patterns) -> list[str]:
     """d03.d.status lists exactly the status patterns on screen, in order, each with its role, the shape word that
     status-patterns.json gives that role, and the views that draw it."""
     problems = []
+    if isinstance(status_patterns, dict):
+        for role, entry in (status_patterns.get("statuses") or {}).items():
+            for key in ("global", "local"):
+                value = (entry or {}).get(key, 0)
+                if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+                    problems.append(f"status_patterns.statuses.{role}.{key} is {value!r}, not a count of pieces")
     listed = []
     for i, entry in enumerate(status):
         if not (isinstance(entry, dict) and set(entry) == {"role", "shape", "views"}):
