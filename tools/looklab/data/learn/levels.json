@@ -1,6 +1,6 @@
 {
   "format": "magic600-d03-levels/1",
-  "note": "ADR-D03's Learn ladder (build framework, part 1, step E1; provisional choices PV-1 and PV-2). One row per level of docs/progress/1.0/level-game-learning-sequence.md, sections 4 and 5, in that record's order. id and name are the level's heading; card is its skill line, word for word; discloses names the layout that holds the level's surface and the command rows its Discloses line names that the table or a draft file carries. A level discloses and never enables (the sequence's rule R1). fixture names a fixture of fixtures.json, or null.",
+  "note": "ADR-D03's Learn ladder (build framework, part 1, step E1; provisional choices PV-1, PV-2 and PV-10). One row per level of docs/progress/1.0/level-game-learning-sequence.md, sections 4 and 5, in that record's order. id and name are the level's heading; card is its skill line, word for word; discloses names the layout that holds the level's surface and the command rows its Discloses line names that the table or a draft file carries. A level discloses and never enables (the sequence's rule R1). The mark transferred is derived from the sequence's order: it is read only from the progress store, never set by a check, and stands for a level whose skill a later level carried over (PV-10, provisional, for Fable at CS). fixture names a fixture of fixtures.json, or null.",
   "marks": {
     "open": "open",
     "passed": "passed",
