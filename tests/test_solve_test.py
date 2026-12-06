@@ -766,6 +766,23 @@ class Fix(Sandbox):
         doc = solve_test.report(self.root)
         self.assertEqual((doc["profiles"]["researcher"]["not_run"], doc["profiles"]["researcher"]["units"]), (2, 3))
 
+    def test_f5_the_judged_report_is_written_beside_the_report(self):
+        # E-F5: the judged report could run only where the list may be decoded, the VM, and it never ran there. With
+        # --judged the driver writes report-judged.json and leaves report.json as it was.
+        (self.root / "report.json").write_text('{"kept": true}', encoding="utf-8")
+        defects = self.root / "list.json"
+        defects.write_text(json.dumps({"format": "magic600-d03-defects/1", "defects": [{"id": "zz-1", "change": []}]}))
+        judged = self.root / "judged.json"
+        judged.write_text(json.dumps({"format": solve_test.JUDGED_FORMAT, "units": {}}))
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = solve_test.main(["--report", str(self.root), "--defects", str(defects), "--judged", str(judged)])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads((self.root / "report.json").read_text(encoding="utf-8")), {"kept": True})
+        self.assertEqual(json.loads((self.root / solve_test.JUDGED_REPORT).read_text(encoding="utf-8"))["format"],
+                         solve_test.REPORT_FORMAT)
+        self.assertEqual(solve_test.JUDGED_REPORT, "report-judged.json")
+
 
 class Runner(unittest.TestCase):
     """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes

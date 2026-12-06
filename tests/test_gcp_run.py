@@ -1700,6 +1700,29 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertIn("elseif ($result -eq 'not run') { $notRun++ }", body)
         self.assertIn('$passed passed, $notBuilt not built, $notRun not run, $failed failed or refused"', body)
 
+    def test_f5_the_vm_waits_for_judged_json_and_writes_the_judged_report(self):
+        # E-F5: after report.json the runner waits, up to $JudgedMinutes (90) and never past 30 minutes before the
+        # cap, for adr-d03/<tree>/<run-id>/judged.json, then runs --report --defects --judged into report-judged.json
+        # and pushes it. The list is decoded only for that call and deleted after it.
+        code = ps_code(RUN_PS1)
+        text = "\n".join(code)
+        self.assertIn("$JudgedMinutes = 90", text)
+        judged = "\n".join(block(code, "function Invoke-Judged", "return 0"))
+        self.assertIn("$until = (Get-Date).ToUniversalTime().AddMinutes($JudgedMinutes)", judged)
+        self.assertIn("if ($Deadline.AddMinutes(-30) -lt $until) { $until = $Deadline.AddMinutes(-30) }", judged)
+        self.assertIn('while (-not (Test-Path -LiteralPath "$RunDir\\judged.json")) {', judged)
+        self.assertIn("Update-Private", judged)
+        self.assertIn("'--report', $RunDir, '--defects', $sealed, '--judged', \"$RunDir\\judged.json\"", judged)
+        self.assertIn('@("$RunRel/report-judged.json")', judged)
+        self.assertIn("Remove-Item -LiteralPath $sealed", judged.split("finally", 1)[1])
+        batches = "\n".join(block(code, "function Invoke-Batches", "$runDir = "))
+        end = text[text.index("$reported = Invoke-Report $runDir $runRel"):]
+        end = end[:end.index("return $status")]
+        self.assertIn("if ($reported -eq 0) {", end)
+        self.assertIn("$judgedCode = Invoke-Judged $runDir $runRel $deadline", end)
+        self.assertIn("38 the judged report could not be written or pushed", RUN_PS1.read_text(encoding="utf-8"))
+        self.assertTrue(batches)
+
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
 class D03RerunSealedTests(StubbedGcloud):
