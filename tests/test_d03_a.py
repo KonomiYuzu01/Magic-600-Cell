@@ -585,5 +585,41 @@ class FixEscapeDoesOneThing(unittest.TestCase):
         self.assertEqual([next(i for i, step in enumerate(steps) if word in step) for word in order], list(range(6)))
 
 
+class FixTypedHint(unittest.TestCase):
+    """Reduced run, fix 5: the Local view's frozen hint (ADR-D02.12, jumble-words.json local.empty) reads
+    "... F1 › jumble.cap.name <id>"; typed as written, without ">", it was only a search filter that matched nothing.
+    A filter whose first word is exactly a row id, with an argument after it and no search hit, reads as typed mode:
+    the list shows typed mode's one row before Enter, and Enter runs it through the same path. Every other filter is a
+    search (integrator's option a)."""
+
+    def hint_filter(self):
+        words = json.loads(text(LAB / "data" / "design" / "jumble-words.json"))["sentences"]
+        hint = next(w["text"] for w in words if w["id"] == "local.empty")
+        return hint.split("\u203a ", 1)[1].replace("<id>", "91")
+
+    def test_the_hints_phrase_is_no_search_hit(self):
+        """If the search ever matches the hint's whole phrase, the phrase would stay a search: this check fails then."""
+        self.assertEqual(self.hint_filter(), "jumble.cap.name 91")
+        terms = self.hint_filter().lower().split()
+        rows = []
+        for name in (ROOT / "docs" / "progress" / "1.0" / "command-table.json",
+                     *(LAB / "data" / "design" / f for f in ("command-rows-d02.json", "command-rows-draft.json",
+                                                             "command-rows-d03.json"))):
+            rows += [(r["id"], r["label"]) for r in json.loads(text(name))["commands"]]
+        self.assertEqual([i for i, label in rows if all(t in i.lower() or t in label.lower() for t in terms)], [])
+
+    def test_the_palette_lists_and_runs_the_typed_row(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
+        has(self, "public string? AsTyped(string text)", model)
+        has(self, "public IReadOnlyList<PaletteRow> Find(string text)", model)
+        has(self, "text = AsTyped(text) ?? text;", model)
+        palette = text(LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs")
+        find = palette.split("private IReadOnlyList<PaletteRow> Find()")[1].split("\n    }\n")[0]
+        has(self, "return Model.Find(Query.Text);", find)
+        lacks(self, "Typed mode", find)
+        has(self, "(nameof(D03AFixTypedHintNamesTheCap), D03AFixTypedHintNamesTheCap)", text(LAB / "tests" / "D03ATests.cs"))
+        has(self, "PaletteRunsTheHintAsWritten(host, frame, fault);", text(LAB / "app" / "Live" / "D03UiA.cs"))
+
+
 if __name__ == "__main__":
     unittest.main()
