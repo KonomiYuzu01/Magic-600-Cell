@@ -390,7 +390,7 @@ class Review(Sandbox):
         shell = FakeShell()
         code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("m4"),
                                            "chrome", defects_path=defects, seed=1, player=shell)
-        self.assertEqual((code, record["status"]), (2, "refused"))
+        self.assertEqual((code, record["status"]), (1, "failed"))
         self.assertEqual(shell.calls, [], "the unit stops before play")
         self.assertEqual(record["problems"], [solve_test.NOT_PREPARED])
         for path in self.out("m4").rglob("*"):
@@ -416,7 +416,7 @@ class Review(Sandbox):
         shell = FakeShell()
         code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("m5"),
                                            "chrome", defects_path=defects, seed=1, player=shell)
-        self.assertEqual((code, record["problems"], shell.calls), (2, [solve_test.NOT_PREPARED], []))
+        self.assertEqual((code, record["problems"], shell.calls), (1, [solve_test.NOT_PREPARED], []))
 
     def test_q3_a_missing_ledger_fails_closed_and_a_crash_still_counts(self):
         # A ledger folder that does not exist was skipped silently (the cap failed open), and a crash or the runner's
@@ -533,6 +533,81 @@ class Review(Sandbox):
             solve_test.plant({"id": "u", "change": []}, Path(folder), passed=[])
             store = json.loads((Path(folder) / "data" / "learn" / "progress.json").read_text(encoding="utf-8"))
             self.assertEqual(store["passed"], [])
+
+    def test_m4_a_planted_units_preparation_failure_looks_like_a_clean_ones(self):
+        # The runner's read of 156bfa20: the planting failure's status ("refused") and exit (2) marked the unit even
+        # with a neutral problem, since only a planted unit could reach them. A clean unit's failed copy of the data
+        # root and a planted unit's refused change (M4) or refused file (M5) end alike: failed, exit 1, NOT_PREPARED.
+        unit = "novice/lv5-wanted"
+        records = {}
+        kept = solve_test.copy_data
+
+        def broken(folder):
+            raise OSError("the copy failed")
+        solve_test.copy_data = broken
+        try:
+            records["clean"] = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])),
+                                                   self.out("c1"), "chrome", player=FakeShell())
+        finally:
+            solve_test.copy_data = kept
+        keymap = sorted((solve_test.ROOT / "tools/looklab/data/design/keymaps").glob("*.json"))[0].name
+        for seed, name, change in ((1, "m4", {"file": "learn/levels.json", "path": ["marks", "open"], "op": "set",
+                                              "value": "open"}),
+                                   (2, "m5", {"file": f"design/keymaps/{keymap}", "path": ["format"], "op": "set",
+                                              "value": "x"})):
+            defects = self.root / f"{name}.json"
+            defects.write_text(json.dumps({"format": "magic600-d03-defects/1", "defects": [{"id": "zz", "change": [change]}]}))
+            records[name] = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out(name),
+                                                "chrome", defects_path=defects, seed=seed, player=FakeShell())
+        identity = ("key", "seed", "sealed")
+        clean_code, clean = records["clean"]
+        self.assertEqual((clean_code, clean["status"], clean["problems"]), (1, "failed", [solve_test.NOT_PREPARED]))
+        for name in ("m4", "m5"):
+            code, record = records[name]
+            with self.subTest(name=name):
+                self.assertEqual(code, clean_code)
+                self.assertEqual({k: v for k, v in record.items() if k not in identity},
+                                 {k: v for k, v in clean.items() if k not in identity})
+
+    def test_no_message_the_driver_prints_holds_a_leak_word(self):
+        # Fable's closure check (6 December 2026): a malformed sealed list made the driver print "the defect list is
+        # not ..." into unit.log, which is pushed, and only a sealed unit can show it. No message the driver can print,
+        # on any path, holds a leak word: not its own raise and print texts, not a usage line, not a traceback.
+        import ast
+        tree = ast.parse((solve_test.HERE / "solve_test.py").read_text(encoding="utf-8"))
+        texts = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Raise) or (isinstance(node, ast.Call) and getattr(node.func, "id", "") == "print"):
+                texts += [c.value for c in ast.walk(node) if isinstance(c, ast.Constant) and isinstance(c.value, str)]
+        self.assertTrue(texts)
+        for text_ in texts:
+            self.assertEqual(solve_test.leaks(text_), [], text_)
+        unit = "novice/lv5-wanted"
+        script = self.script(unit_script(unit, [{"chord": "A"}]))
+        bad = self.root / "list.json"
+        bad.write_text(json.dumps({"format": "x"}))
+        kept = solve_test.play
+
+        def crash(*args):
+            raise RuntimeError("a defect in the shell")
+        cases = [["--unit", unit, "--script", str(script), "--out", str(self.out("l1")), "--lane", "chrome",
+                  "--defects", str(bad), "--seed", "1"],
+                 ["--unit", unit, "--script", str(script), "--out", str(self.out("l2")), "--lane", "chrome"],
+                 ["--unit", unit, "--defects"]]
+        for argv in cases:
+            with self.subTest(argv=argv[-2:]):
+                out, err = io.StringIO(), io.StringIO()
+                solve_test.play = crash
+                try:
+                    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                        try:
+                            code = solve_test.main(argv)
+                        except SystemExit as stop:
+                            code = stop.code
+                finally:
+                    solve_test.play = kept
+                self.assertNotEqual(code, 0)
+                self.assertEqual(solve_test.leaks(out.getvalue() + err.getvalue()), [], out.getvalue() + err.getvalue())
 
 
 class Runner(unittest.TestCase):

@@ -395,12 +395,12 @@ def load_defects(path: Path) -> list[dict]:
     rows = doc if isinstance(doc, list) else doc.get("defects") if isinstance(doc, dict) and \
         doc.get("format") in DEFECTS_FORMATS else None
     if not isinstance(rows, list) or not rows:
-        raise ValueError(f"the defect list is not {DEFECTS_FORMATS[0]} with a nonempty defects list")
+        raise ValueError("the unit's list is not in its format, or it is empty")
     seen = set()
     for row in rows:
         if not isinstance(row, dict) or not isinstance(row.get("id"), str) or not isinstance(row.get("change"), list) \
                 or row["id"] in seen:
-            raise ValueError("a defect needs a unique id and a change list")
+            raise ValueError("an entry of the unit's list needs a unique id and a change list")
         seen.add(row["id"])
     return rows
 
@@ -564,7 +564,7 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     if lane not in LANES:
         raise ValueError(f"--lane is one of {', '.join(LANES)}")
     if (defects_path is None) != (seed is None):
-        raise ValueError("--defects and --seed come together")
+        raise ValueError("the unit's list and its seed come together")
     if out.exists():
         raise ValueError("--out must be a new folder")
     if leaks(out.name) or leaks(unit):
@@ -603,13 +603,15 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     shutil.copy2(script_path, folder / "script.json")
     # The unit's data root: planted from the sealed list's defect for this seed, or clean. Its name holds no leak.
     defect = select(load_defects(defects_path), profile, fixture_id, seed) if sealed else {"id": None, "change": []}
+    # A data root that cannot be prepared ends one way for every unit, clean or not: failed, exit 1, NOT_PREPARED. A
+    # refused change (M4) or a refused file (M5) can only meet a planted unit, so no status of its own may mark it.
     try:
         plant(defect, out, passed=PROFILES[profile]["passed"])
-    except ValueError:
+    except (ValueError, OSError):
         shutil.rmtree(out / DATA, ignore_errors=True)
-        record.update(status="refused", problems=[NOT_PREPARED])
+        record.update(status="failed", problems=[NOT_PREPARED])
         write_record(out, record)
-        return 2, record
+        return 1, record
     played = out / "played.json"
     write_json(played, played_script(fixture, script["steps"]))
     state = fixture["state"] if fixture["state"] != "mid-solve" else None
@@ -758,7 +760,14 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    # Every line the driver prints goes to unit.log, which the runner pushes: none may hold a leak word, so the usage
+    # and argparse's errors (which name the options) are replaced by one fixed line (Fable's closure check).
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0], usage=argparse.SUPPRESS)
+
+    def refuse(message: str):
+        print("solve_test: the command line is not one that the runner gives")
+        raise SystemExit(2)
+    parser.error = refuse
     action = parser.add_mutually_exclusive_group(required=True)
     action.add_argument("--unit", help="PROFILE/FIXTURE")
     action.add_argument("--brief", metavar="PROFILE/FIXTURE", help="write the unit's brief into --out")
@@ -795,6 +804,9 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, OSError) as error:
         print(f"solve_test: {error}")
         return 2
+    except Exception as error:  # a crash prints no traceback, whose source lines would name the list
+        print(f"solve_test: the unit stopped: {type(error).__name__}")
+        return 1
     if record["status"] == "not_built":
         print(f"M600_D03_UNIT_NOT_BUILT unit={record['unit']} blocked={record.get('blocked')}")
         return NOT_BUILT_EXIT

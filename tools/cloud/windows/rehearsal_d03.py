@@ -39,9 +39,9 @@ DEFECTS = {"format": "magic600-d03-defects/1", "defects": [
 ]}
 BATCH_FORMAT = "m600-d03-batch/1"
 SCRIPT_FORMAT = "magic600-d03-unit-script/1"
-# The five units of batch-1: u01 plays a clean unit in the chrome lane; u02 decodes the list for a fixture that is not
-# built (the driver exits 3); u03 decodes it and plays its planted copy headless; u04 plays the window lane, which a
-# runner without a GPU may fail; r01 is refused, as no J0 inputs are uploaded.
+# The five units of batch-1: u01 plays a clean unit in the chrome lane; u02 is sealed, so the runner decodes the list
+# for it, on a fixture that is not built (the driver exits 3); u03 is sealed and plays its planted copy headless; u04
+# plays the window lane, which a runner without a GPU may fail; r01 is refused, as no J0 inputs are uploaded.
 UNITS = [
     {"id": "u01", "kind": "solve", "profile": "novice", "fixture": "lv5-wanted", "script": "scripts/u01.json",
      "seed": 7001, "lane": "chrome", "sealed": False},
@@ -60,7 +60,7 @@ EXPECTED = {
     "u02": r"not built",
     "u03": r"pass|fail: exit \d+",
     "u04": r"pass|fail: exit \d+",
-    "r01": re.escape("refused: J0 reach inputs were not uploaded to inputs/j0-reach/"),
+    "r01": re.escape("refused: the unit could not start"),
 }
 
 
@@ -163,6 +163,9 @@ def verdict(root: Path, tree: str, run_id: str, code: int, logs: Path, temps: li
             script = (one / unit["script"]).read_bytes() if (one / unit["script"]).is_file() else b""
             if hashlib.sha256(script).hexdigest() not in record:
                 bad.append(f"{unit['id']}'s record holds another script_sha256 than the pushed script's")
+    # A refusal says only that in the results; its reason is in the run's own log.
+    if "unit r01 not started: J0 reach inputs were not uploaded" not in text_of(logs / "run.log"):
+        bad.append("run.log does not give r01's reason")
     two = run / "batch-2"
     if "refused: format is not m600-d03-batch/1" not in text_of(two / "results" / "summary.txt"):
         bad.append("batch-2 was not refused for its format")

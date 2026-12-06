@@ -25,8 +25,10 @@
 # hold the foreground for more than five seconds (Godot activates its window at show, and the shell hands the
 # foreground back only when its scene is ready), which d02_run's window rule counts as a mismatch: the T4 probe of
 # 6 December 2026 failed its first smoke run on that alone and passed its second. The warm-up is logged as
-# "warm-up: exit N after S s", is never scored or counted, never reaches the probe's result, a batch or the ledger
-# root, and never stops the suite. A relaunch after a Spot preemption is a fresh VM, whose run.ps1 warms up again.
+# "warm-up: exit N after S s (<ok|foreground|failed>)", is never scored or counted, and never reaches the probe's
+# result, a batch or the ledger root. A foreground-only mismatch (the cold start's hold) goes on and reaches the
+# report as a machine finding (warm-up.json); any other failure stops a d03 suite with 37 before its first batch
+# (CS Q9), and the probe goes on. A relaunch after a Spot preemption is a fresh VM, whose run.ps1 warms up again.
 #
 # The batch loop. The run's agents, in Claude Code cloud sessions, push step scripts to the owner's private
 # repository (metadata m600-private-repo). This script:
@@ -62,7 +64,8 @@
 #        python -B renderer/shell/solve_test.py --report <private clone>\adr-d03\<tree>\<run-id> --defects <file>
 #      with the sealed list decoded as in 4 and deleted afterwards, and pushes adr-d03/<tree>/<run-id>/report.json. The
 #      report reads the run's own folder only. No batch can ask for it: --report is not one of the allowlist's
-#      forms, and only the driver decodes the list, on the run's machine (framework 0.5). The report's own output
+#      forms, and the runner decodes the list only on the run's machine, into a temporary file that the driver reads
+#      (framework 0.5). The report's own output
 #      stays in C:\m600\work, which is neither pushed nor uploaded, so the decoded list's path reaches no log.
 #
 # The manifest, adr-d03/<tree>/<run-id>/batch-<n>/manifest.json (format m600-d03-batch/1):
@@ -421,15 +424,16 @@ function Get-SealedFile {
   if (-not (Test-Path -LiteralPath $source)) { throw "the sealed list $($P.sealed_path) is missing" }
   $bytes = [Convert]::FromBase64String((Get-Content -Raw -LiteralPath $source).Trim())
   $target = Join-Path $env:TEMP ('m600-' + [Guid]::NewGuid().ToString('N') + '.json')
-  $in = New-Object IO.MemoryStream (, $bytes)
-  $gzip = New-Object IO.Compression.GZipStream ($in, [IO.Compression.CompressionMode]::Decompress)
-  $out = [IO.File]::Create($target)
-  try { $gzip.CopyTo($out) } finally { $out.Dispose(); $gzip.Dispose(); $in.Dispose() }
-  $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant()
-  if ($digest -ne $P.sealed_sha256) {
-    Remove-Item -LiteralPath $target -Force
-    throw "the decoded sealed list has SHA-256 $digest, not $($P.sealed_sha256)"
-  }
+  # Any failure from here on deletes the file it may have left (a decode can throw part way, before the caller holds
+  # the path), and the mismatch names no digest, as its message reaches the unit's status and the log.
+  try {
+    $in = New-Object IO.MemoryStream (, $bytes)
+    $gzip = New-Object IO.Compression.GZipStream ($in, [IO.Compression.CompressionMode]::Decompress)
+    $out = [IO.File]::Create($target)
+    try { $gzip.CopyTo($out) } finally { $out.Dispose(); $gzip.Dispose(); $in.Dispose() }
+    $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant()
+    if ($digest -ne $P.sealed_sha256) { throw 'the decoded sealed list does not have the SHA-256 that the launch named' }
+  } catch { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue; throw }
   return $target
 }
 
@@ -464,10 +468,15 @@ function Test-Manifest($Manifest, [int]$Batch) {
   return $null
 }
 
-# One unit through the allowlist; returns "pass", "not built", "fail: ..." or "refused: ...".
+# A unit refused before the driver starts says only that in its result, which summary.txt and the agents read; its
+# reason, plain text with no digest and no decoded file's path, goes to the run's own log (integrator, 6 December
+# 2026). A seal failure can only meet a sealed unit, so its words must not reach the results.
+function Deny-Unit([string]$Id, [string]$Why) { Log "unit $Id not started: $Why"; return 'refused: the unit could not start' }
+
+# One unit through the allowlist; returns "pass", "not built", "fail: ..." or "refused: the unit could not start".
 function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
   $script = Join-Path $BatchDir ($U.script -replace '/', '\')
-  if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { return "refused: script $($U.script) is missing" }
+  if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { return (Deny-Unit $U.id "script $($U.script) is missing") }
   $out = "$WorkDir\$($U.id)\out"
   New-Item -ItemType Directory -Force -Path "$WorkDir\$($U.id)" | Out-Null
   $log = "$WorkDir\$($U.id)\unit.log"
@@ -475,18 +484,18 @@ function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
   try {
     if ($U.kind -eq 'solve') {
       if (-not (Test-Path -LiteralPath "$Repo\renderer\shell\solve_test.py")) {
-        return "refused: renderer/shell/solve_test.py does not exist at $($P.sha)"
+        return (Deny-Unit $U.id "renderer/shell/solve_test.py does not exist at $($P.sha)")
       }
       $argv = @('-B', 'renderer\shell\solve_test.py', '--unit', "$($U.profile)/$($U.fixture)", '--script', $script,
                 '--out', $out, '--lane', $U.lane, '--ledger', $LedgerRoot)
       if ($U.sealed) {
-        try { $sealed = Get-SealedFile } catch { return "refused: $($_.Exception.Message)" }
+        try { $sealed = Get-SealedFile } catch { return (Deny-Unit $U.id $_.Exception.Message) }
         $argv += @('--defects', $sealed, '--seed', "$($U.seed)")
       }
     } else {
       $names = Join-Path $BatchDir ($U.names -replace '/', '\')
-      if (-not (Test-Path -LiteralPath $names -PathType Leaf)) { return "refused: names $($U.names) is missing" }
-      if (-not (Test-Path -LiteralPath "$Root\inputs\j0-reach")) { return 'refused: J0 reach inputs were not uploaded to inputs/j0-reach/' }
+      if (-not (Test-Path -LiteralPath $names -PathType Leaf)) { return (Deny-Unit $U.id "names $($U.names) is missing") }
+      if (-not (Test-Path -LiteralPath "$Root\inputs\j0-reach")) { return (Deny-Unit $U.id 'J0 reach inputs were not uploaded to inputs/j0-reach/') }
       $j0 = "$WorkDir\$($U.id)\j0"
       Copy-Item -LiteralPath "$Root\inputs\j0-reach" -Destination $j0 -Recurse
       $argv = @('-B', 'renderer\shell\track_j.py', '--reach', $script, '--names', $names, '--out', $out, '--j0', $j0)
@@ -590,7 +599,20 @@ function Invoke-Batches {
         # that a lingering process still holds is left out and logged, as in the probe; a copy never ends the run.
         $dest = "$results\$($u.id)"
         New-Item -ItemType Directory -Force -Path $dest | Out-Null
-        foreach ($item in @("$work\$($u.id)\out", "$work\$($u.id)\unit.log", "$work\$($u.id)\unit.log.err")) {
+        $items = @("$work\$($u.id)\out", "$work\$($u.id)\unit.log", "$work\$($u.id)\unit.log.err")
+        # A unit whose record still says 'started' stopped mid-play (a crash or the 30-minute kill): the driver's
+        # withholding of out/run never ran, so only its record goes back, with the driver's own logs.
+        $record = "$work\$($u.id)\out\solve-test.json"
+        $status = $null
+        try { $status = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).status } catch { }
+        if ($status -eq 'started') {
+          New-Item -ItemType Directory -Force -Path "$dest\out" | Out-Null
+          $copyErrors = $null
+          Copy-Item -LiteralPath $record -Destination "$dest\out" -Force -ErrorAction SilentlyContinue -ErrorVariable copyErrors
+          foreach ($e in @($copyErrors)) { if ($e) { Log "batch $n unit $($u.id): not copied: $($e.Exception.Message)" } }
+          $items = @("$work\$($u.id)\unit.log", "$work\$($u.id)\unit.log.err")
+        }
+        foreach ($item in $items) {
           if (-not (Test-Path -LiteralPath $item)) { continue }
           $copyErrors = $null
           Copy-Item -LiteralPath $item -Destination $dest -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable copyErrors

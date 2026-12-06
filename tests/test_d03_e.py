@@ -223,6 +223,15 @@ class LadderPane(unittest.TestCase):
         self.assertIn('Equal(disclosure.State("orbit.switch", "Tab"), KeyCapState.Bound);', start)
         self.assertIn('Equal(disclosure.State("target.current.set", "T"), KeyCapState.Unbound);', start)
         self.assertIn('Equal(disclosure.State("target.current.set", "T"), KeyCapState.Disclosed);', start)
+        # O1 (Fable's closure check): a bound row that no level names opens quiet at the start, for every profile.
+        self.assertIn('Equal(disclosure.State("appearance.high_contrast.set", "H"), KeyCapState.Bound);', start)
+        self.assertIn('Equal(none.State("appearance.high_contrast.set", "H"), KeyCapState.Bound);', start)
+        self.assertIn('Equal(none.State("orbit.switch", "Tab"), KeyCapState.Unbound);', start)
+        learn = text(LAB / "app" / "Chrome" / "Model" / "Learn.cs")
+        method = learn[learn.index("public void StartDisclosure("):]
+        method = method[:method.index("\n    }\n")]
+        self.assertIn("var named = new HashSet<string>(Levels.SelectMany(level => level.Keys), StringComparer.Ordinal);", method)
+        self.assertIn("if (!named.Contains(binding.Command)) commands.Add(binding.Command);", method)
 
     def test_the_ladder_enables_nothing(self):
         """Rule R1: no ladder code names a command's availability, a key or a layout's vocabulary. The behavioural half

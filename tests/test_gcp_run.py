@@ -872,8 +872,11 @@ class WindowsScriptStaticTests(unittest.TestCase):
         code = "\n".join(ps_code(RUN_PS1))
         sealed = "\n".join(block(ps_code(RUN_PS1), "function Get-SealedFile", "return $target"))
         self.assertLess(sealed.index("$gzip.CopyTo($out)"), sealed.index("Get-FileHash -Algorithm SHA256 -LiteralPath $target"))
-        self.assertIn("if ($digest -ne $P.sealed_sha256) {\n    Remove-Item -LiteralPath $target -Force\n    throw", sealed)
-        self.assertIn("try { $sealed = Get-SealedFile } catch { return \"refused: $($_.Exception.Message)\" }", code)
+        # A mismatch throws inside the guarded block, whose catch deletes the file (track E, the runner read of 156bfa20).
+        self.assertIn("if ($digest -ne $P.sealed_sha256) { throw 'the decoded sealed list does not have the SHA-256 that "
+                      "the launch named' }\n  } catch { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue; throw }", sealed)
+        # A refusal before the driver starts says only that (track E): its reason goes to the run's own log.
+        self.assertIn("try { $sealed = Get-SealedFile } catch { return (Deny-Unit $U.id $_.Exception.Message) }", code)
         push = "\n".join(block(ps_code(RUN_PS1), "function Push-Private", "throw 'git push failed five times'"))
         self.assertIn("for ($try = 1; $try -le 5; $try++)", push)
         self.assertLess(push.index("'pull', '--rebase'"), push.index("'push'"))
@@ -1459,7 +1462,7 @@ class D03RehearsalTests(unittest.TestCase):
         one = run / "batch-1"
         head = "batch 1: 5 units, 1 passed, 1 not built, 3 failed or refused"
         lines = [head, "u01 solve 41 s: pass", "u02 solve 2 s: not built", "u03 solve 44 s: fail: exit 1",
-                 "u04 solve 60 s: fail: exit 1", "r01 reach 0 s: refused: J0 reach inputs were not uploaded to inputs/j0-reach/"]
+                 "u04 solve 60 s: fail: exit 1", "r01 reach 0 s: refused: the unit could not start"]
         (one / "results").mkdir()
         (one / "results" / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
         (one / "DONE").write_text(head + "\n", encoding="utf-8")
@@ -1480,7 +1483,8 @@ class D03RehearsalTests(unittest.TestCase):
         self.gen.end(root, tree, "rehearsal-1")
         (run / "report.json").write_text(json.dumps({"defects": {"planted": ["zz-synth-1"]}}), encoding="utf-8")
         (self.dir / "logs").mkdir(exist_ok=True)
-        (self.dir / "logs" / "run.log").write_text("END found: the run is over\n", encoding="utf-8")
+        (self.dir / "logs" / "run.log").write_text("unit r01 not started: J0 reach inputs were not uploaded to "
+                                                   "inputs/j0-reach/\nEND found: the run is over\n", encoding="utf-8")
         return root
 
     def judge(self, root: Path, code: int = 1, tree: str = "run") -> list[str]:
@@ -1595,6 +1599,73 @@ class D03RehearsalTests(unittest.TestCase):
                     with self.subTest(path=path.name, digest=digest[:8]):
                         self.assertNotIn(digest, text)
                 self.assertNotIn("defects-2.json.gz.b64", text, path.name)
+
+    def test_the_sealed_decode_leaves_no_file_and_names_no_digest(self):
+        # The runner read of 156bfa20: a decode that throws part way left the partial temporary file, as the caller's
+        # $sealed was still null; and a mismatch named the decoded file's SHA-256, which reached the unit's status and
+        # the log. Get-SealedFile deletes its file on any failure, and its mismatch message is fixed.
+        code = ps_code(RUN_PS1)
+        sealed = "\n".join(block(code, "function Get-SealedFile", "return $target"))
+        self.assertIn("} catch { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue; throw }", sealed)
+        guarded = sealed[sealed.index("$target = Join-Path"):sealed.index("} catch { Remove-Item -LiteralPath $target")]
+        for step in ("[IO.File]::Create($target)", "$gzip.CopyTo($out)", "Get-FileHash", "throw 'the decoded sealed list does not have the SHA-256 that the launch named'"):
+            self.assertIn(step, guarded)
+        self.assertNotIn("$digest,", sealed)
+        self.assertNotRegex(sealed, r"throw \"[^\"]*\$digest")
+
+    def test_the_vm_never_sets_rehearsal_so_a_failed_warm_up_always_stops_it(self):
+        # The integrator's conditions on the third waiver (6 December 2026): it applies only under $Rehearsal, on the
+        # free runner with no GPU, and never on the VM. $Rehearsal needs both the marker and the file URL. No file the
+        # VM runs creates the marker, which only rehearse.ps1 writes, and the launcher builds only a GitHub SSH URL.
+        marker, url = "m600-rehearsal.on", "file:///C:/m600/rehearsal/private.git"
+        for path in (STARTUP_PS1, WINDOWS):
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn(marker, text, path.name)
+            self.assertNotIn("file:", text, path.name)
+        launcher = WINDOWS.read_text(encoding="utf-8")
+        self.assertIn('PRIVATE_URL="git@github.com:$PRIVATE_REPO.git"', launcher)
+        self.assertIn('[[ "$PRIVATE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]', launcher)
+        run = "\n".join(ps_code(RUN_PS1))
+        self.assertEqual(sum(marker in line for line in ps_code(RUN_PS1)), 1)
+        self.assertIn(f"$Rehearsal = (Test-Path -LiteralPath 'C:\\{marker}') -and", run)
+        self.assertNotRegex(run, r"Set-Content[^\n]*" + re.escape(marker))
+        self.assertIn("Set-Content -LiteralPath $RehearsalMarker", "\n".join(ps_code(REHEARSE_PS1)))
+        # So on the VM the else branch always runs: a warm-up that is not foreground-only stops the suite with 37,
+        # and the rehearsal's own branch only logs.
+        batches = "\n".join(block(ps_code(RUN_PS1), "function Invoke-Batches", "$runDir = "))
+        waiver = batches[batches.index("if ($WarmUpKind -eq 'failed') {"):]
+        waiver = waiver[:waiver.index("return 37 }") + len("return 37 }")]
+        self.assertEqual(waiver.splitlines()[1].strip(),
+                         "if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }")
+        self.assertEqual(waiver.splitlines()[2].strip(),
+                         "else { Add-Failure \"warm-up: $WarmUp, not the foreground rule\"; return 37 }")
+
+    def test_a_unit_refused_before_it_starts_says_only_that(self):
+        # The integrator, 6 December 2026: a seal failure read "refused: the decoded sealed list ..." in summary.txt,
+        # which the agents read and only a sealed unit could show. Every refusal before the driver starts (the seal's
+        # decode or hash, a missing list, script or names, a missing driver, no J0 inputs) reads "refused: the unit could
+        # not start"; the reason goes to the run's own log, as plain text with no digest and no decoded file's path.
+        code = ps_code(RUN_PS1)
+        text = "\n".join(code)
+        self.assertIn("function Deny-Unit([string]$Id, [string]$Why) { Log \"unit $Id not started: $Why\"; "
+                      "return 'refused: the unit could not start' }", text)
+        unit = "\n".join(block(code, "function Invoke-Unit", "function Invoke-Report"))
+        self.assertNotRegex(unit, r"return [\"']refused:", "a refusal names its reason in the unit's result")
+        self.assertEqual(unit.count("return (Deny-Unit $U.id "), 5)  # script, driver, seal, names, J0 inputs
+
+    def test_a_unit_that_stopped_mid_play_sends_back_its_record_only(self):
+        # Fable's closure check: after a crash or the 30-minute kill the driver's withholding of out/run never ran, so
+        # the raw files would go back unchecked. For a unit whose record still says 'started', only the record (and the
+        # driver's own logs, whose lines hold no leak word) goes back, never out/run.
+        body = "\n".join(block(RUN_PS1.read_text(encoding="utf-8").splitlines(), "function Invoke-Batches",
+                               "# --- private repository: end"))
+        self.assertIn('$status = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).status', body)
+        stopped = body[body.index("if ($status -eq 'started') {"):]
+        stopped = stopped[:stopped.index("\n        }\n")]
+        self.assertIn('Copy-Item -LiteralPath $record -Destination "$dest\\out" -Force -ErrorAction SilentlyContinue -ErrorVariable copyErrors', stopped)
+        self.assertIn('$items = @("$work\\$($u.id)\\unit.log", "$work\\$($u.id)\\unit.log.err")', stopped)
+        self.assertNotIn("\\out\"", stopped.split("$items = ", 1)[1])
+        self.assertLess(body.index("if ($status -eq 'started') {"), body.index("foreach ($item in $items) {"))
 
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
