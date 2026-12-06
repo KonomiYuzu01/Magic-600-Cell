@@ -1,0 +1,14 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-e-ladder",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 E2 in the window lane: Open card shows LV3's card in Learn; Try runs session.practice, so both views carry the practice mark, opens LV3's fixture in Solve and says its task; a second Try adds no second mark and no refusal.",
+  "steps": [
+    {"wait_ms": 2000},
+    {"command": "learn.card.open", "argument": "LV3"},
+    {"command": "learn.level.try", "argument": "LV3"},
+    {"command": "learn.level.try", "argument": "LV3"},
+    {"wait_ms": 1500}
+  ]
+}

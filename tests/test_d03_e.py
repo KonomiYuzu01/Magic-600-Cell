@@ -3,6 +3,7 @@
 Build step A0 adds this file with one pin: the track's stubs exist and are registered. The track adds its own pins here,
 never to tests/test_renderer_shell.py. Standard library only.
 """
+import json
 import re
 import sys
 import unittest
@@ -62,6 +63,345 @@ class LearnStaging(unittest.TestCase):
                 self.assertEqual((Path(folder) / "with" / "learn" / "levels.json").read_text(encoding="utf-8"), "{}")
         finally:
             build_shell.LEARN = kept
+
+
+LEARN = LAB / "data" / "learn"
+DESIGN = LAB / "data" / "design"
+SEQUENCE = ROOT / "docs" / "progress" / "1.0" / "level-game-learning-sequence.md"
+TABLE = ROOT / "docs" / "progress" / "1.0" / "command-table.json"
+
+
+def load(path: Path):
+    import json
+    return json.loads(text(path))
+
+
+def sequence_levels() -> list[dict]:
+    """The levels of the learning sequence, sections 4 and 5: id, heading, skill line and the Discloses line."""
+    levels = []
+    for match in re.finditer(r"^### (L[VJ]\d+)\. (.+?)\n(.*?)(?=^### |^## )", text(SEQUENCE), re.S | re.M):
+        level, title, body = match.groups()
+        skill = " ".join(re.search(r"- \*\*Skill:\*\* (.*?)(?=\n- \*\*)", body, re.S).group(1).split())
+        discloses = re.search(r"- \*\*Discloses:\*\* (.*?)(?=\n- \*\*)", body, re.S).group(1)
+        levels.append({"id": level, "title": title, "skill": skill, "discloses": discloses})
+    return levels
+
+
+def command_ids() -> set[str]:
+    """The ids the shell registers with --d02 and --sample: the table's and the three draft files'."""
+    ids = {row["id"] for row in load(TABLE)["commands"]}
+    for name in ("command-rows-d02.json", "command-rows-draft.json", "command-rows-d03.json"):
+        for section in load(DESIGN / name).values():
+            if isinstance(section, list):
+                ids |= {row["id"] for row in section if isinstance(row, dict) and "id" in row}
+    return ids
+
+
+class LadderData(unittest.TestCase):
+    """E1 (rows D03-L-03, D03-T-02): the ladder's data, word for word from the learning sequence (PV-1, PV-2)."""
+
+    def test_the_levels_are_the_sequences_in_its_order_word_for_word(self):
+        doc = load(LEARN / "levels.json")
+        self.assertEqual(doc["format"], "magic600-d03-levels/1")
+        self.assertEqual(set(doc), {"format", "note", "marks", "levels"})
+        self.assertIn("PV-1", doc["note"])
+        self.assertIn("PV-2", doc["note"])
+        wanted = sequence_levels()
+        self.assertEqual([level["id"] for level in doc["levels"]], [level["id"] for level in wanted])
+        self.assertEqual(len(wanted), 22)
+        for level, source in zip(doc["levels"], wanted):
+            with self.subTest(level=level["id"]):
+                self.assertEqual(set(level), {"id", "name", "card", "discloses", "fixture"})
+                self.assertEqual(level["name"], source["title"].split(" (")[0])
+                self.assertEqual(level["card"], source["skill"][0].upper() + source["skill"][1:])
+                self.assertLessEqual(len(level["card"].split()), 50)
+
+    def test_a_level_discloses_rows_of_its_discloses_line_and_a_shipped_layout(self):
+        doc = load(LEARN / "levels.json")
+        ids = command_ids()
+        layouts = {space["id"] for space in load(DESIGN / "workspaces.json")["workspaces"]}
+        by_id = {level["id"]: level for level in sequence_levels()}
+        for level in doc["levels"]:
+            with self.subTest(level=level["id"]):
+                self.assertEqual(set(level["discloses"]), {"layout", "keys"})
+                self.assertIn(level["discloses"]["layout"], layouts - {"gallery"})
+                keys = level["discloses"]["keys"]
+                self.assertEqual(len(keys), len(set(keys)))
+                named = re.findall(r"`([a-z_]+(?:\.[a-z_0-9]+)+)`", by_id[level["id"]]["discloses"])
+                self.assertEqual(keys, [key for key in named if key in ids])
+        # LV8 and LV13 disclose no row the table or a draft file carries: Model/Learn.cs reads keys with allowEmpty.
+        self.assertTrue(any(not level["discloses"]["keys"] for level in doc["levels"]))
+        self.assertIn('Items(discloses, "keys", allowEmpty: true)', text(LAB / "app" / "Chrome" / "Model" / "Learn.cs"))
+
+    def test_the_marks_are_the_sequences_words(self):
+        marks = load(LEARN / "levels.json")["marks"]
+        self.assertEqual(marks, {"open": "open", "passed": "passed", "transferred": "transferred"})
+        # The sequence names the two marks (section 3); "open" is the level's state before either.
+        self.assertIn("its two marks, passed and transferred", " ".join(text(SEQUENCE).split()))
+
+    def test_fixtures_and_progress_have_their_shape(self):
+        levels = load(LEARN / "levels.json")["levels"]
+        fixtures = load(LEARN / "fixtures.json")
+        self.assertEqual(fixtures["format"], "magic600-d03-fixtures/1")
+        self.assertEqual(set(fixtures), {"format", "note", "fixtures"})
+        owners = {row["id"]: row["level"] for row in fixtures["fixtures"]}
+        for level in levels:
+            if level["fixture"] is not None:
+                self.assertEqual(owners[level["fixture"]], level["id"], "a level's Try opens a fixture of its own")
+        progress = load(LEARN / "progress.json")
+        self.assertEqual(progress["format"], "magic600-d03-progress/1")
+        self.assertEqual((progress["passed"], progress["transferred"]), ([], []))
+
+
+class LadderPane(unittest.TestCase):
+    """E2 (rows D03-L-03, D03-L-06; PV-1): the ladder as the Learn pane's third column, Open card and Try."""
+
+    def test_the_card_with_its_disclosed_rows_stays_within_fifty_words(self):
+        for level in load(LEARN / "levels.json")["levels"]:
+            with self.subTest(level=level["id"]):
+                self.assertLessEqual(len(level["card"].split()) + len(level["discloses"]["keys"]), 50)
+
+    def test_the_pane_asks_the_host_for_the_two_draft_rows(self):
+        pane = text(LAB / "app" / "Chrome" / "Ui" / "LearnPane.cs")
+        self.assertIn('public const string CardRow = "learn.card.open", TryRow = "learn.level.try", TryLabel = "Try";', pane)
+        self.assertIn("public event Action<string, string?>? Command;", pane)
+        self.assertIn("if (model.Ladder is { } ladder) AddLadder(ladder);", pane)
+        drafts = {row["id"]: row for row in load(DESIGN / "command-rows-d03.json")["commands"]}
+        self.assertEqual(drafts["learn.card.open"]["label"], "Open card")
+        self.assertEqual(drafts["learn.level.try"]["label"], "Try")
+        for row in ("learn.card.open", "learn.level.try"):
+            self.assertNotIn("key", drafts[row])
+        # A control never disables or hides another: the ladder sets no Disabled and changes no row's availability.
+        self.assertNotRegex(pane, r"\bDisabled\s*=")
+
+    def test_the_rows_carry_out_only_the_ladders_rows_and_keep_no_state(self):
+        rows = text(PROJECT / "D03" / "RowsE.cs")
+        self.assertIn("public bool Handles(string command, string? argument) => command is LearnPane.CardRow or "
+                      "LearnPane.TryRow;", rows)
+        self.assertRegex(rows, r"public string\? Unavailable\(string command, string\? argument\)\s*\{\s*if \(!Handles"
+                               r"\(command, argument\)\)\s*\{\s*return null;")
+        # Try runs session.practice through the shell's own row path unless the views carry the practice mark.
+        self.assertIn('private const string Practice = "session.practice"', rows)
+        self.assertIn("ShellChrome.Run?.Invoke(Practice, null);", rows)
+        self.assertIn("PracticeMark.Slot", rows)
+        # No field: the class keeps no state, and it reads no file (LearnModel catches the ladder file's failures).
+        self.assertNotRegex(rows, r"\n    private (?!const|static)[^(]*;")
+        self.assertNotRegex(rows, r"\b(File|Directory)\.")
+        help_ = text(LAB / "app" / "Chrome" / "Model" / "Help.cs")
+        self.assertIn("catch (Exception error) when (error is IOException or UnauthorizedAccessException or "
+                      "JsonException or FormatException", help_)
+
+    def test_the_ladder_enables_nothing(self):
+        """Rule R1: no ladder code names a command's availability, a key or a layout's vocabulary."""
+        for path in (LAB / "app" / "Chrome" / "Model" / "Learn.cs", LAB / "app" / "Chrome" / "Ui" / "LearnPane.cs",
+                     PROJECT / "D03" / "RowsE.cs"):
+            source = text(path)
+            with self.subTest(file=path.name):
+                for word in ("Enable", "Unlock", "Grant", "Keymap", "AddRows", "Bind("):
+                    self.assertNotIn(word, source)
+
+
+def sample_digest() -> str:
+    """The base puzzle fixtures' digest: SHA-256 of the files that define the demo state mid-solve, Unix newlines."""
+    import hashlib
+    files = (LAB / "app" / "Chrome" / "Model" / "Solving.cs", ROOT / "assets" / "seed_atlas.json")
+    return hashlib.sha256(b"".join(path.read_bytes().replace(b"\r\n", b"\n") for path in files)).hexdigest()
+
+
+class MidSolve:
+    """A replica of SolvingDemo's mid-solve state (Model/Solving.cs, MidSolve and Displaced), to recompute answers."""
+
+    def __init__(self):
+        import math
+        atlas = {entry["orbit"]: entry for entry in load(ROOT / "assets" / "seed_atlas.json")}
+        self.atlas, self.order = atlas, sorted(atlas, key=lambda orbit: atlas[orbit]["stage"])
+        self.working = self.order[11]
+        pieces = atlas[self.working]["pieces"]
+        step = max(1, int(pieces * 0.618))
+        while math.gcd(step, pieces) != 1:
+            step += 1
+        at = [(3 * 31 + self.working * 17 + i * step) % pieces for i in range(14)]
+        self.held, start = {}, 0
+        while start < 14:
+            length = 14 - start if 14 - start in (4, 2) else min(3, 14 - start)
+            for i in range(length):
+                self.held[at[start + i]] = at[start + (i + 1) % length]
+            start += 3
+        self.target = min(self.held)
+        self.a = self.where(self.target)
+        self.b = next(p for p in sorted(self.held) if p not in (self.target, self.a))
+
+    def where(self, piece: int) -> int:
+        return next((at for at, held in self.held.items() if held == piece), piece)
+
+    def residual(self, orbit: int) -> str:
+        i, pieces = self.order.index(orbit), self.atlas[orbit]["pieces"]
+        return "0" if i < 11 else "14" if i == 11 else "unknown" if i == 20 else str(pieces - pieces // (5 + i % 7))
+
+    def wanted_place(self, target: int) -> str:
+        at = self.where(target)
+        return "in Target" if at == target else "in A" if at == self.a else "in B" if at == self.b else f"at p{at:04d}"
+
+
+# Words a task or an answer must not hold: a fixture never names a move (the sequence's B-7, rule R5).
+MOVE_WORDS = re.compile(r"\b(twists?|turns?|rotate|moves?|macros?|solve|best|next move|recommend\w*|try this)\b", re.I)
+
+
+class Fixtures(unittest.TestCase):
+    """E3 (row D03-L-06, part; PV-4): fixtures only where sample mode carries the surface; blocked levels recorded."""
+
+    def setUp(self):
+        self.doc = load(LEARN / "fixtures.json")
+        self.rows = self.doc["fixtures"]
+        self.states = {state["state"]: state for state in load(LAB / "data" / "samples" / "jumble" / "states.json")["states"]}
+
+    def test_each_fixture_has_its_shape_and_a_built_one_its_recorded_digest(self):
+        self.assertEqual(len({row["id"] for row in self.rows}), len(self.rows))
+        for row in self.rows:
+            with self.subTest(fixture=row["id"]):
+                if row["state"] is None:
+                    self.assertEqual(set(row), {"id", "level", "state", "digest", "task", "answer", "blocked"})
+                    self.assertEqual((row["digest"], row["task"], row["answer"]), (None, None, None))
+                    self.assertIn(row["blocked"], command_ids())
+                    continue
+                self.assertEqual(set(row), {"id", "level", "state", "digest", "task", "answer"})
+                self.assertIn(row["answer"]["kind"], ("value", "predicate"))
+                if row["state"] == "mid-solve":
+                    self.assertEqual(row["digest"], sample_digest(), "Solving.cs or the seed atlas changed: re-check the answers")
+                else:
+                    self.assertEqual(row["digest"], self.states[row["state"]]["digest"])
+
+    def test_the_answers_are_what_the_sample_shows(self):
+        mid = MidSolve()
+        self.assertEqual((mid.working, mid.target, mid.a, mid.b), (25, 334, 1707, 518))
+        rim = {row["cap"]: row for row in load(LAB / "data" / "samples" / "jumble" / "wj-ia-300" / "rim.json")["rows"]}
+        wanted = {
+            "lv3-residual": int(mid.residual(13)),
+            "lv3-unknown": mid.residual(14),
+            "lv5-wanted": mid.wanted_place(669),
+            "lv5-buffer": f"pc{mid.held[853]:04d}",
+            "lj1-cap": rim[91]["N_c"],
+        }
+        built = {row["id"]: row["answer"]["value"] for row in self.rows if row["state"] is not None}
+        self.assertEqual(built, wanted)
+
+    def test_no_task_or_answer_names_a_move(self):
+        for row in self.rows:
+            for text_ in (row["task"], row["answer"] and json.dumps(row["answer"]["value"])):
+                if text_:
+                    with self.subTest(fixture=row["id"]):
+                        self.assertIsNone(MOVE_WORDS.search(text_), text_)
+
+    def test_the_counts_per_level(self):
+        """The fixtures each level owns; a level without one has a transfer-only or no check, or is not authored yet."""
+        levels = load(LEARN / "levels.json")["levels"]
+        built = {row["level"] for row in self.rows if row["state"] is not None}
+        blocked = {row["level"] for row in self.rows if row["state"] is None}
+        self.assertEqual(sorted(built), ["LJ1", "LV3", "LV5"])
+        self.assertEqual(sorted(blocked), sorted(["LV1", "LV2", "LV4", "LV6", "LV7", "LV9", "LV11", "LV12", "LV13"]))
+        self.assertEqual({level["id"] for level in levels if level["fixture"] is None},
+                         {"LV0", "LV8", "LV10", "LV14", "LV15", "LJ2", "LJ3", "LJ4", "LJ5", "LJ6"})
+
+
+class LadderScript(unittest.TestCase):
+    """E2's window check (d02_scripts/d03-e-ladder.json) and its expectation in the sidecar, on synthetic dumps."""
+
+    def dumps(self, practice_after=None, task_said=True, second=None):
+        sys.path.insert(0, str(SHELL))
+        try:
+            import d03_e
+        finally:
+            sys.path.remove(str(SHELL))
+        card = next(row for row in load(LEARN / "levels.json")["levels"] if row["id"] == "LV3")["card"]
+        task = next(row for row in load(LEARN / "fixtures.json")["fixtures"] if row["id"] == "lv3-residual")["task"]
+        on = {"on": True, "global": 1, "local": 1}
+        off = {"on": False, "global": 0, "local": 0}
+
+        def dump(do, learn, practice, lines):
+            return {"do": do, "lines": [["frame", line] for line in lines], "session": {"practice": practice},
+                    "d03": {"learn": learn}}
+        rows = [dump("start", {"card": None, "task": None}, off, []),
+                dump("wait 2000 ms", {"card": None, "task": None}, off, []),
+                dump("command learn.card.open LV3", {"card": "LV3", "task": None}, off, [card]),
+                dump("command learn.level.try LV3", {"card": "LV3", "task": "LV3"}, practice_after or on,
+                     [task] if task_said else []),
+                dump("command learn.level.try LV3", {"card": "LV3", "task": "LV3"}, second or on, [task]),
+                dump("wait 1500 ms", {"card": "LV3", "task": "LV3"}, on, [])]
+        return d03_e, rows
+
+    def test_the_script_and_its_expectation_are_registered(self):
+        script = load(SHELL / "d02_scripts" / "d03-e-ladder.json")
+        self.assertEqual((script["format"], script["name"], script["puzzle"]),
+                         ("magic600-d02-script/1", "d03-e-ladder", "jumble-off"))
+        sidecar = text(SHELL / "d03_e.py")
+        self.assertIn('EXPECT: dict = {"d03-e-ladder": expect_ladder}', sidecar)
+        self.assertIn("run.IN_SAMPLE_MODE.update(IN_SAMPLE_MODE)", sidecar)
+        self.assertIn('IN_SAMPLE_MODE = {"d03-e-ladder"}', sidecar)
+        self.assertNotRegex(sidecar, r"run\.(EXPECT|ON_FIXTURE|IN_SAMPLE_MODE)\s*=")
+
+    def test_the_expectation_passes_a_good_run_and_names_each_fault(self):
+        d03_e, good = self.dumps()
+        self.assertEqual(d03_e.expect_ladder(good, {}, None), [])
+        d03_e, no_mark = self.dumps(practice_after={"on": True, "global": 0, "local": 0})
+        self.assertTrue(any("practice" in problem for problem in d03_e.expect_ladder(no_mark, {}, None)))
+        d03_e, silent = self.dumps(task_said=False)
+        self.assertEqual(d03_e.expect_ladder(silent, {}, None), ["Try did not say the fixture's task"])
+        d03_e, twice = self.dumps(second={"on": True, "global": 2, "local": 2})
+        self.assertTrue(any("second Try" in problem for problem in d03_e.expect_ladder(twice, {}, None)))
+
+
+class DataRoot(unittest.TestCase):
+    """E4's data root (integrator, 6 December 2026): the shell reads a unit's planted design/ (and learn/ beside it)."""
+
+    def test_the_guard_names_both_files(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        body = chrome[chrome.index("public static string? DesignFolder()"):]
+        body = body[:body.index("\n    }\n") + 6]
+        self.assertIn('GetEnvironmentVariable("M600_D02_DATA")', body)
+        self.assertIn('File.Exists(Path.Combine(planted, "system.json"))', body)
+        self.assertIn('File.Exists(Path.Combine(planted, "command-table.json"))', body)
+        self.assertIn('ProjectSettings.GlobalizePath("res://design")', body)
+
+    def test_the_checkouts_design_folder_does_not_meet_the_guard(self):
+        """The watch command passes the checkout's tools/looklab/data: its design/ must keep the build's own."""
+        self.assertTrue((DESIGN / "system.json").is_file())
+        self.assertFalse((DESIGN / "command-table.json").exists())
+
+    def test_a_planted_folder_meets_the_guard_and_stages_design_as_the_build_does(self):
+        import tempfile
+        sys.path.insert(0, str(SHELL))
+        try:
+            import build_shell
+            import solve_test
+        finally:
+            sys.path.remove(str(SHELL))
+        with tempfile.TemporaryDirectory() as folder:
+            solve_test.plant({"id": "u", "change": []}, Path(folder) / "unit")
+            planted = Path(folder) / "unit" / solve_test.DATA / "design"
+            self.assertTrue((planted / "system.json").is_file() and (planted / "command-table.json").is_file())
+            build_shell.stage(Path(folder) / "project")
+            staged = Path(folder) / "project" / "design"
+            self.assertEqual(sorted(p.relative_to(planted).as_posix() for p in planted.rglob("*")),
+                             sorted(p.relative_to(staged).as_posix() for p in staged.rglob("*")))
+            for name in solve_test.DESIGN_EXTRAS:
+                self.assertEqual((planted / name).read_bytes(), (staged / name).read_bytes())
+
+
+class LadderGate(unittest.TestCase):
+    """The fresh read's major (6 December 2026): nothing of the ladder runs without --d02."""
+
+    def test_the_shell_asks_for_the_ladder_and_wires_its_buttons_only_with_d02_on(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("new LearnPane(new LearnModel(helpCatalog, findLadder: ShellJumble.On), () => frame.Tokens);", chrome)
+        self.assertIn("if (ShellJumble.On) learnPane.Command += Execute;", chrome)
+        self.assertNotRegex(chrome, r"\n\s*learnPane\.Command \+=")
+        self.assertEqual(chrome.count("new LearnModel("), 1)
+
+    def test_the_model_finds_no_ladder_unless_asked(self):
+        help_ = text(LAB / "app" / "Chrome" / "Model" / "Help.cs")
+        self.assertIn("LearnLadder? ladder = null, bool findLadder = false)", help_)
+        self.assertIn("findLadder ? FindLadder(catalog.Folder) : (null, null);", help_)
+
 
 if __name__ == "__main__":
     unittest.main()

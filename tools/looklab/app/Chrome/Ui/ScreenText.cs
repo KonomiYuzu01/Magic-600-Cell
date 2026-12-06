@@ -21,6 +21,8 @@ public static class ScreenText
     private static void Walk(Node node, string group, List<(string, string)> lines)
     {
         if (node is CanvasItem { Visible: false }) return;
+        // D1: a popup is a Window, not a CanvasItem; a closed one is not on screen.
+        if (node is Window { Visible: false }) return;
         if (node is Control control) group = Group(control) ?? group;
         string? text = node switch
         {

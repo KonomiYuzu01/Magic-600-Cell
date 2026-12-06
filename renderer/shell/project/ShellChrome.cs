@@ -90,9 +90,20 @@ public sealed class ShellChrome
         }
     }
 
-    /// <summary>The design folder of this build, or null when the build was staged without it.</summary>
+    /// <summary>
+    /// The design folder of this build, or null when the build was staged without it. ADR-D03 (E4): with M600_D02_DATA
+    /// set, its design/ folder when that folder holds both system.json and command-table.json, as a unit's planted data
+    /// root does (solve_test.py stages it as build_shell.py stages design/); the checkout's tools/looklab/data/design has
+    /// no command-table.json, so the watch command's --d02-data keeps reading the build's own design/.
+    /// </summary>
     public static string? DesignFolder()
     {
+        if (System.Environment.GetEnvironmentVariable("M600_D02_DATA") is { Length: > 0 } data
+            && Path.Combine(data, "design") is var planted
+            && File.Exists(Path.Combine(planted, "system.json")) && File.Exists(Path.Combine(planted, "command-table.json")))
+        {
+            return planted;
+        }
         var folder = ProjectSettings.GlobalizePath("res://design");
         return File.Exists(Path.Combine(folder, "system.json")) ? folder : null;
     }
@@ -213,7 +224,8 @@ public sealed class ShellChrome
         var keymap = Keymap.Load(Path.Combine(folder, "keymap.json"), registry);
         var contextMenus = ShellJumble.On ? ContextMenuSet.Parse(File.ReadAllText(Path.Combine(folder, "context-menus.json")), registry) : null;
         var helpCatalog = HelpCatalog.Load(Path.Combine(folder, "glossary-terms.json"), Path.Combine(folder, "help-figures.json"), registry);
-        var learnPane = new LearnPane(new LearnModel(helpCatalog), () => frame.Tokens);
+        // ADR-D03 (E2): the Learn ladder, with D02 on only; without --d02 the pane is as it was.
+        var learnPane = new LearnPane(new LearnModel(helpCatalog, findLadder: ShellJumble.On), () => frame.Tokens);
         frame.AddPane("reference", "Learn", learnPane);
         SampleMount? sample = null;
         ShellPreview? preview = null;
@@ -471,6 +483,7 @@ public sealed class ShellChrome
         palette.Run += row => ExecuteAt(row.Command, row.Argument, null,
             row.Command is ShellPreview.CommitRow or RowsA.CommitRow ? null : UserEvent.Click("command palette"));
         helpCard.Learn += link => { Execute(link.Command, link.Argument); learnPane.Select(link.TopicId); };
+        if (ShellJumble.On) learnPane.Command += Execute;
         radial.Chosen += entry => Execute(entry.Command, entry.Argument);
         radial.Let += menu => frame.Say(RadialHold.Let(menu.Label));
         if (contextMenu != null) contextMenu.Chosen += entry => Execute(entry.Command, entry.Argument);

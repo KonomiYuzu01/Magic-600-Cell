@@ -64,6 +64,7 @@ class D1Dumps(unittest.TestCase):
     def test_screen_text_reads_lists_trees_the_editor_and_tooltips_in_view(self):
         screen = text(LAB / "app" / "Chrome" / "Ui" / "ScreenText.cs")
         self.assertIn("case ItemList list: Rows(list, group, lines); break;", screen)
+        self.assertIn("if (node is Window { Visible: false }) return;", screen)
         self.assertIn("case Tree tree: Rows(tree, group, lines); break;", screen)
         self.assertIn("case TextEdit edit when Shown(edit) is { Length: > 0 } shown:", screen)
         self.assertIn("node is BaseButton tipped && ScreenWords.Tip(text, tipped.TooltipText)", screen)
@@ -153,7 +154,9 @@ class D1Dumps(unittest.TestCase):
     def test_console_and_headless_checks_carry_d1(self):
         self.assertIn("(nameof(D03DScreenWordsReadOnlyWhatIsShown), D03DScreenWordsReadOnlyWhatIsShown)",
                       text(LAB / "tests" / "D03DTests.cs"))
-        self.assertIn("ScreenReadsOnlyWhatIsShown(host, fault);", text(LAB / "app" / "Live" / "D03UiD.cs"))
+        ui = text(LAB / "app" / "Live" / "D03UiD.cs")
+        self.assertIn("ScreenReadsOnlyWhatIsShown(host, fault);", ui)
+        self.assertIn('Require(!lines.Contains("D1 hidden popup"), fault, "a hidden popup\'s contents are read");', ui)
 
 
 class D2BackslashInput(unittest.TestCase):

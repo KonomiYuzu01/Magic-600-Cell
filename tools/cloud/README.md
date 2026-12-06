@@ -104,8 +104,10 @@ The `PROBE` line in that file gives:
 A second line, `PROBE-HEADLESS`, records whether the shell started with Godot's `--headless` flag, whether it
 opened only the chrome, and its exit code.
 
-If WARP fails, the fallback is `MACHINE=n1-standard-8 GPU=t4 bash tools/cloud/gcp_run_windows.sh ...`. The fallback
-stays refused on the VM until the GRID driver's hash is pinned in `windows/startup.ps1`.
+If WARP fails, the fallback is `GPU=t4 bash tools/cloud/gcp_run_windows.sh ...`: one T4 Virtual Workstation on
+`n1-standard-8` in `europe-west2-b`. The VM installs the GRID driver that `windows/startup.ps1` pins (vGPU 20.2, Windows
+driver 596.86) and restarts. The probe logs `nvidia-smi`'s licence and driver model: D3D12 needs the RTX vWS licence and
+WDDM.
 
 ## 5. The run, and later the acceptance re-run
 
