@@ -17,6 +17,7 @@ internal static partial class Program
         ("D03TwoTwistRepairIsWholeOnly", D03TwoTwistRepairIsWholeOnly),
         ("D03OneSignatureInLibraryPreviewHistory", D03OneSignatureInLibraryPreviewHistory),
         ("D03SessionCellShowsSampleStateHash", D03SessionCellShowsSampleStateHash),
+        ("D03TuningOverrideShownWhenAdvancedOff", D03TuningOverrideShownWhenAdvancedOff),
     };
 
     private static readonly IReadOnlyList<OrbitEffect> D03BEffects = new[] { new OrbitEffect("orbit 1", 2, 10), new OrbitEffect("orbit 2", 0, 10) };
@@ -288,5 +289,30 @@ internal static partial class Program
         Check(hash.Value == digest && !hash.Waiting, "the cell does not show the sample state's digest: " + hash.Value);
         cell.Update(new SessionFacts(0, 0, 0, null, 1, SessionCellModel.SampleStateHash(true, false, digest), "sample session", "600-cell-Full sample", null), false, false);
         Check(cell.Facts().Single(f => f.Name == "state hash") is { Waiting: true, Value: "waits for its row" }, "the jumbled puzzle's state hash stopped waiting");
+    }
+
+    // B5, row D03-F-17 (ADR-D01.44): the Advanced switch never hides a value that differs from its default. The model lists
+    // the roles the panel shows: with Advanced off, every overridden role and only those (the search box is hidden, so no
+    // search narrows them); with Advanced on, the search's roles with the overridden ones first. The panel draws that list.
+    private static void D03TuningOverrideShownWhenAdvancedOff()
+    {
+        var look = TuningLook(); var tuning = PresetTuning(look);
+        Equal(tuning.ApplyPreset("paper"), null, "paper");
+        Check(!tuning.Advanced && tuning.VisibleRoles(null).Count == 0, "with no override and Advanced off, roles are listed");
+        Equal(tuning.Override("text.secondary=0.4 0.02 250"), null, "an override");
+        tuning.SetAdvanced(false);
+        Sequence(tuning.VisibleRoles(null), new[] { "text.secondary" }, "Advanced off hides the override: " + string.Join(",", tuning.VisibleRoles(null)));
+        Sequence(tuning.VisibleRoles("jumble"), new[] { "text.secondary" }, "a search narrows the overrides while Advanced is off");
+        tuning.SetAdvanced(true);
+        IReadOnlyList<string> all = tuning.VisibleRoles(null), roles = tuning.AdvancedRoles(null);
+        Check(all.Count == roles.Count && all[0] == "text.secondary" && all.Skip(1).SequenceEqual(roles.Where(r => r != "text.secondary")),
+            "Advanced on does not list every role with the overridden one first");
+        Sequence(tuning.VisibleRoles("jumble.height"), Tuning.HeightSlots, "Advanced's search");
+        Equal(tuning.Override("text.secondary=reset"), null, "reset");
+        tuning.SetAdvanced(false);
+        Check(tuning.VisibleRoles(null).Count == 0, "a reset role is still listed with Advanced off");
+        string panel = Read("app/Chrome/Ui/TuningPanel.cs");
+        Check(panel.Contains("Model.VisibleRoles(search)", StringComparison.Ordinal) && !panel.Contains("Model.AdvancedRoles(", StringComparison.Ordinal)
+            && !panel.Contains("if (!Model.Advanced) return;", StringComparison.Ordinal), "the panel keeps a role list of its own");
     }
 }
