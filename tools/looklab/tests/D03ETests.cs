@@ -15,6 +15,7 @@ internal static partial class Program
         ("D03ELadderMarksChangeOnlyAfterACheck", D03ELadderMarksChangeOnlyAfterACheck),
         ("D03ELadderCheckNamesNoMove", D03ELadderCheckNamesNoMove),
         ("D03ELadderTryOpensTheFixtureAndNoMark", D03ELadderTryOpensTheFixtureAndNoMark),
+        ("D03ELadderOnlyWhenTheHostAsks", D03ELadderOnlyWhenTheHostAsks),
     };
 
     private static string D03ELearnFolder => FileAt("data/learn");
@@ -111,5 +112,35 @@ internal static partial class Program
         Check(ladder.Try("LV5") && ladder.OpenFixture == null, "a blocked fixture opened");
         Check(!ladder.Try("LV99"), "Try ran on an unknown level");
         Sequence(ladder.Levels.Select(level => ladder.MarkWords(level.Id)[0]), new[] { "transferred", "open", "open", "open" });
+    }
+
+    // E2 after the fresh read: the ladder exists only when the host asks (the shell with D02 on). A design folder staged
+    // as the shell stages it, with learn/ beside it, gives no ladder by default, and the ladder when asked.
+    private static void D03ELadderOnlyWhenTheHostAsks()
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "d03e-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            string design = Path.Combine(folder, "design"), learn = Path.Combine(folder, "learn");
+            Directory.CreateDirectory(design); Directory.CreateDirectory(learn);
+            File.Copy(Path.Combine(Root, "docs/progress/1.0/glossary/terms.json"), Path.Combine(design, "glossary-terms.json"));
+            File.Copy(FileAt("data/design/help-figures.json"), Path.Combine(design, "help-figures.json"));
+            foreach (string name in new[] { LearnLadder.LevelsFile, LearnLadder.FixturesFile, LearnLadder.ProgressFile })
+                File.Copy(Path.Combine(D03ELearnFolder, name), Path.Combine(learn, name));
+            var commands = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+            var catalog = HelpCatalog.Load(Path.Combine(design, "glossary-terms.json"), Path.Combine(design, "help-figures.json"), commands);
+            var off = new LearnModel(catalog);
+            Check(off.Ladder == null && off.LadderProblem == null, "the ladder showed without the host asking");
+            var on = new LearnModel(catalog, findLadder: true);
+            Equal(on.Ladder?.Levels.Count, 22);
+            // A broken ladder file leaves no ladder and says why; the glossary is unchanged.
+            File.WriteAllText(Path.Combine(learn, LearnLadder.LevelsFile), "{}");
+            var broken = new LearnModel(catalog, findLadder: true);
+            Check(broken.Ladder == null && broken.LadderProblem != null && broken.Levels.Count == off.Levels.Count, "a broken ladder file was not contained");
+        }
+        finally
+        {
+            if (Directory.Exists(folder)) Directory.Delete(folder, true);
+        }
     }
 }

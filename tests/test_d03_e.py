@@ -384,5 +384,21 @@ class DataRoot(unittest.TestCase):
                 self.assertEqual((planted / name).read_bytes(), (staged / name).read_bytes())
 
 
+class LadderGate(unittest.TestCase):
+    """The fresh read's major (6 December 2026): nothing of the ladder runs without --d02."""
+
+    def test_the_shell_asks_for_the_ladder_and_wires_its_buttons_only_with_d02_on(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("new LearnPane(new LearnModel(helpCatalog, findLadder: ShellJumble.On), () => frame.Tokens);", chrome)
+        self.assertIn("if (ShellJumble.On) learnPane.Command += Execute;", chrome)
+        self.assertNotRegex(chrome, r"\n\s*learnPane\.Command \+=")
+        self.assertEqual(chrome.count("new LearnModel("), 1)
+
+    def test_the_model_finds_no_ladder_unless_asked(self):
+        help_ = text(LAB / "app" / "Chrome" / "Model" / "Help.cs")
+        self.assertIn("LearnLadder? ladder = null, bool findLadder = false)", help_)
+        self.assertIn("findLadder ? FindLadder(catalog.Folder) : (null, null);", help_)
+
+
 if __name__ == "__main__":
     unittest.main()

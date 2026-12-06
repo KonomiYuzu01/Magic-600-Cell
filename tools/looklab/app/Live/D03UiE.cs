@@ -29,6 +29,12 @@ internal static class D03UiE
         var catalog = HelpCatalog.Load(Path.Combine(root, "docs/progress/1.0/glossary/terms.json"),
             Path.Combine(root, "tools/looklab/data/design/help-figures.json"), commands);
         LearnLadder ladder = LearnLadder.Load(Path.Combine(root, "tools/looklab/data/learn"));
+        // Without a ladder (the shell with D02 off) the pane has no ladder column.
+        var plain = new LearnPane(new LearnModel(catalog), () => frame.Tokens);
+        host.AddChild(plain);
+        bool bare = plain.FindChild("LearnLadder", true, false) == null && plain.Ladder == null;
+        host.RemoveChild(plain); plain.QueueFree();
+        Require(bare, fault, "the Learn pane shows a ladder column with no ladder");
         var pane = new LearnPane(new LearnModel(catalog, ladder), () => frame.Tokens);
         host.AddChild(pane);
         try

@@ -222,7 +222,8 @@ public sealed class ShellChrome
         var keymap = Keymap.Load(Path.Combine(folder, "keymap.json"), registry);
         var contextMenus = ShellJumble.On ? ContextMenuSet.Parse(File.ReadAllText(Path.Combine(folder, "context-menus.json")), registry) : null;
         var helpCatalog = HelpCatalog.Load(Path.Combine(folder, "glossary-terms.json"), Path.Combine(folder, "help-figures.json"), registry);
-        var learnPane = new LearnPane(new LearnModel(helpCatalog), () => frame.Tokens);
+        // ADR-D03 (E2): the Learn ladder, with D02 on only; without --d02 the pane is as it was.
+        var learnPane = new LearnPane(new LearnModel(helpCatalog, findLadder: ShellJumble.On), () => frame.Tokens);
         frame.AddPane("reference", "Learn", learnPane);
         SampleMount? sample = null;
         ShellPreview? preview = null;
@@ -471,7 +472,7 @@ public sealed class ShellChrome
         palette.Run += row => ExecuteAt(row.Command, row.Argument, null,
             row.Command == ShellPreview.CommitRow ? null : UserEvent.Click("command palette"));
         helpCard.Learn += link => { Execute(link.Command, link.Argument); learnPane.Select(link.TopicId); };
-        learnPane.Command += Execute;
+        if (ShellJumble.On) learnPane.Command += Execute;
         radial.Chosen += entry => Execute(entry.Command, entry.Argument);
         radial.Let += menu => frame.Say(RadialHold.Let(menu.Label));
         if (contextMenu != null) contextMenu.Chosen += entry => Execute(entry.Command, entry.Argument);

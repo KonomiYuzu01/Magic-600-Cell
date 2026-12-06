@@ -113,16 +113,16 @@ public sealed class HelpCatalog
     }
 }
 
-public sealed class LearnModel(HelpCatalog catalog, LearnLadder? ladder = null)
+public sealed class LearnModel(HelpCatalog catalog, LearnLadder? ladder = null, bool findLadder = false)
 {
     public const string ChooseTerm = "Choose a term.";
     public IReadOnlyList<HelpLevel> Levels => catalog.Levels;
     /// <summary>
-    /// ADR-D03's Learn ladder (E2): the one given, else the learn folder beside the glossary's folder when it holds one
-    /// (the shell stages learn/ beside design/), else none. A ladder file that does not read leaves no ladder and says
+    /// ADR-D03's Learn ladder (E2): the one given, else, when the host asks (findLadder: the shell with D02 on only), the
+    /// learn folder beside the glossary's folder when it holds one (the shell stages learn/ beside design/), else none. A ladder file that does not read leaves no ladder and says
     /// why in <see cref="LadderProblem"/>; the glossary columns stay as they are.
     /// </summary>
-    private readonly (LearnLadder? Ladder, string? Problem) found = ladder != null ? (ladder, null) : FindLadder(catalog.Folder);
+    private readonly (LearnLadder? Ladder, string? Problem) found = ladder != null ? (ladder, null) : findLadder ? FindLadder(catalog.Folder) : (null, null);
     public LearnLadder? Ladder => found.Ladder;
     public string? LadderProblem => found.Problem;
 
