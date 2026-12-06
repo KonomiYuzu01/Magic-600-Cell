@@ -94,7 +94,10 @@ internal static partial class Program
     {
         Sequence(typeof(LearnCheck).GetProperties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal),
             new[] { "Fixture", "Level", "Passed" }, "a check's result carries more than its outcome");
-        string[] members = typeof(LearnLadder).GetMembers().Select(member => member.Name).Distinct().ToArray();
+        // The compiler's own accessors (add_Changed, remove_Changed, get_ and set_) are not the ladder's names.
+        string[] members = typeof(LearnLadder).GetMembers()
+            .Where(member => member is not System.Reflection.MethodInfo { IsSpecialName: true })
+            .Select(member => member.Name).Distinct().ToArray();
         foreach (string word in new[] { "Enable", "Unlock", "Grant", "Gate", "Stage", "Suggest", "Next", "Hint", "Move", "Twist" })
             Check(!members.Any(name => name.Contains(word, StringComparison.OrdinalIgnoreCase)), "the ladder has a member named " + word);
     }

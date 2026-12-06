@@ -93,7 +93,7 @@ public sealed class LearnLadder
                 string id = J.Text(row, "id");
                 JsonElement discloses = row.GetProperty("discloses");
                 J.Keys(discloses, id, "layout", "keys");
-                string[] keys = Items(discloses, "keys").Select(key => J.String(key, id)).ToArray();
+                string[] keys = Items(discloses, "keys", allowEmpty: true).Select(key => J.String(key, id)).ToArray();
                 if (keys.Distinct(StringComparer.Ordinal).Count() != keys.Length) throw J.Error(id, "a disclosed row repeats");
                 string card = J.Text(row, "card");
                 if (Words(card) > CardWords) throw J.Error(id, $"the card has more than {CardWords} words");

@@ -129,6 +129,9 @@ class LadderData(unittest.TestCase):
                 self.assertEqual(len(keys), len(set(keys)))
                 named = re.findall(r"`([a-z_]+(?:\.[a-z_0-9]+)+)`", by_id[level["id"]]["discloses"])
                 self.assertEqual(keys, [key for key in named if key in ids])
+        # LV8 and LV13 disclose no row the table or a draft file carries: Model/Learn.cs reads keys with allowEmpty.
+        self.assertTrue(any(not level["discloses"]["keys"] for level in doc["levels"]))
+        self.assertIn('Items(discloses, "keys", allowEmpty: true)', text(LAB / "app" / "Chrome" / "Model" / "Learn.cs"))
 
     def test_the_marks_are_the_sequences_words(self):
         marks = load(LEARN / "levels.json")["marks"]
