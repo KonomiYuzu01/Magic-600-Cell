@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using Magic600.Chrome;
 
 // ADR-D03, track D (dumps, documents and editor inputs): its console tests. Program.cs registers this list once (build step A0); the track
@@ -11,7 +12,126 @@ internal static partial class Program
     {
         (nameof(D03DScreenWordsReadOnlyWhatIsShown), D03DScreenWordsReadOnlyWhatIsShown),
         (nameof(D03DBackslashInputExpandsOneName), D03DBackslashInputExpandsOneName),
+        (nameof(D03DDocumentsRestoreWithTheDiskMark), D03DDocumentsRestoreWithTheDiskMark),
+        (nameof(D03DDocumentProblemsGoToTheSharedTab), D03DDocumentProblemsGoToTheSharedTab),
+        (nameof(D03DOpenRoutesToTheList), D03DOpenRoutesToTheList),
+        (nameof(D03DLogTicksFollowR6), D03DLogTicksFollowR6),
+        (nameof(D03DInlineOutputsCollapse), D03DInlineOutputsCollapse),
     };
+
+    private static (MemoryDocumentStore Store, SampleDocumentCompiler Compiler, SolvingDemo Demo) D03DSample()
+    {
+        var demo = new SolvingDemo(Atlas);
+        MemoryDocumentStore store = SampleDocuments.Store(DocumentTestModel, demo.States,
+            new Dictionary<string, string> { ["census.6cs"] = "edition sample", ["sweep.6cs"] = "edition sample\n}" });
+        return (store, new SampleDocumentCompiler(DocumentTestModel, demo.States), demo);
+    }
+
+    // D3 (D03-E-13, rev6 R-3): the restore at start, on the sample store: the documents open at the sample's exit come
+    // back in their order with their contents at exit; the file changed since keeps both versions and says so.
+    private static void D03DDocumentsRestoreWithTheDiskMark()
+    {
+        var (store, compiler, _) = D03DSample();
+        byte[] before = store.Read("sweep.6cs")!;
+        DocumentSet set = DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, "sweep.6cs"), store, compiler);
+        Sequence(set.Documents.Select(d => d.Id), new[] { "session" }.Concat(SampleDocuments.OpenAtExit), "the restored documents");
+        Equal(set.Active.Id, "session", "the active document at exit");
+        Document sweep = set.Documents.Single(d => d.Id == "sweep.6cs");
+        Check(!sweep.Dirty && sweep.Text == Encoding.UTF8.GetString(before), "the contents at exit are not kept");
+        Equal(sweep.DiskText, Encoding.UTF8.GetString(store.Read("sweep.6cs")!), "the file on disk is not kept beside them");
+        Check(sweep.Signature(null, false).Tip.EndsWith(" · changed on disk since; both versions kept", StringComparison.Ordinal), "the tab does not say so");
+        Check(set.Documents.Where(d => d.Id != "sweep.6cs").All(d => d.DiskText == null && !d.Dirty), "an unchanged file is marked");
+        Document mid = set.Documents.Single(d => d.Id == SampleDocuments.MidLogPath);
+        Check(mid.Verified && set.Documents.Single(d => d.Id == SampleDocuments.BadLogPath).ReadOnly, "the restored logs did not compile");
+        Equal(set.Documents.Single(d => d.Id == "census.6cs").Lamp, CompileLamp.NotCompiled, "a restored script is compiled");
+        // Nothing is written to a document's file until the solver saves.
+        int writes = store.Writes;
+        DocumentSet.Restore(set.ExitInventory(), store, compiler);
+        Equal(store.Writes, writes, "the restore wrote a file");
+    }
+
+    // D3 (D03-E-15): the compile problems go to the shared Problems tab under their document, a script's with its line.
+    private static void D03DDocumentProblemsGoToTheSharedTab()
+    {
+        var (store, compiler, _) = D03DSample();
+        DocumentSet set = DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, "census.6cs"), store, compiler);
+        DocumentFeedback bad = set.Feedback().Single();
+        Equal(bad, new DocumentFeedback(SampleDocuments.BadLogPath, 0, "final hash does not match"), "the failed log's gate");
+        set.Activate("sweep.6cs");
+        Equal(set.Execute("file.document.compile", null), "compiled with problems");
+        DocumentFeedback script = set.Feedback().Single(row => row.Source == "sweep.6cs");
+        Check(script.Line == 2 && script.Text.Contains("closes nothing", StringComparison.Ordinal) && !script.Text.StartsWith("line ", StringComparison.Ordinal),
+            $"the script's problem reads {script}");
+        Equal(set.Feedback().Count, set.Problems().Count, "one row for each problem");
+        var shared = new FeedbackModel();
+        foreach (DocumentFeedback row in set.Feedback()) shared.Report(Severity.Error, row.Text, row.Source, row.Line);
+        Check(shared.Problems.Any(p => p.Source == "sweep.6cs" && p.Line == 2) && shared.Count(Severity.Error) == 2, "the shared tab lacks a row");
+    }
+
+    // D3 (D03-E-20): file.document.open with an argument: an open document by path, id or name is activated (so one
+    // in the overflow list is reached from the palette); a file is read; a search that matches open documents opens
+    // the list; anything else is missing.
+    private static void D03DOpenRoutesToTheList()
+    {
+        var (store, compiler, _) = D03DSample();
+        DocumentSet set = DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, "census.6cs"), store, compiler);
+        Document untitled = set.New(DocumentKind.Script);
+        Equal(set.Route("census.6cs"), OpenRoute.Activate);
+        Equal(set.Route(untitled.Id), OpenRoute.Activate);
+        Equal(set.Route("Untitled script 1"), OpenRoute.Activate);
+        Equal(set.Route("sample-log"), OpenRoute.List);
+        Equal(set.Route("nothing open"), OpenRoute.Missing);
+        Equal(set.Route(" "), OpenRoute.Missing);
+        set.Activate("session");
+        Equal(set.Execute("file.document.open", "Untitled script 1"), "opened Untitled script 1");
+        Equal(set.Active, untitled, "the named document is not active");
+        store.Write("extra.6cs", Encoding.UTF8.GetBytes("edition sample"));
+        Equal(set.Route("extra.6cs"), OpenRoute.Read);
+        Equal(set.Execute("file.document.open", "nothing open"), "file missing · nothing open");
+        Check(set.Search("sample-log").Count == 3, "the list's search");
+    }
+
+    // D3 (D03-E-18, rev6): a log's signature is 35 ticks in the rail's order, each the orbit's residual level as the
+    // rail computes it, so a longer tick means more is left; a solved orbit shows the solved mark and no length.
+    private static void D03DLogTicksFollowR6()
+    {
+        var (store, compiler, demo) = D03DSample();
+        DocumentSet set = DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, "census.6cs"), store, compiler);
+        foreach (string path in new[] { SampleDocuments.MidLogPath, SampleDocuments.EndgameLogPath })
+        {
+            Document log = set.Documents.Single(d => d.Id == path);
+            SolvingState saved = log.Compile!.Facts!.Saved;
+            foreach (bool byId in new[] { false, true })
+            {
+                IReadOnlyList<RailCell> ticks = log.Signature(demo.States[2], byId).Ticks!;
+                Equal(ticks.Count, 35, "35 ticks");
+                Sequence(ticks, OrbitRailModel.Cells(saved, byId), "the ticks are not the rail of the saved state");
+                Sequence(ticks.Select(t => t.Orbit), OrbitRailModel.Order(saved.Atlas, byId), "the rail's order");
+                foreach (RailCell tick in ticks)
+                {
+                    OrbitResidual r = saved.Residuals[tick.Orbit];
+                    Equal(tick.Solved, r.ExactlySolved, "the solved mark of " + tick.Id);
+                    Equal(tick.Level, r.Level(saved.Atlas.Orbits[tick.Orbit].Pieces), "the level of " + tick.Id);
+                    if (tick.Solved) Check(tick.Level is null or 0, "a solved orbit draws a length");
+                    if (tick.Level is double level && r.NotHome is int left) Check(level == Math.Clamp(left / (double)saved.Atlas.Orbits[tick.Orbit].Pieces, 0, 1), "a longer tick is not more left");
+                }
+            }
+        }
+        Check(set.Documents.Single(d => d.Id == SampleDocuments.BadLogPath).Signature(null, false).Ticks == null, "a failed log shows ticks");
+    }
+
+    // D3 (D03-E-03): an inline output collapses and expands, and stays collapsed when its result is computed again.
+    private static void D03DInlineOutputsCollapse()
+    {
+        var store = new ResultStore();
+        var entry = new ScriptEntry("census", "count", ScriptKind.Read, 3);
+        store.Set(entry, "35 orbits");
+        Check(store.Toggle("script.census.count") && store.Of("script.census.count")!.Collapsed, "the output did not collapse");
+        store.Set(entry, "36 orbits");
+        Check(store.Of("script.census.count") is { Collapsed: true, Text: "36 orbits" }, "a new result expanded the output");
+        Check(store.Toggle("script.census.count") && !store.Of("script.census.count")!.Collapsed, "the output did not expand");
+        Check(!store.Toggle("no.such"), "a missing output toggled");
+    }
 
     // D2 (D03-E-04): the one expansion the editor, the command bar, the = fields and the palette's typed line share.
     private static void D03DBackslashInputExpandsOneName()

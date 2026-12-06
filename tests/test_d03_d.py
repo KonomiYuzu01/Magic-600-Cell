@@ -190,5 +190,41 @@ class D2BackslashInput(unittest.TestCase):
         self.assertIn("TabTakesASymbolInAField(fault);", text(LAB / "app" / "Live" / "D03UiD.cs"))
 
 
+class D3Documents(unittest.TestCase):
+    """D3 (D03-E-13, E-15, E-20, E-18, E-03, E-22 part): restore, problems, the palette route, the ticks."""
+
+    def test_the_shell_restores_reports_and_routes(self):
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        self.assertIn("DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, ChangedSinceExit), store, compiler)", documents)
+        self.assertNotIn("set.Open(SampleDocuments.MidLogPath);", documents)
+        self.assertIn("set.Route(argument) == OpenRoute.List", documents)
+        self.assertIn("tabs.ShowList(argument!);", documents)
+        self.assertIn("shared.Report(Severity.Error, problem.Text, problem.Source, problem.Line);", documents)
+        self.assertEqual(documents.count("ReportProblems(set);"), 2)
+        self.assertIn('json.WriteBoolean("list", tabs.ListOpen);', documents)
+
+    def test_the_model_and_the_row_carry_d3(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "Documents.cs")
+        for pin in ("public enum OpenRoute { Activate, Read, List, Missing }", "public OpenRoute Route(string? argument)",
+                    "public IReadOnlyList<DocumentFeedback> Feedback()", "public static string ExitInventory(MemoryDocumentStore store"):
+            self.assertIn(pin, model)
+        row = text(LAB / "app" / "Chrome" / "Ui" / "DocumentTabs.cs")
+        self.assertIn('public const string DiskSlot = "document.tab.disk";', row)
+        self.assertIn('Label disk = Mark("", "severity.warning", DiskSlot);', row)
+        self.assertIn("public void ShowList(string search) => OpenList(search.Trim(), true);", row)
+        # R6: the solved mark returns before any length is drawn, and the length is the level of the track.
+        tick = row.split("private static void DrawRailTick")[1].split("private static void DrawLamp")[0]
+        self.assertLess(tick.index("if (cell.Solved)"), tick.index("track.Size.X * (float)level"))
+
+    def test_console_and_headless_checks_carry_d3(self):
+        tests = text(LAB / "tests" / "D03DTests.cs")
+        for name in ("D03DDocumentsRestoreWithTheDiskMark", "D03DDocumentProblemsGoToTheSharedTab", "D03DOpenRoutesToTheList",
+                     "D03DLogTicksFollowR6", "D03DInlineOutputsCollapse"):
+            self.assertIn(f"(nameof({name}), {name})", tests)
+        # The row's disk mark and its list are drawn UI: tests/test_shared_chrome.py keeps DocumentRow out of Live/, so
+        # no headless check builds one; gate sitting row 10 (d03-d-documents) sees them in the window.
+        self.assertNotIn("DocumentRow", text(LAB / "app" / "Live" / "D03UiD.cs"))
+
+
 if __name__ == "__main__":
     unittest.main()
