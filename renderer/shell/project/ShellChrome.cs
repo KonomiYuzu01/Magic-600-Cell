@@ -460,6 +460,7 @@ public sealed class ShellChrome
         palette.Run += row => ExecuteAt(row.Command, row.Argument, null,
             row.Command == ShellPreview.CommitRow ? null : UserEvent.Click("command palette"));
         helpCard.Learn += link => { Execute(link.Command, link.Argument); learnPane.Select(link.TopicId); };
+        learnPane.Command += Execute;
         radial.Chosen += entry => Execute(entry.Command, entry.Argument);
         radial.Let += menu => frame.Say(RadialHold.Let(menu.Label));
         if (contextMenu != null) contextMenu.Chosen += entry => Execute(entry.Command, entry.Argument);
