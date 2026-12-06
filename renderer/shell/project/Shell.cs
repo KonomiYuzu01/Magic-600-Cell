@@ -197,6 +197,14 @@ public partial class Shell : Control
                 var frame = _chrome.Frame;
                 // ADR-D03 C4 and C6: track C's dump reads the frame (its pane heads and the texts that do not fit).
                 D03.RowsC.Frame = () => _chrome?.Frame;
+                // Track C's hooks go with this chrome: cleared when its frame leaves the tree, unless a newer chrome set them.
+                var made = _chrome;
+                frame.TreeExiting += () =>
+                {
+                    if (!ReferenceEquals(_chrome, made)) return;
+                    D03.RowsC.Sample = null;
+                    D03.RowsC.Frame = null;
+                };
                 frame.HoverName = () => D02.ShellPick.HoverAtPointer is { } hover
                     ? Magic600.Chrome.StatusLine.PickName(hover.Piece, hover.Sticker, hover.Cell) : null;
                 Action refresh = frame.RefreshHover;

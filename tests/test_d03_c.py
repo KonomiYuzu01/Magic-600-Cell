@@ -154,6 +154,7 @@ class BasePick(unittest.TestCase):
             "outside sample mode": lambda d: d[2].update(sample=False),
             "Jumble on or missing": lambda d: d[2]["local_plan"].update(jumble=True),
             "stale and": lambda d: d[-1]["pick"].update(stale=1),
+            "does not draw the target anchor": lambda d: d[3]["d03"]["c_views"]["anchors"]["Global"][0].update(slot=7),
         }
         for words, spoil in cases.items():
             with self.subTest(words):
@@ -161,6 +162,22 @@ class BasePick(unittest.TestCase):
                 spoil(dumps)
                 found = self.problems(dumps)
                 self.assertTrue(any(words in problem for problem in found), found)
+
+    def test_local_draws_the_anchors_of_the_cell_it_frames(self):
+        dumps = self.good()
+        dumps[3]["d03"]["c_views"]["anchors"]["Global"][0]["slot"] = 7  # the target's slot is in cell 0, framed
+        dumps[3]["d03"]["c_views"]["anchors"]["Local"] = [{"name": "target", "x": .5, "y": .5, "slot": 7, "on_piece": False}]
+        self.assertEqual(self.problems(dumps), [])
+
+    def test_the_run_says_whether_the_model_piece_check_ran(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.c.expect_base_pick(self.good(), {}, None, pieces=self.PIECES)
+        self.assertIn("model piece check on", out.getvalue())
+        self.assertIn('piece_check = "on" if pieces is not None else "SKIPPED (assets/model.npz unread)"', text(SHELL / "d03_c.py"))
+
+    def test_no_target_is_the_models_own_words(self):
+        self.assertIn(f'"{self.c.NO_TARGET}"', text(LAB / "app" / "Chrome" / "Model" / "Solving.cs"))
 
     def test_other_steps_are_refused(self):
         dumps = self.good()
@@ -178,6 +195,7 @@ class BasePick(unittest.TestCase):
         self.assertEqual(re.findall(r'line\["([a-z_]+)"\]', rows), ["c_views", "c_fit"])
         shell = text(PROJECT / "Shell.cs")
         self.assertEqual(shell.count("D03.RowsC.Sample = () => _chrome?.Sample;"), 1)
+        self.assertIn("if (!ReferenceEquals(_chrome, made)) return;\n                    D03.RowsC.Sample = null;\n                    D03.RowsC.Frame = null;", shell)
         model = text(LAB / "app" / "Chrome" / "Model" / "CorePlaces.cs")
         self.assertIn("public IReadOnlyList<AnchorPlace> AnchorPlaces(SolvingState state, Func<int, int, (double X, double Y)?>? project)", model)
         self.assertIn('("D03CAnchorPlacesFollowTheStrip", D03CAnchorPlacesFollowTheStrip)', text(LAB / "tests" / "D03CTests.cs"))

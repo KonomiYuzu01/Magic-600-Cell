@@ -148,6 +148,8 @@ public sealed class RowsC : IShellRows
             ["group"] = group, ["name"] = control.Name.ToString(), ["text"] = text, ["fault"] = fault,
         };
 
+    // A view's anchors as its layer places them, or null when the view has no anchor layer (none was built, or the frame
+    // was rebuilt and the layer freed): null means "no layer", an empty list means "a layer that draws no anchor now".
     private static object?[]? Anchors(CorePlaces places, SolvingState state, AnchorLayer? layer) =>
         layer is null || !GodotObject.IsInstanceValid(layer) ? null
             : places.AnchorPlaces(state, layer.Project).Select(anchor => (object?)new SortedDictionary<string, object?>(StringComparer.Ordinal)

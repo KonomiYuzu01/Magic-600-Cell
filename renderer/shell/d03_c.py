@@ -66,6 +66,19 @@ def anchor_problems(step: int, dump: dict) -> list[str]:
     return problems
 
 
+def local_anchor_problems(step: int, dump: dict) -> list[str]:
+    """Local's anchors, asserted where they must show: Local frames one cell's turning region, so each of the strip's
+    anchors whose slot lies in the framed cell (as Global lists it) must be drawn in Local too."""
+    anchors = views(dump).get("anchors") or {}
+    framed = (dump.get("local_plan") or {}).get("framed", -1)
+    local = {anchor.get("name") for anchor in anchors.get("Local") or []}
+    return [f"step {step}: Local frames cell {framed} but does not draw the {anchor.get('name')} anchor of slot "
+            f"{anchor.get('slot')} there"
+            for anchor in anchors.get("Global") or []
+            if isinstance(anchor.get("slot"), int) and anchor["slot"] // STICKERS_PER_CELL == framed
+            and anchor.get("name") not in local]
+
+
 def selection_problems(step: int, dump: dict, pieces: list[int] | None) -> list[str]:
     """A hit names its slot: on the solved base state the sticker sits on its home slot, on the lattice, in Global
     (view 1); its piece is the model's piece of that slot; the outline every view draws marks it as selected; and Local
@@ -110,8 +123,9 @@ def expect_base_pick(dumps: list[dict], source: dict, state: str | None, pieces:
     if pieces is None and _RUN is not None:
         try:
             pieces = _RUN.slot_pieces()
-        except (OSError, KeyError):  # the model is not in this checkout: the piece check is left to the run
+        except (OSError, KeyError):  # the model is not in this checkout: the piece check is skipped, and said so below
             pieces = None
+    piece_check = "on" if pieces is not None else "SKIPPED (assets/model.npz unread)"
     problems = []
     if any(dump.get("sample") is not True for dump in dumps):
         problems.append("a step ran outside sample mode")
@@ -121,6 +135,7 @@ def expect_base_pick(dumps: list[dict], source: dict, state: str | None, pieces:
         problems += anchor_problems(step, dumps[step])
     for step in SELECTED_AT:
         problems += selection_problems(step, dumps[step], pieces)
+        problems += local_anchor_problems(step, dumps[step])
     # E follows the key map's Set Target on the sample strip: the Target moves or the strip says why it cannot. It
     # changes neither the selection nor anything the session holds, and names no Jumble cap.
     before, after = views(dumps[E_AT - 2]), views(dumps[E_AT])
@@ -160,7 +175,7 @@ def expect_base_pick(dumps: list[dict], source: dict, state: str | None, pieces:
     if final.get("stale", 0) != 0 or final.get("dropped", 0) != 0:
         problems.append(f"{final.get('stale')} stale and {final.get('dropped')} dropped picks")
     anchors = (views(dumps[-1]).get("anchors") or {})
-    print(f"{BASE_PICK}: {final.get('hits')} hits, {final.get('misses')} misses; anchors in Global "
+    print(f"{BASE_PICK}: {final.get('hits')} hits, {final.get('misses')} misses; model piece check {piece_check}; anchors in Global "
           f"{len(anchors.get('Global') or [])}, in Local {len(anchors.get('Local') or [])}")
     return problems
 
