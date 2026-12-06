@@ -1079,9 +1079,16 @@ class RehearsalTests(unittest.TestCase):
         self.assertIn("[ValidateSet('facts', 'prepare', 'setup', 'start', 'watch')]", text)
         remove = "\n".join(block(code, "function Remove-PreinstalledPython", "a preinstalled Python 3.14 is still installed"))
         self.assertIn("(& $named '^Python 3\\.14\\.[0-9]+ \\((64|32)-bit\\)$')", remove)
-        self.assertIn("(& $named '^Python 3\\.14\\.[0-9]+ .+ \\((64|32)-bit\\)$')", remove)
+        self.assertIn("$products = @(& $named '^Python 3\\.14\\.[0-9]+ .+ \\((64|32)-bit\\)$' | Sort-Object {", remove)
         self.assertIn("if ($product.PSChildName -notmatch '^\\{[0-9A-Fa-f-]{36}\\}$')", remove)
-        self.assertIn("-ArgumentList '/x', $product.PSChildName, '/qn', '/norestart', 'IGNOREDEPENDENCIES=ALL'", remove)
+        self.assertIn("$arguments = @('/x', $product.PSChildName, '/qn', '/norestart', 'IGNOREDEPENDENCIES=ALL', '/l*v', \"`\"$log`\"\")", remove)
+        self.assertIn("if ($folder) { $arguments += \"TARGETDIR=`\"$folder`\"\" }", remove)
+        # The bundle's chain backwards: the packages that register the install folder go last (the rehearsal of
+        # 1279d0a7 removed them first, and the five packages after them failed with MSI error 1603).
+        order = re.search(r"\$order = (.*?)\n  \$products", remove, re.S).group(1)
+        names = re.findall(r"'([^']+)'", order)
+        self.assertEqual(names[-2:], ["Executables", "Core Interpreter"])
+        self.assertLess(remove.index("$products = @(& $named"), remove.index("foreach ($product in $products) {"))
         self.assertIn("$left = @(& $named '^Python 3\\.14\\.')", remove)
         self.assertLess(remove.index("$left = @("), remove.index("if ($left.Count -gt 0) { throw"))
         # The other preinstalled versions and every other product stay.

@@ -124,9 +124,13 @@ function Show-Facts {
 }
 
 # The preinstalled CPython 3.14, which setup's 3.14.7 installer would have to downgrade, is uninstalled: bundles
-# first, through their own quiet uninstall, then every MSI product left, by its product code. The image keeps no
-# bundle entry for its CPython, so its MSI products may still name the bundle as a dependent: IGNOREDEPENDENCIES=ALL
-# lets msiexec remove them. Other versions stay.
+# first, through their own quiet uninstall, then every MSI product left, by its product code, as the bundle itself
+# would remove them. The image keeps no bundle entry for its CPython, so msiexec gets what the bundle gives each
+# package: IGNOREDEPENDENCIES=ALL, as the packages may still name the bundle as a dependent, and TARGETDIR, the
+# folder that PythonCore\3.14\InstallPath names. The packages go in the bundle's chain backwards, so the
+# Executables and the Core Interpreter, which register that folder, go last: the rehearsal of 1279d0a7 removed them
+# in registry order, and the five packages after them failed with MSI error 1603. A failed removal prints the lines
+# of its msiexec log before the failing action. Other versions stay.
 function Remove-PreinstalledPython {
   $roots = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
   $named = { param($pattern) @(Get-ItemProperty -Path $roots -ErrorAction SilentlyContinue | Where-Object {
@@ -139,10 +143,27 @@ function Remove-PreinstalledPython {
     $proc = Start-Process -FilePath cmd.exe -ArgumentList '/d', '/s', '/c', "`"$command`"" -Wait -PassThru -NoNewWindow
     Write-Host "rehearsal: uninstalled the bundle $($bundle.DisplayName): exit $($proc.ExitCode)"
   }
-  foreach ($product in (& $named '^Python 3\.14\.[0-9]+ .+ \((64|32)-bit\)$')) {
+  $folder = $null
+  $key = 'HKLM:\SOFTWARE\Python\PythonCore\3.14\InstallPath'
+  if (Test-Path -LiteralPath $key) { $folder = "$((Get-Item -LiteralPath $key).GetValue(''))".TrimEnd('\') }
+  Write-Host "rehearsal: the preinstalled CPython 3.14 is in '$folder'"
+  $order = 'Add to Path', 'pip Bootstrap', 'Utility Scripts', 'Tcl/Tk Support', 'Documentation', 'Test Suite',
+    'Standard Library', 'Development Libraries', 'Executables', 'Core Interpreter'
+  $products = @(& $named '^Python 3\.14\.[0-9]+ .+ \((64|32)-bit\)$' | Sort-Object {
+    [Array]::IndexOf($order, ($_.DisplayName -replace '^Python 3\.14\.[0-9]+ (.+) \((64|32)-bit\)$', '$1')) })
+  foreach ($product in $products) {
     if ($product.PSChildName -notmatch '^\{[0-9A-Fa-f-]{36}\}$') { Write-Host "rehearsal: $($product.DisplayName) is not an MSI product"; continue }
-    $proc = Start-Process -FilePath msiexec.exe -ArgumentList '/x', $product.PSChildName, '/qn', '/norestart', 'IGNOREDEPENDENCIES=ALL' -Wait -PassThru -NoNewWindow
+    $log = Join-Path ([IO.Path]::GetTempPath()) "m600-uninstall-$($product.PSChildName).log"
+    $arguments = @('/x', $product.PSChildName, '/qn', '/norestart', 'IGNOREDEPENDENCIES=ALL', '/l*v', "`"$log`"")
+    if ($folder) { $arguments += "TARGETDIR=`"$folder`"" }
+    $proc = Start-Process -FilePath msiexec.exe -ArgumentList $arguments -Wait -PassThru -NoNewWindow
     Write-Host "rehearsal: uninstalled $($product.DisplayName) ($($product.PSChildName)): exit $($proc.ExitCode)"
+    if ($proc.ExitCode -notin @(0, 1605, 3010) -and (Test-Path -LiteralPath $log)) {
+      $lines = @(Get-Content -LiteralPath $log)
+      $at = -1
+      for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match 'Return value 3') { $at = $i; break } }
+      if ($at -ge 0) { $lines[[Math]::Max(0, $at - 15)..$at] | ForEach-Object { Write-Host "  msiexec: $_" } }
+    }
   }
   $left = @(& $named '^Python 3\.14\.')
   foreach ($entry in $left) { Write-Host "rehearsal: still installed: $($entry.DisplayName)" }
