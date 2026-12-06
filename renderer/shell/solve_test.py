@@ -159,6 +159,8 @@ JUDGED_FORMAT = "magic600-d03-judged/1"
 RECORD = "solve-test.json"
 # The driver's exit for a unit whose fixture is not built: neither passed (0) nor failed (1); run.ps1 counts it apart.
 NOT_BUILT_EXIT = 3
+# The problem of a unit whose data root could not be prepared: neutral, as a clean unit can carry it too (CS M4).
+NOT_PREPARED = "the unit's data could not be prepared"
 UNIT, RUN = "unit", "run"
 PLAYED = "d03-unit"
 CHECK = "check"
@@ -496,6 +498,13 @@ def friction(script: dict, unit: str) -> list[dict]:
     return entries
 
 
+def write_record(out: Path, record: dict) -> None:
+    """Writes a unit's record, refusing one that would hold a leak word (every path, CS M4)."""
+    if leaks(json.dumps(record, ensure_ascii=False)):
+        raise RuntimeError("the record would hold a leak word")
+    write_json(out / RECORD, record)
+
+
 def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | None = None,
              defects_path: Path | None = None, seed: int | None = None, player=None,
              ledgers: list[Path] | None = None) -> tuple[int, dict]:
@@ -530,7 +539,7 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     if fixture["state"] is None:
         out.mkdir(parents=True)
         record.update(status="not_built", blocked=fixture.get("blocked"))
-        write_json(out / RECORD, record)
+        write_record(out, record)
         return 0, record
     if fixture_lane(fixture) == "window" and lane == "chrome":
         raise ValueError(f"{fixture_id} needs the window lane (section 0.6); the chrome lane cannot carry it")
@@ -545,8 +554,8 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
         plant(defect, out)
     except ValueError:
         shutil.rmtree(out / DATA, ignore_errors=True)
-        record.update(status="refused", problems=["the unit's data could not be planted"])
-        write_json(out / RECORD, record)
+        record.update(status="refused", problems=[NOT_PREPARED])
+        write_record(out, record)
         return 2, record
     played = out / "played.json"
     write_json(played, played_script(fixture, script["steps"]))
@@ -568,9 +577,7 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     record.update(status="played" if not problems else "failed", completed=completed(fixture, script, dumps),
                   boundary=boundary(dumps), friction=friction(script, unit), findings=len(script.get("findings", [])),
                   problems=problems, **score(script, dumps))
-    if leaks(json.dumps(record, ensure_ascii=False)):
-        raise RuntimeError("the record would hold a leak word")
-    write_json(out / RECORD, record)
+    write_record(out, record)
     return (0 if not problems else 1), record
 
 
