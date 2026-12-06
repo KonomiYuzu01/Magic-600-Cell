@@ -146,7 +146,7 @@ class D1Dumps(unittest.TestCase):
         self.assertIs(run.IN_SAMPLE_MODE, sample)
         self.assertIs(run.ON_FIXTURE, fixture)
         self.assertIn("d03-d-dump", expect)
-        self.assertEqual(sample, {"y"} | d.IN_SAMPLE_MODE)
+        self.assertEqual(sample, {"y", "d03-d-dump"})
         for name in (p.stem for p in (SHELL / "d02_scripts").glob("d03-d-*.json")):
             self.assertIn(name, d.EXPECT)
 

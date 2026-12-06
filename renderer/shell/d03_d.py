@@ -105,9 +105,7 @@ def expect_dump(dumps: list[dict], source: dict, state: str | None) -> list[str]
 # The track's scripts and their expectations: {script name: expect(dumps, source, state) -> problems}.
 EXPECT: dict = {"d03-d-dump": expect_dump}
 # The scripts that run in sample mode, and those that need a sample state's session fixture.
-# Pending the integrator's answer: "d03-d-dump" belongs here (gate sitting row 9 runs it in sample mode), but
-# tests/test_renderer_shell.py pins d02_run.IN_SAMPLE_MODE to D02's exact set, so it is added once that pin allows it.
-IN_SAMPLE_MODE: set = set()
+IN_SAMPLE_MODE: set = {"d03-d-dump"}
 ON_FIXTURE: set = set()
 
 
