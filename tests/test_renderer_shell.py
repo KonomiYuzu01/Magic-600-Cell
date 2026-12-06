@@ -1866,7 +1866,9 @@ class D02Host(unittest.TestCase):
 
     def test_the_host_expectation_sees_each_part(self):
         run = shell_module("d02_run")
-        self.assertEqual(run.IN_SAMPLE_MODE, {"host", "nu-band", "fit-2000", "fit-1280", "bind", "two-views",
+        # ADR-D03's sidecars add their tracks' scripts, named d03-<track>-<name> (d02_scripts/); D02's part stays exact.
+        d02 = {name for name in run.IN_SAMPLE_MODE if not name.startswith("d03-")}
+        self.assertEqual(d02, {"host", "nu-band", "fit-2000", "fit-1280", "bind", "two-views",
                                               "library-branch", "research-pane", "research", "documents", "timer", "signature",
                                               "setup", "binding-chip", "rail-locks", "local-hide"})
         self.assertIs(run.EXPECT["signature"], run.expect_signature)  # ADR-D01.70
