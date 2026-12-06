@@ -43,6 +43,6 @@ internal static partial class Program
         }
         // No default key: the default keymap binds none of them.
         string keymap = Read("data/design/keymap.json");
-        foreach (string id in ids) Check(!keymap.Contains("\"" + id + "\"", StringComparison.Ordinal), id + " has a default key");
+        foreach (string? id in ids) Check(!keymap.Contains("\"" + id + "\"", StringComparison.Ordinal), id + " has a default key");
     }
 }
