@@ -872,7 +872,9 @@ class WindowsScriptStaticTests(unittest.TestCase):
         code = "\n".join(ps_code(RUN_PS1))
         sealed = "\n".join(block(ps_code(RUN_PS1), "function Get-SealedFile", "return $target"))
         self.assertLess(sealed.index("$gzip.CopyTo($out)"), sealed.index("Get-FileHash -Algorithm SHA256 -LiteralPath $target"))
-        self.assertIn("if ($digest -ne $P.sealed_sha256) {\n    Remove-Item -LiteralPath $target -Force\n    throw", sealed)
+        # A mismatch throws inside the guarded block, whose catch deletes the file (track E, the runner read of 156bfa20).
+        self.assertIn("if ($digest -ne $P.sealed_sha256) { throw 'the decoded sealed list does not have the SHA-256 that "
+                      "the launch named' }\n  } catch { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue; throw }", sealed)
         self.assertIn("try { $sealed = Get-SealedFile } catch { return \"refused: $($_.Exception.Message)\" }", code)
         push = "\n".join(block(ps_code(RUN_PS1), "function Push-Private", "throw 'git push failed five times'"))
         self.assertIn("for ($try = 1; $try -le 5; $try++)", push)

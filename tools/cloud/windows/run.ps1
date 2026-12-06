@@ -421,15 +421,16 @@ function Get-SealedFile {
   if (-not (Test-Path -LiteralPath $source)) { throw "the sealed list $($P.sealed_path) is missing" }
   $bytes = [Convert]::FromBase64String((Get-Content -Raw -LiteralPath $source).Trim())
   $target = Join-Path $env:TEMP ('m600-' + [Guid]::NewGuid().ToString('N') + '.json')
-  $in = New-Object IO.MemoryStream (, $bytes)
-  $gzip = New-Object IO.Compression.GZipStream ($in, [IO.Compression.CompressionMode]::Decompress)
-  $out = [IO.File]::Create($target)
-  try { $gzip.CopyTo($out) } finally { $out.Dispose(); $gzip.Dispose(); $in.Dispose() }
-  $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant()
-  if ($digest -ne $P.sealed_sha256) {
-    Remove-Item -LiteralPath $target -Force
-    throw "the decoded sealed list has SHA-256 $digest, not $($P.sealed_sha256)"
-  }
+  # Any failure from here on deletes the file it may have left (a decode can throw part way, before the caller holds
+  # the path), and the mismatch names no digest, as its message reaches the unit's status and the log.
+  try {
+    $in = New-Object IO.MemoryStream (, $bytes)
+    $gzip = New-Object IO.Compression.GZipStream ($in, [IO.Compression.CompressionMode]::Decompress)
+    $out = [IO.File]::Create($target)
+    try { $gzip.CopyTo($out) } finally { $out.Dispose(); $gzip.Dispose(); $in.Dispose() }
+    $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant()
+    if ($digest -ne $P.sealed_sha256) { throw 'the decoded sealed list does not have the SHA-256 that the launch named' }
+  } catch { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue; throw }
   return $target
 }
 
