@@ -174,6 +174,8 @@ RECORD = "solve-test.json"
 NOT_BUILT_EXIT = 3
 # The problem of a unit whose data root could not be prepared: neutral, as a clean unit can carry it too (CS M4).
 NOT_PREPARED = "the unit's data could not be prepared"
+# The problem a unit's record keeps when the unit stopped before it wrote its result: a crash or the runner's kill.
+STOPPED = "the unit stopped before it wrote its result"
 UNIT, RUN = "unit", "run"
 PLAYED = "d03-unit"
 CHECK = "check"
@@ -337,12 +339,16 @@ def attempts(out: Path, key: str, ledgers: list[Path] | None = None) -> int:
     """The unit's earlier attempts: records with its key in the runner's work tree on this machine
     (work/batch-<n>/<id>/out, so two levels above the out folder's parent), beside the out folder, and anywhere under
     each ledger folder. A fresh VM has no work tree, so across runs and reruns the cap holds only through a ledger: the
-    run's results as the runner pushed them (adr-d03/run/<run-id>/ in its clone of the private repository), which the
+    suite's results as the runner pushed them (adr-d03/<tree>/ in its clone of the private repository), which the
     runner passes as --ledger."""
     out = out.resolve()
+    # A ledger that is not there fails closed (CS Q3): a wrong path must not let a third attempt through.
+    for ledger in ledgers or []:
+        if not ledger.is_dir():
+            raise ValueError(f"the ledger folder {ledger.name} does not exist: the attempt cap cannot be checked")
     roots = [out.parent] + ([out.parents[2]] if len(out.parents) > 2 else [])
     patterns = [(root, pattern) for root in roots for pattern in (f"*/{RECORD}", f"*/*/{RECORD}", f"*/*/*/{RECORD}")]
-    patterns += [(ledger, f"**/{RECORD}") for ledger in ledgers or [] if ledger.is_dir()]
+    patterns += [(ledger, f"**/{RECORD}") for ledger in ledgers or []]
     found = set()
     for root, pattern in patterns:
         for path in root.glob(pattern):
@@ -557,6 +563,8 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     if fixture_lane(fixture) == "window" and lane == "chrome":
         raise ValueError(f"{fixture_id} needs the window lane (section 0.6); the chrome lane cannot carry it")
     out.mkdir(parents=True)
+    # A record before anything plays (CS Q3): a crash or the runner's kill leaves it, and it counts as an attempt.
+    write_record(out, {**record, "status": "started", "problems": [STOPPED]})
     folder = out / UNIT
     folder.mkdir()
     write_json(folder / "brief.json", brief(profile, fixture))
