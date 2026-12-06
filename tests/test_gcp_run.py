@@ -1316,7 +1316,7 @@ class D03PathTests(unittest.TestCase):
         # a record's script_sha256 differ from the pushed blob's. The private clone sets autocrlf=false in its own
         # config, before its checkout (git clone -c); nothing sets it globally, and the public clone is left alone.
         code = "\n".join(ps_code(RUN_PS1))
-        self.assertIn("Invoke-Git @('clone', '-c', 'core.autocrlf=false', '--quiet', '--branch', 'main', $P.private_repo, "
+        self.assertIn("Invoke-Git @('clone', '--quiet', '--branch', 'main', '-c', 'core.autocrlf=false', $P.private_repo, "
                       "$Private) 'clone'", code)
         self.assertEqual(code.count("autocrlf"), 1)
         self.assertNotIn("autocrlf", STARTUP_PS1.read_text(encoding="utf-8"))

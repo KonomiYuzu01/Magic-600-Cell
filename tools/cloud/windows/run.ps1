@@ -463,7 +463,9 @@ function Invoke-Batches {
   if ($P.private_repo -cnotmatch '^git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git$') { throw 'the private repository URL is malformed' }
   try { Get-DeployKey } catch { Log "deploy key: $($_.Exception.Message)"; Add-Failure 'deploy key or host keys'; return 33 }
   try {
-    if ((Invoke-Git @('clone', '--quiet', '--branch', 'main', $P.private_repo, $Private) 'clone') -ne 0) { throw 'git clone failed' }
+    # core.autocrlf=false in this clone's own config, set before its checkout: the agents' scripts stay byte-equal to
+    # the pushed blobs, so a record's script_sha256 is the blob's. The public clone keeps Git's default.
+    if ((Invoke-Git @('clone', '--quiet', '--branch', 'main', '-c', 'core.autocrlf=false', $P.private_repo, $Private) 'clone') -ne 0) { throw 'git clone failed' }
     [void](Invoke-Git @('-C', $Private, 'config', 'user.name', 'm600 runner') 'config')
     [void](Invoke-Git @('-C', $Private, 'config', 'user.email', 'm600-runner@invalid') 'config')
   } catch { Log "private repository: $($_.Exception.Message)"; Add-Failure 'private repository clone'; return 34 }
