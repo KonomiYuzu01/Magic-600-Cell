@@ -6,11 +6,13 @@ STUB_* environment variables and keeps a copy of the VM's startup script.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
 import os
 import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -23,6 +25,8 @@ DEPLOY_KEY = ROOT / "tools" / "cloud" / "gcp_setup_deploy_key.sh"
 COST = ROOT / "tools" / "cloud" / "cost.sh"
 STARTUP_PS1 = ROOT / "tools" / "cloud" / "windows" / "startup.ps1"
 RUN_PS1 = ROOT / "tools" / "cloud" / "windows" / "run.ps1"
+SUBSET = ROOT / "tools" / "cloud" / "requirements_subset.py"
+SPIKE = ROOT / "tools" / "python" / "renderer-spike.txt"
 SECRET = "m600-private-deploy-key"
 PRIVATE_REPO = "example-owner/example-private"  # a dummy: the public files never name the real private repository
 PRIVATE_URL = f"git@github.com:{PRIVATE_REPO}.git"
@@ -859,6 +863,18 @@ class WindowsScriptStaticTests(unittest.TestCase):
         # The text the check looks for is the shell's own.
         self.assertIn('the core did not open: {error.Message}', (ROOT / "renderer" / "shell" / "project" / "Shell.cs").read_text(encoding="utf-8"))
 
+    def test_the_renderer_spike_environment_gets_only_what_the_core_build_uses(self):
+        code = "\n".join(ps_code(STARTUP_PS1))
+        self.assertIn(r"""@('-I', '-B', "$Repo\tools\cloud\requirements_subset.py",""", code)
+        self.assertIn(r"""    "$Repo\tools\python\renderer-spike.txt", $spike, 'cmake', 'ninja') 'requirements-subset'""", code)
+        self.assertIn("if ($code -ne 0) { throw \"requirements_subset.py exited $code\" }", code)
+        self.assertIn(r"""@(@('engine', "$Repo\tools\python\engine.txt"), @('renderer-spike', $spike))""", code)
+        self.assertLess(code.index("requirements_subset.py"), code.index("'pip', 'install'"))
+        self.assertEqual(code.count("renderer-spike.txt"), 1)
+        # renderer/core/build.cmd takes only CMake and Ninja from the environment.
+        build = (ROOT / "renderer" / "core" / "build.cmd").read_text(encoding="utf-8")
+        self.assertEqual(set(re.findall(r"%VENV%\\(\w+\.exe)", build)), {"cmake.exe", "ninja.exe"})
+
     def test_scripts_are_balanced(self):
         for path in (STARTUP_PS1, RUN_PS1):
             with self.subTest(script=path.name):
@@ -887,6 +903,74 @@ class WindowsScriptStaticTests(unittest.TestCase):
                         prev = ch
                     self.assertIsNone(quote, f"{path.name}:{lineno}: unterminated string")
                 self.assertEqual(stack, [], f"{path.name}: unclosed {stack[-3:]}")
+
+
+def load_subset():
+    """requirements_subset.py as a module, with no bytecode written beside it: the private-name scan reads every file
+    under tools/cloud as text."""
+    spec = importlib.util.spec_from_file_location("requirements_subset", SUBSET)
+    module = importlib.util.module_from_spec(spec)
+    dont_write, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = dont_write
+    return module
+
+
+class RequirementsSubsetTests(unittest.TestCase):
+    """tools/cloud/requirements_subset.py, which gives the Windows runner only renderer-spike.txt's CMake and Ninja."""
+
+    HASH = "    --hash=sha256:" + "0" * 64
+
+    def setUp(self):
+        self.subset = load_subset()
+
+    def test_the_runner_gets_cmake_and_ninja_with_every_hash(self):
+        text = SPIKE.read_text(encoding="utf-8")
+        source = text.splitlines()
+
+        def entry(name: str) -> list[str]:
+            start = next(i for i, line in enumerate(source) if line.startswith(f"{name}=="))
+            end = start + 1
+            while end < len(source) and source[end].startswith("    --hash=sha256:"):
+                end += 1
+            return source[start:end]
+
+        cmake, ninja = entry("cmake"), entry("ninja")
+        self.assertGreater(len(cmake), 1)
+        self.assertGreater(len(ninja), 1)
+        self.assertEqual(self.subset.subset(text, ["cmake", "ninja"]), "\n".join(cmake + ninja) + "\n")
+        # The order is the file's, whatever order the names come in; names compare as pip compares them.
+        self.assertEqual(self.subset.subset(text, ["Ninja", "CMake"]), "\n".join(cmake + ninja) + "\n")
+        self.assertTrue(self.subset.subset(text, ["Flip_Evaluator"]).startswith("flip-evaluator==1.7 \\\n"))
+
+    def test_refusals(self):
+        good = f"a==1 \\\n{self.HASH}\n"
+        for text, names, words in ((good, ["a", "b"], "no entry for b"),
+                                   (good + good, ["a"], "a is pinned twice"),
+                                   ("a==1\n# via b\n", ["a"], "a has no hash"),
+                                   (f"a==1\n{self.HASH}\n", ["a"], "does not continue"),
+                                   (f"a==1 \\\n{self.HASH} \\\n", ["a"], "does not continue"),
+                                   (f"a==1 \\\n{self.HASH}\n{self.HASH}\n", ["a"], "does not continue")):
+            with self.subTest(text=text, names=names):
+                with self.assertRaisesRegex(self.subset.SubsetError, words):
+                    self.subset.subset(text, names)
+
+    def test_the_command_writes_nothing_when_it_refuses(self):
+        with tempfile.TemporaryDirectory() as td:
+            out = Path(td) / "build.txt"
+            command = [sys.executable, "-I", "-B", str(SUBSET), str(SPIKE), str(out)]
+            r = subprocess.run(command + ["cmake", "no-such-package"], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 1, r.stderr)
+            self.assertIn("no entry for no-such-package", r.stderr)
+            self.assertFalse(out.exists())
+            r = subprocess.run(command[:-1], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 2, r.stderr)
+            r = subprocess.run(command + ["cmake", "ninja"], capture_output=True, text=True, timeout=60)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(out.read_bytes().decode("utf-8"),
+                             self.subset.subset(SPIKE.read_text(encoding="utf-8"), ["cmake", "ninja"]))
 
 
 def find_powershell() -> str | None:

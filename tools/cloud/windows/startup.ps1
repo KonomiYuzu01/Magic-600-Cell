@@ -7,7 +7,8 @@
 #   - downloads each installer and checks its pinned hash before it runs it; a mismatch stops the run and is logged;
 #   - installs Visual Studio Build Tools (C++ workload and a Windows SDK), Git for Windows, CPython 3.14.7, the .NET
 #     SDK 10.0.401 and Rust 1.100.0 through rustup-init, unpacks Godot 4.7.2 .NET and dxc as the lockfile pins them,
-#     and installs the engine and renderer-spike environments (CMake and Ninja) from their hashed requirements;
+#     and installs the engine environment and the renderer-spike environment's CMake and Ninja from their hashed
+#     requirements (tools/cloud/requirements_subset.py copies those two entries);
 #   - clones the public repository at the commit and builds the product with renderer/shell/build_product.py;
 #   - for the d03 suites, copies J0's reach inputs from gs://<project>-m600-runs/inputs/j0-reach/;
 #   - creates the local user m600run with a random password that is never logged, sets AutoAdminLogon, keeps
@@ -365,14 +366,20 @@ function Install-Pinned-By-Lockfile {
     if (-not (Test-Path -LiteralPath (Join-Path $dest ($file -replace '/', '\')))) { throw "dxc: $file is missing" }
   }
 
-  # The engine environment (NumPy) and the renderer-spike environment (CMake and Ninja), from their hashed
-  # requirements only, as CI installs the engine environment: every wheel is checked against its pinned hash.
-  foreach ($venv in @(@('engine', 'tools\python\engine.txt'), @('renderer-spike', 'tools\python\renderer-spike.txt'))) {
+  # The engine environment (NumPy) from its hashed requirements, as CI installs it, and the renderer-spike
+  # environment with only the CMake and Ninja that renderer/core/build.cmd uses, copied with their hashes from its
+  # requirements: the file also pins flip-evaluator, which has no wheel for CPython 3.14 on Windows. Every wheel is
+  # checked against its pinned hash.
+  $spike = "$Root\renderer-spike-build.txt"
+  $code = Invoke-Logged 'C:\Python314\python.exe' @('-I', '-B', "$Repo\tools\cloud\requirements_subset.py",
+    "$Repo\tools\python\renderer-spike.txt", $spike, 'cmake', 'ninja') 'requirements-subset'
+  if ($code -ne 0) { throw "requirements_subset.py exited $code" }
+  foreach ($venv in @(@('engine', "$Repo\tools\python\engine.txt"), @('renderer-spike', $spike))) {
     $dir = "$Repo\tools\.venv\$($venv[0])"
     $code = Invoke-Logged 'C:\Python314\python.exe' @('-m', 'venv', $dir) "venv-$($venv[0])"
     if ($code -ne 0) { throw "python -m venv $($venv[0]) exited $code" }
     $code = Invoke-Logged "$dir\Scripts\python.exe" @('-m', 'pip', 'install', '--no-deps', '--only-binary=:all:',
-      '--require-hashes', '--disable-pip-version-check', '-r', "$Repo\$($venv[1])") "pip-$($venv[0])"
+      '--require-hashes', '--disable-pip-version-check', '-r', $venv[1]) "pip-$($venv[0])"
     if ($code -ne 0) { throw "pip install for $($venv[0]) exited $code" }
   }
   return $consoles[0].FullName
