@@ -488,6 +488,24 @@ class Review(Sandbox):
         runner = (ROOT / "tools" / "cloud" / "windows" / "run.ps1").read_text(encoding="utf-8")
         self.assertIn(f"$D03Desktop = '{solve_test.D03_DESKTOP}'", runner)
 
+    def test_minor_7_a_raw_run_file_with_a_leak_word_is_withheld_too(self):
+        # The withholding covered unit/dumps.jsonl only; the shell's raw screens and run record in out/run/ are pushed
+        # whole. Every file there that holds a leak word is withheld as well, and the record says a file was.
+        def player(name, script, out, build, state, lane, data, sample):
+            out.mkdir(parents=True)
+            (out / "d02-screen.jsonl").write_text(json.dumps({"lines": [["frame", "a defect"]]}) + "\n")
+            (out / "d02-run.json").write_text(json.dumps({"mismatches": ["the plant was seen"]}))
+            (out / "godot.log").write_text("started\n")
+            return [{"do": "start", "lines": [["frame", "a defect"]]}, {"do": "step", "lines": []}], []
+        unit = "novice/lv5-wanted"
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("w1"),
+                                           "chrome", player=player)
+        for path in self.out("w1").rglob("*"):
+            if path.is_file():
+                self.assertEqual(solve_test.leaks(path.read_text(encoding="utf-8")), [], path.name)
+        self.assertTrue((self.out("w1") / solve_test.RUN / "godot.log").is_file(), "a clean file was withheld")
+        self.assertIn(solve_test.WITHHELD, record["problems"])
+
 
 class Runner(unittest.TestCase):
     """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes
