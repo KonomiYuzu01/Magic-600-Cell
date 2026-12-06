@@ -1400,8 +1400,8 @@ class D03RehearsalTests(unittest.TestCase):
         # appears only in Get-DeployKey, which is called once, in the guard's else branch.
         self.assertEqual([l.strip() for l in code if "$Rehearsal" in l and "$Rehearsal =" not in l and "RehearsalPrivate =" not in l],
                          ["if ($Rehearsal -and $WarmUpKind -eq 'failed' -and $u.lane -eq 'window') {",
-                          "if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }",
-                          "if ($Rehearsal) { Log 'rehearsal: a local bare repository stands in for the private one; no deploy key is read' }"])
+                          "if ($Rehearsal) { Log 'rehearsal: a local bare repository stands in for the private one; no deploy key is read' }",
+                          "if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }"])
         batches = "\n".join(block(code, "function Invoke-Batches", "Invoke-Git @('clone'"))
         branch = batches.split("if ($Rehearsal) {", 1)[1].split("\n  else {\n", 1)[1].split("\n  }\n", 1)[0]
         self.assertIn("if ($P.private_repo -cnotmatch", branch)
@@ -1600,7 +1600,7 @@ class D03RehearsalTests(unittest.TestCase):
         # at the run's commit, outside the work tree, and stops the suite with 40 when one fails.
         code = ps_code(RUN_PS1)
         text = "\n".join(code)
-        gate = "\n".join(block(code, "function Invoke-ReferenceGate", "function Invoke-Batches"))
+        gate = "\n".join(block(code, "function Invoke-ReferenceGate", "function Push-Stopped"))
         batches = "\n".join(block(code, "function Invoke-Batches", "Log \"waiting for $batchRel/READY\""))
         self.assertLess(batches.index('Push-Private "adr-d03 run $($P.run_id): started"'),
                         batches.index("$gate = Invoke-ReferenceGate $runDir $runRel"))
@@ -1644,6 +1644,30 @@ class D03RehearsalTests(unittest.TestCase):
         header = RUN_PS1.read_text(encoding="utf-8")
         self.assertIn("# 40 the reference batch failed: no batch played (E-F13; REFERENCE names each unit)", header)
         self.assertIn("then plays the reference gate (E-F13)", header)
+
+    def test_r_m1_an_early_stop_after_started_pushes_stopped(self):
+        # R-M1: a warm-up stop (37) came before the key, the clone and STARTED, so nothing reached the private
+        # repository. The key, the clone and STARTED now come first, and a stop with 37 or 50 pushes STOPPED, one
+        # line with the code and the failure line, best effort: a failed push keeps the code.
+        code = ps_code(RUN_PS1)
+        stopped = "\n".join(block(code, "function Push-Stopped", "} catch { Log \"pushing STOPPED"))
+        self.assertIn('Write-Utf8 "$RunDir\\STOPPED" @("$Code $Line")', stopped)
+        self.assertIn('Push-Private "adr-d03 run $($P.run_id): stopped with $Code" @("$RunRel/STOPPED")', stopped)
+        self.assertIn("} catch { Log \"pushing STOPPED: $($_.Exception.Message)\" }", stopped)
+        self.assertNotIn("return", stopped)
+        self.assertNotIn("Add-Failure", stopped)
+        batches = "\n".join(block(code, "function Invoke-Batches", "Log 'END found: the run is over'"))
+        whole = "\n".join(block(code, "function Invoke-Batches", "Log \"batch $n is ready, but the cap is within 30 minutes"))
+        order = ["Get-DeployKey", "Invoke-Git @('clone'", 'Push-Private "adr-d03 run $($P.run_id): started"',
+                 "if ($WarmUpKind -eq 'failed') {", "$gate = Invoke-ReferenceGate"]
+        self.assertEqual(order, sorted(order, key=batches.index))
+        calls = [l.strip() for l in whole.splitlines() if "Push-Stopped" in l]
+        self.assertEqual(len(calls), 3)
+        self.assertTrue(all(l.endswith("return 37") or l.endswith("return 50") for l in calls), calls)
+        self.assertEqual(sum("Push-Stopped $runDir $runRel 50 $line; return 50" in l for l in calls), 2)
+        self.assertNotIn("return 37", batches[:batches.index('Push-Private "adr-d03 run $($P.run_id): started"')])
+        header = RUN_PS1.read_text(encoding="utf-8")
+        self.assertIn("A stop with 37 or 50 after STARTED also pushes adr-d03/<tree>/<run-id>/STOPPED", header)
 
     def test_f13_a_reference_record_is_in_no_real_units_attempt_count(self):
         # E-F13: the reference keys are the real units' keys. Under C:\m600\refcheck, a reference record is outside
@@ -1754,7 +1778,7 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertIn("desktop={5} warmup={6}' -f $adapter, $dcomp, $result, ($seconds -join ','), $fps, $Desktop, $WarmUp", probe)
         self.assertIn("foreach ($n in 1, 2) {", probe)
         self.assertEqual([l.strip() for l in code if re.search(r"\$WarmUp\b", l) and "PROBE" not in l],
-                         ["$WarmUp = 'none'", "else { Add-Failure \"warm-up: $WarmUp, not the foreground rule\"; return 37 }",
+                         ["$WarmUp = 'none'", "$line = \"warm-up: $WarmUp, not the foreground rule\"",
                           "$WarmUp = Invoke-WarmUp"])
 
     def test_q9_a_warm_up_that_fails_for_another_reason_stops_the_batches(self):
@@ -1766,11 +1790,14 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertIn("$Foreground = 'the foreground changed during the first five seconds'", text)
         self.assertIn("$mismatches = @((Get-Content -Raw -LiteralPath \"$out\\d02-run.json\" | ConvertFrom-Json).mismatches)", warm)
         self.assertIn("if ($mismatches.Count -eq 1 -and $mismatches[0] -eq $Foreground) { $script:WarmUpKind = 'foreground' }", warm)
-        batches = "\n".join(block(code, "function Invoke-Batches", "$runDir = "))
-        stop = "else { Add-Failure \"warm-up: $WarmUp, not the foreground rule\"; return 37 }"
+        batches = "\n".join(block(code, "function Invoke-Batches", "Log \"waiting for $batchRel/READY\""))
+        stop = "Add-Failure $line; Push-Stopped $runDir $runRel 37 $line; return 37"
         self.assertIn("if ($WarmUpKind -eq 'failed') {", batches)
+        self.assertIn("$line = \"warm-up: $WarmUp, not the foreground rule\"", batches)
         self.assertIn(stop, batches)
-        self.assertLess(batches.index(stop), batches.index("Invoke-Git @('clone'"), "the stop comes before the first batch")
+        # R-M1: after STARTED (so the stop is seen in the private repository) and before the gate and the first batch.
+        self.assertLess(batches.index('Push-Private "adr-d03 run $($P.run_id): started"'), batches.index(stop))
+        self.assertLess(batches.index(stop), batches.index("$gate = Invoke-ReferenceGate"), "the stop comes before the gate")
         # Only the rehearsal's runner, which has no GPU, goes on; the log says so.
         self.assertIn("if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }", batches)
         self.assertIn("37\n# the warm-up failed for a reason other than the foreground rule", RUN_PS1.read_text(encoding="utf-8"))
@@ -1841,13 +1868,13 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertIn("Set-Content -LiteralPath $RehearsalMarker", "\n".join(ps_code(REHEARSE_PS1)))
         # So on the VM the else branch always runs: a warm-up that is not foreground-only stops the suite with 37,
         # and the rehearsal's own branch only logs.
-        batches = "\n".join(block(ps_code(RUN_PS1), "function Invoke-Batches", "$runDir = "))
+        batches = "\n".join(block(ps_code(RUN_PS1), "function Invoke-Batches", "Log \"waiting for $batchRel/READY\""))
         waiver = batches[batches.index("if ($WarmUpKind -eq 'failed') {"):]
-        waiver = waiver[:waiver.index("return 37 }") + len("return 37 }")]
-        self.assertEqual(waiver.splitlines()[1].strip(),
-                         "if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }")
-        self.assertEqual(waiver.splitlines()[2].strip(),
-                         "else { Add-Failure \"warm-up: $WarmUp, not the foreground rule\"; return 37 }")
+        waiver = waiver[:waiver.index("return 37") + len("return 37")]
+        self.assertEqual([line.strip() for line in waiver.splitlines()[1:]],
+                         ["if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }",
+                          "else {", "$line = \"warm-up: $WarmUp, not the foreground rule\"",
+                          "Add-Failure $line; Push-Stopped $runDir $runRel 37 $line; return 37"])
 
     def test_a_unit_refused_before_it_starts_says_only_that(self):
         # The integrator, 6 December 2026: a seal failure read "refused: the decoded sealed list ..." in summary.txt,

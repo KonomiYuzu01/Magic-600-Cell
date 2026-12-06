@@ -36,7 +36,8 @@
 #      only SYSTEM and the run user can read, and pins github.com's host keys from GitHub's published list, checked
 #      against the published SHA-256 fingerprints;
 #   2. clones the private repository's main branch, pushes adr-d03/<tree>/<run-id>/STARTED (run id, public sha, suite
-#      and start time, so the run's folder is found by listing; E-F7), then plays the reference gate (E-F13): every
+#      and start time, so the run's folder is found by listing; E-F7), applies the warm-up's verdict (37 below, after
+#      STARTED: R-M1), then plays the reference gate (E-F13): every
 #      unit of renderer/shell/d03_reference/manifest.json at the run's commit, through the solve form below with its
 #      own lane, into C:\m600\refcheck\<id>\out with a fresh empty --ledger, outside C:\m600\work, so no real
 #      unit's attempt count sees one; a unit passes when the driver exits 0, its record says completed true and every
@@ -116,7 +117,8 @@
 # the judged report could not be written or pushed (also over 1); 37
 # the warm-up failed for a reason other than the foreground rule (a d03 suite plays no batch); 39 an unexpected error;
 # 40 the reference batch failed: no batch played (E-F13; REFERENCE names each unit); 50 stopped within 30 minutes of
-# the cap. (35 is startup.ps1's watch.)
+# the cap. A stop with 37 or 50 after STARTED also pushes adr-d03/<tree>/<run-id>/STOPPED, one line with the code and
+# the failure line, as a best effort (R-M1). (35 is startup.ps1's watch.)
 #
 # Windows PowerShell 5.1 syntax only. Nothing here prints the deploy key, a password or a token; a unit's own output
 # goes to the private repository's results, not to the bucket's logs.
@@ -705,14 +707,19 @@ function Invoke-ReferenceGate([string]$RunDir, [string]$RunRel) {
   return 0
 }
 
+# R-M1: an early stop after STARTED that leaves no file of its own (37 the warm-up, 50 the cap) pushes
+# adr-d03/<tree>/<run-id>/STOPPED, one line with the code and the failure line, so the stop is seen from the private
+# repository and not only in the bucket's logs. Best effort: a failed push is logged and the code stays. (40 has
+# REFERENCE, and END marks the normal end.)
+function Push-Stopped([string]$RunDir, [string]$RunRel, [int]$Code, [string]$Line) {
+  try {
+    Write-Utf8 "$RunDir\STOPPED" @("$Code $Line")
+    Push-Private "adr-d03 run $($P.run_id): stopped with $Code" @("$RunRel/STOPPED")
+  } catch { Log "pushing STOPPED: $($_.Exception.Message)" }
+}
+
 function Invoke-Batches {
   if ($P.suite -notlike 'd03-*') { throw 'the private repository is for the d03 suites only' }
-  # A warm-up that failed for a reason other than the foreground rule stops the suite before its first batch (CS Q9).
-  # The rehearsal's runner has no GPU, so its window lane always fails: there the batches go on, and the log says so.
-  if ($WarmUpKind -eq 'failed') {
-    if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }
-    else { Add-Failure "warm-up: $WarmUp, not the foreground rule"; return 37 }
-  }
   # The launcher builds it from PRIVATE_REPO=<owner>/<name>; only a GitHub SSH URL of that shape is used.
   if ($Rehearsal) { Log 'rehearsal: a local bare repository stands in for the private one; no deploy key is read' }
   else {
@@ -738,6 +745,16 @@ function Invoke-Batches {
     Write-Utf8 "$runDir\STARTED" @(([ordered]@{ run_id = $P.run_id; sha = $P.sha; suite = $P.suite; start = $P.start } | ConvertTo-Json -Compress))
     Push-Private "adr-d03 run $($P.run_id): started" @("$runRel/STARTED")
   } catch { Log "pushing STARTED: $($_.Exception.Message)"; Add-Failure 'STARTED not pushed'; return 34 }
+  # A warm-up that failed for a reason other than the foreground rule stops the suite before its first batch (CS Q9),
+  # after STARTED, so the stop is seen in the private repository (R-M1: STOPPED). The rehearsal's runner has no GPU,
+  # so its window lane always fails: there the batches go on, and the log says so.
+  if ($WarmUpKind -eq 'failed') {
+    if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }
+    else {
+      $line = "warm-up: $WarmUp, not the foreground rule"
+      Add-Failure $line; Push-Stopped $runDir $runRel 37 $line; return 37
+    }
+  }
   # E-F13: the reference batch plays and passes on this machine before any batch is polled for.
   $gate = Invoke-ReferenceGate $runDir $runRel
   if ($gate -ne 0) { return $gate }
@@ -757,13 +774,15 @@ function Invoke-Batches {
         return $status
       }
       if ((Get-Date).ToUniversalTime() -gt $deadline.AddMinutes(-30)) {
-        Log 'within 30 minutes of the cap: no new batch'; Add-Failure "stopped before batch $n`: within 30 minutes of the cap"; return 50
+        $line = "stopped before batch $n`: within 30 minutes of the cap"
+        Log 'within 30 minutes of the cap: no new batch'; Add-Failure $line; Push-Stopped $runDir $runRel 50 $line; return 50
       }
       Start-Sleep -Seconds 60
       Update-Private
     }
     if ((Get-Date).ToUniversalTime() -gt $deadline.AddMinutes(-30)) {
-      Log "batch $n is ready, but the cap is within 30 minutes: not started"; Add-Failure "batch $n not started: within 30 minutes of the cap"; return 50
+      $line = "batch $n not started: within 30 minutes of the cap"
+      Log "batch $n is ready, but the cap is within 30 minutes: not started"; Add-Failure $line; Push-Stopped $runDir $runRel 50 $line; return 50
     }
     $results = "$batchDir\results"
     New-Item -ItemType Directory -Force -Path $results | Out-Null
