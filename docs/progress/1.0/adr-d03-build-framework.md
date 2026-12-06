@@ -200,15 +200,21 @@ mathematician checks in A3. The run records per-operation costs; it prints no so
 - **The list.** 24 defects and four clean runs, written by Fable on 6 December 2026: five each on the Newcomer's,
   Novice's, Practitioner's and Solver's disclosed surfaces and two each on the Expert's and the Researcher's, over
   the eight kinds of plan section 7.3.
-  - Twelve change files that exist today; each path's present value was checked on `dd89eba8`. This half is not
-    reviewed before the run.
-  - Twelve change the three files E1 creates. The integrator reviews this half at CS and binds each to the built
-    files' indexes and words. A binding may reword a defect and may never weaken it.
-- **Where the text is.** Not in this repository, and never in a build session's or an agent's reach. Fable sent it to
-  the integrator, who keeps it in the private repository under `adr-d03/sealed/`.
+  - Twelve change files that exist today; each path's present value was checked on `dd89eba8`.
+  - Twelve change the three files E1 creates. Fable binds this half at CS to the built files' indexes and words. A
+    binding may reword a defect and may never weaken it.
+- **Who reads it.** Fable only, until the run ends. The integrator writes the agents' briefs and drives the run, so
+  the integrator does not read the list or its bound form (plan, section 7.3).
+- **Where the text is.** Not in this repository, and never in a build session's or an agent's reach. Fable sends it
+  compressed and encoded (`gzip -9n`, then base64, one line) with its file name and SHA-256. It is stored undecoded in
+  the private repository under `adr-d03/sealed/`, and only the driver decodes it, at run time on the run's machine.
 - **The seal.** SHA-256 of the list as written, UTF-8 with Unix newlines and a final newline:
-  `8a638396e06fa10c88101819cd8d83cfffc6c640c477330327709d54f6d771af`. After CS the integrator records the bound
-  list's SHA-256 beside it in section 11.
+  `8a638396e06fa10c88101819cd8d83cfffc6c640c477330327709d54f6d771af`. After CS, Fable sends the bound list the same
+  way, and its SHA-256 is recorded beside this one in section 11.
+- **An exposure, recorded** (6 December 2026). Before the rule above reached Fable, Fable sent the list in plain text
+  to the integrator's session, and a summary of it in revision 2's report (counts by profile and kind, no single
+  defect). The integrator was told at once. The session that received them counts as having read the list: the
+  briefs, the run and every blind task go to a session that has read neither message.
 - **Isolation.** The build sessions get this framework only. The agents get briefs and their own units' dumps. The
   driver reads the list at run time and writes defect ids only into the report, which the agents never see.
 
@@ -269,7 +275,8 @@ After phase 2's steps, before the run.
 - Fable checks: the run's rows are built to section 0.2; every provisional choice is recorded as section 0.4 says; the
   ladder enables nothing; fixtures hold no word of twists; `plant` leaks nothing; the driver calls no model and
   refuses a third attempt; phase 2's head has a green full-tier run.
-- The integrator binds the reviewed half of the list, records the bound list's SHA-256, and compiles the shell.
+- Fable binds the second half of the list to E1's built files and sends the bound list as section 0.5 says. The
+  integrator records its SHA-256 without reading it, and compiles the shell.
 - Fable does not see the build sessions' transcripts, and the build sessions never see the list.
 
 ## 1. Overview
@@ -910,9 +917,9 @@ Reported, not resolved.
 - **The run:** as plan section 7.7: about 0.6 to 1.2 million subscription tokens and 4 to 6 hours of runner time,
   plus the VM's set-up, which the integrator measures.
 - **Phase 3's other steps:** about 86 agent hours beside the run, about one and a half calendar days to C2.
-- **Fable:** five checkpoints of about an hour; the sealed list is written.
-- **The integrator:** binding the reviewed half of the sealed list at CS, the run on GCP, the merges, and the reads
-  the sprint rules require.
+- **Fable:** five checkpoints of about an hour, with the binding of the list's second half at CS; the sealed list
+  is written.
+- **The integrator:** the run on GCP, the merges, and the reads the sprint rules require.
 - **The owner:** one gate sitting, about 30 minutes attended, of which row 2 is five minutes at the keyboard.
 
 ## 11. Integrator's check and dispositions
