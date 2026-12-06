@@ -1454,6 +1454,50 @@ class D03RehearsalTests(unittest.TestCase):
         self.gen.seed(self.dir / "re", "rerun", "rehearsal-2")
         self.assertTrue((self.dir / "re/adr-d03/rerun/rehearsal-2/batch-1/READY").is_file())
 
+    def test_f8_the_reference_batch_is_well_formed_and_its_example_completes(self):
+        # E-F8: the rehearsal plays a public reference batch, renderer/shell/d03_reference/, through solve_test.py as
+        # run.ps1 does. Its manifest is a batch manifest of unsealed solve units, each script a unit script on a built
+        # fixture; the example unit gives its fixture's answer, so it completes when it plays.
+        units = self.gen.reference_units()
+        self.assertTrue(units)
+        for unit in units:
+            self.assertEqual((unit["kind"], unit["sealed"]), ("solve", False))
+        self.assertEqual(self.gen.check_reference(), [])
+        root = self.dir / "ref"
+        self.gen.seed(root, "run", "rehearsal-9", reference=True)
+        batch = root / "adr-d03/run/rehearsal-9/batch-1"
+        manifest = json.loads((batch / "manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual(manifest["format"], self.gen.BATCH_FORMAT)
+        self.assertEqual([u["id"] for u in manifest["units"]], [u["id"] for u in units])
+        self.assertTrue((batch / "READY").is_file() and (root / self.gen.SEALED_PATH).is_file())
+        # The verdict: every unit played and completed, none not run, every dump names its steps (E-F3).
+        run = root / "adr-d03/run/rehearsal-9"
+        head = f"batch 1: {len(units)} units, {len(units)} passed, 0 answered, 0 not built, 0 not run, 0 failed or refused"
+        (batch / "DONE").write_text(head + "\n", encoding="utf-8")
+        (batch / "results").mkdir()
+        (batch / "results" / "summary.txt").write_text(head + "\n", encoding="utf-8")
+        for unit in units:
+            out = batch / "results" / unit["id"] / "out"
+            (out / "unit").mkdir(parents=True)
+            (out / "solve-test.json").write_text(json.dumps({"status": "played", "completed": True}), encoding="utf-8")
+            (out / "unit" / "dumps.jsonl").write_text(json.dumps({"do": "start", "since": []}) + "\n", encoding="utf-8")
+        (run / "END").write_text("end\n", encoding="utf-8")
+        (run / "report.json").write_text("{}", encoding="utf-8")
+        (self.dir / "logs").mkdir(exist_ok=True)
+        self.assertEqual(self.gen.reference_verdict(root, "run", "rehearsal-9", 0), [])
+        first = batch / "results" / units[0]["id"] / "out"
+        for change, words in ((lambda: (first / "solve-test.json").write_text('{"status": "not_run"}'), "not run"),
+                              (lambda: (first / "solve-test.json").write_text('{"status": "played", "completed": false}'),
+                               "did not complete"),
+                              (lambda: (first / "unit" / "dumps.jsonl").write_text('{"do": "start"}\n'), "since")):
+            with self.subTest(words=words):
+                kept = {p: p.read_text(encoding="utf-8") for p in (first / "solve-test.json", first / "unit" / "dumps.jsonl")}
+                change()
+                self.assertTrue(any(words in line for line in self.gen.reference_verdict(root, "run", "rehearsal-9", 0)))
+                for path, text in kept.items():
+                    path.write_text(text, encoding="utf-8")
+        self.assertTrue(self.gen.reference_verdict(root, "run", "rehearsal-9", 1))
+
     def fake_run(self, tree: str = "run") -> Path:
         """What run.ps1 leaves on main after batch-1, batch-2 and END, as the rehearsal expects it."""
         root = self.dir / "main"
@@ -1756,6 +1800,22 @@ class D03RehearsalTests(unittest.TestCase):
                                "# --- private repository: end"))
         self.assertIn("elseif ($result -eq 'answered') { $answered++ }", body)
         self.assertIn('$passed passed, $answered answered, $notBuilt not built, $notRun not run, $failed failed or refused"', body)
+
+    def test_f8_the_rehearsal_has_a_reference_mode(self):
+        # E-F8: a d03-reference mode of the cloud rehearsal plays renderer/shell/d03_reference/ as batch-1 of a d03-run
+        # suite, ends after it, and passes only on rehearsal_d03.py's reference verdict.
+        yml = REHEARSAL_YML.read_text(encoding="utf-8")
+        self.assertIn("mode: [probe, d03-run, d03-rerun, d03-reference]", yml)
+        self.assertIn("-Suite ${{ matrix.mode == 'd03-reference' && 'd03-run' || matrix.mode }}", yml)
+        self.assertIn("-Phase seed -Batch ${{ matrix.mode == 'd03-reference' && 'reference' || 'synthetic' }}", yml)
+        rehearse = "\n".join(ps_code(REHEARSE_PS1))
+        self.assertIn("[ValidateSet('synthetic', 'reference')][string]$Batch = 'synthetic'", rehearse)
+        self.assertIn("Set-Content -LiteralPath $RehearsalBatchFile -Value $Batch -Encoding ASCII", rehearse)
+        self.assertIn("if ($Batch -eq 'reference') { $seed += '--reference' }", rehearse)
+        agent = "\n".join(block(ps_code(REHEARSE_PS1), "function Step-Agent", "catch { Write-Host \"rehearsal: the agent:"))
+        self.assertIn("if ((Get-RehearsalBatch) -eq 'reference') {", agent)
+        verdict = "\n".join(block(ps_code(REHEARSE_PS1), "function Get-D03Verdict", "return 1"))
+        self.assertIn("$kind = 'verdict'; if ((Get-RehearsalBatch) -eq 'reference') { $kind = 'reference-verdict' }", verdict)
 
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
