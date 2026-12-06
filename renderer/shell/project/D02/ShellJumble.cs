@@ -577,6 +577,8 @@ internal sealed partial class D02Driver : Node
     // control's change), with the jobs' clock held until the dump reads it again after frames have passed.
     private int _cancels;
     private IReadOnlyList<(string Group, string Text)>? _screenBefore;
+    // ADR-D03 D-F4: the console's logged count at the previous dump, or none before the first.
+    private long? _echoSeen;
     // The frame's rebuilds since the driver started: a frame that rebuilds every frame never lays its views out.
     private int _rebuilds;
 
@@ -1514,7 +1516,8 @@ internal sealed partial class D02Driver : Node
         }
         using var stream = new FileStream(path, FileMode.Append, System.IO.FileAccess.Write);
         // ADR-D03 CS M6: track D lists the status patterns on screen, from the line's own status_patterns object.
-        stream.Write(D03.RowsD.WithStatus(buffer.ToArray()));
+        // ADR-D03 D-F4: and the commands the shell echoed since the previous dump.
+        stream.Write(D03.RowsD.Finish(buffer.ToArray(), D03.RowsD.EchoSince(ref _echoSeen)));
         stream.WriteByte((byte)'\n');
     }
 

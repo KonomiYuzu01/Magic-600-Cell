@@ -54,7 +54,8 @@ def good_dump(do: str, workspace: str = "solve") -> dict:
         "lines": [["frame", "600"], ["frame", "Workspace: Solve"], ["view:Global", "Global"],
                   ["panel:history", "History"], ["frame", "  let a = 1;\n\nshow(a);"], ["overlay:ContextMenu", "Unavailable: no preview"]],
         "errors": {"lamp": True, "count": 0, "failures": 0},
-        "d03": {"d": {"workspace": workspace, "focus_mode": False, "pair_maximised": False, "status": []}},
+        "d03": {"d": {"workspace": workspace, "focus_mode": False, "pair_maximised": False, "status": [], "rail": [],
+                      "keymap": [], "echo": []}},
     }
 
 
@@ -80,9 +81,9 @@ class D1Dumps(unittest.TestCase):
         self.assertIn("public bool Handles(string command, string? argument) => false;", rows)
         self.assertIn('line["d"] = new SortedDictionary<string, object?>', rows)
         fields = re.findall(r'\["(\w+)"\] = frame\.', rows)
-        self.assertEqual(fields, ["workspace", "focus_mode", "pair_maximised"])
+        self.assertEqual(fields, ["workspace", "focus_mode", "pair_maximised", "rail", "keymap"])
         # The layout fields come from the frame in Dump; status is added to the finished line (WithStatus, CS M6).
-        self.assertEqual(set(fields) | {"status"}, set(sidecar().D_FIELDS))
+        self.assertEqual(set(fields) | {"status", "echo"}, set(sidecar().D_FIELDS))
         # The constructor does nothing: RowsD declares none, and its frame is set by the driver.
         self.assertNotIn("public RowsD(", rows)
         jumble = text(PROJECT / "D02" / "ShellJumble.cs")
@@ -308,7 +309,7 @@ class D1StatusPatterns(unittest.TestCase):
     def test_the_writer_adds_the_status_list_from_the_line_itself(self):
         rows = text(PROJECT / "D03" / "RowsD.cs")
         self.assertIn('d["status"] = new JsonArray(ScreenWords.Statuses(root["status_patterns"])', rows)
-        self.assertIn("stream.Write(D03.RowsD.WithStatus(buffer.ToArray()));", text(PROJECT / "D02" / "ShellJumble.cs"))
+        self.assertIn("stream.Write(D03.RowsD.Finish(buffer.ToArray(), D03.RowsD.EchoSince(ref _echoSeen)));", text(PROJECT / "D02" / "ShellJumble.cs"))
         self.assertIn("public static IReadOnlyList<StatusOnScreen> Statuses(JsonNode? statusPatterns)",
                       text(LAB / "app" / "Chrome" / "Model" / "Editor.cs"))
         self.assertIn("(nameof(D03DStatusPatternsOnScreen), D03DStatusPatternsOnScreen)", text(LAB / "tests" / "D03DTests.cs"))
@@ -389,6 +390,39 @@ class D4CaretAndPicks(unittest.TestCase):
         tests = text(LAB / "tests" / "D03DTests.cs")
         for name in ("D03DCaretShowsTheStateAfterItsLine", "D03DAPickFillsSelectionFactsAndRevealsItsLine"):
             self.assertIn(f"(nameof({name}), {name})", tests)
+
+
+class RunFindings(unittest.TestCase):
+    """The reduced run's findings on D03-T-08 (D-F1 to D-F4): the dump misses things the build draws."""
+
+    def test_f1_the_dump_carries_every_drawn_rail_cell(self):
+        self.assertIn('["rail"] = ', text(PROJECT / "D03" / "RowsD.cs"))
+        self.assertIn("rail", sidecar().D_FIELDS)
+
+    def test_f2_the_dump_carries_every_drawn_key_cap_while_the_key_map_shows(self):
+        self.assertIn('["keymap"] = ', text(PROJECT / "D03" / "RowsD.cs"))
+        self.assertIn("keymap", sidecar().D_FIELDS)
+
+    def test_f3_an_empty_fields_placeholder_is_read(self):
+        self.assertIn("PlaceholderText", text(LAB / "app" / "Chrome" / "Ui" / "ScreenText.cs"))
+        self.assertIn('Require(lines.Contains("D1 placeholder field")', text(LAB / "app" / "Live" / "D03UiD.cs"))
+
+    def test_f4_the_dump_carries_the_commands_echoed_since_the_last(self):
+        self.assertIn("D03.RowsD.Finish(", text(PROJECT / "D02" / "ShellJumble.cs"))
+        self.assertIn("echo", sidecar().D_FIELDS)
+
+
+class F5Minors(unittest.TestCase):
+    """D-F5: the read's minors on D4."""
+
+    def test_a_behaviour_check_of_the_caret_and_the_reveal(self):
+        ui = text(LAB / "app" / "Live" / "D03UiD.cs")
+        self.assertIn("TheCaretDrivesTheStateAndARevealDoesNot(host, frame, fault);", ui)
+        self.assertIn('"a pick\'s reveal started the follow wait, so it switches the sample state"', ui)
+        reveal = text(LAB / "app" / "Chrome" / "Ui" / "ScriptPanels.cs").split("public void Reveal(ScriptEntry entry)")[1].split("private (int First")[0]
+        self.assertIn("follow.Stop(); revealedAt = (Code.GetCaretLine(), Code.GetCaretColumn());", reveal)
+        self.assertIn("if (!revealed && follow.IsInsideTree()", text(LAB / "app" / "Chrome" / "Ui" / "ScriptPanels.cs"))
+        self.assertIn("D-F5: raised on every click", text(LAB / "app" / "Chrome" / "Ui" / "OrbitRail.cs"))
 
 
 if __name__ == "__main__":

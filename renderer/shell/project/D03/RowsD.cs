@@ -41,6 +41,11 @@ public sealed class RowsD : IShellRows
             ["workspace"] = frame.Workspace,
             ["focus_mode"] = frame.Model.FocusMode,
             ["pair_maximised"] = frame.Model.PairMaximised,
+            // D-F1: the rail's cells as drawn, while the rail shows; D-F2: the key map's caps, while it shows.
+            ["rail"] = frame.FindChild("OrbitRail", true, false) is OrbitRail rail && rail.IsVisibleInTree()
+                ? ScreenWords.Rail(rail.Cells(), rail.Undefined) : Array.Empty<IReadOnlyDictionary<string, object?>>(),
+            ["keymap"] = frame.Overlays.FindChild("KeyMap", false, false) is KeyMapPanel keys && keys.IsVisibleInTree()
+                ? ScreenWords.KeyCaps(keys.Caps) : Array.Empty<IReadOnlyDictionary<string, object?>>(),
         };
     }
 
@@ -49,9 +54,37 @@ public sealed class RowsD : IShellRows
     /// object reports drawn (ScreenWords.Statuses), each as {role, shape, views}; an empty list when none is on screen
     /// or the line has no such object. A line without d03.d (no frame handed over) is returned as it is. Reads only.
     /// </summary>
-    internal static byte[] WithStatus(byte[] line)
+    /// <summary>D-F4: the shared console of this run in sample mode (the sample's FeedbackModel), or none.</summary>
+    internal static FeedbackModel? Console { get; set; }
+
+    /// <summary>
+    /// D-F4: the echo rows the console logged since the reader's last read (<paramref name="seen"/>, which the dump
+    /// writer keeps); none outside sample mode. The first read only takes its count, so a run's first dump holds no
+    /// line logged before it.
+    /// </summary>
+    internal static IReadOnlyList<string> EchoSince(ref long? seen)
+    {
+        if (Console is not { } console) return Array.Empty<string>();
+        if (seen is not long from) { seen = console.Logged; return Array.Empty<string>(); }
+        (IReadOnlyList<string> lines, long now) = console.EchoedSince(from);
+        seen = now;
+        return lines;
+    }
+
+    /// <summary>One finished dump line with d03.d.status (CS M6) and d03.d.echo (D-F4) added.</summary>
+    internal static byte[] Finish(byte[] line, IReadOnlyList<string> echoed)
     {
         if (JsonNode.Parse(line) is not JsonObject root || root["d03"]?["d"] is not JsonObject d) return line;
+        d["echo"] = new JsonArray(echoed.Select(text => (JsonNode?)JsonValue.Create(text)).ToArray());
+        return WithStatus(root);
+    }
+
+    internal static byte[] WithStatus(byte[] line) =>
+        JsonNode.Parse(line) is JsonObject root && root["d03"]?["d"] is JsonObject ? WithStatus(root) : line;
+
+    private static byte[] WithStatus(JsonObject root)
+    {
+        var d = (JsonObject)root["d03"]!["d"]!;
         d["status"] = new JsonArray(ScreenWords.Statuses(root["status_patterns"]).Select(pattern => (JsonNode?)new JsonObject
         {
             ["role"] = pattern.Role,
@@ -116,8 +149,10 @@ internal static class SamplePicks
         ShellPick.SelectionChanged += Picked;
         if (rail != null) rail.Chosen += Chosen;
         sample.Scripts.CaretState += Caret;
+        RowsD.Console = sample.Inspect.Feedback;
         frame.TreeExiting += () =>
         {
+            RowsD.Console = null;
             ShellPick.SelectionChanged -= Picked;
             if (rail != null) rail.Chosen -= Chosen;
             sample.Scripts.CaretState -= Caret;

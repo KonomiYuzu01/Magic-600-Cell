@@ -89,13 +89,7 @@ public sealed partial class SixCsEditor : VBoxContainer
         Code.GetVScrollBar().ValueChanged += _ => notesOverlay.QueueRedraw();
         // Diagnostics run when editing pauses (ADR-D01.25); the host follows the caret after its own wait.
         pause.Timeout += Check;
-        follow.Timeout += () =>
-        {
-            notesOverlay.QueueRedraw();
-            if (Paused || Pinned != null || Open == null) return;
-            if (EntryAtCaret() is { } entry && InRegion(entry, Code.GetCaretLine() + 1)) Safe.Raise(Focused, Open, entry);
-            Safe.Raise(CaretRested, Open, Code.GetCaretLine() + 1);
-        };
+        follow.Timeout += FollowCaret;
         Code.GuiInput += Keys;
         Queue.Changed += Redraw; Results.Changed += Redraw;
         Queue.Finished += item => { if (item.Program == Open?.Id) Flash(item.First, item.Last); };
@@ -161,6 +155,10 @@ public sealed partial class SixCsEditor : VBoxContainer
     {
         if (Open?.Id != entry.Program) Show(entry.Program, entry.Line);
         else { Code.SetCaretLine(entry.Line - 1); Code.CenterViewportToCaret(); }
+        // D-F5: a reveal is the program showing where an output came from, not the solver resting the caret: it starts
+        // no follow wait, so it stages no preview and shows no other sample state. TextEdit raises caret_changed
+        // deferred, so the caret's place is kept and CaretMoved skips the wait when the caret is still there.
+        follow.Stop(); revealedAt = (Code.GetCaretLine(), Code.GetCaretColumn());
         (int first, int last) = Region(entry.Line); Flash(first, last);
     }
 
@@ -250,10 +248,27 @@ public sealed partial class SixCsEditor : VBoxContainer
         return false;
     }
 
+    /// <summary>D-F5: whether the drawn wait before the host follows the caret is running.</summary>
+    public bool Following => !follow.IsStopped();
+
+    /// <summary>The follow wait's end: the host follows the caret (Focused for a preview entry point in its region,
+    /// and CaretRested with the caret's line), unless paused or pinned.</summary>
+    public void FollowCaret()
+    {
+        notesOverlay.QueueRedraw();
+        if (Paused || Pinned != null || Open == null) return;
+        if (EntryAtCaret() is { } entry && InRegion(entry, Code.GetCaretLine() + 1)) Safe.Raise(Focused, Open, entry);
+        Safe.Raise(CaretRested, Open, Code.GetCaretLine() + 1);
+    }
+
+    // D-F5: where the last reveal put the caret, until the caret's next move is seen.
+    private (int Line, int Column)? revealedAt;
+
     private void CaretMoved()
     {
         UpdateGhost(); Suggest();
-        if (follow.IsInsideTree() && !Paused && Pinned == null) follow.Start(Math.Max(.05, tokens().Duration("debounce.caret") / 1000));
+        bool revealed = revealedAt == (Code.GetCaretLine(), Code.GetCaretColumn()); revealedAt = null;
+        if (!revealed && follow.IsInsideTree() && !Paused && Pinned == null) follow.Start(Math.Max(.05, tokens().Duration("debounce.caret") / 1000));
         Redraw();
     }
 

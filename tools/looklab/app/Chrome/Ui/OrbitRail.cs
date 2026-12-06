@@ -46,6 +46,8 @@ public sealed partial class OrbitRail : PanelContainer
     // A click selects the working orbit; a click on the working orbit opens and closes its cell in place.
     public void Choose(int orbit)
     {
+        // D-F5: raised on every click, the one that only opens or closes the working orbit's cell too: the facts follow the
+        // cell the solver last clicked, and that click names the same orbit, so the entry shown is the same one.
         Safe.Raise(Chosen, orbit);
         if (orbit == Demo.State.Orbit) { Expanded = Expanded == orbit ? null : orbit; Refresh(); }
         else Safe.Raise(Command, "orbit.switch", OrbitAtlas.Name(orbit));

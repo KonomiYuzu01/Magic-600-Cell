@@ -368,9 +368,22 @@ public sealed class FeedbackModel
 
     public void Filter(Severity severity, bool shown) { if (shown ? Hidden.Remove(severity) : Hidden.Add(severity)) Safe.Raise(Changed); }
 
+    /// <summary>D-F4: how many lines were ever logged, kept or not, so a reader can take the lines since its last read.</summary>
+    public long Logged { get; private set; }
+
+    /// <summary>D-F4: the echo rows (ConsoleRows' unprefixed kind: the commands and actions the window echoed) logged
+    /// after <paramref name="seen"/> lines, of those still kept, and the new count to pass next time.</summary>
+    public (IReadOnlyList<string> Lines, long Seen) EchoedSince(long seen)
+    {
+        int fresh = (int)Math.Clamp(Logged - seen, 0, console.Count);
+        string[] lines = console.Skip(console.Count - fresh).Select(ConsoleRows.Read).Where(row => row.Kind == ConsoleKind.Echo)
+            .Select(row => row.Text).Where(text => text.Trim().Length > 0).ToArray();
+        return (lines, Logged);
+    }
+
     public void Log(string line)
     {
-        console.Add(line); if (console.Count > ConsoleKept) console.RemoveAt(0);
+        console.Add(line); Logged++; if (console.Count > ConsoleKept) console.RemoveAt(0);
         Safe.Raise(Changed);
     }
 

@@ -24,7 +24,66 @@ internal static partial class Program
         (nameof(D03DStatusPatternsOnScreen), D03DStatusPatternsOnScreen),
         (nameof(D03DCaretShowsTheStateAfterItsLine), D03DCaretShowsTheStateAfterItsLine),
         (nameof(D03DAPickFillsSelectionFactsAndRevealsItsLine), D03DAPickFillsSelectionFactsAndRevealsItsLine),
+        (nameof(D03DTheRailAndTheKeyMapAreDumpedAsDrawn), D03DTheRailAndTheKeyMapAreDumpedAsDrawn),
+        (nameof(D03DTheEchoSinceTheLastDump), D03DTheEchoSinceTheLastDump),
     };
+
+    // D-F4: the echo rows logged since a reader's last read, its typed lines, results and errors left out; past the
+    // console's cap only the lines still kept are given; the count goes on.
+    private static void D03DTheEchoSinceTheLastDump()
+    {
+        var feedback = new FeedbackModel();
+        feedback.Log(ConsoleRows.Write(ConsoleKind.Typed, "census.count()"));
+        long seen = feedback.Logged;
+        feedback.Log("operation.undo();");
+        feedback.Log(ConsoleRows.Write(ConsoleKind.Result, "35"));
+        feedback.Log("orbit.switch(\"O05\");");
+        var (lines, now) = feedback.EchoedSince(seen);
+        Sequence(lines, new[] { "operation.undo();", "orbit.switch(\"O05\");" }, "the echoes since the last read");
+        Equal(now, 4L, "the count");
+        Equal(feedback.EchoedSince(now).Lines.Count, 0, "nothing new");
+        for (int i = 0; i < FeedbackModel.ConsoleKept + 10; i++) feedback.Log("step " + i + "();");
+        var (late, total) = feedback.EchoedSince(now);
+        Equal(late.Count, FeedbackModel.ConsoleKept, "past the cap, the lines still kept");
+        Equal(late[^1], "step " + (FeedbackModel.ConsoleKept + 9) + "();", "the newest last");
+        Equal(total, 4L + FeedbackModel.ConsoleKept + 10, "the count goes on past the cap");
+    }
+
+    // D-F1, D-F2: the rail's 35 cells in its draw order with their level or track word and their marks; the key map's
+    // caps with their key, legend, drawn label (place or disclosure word added as the board draws them) and state.
+    private static void D03DTheRailAndTheKeyMapAreDumpedAsDrawn()
+    {
+        var demo = new SolvingDemo(Atlas);
+        foreach (bool byId in new[] { false, true })
+        {
+            var cells = OrbitRailModel.Cells(demo.State, byId);
+            var rail = ScreenWords.Rail(cells, false);
+            Equal(rail.Count, 35, "every cell");
+            Sequence(rail.Select(c => (string)c["id"]!), cells.Select(c => c.Id), "the draw order");
+            for (int i = 0; i < cells.Count; i++)
+            {
+                RailCell cell = cells[i]; var drawn = rail[i];
+                Check(cell.Level is double level ? (double)drawn["level"]! == Math.Round(level, 3) && !drawn.ContainsKey("track")
+                    : (string)drawn["track"]! == "unknown" && !drawn.ContainsKey("level"), "the level or track of " + cell.Id);
+                Check((bool)drawn["solved"]! == cell.Solved && (bool)drawn["next"]! == cell.Next && (bool)drawn["working"]! == cell.Working, "the marks of " + cell.Id);
+                Equal((string?)drawn["lock"], cell.Lock == OrbitLock.None ? null : Protections.Words(cell.Protection), "the lock of " + cell.Id);
+            }
+        }
+        Check(ScreenWords.Rail(OrbitRailModel.Cells(demo.State, false), true).All(c => (string)c["track"]! == "undefined"), "an undefined rail");
+        Check(ScreenWords.Rail(OrbitRailModel.Cells(demo.State, false), false).Any(c => c.ContainsKey("track")), "the mid-solve sample has an unknown orbit");
+
+        string context = KeyMapModel.Where.Keys.First();
+        var caps = ScreenWords.KeyCaps(new[]
+        {
+            new[] { new KeyCap("J", "J", 1, KeyCapState.Bound, false, "Twist", null), new KeyCap("K", "K", 1, KeyCapState.Unbound, false, null, null) },
+            new[] { new KeyCap("L", "L", 1, KeyCapState.OutOfContext, false, "Undo", context), new KeyCap("M", "M", 1, KeyCapState.Disclosed, false, "Mark", null) { Changed = true } },
+        });
+        Equal(caps.Count, 4, "every cap");
+        Sequence(caps.Select(c => (string?)c["label"]), new[] { "Twist", null, "Undo (" + KeyMapModel.Where[context] + ")", KeyDisclosure.Word + " · Mark" }, "the drawn labels");
+        Sequence(caps.Select(c => (string)c["state"]!), new[] { "bound", "unbound", "out_of_context", "disclosed" }, "the states");
+        Sequence(caps.Select(c => (int)c["row"]!), new[] { 0, 0, 1, 1 }, "the rows");
+        Check((bool)caps[3]["changed"]! && !(bool)caps[0]["changed"]!, "the change mark");
+    }
 
     // D4 (D03-E-02 part, D03-P-30 part): a pick's cell and sticker fill the Selection facts in PieceInspection.Line's
     // words; a fact set again keeps its place; a rail cell's entry sits under the orbit's name; the cells an output marks
