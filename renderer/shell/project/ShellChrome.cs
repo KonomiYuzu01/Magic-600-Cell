@@ -7,6 +7,7 @@ using Godot;
 using LookLab.App.Live;
 using Magic600.Chrome;
 using Magic600.Shell.D02;
+using Magic600.Shell.D03;
 
 namespace Magic600.Shell;
 
@@ -178,9 +179,12 @@ public sealed class ShellChrome
 
         var registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(folder, "command-table.json")));
         // ADR-D02's build (B4): with D02 on, its draft rows follow the table's and the Jumble rows show their display names.
+        // ADR-D03 (A0): its draft rows follow D02's, with D02 on only; the palette marks each one "draft row".
+        IReadOnlyList<string> d03Drafts = Array.Empty<string>();
         if (ShellJumble.On)
         {
             ShellJumble.AddRows(registry, folder);
+            d03Drafts = ShellRows.AddDrafts(registry, folder);
         }
         // Sample mode registers the draft rows Look Lab registers (Library branches, replay, preview sides, History and the
         // layout roll), so the sample's controls reach a row; the palette marks each one "draft row" (owner's bug list,
@@ -249,6 +253,8 @@ public sealed class ShellChrome
             _ when sample != null && sample.Handles(command) => sample.Unavailable(command, argument),
             // ADR-D01's Local row: the Local hide, where the frame draws Local (the D02 product).
             ViewPanes.LocalRow => frame.LocalDrawn ? null : "this build does not draw Local",
+            // ADR-D03 (A0): the tracks' rows, after every existing arm, with D02 on only.
+            _ when ShellRows.Answers(command, argument) => ShellRows.Unavailable(command, argument),
             _ => NotHere,
         };
         // ADR-D01.39: the explore state's gate runs first for every caller; it adds a refusal, never removes one.
@@ -258,6 +264,7 @@ public sealed class ShellChrome
         var palette = new CommandPalette(commands, () => frame.Tokens);
         palette.DraftRows.UnionWith(sampleDrafts);
         palette.DraftRows.UnionWith(previewDrafts);
+        palette.DraftRows.UnionWith(d03Drafts);
         palette.DraftRows.UnionWith(ShellResearch.DraftIds);
         frame.Overlays.AddChild(palette);
         var sheet = new ShortcutSheet(registry, keymap, () => frame.Tokens);
@@ -440,6 +447,8 @@ public sealed class ShellChrome
                 case var jumble when Jumble != null && Jumble.Handles(jumble): Jumble.Execute(command, argument); break;
                 case var card when cards != null && ShellCards.Handles(card): cards.Execute(command, argument); break;
                 case var handled when sample != null && sample.Handles(handled): sample.Execute(command, argument); break;
+                // ADR-D03 (A0): the tracks' rows, after every existing arm, with D02 on only.
+                case var d03 when ShellRows.Handles(d03, argument): ShellRows.Execute(command, argument, asked); break;
             }
         }
         Run = Execute;

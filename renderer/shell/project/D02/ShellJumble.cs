@@ -1504,6 +1504,8 @@ internal sealed partial class D02Driver : Node
             json.WriteEndObject();
             ShellPreview.Dump(json);
             DumpMotion(json);
+            // ADR-D03 (A0): each track's dump fields, under one d03 key.
+            D03.ShellRows.Dump(json);
             json.WriteEndObject();
         }
         using var stream = new FileStream(path, FileMode.Append, System.IO.FileAccess.Write);
