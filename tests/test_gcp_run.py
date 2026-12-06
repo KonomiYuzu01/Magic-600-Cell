@@ -1343,15 +1343,19 @@ class D03RehearsalTests(unittest.TestCase):
     and rehearsal_d03.py's own logic)."""
 
     def setUp(self):
-        sys.path.insert(0, str(REHEARSAL_D03.parent))
-        import rehearsal_d03
-        self.gen = rehearsal_d03
+        # Loaded without writing bytecode: a __pycache__ beside the VM's scripts would be read by the public-file scan.
+        spec = importlib.util.spec_from_file_location("rehearsal_d03", REHEARSAL_D03)
+        self.gen = importlib.util.module_from_spec(spec)
+        kept, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+        try:
+            spec.loader.exec_module(self.gen)
+        finally:
+            sys.dont_write_bytecode = kept
         self.tmp = tempfile.TemporaryDirectory()
         self.dir = Path(self.tmp.name)
 
     def tearDown(self):
         self.tmp.cleanup()
-        sys.path.remove(str(REHEARSAL_D03.parent))
 
     def test_the_guard_is_one_definition_used_only_in_the_private_section(self):
         code = ps_code(RUN_PS1)
