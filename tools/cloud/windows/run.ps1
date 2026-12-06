@@ -501,18 +501,24 @@ function Invoke-Batches {
         $watch.Stop()
         $lines.Add(('{0} {1} {2} s: {3}' -f $u.id, $u.kind, [int]$watch.Elapsed.TotalSeconds, $result))
         if ($result -eq 'pass') { $passed++ } else { $failed++; Add-Failure "batch $n unit $($u.id): $result" }
-        # The unit's out folder and log, as the driver wrote them, go back to the private repository only.
+        # The unit's out folder and log, as the driver wrote them, go back to the private repository only. A file
+        # that a lingering process still holds is left out and logged, as in the probe; a copy never ends the run.
         $dest = "$results\$($u.id)"
         New-Item -ItemType Directory -Force -Path $dest | Out-Null
         foreach ($item in @("$work\$($u.id)\out", "$work\$($u.id)\unit.log", "$work\$($u.id)\unit.log.err")) {
-          if (Test-Path -LiteralPath $item) { Copy-Item -LiteralPath $item -Destination $dest -Recurse -Force }
+          if (-not (Test-Path -LiteralPath $item)) { continue }
+          $copyErrors = $null
+          Copy-Item -LiteralPath $item -Destination $dest -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable copyErrors
+          foreach ($e in @($copyErrors)) { if ($e) { Log "batch $n unit $($u.id): not copied: $($e.Exception.Message)" } }
         }
         # GitHub refuses files over 100 MB: such a file is replaced by a note of its size and hash.
-        Get-ChildItem -LiteralPath $dest -Recurse -File | Where-Object { $_.Length -gt 95MB } | ForEach-Object {
-          $note = 'too large for the repository: {0} bytes, sha256 {1}' -f $_.Length, (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant()
-          Set-Content -LiteralPath "$($_.FullName).too-large.txt" -Value $note -Encoding UTF8
-          Remove-Item -LiteralPath $_.FullName -Force
-        }
+        try {
+          Get-ChildItem -LiteralPath $dest -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 95MB } | ForEach-Object {
+            $note = 'too large for the repository: {0} bytes, sha256 {1}' -f $_.Length, "$((Get-FileHash -LiteralPath $_.FullName -ErrorAction SilentlyContinue).Hash)".ToLowerInvariant()
+            Set-Content -LiteralPath "$($_.FullName).too-large.txt" -Value $note -Encoding UTF8
+            Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+          }
+        } catch { Log "batch $n unit $($u.id): the size check: $($_.Exception.Message)" }
       }
     }
     $head = "batch $n`: $($passed + $failed) units, $passed passed, $failed failed or refused"

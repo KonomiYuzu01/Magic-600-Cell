@@ -1265,7 +1265,8 @@ class D03PathTests(unittest.TestCase):
     """Track E's runner package (integrator, 6 December 2026): defects in run.ps1's d03 path, one pin each."""
 
     def batches(self) -> str:
-        return "\n".join(block(ps_code(RUN_PS1), "function Invoke-Batches", "# --- private repository: end"))
+        return "\n".join(block(RUN_PS1.read_text(encoding="utf-8").splitlines(), "function Invoke-Batches",
+                                "# --- private repository: end"))
 
     def test_a1_a_held_file_never_ends_the_run(self):
         # A lingering core can hold a file of a unit's out folder: the copy back is tolerant, like the probe's, and
