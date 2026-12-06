@@ -78,6 +78,114 @@ class Seams(unittest.TestCase):
         self.assertIn('GD.Print($"LOOKLAB_D03_UI_PASS tracks={ran}");', text(LAB / "app" / "Entry.cs"))
 
 
+# A1: the literal rows a control in Chrome/Ui raises, as Safe.Raise(Command, "<row>", ...) or Send("<row>", ...).
+RAISED = re.compile(r'(?:Raise\(\s*\w+\s*,|Send\()\s*"([a-z][a-z0-9_]*(?:\.[a-z0-9_]+)+)"')
+
+
+def rows_of(path: Path) -> set:
+    import json
+    return {row["id"] for row in json.loads(text(path))["commands"]}
+
+
+def body(source: str, start: str, end: str) -> str:
+    return source[source.index(start):source.index(end, source.index(start))]
+
+
+def statement(source: str, at: int) -> str:
+    """The C# statement that starts at `at`: to its first semicolon outside braces."""
+    depth = 0
+    for i in range(at, len(source)):
+        depth += {"{": 1, "}": -1}.get(source[i], 0)
+        if source[i] == ";" and depth == 0:
+            return source[at:i + 1]
+    raise AssertionError("no statement end")
+
+
+def has(test: unittest.TestCase, needle: str, haystack: str, message: str = "") -> None:
+    """assertIn without printing the haystack."""
+    test.assertTrue(needle in haystack, message or f"missing: {needle}")
+
+
+def lacks(test: unittest.TestCase, needle: str, haystack: str, message: str = "") -> None:
+    test.assertFalse(needle in haystack, message or f"present: {needle}")
+
+
+class A1(unittest.TestCase):
+    """A1 (D03-P-29, D03-P-27 part, D03-P-21 part, D03-P-24 part): the History dock's and the commit bar's actions resolve
+    through rows."""
+
+    def test_the_history_dock_has_one_subscriber_path(self):
+        """Outside sample mode the History panel's Command event has exactly one subscriber path, and no branch answers
+        every command but one with "not in this build yet"."""
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertEqual(chrome.count("history.Command +="), 1, "the History dock has more than one subscriber")
+        handler = statement(chrome, chrome.index("history.Command +="))
+        lacks(self, "NotHere", handler, "the History dock answers its rows with a message after the press")
+        lacks(self, 'command == "session.completion"', handler)
+
+    def test_every_raised_row_is_a_row_and_registered_where_its_control_shows(self):
+        """Every literal command id that Chrome/Ui raises is a row of the command table or of a draft file; the rows the
+        shell's History dock raises are registered wherever the dock shows: the table's, or CR-D03-3's drafts with D02
+        on outside sample mode (sample mode registers the whole draft file)."""
+        design = LAB / "data" / "design"
+        known = (rows_of(ROOT / "docs" / "progress" / "1.0" / "command-table.json") | rows_of(design / "command-rows-draft.json")
+                 | rows_of(design / "command-rows-d02.json") | rows_of(design / "command-rows-d03.json"))
+        raised = {}
+        for path in sorted((LAB / "app" / "Chrome" / "Ui").glob("*.cs")):
+            for row in RAISED.findall(text(path)):
+                raised.setdefault(row, path.name)
+        self.assertGreater(len(raised), 30)
+        for row, where in sorted(raised.items()):
+            has(self, row, known, f"{where} raises {row}, which is no row")
+        table = rows_of(ROOT / "docs" / "progress" / "1.0" / "command-table.json")
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        dock = set(RAISED.findall(body(panels, "public sealed partial class HistoryPanel", "private Control CompletionRow")))
+        self.assertTrue({"history.show", "history.entry.toggle", "layout.roll", "layout.undo", "session.rollback"} <= dock)
+        listed = re.search(r"HistoryDrafts = new\[\]\s*\{([^}]*)\}", text(PROJECT / "D03" / "RowsA.cs"))
+        self.assertTrue(listed, "RowsA names no History draft rows")
+        drafts = set(re.findall(r'"([a-z.]+)"', listed.group(1)))
+        self.assertEqual(drafts, {"history.show", "history.entry.toggle", "layout.roll"}, "CR-D03-3's rows")
+        self.assertEqual(dock - table, drafts, "a History row is registered in no mode the dock shows")
+        add = body(text(PROJECT / "D03" / "ShellRows.cs"), "public static IReadOnlyList<string> AddDrafts", "public static bool Handles")
+        has(self, "RowsA.HistoryDrafts", add)
+        has(self, '"command-rows-draft.json"', add)
+        has(self, "!ShellChrome.SampleOn", add, "sample mode registers the draft file itself; a repeated id is refused")
+
+    def test_the_dock_and_the_bar_show_an_unavailable_row_on_its_control(self):
+        """A row with no handler reads unavailable with its reason, on its control and before the press: the dock and the
+        bar read the shell's Unavailable, and a press of an unavailable row raises nothing."""
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        for cls, end in (("public sealed partial class CommitBar", "public sealed partial class PreviewPanel"),
+                         ("public sealed partial class HistoryPanel", "private Control CompletionRow")):
+            part = body(panels, cls, end)
+            has(self, "public Func<string, string?, string?>? Unavailable { get; set; }", part, cls)
+            has(self, "RowGate.", part, cls)
+        has(self, 'public const string Prefix = "Unavailable: ";', text(LAB / "app" / "Chrome" / "Model" / "Commands.cs"))
+        chrome = text(PROJECT / "ShellChrome.cs")
+        has(self, "history.Unavailable = ", chrome)
+        has(self, "bar.Unavailable = ", chrome)
+        # macro.save keeps no handler on sample data: Promote reads unavailable (section 5).
+        lacks(self, '"macro.save"', text(PROJECT / "D03" / "RowsA.cs"))
+
+    def test_the_commit_bar_commits_through_operation_execute(self):
+        """PV-7 (D03-P-24 part): the bar's Commit raises the table's operation.execute; the keymap file is unchanged and
+        binds no key to it; the hosts carry the row out as the presented preview's commit."""
+        bar = body(text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs"), "public sealed partial class CommitBar", "public sealed partial class PreviewPanel")
+        has(self, 'Safe.Raise(Command, "operation.execute", null)', bar)
+        lacks(self, '"operation.preview.commit"', bar)
+        keymap = text(LAB / "data" / "design" / "keymap.json")
+        lacks(self, '"operation.execute"', keymap)
+        has(self, '"operation.preview.commit"', keymap)
+        demo = text(LAB / "app" / "Live" / "LabDemo.cs")
+        has(self, '"operation.execute"', demo[demo.index("public static bool Handles"):demo.index("public InputSurface Surface")])
+        self.assertRegex(demo, r'case "operation\.execute":\s*case "operation\.preview\.commit":')
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        has(self, '"operation.execute"', rows)
+        has(self, "ShellPreview.CommitRow", rows)
+        # The palette never commits: it passes no user event for either commit row, as for the preview's.
+        has(self, 'row.Command is ShellPreview.CommitRow or RowsA.Execute ? null : UserEvent.Click("command palette")', text(PROJECT / "ShellChrome.cs"))
+
+
 # A3's focus allowlist: the sites in Chrome/Ui/ that set a control's focus mode to none, counted per file, as A0 found
 # them. The list may only shrink: track A clears its own files in A3, C6 and D4 clear theirs.
 FOCUS_ALLOWLIST = {
