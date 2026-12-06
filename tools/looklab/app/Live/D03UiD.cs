@@ -14,6 +14,31 @@ internal static class D03UiD
     public static void Run(Node host, ChromeFrame frame, string fault)
     {
         ScreenReadsOnlyWhatIsShown(host, fault);
+        TabTakesASymbolInAField(fault);
+    }
+
+    // D2 (D03-E-04): in a one-line field (the command bar, an = field) Tab after a backslash name takes its first
+    // symbol, as in the editor; with no name before the caret Tab is left alone. The field stays out of the tree.
+    private static void TabTakesASymbolInAField(string fault)
+    {
+        var field = new LineEdit();
+        try
+        {
+            SymbolKeys.Attach(field);
+            field.Text = "a \\to"; field.CaretColumn = field.Text.Length;
+            field.EmitSignal(Control.SignalName.GuiInput, new InputEventKey { Keycode = Godot.Key.Tab, Pressed = true });
+            Require(field.Text == "a →" && field.CaretColumn == 3, fault, $"Tab after \\to left \"{field.Text}\" at {field.CaretColumn}");
+            field.Text = "a to"; field.CaretColumn = field.Text.Length;
+            field.EmitSignal(Control.SignalName.GuiInput, new InputEventKey { Keycode = Godot.Key.Tab, Pressed = true });
+            Require(field.Text == "a to", fault, "Tab changed a field with no backslash name");
+            field.Text = "\\in"; field.CaretColumn = 3;
+            field.EmitSignal(Control.SignalName.GuiInput, new InputEventKey { Keycode = Godot.Key.Tab, Pressed = true, ShiftPressed = true });
+            Require(field.Text == "\\in", fault, "Shift+Tab took a symbol");
+        }
+        finally
+        {
+            field.Free();
+        }
     }
 
     // D1 (D03-T-08): the screen's text reads an item list's, a tree's and the code editor's rows in view and a

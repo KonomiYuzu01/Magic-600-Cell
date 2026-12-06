@@ -10,7 +10,33 @@ internal static partial class Program
     private static IEnumerable<(string Name, Action Run)> D03DTests() => new (string, Action)[]
     {
         (nameof(D03DScreenWordsReadOnlyWhatIsShown), D03DScreenWordsReadOnlyWhatIsShown),
+        (nameof(D03DBackslashInputExpandsOneName), D03DBackslashInputExpandsOneName),
     };
+
+    // D2 (D03-E-04): the one expansion the editor, the command bar, the = fields and the palette's typed line share.
+    private static void D03DBackslashInputExpandsOneName()
+    {
+        SymbolEdit? edit = SymbolInput.Expand("x \\alp", 6);
+        Check(edit != null, "a name before the caret expands");
+        Equal(edit!.Start, 2, "the edit starts at the backslash"); Equal(edit.End, 6, "the edit ends at the caret");
+        Equal(edit.Apply("x \\alp"), "x α", "the backslash and the name become the symbol"); Equal(edit.Caret, 3, "the caret after the symbol");
+        // The candidates in SixCsService's order: \in offers ∈ first and ⁻¹ (\inv) second.
+        Equal(SymbolInput.Expand("\\in", 3)!.Symbol, "∈", "the first candidate");
+        Equal(SymbolInput.Expand("\\in", 3, 1)!.Symbol, "⁻¹", "the second candidate");
+        Equal(SymbolInput.Expand("\\in", 3, 2), null, "no third candidate");
+        Equal(SymbolInput.Expand("\\in", 3, -1), null, "no candidate before the first");
+        // Only the name just before the caret: text after it stays, and a caret past the end is clamped.
+        Equal(SymbolInput.Expand("a \\to b", 5)!.Apply("a \\to b"), "a → b", "the text after the caret stays");
+        Equal(SymbolInput.Expand("\\pi", 99)!.Apply("\\pi"), "π", "a caret past the end");
+        Equal(SymbolInput.Expand("\\pi x", 5), null, "a name not before the caret");
+        Equal(SymbolInput.Expand("\\zz", 3), null, "a name with no symbol");
+        Equal(SymbolInput.Expand("alpha", 5), null, "no backslash");
+        Equal(SymbolInput.Expand("", 0), null, "an empty field");
+        Equal(SymbolInput.Expand(null!, 0), null, "no text");
+        // The editor's candidates are the same list, so its Tab and a field's Tab take the same symbol.
+        foreach (string name in SixCsService.Symbols.Keys)
+            Equal(SymbolInput.Expand("\\" + name, name.Length + 1)!.Symbol, SixCsService.SymbolCandidates(name)[0].Symbol, "the editor's first candidate for " + name);
+    }
 
     // D1 (D03-T-08): the rules by which the screen's text reads tooltips, rows in view and the editor's lines.
     private static void D03DScreenWordsReadOnlyWhatIsShown()

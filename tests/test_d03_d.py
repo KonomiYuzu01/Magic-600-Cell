@@ -156,5 +156,34 @@ class D1Dumps(unittest.TestCase):
         self.assertIn("ScreenReadsOnlyWhatIsShown(host, fault);", text(LAB / "app" / "Live" / "D03UiD.cs"))
 
 
+class D2BackslashInput(unittest.TestCase):
+    """D2 (D03-E-04): one expansion function, used by the editor, the command bar and the = fields (A6 adds the palette)."""
+
+    def test_one_expansion_in_the_model(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "Editor.cs")
+        self.assertIn("public static SymbolEdit? Expand(string text, int caret, int index = 0)", model)
+        self.assertIn("public sealed record SymbolEdit(int Start, int End, string Symbol)", model)
+        self.assertEqual(model.count("public static class SymbolInput"), 1)
+
+    def test_the_editor_the_command_bar_and_the_equals_fields_use_it(self):
+        editor = text(LAB / "app" / "Chrome" / "Ui" / "ScriptPanels.cs")
+        self.assertIn("SymbolInput.Expand(Code.GetLine(line), column, index)", editor)
+        self.assertNotIn("Code.InsertTextAtCaret(found[index].Symbol)", editor)
+        widgets = text(LAB / "app" / "Chrome" / "Ui" / "ScriptWidgets.cs")
+        bar = widgets.split("public sealed partial class CommandBar")[1].split("public void Ask(")[0]
+        self.assertIn("SymbolKeys.Attach(Input);", bar)
+        self.assertIn("SymbolInput.Expand(field.Text, field.CaretColumn)", widgets)
+        fields = text(LAB / "app" / "Chrome" / "Ui" / "InspectorPanels.cs")
+        begin = fields.split("public void BeginEdit(")[1].split("public string? Type(")[0]
+        self.assertIn("SymbolKeys.Attach(Editor);", begin)
+        # Tab is the editor's own key for a candidate; D2 adds no new key and no new word.
+        self.assertIn("Keycode: Godot.Key.Tab, ShiftPressed: false, CtrlPressed: false, AltPressed: false", widgets)
+
+    def test_console_and_headless_checks_carry_d2(self):
+        self.assertIn("(nameof(D03DBackslashInputExpandsOneName), D03DBackslashInputExpandsOneName)",
+                      text(LAB / "tests" / "D03DTests.cs"))
+        self.assertIn("TabTakesASymbolInAField(fault);", text(LAB / "app" / "Live" / "D03UiD.cs"))
+
+
 if __name__ == "__main__":
     unittest.main()

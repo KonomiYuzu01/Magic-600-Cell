@@ -115,6 +115,8 @@ public sealed partial class ValueField : HBoxContainer
         Value.Visible = false; AddChild(Editor); Editor.GrabFocus();
         if (start != null) Editor.CaretColumn = start.Length;
         Editor.TextSubmitted += text => Type(text);
+        // D2: backslash input in the = field, as in the editor.
+        SymbolKeys.Attach(Editor);
         Editor.FocusExited += EndEdit;
         Editor.GuiInput += input =>
         {

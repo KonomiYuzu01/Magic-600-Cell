@@ -522,3 +522,35 @@ public static class ScreenWords
         return string.Join("\n", shown.GetRange(start, end - start + 1).Select(line => line.TrimEnd()));
     }
 }
+
+/// <summary>ADR-D03 D2 (D03-E-04): one backslash name replaced by a symbol: the text from Start to End (the backslash
+/// and the name before the caret) becomes Symbol.</summary>
+public sealed record SymbolEdit(int Start, int End, string Symbol)
+{
+    /// <summary>The text with the edit made.</summary>
+    public string Apply(string text) => text.Substring(0, Start) + Symbol + text.Substring(End);
+
+    /// <summary>Where the caret stands after the edit: just after the symbol.</summary>
+    public int Caret => Start + Symbol.Length;
+}
+
+/// <summary>
+/// ADR-D03 D2 (D03-E-04, ADR-D01.48): backslash input wherever text is typed. One expansion, shared by the .6cs
+/// editor, the command bar, the = fields and the palette's typed line (A6): the name typed after a backslash just
+/// before the caret offers SixCsService's symbol candidates in their order, and taking one replaces the backslash and
+/// the name with that symbol. The text is plain Unicode; nothing is typeset.
+/// </summary>
+public static class SymbolInput
+{
+    /// <summary>The edit that takes candidate <paramref name="index"/> (0, the first, is the one Tab takes) for the
+    /// backslash name before <paramref name="caret"/> in <paramref name="text"/>; null when there is no such name or
+    /// no such candidate. The caret is clamped to the text.</summary>
+    public static SymbolEdit? Expand(string text, int caret, int index = 0)
+    {
+        text ??= "";
+        int at = Math.Clamp(caret, 0, text.Length);
+        if (SixCsService.SymbolPrefix(text.Substring(0, at)) is not { } name || index < 0) return null;
+        var found = SixCsService.SymbolCandidates(name);
+        return index < found.Count ? new SymbolEdit(at - name.Length - 1, at, found[index].Symbol) : null;
+    }
+}
