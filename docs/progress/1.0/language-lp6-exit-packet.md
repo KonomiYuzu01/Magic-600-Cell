@@ -208,9 +208,19 @@ Each has its recommended option first.
 ## 4. Open issues
 
 - **Lean L1 to L3** (the floor N_c ≥ |In_c − Out_c|, the repair list's facts, the base-tier entries resting on a
-  proof): session D; elan is not on the allowlist and waits for the owner's install decision. Proposed disposition if
-  it does not come before the card: the freeze proceeds with L1 to L3 open, the base-tier rulings stand on the
-  mathematician's stated reasons, and L1 to L3 land in their own pull request after the install.
+  proof): closed on 6 December 2026. The owner approved the install in session D, and L1 to L3 were built and proved
+  there:
+  - `lake build` succeeds with Lean 4.36.0 and Mathlib `fc4f59e5`;
+  - there is no `sorry`, `admit`, `native_decide` or new axiom;
+  - the 54 theorems rest only on `propext`, `Classical.choice` and `Quot.sound`.
+
+  They merged in pull request 479. The four statement changes are form only and are listed in
+  `research/lean/full600-theory/LP6/README.md`. Still open and not attempted:
+  - the ranks 34 and 2 of the correction rows;
+  - `stage_order`, `setups_for` and the setups row;
+  - the trees entries;
+  - `sign_q5`, `compare_q5` and `structure.compare`;
+  - the link between the code's counts and the theory's rim sets.
 - **D0** (shipped modules, principle records, errors, glossary, supported data and migration outcomes): session E,
   `claude/lp6-d0`, review-ready Sunday 22:00; it merges before the card and describes the final code.
 - **Product gates and CT-ONE-27**: stage 3's full acceptance on K2's release candidate.
