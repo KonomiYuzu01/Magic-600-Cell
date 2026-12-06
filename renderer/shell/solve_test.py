@@ -157,6 +157,8 @@ BRIEF_FORMAT = "magic600-d03-brief/1"
 DEFECTS_FORMATS = ("magic600-d03-defects/1",)
 JUDGED_FORMAT = "magic600-d03-judged/1"
 RECORD = "solve-test.json"
+# The driver's exit for a unit whose fixture is not built: neither passed (0) nor failed (1); run.ps1 counts it apart.
+NOT_BUILT_EXIT = 3
 UNIT, RUN = "unit", "run"
 PLAYED = "d03-unit"
 CHECK = "check"
@@ -691,6 +693,9 @@ def main(argv: list[str] | None = None) -> int:
     except (ValueError, OSError) as error:
         print(f"solve_test: {error}")
         return 2
+    if record["status"] == "not_built":
+        print(f"M600_D03_UNIT_NOT_BUILT unit={record['unit']} blocked={record.get('blocked')}")
+        return NOT_BUILT_EXIT
     print(f"M600_D03_UNIT_{'PASS' if code == 0 else 'FAIL'} unit={record['unit']} status={record['status']} "
           f"completed={record.get('completed')} boundary={(record.get('boundary') or {}).get('total')}")
     return code

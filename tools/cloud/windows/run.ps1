@@ -404,7 +404,7 @@ function Test-Manifest($Manifest, [int]$Batch) {
   return $null
 }
 
-# One unit through the allowlist; returns "pass", "fail: ..." or "refused: ...".
+# One unit through the allowlist; returns "pass", "not built", "fail: ..." or "refused: ...".
 function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
   $script = Join-Path $BatchDir ($U.script -replace '/', '\')
   if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { return "refused: script $($U.script) is missing" }
@@ -433,6 +433,8 @@ function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
     }
     $code = Invoke-Program $Py $argv $log 30
     if ($code -eq 0) { return 'pass' }
+    # The driver exits 3 for a unit whose fixture is not built: neither passed nor failed.
+    if ($U.kind -eq 'solve' -and $code -eq 3) { return 'not built' }
     return "fail: exit $code"
   } finally {
     if ($sealed) { Remove-Item -LiteralPath $sealed -Force -ErrorAction SilentlyContinue }
@@ -500,7 +502,7 @@ function Invoke-Batches {
     $reason = $null
     try { $manifest = Get-Content -Raw -LiteralPath "$batchDir\manifest.json" | ConvertFrom-Json; $reason = Test-Manifest $manifest $n }
     catch { $reason = "manifest.json is unreadable: $($_.Exception.Message)" }
-    $passed = 0; $failed = 0
+    $passed = 0; $notBuilt = 0; $failed = 0
     if ($reason) {
       $lines.Add("refused: $reason"); $failed = 1; Add-Failure "batch $n`: manifest refused: $reason"
     } else {
@@ -510,7 +512,9 @@ function Invoke-Batches {
         try { $result = Invoke-Unit $u $batchDir $work } catch { $result = "fail: $($_.Exception.Message)" }
         $watch.Stop()
         $lines.Add(('{0} {1} {2} s: {3}' -f $u.id, $u.kind, [int]$watch.Elapsed.TotalSeconds, $result))
-        if ($result -eq 'pass') { $passed++ } else { $failed++; Add-Failure "batch $n unit $($u.id): $result" }
+        if ($result -eq 'pass') { $passed++ }
+        elseif ($result -eq 'not built') { $notBuilt++ }
+        else { $failed++; Add-Failure "batch $n unit $($u.id): $result" }
         # The unit's out folder and log, as the driver wrote them, go back to the private repository only. A file
         # that a lingering process still holds is left out and logged, as in the probe; a copy never ends the run.
         $dest = "$results\$($u.id)"
@@ -531,7 +535,7 @@ function Invoke-Batches {
         } catch { Log "batch $n unit $($u.id): the size check: $($_.Exception.Message)" }
       }
     }
-    $head = "batch $n`: $($passed + $failed) units, $passed passed, $failed failed or refused"
+    $head = "batch $n`: $($passed + $notBuilt + $failed) units, $passed passed, $notBuilt not built, $failed failed or refused"
     Write-Utf8 "$results\summary.txt" (@($head) + $lines)
     Write-Utf8 "$batchDir\DONE" @($head)
     Add-Content -LiteralPath "$Logs\batches.txt" -Value $head -Encoding UTF8
