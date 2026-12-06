@@ -1,7 +1,11 @@
 # Syntax and IR freeze: the packet for the owner's card
 
-Status: **draft for the owner's sign-off; nothing here is frozen until the owner signs.** The IR line built the
-constructs that reading 14 (owner, [22 November 2026](../../wiki/decisions/owner-decisions-2026-11-22-lx-bars-freeze.md),
+Status: **frozen.** The owner signed on 6 December 2026, taking every recommended option
+([decision](../../wiki/decisions/owner-decisions-2026-12-06-ir-freeze.md)). The renames of section 1.4 merged as pull
+request 471 (`cb3d9918`) and H-08's kernel rows as pull request 472 (`SHA_472`); the read construct was not split
+(section 1.5). Below, the names are the drafts the packet was signed on, and section 1.4 gives each one's frozen name.
+
+The IR line built the constructs that reading 14 (owner, [22 November 2026](../../wiki/decisions/owner-decisions-2026-11-22-lx-bars-freeze.md),
 item 8) indexed with the IR's freeze. Its plan is [language-ir-freeze-plan.md](language-ir-freeze-plan.md); the
 candidate is main after the line's pull request (#465) and the fixes for the freeze review (#470, section 6). The top
 integrator puts one card to the owner, as for LP3's command
