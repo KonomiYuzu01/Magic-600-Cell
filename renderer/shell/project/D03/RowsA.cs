@@ -52,7 +52,6 @@ public sealed class RowsA : IShellRows
     /// <summary>A8 (D03-L-04): the shell's key map, whose disclosure keyboard.disclosure.set turns on or off.</summary>
     internal static KeyMapPanel? Keys { get; set; }
 
-
     /// <summary>The shell's preview of a repair (D02 on, outside sample mode), once ShellChrome has attached it.</summary>
     internal static ShellPreview? Presented { get; set; }
 
