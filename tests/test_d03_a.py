@@ -219,6 +219,28 @@ class A3(unittest.TestCase):
         has(self, "b.Pressed += () => { act(); if (Visible) Query.GrabFocus(); };", text(LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs"))
 
 
+class A4(unittest.TestCase):
+    """A4 (D03-L-08 part): the palette keeps its own uses and pins."""
+
+    def test_the_palette_holds_and_dumps_only_its_own_use(self):
+        """The shell's palette holds the solver's uses and pins for the session; the dump shows them and nothing of the
+        puzzle; ranking reads only them (console test D03A4RankingReadsOnlyOwnUse)."""
+        model = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
+        palette = body(model, "public sealed class PaletteModel", "public static class RowGate")
+        has(self, "public IReadOnlyCollection<string> Pins => pins;", palette)
+        ranking = body(palette, "public IReadOnlyList<PaletteRow> Rows(string query)", "public void Used(")
+        order = ranking[ranking.index(".OrderByDescending"):]
+        for allowed in ("x.row.Pinned", "uses.TryGetValue(x.row.Id", "x.index"):
+            has(self, allowed, order)
+        for word in ("unavailable", "Unavailable", "registry", "keymap"):
+            lacks(self, word, order, f"ranking reads {word}")
+        a = text(PROJECT / "D03" / "RowsA.cs")
+        has(self, 'line["palette"] = new SortedDictionary<string, object?>', a)
+        has(self, '["pins"] = Palette.Pins.ToArray(),', a)
+        has(self, "RowsA.Palette = commands;", text(PROJECT / "ShellChrome.cs"))
+        has(self, '("D03A4RankingReadsOnlyOwnUse", D03A4RankingReadsOnlyOwnUse)', text(LAB / "tests" / "D03ATests.cs"))
+
+
 # A3's focus allowlist: the sites in Chrome/Ui/ that set a control's focus mode to none, counted per file, as A0 found
 # them. The list may only shrink: track A cleared its button sites in A3 (CommandPalette.cs, KeyMapPanel.cs; the commit
 # bar's scrub slider in SessionPanels.cs is no button), C6 and D4 clear theirs.

@@ -512,6 +512,7 @@ public sealed class ShellChrome
         // History carries out (on its sample moves, not on the history this dock shows), is off with its reason.
         RowsA.Dock = history;
         RowsA.Look = appearance;
+        RowsA.Palette = commands;
         string? DockUnavailable(string command, string? argument) =>
             !registry.Commands.ContainsKey(command) ? NotHere
             : sample != null && sample.Handles(command) && !LayoutTracker.Handles(command) && !ShellRows.Handles(command, argument) ? NotHere

@@ -1,4 +1,5 @@
 using System.Collections.Generic;
+using System.Linq;
 using Godot;
 using Magic600.Chrome;
 using Magic600.Shell.D02;
@@ -32,6 +33,9 @@ public sealed class RowsA : IShellRows
 
     /// <summary>The shell's Appearance panel, once ShellChrome has made it.</summary>
     internal static AppearancePanel? Look { get; set; }
+
+    /// <summary>A4 (D03-L-08): the shell's palette, which holds the solver's own uses and pins for the session.</summary>
+    internal static PaletteModel? Palette { get; set; }
 
     /// <summary>The shell's preview of a repair (D02 on, outside sample mode), once ShellChrome has attached it.</summary>
     internal static ShellPreview? Presented { get; set; }
@@ -67,7 +71,17 @@ public sealed class RowsA : IShellRows
         }
     }
 
+    /// <summary>A4: the palette's own uses and pins, as the session holds them; nothing else of the palette.</summary>
     public void Dump(IDictionary<string, object?> line)
     {
+        if (Palette == null)
+        {
+            return;
+        }
+        line["palette"] = new SortedDictionary<string, object?>(System.StringComparer.Ordinal)
+        {
+            ["pins"] = Palette.Pins.ToArray(),
+            ["uses"] = new SortedDictionary<string, int>(Palette.UseCounts, System.StringComparer.Ordinal),
+        };
     }
 }

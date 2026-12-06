@@ -14,6 +14,7 @@ internal static partial class Program
         ("D03DraftRowsAbsentFromTable", D03DraftRowsAbsentFromTable),
         ("D03A1RowsReadBeforeThePress", D03A1RowsReadBeforeThePress),
         ("D03A3EveryRowListedByItsLabel", D03A3EveryRowListedByItsLabel),
+        ("D03A4RankingReadsOnlyOwnUse", D03A4RankingReadsOnlyOwnUse),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -92,5 +93,37 @@ internal static partial class Program
         Check(Read("app/Chrome/Ui/AppearancePanel.cs").Contains("Text = \"High contrast\"", StringComparison.Ordinal), "the Appearance panel's word changed");
         PaletteRow contrast = palette.Rows("High contrast").Single(r => r.Command == "appearance.high_contrast.set");
         Check(contrast.Keys.Length == 0 && contrast.Unavailable == null, "high contrast carries a key or is unavailable (PV-9)");
+    }
+
+    // A4 (D03-L-08; ADR-D01.4, ADR-D01.18): the palette ranks by the solver's own recency, frequency and pins, held for the
+    // session, and by nothing of the puzzle. The model takes no state to rank by; a change of what is unavailable (which
+    // follows the puzzle) never moves a row; a use or a pin does, and the session's store keeps the order.
+    private static void D03A4RankingReadsOnlyOwnUse()
+    {
+        var parameters = typeof(PaletteModel).GetConstructors().Single().GetParameters().Select(p => p.ParameterType).ToArray();
+        Sequence(parameters.Select(t => t.Name), new[] { nameof(CommandRegistry), nameof(Keymap), typeof(Func<string, string?, string?>).Name }, "the palette takes something to rank by");
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        bool solved = false;
+        // A stand-in for puzzle state: which rows are unavailable flips with it.
+        var palette = new PaletteModel(registry, keys, (command, argument) => solved == command.StartsWith("operation.", StringComparison.Ordinal) ? "not in this build yet" : null);
+        string[] Order() => palette.Rows("").Select(r => r.Id).ToArray();
+        string[] start = Order();
+        solved = true;
+        Sequence(Order(), start, "a change of what is unavailable moved a row");
+        Check(palette.Pins.Count == 0 && palette.UseCounts.Count == 0, "a new palette holds uses or pins");
+        PaletteRow undo = palette.Rows("").First(r => r.Command == "session.undo" && r.Argument == null);
+        PaletteRow find = palette.Rows("").First(r => r.Command == "command.find");
+        palette.Used(find); palette.Used(find); palette.Used(undo);
+        string[] used = Order();
+        Check(used[0] == undo.Id && used[1] == find.Id, "the most recent own use is not first");
+        Equal(palette.UseCounts[find.Id], 2); Equal(palette.UseCounts[undo.Id], 1);
+        solved = false;
+        Sequence(Order(), used, "a change of what is unavailable moved a used row");
+        palette.Pin(find, true);
+        Check(Order()[0] == find.Id && palette.Pins.Single() == find.Id, "a pin is not first");
+        var again = new PaletteModel(registry, keys, (_, _) => "not in this build yet");
+        again.Restore(palette.Store());
+        Sequence(again.Rows("").Select(r => r.Id), Order(), "the session's store does not keep the order");
     }
 }

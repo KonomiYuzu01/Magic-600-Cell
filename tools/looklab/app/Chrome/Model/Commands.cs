@@ -224,6 +224,10 @@ public sealed class PaletteModel
     }
 
     public void Used(PaletteRow row) { uses[row.Id] = ((uses.TryGetValue(row.Id, out var u) ? u.Count : 0) + 1, ++clock); }
+    // ADR-D03 A4 (D03-L-08): what the session holds of the solver's own use, read only: the pinned rows and each used
+    // row's count, by row id (command|argument). Ranking reads these and nothing else (ADR-D01.4, ADR-D01.18).
+    public IReadOnlyCollection<string> Pins => pins;
+    public IReadOnlyDictionary<string, int> UseCounts => uses.ToDictionary(u => u.Key, u => u.Value.Count, StringComparer.Ordinal);
     public void Pin(PaletteRow row, bool pinned) { if (pinned) pins.Add(row.Id); else pins.Remove(row.Id); }
     // An alias is one line of the solver's own words; an empty one takes it away. It never reorders the rows.
     public void Alias(PaletteRow row, string text)
