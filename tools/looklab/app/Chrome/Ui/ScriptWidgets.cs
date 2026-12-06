@@ -244,6 +244,7 @@ public sealed partial class CommandBar : ChromeOverlay
     {
         Name = "CommandBar"; Panel.AddChild(row); row.AddChild(target); row.AddChild(Input);
         Input.TextSubmitted += text => { if (text.Trim().Length > 0) { History.Add(text.Trim()); Close(); Safe.Raise(Entered, text.Trim()); } };
+        SymbolKeys.Attach(Input);
         Input.GuiInput += e =>
         {
             if (e is not InputEventKey { Pressed: true } key || key.Keycode is not (Godot.Key.Up or Godot.Key.Down)) return;
@@ -260,6 +261,24 @@ public sealed partial class CommandBar : ChromeOverlay
         Label never = ChromeWidgets.Text("", ""); ChromeIcons.Apply(never, "lock", t.Px("icon.small")); never.AddThemeColorOverride("font_color", t.C("state.protected"));
         never.TooltipText = "Enter runs the line. It never commits."; never.MouseFilter = MouseFilterEnum.Pass; target.AddChild(never);
         Input.Text = ""; Open(); Input.GrabFocus();
+    }
+}
+
+// ADR-D03 D2 (D03-E-04): backslash input in a one-line field, as in the editor: Tab takes the first symbol for the
+// backslash name before the caret (Model/Editor.cs, SymbolInput). With no name there, Tab does what it did before.
+public static class SymbolKeys
+{
+    public static void Attach(LineEdit field) => field.GuiInput += e =>
+    {
+        if (e is InputEventKey { Pressed: true, Keycode: Godot.Key.Tab, ShiftPressed: false, CtrlPressed: false, AltPressed: false } && Take(field)) field.AcceptEvent();
+    };
+
+    /// <summary>Takes the first symbol for the backslash name before the caret; false when there is none.</summary>
+    public static bool Take(LineEdit field)
+    {
+        if (SymbolInput.Expand(field.Text, field.CaretColumn) is not { } edit) return false;
+        field.Text = edit.Apply(field.Text); field.CaretColumn = edit.Caret;
+        return true;
     }
 }
 

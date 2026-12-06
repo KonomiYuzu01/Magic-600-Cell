@@ -476,3 +476,81 @@ public sealed class SlotTabs
         Safe.Raise(Changed);
     }
 }
+
+// ADR-D03 D1 (D03-T-08): the rules by which the screen's text reads item lists, trees, the code editor and a button's
+// tooltip (Chrome/Ui/ScreenText.cs). A dump holds only what is on screen: the rows and lines in view, never the rows
+// scrolled away, a folded line or the data behind a control.
+public static class ScreenWords
+{
+    /// <summary>A button's tooltip as a line of its own: null when it is blank or says what the button already says.</summary>
+    public static string? Tip(string? text, string? tooltip)
+    {
+        string tip = (tooltip ?? "").Trim();
+        return tip.Length == 0 || tip == (text ?? "").Trim() ? null : tip;
+    }
+
+    /// <summary>The rows from <paramref name="first"/> to <paramref name="last"/> in view, inside 0 to count - 1; empty
+    /// (to below from) when there are none.</summary>
+    public static (int From, int To) Range(int first, int last, int count)
+    {
+        if (count <= 0) return (0, -1);
+        int from = Math.Clamp(first, 0, count - 1);
+        int to = Math.Clamp(Math.Max(last, from), 0, count - 1);
+        return (from, to);
+    }
+
+    /// <summary>Whether a row at <paramref name="top"/> (from the view's top) with this height shows in a view this high.</summary>
+    public static bool InView(float top, float height, float view) => top + height > 0 && top < view;
+
+    /// <summary>A row's cells in order, the blank ones left out, apart by two spaces.</summary>
+    public static string Join(IEnumerable<string?> cells) =>
+        string.Join("  ", cells.Select(cell => (cell ?? "").Trim()).Where(cell => cell.Length > 0));
+
+    /// <summary>How far the next shown line is from <paramref name="line"/>: <paramref name="offset"/>(line + 1, 1)
+    /// counts from the next line, itself included, to the first one not hidden (TextEdit's
+    /// GetNextVisibleLineOffsetFrom); at least 1.</summary>
+    public static int Step(int line, int count, Func<int, int, int> offset) =>
+        line + 1 >= count ? 1 : Math.Max(1, offset(line + 1, 1));
+
+    /// <summary>The editor's lines in view as one text, its blank lines at either end left out.</summary>
+    public static string Text(IEnumerable<string> lines)
+    {
+        var shown = lines.ToList();
+        int start = shown.FindIndex(line => !string.IsNullOrWhiteSpace(line));
+        if (start < 0) return "";
+        int end = shown.FindLastIndex(line => !string.IsNullOrWhiteSpace(line));
+        return string.Join("\n", shown.GetRange(start, end - start + 1).Select(line => line.TrimEnd()));
+    }
+}
+
+/// <summary>ADR-D03 D2 (D03-E-04): one backslash name replaced by a symbol: the text from Start to End (the backslash
+/// and the name before the caret) becomes Symbol.</summary>
+public sealed record SymbolEdit(int Start, int End, string Symbol)
+{
+    /// <summary>The text with the edit made.</summary>
+    public string Apply(string text) => text.Substring(0, Start) + Symbol + text.Substring(End);
+
+    /// <summary>Where the caret stands after the edit: just after the symbol.</summary>
+    public int Caret => Start + Symbol.Length;
+}
+
+/// <summary>
+/// ADR-D03 D2 (D03-E-04, ADR-D01.48): backslash input wherever text is typed. One expansion, shared by the .6cs
+/// editor, the command bar, the = fields and the palette's typed line (A6): the name typed after a backslash just
+/// before the caret offers SixCsService's symbol candidates in their order, and taking one replaces the backslash and
+/// the name with that symbol. The text is plain Unicode; nothing is typeset.
+/// </summary>
+public static class SymbolInput
+{
+    /// <summary>The edit that takes candidate <paramref name="index"/> (0, the first, is the one Tab takes) for the
+    /// backslash name before <paramref name="caret"/> in <paramref name="text"/>; null when there is no such name or
+    /// no such candidate. The caret is clamped to the text.</summary>
+    public static SymbolEdit? Expand(string text, int caret, int index = 0)
+    {
+        text ??= "";
+        int at = Math.Clamp(caret, 0, text.Length);
+        if (SixCsService.SymbolPrefix(text.Substring(0, at)) is not { } name || index < 0) return null;
+        var found = SixCsService.SymbolCandidates(name);
+        return index < found.Count ? new SymbolEdit(at - name.Length - 1, at, found[index].Symbol) : null;
+    }
+}

@@ -1,14 +1,85 @@
+using System;
+using System.Linq;
 using Godot;
 using Magic600.Chrome;
 
 namespace LookLab.App.Live;
 
 // ADR-D03, track D (dumps, documents and editor inputs): its headless UI checks, which the d03-ui mode calls once on the mounted frame
-// (Entry.cs, D03UiChecks; build step A0). Empty until the track's first step. A failed check throws with the fault's
-// name, as LiveChecks does.
+// (Entry.cs, D03UiChecks; build step A0). A failed check throws with the fault's name, as LiveChecks does.
 internal static class D03UiD
 {
+    private const int Many = 200;
+
     public static void Run(Node host, ChromeFrame frame, string fault)
     {
+        ScreenReadsOnlyWhatIsShown(host, fault);
+        TabTakesASymbolInAField(fault);
+    }
+
+    // D2 (D03-E-04): in a one-line field (the command bar, an = field) Tab after a backslash name takes its first
+    // symbol, as in the editor; with no name before the caret Tab is left alone. The field stays out of the tree.
+    private static void TabTakesASymbolInAField(string fault)
+    {
+        var field = new LineEdit();
+        try
+        {
+            SymbolKeys.Attach(field);
+            field.Text = "a \\to"; field.CaretColumn = field.Text.Length;
+            field.EmitSignal(Control.SignalName.GuiInput, new InputEventKey { Keycode = Godot.Key.Tab, Pressed = true });
+            Require(field.Text == "a →" && field.CaretColumn == 3, fault, $"Tab after \\to left \"{field.Text}\" at {field.CaretColumn}");
+            field.Text = "a to"; field.CaretColumn = field.Text.Length;
+            field.EmitSignal(Control.SignalName.GuiInput, new InputEventKey { Keycode = Godot.Key.Tab, Pressed = true });
+            Require(field.Text == "a to", fault, "Tab changed a field with no backslash name");
+            field.Text = "\\in"; field.CaretColumn = 3;
+            field.EmitSignal(Control.SignalName.GuiInput, new InputEventKey { Keycode = Godot.Key.Tab, Pressed = true, ShiftPressed = true });
+            Require(field.Text == "\\in", fault, "Shift+Tab took a symbol");
+        }
+        finally
+        {
+            field.Free();
+        }
+    }
+
+    // D1 (D03-T-08): the screen's text reads an item list's, a tree's and the code editor's rows in view and a
+    // button's tooltip, and none of the rows scrolled out of view. The probe stands apart from the frame and is freed.
+    private static void ScreenReadsOnlyWhatIsShown(Node host, string fault)
+    {
+        var probe = new Control { Name = "D03DProbe", Size = new Vector2(480, 120) };
+        host.AddChild(probe);
+        try
+        {
+            var button = new Button { Text = "", TooltipText = "D1 tooltip words", Size = new Vector2(40, 30) };
+            var same = new Button { Text = "D1 button", TooltipText = "D1 button" };
+            var list = new ItemList { Size = new Vector2(120, 100), Position = new Vector2(0, 0) };
+            for (int i = 0; i < Many; i++) list.AddItem("D1 item " + i);
+            var tree = new Tree { Size = new Vector2(120, 100), Position = new Vector2(120, 0), HideRoot = true };
+            TreeItem root = tree.CreateItem();
+            for (int i = 0; i < Many; i++) tree.CreateItem(root).SetText(0, "D1 node " + i);
+            var code = new CodeEdit { Size = new Vector2(200, 100), Position = new Vector2(240, 0) };
+            code.Text = string.Join("\n", Enumerable.Range(0, Many).Select(i => "D1 line " + i));
+            foreach (Control control in new Control[] { button, same, list, tree, code }) probe.AddChild(control);
+            list.ForceUpdateListSize();
+            var lines = ScreenText.Of(probe).Select(line => line.Text).ToList();
+            Require(lines.Contains("D1 tooltip words"), fault, "a glyph button's tooltip is not read");
+            Require(lines.Count(text => text == "D1 button") == 1, fault, "a tooltip that repeats its button's text is read twice");
+            Require(lines.Contains("D1 item 0") && !lines.Contains("D1 item " + (Many - 1)), fault,
+                "the item list's rows are not read as shown: " + string.Join(" | ", lines.Where(text => text.StartsWith("D1 item")).Take(3)));
+            Require(lines.Contains("D1 node 0") && !lines.Contains("D1 node " + (Many - 1)), fault, "the tree's rows are not read as shown");
+            string? editor = lines.FirstOrDefault(text => text.StartsWith("D1 line 0", StringComparison.Ordinal));
+            Require(editor != null && !editor.Contains("D1 line " + (Many - 1)), fault, "the code editor's lines are not read as shown");
+            Require(lines.Count(text => text.StartsWith("D1 item")) < Many && lines.Count(text => text.StartsWith("D1 node")) < Many,
+                fault, "rows scrolled out of view are read");
+        }
+        finally
+        {
+            host.RemoveChild(probe);
+            probe.QueueFree();
+        }
+    }
+
+    private static void Require(bool condition, string fault, string message)
+    {
+        if (!condition) throw new Exception((fault.Length > 0 ? fault : "d03-ui D") + ": " + message);
     }
 }

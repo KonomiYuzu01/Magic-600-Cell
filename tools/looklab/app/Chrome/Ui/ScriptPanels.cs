@@ -61,7 +61,6 @@ public sealed partial class SixCsEditor : VBoxContainer
     private readonly int marks;
     private bool loading;
     private int fixAt, dismissed = -1;
-    private string symbol = "";
     private double flashLeft;
     public (int First, int Last) Flashed { get; private set; }
 
@@ -255,7 +254,7 @@ public sealed partial class SixCsEditor : VBoxContainer
     {
         string line = Code.GetLine(Code.GetCaretLine()); int column = Math.Min(Code.GetCaretColumn(), line.Length);
         string? prefix = SixCsService.SymbolPrefix(line.Substring(0, column));
-        SessionWidgets.Clear(Candidates); symbol = prefix ?? "";
+        SessionWidgets.Clear(Candidates);
         var found = prefix == null ? Array.Empty<(string Name, string Symbol)>() : SixCsService.SymbolCandidates(prefix);
         Candidates.Visible = found.Count > 0;
         if (found.Count == 0) return;
@@ -270,10 +269,10 @@ public sealed partial class SixCsEditor : VBoxContainer
     public bool TakeCandidate(int index)
     {
         if (!Candidates.Visible) return false;
-        var found = SixCsService.SymbolCandidates(symbol);
-        if (index >= found.Count) return false;
+        // D2: the shared expansion (Model/Editor.cs, SymbolInput), applied to the caret's line as one edit.
         int line = Code.GetCaretLine(), column = Code.GetCaretColumn();
-        Code.Select(line, Math.Max(0, column - symbol.Length - 1), line, column); Code.InsertTextAtCaret(found[index].Symbol);
+        if (SymbolInput.Expand(Code.GetLine(line), column, index) is not { } edit) return false;
+        Code.Select(line, edit.Start, line, edit.End); Code.InsertTextAtCaret(edit.Symbol);
         Candidates.Visible = false;
         return true;
     }
