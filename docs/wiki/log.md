@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-06] decision | Syntax and IR frozen
+The owner signed the syntax and IR freeze on every recommended option ([decision](decisions/owner-decisions-2026-12-06-ir-freeze.md)): `6cs-1`, `c600-ir-1`, `lp1-exec-1` and `sha256-counter-1` freeze as built, the renames and H-08's kernel rows merged as pull requests 471 (`cb3d9918`) and 472 (`33256968`), and form 2 (LG2.21) is not in 1.0.
+
 ## [2026-12-01] decision | ADR-D02 frozen
 The owner froze ADR-D02 as it stands; pull request 446 merged as `5263798a` ([decision](decisions/owner-decisions-2026-12-01-d02-freeze.md)). The twelve blockers and majors that the freeze review left open, and its three minors, go to K2 with D02-CU-07 and D02-CU-08, as the owner's exception to the review rule.
 
