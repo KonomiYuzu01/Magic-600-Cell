@@ -1,0 +1,5 @@
+{
+  "format": "magic600-d03-fixtures/1",
+  "note": "ADR-D03's level fixtures (build framework, part 1, steps E1 and E3; provisional choice PV-4). Each is a recorded state at a recorded digest in the practice copy, a task and its answer: a value the learner reads, or a state predicate a read-side check evaluates. A task never names a move and an answer is never a word of twists (the sequence's B-7). A fixture whose surface is not built in sample mode has state null and names the row that blocks it.",
+  "fixtures": []
+}
