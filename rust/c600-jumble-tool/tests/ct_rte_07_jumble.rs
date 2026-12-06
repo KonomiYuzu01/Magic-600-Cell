@@ -66,7 +66,7 @@ use c600_run::value::Value;
 use common::{engine, repository, Fixture};
 
 const CORPUS: &str = "work/experiments/language-lx/lx3-sandbox-flow/corpus/";
-const EDITION: &str = "6cs-draft-1";
+const EDITION: &str = "6cs-1";
 const WIDE: Amounts = Amounts { steps: 1 << 40, kernel_cost: 1 << 40, memory: 1 << 40, output: 1 << 40 };
 
 /// The keys realised here, one test each; `ct_rte_07_full.rs` lists them as left for M5 and points here.

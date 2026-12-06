@@ -90,7 +90,7 @@ fn imported_macro() -> Vec<u8> {
 fn v1() -> BoundaryPolicy {
     let names = |names: [&str; 2]| names.into_iter().map(String::from).collect();
     BoundaryPolicy {
-        identity: "1f79f6e51f26c06212d17890a678808787fd0449614baeeccedad39ce887b823".into(),
+        identity: "f61457a29f54f4e23bacc70b1d2bc1bf915596ec1fa97b0d93331ef1ed1b8866".into(),
         admitted: names(["own", "forked_built_in"]),
         withheld: names(["imported", "unknown"]),
         state_independent_rows: BTreeSet::new(),

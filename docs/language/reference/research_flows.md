@@ -3,9 +3,9 @@
 Generated from checked metadata (EV5.2); edit the source, not this page.
 
 - Source file: [`rust/c600-library/src/research_flows.6cs`](../../../rust/c600-library/src/research_flows.6cs)
-- Source: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b`
+- Source: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48`
 - Closure: none: no supported identity is recorded for this module, so no manifest is computed
-- Edition `6cs-draft-1`, IR `c600-ir-draft-1`, contract `lp1-exec-draft-1`
+- Edition `6cs-1`, IR `c600-ir-1`, contract `lp1-exec-1`
 - Capabilities requested: []
 - Principle record: none
 
@@ -17,7 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: []
 - Reads state: false
 - Base tier (policy table 1): not listed
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 4, column 1 (bytes 59..1501)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 4, column 1 (bytes 53..1495)
 
 ## `export fn check_matching(left: Nat, right: Nat, edges: List, matching: List) -> Bool`
 
@@ -27,7 +27,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: []
 - Reads state: false
 - Base tier (policy table 1): not listed
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 20, column 1 (bytes 1503..1796)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 20, column 1 (bytes 1497..1790)
 
 ## `export fn feasible_flow(nodes: Nat, edges: List, supply: List, demand: List) -> Record`
 
@@ -37,7 +37,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: []
 - Reads state: false
 - Base tier (policy table 1): not listed
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 24, column 1 (bytes 1798..3446)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 24, column 1 (bytes 1792..3440)
 
 ## `export fn check_flow(nodes: Nat, edges: List, supply: List, demand: List, flows: List) -> Bool`
 
@@ -47,7 +47,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: []
 - Reads state: false
 - Base tier (policy table 1): not listed
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 51, column 1 (bytes 3448..3811)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 51, column 1 (bytes 3442..3805)
 
 ## `fn augment(adjacency: List, left: Nat, right: Nat, s: Record) -> Record`
 
@@ -56,7 +56,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 55, column 1 (bytes 3813..5022)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 55, column 1 (bytes 3807..5016)
 
 ## `fn scan(nbrs: List, s: Record, b: Record) -> Record`
 
@@ -65,7 +65,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 70, column 1 (bytes 5024..6645)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 70, column 1 (bytes 5018..6639)
 
 ## `fn flip(left: Nat, u: Nat, end: Nat, parent: List, s: Record) -> Record`
 
@@ -74,7 +74,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 85, column 1 (bytes 6647..7959)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 85, column 1 (bytes 6641..7953)
 
 ## `fn push_flow(extended: List, size: Nat, source: Nat, sink: Nat, s: Record) -> Record`
 
@@ -83,7 +83,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 96, column 1 (bytes 7961..8456)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 96, column 1 (bytes 7955..8450)
 
 ## `fn augmented(extended: List, size: Nat, source: Nat, sink: Nat, s: Record, search: Record) -> Record`
 
@@ -92,7 +92,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 104, column 1 (bytes 8458..10466)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 104, column 1 (bytes 8452..10460)
 
 ## `fn residual_search(extended: List, size: Nat, source: Nat, flows: List) -> Record`
 
@@ -101,7 +101,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 146, column 1 (bytes 10468..11253)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 146, column 1 (bytes 10462..11247)
 
 ## `fn expand_node(extended: List, flows: List, b: Record) -> Record`
 
@@ -110,7 +110,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 155, column 1 (bytes 11255..13184)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 155, column 1 (bytes 11249..13178)
 
 ## `fn extended_edges(nodes: Nat, edges: List, supply: List, demand: List) -> List`
 
@@ -119,7 +119,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 173, column 1 (bytes 13186..14196)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 173, column 1 (bytes 13180..14190)
 
 ## `fn neighbours(left: Nat, edges: List) -> List`
 
@@ -128,7 +128,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 182, column 1 (bytes 14198..14893)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 182, column 1 (bytes 14192..14887)
 
 ## `fn pairs_in_range(left: Nat, right: Nat, pairs: List) -> Bool`
 
@@ -137,7 +137,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 196, column 1 (bytes 14895..15350)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 196, column 1 (bytes 14889..15344)
 
 ## `fn all_edges(edges: List, matching: List) -> Bool`
 
@@ -146,7 +146,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 203, column 1 (bytes 15352..16151)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 203, column 1 (bytes 15346..16145)
 
 ## `fn distinct_ends(left: Nat, right: Nat, matching: List) -> Bool`
 
@@ -155,7 +155,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 214, column 1 (bytes 16153..16880)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 214, column 1 (bytes 16147..16874)
 
 ## `fn network_in_range(nodes: Nat, edges: List, supply: List, demand: List) -> Bool`
 
@@ -164,7 +164,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 222, column 1 (bytes 16882..17473)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 222, column 1 (bytes 16876..17467)
 
 ## `fn within_capacity(edges: List, flows: List) -> Bool`
 
@@ -173,7 +173,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 230, column 1 (bytes 17475..17949)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 230, column 1 (bytes 17469..17943)
 
 ## `fn conserved(nodes: Nat, edges: List, supply: List, demand: List, flows: List) -> Bool`
 
@@ -182,7 +182,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 237, column 1 (bytes 17951..18966)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 237, column 1 (bytes 17945..18960)
 
 ## `fn total(values: List) -> Nat`
 
@@ -191,7 +191,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 250, column 1 (bytes 18968..19269)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 250, column 1 (bytes 18962..19263)
 
 ## `fn zeros(n: Nat) -> List`
 
@@ -200,7 +200,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 256, column 1 (bytes 19271..19422)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 256, column 1 (bytes 19265..19416)
 
 ## `fn int_zeros(n: Nat) -> List`
 
@@ -209,7 +209,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 262, column 1 (bytes 19424..19579)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 262, column 1 (bytes 19418..19573)
 
 ## `fn uniform(n: Nat, value: Bool) -> List`
 
@@ -218,7 +218,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 268, column 1 (bytes 19581..19755)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 268, column 1 (bytes 19575..19749)
 
 ## `fn set_nat(values: List, at: Nat, value: Nat) -> List`
 
@@ -227,7 +227,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 274, column 1 (bytes 19757..20071)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 274, column 1 (bytes 19751..20065)
 
 ## `fn set_int(values: List, at: Nat, value: Int) -> List`
 
@@ -236,7 +236,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 283, column 1 (bytes 20073..20387)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 283, column 1 (bytes 20067..20381)
 
 ## `fn set_bool(values: List, at: Nat, value: Bool) -> List`
 
@@ -245,4 +245,4 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b` line 292, column 1 (bytes 20389..20710)
+- Declaration: `b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48` line 292, column 1 (bytes 20383..20704)

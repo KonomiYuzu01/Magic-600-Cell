@@ -32,7 +32,7 @@ const MODULE: &str = "catalogue";
 
 /// A stand-in for a library entry over the row, with variants that declare other types, pass another argument or read
 /// a row the bridge does not serve, and an entry over the `positions` row.
-const SOURCE: &str = "edition \"6cs-draft-1\";\nmodule catalogue requires [];\n\n\
+const SOURCE: &str = "edition \"6cs-1\";\nmodule catalogue requires [];\n\n\
     export fn orbits_of(orbits: List<Int>) -> List<record { orbit: Int, pieces: List<Nat> }> effects [snapshot] {\n    \
     return read_snapshot<List<record { orbit: Int, pieces: List<Nat> }>>(\"orbits\", orbits);\n}\n\n\
     export fn reordered(orbits: List<Int>) -> List<record { pieces: List<Int>, orbit: Int }> effects [snapshot] {\n    \

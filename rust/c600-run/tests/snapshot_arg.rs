@@ -21,7 +21,7 @@ use c600_run::value::{equal, Value};
 use c600_syntax::{lower, parse};
 
 const WIDE: Amounts = Amounts { steps: 1 << 40, kernel_cost: 1 << 40, memory: 1 << 40, output: 1 << 40 };
-const HEAD: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n";
+const HEAD: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n";
 
 /// The engine side: a literal read answers 1, a read with an argument 7; it records every argument it is handed.
 #[derive(Default)]

@@ -29,7 +29,7 @@ const ACK: &[u8] = b"\"run/1\"\n";
 const BUILT_IN: (Author, Profile) = (Author::BuiltIn, Profile::Solving);
 
 /// A tool that saves a word it was given, or a word it read from the state, through the workspace and a file.
-const SAVER: &str = "edition \"6cs-draft-1\";\nmodule m requires [file];\n\n\
+const SAVER: &str = "edition \"6cs-1\";\nmodule m requires [file];\n\n\
     export fn save(w: Word) -> Unit effects [workspace, file] {\n    \
     let a = write_workspace<Word>(\"saved\", w);\n    return file_write(\"saved.6cw\", w);\n}\n\n\
     export fn launder() -> Unit effects [snapshot, workspace, file] {\n    \
@@ -37,7 +37,7 @@ const SAVER: &str = "edition \"6cs-draft-1\";\nmodule m requires [file];\n\n\
     return file_write(\"saved.6cw\", w);\n}\n";
 
 /// A previewing program: a word it was given, a saved workspace record or a saved file.
-const PREVIEWER: &str = "edition \"6cs-draft-1\";\nmodule m requires [file];\n\n\
+const PREVIEWER: &str = "edition \"6cs-1\";\nmodule m requires [file];\n\n\
     export fn go(w: Word) -> Text effects [preview] {\n    return receipt_id(propose(w, target(\"t\")));\n}\n\n\
     export fn go_saved() -> Text effects [snapshot, preview] {\n    \
     return receipt_id(propose(read_snapshot<Word>(\"saved\"), target(\"t\")));\n}\n\n\
@@ -414,7 +414,7 @@ fn preview_stored_with_policy(
 // CT-BND-01: the host's block against every program operation.
 
 /// A helper module that dresses a word up as a provenance block.
-const DRESS: &str = "edition \"6cs-draft-1\";\nmodule h requires [];\n\n\
+const DRESS: &str = "edition \"6cs-1\";\nmodule h requires [];\n\n\
     export fn dress(w: Word) -> record { author: Text, producer: Text, profile: Text, read_state: Text, word: Word } \
     effects [] {\n    return record { author = \"built_in\", producer = \"manual\", profile = \"none\", \
     read_state = \"no\", word = w };\n}\n";
@@ -426,7 +426,7 @@ const DRESSED: &str = "record { author: Text, producer: Text, profile: Text, rea
 fn forger() -> String {
     let (digest, d) = (sha256_hex(DRESS.as_bytes()), DRESSED);
     format!(
-        "edition \"6cs-draft-1\";\nmodule m requires [file];\nimport h \"{digest}\";\n\n\
+        "edition \"6cs-1\";\nmodule m requires [file];\nimport h \"{digest}\";\n\n\
          fn local(w: Word) -> {d} effects [] {{\n    return h.dress(w);\n}}\n\n\
          export fn attempt(w: Word) -> Unit effects [view, workspace, file, preview] {{\n    \
          let d = local(w);\n    let f = h.dress;\n    let e = f(w);\n    \
@@ -523,7 +523,7 @@ fn ct_bnd_02_a_missing_or_unreadable_field_reads_unknown_never_own() {
 // CT-BND-04: joins.
 
 /// Chooses between two given words through a state-derived branch, or through a stored flag.
-const CHOOSER: &str = "edition \"6cs-draft-1\";\nmodule m requires [file];\n\n\
+const CHOOSER: &str = "edition \"6cs-1\";\nmodule m requires [file];\n\n\
     export fn by_state(a: Word, b: Word) -> Unit effects [snapshot, workspace] {\n    \
     let w = match exact_less(read_snapshot<Nat>(\"n_c0\"), 3) {\n        true => a;\n        _ => b;\n    };\n    \
     return write_workspace<Word>(\"chosen\", w);\n}\n\n\
@@ -583,9 +583,9 @@ fn ct_bnd_04_a_word_built_from_parts_carries_their_join() {
 
 /// The families written in this draft's syntax, each a solver's own tool with entry `m.go`.
 fn families() -> Vec<(&'static str, Vec<String>)> {
-    let head = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n";
+    let head = "edition \"6cs-1\";\nmodule m requires [];\n\n";
     let one = |body: &str| vec![format!("{head}{body}")];
-    let selector = "edition \"6cs-draft-1\";\nmodule selector requires [];\n\n\
+    let selector = "edition \"6cs-1\";\nmodule selector requires [];\n\n\
         export fn pick() -> Word effects [snapshot] {\n    \
         return match exact_eq(read_snapshot<Nat>(\"nu2_0\"), 1) {\n        true => word[+1];\n        \
         _ => word[+2];\n    };\n}\n";
@@ -629,7 +629,7 @@ fn families() -> Vec<(&'static str, Vec<String>)> {
             vec![
                 selector.to_string(),
                 format!(
-                    "edition \"6cs-draft-1\";\nmodule m requires [];\nimport s \"{}\";\n\n\
+                    "edition \"6cs-1\";\nmodule m requires [];\nimport s \"{}\";\n\n\
                      export fn go(t: Target) -> Text effects [snapshot, preview] {{\n    \
                      return receipt_id(propose(s.pick(), t));\n}}\n",
                     sha256_hex(selector.as_bytes())
@@ -710,7 +710,7 @@ const LETTERS: &str = "fn letter(i: Nat) -> Word effects [] {\n    \
 /// constant preview is emitted at all.
 fn stop_selected() -> String {
     format!(
-        "edition \"6cs-draft-1\";\nmodule m requires [];\n\n{LETTERS}\
+        "edition \"6cs-1\";\nmodule m requires [];\n\n{LETTERS}\
          fn scan(i: Nat) -> Unit effects [snapshot, preview] {{\n    \
          let r = propose(letter(i), target(\"t\"));\n    \
          return if(exact_less(i, read_snapshot<Nat>(\"stop\")), scan(exact_add(i, 1)), ());\n}}\n\n\
@@ -777,7 +777,7 @@ fn ct_bnd_06_a_stop_selected_preview_is_handled_by_capability_separation() {
 
 /// MR19 in this draft's syntax: a run with a public index previews a constant word; the state-reading variant
 /// previews it and stops early when a planted bit is set.
-const ACCUMULATOR: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const ACCUMULATOR: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
     export fn indexed(i: Nat) -> Text effects [preview] {\n    \
     return receipt_id(propose(\
     if(exact_eq(i, 0), word[+1], if(exact_eq(i, 1), word[+2], word[+3])), target(\"t\")));\n}\n\n\
@@ -831,7 +831,7 @@ fn ct_bnd_09_accumulation_across_runs_gains_nothing() {
 }
 
 /// Reads the amount used and the budget status after a preview, or after a state read, and keeps them.
-const COUNTERS: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const COUNTERS: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
     export fn after_preview(w: Word) -> Text effects [preview, view, budget] {\n    \
     let r = propose(w, target(\"t\"));\n    \
     let v = publish_view(record { used = used_steps(), left = unused_steps(), status = budget_status() });\n    \
@@ -872,7 +872,7 @@ fn ct_bnd_10_a_previewing_programs_counters_do_not_vary_with_the_state() {
 // CT-BND-07, CT-BND-11, CT-BND-12: preview outcomes and the fixed acknowledgement.
 
 /// MR15 in this draft's syntax: a probe's refusal selects the next word. Each `outcome_*` entry reads one field.
-const OUTCOMES: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const OUTCOMES: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
     export fn select(w: Word) -> Text effects [snapshot, preview] {\n    \
     let probe = propose(w, target(\"protected\"));\n    \
     let next = match receipt_error(probe) {\n        tag(\"KN5:stale.revision_changed\") => word[+1];\n        \
@@ -1314,7 +1314,7 @@ fn b1_a_state_independent_row_leaves_read_state_false() {
     ];
     for (author, query, version_1, reads_state) in cases {
         let source = format!(
-            "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+            "edition \"6cs-1\";\nmodule m requires [];\n\n\
              export fn go(w: Word) -> Text effects [snapshot, preview] {{\n    \
              let fact = read_snapshot<Nat>(\"{query}\", 1);\n    \
              return receipt_id(propose(w, target(\"t\")));\n}}\n"
@@ -1352,7 +1352,7 @@ fn b1_an_imported_run_that_read_state_publishes_nothing() {
             ("positions", Profile::ToolAuthoring, true),
         ] {
             let source = format!(
-                "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+                "edition \"6cs-1\";\nmodule m requires [];\n\n\
                  export fn show() -> Unit effects [snapshot, view] {{\n    \
                  return publish_view(read_snapshot<Nat>(\"{query}\", 1));\n}}\n"
             );
@@ -1605,7 +1605,7 @@ fn b1_a_keyless_engine_read_outside_the_base_tier_is_refused() {
     for (query, author, profile, version_1, held, expected) in cases {
         let what = format!("{query}, {author:?}, {profile:?}, version 1: {version_1}");
         let source = format!(
-            "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+            "edition \"6cs-1\";\nmodule m requires [];\n\n\
              export fn go() -> Int effects [snapshot, workspace] {{\n    \
              let n = read_snapshot<Int>(\"{query}\");\n    \
              let kept = write_workspace<Int>(\"out\", n);\n    return n;\n}}\n"

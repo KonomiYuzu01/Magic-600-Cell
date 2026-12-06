@@ -122,7 +122,7 @@ fn triple() -> (i32, i32, i32) {
 
 /// A client of `word_keys` in the canonical layout: it imports the module by the SHA-256 of its source (the
 /// placeholder `KEYS`), and `reduced` compares the IR draft's free-reduction keys for contrast.
-const CLIENT: &str = r#"edition "6cs-draft-1";
+const CLIENT: &str = r#"edition "6cs-1";
 module keys_client requires [];
 import word_keys "KEYS";
 
@@ -140,7 +140,7 @@ export fn reduced(x: Word, y: Word) -> Bool effects [] {
 "#;
 
 /// A client that uses a key as letters: it returns one as a `Word` and inverts one.
-const MISUSE: &str = r#"edition "6cs-draft-1";
+const MISUSE: &str = r#"edition "6cs-1";
 module keys_misuse requires [];
 import word_keys "KEYS";
 

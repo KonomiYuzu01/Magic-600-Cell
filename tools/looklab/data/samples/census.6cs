@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 # A Look Lab sample: a read program with a docked panel and a canvas drawing.
 
 # Counts the elements of the puzzle and mounts a panel in a script slot.

@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module research_search requires [];
 
 export fn search(declaration: record { action: List<List<Nat>>, beam: record { applicable: Bool, width: Nat }, budget: record { limit: Nat, unit: Text }, family: Text, goals: List<Nat>, hypotheses: List<Text>, independent: List<record { a: Nat, b: Nat }>, input_sha256: Text, max_length: Nat, module_sha256: Text, reduction: Text, seed: record { applicable: Bool, value: Nat }, start: Nat }) -> record { complete_lengths: Nat, declaration: record { action: List<List<Nat>>, beam: record { applicable: Bool, width: Nat }, budget: record { limit: Nat, unit: Text }, family: Text, goals: List<Nat>, hypotheses: List<Text>, independent: List<record { a: Nat, b: Nat }>, input_sha256: Text, max_length: Nat, module_sha256: Text, reduction: Text, seed: record { applicable: Bool, value: Nat }, start: Nat }, discarded: Nat, examined: Nat, exhaustive: Bool, least_witness_length: Int, negative: Bool, negative_family: Text, outcome: Text, stop: Text, witnesses: Nat } effects [budget] {

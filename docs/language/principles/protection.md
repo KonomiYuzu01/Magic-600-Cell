@@ -2,7 +2,7 @@
 
 Generated from the record file (D0, EV5.3); edit the record, not this page.
 
-- Record file: [`docs/progress/1.0/principle-records/protection.json`](../../../docs/progress/1.0/principle-records/protection.json) (`d379698f594803413f59d9fb0694ce0b0a67e0f7db3cb0284553b5096afc5e2d`)
+- Record file: [`docs/progress/1.0/principle-records/protection.json`](../../../docs/progress/1.0/principle-records/protection.json) (`6053bb06fdb7bd50affbf2090ee49dee3946561ec355ced8119d2aa89e3c8584`)
 - Module reference: [`protection`](../reference/protection.md)
 - Tool: library
 - Format: `c600-principle-record-draft` version 1
@@ -255,10 +255,10 @@ A record supplies the means of understanding a tool's principle. It does not cer
 
 ## Binding
 
-- Source sha256: d1f0c9262131d4da022c08f59a791745f364144ffd0a2624cf76ee17ad4b4582
-- Closure sha256: efa6e4fa72f9ba9a531e34c699461f6778b2e8fb5b9fd5c87c18614fefa669d2
+- Source sha256: 57435acba3cf9bbc003e35272f118c29ede20268f386613289072991474a488f
+- Closure sha256: fda1a0575cf49622d9161df3cc3d3f5de211ec1325a2000fdb8b6751740ca821
 - Model identity: {"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"full"}
-- Decomposition sha256: 4bda5dc03c7342b7a6bdc93de9419ff354d9e112d98153c21dc4f3053b074264
+- Decomposition sha256: 42ab3e0b1113af331a0dfb44309c100675c11409fe071161e76bd2e8a0b3c6d8
 - Statements:
   - a lock captures the labels at its slots, and a recipe whose effect is the identity changes no captured label
 

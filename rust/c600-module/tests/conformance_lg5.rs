@@ -717,8 +717,7 @@ fn ct_lg5_07_sharing_through_local_files_keeps_every_check_and_a_signature_grant
 }
 
 /// A stage module of kind fragment: it requires no capability, so its header names a kind and costs instead.
-const STAGE: &str =
-    "edition \"6cs-draft-1\";\nstage fragment tint ops 2 overdraw 2;\n\nexport fn main(u: Approx<P24>) \
+const STAGE: &str = "edition \"6cs-1\";\nstage fragment tint ops 2 overdraw 2;\n\nexport fn main(u: Approx<P24>) \
                      -> record { b: Approx<P24>, g: Approx<P24>, r: Approx<P24> } effects [] {\n    \
                      return record { b = approx_div(u, ~24\"2\"), g = approx_cos(u), r = ~24\"0\" };\n}\n";
 

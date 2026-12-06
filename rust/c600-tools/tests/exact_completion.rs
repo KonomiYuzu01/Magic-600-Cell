@@ -41,7 +41,7 @@ const LIMITS: Amounts = Amounts { steps: 1 << 20, kernel_cost: 1 << 40, memory: 
 
 /// The entry as it would be if it read `labels` at the home slots the `positions` answer gives, not at slots the solver
 /// named.
-const COMPUTED: &str = "edition \"6cs-draft-1\";\nmodule completion requires [];\n\n\
+const COMPUTED: &str = "edition \"6cs-1\";\nmodule completion requires [];\n\n\
     export fn exact_completion(pieces: List<Nat>) -> Bool effects [snapshot] {\n    \
     let rows = read_snapshot<List<record { piece: Nat, orbit: Int, home: List<Nat>, slots: List<Nat>, \
     position: Int }>>(\"positions\", pieces);\n    \

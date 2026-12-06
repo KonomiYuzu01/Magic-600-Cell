@@ -1,7 +1,7 @@
 //! The built-in tools of 600 Cell Script and the LP3 source route (LP3, C5; `docs/progress/1.0/language-lp3-plan.md`,
 //! section 7).
 //!
-//! - [`tool`] holds the built-in 600-cell-Full tool: its `.6cs` source in edition `6cs-draft-1` (syntax candidate A),
+//! - [`tool`] holds the built-in 600-cell-Full tool: its `.6cs` source in edition `6cs-1` (syntax candidate A),
 //!   its module manifest with its declared class (BND.27, BND.37), its admission in the solving profile (it prepares
 //!   previews and reads no state: LG3.13, BND.39) and one run of it on `c600-run` through the run-time boundary, which
 //!   gives the program the fixed acknowledgement (BND.42, BND.43).

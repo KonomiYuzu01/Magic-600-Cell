@@ -35,13 +35,13 @@ fn modules() -> Vec<(&'static str, &'static str, Vec<&'static str>)> {
     ]
 }
 
-/// Each source is edition `6cs-draft-1` in the formatter's canonical layout, LF-only, names its module on its second
+/// Each source is edition `6cs-1` in the formatter's canonical layout, LF-only, names its module on its second
 /// line and exports exactly its listed functions in source order. `research_families` imports `research_flows` by the
 /// SHA-256 of its source and is the only module that imports.
 #[test]
 fn research_sources_are_canonical_and_export_their_listed_functions() {
     for (module, source, exports) in modules() {
-        assert!(source.starts_with("edition \"6cs-draft-1\";\n"), "{module}");
+        assert!(source.starts_with("edition \"6cs-1\";\n"), "{module}");
         assert!(!source.contains('\r'), "{module} is LF-only");
         assert_eq!(source.lines().nth(1), Some(format!("module {module} requires [];").as_str()));
         let file = parse(source.as_bytes());

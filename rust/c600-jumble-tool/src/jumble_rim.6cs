@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module jumble_rim requires [];
 
 export fn rim_facts() -> record { admissible: Nat, at_floor: Nat, blocked: Nat, caps: List<record { A_c: List<Nat>, F_c: List<Nat>, In_c: List<Nat>, N_c: List<Nat>, Out_c: List<Nat>, at_floor: List<Bool>, blocked: List<Bool>, cap: Nat, status: Text, undefined: List<Text> }>, closed: Nat, complete: Bool, digest: Text, grip_n: List<Nat>, grip_n_undefined: List<Text>, misaligned: Nat, summed: Nat, totals: List<record { aligned: Nat, off_grip_mismatches: Nat, on_grip_mismatches: Nat, total_N: Nat }> } effects [snapshot] {

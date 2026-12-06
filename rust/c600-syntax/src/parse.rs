@@ -250,7 +250,7 @@ impl Parser {
         self.separated("]", Self::name)
     }
 
-    /// `edition "6cs-draft-1";` and `module name requires [..];`. The edition is refused as soon as its string is read.
+    /// `edition "6cs-1";` and `module name requires [..];`. The edition is refused as soon as its string is read.
     fn header(&mut self, file: &mut ParsedFile) -> R<()> {
         if !self.at("edition") {
             let first = self.tok().span;

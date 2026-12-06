@@ -255,7 +255,7 @@ fn ct_bnd_18_the_entry_is_admitted_under_the_setup_search() {
 fn stand_in() -> String {
     let read = |arg: &str| format!("read_snapshot<{ANSWER}>(\"setups\", {arg})");
     format!(
-        "edition \"6cs-draft-1\";\nmodule searches requires [];\n\n\
+        "edition \"6cs-1\";\nmodule searches requires [];\n\n\
          export fn named(goal: {TARGET}) -> {ANSWER} effects [snapshot] {{\n    let found = {named};\n    return found;\n}}\n\n\
          export fn literal() -> {ANSWER} effects [snapshot] {{\n    return {literal};\n}}\n\n\
          export fn computed(goal: {TARGET}) -> {ANSWER} effects [snapshot] {{\n    return {computed};\n}}\n\n\

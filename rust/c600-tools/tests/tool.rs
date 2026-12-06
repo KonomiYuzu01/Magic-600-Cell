@@ -32,7 +32,7 @@ fn wider(rows: &[Row]) -> BTreeSet<Row> {
 /// The tool with `body` in place of its entry's body and `effects` as its effect list.
 fn variant(head: &str, effects: &str, body: &str) -> String {
     format!(
-        "edition \"6cs-draft-1\";\nmodule full_600_cell requires [];\n\n{head} preview_word(w: Word) -> record {{ base: \
+        "edition \"6cs-1\";\nmodule full_600_cell requires [];\n\n{head} preview_word(w: Word) -> record {{ base: \
          Text, id: Text }} effects [{effects}] {{\n{body}}}\n"
     )
 }
@@ -49,7 +49,7 @@ fn both() -> Separation {
 fn the_source_parses_and_lowers_to_one_exported_command() {
     let file = parse(SOURCE.as_bytes());
     assert!(file.diagnostics.is_empty() && file.holes.is_empty(), "{:#?}", file.diagnostics);
-    assert_eq!(file.edition.as_deref(), Some("6cs-draft-1"));
+    assert_eq!(file.edition.as_deref(), Some("6cs-1"));
     assert_eq!(format(&file).as_deref(), Some(SOURCE), "the source is in canonical layout");
     let lowered = lower(&[file]).unwrap_or_else(|error| panic!("{error}"));
     assert_eq!(lowered.source(MODULE).expect("a source map").digest, manifest().source_sha256);
@@ -236,7 +236,7 @@ fn a_refused_built_in_never_runs_and_the_named_word_previews() {
         &format!("    let r = propose(read_snapshot<Word>(\"best_word\"), target(\"operation.preview\"));\n{ACK}"),
     );
     let relay = format!(
-        "edition \"6cs-draft-1\";\nmodule full_600_cell requires [];\n\n\
+        "edition \"6cs-1\";\nmodule full_600_cell requires [];\n\n\
          export command keep() -> Unit effects [snapshot, workspace] {{\n    \
          let w = read_snapshot<Word>(\"best_word\");\n    let a = write_workspace<Word>(\"kept\", w);\n    \
          return ();\n}}\n\n\

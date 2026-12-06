@@ -2,7 +2,7 @@
 
 Generated from the record file (D0, EV5.3); edit the record, not this page.
 
-- Record file: [`docs/progress/1.0/principle-records/representations.json`](../../../docs/progress/1.0/principle-records/representations.json) (`c0cdd5beeb864c6b0b5e8ec7cb248fb1118b487497b40890c83c470893177db5`)
+- Record file: [`docs/progress/1.0/principle-records/representations.json`](../../../docs/progress/1.0/principle-records/representations.json) (`68fd067b9825213bf51e4d782f2f7b9146945129dbf8206f43adb177336289b5`)
 - Module reference: [`representations`](../reference/representations.md)
 - Tool: representations tool
 - Format: `c600-principle-record-draft` version 1
@@ -240,10 +240,10 @@ A record supplies the means of understanding a tool's principle. It does not cer
 
 ## Binding
 
-- Source sha256: 7332a75475c8971fa0688462d62736d1ec1b63c5d437d5bd07f890817479cc06
-- Closure sha256: e000501570570e7229aa882592e372357eba967a58df2feea0d98cd860c922f9
+- Source sha256: 47d00bb8260e59b32a95166a7484db84add570039c7e97b2bccf0cef02bfff9c
+- Closure sha256: 3c088beecd04dc909198b886ae939c7d50d7b554fed3f6b8eff5c31c555b1d6f
 - Model identity: {"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"full"}
-- Decomposition sha256: 1d9500b7d2286fb9766baf801ca5f043d9cfc0300f47f00cf615c5d6b379a298
+- Decomposition sha256: b9471e3149c1e9e0852ef951d010d9524d1d4fc9b9ca948d1063689a0dd54200
 - Statements:
   - representations entries publish or keep what the solver named and what the kernel rows answer
   - the face-step distance between cells is zero from a cell to itself

@@ -27,7 +27,7 @@ use c600_syntax::{format, lower, parse, LowerError, Lowered};
 
 use Puzzle::{Full, Jumbling};
 
-const HEADER: &str = "edition \"6cs-draft-1\";\nmodule tool requires [];\n\n";
+const HEADER: &str = "edition \"6cs-1\";\nmodule tool requires [];\n\n";
 
 /// `id<T>(x: T) -> T`.
 const ID: &str = "fn id<T>(x: T) -> T effects [] {\n    return x;\n}\n\n";
@@ -328,7 +328,7 @@ fn base_typed(source: &str) -> bool {
         .all(|f| f.params.iter().all(|p| base_types_only(&p.ty.ty)) && base_types_only(&f.result.ty))
 }
 
-const EVERYTHING: &str = "edition \"6cs-draft-1\";\nmodule tool requires [file, clock, random];\n\n\
+const EVERYTHING: &str = "edition \"6cs-1\";\nmodule tool requires [file, clock, random];\n\n\
     command go(w: Word, b: Budget) -> Text effects [snapshot, workspace, preview, budget, file, random] {\n    \
     let n = read_snapshot<Nat>(\"n\");\n    let s = write_workspace<Word>(\"saved\", w);\n    \
     let f = file_write(\"out\", file_read<Nat>(\"in\"));\n    let c = read_clock();\n    let r = random_draw();\n    \
@@ -337,7 +337,7 @@ const EVERYTHING: &str = "edition \"6cs-draft-1\";\nmodule tool requires [file, 
     return receipt_id(propose(w, target(\"t\")));\n}\n";
 
 /// The identity tower in one program: every type constructor, every kernel row and a case, each with its family.
-const TOWER: &str = "edition \"6cs-draft-1\";\nmodule tool requires [];\n\n\
+const TOWER: &str = "edition \"6cs-1\";\nmodule tool requires [];\n\n\
     type Shape {\n    dot();\n    line(Nat);\n}\n\n\
     fn go(s: State<Jumbling>, t: PoseTable, r: Reachability<Jumbling>, w: MenuWord, h: Holds<Jumbling, exact_pose>, \
     c: Cost<Full, generator>, p: Piece<Full>, x: Sticker<Jumbling>, y: Slot<Full>, o: Pose, i: PoseTableIndex, \
@@ -483,7 +483,7 @@ fn ct_lg2_01_generics_and_inference_keep_precision_unit_and_effect() {
     // Capability: inference through the generic finds the file requirement but grants nothing (LG3.9); the file read
     // is an ambient read (owner, 16 November 2026, PHS.52).
     let source = format!(
-        "edition \"6cs-draft-1\";\nmodule tool requires [file];\n\n{APPLY}\
+        "edition \"6cs-1\";\nmodule tool requires [file];\n\n{APPLY}\
          fn load(w: Word) -> Word effects [file] {{\n    let n = file_read<Nat>(\"data\");\n    return w;\n}}\n\n\
          command go(w: Word) -> Word effects [file] {{\n    return apply(load, w);\n}}\n"
     );
@@ -685,7 +685,7 @@ fn ct_lg2_06_a_budget_mixes_with_integers_only() {
 #[test]
 fn ct_lg2_06_a_clock_reading_is_no_deterministic_budget() {
     let codes = |command: &str| {
-        let source = format!("edition \"6cs-draft-1\";\nmodule tool requires [clock];\n\n{command}");
+        let source = format!("edition \"6cs-1\";\nmodule tool requires [clock];\n\n{command}");
         let program = lowered(&source).unwrap_or_else(|e| panic!("{e}")).program;
         let grant = Grant::of(&[Capability::Clock]);
         admit(&program, "tool", "go", Profile::Research, &grant, &Policy::interim()).unwrap().codes()

@@ -13,7 +13,7 @@ use c600_syntax::{format, lower, parse, sha256_hex, Lowered};
 /// A vertex stage in canonical layout. With every weight 1 it counts 16 operations: `scale` 1, `exclude` 3, the loop
 /// 3 × 2, the `display_if` 3, `approx_sqrt(approx_abs(t))` 2 and the last `index` 1.
 const LENS: &str = concat!(
-    "edition \"6cs-draft-1\";\n",
+    "edition \"6cs-1\";\n",
     "stage vertex lens ops 16 overdraw 1 inputs [knots: 4];\n",
     "\n",
     "fn scale(v: Approx<P24>) -> Approx<P24> effects [] {\n",
@@ -34,7 +34,7 @@ const LENS: &str = concat!(
 
 /// A fragment stage with no array input and two exports: an entry and a helper.
 const TINT: &str = concat!(
-    "edition \"6cs-draft-1\";\n",
+    "edition \"6cs-1\";\n",
     "stage fragment tint ops 2 overdraw 2;\n",
     "\n",
     "export fn half(v: Approx<P24>) -> Approx<P24> effects [] {\n",
@@ -84,7 +84,7 @@ fn stage_ops(lowered: &Lowered, module: usize) -> Vec<StageOp> {
 /// A tool module `tool` that imports `source` as `s` and whose exported `go() -> Unit` returns `result`.
 fn tool(source: &str, statements: &str) -> String {
     format!(
-        "edition \"6cs-draft-1\";\nmodule tool requires [];\nimport s \"{}\";\n\n\
+        "edition \"6cs-1\";\nmodule tool requires [];\nimport s \"{}\";\n\n\
          export fn go() -> Unit effects [] {{\n    {statements}\n}}\n",
         sha256_hex(source.as_bytes())
     )
@@ -151,7 +151,7 @@ fn a_stage_in_source_reaches_the_stage_checker_under_every_profile() {
 /// A stage operation lowers only in a stage module, and a stage header names a kind, `ops` and `overdraw`.
 #[test]
 fn a_stage_operation_or_header_outside_its_place_is_refused() {
-    let plain = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+    let plain = "edition \"6cs-1\";\nmodule m requires [];\n\n\
                  fn f() -> Approx<P24> effects [] {\n    return approx_sqrt(~24\"2\");\n}\n";
     let file = parse(plain.as_bytes());
     assert!(file.diagnostics.is_empty(), "{:#?}", file.diagnostics);
@@ -165,7 +165,7 @@ fn a_stage_operation_or_header_outside_its_place_is_refused() {
         "stage vertex m ops -1 overdraw 1;",
         "stage fragment m ops 1 overdraw 1 requires [clock];",
     ] {
-        let text = format!("edition \"6cs-draft-1\";\n{header}\n");
+        let text = format!("edition \"6cs-1\";\n{header}\n");
         assert!(!parse(text.as_bytes()).diagnostics.is_empty(), "{header}");
     }
 }

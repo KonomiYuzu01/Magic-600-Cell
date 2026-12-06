@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module jumble_heights requires [];
 
 export fn height_facts() -> record { at_zero: Nat, counts: record { max_above_6: List<Nat>, n_0: Nat, n_2: Nat, n_4: Nat, n_6: Nat, n_above_6: Nat }, lattice_key: Text, max_left_height: Nat, on_lattice: Nat, phi: Int, poses: Map<Text,record { branches: List<Int>, count: Nat, domain: Text, heights: List<Nat> }> } effects [snapshot] {

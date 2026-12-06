@@ -2,7 +2,7 @@
 
 Generated from the record file (D0, EV5.3); edit the record, not this page.
 
-- Record file: [`docs/progress/1.0/principle-records/full_600_cell.json`](../../../docs/progress/1.0/principle-records/full_600_cell.json) (`0109449c7b387d7d78192f2ed6cb211fe34ab1327ddc758f8c6ee42fceb9a416`)
+- Record file: [`docs/progress/1.0/principle-records/full_600_cell.json`](../../../docs/progress/1.0/principle-records/full_600_cell.json) (`eee7f0d155a4c34090e3cfabcd940dd61f4c3f43ff9d1aa959b4f1d577fe1c65`)
 - Module reference: [`full_600_cell`](../reference/full_600_cell.md)
 - Tool: 600-cell-Full tool
 - Format: `c600-principle-record-draft` version 1
@@ -146,10 +146,10 @@ A record supplies the means of understanding a tool's principle. It does not cer
 
 ## Binding
 
-- Source sha256: 5d9e13fe6219fd88abe421660762bb5bfbe78694e4a3da1ed3390ca33ad76d2d
-- Closure sha256: e334c900bd43636b3ab5f0b7d25b2d8e84b44007ec361f44ebee81079e9fbe67
+- Source sha256: f81077ffb143f2e667886bd113fb44ba50ab7f00627666234c49d889a9fdcc8a
+- Closure sha256: fdd6f3d419907f681e347138734ff31d5b59333c33feb3ba9e6a0d06e4c3d8e9
 - Model identity: {"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"full"}
-- Decomposition sha256: da7f19e9bc83202fd3ff27df26b472e196e36d8971011d5279bf86ecee8c38b5
+- Decomposition sha256: 475d78d1d846ca0ce7294467345ff61e7db2c5b5e3dd596b6d046e43695ed209
 - Statements:
   - full_600_cell.preview_word proposes the named word unchanged
   - a generator followed by its inverse is the identity permutation of the 259,800 sticker slots

@@ -2,7 +2,7 @@
 
 Generated from the record file (D0, EV5.3); edit the record, not this page.
 
-- Record file: [`docs/progress/1.0/principle-records/recipes.json`](../../../docs/progress/1.0/principle-records/recipes.json) (`6807ad313e10126be304e720ee6c72761be78e6a8bffa284a2182f81975b8477`)
+- Record file: [`docs/progress/1.0/principle-records/recipes.json`](../../../docs/progress/1.0/principle-records/recipes.json) (`5e61ed976dd6254f301cb969b8e4cbffeebf63165aec043ee01286e8a35e5df4`)
 - Module reference: [`recipes`](../reference/recipes.md)
 - Tool: library
 - Format: `c600-principle-record-draft` version 1
@@ -300,10 +300,10 @@ A record supplies the means of understanding a tool's principle. It does not cer
 
 ## Binding
 
-- Source sha256: 0d40695d5ac113896a28347ffc77a86b91ffcd2459d213060e7f177eee448582
-- Closure sha256: 929c8ff62cdee9977f381bc6531cf6d1d4dd9f48226df11e3fcb76f1b3de30f8
+- Source sha256: 03cfd571d1d6884482c0398f83b6bdf57b08c6980ed80e68d7614343b1da4fb8
+- Closure sha256: cb1ac2f68c9ad3a87f5849af4535c74a81489ab4ff3296d72acd12c47905f957
 - Model identity: {"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"full"}
-- Decomposition sha256: 0df827be4ab51679ceeda3121c4f11234cb9ad18daa86ef638b91fa1642b9d7f
+- Decomposition sha256: f20c3007513ad9c099e75f969a457e6e9609f62e13860fe368285401d987465e
 - Statements:
   - a star is setup^-1 relocation^-1 seed relocation setup in chronological order
   - a word followed by its inverse has the identity effect

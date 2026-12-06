@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 # A Look Lab sample: entry points that rearrange the layout. Bind a key to
 # one in the Scripts dock. A layout change belongs to the layout history.
 

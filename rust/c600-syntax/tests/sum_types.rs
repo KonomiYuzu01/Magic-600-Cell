@@ -9,7 +9,7 @@ use c600_ir::{Expr as Ir, Pattern, Ty};
 use c600_syntax::ast::{BindingKind, Item};
 use c600_syntax::{format, lower, parse, sha256_hex, Lowered, ParsedFile};
 
-const HEADER: &str = "edition \"6cs-draft-1\";\nmodule geo requires [];\n\n";
+const HEADER: &str = "edition \"6cs-1\";\nmodule geo requires [];\n\n";
 
 const SHAPE: &str =
     "export type Shape {\n    circle(Nat);\n    empty();\n    pair(Nat, record { a: Bool, b: Word });\n}\n";
@@ -42,10 +42,7 @@ fn refused(sources: &[&str]) -> String {
 
 /// A module that imports `geo` as `m`.
 fn client(geo: &str, body: &str) -> String {
-    format!(
-        "edition \"6cs-draft-1\";\nmodule client requires [];\nimport m \"{}\";\n\n{body}",
-        sha256_hex(geo.as_bytes())
-    )
+    format!("edition \"6cs-1\";\nmodule client requires [];\nimport m \"{}\";\n\n{body}", sha256_hex(geo.as_bytes()))
 }
 
 /// A declaration parses to a type item, formats canonically, and lowers to the IR's declared type with its

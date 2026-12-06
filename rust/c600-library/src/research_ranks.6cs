@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module research_ranks requires [];
 
 export fn rank(q: List<Nat>, sizes: List<Nat>, l: Nat) -> Nat effects [] {

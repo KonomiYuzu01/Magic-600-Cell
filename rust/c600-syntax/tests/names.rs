@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use c600_syntax::{builtins, constructors, indexed_operations, keywords, lower, parse};
 
-const HEADER: &str = "edition \"6cs-draft-1\";\nmodule tool requires [];\n\n";
+const HEADER: &str = "edition \"6cs-1\";\nmodule tool requires [];\n\n";
 
 #[test]
 fn the_reserved_name_lists_are_whole_and_distinct() {

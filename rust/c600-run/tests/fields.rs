@@ -16,7 +16,7 @@ use c600_syntax::{lower, parse};
 use num_bigint::BigInt;
 
 const WIDE: Amounts = Amounts { steps: 1 << 40, kernel_cost: 1 << 40, memory: 1 << 40, output: 1 << 40 };
-const HEADER: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n";
+const HEADER: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n";
 
 /// Parses, lowers, checks and loads one module `m`; the checker must accept it.
 fn build(declarations: &str) -> Loaded {

@@ -10,10 +10,10 @@
   "level": "L2",
   "review": "Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean. It found M7 (major: finished orbits are back in place at macro boundaries only, and the justification is a topological sort with the technical report's triangular stage invariant as a lemma), fixed in c152350f. The mathematician's scoped re-check of 23 November 2026 confirmed the M7 fix and found M27 (minor: Kahn's argument is the proof, the library's test a separate check), fixed in 0af6fa70; the scoped check of 25 November 2026 confirmed the M27 fix (the digest of seeds.rs matches and the argument is correct) and raised a nit, fixed the same day: the proof names the rows neither on a cycle nor held behind one, a set that holds all their predecessors and has no cycle. The leaf specifications and test paths are engineering bindings and were not part of the review.",
   "binding": {
-    "source_sha256": "c7cc7fd2ebb07fe63c517be838688fcbd827bf72385b2743dab627025d09341d",
-    "closure_sha256": "99cde9efa5f80cf79f1119ed60b8772648934cda615c25e0408771d78f1083e4",
+    "source_sha256": "e75798896b7112ab6d4ee9201e66f2440bf179d6e6c019efbf049cd451483a1a",
+    "closure_sha256": "7aae1a51205e9cd01bc2213388f82db2bc177afacb824547efc2c79e9cd103d4",
     "model_identity": "{\"contract_rev\":null,\"menu_id\":null,\"menu_order\":null,\"model_id\":\"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9\",\"puzzle\":\"full\"}",
-    "decomposition_sha256": "5db164db6eb29c910dbce10712d2b34d86dee8e61473208d98a96b3649c22a49",
+    "decomposition_sha256": "9b1915495251e7dad6ddb98994aa7c143d932a863defef6777acaa3c523f6d44",
     "statements": [
       "Kahn's argument: in a finite list of rows, repeatedly placing the first listed row with no unplaced predecessor places each row before every row its collateral names, and leaves unplaced exactly the rows on a cycle or held behind one",
       "stage_order places its rows in Kahn's order, first listed ready row first, and lists the rows it cannot place",

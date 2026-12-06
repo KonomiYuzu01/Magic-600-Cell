@@ -152,7 +152,7 @@
 //!
 //! [`UNREALISED`] lists each with its reason; the test holds the two lists to the 40 frozen vectors. In short: the IR
 //! has no flow check, and the text-comparison trace's rows charge no memory where a comparison row reserves its boolean; no call frame without a slot holds a binding (`generator-nested-same-name`); and
-//! the region contract `lp1-exec-region-draft-1` has no executor yet.
+//! display form 2 is withdrawn from 1.0 and has no executor.
 
 mod support;
 
@@ -248,11 +248,11 @@ const UNREALISED: [(&str, &str); 8] = [
         "its body's `flow_check` belongs to the unselected flow-label alternative (DET.55; LQ21, RTE.24): the IR has \
          no flow check",
     ),
-    ("form2-equal-limit", "execution contract `lp1-exec-region-draft-1` has no executor yet"),
-    ("form2-one-short", "execution contract `lp1-exec-region-draft-1` has no executor yet"),
-    ("form2-untaken-branch", "execution contract `lp1-exec-region-draft-1` has no executor yet"),
-    ("form2-publication-equality", "execution contract `lp1-exec-region-draft-1` has no executor yet"),
-    ("form2-publication-output-cutoff", "execution contract `lp1-exec-region-draft-1` has no executor yet"),
+    ("form2-equal-limit", "display form 2 is withdrawn from 1.0 (freeze packet section 2) and has no executor"),
+    ("form2-one-short", "display form 2 is withdrawn from 1.0 (freeze packet section 2) and has no executor"),
+    ("form2-untaken-branch", "display form 2 is withdrawn from 1.0 (freeze packet section 2) and has no executor"),
+    ("form2-publication-equality", "display form 2 is withdrawn from 1.0 (freeze packet section 2) and has no executor"),
+    ("form2-publication-output-cutoff", "display form 2 is withdrawn from 1.0 (freeze packet section 2) and has no executor"),
 ];
 
 struct Realisation {

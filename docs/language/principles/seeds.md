@@ -2,7 +2,7 @@
 
 Generated from the record file (D0, EV5.3); edit the record, not this page.
 
-- Record file: [`docs/progress/1.0/principle-records/seeds.json`](../../../docs/progress/1.0/principle-records/seeds.json) (`5a1a18df4f65c357ffa72dcb7f163f4d93b950f86f70012f42e6a2bf58807d71`)
+- Record file: [`docs/progress/1.0/principle-records/seeds.json`](../../../docs/progress/1.0/principle-records/seeds.json) (`b28ae476e67be581f56bfd7391a173b73bb26f86f75a85a8b4738b164a463395`)
 - Module reference: [`seeds`](../reference/seeds.md)
 - Tool: library
 - Format: `c600-principle-record-draft` version 1
@@ -181,10 +181,10 @@ A record supplies the means of understanding a tool's principle. It does not cer
 
 ## Binding
 
-- Source sha256: c7cc7fd2ebb07fe63c517be838688fcbd827bf72385b2743dab627025d09341d
-- Closure sha256: 99cde9efa5f80cf79f1119ed60b8772648934cda615c25e0408771d78f1083e4
+- Source sha256: e75798896b7112ab6d4ee9201e66f2440bf179d6e6c019efbf049cd451483a1a
+- Closure sha256: 7aae1a51205e9cd01bc2213388f82db2bc177afacb824547efc2c79e9cd103d4
 - Model identity: {"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"full"}
-- Decomposition sha256: 5db164db6eb29c910dbce10712d2b34d86dee8e61473208d98a96b3649c22a49
+- Decomposition sha256: 9b1915495251e7dad6ddb98994aa7c143d932a863defef6777acaa3c523f6d44
 - Statements:
   - Kahn's argument: in a finite list of rows, repeatedly placing the first listed row with no unplaced predecessor places each row before every row its collateral names, and leaves unplaced exactly the rows on a cycle or held behind one
   - stage_order places its rows in Kahn's order, first listed ready row first, and lists the rows it cannot place

@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module research_slp requires [];
 
 export fn program_word(rules: List<record { kind: Text, left: Nat, letters: Word, right: Nat }>) -> CompressedWord effects [] {

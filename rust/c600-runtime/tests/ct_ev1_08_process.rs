@@ -25,7 +25,7 @@ use c600_runtime::{run_bound_in_process, BoundJob, Ended, JobOptions, Stage};
 
 use support::{assert_same_end, output, ran, runtime, Session, WIDE};
 
-const EDITION: &str = "6cs-draft-1";
+const EDITION: &str = "6cs-1";
 const PROBE: i64 = 5;
 
 fn module(name: &str, imports: &[(&str, &str)], body: &str) -> String {

@@ -18,6 +18,15 @@ use json::Json;
 use num_bigint::{BigInt, BigUint};
 use std::collections::HashMap;
 
+/// The execution contract that the frozen LP1 vectors name in their header. The vectors froze at LP1 under the draft
+/// name, and the syntax and IR freeze renamed that contract to `lp1-exec-1` ([`c600_ir::EXEC_CONTRACT`]) with no other
+/// change, so the LP1 vectors name the draft that froze as `lp1-exec-1`. The frozen file is not edited.
+const LP1_VECTORS_CONTRACT: &str = "lp1-exec-draft-1";
+/// The execution contract that the frozen LP1 vectors give display form 2's traces. Form 2 is withdrawn from 1.0 with
+/// this identity (freeze packet sections 1.4 and 2); the frozen file keeps it, and these traces stay checked by this
+/// reference checker alone.
+const LP1_VECTORS_FORM2_CONTRACT: &str = "lp1-exec-region-draft-1";
+
 const VECTORS: &str =
     concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/architecture/1.0/language/contract-vectors/vectors.json");
 
@@ -261,7 +270,7 @@ impl<'a> Model<'a> {
 
     fn run(&mut self, trace: &[Json], prefix: &str, frame: &str) -> Result<(), Stop> {
         let t = self.t;
-        let region = self.given.get("execution_contract").and_then(Json::str) == Some("lp1-exec-region-draft-1");
+        let region = self.given.get("execution_contract").and_then(Json::str) == Some(LP1_VECTORS_FORM2_CONTRACT);
         for op in trace {
             let kind = text(op, "op");
             let at = format!("{prefix}{}", text(op, "at"));
@@ -595,7 +604,8 @@ fn tariffs(j: &Json) -> Tariffs {
 
 /// The frozen file's header and its 40 traces.
 fn traces(root: &Json) -> &[Json] {
-    assert_eq!(text(root, "contract"), "lp1-exec-draft-1");
+    assert_eq!(text(root, "contract"), LP1_VECTORS_CONTRACT);
+    assert_eq!(c600_ir::EXEC_CONTRACT, "lp1-exec-1", "the frozen vectors' contract is the one the IR advertises");
     assert_eq!(text(root, "tariff_status"), "test-only; unmeasured");
     assert_eq!(text(root, "output_profile"), "PS1.2 retained JSON (fixture only)");
     assert_eq!(tariffs(root.get("tariffs").expect("tariffs")), Tariffs::TEST);

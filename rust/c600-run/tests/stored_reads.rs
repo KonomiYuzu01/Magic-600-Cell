@@ -22,7 +22,7 @@ use c600_syntax::{lower, parse};
 
 const WIDE: Amounts = Amounts { steps: 1 << 40, kernel_cost: 1 << 40, memory: 1 << 40, output: 1 << 40 };
 
-const HEAD: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n";
+const HEAD: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n";
 
 /// The writer of the checker's fixture (`l1_a_read_at_a_type_variable_keeps_a_display_qualifier`): a number chosen
 /// under approximate control, stored in a typed display field.

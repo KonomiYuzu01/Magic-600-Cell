@@ -47,7 +47,7 @@ fn ct_ev5_01_reference_docs_are_generated_from_checked_metadata() {
         let [module] = &docs.modules[..] else { panic!("one module") };
         assert_eq!(module.source_sha256, record.binding.source_sha256, "{}: the pinned source", s.module);
         assert_eq!(module.closure_sha256, record.binding.closure_sha256, "{}: the pinned closure", s.module);
-        assert_eq!(module.edition, "6cs-draft-1");
+        assert_eq!(module.edition, "6cs-1");
         assert_eq!(
             (module.ir_version.as_str(), module.exec_contract.as_str()),
             (c600_ir::IR_VERSION, c600_ir::EXEC_CONTRACT)
@@ -83,7 +83,7 @@ fn ct_ev5_01_reference_docs_are_generated_from_checked_metadata() {
 
     // Documentation comments directly above a declaration are carried as written; a comment separated by a blank line
     // is not.
-    let source = "edition \"6cs-draft-1\";\nmodule notes requires [];\n\n# Not this one.\n\n# Twice a word.\n\
+    let source = "edition \"6cs-1\";\nmodule notes requires [];\n\n# Not this one.\n\n# Twice a word.\n\
                   # Written out letter by letter.\nexport fn twice(w: Word) -> Word effects [] {\n    \
                   return concat(w, w);\n}\n";
     let checked = Checked::new(&[source.as_bytes()]).unwrap_or_else(|b| panic!("{b:?}"));
@@ -202,7 +202,7 @@ fn ct_ev5_01_provenance_expands_lazily_down_to_primitives() {
     // Through a library call: the client's root expands to the library entry, collapsed, which expands to the
     // `effect` row's kernel leaf.
     let client = format!(
-        "edition \"6cs-draft-1\";\nmodule client requires [];\nimport recipes \"{}\";\n\n\
+        "edition \"6cs-1\";\nmodule client requires [];\nimport recipes \"{}\";\n\n\
          export fn moved(w: Word) -> Nat effects [snapshot] {{\n    let step = recipes.word_step(w);\n    \
          return recipes.effect_report(list<record {{ kind: Text, moves: Word, node: Nat, orbit: Nat, sign: Int }}>(step)).moved_pieces;\n}}\n",
         c600_library::recipes_sha256()

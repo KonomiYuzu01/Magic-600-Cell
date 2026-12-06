@@ -12,7 +12,7 @@ use c600_run::interp::{Cancel, NoHost};
 use c600_run::meter::{Amounts, Interruption};
 use c600_runtime::{run_in_process, Ended, Job, JobOptions};
 
-const HEADER: &str = "edition \"6cs-draft-1\";\nmodule lx2 requires [];\n\n";
+const HEADER: &str = "edition \"6cs-1\";\nmodule lx2 requires [];\n\n";
 const WIDE: Amounts = Amounts { steps: 1 << 32, kernel_cost: 1 << 40, memory: 1 << 32, output: 1 << 26 };
 const CAP: Duration = Duration::from_secs(70);
 

@@ -22,7 +22,7 @@ pub const CLIENT: &str = "client";
 
 /// A client of the library, in the canonical layout: it imports `words` by the SHA-256 of the library's source (the
 /// placeholder `LIBRARY`) and builds words with `words.power` and the IR draft's own word operations.
-const CLIENT_SOURCE: &str = r#"edition "6cs-draft-1";
+const CLIENT_SOURCE: &str = r#"edition "6cs-1";
 module client requires [];
 import words "LIBRARY";
 

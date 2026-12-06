@@ -3,9 +3,9 @@
 Generated from checked metadata (EV5.2); edit the source, not this page.
 
 - Source file: [`rust/c600-jumble-tool/src/jumble_word_checks.6cs`](../../../rust/c600-jumble-tool/src/jumble_word_checks.6cs)
-- Source: `7d1ef631520372b348054f891db6d41834cb0c668ef4bfc9fbccdb8a5d769d8b`
+- Source: `52feff619ed89f9b4fbe55574a61f92ba25d7d39ef6c0ac92703b40c90ec46d4`
 - Closure: none: no supported identity is recorded for this module, so no manifest is computed
-- Edition `6cs-draft-1`, IR `c600-ir-draft-1`, contract `lp1-exec-draft-1`
+- Edition `6cs-1`, IR `c600-ir-1`, contract `lp1-exec-1`
 - Capabilities requested: []
 - Principle record: none
 
@@ -17,7 +17,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: [Read("replay")]
 - Reads state: true
 - Base tier (policy table 1): not listed
-- Declaration: `7d1ef631520372b348054f891db6d41834cb0c668ef4bfc9fbccdb8a5d769d8b` line 4, column 1 (bytes 63..1894)
+- Declaration: `52feff619ed89f9b4fbe55574a61f92ba25d7d39ef6c0ac92703b40c90ec46d4` line 4, column 1 (bytes 57..1888)
 
 ## `export fn step_flag(w: MenuWord, unit: List) -> Record`
 
@@ -27,7 +27,7 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Grant rows: [Read("word_check")]
 - Reads state: true
 - Base tier (policy table 1): not listed
-- Declaration: `7d1ef631520372b348054f891db6d41834cb0c668ef4bfc9fbccdb8a5d769d8b` line 23, column 1 (bytes 1896..2803)
+- Declaration: `52feff619ed89f9b4fbe55574a61f92ba25d7d39ef6c0ac92703b40c90ec46d4` line 23, column 1 (bytes 1890..2797)
 
 ## `fn larger(a: Nat, b: Nat) -> Nat`
 
@@ -36,4 +36,4 @@ Generated from checked metadata (EV5.2); edit the source, not this page.
 - Capabilities: []
 - Grant rows: []
 - Reads state: false
-- Declaration: `7d1ef631520372b348054f891db6d41834cb0c668ef4bfc9fbccdb8a5d769d8b` line 33, column 1 (bytes 2805..2930)
+- Declaration: `52feff619ed89f9b4fbe55574a61f92ba25d7d39ef6c0ac92703b40c90ec46d4` line 33, column 1 (bytes 2799..2924)

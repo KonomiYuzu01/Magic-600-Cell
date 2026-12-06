@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module protection requires [];
 
 export fn position_lock(slots: List<Nat>) -> record { kind: Text, labels: List<Nat>, slots: List<Nat> } effects [snapshot] {

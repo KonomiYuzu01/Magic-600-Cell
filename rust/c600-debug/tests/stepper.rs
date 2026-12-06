@@ -17,7 +17,7 @@ use c600_syntax::{lower, parse, Lowered};
 
 const WIDE: Amounts = Amounts { steps: 1 << 40, kernel_cost: 1 << 40, memory: 1 << 40, output: 1 << 40 };
 
-const SOURCE: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const SOURCE: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
     fn add(x: Nat, y: Nat) -> Nat effects [] {\n    let s = exact_add(x, y);\n    return s;\n}\n\n\
     fn probe() -> Nat effects [snapshot] {\n    return read_snapshot<Nat>(\"pieces\");\n}\n\n\
     export fn main(a: Nat) -> Nat effects [snapshot] {\n    let b = add(a, 2);\n    return exact_add(b, probe());\n}\n";

@@ -140,7 +140,7 @@ fn ct_lb1_01_the_trees_constants_are_the_references() {
 
 /// A client of `trees` in the canonical layout: it imports the module by the SHA-256 of its source (the placeholder
 /// `TREES`) calls each entry, and forms a quaternion's norm x0² + x1² + x2² + x3² for `trees.v2`.
-const TREES_CLIENT: &str = r#"edition "6cs-draft-1";
+const TREES_CLIENT: &str = r#"edition "6cs-1";
 module trees_client requires [];
 import trees "TREES";
 

@@ -31,7 +31,7 @@ const MODULE: &str = "judge";
 
 /// A stand-in for a library entry over the row, with variants that declare other types, pass another argument or read
 /// a row the bridge does not serve, and one that reads the row at a lock it captured itself.
-const SOURCE: &str = "edition \"6cs-draft-1\";\nmodule judge requires [];\n\n\
+const SOURCE: &str = "edition \"6cs-1\";\nmodule judge requires [];\n\n\
     export fn verdict(check: record { lock: record { kind: Text, labels: List<Nat>, slots: List<Nat> }, mode: Text, \
     recipe: Word }) -> record { checked: Nat, conflicts: List<Nat>, expansion_sha256: Text, level: Text, \
     primitive_count: Nat, refused_prefix: Int } effects [snapshot] {\n    \

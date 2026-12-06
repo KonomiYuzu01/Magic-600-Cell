@@ -13,8 +13,8 @@ use c600_ir::build::*;
 use c600_ir::{ChildCaps, Expr, Goal, KernelOp, Level, Lit, Program, Puzzle, ReceiptField, Ty};
 use support::tool;
 
-const TABLE_DIGEST: &str = "1f79f6e51f26c06212d17890a678808787fd0449614baeeccedad39ce887b823";
-const BASE_DIGEST: &str = "1d468a23eb4541fe65b30c71cfb2182bd8b47ecada9f2998a578e86aaa42f022";
+const TABLE_DIGEST: &str = "f61457a29f54f4e23bacc70b1d2bc1bf915596ec1fa97b0d93331ef1ed1b8866";
+const BASE_DIGEST: &str = "80cafbe0b0c34c2522c04dce55d9353ff487bdcdde80fd7644fba8e78cba35ef";
 /// An engine row outside the base tier: ν, which the label checkpoint reads (BND.65, LB3.1).
 const OUTSIDE: &str = "nu";
 const TOOL_CLASSES: [AuthorClass; 4] =

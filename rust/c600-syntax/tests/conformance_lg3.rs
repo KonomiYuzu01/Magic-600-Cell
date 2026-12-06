@@ -32,7 +32,7 @@ fn report(sources: &[&str]) -> Report {
 
 /// One module `tool` with the given capability list and declarations.
 fn tool(requires: &str, declarations: &str) -> String {
-    format!("edition \"6cs-draft-1\";\nmodule tool requires [{requires}];\n\n{declarations}")
+    format!("edition \"6cs-1\";\nmodule tool requires [{requires}];\n\n{declarations}")
 }
 
 fn refused_at_lowering(source: &str) -> String {
@@ -43,7 +43,7 @@ fn refused_at_lowering(source: &str) -> String {
 }
 
 /// A library that reads the snapshot and a granted file.
-const LIB: &str = "edition \"6cs-draft-1\";\nmodule lib requires [file];\n\n\
+const LIB: &str = "edition \"6cs-1\";\nmodule lib requires [file];\n\n\
     export fn peek() -> Nat effects [snapshot] {\n    return read_snapshot<Nat>(\"n\");\n}\n\n\
     export fn load() -> Nat effects [file] {\n    return file_read<Nat>(\"data\");\n}\n";
 
@@ -52,7 +52,7 @@ const LIB: &str = "edition \"6cs-draft-1\";\nmodule lib requires [file];\n\n\
 /// `lib.load` through an import.
 fn app(requires: &str, effects: &str) -> String {
     format!(
-        "edition \"6cs-draft-1\";\nmodule app requires [{requires}];\nimport l \"{digest}\";\n\n\
+        "edition \"6cs-1\";\nmodule app requires [{requires}];\nimport l \"{digest}\";\n\n\
          fn direct() -> Nat effects [{effects}] {{\n    return l.peek();\n}}\n\n\
          fn transitive() -> Nat effects [{effects}] {{\n    return direct();\n}}\n\n\
          fn run(g: fn() -> Nat effects [snapshot]) -> Nat effects [{effects}] {{\n    return g();\n}}\n\n\

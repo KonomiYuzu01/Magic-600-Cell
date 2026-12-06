@@ -10,11 +10,11 @@ runs on its own interpreter over the typed IR (route RT1, LQ9). The frozen archi
 
 | Crate | What it holds |
 | --- | --- |
-| `c600-ir` | The typed IR draft `c600-ir-draft-1`: data types, and short constructors for hand-built test programs |
+| `c600-ir` | The typed IR `c600-ir-1`: data types, and short constructors for hand-built test programs |
 | `c600-check` | The checker over the IR: base types (LG2.1), exactness (LG2.19 to LG2.22), effects, capabilities, views and capability separation (LG3), report order and contract refusal (LG4.1, LG4.3) |
 | `c600-syntax` | The parser of `.6cs` source files: source byte checks, parsing with recovery, the canonical layout, and lowering into the IR draft with a source map (LG1, LG4.12) |
 | `c600-digest` | SHA-256, raw and in hex, for the other crates |
-| `c600-run` | The interpreter over the IR draft (route RT1) with the `lp1-exec-draft-1` reference meter and generator (M2), and the run-time boundary under capability separation with FP.17's provenance blocks (M3) |
+| `c600-run` | The interpreter over the IR (route RT1) with the `lp1-exec-1` reference meter and generator (M2), and the run-time boundary under capability separation with FP.17's provenance blocks (M3) |
 | `c600-kernel` | The 600-cell-Full kernel read straight from `assets/`, its chapter 01 API, and the oracle adapter `c600-oracle-adapter` (M4) |
 | `c600-jumble` | The jumbling half of the kernel API (M5): exact poses over Q(√5), K⁺, piece regions, twists and menus, states with their pose tables, the observations, and the adapter `c600-jumble-adapter` that the differential harness drives |
 | `c600-session` | The session store below the language: the journal, revisions, snapshots, the commit path, undo, branches and program jobs (M6), and the document service over `c600-log` (LP4-14) |
@@ -123,9 +123,10 @@ with the archive checksums of LX-5's crate run. The archives are vendored in `ve
 
 - The IR is a draft and changes freely until the IR freeze (PHS.49). The checker's tests build IR by hand; the syntax
   crate's tests write the nine frozen exactness cases in source as well (M7).
-- The IR and the checker advertise the exactness and execution contract `lp1-exec-draft-1` and refuse a program pinned
-  to another contract or IR version with `LG4:input.ir_version_unsupported`. Form 2 (`lp1-exec-region-draft-1`) is not
-  built, so CT-LG2-05's form-2 half is not applicable, which is no pass (PHS.63).
+- The IR and the checker advertise the exactness and execution contract `lp1-exec-1` and refuse a program pinned
+  to another contract or IR version with `LG4:input.ir_version_unsupported`. Form 2 is not
+  built and is withdrawn from 1.0 with its contract identity (the syntax and IR freeze), so CT-LG2-05's form-2 half is
+  not applicable, which is no pass (PHS.63).
 - Capability separation: the checker records each entry's separation form (reads state, prepares previews) while the
   flow rule is off (BND.41) and never emits `LG3:capability.flow_refused` before LQ2 sets that rule (CT-BND-24,
   CT-ERR-15). Under chapter 07's interim grant table an own, forked or imported tool prepares no preview in a solving
@@ -384,7 +385,7 @@ with the archive checksums of LX-5's crate run. The archives are vendored in `ve
 The syntax details below are drafts, settled under the plan's section 8. They freeze with the syntax and the IR
 (PHS.49) and may change until then.
 
-- Edition and bytes (LG1.1 to LG1.3). Every file starts with `edition "6cs-draft-1";`, the only supported edition. A
+- Edition and bytes (LG1.1 to LG1.3). Every file starts with `edition "6cs-1";`, the only supported edition. A
   missing header gives `LG1:syntax.edition_missing` at an insertion point, another edition gives
   `LG1:syntax.edition_unsupported`, and nothing after the header is read. Source is strict UTF-8 with LF line ends and
   no byte-order mark; anything else is `LG1:syntax.invalid_encoding` with no span, the digest of the raw input and the
@@ -512,7 +513,7 @@ The syntax details below are drafts, settled under the plan's section 8. They fr
   `c600_run::transfer::TYPE_DEPTH` (64), which the runtime's codec shares (P2-10 (a)). `Loaded::run` evaluates with an explicit work stack:
   one charge row per operation (DET.55), interruption observed before each operation (DET.56), aliases and owners
   (DET.58), each output unit as one fused row of encoding work, buffer and bytes (DET.56, DET.59), a preview
-  request's priced `encode` pass before `invoke`, the generator `sha256-counter-draft-1` (DET.61) and `display_if`
+  request's priced `encode` pass before `invoke`, the generator `sha256-counter-1` (DET.61) and `display_if`
   charging the selected branch only (DET.64). A stop names the call path, the operation and its source range.
 - Exact products and assertions (LP2 drafts). An integer `exact_mul` charges the tariffs' integer product: under
   `Tariffs::TEST` one kernel unit per pair of eight-bit limbs, and a reservation of one byte plus the operands' bits
@@ -615,8 +616,11 @@ The syntax details below are drafts, settled under the plan's section 8. They fr
   captures, `let` and loop slots and operand temporaries; a body's own result has no slot), a value's canonical byte
   length as retained metadata (so an output unit is one fused row), the receipt request record, the JSON form of a
   word (a word key has none, LG2.13; LG2.18's key contract stays an open choice, PHS.55) and `DraftTariffs`, test-only
-  tariffs for the rows the frozen vectors do not price. The IR draft has one read construct for snapshots and
-  workspace records; the IR freeze should split it.
+  tariffs for the rows the frozen vectors do not price. The IR has one read construct for snapshots and
+  workspace records, which the freeze keeps unsplit: no static rule decides the path, since programs admitted apart
+  share one store (FREEZE-01), hosts preload records and stores carry across runs (MR04, MR07, MR08), and a name the
+  program writes can still miss. A keyless read looks in the store first and asks the engine on a miss;
+  `read_snapshot<T>("q", x)` is always an engine read.
 - Lists and words (LP2 drafts): `Value::List` (`Value::list`) and `Value::WordEqualityKey`. A list's logical size is
   a record's, after DET.57's sequence row: a 4-byte tag, 8 bytes per variable-sequence element, and the elements. Its
   JSON form is an array in written order. Each operation is one step: `length` reserves its integer; `index` lends or
@@ -2446,7 +2450,7 @@ run or not applicable is no pass (PHS.63).
 - Not built: OS isolation of the child (a job object with kill-on-close, a restricted or AppContainer token,
   filesystem and network confinement); LX-2's and LX-4's decisive runs (C9, on the owner's machine). CT-RTE-04's other
   8 traces need what the IR draft lacks: a call frame without a slot that holds bindings, memory-free comparison rows,
-  a flow check and an executor for `lp1-exec-region-draft-1` (LP2). At LP3's command-table freeze they leave LP3's run
+  a flow check and an executor for display form 2 (LP2; form 2 is withdrawn from 1.0 at the syntax and IR freeze). At LP3's command-table freeze they leave LP3's run
   under PHS.52 and stay on record in DET.65's vectors (owner, 20 November 2026, items 3 and 4; DET.65), so CT-RTE-04
   runs whole at 32.
 - Evidence kind: source and synthetic. The fault rehearsals are not LX-2 evidence, and no timing is measured.
@@ -2454,7 +2458,7 @@ run or not applicable is no pass (PHS.63).
 ## Status of LP3, C5: the source route
 
 - `c600-tools` holds the built-in 600-cell-Full tool as 600 Cell Script source,
-  [`full_600_cell.6cs`](c600-tools/src/full_600_cell.6cs), in edition `6cs-draft-1` (syntax candidate A). Its one entry,
+  [`full_600_cell.6cs`](c600-tools/src/full_600_cell.6cs), in edition `6cs-1` (syntax candidate A). Its one entry,
   the exported command `preview_word(w: Word)`, proposes the word the solver named to `operation.preview` and returns
   the acknowledgement's two fields as a record `{base, id}`. The base library's first entries, among them LB1's literal
   words, LB2's exact completion and LB2's recipes and reports, are language code in `c600-library` (section "Status of
@@ -2911,7 +2915,7 @@ run or not applicable is no pass (PHS.63).
     computed once for its inputs, and frames only read it (EV3.10).
   - `chart`: a chart's survey over camera poses, with exact verdicts at exact poses from `c600-display`'s checks and
     display data between them (LB4.2), and a user chart's admission as far as `c600-display` reaches it (LB4.3).
-  - `tool`: the source [`representations.6cs`](c600-repr/src/representations.6cs) (edition `6cs-draft-1`, syntax
+  - `tool`: the source [`representations.6cs`](c600-repr/src/representations.6cs) (edition `6cs-1`, syntax
     candidate A) with six entries, each admitted under the built-in column; the Rust manifest with the class
     `view_aid`; the review of the class against the exact entry definitions and the row set, which also finds an
     exported function the manifest does not list and source bytes other than the ones the manifest names; and the form
@@ -3010,7 +3014,7 @@ run or not applicable is no pass (PHS.63).
 ## Status of LP3, C8: the jumbling tool, headless half
 
 - `c600-jumble-tool` is LB6.5's row "Named twist/word checker and kept checks", class `checking`: PHS.22's built-in tool
-  for jumbling. Its source [`jumble_checker.6cs`](c600-jumble-tool/src/jumble_checker.6cs) (edition `6cs-draft-1`,
+  for jumbling. Its source [`jumble_checker.6cs`](c600-jumble-tool/src/jumble_checker.6cs) (edition `6cs-1`,
   syntax candidate A) has two entries, `check_named_twist` and `check_named_word`, each admitted under the checker's
   built-in column through `c600_tools::tool`. Each proposes the literal word the solver named and reads no state, so
   the tool never chooses or outputs a word by itself. `word` reads a `Word` as literal jumbling letters, cap then item,
@@ -3291,7 +3295,7 @@ run or not applicable is no pass (PHS.63).
   half of LB2's row "Residuals and exact completion", LB2's rows "Star and recipe construction", "Collateral and
   support", "Net and Strict protection", "Guarded setups and buffers" and "Named macro analysis and comparison", and
   parts of its rows "Seeds and full seed analysis" and "Orbit catalogue and collateral stage order". Its source
-  [`words.6cs`](c600-library/src/words.6cs) (edition `6cs-draft-1`, syntax candidate A, in the canonical layout) is the
+  [`words.6cs`](c600-library/src/words.6cs) (edition `6cs-1`, syntax candidate A, in the canonical layout) is the
   module `words` with one exported pure function, `power(w: Word, n: Int) -> Word`: `w` written out `n` times,
   `inverse(w)` written out `-n` times for a negative `n`, and `word[]` for `n = 0`. A power is literal: nothing cancels.
   Concatenation, inverse, conjugate and commutator are the IR draft's own operations (LG2.15), so the library adds

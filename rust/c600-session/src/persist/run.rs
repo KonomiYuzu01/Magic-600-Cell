@@ -41,9 +41,9 @@ pub const KEY_VERSION: &str = "c600-repro-key-draft-1";
 pub const POLICY_VERSION: &str = "c600-policy-draft-1";
 /// DET.4's consulted inputs, which a key names by captured digest.
 pub const CAPTURED_KINDS: [&str; 5] = ["file", "workspace", "protection", "pick", "provenance"];
-/// The generator a seed names: DET.61's counter-addressed `sha256-counter-draft-1`, the only algorithm identity this
+/// The generator a seed names: DET.61's counter-addressed `sha256-counter-1`, the only algorithm identity this
 /// draft reads (DET.12; an LP2 draft until the IR freeze, PHS.49).
-pub const GENERATOR: &str = "sha256-counter-draft-1";
+pub const GENERATOR: &str = "sha256-counter-1";
 /// The length of a sealed seed in bytes (DET.61): `rng_init` refuses any other.
 pub const SEED_LEN: usize = 32;
 /// The capabilities a grant can name in 1.0: network, process and session-file access are never granted (DET.42).

@@ -166,14 +166,14 @@ fn assert_no_check(answer: &Value) {
     assert!(!as_bool(field(answer, "refutes")));
 }
 
-/// The module is edition `6cs-draft-1` in the formatter's canonical layout, LF-only, imports nothing and exports
+/// The module is edition `6cs-1` in the formatter's canonical layout, LF-only, imports nothing and exports
 /// `check_availability`; its row has LB1.2's five fields, names chapter 03's row "Certificate builders, import and
 /// replay", is backed by its export with the source's digest, is pure as the checker infers (within the row's Effect
 /// column, whose "use a granted file on import" is no IR effect), reads no state and is no research tier candidate.
 #[test]
 fn research_preflight_source_and_row() {
     let source = PREFLIGHT_SOURCE;
-    assert!(source.starts_with("edition \"6cs-draft-1\";\n"));
+    assert!(source.starts_with("edition \"6cs-1\";\n"));
     assert!(!source.contains('\r'));
     assert_eq!(source.lines().nth(1), Some(format!("module {PREFLIGHT_MODULE} requires [];").as_str()));
     let file = parse(source.as_bytes());

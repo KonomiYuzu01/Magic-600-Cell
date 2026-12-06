@@ -371,14 +371,14 @@ fn ct_lb1_06_keys_of_another_menu_or_version_refuse_comparison() {
 }
 
 /// Both keys of two menu words, in one module: `traces` compares their trace keys and `words` their word keys.
-const BOTH: &str = "edition \"6cs-draft-1\";\nmodule both requires [];\n\n\
+const BOTH: &str = "edition \"6cs-1\";\nmodule both requires [];\n\n\
     export fn traces(x: MenuWord, y: MenuWord) -> Bool effects [] {\n    \
     return exact_eq(trace_key(x), trace_key(y));\n}\n\n\
     export fn words(x: MenuWord, y: MenuWord) -> Bool effects [] {\n    \
     return exact_eq(word_key(x), word_key(y));\n}\n";
 
 /// A source that compares a menu word's word key with its trace key.
-const MIXED: &str = "edition \"6cs-draft-1\";\nmodule mixed requires [];\n\n\
+const MIXED: &str = "edition \"6cs-1\";\nmodule mixed requires [];\n\n\
     export fn mixed(x: MenuWord) -> Bool effects [] {\n    return exact_eq(word_key(x), trace_key(x));\n}\n";
 
 fn both() -> &'static Loaded {

@@ -271,7 +271,7 @@ fn ct_lb6_01_a_domain_outside_the_cited_scope_is_named() {
 fn ct_lb6_01_regeneration_accounts_for_transitive_library_and_kernel_calls() {
     let recipes = c600_library::RECIPES_SOURCE;
     let client = format!(
-        "edition \"6cs-draft-1\";\nmodule client requires [];\nimport recipes \"{}\";\n\n\
+        "edition \"6cs-1\";\nmodule client requires [];\nimport recipes \"{}\";\n\n\
          export fn moved(w: Word) -> Nat effects [snapshot] {{\n    \
          let step = recipes.word_step(w);\n    \
          return recipes.effect_report(list<record {{ kind: Text, moves: Word, node: Nat, orbit: Nat, sign: Int }}>(step)).moved_pieces;\n}}\n",

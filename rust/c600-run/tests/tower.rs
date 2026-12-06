@@ -275,7 +275,7 @@ fn certified(puzzle: Puzzle, goal: Goal, bound: Option<Expr>, then: Expr) -> Exp
 /// Astra IR-09: a literal match on a type variable refuses a verdict before choosing a branch.
 #[test]
 fn a_generic_literal_match_cannot_discard_unknown() {
-    let source = b"edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+    let source = b"edition \"6cs-1\";\nmodule m requires [];\n\n\
         fn choose<T>(v: T) -> Bool effects [] {\n    return match v {\n        _ => false;\n    };\n}\n\n\
         export fn f() -> Bool effects [] {\n    \
         return choose(unknown<Verdict<Full, labels>>(\"no evidence\"));\n}\n";
@@ -753,7 +753,7 @@ fn tower_values_have_sizes_and_canonical_forms() {
 
 /// A source program over the tower's kernel rows: a snapshot, a projection matched by its constructors, and a
 /// comparison whose verdict is matched inside the `total` arm.
-const SOURCE_ROWS: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const SOURCE_ROWS: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
     export fn f() -> Nat effects [snapshot] {\n    let s = snapshot<Jumbling>();\n    \
     let n = match project<labels>(s) {\n        total(_) => 1;\n        partial(_, missing) => missing.off;\n        \
     undefined(_) => 0;\n    };\n    \

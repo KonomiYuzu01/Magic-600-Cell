@@ -54,7 +54,7 @@ fn source() -> String {
                   List<Nat>, node: Nat, setup: List<Int> }>, table_sha256: Text }";
     let triple = "record { node: Nat, orbit: Nat, position: Nat }";
     [
-        "edition \"6cs-draft-1\";\nmodule searches requires [];\n\n".to_owned(),
+        "edition \"6cs-1\";\nmodule searches requires [];\n\n".to_owned(),
         entry("named", TARGET, answer, SETUPS),
         entry("ordered", TARGET, ordered, SETUPS),
         entry("short", TARGET, short, SETUPS),

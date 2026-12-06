@@ -1,5 +1,5 @@
 //! LP2 conformance tests for chapter 09's determinism rows (CT-DET): the parts that run on the interpreter of route
-//! RT1, its `lp1-exec-draft-1` meter, the generator `sha256-counter-draft-1` and the checker's admission.
+//! RT1, its `lp1-exec-1` meter, the generator `sha256-counter-1` and the checker's admission.
 //!
 //! Every row here is `part`. What waits: `ReproKey`, the run record, jobs and the session store (M6); the runtime
 //! process, its hosts and file grants (LP3); the other routes RT2 and RT3, which LQ9 did not select, and the headless
@@ -27,7 +27,7 @@ const PROFILES: [Profile; 3] = [Profile::Solving, Profile::ToolAuthoring, Profil
 
 /// A source file of module `m` that requires the given capabilities.
 fn source(requires: &str, declarations: &str) -> String {
-    format!("edition \"6cs-draft-1\";\nmodule m requires [{requires}];\n\n{declarations}")
+    format!("edition \"6cs-1\";\nmodule m requires [{requires}];\n\n{declarations}")
 }
 
 fn lowered(sources: &[&str]) -> Lowered {
@@ -427,10 +427,10 @@ fn ct_det_02_completed_exact_runs_repeat_their_pinned_bytes() {
 /// invalid seed are refused or stop before any host request, with no fallback to another version.
 #[test]
 fn ct_det_03_missing_or_substituted_inputs_are_refused_before_any_effect() {
-    let helpers = "edition \"6cs-draft-1\";\nmodule helpers requires [];\n\n\
+    let helpers = "edition \"6cs-1\";\nmodule helpers requires [];\n\n\
                    export fn twice(x: Nat) -> Nat effects [] {\n    return exact_add(x, x);\n}\n";
     let client = format!(
-        "edition \"6cs-draft-1\";\nmodule m requires [];\nimport h \"{}\";\n\n\
+        "edition \"6cs-1\";\nmodule m requires [];\nimport h \"{}\";\n\n\
          export fn four() -> Nat effects [] {{\n    return h.twice(2);\n}}\n",
         sha256_hex(helpers.as_bytes())
     );
@@ -446,9 +446,7 @@ fn ct_det_03_missing_or_substituted_inputs_are_refused_before_any_effect() {
 
     // An IR identity this interpreter does not run.
     let program = lowered(&[&source("", ADD)]).program;
-    for (ir_version, exec_contract) in
-        [("c600-ir-draft-0", c600_ir::EXEC_CONTRACT), (c600_ir::IR_VERSION, c600_ir::FORM2_EXEC_CONTRACT)]
-    {
+    for (ir_version, exec_contract) in [("c600-ir-0", c600_ir::EXEC_CONTRACT), (c600_ir::IR_VERSION, "lp1-exec-2")] {
         let mut other = program.clone();
         (other.ir_version, other.exec_contract) = (ir_version.into(), exec_contract.into());
         assert_eq!(load(&other).unwrap_err().code, code::IR_VERSION_UNSUPPORTED);
@@ -956,13 +954,13 @@ fn ct_det_17_ambient_access_without_a_grant_is_refused() {
 fn ct_det_18_grants_do_not_widen_through_calls_or_imports() {
     let lib = |path: &str| {
         format!(
-            "edition \"6cs-draft-1\";\nmodule lib requires [file];\n\n\
+            "edition \"6cs-1\";\nmodule lib requires [file];\n\n\
              export fn load() -> Nat effects [file] {{\n    return file_read<Nat>(\"{path}\");\n}}\n"
         )
     };
     let client = |lib: &str, requires: &str| {
         format!(
-            "edition \"6cs-draft-1\";\nmodule m requires [{requires}];\nimport l \"{}\";\n\n\
+            "edition \"6cs-1\";\nmodule m requires [{requires}];\nimport l \"{}\";\n\n\
              fn inner() -> Nat effects [file] {{\n    return l.load();\n}}\n\n\
              export fn go() -> Nat effects [file] {{\n    return exact_add(inner(), 1);\n}}\n\n\
              export fn save() -> Unit effects [file] {{\n    return file_write(\"data.txt\", 1);\n}}\n",

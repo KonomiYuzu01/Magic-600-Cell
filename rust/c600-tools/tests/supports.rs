@@ -93,7 +93,7 @@ fn the_relation_of_the_pinned_model_comes_from_its_supports() {
     eprintln!("{apart} of {} sampled pairs independent", apart + together);
 }
 
-const KEYS: &str = "edition \"6cs-draft-1\";\nmodule m requires [];\n\n\
+const KEYS: &str = "edition \"6cs-1\";\nmodule m requires [];\n\n\
     export fn traces(x: Word, y: Word) -> Bool effects [] {\n    return exact_eq(trace_key(x), trace_key(y));\n}\n\n\
     export fn words(x: Word, y: Word) -> Bool effects [] {\n    return exact_eq(word_key(x), word_key(y));\n}\n";
 

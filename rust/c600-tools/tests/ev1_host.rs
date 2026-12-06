@@ -43,7 +43,7 @@ use c600_view as view;
 
 use process_support::{process_host, session, HOSTS};
 
-const EDITION: &str = "6cs-draft-1";
+const EDITION: &str = "6cs-1";
 const PROBE: i64 = 5;
 /// The overlay rows `m`'s entry serves, and the key bound to the query row.
 const GO: &str = "tool.m.go";

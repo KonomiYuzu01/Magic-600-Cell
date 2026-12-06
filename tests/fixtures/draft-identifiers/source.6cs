@@ -1,0 +1,6 @@
+edition "6cs-draft-1";
+module m requires [];
+
+export fn go() -> Nat effects [] {
+    return 1;
+}

@@ -90,7 +90,7 @@ fn kernel(op: RotationOp, cap: u32, line: &str) -> rotation::Resolution {
 
 /// Runs `m.<entry>` of `declarations`, written in source, on `host` with `menu` pinned.
 fn run(host: &mut dyn Host, declarations: &str, entry: &str, args: Vec<Value>, menu: Option<&MenuAlphabet>) -> Run {
-    let source = format!("edition \"6cs-draft-1\";\nmodule m requires [];\n\n{declarations}");
+    let source = format!("edition \"6cs-1\";\nmodule m requires [];\n\n{declarations}");
     let file = parse(source.as_bytes());
     assert!(file.diagnostics.is_empty(), "{source}\n{:#?}", file.diagnostics);
     let lowered = lower(&[file]).unwrap_or_else(|e| panic!("{source}\n{e}"));

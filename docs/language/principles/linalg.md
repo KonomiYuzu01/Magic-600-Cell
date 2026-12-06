@@ -2,7 +2,7 @@
 
 Generated from the record file (D0, EV5.3); edit the record, not this page.
 
-- Record file: [`docs/progress/1.0/principle-records/linalg.json`](../../../docs/progress/1.0/principle-records/linalg.json) (`f2c7522d9e622d86ba630eaceb082ffe5ef810a516a09daea3c59af4183e56b7`)
+- Record file: [`docs/progress/1.0/principle-records/linalg.json`](../../../docs/progress/1.0/principle-records/linalg.json) (`df4ae5b8b4e13f743ae45bda1483259f006f1a5c0c483600ffec4ada24ab71f8`)
 - Module reference: [`linalg`](../reference/linalg.md)
 - Tool: library
 - Format: `c600-principle-record-draft` version 1
@@ -96,7 +96,7 @@ A record supplies the means of understanding a tool's principle. It does not cer
   - Text: Swapping rows, scaling a row by a nonzero element and subtracting a multiple of one row from another keep the row space and the solution set; in echelon form the rank is the number of pivots and the system is solvable when no row reads 0 = c with c nonzero.
   - Evidence:
     - Path: rust/c600-library/tests/ct_lb1_01.rs
-    - Sha256: c997e92dd988e792e122071fbefa1726b14efd2ebf840f8c461798a3a5f8df1c
+    - Sha256: f91ff19a795e497c598d7509c974345187ada1646e111f0d15c79c62be67f1cc
     - Basis: exact_computation
     - Check: producer
     - Label: LB1 ranks and solutions against an independent elimination (LP2 test)
@@ -229,10 +229,10 @@ A record supplies the means of understanding a tool's principle. It does not cer
 
 ## Binding
 
-- Source sha256: 294b83d22dda79fef11774023dcbe5dae19866f4f56505b39d20531a9af2e074
-- Closure sha256: 1139d716560b3c3de6c36a074809f4aa3046835b16ee7db3fc72157ac71db7de
+- Source sha256: 479773601035684459c8ab4e06c0dbf6fa7ab7b18275e7ee513abc5b64a8d107
+- Closure sha256: 925f2cd0875f66fa09250659f357177d2f5186972b0b24b85386d51c0ec4e0ed
 - Model identity: {"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"full"}
-- Decomposition sha256: c74a7698cfd47d1e4dcc6045a80d2fa906eaf16ca71e69d8f7e96639868db524
+- Decomposition sha256: d309b4ac02ea093ab0e349e5f7f5683dd44bde5ee1e1fb5cd030f432ff72b087
 - Statements:
   - Gaussian elimination over a prime field keeps the row space and the solution set
 

@@ -2,7 +2,7 @@
 
 Generated from the record file (D0, EV5.3); edit the record, not this page.
 
-- Record file: [`docs/progress/1.0/principle-records/words.json`](../../../docs/progress/1.0/principle-records/words.json) (`481e47b2d79831a516effca2a5cd1bec94c73226f687e6cfdb99afacc809f2ad`)
+- Record file: [`docs/progress/1.0/principle-records/words.json`](../../../docs/progress/1.0/principle-records/words.json) (`556ab4bbf8696fc847d51af39d336d74ae21a9ea5fb3ee2f7434080d0b697233`)
 - Module reference: [`words`](../reference/words.md)
 - Tool: library
 - Format: `c600-principle-record-draft` version 1
@@ -136,10 +136,10 @@ A record supplies the means of understanding a tool's principle. It does not cer
 
 ## Binding
 
-- Source sha256: 703cc0d0d1ae66e3b64ac8cd62e4500c0ff8851258e28303452d85ebb53297dc
-- Closure sha256: baeb60422a9619a301256d8e1e0d9bc83ecc1d81bf5977544f6f6d0b954f6dbd
+- Source sha256: 326ea2d12b21f63fcc6c461da69046274f84e8183608a4bf9606d3232a4a09c8
+- Closure sha256: 4f997330c53e72c4ba6d7c4b3205c4b84529632e8bc04b138750bc227e9c30cf
 - Model identity: {"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"full"}
-- Decomposition sha256: 87e23303093ebb4c59dc40d435e7f66a6b2cb879a0ba7d487707450fb9ad1f16
+- Decomposition sha256: 4c8111ea8e0ef62f23fb03fe70f66677ef47c9bce134907e390d218e80237ab0
 - Statements:
   - words.power(w, n) writes w n times, or the inverse of w -n times
 

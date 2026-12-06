@@ -2,7 +2,7 @@
 
 Generated from the record file (D0, EV5.3); edit the record, not this page.
 
-- Record file: [`docs/progress/1.0/principle-records/macros.json`](../../../docs/progress/1.0/principle-records/macros.json) (`2bf0966a3ef2e20f97694c6cc9a7234d3d75c35dd0629877fa0dca931bf5c682`)
+- Record file: [`docs/progress/1.0/principle-records/macros.json`](../../../docs/progress/1.0/principle-records/macros.json) (`3655c46c9f386eaf5fc066f832c12c156cf9c60890bea98acddf37a855b09add`)
 - Module reference: [`macros`](../reference/macros.md)
 - Tool: library
 - Format: `c600-principle-record-draft` version 1
@@ -164,10 +164,10 @@ A record supplies the means of understanding a tool's principle. It does not cer
 
 ## Binding
 
-- Source sha256: fe30c6f55a3ce8cc577a9d5fc2a07d7f0f36343c5b8efbb710d7fe831e703dd5
-- Closure sha256: bae69e6c8cbd06aae14952639da50a4af7006c94cc4a4a6bbc75518b650cecff
+- Source sha256: e0562779e056c85ddfab77c2a6cccd731e52a8b7f22620ff8b7bc426358f206c
+- Closure sha256: 9b1b9a0e485cdbd1460b35714e92452eba62c0144ee2d87ef9e48cbc69f0ffc0
 - Model identity: {"contract_rev":null,"menu_id":null,"menu_order":null,"model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"full"}
-- Decomposition sha256: 02f6b856afde1fd48dfb3e014b5b07fc17c09f17df45edb31d8e9df420941f4f
+- Decomposition sha256: 9cd04277a16bca88771137cb3645fdd57ea10781bdf6b60ab24cafab79107180
 - Statements:
   - two recipes with the identity effect have the same net map, and different literal words have different expansions
 

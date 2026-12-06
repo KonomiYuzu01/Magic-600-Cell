@@ -174,7 +174,7 @@ fn b0_facts_agree_with_the_checker_inference() {
 #[test]
 fn b1_an_own_tool_over_the_library_is_admitted_for_in_entries_and_refused_for_out_entries() {
     let table = PolicyTable::v1().unwrap();
-    let client = r#"edition "6cs-draft-1";
+    let client = r#"edition "6cs-1";
 module client requires [];
 import words "WORDS_DIGEST";
 import linalg "LINALG_DIGEST";

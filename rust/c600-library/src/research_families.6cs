@@ -1,6 +1,6 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module research_families requires [];
-import research_flows "95bc91462abfa52077f266b44a2b3bb39971cfa4dfc0e52808949da068f0de8b";
+import research_flows "b706d8b165459dfdf824778d52e973558729ca92fac38c189da83acaff522e48";
 
 export fn recognize(reference: List<record { kind: Nat, pose: Nat }>, instance: List<record { kind: Nat, pose: Nat }>, gauge: List<record { from: Nat, to: Nat }>) -> record { bijection: List<Int>, check_mode: Text, distinct_fibres: Text, not_transferred: List<Text>, recognized: Bool, reference_pieces: Nat, transferred: List<Text> } effects [] {
     let edges = repeat(length(instance), record { done = list<record { left: Nat, right: Nat }>(), next = 0 }, fn(s: record { done: List<record { left: Nat, right: Nat }>, next: Nat }) -> record { done: List<record { left: Nat, right: Nat }>, next: Nat } {

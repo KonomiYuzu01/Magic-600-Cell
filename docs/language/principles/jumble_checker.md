@@ -2,7 +2,7 @@
 
 Generated from the record file (D0, EV5.3); edit the record, not this page.
 
-- Record file: [`docs/progress/1.0/principle-records/jumble_checker.json`](../../../docs/progress/1.0/principle-records/jumble_checker.json) (`7933443653c4fce539f1b299baf2117e8a5ca165cf9aa56e895208c5e512a3e7`)
+- Record file: [`docs/progress/1.0/principle-records/jumble_checker.json`](../../../docs/progress/1.0/principle-records/jumble_checker.json) (`ad692dc04a08de0597ead714a1382867b8e729408418e1835dba5999c05b4c0d`)
 - Module reference: [`jumble_checker`](../reference/jumble_checker.md)
 - Tool: jumbling tool
 - Format: `c600-principle-record-draft` version 1
@@ -187,10 +187,10 @@ A record supplies the means of understanding a tool's principle. It does not cer
 
 ## Binding
 
-- Source sha256: 0210e4942a239cdd406bd581b9173da9dbbb43a887434606a90262466f90ec6c
-- Closure sha256: ccf5928b7d0aaf20dfd42ec36f099cb8245967dfaef9c803b02e5130b372c6af
+- Source sha256: b577d9abe539f2816b0b306d676e8b69674f1c532cebc4aa2f9d35bfed5c863e
+- Closure sha256: 7a34f57e80f08ddf827c3241436c554addff0acdaad0e5be6b43b5cb226f7427
 - Model identity: {"contract_rev":"state-contract 2026-11-15 A1-A6","menu_id":"fddc8532b9184bd1b413c1032b5a7a305dd9fd1f10385d87ba6ec4fd06eb958c","menu_order":"5a0429d2946fbf58b495d8f300e24a3fa164b1d9518ce4a5c3f4ef0a40625c3c","model_id":"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9","puzzle":"jumbling"}
-- Decomposition sha256: 37e1d05a3e69bbf5575f0af76467b48289478d2807606e6b6bace9ddd9bfe578
+- Decomposition sha256: e25cea272a1302ddec9b9f07dc9d72416ca039be8724a21f066de6650a73f51a
 - Statements:
   - jumble_checker entries propose the named word unchanged
   - the pinned I_a menu replays J1's journal with its recorded digests

@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module orbits requires [];
 
 export fn orbit_catalogue(named: List<Int>) -> List<record { orbit: Int, pieces: List<Nat> }> effects [snapshot] {

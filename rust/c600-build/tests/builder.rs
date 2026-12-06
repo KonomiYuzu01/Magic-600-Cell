@@ -151,7 +151,7 @@ fn ct_det_21_a_builder_has_no_clock_thread_or_ambient_module_and_writes_outside_
     // An import names a module by its source's digest among the given sources: there is no module search path.
     let ambient = m("export fn f() -> Nat effects [] {\n    return 1;\n}\n");
     let importing = format!(
-        "edition \"6cs-draft-1\";\nmodule n requires [];\nimport a \"{}\";\n\n\
+        "edition \"6cs-1\";\nmodule n requires [];\nimport a \"{}\";\n\n\
          export fn g() -> Nat effects [] {{\n    return a.f();\n}}\n",
         sha256_hex(ambient.as_bytes())
     );

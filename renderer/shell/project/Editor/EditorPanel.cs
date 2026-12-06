@@ -92,7 +92,7 @@ public sealed class EditorPanel : IShellModule
         {
             CustomMinimumSize = new Vector2(700, 360),
             CodeCompletionEnabled = true,
-            Text = "edition \"6cs-draft-1\";\nmodule mine requires [];\n\nexport command shown() -> Word effects [] {\n"
+            Text = "edition \"6cs-1\";\nmodule mine requires [];\n\nexport command shown() -> Word effects [] {\n"
                 + "    return word[];\n}\n",
         };
         _code.TextChanged += () => _dirty = true;

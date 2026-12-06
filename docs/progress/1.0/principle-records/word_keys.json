@@ -10,10 +10,10 @@
   "level": "L1",
   "review": "Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean; no finding. The leaf specifications and test paths are engineering bindings and were not part of the review.",
   "binding": {
-    "source_sha256": "e63674c3febd69c9e15e4da8a65e17cd6fbc2454c76098b9b0214f42847b8adb",
-    "closure_sha256": "8fc2a32b85748dad1d8274afe879dd1d68de8793c509eda99873de01ba545bd2",
+    "source_sha256": "88c6565411c6b11f8b626e5c4be4e5433b6016b09b02b13230efb6125e70e1fd",
+    "closure_sha256": "922bbe61940d450bc38585b60526e29a426293541ec7c4fa2757591b0be63d0a",
     "model_identity": "{\"contract_rev\":null,\"menu_id\":null,\"menu_order\":null,\"model_id\":\"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9\",\"puzzle\":\"full\"}",
-    "decomposition_sha256": "b71ca142791a1309ea70a8ea3d464f6b71ad518d453be3560682ac66c1ffd4e4",
+    "decomposition_sha256": "6cd27282b38f431c8e031c6c49ea8afef27528d361803ff7124733b45c7de7ee",
     "statements": [
       "generators with disjoint supports commute, and a swap of neighbouring letters keeps the letters a word holds"
     ]

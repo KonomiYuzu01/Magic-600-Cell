@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use c600_digest::sha256_hex;
 use c600_tools::tool::{BoundaryClass, Manifest, Tool};
 
-/// The tool's source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The tool's source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const SOURCE: &str = include_str!("jumble_checker.6cs");
 /// The tool's module.
 pub const MODULE: &str = "jumble_checker";

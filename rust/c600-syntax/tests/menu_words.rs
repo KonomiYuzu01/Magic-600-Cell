@@ -9,7 +9,7 @@ use c600_ir::{Expr as Ir, Lit, Ty};
 use c600_syntax::code::{INVALID_LITERAL, RECOVERY_GAP};
 use c600_syntax::{format, lower, parse, Lowered, ParsedFile};
 
-const HEADER: &str = "edition \"6cs-draft-1\";\nmodule tool requires [];\n\n";
+const HEADER: &str = "edition \"6cs-1\";\nmodule tool requires [];\n\n";
 
 fn source(declarations: &str) -> String {
     format!("{HEADER}{declarations}")

@@ -16,7 +16,7 @@ use c600_run::provenance::{self, Author, Pin, Producer, Profile};
 use c600_run::value::Value;
 use c600_syntax::{lower, parse};
 
-/// The tool's source: edition `6cs-draft-1`, syntax candidate A, in the formatter's canonical layout.
+/// The tool's source: edition `6cs-1`, syntax candidate A, in the formatter's canonical layout.
 pub const SOURCE: &str = include_str!("full_600_cell.6cs");
 /// The tool's module.
 pub const MODULE: &str = "full_600_cell";

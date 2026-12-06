@@ -1,4 +1,4 @@
-edition "6cs-draft-1";
+edition "6cs-1";
 module jumble_checker requires [];
 
 export command check_named_twist(t: MenuWord) -> record { base: Text, id: Text } effects [preview] {
