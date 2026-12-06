@@ -66,7 +66,7 @@ internal sealed class SampleMount
         Action<string, string?> run, Action<Keymap> keysChanged, CommandPalette palette, ShortcutSheet sheet, LayoutHistory? layout = null)
     {
         this.frame = frame; this.registry = registry;
-        Demo = new LabDemo(frame, keymap, run, layout);
+        Demo = new LabDemo(frame, keymap, SampleDockRun(() => Demo!, run), layout);
         frame.AddDockPanel(DockSide.Right, HistoryPanel, "History (sample)", "panel.history", Demo.History);
         frame.SetContent(LabDemo.PreviewPane, Demo.PreviewView);
         ViewFields? views = null;
@@ -105,6 +105,14 @@ internal sealed class SampleMount
         // The layout history is the product's own (ADR-D01.14): it starts once the host has opened its first workspace.
         Callable.From(TrackLayout).CallDeferred();
     }
+
+    // ADR-D03 A2 (D03-P-28; ADR-D01.15, ADR-D01.17): what the sample session's controls raise. Of them only the sample
+    // History dock raises the rows the host keeps for its real session (Kept: its Undo and Redo), and a control acts on
+    // the history it shows, so those rows are carried out on the sample history (LabDemo.Execute, on Moves) and never
+    // reach the host; every other row goes to the host's run. The keys and the palette keep session.undo and session.redo
+    // for the real session, whose own dock follows them.
+    internal static Action<string, string?> SampleDockRun(Func<LabDemo> demo, Action<string, string?> host) =>
+        (command, argument) => { if (Kept.Contains(command)) demo().Execute(command, argument); else host(command, argument); };
 
     private void TrackLayout()
     {

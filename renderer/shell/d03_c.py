@@ -5,7 +5,9 @@ here, as d02_layout.py adds its own, and never edits d02_run.py.
 """
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 
 # The track's scripts and their expectations: {script name: expect(dumps, source, state) -> problems}.
 EXPECT: dict = {}
@@ -69,6 +71,57 @@ def anchor_problems(step: int, dump: dict) -> list[str]:
     return problems
 
 
+def model_slot(orbit: int, position: int) -> int | None:
+    """CorePlaces.Slot, in Python: the slot that stands for a position of an orbit (sample data, as in Look Lab): the
+    orbit's position-th piece in piece-id order, at its first slot (assets/model.npz's orbit_id and slot_piece). The
+    check derives it from the strip's Target and orbit, which the strip shows; no dump carries a slot (CS, M3)."""
+    global _ORBIT_FIRST
+    if _ORBIT_FIRST is None:
+        if _RUN is None:
+            return None
+        import struct
+        import zipfile
+        pieces = _RUN.slot_pieces()
+        with zipfile.ZipFile(_RUN.ROOT / "assets" / "model.npz") as archive:
+            data = archive.read("orbit_id.npy")
+        header = struct.unpack("<H", data[8:10])[0]
+        count = (len(data) - 10 - header) // 2
+        orbit_ids = struct.unpack(f"<{count}h", data[10 + header:])
+        first = [-1] * len(orbit_ids)
+        for slot, piece in enumerate(pieces):
+            if first[piece] < 0:
+                first[piece] = slot
+        by_orbit: dict = {}
+        for piece, orbit_id in enumerate(orbit_ids):
+            if orbit_id >= 0:
+                by_orbit.setdefault(orbit_id, []).append(piece)
+        _ORBIT_FIRST = (by_orbit, first)
+    by_orbit, first = _ORBIT_FIRST
+    members = by_orbit.get(orbit) or []
+    return first[members[position]] if 0 <= position < len(members) else None
+
+
+_ORBIT_FIRST = None
+
+
+def local_anchor_problems(step: int, dump: dict) -> list[str]:
+    """Local's anchors, asserted where they must show: Local frames one cell's turning region, so when the strip's
+    Target stands for a slot in the framed cell (model_slot of the strip's orbit and Target) and Global draws the
+    Target's anchor, Local must draw it too."""
+    shown = views(dump)
+    orbit, target = shown.get("orbit"), shown.get("target")
+    if not isinstance(orbit, int) or not isinstance(target, int):
+        return []
+    slot = model_slot(orbit, target)
+    framed = (dump.get("local_plan") or {}).get("framed", -1)
+    anchors = shown.get("anchors") or {}
+    in_global = any(anchor.get("name") == "target" for anchor in anchors.get("Global") or [])
+    in_local = any(anchor.get("name") == "target" for anchor in anchors.get("Local") or [])
+    if slot is not None and slot // STICKERS_PER_CELL == framed and in_global and not in_local:
+        return [f"step {step}: Local frames cell {framed}, the Target's cell, but does not draw the Target's anchor"]
+    return []
+
+
 def selection_problems(step: int, dump: dict, pieces: list[int] | None) -> list[str]:
     """A hit names its slot: on the solved base state the sticker sits on its home slot, on the lattice, in Global
     (view 1); its piece is the model's piece of that slot; the outline every view draws marks it as selected; and Local
@@ -97,6 +150,13 @@ def selection_problems(step: int, dump: dict, pieces: list[int] | None) -> list[
     return problems
 
 
+def hover_name(picked: dict) -> str:
+    """StatusLine.PickName: the inspector's line on the base terms (PieceInspection.Line, Jumble off)."""
+    slot = picked.get("slot")
+    return (f"piece {picked.get('piece')} · sticker {picked.get('sticker')} · "
+            + (f"cell {slot // STICKERS_PER_CELL}" if slot is not None else "off lattice"))
+
+
 def expect_base_pick(dumps: list[dict], source: dict, state: str | None, pieces: list[int] | None = None) -> list[str]:
     """C1 (D03-C-18, D03-C-02), sample mode on the base puzzle. `pieces` is the model's slot_piece (d02_run's
     slot_pieces); the run passes none and the check reads it when the model is present."""
@@ -106,8 +166,9 @@ def expect_base_pick(dumps: list[dict], source: dict, state: str | None, pieces:
     if pieces is None and _RUN is not None:
         try:
             pieces = _RUN.slot_pieces()
-        except (OSError, KeyError):  # the model is not in this checkout: the piece check is left to the run
+        except (OSError, KeyError):  # the model is not in this checkout: the piece check is skipped, and said so below
             pieces = None
+    piece_check = "on" if pieces is not None else "SKIPPED (assets/model.npz unread)"
     problems = []
     if any(dump.get("sample") is not True for dump in dumps):
         problems.append("a step ran outside sample mode")
@@ -117,11 +178,14 @@ def expect_base_pick(dumps: list[dict], source: dict, state: str | None, pieces:
         problems += anchor_problems(step, dumps[step])
     for step in SELECTED_AT:
         problems += selection_problems(step, dumps[step], pieces)
-    # E follows the key map's Set Target on the sample strip: the Target moves or the strip says why it cannot. It
+        problems += local_anchor_problems(step, dumps[step])
+    # E follows the key map's Set Target on the sample strip: the Target moves (CS minor 9: a refusal alone, such as
+    # "no unfinished position is listed in this orbit", does not show that E reached target.current.set and set it). It
     # changes neither the selection nor anything the session holds, and names no Jumble cap.
     before, after = views(dumps[E_AT - 2]), views(dumps[E_AT])
-    if after.get("target") == before.get("target") and NO_TARGET not in lines(dumps[E_AT]):
-        problems.append(f"step {E_AT}: E left the strip's Target at {after.get('target')} and said nothing")
+    if after.get("target") is None or after.get("target") == before.get("target"):
+        said = " and only refused" if NO_TARGET in lines(dumps[E_AT]) else ""
+        problems.append(f"step {E_AT}: E left the strip's Target at {after.get('target')}{said}")
     if (dumps[E_AT].get("pick") or {}).get("selection") != (dumps[E_AT - 2].get("pick") or {}).get("selection"):
         problems.append(f"step {E_AT}: E changed the selection")
     if dumps[E_AT].get("named", -1) != dumps[E_AT - 2].get("named", -1):
@@ -138,6 +202,14 @@ def expect_base_pick(dumps: list[dict], source: dict, state: str | None, pieces:
     elif views(rest).get("outline", {}).get("hover") != hover.get("piece"):
         problems.append(f"step {HOVER_AT}: the views' outline marks piece {views(rest).get('outline', {}).get('hover')} "
                         f"as hovered, not the hovered piece {hover.get('piece')}")
+    # C5 (D03-F-02 part): both main views' status lines open with the hovered sticker's name, in the inspector's words.
+    if hover is not None:
+        name = hover_name(hover)
+        lines_shown = views(rest).get("status_lines") or {}
+        for view in ("Global", "Local"):
+            if not str(lines_shown.get(view) or "").startswith(name):
+                problems.append(f"step {HOVER_AT}: {view}'s status line reads {lines_shown.get(view)!r}, not the hovered "
+                                f"{name!r} first")
     if (rest.get("pick") or {}).get("selection") != (dumps[HOVER_AT - 2].get("pick") or {}).get("selection"):
         problems.append(f"step {HOVER_AT}: the drag changed the selection")
     # No step changes mechanical state: the outline's revision is the opening's throughout.
@@ -148,13 +220,219 @@ def expect_base_pick(dumps: list[dict], source: dict, state: str | None, pieces:
     if final.get("stale", 0) != 0 or final.get("dropped", 0) != 0:
         problems.append(f"{final.get('stale')} stale and {final.get('dropped')} dropped picks")
     anchors = (views(dumps[-1]).get("anchors") or {})
-    print(f"{BASE_PICK}: {final.get('hits')} hits, {final.get('misses')} misses; anchors in Global "
+    print(f"{BASE_PICK}: {final.get('hits')} hits, {final.get('misses')} misses; model piece check {piece_check}; anchors in Global "
           f"{len(anchors.get('Global') or [])}, in Local {len(anchors.get('Local') or [])}")
     return problems
 
 
 EXPECT[BASE_PICK] = expect_base_pick
 IN_SAMPLE_MODE.add(BASE_PICK)
+
+
+# C2 (D03-C-12): the strip's anchors in every Global chart, by the chart's own projection.
+HOPF_ANCHORS = "d03-c-hopf-anchors"
+HOPF_ANCHORS_STEPS = ["start", "wait 2500 ms", "command view.preset.global.hopf_rings", "wait 1500 ms", "drag 160 0",
+                      "wait 800 ms", "command view.preset.global.chain", "wait 1500 ms"]
+# The wait after each phase and the chart Global draws there.
+HOPF_CHARTS = {1: "chain", 3: "rings", 5: "rings", 7: "chain"}
+
+
+def global_anchor(dump: dict, name: str):
+    for anchor in ((views(dump).get("anchors") or {}).get("Global") or []):
+        if anchor.get("name") == name:
+            return anchor.get("x"), anchor.get("y")
+    return None
+
+
+def expect_hopf_anchors(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """C2: Global draws the strip's anchors on the chain, on the Hopf rings, after a drag turns the rings, and on the
+    chain again. The chart moves them: the Target's anchor sits elsewhere on the rings than on the chain, and the drag
+    moves it on the rings. Back on the chain they are drawn again (the drag turned the linked camera, so not where they
+    first sat). The revision never moves."""
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(HOPF_ANCHORS_STEPS)] != HOPF_ANCHORS_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    for step, chart in HOPF_CHARTS.items():
+        drawn = views(dumps[step]).get("chart")
+        if drawn != chart:
+            problems.append(f"step {step}: Global draws the {drawn}, not the {chart}")
+        problems += anchor_problems(step, dumps[step])
+    at = {step: global_anchor(dumps[step], "target") for step in HOPF_CHARTS}
+    if any(place is None for place in at.values()):
+        problems.append(f"the Target's anchor is missing in Global at a step: {at}")
+    else:
+        def moved(a, b) -> bool:
+            return abs(a[0] - b[0]) + abs(a[1] - b[1]) > 1e-4
+        if not moved(at[1], at[3]):
+            problems.append("step 3: the Target's anchor did not follow the rings (it sits where the chain put it)")
+        if not moved(at[3], at[5]):
+            problems.append("step 5: the drag turned the rings but not the Target's anchor")
+    revisions = {views(dump).get("outline", {}).get("revision") for dump in dumps[1:]}
+    if len(revisions) != 1:
+        problems.append(f"the revision moved during the run: {sorted(revisions, key=str)}")
+    print(f"{HOPF_ANCHORS}: Target's anchor in Global {at}")
+    return problems
+
+
+EXPECT[HOPF_ANCHORS] = expect_hopf_anchors
+IN_SAMPLE_MODE.add(HOPF_ANCHORS)
+
+
+# C3 (D03-C-13, D03-P-10 part): status patterns fed by the sample draft through the sample status map.
+STATUS = "d03-c-status"
+STATUS_STEPS = ["start", "wait 4000 ms", "command operation.phase.append_twist", "command operation.phase.append_twist",
+                "wait 1500 ms", "command view.preview.scrub back", "wait 1500 ms", "command operation.preview.cancel",
+                "wait 1500 ms"]
+STATUS_STAGED, STATUS_PREFIX, STATUS_CANCELLED = 4, 6, 8
+SAMPLE_MAP = Path(__file__).resolve().parents[2] / "tools" / "looklab" / "data" / "samples" / "d03" / "status-sample-map.json"
+
+
+def sample_map() -> dict:
+    return json.loads(SAMPLE_MAP.read_text(encoding="utf-8"))
+
+
+def pattern(dump: dict, name: str) -> dict:
+    return ((dump.get("status_patterns") or {}).get("statuses") or {}).get(name) or {}
+
+
+def expect_status(dumps: list[dict], source: dict, state: str | None, mapping: dict | None = None) -> list[str]:
+    """C3: the staged sample draft marks its moves' pieces as the preview pattern, sourced as sample; at a prefix the
+    first move's pieces are the unchecked prefix and the preview pattern is empty; after the cancel no pattern is
+    sourced as sample. The sample state is the map's, bound through its session fixture."""
+    mapping = mapping if mapping is not None else sample_map()
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(STATUS_STEPS)] != STATUS_STEPS:
+        return [f"the steps written were {steps}"]
+    if state != mapping["state"]:
+        return [f"{STATUS} needs the {mapping['state']} session fixture, not {state}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    moves = mapping["moves"]
+    both = sorted(set(moves[0]) | set(moves[1 % len(moves)]))
+    first = sorted(set(moves[0]))
+
+    def shows(step: int, name: str, pieces: list[int]) -> None:
+        entry = pattern(dumps[step], name)
+        if entry.get("source") != "sample" or entry.get("count") != len(pieces) or entry.get("pieces") != pieces[:32]:
+            problems.append(f"step {step}: the {name} pattern shows {entry.get('count')} pieces from "
+                            f"{entry.get('source')!r}, not the sample map's {len(pieces)}")
+
+    def empty(step: int, name: str) -> None:
+        if pattern(dumps[step], name).get("count", 0) != 0:
+            problems.append(f"step {step}: the {name} pattern is not empty")
+
+    shows(STATUS_STAGED, "preview", both)
+    empty(STATUS_STAGED, "unchecked_prefix")
+    shows(STATUS_PREFIX, "unchecked_prefix", first)
+    empty(STATUS_PREFIX, "preview")
+    cancelled = (dumps[STATUS_CANCELLED].get("status_patterns") or {}).get("statuses") or {}
+    if any((entry or {}).get("source") == "sample" for entry in cancelled.values()):
+        problems.append(f"step {STATUS_CANCELLED}: a pattern is still sourced from the sample draft after the cancel")
+    for name in ("preview", "unchecked_prefix", "stale"):
+        empty(STATUS_CANCELLED, name)
+    print(f"{STATUS}: preview {pattern(dumps[STATUS_STAGED], 'preview').get('count')}, unchecked prefix "
+          f"{pattern(dumps[STATUS_PREFIX], 'unchecked_prefix').get('count')}")
+    return problems
+
+
+EXPECT[STATUS] = expect_status
+IN_SAMPLE_MODE.add(STATUS)
+ON_FIXTURE.add(STATUS)
+
+
+# C4 (D03-F-13, D03-S-16, D03-F-20 part): the frame-wide marks on every free and preview pane's head.
+MARKS = "d03-c-marks"
+MARKS_STEPS = ["start", "wait 3000 ms", "command view.preview.open", "wait 800 ms", "command explore.set on", "wait 800 ms",
+               "command session.practice", "wait 800 ms", "command tuning.open",
+               "command token.override.set rail.lock.whole=0.62 0.16 40", "wait 800 ms",
+               "command file.document.open census.6cs", "wait 800 ms", "command explore.set off", "wait 800 ms"]
+EXPLORE, PRACTICE, COLOURS = "explore: commits paused", "practice copy", "non-standard colours"
+# The frame-wide marks Global must show at each wait (in any order).
+MARKS_WANTED = {3: set(), 5: {EXPLORE}, 7: {EXPLORE, PRACTICE}, 10: {EXPLORE, PRACTICE, COLOURS},
+                12: {EXPLORE, PRACTICE, COLOURS}, 14: {PRACTICE, COLOURS}}
+
+
+def expect_marks(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """C4: at each wait, Global's frame-wide marks are the ones switched on so far, and every shown free pane's head
+    (the preview pane from its opening on) carries exactly those marks, in Global's order and words."""
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(MARKS_STEPS)] != MARKS_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    heads = 0
+    for step, wanted in MARKS_WANTED.items():
+        shown = views(dumps[step])
+        frame = shown.get("frame_marks")
+        if frame is None or set(frame) != wanted:
+            problems.append(f"step {step}: Global's frame-wide marks are {frame}, not {sorted(wanted)}")
+        rows = shown.get("pane_marks") or []
+        if "preview" not in [row.get("pane") for row in rows]:
+            problems.append(f"step {step}: the preview pane's head is not shown")
+        for row in rows:
+            heads += 1
+            if row.get("words") != frame:
+                problems.append(f"step {step}: the {row.get('pane')} pane's head carries {row.get('words')}, not Global's "
+                                f"{frame}")
+    revisions = {views(dump).get("outline", {}).get("revision") for dump in dumps[1:]}
+    if len(revisions) != 1:
+        problems.append(f"the revision moved during the run: {sorted(revisions, key=str)}")
+    print(f"{MARKS}: {heads} pane heads checked; panes at the end "
+          f"{[row.get('pane') for row in views(dumps[-1]).get('pane_marks') or []]}")
+    return problems
+
+
+EXPECT[MARKS] = expect_marks
+IN_SAMPLE_MODE.add(MARKS)
+
+
+# C6 (D03-G-03): the art probe's three layout defects, at 1280 and 2000 wide (GS row 8).
+FIT = ("d03-c-fit-1280", "d03-c-fit-2000")
+FIT_STEPS = ["start", "wait 4000 ms", "command jumble.cap.name 150", "wait 1503 ms", "command jumble.repair.focus",
+             "wait 1005 ms", "text 2", "wait 1806 ms", "command operation.preview.commit", "wait 2000 ms"]
+FIT_STAGED, FIT_COMMITTED = 7, 9
+
+
+def fit_defects(dump: dict) -> list[str]:
+    """The recorded defects among one dump's texts that do not fit (d03.c_fit): a view's status line shortened, the
+    Preview pending chip's text at its top edge, a History row of a repair shortened."""
+    found = []
+    for entry in dump.get("d03", {}).get("c_fit") or []:
+        group, name, text, fault = (entry.get(key) or "" for key in ("group", "name", "text", "fault"))
+        if group.startswith("view:") and name == "Status" and fault == "shortened":
+            found.append(f"{group}'s status line is shortened: {text!r}")
+        elif text.startswith("Preview pending") and fault.startswith("touches"):
+            found.append(f"the Preview pending chip's text touches its top edge ({group})")
+        elif text.startswith("Repair") and fault == "shortened":
+            found.append(f"{text!r} is shortened in {group}")
+    return found
+
+
+def expect_fit(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """C6: no recorded layout defect at any wait; the preview is staged and then committed."""
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(FIT_STEPS)] != FIT_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any("c_fit" not in (dump.get("d03") or {}) for dump in dumps[1:]):
+        problems.append("a step wrote no fit list (d03.c_fit)")
+    for step, shown in enumerate(dumps):
+        if shown.get("do", "").startswith("wait "):
+            problems += [f"step {step}: {defect}" for defect in fit_defects(shown)]
+    if not (dumps[FIT_STAGED].get("preview") or {}).get("id"):
+        problems.append(f"step {FIT_STAGED}: no preview is staged")
+    print(f"d03-c-fit: {sum(len((d.get('d03') or {}).get('c_fit') or []) for d in dumps)} texts did not fit over the run")
+    return problems
+
+
+for _script in FIT:
+    EXPECT[_script] = expect_fit
+    ON_FIXTURE.add(_script)
 
 
 def register(run) -> None:

@@ -145,8 +145,9 @@ class A1(unittest.TestCase):
         self.assertTrue(listed, "RowsA names no History draft rows")
         drafts = set(re.findall(r'"([a-z.]+)"', listed.group(1)))
         self.assertEqual(drafts, {"history.show", "history.entry.toggle", "layout.roll"}, "CR-D03-3's rows")
-        # CR-D03-4's session.branch.replay is A7's to register; until then the dock reads it unavailable on its control.
+        # CR-D03-4's session.branch.replay: A7 registers it (ShellRows.AddOlderDrafts, RowsA.OlderDrafts).
         self.assertEqual(dock - table - drafts, {"session.branch.replay"}, "a History row is registered in no mode the dock shows")
+        has(self, 'id == "session.branch.replay" || id.StartsWith("preview.side.", System.StringComparison.Ordinal)', text(PROJECT / "D03" / "RowsA.cs"))
         self.assertTrue(drafts <= dock)
         add = body(text(PROJECT / "D03" / "ShellRows.cs"), "public static IReadOnlyList<string> AddDrafts", "public static bool Handles")
         has(self, "RowsA.HistoryDrafts", add)
@@ -214,7 +215,7 @@ class A3(unittest.TestCase):
         self.assertNotIn("CommandPalette.cs", FOCUS_ALLOWLIST)
         self.assertNotIn("KeyMapPanel.cs", FOCUS_ALLOWLIST)
         panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
-        self.assertLessEqual(panels.count("FocusModeEnum.None"), 1)
+        self.assertEqual(panels.count("FocusModeEnum.None"), 1)
         self.assertIn("Scrub = new HSlider", panels[:panels.index("FocusModeEnum.None")][-400:])
         has(self, "b.Pressed += () => { act(); if (Visible) Query.GrabFocus(); };", text(LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs"))
 
@@ -242,7 +243,9 @@ class A4(unittest.TestCase):
         self.assertNotRegex(dump, r"line\s*\[", "track A's dump writes a field")
         for undrawn in ("Opened", "Used", "UseCounts", "Pins", "Palette", "Disclosure"):
             lacks(self, undrawn, dump, f"the dump reads {undrawn}, which no control draws")
-        has(self, "RowsA.Palette = commands;", text(PROJECT / "ShellChrome.cs"))
+        # Minor 10 of Fable's CS: nothing in the shell reads the palette for track A, so RowsA holds none.
+        lacks(self, "Palette", rows)
+        lacks(self, "RowsA.Palette", text(PROJECT / "ShellChrome.cs"))
         has(self, '("D03A4RankingReadsOnlyOwnUse", D03A4RankingReadsOnlyOwnUse)', text(LAB / "tests" / "D03ATests.cs"))
 
 
@@ -286,15 +289,224 @@ class DraftNotes(unittest.TestCase):
             self.assertLessEqual(len(note.split()), 30, row["id"])
 
 
+class FitDefects(unittest.TestCase):
+    def test_the_chip_text_keeps_off_the_edge_and_the_history_name_takes_the_width(self):
+        """Track C's C6 fit check (GS row 8) found the "Preview pending" chip's text on its top edge and a History name
+        cut to "Repai". The chip's label keeps its own room above and below; the History row's name takes the middle
+        width, with its id and time on a line below. The window lane confirms both (d03-c-fit-1280, d03-c-fit-2000)."""
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        chip = body(panels, "public static PanelContainer Chip(", "public static void Clear(")
+        has(self, 'label.AddThemeStyleboxOverride("normal", new StyleBoxEmpty { ContentMarginTop = ChipInset, ContentMarginBottom = ChipInset });', chip)
+        row = body(panels, "private Control Row(TokenSet t", "line.AddChild(words);")
+        has(self, 'var words = new VBoxContainer { Name = "EntryWords"', row)
+        has(self, "words.AddChild(label);", row)
+        has(self, 'words.AddChild(ChromeWidgets.Text(detail, "MicroLabel", true));', row)
+        lacks(self, "line.AddChild(label);", row)
+
+
+class A2(unittest.TestCase):
+    """A2 (D03-P-28): the sample History's undo acts on the history the sample dock shows (ADR-D01.15, ADR-D01.17), and
+    sample mode never reaches the real session."""
+
+    def test_the_sample_docks_undo_and_redo_act_on_the_sample_history(self):
+        """The sample dock (LabDemo.History) raises session.undo and session.redo. SampleMount.Kept keeps them out of
+        sample mode's handlers for the host's real session, so a press reaches the shell's router, which has no handler
+        and answers "not in this build yet". The sample dock's own press of a kept row must be carried out on the sample
+        history (LabDemo.Execute, on Moves), and never by the host."""
+        demo = text(LAB / "app" / "Live" / "LabDemo.cs")
+        mount = text(LAB / "app" / "Live" / "SampleMount.cs")
+        has(self, 'case "session.undo": Moved(Moves.Undo(), "Nothing to undo"); break;', demo)
+        has(self, '"session.undo", "session.redo" }', mount)
+        # The press in the sample dock of a row the host keeps: carried out on the sample's own history, never by the host
+        # (both halves, the integrator's conditions). LabDemo keeps raising every History row to the run it is given
+        # (A6RecheckTests pins History.Command += run), and the sample mount gives it a run that keeps the Kept rows.
+        has(self, "Demo = new LabDemo(frame, keymap, SampleDockRun(() => Demo!, run), layout);", mount, "the sample dock hands every row to the host")
+        has(self, "(command, argument) => { if (Kept.Contains(command)) demo().Execute(command, argument); else host(command, argument); };", mount)
+        has(self, "History.Command += run;", demo)
+        has(self, "public bool Handles(string command) => !Kept.Contains(command) &&", mount)
+        has(self, 'case "session.redo": Moved(Moves.Redo(), "Nothing to redo"); break;', demo)
+        # Only the History dock raises the kept rows among the sample session's controls.
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        for row in ('"session.undo"', '"session.redo"'):
+            raised = [m.start() for m in re.finditer(r"Send\(" + re.escape(row), panels)]
+            self.assertTrue(raised and all(panels.rindex("public sealed partial class", 0, at) == panels.index("public sealed partial class HistoryPanel") for at in raised), row)
+        has(self, "SampleDockUndoActsOnTheSampleHistory(host, frame, fault);", text(LAB / "app" / "Live" / "D03UiA.cs"))
+
+
+class A5(unittest.TestCase):
+    """A5 (D03-S-08, D03-P-21 part): the commit bar's check chip and inline parameters."""
+
+    def test_the_frame_mode_bar_carries_the_check_chip(self):
+        """R4's ADR-D01.65: the frame-mode bar (D02 on) shows Net or Strict with passed, failed or unchecked, in the draft
+        line's words (CheckChipWords); with no result on sample data it reads unchecked; its policy row is unavailable
+        with its reason after its words. Console test D03A5CheckChipWords; d03-ui BarCheckChipAndParameters."""
+        bar = body(text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs"), "public sealed partial class CommitBar", "public sealed partial class PreviewPanel")
+        has(self, "public bool ShowCheck { get; set; }", bar)
+        has(self, "var check = Check?.Invoke() ?? CheckChipWords.None;", bar)
+        has(self, 'CheckChip.Pressed += () => Send("protection.policy.set", other);', bar)
+        literals = re.findall(r'"([^"\\]*)"', "\n".join(l for l in bar.splitlines() if not l.strip().startswith("//")))
+        self.assertFalse([w for w in literals if "safe" in w.lower()], "the bar shows a safe lamp")
+        has(self, "bar.ShowCheck = ShellJumble.On;", text(PROJECT / "ShellChrome.cs"))
+        has(self, "public static class CheckChipWords", text(LAB / "app" / "Chrome" / "Model" / "Commands.cs"))
+        has(self, '("D03A5CheckChipWords", D03A5CheckChipWords)', text(LAB / "tests" / "D03ATests.cs"))
+        has(self, "BarCheckChipAndParameters(host, frame, fault);", text(LAB / "app" / "Live" / "D03UiA.cs"))
+
+
+class A7(unittest.TestCase):
+    """A7 (D03-P-02 part, D03-P-20, D03-P-42)."""
+
+    def test_the_row_requests_match_the_draft_files(self):
+        """Section 5's row requests against the draft files: CR-D03-1 and CR-D03-2 in command-rows-d03.json with their
+        request; CR-D03-3 and CR-D03-4 in command-rows-draft.json; none in the command table, none with a key; and with
+        D02 on outside sample mode the shell registers CR-D03-3 (A1) and CR-D03-4 (A7) after D02's preview rows."""
+        import json
+        design = LAB / "data" / "design"
+        d03 = {row["id"]: row for row in json.loads(text(design / "command-rows-d03.json"))["commands"]}
+        draft = {row["id"] for row in json.loads(text(design / "command-rows-draft.json"))["commands"]}
+        table = rows_of(ROOT / "docs" / "progress" / "1.0" / "command-table.json")
+        keymap = text(design / "keymap.json")
+        self.assertEqual(d03["appearance.high_contrast.set"]["request"], "CR-D03-1")
+        self.assertEqual(d03["camera.link"]["request"], "CR-D03-2")
+        cr3 = {"history.show", "history.entry.toggle", "layout.roll"}
+        cr4 = {"preview.side.both", "preview.side.before", "preview.side.after", "preview.side.next", "session.branch.replay"}
+        self.assertTrue(cr3 <= draft and cr4 <= draft, "a CR-D03-3 or CR-D03-4 row left command-rows-draft.json")
+        for row in cr3 | cr4 | set(d03):
+            self.assertNotIn(row, table, row + " is in the command table: delete its draft row")
+            lacks(self, f'"{row}"', keymap, row + " has a default key")
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertLess(chrome.index("previewDrafts = ShellPreview.AddRows(registry, folder);"),
+                        chrome.index("d03Drafts = [.. d03Drafts, .. ShellRows.AddOlderDrafts(registry, folder)];"))
+        older = body(text(PROJECT / "D03" / "ShellRows.cs"), "public static IReadOnlyList<string> AddOlderDrafts", "public static bool Handles")
+        has(self, "if (!On || ShellChrome.SampleOn)", older)
+        has(self, "!registry.Commands.ContainsKey(id)", older)
+
+    def test_the_keymap_file_is_applied_as_a_layout_step(self):
+        """file.keymap.apply (D03-P-02): the sample keymap file under design/keymaps/ applied as one layout-history step
+        named "Key bindings"; with D02 on, the shell's layout history keeps the key set in force. Console test
+        D03A7KeymapFileIsOneLayoutStep."""
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        has(self, 'public const string KeymapFileRow = "file.keymap.apply";', rows)
+        has(self, "KeymapFileRow => KeySets.Unavailable(KeySetNames?.Invoke(), KeySetOf(argument)),", rows)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        has(self, "RowsA.ApplyKeySet = name => KeySets.AsLayoutStep(sample != null ? sample.Demo.Tracker : layoutTracker, () => UseKeySet(name));", chrome)
+        has(self, "() => KeySets.LayoutPart(keySets, ShellJumble.On)", chrome)
+        has(self, "v => { if (KeySets.Restores(keySets, ShellJumble.On, v)) UseKeySet(v); }", chrome)
+        self.assertTrue((LAB / "data" / "design" / "keymaps" / "left-hand.json").exists())
+        has(self, '("D03A7KeymapFileIsOneLayoutStep", D03A7KeymapFileIsOneLayoutStep)', text(LAB / "tests" / "D03ATests.cs"))
+
+    def test_the_consequence_checks_point_at_their_console_tests(self):
+        """ADR-D01's engineering checks on the shell side (D03-P-42): each rule is held by a console test that the shell
+        shares through its model; the shell uses that model. Live bindings adding no undo step has no console test yet
+        (reported, not claimed here)."""
+        program = text(LAB / "tests" / "Program.cs")
+        held = (
+            # the settle interval: no commit of a preview replaced within it
+            ("A5SessionPreviewAndTwoHistories", "tests/A5FrameTests.cs", '"settle"'),
+            # partial undo and multi-step rollback are append-only
+            ("A5SessionPreviewAndTwoHistories", "tests/A5FrameTests.cs", '"roll"'),
+            # the two histories never mix
+            ("A5SessionPreviewAndTwoHistories", "tests/A5FrameTests.cs", '"layout undo and redo"'),
+            # no key both runs and commits in one context
+            ("A5EditorQueueResultsAndKeyRules", "tests/A5EditorTests.cs", '"a shipped key both runs and commits"'),
+            # a package from others is refused at solving preview
+            ("A5EditorPackagesMountsSlotsAndConsole", "tests/A5EditorTests.cs", '"a package preview in a solving session was not refused"'),
+        )
+        for name, path, message in held:
+            has(self, f"private static void {name}()", text(LAB / path), f"{name} is gone")
+            has(self, message, text(LAB / path), f"{name} no longer holds its rule")
+        chrome = text(PROJECT / "ShellChrome.cs")
+        # The shell carries the same models: one move history and one layout history, apart; the keymap the key rule
+        # checks; the preview model whose settle the bar shows.
+        has(self, "var history = new HistoryPanel(Moves, layouts, () => frame.Tokens);", chrome)
+        has(self, 'Keymap.Load(Path.Combine(folder, "keymap.json"), registry)', chrome)
+        has(self, "new CommitBar(new PreviewModel(), () => frame.Tokens)", chrome)
+
+
+class ReadMinors(unittest.TestCase):
+    def test_track_as_handed_over_state_is_let_go_with_the_shell(self):
+        """The integrator's read of the phase 2 head, minor 2: RowsA's statics are cleared when the shell's frame leaves the
+        tree, so Presented cannot outlive its shell."""
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        forget = body(rows, "internal static void Forget(object frame)", "public bool Handles")
+        # Only the shell that handed its state over lets it go (minor 2 of the phase 3 read).
+        self.assertLess(forget.index("if (!ReferenceEquals(Owner, frame))"), forget.index("Dock = null;"))
+        for name in ("Owner", "Dock", "Look", "Keys", "Presented", "KeySetNames", "ApplyKeySet"):
+            has(self, f"{name} = null;", forget)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        has(self, "RowsA.Owner = frame;", chrome)
+        has(self, "frame.TreeExiting += () => RowsA.Forget(frame);", chrome)
+
+
+class A6(unittest.TestCase):
+    """A6 (D03-P-41 part, D03-E-04 part): long lists and backslash input in the palette."""
+
+    def test_the_long_lists_build_the_rows_in_view_and_the_palette_takes_backslash_input(self):
+        """The palette builds a window of its shown rows (LongLists.PaletteFirst); History past LongLists.From entries
+        builds the entries in view by the scroll (VirtualRows.Range, Model/Gallery.cs, read only) with spacers; the
+        palette's typed line takes D2's expansion (SymbolKeys.Attach). The gallery's VirtualList draws text rows only,
+        so the palette and History keep their own rows and share its range rule. Console test
+        D03A6LongListsBuildTheRowsInView; d03-ui LongHistoryBuildsTheRowsInView."""
+        model = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
+        has(self, "entries > From ? VirtualRows.Range(entries, rowHeight, offset, viewHeight > 0 ? viewHeight : rowHeight * Unlaid)", model)
+        history_panel = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        # The major of the phase 3 read: the dock builds again on its first layout and every resize, not only on scroll.
+        has(self, "scroll.Resized += Follow;", history_panel)
+        has(self, "scroll.GetVScrollBar().ValueChanged += _ => Follow();", history_panel)
+        has(self, "if (!LongLists.Built(place, built)) continue;", history_panel)
+        palette = text(LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs")
+        has(self, "SymbolKeys.Attach(Query);", palette)
+        has(self, "int first = LongLists.PaletteFirst(Selected, Rows.Count, Shown);", palette)
+        history = body(text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs"), "public sealed partial class HistoryPanel", "private Control CompletionRow")
+        has(self, 'Name = "HistoryBelow"', history)
+        has(self, '("D03A6LongListsBuildTheRowsInView", D03A6LongListsBuildTheRowsInView)', text(LAB / "tests" / "D03ATests.cs"))
+        has(self, "LongHistoryBuildsTheRowsInView(host, frame, fault);", text(LAB / "app" / "Live" / "D03UiA.cs"))
+
+
+class A5Scan(unittest.TestCase):
+    def test_the_history_dock_has_no_widget_only_action(self):
+        """A local copy of A5ScreenChecksKeyboardAndWords' re-check N-7 (tools/looklab/tests/A5SolvingTests.cs) over the
+        History dock: every "() => call(" there is Send or Safe.Raise(Command, ...), outside Changed and Draw handlers.
+        It caught A6's arrow-bodied Window() in the full tier of 5855d74e."""
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        dock = body(panels, "public sealed partial class HistoryPanel", "private static Control CursorLine")
+        actions = 0
+        for m in re.finditer(r"(?P<before>[^\n]{0,24})\(\) => (?P<call>[A-Za-z_][A-Za-z_.]*)\((?P<first>[^,)]*)", dock):
+            if m["before"].endswith("Changed += ") or m["before"].endswith("Draw += "):
+                continue
+            actions += 1
+            self.assertTrue(m["call"] == "Send" or (m["call"] == "Safe.Raise" and m["first"] == "Command"),
+                            f"a widget-only action calls {m['call']}({m['first']}")
+        self.assertGreaterEqual(actions, 2)
+
+
+class A2SiblingRows(unittest.TestCase):
+    def test_the_sample_docks_other_history_rows_reach_the_sample_history(self):
+        """Minor 4 of the phase 3 read: the sample dock's other rows (partial undo, rollback, branch select and replay,
+        show and toggle) are not kept for the real session, so the host's router hands them to sample mode's arm, which
+        carries them out on the sample history (LabDemo.Execute). No arm before it takes a session row except
+        ShellSession's own four (timer, practice, completion)."""
+        mount = text(LAB / "app" / "Live" / "SampleMount.cs")
+        demo = text(LAB / "app" / "Live" / "LabDemo.cs")
+        has(self, 'Kept = new HashSet<string>(StringComparer.Ordinal) { "session.undo", "session.redo" };', mount)
+        handles = demo[demo.index("public static bool Handles"):demo.index("public InputSurface Surface")]
+        for row in ("session.undo.partial", "session.rollback", "session.branch.select", "session.branch.replay", "history.show", "history.entry.toggle"):
+            has(self, f'"{row}"', handles)
+        has(self, 'case "session.undo.partial": Moved(Moves.StepBack(), "Nothing to step back in"); break;', demo)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        has(self, "case var handled when sample != null && sample.Handles(handled): sample.Execute(command, argument); break;", chrome)
+        session = text(PROJECT / "D02" / "ShellSession.cs")
+        rows = session[session.index("Rows.UnionWith"):session.index("ShellSession.frame = frame;")]
+        self.assertEqual(set(re.findall(r'"(session\.[a-z_.]+)"', rows)), {"session.timer.start", "session.timer.stop", "session.practice", "session.completion"})
+
+
 # A3's focus allowlist: the sites in Chrome/Ui/ that set a control's focus mode to none, counted per file, as A0 found
-# them. The list may only shrink: track A cleared its button sites in A3 (CommandPalette.cs, KeyMapPanel.cs; the commit
-# bar's scrub slider in SessionPanels.cs is no button), C6 and D4 clear theirs.
+# them. The list may only shrink, and it matches the sites exactly (C2): track A cleared its button sites in A3 (CommandPalette.cs, KeyMapPanel.cs; the commit
+# bar's scrub slider in SessionPanels.cs is no button), D4 cleared ScriptWidgets.cs's, and C6 clears its own.
 FOCUS_ALLOWLIST = {
     "ChromeFrame.cs": 1,
     "DraftLine.cs": 4,
     "NuBand.cs": 1,
     "PanelStateBox.cs": 1,
-    "ScriptWidgets.cs": 2,
     "SessionPanels.cs": 1,
     "ShortcutSheet.cs": 1,
     "SolvingSurface.cs": 1,
@@ -302,7 +514,7 @@ FOCUS_ALLOWLIST = {
 
 
 class Focus(unittest.TestCase):
-    def test_focus_none_sites_only_shrink(self):
+    def test_focus_none_sites_match_the_list(self):
         found = {}
         for path in sorted((LAB / "app" / "Chrome" / "Ui").glob("*.cs")):
             count = text(path).count("FocusModeEnum.None")
@@ -310,6 +522,8 @@ class Focus(unittest.TestCase):
                 found[path.name] = count
         for name, count in found.items():
             self.assertLessEqual(count, FOCUS_ALLOWLIST.get(name, 0), f"{name}: a new focus-none site; give it keyboard reach")
+        # C2 (integrator, phase 3 read): the list is exact, so a cleared site also removes its entry here.
+        self.assertEqual(found, FOCUS_ALLOWLIST, "the focus allowlist is not the sites in Chrome/Ui/; update it to match")
 
 
 if __name__ == "__main__":

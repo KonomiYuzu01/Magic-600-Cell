@@ -13,6 +13,75 @@ internal static class D03UiA
     public static void Run(Node host, ChromeFrame frame, string fault)
     {
         DockAndBarReadRows(host, frame, fault);
+        BarCheckChipAndParameters(host, frame, fault);
+        SampleDockUndoActsOnTheSampleHistory(host, frame, fault);
+        LongHistoryBuildsTheRowsInView(host, frame, fault);
+    }
+
+    // A6 (D03-P-41): a History past LongLists.From entries builds the entries in view, with spacers for the rest. Before
+    // its first layout the dock has no height, and it still builds a full window (LongLists.Unlaid rows), not a handful;
+    // the rollback cursor line shows with its entry when that entry is in the window.
+    private static void LongHistoryBuildsTheRowsInView(Node host, ChromeFrame frame, string fault)
+    {
+        var moves = new MoveHistory();
+        int total = LongLists.From * 2;
+        for (int i = 0; i < total; i++) moves.Commit("hand", $"twist(cell {i % 120}, axis 0, +1)", "10:00", "commit twist", new[] { "t" });
+        var dock = new HistoryPanel(moves, new LayoutHistory(), () => frame.Tokens);
+        host.AddChild(dock); dock.Refresh();
+        int Entries() => dock.List.GetChildren().Count(row => row.HasMeta("entry"));
+        bool Cursor() => dock.List.FindChild("RollbackCursor", false, false) != null;
+        int entries = Entries();
+        Require(entries >= LongLists.Unlaid && entries < LongLists.Unlaid + 10 && dock.List.FindChild("HistoryBelow", false, false) != null, fault,
+            $"a long history built {entries} entry rows before its first layout");
+        // The cursor near the top is in the window; rolled back far, its entry is out of view and so is its line.
+        moves.RollTo(total - 3);
+        Require(Cursor(), fault, "the rollback cursor line is missing with its entry in view");
+        moves.RollTo(total / 2);
+        Require(!Cursor() && Entries() >= LongLists.Unlaid, fault, "the rollback cursor line shows without its entry, or the window shrank");
+        dock.QueueFree();
+    }
+
+    // A2 (D03-P-28): the sample dock's Undo and Redo, through the sample mount's run (SampleMount.SampleDockRun), move the
+    // sample cursor and raise nothing to the host; a row the host does not keep still goes to the host. A standalone
+    // sample session with a recording host stands in for the product shell's.
+    private static void SampleDockUndoActsOnTheSampleHistory(Node host, ChromeFrame frame, string fault)
+    {
+        var hosted = new List<string>();
+        LabDemo? demo = null;
+        demo = new LabDemo(frame, frame.Keys!, SampleMount.SampleDockRun(() => demo!, (command, argument) => hosted.Add(command)));
+        host.AddChild(demo.History); demo.History.Refresh();
+        int cursor = demo.Moves.Cursor;
+        Button Tool(string tip) => Buttons(demo.History).Single(b => b.TooltipText == tip);
+        Tool("Undo the last entry (Ctrl+Z)").EmitSignal(BaseButton.SignalName.Pressed);
+        Require(demo.Moves.Cursor == cursor - 1 && hosted.Count == 0, fault, "the sample dock's Undo did not move the sample cursor alone: " + string.Join(", ", hosted));
+        Tool("Redo (Ctrl+Y)").EmitSignal(BaseButton.SignalName.Pressed);
+        Require(demo.Moves.Cursor == cursor && hosted.Count == 0, fault, "the sample dock's Redo reached the host or left the cursor");
+        Tool("Step back one move inside the last entry").EmitSignal(BaseButton.SignalName.Pressed);
+        Require(hosted.SequenceEqual(new[] { "session.undo.partial" }), fault, "a row the dock does not own did not go to the host");
+        demo.History.QueueFree(); demo.Bar.Free(); demo.PreviewView.Free();
+    }
+
+    // One ready sample preview on a standalone PreviewModel that no session reads; it passes no chain (track B's C1 lists this
+    // file's one preview call).
+    private static void ShowSample(PreviewModel model) =>
+        model.Show(Origin.Solver, "preview my.corner_swap(cell 40)", "sample", new[] { "a", "b" }, PreviewStatus.Ready, null, new[] { new OrbitEffect("ring 1", 2, 20) }, "", 0);
+
+    // A5 (D03-S-08, D03-P-21): the frame-mode bar shows the check-mode chip, unchecked with no result and off with its
+    // reason after its words when the policy row is unavailable; a sample preview's numbers show as inline parameters.
+    private static void BarCheckChipAndParameters(Node host, ChromeFrame frame, string fault)
+    {
+        const string why = "not in this build yet";
+        var model = new PreviewModel();
+        var bar = new CommitBar(model, () => frame.Tokens) { ShowCheck = true, Unavailable = (command, argument) => command == "protection.policy.set" ? why : null };
+        host.AddChild(bar);
+        ShowSample(model);
+        bar.Refresh();
+        Require(bar.CheckChip is { } chip && chip.Text == CheckChipWords.Text(CheckChipWords.None) && chip.Disabled
+            && chip.TooltipText == CheckChipWords.Tip(CheckChipWords.None) + "\n" + RowGate.Prefix + why, fault, "the bar's check chip does not read unchecked with its reason");
+        Require(bar.Parameters.Count >= 1 && bar.ParameterRow.GetChildren().OfType<SpinBox>().Any(), fault, "a sample preview's numbers show no inline parameter");
+        bar.ShowCheck = false; bar.Refresh();
+        Require(bar.CheckChip == null, fault, "a bar that shows no chip drew one");
+        bar.QueueFree();
     }
 
     // A1 (D03-P-27, D03-P-29, D03-P-24): the History dock and the commit bar read each row's state before the press. An
@@ -46,7 +115,7 @@ internal static class D03UiA
         var asked = new List<string>();
         bar.Command += (command, argument) => asked.Add(command);
         host.AddChild(bar);
-        model.Show(Origin.Solver, "preview my.corner_swap(cell 40)", "sample", new[] { "a", "b" }, PreviewStatus.Ready, null, new[] { new OrbitEffect("ring 1", 2, 20) }, "", 0);
+        ShowSample(model);
         bar.Refresh();
         Button promote = Buttons(bar).Single(b => b.TooltipText.StartsWith(RowGate.Prefix, StringComparison.Ordinal));
         Require(promote.Disabled && promote.TooltipText == RowGate.Prefix + why, fault, "Promote does not read unavailable before the press");

@@ -216,6 +216,8 @@ public sealed class ShellChrome
         {
             previewDrafts = ShellPreview.AddRows(registry, folder);
         }
+        // ADR-D03 A7 (CR-D03-4): the older draft rows that no step above registered, with D02 on outside sample mode.
+        d03Drafts = [.. d03Drafts, .. ShellRows.AddOlderDrafts(registry, folder)];
         // B28: the research pane, a centre peer of the pair in Analyse; it registers its draft rows in either mode (C5-5),
         // and in sample mode reads the synthetic sample.
         ShellResearch.Load(frame, registry, folder, SampleOn, () => Moves.Entries.Count);
@@ -319,6 +321,9 @@ public sealed class ShellChrome
         }
         // ADR-D03 A8: keyboard.disclosure.set acts on this key map (RowsA, D02 on).
         RowsA.Keys = keyMap;
+        // ADR-D03 A7 (D03-P-02): file.keymap.apply applies a key set file as one layout-history step (ADR-D01.14).
+        RowsA.KeySetNames = () => sample != null ? sample.Scripts.Presets : keySets?.Names;
+        RowsA.ApplyKeySet = name => KeySets.AsLayoutStep(sample != null ? sample.Demo.Tracker : layoutTracker, () => UseKeySet(name));
         // ADR-D03 track E, M2's start (Fable's answer; integrator's exception): the levels the ladder's store marks passed
         // start opened and used in the key map's disclosure, so their keys read quiet; the rest start unopened.
         if (ShellJumble.On && learnPane.Ladder is { } startLadder && keyMap != null) startLadder.StartDisclosure(keyMap.Disclosure, keymap.Bindings);
@@ -498,8 +503,10 @@ public sealed class ShellChrome
         {
             var tracker = layoutTracker = FrameLayout.Tracker(frame, layouts);
             tracker.Restored += history.Refresh;
-            Callable.From(() => tracker.Track(FrameLayout.State(frame, () => look.Store(), () => ""),
-                FrameLayout.Apply(frame, v => { if (v.Length > 0) appearance.Edit(a => a.Restore(v), true, true); }, _ => { }))).CallDeferred();
+            // ADR-D03 A7: with D02 on, the layout history keeps the key set in force (ADR-D01.14: a keymap is a layout step).
+            Callable.From(() => tracker.Track(FrameLayout.State(frame, () => look.Store(), () => KeySets.LayoutPart(keySets, ShellJumble.On)),
+                FrameLayout.Apply(frame, v => { if (v.Length > 0) appearance.Edit(a => a.Restore(v), true, true); },
+                    v => { if (KeySets.Restores(keySets, ShellJumble.On, v)) UseKeySet(v); }))).CallDeferred();
         }
         gallery.Asked += what =>
         {
@@ -528,9 +535,10 @@ public sealed class ShellChrome
         // button raises its row, and the row runs through ExecuteAt as the dock's press. The dock reads each row's state
         // before the press: a row the shell has not registered, or a move-history row that only sample mode's own
         // History carries out (on its sample moves, not on the history this dock shows), is off with its reason.
+        RowsA.Owner = frame;
         RowsA.Dock = history;
         RowsA.Look = appearance;
-        RowsA.Palette = commands;
+        frame.TreeExiting += () => RowsA.Forget(frame);
         string? DockUnavailable(string command, string? argument) =>
             !registry.Commands.ContainsKey(command) ? NotHere
             : sample != null && sample.Handles(command) && !LayoutTracker.Handles(command) && !ShellRows.Handles(command, argument) ? NotHere
@@ -541,6 +549,9 @@ public sealed class ShellChrome
         // The commit bars read each row's state before the press as well; Commit keeps the preview's own state.
         string? BarUnavailable(string command, string? argument) => registry.Commands.ContainsKey(command) ? gated(command, argument) : NotHere;
         bar.Unavailable = BarUnavailable;
+        // ADR-D03 A5 (D03-S-08): the frame-mode bar carries the check-mode chip; with no check source on sample data it
+        // reads unchecked (K2 gives it the policy in force and the preview's results).
+        bar.ShowCheck = ShellJumble.On;
         if (sample != null) sample.Demo.Bar.Unavailable = BarUnavailable;
 
         var find = SessionWidgets.Tool("search", $"Find a command ({keymap.KeysFor("command.find", null)})", frame.Tokens, palette.Open);

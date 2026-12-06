@@ -1,0 +1,16 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-c-hopf-anchors",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 C2 (D03-C-12) in sample mode on the base puzzle. Global opens on the chain with the strip's anchors drawn; the palette's Hopf rings row switches Global to the 20 rings and the anchors follow the chart (they no longer vanish under it); a drag turns the rings with the linked spin and the anchors turn with them; the chain row returns Global and its anchors to the chain. The ring sheet is left to the console tests (the shell holds the sheet back at opening because it hung the GPU, B22). No step changes mechanical state.",
+  "steps": [
+    {"wait_ms": 2500},
+    {"command": "view.preset.global.hopf_rings"},
+    {"wait_ms": 1500},
+    {"drag": [160, 0]},
+    {"wait_ms": 800},
+    {"command": "view.preset.global.chain"},
+    {"wait_ms": 1500}
+  ]
+}

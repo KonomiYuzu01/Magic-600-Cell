@@ -48,6 +48,7 @@ internal static class ShellStatus
     {
         table = StatusPatterns.Parse(File.ReadAllText(Path.Combine(folder, "status-patterns.json")), frame.Tokens);
         chrome = frame;
+        D03.StatusDraft.Reset();
         collect = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("M600_D02_SCRIPT"));
         foreach (var pieces in Marks) pieces.Clear();
         Positions.Clear();
@@ -146,6 +147,10 @@ internal static class ShellStatus
         (library, host) = (bridge, handle);
         var preview = sliceReady ? ShellSlice.MovingAt(revision) : null;
         var repairPreview = ShellPreview.StatusAt(revision);
+        // ADR-D03 C3: with no repair preview, the sample draft's preview feeds the patterns from the sample map.
+        bool fromSample = false;
+        if (repairPreview == default && D03.StatusDraft.Feed() is { } draftFeed && draftFeed != default)
+            (repairPreview, fromSample) = (draftFeed, true);
         var sample = sampleOn && fixture is { } f && f.State == ShellJumble.Bound ? f : null;
         if (!dirty && prepared?.Revision == revision && moving == preview && repair == repairPreview && activeFixture == sample) return;
 
@@ -161,7 +166,7 @@ internal static class ShellStatus
             positionsAt = revision;
         }
 
-        var (bytes, sources, nextConflicts) = Encode(Marks, preview, repairPreview, sample);
+        var (bytes, sources, nextConflicts) = Encode(Marks, preview, repairPreview, sample, fromSample);
         if (!conflicts.SetEquals(nextConflicts))
         {
             conflicts = nextConflicts;
@@ -209,7 +214,7 @@ internal static class ShellStatus
     // The status bytes of one revision from its marks, the turn row's preview and the sample fixture, with the
     // conflict set (the protected pieces the preview moves).
     private static (byte[] Bytes, string[] Sources, HashSet<int> Conflicts) Encode(HashSet<int>[] marks, byte[]? preview,
-        StatusPatterns.PreviewFeed repairPreview, StatusPatterns.Fixture? sample)
+        StatusPatterns.PreviewFeed repairPreview, StatusPatterns.Fixture? sample, bool fromSample = false)
     {
         var protectedPieces = marks.SelectMany(set => set).ToHashSet();
         var fed = StatusPatterns.PreviewStatuses(Pieces, protectedPieces, preview, repairPreview);
@@ -219,7 +224,7 @@ internal static class ShellStatus
         for (int i = 0; i < statuses.Length; i++)
         {
             statuses[i] = fed[i] ?? sample?.Statuses[i] ?? Array.Empty<int>();
-            sources[i] = fed[i] is null && sample is not null ? "fixture" : "fed";
+            sources[i] = fed[i] is null && sample is not null ? "fixture" : D03.StatusDraft.Source(fromSample, fed[i] is not null, i);
         }
 
         var nextConflicts = statuses[StatusPatterns.Conflict - 1].ToHashSet();
