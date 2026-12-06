@@ -13,8 +13,8 @@ namespace Magic600.Shell.D03;
 /// dump fields in its own RowsX.cs, never in ShellChrome or ShellJumble.
 /// </summary>
 /// <remarks>
-/// Handles, Unavailable and Dump change no state. Handles is asked of every track in order, for every row that reaches
-/// the list, so it returns false, and never throws, for a row its track does not own. The list builds every track's
+/// Handles, Unavailable and Dump change no state. Handles is asked of each track in order until one claims the row, for
+/// every row that reaches the list, so it returns false, and never throws, for a row its track does not own. The list builds every track's
 /// rows when ShellRows is first used, with D02 on or off, so a track's constructor does nothing: its state is made
 /// when it first handles a row.
 /// </remarks>
@@ -74,7 +74,21 @@ public static class ShellRows
         drafts.AddRows(rows);
         registry.AddRows(rows);
         DraftIds.UnionWith(drafts.Order);
-        return drafts.Order.ToArray();
+        var ids = drafts.Order.ToList();
+        // A1 (CR-D03-3): the History dock's draft rows, wherever the dock shows. Sample mode registers the whole draft
+        // file itself, and the registry refuses a repeated id, so they are added here outside sample mode only.
+        if (!ShellChrome.SampleOn)
+        {
+            var older = new CommandRegistry();
+            older.AddRows(File.ReadAllText(Path.Combine(folder, "command-rows-draft.json")));
+            foreach (string id in RowsA.HistoryDrafts)
+            {
+                registry.Add(older.Commands[id]);
+                DraftIds.Add(id);
+                ids.Add(id);
+            }
+        }
+        return ids;
     }
 
     /// <summary>Whether a track's rows carry out this row now (D02 on only).</summary>

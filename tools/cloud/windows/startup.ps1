@@ -78,10 +78,13 @@ $Pins = @{
   # (https://learn.microsoft.com/en-us/visualstudio/install/use-command-line-parameters-to-install-visual-studio).
   vsbuildtools = @{ Url = 'https://download.visualstudio.microsoft.com/download/pr/95995f57-8355-4ff5-8d90-a7e1669fb3b3/310c13b8238876afb4e823a91112230ee2d2c5a45c431d4062af7aadedff9c4c/vs_BuildTools.exe'
                     Algorithm = 'SHA256'; Hash = '310c13b8238876afb4e823a91112230ee2d2c5a45c431d4062af7aadedff9c4c' }
-  # The NVIDIA GRID (RTX vWS) driver of the T4 fallback: refused. Google lists the GRID drivers for Compute Engine on
-  # https://docs.cloud.google.com/compute/docs/gpus/grid-drivers-table, but no Windows Server 2025 build and its
-  # SHA-256 could be confirmed on 6 December 2026, so a T4 run fails closed until a pin is added here.
-  grid = @{ Url = $null; Algorithm = 'SHA256'; Hash = $null }
+  # The NVIDIA GRID (RTX vWS) driver of the T4 fallback: vGPU 20.2, Windows driver 596.86, the Windows example of
+  # https://docs.cloud.google.com/compute/docs/gpus/install-grid-drivers. NVIDIA validates release 20.2 on Windows
+  # Server 2025 guests (https://docs.nvidia.com/vgpu/20.0/grid-vgpu-release-notes-vmware-vsphere/validated-platforms.html).
+  # The hash is Google's own, from the .sha256 file beside the installer; checked on 6 December 2026 against a download
+  # (749,032,456 bytes) and the object's MD5 and CRC32C.
+  grid = @{ Url = 'https://storage.googleapis.com/nvidia-drivers-us-public/GRID/vGPU20.2/596.86_grid_win10_win11_server2022_server_2025_dch_64bit_international.exe'
+            Algorithm = 'SHA256'; Hash = '4b926d9e8f6ba1f391da436a1724e1d104081d6ea6a9604c77738caa201a9627' }
 }
 # Godot 4.7.2 .NET and dxc are pinned by tools/toolchain.lock.json at the commit (entries godot and dxc), and read
 # from it after the clone; Godot is the zip that .github/workflows/windows-headless.yml checks against the godot
@@ -301,8 +304,19 @@ function Grant-Folder([string]$Path, [string]$Right) {
 
 function Install-Tools($P) {
   if ($P.gpu -eq 't4') {
-    # The fallback's GRID driver comes first, so that a T4 run without a pinned driver stops before an hour of setup.
+    # The fallback's GRID driver comes first, so that a T4 run whose driver fails stops before an hour of setup. Google's
+    # Windows script (GoogleCloudPlatform/compute-gpu-installation, windows/install_gpu_driver.ps1) runs the package with
+    # /s /n (silent, no restart) and only warns on an exit code other than 0. NVIDIA's setup answers 0, or 1 when it
+    # needs a restart (https://docs.nvidia.com/datacenter/tesla/driver-installation-guide/latest/windows.html). Any
+    # other code stops the run only when no NVIDIA display adapter came up. Setup restarts the VM into the run user's
+    # session later in any case, and run.ps1's probe logs nvidia-smi's licence and driver model.
     Get-Pinned 'grid' $Pins.grid "$Downloads\grid.exe"
+    $code = Invoke-Logged "$Downloads\grid.exe" @('/s', '/n') 'install-grid' 30
+    $nvidia = @(Get-CimInstance Win32_VideoController | Where-Object { $_.Name -like 'NVIDIA*' })
+    foreach ($a in $nvidia) { Log "display adapter after the GRID install: $($a.Name) ($($a.DriverVersion))" }
+    if ($code -ne 0 -and $code -ne 1 -and $nvidia.Count -eq 0) {
+      throw "the GRID driver installer exited $code, and no NVIDIA display adapter came up" }
+    Log "installed the GRID driver (exit $code)"
   }
   # Visual Studio Build Tools before rustup-init, which otherwise offers to install Visual Studio itself.
   Get-Pinned 'vsbuildtools' $Pins.vsbuildtools "$Downloads\vs_BuildTools.exe"

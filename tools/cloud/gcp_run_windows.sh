@@ -22,8 +22,7 @@
 # Machine: Windows Server 2025 with Desktop Experience (image family windows-2025 of windows-cloud), Spot,
 # c2d-standard-16, no GPU; the product window renders with WARP in an auto-logged-on console session. The fallback,
 # MACHINE=n1-standard-8 GPU=t4, attaches one NVIDIA T4 Virtual Workstation (the T4 with its RTX vWS licence) and
-# installs the GRID driver; its installer has no pinned hash yet, so a T4 run fails closed on the VM until one is
-# pinned in tools/cloud/windows/startup.ps1.
+# installs the GRID driver that tools/cloud/windows/startup.ps1 pins (vGPU 20.2, Windows driver 596.86).
 #
 # The hard cost cap (tools/cloud/cost.sh), checked before the VM is created:
 # - hours x the table's worst-case hourly price must be at most COST_CAP_USD (default 25);

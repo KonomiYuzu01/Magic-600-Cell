@@ -69,7 +69,10 @@ public sealed partial class LearnPane : PanelContainer
         {
             var row = new HBoxContainer { Name = "LearnLevel" + level.Id };
             string id = level.Id;
-            Button card = ChromeWidgets.Tool(level.Id + " " + level.Name, level.Card, true);
+            // The tooltip repeats the clipped name, never the card: a dump reads a button's tooltip as a line (D1), and
+            // the card's words show only once it is asked for.
+            string name = level.Id + " " + level.Name;
+            Button card = ChromeWidgets.Tool(name, name, true);
             card.Alignment = HorizontalAlignment.Left; card.ClipText = true; card.SizeFlagsHorizontal = SizeFlags.ExpandFill;
             card.Pressed += () => { if (Command != null) Command(CardRow, id); else OpenCard(id); };
             Button tryIt = ChromeWidgets.Tool(TryLabel, TryLabel);

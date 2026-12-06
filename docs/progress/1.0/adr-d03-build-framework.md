@@ -1016,3 +1016,108 @@ plan as corrected in pull request 476. Nothing blocks. The dispositions:
         script runs at the first window, before the gate relies on D02's scripts.
     - **CI** (finding F13). `tests/test_shared_chrome.py`, the `tests/test_d02_*.py` files and the `tests/test_d03_*.py`
       files now run in the Windows headless checks on every pull request.
+12. **Phase 2** (6 December 2026). Tracks E, D, A and C merged in that order through one integration branch, with a
+    full-tier run on each track's final head and one on the combined head.
+    - **Mark S.** Section 3 asks for mark S after each merge. Here it comes from the combined head's full-tier run,
+      because the intermediate merge commits never reach main on their own, and each track's final head compiled
+      green on its own run. The four merges had no conflicts.
+    - **Reads.** Each track's diff had one read by a fresh Sonnet subagent.
+      - C (`8e845d6b`): pass. Its five minors go to phase 3.
+      - D (`e898a0dd`): pass. D1's screen text adds button tooltips, list rows and editor lines. A static audit of
+        `d02_run.py` and `track_j.py` found no expectation that compares exact lines, counts them in a way the new
+        lines break, or reads a position that they shift. The q3b cancel comparison depends on runtime, so the first
+        window run checks it.
+        In phase 3 track D found a D1 defect in that head: a closed popup is a Window, not a CanvasItem, so
+        `ScreenText` still read its buttons, and the document row's overflow list stayed in every later dump. The
+        failing check and the one-line fix went onto D's phase 2 branch before the merge (`ee9239e4`, `df3672ce`).
+      - E (`ca0e0505`): one major. The Learn ladder showed with D02 off; it is fixed in `3e36c191`. A delta read then
+        found that the runner never passed the driver's ledger, so the cap on attempts failed open on a fresh VM. That
+        is fixed in `dafc62ac`.
+      - A (`750377be`): one major. `RowsA.Dump` wrote the disclosure's opened and used sets and the palette's use
+        counts, and no control draws them. It is fixed in `c3199e93`: track A writes no dump field.
+    - **Track A's shared-test edit.** A1 changed one pin in `tests/test_renderer_shell.py` (D02Session). The History
+      dock now has one subscriber, which runs every row it raises through `ExecuteAt` as the dock's press, so the pin
+      names that subscriber instead of the old second one. The pass count is unchanged. The edit came before the note
+      that leaves the file to the integrator, and it is accepted. The D02Host filter that all four tracks carry came
+      from main (pull request 484).
+    - **History rows outside sample mode** register only with `--d02`, so C0's rule that nothing of D03 runs without
+      `--d02` holds. Without the flag the dock's tabs read unavailable.
+    - **Dumps.** A track's `Dump` writes a field only if a control draws it when the dump is taken. D1's screen text
+      already carries what is drawn.
+    - **Attempts across runs (E5).** A fresh VM has no work tree, so the cap of two attempts holds across launches only
+      through the driver's ledger (`--ledger`). The runner, `tools/cloud/windows/run.ps1`, was in no track's list; it
+      was assigned to track E for this one change.
+      - The ledger is every run's pushed results, `adr-d03/run/` in the private clone, not one run's folder: `run_id`
+        changes on every launch, a relaunch after a Spot preemption included, so the cap fails closed across launches.
+      - Only real attempts land there with a solve unit's key. A pipeline smoke batch before the run uses check units
+        only, whose key never matches a solve unit's.
+      - The acceptance re-run after the build (list 3) passes its own ledger root, or its units would be refused.
+    - **The report (E5, E6).** It runs on the run's VM, where the driver decodes the sealed list (section 0.5).
+      run.ps1 runs it itself, once, after the run's END and the last batch's push, and pushes it with the final
+      results. No batch may request it. The decoded list's path and content reach no log, dump or brief, and the
+      integrator reads the report only after the run ends. This is track E's second assigned change to
+      `tools/cloud/windows/run.ps1`, in phase 3 on `claude/d03-e-p3`, which merges at C2 after track C.
+    - **"Transferred" (E).** Track E derives it from the level sequence, which the framework does not define
+      exactly. The derivation stays provisional, and Fable rules on it at CS.
+    - **Data root (E).** The shell reads `design/` from `res://design`. It uses a planted unit's `design/` only when that
+      folder holds both `system.json` and `command-table.json`, because `watch_d02.py`'s folder lacks the staged
+      files. Only the first window, on GCP, checks that the planted copy reaches the screen.
+    - **Wiki digests.** Wiki claims pin `Shell.cs`, `project.godot`, `Editor/EditorPanel.cs` and three files in
+      `renderer/core/src` by digest. A track that changes one of these files refreshes only that claim's line, sha256
+      and checked_at, in its own branch, after checking that the cited line still holds. This is the only wiki edit a
+      track makes.
+    - **Phase 3 branches.** Tracks A, C and D work their phase 3 steps on `claude/d03-<track>-p3`, from their phase 2
+      heads. Track B's branch holds only phase 3 work. Track E's `claude/d03-e-p3` starts from main after phase 2's
+      merge. They merge at C2 in the order B, D, A, C, E.
+    - **B3** (track B's report). The host's `m6h_preview_build` (`renderer/bridge/host/src/preview.rs`) refuses
+      everything except a two- or three-twist repair, and it needs Jumble on. Section 1 allows no host change in
+      part 1.
+      - GS row 3 (`d03-b-preview`) therefore shows the sample preview pane in sample mode: a Library macro's preview,
+        staged through `PreviewModel.Show` with its origin chain and release number; the sample rule's effects; the
+        scrub, with the prefix commit rechecked as its own preview; and the frame from the author class.
+      - The drawn base-puzzle pose moves to K2 with the host change, and D03-P-19's part shrinks.
+      - `ShellPreview` does not mount in sample mode.
+    - **File ownership.** These files are added to section 2's table:
+      - Track B: `tools/looklab/app/Live/LabSolve.cs`, for the chain hook (`PreviewModel.SourceOf`).
+      - Track B: `tools/looklab/app/Chrome/Ui/JumbleHost.cs` and `tools/looklab/app/Chrome/Model/SetupSearch.cs`.
+        Each gets one accessor for the existing `ReleaseRecord`, so previews, checks and tool jobs share one sequence
+        (R6 N-1).
+      - Track E, for one change: `tools/cloud/windows/run.ps1`.
+    - **C1 for track B** (Fable). Pass. Major M1 was that the chain was checked but never supplied; B3 closes it, and
+      every `Show` call is pinned with its chain's source (`EveryShowCall` in `tests/test_d03_b.py`). Minors 1 to 5
+      are handled.
+    - **C3's sample file** lives in `tools/looklab/data/samples/d03/`. `build_shell.py` stages it with the whole samples
+      tree, and `test_d02_samples` pins only `samples/jumble/`.
+    - **Focus allowlist.** At phase 2's merge, each file's count equals its allowance. C6 and D4 run in phase 3, so the
+      test becomes equality after phase 3 merges at C2, not now.
+      - `ChromeWidgets.Tool` (`ChromeFrame.cs`, track C) keeps `FocusModeEnum.None` in part 1. Focusable tool buttons
+        would take keys from the repair list's key route (B32's key_focus checks), and its entry stays when the test
+        becomes equality.
+      - The keyboard reach of tool buttons against the key route is open for the design table.
+    - **Fit defects.** C6's fit check found two defects in track A's `SessionPanels.cs`: the text of the "Preview
+      pending" chip touches its top edge, and History shows "Repai". Track A fixes both in phase 3.
+    - **A2** (track A, phase 3). In sample mode the dock's Undo and Redo act on the sample's own moves
+      (`LabDemo.OwnRows`, the moves that `SampleMount` keeps), never on the host session. The keys and the palette's
+      `session.undo` stay on the real session. The failing check is `f66af3e3` on `claude/d03-a-p3`. That the keys
+      and the sample dock then act on different histories goes to the design table.
+    - **D2 before A6.** D2 lands first, on `claude/d03-d-p3` (`12a0c0c7`). Track A merges that exact commit into
+      `claude/d03-a-p3` once its full-tier run is green, and only then starts A6, which uses D2's `SymbolInput` and
+      `SymbolKeys`.
+    - **B's dump fields.** `RowsB.Dump` writes `sample_preview` and `sample_last_commit`. Track B names the control
+      that draws each field, drops any field that no control draws, and pins the exact field list. At C2 the README's
+      list of the `d03` object's fields gains B's fields.
+    - **Probe fixes.** The GCP runner's first two probes stopped in setup:
+      - The first failed to install the renderer-spike environment. Pull request 485 installs only CMake and Ninja,
+        through `tools/cloud/requirements_subset.py`.
+      - The second failed at step 17. `New-Item -Force` on a registry key that already exists deletes the key first.
+        Pull request 486 creates a key only when it is missing.
+      - Pull request 486 also fixes the display calls. PowerShell passes `$null` to a .NET string parameter as an
+        empty string, which is not the null device name that `EnumDisplaySettings` needs, so a C# helper makes the call.
+      - Pull request 486 also makes the watch report a restart during the run as 31, not as a lost process (35), and
+        read an exit code only when the file is complete.
+      - Before another paid run, `.github/workflows/cloud-rehearsal.yml` runs the VM's own scripts free on a
+        GitHub-hosted `windows-2025` runner: setup as SYSTEM, the probe as the run user, and the watch.
+      - The third probe (`20261206T072955Z-probe-8997a1cb`, on `c2d-standard-16`) ran end to end. Its window lane fails
+        on WARP, as on the free runner, and the cloud display reaches only 1920x1200, below `desktop_min` (2000x1200).
+        The T4 fallback's GRID driver is pinned in `5b17601a` (vGPU 20.2, Windows driver 596.86), and the T4 probe is
+        its first test. Whether the cloud desktop may stay below `desktop_min` goes to Fable at CS.
