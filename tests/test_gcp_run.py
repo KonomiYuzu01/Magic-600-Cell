@@ -1682,6 +1682,23 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertNotIn("Get-SealedFile", answer)
         self.assertNotIn("--defects", answer)
 
+    def test_f4_setup_builds_the_d02_fixtures_and_a_unit_not_run_is_counted_apart(self):
+        # E-F4: no VM step ran build_d02_fixtures.py, so researcher/lj1-cap launched without wj-ia-300's fixture.
+        startup = "\n".join(ps_code(STARTUP_PS1))
+        fixtures = "\n".join(block(ps_code(STARTUP_PS1), "function Build-Fixtures", "Log \"D02 fixtures:"))
+        self.assertIn("'renderer\\shell\\build_d02_fixtures.py'", fixtures)
+        for state in ("'--state', 'wj-ia-300'",):
+            self.assertIn(state, fixtures)
+        setup = "\n".join(block(ps_code(STARTUP_PS1), "function Invoke-Setup", "Restart-Computer -Force"))
+        self.assertLess(setup.index("Build-Product $godot"), setup.index("Build-Fixtures"))
+        self.assertIn("if ($P.suite -like 'd03-*') { Build-Fixtures }", setup)
+        self.assertNotIn("Fail-Setup", fixtures)  # a missing fixture leaves its units not run; setup goes on
+        unit = "\n".join(block(ps_code(RUN_PS1), "function Invoke-Unit", "function Invoke-Report"))
+        self.assertIn("if ($U.kind -eq 'solve' -and $code -eq 4) { return 'not run' }", unit)
+        body = self.batches()
+        self.assertIn("elseif ($result -eq 'not run') { $notRun++ }", body)
+        self.assertIn('$passed passed, $notBuilt not built, $notRun not run, $failed failed or refused"', body)
+
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
 class D03RerunSealedTests(StubbedGcloud):

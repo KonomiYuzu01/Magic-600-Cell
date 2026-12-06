@@ -730,6 +730,36 @@ class Fix(Sandbox):
         self.assertIn("foreach (Node child in node.GetChildren(true))", helper)
         self.assertLess(player.index('TryGetProperty("click_control"'), player.index('TryGetProperty("click_text"'))
 
+    def test_f4_a_unit_whose_state_fixture_is_missing_is_not_run(self):
+        # E-F4: researcher/lj1-cap ran without its state fixture (d02_run adds --d02-fixture only when the fixture is
+        # written), so the generic Jumble-on session launched and the unit measured nothing. Such a unit is now refused
+        # before play with status not_run, counted apart from played, and it is not an attempt.
+        unit = "researcher/lj1-cap"
+        kept = solve_test.d02_run.FIXTURES
+        solve_test.d02_run.FIXTURES = self.root / "no-fixtures"
+        try:
+            shell = FakeShell()
+            code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("n1"),
+                                               "window", player=shell)
+            self.assertEqual((code, record["status"], shell.calls), (0, "not_run", []))
+            self.assertEqual(solve_test.attempts(self.out("n2"), record["key"]), 0, "a unit not run is not an attempt")
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                exit_code = solve_test.main(["--unit", unit, "--script", str(self.script(unit_script(unit, [{"chord": "A"}]))),
+                                             "--out", str(self.out("n3")), "--lane", "window"])
+            self.assertEqual(exit_code, solve_test.NOT_RUN_EXIT)
+            self.assertEqual(solve_test.NOT_RUN_EXIT, 4)
+            self.assertIn("M600_D03_UNIT_NOT_RUN", out.getvalue())
+            (solve_test.d02_run.FIXTURES / "wj-ia-300").mkdir(parents=True)
+            (solve_test.d02_run.FIXTURES / "wj-ia-300" / "fixture.json").write_text("{}")
+            code, played = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("n4"),
+                                               "window", player=shell)
+            self.assertEqual(played["status"], "played")
+        finally:
+            solve_test.d02_run.FIXTURES = kept
+        doc = solve_test.report(self.root)
+        self.assertEqual((doc["profiles"]["researcher"]["not_run"], doc["profiles"]["researcher"]["units"]), (2, 3))
+
 
 class Runner(unittest.TestCase):
     """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes
