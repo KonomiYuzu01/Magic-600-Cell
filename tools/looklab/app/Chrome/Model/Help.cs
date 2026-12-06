@@ -35,8 +35,11 @@ public sealed class HelpCatalog
     private readonly CommandRegistry commands;
     public IReadOnlyList<HelpLevel> Levels { get; }
 
+    /// <summary>The folder the glossary was read from, or null for a catalog made from text.</summary>
+    public string? Folder { get; private init; }
+
     public static HelpCatalog Load(string glossaryPath, string figuresPath, CommandRegistry commands) =>
-        new(File.ReadAllText(glossaryPath), File.ReadAllText(figuresPath), commands);
+        new(File.ReadAllText(glossaryPath), File.ReadAllText(figuresPath), commands) { Folder = Path.GetDirectoryName(Path.GetFullPath(glossaryPath)) };
 
     public HelpCatalog(string glossaryText, string figuresText, CommandRegistry commands)
     {
@@ -110,10 +113,30 @@ public sealed class HelpCatalog
     }
 }
 
-public sealed class LearnModel(HelpCatalog catalog)
+public sealed class LearnModel(HelpCatalog catalog, LearnLadder? ladder = null)
 {
     public const string ChooseTerm = "Choose a term.";
     public IReadOnlyList<HelpLevel> Levels => catalog.Levels;
+    /// <summary>
+    /// ADR-D03's Learn ladder (E2): the one given, else the learn folder beside the glossary's folder when it holds one
+    /// (the shell stages learn/ beside design/), else none. A ladder file that does not read leaves no ladder and says
+    /// why in <see cref="LadderProblem"/>; the glossary columns stay as they are.
+    /// </summary>
+    private readonly (LearnLadder? Ladder, string? Problem) found = ladder != null ? (ladder, null) : FindLadder(catalog.Folder);
+    public LearnLadder? Ladder => found.Ladder;
+    public string? LadderProblem => found.Problem;
+
+    private static (LearnLadder?, string?) FindLadder(string? folder)
+    {
+        if (folder == null || LearnLadder.FolderBeside(folder) is not { } learn) return (null, null);
+        try { return (LearnLadder.Load(learn), null); }
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or FormatException
+            or KeyNotFoundException or InvalidOperationException)
+        {
+            return (null, error.Message);
+        }
+    }
+
     public HelpReading? Selected { get; private set; }
     public string LevelName { get; private set; } = "";
     public HelpFigure? Figure => Selected == null ? HelpGeometry.Exact.Figure(HelpFigureKind.Polytope) : Selected.Figure;

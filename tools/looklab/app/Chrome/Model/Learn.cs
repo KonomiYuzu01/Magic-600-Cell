@@ -58,6 +58,8 @@ public sealed class LearnLadder
     public LearnMarks Marks { get; }
     /// <summary>The level whose card is open, or null. Opening a card is a view; it changes no mark.</summary>
     public LearnLevel? Selected { get; private set; }
+    /// <summary>The fixture Try opened last, or null. Opening one is a view of its task; it changes no mark.</summary>
+    public LearnFixture? OpenFixture { get; private set; }
     /// <summary>The last check's result, or null before the first.</summary>
     public LearnCheck? LastCheck { get; private set; }
     public event Action? Changed;
@@ -173,6 +175,23 @@ public sealed class LearnLadder
         Changed?.Invoke();
         return true;
     }
+
+    /// <summary>
+    /// Try (PV-1): opens the level's card and its fixture, if it has a built one; answers false for an unknown level.
+    /// The host runs session.practice first. A level with no fixture opens its card only; a blocked fixture never opens.
+    /// </summary>
+    public bool Try(string id)
+    {
+        if (!byId.TryGetValue(id, out LearnLevel? level)) return false;
+        Selected = level;
+        OpenFixture = level.Fixture is { } named && fixtures[named] is { Built: true } fixture ? fixture : null;
+        Changed?.Invoke();
+        return true;
+    }
+
+    /// <summary>The fixture that blocks Try on this level, or null when Try can run (a built fixture, or none).</summary>
+    public LearnFixture? Blocked(string id) =>
+        byId.TryGetValue(id, out LearnLevel? level) && level.Fixture is { } named && !fixtures[named].Built ? fixtures[named] : null;
 
     /// <summary>
     /// Compares a reading with a fixture's answer. A pass marks the fixture's level passed; a miss changes no mark. A

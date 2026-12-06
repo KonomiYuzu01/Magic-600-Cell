@@ -147,5 +147,53 @@ class LadderData(unittest.TestCase):
         self.assertEqual((progress["passed"], progress["transferred"]), ([], []))
 
 
+class LadderPane(unittest.TestCase):
+    """E2 (rows D03-L-03, D03-L-06; PV-1): the ladder as the Learn pane's third column, Open card and Try."""
+
+    def test_the_card_with_its_disclosed_rows_stays_within_fifty_words(self):
+        for level in load(LEARN / "levels.json")["levels"]:
+            with self.subTest(level=level["id"]):
+                self.assertLessEqual(len(level["card"].split()) + len(level["discloses"]["keys"]), 50)
+
+    def test_the_pane_asks_the_host_for_the_two_draft_rows(self):
+        pane = text(LAB / "app" / "Chrome" / "Ui" / "LearnPane.cs")
+        self.assertIn('public const string CardRow = "learn.card.open", TryRow = "learn.level.try", TryLabel = "Try";', pane)
+        self.assertIn("public event Action<string, string?>? Command;", pane)
+        self.assertIn("if (model.Ladder is { } ladder) AddLadder(ladder);", pane)
+        drafts = {row["id"]: row for row in load(DESIGN / "command-rows-d03.json")["commands"]}
+        self.assertEqual(drafts["learn.card.open"]["label"], "Open card")
+        self.assertEqual(drafts["learn.level.try"]["label"], "Try")
+        for row in ("learn.card.open", "learn.level.try"):
+            self.assertNotIn("key", drafts[row])
+        # A control never disables or hides another: the ladder sets no Disabled and changes no row's availability.
+        self.assertNotRegex(pane, r"\bDisabled\s*=")
+
+    def test_the_rows_carry_out_only_the_ladders_rows_and_keep_no_state(self):
+        rows = text(PROJECT / "D03" / "RowsE.cs")
+        self.assertIn("public bool Handles(string command, string? argument) => command is LearnPane.CardRow or "
+                      "LearnPane.TryRow;", rows)
+        self.assertRegex(rows, r"public string\? Unavailable\(string command, string\? argument\)\s*\{\s*if \(!Handles"
+                               r"\(command, argument\)\)\s*\{\s*return null;")
+        # Try runs session.practice through the shell's own row path unless the views carry the practice mark.
+        self.assertIn('private const string Practice = "session.practice"', rows)
+        self.assertIn("ShellChrome.Run?.Invoke(Practice, null);", rows)
+        self.assertIn("PracticeMark.Slot", rows)
+        # No field: the class keeps no state, and it reads no file (LearnModel catches the ladder file's failures).
+        self.assertNotRegex(rows, r"\n    private (?!const|static)[^(]*;")
+        self.assertNotRegex(rows, r"\b(File|Directory)\.")
+        help_ = text(LAB / "app" / "Chrome" / "Model" / "Help.cs")
+        self.assertIn("catch (Exception error) when (error is IOException or UnauthorizedAccessException or "
+                      "JsonException or FormatException", help_)
+
+    def test_the_ladder_enables_nothing(self):
+        """Rule R1: no ladder code names a command's availability, a key or a layout's vocabulary."""
+        for path in (LAB / "app" / "Chrome" / "Model" / "Learn.cs", LAB / "app" / "Chrome" / "Ui" / "LearnPane.cs",
+                     PROJECT / "D03" / "RowsE.cs"):
+            source = text(path)
+            with self.subTest(file=path.name):
+                for word in ("Enable", "Unlock", "Grant", "Keymap", "AddRows", "Bind("):
+                    self.assertNotIn(word, source)
+
+
 if __name__ == "__main__":
     unittest.main()

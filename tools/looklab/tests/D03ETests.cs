@@ -14,6 +14,7 @@ internal static partial class Program
         ("D03ELadderKeepsTheFilesOrder", D03ELadderKeepsTheFilesOrder),
         ("D03ELadderMarksChangeOnlyAfterACheck", D03ELadderMarksChangeOnlyAfterACheck),
         ("D03ELadderCheckNamesNoMove", D03ELadderCheckNamesNoMove),
+        ("D03ELadderTryOpensTheFixtureAndNoMark", D03ELadderTryOpensTheFixtureAndNoMark),
     };
 
     private static string D03ELearnFolder => FileAt("data/learn");
@@ -89,5 +90,20 @@ internal static partial class Program
         string[] members = typeof(LearnLadder).GetMembers().Select(member => member.Name).Distinct().ToArray();
         foreach (string word in new[] { "Enable", "Unlock", "Grant", "Gate", "Stage", "Suggest", "Next", "Hint", "Move", "Twist" })
             Check(!members.Any(name => name.Contains(word, StringComparison.OrdinalIgnoreCase)), "the ladder has a member named " + word);
+    }
+
+    // E2: Try opens the level's card and its built fixture and changes no mark; a level with no fixture opens its card
+    // only; a blocked fixture is named for the host's refusal and never opens.
+    private static void D03ELadderTryOpensTheFixtureAndNoMark()
+    {
+        var ladder = new LearnLadder(D03ELevels, D03EFixtures, D03EProgress);
+        Check(ladder.Try("LV3") && ladder.Selected?.Id == "LV3" && ladder.OpenFixture?.Id == "f-lv3", "Try did not open the fixture");
+        Check(!ladder.Passed("LV3") && ladder.LastCheck == null, "Try changed a mark or ran a check");
+        Check(ladder.Try("LV0") && ladder.Selected?.Id == "LV0" && ladder.OpenFixture == null, "Try on a level without a fixture opened one");
+        Equal(ladder.Blocked("LV5")?.Blocked, "target.current.set");
+        Check(ladder.Blocked("LV3") == null && ladder.Blocked("LV0") == null && ladder.Blocked("LV99") == null, "a level that Try can run is blocked");
+        Check(ladder.Try("LV5") && ladder.OpenFixture == null, "a blocked fixture opened");
+        Check(!ladder.Try("LV99"), "Try ran on an unknown level");
+        Sequence(ladder.Levels.Select(level => ladder.MarkWords(level.Id)[0]), new[] { "transferred", "open", "open", "open" });
     }
 }

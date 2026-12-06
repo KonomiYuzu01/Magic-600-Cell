@@ -1,20 +1,138 @@
 using System.Collections.Generic;
+using System.Linq;
+using Godot;
 using Magic600.Chrome;
+using Magic600.Shell.D02;
 
 namespace Magic600.Shell.D03;
 
-/// <summary>Track E's rows (learning and the run): empty until the track's first step (A0 registers it).</summary>
+/// <summary>
+/// Track E's rows (learning and the run): the Learn ladder's two draft rows, learn.card.open and learn.level.try (step
+/// E2; PV-1), each with a level id. Open card brings Learn into view and opens the level's card. Try runs
+/// session.practice, an existing row, unless the views already carry the practice mark, then opens the level's card and
+/// its fixture in the level's layout and says the fixture's task. A level discloses and never enables (the learning
+/// sequence's rule R1): no row here changes another row's availability.
+/// </summary>
+/// <remarks>
+/// The class keeps no state: it finds the Learn pane and the frame in the scene tree each time, so Handles, Unavailable
+/// and Dump read and never write, and the constructor does nothing. It reads no file: the ladder is read by LearnModel
+/// (Help.cs), which catches that file's named failures and then shows no ladder.
+/// </remarks>
 public sealed class RowsE : IShellRows
 {
-    public bool Handles(string command, string? argument) => false;
+    private const string Practice = "session.practice", Learn = "reference";
 
-    public string? Unavailable(string command, string? argument) => null;
+    public bool Handles(string command, string? argument) => command is LearnPane.CardRow or LearnPane.TryRow;
+
+    public string? Unavailable(string command, string? argument)
+    {
+        if (!Handles(command, argument))
+        {
+            return null;
+        }
+        if (FindPane()?.Ladder is not { } ladder)
+        {
+            return ShellChrome.NotHere;
+        }
+        string? id = Level(ladder, argument);
+        if (id == null)
+        {
+            return $"{argument?.Trim() ?? LearnPane.TryLabel}: {ShellChrome.NotHere}";
+        }
+        if (command == LearnPane.TryRow)
+        {
+            if (!ShellSession.Handles(Practice))
+            {
+                return ShellChrome.NotHere;
+            }
+            if (ShellSession.Unavailable(Practice) is { } why)
+            {
+                return why;
+            }
+            if (ladder.Blocked(id) is { } blocked)
+            {
+                return $"{id}: {ShellChrome.NotHere} ({blocked.Blocked})";
+            }
+        }
+        return null;
+    }
 
     public void Execute(string command, string? argument, UserEvent? asked)
     {
+        // Unavailable answered null, so the pane, its ladder and the level exist.
+        LearnPane pane = FindPane()!;
+        LearnLadder ladder = pane.Ladder!;
+        string id = Level(ladder, argument)!;
+        ChromeFrame? frame = Find<ChromeFrame>();
+        switch (command)
+        {
+            case LearnPane.CardRow:
+                frame?.SelectWorkspace(Learn);
+                pane.OpenCard(id);
+                break;
+            case LearnPane.TryRow:
+                if (frame == null || !Practising(frame))
+                {
+                    ShellChrome.Run?.Invoke(Practice, null);
+                }
+                ladder.Try(id);
+                frame?.SelectWorkspace(ladder.Level(id)!.Layout);
+                if (ladder.OpenFixture is { } fixture)
+                {
+                    frame?.Say(fixture.Task);
+                }
+                break;
+        }
     }
 
     public void Dump(IDictionary<string, object?> line)
     {
+        if (FindPane()?.Ladder is not { } ladder)
+        {
+            return;
+        }
+        // What the ladder shows: the open card's level, and the level whose fixture task is shown under it.
+        line["learn"] = new SortedDictionary<string, object?>
+        {
+            ["card"] = ladder.Selected?.Id,
+            ["task"] = ladder.OpenFixture is { } fixture && fixture.Level == ladder.Selected?.Id ? fixture.Level : null,
+        };
+    }
+
+    /// <summary>The level a row names: its argument, or with none the open card's level; null when the ladder has neither.</summary>
+    private static string? Level(LearnLadder ladder, string? argument)
+    {
+        string? id = string.IsNullOrWhiteSpace(argument) ? ladder.Selected?.Id : argument.Trim();
+        return id != null && ladder.Level(id) != null ? id : null;
+    }
+
+    /// <summary>Whether the views carry the practice mark that session.practice adds (ShellSession.Marks).</summary>
+    private static bool Practising(ChromeFrame frame) => new[] { frame.Global, frame.Local }.Any(view =>
+        GodotObject.IsInstanceValid(view) && view.Marks.GetChildren().Any(mark =>
+            mark.HasMeta("slot") && mark.GetMeta("slot").AsString() == PracticeMark.Slot));
+
+    private static LearnPane? FindPane() => Find<LearnPane>();
+
+    private static T? Find<T>() where T : Node
+    {
+        if (Engine.GetMainLoop() is not SceneTree tree)
+        {
+            return null;
+        }
+        var queue = new Queue<Node>();
+        queue.Enqueue(tree.Root);
+        while (queue.Count > 0)
+        {
+            Node node = queue.Dequeue();
+            if (node is T found && GodotObject.IsInstanceValid(found))
+            {
+                return found;
+            }
+            foreach (Node child in node.GetChildren())
+            {
+                queue.Enqueue(child);
+            }
+        }
+        return null;
     }
 }
