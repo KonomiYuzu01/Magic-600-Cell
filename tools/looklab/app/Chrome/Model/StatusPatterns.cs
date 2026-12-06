@@ -31,6 +31,68 @@ public sealed class StatusPatterns
         return preview.Status == PreviewStatus.Ready ? new(moving, prefix, null) : default;
     }
 
+    // ADR-D03 C3 (D03-C-13, D03-P-10 part): the sample status map. Sample data, authored and not computed from a solve:
+    // for the bound sample state it names, the pieces each move of the sample draft stands for (move i stands for entry
+    // i modulo their count) and the pieces a stale preview stands for.
+    public const string SampleMapFormat = "magic600-d03-status-sample/1";
+    public sealed record SampleMap(string State, IReadOnlyList<int[]> Moves, int[] Stale);
+
+    public static SampleMap ReadSampleMap(string text, int pieceCount)
+    {
+        using var file = JsonDocument.Parse(text);
+        var root = file.RootElement;
+        if (!root.TryGetProperty("format", out var format) || format.GetString() != SampleMapFormat)
+            throw new InvalidDataException("unknown status sample map format");
+        if (!root.TryGetProperty("sample", out var sample) || sample.ValueKind != JsonValueKind.True)
+            throw new InvalidDataException("a status sample map must be labelled as sample");
+        string state = root.GetProperty("state").GetString() ?? "";
+        if (state.Length == 0) throw new InvalidDataException("a status sample map needs a state");
+        int[] Pieces(JsonElement list)
+        {
+            int[] set = list.EnumerateArray().Select(e => e.GetInt32()).ToArray();
+            if (set.Length == 0 || set.Distinct().Count() != set.Length || set.Any(p => p < 0 || p >= pieceCount))
+                throw new InvalidDataException("a status sample map needs nonempty lists of distinct, valid piece IDs");
+            return set;
+        }
+        var moves = root.GetProperty("moves").EnumerateArray().Select(Pieces).ToArray();
+        if (moves.Length == 0) throw new InvalidDataException("a status sample map needs the pieces of at least one move");
+        return new SampleMap(state, moves, Pieces(root.GetProperty("stale")));
+    }
+
+    // The sample draft's preview as status feed, as RepairFeed gives the repair's: none without a preview; a stale one
+    // marks the map's stale pieces; a ready one marks the pieces of its moves as moving and, at a prefix (the scrub
+    // short of its last move), the pieces of the prefix's moves as an unchecked prefix. Impossible and refused previews
+    // mark nothing. It reads the preview and changes nothing.
+    public static PreviewFeed SampleFeed(SampleMap map, Preview? preview, int scrub, int pieceCount)
+    {
+        if (preview == null || preview.Moves.Count == 0) return default;
+        byte[] Mask(int moves)
+        {
+            var mask = new byte[pieceCount];
+            for (int i = 0; i < moves; i++) foreach (int piece in map.Moves[i % map.Moves.Count]) mask[piece] = 1;
+            return mask;
+        }
+        if (preview.Status == PreviewStatus.Stale)
+        {
+            var stale = new byte[pieceCount];
+            foreach (int piece in map.Stale) stale[piece] = 1;
+            return new(null, null, stale);
+        }
+        if (preview.Status != PreviewStatus.Ready) return default;
+        bool prefix = !preview.WholeOnly && scrub > 0 && scrub < preview.Moves.Count;
+        return new(Mask(preview.Moves.Count), prefix ? Mask(scrub) : null, null);
+    }
+
+    // ADR-D03 C3 (D03-C-11; ADR-D01.46 and .65): the pieces a focus layer puts outside its pane, dimmed or hidden: every
+    // piece that is not a member of the focused layer, except a protection conflict, which breaks through every focus
+    // layer and stays fully visible. A layer never changes mechanical state; this only says what is drawn.
+    public static bool[] Outside(int pieces, Func<int, bool> member, Func<int, bool> conflict)
+    {
+        var outside = new bool[pieces];
+        for (int piece = 0; piece < pieces; piece++) outside[piece] = !member(piece) && !conflict(piece);
+        return outside;
+    }
+
     public static int[]?[] PreviewStatuses(int pieces, IEnumerable<int> protectedPieces, byte[]? slice, PreviewFeed repair)
     {
         bool Moves(int p) => slice?[p] > 0 || repair.Moving?[p] > 0;

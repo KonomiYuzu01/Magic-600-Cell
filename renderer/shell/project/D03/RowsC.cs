@@ -9,7 +9,8 @@ namespace Magic600.Shell.D03;
 
 /// <summary>
 /// Track C's rows (canvas and views). C1 (D03-C-18, D03-C-02): no row yet; the dump's <c>c_views</c> object says what
-/// the views show of the shared pick context and where the strip's anchors sit, for the d03-c-base-pick script.
+/// the views show of the shared pick context and where the strip's anchors sit, for the d03-c-base-pick script; C2
+/// (D03-C-12) adds the chart Global draws, for d03-c-hopf-anchors. C7 (D03-C-04 part) carries the draft row camera.link.
 /// </summary>
 public sealed class RowsC : IShellRows
 {
@@ -19,12 +20,30 @@ public sealed class RowsC : IShellRows
     /// </summary>
     internal static Func<LookLab.App.Live.SampleMount?>? Sample { get; set; }
 
-    public bool Handles(string command, string? argument) => false;
+    /// <summary>C4: the frame whose free panes' heads carry the frame-wide marks (Shell.cs sets it; wiring only).</summary>
+    internal static Func<ChromeFrame?>? Frame { get; set; }
 
-    public string? Unavailable(string command, string? argument) => null;
+    /// <summary>C7 (D03-C-04 part): the draft row camera.link, with no key.</summary>
+    public bool Handles(string command, string? argument) => command == ViewLink.Row;
 
+    public string? Unavailable(string command, string? argument) =>
+        command == ViewLink.Row ? ViewLink.ArgumentReason(argument) : null;
+
+    /// <summary>
+    /// C7: links or unlinks Global's and Local's rotation (ShellLocal.Linked, the link the shell already has; a filter
+    /// of view only, never mechanical state). The link mark on both frames follows at once, and the frame says the
+    /// mark's own words.
+    /// </summary>
     public void Execute(string command, string? argument, UserEvent? asked)
     {
+        if (command != ViewLink.Row || ViewLink.Next(ShellLocal.Linked, argument) is not bool linked) return;
+        ShellLocal.Linked = linked;
+        if (Frame?.Invoke() is not { } frame || !GodotObject.IsInstanceValid(frame) || ViewLink.Of(linked) is not { } mark) return;
+        var shown = new ViewMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip);
+        bool marked = false;
+        foreach (ViewFrame view in new[] { frame.Global, frame.Local })
+            if (GodotObject.IsInstanceValid(view)) marked |= view.ReplaceMarks(ViewLink.Glyph, shown);
+        if (marked) frame.Say(mark.Tip);
     }
 
     /// <summary>
@@ -42,6 +61,10 @@ public sealed class RowsC : IShellRows
                 ["selection"] = ShellStyle.SentSelection,
                 ["revision"] = ShellStyle.SentRevision,
             },
+            // C7: whether Global's and Local's rotation is linked.
+            ["linked"] = ShellLocal.Linked,
+            // C2: the chart Global draws (its anchors are placed by it).
+            ["chart"] = ShellHopf.Drawn == ShellHopf.Rings ? "rings" : ShellHopf.Drawn == ShellHopf.Sheet ? "sheet" : "chain",
         };
         if (Sample?.Invoke() is { Places: { } places } sample)
         {
@@ -54,9 +77,81 @@ public sealed class RowsC : IShellRows
                 ["Local"] = Anchors(places, state, sample.Solve.LocalAnchors),
             };
         }
+        // C4: the frame-wide marks Global shows, and each shown free pane head's marks, by their words.
+        if (Frame?.Invoke() is { } frame && GodotObject.IsInstanceValid(frame))
+        {
+            // C5: each main view's status line as shown.
+            views["status_lines"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["Global"] = GodotObject.IsInstanceValid(frame.Global) ? frame.Global.Status.Text : null,
+                ["Local"] = GodotObject.IsInstanceValid(frame.Local) ? frame.Local.Status.Text : null,
+            };
+            views["frame_marks"] = frame.PaneMarks().Select(mark => mark.Words).ToArray();
+            views["pane_marks"] = frame.FindChildren("PaneMarks", "HBoxContainer", true, false).OfType<HBoxContainer>()
+                .Where(row => !row.IsQueuedForDeletion() && row.IsVisibleInTree())
+                .Select(row => (object?)new SortedDictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["pane"] = row.GetMeta("pane").AsString(),
+                    ["words"] = row.GetChildren().OfType<Control>().Where(chip => !chip.IsQueuedForDeletion() && chip.HasMeta("words"))
+                        .Select(chip => chip.GetMeta("words").AsString()).ToArray(),
+                }).ToArray();
+        }
         line["c_views"] = views;
+        // C6 (D03-G-03): the texts on screen that do not fit their control, with D02 on (any mode).
+        if (Frame?.Invoke() is { } shown && GodotObject.IsInstanceValid(shown)) line["c_fit"] = Overruns(shown);
     }
 
+    /// <summary>
+    /// C6: each visible label or button whose one-line text is wider than the control (shortened on screen), and each
+    /// chip whose text touches the chip's top edge: its group (the nearest view or panel), its name and its full text.
+    /// Reads only.
+    /// </summary>
+    private static object?[] Overruns(Control root)
+    {
+        var found = new List<object?>();
+        void Walk(Node node, string group)
+        {
+            if (node is CanvasItem { Visible: false }) return;
+            if (node is ViewFrame view) group = "view:" + view.ViewName;
+            else if (node is PanelStateBox panel) group = "panel:" + panel.Id;
+            if (node is Control control && !control.IsQueuedForDeletion() && TextOf(control) is { Length: > 0 } text)
+            {
+                var font = control.GetThemeFont("font");
+                int size = control.GetThemeFontSize("font_size");
+                float need = font.GetStringSize(text, HorizontalAlignment.Left, -1, size).X;
+                bool wraps = control is Label { AutowrapMode: not TextServer.AutowrapMode.Off };
+                if (!wraps && need > control.Size.X + 1)
+                    found.Add(Entry(group, control, text, "shortened"));
+                // A chip's text sits in the chip (SessionWidgets.Chip) or in a row in it (ViewFrame.MarkChip).
+                // (ThemeTypeVariation is a StringName, so it is compared, not pattern-matched.)
+                static bool Chip(Node? node) => node is PanelContainer panel && panel.ThemeTypeVariation.ToString() == "Chip";
+                float top = Chip(control.GetParent()) ? control.Position.Y
+                    : control.GetParent() is HBoxContainer row && Chip(row.GetParent()) ? row.Position.Y + control.Position.Y
+                    : float.PositiveInfinity;
+                if (top < 1 || (top < float.PositiveInfinity && font.GetHeight(size) > control.Size.Y + 1))
+                    found.Add(Entry(group, control, text, "touches the chip's top edge"));
+            }
+            foreach (Node child in node.GetChildren()) Walk(child, group);
+        }
+        Walk(root, "frame");
+        return found.ToArray();
+    }
+
+    private static string? TextOf(Control control) => control switch
+    {
+        Label label => label.Text,
+        Button button => button.Text,
+        _ => null,
+    };
+
+    private static object? Entry(string group, Control control, string text, string fault) =>
+        new SortedDictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["group"] = group, ["name"] = control.Name.ToString(), ["text"] = text, ["fault"] = fault,
+        };
+
+    // A view's anchors as its layer places them, or null when the view has no anchor layer (none was built, or the frame
+    // was rebuilt and the layer freed): null means "no layer", an empty list means "a layer that draws no anchor now".
     private static object?[]? Anchors(CorePlaces places, SolvingState state, AnchorLayer? layer) =>
         layer is null || !GodotObject.IsInstanceValid(layer) ? null
             : places.AnchorPlaces(state, layer.Project).Select(anchor => (object?)new SortedDictionary<string, object?>(StringComparer.Ordinal)

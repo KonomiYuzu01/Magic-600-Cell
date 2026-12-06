@@ -54,7 +54,8 @@ public sealed partial class ViewFrame : PanelContainer
     public HBoxContainer Marks { get; } = new() { MouseFilter = MouseFilterEnum.Ignore };
     // A view's readout rows: the footer's full width, above its name line, each row wrapping by whole readouts.
     public VBoxContainer Readouts { get; } = new() { Name = "Readouts", SizeFlagsHorizontal = SizeFlags.ExpandFill };
-    public Label Status { get; } = ChromeWidgets.Text("", "DimLabel", true);
+    public Label Status { get; } = Named(ChromeWidgets.Text("", "DimLabel", true), "Status");
+    private static Label Named(Label label, string name) { label.Name = name; return label; }
     // The footer's tools and readouts wrap onto a second line rather than widen the frame past the window.
     public HFlowContainer Tools { get; } = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill, SizeFlagsStretchRatio = 4, Alignment = FlowContainer.AlignmentMode.End };
     public bool Focused { get; private set; }
@@ -80,10 +81,15 @@ public sealed partial class ViewFrame : PanelContainer
         column.Add(footer, footer.NaturalHeight);
         var lines = new VBoxContainer(); lines.AddThemeConstantOverride("separation", 0); line.AddChild(lines);
         Readouts.AddThemeConstantOverride("separation", 0); lines.AddChild(Readouts);
+        // ADR-D03 C6 (D03-G-03): the status line has the footer's whole width on a row of its own and wraps rather than
+        // shortens (the art probe saw "nothing h..." beside the tools); its full line stays its tooltip.
+        Status.ClipText = false; Status.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
+        Status.AutowrapMode = TextServer.AutowrapMode.WordSmart; Status.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        var statusRow = new MarginContainer { Name = "StatusRow" }; statusRow.AddThemeConstantOverride("margin_left", tokens.Px("space.2"));
+        statusRow.AddChild(Status); lines.AddChild(statusRow);
         var row = new HBoxContainer(); lines.AddChild(row);
         var pad = new Control { CustomMinimumSize = new Vector2(tokens.Px("space.2"), 0) }; row.AddChild(pad);
-        Status.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        row.AddChild(ChromeWidgets.Text(name, "AccentLabel")); row.AddChild(Status); row.AddChild(Tools);
+        row.AddChild(ChromeWidgets.Text(name, "AccentLabel")); row.AddChild(Tools);
         Marks.Position = new Vector2(tokens.Px("space.3"), tokens.Px("space.3")); Marks.AddThemeConstantOverride("separation", tokens.Px("space.2"));
     }
 
@@ -97,22 +103,76 @@ public sealed partial class ViewFrame : PanelContainer
     // Hovered element, gestures, then set and effective values; the full line stays on hover of the line itself.
     public void SetStatus(string? hovered, IReadOnlyList<string> gestures, string? values)
     {
-        Status.Text = StatusLine.Compose(hovered, gestures, values);
-        Status.TooltipText = StatusLine.Compose(hovered, gestures, values, 4096);
+        status = (hovered, gestures, values);
+        RefreshStatus();
+    }
+
+    // ADR-D03 C5 (D03-F-02 part): the element under the pointer, named for the status line's head when the host gives
+    // the view no word of its own; the line is composed again when it changes.
+    public Func<string?>? Hovered { get; set; }
+    private (string? Host, IReadOnlyList<string> Gestures, string? Values) status = (null, Array.Empty<string>(), null);
+
+    public void RefreshStatus()
+    {
+        string? head = StatusLine.Hovered(status.Host, Hovered?.Invoke());
+        Status.Text = StatusLine.Compose(head, status.Gestures, status.Values);
+        Status.TooltipText = StatusLine.Compose(head, status.Gestures, status.Values, 4096);
     }
 
     // A mark on the view frame: a state role in its colour with its cue as a glyph and a word, never colour alone.
     public Control AddMark(string glyph, string text, string colourToken, string tooltip)
     {
-        var chip = new PanelContainer { ThemeTypeVariation = "Chip", TooltipText = tooltip, MouseFilter = MouseFilterEnum.Pass };
-        var row = new HBoxContainer(); chip.AddChild(row);
-        Label mark = ChromeWidgets.Text(glyph, "MicroLabel"); ChromeIcons.Apply(mark, glyph, tokens.Px("icon.small")); mark.AddThemeColorOverride("font_color", tokens.C(colourToken)); row.AddChild(mark);
-        if (ShowLabels) row.AddChild(ChromeWidgets.Text(text, "MicroLabel")); else chip.TooltipText = text + ": " + tooltip;
+        PanelContainer chip = MarkChip(tokens, ShowLabels, new ViewMark(glyph, text, colourToken, tooltip));
         Marks.AddChild(chip);
+        added.Add((chip, new ViewMark(glyph, text, colourToken, tooltip)));
+        Safe.Raise(MarksChanged);
         return chip;
     }
 
-    public void ClearMarks() { foreach (Node child in Marks.GetChildren()) { Marks.RemoveChild(child); child.QueueFree(); } }
+    // The one mark control: a view frame's marks and a free pane's head (ADR-D03 C4) draw a mark with it.
+    public static PanelContainer MarkChip(TokenSet tokens, bool labels, ViewMark mark)
+    {
+        var chip = new PanelContainer { ThemeTypeVariation = "Chip", TooltipText = mark.Tooltip, MouseFilter = MouseFilterEnum.Pass };
+        var row = new HBoxContainer(); chip.AddChild(row);
+        Label glyph = ChromeWidgets.Text(mark.Glyph, "MicroLabel"); ChromeIcons.Apply(glyph, mark.Glyph, tokens.Px("icon.small")); glyph.AddThemeColorOverride("font_color", tokens.C(mark.Colour)); row.AddChild(glyph);
+        if (labels) row.AddChild(ChromeWidgets.Text(mark.Words, "MicroLabel")); else chip.TooltipText = mark.Words + ": " + mark.Tooltip;
+        return chip;
+    }
+
+    public void ClearMarks()
+    {
+        foreach (Node child in Marks.GetChildren()) { Marks.RemoveChild(child); child.QueueFree(); }
+        added.Clear();
+        Safe.Raise(MarksChanged);
+    }
+
+    // ADR-D03 C7: replaces the first mark with this glyph by the given mark at the same place (or removes it), and
+    // drops any further mark with the glyph; answers whether the frame showed one.
+    public bool ReplaceMarks(string glyph, ViewMark? with)
+    {
+        int at = added.FindIndex(shown => shown.Mark.Glyph == glyph && IsInstanceValid(shown.Chip));
+        if (at < 0) return false;
+        int place = added[at].Chip.GetIndex();
+        foreach (var (chip, _) in added.Where(shown => shown.Mark.Glyph == glyph && IsInstanceValid(shown.Chip)).ToArray())
+        {
+            Marks.RemoveChild(chip); chip.QueueFree();
+        }
+        added.RemoveAll(shown => shown.Mark.Glyph == glyph);
+        if (with != null)
+        {
+            PanelContainer chip = MarkChip(tokens, ShowLabels, with);
+            Marks.AddChild(chip); Marks.MoveChild(chip, Math.Min(place, Marks.GetChildCount() - 1));
+            added.Insert(Math.Min(at, added.Count), (chip, with));
+        }
+        Safe.Raise(MarksChanged);
+        return true;
+    }
+
+    // ADR-D03 C4: the marks this frame shows now, each with its chip (whose "slot" meta the host may set after adding).
+    private readonly List<(Control Chip, ViewMark Mark)> added = new();
+    public IReadOnlyList<(Control Chip, ViewMark Mark)> Shown => added;
+    // Raised when a mark is added or the marks are cleared.
+    public event Action? MarksChanged;
 
     // The visible focus indicator: keys route to the hovered view first (ADR-D01.19).
     public void SetFocused(bool on) { Focused = on; ThemeTypeVariation = (Open ? "ViewFrameOpen" : "ViewFrame") + (on ? "Focus" : ""); }
@@ -511,6 +571,8 @@ public sealed partial class ChromeFrame : Control
         if (documentRow != null && !focus) { var part = new FitScroll(documentRow, "DocumentRowScroll", line); centre.Add(part, part.NaturalHeight); }
         bool localDrawn = OpenGround && LocalDrawn;
         Global = View("Global", globalContent); Local = View("Local", localDrawn ? LocalWrap(localContent) : localContent);
+        Global.MarksChanged += QueuePaneMarks;
+        Global.Hovered = Local.Hovered = () => HoverName?.Invoke();
         if (OpenGround) { Global.Open = true; Global.SetFocused(false); }
         if (localDrawn) { Local.Open = true; Local.SetFocused(false); }
         // The views would like PairShare of the centre's height: the strips, the rail and the bottom dock give way first.
@@ -751,6 +813,14 @@ public sealed partial class ChromeFrame : Control
             tabs.AddChild(tab);
         }
         tabs.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
+        // ADR-D03 C4 (ADR-D01.39, .51; D03-F-13, D03-S-16, D03-F-20): the pane's head is its only frame, so it carries
+        // the frame-wide marks beside its binding chip.
+        if (PaneMarksShown)
+        {
+            var paneMarks = new HBoxContainer { Name = "PaneMarks", MouseFilter = MouseFilterEnum.Ignore };
+            paneMarks.SetMeta("pane", active);
+            tabs.AddChild(paneMarks); paneMarkRows.Add(paneMarks); FillPaneMarks(paneMarks);
+        }
         // ADR-D01.42: the shown free view names its source beside the close button.
         if (panes.TryGetValue(active, out Pane? bound) && bound.Binding is { } binding) tabs.AddChild(new BindingChip(active, binding));
         Button close = ChromeWidgets.Tool("", "Close " + active); ChromeIcons.Apply(close, "pane.close", Tokens.Px("icon.small")); close.Pressed += () => Model.Close(active); tabs.AddChild(close);
@@ -763,6 +833,59 @@ public sealed partial class ChromeFrame : Control
         scroll.AddChild(content); body.AddChild(scroll);
         if (pane != null) paneScrolls[active] = scroll;
         return group;
+    }
+
+    // ADR-D03 C5: the name of the element under the pointer in either main view (the host's pick), or null.
+    public Func<string?>? HoverName { get; set; }
+
+    // The hovered element changed: both main views compose their status lines again.
+    public void RefreshHover()
+    {
+        foreach (ViewFrame? view in new[] { Global, Local })
+            if (view != null && IsInstanceValid(view)) view.RefreshStatus();
+    }
+
+    // ADR-D03 C4: the marks of the whole frame (the Explore state, the practice copy and non-standard colours), as
+    // Global's frame shows them, which every free and preview pane's head repeats with the same mark control and words.
+    public static readonly IReadOnlyList<string> PaneMarkSlots = new[] { ExploreState.Slot, PracticeMark.Slot, ColourMark.Slot };
+    private readonly List<HBoxContainer> paneMarkRows = new();
+    private bool paneMarksQueued, paneMarksShown;
+
+    // Off by default: a host turns the pane heads' marks on (the product shell with --d02 only), and the frame is built
+    // again with them; with it off no pane head carries a mark, as before ADR-D03.
+    public bool PaneMarksShown
+    {
+        get => paneMarksShown;
+        set { if (value != paneMarksShown) { paneMarksShown = value; dirty = true; } }
+    }
+
+    // The host sets a mark's slot after adding it, so the heads are filled once the frame's marks have settled.
+    private void QueuePaneMarks()
+    {
+        if (paneMarksQueued) return;
+        paneMarksQueued = true;
+        Callable.From(() =>
+        {
+            paneMarksQueued = false;
+            paneMarkRows.RemoveAll(row => !IsInstanceValid(row) || row.IsQueuedForDeletion());
+            foreach (HBoxContainer row in paneMarkRows) FillPaneMarks(row);
+        }).CallDeferred();
+    }
+
+    // The frame-wide marks Global shows now, in its order.
+    public IReadOnlyList<ViewMark> PaneMarks() => Global == null || !IsInstanceValid(Global) ? Array.Empty<ViewMark>()
+        : Global.Shown.Where(shown => IsInstanceValid(shown.Chip) && !shown.Chip.IsQueuedForDeletion() && shown.Chip.HasMeta("slot")
+            && PaneMarkSlots.Contains(shown.Chip.GetMeta("slot").AsString())).Select(shown => shown.Mark).ToArray();
+
+    private void FillPaneMarks(HBoxContainer row)
+    {
+        foreach (Node child in row.GetChildren()) { row.RemoveChild(child); child.QueueFree(); }
+        foreach (ViewMark mark in PaneMarks())
+        {
+            PanelContainer chip = ViewFrame.MarkChip(Tokens, Labels, mark);
+            chip.Name = "PaneMark"; chip.SetMeta("words", mark.Words);
+            row.AddChild(chip);
+        }
     }
 
     public override void _ExitTree()

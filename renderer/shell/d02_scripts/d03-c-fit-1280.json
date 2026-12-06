@@ -1,0 +1,18 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-c-fit-1280",
+  "state": "wj-ia-300",
+  "resolution": "1280x720",
+  "note": "ADR-D03 C6 (D03-G-03; GS row 8) at 1280x720 on wj-ia-300's session fixture, in the art probe's flow (docs/progress/1.0/art-capacity-probe.md, 'Not the art'): cap 150 named, repair row 2 staged as the preview, then committed. At each wait no view's status line is shortened, the Preview pending chip's text does not touch its top edge, and History's row of the commit shows Repair whole. Track C's dump lists every text that does not fit (d03.c_fit).",
+  "steps": [
+    {"wait_ms": 4000},
+    {"command": "jumble.cap.name", "argument": "150"},
+    {"wait_ms": 1503},
+    {"command": "jumble.repair.focus"},
+    {"wait_ms": 1005},
+    {"text": "2"},
+    {"wait_ms": 1806},
+    {"command": "operation.preview.commit"},
+    {"wait_ms": 2000}
+  ]
+}
