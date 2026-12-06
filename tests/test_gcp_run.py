@@ -1352,10 +1352,10 @@ class D03PathTests(unittest.TestCase):
         unit = "\n".join(block(ps_code(RUN_PS1), "function Invoke-Unit", "function Invoke-Report"))
         self.assertIn("if ($U.kind -eq 'solve' -and $code -eq 3) { return 'not built' }", unit)
         body = self.batches()
-        self.assertIn("$passed = 0; $notBuilt = 0; $notRun = 0; $failed = 0", body)
+        self.assertIn("$passed = 0; $answered = 0; $notBuilt = 0; $notRun = 0; $failed = 0", body)
         self.assertIn("elseif ($result -eq 'not built') { $notBuilt++ }", body)
-        self.assertIn('$head = "batch $n`: $($passed + $notBuilt + $notRun + $failed) units, $passed passed, $notBuilt not built, '
-                      '$notRun not run, $failed failed or refused"', body)
+        self.assertIn('$head = "batch $n`: $($passed + $answered + $notBuilt + $notRun + $failed) units, $passed passed, '
+                      '$answered answered, $notBuilt not built, $notRun not run, $failed failed or refused"', body)
         self.assertIn("NOT_BUILT_EXIT = 3", (ROOT / "renderer" / "shell" / "solve_test.py").read_text(encoding="utf-8"))
 
 
@@ -1460,7 +1460,7 @@ class D03RehearsalTests(unittest.TestCase):
         self.gen.seed(root, tree, "rehearsal-1")
         run = root / "adr-d03" / tree / "rehearsal-1"
         one = run / "batch-1"
-        head = "batch 1: 5 units, 1 passed, 1 not built, 0 not run, 3 failed or refused"
+        head = "batch 1: 5 units, 1 passed, 0 answered, 1 not built, 0 not run, 3 failed or refused"
         lines = [head, "u01 solve 41 s: pass", "u02 solve 2 s: not built", "u03 solve 44 s: fail: exit 1",
                  "u04 solve 60 s: fail: exit 1", "r01 reach 0 s: refused: the unit could not start"]
         (one / "results").mkdir()
@@ -1477,9 +1477,9 @@ class D03RehearsalTests(unittest.TestCase):
         two = run / "batch-2"
         self.gen.batch2(root, tree, "rehearsal-1")
         (two / "results").mkdir()
-        (two / "results" / "summary.txt").write_text("batch 2: 1 units, 0 passed, 0 not built, 0 not run, 1 failed or refused\n"
+        (two / "results" / "summary.txt").write_text("batch 2: 1 units, 0 passed, 0 answered, 0 not built, 0 not run, 1 failed or refused\n"
                                                      "refused: format is not m600-d03-batch/1\n", encoding="utf-8")
-        (two / "DONE").write_text("batch 2: 1 units, 0 passed, 0 not built, 0 not run, 1 failed or refused\n", encoding="utf-8")
+        (two / "DONE").write_text("batch 2: 1 units, 0 passed, 0 answered, 0 not built, 0 not run, 1 failed or refused\n", encoding="utf-8")
         self.gen.end(root, tree, "rehearsal-1")
         (run / "report.json").write_text(json.dumps({"defects": {"planted": ["zz-synth-1"]}}), encoding="utf-8")
         (self.dir / "logs").mkdir(exist_ok=True)
@@ -1698,7 +1698,7 @@ class D03RehearsalTests(unittest.TestCase):
         body = "\n".join(block(RUN_PS1.read_text(encoding="utf-8").splitlines(), "function Invoke-Batches",
                                "# --- private repository: end"))
         self.assertIn("elseif ($result -eq 'not run') { $notRun++ }", body)
-        self.assertIn('$passed passed, $notBuilt not built, $notRun not run, $failed failed or refused"', body)
+        self.assertIn('$passed passed, $answered answered, $notBuilt not built, $notRun not run, $failed failed or refused"', body)
 
     def test_f5_the_vm_waits_for_judged_json_and_writes_the_judged_report(self):
         # E-F5: after report.json the runner waits, up to $JudgedMinutes (90) and never past 30 minutes before the

@@ -135,7 +135,8 @@ def verdict(root: Path, tree: str, run_id: str, code: int, logs: Path, temps: li
     summary = text_of(one / "results" / "summary.txt").splitlines()
     if done.startswith("\ufeff") or (summary and summary[0].startswith("\ufeff")):
         bad.append("batch-1's DONE or summary.txt starts with a BOM")
-    head = re.fullmatch(r"batch 1: 5 units, (\d) passed, 1 not built, (\d) not run, (\d) failed or refused", done.strip())
+    head = re.fullmatch(r"batch 1: 5 units, (\d) passed, 0 answered, 1 not built, (\d) not run, (\d) failed or refused",
+                        done.strip())
     if not head or sum(int(head.group(i)) for i in (1, 2, 3)) != 4 or int(head.group(3)) < 1:
         bad.append(f"batch-1/DONE reads {done.strip()!r}")
     if not summary or summary[0] != done.strip():

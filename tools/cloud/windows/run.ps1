@@ -497,8 +497,8 @@ function Test-Manifest($Manifest, [int]$Batch) {
 # 2026). A seal failure can only meet a sealed unit, so its words must not reach the results.
 function Deny-Unit([string]$Id, [string]$Why) { Log "unit $Id not started: $Why"; return 'refused: the unit could not start' }
 
-# One unit through the allowlist; returns "pass", "not built", "not run", "fail: ..." or "refused: the unit could not
-# start".
+# One unit through the allowlist; returns "pass", "answered" (an answer unit, E-F9), "not built", "not run",
+# "fail: ..." or "refused: the unit could not start".
 function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
   $script = Join-Path $BatchDir ($U.script -replace '/', '\')
   if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { return (Deny-Unit $U.id "script $($U.script) is missing") }
@@ -543,7 +543,7 @@ function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
       $argv = @('-B', 'renderer\shell\track_j.py', '--reach', $script, '--names', $names, '--out', $out, '--j0', $j0)
     }
     $code = Invoke-Program $Py $argv $log 30
-    if ($code -eq 0) { return 'pass' }
+    if ($code -eq 0) { if ($U.kind -eq 'answer') { return 'answered' } return 'pass' }
     # The driver exits 3 for a unit whose fixture is not built: neither passed nor failed.
     if ($U.kind -eq 'solve' -and $code -eq 3) { return 'not built' }
     # It exits 4 for a unit whose state fixture is not written on this machine (E-F4): not run, and not an attempt.
@@ -670,7 +670,7 @@ function Invoke-Batches {
     $reason = $null
     try { $manifest = Get-Content -Raw -LiteralPath "$batchDir\manifest.json" | ConvertFrom-Json; $reason = Test-Manifest $manifest $n }
     catch { $reason = "manifest.json is unreadable: $($_.Exception.Message)" }
-    $passed = 0; $notBuilt = 0; $notRun = 0; $failed = 0
+    $passed = 0; $answered = 0; $notBuilt = 0; $notRun = 0; $failed = 0
     if ($reason) {
       $lines.Add("refused: $reason"); $failed = 1; Add-Failure "batch $n`: manifest refused: $reason"
     } else {
@@ -681,6 +681,7 @@ function Invoke-Batches {
         $watch.Stop()
         $lines.Add(('{0} {1} {2} s: {3}' -f $u.id, $u.kind, [int]$watch.Elapsed.TotalSeconds, $result))
         if ($result -eq 'pass') { $passed++ }
+        elseif ($result -eq 'answered') { $answered++ }
         elseif ($result -eq 'not built') { $notBuilt++ }
         elseif ($result -eq 'not run') { $notRun++ }
         else { $failed++; Add-Failure "batch $n unit $($u.id): $result" }
@@ -717,7 +718,7 @@ function Invoke-Batches {
         } catch { Log "batch $n unit $($u.id): the size check: $($_.Exception.Message)" }
       }
     }
-    $head = "batch $n`: $($passed + $notBuilt + $notRun + $failed) units, $passed passed, $notBuilt not built, $notRun not run, $failed failed or refused"
+    $head = "batch $n`: $($passed + $answered + $notBuilt + $notRun + $failed) units, $passed passed, $answered answered, $notBuilt not built, $notRun not run, $failed failed or refused"
     Write-Utf8 "$results\summary.txt" (@($head) + $lines)
     Write-Utf8 "$batchDir\DONE" @($head)
     Add-Content -LiteralPath "$Logs\batches.txt" -Value $head -Encoding UTF8

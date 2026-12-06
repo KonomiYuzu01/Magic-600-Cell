@@ -819,6 +819,16 @@ def machine_findings(run: Path) -> list[dict]:
                      "false alarm or an agent's finding"}]
 
 
+def started(run: Path) -> dict | None:
+    """The run's STARTED facts (run_id, sha, suite, start), which run.ps1 pushes before it polls (E-F7)."""
+    path = run / "STARTED"
+    try:
+        doc = load_json(path) if path.is_file() else None
+    except (OSError, ValueError):
+        return None
+    return {key: doc.get(key) for key in ("run_id", "sha", "suite", "start")} if isinstance(doc, dict) else None
+
+
 def report(run: Path, defects_path: Path | None = None, judged_path: Path | None = None) -> dict:
     """The run's report: per profile, the units and their scores; the defects found against the sealed list, with
     false alarms (from a judge's file, when given); the boundary ledger; the friction list; and the attempt audit.
@@ -890,6 +900,8 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
            "short": [profile for profile in PROFILES if not playable(profile)],
            "transferred": NOT_MEASURED,
            "answers": len(answers),
+           # E-F9: the run this report is on, as run.ps1 announced it (E-F7), or None outside a run's folder.
+           "started": started(run),
            "machine_findings": machine_findings(run)}
     if defects is not None:
         caught = sorted(set(found))
