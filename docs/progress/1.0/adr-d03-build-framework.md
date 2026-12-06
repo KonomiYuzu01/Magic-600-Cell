@@ -3,8 +3,8 @@
 Status: part 1, the build rows on frozen forms; part 2 follows A4. Revision 2 of 6 December 2026: the reduced run's
 rows and the sealed defects come first (section 0). Written by Fable in a Linux cloud session for the integrator, on the
 subscription with no API. Revision 1 is commit `18f4bc40`. It is a framework only: nothing has started, it
-accepts nothing and freezes nothing, and it resolves no recorded conflict. The integrator's dispositions go in
-section 11, which is empty until the integrator fills it.
+accepts nothing and freezes nothing, and it resolves no recorded conflict. The integrator's dispositions are in
+section 11 (6 December 2026).
 
 Owner decision behind the framework: [25 November 2026](../../wiki/decisions/owner-decisions-2026-11-25.md), item 5:
 Fable frames, Opus builds one step per commit, and Fable reviews at checkpoints. The plan is
@@ -932,4 +932,48 @@ Reported, not resolved.
 
 ## 11. Integrator's check and dispositions
 
-Empty until the integrator fills it.
+The integrator checked revision 2 at `d573a184` (sections 0 to 3, 9 and 10) against the owner's decisions of
+6 December 2026 ([ADR-D03's run](../../wiki/decisions/owner-decisions-2026-12-06-d03-run-and-language.md) and
+[the solving-aid boundary](../../wiki/decisions/owner-decisions-2026-12-06-solving-aid-boundary.md)) and against the
+plan as corrected in pull request 476. Nothing blocks. The dispositions:
+
+1. **The order and A0: go.** A0 starts now, in one builder session on its own branch from main. The integrator gives
+   A0b to the same session as the next commit on the same branch, so C0's full-tier run already compiles the shell.
+   Tracks A to E start after C0, with section 0.1's order.
+2. **Mark S.** The integrator runs no build on the owner's machine. Mark S comes from CI once A0b lands. If A0b's job
+   cannot compile the shell, the run's Windows instance, which builds the product anyway, compiles each track's head
+   before its merge instead, and the shell files stay wiring only.
+3. **The sealed defects (0.5).** List 1 stays void. List 2 is stored undecoded in the private repository as
+   `adr-d03/sealed/defects-2.json.gz.b64`. The integrator checked it only with `base64 -d | gunzip | sha256sum`:
+   4636 characters, and the SHA-256 matches. Fable binds its second half at CS, and the bound list's SHA-256 is
+   recorded below. The owner chose an acceptance re-run on 6 December, so list 3 is written after the build, in the
+   same way.
+   - Bound list 2: recorded at CS.
+4. **The agents.** As the owner decided: Claude Code subagents in the integrator's cloud session, on the subscription.
+   Each writes the step scripts of its units. The instance's driver plays them and calls no model, so no Claude or API
+   credential goes to GCP.
+5. **PV-1 to PV-9: accepted as provisional.** Each is marked so in its step's record, and the column "Revised by"
+   stands. PV-7 follows the integrator's earlier ruling that the table governs.
+6. **Headless and window (0.6).**
+   - The chrome-lane lead stays a lead until E5's first hour tests it.
+   - The window lane follows the owner's GCP plan: a Windows Server 2025 Spot instance, `c2d-standard-16`, with the
+     product window on WARP in an auto-logged-on console session. A probe of one to two hours comes first. If WARP
+     fails, an NVIDIA T4 is used, under the same USD 40 cap. If neither works, window-lane units are listed as not run,
+     as the section says.
+   - J0's reach half runs against D02's frozen build. The owner uploads its inputs once.
+   - A result from the instance is functional evidence only. Row 11 of the gate sitting stays on the owner's machine.
+7. **Language friction (0.7).** The frozen language product has no command that checks a lone `.6cs` file: its front
+   end is a library, and its binaries are LX-2's trials, LX-4's fixture writer and the runtime child. So the
+   integrator names no checker for the reduced run. The driver passes an agent's `.6cs` text to nothing and records
+   it word for word, marked sample. K2's full run names a checker when K2 wires the language. The layer table stands.
+8. **The boundary.** The run works under B1 to B8. An agent's request that the program choose or output a solving
+   move is recorded as a boundary finding, not as friction.
+9. **Section 9.**
+   - Item 1: the ruling stands (PV-7).
+   - Item 2: A0b answers it. The tiers stay as the owner set them, and full-tier runs are requested at each
+     checkpoint and before each merge.
+   - Item 3: the 29 rows stay out of part 1, as section 4 maps them.
+   - Item 4: `ShellJumble.On` keeps its name in part 1. Track D's step record notes what it means.
+10. **Merges.** Each track's pull request merges only after a green full-tier run of its final head. One that touches
+    `renderer/` also gets one read of its diff by a fresh smaller-model subagent, as the sprint rules require. The
+    pull request body names the checks that ran.
