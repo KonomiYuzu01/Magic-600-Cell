@@ -25,6 +25,9 @@ DEPLOY_KEY = ROOT / "tools" / "cloud" / "gcp_setup_deploy_key.sh"
 COST = ROOT / "tools" / "cloud" / "cost.sh"
 STARTUP_PS1 = ROOT / "tools" / "cloud" / "windows" / "startup.ps1"
 RUN_PS1 = ROOT / "tools" / "cloud" / "windows" / "run.ps1"
+REHEARSE_PS1 = ROOT / "tools" / "cloud" / "windows" / "rehearse.ps1"
+REHEARSAL_YML = ROOT / ".github" / "workflows" / "cloud-rehearsal.yml"
+GUARD = "if (-not (Test-Path -LiteralPath 'Variable:\\M600Rehearsal')) { Invoke-Main }"  # startup.ps1's last line
 SUBSET = ROOT / "tools" / "cloud" / "requirements_subset.py"
 SPIKE = ROOT / "tools" / "python" / "renderer-spike.txt"
 SECRET = "m600-private-deploy-key"
@@ -890,7 +893,7 @@ class WindowsScriptStaticTests(unittest.TestCase):
         self.assertIn("Set-RegistryDword 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Personalization' 'NoLockScreen' 1", code)
 
     def test_scripts_are_balanced(self):
-        for path in (STARTUP_PS1, RUN_PS1):
+        for path in (STARTUP_PS1, RUN_PS1, REHEARSE_PS1):
             with self.subTest(script=path.name):
                 text = path.read_text(encoding="utf-8")
                 self.assertNotIn("\r\n", text)
@@ -917,6 +920,129 @@ class WindowsScriptStaticTests(unittest.TestCase):
                         prev = ch
                     self.assertIsNone(quote, f"{path.name}:{lineno}: unterminated string")
                 self.assertEqual(stack, [], f"{path.name}: unclosed {stack[-3:]}")
+
+
+class RehearsalTests(unittest.TestCase):
+    """tools/cloud/windows/rehearse.ps1 and .github/workflows/cloud-rehearsal.yml: the free rehearsal of the VM's two
+    scripts on a GitHub-hosted runner runs their own code and replaces only the cloud calls (static checks)."""
+
+    def defined(self, path: Path) -> list[str]:
+        return re.findall(r"^\s*function ([A-Za-z-]+)", "\n".join(ps_code(path)), re.M)
+
+    def test_startup_runs_its_main_unless_rehearsed(self):
+        code = ps_code(STARTUP_PS1)
+        last = [l for l in code if l.strip()][-1]
+        self.assertEqual(last, GUARD)
+        main = "\n".join(block(code, "function Invoke-Main", "Fail-Setup 19"))
+        self.assertIn("if (Test-Path -LiteralPath $Marker) {", main)
+        self.assertLess(main.index("Watch-Run $P"), main.index("$P = Read-Params"))
+        self.assertLess(main.index("$P = Read-Params"), main.index("Invoke-Setup $P"))
+        # Invoke-Main is called once, by the guard; nothing else at the top level runs setup or the watch.
+        self.assertEqual(sum("Invoke-Main" in l for l in code), 2)
+        self.assertEqual(sum("M600Rehearsal" in l for l in code), 1)
+
+    def test_the_guard_runs_main_on_the_vm_and_not_in_the_rehearsal(self):
+        if not POWERSHELL:
+            self.skipTest("neither pwsh nor powershell is on PATH")
+        # On the VM no $M600Rehearsal exists, under the script's own strict mode and 'Stop'; the rehearsal sets it.
+        prologue = "$ErrorActionPreference = 'Stop'\nSet-StrictMode -Version 3\nfunction Invoke-Main { Write-Output 'MAIN' }\n"
+        for rehearsal, expected in ((False, "MAIN"), (True, "")):
+            with self.subTest(rehearsal=rehearsal), tempfile.TemporaryDirectory() as td:
+                script = Path(td) / "guard.ps1"
+                script.write_text(("$M600Rehearsal = $true\n" if rehearsal else "") + prologue + GUARD + "\n", encoding="utf-8")
+                r = subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", str(script)],
+                                   capture_output=True, timeout=120)
+                self.assertEqual(r.returncode, 0, r.stderr.decode("utf-8", "replace"))
+                self.assertEqual(r.stdout.decode("utf-8", "replace").strip(), expected)
+
+    def test_the_rehearsal_runs_only_on_a_github_hosted_runner(self):
+        code = "\n".join(ps_code(REHEARSE_PS1))
+        self.assertIn("if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {", code)
+        # facts, -AsSystem and start check GitHub's variables before they do anything else.
+        for start in ("if ($Phase -eq 'facts') {", "if ($AsSystem) {", "if ($Phase -eq 'start') {"):
+            self.assertEqual(code.split(start, 1)[1].lstrip().splitlines()[0], "Assert-Runner", start)
+        # The SYSTEM phases need the marker that -AsSystem leaves after its check, and run only as SYSTEM.
+        self.assertLess(code.index("Set-Content -LiteralPath $RehearsalMarker"), code.index("exit (Invoke-AsSystem $arguments)"))
+        self.assertIn("if (-not (Test-Path -LiteralPath $RehearsalMarker)) {", code)
+        self.assertIn("if (-not [Security.Principal.WindowsIdentity]::GetCurrent().IsSystem)", code)
+        self.assertLess(code.index("if (-not (Test-Path -LiteralPath $RehearsalMarker)) {"), code.index('. "$PSScriptRoot\\startup.ps1"'))
+
+    def test_only_the_cloud_calls_are_replaced(self):
+        code = ps_code(REHEARSE_PS1)
+        text = "\n".join(code)
+        dot = text.index('. "$PSScriptRoot\\startup.ps1"')
+        self.assertIn("$M600Rehearsal = $true", text[:dot])
+        startup = set(self.defined(STARTUP_PS1))
+        replaced = [name for name in self.defined(REHEARSE_PS1) if name in startup]
+        self.assertEqual(sorted(replaced), ["Complete-Run", "Read-Metadata", "Start-Uploader", "Sync-Logs"])
+        for name in replaced:
+            self.assertGreater(text.index(f"function {name}"), dot, f"{name} is replaced after the dot-source")
+        # The two cmdlets are shadowed before the dot-source, so nothing that startup.ps1 runs restarts or powers off
+        # the runner, and nothing in the rehearsal calls the cloud.
+        for name in ("Restart-Computer", "Stop-Computer"):
+            self.assertLess(text.index(f"function {name}"), dot)
+        self.assertNotIn("gcloud", text)
+        self.assertNotRegex(text, r"Restart-Computer -Force|Stop-Computer -Force")
+        # The replacement Complete-Run keeps the original's first steps, then exits with the code.
+        real = [l.strip() for l in block(ps_code(STARTUP_PS1), "function Complete-Run", "Write-Summary $Code $P")]
+        fake = [l.strip() for l in block(code, "function Complete-Run", "Write-Summary $Code $P")]
+        self.assertEqual(real, fake)
+        self.assertIn("exit ([int]$Code)", "\n".join(block(code, "function Complete-Run", "exit ([int]$Code)")))
+
+    def test_the_rehearsal_metadata_is_a_probe_vm(self):
+        text = "\n".join(ps_code(REHEARSE_PS1))
+        table = text.split("$Metadata = @{", 1)[1].split("\n}", 1)[0]
+        keys = re.findall(r"'instance/attributes/m600-([a-z-]+)'", table)
+        startup = "\n".join(ps_code(STARTUP_PS1))
+        required = re.search(r"foreach \(\$key in ((?:'[a-z-]+', )+'[a-z-]+')\)", startup).group(1)
+        self.assertEqual(sorted(keys), sorted(re.findall(r"'([a-z-]+)'", required)))
+        self.assertIn("'instance/attributes/m600-suite'    = 'probe'", table)
+        self.assertIn("'instance/attributes/m600-gpu'      = 'none'", table)
+        self.assertNotRegex(table, r"private-repo|secret|sealed")
+        self.assertIn("if ($Key -eq 'instance/attributes/m600-run-ps1') { return [IO.File]::ReadAllText(\"$PSScriptRoot\\run.ps1\") }", text)
+
+    def test_the_run_user_password_goes_only_into_the_credential(self):
+        writers = re.compile(r"\bLog\b|Add-Content|Set-Content|Out-File|Write-(Host|Output|Verbose|Information)|Start-Transcript|\*>|>>")
+        code = ps_code(REHEARSE_PS1)
+        uses = [l for l in code if "DefaultPassword" in l]
+        self.assertEqual(len(uses), 1, uses)
+        self.assertIn("(ConvertTo-SecureString (Get-ItemProperty -LiteralPath 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon').DefaultPassword -AsPlainText -Force))", uses[0])
+        self.assertNotRegex(uses[0], writers)
+        self.assertFalse([l for l in code if "Start-Transcript" in l])
+        self.assertIn("$credential = $null", "\n".join(code))
+
+    def test_the_desktop_minimum_comes_from_params(self):
+        run = "\n".join(ps_code(RUN_PS1))
+        self.assertNotIn("Set-Resolution 2000 1200", run)
+        self.assertIn("$min = [regex]::Match(\"$($P.desktop_min)\", '^([1-9][0-9]{2,4})x([1-9][0-9]{2,4})$')", run)
+        self.assertIn("$desktop = Set-Resolution ([int]$min.Groups[1].Value) ([int]$min.Groups[2].Value)", run)
+        self.assertIn("$p.desktop_min = '2000x1200'", "\n".join(ps_code(STARTUP_PS1)))
+        # Only the rehearsal lowers it, and only when the runner's display offers no 2000x1200 mode.
+        rehearse = "\n".join(ps_code(REHEARSE_PS1))
+        self.assertIn("if (-not ($modes | Where-Object { $_[0] -ge 2000 -and $_[1] -ge 1200 })) {", rehearse)
+
+    def test_display_calls_pass_a_null_device_name(self):
+        # PowerShell passes $null to a .NET string parameter as "", which is not the NULL that EnumDisplaySettings
+        # takes for the current display; the C# helper makes the call.
+        for path in (RUN_PS1, REHEARSE_PS1):
+            text = path.read_text(encoding="utf-8")
+            self.assertNotRegex(text, r"EnumDisplaySettings\(\$null")
+            self.assertIn("public static bool Mode(int modeNum, ref DEVMODE devMode) { return EnumDisplaySettings(null, modeNum, ref devMode); }", text)
+
+    def test_the_workflow_gets_no_secret_and_keeps_no_artifact(self):
+        text = REHEARSAL_YML.read_text(encoding="utf-8")
+        self.assertIn("permissions:\n  contents: read\n", text)
+        self.assertNotIn("secrets.", text)
+        self.assertNotIn("upload-artifact", text)
+        self.assertNotIn("self-hosted", text)
+        self.assertEqual(set(re.findall(r"runs-on: (\S+)", text)), {"windows-2025"})
+        uses = re.findall(r"uses: (\S+)", text)
+        self.assertEqual(set(uses), {"actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"})
+        self.assertEqual(text.count("persist-credentials: false"), len(uses))
+        for phase in ("-Phase facts", "-Phase setup -AsSystem", "-Phase start", "-Phase watch -AsSystem"):
+            self.assertIn(phase, text)
+        self.assertLess(text.index("-Phase setup -AsSystem"), text.index("-Phase start"))
+        self.assertLess(text.index("-Phase start"), text.index("-Phase watch -AsSystem"))
 
 
 def load_subset():
@@ -1017,7 +1143,8 @@ class PowerShellParseTests(unittest.TestCase):
             checker = Path(td) / "parse.ps1"
             checker.write_text(PARSE_PS1, encoding="utf-8")
             r = subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
-                                str(checker), str(STARTUP_PS1), str(RUN_PS1)], capture_output=True, timeout=120)
+                                str(checker), str(STARTUP_PS1), str(RUN_PS1), str(REHEARSE_PS1)], capture_output=True,
+                               timeout=120)
         out = (r.stdout + r.stderr).decode("utf-8", "replace")
         self.assertEqual(r.returncode, 0, "PowerShell parse errors:\n" + out)
 

@@ -26,6 +26,10 @@
 #
 # Windows PowerShell 5.1 syntax only (the image's powershell.exe). Nothing here prints the run user's password, the
 # deploy key or a token.
+#
+# A change to this file or run.ps1 is rehearsed for free before a VM runs it: .github/workflows/cloud-rehearsal.yml
+# runs this file's own setup and watch, and run.ps1's probe, on a GitHub-hosted windows-2025 runner through
+# rehearse.ps1.
 
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'   # Invoke-WebRequest's progress bar slows downloads many times over
@@ -523,10 +527,17 @@ function Watch-Run($P) {
   }
 }
 
-if (Test-Path -LiteralPath $Marker) {
-  try { $P = Get-Content -Raw -LiteralPath $Params | ConvertFrom-Json } catch { Stop-Halted 'C:\m600\params.json is unreadable' }
-  try { Watch-Run $P } catch { Add-Content -LiteralPath "$Logs\failures.txt" -Value "startup.ps1: $($_.Exception.Message)" -Encoding UTF8; Complete-Run '39' $P }
-} else {
-  $P = Read-Params
-  try { Invoke-Setup $P } catch { Fail-Setup 19 "unexpected: $($_.Exception.Message)" $P }
+function Invoke-Main {
+  if (Test-Path -LiteralPath $Marker) {
+    try { $P = Get-Content -Raw -LiteralPath $Params | ConvertFrom-Json } catch { Stop-Halted 'C:\m600\params.json is unreadable' }
+    try { Watch-Run $P } catch { Add-Content -LiteralPath "$Logs\failures.txt" -Value "startup.ps1: $($_.Exception.Message)" -Encoding UTF8; Complete-Run '39' $P }
+  } else {
+    $P = Read-Params
+    try { Invoke-Setup $P } catch { Fail-Setup 19 "unexpected: $($_.Exception.Message)" $P }
+  }
 }
+
+# The guest agent runs this file and Invoke-Main runs here. tools/cloud/windows/rehearse.ps1 sets $M600Rehearsal,
+# dot-sources the file on a GitHub-hosted runner, replaces only the calls that a runner cannot make, and calls
+# Invoke-Main itself.
+if (-not (Test-Path -LiteralPath 'Variable:\M600Rehearsal')) { Invoke-Main }

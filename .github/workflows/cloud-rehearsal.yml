@@ -1,0 +1,111 @@
+# Rehearses tools/cloud/gcp_run_windows.sh's Windows VM for free on a GitHub-hosted windows-2025 runner, the VM's
+# image family, before a VM is paid for (owner, 6 December 2026). Through tools/cloud/windows/rehearse.ps1 it runs
+# startup.ps1's own setup as SYSTEM, run.ps1's probe as the run user and startup.ps1's own watch; only the metadata
+# server, the uploads, the reboot and the self-delete are replaced, and rehearse.ps1 lists each replacement.
+# A pass is functional evidence of the two scripts only, never Windows/DirectX, input, long-session or performance
+# evidence. The runner gets no secret and reads no private input; the job prints the logs' tails and keeps no
+# artifact. It runs on a pull request that changes the VM's scripts or this file, and on request.
+name: Cloud runner rehearsal
+
+on:
+  pull_request:
+    paths:
+      - tools/cloud/windows/**
+      - .github/workflows/cloud-rehearsal.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cloud-rehearsal-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  facts:
+    name: Runner facts
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: The session, the display and the preinstalled tools
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\cloud\windows\rehearse.ps1 -Phase facts
+          exit $LASTEXITCODE
+
+  rehearsal:
+    name: Probe rehearsal
+    runs-on: windows-2025
+    timeout-minutes: 240
+    env:
+      SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+      REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      # The VM's image has none of the runner's tools. Setup installs CPython 3.14.7 to C:\Python314, which a
+      # preinstalled 3.14 would turn into an in-place upgrade elsewhere, and adds C:\dotnet and C:\rust\cargo\bin to
+      # the end of the machine PATH, behind the runner's own dotnet and cargo. So a preinstalled Python 3.14 is
+      # uninstalled, and the two folders go first on the machine PATH, which setup then leaves as it is.
+      - name: Prepare the runner like the VM's fresh image
+        shell: powershell
+        run: |
+          $roots = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+          $bundles = @(Get-ItemProperty -Path $roots -ErrorAction SilentlyContinue | Where-Object {
+            $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -match '^Python 3\.14\.\d+ \((64|32)-bit\)$' -and $_.PSObject.Properties['QuietUninstallString'] })
+          foreach ($bundle in $bundles) {
+            Write-Host "uninstalling $($bundle.DisplayName)"
+            $proc = Start-Process -FilePath cmd.exe -ArgumentList '/d', '/s', '/c', "`"$($bundle.QuietUninstallString)`"" -Wait -PassThru -NoNewWindow
+            Write-Host "  exit $($proc.ExitCode)"
+          }
+          Get-ChildItem -Path 'HKLM:\SOFTWARE\Python\PythonCore' -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "PythonCore left: $($_.PSChildName)" }
+          $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+          $rest = @($path -split ';' | Where-Object { $_ -and $_ -ne 'C:\dotnet' -and $_ -ne 'C:\rust\cargo\bin' })
+          [Environment]::SetEnvironmentVariable('Path', ((@('C:\dotnet', 'C:\rust\cargo\bin') + $rest) -join ';'), 'Machine')
+          Write-Host "machine PATH starts: $(([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';' | Select-Object -First 4) -join ';')"
+      - name: Setup (startup.ps1 as SYSTEM, up to the reboot)
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\cloud\windows\rehearse.ps1 -Phase setup -AsSystem -Sha $env:SHA -RepoUrl $env:REPO_URL -RunId $env:GITHUB_RUN_ID
+          exit $LASTEXITCODE
+      - name: Start run.ps1 as the run user
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\cloud\windows\rehearse.ps1 -Phase start
+          exit $LASTEXITCODE
+      - name: Watch (startup.ps1 as SYSTEM, to the summary)
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\cloud\windows\rehearse.ps1 -Phase watch -AsSystem
+          exit $LASTEXITCODE
+      - name: Report
+        if: always()
+        shell: powershell
+        run: |
+          $logs = 'C:\m600\logs'
+          if (-not (Test-Path -LiteralPath $logs)) { Write-Host 'no logs: setup did not start'; exit 0 }
+          Get-ChildItem -LiteralPath $logs -Recurse -File | Sort-Object FullName | ForEach-Object { Write-Host ("{0,10}  {1}" -f $_.Length, $_.FullName.Substring($logs.Length + 1)) }
+          foreach ($name in 'summary.txt', 'probe.txt', 'failures.txt', 'rehearsal.txt', 'exit_code') {
+            $file = Join-Path $logs $name
+            if (Test-Path -LiteralPath $file) { Write-Host "===== $name"; Get-Content -LiteralPath $file | Select-Object -First 80 | ForEach-Object { Write-Host $_ } }
+          }
+          foreach ($name in 'setup.log', 'run.log', 'build.log', 'probe-smoke-1.log', 'probe-smoke-1.log.err', 'probe-smoke-2.log', 'probe-smoke-2.log.err', 'probe-headless.log', 'probe-headless.log.err', 'probe-headless-godot.log') {
+            $file = Join-Path $logs $name
+            if (Test-Path -LiteralPath $file) { Write-Host "===== $name (last 60 lines)"; Get-Content -LiteralPath $file -Tail 60 | ForEach-Object { Write-Host $_ } }
+          }
+          Get-ChildItem -LiteralPath $logs -Filter '*.err.log' -File | Where-Object { $_.Length -gt 0 } | ForEach-Object {
+            Write-Host "===== $($_.Name) (last 30 lines)"; Get-Content -LiteralPath $_.FullName -Tail 30 | ForEach-Object { Write-Host $_ }
+          }
+          $code = 'none'
+          if (Test-Path -LiteralPath "$logs\exit_code") { $code = (Get-Content -LiteralPath "$logs\exit_code" -Raw).Trim() }
+          $probe = @()
+          if (Test-Path -LiteralPath "$logs\probe.txt") { $probe = @(Get-Content -LiteralPath "$logs\probe.txt") }
+          $lines = @("### Cloud runner rehearsal", "", "exit code $code (rehearse.ps1 replaces only the cloud calls; functional evidence only)", "")
+          $lines += $probe | ForEach-Object { "    $_" }
+          $lines | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding UTF8

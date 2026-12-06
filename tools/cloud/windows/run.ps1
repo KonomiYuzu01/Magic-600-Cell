@@ -119,6 +119,9 @@ public static class M600Display {
   public static extern bool EnumDisplaySettings(string deviceName, int modeNum, ref DEVMODE devMode);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)]
   public static extern int ChangeDisplaySettings(ref DEVMODE devMode, int flags);
+  // The primary display's mode modeNum (-1, ENUM_CURRENT_SETTINGS, is the current one). The device name must be NULL,
+  // and PowerShell passes $null to a string parameter as "", so the call is made here.
+  public static bool Mode(int modeNum, ref DEVMODE devMode) { return EnumDisplaySettings(null, modeNum, ref devMode); }
 }
 '@
 function New-DevMode {
@@ -131,14 +134,14 @@ function New-DevMode {
 # https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsw
 function Set-Resolution([int]$MinWidth = 2000, [int]$MinHeight = 1200) {
   $current = New-DevMode
-  [void][M600Display]::EnumDisplaySettings($null, -1, [ref]$current)
+  [void][M600Display]::Mode(-1, [ref]$current)
   if ($current.dmPelsWidth -ge $MinWidth -and $current.dmPelsHeight -ge $MinHeight) {
     return "$($current.dmPelsWidth)x$($current.dmPelsHeight)"
   }
   $best = $null
   for ($i = 0; $i -lt 2000; $i++) {
     $dm = New-DevMode
-    if (-not [M600Display]::EnumDisplaySettings($null, $i, [ref]$dm)) { break }
+    if (-not [M600Display]::Mode($i, [ref]$dm)) { break }
     if ($dm.dmPelsWidth -ge $MinWidth -and $dm.dmPelsHeight -ge $MinHeight -and
         ($null -eq $best -or $dm.dmPelsWidth * $dm.dmPelsHeight -lt $best.dmPelsWidth * $best.dmPelsHeight)) { $best = $dm }
   }
@@ -147,7 +150,7 @@ function Set-Resolution([int]$MinWidth = 2000, [int]$MinHeight = 1200) {
   $result = [M600Display]::ChangeDisplaySettings([ref]$best, 0)
   if ($result -ne 0) { throw "ChangeDisplaySettings returned $result for $($best.dmPelsWidth)x$($best.dmPelsHeight)" }
   $now = New-DevMode
-  [void][M600Display]::EnumDisplaySettings($null, -1, [ref]$now)
+  [void][M600Display]::Mode(-1, [ref]$now)
   return "$($now.dmPelsWidth)x$($now.dmPelsHeight)"
 }
 # --- desktop: end ---
@@ -481,7 +484,13 @@ try {
     Log "run $($P.suite) at $($P.sha) as $env:USERNAME"
     # No screen saver in this session; the lock screen and the display timeout are off machine-wide (startup.ps1).
     Set-ItemProperty -Path 'HKCU:\Control Panel\Desktop' -Name 'ScreenSaveActive' -Value '0'
-    try { $desktop = Set-Resolution 2000 1200; Log "desktop $desktop" }
+    # The least desktop mode is params.json's desktop_min: startup.ps1 writes 2000x1200, and only the rehearsal on a
+    # GitHub-hosted runner (rehearse.ps1) lowers it, to the largest mode that runner's display offers.
+    try {
+      $min = [regex]::Match("$($P.desktop_min)", '^([1-9][0-9]{2,4})x([1-9][0-9]{2,4})$')
+      if (-not $min.Success) { throw "params.json's desktop_min is not <width>x<height>" }
+      $desktop = Set-Resolution ([int]$min.Groups[1].Value) ([int]$min.Groups[2].Value); Log "desktop $desktop"
+    }
     catch { Log "desktop: $($_.Exception.Message)"; Add-Failure "desktop: $($_.Exception.Message)"; $desktop = $null; $code = 32 }
     if ($desktop) {
       if ($P.suite -eq 'probe') { $code = Invoke-Probe $desktop }
