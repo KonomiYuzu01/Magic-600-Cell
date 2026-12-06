@@ -81,10 +81,15 @@ public sealed partial class ViewFrame : PanelContainer
         column.Add(footer, footer.NaturalHeight);
         var lines = new VBoxContainer(); lines.AddThemeConstantOverride("separation", 0); line.AddChild(lines);
         Readouts.AddThemeConstantOverride("separation", 0); lines.AddChild(Readouts);
+        // ADR-D03 C6 (D03-G-03): the status line has the footer's whole width on a row of its own and wraps rather than
+        // shortens (the art probe saw "nothing h..." beside the tools); its full line stays its tooltip.
+        Status.ClipText = false; Status.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;
+        Status.AutowrapMode = TextServer.AutowrapMode.WordSmart; Status.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        var statusRow = new MarginContainer { Name = "StatusRow" }; statusRow.AddThemeConstantOverride("margin_left", tokens.Px("space.2"));
+        statusRow.AddChild(Status); lines.AddChild(statusRow);
         var row = new HBoxContainer(); lines.AddChild(row);
         var pad = new Control { CustomMinimumSize = new Vector2(tokens.Px("space.2"), 0) }; row.AddChild(pad);
-        Status.SizeFlagsHorizontal = SizeFlags.ExpandFill;
-        row.AddChild(ChromeWidgets.Text(name, "AccentLabel")); row.AddChild(Status); row.AddChild(Tools);
+        row.AddChild(ChromeWidgets.Text(name, "AccentLabel")); row.AddChild(Tools);
         Marks.Position = new Vector2(tokens.Px("space.3"), tokens.Px("space.3")); Marks.AddThemeConstantOverride("separation", tokens.Px("space.2"));
     }
 

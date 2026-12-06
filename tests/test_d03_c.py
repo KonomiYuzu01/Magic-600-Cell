@@ -560,5 +560,20 @@ class LayoutFitAndTokens(unittest.TestCase):
         self.assertEqual(found, [])
 
 
+    def test_the_status_line_wraps_on_its_own_row_and_the_echo_names_tokens(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        footer = frame[frame.index("// ADR-D03 C6 (D03-G-03): the status line"):frame.index("Marks.Position = ")]
+        self.assertIn("Status.AutowrapMode = TextServer.AutowrapMode.WordSmart;", footer)
+        self.assertIn("Status.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;", footer)
+        self.assertIn("statusRow.AddChild(Status); lines.AddChild(statusRow);", footer)
+        self.assertIn('row.AddChild(ChromeWidgets.Text(name, "AccentLabel")); row.AddChild(Tools);', footer)
+        shell = text(PROJECT / "Shell.cs")
+        echo = shell[shell.index("private void StyleEcho("):]
+        echo = echo[:echo.index("\n    }\n")]
+        self.assertIn('ChromeTheme.C(tokens, "surface.window", 0.75f)', echo)
+        self.assertIn('ChromeTheme.C(tokens, "text.primary")', echo)
+        self.assertEqual(shell.count("StyleEcho(_chrome.Frame.Tokens);"), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

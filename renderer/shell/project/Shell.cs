@@ -190,6 +190,7 @@ public partial class Shell : Control
         try
         {
             _chrome = new ShellChrome(this, folder, _host != IntPtr.Zero, () => RotationLinked);
+            StyleEcho(_chrome.Frame.Tokens);
             // ADR-D03 C5: both main views' status lines name the sticker under the pointer (the shared pick's hover).
             if (D02.ShellJumble.On)
             {
@@ -604,13 +605,20 @@ public partial class Shell : Control
 
     private void CreateEcho()
     {
-        var style = new StyleBoxFlat { BgColor = new Color(0, 0, 0, 0.75f) };
-        style.SetContentMarginAll(12);
         _echo = new Label { Position = new Vector2(16, 16), MouseFilter = MouseFilterEnum.Ignore, Text = EchoText() };
-        _echo.AddThemeStyleboxOverride("normal", style);
         _echo.AddThemeFontSizeOverride("font_size", 28);
-        _echo.AddThemeColorOverride("font_color", Colors.White);
         AddChild(_echo);
+    }
+
+    // ADR-D03 C6 (D03-P-11, ADR-D01.5): the echo's colours are tokens by name, from the chrome's tokens once it opens; a
+    // bare window (no chrome) keeps Godot's default label.
+    private void StyleEcho(Magic600.Chrome.TokenSet tokens)
+    {
+        if (_echo is null) return;
+        var style = new StyleBoxFlat { BgColor = Magic600.Chrome.ChromeTheme.C(tokens, "surface.window", 0.75f) };
+        style.SetContentMarginAll(12);
+        _echo.AddThemeStyleboxOverride("normal", style);
+        _echo.AddThemeColorOverride("font_color", Magic600.Chrome.ChromeTheme.C(tokens, "text.primary"));
     }
 
     private string EchoText() =>
