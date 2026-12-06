@@ -195,6 +195,7 @@ public partial class Shell : Control
                 WireSample(sample);
                 // ADR-D03 C1: track C's dump reads the strip's anchors from the sample mount.
                 D03.RowsC.Sample = () => _chrome?.Sample;
+                D03.RowsC.Frame = () => _chrome?.Frame;
             }
             WireGrip();
             if (_echo is { } echo)

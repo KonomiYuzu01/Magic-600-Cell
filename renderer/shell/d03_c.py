@@ -269,6 +269,53 @@ IN_SAMPLE_MODE.add(STATUS)
 ON_FIXTURE.add(STATUS)
 
 
+# C4 (D03-F-13, D03-S-16, D03-F-20 part): the frame-wide marks on every free and preview pane's head.
+MARKS = "d03-c-marks"
+MARKS_STEPS = ["start", "wait 3000 ms", "command view.preview.open", "wait 800 ms", "command explore.set on", "wait 800 ms",
+               "command session.practice", "wait 800 ms", "command tuning.open",
+               "command token.override.set rail.lock.whole=0.62 0.16 40", "wait 800 ms",
+               "command file.document.open census.6cs", "wait 800 ms", "command explore.set off", "wait 800 ms"]
+EXPLORE, PRACTICE, COLOURS = "explore: commits paused", "practice copy", "non-standard colours"
+# The frame-wide marks Global must show at each wait (in any order).
+MARKS_WANTED = {3: set(), 5: {EXPLORE}, 7: {EXPLORE, PRACTICE}, 10: {EXPLORE, PRACTICE, COLOURS},
+                12: {EXPLORE, PRACTICE, COLOURS}, 14: {PRACTICE, COLOURS}}
+
+
+def expect_marks(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """C4: at each wait, Global's frame-wide marks are the ones switched on so far, and every shown free pane's head
+    (the preview pane from its opening on) carries exactly those marks, in Global's order and words."""
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(MARKS_STEPS)] != MARKS_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    heads = 0
+    for step, wanted in MARKS_WANTED.items():
+        shown = views(dumps[step])
+        frame = shown.get("frame_marks")
+        if frame is None or set(frame) != wanted:
+            problems.append(f"step {step}: Global's frame-wide marks are {frame}, not {sorted(wanted)}")
+        rows = shown.get("pane_marks") or []
+        if "preview" not in [row.get("pane") for row in rows]:
+            problems.append(f"step {step}: the preview pane's head is not shown")
+        for row in rows:
+            heads += 1
+            if row.get("words") != frame:
+                problems.append(f"step {step}: the {row.get('pane')} pane's head carries {row.get('words')}, not Global's "
+                                f"{frame}")
+    revisions = {views(dump).get("outline", {}).get("revision") for dump in dumps[1:]}
+    if len(revisions) != 1:
+        problems.append(f"the revision moved during the run: {sorted(revisions, key=str)}")
+    print(f"{MARKS}: {heads} pane heads checked; panes at the end "
+          f"{[row.get('pane') for row in views(dumps[-1]).get('pane_marks') or []]}")
+    return problems
+
+
+EXPECT[MARKS] = expect_marks
+IN_SAMPLE_MODE.add(MARKS)
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); never rebinds them."""
     global _RUN

@@ -1,0 +1,23 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-c-marks",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 C4 (D03-F-13, D03-S-16, D03-F-20 part) in sample mode on the base puzzle. The preview pane opens beside the pair with no frame-wide mark. Explore on, the practice copy and an instrument's colour override (rail.lock.whole, as frame-layers recolours it) each put their mark on Global's frame, and the preview pane's head, its only frame, repeats each with the same mark control and words beside its binding chip. A document opened as a free pane carries them too. Explore off takes its mark off the head as well. Nothing here changes mechanical state.",
+  "steps": [
+    {"wait_ms": 3000},
+    {"command": "view.preview.open"},
+    {"wait_ms": 800},
+    {"command": "explore.set", "argument": "on"},
+    {"wait_ms": 800},
+    {"command": "session.practice"},
+    {"wait_ms": 800},
+    {"command": "tuning.open"},
+    {"command": "token.override.set", "argument": "rail.lock.whole=0.62 0.16 40"},
+    {"wait_ms": 800},
+    {"command": "file.document.open", "argument": "census.6cs"},
+    {"wait_ms": 800},
+    {"command": "explore.set", "argument": "off"},
+    {"wait_ms": 800}
+  ]
+}

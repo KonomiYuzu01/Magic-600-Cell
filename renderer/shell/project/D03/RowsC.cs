@@ -20,6 +20,9 @@ public sealed class RowsC : IShellRows
     /// </summary>
     internal static Func<LookLab.App.Live.SampleMount?>? Sample { get; set; }
 
+    /// <summary>C4: the frame whose free panes' heads carry the frame-wide marks (Shell.cs sets it; wiring only).</summary>
+    internal static Func<ChromeFrame?>? Frame { get; set; }
+
     public bool Handles(string command, string? argument) => false;
 
     public string? Unavailable(string command, string? argument) => null;
@@ -56,6 +59,19 @@ public sealed class RowsC : IShellRows
                 ["Global"] = Anchors(places, state, sample.Solve.GlobalAnchors),
                 ["Local"] = Anchors(places, state, sample.Solve.LocalAnchors),
             };
+        }
+        // C4: the frame-wide marks Global shows, and each shown free pane head's marks, by their words.
+        if (Frame?.Invoke() is { } frame && GodotObject.IsInstanceValid(frame))
+        {
+            views["frame_marks"] = frame.PaneMarks().Select(mark => mark.Words).ToArray();
+            views["pane_marks"] = frame.FindChildren("PaneMarks", "HBoxContainer", true, false).OfType<HBoxContainer>()
+                .Where(row => !row.IsQueuedForDeletion() && row.IsVisibleInTree())
+                .Select(row => (object?)new SortedDictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["pane"] = row.GetMeta("pane").AsString(),
+                    ["words"] = row.GetChildren().OfType<Control>().Where(chip => !chip.IsQueuedForDeletion() && chip.HasMeta("words"))
+                        .Select(chip => chip.GetMeta("words").AsString()).ToArray(),
+                }).ToArray();
         }
         line["c_views"] = views;
     }

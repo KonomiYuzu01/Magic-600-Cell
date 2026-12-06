@@ -104,15 +104,35 @@ public sealed partial class ViewFrame : PanelContainer
     // A mark on the view frame: a state role in its colour with its cue as a glyph and a word, never colour alone.
     public Control AddMark(string glyph, string text, string colourToken, string tooltip)
     {
-        var chip = new PanelContainer { ThemeTypeVariation = "Chip", TooltipText = tooltip, MouseFilter = MouseFilterEnum.Pass };
-        var row = new HBoxContainer(); chip.AddChild(row);
-        Label mark = ChromeWidgets.Text(glyph, "MicroLabel"); ChromeIcons.Apply(mark, glyph, tokens.Px("icon.small")); mark.AddThemeColorOverride("font_color", tokens.C(colourToken)); row.AddChild(mark);
-        if (ShowLabels) row.AddChild(ChromeWidgets.Text(text, "MicroLabel")); else chip.TooltipText = text + ": " + tooltip;
+        PanelContainer chip = MarkChip(tokens, ShowLabels, new ViewMark(glyph, text, colourToken, tooltip));
         Marks.AddChild(chip);
+        added.Add((chip, new ViewMark(glyph, text, colourToken, tooltip)));
+        Safe.Raise(MarksChanged);
         return chip;
     }
 
-    public void ClearMarks() { foreach (Node child in Marks.GetChildren()) { Marks.RemoveChild(child); child.QueueFree(); } }
+    // The one mark control: a view frame's marks and a free pane's head (ADR-D03 C4) draw a mark with it.
+    public static PanelContainer MarkChip(TokenSet tokens, bool labels, ViewMark mark)
+    {
+        var chip = new PanelContainer { ThemeTypeVariation = "Chip", TooltipText = mark.Tooltip, MouseFilter = MouseFilterEnum.Pass };
+        var row = new HBoxContainer(); chip.AddChild(row);
+        Label glyph = ChromeWidgets.Text(mark.Glyph, "MicroLabel"); ChromeIcons.Apply(glyph, mark.Glyph, tokens.Px("icon.small")); glyph.AddThemeColorOverride("font_color", tokens.C(mark.Colour)); row.AddChild(glyph);
+        if (labels) row.AddChild(ChromeWidgets.Text(mark.Words, "MicroLabel")); else chip.TooltipText = mark.Words + ": " + mark.Tooltip;
+        return chip;
+    }
+
+    public void ClearMarks()
+    {
+        foreach (Node child in Marks.GetChildren()) { Marks.RemoveChild(child); child.QueueFree(); }
+        added.Clear();
+        Safe.Raise(MarksChanged);
+    }
+
+    // ADR-D03 C4: the marks this frame shows now, each with its chip (whose "slot" meta the host may set after adding).
+    private readonly List<(Control Chip, ViewMark Mark)> added = new();
+    public IReadOnlyList<(Control Chip, ViewMark Mark)> Shown => added;
+    // Raised when a mark is added or the marks are cleared.
+    public event Action? MarksChanged;
 
     // The visible focus indicator: keys route to the hovered view first (ADR-D01.19).
     public void SetFocused(bool on) { Focused = on; ThemeTypeVariation = (Open ? "ViewFrameOpen" : "ViewFrame") + (on ? "Focus" : ""); }
@@ -511,6 +531,7 @@ public sealed partial class ChromeFrame : Control
         if (documentRow != null && !focus) { var part = new FitScroll(documentRow, "DocumentRowScroll", line); centre.Add(part, part.NaturalHeight); }
         bool localDrawn = OpenGround && LocalDrawn;
         Global = View("Global", globalContent); Local = View("Local", localDrawn ? LocalWrap(localContent) : localContent);
+        Global.MarksChanged += QueuePaneMarks;
         if (OpenGround) { Global.Open = true; Global.SetFocused(false); }
         if (localDrawn) { Local.Open = true; Local.SetFocused(false); }
         // The views would like PairShare of the centre's height: the strips, the rail and the bottom dock give way first.
@@ -751,6 +772,11 @@ public sealed partial class ChromeFrame : Control
             tabs.AddChild(tab);
         }
         tabs.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
+        // ADR-D03 C4 (ADR-D01.39, .51; D03-F-13, D03-S-16, D03-F-20): the pane's head is its only frame, so it carries
+        // the frame-wide marks beside its binding chip.
+        var paneMarks = new HBoxContainer { Name = "PaneMarks", MouseFilter = MouseFilterEnum.Ignore };
+        paneMarks.SetMeta("pane", active);
+        tabs.AddChild(paneMarks); paneMarkRows.Add(paneMarks); FillPaneMarks(paneMarks);
         // ADR-D01.42: the shown free view names its source beside the close button.
         if (panes.TryGetValue(active, out Pane? bound) && bound.Binding is { } binding) tabs.AddChild(new BindingChip(active, binding));
         Button close = ChromeWidgets.Tool("", "Close " + active); ChromeIcons.Apply(close, "pane.close", Tokens.Px("icon.small")); close.Pressed += () => Model.Close(active); tabs.AddChild(close);
@@ -763,6 +789,41 @@ public sealed partial class ChromeFrame : Control
         scroll.AddChild(content); body.AddChild(scroll);
         if (pane != null) paneScrolls[active] = scroll;
         return group;
+    }
+
+    // ADR-D03 C4: the marks of the whole frame (the Explore state, the practice copy and non-standard colours), as
+    // Global's frame shows them, which every free and preview pane's head repeats with the same mark control and words.
+    public static readonly IReadOnlyList<string> PaneMarkSlots = new[] { ExploreState.Slot, PracticeMark.Slot, ColourMark.Slot };
+    private readonly List<HBoxContainer> paneMarkRows = new();
+    private bool paneMarksQueued;
+
+    // The host sets a mark's slot after adding it, so the heads are filled once the frame's marks have settled.
+    private void QueuePaneMarks()
+    {
+        if (paneMarksQueued) return;
+        paneMarksQueued = true;
+        Callable.From(() =>
+        {
+            paneMarksQueued = false;
+            paneMarkRows.RemoveAll(row => !IsInstanceValid(row) || row.IsQueuedForDeletion());
+            foreach (HBoxContainer row in paneMarkRows) FillPaneMarks(row);
+        }).CallDeferred();
+    }
+
+    // The frame-wide marks Global shows now, in its order.
+    public IReadOnlyList<ViewMark> PaneMarks() => Global == null || !IsInstanceValid(Global) ? Array.Empty<ViewMark>()
+        : Global.Shown.Where(shown => IsInstanceValid(shown.Chip) && !shown.Chip.IsQueuedForDeletion() && shown.Chip.HasMeta("slot")
+            && PaneMarkSlots.Contains(shown.Chip.GetMeta("slot").AsString())).Select(shown => shown.Mark).ToArray();
+
+    private void FillPaneMarks(HBoxContainer row)
+    {
+        foreach (Node child in row.GetChildren()) { row.RemoveChild(child); child.QueueFree(); }
+        foreach (ViewMark mark in PaneMarks())
+        {
+            PanelContainer chip = ViewFrame.MarkChip(Tokens, Labels, mark);
+            chip.Name = "PaneMark"; chip.SetMeta("words", mark.Words);
+            row.AddChild(chip);
+        }
     }
 
     public override void _ExitTree()

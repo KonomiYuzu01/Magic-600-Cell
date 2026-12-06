@@ -381,5 +381,79 @@ class SampleStatus(unittest.TestCase):
             self.assertIn(f'("{name}", {name})', console)
 
 
+class PaneMarks(unittest.TestCase):
+    """C4 (D03-F-13, D03-S-16, D03-F-20 part): the frame-wide marks on free and preview panes' heads."""
+
+    SCRIPT = "d03-c-marks"
+
+    def setUp(self):
+        self.c = imported("d03_c")
+        self.script = json.loads(text(SHELL / "d02_scripts" / f"{self.SCRIPT}.json"))
+
+    def good(self) -> list[dict]:
+        order = [self.c.PRACTICE, self.c.EXPLORE, self.c.COLOURS]  # Global's order: the session's marks, then Explore's
+        dumps = []
+        for i, step in enumerate(self.c.MARKS_STEPS):
+            wanted = self.c.MARKS_WANTED.get(i) or self.c.MARKS_WANTED.get(i - 1 if i - 1 in self.c.MARKS_WANTED else 3, set())
+            frame = [w for w in order if w in wanted]
+            rows = [{"pane": "preview", "words": list(frame)}] if i >= 3 else []
+            if i >= 12:
+                rows.append({"pane": "document", "words": list(frame)})
+            dumps.append({"do": step, "sample": True, "d03": {"c_views": {
+                "outline": {"revision": 1}, "frame_marks": frame, "pane_marks": rows}}})
+        return dumps
+
+    def problems(self, dumps) -> list[str]:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.c.expect_marks(dumps, {}, None)
+
+    def test_the_script_switches_each_mark_on_with_a_preview_pane_open(self):
+        self.assertEqual(self.script["puzzle"], "jumble-off")
+        self.assertEqual(played(self.script), self.c.MARKS_STEPS)
+        run = imported("d02_run")
+        self.assertEqual(run.EXPECT[self.SCRIPT].__name__, "expect_marks")
+        self.assertIn(self.SCRIPT, run.IN_SAMPLE_MODE)
+
+    def test_the_marks_words_are_the_models_own(self):
+        model = LAB / "app" / "Chrome" / "Model"
+        self.assertIn(f'"{self.c.EXPLORE}"', text(model / "Explore.cs"))
+        self.assertIn(f'"{self.c.PRACTICE}"', text(model / "SessionCells.cs"))
+        self.assertIn(f'"{self.c.COLOURS}"', text(model / "ColourMark.cs"))
+
+    def test_a_good_run_passes(self):
+        self.assertEqual(self.problems(self.good()), [])
+
+    def test_each_defect_is_named(self):
+        cases = {
+            "the preview pane's head is not shown": lambda d: d[5]["d03"]["c_views"].update(pane_marks=[]),
+            "pane's head carries": lambda d: d[10]["d03"]["c_views"]["pane_marks"][0]["words"].pop(),
+            "Global's frame-wide marks are": lambda d: d[14]["d03"]["c_views"]["frame_marks"].append(self.c.EXPLORE),
+            "the revision moved": lambda d: d[7]["d03"]["c_views"]["outline"].update(revision=2),
+            "outside sample mode": lambda d: d[2].update(sample=False),
+        }
+        for words, spoil in cases.items():
+            with self.subTest(words):
+                dumps = self.good()
+                spoil(dumps)
+                found = self.problems(dumps)
+                self.assertTrue(any(words in problem for problem in found), found)
+
+    def test_the_frame_draws_the_marks_on_every_free_pane_head_with_the_views_mark_control(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn("PanelContainer chip = MarkChip(tokens, ShowLabels, new ViewMark(glyph, text, colourToken, tooltip));", frame)
+        self.assertIn("PanelContainer chip = ViewFrame.MarkChip(Tokens, Labels, mark);", frame)
+        self.assertIn("public static readonly IReadOnlyList<string> PaneMarkSlots = new[] { ExploreState.Slot, PracticeMark.Slot, ColourMark.Slot };", frame)
+        head = frame[frame.index('var paneMarks = new HBoxContainer { Name = "PaneMarks"'):]
+        self.assertLess(head.index("tabs.AddChild(paneMarks);"), head.index("tabs.AddChild(new BindingChip(active, binding));"))
+        self.assertIn("Global.MarksChanged += QueuePaneMarks;", frame)
+        self.assertEqual(frame.count("Safe.Raise(MarksChanged);"), 2)
+        shell = text(PROJECT / "Shell.cs")
+        self.assertEqual(shell.count("D03.RowsC.Frame = () => _chrome?.Frame;"), 1)
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn('views["frame_marks"] = frame.PaneMarks().Select(mark => mark.Words).ToArray();', rows)
+        self.assertIn('frame.FindChildren("PaneMarks", "HBoxContainer", true, false)', rows)
+        self.assertIn("PaneMarksRepeatGlobalsFrameWideMarks(frame, fault);", text(LAB / "app" / "Live" / "D03UiC.cs"))
+
+
 if __name__ == "__main__":
     unittest.main()
