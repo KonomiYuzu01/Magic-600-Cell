@@ -167,7 +167,7 @@ internal static partial class Program
         Check(none.All(o => o), "with no member and no conflict every piece is outside");
     }
 
-    private static StatusPatterns.SampleMap SampleMap => StatusPatterns.ReadSampleMap(Read("data/design/status-sample-map.json"), CorePlaces.Pieces);
+    private static StatusPatterns.SampleMap SampleMap => StatusPatterns.ReadSampleMap(Read("data/samples/d03/status-sample-map.json"), CorePlaces.Pieces);
 
     // C3 (D03-C-13): the sample status map is labelled as sample, names a sample state of the Jumble samples and lists
     // distinct valid pieces; a map without its label, with an empty or repeated list or a piece out of range is refused.
@@ -178,7 +178,7 @@ internal static partial class Program
             Check(states.RootElement.GetProperty("states").EnumerateArray().Any(row => row.GetProperty("state").GetString() == map.State),
                 $"the map names {map.State}, which is not a Jumble sample state");
         Check(map.Moves.Count > 0 && map.Stale.Length > 0, "the map names no pieces");
-        string good = Read("data/design/status-sample-map.json");
+        string good = Read("data/samples/d03/status-sample-map.json");
         foreach (var (bad, why) in new[]
         {
             (good.Replace("\"sample\": true", "\"sample\": false"), "no sample label"),

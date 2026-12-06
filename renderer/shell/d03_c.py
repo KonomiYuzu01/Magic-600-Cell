@@ -227,7 +227,7 @@ STATUS_STEPS = ["start", "wait 4000 ms", "command operation.phase.append_twist",
                 "wait 1500 ms", "command view.preview.scrub back", "wait 1500 ms", "command operation.preview.cancel",
                 "wait 1500 ms"]
 STATUS_STAGED, STATUS_PREFIX, STATUS_CANCELLED = 4, 6, 8
-SAMPLE_MAP = Path(__file__).resolve().parents[2] / "tools" / "looklab" / "data" / "design" / "status-sample-map.json"
+SAMPLE_MAP = Path(__file__).resolve().parents[2] / "tools" / "looklab" / "data" / "samples" / "d03" / "status-sample-map.json"
 
 
 def sample_map() -> dict:

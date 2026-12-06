@@ -43,10 +43,9 @@ internal static class ShellStatus
     private static ulong? positionsAt;
     private static int commandCode;
     private static string command = "";
-    // ADR-D03 C3: the sample status map (design folder) and the sample draft's last feed, kept while its preview and
+    // ADR-D03 C3: the sample status map (the staged samples/d03/, beside samples/jumble/) and the sample draft's last feed, kept while its preview and
     // scrub stay the same, so an unchanged draft never re-encodes the channel.
     public const string SampleMapFile = "status-sample-map.json";
-    private static string? designFolder;
     private static StatusPatterns.SampleMap? sampleMap;
     private static bool sampleMapRead;
     private static (Preview? Preview, int Scrub, StatusPatterns.PreviewFeed Feed) sampleDraft;
@@ -55,7 +54,7 @@ internal static class ShellStatus
     {
         table = StatusPatterns.Parse(File.ReadAllText(Path.Combine(folder, "status-patterns.json")), frame.Tokens);
         chrome = frame;
-        (designFolder, sampleMap, sampleMapRead, sampleDraft) = (folder, null, false, default);
+        (sampleMap, sampleMapRead, sampleDraft) = (null, false, default);
         collect = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("M600_D02_SCRIPT"));
         foreach (var pieces in Marks) pieces.Clear();
         Positions.Clear();
@@ -223,13 +222,16 @@ internal static class ShellStatus
     /// draft's preview (StatusPatterns.SampleFeed), or none. The map is read once; its named failures are reported and
     /// leave the patterns to the other sources.
     /// </summary>
+    private static string SampleMapPath() =>
+        Path.Combine(Path.GetDirectoryName(ShellJumble.JumbleFolder()) ?? "", "d03", SampleMapFile);
+
     private static StatusPatterns.PreviewFeed? SampleDraftFeed()
     {
-        if (!ShellChrome.SampleOn || D03.RowsC.Sample?.Invoke() is not { } mount || designFolder is null) return null;
+        if (!ShellChrome.SampleOn || D03.RowsC.Sample?.Invoke() is not { } mount) return null;
         if (!sampleMapRead)
         {
             sampleMapRead = true;
-            try { sampleMap = StatusPatterns.ReadSampleMap(File.ReadAllText(Path.Combine(designFolder, SampleMapFile)), Pieces); }
+            try { sampleMap = StatusPatterns.ReadSampleMap(File.ReadAllText(SampleMapPath()), Pieces); }
             catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or KeyNotFoundException or InvalidOperationException or FormatException)
             {
                 Safe.Report(error);

@@ -377,6 +377,13 @@ class SampleStatus(unittest.TestCase):
         self.assertIn("if (!ShellChrome.SampleOn", feed)
         self.assertIn("map.State != ShellJumble.Bound", feed)
         self.assertIn("StatusPatterns.SampleFeed(map, model.Pending, model.Scrub, Pieces)", feed)
+        self.assertIn('Path.Combine(Path.GetDirectoryName(ShellJumble.JumbleFolder()) ?? "", "d03", SampleMapFile);', status)
+        # Staged with the samples tree (build_shell.py copies tools/looklab/data/samples/), and no harness-only name.
+        build = imported("build_shell")
+        self.assertIn("shutil.copytree(SAMPLES, project / \"samples\", ignore=leave_out_harness_only)", text(SHELL / "build_shell.py"))
+        self.assertFalse(build.harness_only("status-sample-map.json"))
+        self.assertTrue((LAB / "data" / "samples" / "d03" / "status-sample-map.json").is_file())
+        self.assertFalse((LAB / "data" / "design" / "status-sample-map.json").exists())
         self.assertIn("catch (Exception error) when (error is IOException", feed)
         # The live repair preview's rows stay with ShellPreview outside sample mode only, so scrub and cancel reach
         # the sample draft in sample mode.
