@@ -4,12 +4,17 @@
 //! store (M6), command layer, runtime process or display (LP3) exists yet, and no built-in tool class is reviewed
 //! (BND.37), so the built-in tool column of chapter 07's grant table stays open (`rust/README.md`, M1).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
-use c600_check::{admit, check, separation, Grant, Policy, Separation};
+use c600_check::{
+    admit, admit_under, check, separation, AuthorClass, DisplayRule, Grant, Policy, PolicyTable, Separation,
+};
 use c600_digest::sha256;
 use c600_ir::Program;
-use c600_run::boundary::{admit_preview, Answer, Boundary, Capture, Context, Pins, Place, Shown, Store, Stored};
+use c600_run::boundary::{
+    admit_preview, admit_preview_under, Answer, Boundary, BoundaryPolicy, Capture, Context, Pins, Place, Shown, Store,
+    Stored,
+};
 use c600_run::interp::{load, Host, Loaded, Options, Request, RowTariff, Run, Sink};
 use c600_run::meter::code::NOT_GRANTED;
 use c600_run::meter::{Amounts, Outcome, Summary};
@@ -71,6 +76,7 @@ fn sink_fields(sink: &Sink) -> (&'static str, &'static [&'static str]) {
 #[derive(Default)]
 struct Engine {
     snapshot: BTreeMap<String, Value>,
+    rows: BTreeMap<String, Value>,
     previews: Vec<Vec<i32>>,
     refuse: Option<&'static str>,
     protection: Option<&'static str>,
@@ -89,6 +95,10 @@ impl Host for Engine {
             Request::Snapshot { query, .. } => {
                 self.log.push(format!("snapshot {query}"));
                 self.snapshot.get(*query).cloned().ok_or(NOT_GRANTED)
+            }
+            Request::SnapshotWith { query, .. } if !self.rows.is_empty() => {
+                self.log.push(format!("snapshot_with {query}"));
+                self.rows.get(*query).cloned().ok_or(NOT_GRANTED)
             }
             Request::Propose { word, .. } => {
                 self.log.push("propose".into());
@@ -133,6 +143,35 @@ fn pins() -> Pins {
     Pins { contracts: vec![contract()], checkers: vec![checker()] }
 }
 
+fn v1() -> BoundaryPolicy {
+    let table = PolicyTable::v1().unwrap();
+    BoundaryPolicy {
+        identity: table.identity().into(),
+        admitted: table.admitted().iter().map(|class| class.name().into()).collect(),
+        withheld: AuthorClass::ALL
+            .into_iter()
+            .filter(|&class| table.capability(class).display == DisplayRule::NothingAfterStateRead)
+            .map(|class| class.name().into())
+            .collect(),
+        state_independent_rows: table.state_independent_rows(),
+        admitted_rows: table.admitted_rows(),
+        fixed_lists: BTreeSet::new(),
+        fixed_object_sets: BTreeSet::new(),
+    }
+}
+
+/// [`v1`] with the producers of the `entries` blocks as the shipped manifest's fixed entries (OV-5's fork limits).
+fn v1_fixed(entries: &[&[u8]]) -> BoundaryPolicy {
+    BoundaryPolicy { fixed_lists: entries.iter().map(|entry| list_of(entry)).collect(), ..v1() }
+}
+
+/// What a `c600-pick` record's `list` names for a list built by the program whose output block is `entry`: the
+/// program's identity ([`provenance::list_identity`]), or, for bytes that are no program's block, their digest (a
+/// fixed object set).
+fn list_of(entry: &[u8]) -> [u8; 32] {
+    provenance::read(entry).ok().and_then(|b| field::producer_identity(&b)).unwrap_or_else(|| sha256(entry))
+}
+
 fn producer(source: &str, entry: &str, author: Author, profile: Profile) -> Producer {
     Producer {
         contract: contract(),
@@ -164,7 +203,7 @@ fn picked(entries: &[&[u8]]) -> Vec<u8> {
     provenance::canonical(&edit(&provenance::manual(&contract()), "parts", Some(Json::List(parts))))
 }
 
-/// FP.38's `c600-pick` record of the solver's pick of `[1, -2]` from a list whose entry is `entry`, with BND.54's
+/// FP.38's `c600-pick` record of the solver's pick of `[1, -2]` from a list whose entry's block is `entry` ([`list_of`]), with BND.54's
 /// `fixed` as given, under the identity block of the format packet's `picks` vectors.
 fn pick_record(entry: &[u8], fixed: bool) -> Json {
     let content = |bytes: &[u8]| provenance::digest_ref("content", &sha256(bytes));
@@ -176,7 +215,7 @@ fn pick_record(entry: &[u8], fixed: bool) -> Json {
         ("contract_rev", Json::Null),
     ]);
     let payload = Json::object([
-        ("list", content(entry)),
+        ("list", provenance::digest_ref("content", &list_of(entry))),
         ("fixed", Json::Bool(fixed)),
         ("options", content(b"[[1,-2]]\n")),
         ("chosen", content(b"[1,-2]\n")),
@@ -230,11 +269,21 @@ fn lowered(sources: &[&str]) -> Program {
 }
 
 /// Lowers, checks and loads the sources; module `m` is the last. Gives the entry's static state-read fact.
-fn build(sources: &[&str], entry: &str) -> (Loaded, bool) {
+fn build(sources: &[&str], entry: &str, v1_author: Option<Author>) -> (Loaded, bool) {
     let program = lowered(sources);
     let report = check(&program).unwrap_or_else(|e| panic!("{e}"));
     assert!(report.is_admitted(), "{:#?}", report.diagnostics);
-    let reads = separation(report.summary("m", entry).expect("the entry"), &Policy::interim()).reads_state;
+    let reads = if let Some(author) = v1_author {
+        let table = PolicyTable::v1().unwrap();
+        let class = AuthorClass::from_name(author.name()).unwrap();
+        // Take the state-read fact even on refusal to exercise the boundary's own checks.
+        admit_under(&table, &program, "m", entry, class, &Grant::none(), &BTreeSet::new())
+            .unwrap()
+            .separation
+            .reads_state
+    } else {
+        separation(report.summary("m", entry).expect("the entry"), &Policy::interim()).reads_state
+    };
     (load(&program).unwrap_or_else(|r| panic!("{r:?}")), reads)
 }
 
@@ -262,7 +311,22 @@ fn run(
     engine: &mut Engine,
     store: &mut Store,
 ) -> Ran {
-    let (loaded, reads_state) = build(sources, entry);
+    run_with_policy(sources, entry, (author, profile), args, inputs, engine, store, None)
+}
+
+fn run_with_policy(
+    sources: &[&str],
+    entry: &str,
+    (author, profile): (Author, Profile),
+    args: Vec<Value>,
+    inputs: Vec<Vec<u8>>,
+    engine: &mut Engine,
+    store: &mut Store,
+    policy: Option<BoundaryPolicy>,
+) -> Ran {
+    // The built-in previewer is outside admit_under's tool admission path.
+    let v1_author = (policy.is_some() && author != Author::BuiltIn).then_some(author);
+    let (loaded, reads_state) = build(sources, entry, v1_author);
     let source = sources.last().expect("module m");
     let context = Context {
         run: "run".into(),
@@ -272,7 +336,11 @@ fn run(
         inputs,
         pins: pins(),
     };
-    let mut boundary = Boundary::new(engine, store, context);
+    let boundary = Boundary::new(engine, store, context);
+    let mut boundary = match policy {
+        Some(policy) => boundary.under(policy),
+        None => boundary,
+    };
     let run = loaded.run("m", entry, args, &mut boundary, &Options::new(WIDE)).unwrap_or_else(|r| panic!("{r:?}"));
     Ran { run, shell: boundary.shell, captures: boundary.captures }
 }
@@ -313,15 +381,29 @@ fn answer(ran: &Ran) -> Result<(), &'static str> {
 /// A built-in previewer in a solving session proposes the word stored at `place`, or given as its argument with the
 /// block `input`. Gives the admission answer; a refusal installs no preview and the program sees only the receipt.
 fn preview_stored(store: &mut Store, place: Option<Place>, input: Option<&[u8]>) -> Result<(), &'static str> {
+    preview_stored_with_policy(store, place, input, None)
+}
+
+fn preview_stored_v1(store: &mut Store, place: Option<Place>, input: Option<&[u8]>) -> Result<(), &'static str> {
+    preview_stored_with_policy(store, place, input, Some(v1()))
+}
+
+fn preview_stored_with_policy(
+    store: &mut Store,
+    place: Option<Place>,
+    input: Option<&[u8]>,
+    policy: Option<BoundaryPolicy>,
+) -> Result<(), &'static str> {
     let mut engine = Engine::default();
-    let ran = match (place, input) {
-        (Some(Place::Workspace(_)), _) => run(&[PREVIEWER], "go_saved", BUILT_IN, vec![], vec![], &mut engine, store),
-        (Some(Place::File(_)), _) => run(&[PREVIEWER], "go_file", BUILT_IN, vec![], vec![], &mut engine, store),
+    let (entry, args, inputs) = match (place, input) {
+        (Some(Place::Workspace(_)), _) => ("go_saved", vec![], vec![]),
+        (Some(Place::File(_)), _) => ("go_file", vec![], vec![]),
         (None, input) => {
             let inputs = input.map(|b| vec![b.to_vec()]).unwrap_or_default();
-            run(&[PREVIEWER], "go", BUILT_IN, word(), inputs, &mut engine, store)
+            ("go", word(), inputs)
         }
     };
+    let ran = run_with_policy(&[PREVIEWER], entry, BUILT_IN, args, inputs, &mut engine, store, policy);
     assert_eq!(ran.run.output.as_deref(), Some(ACK), "the fixed acknowledgement");
     let got = answer(&ran);
     assert_eq!(engine.previews.len(), usize::from(got.is_ok()), "a refusal installs no preview");
@@ -1002,16 +1084,17 @@ fn saved_and_restored(input: &[u8]) -> Store {
     restored
 }
 
-/// CT-BND-26 (part: composition and a file round trip through runs, with the entry block in `parts`, also behind a
-/// pick whose `c600-pick` record is kept (FP.38); not run: draft insertion, which no row of the command layer or the
-/// session store serves yet): a word picked from the list of a tool of each solver-authored class, `own`,
-/// `forked_built_in`,
-/// `imported` and `unknown`, keeps the listed entry's block when a later run takes it in and stores it, and through a
-/// file; the word's letters are kept, and every later preview in a solving session refuses it with
-/// `LG3:capability.not_granted`, the tool block nested two levels down in `parts`.
+/// CT-BND-26 (part under both readings: composition and a file round trip through runs, including a resolved
+/// `c600-pick` record (FP.38). Draft insertion belongs to the command layer and session store): a picked word keeps
+/// its letters and the listed entry's block in `parts`. Solving previews refuse all four tool classes under the
+/// interim reading. Under OV-5, `own` and `forked_built_in` build previews, and `imported` and `unknown` are refused.
 #[test]
 fn ct_bnd_26_a_picked_tool_word_keeps_the_entry_block_and_is_refused() {
     for author in [Author::Own, Author::ForkedBuiltIn, Author::Imported, Author::Unknown] {
+        let expected = match author {
+            Author::Own | Author::ForkedBuiltIn => Ok(()),
+            _ => Err(NOT_GRANTED),
+        };
         let entry = output_of(author, Profile::ToolAuthoring, true);
         let record = pick_record(&entry, true);
         for word in [picked(&[&entry]), recorded(&picked(&[&entry]), &record)] {
@@ -1025,17 +1108,20 @@ fn ct_bnd_26_a_picked_tool_word_keeps_the_entry_block_and_is_refused() {
             for place in [ws("saved"), file("saved.6cw")] {
                 let answer = preview_stored(&mut store, Some(place.clone()), None);
                 assert_eq!(answer, Err(NOT_GRANTED), "{author:?} {place:?}");
+                let answer = preview_stored_v1(&mut store, Some(place.clone()), None);
+                assert_eq!(answer, expected, "version 1: {author:?} {place:?}");
             }
             assert_eq!(preview_stored(&mut store, None, Some(&word)), Err(NOT_GRANTED), "{author:?} directly");
+            assert_eq!(preview_stored_v1(&mut store, None, Some(&word)), expected, "version 1: {author:?} directly");
         }
     }
 }
 
-/// CT-BND-27 (part: the record a restore must preserve; persisting and restoring a workspace on the command layer
-/// over the journal runs in `c600-session`'s `tests/part_blocks.rs`): a tool word's workspace record, copied as a
-/// restore finds it, keeps its block and its
-/// recursive parts by content digest, and a solving preview of the restored word is refused at admission with
-/// `LG3:capability.not_granted` and installs no preview.
+/// CT-BND-27 (part under both readings: the record a restore preserves. Journal persistence and restore run in
+/// `c600-session`'s `tests/part_blocks.rs`): the restored workspace record keeps the block and recursive parts by
+/// content digest. The interim reading refuses the restored `own` tool word. Under OV-5, that word builds a preview
+/// even with a state-read origin, and the same route refuses an `imported` solving run's state-read output; an imported
+/// solving run cannot read the engine row `best_word` at all, which the base tier does not admit.
 #[test]
 fn ct_bnd_27_a_restored_tool_word_is_refused_at_admission() {
     let (mut engine, mut store) = (Engine::default(), Store::default());
@@ -1047,14 +1133,47 @@ fn ct_bnd_27_a_restored_tool_word_is_refused_at_admission() {
     assert_eq!(field::parts(&block_at(&restored, &ws("saved"))), [sha256(&tool_block)]);
     assert_eq!(restored.blocks.get(&sha256(&tool_block)), Some(&tool_block));
     assert_eq!(preview_stored(&mut restored, Some(ws("saved")), None), Err(NOT_GRANTED));
+    assert!(field::may_read_state(&provenance::read(&tool_block).unwrap()));
+    assert_eq!(preview_stored_v1(&mut restored, Some(ws("saved")), None), Ok(()));
+
+    let ran = run_with_policy(
+        &[SAVER],
+        "launder",
+        (Author::Imported, Profile::Solving),
+        vec![],
+        vec![],
+        &mut engine,
+        &mut store,
+        Some(v1()),
+    );
+    // Under version 1 an imported solving run reads no engine row outside the base tier, so `launder` stops at its
+    // keyless read of `best_word` and saves nothing (OV-5 at the engine read).
+    assert_eq!((ran.run.summary.outcome, ran.run.summary.code), (Outcome::Error, Some(NOT_GRANTED)));
+    // An imported solving run's state-read output, restored, is still refused at admission.
+    let imported = output_of(Author::Imported, Profile::Solving, true);
+    let mut held = Store::default();
+    held.keep(&imported);
+    held.records.insert(ws("saved"), stored(Value::word(&[4]), &imported));
+    let mut restored = saved_and_restored(&held.records[&ws("saved")].block);
+    assert_eq!(preview_stored_v1(&mut restored, Some(ws("saved")), None), Err(NOT_GRANTED));
 }
 
-/// CT-BND-28 (whole: missing content of a part and of a nested part, also behind a pick whose `c600-pick` record is
-/// kept (FP.38)): a picked word whose listed entry has no stored content, or whose entry is a built-in block citing a
-/// part with no stored content, is refused at preview admission with `LG3:capability.not_granted`: the absence reads
-/// `unknown`, never as the word's own `manual` block, its resolved pick or the entry's built-in producer.
+/// CT-BND-28 (whole under both readings): preview admission refuses missing content of an entry or a nested part,
+/// including behind a resolved `c600-pick` record (FP.38). Under OV-5, admission still follows the parts of an
+/// admitted `own` entry and fails closed on missing content.
 #[test]
 fn ct_bnd_28_missing_origin_content_fails_closed() {
+    let policy = v1();
+    // Under version 1 a pick whose producer's block is not kept is refused at the pick check (LP6-09); every other
+    // case at the traversal's missing part.
+    let assert_refused_v1 = |what: &str, word: &[u8], store: &mut Store| {
+        let refusal = admit_preview_under(word, store, &pins(), &policy).unwrap_err();
+        assert_eq!(refusal.code, NOT_GRANTED, "version 1: {what}");
+        let expected =
+            if what == "a recorded pick" { "producer is not among its kept parts" } else { "no stored content" };
+        assert!(refusal.detail.contains(expected), "version 1: {what}: {}", refusal.detail);
+        assert_eq!(preview_stored_v1(store, None, Some(word)), Err(NOT_GRANTED), "version 1: {what}");
+    };
     let missing = picked(&[&b"never stored"[..]]);
     let inner = provenance::program(&producer(SAVER, "save", Author::BuiltIn, Profile::Solving), false, &[[9; 32]]);
     let inner = provenance::canonical(&inner);
@@ -1068,6 +1187,7 @@ fn ct_bnd_28_missing_origin_content_fails_closed() {
         assert_eq!(refusal.code, NOT_GRANTED, "{what}");
         assert!(refusal.detail.contains("no stored content"), "{what}: {}", refusal.detail);
         assert_eq!(preview_stored(&mut store, None, Some(&word)), Err(NOT_GRANTED), "{what}");
+        assert_refused_v1(what, &word, &mut store);
     }
 
     let record = pick_record(b"never stored", true);
@@ -1077,6 +1197,15 @@ fn ct_bnd_28_missing_origin_content_fails_closed() {
     let refusal = admit_preview(&word, &store, &pins()).unwrap_err();
     assert_eq!(refusal.code, NOT_GRANTED, "a recorded pick");
     assert!(refusal.detail.contains("no stored content"), "a recorded pick: {}", refusal.detail);
+    assert_refused_v1("a recorded pick", &word, &mut store);
+
+    let own = provenance::canonical(&provenance::program(
+        &producer(SAVER, "save", Author::Own, Profile::Solving),
+        false,
+        &[[9; 32]],
+    ));
+    store.keep(&own);
+    assert_refused_v1("a missing part of an own entry", &picked(&[&own]), &mut store);
 }
 
 /// CT-BND-29 (part: hand-entered words, imported macros and a built-in-list entry kept in a picked word's parts, with
@@ -1155,6 +1284,134 @@ fn ct_bnd_30_research_blocks_refuse_the_preview_on_every_route() {
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
+// B1b: policy table version 1
+
+/// BND.61, BND.85 (direct and picked): even an admitted author's research output is refused in a solving session.
+#[test]
+fn b1_research_output_is_refused_under_v1_whatever_its_author() {
+    let policy = v1();
+    let research = output_of(Author::Own, Profile::Research, false);
+    let mut store = Store::default();
+    store.keep(&research);
+    for word in [&research, &picked(&[&research])] {
+        let refusal = admit_preview_under(word, &store, &pins(), &policy).unwrap_err();
+        assert_eq!(refusal.code, NOT_GRANTED);
+        assert!(refusal.detail.contains("research output"), "{}", refusal.detail);
+        assert_eq!(preview_stored_v1(&mut store, None, Some(word)), Err(NOT_GRANTED));
+    }
+}
+
+/// OV-5 static facts (BND.39, FP.17): a solver's tool's keyed read of `effect` leaves a preview's block independent
+/// of state. A built-in tool's rows are unchanged under version 1 (OV-5), so its keyed read of the same row still
+/// joins as a state read.
+#[test]
+fn b1_a_state_independent_row_leaves_read_state_false() {
+    let cases = [
+        (Author::Own, "effect", true, false),
+        (Author::Own, "effect", false, true),
+        (Author::Own, "positions", true, true),
+        (Author::BuiltIn, "effect", true, true),
+    ];
+    for (author, query, version_1, reads_state) in cases {
+        let source = format!(
+            "edition \"6cs-1\";\nmodule m requires [];\n\n\
+             export fn go(w: Word) -> Text effects [snapshot, preview] {{\n    \
+             let fact = read_snapshot<Nat>(\"{query}\", 1);\n    \
+             return receipt_id(propose(w, target(\"t\")));\n}}\n"
+        );
+        let mut engine = Engine { rows: BTreeMap::from([(query.into(), Value::int(7))]), ..Engine::default() };
+        let mut store = Store::default();
+        let ran = run_with_policy(
+            &[&source],
+            "go",
+            (author, Profile::Solving),
+            word(),
+            vec![],
+            &mut engine,
+            &mut store,
+            version_1.then(v1),
+        );
+        assert_eq!(ran.run.output.as_deref(), Some(ACK));
+        let expected = if version_1 || author == Author::BuiltIn { Ok(()) } else { Err(NOT_GRANTED) };
+        assert_eq!(answer(&ran), expected, "{author:?} {query}, version 1: {version_1}");
+        assert_eq!(engine.previews.len(), usize::from(version_1));
+        assert_eq!(engine.log.first(), Some(&format!("snapshot_with {query}")));
+        let block = provenance::read(&store.blocks[&ran.shell[0].block]).unwrap();
+        assert_eq!(field::may_read_state(&block), reads_state, "{author:?} {query}, version 1: {version_1}");
+    }
+}
+
+/// OV-5 `display` (BND.26, BND.59): for an imported or unknown solving run, a state read withholds the view sink.
+#[test]
+fn b1_an_imported_run_that_read_state_publishes_nothing() {
+    for author in [Author::Imported, Author::Unknown, Author::Own, Author::ForkedBuiltIn] {
+        for (query, profile, version_1) in [
+            ("positions", Profile::Solving, true),
+            ("effect", Profile::Solving, true),
+            ("positions", Profile::Solving, false),
+            ("positions", Profile::ToolAuthoring, true),
+        ] {
+            let source = format!(
+                "edition \"6cs-1\";\nmodule m requires [];\n\n\
+                 export fn show() -> Unit effects [snapshot, view] {{\n    \
+                 return publish_view(read_snapshot<Nat>(\"{query}\", 1));\n}}\n"
+            );
+            let mut engine = Engine { rows: BTreeMap::from([(query.into(), Value::int(7))]), ..Engine::default() };
+            let ran = run_with_policy(
+                &[&source],
+                "show",
+                (author, profile),
+                vec![],
+                vec![],
+                &mut engine,
+                &mut Store::default(),
+                version_1.then(v1),
+            );
+            let what = format!("{author:?}, {profile:?}, {query}, version 1: {version_1}");
+            let withheld = version_1
+                && profile == Profile::Solving
+                && query == "positions"
+                && matches!(author, Author::Imported | Author::Unknown);
+            let mut log = vec![format!("snapshot_with {query}")];
+            let summary = ran.run.summary;
+            if withheld {
+                assert_eq!((summary.outcome, summary.code), (Outcome::Error, Some(NOT_GRANTED)), "{what}");
+                assert!(summary.stop.unwrap().at.ends_with("#publish_view"), "{what}");
+            } else {
+                assert_eq!((summary.outcome, summary.code), (Outcome::Completed, None), "{what}");
+                log.push("sink view {\"int\":\"7\"}\n".into());
+            }
+            assert_eq!(engine.log, log, "{what}");
+        }
+    }
+}
+
+/// BND.21, BND.84 (interim): the original preview admission API retains its answer for every program author.
+#[test]
+fn b1_admit_preview_keeps_the_interim_answers() {
+    let store = Store::default();
+    for (author, clause) in [
+        (Author::BuiltIn, None),
+        (Author::Own, Some("BND.84")),
+        (Author::ForkedBuiltIn, Some("BND.84")),
+        (Author::Imported, Some("BND.84")),
+        (Author::Unknown, Some("BND.21")),
+    ] {
+        for read_state in [false, true] {
+            let block = output_of(author, Profile::Solving, read_state);
+            let answer = admit_preview(&block, &store, &pins());
+            if let Some(clause) = clause {
+                let refusal = answer.unwrap_err();
+                assert_eq!(refusal.code, NOT_GRANTED, "{author:?}");
+                assert!(refusal.detail.contains(clause), "{author:?}: {}", refusal.detail);
+            } else {
+                answer.unwrap();
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
 // CT-BND-22: forms.
 
 /// CT-BND-22 (part: an older block keeps its form, and a gated use it cannot justify is refused; flow-form pick records
@@ -1221,4 +1478,333 @@ fn ct_kn5_13_the_adapter_refuses_tool_words_and_passes_the_rest() {
     let Answer::Previewed(Value::Receipt(receipt)) = &ran.shell[0].answer else { panic!("a preview") };
     assert!(equal(receipt.get("protection").unwrap(), &Value::tag("conflict")));
     assert_eq!(ran.run.output.as_deref(), Some(ACK));
+}
+
+// ---------------------------------------------------------------------------------------------------------------------
+// LP6 B2: classes and fork limits under policy table version 1 (OV-5; BND.55, BND.85).
+
+/// The admission answer for `word` with its listed `entries` and pick `record` kept, under `policy`, directly and
+/// through a built-in previewer's run. The two answers agree.
+fn admit_kept(word: &[u8], entries: &[&[u8]], record: &Json, policy: &BoundaryPolicy) -> Result<(), &'static str> {
+    let mut store = Store::default();
+    for entry in entries {
+        store.keep(entry);
+    }
+    store.keep_pick(&provenance::canonical(record));
+    let direct = admit_preview_under(word, &store, &pins(), policy).map_err(|r| r.code);
+    let run = preview_stored_with_policy(&mut store, None, Some(word), Some(policy.clone()));
+    assert_eq!(direct, run, "admission and a run agree");
+    direct
+}
+
+/// B2 (BND.55 as OV-5 settles it, BND.85): a word picked from a list that is not fixed takes the class of the list's
+/// producer. Under version 1 it builds a preview when the producer is `built_in`, `own` or `forked_built_in`, and is
+/// refused with `LG3:capability.not_granted` when the producer is `imported` or `unknown`, so a pick from an
+/// imported tool's list reads `imported` although the picked word's own block says `own` (BND.23). The interim
+/// reading refuses every such pick while BND.55 is open. A pick whose list's producer is not among the word's parts,
+/// or is replaced there by another entry, reads unknown and is refused, as is one whose producer block is not kept.
+#[test]
+fn b2_a_pick_takes_the_class_of_its_list_producer() {
+    let policy = v1();
+    let classes = [Author::BuiltIn, Author::Own, Author::ForkedBuiltIn, Author::Imported, Author::Unknown];
+    for author in classes {
+        let entry = output_of(author, Profile::Solving, true);
+        let record = pick_record(&entry, false);
+        let word = recorded(&picked(&[&entry]), &record);
+        let expected = match author {
+            Author::Imported | Author::Unknown => Err(NOT_GRANTED),
+            _ => Ok(()),
+        };
+        assert_eq!(admit_kept(&word, &[&entry], &record, &policy), expected, "version 1: {author:?}");
+        assert_eq!(field::author(&provenance::read(&word).unwrap()), "own", "BND.23: the word's own block");
+        let mut store = Store::default();
+        store.keep(&entry);
+        store.keep_pick(&provenance::canonical(&record));
+        let interim = admit_preview(&word, &store, &pins()).unwrap_err();
+        assert_eq!(interim.code, NOT_GRANTED, "interim: {author:?}");
+        assert!(interim.detail.contains("BND.55"), "interim: {}", interim.detail);
+
+        // The list's producer is not among the parts: the class reads unknown. `other` is another entry's output.
+        let other = output_from(SAVER, "other", Author::BuiltIn, false);
+        for (what, parts) in [("no parts", vec![]), ("another entry", vec![&other[..]])] {
+            let word = recorded(&picked(&parts), &record);
+            let refusal = {
+                let mut store = Store::default();
+                store.keep(&entry);
+                store.keep(&other);
+                store.keep_pick(&provenance::canonical(&record));
+                admit_preview_under(&word, &store, &pins(), &policy).unwrap_err()
+            };
+            assert_eq!(refusal.code, NOT_GRANTED, "{author:?}, {what}");
+            assert!(refusal.detail.contains("reads unknown"), "{author:?}, {what}: {}", refusal.detail);
+        }
+        // The producer's block is named but not kept.
+        let refusal = admit_kept(&word, &[], &record, &policy).unwrap_err();
+        assert_eq!(refusal, NOT_GRANTED, "{author:?}: the producer's block is missing");
+    }
+}
+
+/// B2, OV-5's fork limits at preview admission: `fixed` counts only for a list in the shipped manifest's fixed set.
+/// - A pick from the shipped repair list, marked fixed, passes with the entry's block among its parts (BND.85). The
+///   same record when the entry is not shipped reads as not fixed and passes by the entry's own class.
+/// - A fork of the repair list is a program with its own module and inherits no declassifier. A pick from its list,
+///   even marked fixed, takes the fork's class: `forked_built_in` builds a preview, and the same fork's list in an
+///   `imported` or `unknown` tool is refused. Without the fork's block among the parts it reads unknown.
+#[test]
+fn b2_fork_limits_fixed_only_for_a_shipped_list() {
+    let shipped = output_from(SAVER, "repair_pairs", Author::BuiltIn, false);
+    let record = pick_record(&shipped, true);
+    let listed = recorded(&picked(&[&shipped]), &record);
+    assert_eq!(admit_kept(&listed, &[&shipped], &record, &v1_fixed(&[&shipped])), Ok(()), "the shipped fixed list");
+    assert_eq!(admit_kept(&listed, &[&shipped], &record, &v1()), Ok(()), "a built-in list's own class");
+
+    for (author, expected) in
+        [(Author::ForkedBuiltIn, Ok(())), (Author::Imported, Err(NOT_GRANTED)), (Author::Unknown, Err(NOT_GRANTED))]
+    {
+        let fork = provenance::canonical(&provenance::program(
+            &producer(FORK, "repair_pairs", author, Profile::Solving),
+            true,
+            &[],
+        ));
+        let record = pick_record(&fork, true);
+        let policy = v1_fixed(&[&shipped]);
+        let word = recorded(&picked(&[&fork]), &record);
+        assert_eq!(admit_kept(&word, &[&fork], &record, &policy), expected, "{author:?}: the fork's class");
+        let bare = recorded(&picked(&[]), &record);
+        let refusal = admit_kept(&bare, &[&fork], &record, &policy).unwrap_err();
+        assert_eq!(refusal, NOT_GRANTED, "{author:?}: a fork's list marked fixed is not fixed");
+        let detail = {
+            let mut store = Store::default();
+            store.keep_pick(&provenance::canonical(&record));
+            admit_preview_under(&bare, &store, &pins(), &policy).unwrap_err().detail
+        };
+        assert!(detail.contains("no shipped fixed entry"), "{detail}");
+    }
+}
+
+/// OV-5 at the engine read (BND.21, BND.64): a keyless read the store does not hold goes to the engine, so in the
+/// solving profile under version 1 a solver's tool reads only a row the base tier rules `in`; any other name is
+/// refused with `LG3:capability.not_granted` before the engine is asked. A workspace record the store holds still
+/// reads; a built-in tool, another profile and the interim reading are unaffected. Every block here records a state
+/// read: static admission counts every keyless read as one (`c600-check::admit_under`), whatever it reads.
+#[test]
+fn b1_a_keyless_engine_read_outside_the_base_tier_is_refused() {
+    let refused = Err(NOT_GRANTED);
+    let cases = [
+        ("solving_row", Author::Own, Profile::Solving, true, false, refused),
+        ("solving_row", Author::ForkedBuiltIn, Profile::Solving, true, false, refused),
+        ("solving_row", Author::Imported, Profile::Solving, true, false, refused),
+        ("positions", Author::Own, Profile::Solving, true, false, Ok(true)),
+        ("effect", Author::Own, Profile::Solving, true, false, Ok(true)),
+        ("saved", Author::Own, Profile::Solving, true, true, Ok(true)),
+        ("solving_row", Author::BuiltIn, Profile::Solving, true, false, Ok(true)),
+        ("solving_row", Author::Own, Profile::Research, true, false, Ok(true)),
+        ("solving_row", Author::Own, Profile::ToolAuthoring, true, false, Ok(true)),
+        ("solving_row", Author::Own, Profile::Solving, false, false, Ok(true)),
+    ];
+    for (query, author, profile, version_1, held, expected) in cases {
+        let what = format!("{query}, {author:?}, {profile:?}, version 1: {version_1}");
+        let source = format!(
+            "edition \"6cs-1\";\nmodule m requires [];\n\n\
+             export fn go() -> Int effects [snapshot, workspace] {{\n    \
+             let n = read_snapshot<Int>(\"{query}\");\n    \
+             let kept = write_workspace<Int>(\"out\", n);\n    return n;\n}}\n"
+        );
+        let mut engine = Engine { snapshot: BTreeMap::from([(query.into(), Value::int(7))]), ..Engine::default() };
+        let mut store = Store::default();
+        if held {
+            let block = output_of(Author::Own, Profile::ToolAuthoring, false);
+            store.keep(&block);
+            store.records.insert(ws(query), stored(Value::int(7), &block));
+        }
+        let policy = version_1.then(v1);
+        let ran = run_with_policy(&[&source], "go", (author, profile), vec![], vec![], &mut engine, &mut store, policy);
+        let summary = &ran.run.summary;
+        let asked = engine.log.iter().any(|line| line == &format!("snapshot {query}"));
+        match expected {
+            Err(code) => {
+                assert_eq!((summary.outcome, summary.code), (Outcome::Error, Some(code)), "{what}");
+                assert!(!asked, "{what}: the engine is not asked");
+            }
+            Ok(reads_state) => {
+                assert_eq!((summary.outcome, summary.code), (Outcome::Completed, None), "{what}");
+                assert_eq!(field::may_read_state(&block_at(&store, &ws("out"))), reads_state, "{what}");
+                assert_eq!(asked, !held, "{what}: the engine answers a name the store does not hold");
+            }
+        }
+    }
+}
+
+/// Integration read A1 (LP6-03 at run time): a typed kernel row joins as a state read exactly as a keyed read of the
+/// same row does. Under version 1, `import` and `resolve` are state-independent for a solver's tool, so an own or an
+/// imported tool that reads only them publishes to the view and its output reads no state; a state-dependent row
+/// (`snapshot`, `digest`) still reads state, and an imported tool's view publish after it is refused; under the interim
+/// reading every kernel row reads state.
+#[test]
+fn a1_kernel_rows_honour_the_state_independent_rows_at_run_time() {
+    use c600_ir::build::exact;
+    use c600_ir::{KernelOp, Puzzle, Ty};
+
+    let ty = exact(Ty::Nat);
+    let cases = [
+        (KernelOp::Import, Author::Own, true, false),
+        (KernelOp::Import, Author::Imported, true, false),
+        (KernelOp::Resolve, Author::Own, true, false),
+        (KernelOp::Resolve, Author::Imported, true, false),
+        (KernelOp::Snapshot(Puzzle::Full), Author::Own, true, true),
+        (KernelOp::Snapshot(Puzzle::Full), Author::Imported, true, true),
+        (KernelOp::Digest, Author::Imported, true, true),
+        (KernelOp::Import, Author::Own, false, true),
+        (KernelOp::Import, Author::Imported, false, true),
+        (KernelOp::Import, Author::BuiltIn, true, true),
+    ];
+    for (op, author, version_1, reads_state) in cases {
+        let what = format!("{}, {author:?}, version 1: {version_1}", op.row());
+        let mut engine = Engine::default();
+        let mut store = Store::default();
+        let context = Context {
+            run: "run".into(),
+            base: "rev-7".into(),
+            producer: producer(SAVER, "save", author, Profile::Solving),
+            reads_state: false,
+            inputs: vec![],
+            pins: pins(),
+        };
+        let boundary = Boundary::new(&mut engine, &mut store, context);
+        let mut boundary = if version_1 { boundary.under(v1()) } else { boundary };
+        let _ = boundary.perform(&Request::Kernel { op, args: &[], ty: &ty });
+        let block = provenance::read(&boundary.block()).unwrap();
+        assert_eq!(field::may_read_state(&block), reads_state, "{what}");
+        let withheld = version_1 && reads_state && author == Author::Imported;
+        let shown = boundary.sink(&Sink::View, &Value::int(1), b"1");
+        assert_eq!(shown, if withheld { Err(NOT_GRANTED) } else { Ok(()) }, "{what}: the view publish");
+    }
+}
+
+/// A fork's module source: another module than [`SAVER`], so its entries have other identities.
+const FORK: &str = "a fork of the repair list's module";
+
+/// The block of the output of entry `entry` of module `source` by `author`, in a solving run that took in nothing.
+fn output_from(source: &str, entry: &str, author: Author, read_state: bool) -> Vec<u8> {
+    provenance::canonical(&provenance::program(&producer(source, entry, author, Profile::Solving), read_state, &[]))
+}
+
+// LP6-09: a pick's `list` names the entry or program that built the list (BND.54, FP.38), resolved through the
+// producer's block among the picked word's parts (BND.85). These tests build the pick record and the producer's
+// block by hand from FP.38's payload and FP.17's fields, not through the helpers the boundary uses.
+
+/// FP.17's `producer` of a program's output, written out by hand.
+fn producer_json(module_source: &str, entry: &str) -> Json {
+    Json::object([
+        ("kind", Json::text("program")),
+        ("module", provenance::digest_ref("source", &sha256(module_source.as_bytes()))),
+        ("entry", Json::text(entry)),
+    ])
+}
+
+/// A complete FP.17 capability-separation block, written out by hand, for the output of `entry` of `module_source`.
+fn block_by_hand(module_source: &str, entry: &str, author: &str) -> Vec<u8> {
+    let pin = |p: Pin| {
+        Json::object([("version", Json::text(&p.version)), ("source", provenance::digest_ref("source", &p.source))])
+    };
+    let block = Json::object([
+        (
+            "block",
+            Json::object([
+                ("version", Json::Int(1)),
+                ("form", Json::text("capability_separation")),
+                ("contract", pin(contract())),
+                ("checker", pin(checker())),
+            ]),
+        ),
+        ("author", Json::text(author)),
+        ("producer", producer_json(module_source, entry)),
+        ("profile", Json::text("solving")),
+        ("depends", Json::object([("read_state", Json::text("yes"))])),
+        ("parts", Json::List(Vec::new())),
+        ("pick", Json::Null),
+        ("declassified", Json::List(Vec::new())),
+        ("legacy", Json::Null),
+    ]);
+    provenance::canonical(&block)
+}
+
+/// FP.38's record with `list` given as a content digest.
+fn pick_record_naming(list: [u8; 32], fixed: bool) -> Json {
+    let Json::Object(mut record) = pick_record(b"unused", fixed) else { panic!("an object") };
+    let Some(Json::Object(payload)) = record.get_mut("payload") else { panic!("a payload") };
+    payload.insert("list".into(), provenance::digest_ref("content", &list));
+    Json::Object(record)
+}
+
+/// LP6-09 (CT-BND-28, BND.55 as the owner settled it, BND.85): a non-fixed own pick whose record names its producer
+/// per BND.54, the program that built the list, builds a preview when that program's block is among the word's kept
+/// parts. Without the fix the boundary compared `list` with a part block's digest and refused it. A record that names
+/// the producer's block instead of the program reads as a list whose producer is not found.
+#[test]
+fn lp6_09_a_pick_resolves_its_list_through_the_producer_block() {
+    let producer = block_by_hand(FORK, "targets", "own");
+    let list = sha256(&provenance::canonical(&producer_json(FORK, "targets")));
+    assert_eq!(
+        list,
+        provenance::list_identity(&self::producer(FORK, "targets", Author::Own, Profile::Solving)),
+        "the boundary's identity is FP.17's producer"
+    );
+    let record = pick_record_naming(list, false);
+    let word = recorded(&picked(&[&producer]), &record);
+    assert_eq!(admit_kept(&word, &[&producer], &record, &v1()), Ok(()), "an own producer's list");
+
+    let imported = block_by_hand(FORK, "targets", "imported");
+    let word = recorded(&picked(&[&imported]), &record);
+    assert_eq!(admit_kept(&word, &[&imported], &record, &v1()), Err(NOT_GRANTED), "an imported producer's list");
+
+    let by_block = pick_record_naming(sha256(&producer), false);
+    let word = recorded(&picked(&[&producer]), &by_block);
+    let refusal = admit_kept(&word, &[&producer], &by_block, &v1());
+    assert_eq!(refusal, Err(NOT_GRANTED), "a list named by a block digest names no producer");
+
+    // The producer's part is named but another entry of the same module is kept in its place: not found.
+    let other = block_by_hand(FORK, "other", "own");
+    let word = recorded(&picked(&[&other]), &record);
+    assert_eq!(admit_kept(&word, &[&other], &record, &v1()), Err(NOT_GRANTED), "another entry");
+}
+
+/// LP6-09 (BND.85's missing-origin rule): a pick from a shipped fixed entry, a program such as the repair list, needs
+/// the entry's block among the word's kept parts; without it the origin is missing and the preview is refused. A pick
+/// from a shipped fixed object set has no producer and passes when its record says `fixed`. An object set's digest
+/// among the entries, or an entry's identity outside the object sets, does not pass without a producer.
+#[test]
+fn lp6_09_a_fixed_entry_needs_its_origin_and_a_fixed_object_set_does_not() {
+    let repair = block_by_hand(SAVER, "repair_pairs", "built_in");
+    let entry = sha256(&provenance::canonical(&producer_json(SAVER, "repair_pairs")));
+    let record = pick_record_naming(entry, true);
+    let entries = BoundaryPolicy { fixed_lists: BTreeSet::from([entry]), ..v1() };
+
+    let bare = recorded(&picked(&[]), &record);
+    let refusal = {
+        let mut store = Store::default();
+        store.keep(&repair);
+        store.keep_pick(&provenance::canonical(&record));
+        admit_preview_under(&bare, &store, &pins(), &entries).unwrap_err()
+    };
+    assert_eq!(refusal.code, NOT_GRANTED, "a shipped fixed entry with no stored origin");
+    assert!(refusal.detail.contains("origin is missing"), "{}", refusal.detail);
+    let listed = recorded(&picked(&[&repair]), &record);
+    assert_eq!(admit_kept(&listed, &[&repair], &record, &entries), Ok(()), "the entry's block is a part");
+    assert_eq!(admit_kept(&listed, &[], &record, &entries), Err(NOT_GRANTED), "named but not kept");
+
+    let caps = sha256(b"every cap on the map\n");
+    let objects = BoundaryPolicy { fixed_object_sets: BTreeSet::from([caps]), ..v1() };
+    let record = pick_record_naming(caps, true);
+    let bare = recorded(&picked(&[]), &record);
+    assert_eq!(admit_kept(&bare, &[], &record, &objects), Ok(()), "a shipped fixed object set");
+    let unmarked = pick_record_naming(caps, false);
+    let bare = recorded(&picked(&[]), &unmarked);
+    assert_eq!(admit_kept(&bare, &[], &unmarked, &objects), Err(NOT_GRANTED), "the record does not say fixed");
+    let crossed = BoundaryPolicy { fixed_lists: BTreeSet::from([caps]), ..v1() };
+    let bare = recorded(&picked(&[]), &record);
+    assert_eq!(admit_kept(&bare, &[], &record, &crossed), Err(NOT_GRANTED), "an object set listed as an entry");
+    let bare = recorded(&picked(&[]), &pick_record_naming(entry, true));
+    let entry_record = pick_record_naming(entry, true);
+    assert_eq!(admit_kept(&bare, &[], &entry_record, &objects), Err(NOT_GRANTED), "an entry the object sets lack");
 }

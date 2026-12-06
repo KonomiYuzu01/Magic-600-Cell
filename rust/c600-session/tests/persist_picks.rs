@@ -8,7 +8,7 @@
 
 mod persist_support;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use c600_digest::sha256_hex;
 use c600_run::boundary::{admit_preview, Pins, Store};
@@ -51,6 +51,10 @@ fn fp38_picks_resolve_in_fp10_order() {
                 assert_eq!(answer.chosen, text(expected, "chosen"), "{id}");
                 assert_eq!(sha256_hex(&codec::canonical(&block)), text(expected, "block"), "{id}");
                 assert!(answer.fixed, "{id}: the vectors' built-in pick names a fixed entry");
+                let list = records_of(given)
+                    .values()
+                    .find_map(|r| r.get("payload").and_then(|p| p.get("list")).and_then(|l| l.get("sha256")).cloned());
+                assert_eq!(Some(Json::text(&answer.list)), list, "{id}: the record's `list`");
                 resolved += 1;
             }
         }
@@ -141,4 +145,26 @@ fn fp38_a_built_in_pick_resolves_at_preview_admission() {
             assert_eq!(admitted, if own_form { Ok(()) } else { Err(INCOMPATIBLE) }, "{id}");
         }
     }
+}
+
+/// B2, OV-5's fork limit on the session side: a resolved pick names its list's producer, and its record's `fixed`
+/// counts only for a list in the shipped manifest's fixed set. The writer's `fixed_for` sets it only there; a fork of
+/// the repair list, whose module and output differ from the shipped entry's, is a program.
+#[test]
+fn b2_fixed_counts_only_for_a_shipped_list() {
+    let vector = vectors("picks").into_iter().find(|v| text(v, "id") == "built-in-pick-capability_separation");
+    let given = vector.expect("the vector").get("given").cloned().expect("given");
+    let answer = pick::resolve(&block_of(&given), &records_of(&given)).expect("the vector resolves");
+    assert!(answer.fixed);
+    let shipped: BTreeSet<String> = BTreeSet::from([answer.list.clone()]);
+    let fork: BTreeSet<String> = BTreeSet::from([sha256_hex(b"a fork of the repair list\n")]);
+    assert!(answer.fixed_under(&shipped), "the shipped entry");
+    assert!(!answer.fixed_under(&fork), "a list outside the shipped set");
+    assert!(!answer.fixed_under(&BTreeSet::new()), "an empty shipped set");
+    assert!(pick::fixed_for(&answer.list, &shipped));
+    for list in &fork {
+        assert!(!pick::fixed_for(list, &shipped), "the writer marks no fork's list fixed");
+    }
+    let unfixed = pick::Resolved { fixed: false, ..answer };
+    assert!(!unfixed.fixed_under(&shipped), "a record that says not fixed");
 }

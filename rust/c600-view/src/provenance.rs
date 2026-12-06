@@ -2,8 +2,9 @@
 //!
 //! Display content retains the policy and provenance of its producing profile (RPI.45), and a further view widens
 //! nothing the session may show (RPI.81). The view model stores the block it is given with the installed output and
-//! hands it on with every frame. It decides no label and refuses nothing on a block (BND.22, BND.26): whether
-//! `display` refuses is LQ2's option set (BND.74, question 4), and the policy table is not modelled here.
+//! hands it on with every frame without making policy decisions (BND.22, BND.26). Under OV-5 (`c600-check`'s
+//! `PolicyTable`), a solving run of an imported or unknown tool that read the state publishes nothing. Its `display`
+//! is refused at admission and at the boundary's `publish_view`.
 
 use crate::model::ViewSource;
 

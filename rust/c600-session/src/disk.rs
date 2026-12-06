@@ -41,8 +41,10 @@ pub trait Disk: Send {
 /// The name of a directory's lock file, which [`FsDisk`] creates empty and never removes.
 pub const LOCK: &str = "lock";
 
-/// A directory on the file system. On Windows the directory entry of a new file is not synced separately; NTFS
-/// journals it (an M6 gap, recorded in `rust/README.md`).
+/// A directory on the file system. [`Disk::sync`] makes a file's contents durable and then its directory entry, through
+/// the platform layer's directory barrier (`c600_platform::sync_directory`) on every platform: on Windows a flush of a
+/// directory handle opened for adding entries (LP6-05, closing the M6 gap that `rust/README.md` recorded). The
+/// folders that [`FsDisk::new`] creates have their own entries made durable in their parents.
 ///
 /// Its session lock is an exclusive lock on the file [`LOCK`], taken with std's `File::try_lock` (`LockFileEx` on
 /// Windows, `flock` on Unix). Its open handle holds the lock until the disk is dropped, and the operating system
@@ -94,7 +96,20 @@ impl FsDisk {
     }
 
     fn with(root: &Path, anyway: bool) -> io::Result<FsDisk> {
-        fs::create_dir_all(root.join("objects"))?;
+        let objects = root.join("objects");
+        // The folders this call creates, outermost first, so that each new entry is made durable in its parent: a
+        // fresh destination's first publication then names its objects in folders that themselves survive (LP6-05).
+        let created: Vec<PathBuf> = objects
+            .ancestors()
+            .filter(|folder| !folder.as_os_str().is_empty())
+            .take_while(|folder| !folder.exists())
+            .map(Path::to_path_buf)
+            .collect();
+        fs::create_dir_all(&objects)?;
+        for folder in created.iter().rev() {
+            let parent = folder.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+            c600_platform::sync_directory(parent)?;
+        }
         Ok(FsDisk { root: root.to_path_buf(), lock: None, anyway })
     }
 
@@ -127,11 +142,11 @@ impl Disk for FsDisk {
     fn sync(&mut self, name: &str) -> io::Result<()> {
         let path = self.path(name);
         OpenOptions::new().write(true).open(&path)?.sync_all()?;
-        #[cfg(unix)]
-        if let Some(parent) = path.parent() {
-            fs::File::open(parent)?.sync_all()?;
+        match path.parent() {
+            Some(parent) if parent.as_os_str().is_empty() => c600_platform::sync_directory(Path::new(".")),
+            Some(parent) => c600_platform::sync_directory(parent),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     fn lock(&mut self) -> io::Result<()> {

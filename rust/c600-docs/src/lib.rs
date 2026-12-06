@@ -16,6 +16,9 @@
 //! - [`explain`] builds a tool's explanation: the record's parts, its arguments' words from chapter 06's word function
 //!   with statement, scope, basis, check and job outcome kept apart, lazy provenance links, and a fork's explanation
 //!   that inherits no evidence (EV5.3, EV5.4, EV5.5, EV5.13).
+//! - [`pages`] renders D0's generated pages: a principle record's page from its data file with its admission state,
+//!   and a generated folder's index (LP6 milestone 2, PHS.34). `tests/d0_docs.rs` writes and checks them under
+//!   `docs/language/`.
 //!
 //! Nothing here runs a program: the fixtures run in the tests, on the real geometry. Like the IR, every form here is a
 //! draft until the language's interfaces freeze; the drafts are listed in `rust/README.md`.
@@ -25,6 +28,7 @@
 pub mod decompose;
 pub mod explain;
 pub mod json;
+pub mod pages;
 pub mod record;
 pub mod reference;
 

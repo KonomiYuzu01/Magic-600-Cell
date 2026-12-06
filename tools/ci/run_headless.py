@@ -162,8 +162,17 @@ CHECKS += LANGUAGE_DOCS_CHECKS + [
     ["tests/test_format_inventory.py"],
     ["tests/test_error_registry.py"],
     ["tests/test_language_scans.py"],
+    # LP6's packaging (K0, K1; LP6-18): the language inventory is current (its setUp runs inventory --check's checks)
+    # and the build-record checker refuses an incomplete record or outputs that differ from the build directory. A
+    # real release build and its check --record run in the full tier (test_language_package_build.py, over the fast
+    # budget by its recorded time below).
+    ["tests/test_language_package.py"],
+    ["tests/test_language_package_build.py"],
     # LP5's archive import (R0): the Git-blob corpus granted to the c600-archive importer (PS3.10 to PS3.17).
     ["tests/test_lp5_archive.py"],
+    # LP6's path B importer end to end (I7): sessions that the 0.4 engine writes, imported by a debug build of
+    # c600-import and read back with the frozen reader (F1 to F16, CT-PS3-01 to CT-PS3-06, PS3.9).
+    ["tests/test_path_b_import.py"],
     # LP5's fourth acceptance item: every research input of LP5's acceptance tests is archived and unchanged.
     ["tests/test_lp5_acceptance_inputs.py"],
     ["tests/test_source_checkout.py"],
@@ -190,6 +199,9 @@ CHECKS += LANGUAGE_DOCS_CHECKS + [
     # The glossary and learning path (LP4-11; EV5.6, EV5.10, EV5.15, EV5.18, overlay OV-3): the term check, diagrams and
     # fixtures, through glossary/build.py --check.
     ["tests/test_glossary.py"],
+    # D0's language product documentation (LP6 milestone 2; PHS.34): the generated error catalogue and the links,
+    # codes and paths of every page under docs/language/, through tools/language/docs.py --check.
+    ["tests/test_language_docs.py"],
 ]
 
 TIME_LIMIT_SECONDS = 1200
@@ -245,7 +257,12 @@ HEAVY_AREAS: dict[str, tuple[str, ...]] = {
         "leads_repair", "leads_covers", "leads_scale")},
     "tests/test_jumbling_word_check.py": _J1 + ("docs/progress/1.0/jumbling-midstage.md",),
     "tests/test_language_rust.py": _RUST,
+    "tests/test_language_package_build.py": _RUST + ("tools/release/",),
     "tests/test_language_rust_checkers.py": _RUST,
+    # LP6's path B driver: the importer in the Rust workspace, the 0.4 engine and model that write its sessions, and
+    # the frozen reader that reads the packages back.
+    "tests/test_path_b_import.py": _RUST + ("assets/", "core.py", "session.py", "session_lock.py", "log_io.py",
+                                            "docs/architecture/1.0/language/format-packet/"),
     **{f"tests/test_jumbling_{name}.py": _RUST + _J1 for name in (
         "rust_candidate", "command_route", "rust_attacks", "rust_m8_observations", "rust_m8_levels",
         "rust_nu", "rust_corrections")},
@@ -345,6 +362,7 @@ def plan_base(tier: str, base: str) -> str:
 # the full run on main of 3 November 2026; "median" marks the median of the five full runs on main of 27 to 30 November
 # 2026 (runs 45924562777, 46093329629, 46155476016, 46203033422 and 46328812291), and estimates say so.
 SECONDS = {
+    "tests/test_language_package_build.py": 600,  # estimate: a clean release build of the product on Windows
     "tests/test_jumbling_store_j1.py": 667, "tests/test_jumbling_j1_replay.py": 646,  # medians
     "tests/test_jumbling_x1_witness.py": 559, "tests/test_jumbling_observations.py": 249,
     "tests/test_jumbling_nu.py": 241, "tests/test_jumbling_straddlers.py": 172,
@@ -374,6 +392,8 @@ SECONDS = {
     "tests/test_jumbling_rust_nu.py": 80,  # an estimate: about 40 s locally with a warm release build
     "tests/test_jumbling_rust_corrections.py": 300,  # an estimate: about 165 s locally with a warm release build
     "tests/test_lp5_archive.py": 150,  # an estimate: about 90 s locally with a warm release build
+    # An estimate: three times its 44 s on the owner's machine with a cold debug build on 1 December 2026.
+    "tests/test_path_b_import.py": 135,
     "tests/test_render_ffi.py": 172,  # median
     # Estimates until a CI run measures them: three times their time on the owner's machine on 30 November 2026, the
     # ratio test_render_ffi.py showed that day (58 s there, a median of 172 s on the runner). The core's self-test took

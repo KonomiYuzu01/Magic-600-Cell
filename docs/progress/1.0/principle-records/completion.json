@@ -7,12 +7,12 @@
     "exact_completion"
   ],
   "level": "L4",
-  "review": "Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean; no finding. The leaf specifications and test paths are engineering bindings and were not part of the review.",
+  "review": "Reviewed by the mathematician on 23 November 2026 (EV5.1, LP4-11) at 1775302f: the derivation's steps, the reason, the failure example and what an answer does not mean; no finding. The leaf specifications and test paths are engineering bindings and were not part of the review. On 1 December 2026 the hand-written parts were re-bound to the P2-10(b) rewrite and await the mathematician's re-review (EV5.1). Re-reviewed by the mathematician on 1 December 2026 (EV5.1) at 65063828: `homes_in_order` computes the same predicate as the former `flatten` comparison, order and the empty list included; the reason, its terms, the prerequisites and the positions leaf specification were corrected, and the step map, givens, steps, failure example and what an answer does not mean stand.",
   "binding": {
-    "source_sha256": "22f805bcdd34465f5016a15b9115dfde582df45d51ad202a95ca768cd65a0101",
-    "closure_sha256": "f1e7f2ad0f1d05f6cf85c59c10525dc6ce084aa5f13cec6da7970b0a61167267",
+    "source_sha256": "db6a05bd5fd427b29b2a419232069796a8c96f20929a3035698ad09286867812",
+    "closure_sha256": "feaa168350cf54e6d32da48f2055f98303a307b1237993a48bf655917fa888d1",
     "model_identity": "{\"contract_rev\":null,\"menu_id\":null,\"menu_order\":null,\"model_id\":\"58c83f336e451aa64147fe1b8db2d60d7d43806aa3a35122f8403d5af51253f9\",\"puzzle\":\"full\"}",
-    "decomposition_sha256": "333dc3984c965f8bf64cabc7e17a352d71abee6796c3e2aeb8ce54dbdda6c281",
+    "decomposition_sha256": "a324a5414931487975024e2a9892a742deb2ccec53767b64da1dbff36956ee81",
     "statements": [
       "in the solved state every slot holds its own label"
     ]
@@ -73,7 +73,7 @@
       {
         "claim": "complete",
         "value": true,
-        "from_step": 2
+        "from_step": 3
       }
     ],
     "fixture": "rust/c600-docs/tests/ct_lb6_01.rs::fixture_completion"
@@ -87,6 +87,11 @@
           "step": "step 1"
         },
         {
+          "node": "completion.homes_in_order",
+          "statement": "in the solved state every slot holds its own label",
+          "step": "step 1"
+        },
+        {
           "node": "kernel:read_snapshot(labels)",
           "statement": "in the solved state every slot holds its own label",
           "step": "step 2"
@@ -94,30 +99,30 @@
         {
           "node": "completion.exact_completion",
           "statement": "in the solved state every slot holds its own label",
-          "step": "step 2"
+          "step": "step 3"
         }
       ],
       "unmapped_nodes": [
         "base:And",
-        "base:Concat",
         "base:ExactAdd",
         "base:ExactEq",
         "base:ExactLess",
         "base:Index",
         "base:Length",
-        "base:Push",
-        "base:Repeat",
-        "completion.flatten"
+        "base:Not",
+        "base:Repeat"
       ],
       "unmapped_steps": []
     },
     "reason": {
       "statement": "in the solved state every slot holds its own label",
-      "idea": "A piece is done when each of its stickers sits in its own home slot; in the solved puzzle that holds for every piece.",
+      "idea": "Taking the named pieces in order, a piece passes exactly when each of its stickers sits in its own home slot and its home slots are, in order, the next unused slots of the supplied list. All pieces pass and use the whole list exactly when the list is their home slots joined in the order named. The answer is true exactly when, in addition, at least one piece is named and each supplied slot holds its own label at the revision read. In the solved state every slot holds its own label, so there every nonempty list of pieces given with its home slots answers true.",
       "terms": [
         "piece",
         "home",
-        "label"
+        "label",
+        "sticker-slot",
+        "revision"
       ]
     },
     "failure": [
@@ -136,6 +141,13 @@
         "leaf": "kernel:read_snapshot(positions)"
       },
       {
+        "name": "piece 0's current slots",
+        "value": [
+          0
+        ],
+        "leaf": "kernel:read_snapshot(positions)"
+      },
+      {
         "name": "the label at slot 0",
         "value": 0,
         "leaf": "kernel:read_snapshot(labels)"
@@ -143,11 +155,15 @@
     ],
     "steps": [
       {
-        "check": "At solved, piece 0's one sticker sits in its home slot 0.",
+        "check": "Piece 0's one home slot fits the supplied list [0]. Its current slots [0] equal its home slots [0], and its home slot 0 matches the next supplied slot 0. This uses all the supplied slots.",
         "result": true
       },
       {
-        "check": "Slot 0 holds label 0, piece 0's own, so piece 0 is complete: true.",
+        "check": "At the head, slot 0 holds label 0, so the labels [0] equal the supplied slot list [0].",
+        "result": true
+      },
+      {
+        "check": "The piece list [0] is nonempty and both checks pass, so piece 0 is complete.",
         "result": true
       }
     ],
@@ -155,14 +171,16 @@
       "terms": [
         "piece",
         "home",
-        "label"
+        "label",
+        "sticker-slot",
+        "revision"
       ],
       "records": []
     },
     "leaf_specs": [
       {
         "leaf": "kernel:read_snapshot(positions)",
-        "spec": "Each named piece's orbit, home slots, current slots and position, read at the head.",
+        "spec": "One row per named piece, in the order named and with repeats: its orbit, its home slots, the slots that hold its stickers listed in the order of its home slots, and its position, read at the head.",
         "test": "rust/c600-tools/tests/positions_row.rs::a_library_entry_reads_identities_slots_and_orientations"
       },
       {

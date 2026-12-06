@@ -8,6 +8,7 @@
 //! Evidence kind: source and fixture. One run covers one platform. Nothing here is Windows/DirectX evidence or a
 //! power-loss proof (FP.28: publication metadata does not prove power-loss safety).
 
+mod common;
 mod persist_support;
 
 use std::cell::{Cell, RefCell};
@@ -896,4 +897,225 @@ fn ct_ps2_05_newer_or_unreadable_records_never_activate_in_part() {
     let stored = facts::admit(payload_of(&record)).expect("admitted for the archive");
     let functions = Functions::new().with(old, Edition::draft_1());
     assert_eq!(facts::derive(&stored, &unknown, &functions), vec![("R".to_string(), Derived::NoVerdict)]);
+}
+
+#[test]
+fn ps3_8_no_publication_has_no_imported_head() {
+    let mut publisher = Publisher::new(MemDisk::new());
+    let head = publisher.imported_head(&common::kernel(), &|_| panic!("there is no source archive"));
+    assert!(matches!(head, Ok(None)), "{}", status(&head));
+}
+
+#[test]
+fn ps3_8_a_head_that_is_not_a_checkpoint_is_refused() {
+    let (disk, _) = first_generation(&source_word(&ji23()));
+    let head = Publisher::new(disk).imported_head(&common::kernel(), &|_| panic!("the head is a word"));
+    assert_eq!(status(&head), FORMAT);
+}
+
+// ------------------------------------------------------------------------------------------------- PS3.8
+
+const IMPORT_SOURCE: &[u8] = b"fixture 0.4 archive";
+
+fn solved_label_bytes() -> Vec<u8> {
+    common::kernel().solved().labels().iter().flat_map(|label| label.to_le_bytes()).collect()
+}
+
+fn checkpoint_state(labels: &[u8]) -> Json {
+    Json::object([("digest", digest("labels", labels)), ("data", codec::blob(labels))])
+}
+
+fn overwrite_object(disk: &MemDisk, bytes: &[u8]) -> Json {
+    let reference = digest("bytes", bytes);
+    disk.overwrite(&format!("objects/{}", codec::sha_of(&reference).unwrap()), bytes);
+    reference
+}
+
+/// Publishes the fields the reader uses, then replaces records and readdresses the affected objects.
+fn tampered_import(change: impl FnOnce(&mut Json, &mut Json)) -> MemDisk {
+    let disk = MemDisk::new();
+    let identity = record::identity_json(&common::kernel().identity());
+    let mut head = Json::object([
+        ("format", Json::text("c600-checkpoint")),
+        ("version", Json::Int(1)),
+        ("identity", identity.clone()),
+        (
+            "payload",
+            Json::object([("mode", Json::text("jumble_off")), ("state", checkpoint_state(&solved_label_bytes()))]),
+        ),
+        ("provenance", Json::Null),
+    ]);
+    let mut validation = Json::object([
+        ("format", Json::text("c600-migration")),
+        ("version", Json::Int(1)),
+        ("identity", identity),
+        (
+            "payload",
+            Json::object([
+                (
+                    "source",
+                    Json::object([
+                        ("format", Json::text("C600-MIGRATE")),
+                        ("version", Json::Int(1)),
+                        ("edition", Json::Null),
+                        ("bytes", digest("bytes", IMPORT_SOURCE)),
+                    ]),
+                ),
+                ("target", ref_of(&head)),
+                ("converter", pin("converter-2", CONVERTER)),
+                ("inputs", Json::List(vec![])),
+                ("outcomes", parse(r#"[{"item":"head","status":"converted","reason":"fixture checkpoint"}]"#)),
+                ("checks", Json::List(vec![])),
+                ("semantic_changes", Json::List(vec![])),
+            ]),
+        ),
+        ("provenance", Json::Null),
+    ]);
+    let package = Package {
+        records: vec![head.clone(), validation.clone()],
+        originals: vec![IMPORT_SOURCE.to_vec()],
+        head: head.clone(),
+        validation: validation.clone(),
+    };
+    let mut meta = Publisher::new(disk.clone()).publish("import", &package, &replayed).expect("published fixture");
+
+    change(&mut head, &mut validation);
+    let next = content_of(&head);
+    if meta.get("next") != Some(&next) {
+        // Keep the target binding valid when a test changes the head.
+        set(at(&mut validation, &["payload"]), "target", ref_of(&head));
+    }
+    let mut objects = vec![
+        digest("bytes", IMPORT_SOURCE),
+        overwrite_object(&disk, &codec::canonical(&head)),
+        overwrite_object(&disk, &codec::canonical(&validation)),
+    ];
+    objects.sort_by(|a, b| codec::sha_of(a).cmp(&codec::sha_of(b)));
+    let archive = codec::canonical(&Json::object([("objects", Json::List(objects))]));
+    set(&mut meta, "next", next);
+    set(&mut meta, "validation", ref_of(&validation));
+    set(&mut meta, "archive", overwrite_object(&disk, &archive));
+    let meta_address = overwrite_object(&disk, &codec::canonical(&meta));
+    let mut pointer = disk.durable("active").expect("published pointer");
+    pointer.extend_from_slice(format!("{}\n", codec::sha_of(&meta_address).unwrap()).as_bytes());
+    disk.overwrite("active", &pointer);
+    assert_eq!(active(&disk), Some(meta));
+    disk
+}
+
+fn assert_import_refused(disk: MemDisk, code: &str, labels: Option<&[u8]>) {
+    let writes = disk.writes();
+    let called = Cell::new(false);
+    let result = Publisher::new(disk.clone()).imported_head(&common::kernel(), &|source| {
+        assert_eq!(source, IMPORT_SOURCE);
+        assert!(!called.replace(true));
+        Ok(labels.expect("the refusal must precede the labels callback").to_vec())
+    });
+    assert_eq!(status(&result), code);
+    assert_eq!(called.get(), labels.is_some());
+    assert_eq!(disk.writes(), writes);
+}
+
+#[test]
+fn ps3_8_a_head_with_jumble_on_is_refused_with_format() {
+    let disk = tampered_import(|head, _| set(at(head, &["payload"]), "mode", Json::text("jumble_on")));
+    assert_import_refused(disk, FORMAT, None);
+}
+
+#[test]
+fn ps3_8_a_head_without_state_is_refused_with_format() {
+    let disk = tampered_import(|head, _| remove(at(head, &["payload"]), "state"));
+    assert_import_refused(disk, FORMAT, None);
+}
+
+#[test]
+fn ps3_8_a_head_without_a_state_digest_is_refused_with_format() {
+    let disk = tampered_import(|head, _| remove(at(head, &["payload", "state"]), "digest"));
+    assert_import_refused(disk, FORMAT, None);
+}
+
+#[test]
+fn ps3_8_a_head_with_a_non_labels_digest_role_is_refused_with_format() {
+    let disk = tampered_import(|head, _| {
+        set(at(head, &["payload", "state", "digest"]), "role", Json::text("poses"));
+    });
+    assert_import_refused(disk, FORMAT, None);
+}
+
+#[test]
+fn ps3_8_a_head_of_another_model_is_refused_with_identity() {
+    let disk = tampered_import(|head, _| {
+        set(at(head, &["identity"]), "model_id", Json::Text("0".repeat(64)));
+    });
+    assert_import_refused(disk, IDENTITY, None);
+}
+
+#[test]
+fn ps3_8_a_validation_record_of_another_model_is_refused_with_identity() {
+    let disk = tampered_import(|_, validation| {
+        set(at(validation, &["identity"]), "model_id", Json::Text("0".repeat(64)));
+    });
+    assert_import_refused(disk, IDENTITY, None);
+}
+
+#[test]
+fn ps3_8_a_validation_record_with_another_format_is_refused_with_format() {
+    let disk = tampered_import(|_, validation| set(validation, "format", Json::text("c600-recipe")));
+    assert_import_refused(disk, FORMAT, None);
+}
+
+#[test]
+fn ps3_8_a_validation_target_other_than_the_head_is_refused_with_format() {
+    let disk = tampered_import(|_, validation| {
+        set(at(validation, &["payload", "target", "content"]), "sha256", Json::Text(sha256_hex(b"another checkpoint")));
+    });
+    assert_import_refused(disk, FORMAT, None);
+}
+
+#[test]
+fn ps3_8_a_source_without_a_bytes_ref_is_refused_with_format() {
+    let disk = tampered_import(|_, validation| remove(at(validation, &["payload", "source"]), "bytes"));
+    assert_import_refused(disk, FORMAT, None);
+}
+
+#[test]
+fn ps3_8_a_source_outside_the_active_archive_is_refused_with_format() {
+    let unlisted = b"unlisted 0.4 archive";
+    let disk = tampered_import(|_, validation| {
+        set(at(validation, &["payload", "source"]), "bytes", digest("bytes", unlisted));
+    });
+    overwrite_object(&disk, unlisted);
+    assert_import_refused(disk, FORMAT, None);
+}
+
+#[test]
+fn ps3_8_a_mismatched_labels_digest_is_refused_with_digest() {
+    let disk = tampered_import(|head, _| {
+        set(at(head, &["payload", "state"]), "digest", digest("labels", b"other labels"));
+    });
+    assert_import_refused(disk, DIGEST, Some(&solved_label_bytes()));
+}
+
+#[test]
+fn ps3_8_a_mismatched_state_blob_is_refused_with_digest() {
+    let disk = tampered_import(|head, _| {
+        set(at(head, &["payload", "state"]), "data", codec::blob(b"other labels"));
+    });
+    assert_import_refused(disk, DIGEST, Some(&solved_label_bytes()));
+}
+
+#[test]
+fn ps3_8_labels_of_the_wrong_length_are_refused_with_format() {
+    let mut labels = solved_label_bytes();
+    labels.truncate(labels.len() - 4);
+    let disk = tampered_import(|head, _| set(at(head, &["payload"]), "state", checkpoint_state(&labels)));
+    assert_import_refused(disk, FORMAT, Some(&labels));
+}
+
+#[test]
+fn ps3_8_labels_that_are_not_a_permutation_are_refused_with_format() {
+    let mut labels = solved_label_bytes();
+    labels.copy_within(..4, 4);
+    let disk = tampered_import(|head, _| set(at(head, &["payload"]), "state", checkpoint_state(&labels)));
+    assert_import_refused(disk, FORMAT, Some(&labels));
 }
