@@ -23,7 +23,8 @@ WORKSPACES = tuple(w["id"] for w in json.loads(
 # ScreenText's groups: the frame, a view, a dock panel, an overlay, the key map, the rail and a free view's binding chip.
 GROUP = re.compile(r"frame|keymap|rail|(view|panel|overlay|binding):\S.*")
 # Track D's fields in the d03 object, and the keys a dump never holds there: what lies behind the screen.
-D_FIELDS = {"workspace": str, "focus_mode": bool, "pair_maximised": bool, "status": list, "rail": list, "keymap": list}
+D_FIELDS = {"workspace": str, "focus_mode": bool, "pair_maximised": bool, "status": list, "rail": list, "keymap": list,
+            "echo": list}
 # D-F1, D-F2: the keys of a drawn rail cell and of a drawn key cap; a cap's states as the key map draws them.
 RAIL_KEYS = {"id", "group", "status", "solved", "next", "working", "lock"}
 CAP_KEYS = {"row", "key", "legend", "state", "changed", "label"}
@@ -91,6 +92,8 @@ def shape(dump: dict) -> list[str]:
             problems += rail_problems(fields["rail"])
         if isinstance(fields["keymap"], list):
             problems += keymap_problems(fields["keymap"])
+        if isinstance(fields["echo"], list) and not all(isinstance(line, str) and line.strip() for line in fields["echo"]):
+            problems.append(f"d03.d.echo holds a line that is no text: {fields['echo']!r}")
 
     return problems
 

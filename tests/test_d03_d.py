@@ -55,7 +55,7 @@ def good_dump(do: str, workspace: str = "solve") -> dict:
                   ["panel:history", "History"], ["frame", "  let a = 1;\n\nshow(a);"], ["overlay:ContextMenu", "Unavailable: no preview"]],
         "errors": {"lamp": True, "count": 0, "failures": 0},
         "d03": {"d": {"workspace": workspace, "focus_mode": False, "pair_maximised": False, "status": [], "rail": [],
-                      "keymap": []}},
+                      "keymap": [], "echo": []}},
     }
 
 
@@ -83,7 +83,7 @@ class D1Dumps(unittest.TestCase):
         fields = re.findall(r'\["(\w+)"\] = frame\.', rows)
         self.assertEqual(fields, ["workspace", "focus_mode", "pair_maximised", "rail", "keymap"])
         # The layout fields come from the frame in Dump; status is added to the finished line (WithStatus, CS M6).
-        self.assertEqual(set(fields) | {"status"}, set(sidecar().D_FIELDS))
+        self.assertEqual(set(fields) | {"status", "echo"}, set(sidecar().D_FIELDS))
         # The constructor does nothing: RowsD declares none, and its frame is set by the driver.
         self.assertNotIn("public RowsD(", rows)
         jumble = text(PROJECT / "D02" / "ShellJumble.cs")
@@ -309,7 +309,7 @@ class D1StatusPatterns(unittest.TestCase):
     def test_the_writer_adds_the_status_list_from_the_line_itself(self):
         rows = text(PROJECT / "D03" / "RowsD.cs")
         self.assertIn('d["status"] = new JsonArray(ScreenWords.Statuses(root["status_patterns"])', rows)
-        self.assertIn("stream.Write(D03.RowsD.WithStatus(buffer.ToArray()));", text(PROJECT / "D02" / "ShellJumble.cs"))
+        self.assertIn("stream.Write(D03.RowsD.Finish(buffer.ToArray(), D03.RowsD.EchoSince(ref _echoSeen)));", text(PROJECT / "D02" / "ShellJumble.cs"))
         self.assertIn("public static IReadOnlyList<StatusOnScreen> Statuses(JsonNode? statusPatterns)",
                       text(LAB / "app" / "Chrome" / "Model" / "Editor.cs"))
         self.assertIn("(nameof(D03DStatusPatternsOnScreen), D03DStatusPatternsOnScreen)", text(LAB / "tests" / "D03DTests.cs"))

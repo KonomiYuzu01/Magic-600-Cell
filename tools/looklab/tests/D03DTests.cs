@@ -25,7 +25,29 @@ internal static partial class Program
         (nameof(D03DCaretShowsTheStateAfterItsLine), D03DCaretShowsTheStateAfterItsLine),
         (nameof(D03DAPickFillsSelectionFactsAndRevealsItsLine), D03DAPickFillsSelectionFactsAndRevealsItsLine),
         (nameof(D03DTheRailAndTheKeyMapAreDumpedAsDrawn), D03DTheRailAndTheKeyMapAreDumpedAsDrawn),
+        (nameof(D03DTheEchoSinceTheLastDump), D03DTheEchoSinceTheLastDump),
     };
+
+    // D-F4: the echo rows logged since a reader's last read, its typed lines, results and errors left out; past the
+    // console's cap only the lines still kept are given; the count goes on.
+    private static void D03DTheEchoSinceTheLastDump()
+    {
+        var feedback = new FeedbackModel();
+        feedback.Log(ConsoleRows.Write(ConsoleKind.Typed, "census.count()"));
+        long seen = feedback.Logged;
+        feedback.Log("operation.undo();");
+        feedback.Log(ConsoleRows.Write(ConsoleKind.Result, "35"));
+        feedback.Log("orbit.switch(\"O05\");");
+        var (lines, now) = feedback.EchoedSince(seen);
+        Sequence(lines, new[] { "operation.undo();", "orbit.switch(\"O05\");" }, "the echoes since the last read");
+        Equal(now, 4L, "the count");
+        Equal(feedback.EchoedSince(now).Lines.Count, 0, "nothing new");
+        for (int i = 0; i < FeedbackModel.ConsoleKept + 10; i++) feedback.Log("step " + i + "();");
+        var (late, total) = feedback.EchoedSince(now);
+        Equal(late.Count, FeedbackModel.ConsoleKept, "past the cap, the lines still kept");
+        Equal(late[^1], "step " + (FeedbackModel.ConsoleKept + 9) + "();", "the newest last");
+        Equal(total, 4L + FeedbackModel.ConsoleKept + 10, "the count goes on past the cap");
+    }
 
     // D-F1, D-F2: the rail's 35 cells in its draw order with their level or track word and their marks; the key map's
     // caps with their key, legend, drawn label (place or disclosure word added as the board draws them) and state.
