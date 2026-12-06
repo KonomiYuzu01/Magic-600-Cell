@@ -1400,6 +1400,11 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertIn("-RunId $RunId -Suite $Suite", rehearse)
         self.assertIn("'seed' { Initialize-Private }", rehearse)
         self.assertIn("if ($Phase -eq 'watch') { Step-Agent }", rehearse)
+        # The seed's first push meets an empty repository: its pull may fail, and the push is still tried; a commit
+        # whose push failed is pushed on the agent's next pass.
+        send = "\n".join(block(ps_code(REHEARSE_PS1), "function Send-Agent", "throw \"the agent's push failed five times\""))
+        self.assertLess(send.index("'pull', '--quiet', '--rebase', 'origin', 'main') }\n    catch {"), send.index("'push', '--quiet'"))
+        self.assertIn("if ((Get-AgentAhead) -gt 0) { Send-Agent;", rehearse)
         self.assertIn("if ($suite -like 'd03-*') { return (Get-D03Verdict $Code) }", rehearse)
         copy = "\n".join(block(ps_code(REHEARSE_PS1), "function Copy-Inputs", "}"))
         self.assertNotIn("gcloud", copy)

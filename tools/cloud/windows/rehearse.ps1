@@ -215,11 +215,25 @@ function Get-RunTree($P) { if ($P.suite -eq 'd03-rerun') { return 'rerun' } else
 function Push-Agent([string]$Message) {
   Invoke-RehearsalGit @('-C', $RehearsalAgent, 'add', '-A')
   Invoke-RehearsalGit @('-C', $RehearsalAgent, '-c', 'user.name=m600 rehearsal', '-c', 'user.email=m600-rehearsal@invalid', 'commit', '--quiet', '-m', $Message)
+  Send-Agent
+}
+# Pushes the agent's commits, rebasing on run.ps1's pushes first; the seed's first push meets an empty repository,
+# whose pull fails and is passed over.
+function Send-Agent {
   for ($try = 1; $try -le 5; $try++) {
-    try { Invoke-RehearsalGit @('-C', $RehearsalAgent, 'pull', '--quiet', '--rebase', 'origin', 'main'); Invoke-RehearsalGit @('-C', $RehearsalAgent, 'push', '--quiet', 'origin', 'HEAD:main'); return }
+    try { Invoke-RehearsalGit @('-C', $RehearsalAgent, 'pull', '--quiet', '--rebase', 'origin', 'main') }
+    catch { Write-Host "rehearsal: pull before the push, try $try`: $($_.Exception.Message)" }
+    try { Invoke-RehearsalGit @('-C', $RehearsalAgent, 'push', '--quiet', 'origin', 'HEAD:main'); return }
     catch { Write-Host "rehearsal: push, try $try`: $($_.Exception.Message)"; Start-Sleep -Seconds 10 }
   }
-  throw "the agent's push of '$Message' failed five times"
+  throw "the agent's push failed five times"
+}
+# The agent's commits that main does not hold yet (after a pull), as a number; -1 when git cannot tell.
+function Get-AgentAhead {
+  $ErrorActionPreference = 'Continue'
+  $count = & $RehearsalGit -C $RehearsalAgent rev-list --count origin/main..HEAD 2>$null
+  if ($LASTEXITCODE -ne 0) { return -1 }
+  return [int]("$count".Trim())
 }
 # The seed: the bare repository, owned by the run user, with the synthetic list and batch-1 on main.
 function Initialize-Private {
@@ -244,6 +258,8 @@ function Step-Agent {
     $P = Get-RehearsalParams
     if ($P.suite -notlike 'd03-*' -or -not (Test-Path -LiteralPath $RehearsalAgent)) { return }
     Invoke-RehearsalGit @('-C', $RehearsalAgent, 'pull', '--quiet', '--rebase', 'origin', 'main')
+    # A commit whose push failed on an earlier pass goes out before anything new is written.
+    if ((Get-AgentAhead) -gt 0) { Send-Agent; Write-Host 'rehearsal: the agent pushed an earlier commit' }
     $tree = Get-RunTree $P
     $run = Join-Path $RehearsalAgent "adr-d03\$tree\$($P.run_id)"
     $where = @($RehearsalAgent, '--tree', $tree, '--run-id', $P.run_id)
