@@ -1707,7 +1707,7 @@ class D03RehearsalTests(unittest.TestCase):
         code = ps_code(RUN_PS1)
         text = "\n".join(code)
         self.assertIn("$JudgedMinutes = 90", text)
-        judged = "\n".join(block(code, "function Invoke-Judged", "return 0"))
+        judged = "\n".join(block(code, "function Invoke-Judged", "Log 'judged report pushed'"))
         self.assertIn("$until = (Get-Date).ToUniversalTime().AddMinutes($JudgedMinutes)", judged)
         self.assertIn("if ($Deadline.AddMinutes(-30) -lt $until) { $until = $Deadline.AddMinutes(-30) }", judged)
         self.assertIn('while (-not (Test-Path -LiteralPath "$RunDir\\judged.json")) {', judged)
@@ -1720,7 +1720,8 @@ class D03RehearsalTests(unittest.TestCase):
         end = end[:end.index("return $status")]
         self.assertIn("if ($reported -eq 0) {", end)
         self.assertIn("$judgedCode = Invoke-Judged $runDir $runRel $deadline", end)
-        self.assertIn("38 the judged report could not be written or pushed", RUN_PS1.read_text(encoding="utf-8"))
+        self.assertIn("38\n# the judged report could not be written or pushed", RUN_PS1.read_text(encoding="utf-8"))
+        self.assertIn("#   8. then waits, up to 90 minutes", RUN_PS1.read_text(encoding="utf-8"))
         self.assertTrue(batches)
 
 

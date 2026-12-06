@@ -145,6 +145,15 @@ attempt's key. The VM runs `solve_test.py --answer` for it, with the suite's led
 - The answer's record, `answer.json`, gives the attempt's completion in the report. A wrong answer is recorded and does
   not complete.
 
+### The judged report (E-F5)
+
+After `END` the VM writes `report.json` and pushes it. Then it waits for the judge's verdicts on that report:
+`adr-d03/<tree>/<run-id>/judged.json`, format `magic600-d03-judged/1`. It waits up to 90 minutes, and never past 30
+minutes before the cap.
+
+When the file arrives, the VM decodes the sealed list again and writes `report-judged.json`, with the catch rate and
+false alarms. Then it pushes that file. Choose the run's hours so that the wait fits.
+
 ## The cost cap
 
 Each run is refused, before anything is created:

@@ -71,6 +71,10 @@
 #      forms, and the runner decodes the list only on the run's machine, into a temporary file that the driver reads
 #      (framework 0.5). The report's own output
 #      stays in C:\m600\work, which is neither pushed nor uploaded, so the decoded list's path reaches no log.
+#   8. then waits, up to 90 minutes ($JudgedMinutes) and never past 30 minutes before the cap, for the judge's
+#      adr-d03/<tree>/<run-id>/judged.json, and runs the same report with --judged <that file>, which writes
+#      report-judged.json beside report.json, with the list decoded only for that call; it pushes the judged report
+#      (E-F5). No judged.json within the wait changes no exit code; the run's hours must leave room for the wait.
 #
 # The manifest, adr-d03/<tree>/<run-id>/batch-<n>/manifest.json (format m600-d03-batch/1):
 #   {
@@ -95,7 +99,8 @@
 # failed or was refused; 31 the VM restarted during the run; 32 the desktop could not reach its least mode (the
 # probe: params.json's desktop_min, 2000x1200; the d03 suites: 1920x1200, the VM's whole desktop; the probe then still runs at the display's largest mode and records it, and exits 32 if it passed); 33
 # the deploy key or the host keys; 34 the private repository could not be cloned or pushed; 36 END was found but the
-# report could not be written or pushed (it takes precedence over 1; failures.txt still names every failed unit); 37
+# report could not be written or pushed (it takes precedence over 1; failures.txt still names every failed unit); 38
+# the judged report could not be written or pushed (also over 1); 37
 # the warm-up failed for a reason other than the foreground rule (a d03 suite plays no batch); 39 an unexpected error;
 # 50 stopped within 30 minutes of the cap. (35 is startup.ps1's watch.)
 #
@@ -555,6 +560,39 @@ function Invoke-Report([string]$RunDir, [string]$RunRel) {
   return 0
 }
 
+# E-F5: the judged report, on the VM, where the list may be decoded. After report.json is pushed the runner waits, up
+# to $JudgedMinutes and never past 30 minutes before the cap, for the judge's adr-d03/<tree>/<run-id>/judged.json
+# (format magic600-d03-judged/1), then runs --report --defects --judged into report-judged.json and pushes it. No
+# judged.json within the wait is logged as a failure line and changes no exit code; a judged report that cannot be
+# written or pushed exits 38.
+$JudgedMinutes = 90
+function Invoke-Judged([string]$RunDir, [string]$RunRel, [DateTime]$Deadline) {
+  $until = (Get-Date).ToUniversalTime().AddMinutes($JudgedMinutes)
+  if ($Deadline.AddMinutes(-30) -lt $until) { $until = $Deadline.AddMinutes(-30) }
+  Log "waiting until $($until.ToString('yyyy-MM-ddTHH:mm:ssZ')) for $RunRel/judged.json"
+  while (-not (Test-Path -LiteralPath "$RunDir\judged.json")) {
+    if ((Get-Date).ToUniversalTime() -gt $until) {
+      Log 'no judged.json within the wait: no judged report'; Add-Failure 'judged report: no judged.json within its wait'
+      return 0
+    }
+    Start-Sleep -Seconds 60
+    Update-Private
+  }
+  $sealed = $null
+  try {
+    $sealed = Get-SealedFile
+    $code = Invoke-Program $Py @('-B', 'renderer\shell\solve_test.py', '--report', $RunDir, '--defects', $sealed, '--judged', "$RunDir\judged.json") "$Root\work\report-judged.log" 30
+  } catch { Log "judged report: $($_.Exception.Message)"; Add-Failure 'judged report: the sealed list'; return 38 }
+  finally {
+    if ($sealed) { Remove-Item -LiteralPath $sealed -Force -ErrorAction SilentlyContinue }
+  }
+  if ($code -ne 0) { Log "judged report: exit $code"; Add-Failure "judged report: exit $code"; return 38 }
+  try { Push-Private "adr-d03 run $($P.run_id): the judged report" @("$RunRel/report-judged.json") }
+  catch { Log "pushing the judged report: $($_.Exception.Message)"; Add-Failure 'judged report not pushed'; return 38 }
+  Log 'judged report pushed'
+  return 0
+}
+
 function Invoke-Batches {
   if ($P.suite -notlike 'd03-*') { throw 'the private repository is for the d03 suites only' }
   # A warm-up that failed for a reason other than the foreground rule stops the suite before its first batch (CS Q9).
@@ -590,6 +628,10 @@ function Invoke-Batches {
         Log 'END found: the run is over'
         $reported = Invoke-Report $runDir $runRel
         if ($reported -ne 0) { $status = $reported }
+        if ($reported -eq 0) {
+          $judgedCode = Invoke-Judged $runDir $runRel $deadline
+          if ($judgedCode -ne 0) { $status = $judgedCode }
+        }
         return $status
       }
       if ((Get-Date).ToUniversalTime() -gt $deadline.AddMinutes(-30)) {

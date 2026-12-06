@@ -202,6 +202,8 @@ REPORT_FORMAT = "magic600-d03-report-v1"
 BRIEF_FORMAT = "magic600-d03-brief/1"
 DEFECTS_FORMATS = ("magic600-d03-defects/1",)
 JUDGED_FORMAT = "magic600-d03-judged/1"
+# E-F5: the report with a judge's file goes beside report.json, which it leaves as it was.
+JUDGED_REPORT = "report-judged.json"
 RECORD = "solve-test.json"
 # E-F1: an answer after play. ANSWER_FORMAT is the agent's answer file; ANSWERED is the record it leaves, which is not an
 # attempt (attempts() reads only RECORD) and which the report reads for that attempt's completion.
@@ -928,7 +930,7 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.report:
             doc = report(args.report, args.defects, args.judged)
-            write_json(args.report / "report.json", doc)
+            write_json(args.report / (JUDGED_REPORT if args.judged else "report.json"), doc)
             print(f"M600_D03_REPORT units={doc['units']} boundary={doc['boundary']['total']}")
             return 0
         if args.brief:
