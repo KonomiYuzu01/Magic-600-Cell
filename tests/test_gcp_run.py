@@ -1460,6 +1460,19 @@ class D03RehearsalTests(unittest.TestCase):
         # fixture; the example unit gives its fixture's answer, so it completes when it plays.
         units = self.gen.reference_units()
         self.assertTrue(units)
+        # An empty or missing reference batch is a clear failure, never a pass.
+        kept = self.gen.REFERENCE
+        try:
+            self.gen.REFERENCE = self.dir / "empty"
+            self.gen.REFERENCE.mkdir()
+            self.assertEqual(self.gen.check_reference(), ["the reference batch has no manifest.json: it is empty"])
+            with self.assertRaises(ValueError):
+                self.gen.seed(self.dir / "none", "run", "rehearsal-0", reference=True)
+            (self.gen.REFERENCE / "manifest.json").write_text(json.dumps({"format": self.gen.BATCH_FORMAT, "batch": 1,
+                                                                           "units": []}))
+            self.assertIn("the reference batch lists no unit: it is empty", self.gen.check_reference())
+        finally:
+            self.gen.REFERENCE = kept
         for unit in units:
             self.assertEqual((unit["kind"], unit["sealed"]), ("solve", False))
         self.assertEqual(self.gen.check_reference(), [])
@@ -1697,7 +1710,7 @@ class D03RehearsalTests(unittest.TestCase):
                       "return 'refused: the unit could not start' }", text)
         unit = "\n".join(block(code, "function Invoke-Unit", "function Invoke-Report"))
         self.assertNotRegex(unit, r"return [\"']refused:", "a refusal names its reason in the unit's result")
-        self.assertEqual(unit.count("return (Deny-Unit $U.id "), 7)  # script, driver twice, seal, names, J0, desktop
+        self.assertEqual(unit.count("return (Deny-Unit $U.id "), 6)  # script, driver twice, seal, names, J0 inputs
 
     def test_a_unit_that_stopped_mid_play_sends_back_its_record_only(self):
         # Fable's closure check: after a crash or the 30-minute kill the driver's withholding of out/run never ran, so
@@ -1777,7 +1790,8 @@ class D03RehearsalTests(unittest.TestCase):
         unit = "\n".join(block(ps_code(RUN_PS1), "function Invoke-Unit", "function Invoke-Report"))
         reach = unit[unit.index("} else {\n      $names"):]
         self.assertIn("$wanted = (Get-Content -Raw -LiteralPath $names | ConvertFrom-Json).resolution", reach)
-        self.assertIn('return (Deny-Unit $U.id "the desktop $desktop cannot hold the names file\'s window $wanted")', reach)
+        # Reported not run, with its reason in the run's log, and counted apart (the integrator, 6 December 2026).
+        self.assertIn('Log "unit $($U.id) not run: the desktop $desktop cannot hold the names file\'s window $wanted"; return \'not run\'', reach)
         self.assertLess(reach.index("cannot hold the names file"), reach.index("'renderer\\shell\\track_j.py'"))
         header = RUN_PS1.read_text(encoding="utf-8")
         self.assertIn("half plays on this run's own build", header)

@@ -765,6 +765,7 @@ class Fix(Sandbox):
             solve_test.d02_run.FIXTURES = kept
         doc = solve_test.report(self.root)
         self.assertEqual((doc["profiles"]["researcher"]["not_run"], doc["profiles"]["researcher"]["units"]), (2, 3))
+        self.assertEqual(doc["totals"], {"attempts": 1, "not_run": 2, "not_built": 0, "answers": 0})
 
     def test_f5_the_judged_report_is_written_beside_the_report(self):
         # E-F5: the judged report could run only where the list may be decoded, the VM, and it never ran there. With
@@ -801,6 +802,8 @@ class Fix(Sandbox):
         novice = doc["profiles"]["novice"]
         self.assertEqual((novice["units"], novice["completed"], novice["not_run"]), (1, 1, 0))
         self.assertEqual(doc["answers"], 1)
+        # The totals count attempts apart from units not run, units not built and answers.
+        self.assertEqual(doc["totals"], {"attempts": 1, "not_run": 0, "not_built": 0, "answers": 1})
         (self.root / "STARTED").unlink()
         self.assertIsNone(solve_test.report(self.root)["started"])
 
