@@ -1065,10 +1065,34 @@ class RehearsalTests(unittest.TestCase):
         uses = re.findall(r"uses: (\S+)", text)
         self.assertEqual(set(uses), {"actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"})
         self.assertEqual(text.count("persist-credentials: false"), len(uses))
-        for phase in ("-Phase facts", "-Phase setup -AsSystem", "-Phase start", "-Phase watch -AsSystem"):
+        for phase in ("-Phase facts", "-Phase prepare", "-Phase setup -AsSystem", "-Phase start", "-Phase watch -AsSystem"):
             self.assertIn(phase, text)
+        self.assertLess(text.index("-Phase prepare"), text.index("-Phase setup -AsSystem"))
         self.assertLess(text.index("-Phase setup -AsSystem"), text.index("-Phase start"))
         self.assertLess(text.index("-Phase start"), text.index("-Phase watch -AsSystem"))
+
+    def test_prepare_removes_only_the_preinstalled_python_314(self):
+        # The rehearsal of 6 December 2026 stopped in setup: the runner image holds CPython 3.14.10 for all users, as
+        # MSI products with no bundle entry, and the 3.14.7 installer refused to downgrade them (MSI error 1603).
+        code = ps_code(REHEARSE_PS1)
+        text = "\n".join(code)
+        self.assertIn("[ValidateSet('facts', 'prepare', 'setup', 'start', 'watch')]", text)
+        remove = "\n".join(block(code, "function Remove-PreinstalledPython", "a preinstalled Python 3.14 is still installed"))
+        self.assertIn("(& $named '^Python 3\\.14\\.[0-9]+ \\((64|32)-bit\\)$')", remove)
+        self.assertIn("(& $named '^Python 3\\.14\\.[0-9]+ .+ \\((64|32)-bit\\)$')", remove)
+        self.assertIn("if ($product.PSChildName -notmatch '^\\{[0-9A-Fa-f-]{36}\\}$')", remove)
+        self.assertIn("-ArgumentList '/x', $product.PSChildName, '/qn', '/norestart', 'IGNOREDEPENDENCIES=ALL'", remove)
+        self.assertIn("$left = @(& $named '^Python 3\\.14\\.')", remove)
+        self.assertLess(remove.index("$left = @("), remove.index("if ($left.Count -gt 0) { throw"))
+        # The other preinstalled versions and every other product stay.
+        self.assertEqual(re.findall(r"\$named '([^']*)'", remove),
+                         ["^Python 3\\.14\\.[0-9]+ \\((64|32)-bit\\)$", "^Python 3\\.14\\.[0-9]+ .+ \\((64|32)-bit\\)$", "^Python 3\\.14\\."])
+        prepare = "\n".join(block(code, "if ($Phase -eq 'prepare') {", "exit 0"))
+        self.assertLess(prepare.index("Assert-Runner"), prepare.index("Remove-PreinstalledPython"))
+        self.assertIn("(@('C:\\dotnet', 'C:\\rust\\cargo\\bin') + $rest) -join ';'", prepare)
+        # The CPython installer's own log reaches the run's logs, on the VM too.
+        startup = "\n".join(ps_code(STARTUP_PS1))
+        self.assertIn("'Shortcuts=0', '/log', \"$Logs\\install-python-bundle.log\") 'install-python'", startup)
 
 
 def load_subset():

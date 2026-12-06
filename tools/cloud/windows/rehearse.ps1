@@ -13,16 +13,22 @@
 #   - Restart-Computer and Stop-Computer do nothing.
 #
 # Phases, in the workflow's order:
-#   facts  Read-only: the session, the display's modes and the preinstalled tools that setup could meet.
-#   setup  Invoke-Main without the marker, as SYSTEM in a scheduled task, as the guest agent runs startup.ps1: the
-#          real setup, from the installs to the at-logon task. It ends where the VM reboots.
-#   start  In the runner's logged-on session. A runner cannot log the run user on, so the at-logon task cannot fire:
-#          this saves the task's definition, disables the task and starts what it would start, powershell.exe
-#          -NoProfile -ExecutionPolicy Bypass -File C:\m600\run.ps1, as the run user, with the password that setup
-#          gave Winlogon. If the display offers no 2000x1200 mode, it first lowers params.json's desktop_min to the
-#          largest mode and says so.
-#   watch  Invoke-Main with the marker, as SYSTEM in a scheduled task: the real Watch-Run, which ends through
-#          Complete-Run once run.ps1 writes exit_code.
+#   facts    Read-only: the session, the display's modes and the preinstalled tools that setup could meet.
+#   prepare  Makes the runner meet setup as the VM's fresh image does. The image has a newer CPython 3.14 installed
+#            for all users, as separate MSI products with no bundle entry, and the CPython 3.14.7 installer refuses
+#            to downgrade them (MSI error 1603). So prepare uninstalls every Python 3.14 product, bundles and MSI
+#            products alike, and stops if one is left. Setup appends C:\dotnet and C:\rust\cargo\bin to the
+#            machine PATH, behind the runner's own dotnet and cargo, so prepare puts the two folders first and setup
+#            then leaves the PATH as it is.
+#   setup    Invoke-Main without the marker, as SYSTEM in a scheduled task, as the guest agent runs startup.ps1:
+#            the real setup, from the installs to the at-logon task. It ends where the VM reboots.
+#   start    In the runner's logged-on session. A runner cannot log the run user on, so the at-logon task cannot
+#            fire: this saves the task's definition, disables the task and starts what it would start,
+#            powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\m600\run.ps1, as the run user, with the
+#            password that setup gave Winlogon. If the display offers no 2000x1200 mode, it first lowers
+#            params.json's desktop_min to the largest mode and says so.
+#   watch    Invoke-Main with the marker, as SYSTEM in a scheduled task: the real Watch-Run, which ends through
+#            Complete-Run once run.ps1 writes exit_code.
 # -AsSystem runs setup or watch in that scheduled task, prints the new lines of setup.log and run.log while it waits,
 # and exits with the task's result.
 #
@@ -34,7 +40,7 @@
 # Windows PowerShell 5.1 syntax only. Nothing here prints the run user's password.
 
 param(
-  [Parameter(Mandatory = $true)][ValidateSet('facts', 'setup', 'start', 'watch')][string]$Phase,
+  [Parameter(Mandatory = $true)][ValidateSet('facts', 'prepare', 'setup', 'start', 'watch')][string]$Phase,
   [switch]$AsSystem,
   [ValidatePattern('^[0-9a-f]{40}$')][string]$Sha,
   [ValidatePattern('^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git$')][string]$RepoUrl,
@@ -117,6 +123,33 @@ function Show-Facts {
   }
 }
 
+# The preinstalled CPython 3.14, which setup's 3.14.7 installer would have to downgrade, is uninstalled: bundles
+# first, through their own quiet uninstall, then every MSI product left, by its product code. The image keeps no
+# bundle entry for its CPython, so its MSI products may still name the bundle as a dependent: IGNOREDEPENDENCIES=ALL
+# lets msiexec remove them. Other versions stay.
+function Remove-PreinstalledPython {
+  $roots = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
+  $named = { param($pattern) @(Get-ItemProperty -Path $roots -ErrorAction SilentlyContinue | Where-Object {
+    $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -match $pattern }) }
+  foreach ($bundle in (& $named '^Python 3\.14\.[0-9]+ \((64|32)-bit\)$')) {
+    $command = $null
+    if ($bundle.PSObject.Properties['QuietUninstallString']) { $command = $bundle.QuietUninstallString }
+    elseif ($bundle.PSObject.Properties['UninstallString']) { $command = "$($bundle.UninstallString) /quiet" }
+    if (-not $command) { Write-Host "rehearsal: $($bundle.DisplayName) has no uninstall command"; continue }
+    $proc = Start-Process -FilePath cmd.exe -ArgumentList '/d', '/s', '/c', "`"$command`"" -Wait -PassThru -NoNewWindow
+    Write-Host "rehearsal: uninstalled the bundle $($bundle.DisplayName): exit $($proc.ExitCode)"
+  }
+  foreach ($product in (& $named '^Python 3\.14\.[0-9]+ .+ \((64|32)-bit\)$')) {
+    if ($product.PSChildName -notmatch '^\{[0-9A-Fa-f-]{36}\}$') { Write-Host "rehearsal: $($product.DisplayName) is not an MSI product"; continue }
+    $proc = Start-Process -FilePath msiexec.exe -ArgumentList '/x', $product.PSChildName, '/qn', '/norestart', 'IGNOREDEPENDENCIES=ALL' -Wait -PassThru -NoNewWindow
+    Write-Host "rehearsal: uninstalled $($product.DisplayName) ($($product.PSChildName)): exit $($proc.ExitCode)"
+  }
+  $left = @(& $named '^Python 3\.14\.')
+  foreach ($entry in $left) { Write-Host "rehearsal: still installed: $($entry.DisplayName)" }
+  Get-ChildItem -Path 'HKLM:\SOFTWARE\Python\PythonCore' -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "rehearsal: PythonCore $($_.PSChildName)" }
+  if ($left.Count -gt 0) { throw 'a preinstalled Python 3.14 is still installed; setup would fail to install CPython 3.14.7' }
+}
+
 # The lines of a log that are new since the last call.
 function Show-NewLines([string]$Path, [hashtable]$Shown) {
   if (-not (Test-Path -LiteralPath $Path)) { return }
@@ -155,6 +188,16 @@ function Invoke-AsSystem([string]$Arguments) {
 if ($Phase -eq 'facts') {
   Assert-Runner
   Show-Facts
+  exit 0
+}
+
+if ($Phase -eq 'prepare') {
+  Assert-Runner
+  Remove-PreinstalledPython
+  $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
+  $rest = @($path -split ';' | Where-Object { $_ -and $_ -ne 'C:\dotnet' -and $_ -ne 'C:\rust\cargo\bin' })
+  [Environment]::SetEnvironmentVariable('Path', ((@('C:\dotnet', 'C:\rust\cargo\bin') + $rest) -join ';'), 'Machine')
+  Write-Host "rehearsal: the machine PATH starts $(([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';' | Select-Object -First 3) -join ';')"
   exit 0
 }
 

@@ -49,26 +49,12 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
-      # The VM's image has none of the runner's tools. Setup installs CPython 3.14.7 to C:\Python314, which a
-      # preinstalled 3.14 would turn into an in-place upgrade elsewhere, and adds C:\dotnet and C:\rust\cargo\bin to
-      # the end of the machine PATH, behind the runner's own dotnet and cargo. So a preinstalled Python 3.14 is
-      # uninstalled, and the two folders go first on the machine PATH, which setup then leaves as it is.
+      # The VM's image has none of the runner's tools; rehearse.ps1's prepare phase says what it changes and why.
       - name: Prepare the runner like the VM's fresh image
         shell: powershell
         run: |
-          $roots = 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*', 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*'
-          $bundles = @(Get-ItemProperty -Path $roots -ErrorAction SilentlyContinue | Where-Object {
-            $_.PSObject.Properties['DisplayName'] -and $_.DisplayName -match '^Python 3\.14\.\d+ \((64|32)-bit\)$' -and $_.PSObject.Properties['QuietUninstallString'] })
-          foreach ($bundle in $bundles) {
-            Write-Host "uninstalling $($bundle.DisplayName)"
-            $proc = Start-Process -FilePath cmd.exe -ArgumentList '/d', '/s', '/c', "`"$($bundle.QuietUninstallString)`"" -Wait -PassThru -NoNewWindow
-            Write-Host "  exit $($proc.ExitCode)"
-          }
-          Get-ChildItem -Path 'HKLM:\SOFTWARE\Python\PythonCore' -ErrorAction SilentlyContinue | ForEach-Object { Write-Host "PythonCore left: $($_.PSChildName)" }
-          $path = [Environment]::GetEnvironmentVariable('Path', 'Machine')
-          $rest = @($path -split ';' | Where-Object { $_ -and $_ -ne 'C:\dotnet' -and $_ -ne 'C:\rust\cargo\bin' })
-          [Environment]::SetEnvironmentVariable('Path', ((@('C:\dotnet', 'C:\rust\cargo\bin') + $rest) -join ';'), 'Machine')
-          Write-Host "machine PATH starts: $(([Environment]::GetEnvironmentVariable('Path', 'Machine') -split ';' | Select-Object -First 4) -join ';')"
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\cloud\windows\rehearse.ps1 -Phase prepare
+          exit $LASTEXITCODE
       - name: Setup (startup.ps1 as SYSTEM, up to the reboot)
         shell: powershell
         run: |
@@ -101,6 +87,11 @@ jobs:
           }
           Get-ChildItem -LiteralPath $logs -Filter '*.err.log' -File | Where-Object { $_.Length -gt 0 } | ForEach-Object {
             Write-Host "===== $($_.Name) (last 30 lines)"; Get-Content -LiteralPath $_.FullName -Tail 30 | ForEach-Object { Write-Host $_ }
+          }
+          # An installer's own log, such as the CPython bundle's and its packages' logs: the lines that name an error.
+          Get-ChildItem -LiteralPath $logs -Filter 'install-*.log' -File | Where-Object { $_.Length -gt 0 -and $_.Name -notlike '*.err.log' } | ForEach-Object {
+            $hits = @(Select-String -LiteralPath $_.FullName -Pattern 'error', 'failed', 'Return value 3' -SimpleMatch | Select-Object -First 25)
+            if ($hits.Count -gt 0) { Write-Host "===== $($_.Name) (lines naming an error)"; $hits | ForEach-Object { Write-Host $_.Line } }
           }
           $code = 'none'
           if (Test-Path -LiteralPath "$logs\exit_code") { $code = (Get-Content -LiteralPath "$logs\exit_code" -Raw).Trim() }

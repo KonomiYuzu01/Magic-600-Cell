@@ -318,8 +318,10 @@ function Install-Tools($P) {
   Add-MachinePath 'C:\Program Files\Git\cmd'
 
   Get-Pinned 'python' $Pins.python "$Downloads\python.exe"
+  # The installer prints nothing; its bundle log, with each package's log beside it, says why an install failed
+  # (an MSI error such as 1603 does not).
   $code = Invoke-Logged "$Downloads\python.exe" @('/quiet', 'InstallAllUsers=1', 'TargetDir=C:\Python314', 'PrependPath=0',
-    'Include_test=0', 'Include_launcher=0', 'Shortcuts=0') 'install-python'
+    'Include_test=0', 'Include_launcher=0', 'Shortcuts=0', '/log', "$Logs\install-python-bundle.log") 'install-python'
   if ($code -ne 0) { throw "CPython exited $code" }
 
   Get-Pinned 'dotnet' $Pins.dotnet "$Downloads\dotnet.zip"
