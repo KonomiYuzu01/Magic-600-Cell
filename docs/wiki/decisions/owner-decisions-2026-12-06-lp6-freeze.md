@@ -95,3 +95,13 @@ These do not hold the freeze; the packet's section 4 lists them:
   tests, each code fix read once by a fresh Sonnet subagent with no blocker or major left.
 - Two integration reads by fresh Sonnet subagents: the first, of `39812a84`, found no blocker; the second, of `867bd89d`, found only minors, all fixed: the run-time kernel-row check now follows the static rule, with a test that fails on the old code and one more read; a test of the record commit; and the packet's text. CI on Windows then found two more, both fixed: `c600-import` reported a parent component in an output path differently on Windows (`9226efa2`, read once), and one wiki claim's digest went stale when code moved.
 - Checks: on Linux, the LP6 line ran 13 crates on `745ff917` (1,737 passed, 0 failed); the integrator ran 28 crates on `867bd89d` (2,480 passed) and c600-run with its 14 dependents on `745ff917` (1,648 passed); the bridge passed 74 and every Python check passed; the real release build wrote 36 outputs and `check --record` accepted them; CI: every check on the final head `ceb9d4de`, since the pull request changed CI's scripts: five Windows shards (101 of 101, with the whole Rust workspace and the path B matrix on Windows), the Linux workspace, J1 and LookLab.
+
+## The rule-file pins
+
+The briefing is an input of the format packet, so its pin is refreshed under FP.1:
+- `docs/development-guide/AGENT_BRIEFING.md`, SHA-256
+  `1a7f8636e412828b8a86bfc98261eadbcbcba93206ae934908c26685c34b47ca` to
+  `b86516040793fe1d95a5e211a0820198f7d59cf1fed1975735b8b1c1f6cbc30b`;
+- `input_commit`, `027635ca06e8936ba1c32156423664504e6469b2` to `fb92210a43db60b5a9b4cbff9fed88b0a46a1e96`, the last commit that edits it.
+
+The packet cites none of the edited lines. The candidate files, `candidate_sha256` and every other pin are unchanged.
