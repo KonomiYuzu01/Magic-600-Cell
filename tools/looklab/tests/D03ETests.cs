@@ -17,6 +17,7 @@ internal static partial class Program
         ("D03ELadderTryOpensTheFixtureAndNoMark", D03ELadderTryOpensTheFixtureAndNoMark),
         ("D03ELadderOnlyWhenTheHostAsks", D03ELadderOnlyWhenTheHostAsks),
         ("D03ELevelOpensItsKeys", D03ELevelOpensItsKeys),
+        ("D03ELadderEnablesNothing", D03ELadderEnablesNothing),
     };
 
     private static string D03ELearnFolder => FileAt("data/learn");
@@ -137,6 +138,25 @@ internal static partial class Program
         disclosure.Set("off");
         ladder.Disclose(disclosure, "LV8");
         Check(!disclosure.On, "a level turned disclosure back on after the user turned it off");
+    }
+
+    // Rule R1, by behaviour (CS minor 5): the ladder is handed no command registry and no key binding, so it cannot
+    // change a row's availability or a key; trying and disclosing every level leaves a registry's rows as they were,
+    // and the disclosure holds only the commands the levels disclose, never a used key.
+    private static void D03ELadderEnablesNothing()
+    {
+        Check(!typeof(LearnLadder).GetMethods().SelectMany(m => m.GetParameters()).Any(p =>
+            p.ParameterType == typeof(CommandRegistry) || p.ParameterType == typeof(Keymap) || p.ParameterType == typeof(ChromeCommand)),
+            "the ladder takes a registry, a key map or a command");
+        var registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        string Rows() => string.Join("|", registry.Commands.Keys.OrderBy(id => id, StringComparer.Ordinal));
+        string before = Rows();
+        LearnLadder ladder = LearnLadder.Load(D03ELearnFolder);
+        var disclosure = new KeyDisclosure();
+        foreach (LearnLevel level in ladder.Levels) { ladder.Try(level.Id); ladder.Disclose(disclosure, level.Id); }
+        Equal(Rows(), before);
+        Check(disclosure.Used.Count == 0, "the ladder used a key");
+        Check(disclosure.Opened.All(command => ladder.Levels.Any(level => level.Keys.Contains(command))), "the ladder opened a command no level discloses");
     }
 
     // E2 after the fresh read: the ladder exists only when the host asks (the shell with D02 on). A design folder staged

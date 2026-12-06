@@ -207,7 +207,9 @@ class LadderPane(unittest.TestCase):
         self.assertIn('("D03ELevelOpensItsKeys", D03ELevelOpensItsKeys)', text(LAB / "tests" / "D03ETests.cs"))
 
     def test_the_ladder_enables_nothing(self):
-        """Rule R1: no ladder code names a command's availability, a key or a layout's vocabulary."""
+        """Rule R1: no ladder code names a command's availability, a key or a layout's vocabulary. The behavioural half
+        is the console check D03ELadderEnablesNothing (CS minor 5)."""
+        self.assertIn('("D03ELadderEnablesNothing", D03ELadderEnablesNothing)', text(LAB / "tests" / "D03ETests.cs"))
         for path in (LAB / "app" / "Chrome" / "Model" / "Learn.cs", LAB / "app" / "Chrome" / "Ui" / "LearnPane.cs",
                      PROJECT / "D03" / "RowsE.cs"):
             source = text(path)

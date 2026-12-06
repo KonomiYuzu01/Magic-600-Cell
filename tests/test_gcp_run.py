@@ -983,7 +983,8 @@ class RehearsalTests(unittest.TestCase):
 
     def test_the_guard_runs_main_on_the_vm_and_not_in_the_rehearsal(self):
         if not POWERSHELL:
-            self.skipTest("neither pwsh nor powershell is on PATH")
+            self.skipTest("environment skip, not a pass: neither pwsh nor powershell is on PATH (the Windows headless CI "
+                          "job runs it)")
         # On the VM no $M600Rehearsal exists, under the script's own strict mode and 'Stop'; the rehearsal sets it.
         prologue = "$ErrorActionPreference = 'Stop'\nSet-StrictMode -Version 3\nfunction Invoke-Main { Write-Output 'MAIN' }\n"
         for rehearsal, expected in ((False, "MAIN"), (True, "")):
@@ -1227,8 +1228,8 @@ exit $failed
 """
 
 
-@unittest.skipUnless(POWERSHELL, "neither pwsh nor powershell is on PATH, so the .ps1 files are not parsed here "
-                                 "(the Windows headless CI job parses them)")
+@unittest.skipUnless(POWERSHELL, "environment skip, not a pass: neither pwsh nor powershell is on PATH, so the .ps1 "
+                                 "files are not parsed here (the Windows headless CI job parses them)")
 class PowerShellParseTests(unittest.TestCase):
     """startup.ps1 and run.ps1 through PowerShell's own parser (Parser.ParseFile), with every error's line."""
 
