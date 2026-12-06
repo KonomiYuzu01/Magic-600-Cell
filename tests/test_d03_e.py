@@ -300,5 +300,52 @@ class Fixtures(unittest.TestCase):
                          {"LV0", "LV8", "LV10", "LV14", "LV15", "LJ2", "LJ3", "LJ4", "LJ5", "LJ6"})
 
 
+class LadderScript(unittest.TestCase):
+    """E2's window check (d02_scripts/d03-e-ladder.json) and its expectation in the sidecar, on synthetic dumps."""
+
+    def dumps(self, practice_after=None, task_said=True, second=None):
+        sys.path.insert(0, str(SHELL))
+        try:
+            import d03_e
+        finally:
+            sys.path.remove(str(SHELL))
+        card = next(row for row in load(LEARN / "levels.json")["levels"] if row["id"] == "LV3")["card"]
+        task = next(row for row in load(LEARN / "fixtures.json")["fixtures"] if row["id"] == "lv3-residual")["task"]
+        on = {"on": True, "global": 1, "local": 1}
+        off = {"on": False, "global": 0, "local": 0}
+
+        def dump(do, learn, practice, lines):
+            return {"do": do, "lines": [["frame", line] for line in lines], "session": {"practice": practice},
+                    "d03": {"learn": learn}}
+        rows = [dump("start", {"card": None, "task": None}, off, []),
+                dump("wait 2000 ms", {"card": None, "task": None}, off, []),
+                dump("command learn.card.open LV3", {"card": "LV3", "task": None}, off, [card]),
+                dump("command learn.level.try LV3", {"card": "LV3", "task": "LV3"}, practice_after or on,
+                     [task] if task_said else []),
+                dump("command learn.level.try LV3", {"card": "LV3", "task": "LV3"}, second or on, [task]),
+                dump("wait 1500 ms", {"card": "LV3", "task": "LV3"}, on, [])]
+        return d03_e, rows
+
+    def test_the_script_and_its_expectation_are_registered(self):
+        script = load(SHELL / "d02_scripts" / "d03-e-ladder.json")
+        self.assertEqual((script["format"], script["name"], script["puzzle"]),
+                         ("magic600-d02-script/1", "d03-e-ladder", "jumble-off"))
+        sidecar = text(SHELL / "d03_e.py")
+        self.assertIn('EXPECT: dict = {"d03-e-ladder": expect_ladder}', sidecar)
+        self.assertIn("run.IN_SAMPLE_MODE.update(IN_SAMPLE_MODE)", sidecar)
+        self.assertIn("IN_SAMPLE_MODE: set = set()", sidecar)  # held out until the shared pin allows sidecar entries
+        self.assertNotRegex(sidecar, r"run\.(EXPECT|ON_FIXTURE|IN_SAMPLE_MODE)\s*=")
+
+    def test_the_expectation_passes_a_good_run_and_names_each_fault(self):
+        d03_e, good = self.dumps()
+        self.assertEqual(d03_e.expect_ladder(good, {}, None), [])
+        d03_e, no_mark = self.dumps(practice_after={"on": True, "global": 0, "local": 0})
+        self.assertTrue(any("practice" in problem for problem in d03_e.expect_ladder(no_mark, {}, None)))
+        d03_e, silent = self.dumps(task_said=False)
+        self.assertEqual(d03_e.expect_ladder(silent, {}, None), ["Try did not say the fixture's task"])
+        d03_e, twice = self.dumps(second={"on": True, "global": 2, "local": 2})
+        self.assertTrue(any("second Try" in problem for problem in d03_e.expect_ladder(twice, {}, None)))
+
+
 if __name__ == "__main__":
     unittest.main()
