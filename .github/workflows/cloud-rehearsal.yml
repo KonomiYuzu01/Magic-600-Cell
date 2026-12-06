@@ -2,6 +2,8 @@
 # image family, before a VM is paid for (owner, 6 December 2026). Through tools/cloud/windows/rehearse.ps1 it runs
 # startup.ps1's own setup as SYSTEM, run.ps1's probe as the run user and startup.ps1's own watch; only the metadata
 # server, the uploads, the reboot and the self-delete are replaced, and rehearse.ps1 lists each replacement.
+# The suites: probe; d03-run and d03-rerun, whose private repository is a local bare repository seeded with a
+# synthetic sealed list (rehearse.ps1's header), so no deploy key and no private input reach the runner.
 # A pass is functional evidence of the two scripts only, never Windows/DirectX, input, long-session or performance
 # evidence. The runner gets no secret and reads no private input; the job prints the logs' tails and keeps no
 # artifact. It runs on a pull request that changes the VM's scripts or this file, and on request.
@@ -38,9 +40,13 @@ jobs:
           exit $LASTEXITCODE
 
   rehearsal:
-    name: Probe rehearsal
+    name: Rehearsal (${{ matrix.suite }})
     runs-on: windows-2025
     timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [probe, d03-run, d03-rerun]
     env:
       SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
@@ -58,7 +64,13 @@ jobs:
       - name: Setup (startup.ps1 as SYSTEM, up to the reboot)
         shell: powershell
         run: |
-          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\cloud\windows\rehearse.ps1 -Phase setup -AsSystem -Sha $env:SHA -RepoUrl $env:REPO_URL -RunId $env:GITHUB_RUN_ID
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\cloud\windows\rehearse.ps1 -Phase setup -AsSystem -Sha $env:SHA -RepoUrl $env:REPO_URL -RunId $env:GITHUB_RUN_ID -Suite ${{ matrix.suite }}
+          exit $LASTEXITCODE
+      - name: Seed the stand-in private repository (d03 suites)
+        if: matrix.suite != 'probe'
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\cloud\windows\rehearse.ps1 -Phase seed
           exit $LASTEXITCODE
       - name: Start run.ps1 as the run user
         shell: powershell
@@ -85,6 +97,15 @@ jobs:
             $file = Join-Path $logs $name
             if (Test-Path -LiteralPath $file) { Write-Host "===== $name (last 60 lines)"; Get-Content -LiteralPath $file -Tail 60 | ForEach-Object { Write-Host $_ } }
           }
+          # The d03 suites: the batches' summaries and the units' driver logs, from the stand-in repository's main
+          # (synthetic input only; the report is the one file that names the synthetic defects).
+          $check = 'C:\m600\rehearsal\verdict'
+          if (Test-Path -LiteralPath $check) {
+            Get-ChildItem -LiteralPath $check -Recurse -File -Include summary.txt, DONE, unit.log, unit.log.err, report.json |
+              Sort-Object FullName | ForEach-Object {
+                Write-Host "===== $($_.FullName.Substring($check.Length + 1)) (last 40 lines)"; Get-Content -LiteralPath $_.FullName -Tail 40 | ForEach-Object { Write-Host $_ }
+              }
+          }
           # The shell's own logs from each probe run (public sample-fixture output, which run.ps1 keeps).
           foreach ($dir in 'probe-smoke-1', 'probe-smoke-2') {
             foreach ($name in 'godot.log', 'errors.log', 'startup.jsonl', 'd02-run.json', 'launch.json') {
@@ -106,6 +127,6 @@ jobs:
           if (Test-Path -LiteralPath "$logs\exit_code") { $code = (Get-Content -LiteralPath "$logs\exit_code" -Raw).Trim() }
           $probe = @()
           if (Test-Path -LiteralPath "$logs\probe.txt") { $probe = @(Get-Content -LiteralPath "$logs\probe.txt") }
-          $lines = @("### Cloud runner rehearsal", "", "exit code $code (rehearse.ps1 replaces only the cloud calls; functional evidence only)", "")
+          $lines = @("### Cloud runner rehearsal (${{ matrix.suite }})", "", "exit code $code (rehearse.ps1 replaces only the cloud calls; functional evidence only)", "")
           $lines += $probe | ForEach-Object { "    $_" }
           $lines | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding UTF8

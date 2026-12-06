@@ -286,6 +286,13 @@ $Private = "$Root\private"
 # pushed results, so the cap holds across relaunches, and neither suite's attempts count against the other's.
 $RunTree = 'run'; if ($P.suite -eq 'd03-rerun') { $RunTree = 'rerun' }
 $LedgerRoot = "$Private\adr-d03\$RunTree"
+# The free rehearsal of the d03 suites (tools/cloud/windows/rehearse.ps1 on a GitHub-hosted runner, whose logs are
+# public) has no deploy key and no private repository: a local bare repository stands in for it. Both conditions are
+# needed. Only an administrator can create the marker in C:\, and no VM has it; gcp_run_windows.sh builds the private
+# URL from <owner>/<name> as git@github.com:..., so it cannot produce this file URL. $Rehearsal waives the URL's shape
+# check and the deploy key's read, and nothing else.
+$RehearsalPrivate = 'file:///C:/m600/rehearsal/private.git'
+$Rehearsal = (Test-Path -LiteralPath 'C:\m600-rehearsal.on') -and ("$($P.private_repo)" -ceq $RehearsalPrivate)
 # Text pushed to the private repository is UTF-8 without a BOM (Windows PowerShell 5.1's -Encoding UTF8 writes one).
 function Write-Utf8([string]$Path, [string[]]$Lines) { [IO.File]::WriteAllLines($Path, $Lines, (New-Object Text.UTF8Encoding $false)) }
 # github.com's SSH host keys and their SHA-256 fingerprints as GitHub publishes them:
@@ -462,8 +469,11 @@ function Invoke-Report([string]$RunDir, [string]$RunRel) {
 function Invoke-Batches {
   if ($P.suite -notlike 'd03-*') { throw 'the private repository is for the d03 suites only' }
   # The launcher builds it from PRIVATE_REPO=<owner>/<name>; only a GitHub SSH URL of that shape is used.
-  if ($P.private_repo -cnotmatch '^git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git$') { throw 'the private repository URL is malformed' }
-  try { Get-DeployKey } catch { Log "deploy key: $($_.Exception.Message)"; Add-Failure 'deploy key or host keys'; return 33 }
+  if ($Rehearsal) { Log 'rehearsal: a local bare repository stands in for the private one; no deploy key is read' }
+  else {
+    if ($P.private_repo -cnotmatch '^git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git$') { throw 'the private repository URL is malformed' }
+    try { Get-DeployKey } catch { Log "deploy key: $($_.Exception.Message)"; Add-Failure 'deploy key or host keys'; return 33 }
+  }
   try {
     # core.autocrlf=false in this clone's own config, set before its checkout: the agents' scripts stay byte-equal to
     # the pushed blobs, so a record's script_sha256 is the blob's. The public clone keeps Git's default.

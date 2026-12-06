@@ -21,7 +21,9 @@
 #            machine PATH, behind the runner's own dotnet and cargo, so prepare puts the two folders first and setup
 #            then leaves the PATH as it is.
 #   setup    Invoke-Main without the marker, as SYSTEM in a scheduled task, as the guest agent runs startup.ps1:
-#            the real setup, from the installs to the at-logon task. It ends where the VM reboots.
+#            the real setup, from the installs to the at-logon task. It ends where the VM reboots. -Suite picks the
+#            suite: probe (the default), d03-run or d03-rerun.
+#   seed     The d03 suites only, in the runner's session: the stand-in for the private repository (below).
 #   start    In the runner's logged-on session. A runner cannot log the run user on, so the at-logon task cannot
 #            fire: this saves the task's definition, disables the task and starts what it would start,
 #            powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\m600\run.ps1, as the run user, with the
@@ -32,6 +34,19 @@
 #            passes when the watch ends with the probe's own code, 0 (passed), 1 (failed) or 32 (a desktop below
 #            desktop_min), and probe.txt holds its PROBE and PROBE-HEADLESS lines. The probe's result is a finding about
 #            the runner, which has no GPU, and the job summary reports it. Any other code fails the rehearsal.
+#
+# The d03 suites. The runner's logs are public, so no deploy key and no private repository reach it: a local bare
+# repository, file:///C:/m600/rehearsal/private.git, stands in, seeded by rehearsal_d03.py beside this file (standard
+# library only, run with the engine environment's Python) with a synthetic sealed list (ids zz-synth-*) and batch-1.
+# run.ps1 waives its private URL check and its deploy key read only when the marker below exists and the URL is that
+# file URL. Copy-Inputs copies no J0 inputs (no cloud call), so the batch's reach unit is refused. While the watch
+# waits, this script plays the run's agents: once batch-1 is DONE it pushes batch-2 in a wrong format, and once that
+# is DONE it pushes END. The watch's verdict for these suites is rehearsal_d03.py's: the watch ends 1 (failed or
+# refused units, not a script error), and the bare repository's main holds what a run of those units must leave.
+# Git refuses a repository that another user owns, and `-c safe.directory` does not reach upload-pack, so the seed
+# makes the run user the bare repository's owner and names it in Git's system safe.directory for this session's own
+# pushes.
+#
 # -AsSystem runs setup or watch in that scheduled task, prints the new lines of setup.log and run.log while it waits,
 # and exits with the task's result.
 #
@@ -43,7 +58,8 @@
 # Windows PowerShell 5.1 syntax only. Nothing here prints the run user's password.
 
 param(
-  [Parameter(Mandatory = $true)][ValidateSet('facts', 'prepare', 'setup', 'start', 'watch')][string]$Phase,
+  [Parameter(Mandatory = $true)][ValidateSet('facts', 'prepare', 'setup', 'seed', 'start', 'watch')][string]$Phase,
+  [ValidateSet('probe', 'd03-run', 'd03-rerun')][string]$Suite = 'probe',
   [switch]$AsSystem,
   [ValidatePattern('^[0-9a-f]{40}$')][string]$Sha,
   [ValidatePattern('^https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git$')][string]$RepoUrl,
@@ -53,6 +69,15 @@ param(
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 $RehearsalMarker = 'C:\m600-rehearsal.on'
+# The d03 suites' stand-in for the private repository: run.ps1's $RehearsalPrivate is the same URL.
+$RehearsalPrivate = 'file:///C:/m600/rehearsal/private.git'
+$RehearsalBare = 'C:\m600\rehearsal\private.git'
+$RehearsalAgent = 'C:\m600\rehearsal\agent'
+$RehearsalSealedPath = 'adr-d03/sealed/rehearsal.json.gz.b64'
+$RehearsalSealedSha = 'bb0b9293f72732154a0017ceccc23a3842afabdc518d739919a64d3f6630fa9f'   # rehearsal_d03.py sealed-sha
+$RehearsalGit = 'C:\Program Files\Git\cmd\git.exe'
+$RehearsalPy = 'C:\m600\repo\tools\.venv\engine\Scripts\python.exe'
+$RehearsalGenerator = "$PSScriptRoot\rehearsal_d03.py"
 $TaskPending = 267011   # SCHED_S_TASK_HAS_NOT_RUN
 $TaskRunning = 267009   # SCHED_S_TASK_RUNNING
 
@@ -174,9 +199,85 @@ function Remove-PreinstalledPython {
   if ($left.Count -gt 0) { throw 'a preinstalled Python 3.14 is still installed; setup would fail to install CPython 3.14.7' }
 }
 
-# The watch phase's verdict on the scripts (see the header): 0 when the watch ended with the probe's own code and
-# probe.txt holds both lines, else 1.
+# The d03 helpers. Git's own output goes to the job's log; it holds no secret, as nothing here has one.
+function Invoke-RehearsalGit([string[]]$Arguments) {
+  $ErrorActionPreference = 'Continue'
+  & $RehearsalGit @Arguments 2>&1 | ForEach-Object { Write-Host "  git: $_" }
+  if ($LASTEXITCODE -ne 0) { throw "git $($Arguments -join ' ') exited $LASTEXITCODE" }
+}
+function Invoke-Generator([string[]]$Arguments) {
+  $ErrorActionPreference = 'Continue'
+  & $RehearsalPy -I -B $RehearsalGenerator @Arguments 2>&1 | ForEach-Object { Write-Host "  $_" }
+  return $LASTEXITCODE
+}
+function Get-RehearsalParams { return (Get-Content -Raw -LiteralPath 'C:\m600\params.json' | ConvertFrom-Json) }
+function Get-RunTree($P) { if ($P.suite -eq 'd03-rerun') { return 'rerun' } else { return 'run' } }
+function Push-Agent([string]$Message) {
+  Invoke-RehearsalGit @('-C', $RehearsalAgent, 'add', '-A')
+  Invoke-RehearsalGit @('-C', $RehearsalAgent, '-c', 'user.name=m600 rehearsal', '-c', 'user.email=m600-rehearsal@invalid', 'commit', '--quiet', '-m', $Message)
+  for ($try = 1; $try -le 5; $try++) {
+    try { Invoke-RehearsalGit @('-C', $RehearsalAgent, 'pull', '--quiet', '--rebase', 'origin', 'main'); Invoke-RehearsalGit @('-C', $RehearsalAgent, 'push', '--quiet', 'origin', 'HEAD:main'); return }
+    catch { Write-Host "rehearsal: push, try $try`: $($_.Exception.Message)"; Start-Sleep -Seconds 10 }
+  }
+  throw "the agent's push of '$Message' failed five times"
+}
+# The seed: the bare repository, owned by the run user, with the synthetic list and batch-1 on main.
+function Initialize-Private {
+  $P = Get-RehearsalParams
+  if ($P.suite -notlike 'd03-*' -or "$($P.private_repo)" -cne $RehearsalPrivate) { throw 'the seed phase is for a d03 suite with the rehearsal URL' }
+  if (Test-Path -LiteralPath $RehearsalBare) { throw 'the bare repository exists: the seed runs once, on a fresh runner' }
+  New-Item -ItemType Directory -Force -Path 'C:\m600\rehearsal' | Out-Null
+  Invoke-RehearsalGit @('config', '--system', '--add', 'safe.directory', ($RehearsalBare -replace '\\', '/'))
+  Invoke-RehearsalGit @('init', '--quiet', '--bare', '--initial-branch=main', $RehearsalBare)
+  Invoke-RehearsalGit @('clone', '--quiet', '-c', 'core.autocrlf=false', $RehearsalPrivate, $RehearsalAgent)
+  if ((Invoke-Generator @('seed', $RehearsalAgent, '--tree', (Get-RunTree $P), '--run-id', $P.run_id)) -ne 0) { throw 'rehearsal_d03.py seed failed' }
+  Push-Agent 'rehearsal: the synthetic sealed list and batch-1'
+  & icacls.exe $RehearsalBare /setowner $RunUser /T /C /Q | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "icacls /setowner exited $LASTEXITCODE" }
+  & icacls.exe $RehearsalBare /grant "${RunUser}:(OI)(CI)F" /T /C /Q | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "icacls /grant exited $LASTEXITCODE" }
+  Write-Host "rehearsal: $RehearsalPrivate holds batch-1 of adr-d03/$(Get-RunTree $P)/$($P.run_id), owned by $RunUser"
+}
+# The run's agents, while the watch waits: batch-2 after batch-1's DONE, END after batch-2's. Never ends the watch.
+function Step-Agent {
+  try {
+    $P = Get-RehearsalParams
+    if ($P.suite -notlike 'd03-*' -or -not (Test-Path -LiteralPath $RehearsalAgent)) { return }
+    Invoke-RehearsalGit @('-C', $RehearsalAgent, 'pull', '--quiet', '--rebase', 'origin', 'main')
+    $tree = Get-RunTree $P
+    $run = Join-Path $RehearsalAgent "adr-d03\$tree\$($P.run_id)"
+    $where = @($RehearsalAgent, '--tree', $tree, '--run-id', $P.run_id)
+    if ((Test-Path -LiteralPath "$run\batch-1\DONE") -and -not (Test-Path -LiteralPath "$run\batch-2")) {
+      if ((Invoke-Generator (@('batch2') + $where)) -ne 0) { throw 'rehearsal_d03.py batch2 failed' }
+      Push-Agent 'rehearsal: batch-2, in a wrong format'
+      Write-Host 'rehearsal: the agent pushed batch-2'
+    } elseif ((Test-Path -LiteralPath "$run\batch-2\DONE") -and -not (Test-Path -LiteralPath "$run\END")) {
+      if ((Invoke-Generator (@('end') + $where)) -ne 0) { throw 'rehearsal_d03.py end failed' }
+      Push-Agent 'rehearsal: END'
+      Write-Host 'rehearsal: the agent pushed END'
+    }
+  } catch { Write-Host "rehearsal: the agent: $($_.Exception.Message)" }
+}
+# The d03 verdict: rehearsal_d03.py's checks on a fresh checkout of the bare repository's main.
+function Get-D03Verdict([int]$Code) {
+  $P = Get-RehearsalParams
+  $check = 'C:\m600\rehearsal\verdict'
+  try { Invoke-RehearsalGit @('clone', '--quiet', '-c', 'core.autocrlf=false', $RehearsalPrivate, $check) }
+  catch { Write-Host "rehearsal: $($_.Exception.Message)"; return 1 }
+  $temps = @(Get-ChildItem -LiteralPath 'C:\Users' -Directory -Filter 'm600run*' -ErrorAction SilentlyContinue |
+    ForEach-Object { '--temp'; "$($_.FullName)\AppData\Local\Temp" })
+  $verdict = Invoke-Generator (@('verdict', $check, '--tree', (Get-RunTree $P), '--run-id', $P.run_id, '--code', "$Code",
+    '--logs', 'C:\m600\logs', '--key', 'C:\m600\key') + $temps)
+  if ($verdict -eq 0) { return 0 }
+  return 1
+}
+
+# The watch phase's verdict on the scripts (see the header): for the probe, 0 when the watch ended with the probe's own
+# code and probe.txt holds both lines, else 1; for the d03 suites, Get-D03Verdict's.
 function Get-RehearsalVerdict([int]$Code) {
+  $suite = 'probe'
+  try { $suite = (Get-RehearsalParams).suite } catch { }
+  if ($suite -like 'd03-*') { return (Get-D03Verdict $Code) }
   $probe = @(Get-Content -LiteralPath 'C:\m600\logs\probe.txt' -ErrorAction SilentlyContinue)
   $window = @($probe | Where-Object { $_ -like 'PROBE adapter=*' })
   $headless = @($probe | Where-Object { $_ -like 'PROBE-HEADLESS *' })
@@ -212,6 +313,7 @@ function Invoke-AsSystem([string]$Arguments) {
   while ($true) {
     Start-Sleep -Seconds 20
     foreach ($log in 'setup.log', 'run.log') { Show-NewLines "C:\m600\logs\$log" $shown }
+    if ($Phase -eq 'watch') { Step-Agent }
     $state = (Get-ScheduledTask -TaskName $name).State
     $result = [int64](Get-ScheduledTaskInfo -TaskName $name).LastTaskResult
     if ("$state" -ne 'Running' -and $result -ne $TaskRunning -and $result -ne $TaskPending) { break }
@@ -245,7 +347,7 @@ if ($AsSystem) {
   $arguments = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Phase $Phase"
   if ($Phase -eq 'setup') {
     if (-not $Sha -or -not $RepoUrl -or -not $RunId) { throw 'the setup phase needs -Sha, -RepoUrl and -RunId' }
-    $arguments += " -Sha $Sha -RepoUrl $RepoUrl -RunId $RunId"
+    $arguments += " -Sha $Sha -RepoUrl $RepoUrl -RunId $RunId -Suite $Suite"
   }
   Set-Content -LiteralPath $RehearsalMarker -Value $RunId -Encoding ASCII
   $result = Invoke-AsSystem $arguments
@@ -253,7 +355,9 @@ if ($AsSystem) {
   exit $result
 }
 
-if ($Phase -eq 'start') {
+if ($Phase -eq 'seed') {
+  Assert-Runner
+} elseif ($Phase -eq 'start') {
   Assert-Runner
 } else {
   if (-not (Test-Path -LiteralPath $RehearsalMarker)) {
@@ -286,6 +390,14 @@ $Metadata = @{
   'instance/attributes/m600-deadline' = (Get-Date).ToUniversalTime().AddHours(3).ToString('yyyy-MM-ddTHH:mm:ssZ')
   'instance/attributes/m600-gpu'      = 'none'
 }
+# A d03 suite's VM has its private repository and sealed list; here, the stand-in and the synthetic list.
+if ($Suite -ne 'probe') {
+  $Metadata['instance/attributes/m600-suite'] = $Suite
+  $Metadata['instance/attributes/m600-private-repo'] = $RehearsalPrivate
+  $Metadata['instance/attributes/m600-secret'] = 'rehearsal-no-secret'
+  $Metadata['instance/attributes/m600-sealed-path'] = $RehearsalSealedPath
+  $Metadata['instance/attributes/m600-sealed-sha256'] = $RehearsalSealedSha
+}
 
 # The replacements. Each keeps the original's contract; only the cloud calls are gone.
 function Read-Metadata([string]$Key, [switch]$Optional) {
@@ -295,6 +407,10 @@ function Read-Metadata([string]$Key, [switch]$Optional) {
   throw "metadata: could not read $Key"
 }
 function Start-Uploader([string]$Dest) { Log 'rehearsal: no upload' }
+function Copy-Inputs($P) {
+  New-Item -ItemType Directory -Force -Path "$Root\inputs" | Out-Null
+  Log 'rehearsal: no J0 reach inputs (no cloud call); a reach unit is refused'
+}
 function Sync-Logs([string]$Dest) { return $false }
 function Complete-Run([string]$Code, $P) {
   $ErrorActionPreference = 'Continue'
@@ -348,6 +464,7 @@ switch ($Phase) {
     Invoke-Main   # Read-Params, then Invoke-Setup, which exits 0 where the VM reboots
     throw 'Invoke-Main returned without an exit'
   }
+  'seed' { Initialize-Private }
   'start' { Start-RunUser }
   'watch' {
     if (-not (Test-Path -LiteralPath $Marker)) { throw 'setup has not finished: there is no marker' }

@@ -5,6 +5,8 @@ STUB_* environment variables and keeps a copy of the VM's startup script.
 """
 from __future__ import annotations
 
+import base64
+import gzip
 import hashlib
 import importlib.util
 import json
@@ -27,6 +29,7 @@ STARTUP_PS1 = ROOT / "tools" / "cloud" / "windows" / "startup.ps1"
 RUN_PS1 = ROOT / "tools" / "cloud" / "windows" / "run.ps1"
 REHEARSE_PS1 = ROOT / "tools" / "cloud" / "windows" / "rehearse.ps1"
 REHEARSAL_YML = ROOT / ".github" / "workflows" / "cloud-rehearsal.yml"
+REHEARSAL_D03 = ROOT / "tools" / "cloud" / "windows" / "rehearsal_d03.py"
 GUARD = "if (-not (Test-Path -LiteralPath 'Variable:\\M600Rehearsal')) { Invoke-Main }"  # startup.ps1's last line
 SUBSET = ROOT / "tools" / "cloud" / "requirements_subset.py"
 SPIKE = ROOT / "tools" / "python" / "renderer-spike.txt"
@@ -984,7 +987,7 @@ class RehearsalTests(unittest.TestCase):
         code = "\n".join(ps_code(REHEARSE_PS1))
         self.assertIn("if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') {", code)
         # facts, -AsSystem and start check GitHub's variables before they do anything else.
-        for start in ("if ($Phase -eq 'facts') {", "if ($AsSystem) {", "if ($Phase -eq 'start') {"):
+        for start in ("if ($Phase -eq 'facts') {", "if ($AsSystem) {", "if ($Phase -eq 'seed') {", "if ($Phase -eq 'start') {"):
             self.assertEqual(code.split(start, 1)[1].lstrip().splitlines()[0], "Assert-Runner", start)
         # The SYSTEM phases need the marker that -AsSystem leaves after its check, and run only as SYSTEM.
         self.assertLess(code.index("Set-Content -LiteralPath $RehearsalMarker"), code.index("$result = Invoke-AsSystem $arguments"))
@@ -999,7 +1002,8 @@ class RehearsalTests(unittest.TestCase):
         self.assertIn("$M600Rehearsal = $true", text[:dot])
         startup = set(self.defined(STARTUP_PS1))
         replaced = [name for name in self.defined(REHEARSE_PS1) if name in startup]
-        self.assertEqual(sorted(replaced), ["Complete-Run", "Read-Metadata", "Start-Uploader", "Sync-Logs"])
+        # Copy-Inputs too (track E's runner package): the d03 suites' J0 inputs come from the bucket.
+        self.assertEqual(sorted(replaced), ["Complete-Run", "Copy-Inputs", "Read-Metadata", "Start-Uploader", "Sync-Logs"])
         for name in replaced:
             self.assertGreater(text.index(f"function {name}"), dot, f"{name} is replaced after the dot-source")
         # The two cmdlets are shadowed before the dot-source, so nothing that startup.ps1 runs restarts or powers off
@@ -1097,7 +1101,7 @@ class RehearsalTests(unittest.TestCase):
         # MSI products with no bundle entry, and the 3.14.7 installer refused to downgrade them (MSI error 1603).
         code = ps_code(REHEARSE_PS1)
         text = "\n".join(code)
-        self.assertIn("[ValidateSet('facts', 'prepare', 'setup', 'start', 'watch')]", text)
+        self.assertIn("[ValidateSet('facts', 'prepare', 'setup', 'seed', 'start', 'watch')]", text)
         remove = "\n".join(block(code, "function Remove-PreinstalledPython", "a preinstalled Python 3.14 is still installed"))
         self.assertIn("(& $named '^Python 3\\.14\\.[0-9]+ \\((64|32)-bit\\)$')", remove)
         self.assertIn("$products = @(& $named '^Python 3\\.14\\.[0-9]+ .+ \\((64|32)-bit\\)$' | Sort-Object {", remove)
@@ -1332,6 +1336,159 @@ class D03PathTests(unittest.TestCase):
         self.assertIn('$head = "batch $n`: $($passed + $notBuilt + $failed) units, $passed passed, $notBuilt not built, '
                       '$failed failed or refused"', body)
         self.assertIn("NOT_BUILT_EXIT = 3", (ROOT / "renderer" / "shell" / "solve_test.py").read_text(encoding="utf-8"))
+
+
+class D03RehearsalTests(unittest.TestCase):
+    """Track E's runner package, B: the d03 suites rehearsed on a GitHub-hosted runner with no secret (static checks,
+    and rehearsal_d03.py's own logic)."""
+
+    def setUp(self):
+        sys.path.insert(0, str(REHEARSAL_D03.parent))
+        import rehearsal_d03
+        self.gen = rehearsal_d03
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = Path(self.tmp.name)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+        sys.path.remove(str(REHEARSAL_D03.parent))
+
+    def test_the_guard_is_one_definition_used_only_in_the_private_section(self):
+        code = ps_code(RUN_PS1)
+        text = "\n".join(code)
+        rehearse = "\n".join(ps_code(REHEARSE_PS1))
+        self.assertEqual(sum("$Rehearsal =" in line for line in code), 1)
+        self.assertIn("$Rehearsal = (Test-Path -LiteralPath 'C:\\m600-rehearsal.on') -and (\"$($P.private_repo)\" -ceq "
+                      "$RehearsalPrivate)", text)
+        self.assertIn("$RehearsalMarker = 'C:\\m600-rehearsal.on'", rehearse)
+        url = "'file:///C:/m600/rehearsal/private.git'"
+        self.assertIn(f"$RehearsalPrivate = {url}", text)
+        self.assertIn(f"$RehearsalPrivate = {url}", rehearse)
+        raw = RUN_PS1.read_text(encoding="utf-8").splitlines()
+        first = next(i for i, l in enumerate(raw) if l.startswith("# --- private repository: begin"))
+        last = next(i for i, l in enumerate(raw) if l.startswith("# --- private repository: end"))
+        for i, line in enumerate(code):
+            if re.search(r"\$Rehearsal\b|\$RehearsalPrivate\b", line):
+                self.assertTrue(first < i < last, f"run.ps1:{i + 1} uses the rehearsal guard outside the private section")
+        # The guard waives two things and nothing else: the URL's shape check and the deploy key's read. gcloud
+        # appears only in Get-DeployKey, which is called once, in the guard's else branch.
+        self.assertEqual([l.strip() for l in code if "$Rehearsal" in l and "$Rehearsal =" not in l and "RehearsalPrivate =" not in l],
+                         ["if ($Rehearsal) { Log 'rehearsal: a local bare repository stands in for the private one; no deploy key is read' }"])
+        batches = "\n".join(block(code, "function Invoke-Batches", "Invoke-Git @('clone'"))
+        branch = batches.split("if ($Rehearsal) {", 1)[1].split("\n  else {\n", 1)[1].split("\n  }\n", 1)[0]
+        self.assertIn("if ($P.private_repo -cnotmatch", branch)
+        self.assertIn("try { Get-DeployKey } catch", branch)
+        self.assertEqual(sum("Get-DeployKey" in l for l in code if "function Get-DeployKey" not in l), 1)
+        deploy = block(code, "function Get-DeployKey", "Log 'deploy key and pinned github.com host keys in place'")
+        gcloud = [i for i, l in enumerate(code) if "gcloud" in l]
+        start = code.index(deploy[0])
+        self.assertTrue(gcloud)
+        self.assertTrue(all(start <= i < start + len(deploy) for i in gcloud), "gcloud outside Get-DeployKey")
+
+    def test_the_rehearsal_metadata_names_the_synthetic_list(self):
+        rehearse = "\n".join(ps_code(REHEARSE_PS1))
+        self.assertIn(f"$RehearsalSealedSha = '{self.gen.sealed_sha()}'", rehearse)
+        self.assertIn(f"$RehearsalSealedPath = '{self.gen.SEALED_PATH}'", rehearse)
+        extra = rehearse.split("if ($Suite -ne 'probe') {", 1)[1].split("\n}", 1)[0]
+        for key, value in (("suite", "$Suite"), ("private-repo", "$RehearsalPrivate"), ("secret", "'rehearsal-no-secret'"),
+                           ("sealed-path", "$RehearsalSealedPath"), ("sealed-sha256", "$RehearsalSealedSha")):
+            self.assertIn(f"$Metadata['instance/attributes/m600-{key}'] = {value}", extra)
+        self.assertIn("-RunId $RunId -Suite $Suite", rehearse)
+        self.assertIn("'seed' { Initialize-Private }", rehearse)
+        self.assertIn("if ($Phase -eq 'watch') { Step-Agent }", rehearse)
+        self.assertIn("if ($suite -like 'd03-*') { return (Get-D03Verdict $Code) }", rehearse)
+        copy = "\n".join(block(ps_code(REHEARSE_PS1), "function Copy-Inputs", "}"))
+        self.assertNotIn("gcloud", copy)
+        self.assertNotIn("secrets.", REHEARSAL_YML.read_text(encoding="utf-8"))
+        yml = REHEARSAL_YML.read_text(encoding="utf-8")
+        self.assertIn("fail-fast: false", yml)
+        self.assertIn("suite: [probe, d03-run, d03-rerun]", yml)
+        self.assertLess(yml.index("-Phase setup -AsSystem"), yml.index("-Phase seed"))
+        self.assertLess(yml.index("-Phase seed"), yml.index("-Phase start"))
+
+    def test_the_synthetic_list_is_stored_like_the_real_one(self):
+        self.gen.seed(self.dir, "run", "rehearsal-1")
+        text = (self.dir / self.gen.SEALED_PATH).read_text(encoding="ascii")
+        self.assertEqual(text.count("\n"), 1)
+        raw = gzip.decompress(base64.b64decode(text.strip()))
+        self.assertEqual(hashlib.sha256(raw).hexdigest(), self.gen.sealed_sha())
+        doc = json.loads(raw)
+        self.assertTrue(all(row["id"].startswith("zz-synth-") for row in doc["defects"]))
+        manifest = json.loads((self.dir / "adr-d03/run/rehearsal-1/batch-1/manifest.json").read_text(encoding="utf-8"))
+        self.assertEqual([u["id"] for u in manifest["units"]], ["u01", "u02", "u03", "u04", "r01"])
+        self.assertTrue((self.dir / "adr-d03/run/rehearsal-1/batch-1/READY").is_file())
+        for path in self.dir.rglob("*"):
+            if path.is_file() and path.name != Path(self.gen.SEALED_PATH).name:
+                self.assertNotIn("zz-synth", path.read_text(encoding="utf-8"), path)
+        self.gen.seed(self.dir / "re", "rerun", "rehearsal-2")
+        self.assertTrue((self.dir / "re/adr-d03/rerun/rehearsal-2/batch-1/READY").is_file())
+
+    def fake_run(self, tree: str = "run") -> Path:
+        """What run.ps1 leaves on main after batch-1, batch-2 and END, as the rehearsal expects it."""
+        root = self.dir / "main"
+        self.gen.seed(root, tree, "rehearsal-1")
+        run = root / "adr-d03" / tree / "rehearsal-1"
+        one = run / "batch-1"
+        head = "batch 1: 5 units, 1 passed, 1 not built, 3 failed or refused"
+        lines = [head, "u01 solve 41 s: pass", "u02 solve 2 s: not built", "u03 solve 44 s: fail: exit 1",
+                 "u04 solve 60 s: fail: exit 1", "r01 reach 0 s: refused: J0 reach inputs were not uploaded to inputs/j0-reach/"]
+        (one / "results").mkdir()
+        (one / "results" / "summary.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        (one / "DONE").write_text(head + "\n", encoding="utf-8")
+        for unit in ("u01", "u02", "u03", "u04"):
+            folder = one / "results" / unit
+            (folder / "out").mkdir(parents=True)
+            sha = hashlib.sha256((one / "scripts" / f"{unit}.json").read_bytes()).hexdigest()
+            status = "not_built" if unit == "u02" else "played"
+            (folder / "out" / "solve-test.json").write_text(json.dumps({"status": status, "script_sha256": sha}), encoding="utf-8")
+            (folder / "unit.log").write_text("M600_D03_UNIT\n", encoding="utf-8")
+            (folder / "unit.log.err").write_text("", encoding="utf-8")
+        two = run / "batch-2"
+        self.gen.batch2(root, tree, "rehearsal-1")
+        (two / "results").mkdir()
+        (two / "results" / "summary.txt").write_text("batch 2: 1 units, 0 passed, 0 not built, 1 failed or refused\n"
+                                                     "refused: format is not m600-d03-batch/1\n", encoding="utf-8")
+        (two / "DONE").write_text("batch 2: 1 units, 0 passed, 0 not built, 1 failed or refused\n", encoding="utf-8")
+        self.gen.end(root, tree, "rehearsal-1")
+        (run / "report.json").write_text(json.dumps({"defects": {"planted": ["zz-synth-1"]}}), encoding="utf-8")
+        (self.dir / "logs").mkdir(exist_ok=True)
+        (self.dir / "logs" / "run.log").write_text("END found: the run is over\n", encoding="utf-8")
+        return root
+
+    def judge(self, root: Path, code: int = 1, tree: str = "run") -> list[str]:
+        return self.gen.verdict(root, tree, "rehearsal-1", code, self.dir / "logs", [self.dir / "temp"], self.dir / "key")
+
+    def test_the_verdict_passes_a_run_that_went_as_it_must(self):
+        for tree in ("run", "rerun"):
+            with self.subTest(tree=tree):
+                root = self.fake_run(tree)
+                self.assertEqual(self.judge(root, tree=tree), [])
+                shutil.rmtree(root)
+
+    def test_the_verdict_names_each_thing_that_went_wrong(self):
+        root = self.fake_run()
+        one = root / "adr-d03/run/rehearsal-1/batch-1"
+        cases = [
+            (lambda: None, 0, "the watch ended with 0"),
+            (lambda: (one / "DONE").write_text("\ufeff" + (one / "DONE").read_text(encoding="utf-8"), encoding="utf-8"), 1, "BOM"),
+            (lambda: (one / "results/u03/unit.log").unlink(), 1, "u03/unit.log is missing"),
+            (lambda: (root / "adr-d03/run/rehearsal-1/batch-3").mkdir(), 1, "a batch-3 exists"),
+            (lambda: (self.dir / "logs" / "run.log").write_text("zz-synth-1\n", encoding="utf-8"), 1, "names a synthetic defect"),
+            (lambda: (self.dir / "temp").mkdir() or (self.dir / "temp" / "m600-abc.json").write_text("{}"), 1, "TEMP keeps"),
+            (lambda: (self.dir / "key").mkdir() or (self.dir / "key" / "id_ed25519").write_text("k"), 1, "deploy key file"),
+            (lambda: (one / "results/u01/out/solve-test.json").write_text('{"script_sha256": "00"}'), 1, "another script_sha256"),
+            (lambda: (root / "adr-d03/run/rehearsal-1/END").unlink(), 1, "END is missing"),
+        ]
+        for change, code, words in cases:
+            with self.subTest(words=words):
+                shutil.rmtree(root)
+                for name in ("logs", "temp", "key"):
+                    shutil.rmtree(self.dir / name, ignore_errors=True)
+                root = self.fake_run()
+                one = root / "adr-d03/run/rehearsal-1/batch-1"
+                change()
+                bad = self.judge(root, code)
+                self.assertTrue(any(words in line for line in bad), bad)
 
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
