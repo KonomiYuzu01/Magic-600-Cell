@@ -25,8 +25,10 @@
 # hold the foreground for more than five seconds (Godot activates its window at show, and the shell hands the
 # foreground back only when its scene is ready), which d02_run's window rule counts as a mismatch: the T4 probe of
 # 6 December 2026 failed its first smoke run on that alone and passed its second. The warm-up is logged as
-# "warm-up: exit N after S s", is never scored or counted, never reaches the probe's result, a batch or the ledger
-# root, and never stops the suite. A relaunch after a Spot preemption is a fresh VM, whose run.ps1 warms up again.
+# "warm-up: exit N after S s (<ok|foreground|failed>)", is never scored or counted, and never reaches the probe's
+# result, a batch or the ledger root. A foreground-only mismatch (the cold start's hold) goes on and reaches the
+# report as a machine finding (warm-up.json); any other failure stops a d03 suite with 37 before its first batch
+# (CS Q9), and the probe goes on. A relaunch after a Spot preemption is a fresh VM, whose run.ps1 warms up again.
 #
 # The batch loop. The run's agents, in Claude Code cloud sessions, push step scripts to the owner's private
 # repository (metadata m600-private-repo). This script:
