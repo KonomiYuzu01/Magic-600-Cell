@@ -20,6 +20,10 @@ whose script gave no answer. Its record, `answer.json` (`ANSWERED_FORMAT`), is n
 only `solve-test.json`; the ledger refuses a second answer to the same attempt; and the report counts the answer for
 that attempt's completion. A sealed unit's answer names its seed for the key and reads no list.
 
+No silent steps (E-F3). A step that asks for no dump still changes the screen, so each dump in a unit's
+`dumps.jsonl` carries `since`: the steps played since the previous dump, by kind and key or text only (`step_name`).
+The dumps' cap is unchanged.
+
 The leak rules of D02's J0: the planted folder's name, the unit's dumps and its record never hold the words `plant`,
 `defect`, `fable-` or `clean-` (`leaks`). The build never sees the sealed list: this file is tested with synthetic
 defects written in the tests, and the driver reads the list only at run time, from the path the runner gives.
@@ -462,6 +466,27 @@ def played_script(fixture: dict | None, steps: list[dict], resolution: str = PLA
     return doc
 
 
+def step_name(step: dict) -> dict:
+    """A step as a dump names it (E-F3): its kind and its key or text, never more."""
+    kind = next(kind for kind in STEP_KINDS if kind in step)
+    field = {"wait_ms": "ms", "text": "text"}.get(kind, "key")
+    return {"kind": kind, field: step[kind]}
+
+
+def since(dumps: list[dict], steps: list[dict]) -> list[dict]:
+    """E-F3: each dump with the steps played since the previous dump ("since"), so an undumped step is named. The
+    start's dump has none; each later dump is the next dumped step's (the steps that ask for one, and the last). When
+    the shell wrote another count of dumps, the steps cannot be placed and nothing is added."""
+    dumped = [n for n, step in enumerate(steps) if step.get("dump") or n == len(steps) - 1]
+    if len(dumps) != len(dumped) + 1:
+        return dumps
+    named, first = [{**dumps[0], "since": []}], 0
+    for dump, last in zip(dumps[1:], dumped):
+        named.append({**dump, "since": [step_name(step) for step in steps[first:last + 1]]})
+        first = last + 1
+    return named
+
+
 def headless(arguments, popen, out_stream):
     """The chrome lane's launcher: launch.py's own command with Godot's --headless after the executable (the runner's
     probe form; section 0.6)."""
@@ -652,6 +677,7 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
         played.unlink(missing_ok=True)
     if dumps and len(dumps) != dump_count(script["steps"]):
         problems.append(f"the shell wrote {len(dumps)} dumps for the script's {dump_count(script['steps'])}")
+    dumps = since(dumps, script["steps"])
     text = json.dumps(dumps, ensure_ascii=False)
     if leaks(text):
         problems.append("a dump holds a leak word: the dumps are withheld")
