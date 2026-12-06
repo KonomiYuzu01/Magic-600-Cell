@@ -398,6 +398,26 @@ class Review(Sandbox):
                 self.assertEqual(solve_test.leaks(path.read_text(encoding="utf-8")), [], path.name)
         self.assertNotIn("zz-1", json.dumps(record))
 
+    def test_m5_plant_refuses_the_files_the_shell_reads_from_its_build(self):
+        # Sample mode reads the packages, the keymap presets and the sample scripts from the build's staged
+        # res://sample-root, not from the unit's data root: a change there would never reach the shell.
+        self.assertEqual(solve_test.NOT_READ, ("samples/*.6cs", "samples/packages/*.json", "design/keymaps/*.json"))
+        package = sorted((solve_test.ROOT / "tools/looklab/data/samples/packages").glob("*.json"))[0].name
+        keymap = sorted((solve_test.ROOT / "tools/looklab/data/design/keymaps").glob("*.json"))[0].name
+        for name in (f"samples/packages/{package}", f"tools/looklab/data/design/keymaps/{keymap}"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as folder:
+                with self.assertRaises(ValueError):
+                    solve_test.plant({"id": "zz-5", "change": [
+                        {"file": name, "path": ["format"], "op": "set", "value": "x"}]}, Path(folder))
+        defects = self.root / "list.json"
+        defects.write_text(json.dumps({"format": "magic600-d03-defects/1", "defects": [{"id": "zz-5", "change": [
+            {"file": f"design/keymaps/{keymap}", "path": ["format"], "op": "set", "value": "x"}]}]}))
+        unit = "novice/lv5-wanted"
+        shell = FakeShell()
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("m5"),
+                                           "chrome", defects_path=defects, seed=1, player=shell)
+        self.assertEqual((code, record["problems"], shell.calls), (2, [solve_test.NOT_PREPARED], []))
+
 
 class Runner(unittest.TestCase):
     """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes
