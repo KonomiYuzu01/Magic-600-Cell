@@ -444,6 +444,14 @@ class Review(Sandbox):
         doc = solve_test.report(self.root)
         self.assertEqual(doc["profiles"]["novice"]["failed"], 1)
 
+    def test_q7_transferred_is_not_measured_in_part_1(self):
+        # Part 1 derives no transfer: the ladder shows the sample store's value, and the report says so.
+        self.assertEqual(solve_test.report(self.root)["transferred"], solve_test.NOT_MEASURED)
+        self.assertTrue(solve_test.NOT_MEASURED.startswith("not measured"))
+        note = json.loads((solve_test.LEARN / "levels.json").read_text(encoding="utf-8"))["note"]
+        self.assertIn("read only from the progress store", note)
+        self.assertNotIn("derived from the sequence", note)
+
 
 class Runner(unittest.TestCase):
     """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes
