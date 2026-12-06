@@ -390,7 +390,7 @@ class Review(Sandbox):
         shell = FakeShell()
         code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("m4"),
                                            "chrome", defects_path=defects, seed=1, player=shell)
-        self.assertEqual((code, record["status"]), (2, "refused"))
+        self.assertEqual((code, record["status"]), (1, "failed"))
         self.assertEqual(shell.calls, [], "the unit stops before play")
         self.assertEqual(record["problems"], [solve_test.NOT_PREPARED])
         for path in self.out("m4").rglob("*"):
@@ -416,7 +416,7 @@ class Review(Sandbox):
         shell = FakeShell()
         code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("m5"),
                                            "chrome", defects_path=defects, seed=1, player=shell)
-        self.assertEqual((code, record["problems"], shell.calls), (2, [solve_test.NOT_PREPARED], []))
+        self.assertEqual((code, record["problems"], shell.calls), (1, [solve_test.NOT_PREPARED], []))
 
     def test_q3_a_missing_ledger_fails_closed_and_a_crash_still_counts(self):
         # A ledger folder that does not exist was skipped silently (the cap failed open), and a crash or the runner's
@@ -533,6 +533,39 @@ class Review(Sandbox):
             solve_test.plant({"id": "u", "change": []}, Path(folder), passed=[])
             store = json.loads((Path(folder) / "data" / "learn" / "progress.json").read_text(encoding="utf-8"))
             self.assertEqual(store["passed"], [])
+
+    def test_m4_a_planted_units_preparation_failure_looks_like_a_clean_ones(self):
+        # The runner's read of 156bfa20: the planting failure's status ("refused") and exit (2) marked the unit even
+        # with a neutral problem, since only a planted unit could reach them. A clean unit's failed copy of the data
+        # root and a planted unit's refused change (M4) or refused file (M5) end alike: failed, exit 1, NOT_PREPARED.
+        unit = "novice/lv5-wanted"
+        records = {}
+        kept = solve_test.copy_data
+
+        def broken(folder):
+            raise OSError("the copy failed")
+        solve_test.copy_data = broken
+        try:
+            records["clean"] = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])),
+                                                   self.out("c1"), "chrome", player=FakeShell())
+        finally:
+            solve_test.copy_data = kept
+        keymap = sorted((solve_test.ROOT / "tools/looklab/data/design/keymaps").glob("*.json"))[0].name
+        for name, change in (("m4", {"file": "learn/levels.json", "path": ["marks", "open"], "op": "set", "value": "open"}),
+                             ("m5", {"file": f"design/keymaps/{keymap}", "path": ["format"], "op": "set", "value": "x"})):
+            defects = self.root / f"{name}.json"
+            defects.write_text(json.dumps({"format": "magic600-d03-defects/1", "defects": [{"id": "zz", "change": [change]}]}))
+            records[name] = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out(name),
+                                                "chrome", defects_path=defects, seed=1, player=FakeShell())
+        identity = ("key", "seed", "sealed")
+        clean_code, clean = records["clean"]
+        self.assertEqual((clean_code, clean["status"], clean["problems"]), (1, "failed", [solve_test.NOT_PREPARED]))
+        for name in ("m4", "m5"):
+            code, record = records[name]
+            with self.subTest(name=name):
+                self.assertEqual(code, clean_code)
+                self.assertEqual({k: v for k, v in record.items() if k not in identity},
+                                 {k: v for k, v in clean.items() if k not in identity})
 
 
 class Runner(unittest.TestCase):
