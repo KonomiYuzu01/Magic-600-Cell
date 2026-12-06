@@ -1,0 +1,421 @@
+# The suite of tools/cloud/gcp_run_windows.sh's Windows VM. startup.ps1 copies this file from the metadata key
+# m600-run-ps1 to C:\m600\run.ps1 and runs it through an at-logon task in the auto-logged-on console session of the
+# local user m600run, so the product window has a desktop, DWM and DirectComposition. It reads C:\m600\params.json,
+# which startup.ps1 wrote and which holds no secret, writes its log lines to C:\m600\logs\run.log and its exit code
+# to C:\m600\logs\exit_code; startup.ps1 then writes summary.txt, uploads the logs and deletes the VM.
+#
+# Suites:
+#   probe       records the display adapters, sets the desktop mode, runs d02_run.py's smoke script (the shortest
+#               scripted product run, on its public sample fixture) twice, and writes one PROBE line to probe.txt:
+#                 PROBE adapter="<Godot's D3D12 device>" dcomp=<started|failed|unknown> result=<pass|fail>
+#                       seconds=<run 1>,<run 2> fps=<value|none> desktop=<WxH>
+#               The adapter, DirectComposition and fps fields come from the lines the product writes into its run
+#               folder; a field the product does not log reads "unknown" or "none". It uses no private input.
+#   d03-run, d03-rerun
+#               the batch loop below. Only these two suites read the deploy key or the private repository.
+#
+# The batch loop. The run's agents, in Claude Code cloud sessions, push step scripts to the owner's private
+# repository (metadata m600-private-repo). This script:
+#   1. reads the deploy key with `gcloud secrets versions access` (metadata m600-secret) into C:\m600\key\, which
+#      only SYSTEM and the run user can read, and pins github.com's host keys from GitHub's published list, checked
+#      against the published SHA-256 fingerprints;
+#   2. clones the private repository and polls it every minute for adr-d03/run/<run-id>/batch-<n>/READY, n = 1, 2, ...;
+#   3. plays the batch's units through an allowlist of two command forms only (no other program, no shell):
+#        python -B renderer/shell/solve_test.py --unit <profile>/<fixture> --script <file> --out <new folder>
+#               --lane <chrome|window> [--defects <file> --seed <n>]
+#          (ADR-D03's driver, step E5 of docs/progress/1.0/adr-d03-build-framework.md; --defects and --seed only for
+#          a unit with "sealed": true)
+#        python -B renderer/shell/track_j.py --reach <script> --names <names> --out <new folder> --j0 <J0 out folder>
+#          (J0's reach half; the J0 folder is a fresh copy of the owner's upload, inputs/j0-reach/ in the bucket)
+#      A unit whose driver is missing at the commit is refused and reported, and the batch goes on;
+#   4. decodes the sealed defect list, adr-d03/sealed/defects.json.gz.b64 (gzip, then base64) in the private
+#      repository, to a temporary file only for a unit that names it, and deletes it after that unit;
+#   5. commits each unit's out folder and log to batch-<n>/results/<unit id>/, with results/summary.txt and
+#      batch-<n>/DONE, and pushes;
+#   6. stops when adr-d03/run/<run-id>/END appears, and starts no new batch within 30 minutes of the cap
+#      (metadata m600-deadline).
+#
+# The manifest, adr-d03/run/<run-id>/batch-<n>/manifest.json (format m600-d03-batch/1):
+#   {
+#     "format": "m600-d03-batch/1",
+#     "batch": <n>,
+#     "units": [
+#       {"id": "u01", "kind": "solve", "profile": "<profile>", "fixture": "<fixture>",
+#        "script": "scripts/u01.json", "seed": 7001, "lane": "chrome", "sealed": false},
+#       {"id": "r01", "kind": "reach", "script": "scripts/r01.json", "names": "names.json", "sealed": false}
+#     ]
+#   }
+# id: 1 to 40 of a-z, 0-9 and -, unique in the batch; profile and fixture: 1 to 64 of a-z, 0-9, _ and -; script and
+# names: paths inside the batch folder of A-Z, a-z, 0-9, ., _, - and /, ending .json, with no .. part; seed: 0 to
+# 2147483647; lane: chrome or window; sealed: true or false, and always false for a reach unit. At most 50 units. A
+# manifest that breaks any of these is refused whole: the batch gets DONE with the reason and no unit runs.
+#
+# Exit codes: 0 the suite ended (END found, or the probe passed); 1 the probe failed or a unit failed or was
+# refused; 31 the VM restarted during the run; 32 the desktop could not reach 2000x1200; 33 the deploy key or the
+# host keys; 34 the private repository could not be cloned or pushed; 39 an unexpected error; 50 stopped within 30
+# minutes of the cap.
+#
+# Windows PowerShell 5.1 syntax only. Nothing here prints the deploy key, a password or a token; a unit's own output
+# goes to the private repository's results, not to the bucket's logs.
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+Set-StrictMode -Version 3
+
+$Root = 'C:\m600'
+$Logs = "$Root\logs"
+$P = Get-Content -Raw -LiteralPath "$Root\params.json" | ConvertFrom-Json
+$Repo = $P.repo_dir
+$Py = "$Repo\tools\.venv\engine\Scripts\python.exe"
+$Git = 'C:\Program Files\Git\cmd\git.exe'
+$KeyDir = "$Root\key"
+$Private = "$Root\private"
+$ExpectedPrivate = 'git@github.com:KonomiYuzu01/magic-600-cell-private.git'
+# github.com's SSH host keys and their SHA-256 fingerprints as GitHub publishes them:
+# https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
+# (read on 6 December 2026; each key below hashes to the fingerprint beside it).
+$GithubHostKeys = @(
+  'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl',
+  'github.com ecdsa-sha2-nistp256 AAAAE2VjZHNhLXNoYTItbmlzdHAyNTYAAAAIbmlzdHAyNTYAAABBBEmKSENjQEezOmxkZMy7opKgwFB9nkt5YRrYMjNuG5N87uRgg6CLrbo5wAdT/y6v0mKV0U2w0WZ2YB/++Tpockg=',
+  'github.com ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAABgQCj7ndNxQowgcQnjshcLrqPEiiphnt+VTTvDP6mHBL9j1aNUkY4Ue1gvwnGLVlOhGeYrnZaMgRK6+PKCUXaDbC7qtbW8gIkhL7aGCsOr/C56SJMy/BCZfxd1nWzAOxSDPgVsmerOBYfNqltV9/hWCqBywINIR+5dIg6JTJ72pcEpEjcYgXkE2YEFXV1JHnsKgbLWNlhScqb2UmyRkQyytRLtL+38TGxkxCflmO+5Z8CSSNY7GidjMIZ7Q4zMjA2n1nGrlTDkzwDCsw+wqFPGQA179cnfGWOWRVruj16z6XyvxvjJwbz0wQZ75XK5tKSb7FNyeIEs4TT4jk+S4dhPeAUC5y+bDYirYgM4GC7uEnztnZyaVWQ7B381AK4Qdrwt51ZqExKbQpTUNn+EjqoTwvqNj4kqx5QUCI0ThS/YkOxJCXmPUWZbhjpCg56i+2aB6CmK2JGhn57K5mj0MNdBXA4/WnwH6XoPWJzK5Nyu2zB3nAZp+S5hpQs+p1vN1/wsjk='
+)
+$GithubFingerprints = @(
+  'SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU',   # Ed25519
+  'SHA256:p2QAMXNIC1TJYWeIOttrVc98/R1BUFWu3/LiyKgUfQM',   # ECDSA
+  'SHA256:uNiVztksCsDhcc0u9e8BujQXVUpKZIDTMczCvj3tD2s'    # RSA
+)
+
+function Log([string]$Message) {
+  $line = '{0} {1}' -f (Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'), $Message
+  Add-Content -LiteralPath "$Logs\run.log" -Value $line -Encoding UTF8
+}
+function Add-Failure([string]$Line) { Add-Content -LiteralPath "$Logs\failures.txt" -Value $Line -Encoding UTF8 }
+
+# Run a program with validated arguments (no quotes, no shell); output to $OutLog. Returns the exit code, or 124 on
+# a timeout, after which the process tree is killed.
+function Invoke-Program([string]$Exe, [string[]]$Arguments, [string]$OutLog, [int]$TimeoutMinutes = 30, [string]$WorkDir = $Repo) {
+  $quoted = ($Arguments | ForEach-Object { if ($_ -match '\s') { '"' + $_ + '"' } else { $_ } }) -join ' '
+  $p = Start-Process -FilePath $Exe -ArgumentList $quoted -WorkingDirectory $WorkDir -RedirectStandardOutput $OutLog `
+    -RedirectStandardError "$OutLog.err" -NoNewWindow -PassThru
+  $null = $p.Handle   # keeps the exit code readable after the process ends
+  if (-not $p.WaitForExit($TimeoutMinutes * 60000)) {
+    & taskkill.exe /T /F /PID $p.Id | Out-Null
+    return 124
+  }
+  $p.WaitForExit()
+  return $p.ExitCode
+}
+
+# --- desktop: begin ---
+Add-Type -TypeDefinition @'
+using System;
+using System.Runtime.InteropServices;
+public static class M600Display {
+  [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+  public struct DEVMODE {
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+    public short dmSpecVersion; public short dmDriverVersion; public short dmSize; public short dmDriverExtra;
+    public int dmFields; public int dmPositionX; public int dmPositionY; public int dmDisplayOrientation;
+    public int dmDisplayFixedOutput; public short dmColor; public short dmDuplex; public short dmYResolution;
+    public short dmTTOption; public short dmCollate;
+    [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+    public short dmLogPixels; public int dmBitsPerPel; public int dmPelsWidth; public int dmPelsHeight;
+    public int dmDisplayFlags; public int dmDisplayFrequency; public int dmICMMethod; public int dmICMIntent;
+    public int dmMediaType; public int dmDitherType; public int dmReserved1; public int dmReserved2;
+    public int dmPanningWidth; public int dmPanningHeight;
+  }
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  public static extern bool EnumDisplaySettings(string deviceName, int modeNum, ref DEVMODE devMode);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  public static extern int ChangeDisplaySettings(ref DEVMODE devMode, int flags);
+}
+'@
+function New-DevMode {
+  $dm = New-Object M600Display+DEVMODE
+  $dm.dmSize = [System.Runtime.InteropServices.Marshal]::SizeOf([type]'M600Display+DEVMODE')
+  return $dm
+}
+# The smallest mode of the primary display with at least 2000x1200, set for this session; returns "WxH".
+# https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-enumdisplaysettingsw and
+# https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-changedisplaysettingsw
+function Set-Resolution([int]$MinWidth = 2000, [int]$MinHeight = 1200) {
+  $current = New-DevMode
+  [void][M600Display]::EnumDisplaySettings($null, -1, [ref]$current)
+  if ($current.dmPelsWidth -ge $MinWidth -and $current.dmPelsHeight -ge $MinHeight) {
+    return "$($current.dmPelsWidth)x$($current.dmPelsHeight)"
+  }
+  $best = $null
+  for ($i = 0; $i -lt 2000; $i++) {
+    $dm = New-DevMode
+    if (-not [M600Display]::EnumDisplaySettings($null, $i, [ref]$dm)) { break }
+    if ($dm.dmPelsWidth -ge $MinWidth -and $dm.dmPelsHeight -ge $MinHeight -and
+        ($null -eq $best -or $dm.dmPelsWidth * $dm.dmPelsHeight -lt $best.dmPelsWidth * $best.dmPelsHeight)) { $best = $dm }
+  }
+  if ($null -eq $best) { throw "the display offers no mode of at least ${MinWidth}x${MinHeight}" }
+  $best.dmFields = 0x00080000 -bor 0x00100000   # DM_PELSWIDTH | DM_PELSHEIGHT
+  $result = [M600Display]::ChangeDisplaySettings([ref]$best, 0)
+  if ($result -ne 0) { throw "ChangeDisplaySettings returned $result for $($best.dmPelsWidth)x$($best.dmPelsHeight)" }
+  $now = New-DevMode
+  [void][M600Display]::EnumDisplaySettings($null, -1, [ref]$now)
+  return "$($now.dmPelsWidth)x$($now.dmPelsHeight)"
+}
+# --- desktop: end ---
+
+function Invoke-Probe([string]$Desktop) {
+  Get-CimInstance Win32_VideoController | ForEach-Object { Log "display adapter: $($_.Name) ($($_.DriverVersion))" }
+  $seconds = @(); $passed = $true; $text = ''
+  foreach ($n in 1, 2) {
+    $out = "$Root\work\probe-smoke-$n"
+    $watch = [Diagnostics.Stopwatch]::StartNew()
+    $code = Invoke-Program $Py @('-B', 'renderer\shell\d02_run.py', '--script', 'smoke', '--out', $out) "$Logs\probe-smoke-$n.log" 10
+    $watch.Stop()
+    $seconds += [int][Math]::Ceiling($watch.Elapsed.TotalSeconds)
+    Log "probe run $n`: d02_run.py --script smoke exited $code after $($seconds[-1]) s"
+    if ($code -ne 0) { $passed = $false; Add-Failure "probe run $n`: d02_run.py --script smoke exited $code" }
+    # The run folder's text files (the shell's logs and d02-run.json) are public sample-fixture output: keep them.
+    if (Test-Path -LiteralPath $out) {
+      Copy-Item -LiteralPath $out -Destination "$Logs\probe-smoke-$n" -Recurse -Force
+      Get-ChildItem -LiteralPath $out -Recurse -File -Include *.log, *.txt, *.json, *.jsonl | ForEach-Object {
+        $text += (Get-Content -LiteralPath $_.FullName -Raw -ErrorAction SilentlyContinue) + "`n"
+      }
+    }
+    $text += (Get-Content -LiteralPath "$Logs\probe-smoke-$n.log" -Raw -ErrorAction SilentlyContinue) + "`n"
+  }
+  # Godot prints its device as "D3D12 <level> - <renderer> - Using Device #<n>: <vendor> - <name>".
+  $adapter = 'unknown'
+  $m = [regex]::Match($text, 'Using Device #\d+: ([^\r\n"]+)')
+  if ($m.Success) { $adapter = $m.Groups[1].Value.Trim() }
+  $dcomp = 'unknown'
+  if ($text -match '(?i)(DirectComposition|DComp)[^\r\n]*(fail|error|unavailable)') { $dcomp = 'failed' }
+  elseif ($text -match '(?i)(DirectComposition|DComp)') { $dcomp = 'started' }
+  $fps = 'none'
+  $f = [regex]::Match($text, '(?i)\bfps[=: ]+([0-9]+(\.[0-9]+)?)')
+  if ($f.Success) { $fps = $f.Groups[1].Value }
+  $result = 'fail'; if ($passed) { $result = 'pass' }
+  $line = 'PROBE adapter="{0}" dcomp={1} result={2} seconds={3} fps={4} desktop={5}' -f $adapter, $dcomp, $result, ($seconds -join ','), $fps, $Desktop
+  Set-Content -LiteralPath "$Logs\probe.txt" -Value $line -Encoding UTF8
+  Log $line
+  if ($passed) { return 0 }
+  return 1
+}
+
+# --- private repository: begin (only the d03 suites reach this part) ---
+function Get-DeployKey {
+  # The key file and its folder: SYSTEM and the run user only, no inherited access.
+  New-Item -ItemType Directory -Force -Path $KeyDir | Out-Null
+  & icacls.exe $KeyDir /inheritance:r /grant:r 'SYSTEM:(OI)(CI)F' "${env:USERNAME}:(OI)(CI)F" /Q | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw 'could not restrict the key folder' }
+  $gcloud = (Get-Command gcloud.cmd -ErrorAction SilentlyContinue)
+  if (-not $gcloud) { throw 'gcloud is not on this image' }
+  # https://docs.cloud.google.com/sdk/gcloud/reference/secrets/versions/access; its output is the key and goes only
+  # to the key file.
+  $KeyLines = & $gcloud.Source secrets versions access latest "--secret=$($P.secret)" "--project=$($P.project)" 2>$null
+  if ($LASTEXITCODE -ne 0 -or -not $KeyLines) { throw 'gcloud secrets versions access failed' }
+  [IO.File]::WriteAllText("$KeyDir\id_ed25519", (($KeyLines -join "`n").Trim() + "`n"), (New-Object Text.UTF8Encoding $false))
+  $KeyLines = $null
+  [IO.File]::WriteAllText("$KeyDir\known_hosts", (($GithubHostKeys -join "`n") + "`n"), (New-Object Text.UTF8Encoding $false))
+  $listed = & 'C:\Program Files\Git\usr\bin\ssh-keygen.exe' -l -E sha256 -f "$KeyDir\known_hosts"
+  foreach ($fingerprint in $GithubFingerprints) {
+    if (-not ($listed | Where-Object { $_ -like "* $fingerprint *" })) { throw "the pinned host keys do not give $fingerprint" }
+  }
+  if (@($listed).Count -ne $GithubFingerprints.Count) { throw 'the pinned host key list has an unexpected entry' }
+  $ssh = 'C:/Program Files/Git/usr/bin/ssh.exe'
+  $env:GIT_SSH_COMMAND = "`"$ssh`" -i C:/m600/key/id_ed25519 -o IdentitiesOnly=yes -o UserKnownHostsFile=C:/m600/key/known_hosts -o StrictHostKeyChecking=yes -o BatchMode=yes"
+  Log 'deploy key and pinned github.com host keys in place'
+}
+function Remove-DeployKey { Remove-Item -LiteralPath "$KeyDir\id_ed25519" -Force -ErrorAction SilentlyContinue }
+
+function Invoke-Git([string[]]$Arguments, [string]$Name) {
+  return (Invoke-Program $Git $Arguments "$Root\work\git-$Name.log" 10 $Root)
+}
+function Update-Private {
+  $code = Invoke-Git @('-C', $Private, 'pull', '--ff-only', '--quiet') 'pull'
+  if ($code -ne 0) { Log "git pull exited $code; retrying at the next poll" }
+}
+function Push-Private([string]$Message, [string[]]$Paths) {
+  if ((Invoke-Git (@('-C', $Private, 'add', '--') + $Paths) 'add') -ne 0) { throw 'git add failed' }
+  if ((Invoke-Git @('-C', $Private, 'commit', '--quiet', '-m', $Message) 'commit') -ne 0) { throw 'git commit failed' }
+  for ($try = 1; $try -le 5; $try++) {
+    if ((Invoke-Git @('-C', $Private, 'push', '--quiet', 'origin', 'HEAD') 'push') -eq 0) { return }
+    [void](Invoke-Git @('-C', $Private, 'pull', '--rebase', '--quiet') 'rebase')
+    Start-Sleep -Seconds (15 * $try)
+  }
+  throw 'git push failed five times'
+}
+
+function Get-SealedFile {
+  # The sealed list, gzip then base64 in the private repository, decoded to a temporary file of the run user's own.
+  $source = "$Private\adr-d03\sealed\defects.json.gz.b64"
+  if (-not (Test-Path -LiteralPath $source)) { throw 'the sealed list adr-d03/sealed/defects.json.gz.b64 is missing' }
+  $bytes = [Convert]::FromBase64String((Get-Content -Raw -LiteralPath $source).Trim())
+  $target = Join-Path $env:TEMP ('m600-' + [Guid]::NewGuid().ToString('N') + '.json')
+  $in = New-Object IO.MemoryStream (, $bytes)
+  $gzip = New-Object IO.Compression.GZipStream ($in, [IO.Compression.CompressionMode]::Decompress)
+  $out = [IO.File]::Create($target)
+  try { $gzip.CopyTo($out) } finally { $out.Dispose(); $gzip.Dispose(); $in.Dispose() }
+  return $target
+}
+
+$UnitId = '^[a-z0-9][a-z0-9-]{0,39}$'
+$Name = '^[a-z0-9_-]{1,64}$'
+$RelJson = '^(?!.*(^|/)\.\.(/|$))[A-Za-z0-9._/-]{1,200}\.json$'
+function Test-Manifest($Manifest, [int]$Batch) {
+  if ($Manifest.format -ne 'm600-d03-batch/1') { return 'format is not m600-d03-batch/1' }
+  if ($Manifest.batch -ne $Batch) { return "batch is $($Manifest.batch), not $Batch" }
+  $units = @($Manifest.units)
+  if ($units.Count -lt 1 -or $units.Count -gt 50) { return 'a batch holds 1 to 50 units' }
+  $seen = @{}
+  foreach ($u in $units) {
+    if ($u.id -notmatch $UnitId -or $seen.ContainsKey($u.id)) { return "unit id '$($u.id)' is malformed or repeated" }
+    $seen[$u.id] = $true
+    if ($u.script -notmatch $RelJson -or $u.script.StartsWith('/')) { return "unit $($u.id): script must be a .json path inside the batch" }
+    if ($u.sealed -isnot [bool]) { return "unit $($u.id): sealed must be true or false" }
+    switch ($u.kind) {
+      'solve' {
+        if ($u.profile -notmatch $Name -or $u.fixture -notmatch $Name) { return "unit $($u.id): profile or fixture is malformed" }
+        if ($u.lane -notin @('chrome', 'window')) { return "unit $($u.id): lane must be chrome or window" }
+        if ($u.seed -isnot [int] -and $u.seed -isnot [long]) { return "unit $($u.id): seed must be a whole number" }
+        if ($u.seed -lt 0 -or $u.seed -gt 2147483647) { return "unit $($u.id): seed is out of range" }
+      }
+      'reach' {
+        if ($u.names -notmatch $RelJson -or $u.names.StartsWith('/')) { return "unit $($u.id): names must be a .json path inside the batch" }
+        if ($u.sealed) { return "unit $($u.id): a reach unit never takes the sealed list" }
+      }
+      default { return "unit $($u.id): kind must be solve or reach" }
+    }
+  }
+  return $null
+}
+
+# One unit through the allowlist; returns "pass", "fail: ..." or "refused: ...".
+function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
+  $script = Join-Path $BatchDir ($U.script -replace '/', '\')
+  if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { return "refused: script $($U.script) is missing" }
+  $out = "$WorkDir\$($U.id)\out"
+  New-Item -ItemType Directory -Force -Path "$WorkDir\$($U.id)" | Out-Null
+  $log = "$WorkDir\$($U.id)\unit.log"
+  $sealed = $null
+  try {
+    if ($U.kind -eq 'solve') {
+      if (-not (Test-Path -LiteralPath "$Repo\renderer\shell\solve_test.py")) {
+        return "refused: renderer/shell/solve_test.py does not exist at $($P.sha)"
+      }
+      $argv = @('-B', 'renderer\shell\solve_test.py', '--unit', "$($U.profile)/$($U.fixture)", '--script', $script,
+                '--out', $out, '--lane', $U.lane)
+      if ($U.sealed) {
+        $sealed = Get-SealedFile
+        $argv += @('--defects', $sealed, '--seed', "$($U.seed)")
+      }
+    } else {
+      $names = Join-Path $BatchDir ($U.names -replace '/', '\')
+      if (-not (Test-Path -LiteralPath $names -PathType Leaf)) { return "refused: names $($U.names) is missing" }
+      if (-not (Test-Path -LiteralPath "$Root\inputs\j0-reach")) { return 'refused: J0 reach inputs were not uploaded to inputs/j0-reach/' }
+      $j0 = "$WorkDir\$($U.id)\j0"
+      Copy-Item -LiteralPath "$Root\inputs\j0-reach" -Destination $j0 -Recurse
+      $argv = @('-B', 'renderer\shell\track_j.py', '--reach', $script, '--names', $names, '--out', $out, '--j0', $j0)
+    }
+    $code = Invoke-Program $Py $argv $log 30
+    if ($code -eq 0) { return 'pass' }
+    return "fail: exit $code"
+  } finally {
+    if ($sealed) { Remove-Item -LiteralPath $sealed -Force -ErrorAction SilentlyContinue }
+  }
+}
+
+function Invoke-Batches {
+  if ($P.suite -notlike 'd03-*') { throw 'the private repository is for the d03 suites only' }
+  if ($P.private_repo -ne $ExpectedPrivate) { throw "unexpected private repository $($P.private_repo)" }
+  try { Get-DeployKey } catch { Log "deploy key: $($_.Exception.Message)"; Add-Failure 'deploy key or host keys'; return 33 }
+  try {
+    if ((Invoke-Git @('clone', '--quiet', $P.private_repo, $Private) 'clone') -ne 0) { throw 'git clone failed' }
+    [void](Invoke-Git @('-C', $Private, 'config', 'user.name', 'm600 runner') 'config')
+    [void](Invoke-Git @('-C', $Private, 'config', 'user.email', 'm600-runner@invalid') 'config')
+  } catch { Log "private repository: $($_.Exception.Message)"; Add-Failure 'private repository clone'; return 34 }
+  $deadline = [DateTime]::Parse($P.deadline, [Globalization.CultureInfo]::InvariantCulture,
+    [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)
+  $runDir = "$Private\adr-d03\run\$($P.run_id)"
+  $status = 0
+  for ($n = 1; ; $n++) {
+    $batchRel = "adr-d03/run/$($P.run_id)/batch-$n"
+    $batchDir = "$runDir\batch-$n"
+    Log "waiting for $batchRel/READY"
+    while (-not (Test-Path -LiteralPath "$batchDir\READY")) {
+      if (Test-Path -LiteralPath "$runDir\END") { Log 'END found: the run is over'; return $status }
+      if ((Get-Date).ToUniversalTime() -gt $deadline.AddMinutes(-30)) {
+        Log 'within 30 minutes of the cap: no new batch'; Add-Failure "stopped before batch $n`: within 30 minutes of the cap"; return 50
+      }
+      Start-Sleep -Seconds 60
+      Update-Private
+    }
+    if ((Get-Date).ToUniversalTime() -gt $deadline.AddMinutes(-30)) {
+      Log "batch $n is ready, but the cap is within 30 minutes: not started"; Add-Failure "batch $n not started: within 30 minutes of the cap"; return 50
+    }
+    $results = "$batchDir\results"
+    New-Item -ItemType Directory -Force -Path $results | Out-Null
+    $lines = New-Object System.Collections.Generic.List[string]
+    $reason = $null
+    try { $manifest = Get-Content -Raw -LiteralPath "$batchDir\manifest.json" | ConvertFrom-Json; $reason = Test-Manifest $manifest $n }
+    catch { $reason = "manifest.json is unreadable: $($_.Exception.Message)" }
+    $passed = 0; $failed = 0
+    if ($reason) {
+      $lines.Add("refused: $reason"); $failed = 1; Add-Failure "batch $n`: manifest refused: $reason"
+    } else {
+      $work = "$Root\work\batch-$n"
+      foreach ($u in @($manifest.units)) {
+        $watch = [Diagnostics.Stopwatch]::StartNew()
+        try { $result = Invoke-Unit $u $batchDir $work } catch { $result = "fail: $($_.Exception.Message)" }
+        $watch.Stop()
+        $lines.Add(('{0} {1} {2} s: {3}' -f $u.id, $u.kind, [int]$watch.Elapsed.TotalSeconds, $result))
+        if ($result -eq 'pass') { $passed++ } else { $failed++; Add-Failure "batch $n unit $($u.id): $result" }
+        # The unit's out folder and log, as the driver wrote them, go back to the private repository only.
+        $dest = "$results\$($u.id)"
+        New-Item -ItemType Directory -Force -Path $dest | Out-Null
+        foreach ($item in @("$work\$($u.id)\out", "$work\$($u.id)\unit.log", "$work\$($u.id)\unit.log.err")) {
+          if (Test-Path -LiteralPath $item) { Copy-Item -LiteralPath $item -Destination $dest -Recurse -Force }
+        }
+        # GitHub refuses files over 100 MB: such a file is replaced by a note of its size and hash.
+        Get-ChildItem -LiteralPath $dest -Recurse -File | Where-Object { $_.Length -gt 95MB } | ForEach-Object {
+          $note = 'too large for the repository: {0} bytes, sha256 {1}' -f $_.Length, (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant()
+          Set-Content -LiteralPath "$($_.FullName).too-large.txt" -Value $note -Encoding UTF8
+          Remove-Item -LiteralPath $_.FullName -Force
+        }
+      }
+    }
+    $head = "batch $n`: $($passed + $failed) units, $passed passed, $failed failed or refused"
+    Set-Content -LiteralPath "$results\summary.txt" -Value (@($head) + $lines) -Encoding UTF8
+    Set-Content -LiteralPath "$batchDir\DONE" -Value $head -Encoding UTF8
+    Add-Content -LiteralPath "$Logs\batches.txt" -Value $head -Encoding UTF8
+    Log $head
+    if ($failed -gt 0) { $status = 1 }
+    try { Push-Private "adr-d03 run $($P.run_id): results of batch $n" @("$batchRel/results", "$batchRel/DONE") }
+    catch { Log "pushing batch $n`: $($_.Exception.Message)"; Add-Failure "batch $n results not pushed"; return 34 }
+  }
+}
+# --- private repository: end ---
+
+$code = 39
+try {
+  if (Test-Path -LiteralPath "$Logs\run-started") {
+    Log 'the VM restarted during the run: not starting again'
+    Add-Failure 'the VM restarted during the run'
+    $code = 31
+  } else {
+    Set-Content -LiteralPath "$Logs\run-started" -Value (Get-Date).ToUniversalTime().ToString('o') -Encoding ASCII
+    Log "run $($P.suite) at $($P.sha) as $env:USERNAME"
+    # No screen saver in this session; the lock screen and the display timeout are off machine-wide (startup.ps1).
+    Set-ItemProperty -Path 'HKCU:\Control Panel\Desktop' -Name 'ScreenSaveActive' -Value '0'
+    try { $desktop = Set-Resolution 2000 1200; Log "desktop $desktop" }
+    catch { Log "desktop: $($_.Exception.Message)"; Add-Failure "desktop: $($_.Exception.Message)"; $desktop = $null; $code = 32 }
+    if ($desktop) {
+      if ($P.suite -eq 'probe') { $code = Invoke-Probe $desktop }
+      else { $code = Invoke-Batches }
+    }
+  }
+} catch {
+  Log "unexpected error: $($_.Exception.Message)"
+  Add-Failure "run.ps1: $($_.Exception.Message)"
+  $code = 39
+} finally {
+  Remove-DeployKey
+  Set-Content -LiteralPath "$Logs\exit_code" -Value "$code" -Encoding ASCII
+}
