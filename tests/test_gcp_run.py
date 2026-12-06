@@ -1748,6 +1748,15 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertIn("catch { Log \"pushing STARTED: $($_.Exception.Message)\"; Add-Failure 'STARTED not pushed'; return 34 }", started)
         self.assertIn('echo "run id $RUN_ID, runner', WINDOWS.read_text(encoding="utf-8"))  # the launcher still prints it
 
+    def test_f9_an_answer_unit_is_counted_apart_from_played(self):
+        # E-F9: an answer unit that wrote its answer is 'answered', counted apart from passed (played) units.
+        unit = "\n".join(block(ps_code(RUN_PS1), "function Invoke-Unit", "function Invoke-Report"))
+        self.assertIn("if ($code -eq 0) { if ($U.kind -eq 'answer') { return 'answered' } return 'pass' }", unit)
+        body = "\n".join(block(RUN_PS1.read_text(encoding="utf-8").splitlines(), "function Invoke-Batches",
+                               "# --- private repository: end"))
+        self.assertIn("elseif ($result -eq 'answered') { $answered++ }", body)
+        self.assertIn('$passed passed, $answered answered, $notBuilt not built, $notRun not run, $failed failed or refused"', body)
+
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
 class D03RerunSealedTests(StubbedGcloud):

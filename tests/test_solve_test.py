@@ -783,6 +783,27 @@ class Fix(Sandbox):
                          solve_test.REPORT_FORMAT)
         self.assertEqual(solve_test.JUDGED_REPORT, "report-judged.json")
 
+    def test_f9_the_report_counts_answers_and_units_not_run_apart_and_carries_started(self):
+        # E-F9: answers and units not run are counted apart from played units, and the report carries the run's
+        # STARTED facts (E-F7), so it names the run it reports on.
+        unit = "novice/lv3-residual"
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("p1"), "chrome",
+                            player=FakeShell())
+        ledger = self.root / "work"
+        path = self.root / "answer.json.in"
+        path.write_text(json.dumps({"format": solve_test.ANSWER_FORMAT, "unit": unit, "attempt": 1, "answer": 6480}))
+        solve_test.answer_unit(unit, path, self.out("a1"), ledgers=[ledger])
+        started = {"run_id": "20261206T000000Z-d03-run-0123abcd", "sha": "0" * 40, "suite": "d03-run",
+                   "start": "2026-12-06T00:00:00Z"}
+        (self.root / "STARTED").write_text(json.dumps(started), encoding="utf-8")
+        doc = solve_test.report(self.root)
+        self.assertEqual(doc["started"], started)
+        novice = doc["profiles"]["novice"]
+        self.assertEqual((novice["units"], novice["completed"], novice["not_run"]), (1, 1, 0))
+        self.assertEqual(doc["answers"], 1)
+        (self.root / "STARTED").unlink()
+        self.assertIsNone(solve_test.report(self.root)["started"])
+
 
 class Runner(unittest.TestCase):
     """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes
