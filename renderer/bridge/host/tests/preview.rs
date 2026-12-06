@@ -6,6 +6,7 @@ use std::cell::RefCell;
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
 use std::ptr::{null, null_mut};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -146,9 +147,14 @@ fn read_text(
     }
 }
 
+/// A folder no other test of this process uses. The tests run on parallel threads and all open a `control` session
+/// in their folder, and two of them can read the same clock tick (Windows counts in 100 ns), so a counter keeps their
+/// folders apart.
 fn fresh() -> PathBuf {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
     let unique = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("d02-preview-{}-{unique}", std::process::id()))
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("d02-preview-{}-{unique}-{n}", std::process::id()))
 }
 
 #[test]

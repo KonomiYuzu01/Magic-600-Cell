@@ -67,7 +67,7 @@ class BasePick(unittest.TestCase):
         sel, hov = picked(selection), picked(hover)
         cell = selection // 433 if selection is not None else 0
         if anchors is None:
-            anchors = {"Global": [{"name": "target", "x": .4, "y": .6, "slot": 1299, "on_piece": False}], "Local": []}
+            anchors = {"Global": [{"name": "target", "x": .4, "y": .6, "on_piece": False}], "Local": []}
         return {"do": step, "sample": True, "lines": [["frame", words] for words in said],
                 "pick": {"selection": sel, "hover": hov, "asked": 3, "hits": 2, "misses": 1, "stale": 0, "dropped": 0},
                 "local_plan": {"jumble": False, "cap": -1, "framed": cell, "by_selection": selection is not None,
@@ -166,6 +166,30 @@ class BasePick(unittest.TestCase):
         model = text(LAB / "app" / "Chrome" / "Model" / "CorePlaces.cs")
         self.assertIn("public IReadOnlyList<AnchorPlace> AnchorPlaces(SolvingState state, Func<int, int, (double X, double Y)?>? project)", model)
         self.assertIn('("D03CAnchorPlacesFollowTheStrip", D03CAnchorPlacesFollowTheStrip)', text(LAB / "tests" / "D03CTests.cs"))
+
+
+class DumpHoldsOnlyWhatIsDrawn(unittest.TestCase):
+    """CS, Fable's M3: a dump holds only what is on screen. The anchor layer (Chrome/Ui/SolvingSurface.cs, AnchorLayer)
+    draws each anchor's glyph (its name), at its place, larger when it sits on a piece; it draws no number, and the pick
+    inspector strip is off in sample mode. So an anchor's dump fields are exactly name, x, y and on_piece."""
+
+    DRAWN = {"name", "x", "y", "on_piece"}
+
+    def test_rows_c_dumps_only_the_anchor_fields_the_layer_draws(self):
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        anchors = rows[rows.index("private static object?[]? Anchors("):]
+        anchors = anchors[:anchors.index("}).ToArray();")]
+        self.assertEqual(set(re.findall(r'\["([a-z_]+)"\] = anchor\.', anchors)), self.DRAWN)
+
+    def test_the_expectation_refuses_an_anchor_field_nothing_draws(self):
+        c = imported("d03_c")
+        dump = {"d03": {"c_views": {"anchors": {
+            "Global": [{"name": "target", "x": .4, "y": .6, "on_piece": False, "slot": 1299}], "Local": []}}}}
+        found = c.anchor_problems(1, dump)
+        self.assertTrue(any("not drawn" in problem for problem in found), found)
+        drawn = {"d03": {"c_views": {"anchors": {
+            "Global": [{"name": "target", "x": .4, "y": .6, "on_piece": False}], "Local": []}}}}
+        self.assertEqual(c.anchor_problems(1, drawn), [])
 
 
 if __name__ == "__main__":

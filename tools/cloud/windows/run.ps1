@@ -8,7 +8,8 @@
 #   probe       records the display adapters, sets the desktop mode, runs d02_run.py's smoke script (the shortest
 #               scripted product run, on its public sample fixture) twice, and writes one PROBE line to probe.txt:
 #                 PROBE adapter="<Godot's D3D12 device>" dcomp=<started|failed|unknown> result=<pass|fail>
-#                       seconds=<run 1>,<run 2> fps=<value|none> desktop=<WxH>
+#                       seconds=<run 1>,<run 2> fps=<value|none> desktop=<WxH> warmup=<exit>/<seconds>
+#               seconds and result are the two scored runs'; warmup is the unscored warm-up's (below).
 #               The adapter, DirectComposition and fps fields come from the lines the product writes into its run
 #               folder; a field the product does not log reads "unknown" or "none". Then it starts the built shell
 #               once through launch.py with `--frame --d02 --sample --puzzle jumble-off` and Godot's --headless flag
@@ -19,37 +20,55 @@
 #   d03-run, d03-rerun
 #               the batch loop below. Only these two suites read the deploy key or the private repository.
 #
+# The warm-up. Every suite (probe, d03-run, d03-rerun) starts, after logon and the desktop, with one unscored launch
+# in the window lane: d02_run.py --script smoke into C:\m600\work\warm-up. The first, cold launch after a logon can
+# hold the foreground for more than five seconds (Godot activates its window at show, and the shell hands the
+# foreground back only when its scene is ready), which d02_run's window rule counts as a mismatch: the T4 probe of
+# 6 December 2026 failed its first smoke run on that alone and passed its second. The warm-up is logged as
+# "warm-up: exit N after S s (<ok|foreground|failed>)", is never scored or counted, and never reaches the probe's
+# result, a batch or the ledger root. A foreground-only mismatch (the cold start's hold) goes on and reaches the
+# report as a machine finding (warm-up.json); any other failure stops a d03 suite with 37 before its first batch
+# (CS Q9), and the probe goes on. A relaunch after a Spot preemption is a fresh VM, whose run.ps1 warms up again.
+#
 # The batch loop. The run's agents, in Claude Code cloud sessions, push step scripts to the owner's private
 # repository (metadata m600-private-repo). This script:
 #   1. reads the deploy key with `gcloud secrets versions access` (metadata m600-secret) into C:\m600\key\, which
 #      only SYSTEM and the run user can read, and pins github.com's host keys from GitHub's published list, checked
 #      against the published SHA-256 fingerprints;
 #   2. clones the private repository's main branch and polls it every minute for
-#      adr-d03/run/<run-id>/batch-<n>/READY, n = 1, 2, ...;
+#      adr-d03/<tree>/<run-id>/batch-<n>/READY, n = 1, 2, ..., where <tree> is run for d03-run and rerun for
+#      d03-rerun;
 #   3. plays the batch's units through an allowlist of two command forms only (no other program, no shell):
 #        python -B renderer/shell/solve_test.py --unit <profile>/<fixture> --script <file> --out <new folder>
-#               --lane <chrome|window> --ledger <private clone>\adr-d03\run [--defects <file> --seed <n>]
+#               --lane <chrome|window> --ledger <private clone>\adr-d03\<tree> [--defects <file> --seed <n>]
 #          (ADR-D03's driver, step E5 of docs/progress/1.0/adr-d03-build-framework.md; --defects and --seed only for
 #          a unit with "sealed": true)
 #      The ledger: the driver refuses a unit's third attempt (one script and one revision) by counting the records
 #      with the unit's key that it finds in this VM's work tree and under --ledger. A fresh VM has no work tree, and
 #      run_id changes on every launch (a relaunch after a Spot preemption included), so the ledger is every run's
-#      pushed results, adr-d03/run/ in the private clone, not this run's folder alone: the cap fails closed across
+#      pushed results, adr-d03/<tree>/ in the private clone, not this run's folder alone: the cap fails closed across
 #      launches. Only real attempts may land there with a solve unit's key: a pipeline smoke batch before the run uses
 #      check units only (profile "check", whose key never matches a solve unit's). The acceptance re-run after the
-#      build (list 3) passes its own ledger root, or its units would be refused.
+#      build (list 3) passes its own ledger root, adr-d03/rerun/, or its units would be refused.
 #        python -B renderer/shell/track_j.py --reach <script> --names <names> --out <new folder> --j0 <J0 out folder>
 #          (J0's reach half; the J0 folder is a fresh copy of the owner's upload, inputs/j0-reach/ in the bucket)
 #      A unit whose driver is missing at the commit is refused and reported, and the batch goes on;
-#   4. decodes the sealed defect list (metadata m600-sealed-path, default adr-d03/sealed/defects-2.json.gz.b64: gzip,
+#   4. decodes the sealed defect list (metadata m600-sealed-path, default adr-d03/sealed/defects-2-bound-b.json.gz.b64: gzip,
 #      then base64 on one line) to a temporary file only for a unit that names it, checks the decoded file's SHA-256
 #      against metadata m600-sealed-sha256 and refuses the unit on a mismatch, and deletes the file after that unit;
 #   5. commits each unit's out folder and log to batch-<n>/results/<unit id>/, with results/summary.txt and
 #      batch-<n>/DONE, then pulls with rebase and pushes to main, at most five times;
-#   6. stops when adr-d03/run/<run-id>/END appears, and starts no new batch within 30 minutes of the cap
-#      (metadata m600-deadline).
+#   6. stops when adr-d03/<tree>/<run-id>/END appears, and starts no new batch within 30 minutes of the cap
+#      (metadata m600-deadline);
+#   7. once END has been seen and every batch's results are pushed, writes the run's report once, itself:
+#        python -B renderer/shell/solve_test.py --report <private clone>\adr-d03\<tree>\<run-id> --defects <file>
+#      with the sealed list decoded as in 4 and deleted afterwards, and pushes adr-d03/<tree>/<run-id>/report.json. The
+#      report reads the run's own folder only. No batch can ask for it: --report is not one of the allowlist's
+#      forms, and the runner decodes the list only on the run's machine, into a temporary file that the driver reads
+#      (framework 0.5). The report's own output
+#      stays in C:\m600\work, which is neither pushed nor uploaded, so the decoded list's path reaches no log.
 #
-# The manifest, adr-d03/run/<run-id>/batch-<n>/manifest.json (format m600-d03-batch/1):
+# The manifest, adr-d03/<tree>/<run-id>/batch-<n>/manifest.json (format m600-d03-batch/1):
 #   {
 #     "format": "m600-d03-batch/1",
 #     "batch": <n>,
@@ -64,11 +83,13 @@
 # 2147483647; lane: chrome or window; sealed: true or false, and always false for a reach unit. At most 50 units. A
 # manifest that breaks any of these is refused whole: the batch gets DONE with the reason and no unit runs.
 #
-# Exit codes: 0 the suite ended (END found, or the probe passed); 1 the probe failed or a unit failed or was
-# refused; 31 the VM restarted during the run; 32 the desktop could not reach params.json's desktop_min (2000x1200; the
-# probe then still runs at the display's largest mode and records it, and exits 32 if it passed); 33 the deploy key or the
-# host keys; 34 the private repository could not be cloned or pushed; 39 an unexpected error; 50 stopped within 30
-# minutes of the cap.
+# Exit codes: 0 the suite ended (END found and the report pushed, or the probe passed); 1 the probe failed or a unit
+# failed or was refused; 31 the VM restarted during the run; 32 the desktop could not reach its least mode (the
+# probe: params.json's desktop_min, 2000x1200; the d03 suites: 1920x1200, the VM's whole desktop; the probe then still runs at the display's largest mode and records it, and exits 32 if it passed); 33
+# the deploy key or the host keys; 34 the private repository could not be cloned or pushed; 36 END was found but the
+# report could not be written or pushed (it takes precedence over 1; failures.txt still names every failed unit); 37
+# the warm-up failed for a reason other than the foreground rule (a d03 suite plays no batch); 39 an unexpected error;
+# 50 stopped within 30 minutes of the cap. (35 is startup.ps1's watch.)
 #
 # Windows PowerShell 5.1 syntax only. Nothing here prints the deploy key, a password or a token; a unit's own output
 # goes to the private repository's results, not to the bucket's logs.
@@ -176,6 +197,39 @@ function Set-Resolution([int]$MinWidth = 2000, [int]$MinHeight = 1200, [switch]$
 }
 # --- desktop: end ---
 
+# The unscored warm-up launch (see the header); answers "<exit>/<seconds>" for the PROBE line, and sets $WarmUpKind:
+# ok (exit 0), foreground (d02_run's only mismatch is the foreground rule: the cold start's hold, which goes on), or
+# failed (any other failure, which stops a d03 suite with 37). It never throws.
+$WarmUp = 'none'
+$WarmUpKind = 'none'
+$WarmUpCode = 'none'
+$WarmUpSeconds = 0
+$Foreground = 'the foreground changed during the first five seconds'
+# The d03 suites' least desktop (CS Q10): the VM's whole desktop, which holds solve_test.py's played window.
+$D03Desktop = '1920x1200'
+function Invoke-WarmUp {
+  $out = "$Root\work\warm-up"
+  $watch = [Diagnostics.Stopwatch]::StartNew()
+  try {
+    New-Item -ItemType Directory -Force -Path "$Root\work" | Out-Null
+    Remove-Item -LiteralPath $out -Recurse -Force -ErrorAction SilentlyContinue
+    $code = Invoke-Program $Py @('-B', 'renderer\shell\d02_run.py', '--script', 'smoke', '--out', $out) "$Logs\warm-up.log" 10
+  } catch { $code = "error ($($_.Exception.Message))" }
+  $watch.Stop()
+  $seconds = [int][Math]::Ceiling($watch.Elapsed.TotalSeconds)
+  $script:WarmUpKind = 'failed'
+  if ("$code" -eq '0') { $script:WarmUpKind = 'ok' }
+  else {
+    try {
+      $mismatches = @((Get-Content -Raw -LiteralPath "$out\d02-run.json" | ConvertFrom-Json).mismatches)
+      if ($mismatches.Count -eq 1 -and $mismatches[0] -eq $Foreground) { $script:WarmUpKind = 'foreground' }
+    } catch { }
+  }
+  $script:WarmUpCode = "$code"; $script:WarmUpSeconds = $seconds
+  Log "warm-up: exit $code after $seconds s ($($script:WarmUpKind))"
+  return "$code/$seconds"
+}
+
 function Invoke-Probe([string]$Desktop) {
   Get-CimInstance Win32_VideoController | ForEach-Object { Log "display adapter: $($_.Name) ($($_.DriverVersion))" }
   # On the T4 fallback: the GRID driver's licence and driver model. D3D12 needs the RTX vWS licence and WDDM.
@@ -220,7 +274,7 @@ function Invoke-Probe([string]$Desktop) {
   $f = [regex]::Match($text, '(?i)\bfps[=: ]+([0-9]+(\.[0-9]+)?)')
   if ($f.Success) { $fps = $f.Groups[1].Value }
   $result = 'fail'; if ($passed) { $result = 'pass' }
-  $line = 'PROBE adapter="{0}" dcomp={1} result={2} seconds={3} fps={4} desktop={5}' -f $adapter, $dcomp, $result, ($seconds -join ','), $fps, $Desktop
+  $line = 'PROBE adapter="{0}" dcomp={1} result={2} seconds={3} fps={4} desktop={5} warmup={6}' -f $adapter, $dcomp, $result, ($seconds -join ','), $fps, $Desktop, $WarmUp
   Set-Content -LiteralPath "$Logs\probe.txt" -Value $line -Encoding UTF8
   Log $line
   $headless = Invoke-HeadlessProbe
@@ -284,6 +338,19 @@ function Invoke-HeadlessProbe {
 # --- private repository: begin (only the d03 suites reach this part) ---
 $KeyDir = "$Root\key"
 $Private = "$Root\private"
+# Each d03 suite plays under its own tree of the private repository, and that tree is its ledger root: every launch's
+# pushed results, so the cap holds across relaunches, and neither suite's attempts count against the other's.
+$RunTree = 'run'; if ($P.suite -eq 'd03-rerun') { $RunTree = 'rerun' }
+$LedgerRoot = "$Private\adr-d03\$RunTree"
+# The free rehearsal of the d03 suites (tools/cloud/windows/rehearse.ps1 on a GitHub-hosted runner, whose logs are
+# public) has no deploy key and no private repository: a local bare repository stands in for it. Both conditions are
+# needed. Only an administrator can create the marker in C:\, and no VM has it; gcp_run_windows.sh builds the private
+# URL from <owner>/<name> as git@github.com:..., so it cannot produce this file URL. $Rehearsal waives the URL's shape
+# check, the deploy key's read and the stop after a failed warm-up (the runner has no GPU), and nothing else.
+$RehearsalPrivate = 'file:///C:/m600/rehearsal/private.git'
+$Rehearsal = (Test-Path -LiteralPath 'C:\m600-rehearsal.on') -and ("$($P.private_repo)" -ceq $RehearsalPrivate)
+# Text pushed to the private repository is UTF-8 without a BOM (Windows PowerShell 5.1's -Encoding UTF8 writes one).
+function Write-Utf8([string]$Path, [string[]]$Lines) { [IO.File]::WriteAllLines($Path, $Lines, (New-Object Text.UTF8Encoding $false)) }
 # github.com's SSH host keys and their SHA-256 fingerprints as GitHub publishes them:
 # https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
 # (read on 6 December 2026; each key below hashes to the fingerprint beside it).
@@ -357,15 +424,16 @@ function Get-SealedFile {
   if (-not (Test-Path -LiteralPath $source)) { throw "the sealed list $($P.sealed_path) is missing" }
   $bytes = [Convert]::FromBase64String((Get-Content -Raw -LiteralPath $source).Trim())
   $target = Join-Path $env:TEMP ('m600-' + [Guid]::NewGuid().ToString('N') + '.json')
-  $in = New-Object IO.MemoryStream (, $bytes)
-  $gzip = New-Object IO.Compression.GZipStream ($in, [IO.Compression.CompressionMode]::Decompress)
-  $out = [IO.File]::Create($target)
-  try { $gzip.CopyTo($out) } finally { $out.Dispose(); $gzip.Dispose(); $in.Dispose() }
-  $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant()
-  if ($digest -ne $P.sealed_sha256) {
-    Remove-Item -LiteralPath $target -Force
-    throw "the decoded sealed list has SHA-256 $digest, not $($P.sealed_sha256)"
-  }
+  # Any failure from here on deletes the file it may have left (a decode can throw part way, before the caller holds
+  # the path), and the mismatch names no digest, as its message reaches the unit's status and the log.
+  try {
+    $in = New-Object IO.MemoryStream (, $bytes)
+    $gzip = New-Object IO.Compression.GZipStream ($in, [IO.Compression.CompressionMode]::Decompress)
+    $out = [IO.File]::Create($target)
+    try { $gzip.CopyTo($out) } finally { $out.Dispose(); $gzip.Dispose(); $in.Dispose() }
+    $digest = (Get-FileHash -Algorithm SHA256 -LiteralPath $target).Hash.ToLowerInvariant()
+    if ($digest -ne $P.sealed_sha256) { throw 'the decoded sealed list does not have the SHA-256 that the launch named' }
+  } catch { Remove-Item -LiteralPath $target -Force -ErrorAction SilentlyContinue; throw }
   return $target
 }
 
@@ -400,10 +468,15 @@ function Test-Manifest($Manifest, [int]$Batch) {
   return $null
 }
 
-# One unit through the allowlist; returns "pass", "fail: ..." or "refused: ...".
+# A unit refused before the driver starts says only that in its result, which summary.txt and the agents read; its
+# reason, plain text with no digest and no decoded file's path, goes to the run's own log (integrator, 6 December
+# 2026). A seal failure can only meet a sealed unit, so its words must not reach the results.
+function Deny-Unit([string]$Id, [string]$Why) { Log "unit $Id not started: $Why"; return 'refused: the unit could not start' }
+
+# One unit through the allowlist; returns "pass", "not built", "fail: ..." or "refused: the unit could not start".
 function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
   $script = Join-Path $BatchDir ($U.script -replace '/', '\')
-  if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { return "refused: script $($U.script) is missing" }
+  if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { return (Deny-Unit $U.id "script $($U.script) is missing") }
   $out = "$WorkDir\$($U.id)\out"
   New-Item -ItemType Directory -Force -Path "$WorkDir\$($U.id)" | Out-Null
   $log = "$WorkDir\$($U.id)\unit.log"
@@ -411,50 +484,89 @@ function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
   try {
     if ($U.kind -eq 'solve') {
       if (-not (Test-Path -LiteralPath "$Repo\renderer\shell\solve_test.py")) {
-        return "refused: renderer/shell/solve_test.py does not exist at $($P.sha)"
+        return (Deny-Unit $U.id "renderer/shell/solve_test.py does not exist at $($P.sha)")
       }
       $argv = @('-B', 'renderer\shell\solve_test.py', '--unit', "$($U.profile)/$($U.fixture)", '--script', $script,
-                '--out', $out, '--lane', $U.lane, '--ledger', "$Private\adr-d03\run")
+                '--out', $out, '--lane', $U.lane, '--ledger', $LedgerRoot)
       if ($U.sealed) {
-        try { $sealed = Get-SealedFile } catch { return "refused: $($_.Exception.Message)" }
+        try { $sealed = Get-SealedFile } catch { return (Deny-Unit $U.id $_.Exception.Message) }
         $argv += @('--defects', $sealed, '--seed', "$($U.seed)")
       }
     } else {
       $names = Join-Path $BatchDir ($U.names -replace '/', '\')
-      if (-not (Test-Path -LiteralPath $names -PathType Leaf)) { return "refused: names $($U.names) is missing" }
-      if (-not (Test-Path -LiteralPath "$Root\inputs\j0-reach")) { return 'refused: J0 reach inputs were not uploaded to inputs/j0-reach/' }
+      if (-not (Test-Path -LiteralPath $names -PathType Leaf)) { return (Deny-Unit $U.id "names $($U.names) is missing") }
+      if (-not (Test-Path -LiteralPath "$Root\inputs\j0-reach")) { return (Deny-Unit $U.id 'J0 reach inputs were not uploaded to inputs/j0-reach/') }
       $j0 = "$WorkDir\$($U.id)\j0"
       Copy-Item -LiteralPath "$Root\inputs\j0-reach" -Destination $j0 -Recurse
       $argv = @('-B', 'renderer\shell\track_j.py', '--reach', $script, '--names', $names, '--out', $out, '--j0', $j0)
     }
     $code = Invoke-Program $Py $argv $log 30
     if ($code -eq 0) { return 'pass' }
+    # The driver exits 3 for a unit whose fixture is not built: neither passed nor failed.
+    if ($U.kind -eq 'solve' -and $code -eq 3) { return 'not built' }
     return "fail: exit $code"
   } finally {
     if ($sealed) { Remove-Item -LiteralPath $sealed -Force -ErrorAction SilentlyContinue }
   }
 }
 
+# The run's report (step 7 above), after END only; returns 0, or 36 when it could not be written or pushed.
+function Invoke-Report([string]$RunDir, [string]$RunRel) {
+  New-Item -ItemType Directory -Force -Path "$Root\work" | Out-Null
+  $sealed = $null
+  try {
+    $sealed = Get-SealedFile
+    # The warm-up's result beside the report, which turns a foreground-only hold into a machine finding (CS Q9).
+    Write-Utf8 "$RunDir\warm-up.json" @(([ordered]@{ exit = $WarmUpCode; seconds = $WarmUpSeconds; kind = $WarmUpKind } | ConvertTo-Json -Compress))
+    $code = Invoke-Program $Py @('-B', 'renderer\shell\solve_test.py', '--report', $RunDir, '--defects', $sealed) "$Root\work\report.log" 30
+  } catch { Log "report: $($_.Exception.Message)"; Add-Failure 'report: the sealed list'; return 36 }
+  finally {
+    if ($sealed) { Remove-Item -LiteralPath $sealed -Force -ErrorAction SilentlyContinue }
+  }
+  if ($code -ne 0) { Log "report: exit $code"; Add-Failure "report: exit $code"; return 36 }
+  try { Push-Private "adr-d03 run $($P.run_id): the report" @("$RunRel/report.json", "$RunRel/warm-up.json") }
+  catch { Log "pushing the report: $($_.Exception.Message)"; Add-Failure 'report not pushed'; return 36 }
+  Log 'report pushed'
+  return 0
+}
+
 function Invoke-Batches {
   if ($P.suite -notlike 'd03-*') { throw 'the private repository is for the d03 suites only' }
+  # A warm-up that failed for a reason other than the foreground rule stops the suite before its first batch (CS Q9).
+  # The rehearsal's runner has no GPU, so its window lane always fails: there the batches go on, and the log says so.
+  if ($WarmUpKind -eq 'failed') {
+    if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }
+    else { Add-Failure "warm-up: $WarmUp, not the foreground rule"; return 37 }
+  }
   # The launcher builds it from PRIVATE_REPO=<owner>/<name>; only a GitHub SSH URL of that shape is used.
-  if ($P.private_repo -cnotmatch '^git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git$') { throw 'the private repository URL is malformed' }
-  try { Get-DeployKey } catch { Log "deploy key: $($_.Exception.Message)"; Add-Failure 'deploy key or host keys'; return 33 }
+  if ($Rehearsal) { Log 'rehearsal: a local bare repository stands in for the private one; no deploy key is read' }
+  else {
+    if ($P.private_repo -cnotmatch '^git@github\.com:[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+\.git$') { throw 'the private repository URL is malformed' }
+    try { Get-DeployKey } catch { Log "deploy key: $($_.Exception.Message)"; Add-Failure 'deploy key or host keys'; return 33 }
+  }
   try {
-    if ((Invoke-Git @('clone', '--quiet', '--branch', 'main', $P.private_repo, $Private) 'clone') -ne 0) { throw 'git clone failed' }
+    # core.autocrlf=false in this clone's own config, set before its checkout: the agents' scripts stay byte-equal to
+    # the pushed blobs, so a record's script_sha256 is the blob's. The public clone keeps Git's default.
+    if ((Invoke-Git @('clone', '--quiet', '--branch', 'main', '-c', 'core.autocrlf=false', $P.private_repo, $Private) 'clone') -ne 0) { throw 'git clone failed' }
     [void](Invoke-Git @('-C', $Private, 'config', 'user.name', 'm600 runner') 'config')
     [void](Invoke-Git @('-C', $Private, 'config', 'user.email', 'm600-runner@invalid') 'config')
   } catch { Log "private repository: $($_.Exception.Message)"; Add-Failure 'private repository clone'; return 34 }
   $deadline = [DateTime]::Parse($P.deadline, [Globalization.CultureInfo]::InvariantCulture,
     [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)
-  $runDir = "$Private\adr-d03\run\$($P.run_id)"
+  $runDir = "$LedgerRoot\$($P.run_id)"
+  $runRel = "adr-d03/$RunTree/$($P.run_id)"
   $status = 0
   for ($n = 1; ; $n++) {
-    $batchRel = "adr-d03/run/$($P.run_id)/batch-$n"
+    $batchRel = "$runRel/batch-$n"
     $batchDir = "$runDir\batch-$n"
     Log "waiting for $batchRel/READY"
     while (-not (Test-Path -LiteralPath "$batchDir\READY")) {
-      if (Test-Path -LiteralPath "$runDir\END") { Log 'END found: the run is over'; return $status }
+      if (Test-Path -LiteralPath "$runDir\END") {
+        Log 'END found: the run is over'
+        $reported = Invoke-Report $runDir $runRel
+        if ($reported -ne 0) { $status = $reported }
+        return $status
+      }
       if ((Get-Date).ToUniversalTime() -gt $deadline.AddMinutes(-30)) {
         Log 'within 30 minutes of the cap: no new batch'; Add-Failure "stopped before batch $n`: within 30 minutes of the cap"; return 50
       }
@@ -470,7 +582,7 @@ function Invoke-Batches {
     $reason = $null
     try { $manifest = Get-Content -Raw -LiteralPath "$batchDir\manifest.json" | ConvertFrom-Json; $reason = Test-Manifest $manifest $n }
     catch { $reason = "manifest.json is unreadable: $($_.Exception.Message)" }
-    $passed = 0; $failed = 0
+    $passed = 0; $notBuilt = 0; $failed = 0
     if ($reason) {
       $lines.Add("refused: $reason"); $failed = 1; Add-Failure "batch $n`: manifest refused: $reason"
     } else {
@@ -480,24 +592,45 @@ function Invoke-Batches {
         try { $result = Invoke-Unit $u $batchDir $work } catch { $result = "fail: $($_.Exception.Message)" }
         $watch.Stop()
         $lines.Add(('{0} {1} {2} s: {3}' -f $u.id, $u.kind, [int]$watch.Elapsed.TotalSeconds, $result))
-        if ($result -eq 'pass') { $passed++ } else { $failed++; Add-Failure "batch $n unit $($u.id): $result" }
-        # The unit's out folder and log, as the driver wrote them, go back to the private repository only.
+        if ($result -eq 'pass') { $passed++ }
+        elseif ($result -eq 'not built') { $notBuilt++ }
+        else { $failed++; Add-Failure "batch $n unit $($u.id): $result" }
+        # The unit's out folder and log, as the driver wrote them, go back to the private repository only. A file
+        # that a lingering process still holds is left out and logged, as in the probe; a copy never ends the run.
         $dest = "$results\$($u.id)"
         New-Item -ItemType Directory -Force -Path $dest | Out-Null
-        foreach ($item in @("$work\$($u.id)\out", "$work\$($u.id)\unit.log", "$work\$($u.id)\unit.log.err")) {
-          if (Test-Path -LiteralPath $item) { Copy-Item -LiteralPath $item -Destination $dest -Recurse -Force }
+        $items = @("$work\$($u.id)\out", "$work\$($u.id)\unit.log", "$work\$($u.id)\unit.log.err")
+        # A unit whose record still says 'started' stopped mid-play (a crash or the 30-minute kill): the driver's
+        # withholding of out/run never ran, so only its record goes back, with the driver's own logs.
+        $record = "$work\$($u.id)\out\solve-test.json"
+        $status = $null
+        try { $status = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).status } catch { }
+        if ($status -eq 'started') {
+          New-Item -ItemType Directory -Force -Path "$dest\out" | Out-Null
+          $copyErrors = $null
+          Copy-Item -LiteralPath $record -Destination "$dest\out" -Force -ErrorAction SilentlyContinue -ErrorVariable copyErrors
+          foreach ($e in @($copyErrors)) { if ($e) { Log "batch $n unit $($u.id): not copied: $($e.Exception.Message)" } }
+          $items = @("$work\$($u.id)\unit.log", "$work\$($u.id)\unit.log.err")
+        }
+        foreach ($item in $items) {
+          if (-not (Test-Path -LiteralPath $item)) { continue }
+          $copyErrors = $null
+          Copy-Item -LiteralPath $item -Destination $dest -Recurse -Force -ErrorAction SilentlyContinue -ErrorVariable copyErrors
+          foreach ($e in @($copyErrors)) { if ($e) { Log "batch $n unit $($u.id): not copied: $($e.Exception.Message)" } }
         }
         # GitHub refuses files over 100 MB: such a file is replaced by a note of its size and hash.
-        Get-ChildItem -LiteralPath $dest -Recurse -File | Where-Object { $_.Length -gt 95MB } | ForEach-Object {
-          $note = 'too large for the repository: {0} bytes, sha256 {1}' -f $_.Length, (Get-FileHash -LiteralPath $_.FullName).Hash.ToLowerInvariant()
-          Set-Content -LiteralPath "$($_.FullName).too-large.txt" -Value $note -Encoding UTF8
-          Remove-Item -LiteralPath $_.FullName -Force
-        }
+        try {
+          Get-ChildItem -LiteralPath $dest -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 95MB } | ForEach-Object {
+            $note = 'too large for the repository: {0} bytes, sha256 {1}' -f $_.Length, "$((Get-FileHash -LiteralPath $_.FullName -ErrorAction SilentlyContinue).Hash)".ToLowerInvariant()
+            Write-Utf8 "$($_.FullName).too-large.txt" @($note)
+            Remove-Item -LiteralPath $_.FullName -Force -ErrorAction SilentlyContinue
+          }
+        } catch { Log "batch $n unit $($u.id): the size check: $($_.Exception.Message)" }
       }
     }
-    $head = "batch $n`: $($passed + $failed) units, $passed passed, $failed failed or refused"
-    Set-Content -LiteralPath "$results\summary.txt" -Value (@($head) + $lines) -Encoding UTF8
-    Set-Content -LiteralPath "$batchDir\DONE" -Value $head -Encoding UTF8
+    $head = "batch $n`: $($passed + $notBuilt + $failed) units, $passed passed, $notBuilt not built, $failed failed or refused"
+    Write-Utf8 "$results\summary.txt" (@($head) + $lines)
+    Write-Utf8 "$batchDir\DONE" @($head)
     Add-Content -LiteralPath "$Logs\batches.txt" -Value $head -Encoding UTF8
     Log $head
     if ($failed -gt 0) { $status = 1 }
@@ -528,6 +661,11 @@ try {
       $min = [regex]::Match("$($P.desktop_min)", '^([1-9][0-9]{2,4})x([1-9][0-9]{2,4})$')
       if (-not $min.Success) { throw "params.json's desktop_min is not <width>x<height>" }
       $minWidth = [int]$min.Groups[1].Value; $minHeight = [int]$min.Groups[2].Value
+      # The d03 suites play a 1880x1080 window (solve_test.py's PLAYED_RESOLUTION), which fits with its frame and the
+      # taskbar in the VM's 1920x1200 desktop, the largest mode GCE's display offers (CS Q10); the probe keeps
+      # params.json's desktop_min.
+      $d03 = @($D03Desktop -split 'x' | ForEach-Object { [int]$_ })
+      if ($P.suite -like 'd03-*') { $minWidth = [Math]::Min($minWidth, $d03[0]); $minHeight = [Math]::Min($minHeight, $d03[1]) }
       # A first sign-in can still hold the screen for a moment: up to six tries, ten seconds apart.
       $desktop = $null
       for ($try = 1; -not $desktop; $try++) {
@@ -537,12 +675,13 @@ try {
       Log "desktop $desktop"
       $size = @($desktop -split 'x' | ForEach-Object { [int]$_ })
       if ($size[0] -lt $minWidth -or $size[1] -lt $minHeight) {
-        $short = "desktop: the display's largest mode is $desktop, below $($P.desktop_min); the probe goes on, and the d03 suites would stop with 32"
+        $short = "desktop: the display's largest mode is $desktop, below ${minWidth}x${minHeight}; the probe goes on, and the d03 suites would stop with 32"
         Log $short; Add-Failure $short
       }
     }
     catch { Log "desktop: $($_.Exception.Message)"; Add-Failure "desktop: $($_.Exception.Message)"; $desktop = $null; $code = 32 }
     if ($desktop) {
+      $WarmUp = Invoke-WarmUp
       if ($P.suite -eq 'probe') { $code = Invoke-Probe $desktop }
       else { $code = Invoke-Batches }
       if ($short -and $code -eq 0) { $code = 32 }
