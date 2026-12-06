@@ -81,8 +81,8 @@
 # manifest that breaks any of these is refused whole: the batch gets DONE with the reason and no unit runs.
 #
 # Exit codes: 0 the suite ended (END found and the report pushed, or the probe passed); 1 the probe failed or a unit
-# failed or was refused; 31 the VM restarted during the run; 32 the desktop could not reach params.json's desktop_min
-# (2000x1200; the probe then still runs at the display's largest mode and records it, and exits 32 if it passed); 33
+# failed or was refused; 31 the VM restarted during the run; 32 the desktop could not reach its least mode (the
+# probe: params.json's desktop_min, 2000x1200; the d03 suites: 1920x1200, the VM's whole desktop; the probe then still runs at the display's largest mode and records it, and exits 32 if it passed); 33
 # the deploy key or the host keys; 34 the private repository could not be cloned or pushed; 36 END was found but the
 # report could not be written or pushed (it takes precedence over 1; failures.txt still names every failed unit); 37
 # the warm-up failed for a reason other than the foreground rule (a d03 suite plays no batch); 39 an unexpected error;
@@ -202,6 +202,8 @@ $WarmUpKind = 'none'
 $WarmUpCode = 'none'
 $WarmUpSeconds = 0
 $Foreground = 'the foreground changed during the first five seconds'
+# The d03 suites' least desktop (CS Q10): the VM's whole desktop, which holds solve_test.py's played window.
+$D03Desktop = '1920x1200'
 function Invoke-WarmUp {
   $out = "$Root\work\warm-up"
   $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -637,6 +639,11 @@ try {
       $min = [regex]::Match("$($P.desktop_min)", '^([1-9][0-9]{2,4})x([1-9][0-9]{2,4})$')
       if (-not $min.Success) { throw "params.json's desktop_min is not <width>x<height>" }
       $minWidth = [int]$min.Groups[1].Value; $minHeight = [int]$min.Groups[2].Value
+      # The d03 suites play a 1880x1080 window (solve_test.py's PLAYED_RESOLUTION), which fits with its frame and the
+      # taskbar in the VM's 1920x1200 desktop, the largest mode GCE's display offers (CS Q10); the probe keeps
+      # params.json's desktop_min.
+      $d03 = @($D03Desktop -split 'x' | ForEach-Object { [int]$_ })
+      if ($P.suite -like 'd03-*') { $minWidth = [Math]::Min($minWidth, $d03[0]); $minHeight = [Math]::Min($minHeight, $d03[1]) }
       # A first sign-in can still hold the screen for a moment: up to six tries, ten seconds apart.
       $desktop = $null
       for ($try = 1; -not $desktop; $try++) {
@@ -646,7 +653,7 @@ try {
       Log "desktop $desktop"
       $size = @($desktop -split 'x' | ForEach-Object { [int]$_ })
       if ($size[0] -lt $minWidth -or $size[1] -lt $minHeight) {
-        $short = "desktop: the display's largest mode is $desktop, below $($P.desktop_min); the probe goes on, and the d03 suites would stop with 32"
+        $short = "desktop: the display's largest mode is $desktop, below ${minWidth}x${minHeight}; the probe goes on, and the d03 suites would stop with 32"
         Log $short; Add-Failure $short
       }
     }

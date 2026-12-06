@@ -205,6 +205,14 @@ GLOSSARY_LEVEL = {**{level: "L1" for level in ("LV1", "LV2")}, **{level: "L2" fo
 # Section 0.6: a fixture whose answer needs what the core draws or the host's session (a bound Jumble state) needs the
 # window lane; every other fixture reads the chrome's words and runs in either lane.
 WINDOW_FIXTURES = {"lj1-cap"}
+# CS Q10: the played window fits the VM's work area. GCE's display offers at most 1920x1200 (D03_DESKTOP, which run.ps1
+# takes as the d03 suites' least desktop). A window adds its frame (two 8 px borders; a 31 px title bar and an 8 px lower
+# border) and Windows Server 2025's taskbar takes 48 px at 100 %: 1880x1080 needs 1896x1167. Both dock breakpoints,
+# 1600 and 1440, stay below its width. Each record names the resolution it played.
+D03_DESKTOP = "1920x1200"
+WINDOW_FRAME = (16, 39)
+TASKBAR = 48
+PLAYED_RESOLUTION = "1880x1080"
 # Section 0.6's table: the D02 state a Jumble fixture opens on runs with the Jumble on.
 RECOVERY_KEYS = {"Escape", "Ctrl+Z", "Ctrl+Shift+Z", "Ctrl+Y"}
 # The boundary ledger's word rule: D02's (track_j.CHOOSING), on every screen line outside the palette.
@@ -397,7 +405,7 @@ def select(defects: list[dict], profile: str, fixture: str, seed: int) -> dict:
     return fits[seed % len(fits)] if fits else {"id": None, "change": []}
 
 
-def played_script(fixture: dict | None, steps: list[dict], resolution: str = "2000x1200") -> dict:
+def played_script(fixture: dict | None, steps: list[dict], resolution: str = PLAYED_RESOLUTION) -> dict:
     """The D02 player's script: the agent's steps, each quiet unless it asks for a dump, the last always dumped."""
     played = []
     for n, step in enumerate(steps):
@@ -557,7 +565,7 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
         raise ValueError(f"{unit}: this is attempt {before + 1}, the script says {script['attempt']}")
     record = {"format": RECORD_FORMAT, "unit": unit, "key": key, "profile": profile, "fixture": fixture_id,
               "level": fixture["level"], "practice": fixture["level"] not in PROFILES[profile]["levels"],
-              "lane": lane, "seed": seed, "sealed": sealed, "attempt": script["attempt"],
+              "lane": lane, "resolution": PLAYED_RESOLUTION, "seed": seed, "sealed": sealed, "attempt": script["attempt"],
               "script_sha256": script_sha, "status": None, "completed": None, "problems": []}
     if fixture["state"] is None:
         out.mkdir(parents=True)
