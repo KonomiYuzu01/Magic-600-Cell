@@ -226,5 +226,36 @@ class D3Documents(unittest.TestCase):
         self.assertNotIn("DocumentRow", text(LAB / "app" / "Live" / "D03UiD.cs"))
 
 
+class D5SourcesAndLists(unittest.TestCase):
+    """D5 (D03-E-07 part, D03-P-41 part, D03-P-35, D03-L-01): drag sources, the Problems list, the flash, the card."""
+
+    def test_rail_orbits_and_library_macros_are_drag_sources(self):
+        rail = text(LAB / "app" / "Chrome" / "Ui" / "OrbitRail.cs")
+        self.assertIn('ScriptDrag.Source(this, at => At(at) is int orbit ? SixCsService.Reference("orbit", OrbitAtlas.Name(orbit)) : null);', rail)
+        library = text(LAB / "app" / "Chrome" / "Ui" / "LibraryPanel.cs")
+        self.assertIn('if (record.IsMacro) ScriptDrag.Source(name, () => SixCsService.Reference("macro", record.Name));', library)
+        self.assertIn("public static void Source(Control control, Func<Vector2, string?> reference)", text(LAB / "app" / "Chrome" / "Ui" / "ScriptWidgets.cs"))
+        # Left out: dragging a sticker or a cell out of a view, where a drag turns the camera.
+        self.assertNotIn("ScriptDrag", text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
+
+    def test_problems_build_only_the_rows_in_view(self):
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "InspectorPanels.cs")
+        feedback = panels.split("public sealed partial class FeedbackPanel")[1]
+        self.assertIn("foreach (Problem p in shown.Skip(first).Take(count))", feedback)
+        self.assertIn("FeedbackWindow.Of(Model.Shown.Count(), tokens().Px(\"row.height\"), scroll.ScrollVertical, scroll.Size.Y)", feedback)
+        self.assertNotIn("foreach (Problem p in Model.Shown.Reverse())", feedback)
+        model = text(LAB / "app" / "Chrome" / "Model" / "Inspect.cs")
+        self.assertIn("(int first, int count) = VirtualRows.Range(rows, rowHeight, offset, view);", model)
+
+    def test_the_flash_words_come_from_the_model(self):
+        self.assertIn("Feedback.Ended += task => frame.Say(TaskFlash.Words(task)", text(LAB / "app" / "Live" / "SampleInspect.cs"))
+
+    def test_console_checks_carry_d5(self):
+        tests = text(LAB / "tests" / "D03DTests.cs")
+        for name in ("D03DRailOrbitsAndMacrosAreReferences", "D03DProblemsBuildOnlyRowsInView", "D03DCompletionFlashOncePerTask",
+                     "D03DHelpCardKeepsItsWordBudget"):
+            self.assertIn(f"(nameof({name}), {name})", tests)
+
+
 if __name__ == "__main__":
     unittest.main()

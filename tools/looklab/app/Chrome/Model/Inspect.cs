@@ -273,6 +273,28 @@ public sealed record Problem(int Id, Severity Severity, string Text, string Sour
 
 public enum TaskState { Running, Ok, Failed, Cancelled }
 
+// ADR-D03 D5 (D03-P-41, D03-P-35): the rows of a long list that are built, and the room left above and below them, so
+// the list scrolls as if every row were there (ADR-D01.33's virtualised lists; VirtualRows gives the range).
+public static class FeedbackWindow
+{
+    /// <summary>The rows Problems builds when it has this many: all of them up to <see cref="Built"/>; beyond, the
+    /// rows in view (with VirtualRows' spare rows) and the height of the rows above and below them.</summary>
+    public const int Built = 60;
+
+    public static (int First, int Count, double Above, double Below) Of(int rows, double rowHeight, double offset, double view)
+    {
+        if (rows <= Built || rowHeight <= 0) return (0, Math.Max(0, rows), 0, 0);
+        (int first, int count) = VirtualRows.Range(rows, rowHeight, offset, view);
+        return (first, count, first * rowHeight, (rows - first - count) * rowHeight);
+    }
+}
+
+// ADR-D03 D5 (D03-P-35, ADR-D01.27): the status flash when a long task ends, once for each task.
+public static class TaskFlash
+{
+    public static string Words(TaskItem task) => $"Task {task.State.ToString().ToLowerInvariant()}: {task.Name}";
+}
+
 public sealed record TaskItem(int Id, string Name, string Origin, bool ReadsState, double Progress, TaskState State);
 
 // What the bottom panel indexes (ADR-D01.25 to ADR-D01.27): problems, console lines and tasks. The product fills

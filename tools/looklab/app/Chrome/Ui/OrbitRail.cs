@@ -142,6 +142,8 @@ internal sealed partial class RailCells : Control
     {
         this.rail = rail; this.tokens = tokens; Name = "RailCells"; MouseFilter = MouseFilterEnum.Stop; SizeFlagsHorizontal = SizeFlags.ExpandFill;
         MouseExited += () => { Hover = null; TooltipText = ""; QueueRedraw(); };
+        // D5 (D03-E-07): an orbit's cell drags into the editor as its typed reference.
+        ScriptDrag.Source(this, at => At(at) is int orbit ? SixCsService.Reference("orbit", OrbitAtlas.Name(orbit)) : null);
     }
 
     private float Step => Size.X / OrbitAtlas.Count;

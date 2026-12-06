@@ -68,7 +68,7 @@ internal sealed class SampleInspect
         Feedback.Report(Severity.Info, "3 definitions are unused", "my.6cs", 1);
         Feedback.Report(Severity.Error, "expected `}` before the end of the file", "draft.6cs", 7);
         foreach (string line in new[] { "> preview my.corner_swap(cell 117)", "prepared 8 moves, 9 pieces move, protection holds", "> check sweep.6cs", "sweep.6cs:12 unknown word `swep`" }) Feedback.Log(line);
-        Feedback.Changed += Badges; Feedback.Ended += task => frame.Say($"Task {task.State.ToString().ToLowerInvariant()}: {task.Name}", task.State != TaskState.Ok);
+        Feedback.Changed += Badges; Feedback.Ended += task => frame.Say(TaskFlash.Words(task), task.State != TaskState.Ok);
         demo.Moves.Changed += () => { if (Feedback.StateChanged() is > 0 and int n) Feedback.Log($"cancelled {n} task(s) that read the state the commit changed"); };
         Panel.SizeFlagsVertical = Control.SizeFlags.ExpandFill; InspectorColumn.AddChild(Panel); frame.SetContent("inspector", InspectorColumn); frame.SetContent("problems", Problems); frame.SetContent("console", Console); frame.SetContent("tasks", Tasks);
         frame.SetTopStrip(Strip);

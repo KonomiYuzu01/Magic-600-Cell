@@ -17,7 +17,70 @@ internal static partial class Program
         (nameof(D03DOpenRoutesToTheList), D03DOpenRoutesToTheList),
         (nameof(D03DLogTicksFollowR6), D03DLogTicksFollowR6),
         (nameof(D03DInlineOutputsCollapse), D03DInlineOutputsCollapse),
+        (nameof(D03DRailOrbitsAndMacrosAreReferences), D03DRailOrbitsAndMacrosAreReferences),
+        (nameof(D03DProblemsBuildOnlyRowsInView), D03DProblemsBuildOnlyRowsInView),
+        (nameof(D03DCompletionFlashOncePerTask), D03DCompletionFlashOncePerTask),
+        (nameof(D03DHelpCardKeepsItsWordBudget), D03DHelpCardKeepsItsWordBudget),
     };
+
+    // D5 (D03-E-07): a rail orbit and a Library macro drag into the editor as typed references.
+    private static void D03DRailOrbitsAndMacrosAreReferences()
+    {
+        Equal(SixCsService.Reference("orbit", OrbitAtlas.Name(5)), $"orbit(\"{OrbitAtlas.Name(5)}\")", "an orbit");
+        Equal(SixCsService.Reference("macro", "Three-cycle on roles(Target 1, A 2, B 3)"), "macro(\"Three-cycle on roles(Target 1, A 2, B 3)\")", "a macro");
+        Equal(SixCsService.Reference("macro", "say \"hi\" \\ there"), "macro(\"say \\\"hi\\\" \\\\ there\")", "a macro name's quotes and backslashes");
+        Refuse(() => SixCsService.Reference("sticker", "1"), "sticker");
+    }
+
+    // D5 (D03-P-41, ADR-D01.33): a long Problems list builds only the rows in view, and the room above and below keeps
+    // the list's full height; a short one builds every row.
+    private static void D03DProblemsBuildOnlyRowsInView()
+    {
+        Equal(FeedbackWindow.Of(FeedbackWindow.Built, 20, 400, 100), (0, FeedbackWindow.Built, 0.0, 0.0), "a short list");
+        Equal(FeedbackWindow.Of(0, 20, 0, 100), (0, 0, 0.0, 0.0), "an empty list");
+        foreach (double offset in new[] { 0.0, 20 * 500.0, 20 * 9990.0 })
+        {
+            var (first, count, above, below) = FeedbackWindow.Of(10_000, 20, offset, 200);
+            Check(count < 30, $"{count} rows built for a view of 10 at {offset}");
+            Equal(above + count * 20 + below, 10_000 * 20.0, "the list keeps its height");
+            Check(first * 20 <= offset && (first + count) * 20 >= Math.Min(offset + 200, 10_000 * 20), $"the rows in view at {offset} are not built");
+        }
+    }
+
+    // D5 (D03-P-35, ADR-D01.27): a long task's end is one status flash, with its state and name, and progress is none.
+    private static void D03DCompletionFlashOncePerTask()
+    {
+        var feedback = new FeedbackModel(); var flashes = new List<string>();
+        feedback.Ended += task => flashes.Add(TaskFlash.Words(task));
+        TaskItem census = feedback.Start("orbit census (sample)", "tasks", true), other = feedback.Start("render", "tasks", false);
+        Check(feedback.Progress(census.Id, .5) && flashes.Count == 0, "progress flashed");
+        Check(feedback.Finish(census.Id, true) && !feedback.Finish(census.Id, true) && !feedback.Cancel(census.Id), "an ended task ended again");
+        Check(feedback.Cancel(other.Id), "the cancel did not end the task");
+        Sequence(flashes, new[] { "Task ok: orbit census (sample)", "Task cancelled: render" }, "the flashes");
+    }
+
+    // D5 (D03-L-01, R4): the F1 card's words stay within its budget for every glossary term and every command, the
+    // title, the figure's line and basis and the Learn link counted; Learn's page within its own.
+    private static void D03DHelpCardKeepsItsWordBudget()
+    {
+        HelpCatalog help = D02HelpGlossary(out CommandRegistry commands);
+        var topics = help.Levels.SelectMany(level => level.Terms).Concat(commands.Order.Select(id => help.Resolve(id)!).Where(t => t != null)).ToList();
+        Check(topics.Count > 50, "too few topics to check");
+        var learn = new LearnModel(help);
+        foreach (HelpTopic topic in topics)
+        {
+            HelpCardModel card = help.Card(topic);
+            int words = HelpText.Words(topic.Title) + HelpText.Words(card.Reading.Body) + HelpText.Words(card.Reading.FigureLine)
+                + HelpText.Words(card.Reading.Figure?.Basis ?? "") + HelpText.Words(HelpCardModel.LearnLabel);
+            Check(words <= HelpCatalog.CardWords, $"the card of {topic.Id} has {words} words");
+            if (topic.Kind != HelpTopicKind.Term) continue;
+            Check(learn.Select(topic.Id), "Learn lacks " + topic.Id);
+            HelpReading page = learn.Selected!;
+            int pageWords = HelpText.Words(topic.Title) + HelpText.Words(page.Body) + HelpText.Words(page.FigureLine)
+                + HelpText.Words(page.Figure?.Basis ?? "") + HelpText.Words(learn.LevelName);
+            Check(pageWords <= HelpCatalog.LearnWords, $"Learn's page of {topic.Id} has {pageWords} words");
+        }
+    }
 
     private static (MemoryDocumentStore Store, SampleDocumentCompiler Compiler, SolvingDemo Demo) D03DSample()
     {

@@ -213,8 +213,13 @@ public static class SixCsService
     public static string Reference(string kind, string id) => kind switch
     {
         "cell" => $"cell({id})", "history" => $"history(\"{id}\")", "fact" => $"fact(\"{id}\")", "orbit" => $"orbit(\"{id}\")",
+        // D5 (D03-E-07): a Library macro by its name, which is free text: quoted, its quotes and backslashes escaped.
+        "macro" => "macro(\"" + Quoted(id) + "\")",
         _ => throw J.Error(kind, "unknown reference kind"),
     };
+
+    private static string Quoted(string text) =>
+        text.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
 
     // The words a typed line may start with, for the console prompt.
     public static IReadOnlyList<string> LineCompletions(string prefix, IEnumerable<string> words) =>

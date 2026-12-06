@@ -287,4 +287,8 @@ public static class ScriptDrag
 {
     public static void Source(Control control, Func<string> reference) =>
         control.SetDragForwarding(Callable.From<Vector2, Variant>(_ => Variant.From(reference())), new Callable(), new Callable());
+
+    // D5 (D03-E-07): a source whose reference depends on where the drag starts (a rail cell); none there, no drag.
+    public static void Source(Control control, Func<Vector2, string?> reference) =>
+        control.SetDragForwarding(Callable.From<Vector2, Variant>(at => reference(at) is { } text ? Variant.From(text) : new Variant()), new Callable(), new Callable());
 }

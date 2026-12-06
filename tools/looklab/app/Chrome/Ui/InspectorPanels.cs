@@ -311,6 +311,10 @@ public sealed partial class FeedbackPanel : VBoxContainer
     private readonly Func<TokenSet> tokens;
     private readonly HBoxContainer bar = new();
     private readonly ScrollContainer scroll = new() { SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+    // D5 (D03-P-41): a long Problems list builds only its rows in view (FeedbackWindow); the first row built, and a
+    // guard against the rebuild's own scroll changes.
+    private int windowFirst = -1;
+    private bool refreshing;
 
     public FeedbackPanel(FeedbackModel model, Kind shows, Func<TokenSet> tokens)
     {
@@ -318,6 +322,8 @@ public sealed partial class FeedbackPanel : VBoxContainer
         AddThemeConstantOverride("separation", 0);
         AddChild(bar);
         AddChild(scroll); scroll.AddChild(List);
+        if (shows == Kind.Problems)
+            scroll.GetVScrollBar().ValueChanged += _ => { if (!refreshing && Window().First != windowFirst && Model.Shown.Count() > FeedbackWindow.Built) Refresh(); };
         if (shows == Kind.Console)
         {
             AddChild(Input); Input.TextSubmitted += Enter;
@@ -339,13 +345,27 @@ public sealed partial class FeedbackPanel : VBoxContainer
     public bool FindLastError()
     {
         if (Model.LastError is not { } last) return false;
-        Model.Filter(Severity.Error, true); Found = last.Id; Refresh(); Safe.Raise(Opened, last);
+        Model.Filter(Severity.Error, true); Found = last.Id; Refresh();
+        // D5: in a long list the found row may not be built yet; scroll to it, and the window follows.
+        int at = Model.Shown.Reverse().ToList().FindIndex(p => p.Id == last.Id);
+        if (Model.Shown.Count() > FeedbackWindow.Built && at >= 0) scroll.ScrollVertical = (int)(at * tokens().Px("row.height"));
+        Safe.Raise(Opened, last);
         return true;
     }
+
+    private (int First, int Count, double Above, double Below) Window() =>
+        FeedbackWindow.Of(Model.Shown.Count(), tokens().Px("row.height"), scroll.ScrollVertical, scroll.Size.Y);
 
     public void Refresh()
     {
         if (!IsInstanceValid(this)) return;
+        refreshing = true;
+        try { Build(); }
+        finally { refreshing = false; }
+    }
+
+    private void Build()
+    {
         ChromeWidgets.Detach(Tools); SessionWidgets.Clear(bar); SessionWidgets.Clear(List);
         TokenSet t = tokens();
         if (Shows == Kind.Problems)
@@ -361,9 +381,16 @@ public sealed partial class FeedbackPanel : VBoxContainer
             }
             bar.AddChild(new VSeparator());
             Button last = SessionWidgets.Tool("problems.last", "Find the last error", t, () => FindLastError()); last.Name = "FindLastError"; last.Disabled = Model.LastError == null; bar.AddChild(last);
-            foreach (Problem p in Model.Shown.Reverse())
+            Problem[] shown = Model.Shown.Reverse().ToArray();
+            var (first, count, above, below) = Window();
+            bool windowed = shown.Length > FeedbackWindow.Built;
+            windowFirst = first;
+            float rowHeight = t.Px("row.height");
+            if (above > 0) List.AddChild(new Control { Name = "ProblemsAbove", CustomMinimumSize = new Vector2(0, (float)above), MouseFilter = MouseFilterEnum.Ignore });
+            foreach (Problem p in shown.Skip(first).Take(count))
             {
                 var row = new PanelContainer { ThemeTypeVariation = p.Id == Found ? "RowSelected" : "Row", MouseFilter = MouseFilterEnum.Stop };
+                if (windowed) { row.CustomMinimumSize = new Vector2(0, rowHeight); row.ClipContents = true; }
                 row.SetMeta("problem", p.Id);
                 var line = new HBoxContainer(); row.AddChild(line);
                 (string icon, string colour) = Shapes[p.Severity];
@@ -375,6 +402,7 @@ public sealed partial class FeedbackPanel : VBoxContainer
                 row.GuiInput += input => { if (input is InputEventMouseButton { Pressed: true, ButtonIndex: MouseButton.Left }) { Found = p.Id; Refresh(); Safe.Raise(Opened, p); } };
                 List.AddChild(row);
             }
+            if (below > 0) List.AddChild(new Control { Name = "ProblemsBelow", CustomMinimumSize = new Vector2(0, (float)below), MouseFilter = MouseFilterEnum.Ignore });
             if (!Model.Shown.Any()) List.AddChild(ChromeWidgets.Text(Model.Problems.Count == 0 ? "  No problems." : "  Every row is filtered out.", "MicroLabel"));
         }
         else if (Shows == Kind.Console)
