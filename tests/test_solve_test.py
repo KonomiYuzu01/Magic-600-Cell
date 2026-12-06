@@ -198,6 +198,27 @@ class Driver(unittest.TestCase):
         self.assertIn("a third is refused", str(refused.exception))
         self.assertEqual(len(shell.calls), 2)
 
+    def test_a_ledger_carries_the_cap_across_machines_and_a_copy_counts_once(self):
+        """minor 1 of the fresh read: a fresh VM has no work tree; the run's pushed results, passed as --ledger,
+        still refuse a third attempt, and a record found in both places counts once."""
+        unit, shell = "novice/lv5-wanted", FakeShell()
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("g1"), "chrome",
+                            player=shell)
+        solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "B"}], attempt=2)), self.out("g2"),
+                            "chrome", player=shell)
+        pushed = self.root / "private" / "run-1"
+        for name in ("g1", "g2"):
+            target = pushed / "batch-1" / "results" / name / "out"
+            target.mkdir(parents=True)
+            __import__("shutil").copy2(self.out(name) / "solve-test.json", target / "solve-test.json")
+        key = solve_test.unit_key("novice", "lv5-wanted", None, False)
+        self.assertEqual(solve_test.attempts(self.out("g3"), key, [pushed]), 2)
+        fresh = self.root / "vm2" / "work" / "batch-1" / "g3" / "out"
+        self.assertEqual(solve_test.attempts(fresh, key), 0, "without a ledger a fresh VM sees nothing")
+        with self.assertRaises(ValueError):
+            solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "C"}], attempt=2)), fresh, "chrome",
+                                player=shell, ledgers=[pushed])
+
     def test_lanes_profiles_and_blocked_fixtures(self):
         shell = FakeShell()
         with self.assertRaises(ValueError):  # a Jumble state needs the window lane

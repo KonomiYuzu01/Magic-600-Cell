@@ -113,7 +113,7 @@ def leaks(text: str) -> list[str]:
 # ---- E5: the driver (rows D03-T-01, part, and D03-T-08's reader; PV-5, PV-6) ------------------------------------------
 #
 #   python -B renderer/shell/solve_test.py --unit PROFILE/FIXTURE --script FILE --out NEW_FOLDER --lane chrome|window
-#                                          [--defects FILE --seed N] [--build DIR]
+#                                          [--defects FILE --seed N] [--build DIR] [--ledger DIR ...]
 #   python -B renderer/shell/solve_test.py --brief PROFILE/FIXTURE --out NEW_FOLDER
 #   python -B renderer/shell/solve_test.py --report RUN_FOLDER [--defects FILE] [--judged FILE]
 #
@@ -299,20 +299,26 @@ def dump_count(steps: list[dict]) -> int:
     return 1 + sum(1 for step in steps[:-1] if step.get("dump")) + 1
 
 
-def attempts(out: Path, key: str) -> int:
-    """The unit's earlier attempts on this machine: records with its key in the runner's work tree
-    (work/batch-<n>/<id>/out, so two levels above the out folder's parent) or beside the out folder."""
+def attempts(out: Path, key: str, ledgers: list[Path] | None = None) -> int:
+    """The unit's earlier attempts: records with its key in the runner's work tree on this machine
+    (work/batch-<n>/<id>/out, so two levels above the out folder's parent), beside the out folder, and anywhere under
+    each ledger folder. A fresh VM has no work tree, so across runs and reruns the cap holds only through a ledger: the
+    run's results as the runner pushed them (adr-d03/run/<run-id>/ in its clone of the private repository), which the
+    runner passes as --ledger."""
     out = out.resolve()
     roots = [out.parent] + ([out.parents[2]] if len(out.parents) > 2 else [])
+    patterns = [(root, pattern) for root in roots for pattern in (f"*/{RECORD}", f"*/*/{RECORD}", f"*/*/*/{RECORD}")]
+    patterns += [(ledger, f"**/{RECORD}") for ledger in ledgers or [] if ledger.is_dir()]
     found = set()
-    for root in roots:
-        for pattern in (f"*/{RECORD}", f"*/*/{RECORD}", f"*/*/*/{RECORD}"):
-            for path in root.glob(pattern):
-                try:
-                    if load_json(path).get("key") == key:
-                        found.add(path.resolve())
-                except (OSError, ValueError):
-                    continue
+    for root, pattern in patterns:
+        for path in root.glob(pattern):
+            try:
+                record = load_json(path)
+            except (OSError, ValueError):
+                continue
+            # One attempt counts once, wherever its record was copied (the work tree and the pushed results).
+            if isinstance(record, dict) and record.get("key") == key:
+                found.add((record.get("attempt"), record.get("script_sha256")))
     return len(found)
 
 
@@ -472,7 +478,8 @@ def friction(script: dict, unit: str) -> list[dict]:
 
 
 def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | None = None,
-             defects_path: Path | None = None, seed: int | None = None, player=None) -> tuple[int, dict]:
+             defects_path: Path | None = None, seed: int | None = None, player=None,
+             ledgers: list[Path] | None = None) -> tuple[int, dict]:
     """Plays one unit and writes its folder and record. Refusals come before anything starts."""
     player = player or play
     if lane not in LANES:
@@ -492,7 +499,7 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
         return run_check(unit, fixture_id, script_path, out, lane, build, player)
     fixture = unit_fixture(profile, fixture_id)
     script, script_sha = load_script(script_path, unit)
-    before = attempts(out, key)
+    before = attempts(out, key, ledgers)
     if before >= CAPS["attempts"]:
         raise ValueError(f"{unit} has had {before} attempts: one script and one revision; a third is refused")
     if script["attempt"] != before + 1:
@@ -587,10 +594,10 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
     if judged is not None and judged.get("format") != JUDGED_FORMAT:
         raise ValueError(f"the judged file is not {JUDGED_FORMAT}")
     profiles: dict[str, dict] = {}
-    keys: dict[str, int] = {}
+    keys: dict[str, set] = {}
     boundary_total, frictions, planted, found, false_alarms, unjudged = 0, [], [], [], 0, []
     for folder, record in units:
-        keys[record["key"]] = keys.get(record["key"], 0) + 1
+        keys.setdefault(record["key"], set()).add((record.get("attempt"), record.get("script_sha256")))
         if record["profile"] == CHECK:
             profiles.setdefault(CHECK, {"units": 0, "passed": 0})
             profiles[CHECK]["units"] += 1
@@ -632,7 +639,7 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
     doc = {"format": REPORT_FORMAT, "units": len(units), "profiles": profiles,
            "boundary": {"total": boundary_total, "gate": 0, "passed": boundary_total == 0},
            "friction": frictions,
-           "attempts_over_cap": sorted(key for key, n in keys.items() if n > CAPS["attempts"]),
+           "attempts_over_cap": sorted(key for key, seen in keys.items() if len(seen) > CAPS["attempts"]),
            "estimate": "none: the reduced run records per-operation costs and prints no solve-time estimate"}
     if defects is not None:
         caught = sorted(set(found))
@@ -659,6 +666,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--seed", type=int)
     parser.add_argument("--judged", type=Path)
     parser.add_argument("--build", type=Path)
+    parser.add_argument("--ledger", type=Path, action="append",
+                        help="a folder of earlier attempts' records (the run's pushed results); repeatable")
     args = parser.parse_args(argv)
     try:
         if args.report:
@@ -678,7 +687,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.seed is not None and not 0 <= args.seed <= 2147483647:
             raise ValueError("--seed is 0 to 2147483647")
         code, record = run_unit(args.unit, args.script, args.out.resolve(), args.lane, args.build, args.defects,
-                                args.seed)
+                                args.seed, ledgers=args.ledger)
     except (ValueError, OSError) as error:
         print(f"solve_test: {error}")
         return 2
