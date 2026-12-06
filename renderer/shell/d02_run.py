@@ -49,7 +49,7 @@ SCREEN = "d02-screen.jsonl"
 FIXTURES = ROOT / "work" / "build" / "d02-fixtures"
 BOUND, UNBOUND = "bound · ", "unbound · stale"
 # Local's empty sentence (ADR-D02.12; jumble-words.json local.empty), as the owner asked for it on 26 November 2026.
-LOCAL_EMPTY = "Name a cap: click a numbered cap on the cap map, or F1 › > jumble.cap.name <id>"
+LOCAL_EMPTY = "Name a cap: click a numbered cap on the cap map, or F1 › jumble.cap.name <id>"
 # Local is never empty (owner, 26 November 2026): with a state bound and no cap named it draws the lowest cap, cap 0,
 # and its readout says so with the empty sentence as the hint (LocalCap.Words); the default is never named.
 LOCAL_DEFAULT = "Local shows cap 0 by default; no cap is named. " + LOCAL_EMPTY
