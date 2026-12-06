@@ -62,7 +62,8 @@
 #        python -B renderer/shell/solve_test.py --report <private clone>\adr-d03\<tree>\<run-id> --defects <file>
 #      with the sealed list decoded as in 4 and deleted afterwards, and pushes adr-d03/<tree>/<run-id>/report.json. The
 #      report reads the run's own folder only. No batch can ask for it: --report is not one of the allowlist's
-#      forms, and only the driver decodes the list, on the run's machine (framework 0.5). The report's own output
+#      forms, and the runner decodes the list only on the run's machine, into a temporary file that the driver reads
+#      (framework 0.5). The report's own output
 #      stays in C:\m600\work, which is neither pushed nor uploaded, so the decoded list's path reaches no log.
 #
 # The manifest, adr-d03/<tree>/<run-id>/batch-<n>/manifest.json (format m600-d03-batch/1):

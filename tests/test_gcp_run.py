@@ -1611,6 +1611,33 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertNotIn("$digest,", sealed)
         self.assertNotRegex(sealed, r"throw \"[^\"]*\$digest")
 
+    def test_the_vm_never_sets_rehearsal_so_a_failed_warm_up_always_stops_it(self):
+        # The integrator's conditions on the third waiver (6 December 2026): it applies only under $Rehearsal, on the
+        # free runner with no GPU, and never on the VM. $Rehearsal needs both the marker and the file URL. No file the
+        # VM runs creates the marker, which only rehearse.ps1 writes, and the launcher builds only a GitHub SSH URL.
+        marker, url = "m600-rehearsal.on", "file:///C:/m600/rehearsal/private.git"
+        for path in (STARTUP_PS1, WINDOWS):
+            text = path.read_text(encoding="utf-8")
+            self.assertNotIn(marker, text, path.name)
+            self.assertNotIn("file:", text, path.name)
+        launcher = WINDOWS.read_text(encoding="utf-8")
+        self.assertIn('PRIVATE_URL="git@github.com:$PRIVATE_REPO.git"', launcher)
+        self.assertIn('[[ "$PRIVATE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]', launcher)
+        run = "\n".join(ps_code(RUN_PS1))
+        self.assertEqual(sum(marker in line for line in ps_code(RUN_PS1)), 1)
+        self.assertIn(f"$Rehearsal = (Test-Path -LiteralPath 'C:\\{marker}') -and", run)
+        self.assertNotRegex(run, r"Set-Content[^\n]*" + re.escape(marker))
+        self.assertIn("Set-Content -LiteralPath $RehearsalMarker", "\n".join(ps_code(REHEARSE_PS1)))
+        # So on the VM the else branch always runs: a warm-up that is not foreground-only stops the suite with 37,
+        # and the rehearsal's own branch only logs.
+        batches = "\n".join(block(ps_code(RUN_PS1), "function Invoke-Batches", "$runDir = "))
+        waiver = batches[batches.index("if ($WarmUpKind -eq 'failed') {"):]
+        waiver = waiver[:waiver.index("return 37 }") + len("return 37 }")]
+        self.assertEqual(waiver.splitlines()[1].strip(),
+                         "if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }")
+        self.assertEqual(waiver.splitlines()[2].strip(),
+                         "else { Add-Failure \"warm-up: $WarmUp, not the foreground rule\"; return 37 }")
+
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
 class D03RerunSealedTests(StubbedGcloud):

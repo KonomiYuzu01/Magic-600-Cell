@@ -39,9 +39,9 @@ DEFECTS = {"format": "magic600-d03-defects/1", "defects": [
 ]}
 BATCH_FORMAT = "m600-d03-batch/1"
 SCRIPT_FORMAT = "magic600-d03-unit-script/1"
-# The five units of batch-1: u01 plays a clean unit in the chrome lane; u02 decodes the list for a fixture that is not
-# built (the driver exits 3); u03 decodes it and plays its planted copy headless; u04 plays the window lane, which a
-# runner without a GPU may fail; r01 is refused, as no J0 inputs are uploaded.
+# The five units of batch-1: u01 plays a clean unit in the chrome lane; u02 is sealed, so the runner decodes the list
+# for it, on a fixture that is not built (the driver exits 3); u03 is sealed and plays its planted copy headless; u04
+# plays the window lane, which a runner without a GPU may fail; r01 is refused, as no J0 inputs are uploaded.
 UNITS = [
     {"id": "u01", "kind": "solve", "profile": "novice", "fixture": "lv5-wanted", "script": "scripts/u01.json",
      "seed": 7001, "lane": "chrome", "sealed": False},
