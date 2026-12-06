@@ -171,6 +171,16 @@ function Set-Resolution([int]$MinWidth = 2000, [int]$MinHeight = 1200, [switch]$
 
 function Invoke-Probe([string]$Desktop) {
   Get-CimInstance Win32_VideoController | ForEach-Object { Log "display adapter: $($_.Name) ($($_.DriverVersion))" }
+  # On the T4 fallback: the GRID driver's licence and driver model. D3D12 needs the RTX vWS licence and WDDM.
+  # Through Invoke-Program, so that nothing nvidia-smi writes to stderr can stop the run.
+  $smi = Join-Path $env:SystemRoot 'System32\nvidia-smi.exe'
+  if (Test-Path -LiteralPath $smi) {
+    $smiCode = Invoke-Program $smi @('-q') "$Logs\nvidia-smi.log" 2
+    Log "nvidia-smi -q exited $smiCode"
+    Get-Content -LiteralPath "$Logs\nvidia-smi.log" -ErrorAction SilentlyContinue |
+      Where-Object { $_ -match '^\s*(Driver Version|Product Name|License Status|Current)\s*:' } |
+      Select-Object -First 12 | ForEach-Object { Log "nvidia-smi: $($_.Trim())" }
+  }
   $seconds = @(); $passed = $true; $text = ''
   foreach ($n in 1, 2) {
     $out = "$Root\work\probe-smoke-$n"

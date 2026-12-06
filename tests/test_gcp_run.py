@@ -744,7 +744,8 @@ class WindowsScriptStaticTests(unittest.TestCase):
             "python": ("SHA256", "9d9eb2709ef81bf5cd30db3c2096bdbc4ea10087c22e62f27d356b36f6ae9649"),
             "dotnet": ("SHA512", "24b670ad3d923bfcf47df6c3b034152398b42f6dbc388e10d783aee1cfb5e5817d399fc0ae2a12cfa822a55e61d34830ccb15c50ef6efee437ab874bb7c79430"),
             "rustup": ("SHA256", "38027d51d69a5d05493627a0634dbea52d6cd793c8f072d2373d3f4163eec7db"),
-            "vsbuildtools": ("SHA256", "310c13b8238876afb4e823a91112230ee2d2c5a45c431d4062af7aadedff9c4c")}
+            "vsbuildtools": ("SHA256", "310c13b8238876afb4e823a91112230ee2d2c5a45c431d4062af7aadedff9c4c"),
+            "grid": ("SHA256", "4b926d9e8f6ba1f391da436a1724e1d104081d6ea6a9604c77738caa201a9627")}
 
     def test_every_download_is_pinned_and_checked_before_use(self):
         text = STARTUP_PS1.read_text(encoding="utf-8")
@@ -756,7 +757,18 @@ class WindowsScriptStaticTests(unittest.TestCase):
                 self.assertIsNotNone(m, name)
                 self.assertTrue(m.group(1).startswith("https://"))
                 self.assertEqual((m.group(2), m.group(3)), (algorithm, digest))
-        self.assertIn("grid = @{ Url = $null; Algorithm = 'SHA256'; Hash = $null }", pins)  # refused: fails closed
+        # The T4 fallback's GRID driver comes from Google's GRID folder and is installed silently, without a restart.
+        self.assertIn("grid = @{ Url = 'https://storage.googleapis.com/nvidia-drivers-us-public/GRID/", pins)
+        install = "\n".join(block(code, "if ($P.gpu -eq 't4') {", "Log \"installed the GRID driver"))
+        self.assertLess(install.index("Get-Pinned 'grid'"), install.index("Invoke-Logged \"$Downloads\\grid.exe\" @('/s', '/n')"))
+        # Exit codes 0 and 1 go on; any other stops the run only when no NVIDIA display adapter came up, as Google's
+        # own script only warns on a code other than 0.
+        self.assertIn("if ($code -ne 0 -and $code -ne 1 -and $nvidia.Count -eq 0) {", install)
+        self.assertLess(install.index("Invoke-Logged \"$Downloads\\grid.exe\""), install.index("$nvidia = @(Get-CimInstance Win32_VideoController"))
+        # run.ps1 reads nvidia-smi only through Invoke-Program, never with a stderr redirect under ErrorAction Stop.
+        run = RUN_PS1.read_text(encoding="utf-8")
+        self.assertIn("$smiCode = Invoke-Program $smi @('-q') \"$Logs\\nvidia-smi.log\" 2", run)
+        self.assertNotRegex(run, r"&\s*\$smi\b")
         # One download call, in Get-Pinned, followed by the hash check before the function returns.
         downloads = [line for line in code if re.search(r"Invoke-WebRequest|Start-BitsTransfer|WebClient|curl|wget", line, re.I)]
         self.assertEqual(len(downloads), 1, downloads)
