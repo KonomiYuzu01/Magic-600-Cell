@@ -141,7 +141,7 @@ class StubbedGcloud(unittest.TestCase):
 
     def run_script(self, *args: str, script: Path = RUN, **stub: str) -> tuple[int, str, str]:
         env = {k: v for k, v in os.environ.items() if not k.startswith("STUB_") and k not in ("ZONE", "MACHINE", "LOCATION", "GPU", "COST_CAP_USD",
-                                                                          "PRIVATE_REPO", "SEALED_PATH", "SEALED_SHA256")}
+                                                                          "PRIVATE_REPO", "SEALED_PATH", "SEALED_SHA256", "SSH_KEYGEN")}
         env.update({"PATH": str(self.dir / "bin") + os.pathsep + env.get("PATH", ""), "STUB_DIR": self.dir.as_posix(),
                     "STUB_PROJECT": PROJECT})
         env.update(stub)
@@ -514,7 +514,11 @@ class GcpRunWindowsTests(StubbedGcloud):
                     "--boot-disk-size=150GB", "--boot-disk-type=pd-balanced", "--enable-display-device",
                     metadata_arg,
                     f"--metadata-from-file=windows-startup-script-ps1={STARTUP_PS1.as_posix()},m600-run-ps1={RUN_PS1.as_posix()}"]
-        self.assertEqual(create, expected)
+        # Git Bash on Windows writes D:/x as /d/x; compare both with an upper-case drive letter.
+        def drive(arg: str) -> str:
+            arg = re.sub(r"(=|,)/([A-Za-z])/", lambda m: f"{m.group(1)}{m.group(2).upper()}:/", arg)
+            return re.sub(r"(=|,)([a-z]):/", lambda m: f"{m.group(1)}{m.group(2).upper()}:/", arg)
+        self.assertEqual([drive(a) for a in create], [drive(a) for a in expected])
         metadata = dict(item.split("=", 1) for item in metadata_arg[len("--metadata="):].split(","))
         self.assertEqual(set(metadata), {"m600-sha", "m600-suite", "m600-run-id", "m600-dest", "m600-bucket",
                                          "m600-repo", "m600-deadline", "m600-gpu"})
@@ -625,7 +629,18 @@ class GcpRunWindowsTests(StubbedGcloud):
 class DeployKeyTests(StubbedGcloud):
     def run_key(self, *args: str, **stub: str) -> tuple[int, str, str]:
         stub.setdefault("PRIVATE_REPO", PRIVATE_REPO)
+        # The stub by its absolute path: on Windows, Git Bash would otherwise find Git for Windows' real ssh-keygen.
+        stub.setdefault("SSH_KEYGEN", (self.dir / "bin" / "ssh-keygen").as_posix())
         return self.run_script(*args, script=DEPLOY_KEY, **stub)
+
+    @staticmethod
+    def safe(text: str) -> str:
+        """The text for an assertion message, withheld when it holds key material."""
+        return "<withheld: the output holds private key material>" if "PRIVATE" in text else text
+
+    def assert_no_key_material(self, text: str, where: str) -> None:
+        """Fail without ever printing the text: it may hold key material."""
+        self.assertFalse("PRIVATE-HALF-MARKER" in text or "PRIVATE KEY" in text, f"{where} holds private key material")
 
     def test_private_repo_is_required_before_gcloud(self):
         for mode in ((), ("--rotate",), ("--delete",)):
@@ -647,10 +662,10 @@ class DeployKeyTests(StubbedGcloud):
 
     def test_create_stores_the_private_half_only_in_the_secret(self):
         code, out, err = self.run_key(STUB_NO_SECRET="1")
-        self.assertEqual(code, 0, err)
-        self.assertNotIn("PRIVATE-HALF-MARKER", out + err)
-        self.assertNotIn("PRIVATE KEY", out + err)
-        self.assertIn("PRIVATE-HALF-MARKER", (self.dir / "secret-data").read_text())
+        self.assertEqual(code, 0, self.safe(err))
+        self.assert_no_key_material(out + err, "the script's output")
+        self.assertTrue("PRIVATE-HALF-MARKER" in (self.dir / "secret-data").read_text(),
+                        "the secret does not hold the stub's key (another key tool ran?)")
         self.assertIn("ssh-ed25519 AAAAPUBLICHALFMARKER", out)
         self.assertIn(f"https://github.com/{PRIVATE_REPO}/settings/keys/new", out)
         self.assertIn("Allow write access", out)
@@ -674,8 +689,8 @@ class DeployKeyTests(StubbedGcloud):
 
     def test_rotate_adds_a_version_and_destroys_the_older_ones(self):
         code, out, err = self.run_key("--rotate")
-        self.assertEqual(code, 0, err)
-        self.assertNotIn("PRIVATE-HALF-MARKER", out + err)
+        self.assertEqual(code, 0, self.safe(err))
+        self.assert_no_key_material(out + err, "the script's output")
         self.call("secrets", "versions", "add", SECRET)
         destroyed = sorted(c[3] for c in self.calls() if c[:3] == ["secrets", "versions", "destroy"])
         self.assertEqual(destroyed, ["1", "2"])
@@ -685,7 +700,7 @@ class DeployKeyTests(StubbedGcloud):
 
     def test_delete_removes_the_secret_and_reminds_the_owner(self):
         code, out, err = self.run_key("--delete")
-        self.assertEqual(code, 0, err)
+        self.assertEqual(code, 0, self.safe(err))
         self.call("secrets", "delete", SECRET)
         self.assertIn("remove the deploy key on GitHub", out)
         self.assertFalse((self.dir / "keypath").exists())

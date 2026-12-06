@@ -19,6 +19,7 @@ set -euo pipefail
 
 refuse() { echo "refused: $*" >&2; exit 2; }
 SECRET=m600-private-deploy-key
+SSH_KEYGEN="${SSH_KEYGEN:-ssh-keygen}"  # the key tool; tests/test_gcp_run.py points it at a stub
 USAGE="usage: PRIVATE_REPO=<owner>/<name> bash gcp_setup_deploy_key.sh [--rotate | --delete]"
 
 MODE=create
@@ -34,7 +35,7 @@ PRIVATE_REPO="${PRIVATE_REPO:-}"
 [[ "$PRIVATE_REPO" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]] || refuse "PRIVATE_REPO must be <owner>/<name>"
 KEYS_PAGE="https://github.com/$PRIVATE_REPO/settings/keys"
 if [[ "$MODE" != delete ]]; then
-  command -v ssh-keygen >/dev/null || refuse "ssh-keygen is not installed (Cloud Shell has it)"
+  command -v "$SSH_KEYGEN" >/dev/null || refuse "$SSH_KEYGEN is not installed (Cloud Shell has ssh-keygen)"
   command -v shred >/dev/null || refuse "shred is not installed (Cloud Shell has it)"
 fi
 
@@ -81,7 +82,7 @@ cleanup() {
 }
 trap cleanup EXIT
 # https://man.openbsd.org/ssh-keygen: -N "" for no passphrase, since the VM reads the key unattended.
-ssh-keygen -q -t ed25519 -N "" -C "m600-runner deploy key $(date -u +%F)" -f "$TMP/key" </dev/null >/dev/null
+"$SSH_KEYGEN" -q -t ed25519 -N "" -C "m600-runner deploy key $(date -u +%F)" -f "$TMP/key" </dev/null >/dev/null
 
 if [[ -z "$EXISTS" ]]; then
   # https://docs.cloud.google.com/sdk/gcloud/reference/secrets/create
