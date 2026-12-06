@@ -98,7 +98,7 @@ public sealed partial class LearnPane : PanelContainer
         cardTitle.Text = open == null ? "" : open.Id + " " + open.Name;
         cardText.Text = open?.Card ?? "";
         cardKeys.Text = open == null ? "" : string.Join(" · ", open.Keys);
-        fixtureTask.Text = open != null && ladder.OpenFixture is { } fixture && fixture.Level == open.Id ? fixture.Task : "";
+        fixtureTask.Text = open != null && ladder.OpenFixture is { } fixture && fixture.Level == open.Id ? fixture.Task ?? "" : "";
         foreach (Label label in new[] { cardTitle, cardText, cardKeys, fixtureTask }) label.Visible = label.Text.Length > 0;
     }
 

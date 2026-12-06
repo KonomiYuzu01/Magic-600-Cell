@@ -1,5 +1,142 @@
 {
   "format": "magic600-d03-fixtures/1",
-  "note": "ADR-D03's level fixtures (build framework, part 1, steps E1 and E3; provisional choice PV-4). Each is a recorded state at a recorded digest in the practice copy, a task and its answer: a value the learner reads, or a state predicate a read-side check evaluates. A task never names a move and an answer is never a word of twists (the sequence's B-7). A fixture whose surface is not built in sample mode has state null and names the row that blocks it.",
-  "fixtures": []
+  "note": "ADR-D03's level fixtures (build framework, part 1, steps E1 and E3; provisional choice PV-4). Each is a recorded state at a recorded digest, opened by Try in the practice copy, with a task and its answer: a value the learner reads, or a state predicate a read-side check evaluates. A task never names a move and an answer is never a word of twists (the sequence's B-7). The base puzzle's fixtures read the sample solving surface's demo state mid-solve; their digest is the SHA-256 of tools/looklab/app/Chrome/Model/Solving.cs and assets/seed_atlas.json with Unix newlines, which define it. Jumble fixtures read a D02 sample state at its digest in states.json. A level's fixture field names the one Try opens; a level may own more fixtures, each its own unit. A fixture whose surface sample mode does not carry out has state, digest, task and answer null and names the row that blocks it; the run counts it as not built. Levels whose check is transfer only or none (LV0, LV8, LV10, LV14, LV15) and the Jumble levels after LJ1 have no fixture yet.",
+  "fixtures": [
+    {
+      "id": "lv1-locate",
+      "level": "LV1",
+      "state": null,
+      "digest": null,
+      "task": null,
+      "answer": null,
+      "blocked": "object.locate"
+    },
+    {
+      "id": "lv2-return",
+      "level": "LV2",
+      "state": null,
+      "digest": null,
+      "task": null,
+      "answer": null,
+      "blocked": "twist.apply"
+    },
+    {
+      "id": "lv3-residual",
+      "level": "LV3",
+      "state": "mid-solve",
+      "digest": "468b81f464b9ae5d8794fb6954991d5259ec0c4b4e1068e05cbe22289c7983ac",
+      "task": "Make O13 the working orbit and read the strip's Residual: how many of its positions are not at Home.",
+      "answer": {
+        "kind": "value",
+        "value": 6480
+      }
+    },
+    {
+      "id": "lv3-unknown",
+      "level": "LV3",
+      "state": "mid-solve",
+      "digest": "468b81f464b9ae5d8794fb6954991d5259ec0c4b4e1068e05cbe22289c7983ac",
+      "task": "Make O14 the working orbit and read the strip's Residual.",
+      "answer": {
+        "kind": "value",
+        "value": "unknown"
+      }
+    },
+    {
+      "id": "lv4-protect",
+      "level": "LV4",
+      "state": null,
+      "digest": null,
+      "task": null,
+      "answer": null,
+      "blocked": "protection.orbit.set"
+    },
+    {
+      "id": "lv5-wanted",
+      "level": "LV5",
+      "state": "mid-solve",
+      "digest": "468b81f464b9ae5d8794fb6954991d5259ec0c4b4e1068e05cbe22289c7983ac",
+      "task": "Name p0669 as the Target and read from the strip where its Wanted piece is now.",
+      "answer": {
+        "kind": "value",
+        "value": "at p2042"
+      }
+    },
+    {
+      "id": "lv5-buffer",
+      "level": "LV5",
+      "state": "mid-solve",
+      "digest": "468b81f464b9ae5d8794fb6954991d5259ec0c4b4e1068e05cbe22289c7983ac",
+      "task": "Assign p0853 as Buffer B and read from the strip which piece it holds.",
+      "answer": {
+        "kind": "value",
+        "value": "pc3599"
+      }
+    },
+    {
+      "id": "lv6-draft",
+      "level": "LV6",
+      "state": null,
+      "digest": null,
+      "task": null,
+      "answer": null,
+      "blocked": "operation.check"
+    },
+    {
+      "id": "lv7-macro",
+      "level": "LV7",
+      "state": null,
+      "digest": null,
+      "task": null,
+      "answer": null,
+      "blocked": "macro.save"
+    },
+    {
+      "id": "lv9-reuse",
+      "level": "LV9",
+      "state": null,
+      "digest": null,
+      "task": null,
+      "answer": null,
+      "blocked": "operation.reuse"
+    },
+    {
+      "id": "lv11-sets",
+      "level": "LV11",
+      "state": null,
+      "digest": null,
+      "task": null,
+      "answer": null,
+      "blocked": "set.save"
+    },
+    {
+      "id": "lv12-keys",
+      "level": "LV12",
+      "state": null,
+      "digest": null,
+      "task": null,
+      "answer": null,
+      "blocked": "keymap.edit"
+    },
+    {
+      "id": "lv13-orient",
+      "level": "LV13",
+      "state": null,
+      "digest": null,
+      "task": null,
+      "answer": null,
+      "blocked": "operation.check"
+    },
+    {
+      "id": "lj1-cap",
+      "level": "LJ1",
+      "state": "wj-ia-300",
+      "digest": "88d8b110bbf0eae42ca22a857c289ee36c5204d0f82631d5b56317611b9ab9cd",
+      "task": "Name cap 91 and read its N_c.",
+      "answer": {
+        "kind": "value",
+        "value": 957
+      }
+    }
+  ]
 }

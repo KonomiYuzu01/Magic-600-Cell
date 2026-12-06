@@ -34,7 +34,7 @@
           "camera.center"
         ]
       },
-      "fixture": null
+      "fixture": "lv1-locate"
     },
     {
       "id": "LV2",
@@ -50,7 +50,7 @@
           "session.redo"
         ]
       },
-      "fixture": null
+      "fixture": "lv2-return"
     },
     {
       "id": "LV3",
@@ -63,7 +63,7 @@
           "view.residuals"
         ]
       },
-      "fixture": null
+      "fixture": "lv3-residual"
     },
     {
       "id": "LV4",
@@ -79,7 +79,7 @@
           "protection.policy.set"
         ]
       },
-      "fixture": null
+      "fixture": "lv4-protect"
     },
     {
       "id": "LV5",
@@ -96,7 +96,7 @@
           "target.next.clear"
         ]
       },
-      "fixture": null
+      "fixture": "lv5-wanted"
     },
     {
       "id": "LV6",
@@ -114,7 +114,7 @@
           "operation.execute"
         ]
       },
-      "fixture": null
+      "fixture": "lv6-draft"
     },
     {
       "id": "LV7",
@@ -129,7 +129,7 @@
           "macro.save"
         ]
       },
-      "fixture": null
+      "fixture": "lv7-macro"
     },
     {
       "id": "LV8",
@@ -156,7 +156,7 @@
           "operation.reuse"
         ]
       },
-      "fixture": null
+      "fixture": "lv9-reuse"
     },
     {
       "id": "LV10",
@@ -189,7 +189,7 @@
           "set.save"
         ]
       },
-      "fixture": null
+      "fixture": "lv11-sets"
     },
     {
       "id": "LV12",
@@ -209,7 +209,7 @@
           "file.keymap.apply"
         ]
       },
-      "fixture": null
+      "fixture": "lv12-keys"
     },
     {
       "id": "LV13",
@@ -219,7 +219,7 @@
         "layout": "solve",
         "keys": []
       },
-      "fixture": null
+      "fixture": "lv13-orient"
     },
     {
       "id": "LV14",
@@ -263,7 +263,7 @@
           "view.preset.jumble_entry"
         ]
       },
-      "fixture": null
+      "fixture": "lj1-cap"
     },
     {
       "id": "LJ2",

@@ -77,9 +77,9 @@ public sealed class RowsE : IShellRows
                 }
                 ladder.Try(id);
                 frame?.SelectWorkspace(ladder.Level(id)!.Layout);
-                if (ladder.OpenFixture is { } fixture)
+                if (ladder.OpenFixture is { Task: { } task })
                 {
-                    frame?.Say(fixture.Task);
+                    frame?.Say(task);
                 }
                 break;
         }

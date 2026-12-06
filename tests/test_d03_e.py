@@ -3,6 +3,7 @@
 Build step A0 adds this file with one pin: the track's stubs exist and are registered. The track adds its own pins here,
 never to tests/test_renderer_shell.py. Standard library only.
 """
+import json
 import re
 import sys
 import unittest
@@ -140,8 +141,10 @@ class LadderData(unittest.TestCase):
         fixtures = load(LEARN / "fixtures.json")
         self.assertEqual(fixtures["format"], "magic600-d03-fixtures/1")
         self.assertEqual(set(fixtures), {"format", "note", "fixtures"})
-        named = {level["fixture"]: level["id"] for level in levels if level["fixture"] is not None}
-        self.assertEqual({row["id"]: row["level"] for row in fixtures["fixtures"]}, named)
+        owners = {row["id"]: row["level"] for row in fixtures["fixtures"]}
+        for level in levels:
+            if level["fixture"] is not None:
+                self.assertEqual(owners[level["fixture"]], level["id"], "a level's Try opens a fixture of its own")
         progress = load(LEARN / "progress.json")
         self.assertEqual(progress["format"], "magic600-d03-progress/1")
         self.assertEqual((progress["passed"], progress["transferred"]), ([], []))
@@ -193,6 +196,108 @@ class LadderPane(unittest.TestCase):
             with self.subTest(file=path.name):
                 for word in ("Enable", "Unlock", "Grant", "Keymap", "AddRows", "Bind("):
                     self.assertNotIn(word, source)
+
+
+def sample_digest() -> str:
+    """The base puzzle fixtures' digest: SHA-256 of the files that define the demo state mid-solve, Unix newlines."""
+    import hashlib
+    files = (LAB / "app" / "Chrome" / "Model" / "Solving.cs", ROOT / "assets" / "seed_atlas.json")
+    return hashlib.sha256(b"".join(path.read_bytes().replace(b"\r\n", b"\n") for path in files)).hexdigest()
+
+
+class MidSolve:
+    """A replica of SolvingDemo's mid-solve state (Model/Solving.cs, MidSolve and Displaced), to recompute answers."""
+
+    def __init__(self):
+        import math
+        atlas = {entry["orbit"]: entry for entry in load(ROOT / "assets" / "seed_atlas.json")}
+        self.atlas, self.order = atlas, sorted(atlas, key=lambda orbit: atlas[orbit]["stage"])
+        self.working = self.order[11]
+        pieces = atlas[self.working]["pieces"]
+        step = max(1, int(pieces * 0.618))
+        while math.gcd(step, pieces) != 1:
+            step += 1
+        at = [(3 * 31 + self.working * 17 + i * step) % pieces for i in range(14)]
+        self.held, start = {}, 0
+        while start < 14:
+            length = 14 - start if 14 - start in (4, 2) else min(3, 14 - start)
+            for i in range(length):
+                self.held[at[start + i]] = at[start + (i + 1) % length]
+            start += 3
+        self.target = min(self.held)
+        self.a = self.where(self.target)
+        self.b = next(p for p in sorted(self.held) if p not in (self.target, self.a))
+
+    def where(self, piece: int) -> int:
+        return next((at for at, held in self.held.items() if held == piece), piece)
+
+    def residual(self, orbit: int) -> str:
+        i, pieces = self.order.index(orbit), self.atlas[orbit]["pieces"]
+        return "0" if i < 11 else "14" if i == 11 else "unknown" if i == 20 else str(pieces - pieces // (5 + i % 7))
+
+    def wanted_place(self, target: int) -> str:
+        at = self.where(target)
+        return "in Target" if at == target else "in A" if at == self.a else "in B" if at == self.b else f"at p{at:04d}"
+
+
+# Words a task or an answer must not hold: a fixture never names a move (the sequence's B-7, rule R5).
+MOVE_WORDS = re.compile(r"\b(twists?|turns?|rotate|moves?|macros?|solve|best|next move|recommend\w*|try this)\b", re.I)
+
+
+class Fixtures(unittest.TestCase):
+    """E3 (row D03-L-06, part; PV-4): fixtures only where sample mode carries the surface; blocked levels recorded."""
+
+    def setUp(self):
+        self.doc = load(LEARN / "fixtures.json")
+        self.rows = self.doc["fixtures"]
+        self.states = {state["state"]: state for state in load(LAB / "data" / "samples" / "jumble" / "states.json")["states"]}
+
+    def test_each_fixture_has_its_shape_and_a_built_one_its_recorded_digest(self):
+        self.assertEqual(len({row["id"] for row in self.rows}), len(self.rows))
+        for row in self.rows:
+            with self.subTest(fixture=row["id"]):
+                if row["state"] is None:
+                    self.assertEqual(set(row), {"id", "level", "state", "digest", "task", "answer", "blocked"})
+                    self.assertEqual((row["digest"], row["task"], row["answer"]), (None, None, None))
+                    self.assertIn(row["blocked"], command_ids())
+                    continue
+                self.assertEqual(set(row), {"id", "level", "state", "digest", "task", "answer"})
+                self.assertIn(row["answer"]["kind"], ("value", "predicate"))
+                if row["state"] == "mid-solve":
+                    self.assertEqual(row["digest"], sample_digest(), "Solving.cs or the seed atlas changed: re-check the answers")
+                else:
+                    self.assertEqual(row["digest"], self.states[row["state"]]["digest"])
+
+    def test_the_answers_are_what_the_sample_shows(self):
+        mid = MidSolve()
+        self.assertEqual((mid.working, mid.target, mid.a, mid.b), (25, 334, 1707, 518))
+        rim = {row["cap"]: row for row in load(LAB / "data" / "samples" / "jumble" / "wj-ia-300" / "rim.json")["rows"]}
+        wanted = {
+            "lv3-residual": int(mid.residual(13)),
+            "lv3-unknown": mid.residual(14),
+            "lv5-wanted": mid.wanted_place(669),
+            "lv5-buffer": f"pc{mid.held[853]:04d}",
+            "lj1-cap": rim[91]["N_c"],
+        }
+        built = {row["id"]: row["answer"]["value"] for row in self.rows if row["state"] is not None}
+        self.assertEqual(built, wanted)
+
+    def test_no_task_or_answer_names_a_move(self):
+        for row in self.rows:
+            for text_ in (row["task"], row["answer"] and json.dumps(row["answer"]["value"])):
+                if text_:
+                    with self.subTest(fixture=row["id"]):
+                        self.assertIsNone(MOVE_WORDS.search(text_), text_)
+
+    def test_the_counts_per_level(self):
+        """The fixtures each level owns; a level without one has a transfer-only or no check, or is not authored yet."""
+        levels = load(LEARN / "levels.json")["levels"]
+        built = {row["level"] for row in self.rows if row["state"] is not None}
+        blocked = {row["level"] for row in self.rows if row["state"] is None}
+        self.assertEqual(sorted(built), ["LJ1", "LV3", "LV5"])
+        self.assertEqual(sorted(blocked), sorted(["LV1", "LV2", "LV4", "LV6", "LV7", "LV9", "LV11", "LV12", "LV13"]))
+        self.assertEqual({level["id"] for level in levels if level["fixture"] is None},
+                         {"LV0", "LV8", "LV10", "LV14", "LV15", "LJ2", "LJ3", "LJ4", "LJ5", "LJ6"})
 
 
 if __name__ == "__main__":

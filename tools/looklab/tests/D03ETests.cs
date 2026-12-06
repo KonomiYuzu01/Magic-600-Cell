@@ -33,7 +33,7 @@ internal static partial class Program
         {"format":"magic600-d03-fixtures/1","note":"","fixtures":[
           {"id":"f-lv3","level":"LV3","state":"s1","digest":"d1","task":"Read the count.","answer":{"kind":"value","value":12}},
           {"id":"f-lv4","level":"LV4","state":"s1","digest":"d1","task":"Lock it.","answer":{"kind":"predicate","value":{"locked":"orbit 3","digest":"d1"}}},
-          {"id":"f-lv5","level":"LV5","state":null,"digest":null,"task":"Name it.","answer":{"kind":"value","value":"7"},"blocked":"target.current.set"}
+          {"id":"f-lv5","level":"LV5","state":null,"digest":null,"task":null,"answer":null,"blocked":"target.current.set"}
         ]}
         """;
     private const string D03EProgress = """{"format":"magic600-d03-progress/1","note":"","passed":[],"transferred":["LV0"]}""";
@@ -51,11 +51,17 @@ internal static partial class Program
         Check(ladder.Levels.All(level => LearnLadder.Words(level.Card) <= LearnLadder.CardWords), "a card is over its words");
         Check(ladder.Levels.All(level => !ladder.Passed(level.Id) && !ladder.Transferred(level.Id)), "the sample store starts with a mark");
         Check(ladder.Selected == null && ladder.LastCheck == null, "a card or a check is open on load");
+        // E3: five built fixtures and nine blocked ones; a level's Try opens its named fixture, and LV3 owns a second.
+        Equal(ladder.Fixtures.Values.Count(fixture => fixture.Built), 5);
+        Equal(ladder.Fixtures.Values.Count(fixture => !fixture.Built), 9);
+        Check(ladder.Try("LV3") && ladder.OpenFixture?.Id == "lv3-residual" && ladder.Fixtures["lv3-unknown"].Level == "LV3", "LV3's fixtures");
+        Check(ladder.Blocked("LV4")?.Blocked == "protection.orbit.set" && !ladder.Passed("LV3"), "LV4 is not blocked by its row");
         // A repeated level, an over-long card and a fixture its level does not name are refused.
         Refuse(() => new LearnLadder(D03ELevels.Replace("\"id\":\"LV3\"", "\"id\":\"LV0\""), D03EFixtures.Replace("\"level\":\"LV3\"", "\"level\":\"LV0\""), D03EProgress), "LV0");
         Refuse(() => new LearnLadder(D03ELevels.Replace("Find any command.", string.Join(' ', Enumerable.Repeat("word", 51))), D03EFixtures, D03EProgress), "LV0");
-        Refuse(() => new LearnLadder(D03ELevels.Replace("\"fixture\":\"f-lv3\"", "\"fixture\":null"), D03EFixtures, D03EProgress), "f-lv3");
+        Refuse(() => new LearnLadder(D03ELevels.Replace("\"fixture\":\"f-lv3\"", "\"fixture\":\"f-lv4\""), D03EFixtures, D03EProgress), "LV3");
         Refuse(() => new LearnLadder(D03ELevels, D03EFixtures.Replace(",\"blocked\":\"target.current.set\"", ""), D03EProgress), "f-lv5");
+        Refuse(() => new LearnLadder(D03ELevels, D03EFixtures.Replace("\"task\":null,\"answer\":null", "\"task\":\"Name it.\",\"answer\":null"), D03EProgress), "f-lv5");
     }
 
     // E1: opening a card changes no mark; passed changes only after a check that matches; transferred comes from the store.

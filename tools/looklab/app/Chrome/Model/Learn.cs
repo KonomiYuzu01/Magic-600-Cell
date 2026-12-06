@@ -23,7 +23,7 @@ public enum LearnAnswerKind { Value, Predicate }
 /// A level's fixture: a recorded state at a recorded digest, a task and its answer. A fixture whose surface sample mode
 /// does not build has no state and names the row that blocks it; it is counted as not built, never checked.
 /// </summary>
-public sealed record LearnFixture(string Id, string Level, string? State, string? Digest, string Task,
+public sealed record LearnFixture(string Id, string Level, string? State, string? Digest, string? Task,
     LearnAnswerKind Kind, string? Value, IReadOnlyDictionary<string, string> Predicate, string? Blocked)
 {
     public bool Built => State != null;
@@ -114,12 +114,20 @@ public sealed class LearnLadder
                     ? new[] { "id", "level", "state", "digest", "task", "answer", "blocked" }
                     : new[] { "id", "level", "state", "digest", "task", "answer" });
                 string level = J.Text(row, "level");
-                if (!byId.TryGetValue(level, out LearnLevel? owner)) throw J.Error(id, "names no level of the ladder");
-                if (owner.Fixture != id) throw J.Error(id, $"level {level} does not name this fixture");
+                if (!byId.ContainsKey(level)) throw J.Error(id, "names no level of the ladder");
                 string? state = Optional(row.GetProperty("state"), id), digest = Optional(row.GetProperty("digest"), id);
                 string? blocked = row.TryGetProperty("blocked", out JsonElement reason) ? J.String(reason, id) : null;
                 if ((state == null) != (blocked != null)) throw J.Error(id, "a fixture has a state, or names the row that blocks it");
                 if ((state == null) != (digest == null)) throw J.Error(id, "a state comes with its digest");
+                // A blocked fixture has no task and no answer: nothing can be asked of it until its row is built.
+                if (blocked != null)
+                {
+                    if (row.GetProperty("task").ValueKind != JsonValueKind.Null || row.GetProperty("answer").ValueKind != JsonValueKind.Null)
+                        throw J.Error(id, "a blocked fixture has no task and no answer");
+                    if (!fixtures.TryAdd(id, new LearnFixture(id, level, null, null, null, LearnAnswerKind.Value, null,
+                        new Dictionary<string, string>(), blocked))) throw J.Error(id, "repeated fixture");
+                    continue;
+                }
                 JsonElement answer = row.GetProperty("answer");
                 J.Keys(answer, id, "kind", "value");
                 LearnAnswerKind kind = J.Text(answer, "kind") switch
@@ -137,8 +145,10 @@ public sealed class LearnLadder
                 if (kind == LearnAnswerKind.Predicate && predicate.Count == 0) throw J.Error(id, "a predicate reads at least one field");
                 if (!fixtures.TryAdd(id, fixture)) throw J.Error(id, "repeated fixture");
             }
+            // A level names the fixture Try opens, one of its own; it may own more, each a unit of the run.
             foreach (LearnLevel level in Levels)
-                if (level.Fixture != null && !fixtures.ContainsKey(level.Fixture)) throw J.Error(level.Id, "names a missing fixture");
+                if (level.Fixture != null && (!fixtures.TryGetValue(level.Fixture, out LearnFixture? named) || named.Level != level.Id))
+                    throw J.Error(level.Id, "names no fixture of its own");
         }
         using (JsonDocument document = J.Parse(progressText))
         {
