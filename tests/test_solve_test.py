@@ -466,6 +466,28 @@ class Review(Sandbox):
         (self.root / solve_test.WARM_UP).write_text(json.dumps({"exit": 0, "seconds": 16, "kind": "ok"}))
         self.assertEqual(solve_test.report(self.root)["machine_findings"], [])
 
+    def test_q10_the_played_window_fits_the_vms_work_area(self):
+        # The VM's desktop is 1920x1200 and no mode is larger; every played script asked for 2000x1200. The played
+        # window, with its frame and the taskbar, fits that desktop, both dock breakpoints stay below its width, and
+        # each record says which resolution it played.
+        width, height = map(int, solve_test.PLAYED_RESOLUTION.split("x"))
+        frame_w, frame_h, taskbar = solve_test.WINDOW_FRAME + (solve_test.TASKBAR,)
+        desk_w, desk_h = map(int, solve_test.D03_DESKTOP.split("x"))
+        self.assertLessEqual(width + frame_w, desk_w)
+        self.assertLessEqual(height + frame_h + taskbar, desk_h)
+        self.assertEqual(solve_test.D03_DESKTOP, "1920x1200")
+        self.assertTrue(all(width > breakpoint for breakpoint in (1600, 1440)))
+        self.assertEqual(solve_test.played_script(None, [{"chord": "A"}])["resolution"], solve_test.PLAYED_RESOLUTION)
+        shell = FakeShell()
+        unit = "novice/lv5-wanted"
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("r1"),
+                                           "chrome", player=shell)
+        self.assertEqual(shell.calls[0]["played"]["resolution"], solve_test.PLAYED_RESOLUTION)
+        self.assertEqual(record["resolution"], solve_test.PLAYED_RESOLUTION)
+        # run.ps1 lowers the d03 suites' desktop minimum to the same desktop; the probe keeps params.json's.
+        runner = (ROOT / "tools" / "cloud" / "windows" / "run.ps1").read_text(encoding="utf-8")
+        self.assertIn(f"$D03Desktop = '{solve_test.D03_DESKTOP}'", runner)
+
 
 class Runner(unittest.TestCase):
     """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes

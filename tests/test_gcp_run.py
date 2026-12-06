@@ -1559,6 +1559,19 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertLess(report.index("warm-up.json"), report.index("'--report'"))
         self.assertIn('@("$RunRel/report.json", "$RunRel/warm-up.json")', report)
 
+    def test_q10_the_d03_suites_need_only_the_vms_desktop(self):
+        # CS Q10: the d03 suites play a 1880x1080 window (solve_test.py), so their desktop minimum is the VM's
+        # 1920x1200; the probe keeps params.json's desktop_min (2000x1200), and only the rehearsal lowers that.
+        code = ps_code(RUN_PS1)
+        text = "\n".join(code)
+        self.assertIn("$D03Desktop = '1920x1200'", text)
+        self.assertIn("$minWidth = [int]$min.Groups[1].Value; $minHeight = [int]$min.Groups[2].Value", text)
+        lower = "if ($P.suite -like 'd03-*') { $minWidth = [Math]::Min($minWidth, $d03[0]); $minHeight = [Math]::Min($minHeight, $d03[1]) }"
+        self.assertIn(lower, text)
+        self.assertLess(text.index("$minWidth = [int]$min.Groups[1].Value"), text.index(lower))
+        self.assertLess(text.index(lower), text.index("$desktop = Set-Resolution $minWidth $minHeight"))
+        self.assertIn("$p.desktop_min = '2000x1200'", "\n".join(ps_code(STARTUP_PS1)))
+
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
 class D03RerunSealedTests(StubbedGcloud):
