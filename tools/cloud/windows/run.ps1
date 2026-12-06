@@ -36,7 +36,15 @@
 #      only SYSTEM and the run user can read, and pins github.com's host keys from GitHub's published list, checked
 #      against the published SHA-256 fingerprints;
 #   2. clones the private repository's main branch, pushes adr-d03/<tree>/<run-id>/STARTED (run id, public sha, suite
-#      and start time, so the run's folder is found by listing; E-F7), and polls it every minute for
+#      and start time, so the run's folder is found by listing; E-F7), then plays the reference gate (E-F13): every
+#      unit of renderer/shell/d03_reference/manifest.json at the run's commit, through the solve form below with its
+#      own lane, into C:\m600\refcheck\<id>\out with a fresh empty --ledger, outside C:\m600\work, so no real
+#      unit's attempt count sees one; a unit passes when the driver exits 0, its record says completed true and every
+#      dump carries "since"; adr-d03/<tree>/<run-id>/REFERENCE ("reference: N units, P passed", then one line per
+#      unit: id, unit, lane, seconds, pass or the reason) is pushed and kept as C:\m600\logs\reference.txt, and no
+#      reference record or out folder is pushed; any failure, or a missing, empty or malformed reference manifest,
+#      stops the suite with 40 after REFERENCE is pushed; the rehearsal alone, after a failed warm-up (no GPU), logs
+#      a window-lane failure and goes on. Then it polls the private clone every minute for
 #      adr-d03/<tree>/<run-id>/batch-<n>/READY, n = 1, 2, ..., where <tree> is run for d03-run and rerun for
 #      d03-rerun;
 #   3. plays the batch's units through an allowlist of three command forms only (no other program, no shell):
@@ -107,7 +115,8 @@
 # report could not be written or pushed (it takes precedence over 1; failures.txt still names every failed unit); 38
 # the judged report could not be written or pushed (also over 1); 37
 # the warm-up failed for a reason other than the foreground rule (a d03 suite plays no batch); 39 an unexpected error;
-# 50 stopped within 30 minutes of the cap. (35 is startup.ps1's watch.)
+# 40 the reference batch failed: no batch played (E-F13; REFERENCE names each unit); 50 stopped within 30 minutes of
+# the cap. (35 is startup.ps1's watch.)
 #
 # Windows PowerShell 5.1 syntax only. Nothing here prints the deploy key, a password or a token; a unit's own output
 # goes to the private repository's results, not to the bucket's logs.
@@ -608,6 +617,94 @@ function Invoke-Judged([string]$RunDir, [string]$RunRel, [DateTime]$Deadline) {
   return 0
 }
 
+# E-F13: the VM reference gate (step 2 in the header). Every unit of the public reference batch,
+# renderer/shell/d03_reference/manifest.json at the run's commit, plays through the allowlist's solve form with its own
+# lane, into C:\m600\refcheck\<id>\out with a fresh empty folder as --ledger: outside C:\m600\work and the private
+# clone, so no real unit's attempt count sees a reference record (the reference keys are the real units' keys). A
+# unit passes only when the driver exits 0, its record says completed true and every line of its dumps carries
+# "since" (rehearsal_d03.reference_verdict's rule). REFERENCE (a head line "reference: N units, P passed", then one
+# line per unit: id, unit, lane, seconds and pass or the reason) is pushed to the private repository and written to
+# C:\m600\logs\reference.txt; no reference record or out folder is pushed. Returns 0; 40 when a unit failed or the
+# manifest is missing, empty or malformed (fail closed), after REFERENCE is pushed; 34 when REFERENCE could not be
+# pushed. In the rehearsal only, after a failed warm-up (a runner with no GPU), a window-lane failure is logged and
+# the batches go on; a chrome-lane failure stops the rehearsal too.
+$RefRoot = "$Root\refcheck"
+
+# Why a played reference unit did not pass, or $null: its record says completed true and each dump names its steps.
+# The dumps are matched as text, not parsed, as a dump line can be large.
+function Test-ReferenceRun([string]$Out) {
+  $record = $null
+  try { $record = Get-Content -Raw -LiteralPath "$Out\solve-test.json" -Encoding UTF8 | ConvertFrom-Json } catch { return 'its record is unreadable' }
+  $done = $record.PSObject.Properties['completed']
+  if ($null -eq $done -or $done.Value -ne $true) { return 'it did not complete' }
+  $dumps = @()
+  try { $dumps = @(Get-Content -LiteralPath "$Out\unit\dumps.jsonl" -Encoding UTF8 -ErrorAction Stop | Where-Object { "$_".Trim() }) } catch { }
+  if ($dumps.Count -eq 0) { return 'it wrote no dump' }
+  foreach ($line in $dumps) { if ($line -notmatch '"since"\s*:') { return 'a dump does not name its steps (since)' } }
+  return $null
+}
+
+function Invoke-ReferenceGate([string]$RunDir, [string]$RunRel) {
+  $refDir = "$Repo\renderer\shell\d03_reference"
+  $lines = New-Object System.Collections.Generic.List[string]
+  $units = @()
+  $reason = $null
+  try {
+    $manifest = Get-Content -Raw -LiteralPath "$refDir\manifest.json" -Encoding UTF8 | ConvertFrom-Json
+    $reason = Test-Manifest $manifest 1
+    if (-not $reason) {
+      $units = @($manifest.units)
+      foreach ($u in $units) { if ($u.kind -ne 'solve' -or $u.sealed) { $reason = "unit $($u.id) is not an unsealed solve unit"; break } }
+    }
+  } catch { $reason = 'manifest.json is missing or unreadable' }
+  Remove-Item -LiteralPath $RefRoot -Recurse -Force -ErrorAction SilentlyContinue
+  New-Item -ItemType Directory -Force -Path "$RefRoot\ledger" | Out-Null
+  $passed = 0; $failed = 0
+  if ($reason) {
+    $units = @(); $failed = 1; $lines.Add("refused: the reference manifest: $reason")
+  } else {
+    foreach ($u in $units) {
+      $watch = [Diagnostics.Stopwatch]::StartNew()
+      $why = $null
+      try {
+        $script = Join-Path $refDir ($u.script -replace '/', '\')
+        if (-not (Test-Path -LiteralPath $script -PathType Leaf)) { $why = "script $($u.script) is missing" }
+        else {
+          New-Item -ItemType Directory -Force -Path "$RefRoot\$($u.id)" | Out-Null
+          $out = "$RefRoot\$($u.id)\out"
+          $argv = @('-B', 'renderer\shell\solve_test.py', '--unit', "$($u.profile)/$($u.fixture)", '--script', $script,
+                    '--out', $out, '--lane', $u.lane, '--ledger', "$RefRoot\ledger")
+          $code = Invoke-Program $Py $argv "$RefRoot\$($u.id)\unit.log" 30
+          if ($code -ne 0) { $why = "exit $code" } else { $why = Test-ReferenceRun $out }
+        }
+      } catch { $why = $_.Exception.Message }
+      $watch.Stop()
+      $result = 'pass'
+      if (-not $why) { $passed++ }
+      else {
+        $result = "fail: $why"
+        if ($Rehearsal -and $WarmUpKind -eq 'failed' -and $u.lane -eq 'window') {
+          Log "rehearsal: reference $($u.id) failed in the window lane ($why) on a runner with no GPU; the batches go on"
+        } else { $failed++ }
+      }
+      $lines.Add(('{0} {1}/{2} {3} {4} s: {5}' -f $u.id, $u.profile, $u.fixture, $u.lane, [int]$watch.Elapsed.TotalSeconds, $result))
+    }
+  }
+  $lines.Insert(0, ('reference: {0} units, {1} passed' -f $units.Count, $passed))
+  Write-Utf8 "$Logs\reference.txt" $lines.ToArray()
+  Log $lines[0]
+  try {
+    Write-Utf8 "$RunDir\REFERENCE" $lines.ToArray()
+    Push-Private "adr-d03 run $($P.run_id): the reference gate" @("$RunRel/REFERENCE")
+  } catch { Log "pushing REFERENCE: $($_.Exception.Message)"; Add-Failure 'REFERENCE not pushed'; return 34 }
+  if ($failed -gt 0) {
+    Log 'the reference batch failed: no batch played'
+    Add-Failure "the reference batch failed: no batch played ($($lines[0]))"
+    return 40
+  }
+  return 0
+}
+
 function Invoke-Batches {
   if ($P.suite -notlike 'd03-*') { throw 'the private repository is for the d03 suites only' }
   # A warm-up that failed for a reason other than the foreground rule stops the suite before its first batch (CS Q9).
@@ -641,6 +738,9 @@ function Invoke-Batches {
     Write-Utf8 "$runDir\STARTED" @(([ordered]@{ run_id = $P.run_id; sha = $P.sha; suite = $P.suite; start = $P.start } | ConvertTo-Json -Compress))
     Push-Private "adr-d03 run $($P.run_id): started" @("$runRel/STARTED")
   } catch { Log "pushing STARTED: $($_.Exception.Message)"; Add-Failure 'STARTED not pushed'; return 34 }
+  # E-F13: the reference batch plays and passes on this machine before any batch is polled for.
+  $gate = Invoke-ReferenceGate $runDir $runRel
+  if ($gate -ne 0) { return $gate }
   for ($n = 1; ; $n++) {
     $batchRel = "$runRel/batch-$n"
     $batchDir = "$runDir\batch-$n"

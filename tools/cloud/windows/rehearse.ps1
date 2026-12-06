@@ -42,7 +42,10 @@
 # file URL. Copy-Inputs copies no J0 inputs (no cloud call), so the batch's reach unit is refused. While the watch
 # waits, this script plays the run's agents: once batch-1 is DONE it pushes batch-2 in a wrong format, and once that
 # is DONE it pushes END. The watch's verdict for these suites is rehearsal_d03.py's: the watch ends 1 (failed or
-# refused units, not a script error), and the bare repository's main holds what a run of those units must leave.
+# refused units, not a script error), and the bare repository's main holds what a run of those units must leave,
+# REFERENCE included: run.ps1's reference gate (E-F13) plays the public reference batch before batch-1, and every
+# chrome-lane unit must pass there. The runner has no GPU, so its warm-up fails and a window-lane reference unit is
+# logged and excused; the reference mode reports it as not checked here, as the VM's gate plays it.
 # Git refuses a repository that another user owns, and `-c safe.directory` does not reach upload-pack, so the seed
 # makes the run user the bare repository's owner and names it in Git's system safe.directory for this session's own
 # pushes.
@@ -310,7 +313,8 @@ function Get-D03Verdict([int]$Code) {
     ForEach-Object { '--temp'; "$($_.FullName)\AppData\Local\Temp" })
   $kind = 'verdict'; if ((Get-RehearsalBatch) -eq 'reference') { $kind = 'reference-verdict' }
   if ($kind -eq 'reference-verdict') {
-    $verdict = Invoke-Generator @($kind, $check, '--tree', (Get-RunTree $P), '--run-id', $P.run_id, '--code', "$Code")
+    $verdict = Invoke-Generator @($kind, $check, '--tree', (Get-RunTree $P), '--run-id', $P.run_id, '--code', "$Code",
+      '--logs', 'C:\m600\logs')
   } else {
     $verdict = Invoke-Generator (@($kind, $check, '--tree', (Get-RunTree $P), '--run-id', $P.run_id, '--code', "$Code",
       '--logs', 'C:\m600\logs', '--key', 'C:\m600\key') + $temps)

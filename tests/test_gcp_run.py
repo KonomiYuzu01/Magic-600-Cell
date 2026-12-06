@@ -1395,10 +1395,12 @@ class D03RehearsalTests(unittest.TestCase):
         for i, line in enumerate(code):
             if re.search(r"\$Rehearsal\b|\$RehearsalPrivate\b", line):
                 self.assertTrue(first < i < last, f"run.ps1:{i + 1} uses the rehearsal guard outside the private section")
-        # The guard waives two things and nothing else: the URL's shape check and the deploy key's read. gcloud
+        # The guard waives three things and nothing else: the URL's shape check, the deploy key's read and (E-F13) a
+        # window-lane reference failure after a failed warm-up, besides the warm-up's own stop. gcloud
         # appears only in Get-DeployKey, which is called once, in the guard's else branch.
         self.assertEqual([l.strip() for l in code if "$Rehearsal" in l and "$Rehearsal =" not in l and "RehearsalPrivate =" not in l],
-                         ["if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }",
+                         ["if ($Rehearsal -and $WarmUpKind -eq 'failed' -and $u.lane -eq 'window') {",
+                          "if ($Rehearsal) { Log 'rehearsal: the warm-up failed (a runner with no GPU); the batches go on' }",
                           "if ($Rehearsal) { Log 'rehearsal: a local bare repository stands in for the private one; no deploy key is read' }"])
         batches = "\n".join(block(code, "function Invoke-Batches", "Invoke-Git @('clone'"))
         branch = batches.split("if ($Rehearsal) {", 1)[1].split("\n  else {\n", 1)[1].split("\n  }\n", 1)[0]
@@ -1497,6 +1499,7 @@ class D03RehearsalTests(unittest.TestCase):
         (run / "END").write_text("end\n", encoding="utf-8")
         (run / "report.json").write_text("{}", encoding="utf-8")
         (run / "report-judged.json").write_text("{}", encoding="utf-8")
+        self.write_gate(run)
         (self.dir / "logs").mkdir(exist_ok=True)
         self.assertEqual(self.gen.reference_verdict(root, "run", "rehearsal-9", 0), [])
         first = batch / "results" / units[0]["id"] / "out"
@@ -1541,10 +1544,20 @@ class D03RehearsalTests(unittest.TestCase):
         self.gen.end(root, tree, "rehearsal-1")
         (run / "report.json").write_text(json.dumps({"defects": {"planted": ["zz-synth-1"]}}), encoding="utf-8")
         (run / "report-judged.json").write_text("{}", encoding="utf-8")  # E-F5: the agent's judged.json, then this
+        self.write_gate(run)
         (self.dir / "logs").mkdir(exist_ok=True)
         (self.dir / "logs" / "run.log").write_text("unit r01 not started: J0 reach inputs were not uploaded to "
                                                    "inputs/j0-reach/\nEND found: the run is over\n", encoding="utf-8")
         return root
+
+    def write_gate(self, run: Path, results: dict | None = None) -> None:
+        """REFERENCE as run.ps1's gate pushes it (E-F13): every reference unit passed, unless results says otherwise."""
+        units = self.gen.reference_units()
+        lines = [f"{u['id']} {u['profile']}/{u['fixture']} {u['lane']} 40 s: {(results or {}).get(u['id'], 'pass')}"
+                 for u in units]
+        passed = sum(line.endswith(": pass") for line in lines)
+        (run / "REFERENCE").write_text("\n".join([f"reference: {len(units)} units, {passed} passed"] + lines) + "\n",
+                                       encoding="utf-8")
 
     def judge(self, root: Path, code: int = 1, tree: str = "run") -> list[str]:
         return self.gen.verdict(root, tree, "rehearsal-1", code, self.dir / "logs", [self.dir / "temp"], self.dir / "key")
@@ -1580,6 +1593,143 @@ class D03RehearsalTests(unittest.TestCase):
                 change()
                 bad = self.judge(root, code)
                 self.assertTrue(any(words in line for line in bad), bad)
+
+    def test_f13_run_ps1_plays_the_reference_gate_before_any_batch(self):
+        # E-F13: the window lane failed on the rehearsal's runner (no GPU), so it can only be proved on the VM. After
+        # STARTED is pushed and before batch-1 is polled for, run.ps1 plays every unit of the public reference batch
+        # at the run's commit, outside the work tree, and stops the suite with 40 when one fails.
+        code = ps_code(RUN_PS1)
+        text = "\n".join(code)
+        gate = "\n".join(block(code, "function Invoke-ReferenceGate", "function Invoke-Batches"))
+        batches = "\n".join(block(code, "function Invoke-Batches", "Log \"waiting for $batchRel/READY\""))
+        self.assertLess(batches.index('Push-Private "adr-d03 run $($P.run_id): started"'),
+                        batches.index("$gate = Invoke-ReferenceGate $runDir $runRel"))
+        self.assertIn("if ($gate -ne 0) { return $gate }", batches)
+        self.assertEqual(sum("Invoke-ReferenceGate $" in l for l in code), 1)
+        self.assertIn('$RefRoot = "$Root\\refcheck"', text)
+        self.assertIn('$refDir = "$Repo\\renderer\\shell\\d03_reference"', gate)
+        self.assertIn('$manifest = Get-Content -Raw -LiteralPath "$refDir\\manifest.json"', gate)
+        self.assertIn("$reason = Test-Manifest $manifest 1", gate)  # an empty or malformed manifest fails closed
+        self.assertIn("if ($u.kind -ne 'solve' -or $u.sealed)", gate)
+        self.assertIn("} catch { $reason = 'manifest.json is missing or unreadable' }", gate)
+        # A fresh folder each time, a fresh empty ledger, and the allowlist's solve form with the unit's own lane.
+        self.assertLess(gate.index("Remove-Item -LiteralPath $RefRoot -Recurse -Force"), gate.index("Invoke-Program"))
+        self.assertIn('New-Item -ItemType Directory -Force -Path "$RefRoot\\ledger"', gate)
+        self.assertIn("$argv = @('-B', 'renderer\\shell\\solve_test.py', '--unit', \"$($u.profile)/$($u.fixture)\", "
+                      "'--script', $script,\n                    '--out', $out, '--lane', $u.lane, '--ledger', "
+                      "\"$RefRoot\\ledger\")", gate)
+        self.assertIn('$out = "$RefRoot\\$($u.id)\\out"', gate)
+        self.assertNotIn("$Root\\work", gate)
+        self.assertNotIn("$LedgerRoot", gate)
+        self.assertNotIn("--defects", gate)
+        # The pass rule: exit 0, completed true, "since" on every dump line.
+        self.assertIn('if ($code -ne 0) { $why = "exit $code" } else { $why = Test-ReferenceRun $out }', gate)
+        run = "\n".join(block(code, "function Test-ReferenceRun", "return $null"))
+        self.assertIn("$done = $record.PSObject.Properties['completed']", run)
+        self.assertIn("if ($null -eq $done -or $done.Value -ne $true) { return 'it did not complete' }", run)
+        self.assertIn("""foreach ($line in $dumps) { if ($line -notmatch '"since"\\s*:') {""", run)
+        self.assertIn("if ($dumps.Count -eq 0) { return 'it wrote no dump' }", run)
+        # REFERENCE: its head and one line per unit, in the log and pushed; nothing else is pushed; 40 after the push.
+        self.assertIn("$lines.Insert(0, ('reference: {0} units, {1} passed' -f $units.Count, $passed))", gate)
+        self.assertIn("$lines.Add(('{0} {1}/{2} {3} {4} s: {5}' -f $u.id, $u.profile, $u.fixture, $u.lane, "
+                      "[int]$watch.Elapsed.TotalSeconds, $result))", gate)
+        self.assertIn('Write-Utf8 "$Logs\\reference.txt" $lines.ToArray()', gate)
+        self.assertEqual([l.strip() for l in gate.splitlines() if "Push-Private" in l],
+                         ['Push-Private "adr-d03 run $($P.run_id): the reference gate" @("$RunRel/REFERENCE")'])
+        self.assertIn("Add-Failure 'REFERENCE not pushed'; return 34", gate)
+        self.assertLess(gate.index("Push-Private"), gate.index("return 40"))
+        self.assertLess(gate.index("Push-Private"), gate.index('Add-Failure "the reference batch failed: no batch played'))
+        # The rehearsal alone, after a failed warm-up, excuses a window-lane failure; a chrome-lane failure counts.
+        self.assertIn("if ($Rehearsal -and $WarmUpKind -eq 'failed' -and $u.lane -eq 'window') {", gate)
+        header = RUN_PS1.read_text(encoding="utf-8")
+        self.assertIn("# 40 the reference batch failed: no batch played (E-F13; REFERENCE names each unit)", header)
+        self.assertIn("then plays the reference gate (E-F13)", header)
+
+    def test_f13_a_reference_record_is_in_no_real_units_attempt_count(self):
+        # E-F13: the reference keys are the real units' keys. Under C:\m600\refcheck, a reference record is outside
+        # what nearby() scans for a real unit (its out folder's parent and C:\m600\work); under the work tree it
+        # would have counted as an attempt.
+        sys.path.insert(0, str(ROOT / "renderer" / "shell"))
+        try:
+            import solve_test
+        finally:
+            sys.path.remove(str(ROOT / "renderer" / "shell"))
+        root = self.dir / "m600"
+        ledger = root / "private" / "adr-d03" / "run"
+        ledger.mkdir(parents=True)
+        key = solve_test.unit_key("novice", "lv3-residual", None, False)
+        record = json.dumps({"format": solve_test.RECORD_FORMAT, "key": key, "status": "played"})
+        real = root / "work" / "batch-1" / "u01" / "out"
+        for where, counted in ((root / "refcheck" / "ref01" / "out", 0), (root / "work" / "refcheck" / "ref01" / "out", 1)):
+            with self.subTest(where=str(where.relative_to(root))):
+                where.mkdir(parents=True)
+                (where / "solve-test.json").write_text(record, encoding="utf-8")
+                self.assertEqual(solve_test.attempts(real, key, [ledger]), counted)
+                shutil.rmtree(where.parents[1])
+
+    def test_f13_the_verdicts_read_the_reference_gate(self):
+        # E-F13: d03-run and d03-rerun need REFERENCE with every chrome-lane unit passed; a window-lane unit fails
+        # nothing only on a runner whose warm-up failed. The reference mode reports that unit as not checked here.
+        units = self.gen.reference_units()
+        window = [u["id"] for u in units if u["lane"] == "window"]
+        chrome = [u["id"] for u in units if u["lane"] == "chrome"]
+        self.assertTrue(window and chrome)
+        root = self.fake_run()
+        run = root / "adr-d03/run/rehearsal-1"
+        log = self.dir / "logs" / "run.log"
+        gpu_less = log.read_text(encoding="utf-8") + self.gen.NO_GPU + "\n"
+        cases = [({}, False, None), ({window[0]: "fail: exit 1"}, True, None),
+                 ({window[0]: "fail: exit 1"}, False, f"{window[0]} (window lane) did not pass"),
+                 ({chrome[0]: "fail: it did not complete"}, True, f"{chrome[0]} (chrome lane) did not pass"),
+                 ("missing", False, "REFERENCE was not pushed")]
+        for results, no_gpu, words in cases:
+            with self.subTest(results=results, no_gpu=no_gpu):
+                if results == "missing":
+                    (run / "REFERENCE").unlink()
+                else:
+                    self.write_gate(run, results)
+                if no_gpu:
+                    log.write_text(gpu_less, encoding="utf-8")
+                bad = self.judge(root)
+                if words is None:
+                    self.assertEqual(bad, [])
+                else:
+                    self.assertTrue(any(words in line for line in bad), bad)
+                shutil.rmtree(root)
+                shutil.rmtree(self.dir / "logs")
+                root = self.fake_run()
+                run = root / "adr-d03/run/rehearsal-1"
+        # The reference mode: with no GPU, the window unit's failed play fails nothing, the watch may end 1 for it,
+        # and it is reported as not checked here; with a GPU it fails the verdict.
+        ref = self.dir / "ref"
+        self.gen.seed(ref, "run", "rehearsal-9", reference=True)
+        run = ref / "adr-d03/run/rehearsal-9"
+        batch = run / "batch-1"
+        n = len(units)
+        (batch / "DONE").write_text(f"batch 1: {n} units, {n - 1} passed, 0 answered, 0 not built, 0 not run, "
+                                    "1 failed or refused\n", encoding="utf-8")
+        for unit in units:
+            out = batch / "results" / unit["id"] / "out"
+            (out / "unit").mkdir(parents=True)
+            done = unit["lane"] == "chrome"
+            (out / "solve-test.json").write_text(json.dumps({"status": "played" if done else "failed",
+                                                             "completed": done}), encoding="utf-8")
+            (out / "unit" / "dumps.jsonl").write_text(json.dumps({"do": "start", "since": []}) + "\n" if done else "",
+                                                      encoding="utf-8")
+        for name in ("END", "report.json", "report-judged.json"):
+            (run / name).write_text("{}", encoding="utf-8")
+        self.write_gate(run, {window[0]: "fail: exit 1"})
+        logs = self.dir / "ref-logs"
+        logs.mkdir()
+        self.assertTrue(self.gen.reference_verdict(ref, "run", "rehearsal-9", 1, logs))
+        (logs / "run.log").write_text(self.gen.NO_GPU + "\n", encoding="utf-8")
+        self.assertEqual(self.gen.reference_verdict(ref, "run", "rehearsal-9", 1, logs), [])
+        self.assertEqual(self.gen.reference_verdict(ref, "run", "rehearsal-9", 0, logs), [])
+        self.assertEqual(self.gen.not_checked(logs), [f"{window[0]} not checked here: no GPU; the VM's reference gate plays it"])
+        self.assertEqual(self.gen.not_checked(self.dir / "none"), [])
+        self.assertTrue(self.gen.reference_verdict(ref, "run", "rehearsal-9", 2, logs))
+        self.write_gate(run, {chrome[0]: "fail: exit 1"})
+        self.assertTrue(any("REFERENCE" in line for line in self.gen.reference_verdict(ref, "run", "rehearsal-9", 1, logs)))
 
     def test_a7_every_suite_warms_up_once_unscored(self):
         # The T4 probe of 6 December 2026 failed its first, cold smoke run only because the window held the foreground

@@ -125,9 +125,13 @@ integrator gives you that hash.
 Give the printed **run id** to the integrator. The run's agents then push their batches to the private repository,
 in `adr-d03/run/<run-id>/batch-<n>/`. The VM:
 
-1. plays each batch;
-2. pushes the results back to the private repository;
-3. stops when `adr-d03/run/<run-id>/END` appears, or 30 minutes before the cap.
+1. plays the public reference batch (`renderer/shell/d03_reference/`) before any batch, and pushes
+   `adr-d03/run/<run-id>/REFERENCE`, one line per unit (E-F13). If a unit fails, the VM plays no batch and ends with
+   exit code 40; REFERENCE says which unit failed and why. This is the only place the window lane is proved, as the
+   free rehearsal runner has no GPU. Wait for REFERENCE before the agents start;
+2. plays each batch;
+3. pushes the results back to the private repository;
+4. stops when `adr-d03/run/<run-id>/END` appears, or 30 minutes before the cap.
 
 The batch format is in the header of `windows/run.ps1`.
 

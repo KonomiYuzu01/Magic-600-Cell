@@ -184,20 +184,74 @@ def judged(root: Path, tree: str, run_id: str) -> None:
     write_json(run_folder(root, tree, run_id) / "judged.json", {"format": JUDGED_FORMAT, "units": {}})
 
 
-def reference_verdict(root: Path, tree: str, run_id: str, code: int) -> list[str]:
+# E-F13: run.ps1's log line when the rehearsal's warm-up failed (a runner with no GPU), and what a window-lane
+# reference unit is then reported as: the runner cannot draw it, and the VM's reference gate plays it on a GPU.
+NO_GPU = "rehearsal: the warm-up failed (a runner with no GPU); the batches go on"
+NOT_CHECKED = "not checked here: no GPU; the VM's reference gate plays it"
+GATE = "REFERENCE"
+
+
+def no_gpu(logs: Path | None) -> bool:
+    return logs is not None and NO_GPU in text_of(logs / "run.log")
+
+
+def gate_problems(run: Path, units: list[dict], gpu_missing: bool) -> list[str]:
+    """E-F13: the reference gate's record, adr-d03/<tree>/<run-id>/REFERENCE: pushed, a head line for every unit,
+    and one line per unit that passed; a window-lane unit is excused only on a runner with no GPU."""
+    raw = text_of(run / GATE)
+    lines = raw.splitlines()
+    if not lines:
+        return ["REFERENCE was not pushed (E-F13's gate)"]
+    bad = []
+    if raw.startswith("\ufeff"):
+        bad.append("REFERENCE starts with a BOM")
+    head = re.fullmatch(r"reference: (\d+) units, (\d+) passed", lines[0].lstrip("\ufeff"))
+    if not head or int(head.group(1)) != len(units):
+        bad.append(f"REFERENCE's head reads {lines[0]!r}")
+    got = {}
+    for line in lines[1:]:
+        m = re.fullmatch(r"([a-z0-9-]+) ([a-z0-9_-]+/[a-z0-9_-]+) (chrome|window) (\d+) s: (.+)", line)
+        if m:
+            got[m.group(1)] = m
+    for unit in units:
+        m = got.get(unit["id"])
+        if m is None or m.group(2) != f"{unit['profile']}/{unit['fixture']}" or m.group(3) != unit["lane"]:
+            bad.append(f"REFERENCE has no line for {unit['id']}")
+        elif m.group(5) != "pass" and not (gpu_missing and unit["lane"] == "window"):
+            bad.append(f"REFERENCE: {unit['id']} ({unit['lane']} lane) did not pass: {m.group(5)}")
+    return bad
+
+
+def not_checked(logs: Path | None) -> list[str]:
+    """The reference units this runner cannot check (a window-lane unit with no GPU), as the verdict reports them."""
+    return [f"{unit['id']} {NOT_CHECKED}" for unit in reference_units() if no_gpu(logs) and unit["lane"] == "window"]
+
+
+def reference_verdict(root: Path, tree: str, run_id: str, code: int, logs: Path | None = None) -> list[str]:
     """The reference mode's checks (E-F8): the watch ended 0; every unit played and completed; none was not run;
-    every dump names the steps played since the one before (E-F3); END, the report and the judged report are there."""
+    every dump names the steps played since the one before (E-F3); END, the report and the judged report are there;
+    the reference gate's REFERENCE passed (E-F13). On a runner whose warm-up failed (no GPU), a window-lane unit is
+    not checked here (not_checked): its failure fails nothing, and the watch may end 1 for it alone."""
     bad: list[str] = []
     run = run_folder(root, tree, run_id)
-    if code != 0:
-        bad.append(f"the watch ended with {code}, not 0")
     units = reference_units()
+    excused = {unit["id"] for unit in units if no_gpu(logs) and unit["lane"] == "window"}
+    if code != 0 and not (code == 1 and excused):
+        bad.append(f"the watch ended with {code}, not 0")
     one = run / "batch-1"
     done = text_of(one / "DONE").strip()
     n = len(units)
-    if done != f"batch 1: {n} units, {n} passed, 0 answered, 0 not built, 0 not run, 0 failed or refused":
+    head = re.fullmatch(r"batch 1: (\d+) units, (\d+) passed, 0 answered, 0 not built, 0 not run, (\d+) failed or refused",
+                        done)
+    if not head or int(head.group(1)) != n or int(head.group(2)) + int(head.group(3)) != n \
+            or int(head.group(2)) < n - len(excused):
         bad.append(f"batch-1/DONE reads {done!r}")
+    if code == 1 and excused and head and int(head.group(3)) == 0:
+        bad.append("the watch ended with 1, but no unit failed")
+    bad += gate_problems(run, units, bool(excused) or no_gpu(logs))
     for unit in units:
+        if unit["id"] in excused:
+            continue
         out = one / "results" / unit["id"] / "out"
         try:
             record = json.loads(text_of(out / "solve-test.json") or "null") or {}
@@ -282,6 +336,8 @@ def verdict(root: Path, tree: str, run_id: str, code: int, logs: Path, temps: li
         bad.append("report.json is missing or does not name the planted defect")
     if not (run / "report-judged.json").is_file():
         bad.append("report-judged.json is missing (E-F5)")
+    # E-F13: the reference gate played before batch-1, and every chrome-lane unit passed there.
+    bad += gate_problems(run, reference_units(), no_gpu(logs))
     for folder in (one, two, logs):
         for path in sorted(folder.rglob("*")) if folder.is_dir() else []:
             if path.is_file() and SYNTH in text_of(path):
@@ -317,7 +373,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "reference-verdict":
         if args.code is None:
             parser.error("reference-verdict needs --code")
-        bad = reference_verdict(args.dir, args.tree, args.run_id, args.code)
+        bad = reference_verdict(args.dir, args.tree, args.run_id, args.code, args.logs)
+        for line in not_checked(args.logs):
+            print(f"rehearsal: {line}")
         for line in bad:
             print(f"rehearsal: {line}")
         print("rehearsal: the reference batch went as it must" if not bad else f"rehearsal: {len(bad)} check(s) failed")
