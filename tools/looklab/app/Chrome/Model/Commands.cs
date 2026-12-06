@@ -302,3 +302,18 @@ public static class CheckChipWords
 
     private static string Word(CheckResult result) => result.ToString().ToLowerInvariant();
 }
+
+// ADR-D03 A6 (D03-P-41; ADR-D01.33): a long list builds only the rows in view. The palette builds a window of Shown rows
+// around the highlighted row; History, past From entries, builds the entries in view by the scroll offset
+// (VirtualRows.Range) and stands the rest in with their height. Below From, History builds every entry, as before.
+public static class LongLists
+{
+    public const int From = 200;
+
+    // The first of the palette's built rows: the highlighted row sits in the window, which never runs past the list.
+    public static int PaletteFirst(int selected, int rows, int shown) => Math.Clamp(selected - shown / 2, 0, Math.Max(0, rows - shown));
+
+    // Which History entries, by their place from the newest, are built for this scroll offset.
+    public static (int First, int Count) History(int entries, double rowHeight, double offset, double viewHeight) =>
+        entries > From ? VirtualRows.Range(entries, rowHeight, offset, viewHeight) : (0, Math.Max(0, entries));
+}

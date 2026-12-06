@@ -15,6 +15,19 @@ internal static class D03UiA
         DockAndBarReadRows(host, frame, fault);
         BarCheckChipAndParameters(host, frame, fault);
         SampleDockUndoActsOnTheSampleHistory(host, frame, fault);
+        LongHistoryBuildsTheRowsInView(host, frame, fault);
+    }
+
+    // A6 (D03-P-41): a History past LongLists.From entries builds only the entries in view, with spacers for the rest.
+    private static void LongHistoryBuildsTheRowsInView(Node host, ChromeFrame frame, string fault)
+    {
+        var moves = new MoveHistory();
+        for (int i = 0; i < LongLists.From * 2; i++) moves.Commit("hand", $"twist(cell {i % 120}, axis 0, +1)", "10:00", "commit twist", new[] { "t" });
+        var dock = new HistoryPanel(moves, new LayoutHistory(), () => frame.Tokens);
+        host.AddChild(dock); dock.Refresh();
+        int entries = dock.List.GetChildren().Count(row => row.HasMeta("entry"));
+        Require(entries > 0 && entries < 40 && dock.List.FindChild("HistoryBelow", false, false) != null, fault, $"a long history built {entries} entry rows");
+        dock.QueueFree();
     }
 
     // A2 (D03-P-28): the sample dock's Undo and Redo, through the sample mount's run (SampleMount.SampleDockRun), move the

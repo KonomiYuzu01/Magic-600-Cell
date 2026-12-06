@@ -92,6 +92,8 @@ public sealed partial class CommandPalette : ChromeOverlay
         list.AddThemeConstantOverride("separation", 0);
         Query.TextChanged += _ => { Selected = 0; Refresh(); };
         Query.GuiInput += Typed;
+        // ADR-D03 A6 (D03-E-04): backslash input in the typed line, by D2's one expansion (Tab takes the first symbol).
+        SymbolKeys.Attach(Query);
     }
 
     public override void Open() { base.Open(); MenuRow = -1; AliasFor = null; Query.Text = ""; Selected = 0; Refresh(); Query.GrabFocus(); }
@@ -175,7 +177,8 @@ public sealed partial class CommandPalette : ChromeOverlay
         Selected = Rows.Count == 0 ? 0 : Math.Clamp(Selected, 0, Rows.Count - 1);
         foreach (Node child in list.GetChildren()) { list.RemoveChild(child); child.QueueFree(); }
         TokenSet tokens = Tokens();
-        int first = Math.Clamp(Selected - Shown / 2, 0, Math.Max(0, Rows.Count - Shown));
+        // ADR-D03 A6: only the window of Shown rows around the highlighted row is built (LongLists).
+        int first = LongLists.PaletteFirst(Selected, Rows.Count, Shown);
         for (int i = first; i < Math.Min(Rows.Count, first + Shown); i++)
         {
             PaletteRow row = Rows[i]; int index = i;

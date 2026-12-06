@@ -453,6 +453,10 @@ public sealed partial class HistoryPanel : VBoxContainer
     private readonly Func<TokenSet> tokens;
     private readonly HBoxContainer head = new();
     private readonly HashSet<string> open = new(StringComparer.Ordinal);
+    private readonly ScrollContainer scroll;
+    // ADR-D03 A6: the entries the moves list built, by their place from the newest (LongLists.History).
+    private (int First, int Count) built;
+    private (int First, int Count) Window() => LongLists.History(Moves.Entries.Count, tokens().Px("row.height"), scroll.ScrollVertical, scroll.Size.Y);
     private CompletionLog? completions;
     public CompletionLog? Completions
     {
@@ -475,7 +479,9 @@ public sealed partial class HistoryPanel : VBoxContainer
     {
         Moves = moves; Layout = layout; this.tokens = tokens; Name = "HistoryPanel";
         AddChild(head); AddChild(new HSeparator());
-        var scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        scroll = new ScrollContainer { SizeFlagsVertical = SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled };
+        // ADR-D03 A6: past LongLists.From entries, a scroll that brings other entries into view builds them.
+        scroll.GetVScrollBar().ValueChanged += _ => { if (!ShowLayout && Moves.Entries.Count > LongLists.From && Window() != built) Refresh(); };
         List.AddThemeConstantOverride("separation", 0); scroll.AddChild(List); AddChild(scroll);
         moves.Changed += Update; moves.Asked += Refresh; layout.Changed += Refresh; Refresh();
     }
@@ -531,9 +537,15 @@ public sealed partial class HistoryPanel : VBoxContainer
             completedAfter = log.Entries.Reverse().ToLookup(e => e.AfterEntry is { } id && moveIds.Contains(id) ? id : null);
         }
         IReadOnlyList<int>? order = RailOrder?.Invoke();
+        // ADR-D03 A6: a long history builds only the entries in view; spacers stand in for the others' height.
+        built = Window();
+        float rowHeight = t.Px("row.height");
+        if (built.First > 0) List.AddChild(new Control { Name = "HistoryAbove", CustomMinimumSize = new Vector2(0, built.First * rowHeight) });
         // Newest first; the rollback cursor sits between the applied entries and the undone ones.
         for (int i = Moves.Entries.Count - 1; i >= 0; i--)
         {
+            int place = Moves.Entries.Count - 1 - i;
+            if (place < built.First || place >= built.First + built.Count) continue;
             HistoryEntry entry = Moves.Entries[i]; bool undone = i >= Moves.Cursor;
             if (i == Moves.Cursor - 1) List.AddChild(CursorLine(t));
             if (completedAfter != null)
@@ -549,6 +561,8 @@ public sealed partial class HistoryPanel : VBoxContainer
                 List.AddChild(move);
             }
         }
+        int below = Moves.Entries.Count - built.First - built.Count;
+        if (below > 0) List.AddChild(new Control { Name = "HistoryBelow", CustomMinimumSize = new Vector2(0, below * rowHeight) });
         if (Moves.Cursor == 0 && Moves.Entries.Count > 0) List.AddChild(CursorLine(t));
         if (completedAfter != null)
             foreach (CompletionEntry completion in completedAfter[null]) List.AddChild(CompletionRow(t, completion));
@@ -611,7 +625,8 @@ public sealed partial class HistoryPanel : VBoxContainer
         if (!IsInstanceValid(this)) return;
         TokenSet t = tokens();
         IReadOnlyList<int>? order = RailOrder?.Invoke();
-        if (ShowLayout || shown is not { } was || !ReferenceEquals(was.Tokens, t) || was.Plain != PlainList
+        // ADR-D03 A6: a long history is built by its window, so any change builds it again.
+        if (ShowLayout || shown is not { } was || !ReferenceEquals(was.Tokens, t) || was.Plain != PlainList || Moves.Entries.Count > LongLists.From
             || (was.Order == null) != (order == null) || (order != null && !order.SequenceEqual(was.Order!)))
         {
             Refresh();

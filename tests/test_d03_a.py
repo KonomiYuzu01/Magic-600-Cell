@@ -430,6 +430,27 @@ class ReadMinors(unittest.TestCase):
         has(self, "frame.TreeExiting += RowsA.Forget;", text(PROJECT / "ShellChrome.cs"))
 
 
+class A6(unittest.TestCase):
+    """A6 (D03-P-41 part, D03-E-04 part): long lists and backslash input in the palette."""
+
+    def test_the_long_lists_build_the_rows_in_view_and_the_palette_takes_backslash_input(self):
+        """The palette builds a window of its shown rows (LongLists.PaletteFirst); History past LongLists.From entries
+        builds the entries in view by the scroll (VirtualRows.Range, Model/Gallery.cs, read only) with spacers; the
+        palette's typed line takes D2's expansion (SymbolKeys.Attach). The gallery's VirtualList draws text rows only,
+        so the palette and History keep their own rows and share its range rule. Console test
+        D03A6LongListsBuildTheRowsInView; d03-ui LongHistoryBuildsTheRowsInView."""
+        model = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
+        has(self, "entries > From ? VirtualRows.Range(entries, rowHeight, offset, viewHeight)", model)
+        palette = text(LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs")
+        has(self, "SymbolKeys.Attach(Query);", palette)
+        has(self, "int first = LongLists.PaletteFirst(Selected, Rows.Count, Shown);", palette)
+        history = body(text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs"), "public sealed partial class HistoryPanel", "private Control CompletionRow")
+        has(self, "if (place < built.First || place >= built.First + built.Count) continue;", history)
+        has(self, 'Name = "HistoryBelow"', history)
+        has(self, '("D03A6LongListsBuildTheRowsInView", D03A6LongListsBuildTheRowsInView)', text(LAB / "tests" / "D03ATests.cs"))
+        has(self, "LongHistoryBuildsTheRowsInView(host, frame, fault);", text(LAB / "app" / "Live" / "D03UiA.cs"))
+
+
 # A3's focus allowlist: the sites in Chrome/Ui/ that set a control's focus mode to none, counted per file, as A0 found
 # them. The list may only shrink: track A cleared its button sites in A3 (CommandPalette.cs, KeyMapPanel.cs; the commit
 # bar's scrub slider in SessionPanels.cs is no button), C6 and D4 clear theirs.

@@ -18,6 +18,7 @@ internal static partial class Program
         ("D03A8KeyDisclosure", D03A8KeyDisclosure),
         ("D03A5CheckChipWords", D03A5CheckChipWords),
         ("D03A7KeymapFileIsOneLayoutStep", D03A7KeymapFileIsOneLayoutStep),
+        ("D03A6LongListsBuildTheRowsInView", D03A6LongListsBuildTheRowsInView),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -210,5 +211,28 @@ internal static partial class Program
         Sequence(tracker.Layout.Steps.Select(step => step.Name), new[] { "Opened", "Key bindings" }, "applying the file is not one layout step");
         Check(!ReferenceEquals(sets.Keys, defaults), "the key set did not change the keys");
         Check(tracker.Execute("layout.undo", null) == null && room.Parts[4] == KeySets.Default, "an undo did not put the key set back");
+    }
+
+    // A6 (D03-P-41, D03-E-04; ADR-D01.33): the row range of the long lists. The palette's window holds the highlighted
+    // row, never runs past the list and never builds more than its shown rows; History builds every entry up to
+    // LongLists.From and past it only the entries in view, which follow the scroll.
+    private static void D03A6LongListsBuildTheRowsInView()
+    {
+        foreach (int rows in new[] { 0, 1, 5, 12, 13, 40, 5000 })
+            for (int selected = 0; selected < Math.Max(1, rows); selected += Math.Max(1, rows / 17))
+            {
+                int first = LongLists.PaletteFirst(selected, rows, 12);
+                Check(first >= 0 && first <= Math.Max(0, rows - 12) && (rows == 0 || (selected >= first && selected < first + 12)), $"palette window {rows}/{selected}: {first}");
+            }
+        Check(LongLists.History(LongLists.From, 24, 0, 600) == (0, LongLists.From), "a history up to the threshold is not built whole");
+        Check(LongLists.History(0, 24, 0, 600) == (0, 0), "an empty history builds rows");
+        (int First, int Count) top = LongLists.History(5000, 24, 0, 600), deep = LongLists.History(5000, 24, 24 * 3000, 600);
+        Check(top.First == 0 && top.Count <= 600 / 24 + 5 && top.Count >= 600 / 24, "the top of a long history");
+        Check(deep.First <= 3000 && deep.First + deep.Count > 3000 + 600 / 24 && deep.Count <= 600 / 24 + 5, "a long history scrolled deep does not build the rows in view");
+        // The palette's typed line takes D2's one expansion.
+        string line = "> orbit.switch \\" + SixCsService.Symbols.Keys.First();
+        SymbolEdit? edit = SymbolInput.Expand(line, line.Length);
+        Check(edit != null && !edit.Apply(line).Contains('\\') && edit.Apply(line).StartsWith("> orbit.switch ", StringComparison.Ordinal), "the expansion does not take the typed line's backslash name");
+        Check(Read("app/Chrome/Ui/CommandPalette.cs").Contains("SymbolKeys.Attach(Query);", StringComparison.Ordinal), "the palette's typed line has no backslash input");
     }
 }
