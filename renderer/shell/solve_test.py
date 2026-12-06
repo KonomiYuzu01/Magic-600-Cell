@@ -522,11 +522,27 @@ def since(dumps: list[dict], steps: list[dict]) -> list[dict]:
     dumped = [n for n, step in enumerate(steps) if step.get("dump") or n == len(steps) - 1]
     if len(dumps) != len(dumped) + 1:
         return dumps
-    named, first = [{**dumps[0], "since": []}], 0
+    named, first = [{**without(dumps[0], "played"), "since": []}], 0
     for dump, last in zip(dumps[1:], dumped):
-        named.append({**dump, "since": [step_name(step) for step in steps[first:last + 1]]})
+        # F-3: the player's outcome of each step since the previous dump ("played"); a click's goes on its entry.
+        said = {row.get("step"): str(row.get("do", "")) for row in dump.get("played") or [] if isinstance(row, dict)}
+        named.append({**without(dump, "played"),
+                      "since": [outcome(step_name(step), said.get(n)) for n, step in enumerate(steps) if first <= n <= last]})
         first = last + 1
     return named
+
+
+def without(dump: dict, key: str) -> dict:
+    return {k: v for k, v in dump.items() if k != key}
+
+
+def outcome(name: dict, said: str | None) -> dict:
+    """F-3: a click step's entry in "since" with what became of it, from the player's "do" line: clicked, not found, or
+    ambiguous with the count of controls that matched. Other steps keep their name only."""
+    if name["kind"] != "click" or said is None:
+        return name
+    note = re.search(r" \((not found|ambiguous: \d+)\)$", said)
+    return {**name, "outcome": note.group(1) if note else "clicked"}
 
 
 def headless(arguments, popen, out_stream):

@@ -711,6 +711,39 @@ class Fix(Sandbox):
             [{"kind": "wait_ms", "ms": 100}, {"kind": "text", "text": "x"}]])
         self.assertEqual(solve_test.CAPS["dumps"], 12)
 
+    def test_f_3_a_clicks_outcome_reaches_the_next_dumps_since(self):
+        # F-3 (Fable, gate 6): a click that matched nothing marked only its own dump, which a quiet click never writes,
+        # so the agent could not tell. The player keeps every step's outcome until the next dump ("played"), and the
+        # driver puts a click's outcome on its entry in "since": clicked, not found, or ambiguous with the count.
+        class Telling(FakeShell):
+            def __call__(self, *args):
+                dumps, problems = super().__call__(*args)
+                dumps[1]["played"] = [{"step": 0, "do": "click text List (not found)"},
+                                      {"step": 1, "do": "click text O33"}]
+                dumps[2]["played"] = [{"step": 2, "do": "click text Console (ambiguous: 2)"},
+                                      {"step": 3, "do": "chord Escape"}]
+                return dumps, problems
+        unit = "novice/lv3-residual"
+        steps = [{"click": "List"}, {"click": "O33", "dump": True}, {"click": "Console"}, {"chord": "Escape"}]
+        solve_test.run_unit(unit, self.script(unit_script(unit, steps)), self.out("s1"), "chrome", player=Telling())
+        dumps = [json.loads(line) for line in
+                 (self.out("s1") / solve_test.UNIT / "dumps.jsonl").read_text(encoding="utf-8").splitlines()]
+        self.assertEqual([dump["since"] for dump in dumps], [
+            [],
+            [{"kind": "click", "text": "List", "outcome": "not found"}, {"kind": "click", "text": "O33", "outcome": "clicked"}],
+            [{"kind": "click", "text": "Console", "outcome": "ambiguous: 2"}, {"kind": "chord", "key": "Escape"}]])
+        self.assertFalse(any("played" in dump for dump in dumps), "the player's raw list stays out of the agent's dumps")
+        # The player keeps each step's outcome, quiet ones too, and writes them into the next dump.
+        player = (ROOT / "renderer" / "shell" / "project" / "D02" / "ShellJumble.cs").read_text(encoding="utf-8")
+        self.assertIn("private readonly List<(int Step, string Do)> _played = new();", player)
+        tail = player[player.index('throw new FormatException("Unknown D02 script step: " + step);'):]
+        tail = tail[:tail.index("private static string GripPointer")]
+        self.assertIn("_played.Add((_next - 1, _doing));", tail)
+        dump = player[player.index("private void Dump()"):]
+        dump = dump[:dump.index('json.WriteBoolean("sample"')]
+        self.assertIn('json.WriteStartArray("played");', dump)
+        self.assertIn("_played.Clear();", dump)
+
     def test_f2_a_click_step_clicks_the_one_visible_control_with_that_text(self):
         # E-F2: the steps were keys and text only, so the rail, the cap map, the key map's List button and the Console
         # tab were out of reach. A click step names a control by its visible text (a button, a tab, a rail cell); the

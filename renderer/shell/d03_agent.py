@@ -88,8 +88,9 @@ Each step is one object with exactly one of these fields, and optionally "dump":
 receives them; when no text field has the focus, the program receives each character as a key press.
 - "hold", and later "release": a key held down, then let go, named as for "chord".
 - "click": a control clicked by its visible text, written exactly as a screen record shows it: a button's text, a \
-tab's title or a cell's name. The one visible control with that text is clicked; if none or more than one has it, \
-nothing is clicked and the next record says so.
+tab's title or an orbit rail cell's name. Nothing else is clicked by text. The one visible control with that text is \
+clicked; if none or more than one has it, nothing is clicked. Each record's "since" lists the steps played since the \
+record before, and gives each click's outcome there: clicked, not found, or ambiguous with how many matched.
 - "wait_ms": a pause, in milliseconds from 0 to {max_wait}.
 "dump": true records the screen after that step. The start and the last step are always recorded.
 

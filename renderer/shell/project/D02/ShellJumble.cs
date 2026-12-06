@@ -573,6 +573,10 @@ internal sealed partial class D02Driver : Node
     private int _next = -1, _wait = -1;
     private double _sleep;
     private string _doing = "start";
+    // ADR-D03 F-3 (track E): each step's outcome (its "do" line, with a click's "(not found)" or "(ambiguous: n)"),
+    // quiet steps included, kept until the next dump writes them as "played"; the solve test puts a click's outcome
+    // on its entry in that dump's "since".
+    private readonly List<(int Step, string Do)> _played = new();
     // B10: the older releases the script cancelled. C2-1: the whole screen as it read before a cancel (or the negative
     // control's change), with the jobs' clock held until the dump reads it again after frames have passed.
     private int _cancels;
@@ -1021,6 +1025,7 @@ internal sealed partial class D02Driver : Node
         // dumps at once and flushes the buffered input.
         _wait = step.TryGetProperty("quiet", out var quietStep) && quietStep.ValueKind == JsonValueKind.True ? -1
             : step.TryGetProperty("quick", out var quick) && quick.GetBoolean() ? 0 : StepFrames;
+        _played.Add((_next - 1, _doing));
         if (_wait == 0) Input.FlushBufferedEvents();
     }
 
@@ -1171,6 +1176,16 @@ internal sealed partial class D02Driver : Node
             json.WriteString("script", _scriptName);
             json.WriteNumber("step", _next);
             json.WriteString("do", _doing);
+            json.WriteStartArray("played");
+            foreach (var (index, said) in _played)
+            {
+                json.WriteStartObject();
+                json.WriteNumber("step", index);
+                json.WriteString("do", said);
+                json.WriteEndObject();
+            }
+            json.WriteEndArray();
+            _played.Clear();
             json.WriteBoolean("sample", ShellChrome.SampleOn);
             json.WriteStartObject("window");
             json.WriteBoolean("foreground", D02Window.Foreground());

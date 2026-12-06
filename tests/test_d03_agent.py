@@ -178,6 +178,16 @@ class Split(unittest.TestCase):
         self.assertNotIn("a key whose meaning changes", text)
         self.assertIn("text too long for its place", text)
 
+    def test_f_3_the_click_rule_says_what_matches_and_where_its_outcome_shows(self):
+        # F-3: the outcome of a click shows in the next record's "since", not in a record of its own; and what a click
+        # can match is named exactly: buttons, tabs and orbit rail cells, not the strip's cells.
+        text = d03_agent.first(BRIEF)
+        self.assertNotIn("a cell's name", text)
+        self.assertNotIn("the next record says so", text)
+        self.assertIn("a button's text, a tab's title or an orbit rail cell's name", text)
+        self.assertIn('"since"', text)
+        self.assertIn("not found", text)
+
     def test_again_quotes_the_reason(self):
         self.assertIn("step 3: no key is named", d03_agent.again("step 3: no key is named 'X'"))
 
