@@ -176,6 +176,8 @@ NOT_BUILT_EXIT = 3
 NOT_PREPARED = "the unit's data could not be prepared"
 # The problem a unit's record keeps when the unit stopped before it wrote its result: a crash or the runner's kill.
 STOPPED = "the unit stopped before it wrote its result"
+# Part 1 derives no transfer: the ladder shows the sample progress store's value (CS Q7, PV-10).
+NOT_MEASURED = "not measured: part 1 derives no transfer; the ladder shows the sample progress store's value"
 UNIT, RUN = "unit", "run"
 PLAYED = "d03-unit"
 CHECK = "check"
@@ -690,7 +692,8 @@ def report(run: Path, defects_path: Path | None = None, judged_path: Path | None
            "attempts_over_cap": sorted(key for key, seen in keys.items() if len(seen) > CAPS["attempts"]),
            "estimate": "none: the reduced run records per-operation costs and prints no solve-time estimate",
            # A profile with no built fixture among its own or its passed levels has no unit that can play (CS M1).
-           "short": [profile for profile in PROFILES if not playable(profile)]}
+           "short": [profile for profile in PROFILES if not playable(profile)],
+           "transferred": NOT_MEASURED}
     if defects is not None:
         caught = sorted(set(found))
         doc["defects"] = {"planted": planted_ids, "found": caught, "false_alarms": false_alarms,
