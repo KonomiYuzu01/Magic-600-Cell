@@ -123,8 +123,10 @@ public sealed class RowsC : IShellRows
                 if (!wraps && need > control.Size.X + 1)
                     found.Add(Entry(group, control, text, "shortened"));
                 // A chip's text sits in the chip (SessionWidgets.Chip) or in a row in it (ViewFrame.MarkChip).
-                float top = control.GetParent() is PanelContainer { ThemeTypeVariation: "Chip" } ? control.Position.Y
-                    : control.GetParent() is HBoxContainer row && row.GetParent() is PanelContainer { ThemeTypeVariation: "Chip" } ? row.Position.Y + control.Position.Y
+                // (ThemeTypeVariation is a StringName, so it is compared, not pattern-matched.)
+                static bool Chip(Node? node) => node is PanelContainer panel && panel.ThemeTypeVariation.ToString() == "Chip";
+                float top = Chip(control.GetParent()) ? control.Position.Y
+                    : control.GetParent() is HBoxContainer row && Chip(row.GetParent()) ? row.Position.Y + control.Position.Y
                     : float.PositiveInfinity;
                 if (top < 1 || (top < float.PositiveInfinity && font.GetHeight(size) > control.Size.Y + 1))
                     found.Add(Entry(group, control, text, "touches the chip's top edge"));
