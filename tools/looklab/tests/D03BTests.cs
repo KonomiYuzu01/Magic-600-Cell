@@ -9,6 +9,7 @@ internal static partial class Program
     private static IEnumerable<(string Name, Action Run)> D03BTests() => new (string, Action)[]
     {
         ("D03PreviewLateResultDiscarded", D03PreviewLateResultDiscarded),
+        ("D03ResearchRefusedThroughLibrary", D03ResearchRefusedThroughLibrary),
     };
 
     private static readonly IReadOnlyList<OrbitEffect> D03BEffects = new[] { new OrbitEffect("orbit 1", 2, 10), new OrbitEffect("orbit 2", 0, 10) };
@@ -71,5 +72,44 @@ internal static partial class Program
         // After a discard no result is taken.
         preview.Discard();
         Check(!preview.Finish(refused.Release, ready, 8) && preview.Pending == null && preview.Latest == null, "a result was taken with no preview");
+    }
+
+    // B2, row D03-P-16 (R6 J-8): admission checks the word's provenance chain, not only the program that presents it. A
+    // word whose own origin is Library and whose source was a research run's output is refused at a solving preview, with
+    // the same sentence; outside a solving session it is admitted, and a chain without research is admitted anywhere.
+    private static void D03ResearchRefusedThroughLibrary()
+    {
+        var preview = new PreviewModel { SolvingSession = () => true };
+        Origin[] fromResearch = { Origin.Research };
+        Preview macro = preview.Show(Origin.Library, "preview saved", "Library", new[] { "saved" }, PreviewStatus.Ready, null, D03BEffects, D03BProtection, 0,
+            provenance: fromResearch);
+        Check(macro.Status == PreviewStatus.Refused && macro.Reason == PreviewAdmission.ResearchRefused && !macro.Evaluated,
+            "a Library macro saved from research output was admitted at a solving preview: " + macro.Status + " " + macro.Reason);
+        Equal(preview.CommitRefusal(10), PreviewAdmission.ResearchRefused, "the commit refusal");
+        Sequence(macro.Provenance, fromResearch, "the preview does not keep its chain");
+
+        // The solver's own program wrapping that macro: the research input is two links down, and still refused.
+        Preview wrapped = preview.Show(Origin.Solver, "preview wrapped", "program", new[] { "saved" }, PreviewStatus.Ready, null, D03BEffects, D03BProtection, 1,
+            provenance: new[] { Origin.Library, Origin.Research });
+        Check(wrapped.Status == PreviewStatus.Refused && wrapped.Reason == PreviewAdmission.ResearchRefused, "a program wrapping research output was admitted");
+
+        // A chain without research is admitted; outside a solving session the research chain is admitted too (its evidence stays readable).
+        Preview own = preview.Show(Origin.Solver, "preview own", "program", new[] { "own" }, PreviewStatus.Ready, null, D03BEffects, D03BProtection, 2,
+            provenance: new[] { Origin.Library, Origin.Solver });
+        Check(own.Status == PreviewStatus.Ready, "a chain without research was refused: " + own.Reason);
+        preview.SolvingSession = () => false;
+        Check(preview.Show(Origin.Library, "preview saved", "Library", new[] { "saved" }, PreviewStatus.Ready, null, D03BEffects, D03BProtection, 3,
+            provenance: fromResearch).Status == PreviewStatus.Ready, "the research chain was refused outside a solving session");
+
+        // The admission rule and the preview request carry the same chain.
+        Equal(PreviewAdmission.Admit(Origin.Library, fromResearch, true), PreviewAdmission.ResearchRefused, "admission of a Library word from research");
+        Equal(PreviewAdmission.Admit(Origin.Library, new[] { Origin.Solver, Origin.Library }, true), (string?)null, "admission of a chain without research");
+        Equal(PreviewAdmission.Admit(Origin.Library, fromResearch, false), (string?)null, "admission outside a solving session");
+        PreviewRequest request = PreviewRequest.Of(PreviewRequest.SamplePrefix + "1") with { Provenance = new[] { Origin.Library, Origin.Research } };
+        Check(request.Refusal == null && request.Sample == 1 && PreviewRequest.Of(null).Provenance.Count == 0, "the request's own reading changed");
+        preview.SolvingSession = () => true;
+        Preview asked = preview.Show(Origin.Solver, "preview sample 1", "sample", new[] { "s1" }, PreviewStatus.Ready, null, D03BEffects, D03BProtection, 4,
+            provenance: request.Provenance);
+        Check(asked.Status == PreviewStatus.Refused && asked.Reason == PreviewAdmission.ResearchRefused, "the request's chain was not admitted at the preview");
     }
 }
