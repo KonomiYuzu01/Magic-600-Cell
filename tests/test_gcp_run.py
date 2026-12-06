@@ -435,6 +435,9 @@ class GcpRunCostCapTests(StubbedGcloud):
 class GcpRunWindowsTests(StubbedGcloud):
     def run_windows(self, *args: str, **stub: str) -> tuple[int, str, str]:
         stub.setdefault("PRIVATE_REPO", PRIVATE_REPO)
+        if "d03-rerun" in args:  # the re-run names its own list (track E, A3); a dummy list 3 by default
+            stub.setdefault("SEALED_PATH", "adr-d03/sealed/defects-3.json.gz.b64")
+            stub.setdefault("SEALED_SHA256", "0" * 63 + "f")
         return self.run_script(*args, script=WINDOWS, **stub)
 
     def refused(self, words: str, *args: str, **stub: str) -> None:
