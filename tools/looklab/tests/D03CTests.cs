@@ -20,6 +20,7 @@ internal static partial class Program
         ("D03CSampleDraftFeedsUncheckedAndStale", D03CSampleDraftFeedsUncheckedAndStale),
         ("D03CStatusLineNamesTheHoveredSticker", D03CStatusLineNamesTheHoveredSticker),
         ("D03CCameraLinkRowSwitchesTheLink", D03CCameraLinkRowSwitchesTheLink),
+        ("ShellEchoKeepsItsColours", ShellEchoKeepsItsColours),
     };
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
@@ -244,7 +245,7 @@ internal static partial class Program
     }
 
     // C7 (D03-C-04 part): camera.link is a draft row with no key and the link mark's own words; on and off set the link,
-    // nothing toggles it, any other argument is refused with Explore's words for the same rule; the mark follows.
+    // no argument toggles it, any other argument is refused with Explore's words for the same rule; the mark follows.
     private static void D03CCameraLinkRowSwitchesTheLink()
     {
         Equal(ViewLink.Next(true, null), (bool?)false, "no argument toggles a linked rotation");
@@ -255,7 +256,7 @@ internal static partial class Program
             Equal(ViewLink.Next(from, "true"), (bool?)true, "true links");
             Equal(ViewLink.Next(from, "off"), (bool?)false, "off unlinks");
             Equal(ViewLink.Next(from, "false"), (bool?)false, "false unlinks");
-            Equal(ViewLink.Next(from, "sideways"), (bool?)null, "a wrong argument changes the link");
+            Equal(ViewLink.Next(from, "sideways"), (bool?)null, "a wrong argument is not refused");
         }
         Check(ViewLink.ArgumentReason(null) == null && ViewLink.ArgumentReason("off") == null, "a good argument is refused");
         Equal(ViewLink.ArgumentReason("sideways"), ExploreState.ArgumentReason("sideways"), "the refusal's words");
@@ -265,5 +266,18 @@ internal static partial class Program
         using var rows = JsonDocument.Parse(Read("data/design/command-rows-d03.json"));
         var row = rows.RootElement.GetProperty("commands").EnumerateArray().Single(r => r.GetProperty("id").GetString() == ViewLink.Row);
         Check(!row.TryGetProperty("key", out _) && !row.TryGetProperty("keys", out _), "camera.link carries a default key");
+    }
+
+    // C6 (D03-P-11): the shell's input echo names its colours, with exactly the values it has always drawn (a black
+    // backdrop at 0.75, white text), with D02 on or off and with or without the chrome.
+    private static void ShellEchoKeepsItsColours()
+    {
+        var (back, backAlpha) = EchoColours.Of(EchoColours.Backdrop);
+        var (text, textAlpha) = EchoColours.Of(EchoColours.Text);
+        Check(back == new Rgb(0, 0, 0) && backAlpha == 0.75f, "the echo's backdrop changed: " + back + " at " + backAlpha);
+        Check(text == new Rgb(1, 1, 1) && textAlpha == 1f, "the echo's text colour changed: " + text + " at " + textAlpha);
+        bool refused = false;
+        try { EchoColours.Of("echo.other"); } catch (ArgumentOutOfRangeException) { refused = true; }
+        Check(refused, "the echo answers a colour it does not have");
     }
 }

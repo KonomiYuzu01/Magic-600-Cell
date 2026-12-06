@@ -190,13 +190,13 @@ public partial class Shell : Control
         try
         {
             _chrome = new ShellChrome(this, folder, _host != IntPtr.Zero, () => RotationLinked);
-            StyleEcho(_chrome.Frame.Tokens);
             // ADR-D03 C5: both main views' status lines name the sticker under the pointer (the shared pick's hover).
             if (D02.ShellJumble.On)
             {
                 var frame = _chrome.Frame;
                 // ADR-D03 C4 and C6: track C's dump reads the frame (its pane heads and the texts that do not fit).
                 D03.RowsC.Frame = () => _chrome?.Frame;
+                frame.PaneMarksShown = true;
                 // Track C's hooks go with this chrome: cleared when its frame leaves the tree, unless a newer chrome set them.
                 var made = _chrome;
                 frame.TreeExiting += () =>
@@ -613,20 +613,20 @@ public partial class Shell : Control
 
     private void CreateEcho()
     {
+        // ADR-D03 C6 (D03-P-11): the echo's colours by name (EchoColours), with the values it has always drawn.
+        var style = new StyleBoxFlat { BgColor = EchoColour(Magic600.Chrome.EchoColours.Backdrop) };
+        style.SetContentMarginAll(12);
         _echo = new Label { Position = new Vector2(16, 16), MouseFilter = MouseFilterEnum.Ignore, Text = EchoText() };
+        _echo.AddThemeStyleboxOverride("normal", style);
         _echo.AddThemeFontSizeOverride("font_size", 28);
+        _echo.AddThemeColorOverride("font_color", EchoColour(Magic600.Chrome.EchoColours.Text));
         AddChild(_echo);
     }
 
-    // ADR-D03 C6 (D03-P-11, ADR-D01.5): the echo's colours are tokens by name, from the chrome's tokens once it opens; a
-    // bare window (no chrome) keeps Godot's default label.
-    private void StyleEcho(Magic600.Chrome.TokenSet tokens)
+    private static Color EchoColour(string name)
     {
-        if (_echo is null) return;
-        var style = new StyleBoxFlat { BgColor = Magic600.Chrome.ChromeTheme.C(tokens, "surface.window", 0.75f) };
-        style.SetContentMarginAll(12);
-        _echo.AddThemeStyleboxOverride("normal", style);
-        _echo.AddThemeColorOverride("font_color", Magic600.Chrome.ChromeTheme.C(tokens, "text.primary"));
+        var (c, alpha) = Magic600.Chrome.EchoColours.Of(name);
+        return new Color((float)c.R, (float)c.G, (float)c.B, alpha);
     }
 
     private string EchoText() =>

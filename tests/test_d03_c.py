@@ -385,24 +385,29 @@ class SampleStatus(unittest.TestCase):
         self.assertIn("needs the wj-ia-300 session fixture", self.problems(self.good(), state="deep-2")[0])
 
     def test_the_shell_feeds_the_patterns_from_the_sample_draft_and_labels_them(self):
+        # The logic lives in D03/StatusDraft.cs; ShellStatus keeps a few lines of wiring (the read's major 2).
         status = text(PROJECT / "D02" / "ShellStatus.cs")
-        self.assertIn('public const string SampleMapFile = "status-sample-map.json";', status)
-        self.assertIn("if (repairPreview == default && SampleDraftFeed() is { } draftFeed && draftFeed != default)", status)
+        self.assertIn("D03.StatusDraft.Reset();", status)
+        self.assertIn("if (repairPreview == default && D03.StatusDraft.Feed() is { } draftFeed && draftFeed != default)", status)
         self.assertIn("Encode(Marks, preview, repairPreview, sample, fromSample)", status)
-        self.assertIn(': fromSample && fed[i] is not null && i != StatusPatterns.Protected - 1 ? "sample" : "fed";', status)
-        feed = status[status.index("private static StatusPatterns.PreviewFeed? SampleDraftFeed()"):]
-        feed = feed[:feed.index("\n    }\n") + 6]
+        self.assertIn(': D03.StatusDraft.Source(fromSample, fed[i] is not null, i);', status)
+        self.assertEqual(status.count("StatusDraft"), 3)
+        self.assertNotIn("ReadSampleMap", status)
+        draft = text(PROJECT / "D03" / "StatusDraft.cs")
+        self.assertIn('public const string MapFile = "status-sample-map.json";', draft)
+        self.assertIn('Path.Combine(Path.GetDirectoryName(ShellJumble.JumbleFolder()) ?? "", "d03", MapFile);', draft)
+        feed = draft[draft.index("public static StatusPatterns.PreviewFeed? Feed()"):draft.index("public static string Source(")]
         self.assertIn("if (!ShellChrome.SampleOn", feed)
         self.assertIn("map.State != ShellJumble.Bound", feed)
-        self.assertIn("StatusPatterns.SampleFeed(map, model.Pending, model.Scrub, Pieces)", feed)
-        self.assertIn('Path.Combine(Path.GetDirectoryName(ShellJumble.JumbleFolder()) ?? "", "d03", SampleMapFile);', status)
+        self.assertIn("StatusPatterns.SampleFeed(map, model.Pending, model.Scrub, CorePlaces.Pieces)", feed)
+        self.assertIn("catch (Exception error) when (error is IOException", feed)
+        self.assertIn("fromSample && fed && pattern != StatusPatterns.Protected - 1 ? SampleSource : \"fed\"", draft)
         # Staged with the samples tree (build_shell.py copies tools/looklab/data/samples/), and no harness-only name.
         build = imported("build_shell")
         self.assertIn("shutil.copytree(SAMPLES, project / \"samples\", ignore=leave_out_harness_only)", text(SHELL / "build_shell.py"))
         self.assertFalse(build.harness_only("status-sample-map.json"))
         self.assertTrue((LAB / "data" / "samples" / "d03" / "status-sample-map.json").is_file())
         self.assertFalse((LAB / "data" / "design" / "status-sample-map.json").exists())
-        self.assertIn("catch (Exception error) when (error is IOException", feed)
         # The live repair preview's rows stay with ShellPreview outside sample mode only, so scrub and cancel reach
         # the sample draft in sample mode.
         chrome = text(PROJECT / "ShellChrome.cs")
@@ -410,7 +415,6 @@ class SampleStatus(unittest.TestCase):
         console = text(LAB / "tests" / "D03CTests.cs")
         for name in ("D03CSampleMapIsSampleDataOfABoundState", "D03CSampleDraftFeedsUncheckedAndStale"):
             self.assertIn(f'("{name}", {name})', console)
-
 
 class PaneMarks(unittest.TestCase):
     """C4 (D03-F-13, D03-S-16, D03-F-20 part): the frame-wide marks on free and preview panes' heads."""
@@ -477,6 +481,10 @@ class PaneMarks(unittest.TestCase):
         head = frame[frame.index('var paneMarks = new HBoxContainer { Name = "PaneMarks"'):]
         self.assertLess(head.index("tabs.AddChild(paneMarks);"), head.index("tabs.AddChild(new BindingChip(active, binding));"))
         self.assertIn("Global.MarksChanged += QueuePaneMarks;", frame)
+        # Without --d02 no pane head carries a mark: the flag is off by default and only the shell's D02 wiring sets it.
+        self.assertIn("private bool paneMarksQueued, paneMarksShown;", frame)
+        self.assertIn("        if (PaneMarksShown)\n        {\n            var paneMarks = new HBoxContainer", frame)
+        self.assertEqual(text(PROJECT / "Shell.cs").count("frame.PaneMarksShown = true;"), 1)
         self.assertEqual(frame.count("Safe.Raise(MarksChanged);"), 3)  # AddMark, ClearMarks and C7's ReplaceMarks
         shell = text(PROJECT / "Shell.cs")
         self.assertEqual(shell.count("D03.RowsC.Frame = () => _chrome?.Frame;"), 1)
@@ -591,13 +599,21 @@ class LayoutFitAndTokens(unittest.TestCase):
         self.assertIn("Status.TextOverrunBehavior = TextServer.OverrunBehavior.NoTrimming;", footer)
         self.assertIn("statusRow.AddChild(Status); lines.AddChild(statusRow);", footer)
         self.assertIn('row.AddChild(ChromeWidgets.Text(name, "AccentLabel")); row.AddChild(Tools);', footer)
-        shell = text(PROJECT / "Shell.cs")
-        echo = shell[shell.index("private void StyleEcho("):]
-        echo = echo[:echo.index("\n    }\n")]
-        self.assertIn('ChromeTheme.C(tokens, "surface.window", 0.75f)', echo)
-        self.assertIn('ChromeTheme.C(tokens, "text.primary")', echo)
-        self.assertEqual(shell.count("StyleEcho(_chrome.Frame.Tokens);"), 1)
 
+    def test_the_echo_looks_as_before_in_every_mode_and_names_its_colours(self):
+        """The read's major 1: with D02 off (bare or with the chrome) the echo is exactly as before: a backdrop of
+        Color(0, 0, 0, 0.75f) and Colors.White text; its colours are named (EchoColours) and the lint still covers Shell.cs."""
+        model = text(LAB / "app" / "Chrome" / "Model" / "Frame.cs")
+        self.assertIn("Backdrop => (new Rgb(0, 0, 0), 0.75f),", model)
+        self.assertIn("Text => (new Rgb(1, 1, 1), 1f),", model)
+        shell = text(PROJECT / "Shell.cs")
+        echo = shell[shell.index("private void CreateEcho()"):shell.index("private string EchoText()")]
+        self.assertIn("BgColor = EchoColour(Magic600.Chrome.EchoColours.Backdrop)", echo)
+        self.assertIn('_echo.AddThemeColorOverride("font_color", EchoColour(Magic600.Chrome.EchoColours.Text));', echo)
+        self.assertIn("return new Color((float)c.R, (float)c.G, (float)c.B, alpha);", echo)
+        self.assertNotIn("StyleEcho", shell)  # no restyle by the chrome's theme, with D02 on or off
+        self.assertIn("ShellEchoKeepsItsColours", text(LAB / "tests" / "D03CTests.cs"))
+        self.assertIn(r'Path.Combine(Root, "renderer/shell/project"), "*.cs", SearchOption.AllDirectories', text(LAB / "tests" / "A5GalleryTests.cs"))
 
 class CameraLink(unittest.TestCase):
     """C7 (D03-C-04 part): the draft row camera.link, with no key, switches the link the shell already has."""
@@ -625,7 +641,10 @@ class CameraLink(unittest.TestCase):
         constructor = re.findall(r"public RowsC\(", rows)
         self.assertEqual(constructor, [])  # the constructor does nothing (IShellRows' remarks)
         self.assertIn('("D03CCameraLinkRowSwitchesTheLink", D03CCameraLinkRowSwitchesTheLink)', text(LAB / "tests" / "D03CTests.cs"))
-        self.assertIn("public bool ReplaceMarks(string glyph, ViewMark? with)", text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        replace = frame[frame.index("public bool ReplaceMarks(string glyph, ViewMark? with)"):frame.index("// ADR-D03 C4: the marks this frame shows now")]
+        self.assertIn("Marks.MoveChild(chip, Math.Min(place, Marks.GetChildCount() - 1));", replace)  # in place
+        self.assertIn("added.Insert(Math.Min(at, added.Count), (chip, with));", replace)
 
 
 class GodotConstants(unittest.TestCase):

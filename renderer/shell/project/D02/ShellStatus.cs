@@ -43,18 +43,12 @@ internal static class ShellStatus
     private static ulong? positionsAt;
     private static int commandCode;
     private static string command = "";
-    // ADR-D03 C3: the sample status map (the staged samples/d03/, beside samples/jumble/) and the sample draft's last feed, kept while its preview and
-    // scrub stay the same, so an unchanged draft never re-encodes the channel.
-    public const string SampleMapFile = "status-sample-map.json";
-    private static StatusPatterns.SampleMap? sampleMap;
-    private static bool sampleMapRead;
-    private static (Preview? Preview, int Scrub, StatusPatterns.PreviewFeed Feed) sampleDraft;
 
     public static void Load(ChromeFrame frame, string folder)
     {
         table = StatusPatterns.Parse(File.ReadAllText(Path.Combine(folder, "status-patterns.json")), frame.Tokens);
         chrome = frame;
-        (sampleMap, sampleMapRead, sampleDraft) = (null, false, default);
+        D03.StatusDraft.Reset();
         collect = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("M600_D02_SCRIPT"));
         foreach (var pieces in Marks) pieces.Clear();
         Positions.Clear();
@@ -155,7 +149,7 @@ internal static class ShellStatus
         var repairPreview = ShellPreview.StatusAt(revision);
         // ADR-D03 C3: with no repair preview, the sample draft's preview feeds the patterns from the sample map.
         bool fromSample = false;
-        if (repairPreview == default && SampleDraftFeed() is { } draftFeed && draftFeed != default)
+        if (repairPreview == default && D03.StatusDraft.Feed() is { } draftFeed && draftFeed != default)
             (repairPreview, fromSample) = (draftFeed, true);
         var sample = sampleOn && fixture is { } f && f.State == ShellJumble.Bound ? f : null;
         if (!dirty && prepared?.Revision == revision && moving == preview && repair == repairPreview && activeFixture == sample) return;
@@ -217,33 +211,6 @@ internal static class ShellStatus
         preparedHeld = new PieceBytes(pending, bytes, sources);
     }
 
-    /// <summary>
-    /// ADR-D03 C3 (D03-C-13): in sample mode, on the bound sample state the sample map names, the feed of the sample
-    /// draft's preview (StatusPatterns.SampleFeed), or none. The map is read once; its named failures are reported and
-    /// leave the patterns to the other sources.
-    /// </summary>
-    private static string SampleMapPath() =>
-        Path.Combine(Path.GetDirectoryName(ShellJumble.JumbleFolder()) ?? "", "d03", SampleMapFile);
-
-    private static StatusPatterns.PreviewFeed? SampleDraftFeed()
-    {
-        if (!ShellChrome.SampleOn || D03.RowsC.Sample?.Invoke() is not { } mount) return null;
-        if (!sampleMapRead)
-        {
-            sampleMapRead = true;
-            try { sampleMap = StatusPatterns.ReadSampleMap(File.ReadAllText(SampleMapPath()), Pieces); }
-            catch (Exception error) when (error is IOException or UnauthorizedAccessException or JsonException or InvalidDataException or KeyNotFoundException or InvalidOperationException or FormatException)
-            {
-                Safe.Report(error);
-            }
-        }
-        if (sampleMap is not { } map || map.State != ShellJumble.Bound) return null;
-        var model = mount.Demo.Preview;
-        if (!ReferenceEquals(sampleDraft.Preview, model.Pending) || sampleDraft.Scrub != model.Scrub)
-            sampleDraft = (model.Pending, model.Scrub, StatusPatterns.SampleFeed(map, model.Pending, model.Scrub, Pieces));
-        return sampleDraft.Feed;
-    }
-
     // The status bytes of one revision from its marks, the turn row's preview and the sample fixture, with the
     // conflict set (the protected pieces the preview moves).
     private static (byte[] Bytes, string[] Sources, HashSet<int> Conflicts) Encode(HashSet<int>[] marks, byte[]? preview,
@@ -257,8 +224,7 @@ internal static class ShellStatus
         for (int i = 0; i < statuses.Length; i++)
         {
             statuses[i] = fed[i] ?? sample?.Statuses[i] ?? Array.Empty<int>();
-            sources[i] = fed[i] is null && sample is not null ? "fixture"
-                : fromSample && fed[i] is not null && i != StatusPatterns.Protected - 1 ? "sample" : "fed";
+            sources[i] = fed[i] is null && sample is not null ? "fixture" : D03.StatusDraft.Source(fromSample, fed[i] is not null, i);
         }
 
         var nextConflicts = statuses[StatusPatterns.Conflict - 1].ToHashSet();

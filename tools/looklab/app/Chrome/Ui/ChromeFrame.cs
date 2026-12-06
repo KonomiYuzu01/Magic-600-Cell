@@ -146,16 +146,26 @@ public sealed partial class ViewFrame : PanelContainer
         Safe.Raise(MarksChanged);
     }
 
-    // ADR-D03 C7: replaces the marks with this glyph by the given mark (or removes them), in place; answers whether the
-    // frame showed one. A host's next describe draws the marks again in its own order.
+    // ADR-D03 C7: replaces the first mark with this glyph by the given mark at the same place (or removes it), and
+    // drops any further mark with the glyph; answers whether the frame showed one.
     public bool ReplaceMarks(string glyph, ViewMark? with)
     {
-        var old = added.Where(shown => shown.Mark.Glyph == glyph && IsInstanceValid(shown.Chip)).ToArray();
-        foreach (var (chip, _) in old) { Marks.RemoveChild(chip); chip.QueueFree(); }
+        int at = added.FindIndex(shown => shown.Mark.Glyph == glyph && IsInstanceValid(shown.Chip));
+        if (at < 0) return false;
+        int place = added[at].Chip.GetIndex();
+        foreach (var (chip, _) in added.Where(shown => shown.Mark.Glyph == glyph && IsInstanceValid(shown.Chip)).ToArray())
+        {
+            Marks.RemoveChild(chip); chip.QueueFree();
+        }
         added.RemoveAll(shown => shown.Mark.Glyph == glyph);
-        if (old.Length > 0 && with != null) AddMark(with.Glyph, with.Words, with.Colour, with.Tooltip);
-        else if (old.Length > 0) Safe.Raise(MarksChanged);
-        return old.Length > 0;
+        if (with != null)
+        {
+            PanelContainer chip = MarkChip(tokens, ShowLabels, with);
+            Marks.AddChild(chip); Marks.MoveChild(chip, Math.Min(place, Marks.GetChildCount() - 1));
+            added.Insert(Math.Min(at, added.Count), (chip, with));
+        }
+        Safe.Raise(MarksChanged);
+        return true;
     }
 
     // ADR-D03 C4: the marks this frame shows now, each with its chip (whose "slot" meta the host may set after adding).
@@ -805,9 +815,12 @@ public sealed partial class ChromeFrame : Control
         tabs.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
         // ADR-D03 C4 (ADR-D01.39, .51; D03-F-13, D03-S-16, D03-F-20): the pane's head is its only frame, so it carries
         // the frame-wide marks beside its binding chip.
-        var paneMarks = new HBoxContainer { Name = "PaneMarks", MouseFilter = MouseFilterEnum.Ignore };
-        paneMarks.SetMeta("pane", active);
-        tabs.AddChild(paneMarks); paneMarkRows.Add(paneMarks); FillPaneMarks(paneMarks);
+        if (PaneMarksShown)
+        {
+            var paneMarks = new HBoxContainer { Name = "PaneMarks", MouseFilter = MouseFilterEnum.Ignore };
+            paneMarks.SetMeta("pane", active);
+            tabs.AddChild(paneMarks); paneMarkRows.Add(paneMarks); FillPaneMarks(paneMarks);
+        }
         // ADR-D01.42: the shown free view names its source beside the close button.
         if (panes.TryGetValue(active, out Pane? bound) && bound.Binding is { } binding) tabs.AddChild(new BindingChip(active, binding));
         Button close = ChromeWidgets.Tool("", "Close " + active); ChromeIcons.Apply(close, "pane.close", Tokens.Px("icon.small")); close.Pressed += () => Model.Close(active); tabs.AddChild(close);
@@ -836,7 +849,15 @@ public sealed partial class ChromeFrame : Control
     // Global's frame shows them, which every free and preview pane's head repeats with the same mark control and words.
     public static readonly IReadOnlyList<string> PaneMarkSlots = new[] { ExploreState.Slot, PracticeMark.Slot, ColourMark.Slot };
     private readonly List<HBoxContainer> paneMarkRows = new();
-    private bool paneMarksQueued;
+    private bool paneMarksQueued, paneMarksShown;
+
+    // Off by default: a host turns the pane heads' marks on (the product shell with --d02 only), and the frame is built
+    // again with them; with it off no pane head carries a mark, as before ADR-D03.
+    public bool PaneMarksShown
+    {
+        get => paneMarksShown;
+        set { if (value != paneMarksShown) { paneMarksShown = value; dirty = true; } }
+    }
 
     // The host sets a mark's slot after adding it, so the heads are filled once the frame's marks have settled.
     private void QueuePaneMarks()
