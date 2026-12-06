@@ -807,6 +807,29 @@ class Fix(Sandbox):
         (self.root / "STARTED").unlink()
         self.assertIsNone(solve_test.report(self.root)["started"])
 
+    def test_f10_the_brief_names_the_keys_of_the_passed_levels_rows(self):
+        # E-F10: a card gave its rows but not their keys, so a blind attempt 1 could not know the finder's key, which
+        # the profile has been taught. Each card's keys list every default binding of its rows; a row with no binding
+        # gets a null key; a brief holds no key of a row outside the passed levels' cards.
+        doc = solve_test.brief("novice", solve_test.unit_fixture("novice", "lv3-residual"))
+        lv0 = next(card for card in doc["cards"] if card["level"] == "LV0")
+        self.assertIn({"row": "command.find", "key": "Space", "context": "global"}, lv0["keys"])
+        self.assertIn({"row": "help.open", "key": "Shift+Slash", "context": "global", "argument": "keys",
+                       "label": "Keyboard shortcuts"}, lv0["keys"])
+        keymap = json.loads((solve_test.ROOT / "tools/looklab/data/design/keymap.json").read_text(encoding="utf-8"))
+        for card in doc["cards"]:
+            rows = set(card["rows"])
+            self.assertEqual({key["row"] for key in card["keys"]}, rows, card["level"])
+            for key in card["keys"]:
+                bound = [b for b in keymap["bindings"] if b["command"] == key["row"]]
+                if key["key"] is None:
+                    self.assertEqual((bound, key), ([], {"row": key["row"], "key": None}))
+                else:
+                    self.assertIn(key["key"], [b["key"] for b in bound])
+        named = {key["row"] for card in doc["cards"] for key in card["keys"]}
+        self.assertEqual(named, {row for card in doc["cards"] for row in card["rows"]})
+        self.assertEqual(solve_test.brief("newcomer", solve_test.unit_fixture("newcomer", "lv1-locate"))["cards"], [])
+
 
 class Runner(unittest.TestCase):
     """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes
