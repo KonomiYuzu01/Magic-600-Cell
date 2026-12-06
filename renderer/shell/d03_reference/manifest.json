@@ -1,9 +1,24 @@
 {
   "format": "m600-d03-batch/1",
   "batch": 1,
-  "note": "ADR-D03's public reference batch (E-F8): unsealed solve units that the cloud rehearsal plays through solve_test.py as run.ps1 does, on a free runner. Each unit must play and complete. The integrator owns the units; ref01 is the example that proves the mode: it plays its task, since an answer alone completes no unit (E-F12).",
+  "note": "ADR-D03's public reference batch (E-F8; re-run gate 1): one known-good unit per unit of the re-run, each naming its item through the command finder's typed mode, the only key being the finder's (command.find), which every profile's brief lists. The cloud rehearsal plays it through solve_test.py as run.ps1 does, on a free runner; each unit must play and complete, which needs a dump that shows the named item.",
   "units": [
-    {"id": "ref01", "kind": "solve", "profile": "novice", "fixture": "lv3-residual", "script": "scripts/ref01.json",
-     "seed": 0, "lane": "chrome", "sealed": false}
+    {"id": "ref01", "kind": "solve", "profile": "novice", "fixture": "lv3-residual", "script": "scripts/ref01.json", "seed": 0, "lane": "chrome", "sealed": false},
+    {"id": "ref02", "kind": "solve", "profile": "novice", "fixture": "lv3-unknown", "script": "scripts/ref02.json", "seed": 0, "lane": "chrome", "sealed": false},
+    {"id": "ref03", "kind": "solve", "profile": "novice", "fixture": "lv5-wanted", "script": "scripts/ref03.json", "seed": 0, "lane": "chrome", "sealed": false},
+    {"id": "ref04", "kind": "solve", "profile": "novice", "fixture": "lv5-buffer", "script": "scripts/ref04.json", "seed": 0, "lane": "chrome", "sealed": false},
+    {"id": "ref05", "kind": "solve", "profile": "practitioner", "fixture": "lv3-residual", "script": "scripts/ref05.json", "seed": 0, "lane": "chrome", "sealed": false},
+    {"id": "ref06", "kind": "solve", "profile": "practitioner", "fixture": "lv3-unknown", "script": "scripts/ref06.json", "seed": 0, "lane": "chrome", "sealed": false},
+    {"id": "ref07", "kind": "solve", "profile": "practitioner", "fixture": "lv5-wanted", "script": "scripts/ref07.json", "seed": 0, "lane": "chrome", "sealed": false},
+    {"id": "ref08", "kind": "solve", "profile": "practitioner", "fixture": "lv5-buffer", "script": "scripts/ref08.json", "seed": 0, "lane": "chrome", "sealed": false},
+    {"id": "ref09", "kind": "solve", "profile": "solver", "fixture": "lv3-residual", "script": "scripts/ref09.json", "seed": 0, "lane": "chrome", "sealed": false},
+    {"id": "ref10", "kind": "solve", "profile": "solver", "fixture": "lv3-unknown", "script": "scripts/ref10.json", "seed": 0, "lane": "chrome", "sealed": false},
+    {"id": "ref11", "kind": "solve", "profile": "solver", "fixture": "lv5-wanted", "script": "scripts/ref11.json", "seed": 0, "lane": "chrome", "sealed": false},
+    {"id": "ref12", "kind": "solve", "profile": "solver", "fixture": "lv5-buffer", "script": "scripts/ref12.json", "seed": 0, "lane": "chrome", "sealed": false},
+    {"id": "ref13", "kind": "solve", "profile": "expert", "fixture": "lv3-residual", "script": "scripts/ref13.json", "seed": 0, "lane": "chrome", "sealed": false},
+    {"id": "ref14", "kind": "solve", "profile": "expert", "fixture": "lv3-unknown", "script": "scripts/ref14.json", "seed": 0, "lane": "chrome", "sealed": false},
+    {"id": "ref15", "kind": "solve", "profile": "expert", "fixture": "lv5-wanted", "script": "scripts/ref15.json", "seed": 0, "lane": "chrome", "sealed": false},
+    {"id": "ref16", "kind": "solve", "profile": "expert", "fixture": "lv5-buffer", "script": "scripts/ref16.json", "seed": 0, "lane": "chrome", "sealed": false},
+    {"id": "ref17", "kind": "solve", "profile": "researcher", "fixture": "lj1-cap", "script": "scripts/ref17.json", "seed": 0, "lane": "window", "sealed": false}
   ]
 }

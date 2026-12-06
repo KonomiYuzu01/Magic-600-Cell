@@ -1,0 +1,16 @@
+{
+  "format": "magic600-d03-unit-script/1",
+  "unit": "researcher/lj1-cap",
+  "attempt": 1,
+  "steps": [
+    {"wait_ms": 3000},
+    {"chord": "Space"},
+    {"wait_ms": 300},
+    {"text": "> jumble.cap.name 91"},
+    {"wait_ms": 200, "dump": true},
+    {"chord": "Enter"},
+    {"wait_ms": 1500}
+  ],
+  "answer": 957,
+  "note": "Reference for researcher/lj1-cap: the finder's typed mode names cap 91; the last dump has named 91 and the cap map's line cap 91 with N_c 957."
+}
