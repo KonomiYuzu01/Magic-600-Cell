@@ -1653,6 +1653,19 @@ class D03RehearsalTests(unittest.TestCase):
         self.assertNotRegex(unit, r"return [\"']refused:", "a refusal names its reason in the unit's result")
         self.assertEqual(unit.count("return (Deny-Unit $U.id "), 5)  # script, driver, seal, names, J0 inputs
 
+    def test_a_unit_that_stopped_mid_play_sends_back_its_record_only(self):
+        # Fable's closure check: after a crash or the 30-minute kill the driver's withholding of out/run never ran, so
+        # the raw files would go back unchecked. For a unit whose record still says 'started', only the record (and the
+        # driver's own logs, whose lines hold no leak word) goes back, never out/run.
+        body = self.batches()
+        self.assertIn('$status = (Get-Content -Raw -LiteralPath $record | ConvertFrom-Json).status', body)
+        stopped = body[body.index("if ($status -eq 'started') {"):]
+        stopped = stopped[:stopped.index("\n        }\n")]
+        self.assertIn('Copy-Item -LiteralPath $record -Destination "$dest\\out" -Force -ErrorAction SilentlyContinue', stopped)
+        self.assertIn('$items = @("$work\\$($u.id)\\unit.log", "$work\\$($u.id)\\unit.log.err")', stopped)
+        self.assertNotIn("\\out\"", stopped.split("$items = ", 1)[1])
+        self.assertLess(body.index("if ($status -eq 'started') {"), body.index("foreach ($item in $items) {"))
+
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
 class D03RerunSealedTests(StubbedGcloud):
