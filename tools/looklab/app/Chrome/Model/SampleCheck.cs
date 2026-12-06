@@ -106,6 +106,11 @@ public static class SampleCheck
 // keeps its stated refusal.
 public sealed record PreviewSample(string Statement, string Source, string Origin, string Name, IReadOnlyList<string> Moves, string? Refusal = null)
 {
+    // B3 (D03-P-14, D03-P-06): the author class of what presents the sample, or none for a typed twist; the frame of its
+    // overlay follows it. The samples take no input from elsewhere, so their chain is empty.
+    public AuthorClass? Author { get; init; }
+    public IReadOnlyList<Magic600.Chrome.Origin> Provenance { get; init; } = Array.Empty<Magic600.Chrome.Origin>();
+
     public PreviewCheck Check() => Refusal is { } why ? new PreviewCheck(PreviewStatus.Refused, why, Array.Empty<OrbitEffect>(), "Nothing was prepared.") : SampleCheck.Check(Moves);
 }
 
@@ -116,15 +121,20 @@ public static class PreviewSamples
     public static readonly IReadOnlyList<PreviewSample> All = Array.AsReadOnly(new PreviewSample[]
     {
         new("preview my.corner_swap(cell 117)", "own macro", "macro", "my.corner_swap(cell 117)",
-            Twists((117, 2, 1), (341, 0, 1), (117, 2, -1), (341, 0, -1), (117, 2, 1), (88, 3, 2), (117, 2, -1), (88, 3, -2))),
+            Twists((117, 2, 1), (341, 0, 1), (117, 2, -1), (341, 0, -1), (117, 2, 1), (88, 3, 2), (117, 2, -1), (88, 3, -2))) { Author = AuthorClass.Own },
         new("preview run \"sweep.6cs\" on ring 4", "own program", "script", "sweep.6cs on ring 4",
-            Twists((12, 1, 1), (13, 1, 1), (14, 1, 1), (15, 1, 1), (16, 1, 1), (12, 4, -1), (13, 4, -1), (14, 4, -1), (15, 4, -1), (16, 4, -1), (12, 1, -1), (13, 1, -1))),
+            Twists((12, 1, 1), (13, 1, 1), (14, 1, 1), (15, 1, 1), (16, 1, 1), (12, 4, -1), (13, 4, -1), (14, 4, -1), (15, 4, -1), (16, 4, -1), (12, 1, -1), (13, 1, -1))) { Author = AuthorClass.Own },
         new("preview twist(cell 402, axis 1, +1)", "typed twist", "hand", "twist(cell 402, axis 1, +1)", Twists((402, 1, 1))),
         new("preview my.corner_swap(cell 9) |> conjugate(twist(cell 30, axis 0, +1))", "own macro", "macro", "conjugated corner swap",
-            Twists((30, 0, 1), (9, 2, 1), (201, 0, 1), (9, 2, -1), (201, 0, -1), (30, 0, -1))),
+            Twists((30, 0, 1), (9, 2, 1), (201, 0, 1), (9, 2, -1), (201, 0, -1), (30, 0, -1))) { Author = AuthorClass.Own },
         new("preview shared.pack.solve_layer(2)", "package by another author", "script", "shared.pack.solve_layer(2)", Array.Empty<string>(),
-            "in a solving session a word from a package written by someone else is refused"),
+            "in a solving session a word from a package written by someone else is refused") { Author = AuthorClass.Other },
     });
+
+    // B3: the origin a sample's preview names, by its source (PreviewModel.SourceOf), or null for a source no sample has.
+    // Samples that share a source share its author class.
+    public static PreviewOrigin? OriginOf(string source) =>
+        All.FirstOrDefault(s => s.Source == source) is { } sample ? new PreviewOrigin(sample.Provenance, sample.Author) : null;
 }
 
 // Where a command came from. A typed line (the command bar, the console and the palette's typed mode) never

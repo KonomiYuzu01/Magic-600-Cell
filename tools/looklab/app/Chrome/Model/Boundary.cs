@@ -37,12 +37,18 @@ public sealed class BoundaryLedger
 }
 
 // The preview's admission rule by origin (ADR-D02.40): in a solving session a research run's output is refused at
-// preview, with its sentence; the solver's own words and the Library's are admitted.
+// preview, with its sentence; the solver's own words and the Library's are admitted. Admission checks the word's
+// provenance chain, not only the program that presents it (R6 J-8; D03-P-16): a word with any input taken from a
+// research run's output is refused, even when a Library record or the solver's own program wraps it.
 public static class PreviewAdmission
 {
     public const string ResearchRefused = "Refused at preview: uses a research run's output.";
 
-    public static string? Admit(Origin origin, bool solvingSession) => solvingSession && origin == Origin.Research ? ResearchRefused : null;
+    public static string? Admit(Origin origin, bool solvingSession) => Admit(origin, Array.Empty<Origin>(), solvingSession);
+
+    // The word's own origin and the origins of every input in its chain, in any order.
+    public static string? Admit(Origin origin, IEnumerable<Origin> provenance, bool solvingSession) =>
+        solvingSession && (origin == Origin.Research || provenance.Contains(Origin.Research)) ? ResearchRefused : null;
 }
 
 // One letter of a word: a twist of a cap by an item of its menu, written "cap·item".

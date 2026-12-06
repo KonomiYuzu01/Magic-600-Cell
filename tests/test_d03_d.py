@@ -106,6 +106,7 @@ class D1Dumps(unittest.TestCase):
             (lambda dump: dump["d03"].update(c=[{"source": "x"}]), "d03.c[0].source"),
             (lambda dump: dump["d03"]["d"].update(focus_mode="no"), "focus_mode"),
             (lambda dump: dump["d03"]["d"].update(workspace="nowhere"), "workspace"),
+            (lambda dump: dump["d03"].pop("d"), "RowsD.Frame is not set"),
         ):
             dump = good_dump("start")
             change(dump)
@@ -148,7 +149,7 @@ class D1Dumps(unittest.TestCase):
         self.assertIs(run.IN_SAMPLE_MODE, sample)
         self.assertIs(run.ON_FIXTURE, fixture)
         self.assertIn("d03-d-dump", expect)
-        self.assertEqual(sample, {"y", "d03-d-dump"})
+        self.assertEqual(sample, {"y", "d03-d-dump", "d03-d-documents"})
         for name in (p.stem for p in (SHELL / "d02_scripts").glob("d03-d-*.json")):
             self.assertIn(name, d.EXPECT)
 
@@ -157,6 +158,7 @@ class D1Dumps(unittest.TestCase):
                       text(LAB / "tests" / "D03DTests.cs"))
         ui = text(LAB / "app" / "Live" / "D03UiD.cs")
         self.assertIn("ScreenReadsOnlyWhatIsShown(host, fault);", ui)
+        self.assertIn("tree.ScrollToItem(root.GetChild(Many - 1));", ui)
         self.assertIn('Require(!lines.Contains("D1 hidden popup"), fault, "a hidden popup\'s contents are read");', ui)
 
 
@@ -176,17 +178,97 @@ class D2BackslashInput(unittest.TestCase):
         widgets = text(LAB / "app" / "Chrome" / "Ui" / "ScriptWidgets.cs")
         bar = widgets.split("public sealed partial class CommandBar")[1].split("public void Ask(")[0]
         self.assertIn("SymbolKeys.Attach(Input);", bar)
-        self.assertIn("SymbolInput.Expand(field.Text, field.CaretColumn)", widgets)
+        self.assertIn("SymbolInput.Complete(field.Text, field.CaretColumn)", widgets)
+        self.assertIn("field.EmitSignal(LineEdit.SignalName.TextChanged, field.Text);", widgets)
         fields = text(LAB / "app" / "Chrome" / "Ui" / "InspectorPanels.cs")
         begin = fields.split("public void BeginEdit(")[1].split("public string? Type(")[0]
         self.assertIn("SymbolKeys.Attach(Editor);", begin)
-        # Tab is the editor's own key for a candidate; D2 adds no new key and no new word.
-        self.assertIn("Keycode: Godot.Key.Tab, ShiftPressed: false, CtrlPressed: false, AltPressed: false", widgets)
+        # Review point 4: no key in the fields. Tab stays the editor's own key for a candidate; D2 adds no key.
+        keys = widgets.split("public static class SymbolKeys")[1].split("public static class ScriptDrag")[0]
+        self.assertNotIn("Key.", keys)
+        self.assertIn("public static void Attach(LineEdit field) => field.TextChanged += _ => Take(field);", keys)
+        self.assertIn("public static SymbolEdit? Complete(string text, int caret)", text(LAB / "app" / "Chrome" / "Model" / "Editor.cs"))
 
     def test_console_and_headless_checks_carry_d2(self):
         self.assertIn("(nameof(D03DBackslashInputExpandsOneName), D03DBackslashInputExpandsOneName)",
                       text(LAB / "tests" / "D03DTests.cs"))
         self.assertIn("TabTakesASymbolInAField(fault);", text(LAB / "app" / "Live" / "D03UiD.cs"))
+
+
+class D3Documents(unittest.TestCase):
+    """D3 (D03-E-13, E-15, E-20, E-18, E-03, E-22 part): restore, problems, the palette route, the ticks."""
+
+    def test_the_shell_restores_reports_and_routes(self):
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        self.assertIn("DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, ChangedSinceExit), store, compiler)", documents)
+        self.assertNotIn("set.Open(SampleDocuments.MidLogPath);", documents)
+        self.assertIn("set.Route(argument) == OpenRoute.List", documents)
+        self.assertIn("tabs.ShowList(argument!);", documents)
+        # Review point 1: the reporting is D03's (RowsD.cs), and D02's file only calls it.
+        self.assertEqual(documents.count("D03.DocumentProblems.Report(set);"), 2)
+        self.assertIn("D03.DocumentProblems.Mount(sample?.Inspect.Feedback);", documents)
+        self.assertNotIn("Reported", documents)
+        rows = text(PROJECT / "D03" / "RowsD.cs")
+        self.assertIn("tab.Report(Severity.Error, problem.Text, problem.Source, problem.Line);", rows)
+        self.assertIn('json.WriteBoolean("list", tabs.ListOpen);', documents)
+
+    def test_the_model_and_the_row_carry_d3(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "Documents.cs")
+        for pin in ("public enum OpenRoute { Activate, Read, List, Missing }", "public OpenRoute Route(string? argument)",
+                    "public IReadOnlyList<DocumentFeedback> Feedback()", "public static string ExitInventory(MemoryDocumentStore store"):
+            self.assertIn(pin, model)
+        row = text(LAB / "app" / "Chrome" / "Ui" / "DocumentTabs.cs")
+        self.assertIn('public const string DiskSlot = "document.tab.disk";', row)
+        self.assertIn('Label disk = Mark("", "severity.warning", DiskSlot);', row)
+        self.assertIn("public void ShowList(string search) => OpenList(search.Trim(), true);", row)
+        # R6: the solved mark returns before any length is drawn, and the length is the level of the track.
+        tick = row.split("private static void DrawRailTick")[1].split("private static void DrawLamp")[0]
+        self.assertLess(tick.index("if (cell.Solved)"), tick.index("track.Size.X * (float)level"))
+
+    def test_console_and_headless_checks_carry_d3(self):
+        tests = text(LAB / "tests" / "D03DTests.cs")
+        for name in ("D03DDocumentsRestoreWithTheDiskMark", "D03DDocumentProblemsGoToTheSharedTab", "D03DOpenRoutesToTheList",
+                     "D03DLogTicksFollowR6", "D03DInlineOutputsCollapse"):
+            self.assertIn(f"(nameof({name}), {name})", tests)
+        # The row's disk mark and its list are drawn UI: tests/test_shared_chrome.py keeps DocumentRow out of Live/, so
+        # no headless check builds one; gate sitting row 10 (d03-d-documents) sees them in the window.
+        self.assertNotIn("DocumentRow", text(LAB / "app" / "Live" / "D03UiD.cs"))
+
+
+class D5SourcesAndLists(unittest.TestCase):
+    """D5 (D03-E-07 part, D03-P-41 part, D03-P-35, D03-L-01): drag sources, the Problems list, the flash, the card."""
+
+    def test_rail_orbits_and_library_macros_are_drag_sources(self):
+        rail = text(LAB / "app" / "Chrome" / "Ui" / "OrbitRail.cs")
+        self.assertIn('ScriptDrag.Source(this, at => At(at) is int orbit ? SixCsService.Reference("orbit", OrbitAtlas.Name(orbit)) : null);', rail)
+        library = text(LAB / "app" / "Chrome" / "Ui" / "LibraryPanel.cs")
+        self.assertIn('if (record.IsMacro) { string reference = SixCsService.Reference("macro", record.Name); ScriptDrag.Source(name, () => reference); }', library)
+        # A5's scan reads every `() => Call(` in the Library as an action that must send a registry row.
+        panel = library.split("public sealed partial class LibraryPanel")[1].split("public sealed partial class SignatureMarks")[0]
+        self.assertNotRegex(panel, r"\(\) => SixCsService")
+        self.assertIn("public static void Source(Control control, Func<Vector2, string?> reference)", text(LAB / "app" / "Chrome" / "Ui" / "ScriptWidgets.cs"))
+        # Left out: dragging a sticker or a cell out of a view, where a drag turns the camera.
+        self.assertNotIn("ScriptDrag", text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
+
+    def test_problems_build_only_the_rows_in_view(self):
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "InspectorPanels.cs")
+        feedback = panels.split("public sealed partial class FeedbackPanel")[1]
+        self.assertIn("foreach (Problem p in shown.Skip(first).Take(count))", feedback)
+        self.assertIn("FeedbackWindow.Of(Model.Shown.Count(), tokens().Px(\"row.height\"), scroll.ScrollVertical, scroll.Size.Y)", feedback)
+        self.assertNotIn("foreach (Problem p in Model.Shown.Reverse())", feedback)
+        # Review point 2: Find Last Error scrolls after the next frame's layout.
+        self.assertIn("GetTree().Connect(SceneTree.SignalName.ProcessFrame, Callable.From(() => { if (IsInstanceValid(scroll)) scroll.ScrollVertical = offset; }), (uint)ConnectFlags.OneShot);", feedback)
+        model = text(LAB / "app" / "Chrome" / "Model" / "Inspect.cs")
+        self.assertIn("(int first, int count) = VirtualRows.Range(rows, rowHeight, offset, view);", model)
+
+    def test_the_flash_words_come_from_the_model(self):
+        self.assertIn("Feedback.Ended += task => frame.Say(TaskFlash.Words(task)", text(LAB / "app" / "Live" / "SampleInspect.cs"))
+
+    def test_console_checks_carry_d5(self):
+        tests = text(LAB / "tests" / "D03DTests.cs")
+        for name in ("D03DRailOrbitsAndMacrosAreReferences", "D03DProblemsBuildOnlyRowsInView", "D03DCompletionFlashOncePerTask",
+                     "D03DHelpCardKeepsItsWordBudget"):
+            self.assertIn(f"(nameof({name}), {name})", tests)
 
 
 class D1StatusPatterns(unittest.TestCase):
@@ -230,6 +312,83 @@ class D1StatusPatterns(unittest.TestCase):
         self.assertIn("public static IReadOnlyList<StatusOnScreen> Statuses(JsonNode? statusPatterns)",
                       text(LAB / "app" / "Chrome" / "Model" / "Editor.cs"))
         self.assertIn("(nameof(D03DStatusPatternsOnScreen), D03DStatusPatternsOnScreen)", text(LAB / "tests" / "D03DTests.cs"))
+
+
+class D4CaretAndPicks(unittest.TestCase):
+    """D4 (D03-E-01, D03-E-02 part, D03-P-30 part) and gate sitting row 10's script."""
+
+    def test_the_caret_states_cover_their_script(self):
+        states = json.loads((LAB / "data" / "samples" / "caret-states.json").read_text(encoding="utf-8"))
+        self.assertEqual(states["format"], "magic600-caret-states/1")
+        script = (LAB / "data" / "samples" / states["program"]).read_text(encoding="utf-8").splitlines()
+        self.assertEqual(len(states["states"]), len(script))
+        self.assertLessEqual(set(states["states"]), {"mid", "endgame", "fresh"})
+        self.assertIn("Sample data", states["note"])
+
+    def test_the_wiring_is_the_shells_few_lines(self):
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        self.assertEqual(documents.count("D03.SamplePicks.Mount(frame, sample);"), 1)
+        rows = text(PROJECT / "D03" / "RowsD.cs")
+        mount = rows.split("internal static class SamplePicks")[1]
+        for pin in ("ShellPick.SelectionChanged += Picked;", "ShellPick.SelectionChanged -= Picked;", "rail.Chosen += Chosen;",
+                    "rail.Chosen -= Chosen;", "sample.Scripts.CaretState += Caret;", "sample.Scripts.CaretState -= Caret;",
+                    "frame.TreeExiting += () =>", "sample.Solve.Demo.Show(state)"):
+            self.assertIn(pin, mount)
+        self.assertNotIn("Commit", mount)
+
+    def test_reveal_never_takes_focus(self):
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "ScriptPanels.cs")
+        reveal = panels.split("public void Reveal(ScriptEntry entry)")[1].split("private (int First, int Last) Region")[0]
+        self.assertNotIn("GrabFocus", reveal)
+        self.assertIn("Safe.Raise(CaretRested, Open, Code.GetCaretLine() + 1);", panels)
+        scripts = text(LAB / "app" / "Live" / "LabScripts.cs")
+        self.assertIn("if (Outputs.At(cell) is { } command && Find(command) is { } entry) Editor.Reveal(entry);", scripts)
+
+    def test_facts_keep_chosen_by_and_use_existing_words(self):
+        inspect = text(LAB / "app" / "Live" / "SampleInspect.cs")
+        self.assertIn('Inspector.SetFact(PickFacts.Cells, "Cells", cells);', inspect)
+        self.assertIn('Inspector.SetFact(PickFacts.Slots, "Sticker slots", slots);', inspect)
+        self.assertEqual(inspect.count('"Chosen by"'), 1)
+        model = text(LAB / "app" / "Chrome" / "Model" / "Inspect.cs")
+        self.assertIn('piece.Cell is int cell ? FormattableString.Invariant($"cell {cell}") : "off lattice"', model)
+        self.assertIn("OrbitAtlas.Name(orbit), rail!.Tip(orbit)", text(PROJECT / "D03" / "RowsD.cs"))
+
+    def test_track_d_has_no_focus_none_site(self):
+        for name in ("ScreenText.cs", "DocumentTabs.cs", "ScriptPanels.cs", "ScriptWidgets.cs", "InspectorPanels.cs",
+                     "OrbitRail.cs", "LibraryPanel.cs"):
+            self.assertNotIn("FocusModeEnum.None", text(LAB / "app" / "Chrome" / "Ui" / name), name)
+
+    def test_the_documents_script_and_its_expectation(self):
+        d = sidecar()
+        script = json.loads((SHELL / "d02_scripts" / "d03-d-documents.json").read_text(encoding="utf-8"))
+        self.assertEqual(script["name"], "d03-d-documents")
+        self.assertIn("d03-d-documents", d.IN_SAMPLE_MODE)
+
+        def dump(do):
+            line = good_dump(do)
+            line["documents"] = {"row": True, "active": "session", "list": False, "list_rows": [],
+                                 "problems": ["final hash does not match"],
+                                 "tabs": [{"id": i, "diskChanged": i == "sweep.6cs", "lamp": None} for i in d.SAMPLE_DOCUMENTS]}
+            return line
+        dumps = [dump(do) for do in d.DOCUMENT_STEPS]
+        dumps[2]["documents"].update(list=True, list_rows=list(d.SAMPLE_LOGS))
+        for i in (4, 5, 6):
+            dumps[i]["documents"]["active"] = "sweep.6cs"
+        dumps[6]["documents"]["tabs"][5]["lamp"] = "Problems"
+        self.assertEqual(d.expect_documents(dumps, {}, None), [])
+        for break_it, word in ((lambda x: x[2]["documents"].update(list=False), "step 2"),
+                               (lambda x: x[0]["documents"]["tabs"][4].update(diskChanged=True), "changed on disk"),
+                               (lambda x: x[6]["documents"]["tabs"][5].update(lamp="NotCompiled"), "lamp"),
+                               (lambda x: x[3]["documents"].update(problems=[]), "failed log"),
+                               (lambda x: x.pop(), "steps written")):
+            broken = json.loads(json.dumps(dumps))
+            break_it(broken)
+            self.assertTrue(any(word in p for p in d.expect_documents(broken, {}, None)), word)
+
+    def test_console_checks_carry_d4(self):
+        tests = text(LAB / "tests" / "D03DTests.cs")
+        for name in ("D03DCaretShowsTheStateAfterItsLine", "D03DAPickFillsSelectionFactsAndRevealsItsLine"):
+            self.assertIn(f"(nameof({name}), {name})", tests)
 
 
 if __name__ == "__main__":

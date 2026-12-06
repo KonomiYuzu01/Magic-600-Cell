@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text;
 using Magic600.Chrome;
 
 // ADR-D03, track D (dumps, documents and editor inputs): its console tests. Program.cs registers this list once (build step A0); the track
@@ -11,8 +12,252 @@ internal static partial class Program
     {
         (nameof(D03DScreenWordsReadOnlyWhatIsShown), D03DScreenWordsReadOnlyWhatIsShown),
         (nameof(D03DBackslashInputExpandsOneName), D03DBackslashInputExpandsOneName),
+        (nameof(D03DDocumentsRestoreWithTheDiskMark), D03DDocumentsRestoreWithTheDiskMark),
+        (nameof(D03DDocumentProblemsGoToTheSharedTab), D03DDocumentProblemsGoToTheSharedTab),
+        (nameof(D03DOpenRoutesToTheList), D03DOpenRoutesToTheList),
+        (nameof(D03DLogTicksFollowR6), D03DLogTicksFollowR6),
+        (nameof(D03DInlineOutputsCollapse), D03DInlineOutputsCollapse),
+        (nameof(D03DRailOrbitsAndMacrosAreReferences), D03DRailOrbitsAndMacrosAreReferences),
+        (nameof(D03DProblemsBuildOnlyRowsInView), D03DProblemsBuildOnlyRowsInView),
+        (nameof(D03DCompletionFlashOncePerTask), D03DCompletionFlashOncePerTask),
+        (nameof(D03DHelpCardKeepsItsWordBudget), D03DHelpCardKeepsItsWordBudget),
         (nameof(D03DStatusPatternsOnScreen), D03DStatusPatternsOnScreen),
+        (nameof(D03DCaretShowsTheStateAfterItsLine), D03DCaretShowsTheStateAfterItsLine),
+        (nameof(D03DAPickFillsSelectionFactsAndRevealsItsLine), D03DAPickFillsSelectionFactsAndRevealsItsLine),
     };
+
+    // D4 (D03-E-02 part, D03-P-30 part): a pick's cell and sticker fill the Selection facts in PieceInspection.Line's
+    // words; a fact set again keeps its place; a rail cell's entry sits under the orbit's name; the cells an output marks
+    // name it, so a pick there reveals its line; no pick, or a cell no output marks, names none.
+    private static void D03DAPickFillsSelectionFactsAndRevealsItsLine()
+    {
+        var piece = new PieceInspection(4021, 17, 117, false, null);
+        Equal(PickFacts.Of(piece), ("cell 117", "sticker 17"), "a pick on the lattice");
+        Check(piece.Line.Contains("cell 117", StringComparison.Ordinal) && piece.Line.Contains("sticker 17", StringComparison.Ordinal), "the words are not the piece line's");
+        Equal(PickFacts.Of(piece with { Cell = null }), ("off lattice", "sticker 17"), "a pick off the lattice");
+        Equal(PickFacts.Of(null), null, "no pick");
+
+        var model = new InspectorModel();
+        model.AddFact(PickFacts.Cells, "Cells", "1"); model.AddFact(PickFacts.Slots, "Sticker slots", "433"); model.AddFact("selection.source", "Chosen by", "the current twist");
+        int changes = 0; model.Changed += () => changes++;
+        model.SetFact(PickFacts.Cells, "Cells", "cell 117");
+        Sequence(model.Fields.Select(f => f.Id), new[] { PickFacts.Cells, PickFacts.Slots, "selection.source" }, "a fact set again moved");
+        Equal(model[PickFacts.Cells].Display, "cell 117", "the fact's words");
+        Equal(model["selection.source"].Display, "the current twist", "Chosen by keeps its words");
+        model.SetFact(PickFacts.Orbit, "O05", "O05 · trivial · 120 pieces");
+        Check(model[PickFacts.Orbit].Label == "O05" && model[PickFacts.Orbit].IsFact, "the orbit's entry");
+        model.RemoveFact(PickFacts.Orbit); model.RemoveFact(PickFacts.Orbit);
+        Check(model.Fields.All(f => f.Id != PickFacts.Orbit) && changes == 3, "the fact was not removed once");
+
+        var outputs = new OutputCells();
+        outputs.Mark("script.mounts.annotate_ring", new[] { 117 });
+        Equal(outputs.At(117), "script.mounts.annotate_ring", "the output that marks the cell");
+        Equal(outputs.At(118), null, "a cell no output marks"); Equal(outputs.At(null), null, "off the lattice or no pick");
+        outputs.Mark("script.mounts.annotate_ring", new[] { 118 });
+        Check(outputs.At(117) == null && outputs.At(118) == "script.mounts.annotate_ring", "a mark again keeps its old cells");
+        outputs.Clear("script.mounts.annotate_ring");
+        Equal(outputs.At(118), null, "a cleared output still marks");
+    }
+
+    // D4 (D03-E-01): the sample caret states give one demo state for each line of their script; the caret's line names
+    // the state after it, another program none; a file that names an unknown state is refused.
+    private static void D03DCaretShowsTheStateAfterItsLine()
+    {
+        var demo = new SolvingDemo(Atlas);
+        var known = demo.States.Select(s => s.Id).ToHashSet();
+        CaretStates caret = CaretStates.Parse(Read("data/samples/caret-states.json"), known);
+        int lines = Read("data/samples/" + caret.Program).Split('\n').Length - (Read("data/samples/" + caret.Program).EndsWith('\n') ? 1 : 0);
+        Equal(caret.States.Count, lines, "one state for each line of " + caret.Program);
+        Check(caret.States.Distinct().Count() > 1, "the caret states never change");
+        for (int line = 1; line <= lines; line++)
+        {
+            string? state = caret.StateAt(caret.Program, line);
+            Check(state != null && known.Contains(state) && demo.Show(state) && demo.State.Id == state, $"line {line} names no demo state");
+        }
+        Equal(caret.StateAt(caret.Program, lines + 5), caret.States[^1], "a line past the end");
+        Equal(caret.StateAt(caret.Program, 0), null, "no line");
+        Equal(caret.StateAt("census.6cs", 1), null, "another program");
+        Refuse(() => CaretStates.Parse("{\"format\": \"magic600-caret-states/1\", \"program\": \"sweep.6cs\", \"states\": [\"solved\"]}", known), "sweep.6cs");
+        Refuse(() => CaretStates.Parse("{\"format\": \"other/1\", \"program\": \"sweep.6cs\", \"states\": [\"mid\"]}", known), "caret-states");
+    }
+
+    // D5 (D03-E-07): a rail orbit and a Library macro drag into the editor as typed references.
+    private static void D03DRailOrbitsAndMacrosAreReferences()
+    {
+        Equal(SixCsService.Reference("orbit", OrbitAtlas.Name(5)), $"orbit(\"{OrbitAtlas.Name(5)}\")", "an orbit");
+        Equal(SixCsService.Reference("macro", "Three-cycle on roles(Target 1, A 2, B 3)"), "macro(\"Three-cycle on roles(Target 1, A 2, B 3)\")", "a macro");
+        Equal(SixCsService.Reference("macro", "say \"hi\" \\ there"), "macro(\"say \\\"hi\\\" \\\\ there\")", "a macro name's quotes and backslashes");
+        Refuse(() => SixCsService.Reference("sticker", "1"), "sticker");
+    }
+
+    // D5 (D03-P-41, ADR-D01.33): a long Problems list builds only the rows in view, and the room above and below keeps
+    // the list's full height; a short one builds every row.
+    private static void D03DProblemsBuildOnlyRowsInView()
+    {
+        Equal(FeedbackWindow.Of(FeedbackWindow.Built, 20, 400, 100), (0, FeedbackWindow.Built, 0.0, 0.0), "a short list");
+        Equal(FeedbackWindow.Of(0, 20, 0, 100), (0, 0, 0.0, 0.0), "an empty list");
+        // Find Last Error in a long list scrolls to its row; a short list builds every row and needs no scroll.
+        var ids = Enumerable.Range(1, 500).ToList();
+        Equal(FeedbackWindow.Offset(ids, 401, 20), 8000, "the found row's place");
+        Equal(FeedbackWindow.Offset(ids, 9999, 20), null, "a row the list does not hold");
+        Equal(FeedbackWindow.Offset(ids.Take(FeedbackWindow.Built).ToList(), 3, 20), null, "a short list");
+        foreach (double offset in new[] { 0.0, 20 * 500.0, 20 * 9990.0 })
+        {
+            var (first, count, above, below) = FeedbackWindow.Of(10_000, 20, offset, 200);
+            Check(count < 30, $"{count} rows built for a view of 10 at {offset}");
+            Equal(above + count * 20 + below, 10_000 * 20.0, "the list keeps its height");
+            Check(first * 20 <= offset && (first + count) * 20 >= Math.Min(offset + 200, 10_000 * 20), $"the rows in view at {offset} are not built");
+        }
+    }
+
+    // D5 (D03-P-35, ADR-D01.27): a long task's end is one status flash, with its state and name, and progress is none.
+    private static void D03DCompletionFlashOncePerTask()
+    {
+        var feedback = new FeedbackModel(); var flashes = new List<string>();
+        feedback.Ended += task => flashes.Add(TaskFlash.Words(task));
+        TaskItem census = feedback.Start("orbit census (sample)", "tasks", true), other = feedback.Start("render", "tasks", false);
+        Check(feedback.Progress(census.Id, .5) && flashes.Count == 0, "progress flashed");
+        Check(feedback.Finish(census.Id, true) && !feedback.Finish(census.Id, true) && !feedback.Cancel(census.Id), "an ended task ended again");
+        Check(feedback.Cancel(other.Id), "the cancel did not end the task");
+        Sequence(flashes, new[] { "Task ok: orbit census (sample)", "Task cancelled: render" }, "the flashes");
+    }
+
+    // D5 (D03-L-01, R4): the F1 card's words stay within its budget for every glossary term and every command, the
+    // title, the figure's line and basis and the Learn link counted; Learn's page within its own.
+    private static void D03DHelpCardKeepsItsWordBudget()
+    {
+        HelpCatalog help = D02HelpGlossary(out CommandRegistry commands);
+        var topics = help.Levels.SelectMany(level => level.Terms).Concat(commands.Order.Select(id => help.Resolve(id)!).Where(t => t != null)).ToList();
+        Check(topics.Count > 50, "too few topics to check");
+        var learn = new LearnModel(help);
+        foreach (HelpTopic topic in topics)
+        {
+            HelpCardModel card = help.Card(topic);
+            int words = HelpText.Words(topic.Title) + HelpText.Words(card.Reading.Body) + HelpText.Words(card.Reading.FigureLine)
+                + HelpText.Words(card.Reading.Figure?.Basis ?? "") + HelpText.Words(HelpCardModel.LearnLabel);
+            Check(words <= HelpCatalog.CardWords, $"the card of {topic.Id} has {words} words");
+            if (topic.Kind != HelpTopicKind.Term) continue;
+            Check(learn.Select(topic.Id), "Learn lacks " + topic.Id);
+            HelpReading page = learn.Selected!;
+            int pageWords = HelpText.Words(topic.Title) + HelpText.Words(page.Body) + HelpText.Words(page.FigureLine)
+                + HelpText.Words(page.Figure?.Basis ?? "") + HelpText.Words(learn.LevelName);
+            Check(pageWords <= HelpCatalog.LearnWords, $"Learn's page of {topic.Id} has {pageWords} words");
+        }
+    }
+
+    private static (MemoryDocumentStore Store, SampleDocumentCompiler Compiler, SolvingDemo Demo) D03DSample()
+    {
+        var demo = new SolvingDemo(Atlas);
+        MemoryDocumentStore store = SampleDocuments.Store(DocumentTestModel, demo.States,
+            new Dictionary<string, string> { ["census.6cs"] = "edition sample", ["sweep.6cs"] = "edition sample\n}" });
+        return (store, new SampleDocumentCompiler(DocumentTestModel, demo.States), demo);
+    }
+
+    // D3 (D03-E-13, rev6 R-3): the restore at start, on the sample store: the documents open at the sample's exit come
+    // back in their order with their contents at exit; the file changed since keeps both versions and says so.
+    private static void D03DDocumentsRestoreWithTheDiskMark()
+    {
+        var (store, compiler, _) = D03DSample();
+        byte[] before = store.Read("sweep.6cs")!;
+        DocumentSet set = DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, "sweep.6cs"), store, compiler);
+        Sequence(set.Documents.Select(d => d.Id), new[] { "session" }.Concat(SampleDocuments.OpenAtExit), "the restored documents");
+        Equal(set.Active.Id, "session", "the active document at exit");
+        Document sweep = set.Documents.Single(d => d.Id == "sweep.6cs");
+        Check(!sweep.Dirty && sweep.Text == Encoding.UTF8.GetString(before), "the contents at exit are not kept");
+        Equal(sweep.DiskText, Encoding.UTF8.GetString(store.Read("sweep.6cs")!), "the file on disk is not kept beside them");
+        Check(sweep.Signature(null, false).Tip.EndsWith(" · changed on disk since; both versions kept", StringComparison.Ordinal), "the tab does not say so");
+        Check(set.Documents.Where(d => d.Id != "sweep.6cs").All(d => d.DiskText == null && !d.Dirty), "an unchanged file is marked");
+        Document mid = set.Documents.Single(d => d.Id == SampleDocuments.MidLogPath);
+        Check(mid.Verified && set.Documents.Single(d => d.Id == SampleDocuments.BadLogPath).ReadOnly, "the restored logs did not compile");
+        Equal(set.Documents.Single(d => d.Id == "census.6cs").Lamp, CompileLamp.NotCompiled, "a restored script is compiled");
+        // Nothing is written to a document's file until the solver saves.
+        int writes = store.Writes;
+        DocumentSet.Restore(set.ExitInventory(), store, compiler);
+        Equal(store.Writes, writes, "the restore wrote a file");
+    }
+
+    // D3 (D03-E-15): the compile problems go to the shared Problems tab under their document, a script's with its line.
+    private static void D03DDocumentProblemsGoToTheSharedTab()
+    {
+        var (store, compiler, _) = D03DSample();
+        DocumentSet set = DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, "census.6cs"), store, compiler);
+        DocumentFeedback bad = set.Feedback().Single();
+        Equal(bad, new DocumentFeedback(SampleDocuments.BadLogPath, 0, "final hash does not match"), "the failed log's gate");
+        set.Activate("sweep.6cs");
+        Equal(set.Execute("file.document.compile", null), "compiled with problems");
+        DocumentFeedback script = set.Feedback().Single(row => row.Source == "sweep.6cs");
+        Check(script.Line == 2 && script.Text.Contains("closes nothing", StringComparison.Ordinal) && !script.Text.StartsWith("line ", StringComparison.Ordinal),
+            $"the script's problem reads {script}");
+        Equal(set.Feedback().Count, set.Problems().Count, "one row for each problem");
+        var shared = new FeedbackModel();
+        foreach (DocumentFeedback row in set.Feedback()) shared.Report(Severity.Error, row.Text, row.Source, row.Line);
+        Check(shared.Problems.Any(p => p.Source == "sweep.6cs" && p.Line == 2) && shared.Count(Severity.Error) == 2, "the shared tab lacks a row");
+    }
+
+    // D3 (D03-E-20): file.document.open with an argument: an open document by path, id or name is activated (so one
+    // in the overflow list is reached from the palette); a file is read; a search that matches open documents opens
+    // the list; anything else is missing.
+    private static void D03DOpenRoutesToTheList()
+    {
+        var (store, compiler, _) = D03DSample();
+        DocumentSet set = DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, "census.6cs"), store, compiler);
+        Document untitled = set.New(DocumentKind.Script);
+        Equal(set.Route("census.6cs"), OpenRoute.Activate);
+        Equal(set.Route(untitled.Id), OpenRoute.Activate);
+        Equal(set.Route("Untitled script 1"), OpenRoute.Activate);
+        Equal(set.Route("sample-log"), OpenRoute.List);
+        Equal(set.Route("nothing open"), OpenRoute.Missing);
+        Equal(set.Route(" "), OpenRoute.Missing);
+        set.Activate("session");
+        Equal(set.Execute("file.document.open", "Untitled script 1"), "opened Untitled script 1");
+        Equal(set.Active, untitled, "the named document is not active");
+        store.Write("extra.6cs", Encoding.UTF8.GetBytes("edition sample"));
+        Equal(set.Route("extra.6cs"), OpenRoute.Read);
+        Equal(set.Execute("file.document.open", "nothing open"), "file missing · nothing open");
+        Check(set.Search("sample-log").Count == 3, "the list's search");
+    }
+
+    // D3 (D03-E-18, rev6): a log's signature is 35 ticks in the rail's order, each the orbit's residual level as the
+    // rail computes it, so a longer tick means more is left; a solved orbit shows the solved mark and no length.
+    private static void D03DLogTicksFollowR6()
+    {
+        var (store, compiler, demo) = D03DSample();
+        DocumentSet set = DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, "census.6cs"), store, compiler);
+        foreach (string path in new[] { SampleDocuments.MidLogPath, SampleDocuments.EndgameLogPath })
+        {
+            Document log = set.Documents.Single(d => d.Id == path);
+            SolvingState saved = log.Compile!.Facts!.Saved;
+            foreach (bool byId in new[] { false, true })
+            {
+                IReadOnlyList<RailCell> ticks = log.Signature(demo.States[2], byId).Ticks!;
+                Equal(ticks.Count, 35, "35 ticks");
+                Sequence(ticks, OrbitRailModel.Cells(saved, byId), "the ticks are not the rail of the saved state");
+                Sequence(ticks.Select(t => t.Orbit), OrbitRailModel.Order(saved.Atlas, byId), "the rail's order");
+                foreach (RailCell tick in ticks)
+                {
+                    OrbitResidual r = saved.Residuals[tick.Orbit];
+                    Equal(tick.Solved, r.ExactlySolved, "the solved mark of " + tick.Id);
+                    Equal(tick.Level, r.Level(saved.Atlas.Orbits[tick.Orbit].Pieces), "the level of " + tick.Id);
+                    if (tick.Solved) Check(tick.Level is null or 0, "a solved orbit draws a length");
+                    if (tick.Level is double level && r.NotHome is int left) Check(level == Math.Clamp(left / (double)saved.Atlas.Orbits[tick.Orbit].Pieces, 0, 1), "a longer tick is not more left");
+                }
+            }
+        }
+        Check(set.Documents.Single(d => d.Id == SampleDocuments.BadLogPath).Signature(null, false).Ticks == null, "a failed log shows ticks");
+    }
+
+    // D3 (D03-E-03): an inline output collapses and expands, and stays collapsed when its result is computed again.
+    private static void D03DInlineOutputsCollapse()
+    {
+        var store = new ResultStore();
+        var entry = new ScriptEntry("census", "count", ScriptKind.Read, 3);
+        store.Set(entry, "35 orbits");
+        Check(store.Toggle("script.census.count") && store.Of("script.census.count")!.Collapsed, "the output did not collapse");
+        store.Set(entry, "36 orbits");
+        Check(store.Of("script.census.count") is { Collapsed: true, Text: "36 orbits" }, "a new result expanded the output");
+        Check(store.Toggle("script.census.count") && !store.Of("script.census.count")!.Collapsed, "the output did not expand");
+        Check(!store.Toggle("no.such"), "a missing output toggled");
+    }
 
     // D2 (D03-E-04): the one expansion the editor, the command bar, the = fields and the palette's typed line share.
     private static void D03DBackslashInputExpandsOneName()
@@ -34,7 +279,17 @@ internal static partial class Program
         Equal(SymbolInput.Expand("alpha", 5), null, "no backslash");
         Equal(SymbolInput.Expand("", 0), null, "an empty field");
         Equal(SymbolInput.Expand(null!, 0), null, "no text");
-        // The editor's candidates are the same list, so its Tab and a field's Tab take the same symbol.
+        // A one-line field (no key): a complete name becomes its symbol when the next character is typed.
+        Equal(SymbolInput.Complete("a \\to ", 6), new SymbolEdit(2, 5, "→"), "a space after \\to");
+        Equal(SymbolInput.Complete("a \\to ", 6)!.Apply("a \\to "), "a → ", "the space stays");
+        Equal(SymbolInput.Complete("\\in(", 4)!.Symbol, "∈", "an exact name, not the first longer one");
+        Equal(SymbolInput.Complete("\\inv)", 5)!.Symbol, "⁻¹", "the longer name");
+        Equal(SymbolInput.Complete("\\inv", 4), null, "a letter continues the name");
+        Equal(SymbolInput.Complete("\\al ", 4), null, "no symbol has that exact name");
+        Equal(SymbolInput.Complete("\\ ", 2), null, "a lone backslash");
+        Equal(SymbolInput.Complete("x ", 2), null, "no backslash");
+        Equal(SymbolInput.Complete(null!, 3), null, "no text");
+        // The editor's candidates are the same list, so its Tab takes the symbol a field makes for an exact name.
         foreach (string name in SixCsService.Symbols.Keys)
             Equal(SymbolInput.Expand("\\" + name, name.Length + 1)!.Symbol, SixCsService.SymbolCandidates(name)[0].Symbol, "the editor's first candidate for " + name);
     }

@@ -112,7 +112,8 @@ public static class ScriptWidgets
             case ChoiceWidget c:
             {
                 HBoxContainer row = Row(c);
-                var pick = new OptionButton { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, FocusMode = Control.FocusModeEnum.None };
+                // D4: keyboard reach (A3's focus allowlist shrinks): the choice and the switch take focus like any control.
+                var pick = new OptionButton { SizeFlagsHorizontal = Control.SizeFlags.ExpandFill, FocusMode = Control.FocusModeEnum.All };
                 foreach (string option in c.Options) pick.AddItem(option);
                 pick.Selected = Math.Clamp(c.Chosen, 0, Math.Max(0, c.Options.Count - 1)); pick.ItemSelected += i => changed(c.Id, i.ToString(CultureInfo.InvariantCulture)); row.AddChild(pick);
                 return row;
@@ -120,7 +121,7 @@ public static class ScriptWidgets
             case SwitchWidget s:
             {
                 HBoxContainer row = Row(s);
-                var toggle = new CheckButton { ButtonPressed = s.On, FocusMode = Control.FocusModeEnum.None }; toggle.Toggled += on => changed(s.Id, on ? "on" : "off"); row.AddChild(toggle);
+                var toggle = new CheckButton { ButtonPressed = s.On, FocusMode = Control.FocusModeEnum.All }; toggle.Toggled += on => changed(s.Id, on ? "on" : "off"); row.AddChild(toggle);
                 return row;
             }
             case ReferenceWidget r:
@@ -264,20 +265,20 @@ public sealed partial class CommandBar : ChromeOverlay
     }
 }
 
-// ADR-D03 D2 (D03-E-04): backslash input in a one-line field, as in the editor: Tab takes the first symbol for the
-// backslash name before the caret (Model/Editor.cs, SymbolInput). With no name there, Tab does what it did before.
+// ADR-D03 D2 (D03-E-04): backslash input in a one-line field with no key of its own (the editor's Tab stays the
+// editor's): a backslash name that is exactly one symbol's name becomes that symbol when the next character is typed,
+// as a space or a bracket after \to does (Model/Editor.cs, SymbolInput.Complete). The field's text_changed is raised
+// again with the new text, so a listener sees the symbol.
 public static class SymbolKeys
 {
-    public static void Attach(LineEdit field) => field.GuiInput += e =>
-    {
-        if (e is InputEventKey { Pressed: true, Keycode: Godot.Key.Tab, ShiftPressed: false, CtrlPressed: false, AltPressed: false } && Take(field)) field.AcceptEvent();
-    };
+    public static void Attach(LineEdit field) => field.TextChanged += _ => Take(field);
 
-    /// <summary>Takes the first symbol for the backslash name before the caret; false when there is none.</summary>
+    /// <summary>Makes the symbol for the complete name just ended before the caret; false when there is none.</summary>
     public static bool Take(LineEdit field)
     {
-        if (SymbolInput.Expand(field.Text, field.CaretColumn) is not { } edit) return false;
-        field.Text = edit.Apply(field.Text); field.CaretColumn = edit.Caret;
+        if (SymbolInput.Complete(field.Text, field.CaretColumn) is not { } edit) return false;
+        field.Text = edit.Apply(field.Text); field.CaretColumn = edit.Caret + 1;
+        field.EmitSignal(LineEdit.SignalName.TextChanged, field.Text);
         return true;
     }
 }
@@ -287,4 +288,8 @@ public static class ScriptDrag
 {
     public static void Source(Control control, Func<string> reference) =>
         control.SetDragForwarding(Callable.From<Vector2, Variant>(_ => Variant.From(reference())), new Callable(), new Callable());
+
+    // D5 (D03-E-07): a source whose reference depends on where the drag starts (a rail cell); none there, no drag.
+    public static void Source(Control control, Func<Vector2, string?> reference) =>
+        control.SetDragForwarding(Callable.From<Vector2, Variant>(at => reference(at) is { } text ? Variant.From(text) : new Variant()), new Callable(), new Callable());
 }

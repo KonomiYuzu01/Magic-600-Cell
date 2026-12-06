@@ -307,20 +307,23 @@ public sealed partial class TuningPanel : ScrollContainer
         foreach (Node child in roles.GetChildren()) { roles.RemoveChild(child); child.QueueFree(); }
         if (column.FindChild("TuningAdvancedSearch", false, false) is LineEdit find) find.Visible = Model.Advanced;
         if (column.FindChild("TuningAdvanced", false, false) is CheckButton toggle) toggle.SetPressedNoSignal(Model.Advanced);
-        roles.Visible = Model.Advanced;
-        if (!Model.Advanced) return;
+        // ADR-D03 B5 (D03-F-17): the model lists the roles shown; with Advanced off they are the overridden ones, so the
+        // switch never hides an override.
+        IReadOnlyList<string> found = Model.VisibleRoles(search);
+        roles.Visible = found.Count > 0;
+        if (found.Count == 0) return;
         TokenSet tokens = Model.Look.Resolve();
         FrameLayers layers = tokens.System.Layers;
-        IReadOnlyList<string> found = Model.AdvancedRoles(search);
-        // ADR-D01.77: each layer under its heading, the changed roles first, so the panel shows what a change touched.
+        // ADR-D01.77: each layer under its heading, in the model's order (the changed roles first), so the panel shows
+        // what a change touched. The cap of twelve rows never cuts an overridden role.
         foreach ((FrameLayer layer, string heading) in new[] { (FrameLayer.Surface, LayerHeadings[0]), (FrameLayer.Instrument, LayerHeadings[1]) })
         {
-            string[] these = found.Where(r => layers.Layer(r) == layer)
-                .OrderBy(r => Model.Look.Overrides.ContainsKey(r) ? 0 : 1).ThenBy(r => r, StringComparer.Ordinal).ToArray();
+            string[] these = found.Where(r => layers.Layer(r) == layer).ToArray();
             if (these.Length == 0) continue;
+            int shown = Math.Max(12, these.Count(r => Model.Look.Overrides.ContainsKey(r)));
             roles.AddChild(ChromeWidgets.Text(heading, "HeadingLabel"));
-            foreach (string role in these.Take(12)) roles.AddChild(RoleRow(role, tokens, layers));
-            if (these.Length > 12) roles.AddChild(ChromeWidgets.Text($"{these.Length - 12} more; search to narrow", "MicroLabel"));
+            foreach (string role in these.Take(shown)) roles.AddChild(RoleRow(role, tokens, layers));
+            if (these.Length > shown) roles.AddChild(ChromeWidgets.Text($"{these.Length - shown} more; search to narrow", "MicroLabel"));
         }
     }
 

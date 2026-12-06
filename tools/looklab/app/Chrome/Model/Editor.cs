@@ -214,8 +214,13 @@ public static class SixCsService
     public static string Reference(string kind, string id) => kind switch
     {
         "cell" => $"cell({id})", "history" => $"history(\"{id}\")", "fact" => $"fact(\"{id}\")", "orbit" => $"orbit(\"{id}\")",
+        // D5 (D03-E-07): a Library macro by its name, which is free text: quoted, its quotes and backslashes escaped.
+        "macro" => "macro(\"" + Quoted(id) + "\")",
         _ => throw J.Error(kind, "unknown reference kind"),
     };
+
+    private static string Quoted(string text) =>
+        text.Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal);
 
     // The words a typed line may start with, for the console prompt.
     public static IReadOnlyList<string> LineCompletions(string prefix, IEnumerable<string> words) =>
@@ -579,5 +584,18 @@ public static class SymbolInput
         if (SixCsService.SymbolPrefix(text.Substring(0, at)) is not { } name || index < 0) return null;
         var found = SixCsService.SymbolCandidates(name);
         return index < found.Count ? new SymbolEdit(at - name.Length - 1, at, found[index].Symbol) : null;
+    }
+
+    /// <summary>For a one-line field, which takes no key for this (the editor's Tab stays the editor's): the edit when
+    /// the character just typed before <paramref name="caret"/> ends a backslash name that is exactly one symbol's
+    /// name, as a space or a bracket after \to does. The edit replaces the backslash and the name; the typed
+    /// character stays after the symbol. Null otherwise.</summary>
+    public static SymbolEdit? Complete(string text, int caret)
+    {
+        text ??= "";
+        int at = Math.Clamp(caret, 0, text.Length);
+        if (at < 2 || char.IsLetter(text[at - 1])) return null;
+        if (SixCsService.SymbolPrefix(text.Substring(0, at - 1)) is not { Length: > 0 } name) return null;
+        return SixCsService.Symbols.TryGetValue(name, out string? symbol) ? new SymbolEdit(at - 1 - name.Length - 1, at - 1, symbol) : null;
     }
 }

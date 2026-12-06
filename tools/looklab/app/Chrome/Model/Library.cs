@@ -15,6 +15,9 @@ public sealed record LibraryRecord(string Name, LibraryKind Kind, IReadOnlyList<
     // Only a macro joins a phase: a Template binds its roles first, and the other records are not words.
     public bool IsMacro => Kind == LibraryKind.Macro && Word.Count > 0;
     public bool IsTemplate => Kind == LibraryKind.Template && Word.Count > 0 && Roles.Count > 0;
+    // Where the record's word came from (R6 J-8; D03-P-16): the origins of its inputs when it was saved. A record the
+    // solver wrote has none; a record saved from a research run's output names Research, and keeps it when it is bound.
+    public IReadOnlyList<Origin> Provenance { get; init; } = Array.Empty<Origin>();
 }
 
 // One slot of an effect signature: what is known of the word's effect on one orbit. Unknown is never zero.
@@ -50,6 +53,21 @@ public sealed class LibraryModel
     // asks for the selection, which the host refuses with its reason when there is none.
     public const string PreviewArgument = "macro:";
     public static string PreviewRequest(string? name) => PreviewArgument + (name ?? "");
+    // The source a Library macro's preview names, and the statement it stages (LabDemo.StageMacro).
+    public const string Source = "library";
+    public static string Statement(string name) => "preview " + name;
+
+    // B3 (D03-P-14, D03-P-06): where a Library macro's preview came from, by its statement, its prefix's included. The
+    // chain is the Library and the record's own inputs; the author class is the solver's own, since the Library holds
+    // the solver's records (the shipped tools are not macros). A bound Template keeps its Template's inputs.
+    public PreviewOrigin OriginOf(string statement)
+    {
+        string name = statement.StartsWith("preview ", StringComparison.Ordinal) ? statement.Substring(8) : statement;
+        int piped = name.IndexOf(" |> ", StringComparison.Ordinal);
+        if (piped >= 0) name = name.Substring(0, piped);
+        LibraryRecord? r = Find(name) ?? Records.FirstOrDefault(t => t.IsTemplate && name.StartsWith(t.Name + "(", StringComparison.Ordinal));
+        return new PreviewOrigin(new[] { Origin.Library }.Concat(r?.Provenance ?? Array.Empty<Origin>()).ToArray(), AuthorClass.Own);
+    }
 
     public static readonly IReadOnlyList<(string Title, LibraryKind[] Kinds)> Branches = Array.AsReadOnly(new[]
     {
@@ -204,7 +222,7 @@ public sealed class LibraryModel
         string Fill(string twist) => template.Roles.Aggregate(twist, (w, role) => w.Replace("{" + role + "}", SampleCell(roles.Orbit, places[role]!.Value).ToString(CultureInfo.InvariantCulture), StringComparison.Ordinal));
         string[] word = template.Word.Select(Fill).ToArray();
         string name = $"{template.Name}(Target {OrbitAtlas.Position(roles.Target!.Value)}, A {OrbitAtlas.Position(roles.BufferA!.Value)}, B {OrbitAtlas.Position(roles.BufferB!.Value)})";
-        return (new LibraryRecord(name, LibraryKind.Macro, Array.AsReadOnly(word), $"{template.Name} bound to the strip of {OrbitAtlas.Name(roles.Orbit)} (sample mapping)"), null);
+        return (new LibraryRecord(name, LibraryKind.Macro, Array.AsReadOnly(word), $"{template.Name} bound to the strip of {OrbitAtlas.Name(roles.Orbit)} (sample mapping)") { Provenance = template.Provenance }, null);
     }
 
     // Enter (macro.add): the macro's twists, or the bound Template's, join the draft's active phase as one change.

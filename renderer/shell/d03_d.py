@@ -70,7 +70,10 @@ def shape(dump: dict) -> list[str]:
         return problems + ["the dump has no d03 object"]
     problems += [f"the dump holds {path}, which is not on screen" for path in hidden_keys(d03)]
     fields = d03.get("d")
-    if not isinstance(fields, dict) or set(fields) != set(D_FIELDS):
+    if fields is None:
+        # Review minor 3: RowsD writes its fields only once ShellJumble's D02Driver has handed it the frame.
+        problems.append("track D's fields are missing: RowsD.Frame is not set (D02Driver sets it when a scripted run starts)")
+    elif not isinstance(fields, dict) or set(fields) != set(D_FIELDS):
         problems.append(f"track D's fields are {fields!r}, expected {sorted(D_FIELDS)}")
     else:
         for key, kind in D_FIELDS.items():
@@ -156,10 +159,54 @@ def expect_dump(dumps: list[dict], source: dict, state: str | None) -> list[str]
     return problems
 
 
+DOCUMENT_STEPS = ["start", "wait 3000 ms", "command file.document.open sample-log", "wait 1000 ms",
+                  "command file.document.open sweep.6cs", "command file.document.compile", "wait 1500 ms"]
+SAMPLE_DOCUMENTS = ["session", "mid.sample-log", "endgame.sample-log", "bad-hash.sample-log", "census.6cs", "sweep.6cs"]
+SAMPLE_LOGS = ["mid.sample-log", "endgame.sample-log", "bad-hash.sample-log"]
+
+
+def expect_documents(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """D3 and D4 in sample mode (gate sitting row 10): the six sample documents come back by the restore, in their
+    order, sweep.6cs alone marked changed on disk; the failed log's problem is there from the start; file.document.open
+    with "sample-log" opens the searchable list on the three logs; with "sweep.6cs" it activates that tab; a compile of
+    it gives it a lamp; every dump keeps D1's shape and the error lamp counts no failure. The caret's state and a drag
+    from the rail are the attended row's: no row a script sends moves the caret or drags."""
+    if [dump.get("do") for dump in dumps] != DOCUMENT_STEPS:
+        return [f"the steps written were {[dump.get('do') for dump in dumps]}"]
+    problems = []
+    if dumps[0].get("sample") is not True:
+        problems.append("the documents script runs outside sample mode")
+    for i, dump in enumerate(dumps):
+        problems += [f"step {i}: {problem}" for problem in shape(dump)]
+        errors = dump.get("errors", {})
+        if errors.get("count") != 0 or errors.get("failures") != 0:
+            problems.append(f"step {i}: error lamp is {errors!r}")
+        docs = dump.get("documents", {})
+        tabs = docs.get("tabs", [])
+        if [tab.get("id") for tab in tabs] != SAMPLE_DOCUMENTS:
+            problems.append(f"step {i}: the documents are {[tab.get('id') for tab in tabs]}")
+        disk = [tab.get("id") for tab in tabs if tab.get("diskChanged")]
+        if disk != ["sweep.6cs"]:
+            problems.append(f"step {i}: the documents marked changed on disk are {disk}")
+        if "final hash does not match" not in docs.get("problems", []):
+            problems.append(f"step {i}: the failed log's problem is missing: {docs.get('problems')!r}")
+    listed = dumps[2].get("documents", {})
+    if listed.get("list") is not True or listed.get("list_rows") != SAMPLE_LOGS:
+        problems.append(f"step 2: the list is {listed.get('list')!r} with {listed.get('list_rows')!r}")
+    if dumps[0].get("documents", {}).get("list") is not False:
+        problems.append("step 0: the list is open before it is asked for")
+    if dumps[4].get("documents", {}).get("active") != "sweep.6cs":
+        problems.append(f"step 4: the active document is {dumps[4].get('documents', {}).get('active')!r}")
+    lamp = {tab.get("id"): tab.get("lamp") for tab in dumps[6].get("documents", {}).get("tabs", [])}.get("sweep.6cs")
+    if lamp not in ("Clean", "Problems"):
+        problems.append(f"step 6: sweep.6cs's lamp after its compile is {lamp!r}")
+    return problems
+
+
 # The track's scripts and their expectations: {script name: expect(dumps, source, state) -> problems}.
-EXPECT: dict = {"d03-d-dump": expect_dump}
+EXPECT: dict = {"d03-d-dump": expect_dump, "d03-d-documents": expect_documents}
 # The scripts that run in sample mode, and those that need a sample state's session fixture.
-IN_SAMPLE_MODE: set = {"d03-d-dump"}
+IN_SAMPLE_MODE: set = {"d03-d-dump", "d03-d-documents"}
 ON_FIXTURE: set = set()
 
 
