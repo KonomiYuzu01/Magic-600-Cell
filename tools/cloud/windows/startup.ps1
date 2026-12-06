@@ -21,8 +21,9 @@
 #
 # Exit codes in summary.txt: 0 the suite passed; 1 the suite ran and failed; 10 to 19 setup (see Fail-Setup calls);
 # 20 halted on unreadable or malformed metadata (Stop-Halted);
-# 30 run.ps1 did not start within 20 minutes of the reboot; 31 to 59 run.ps1 (see run.ps1); 60 the cap was near and
-# the suite had not ended.
+# 30 run.ps1 did not start within 20 minutes of the reboot (setup.log then records the task, the sessions and the
+# logon values, never the password); 35 run.ps1's process ended without writing an exit code; 31 to 59 otherwise
+# run.ps1 (see run.ps1); 60 the cap was near and the suite had not ended.
 #
 # Windows PowerShell 5.1 syntax only (the image's powershell.exe). Nothing here prints the run user's password, the
 # deploy key or a token.
@@ -433,14 +434,25 @@ function Set-RegistryDword([string]$Key, [string]$Name, [int]$Value) {
   Set-ItemProperty -LiteralPath $Key -Name $Name -Value $Value -Type DWord
 }
 
+# Each step is logged and recorded as a failure when it fails, and never ends setup: the run user needs none of them
+# to start, and the probe shows what a missing one costs.
 function Set-Desktop {
-  # Server Manager stays closed at logon: the per-machine value and its scheduled task.
-  Set-RegistryDword 'HKLM:\SOFTWARE\Microsoft\ServerManager' 'DoNotOpenServerManagerAtLogon' 1
-  Disable-ScheduledTask -TaskPath '\Microsoft\Windows\Server Manager\' -TaskName 'ServerManager' -ErrorAction SilentlyContinue | Out-Null
-  # No lock screen, no display or sleep timeout: a locked console has no DWM composition for the product window.
-  Set-RegistryDword 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization' 'NoLockScreen' 1
-  & powercfg.exe /change monitor-timeout-ac 0 | Out-Null
-  & powercfg.exe /change standby-timeout-ac 0 | Out-Null
+  $steps = [ordered]@{
+    # Server Manager stays closed at logon: the per-machine value and its scheduled task.
+    'Server Manager value' = { Set-RegistryDword 'HKLM:\SOFTWARE\Microsoft\ServerManager' 'DoNotOpenServerManagerAtLogon' 1 }
+    'Server Manager task' = { Disable-ScheduledTask -TaskPath '\Microsoft\Windows\Server Manager\' -TaskName 'ServerManager' -ErrorAction SilentlyContinue | Out-Null }
+    # No lock screen, no display or sleep timeout: a locked console has no DWM composition for the product window.
+    'no lock screen' = { Set-RegistryDword 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\Personalization' 'NoLockScreen' 1 }
+    'no display timeout' = { & powercfg.exe /change monitor-timeout-ac 0 | Out-Null; if ($LASTEXITCODE -ne 0) { throw "powercfg exited $LASTEXITCODE" } }
+    'no sleep timeout' = { & powercfg.exe /change standby-timeout-ac 0 | Out-Null; if ($LASTEXITCODE -ne 0) { throw "powercfg exited $LASTEXITCODE" } }
+  }
+  foreach ($name in $steps.Keys) {
+    try { & $steps[$name]; Log "desktop: $name" }
+    catch {
+      Log "desktop: $name failed: $($_.Exception.Message)"
+      Add-Content -LiteralPath "$Logs\failures.txt" -Value "setup: desktop: $name failed: $($_.Exception.Message)" -Encoding UTF8
+    }
+  }
 }
 
 function Register-RunTask {
@@ -451,6 +463,7 @@ function Register-RunTask {
   $user = "$env:COMPUTERNAME\$RunUser"
   $action = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -File $Root\run.ps1"
   $trigger = New-ScheduledTaskTrigger -AtLogOn -User $user
+  $trigger.Delay = 'PT1M'   # the first sign-in of a new profile settles before run.ps1 sets the desktop
   $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Limited
   $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
   Register-ScheduledTask -TaskName 'm600-run' -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
@@ -503,11 +516,32 @@ function Invoke-Setup($P) {
   exit 0
 }
 
+# What a run that never started leaves to go on: the at-logon task's last run, the sessions and the Winlogon values
+# (never the password), into setup.log.
+function Write-LogonFacts {
+  $ErrorActionPreference = 'Continue'
+  try {
+    $info = Get-ScheduledTaskInfo -TaskName 'm600-run'
+    Log ("task m600-run: state {0}, last run {1}, last result {2}, next run {3}" -f (Get-ScheduledTask -TaskName 'm600-run').State,
+      $info.LastRunTime, $info.LastTaskResult, $info.NextRunTime)
+  } catch { Log "task m600-run: $($_.Exception.Message)" }
+  try { & quser.exe 2>&1 | ForEach-Object { Log "quser: $_" } } catch { Log "quser: $($_.Exception.Message)" }
+  try {
+    $winlogon = Get-ItemProperty -LiteralPath 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon'
+    foreach ($name in 'AutoAdminLogon', 'DefaultUserName', 'DefaultDomainName', 'AutoLogonCount', 'LastUsedUsername') {
+      if ($winlogon.PSObject.Properties[$name]) { Log "Winlogon $name = $($winlogon.$name)" }
+    }
+    Log "Winlogon DefaultPassword is set: $([bool]$winlogon.PSObject.Properties['DefaultPassword'])"
+  } catch { Log "Winlogon: $($_.Exception.Message)" }
+  Get-Process -Name explorer, LogonUI -ErrorAction SilentlyContinue | ForEach-Object { Log "process $($_.Name) in session $($_.SessionId)" }
+}
+
 # Later boots: wait for run.ps1, keep the logs synced, then summary, upload and self-delete.
 function Watch-Run($P) {
   Log "boot after setup: watching the run"
   Start-Uploader $P.dest
   $boot = Get-Date
+  $gone = 0
   $deadline = [DateTime]::Parse($P.deadline, [Globalization.CultureInfo]::InvariantCulture,
     [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)
   while ($true) {
@@ -517,7 +551,21 @@ function Watch-Run($P) {
     }
     if (-not (Test-Path -LiteralPath "$Logs\run-started") -and ((Get-Date) - $boot).TotalMinutes -gt 20) {
       Add-Content -LiteralPath "$Logs\failures.txt" -Value 'run.ps1 did not start: AutoAdminLogon or the at-logon task failed' -Encoding UTF8
+      Write-LogonFacts
       Complete-Run '30' $P
+    }
+    # run.ps1 writes its process id into run-started; once that process is gone for two checks in a row and no exit
+    # code came, the run ends now instead of at the cap.
+    if (Test-Path -LiteralPath "$Logs\run-started") {
+      $runPid = 0
+      $fields = @(((Get-Content -LiteralPath "$Logs\run-started" -Raw) + '').Trim() -split ' ')
+      if ($fields.Count -ge 2) { [void][int]::TryParse($fields[1], [ref]$runPid) }
+      $alive = $runPid -gt 0 -and [bool](Get-Process -Id $runPid -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq 'powershell' })
+      if ($runPid -gt 0 -and -not $alive) { $gone++ } else { $gone = 0 }
+      if ($gone -ge 2 -and -not (Test-Path -LiteralPath "$Logs\exit_code")) {
+        Add-Content -LiteralPath "$Logs\failures.txt" -Value "run.ps1 (process $runPid) ended without an exit code" -Encoding UTF8
+        Complete-Run '35' $P
+      }
     }
     if ((Get-Date).ToUniversalTime() -gt $deadline.AddMinutes(-10)) {
       Add-Content -LiteralPath "$Logs\failures.txt" -Value 'the cap was near and the suite had not ended' -Encoding UTF8

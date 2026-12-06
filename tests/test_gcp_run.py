@@ -1015,8 +1015,12 @@ class RehearsalTests(unittest.TestCase):
         run = "\n".join(ps_code(RUN_PS1))
         self.assertNotIn("Set-Resolution 2000 1200", run)
         self.assertIn("$min = [regex]::Match(\"$($P.desktop_min)\", '^([1-9][0-9]{2,4})x([1-9][0-9]{2,4})$')", run)
-        self.assertIn("$desktop = Set-Resolution ([int]$min.Groups[1].Value) ([int]$min.Groups[2].Value)", run)
         self.assertIn("$p.desktop_min = '2000x1200'", "\n".join(ps_code(STARTUP_PS1)))
+        # The d03 suites stop without it; the probe goes on at the largest mode, records the shortfall and exits 32
+        # if it passed.
+        self.assertIn("try { $desktop = Set-Resolution $minWidth $minHeight -BestEffort:($P.suite -eq 'probe') }", run)
+        self.assertIn("if ($null -eq $best -and $BestEffort -and $null -ne $largest) { $best = $largest }", run)
+        self.assertIn("if ($short -and $code -eq 0) { $code = 32 }", run)
         # Only the rehearsal lowers it, and only when the runner's display offers no 2000x1200 mode.
         rehearse = "\n".join(ps_code(REHEARSE_PS1))
         self.assertIn("if (-not ($modes | Where-Object { $_[0] -ge 2000 -and $_[1] -ge 1200 })) {", rehearse)
