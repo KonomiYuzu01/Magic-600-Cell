@@ -121,6 +121,17 @@ class SamplePreview(unittest.TestCase):
         self.assertIn("script.ThemeTypeVariation = Model.Pending?.Frame ?? ScriptMarks.Frame(AuthorClass.Own);",
                       text(PROJECT / "D02" / "ShellPreview.cs"))
 
+    def test_b3_the_shell_preview_never_mounts_in_sample_mode(self):
+        """The product's ShellPreview (the host's repair preview) mounts only without sample mode, where previews are
+        the sample's (SampleMount's LabDemo) and RowsB.Dump reads them. ShellChrome attaches it behind one guard."""
+        chrome = text(PROJECT / "ShellChrome.cs")
+        guard = chrome.index("if (sample == null && parent is Shell owner)")
+        attach = chrome.index("owner.AttachPreview(frame, host, bar,")
+        self.assertLess(guard, attach)
+        self.assertNotIn("}", chrome[guard:attach].replace("{", "", 1))
+        self.assertEqual(chrome.count("AttachPreview("), 1)
+        self.assertEqual(text(PROJECT / "D02" / "ShellPreview.cs").count("new D02.ShellPreview("), 1)
+
     def test_b3_the_dump_holds_only_what_is_drawn(self):
         """A dump holds only what is on screen (section 2, D1): RowsB.Dump writes one object, while the sample preview
         pane is open, with the fields the pane and the commit bar draw, each named beside the control that draws it. It
@@ -150,7 +161,13 @@ class SamplePreview(unittest.TestCase):
                              for step in script["steps"]]
         self.assertEqual(steps, sidecar.PREVIEW_STEPS)
         run = imported("d02_run")
-        self.assertIs(run.EXPECT["d03-b-preview"], run.EXPECT["d03-b-preview"])
+        # d02_run loads the sidecar by path (load_d03_sidecars), so its function is the sidecar's expect_preview, from
+        # renderer/shell/d03_b.py, under the loaded module's name; the imported module is another load of the same file.
+        registered_expect = run.EXPECT["d03-b-preview"]
+        self.assertEqual(registered_expect.__name__, sidecar.expect_preview.__name__)
+        self.assertEqual(registered_expect.__module__, "m600_d03_b")
+        self.assertEqual(Path(registered_expect.__code__.co_filename).resolve(), (SHELL / "d03_b.py").resolve())
+        self.assertEqual(registered_expect.__code__.co_code, sidecar.expect_preview.__code__.co_code)
         self.assertIn("d03-b-preview", run.IN_SAMPLE_MODE)
         self.assertNotIn("d03-b-preview", run.ON_FIXTURE)
 
@@ -327,8 +344,9 @@ class NoSurfaceForTheSixCuts(unittest.TestCase):
             self.assertTrue(cut_named(words), words)
 
     def test_b6_no_row_label_or_screen_word_names_a_cut(self):
-        """B6, D03-S-19 (R4 .78): no command row's id or label, no draft row, no screen word and no string the chrome or
-        the shell draws names one of the six cuts."""
+        """B6, D03-S-19 (R4 .78): no command row's id or label, no draft row, no screen word and no string literal of
+        the chrome's controls, its model (whose words reach the screen through them) or the shell names one of the six
+        cuts."""
         table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
         rows = [(row["id"], row["label"]) for row in table["commands"]]
         for path in sorted((LAB / "data" / "design").glob("command-rows*.json")):
@@ -348,7 +366,7 @@ class NoSurfaceForTheSixCuts(unittest.TestCase):
         for words in strings(json.loads(text(LAB / "data" / "design" / "screen-words.json"))):
             self.assertIsNone(cut_named(words), words)
         literal = re.compile(r'"((?:[^"\\]|\\.)*)"')
-        for folder in (CHROME / "Ui", PROJECT):
+        for folder in (CHROME / "Ui", CHROME / "Model", PROJECT):
             for path in sorted(folder.rglob("*.cs")):
                 for words in literal.findall(text(path)):
                     self.assertIsNone(cut_named(words), f"{path.relative_to(ROOT)}: {words}")
