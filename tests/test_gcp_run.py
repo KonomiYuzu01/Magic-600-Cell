@@ -892,6 +892,28 @@ class WindowsScriptStaticTests(unittest.TestCase):
         self.assertIn("Set-RegistryDword 'HKLM:\\SOFTWARE\\Microsoft\\ServerManager' 'DoNotOpenServerManagerAtLogon' 1", code)
         self.assertIn("Set-RegistryDword 'HKLM:\\SOFTWARE\\Policies\\Microsoft\\Windows\\Personalization' 'NoLockScreen' 1", code)
 
+    def test_the_watch_ends_a_run_only_on_a_whole_exit_code_and_names_a_restart(self):
+        code = ps_code(STARTUP_PS1)
+        read = "\n".join(block(code, "function Read-ExitCode", "function Watch-Run"))
+        # An exit code is read whole or not at all: a read that meets run.ps1 writing it, an empty file or a code that
+        # is not a number waits for the next check (the rehearsal's Complete-Run exits [int]'' as 0).
+        self.assertIn("try { $text = ((Get-Content -LiteralPath \"$Logs\\exit_code\" -Raw -ErrorAction Stop) + '').Trim() } catch { return $null }", read)
+        self.assertIn("if ($text -match '^[0-9]{1,3}$') { return $text }", read)
+        watch = "\n".join(block(code, "function Watch-Run", "Start-Sleep -Seconds 30"))
+        self.assertNotIn("exit_code", watch)  # only through Read-ExitCode
+        self.assertIn("$code = Read-ExitCode\n    if ($null -ne $code) { Complete-Run $code $P }", watch)
+        # A run that started before this boot is a restart (31), not a lost process (35).
+        self.assertIn("$lastBoot = (Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()", watch)
+        self.assertIn("[Globalization.DateTimeStyles]::RoundtripKind, [ref]$started)) { [void][int]::TryParse($fields[1], [ref]$runPid) }", watch)
+        self.assertLess(watch.index("if ($started.ToUniversalTime() -lt $lastBoot) {"), watch.index("Complete-Run '31' $P"))
+        self.assertLess(watch.index("Complete-Run '31' $P"), watch.index("$alive = "))
+        self.assertIn("catch { $fields = @() }", watch)
+        self.assertIn("if ($gone -ge 2 -and $null -eq (Read-ExitCode)) {", watch)
+        self.assertLess(watch.index("if ($gone -ge 2"), watch.index("Complete-Run '35' $P"))
+        # run.ps1 writes the start time first and its process id second, in UTC round-trip form.
+        run = "\n".join(ps_code(RUN_PS1))
+        self.assertIn("Set-Content -LiteralPath \"$Logs\\run-started\" -Value ('{0} {1}' -f (Get-Date).ToUniversalTime().ToString('o'), $PID) -Encoding ASCII", run)
+
     def test_scripts_are_balanced(self):
         for path in (STARTUP_PS1, RUN_PS1, REHEARSE_PS1):
             with self.subTest(script=path.name):

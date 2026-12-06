@@ -22,8 +22,9 @@
 # Exit codes in summary.txt: 0 the suite passed; 1 the suite ran and failed; 10 to 19 setup (see Fail-Setup calls);
 # 20 halted on unreadable or malformed metadata (Stop-Halted);
 # 30 run.ps1 did not start within 20 minutes of the reboot (setup.log then records the task, the sessions and the
-# logon values, never the password); 35 run.ps1's process ended without writing an exit code; 31 to 59 otherwise
-# run.ps1 (see run.ps1); 60 the cap was near and the suite had not ended.
+# logon values, never the password); 31 the VM restarted during the run (from run.ps1's start time, which is before
+# this boot); 35 run.ps1's process ended without writing an exit code; 32 to 59 otherwise run.ps1 (see run.ps1);
+# 60 the cap was near and the suite had not ended.
 #
 # Windows PowerShell 5.1 syntax only (the image's powershell.exe). Nothing here prints the run user's password, the
 # deploy key or a token.
@@ -537,32 +538,51 @@ function Write-LogonFacts {
 }
 
 # Later boots: wait for run.ps1, keep the logs synced, then summary, upload and self-delete.
+# run.ps1's exit code, or $null while there is none: a read that meets run.ps1 writing the file, or a file not yet
+# written whole, waits for the next check instead of ending the run with a wrong code.
+function Read-ExitCode {
+  if (-not (Test-Path -LiteralPath "$Logs\exit_code")) { return $null }
+  try { $text = ((Get-Content -LiteralPath "$Logs\exit_code" -Raw -ErrorAction Stop) + '').Trim() } catch { return $null }
+  if ($text -match '^[0-9]{1,3}$') { return $text }
+  return $null
+}
+
 function Watch-Run($P) {
   Log "boot after setup: watching the run"
   Start-Uploader $P.dest
   $boot = Get-Date
+  # A run that started before this boot was cut by a restart (31), whichever of this loop and run.ps1 sees it first.
+  $lastBoot = (Get-CimInstance -ClassName Win32_OperatingSystem).LastBootUpTime.ToUniversalTime()
   $gone = 0
   $deadline = [DateTime]::Parse($P.deadline, [Globalization.CultureInfo]::InvariantCulture,
     [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)
   while ($true) {
-    if (Test-Path -LiteralPath "$Logs\exit_code") {
-      $code = (Get-Content -LiteralPath "$Logs\exit_code" -Raw).Trim()
-      Complete-Run $code $P
-    }
+    $code = Read-ExitCode
+    if ($null -ne $code) { Complete-Run $code $P }
     if (-not (Test-Path -LiteralPath "$Logs\run-started") -and ((Get-Date) - $boot).TotalMinutes -gt 20) {
       Add-Content -LiteralPath "$Logs\failures.txt" -Value 'run.ps1 did not start: AutoAdminLogon or the at-logon task failed' -Encoding UTF8
       Write-LogonFacts
       Complete-Run '30' $P
     }
-    # run.ps1 writes its process id into run-started; once that process is gone for two checks in a row and no exit
-    # code came, the run ends now instead of at the cap.
+    # run.ps1 writes its start time and its process id into run-started. A start before this boot ends the run with
+    # 31; a process gone for two checks in a row with no exit code ends it with 35, now instead of at the cap. A read
+    # that meets run.ps1 writing the file waits for the next check.
+    $fields = @()
     if (Test-Path -LiteralPath "$Logs\run-started") {
-      $runPid = 0
-      $fields = @(((Get-Content -LiteralPath "$Logs\run-started" -Raw) + '').Trim() -split ' ')
-      if ($fields.Count -ge 2) { [void][int]::TryParse($fields[1], [ref]$runPid) }
-      $alive = $runPid -gt 0 -and [bool](Get-Process -Id $runPid -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq 'powershell' })
-      if ($runPid -gt 0 -and -not $alive) { $gone++ } else { $gone = 0 }
-      if ($gone -ge 2 -and -not (Test-Path -LiteralPath "$Logs\exit_code")) {
+      try { $fields = @(((Get-Content -LiteralPath "$Logs\run-started" -Raw -ErrorAction Stop) + '').Trim() -split ' ') } catch { $fields = @() }
+    }
+    $started = [DateTime]::MinValue
+    $runPid = 0
+    if ($fields.Count -ge 2 -and [DateTime]::TryParse($fields[0], [Globalization.CultureInfo]::InvariantCulture,
+        [Globalization.DateTimeStyles]::RoundtripKind, [ref]$started)) { [void][int]::TryParse($fields[1], [ref]$runPid) }
+    if ($runPid -gt 0) {
+      if ($started.ToUniversalTime() -lt $lastBoot) {
+        Add-Content -LiteralPath "$Logs\failures.txt" -Value 'the VM restarted during the run' -Encoding UTF8
+        Complete-Run '31' $P
+      }
+      $alive = [bool](Get-Process -Id $runPid -ErrorAction SilentlyContinue | Where-Object { $_.ProcessName -eq 'powershell' })
+      if ($alive) { $gone = 0 } else { $gone++ }
+      if ($gone -ge 2 -and $null -eq (Read-ExitCode)) {
         Add-Content -LiteralPath "$Logs\failures.txt" -Value "run.ps1 (process $runPid) ended without an exit code" -Encoding UTF8
         Complete-Run '35' $P
       }
