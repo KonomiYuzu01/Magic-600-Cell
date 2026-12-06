@@ -501,13 +501,12 @@ class A2SiblingRows(unittest.TestCase):
 
 # A3's focus allowlist: the sites in Chrome/Ui/ that set a control's focus mode to none, counted per file, as A0 found
 # them. The list may only shrink, and it matches the sites exactly (C2): track A cleared its button sites in A3 (CommandPalette.cs, KeyMapPanel.cs; the commit
-# bar's scrub slider in SessionPanels.cs is no button), C6 and D4 clear theirs.
+# bar's scrub slider in SessionPanels.cs is no button), D4 cleared ScriptWidgets.cs's, and C6 clears its own.
 FOCUS_ALLOWLIST = {
     "ChromeFrame.cs": 1,
     "DraftLine.cs": 4,
     "NuBand.cs": 1,
     "PanelStateBox.cs": 1,
-    "ScriptWidgets.cs": 2,
     "SessionPanels.cs": 1,
     "ShortcutSheet.cs": 1,
     "SolvingSurface.cs": 1,
