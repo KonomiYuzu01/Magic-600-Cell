@@ -1299,6 +1299,18 @@ class D03PathTests(unittest.TestCase):
         launcher = WINDOWS.read_text(encoding="utf-8")
         self.assertIn("adr-d03/$TREE/$RUN_ID/batch-<n>/", launcher)
 
+    def test_a4_pushed_text_files_have_no_bom(self):
+        # Windows PowerShell 5.1's Set-Content -Encoding UTF8 writes a BOM. DONE, summary.txt and a too-large note go
+        # to the private repository and are written as UTF-8 without one.
+        code = "\n".join(ps_code(RUN_PS1))
+        self.assertIn("function Write-Utf8([string]$Path, [string[]]$Lines) { [IO.File]::WriteAllLines($Path, $Lines, "
+                      "(New-Object Text.UTF8Encoding $false)) }", code)
+        body = "\n".join(line for line in self.batches().splitlines() if not line.lstrip().startswith("#"))
+        self.assertNotIn("Set-Content", body)
+        self.assertIn('Write-Utf8 "$results\\summary.txt" (@($head) + $lines)', body)
+        self.assertIn('Write-Utf8 "$batchDir\\DONE" @($head)', body)
+        self.assertIn('Write-Utf8 "$($_.FullName).too-large.txt" @($note)', body)
+
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
 class D03RerunSealedTests(StubbedGcloud):
