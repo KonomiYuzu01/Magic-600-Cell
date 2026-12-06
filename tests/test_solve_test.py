@@ -704,6 +704,32 @@ class Fix(Sandbox):
             [{"kind": "wait_ms", "ms": 100}, {"kind": "text", "text": "x"}]])
         self.assertEqual(solve_test.CAPS["dumps"], 12)
 
+    def test_f2_a_click_step_clicks_the_one_visible_control_with_that_text(self):
+        # E-F2: the steps were keys and text only, so the rail, the cap map, the key map's List button and the Console
+        # tab were out of reach. A click step names a control by its visible text (a button, a tab, a rail cell); the
+        # player clicks the one visible control with that text and refuses when none or more than one has it.
+        unit = "novice/lv3-residual"
+        steps = [{"click": "List"}, {"click": "Console", "dump": True}, {"chord": "Escape"}]
+        script = self.script(unit_script(unit, steps))
+        self.assertEqual(solve_test.load_script(script, unit)[0]["steps"], steps)
+        played = solve_test.played_script(None, steps)["steps"]
+        self.assertEqual(played, [{"click_text": "List", "quiet": True}, {"click_text": "Console"}, {"chord": "Escape"}])
+        self.assertEqual(solve_test.step_name({"click": "List"}), {"kind": "click", "text": "List"})
+        for bad in ({"click": ""}, {"click": 3}):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                solve_test.load_script(self.script(unit_script(unit, [bad])), unit)
+        player = (ROOT / "renderer" / "shell" / "project" / "D02" / "ShellJumble.cs").read_text(encoding="utf-8")
+        branch = player[player.index('else if (step.TryGetProperty("click_text", out var clickText))'):]
+        branch = branch[:branch.index("else if (step.TryGetProperty(")]
+        self.assertIn("if (found.Count == 1) Click(found[0]);", branch)
+        self.assertIn('" (not found)"', branch)
+        self.assertIn('" (ambiguous: "', branch)
+        helper = player[player.index("private static void VisibleText("):]
+        for kind in ("case Button button when button.Text == wanted:", "case TabBar bar:", "case OrbitRail rail when"):
+            self.assertIn(kind, helper)
+        self.assertIn("foreach (Node child in node.GetChildren(true))", helper)
+        self.assertLess(player.index('TryGetProperty("click_control"'), player.index('TryGetProperty("click_text"'))
+
 
 class Runner(unittest.TestCase):
     """The integrator's major on 01301f76 (6 December 2026): the cap holds on a fresh VM only if the runner passes
