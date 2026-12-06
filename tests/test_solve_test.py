@@ -343,9 +343,10 @@ class Runner(unittest.TestCase):
         runner = (ROOT / "tools" / "cloud" / "windows" / "run.ps1").read_text(encoding="utf-8")
         start = runner.index("$argv = @('-B', 'renderer\\shell\\solve_test.py'")
         argv = runner[start:runner.index(")", runner.index("'--lane', $U.lane", start)) + 1]
-        self.assertIn("'--ledger', \"$Private\\adr-d03\\run\"", argv)
+        self.assertIn("'--ledger', $LedgerRoot", argv)
+        self.assertIn('$LedgerRoot = "$Private\\adr-d03\\$RunTree"', runner)
         self.assertNotIn("run_id", argv, "a ledger of one run's folder resets on a relaunch")
-        self.assertIn("--ledger <private clone>\\adr-d03\\run", runner)
+        self.assertIn("--ledger <private clone>\\adr-d03\\<tree>", runner)
         self.assertIn("check units only", runner)
         self.assertIn("passes its own ledger root", runner)
 
@@ -369,9 +370,9 @@ class Runner(unittest.TestCase):
         self.assertEqual(runner.count("Invoke-Report $"), 1, "one call, from the END branch only")
         end = batches[batches.index('Test-Path -LiteralPath "$runDir\\END"'):]
         end = end[:end.index("return $status")]
-        self.assertIn('$reported = Invoke-Report $runDir "adr-d03/run/$($P.run_id)"', end)
+        self.assertIn('$reported = Invoke-Report $runDir $runRel', end)
         self.assertIn("$status = $reported", end)
-        self.assertIn('$runDir = "$Private\\adr-d03\\run\\$($P.run_id)"', batches, "the run's own ledger root")
+        self.assertIn('$runDir = "$LedgerRoot\\$($P.run_id)"', batches, "the run's own folder")
 
 
 if __name__ == "__main__":

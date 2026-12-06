@@ -1285,7 +1285,7 @@ class D03PathTests(unittest.TestCase):
         # The cap counts a unit's earlier attempts under one root that spans every launch of a suite. The acceptance
         # re-run plays its units under adr-d03/rerun/, so neither suite's attempts count against the other's.
         code = "\n".join(ps_code(RUN_PS1))
-        self.assertEqual(code.count("$RunTree ="), 1)
+        self.assertEqual(code.count("$RunTree = 'run';"), 1)
         self.assertIn("$RunTree = 'run'; if ($P.suite -eq 'd03-rerun') { $RunTree = 'rerun' }", code)
         self.assertIn('$LedgerRoot = "$Private\\adr-d03\\$RunTree"', code)
         self.assertIn("'--ledger', $LedgerRoot", code)

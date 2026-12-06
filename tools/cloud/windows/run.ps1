@@ -25,19 +25,20 @@
 #      only SYSTEM and the run user can read, and pins github.com's host keys from GitHub's published list, checked
 #      against the published SHA-256 fingerprints;
 #   2. clones the private repository's main branch and polls it every minute for
-#      adr-d03/run/<run-id>/batch-<n>/READY, n = 1, 2, ...;
+#      adr-d03/<tree>/<run-id>/batch-<n>/READY, n = 1, 2, ..., where <tree> is run for d03-run and rerun for
+#      d03-rerun;
 #   3. plays the batch's units through an allowlist of two command forms only (no other program, no shell):
 #        python -B renderer/shell/solve_test.py --unit <profile>/<fixture> --script <file> --out <new folder>
-#               --lane <chrome|window> --ledger <private clone>\adr-d03\run [--defects <file> --seed <n>]
+#               --lane <chrome|window> --ledger <private clone>\adr-d03\<tree> [--defects <file> --seed <n>]
 #          (ADR-D03's driver, step E5 of docs/progress/1.0/adr-d03-build-framework.md; --defects and --seed only for
 #          a unit with "sealed": true)
 #      The ledger: the driver refuses a unit's third attempt (one script and one revision) by counting the records
 #      with the unit's key that it finds in this VM's work tree and under --ledger. A fresh VM has no work tree, and
 #      run_id changes on every launch (a relaunch after a Spot preemption included), so the ledger is every run's
-#      pushed results, adr-d03/run/ in the private clone, not this run's folder alone: the cap fails closed across
+#      pushed results, adr-d03/<tree>/ in the private clone, not this run's folder alone: the cap fails closed across
 #      launches. Only real attempts may land there with a solve unit's key: a pipeline smoke batch before the run uses
 #      check units only (profile "check", whose key never matches a solve unit's). The acceptance re-run after the
-#      build (list 3) passes its own ledger root, or its units would be refused.
+#      build (list 3) passes its own ledger root, adr-d03/rerun/, or its units would be refused.
 #        python -B renderer/shell/track_j.py --reach <script> --names <names> --out <new folder> --j0 <J0 out folder>
 #          (J0's reach half; the J0 folder is a fresh copy of the owner's upload, inputs/j0-reach/ in the bucket)
 #      A unit whose driver is missing at the commit is refused and reported, and the batch goes on;
@@ -46,16 +47,16 @@
 #      against metadata m600-sealed-sha256 and refuses the unit on a mismatch, and deletes the file after that unit;
 #   5. commits each unit's out folder and log to batch-<n>/results/<unit id>/, with results/summary.txt and
 #      batch-<n>/DONE, then pulls with rebase and pushes to main, at most five times;
-#   6. stops when adr-d03/run/<run-id>/END appears, and starts no new batch within 30 minutes of the cap
+#   6. stops when adr-d03/<tree>/<run-id>/END appears, and starts no new batch within 30 minutes of the cap
 #      (metadata m600-deadline);
 #   7. once END has been seen and every batch's results are pushed, writes the run's report once, itself:
-#        python -B renderer/shell/solve_test.py --report <private clone>\adr-d03\run\<run-id> --defects <file>
-#      with the sealed list decoded as in 4 and deleted afterwards, and pushes adr-d03/run/<run-id>/report.json. The
+#        python -B renderer/shell/solve_test.py --report <private clone>\adr-d03\<tree>\<run-id> --defects <file>
+#      with the sealed list decoded as in 4 and deleted afterwards, and pushes adr-d03/<tree>/<run-id>/report.json. The
 #      report reads the run's own folder only. No batch can ask for it: --report is not one of the allowlist's
 #      forms, and only the driver decodes the list, on the run's machine (framework 0.5). The report's own output
 #      stays in C:\m600\work, which is neither pushed nor uploaded, so the decoded list's path reaches no log.
 #
-# The manifest, adr-d03/run/<run-id>/batch-<n>/manifest.json (format m600-d03-batch/1):
+# The manifest, adr-d03/<tree>/<run-id>/batch-<n>/manifest.json (format m600-d03-batch/1):
 #   {
 #     "format": "m600-d03-batch/1",
 #     "batch": <n>,
@@ -281,6 +282,10 @@ function Invoke-HeadlessProbe {
 # --- private repository: begin (only the d03 suites reach this part) ---
 $KeyDir = "$Root\key"
 $Private = "$Root\private"
+# Each d03 suite plays under its own tree of the private repository, and that tree is its ledger root: every launch's
+# pushed results, so the cap holds across relaunches, and neither suite's attempts count against the other's.
+$RunTree = 'run'; if ($P.suite -eq 'd03-rerun') { $RunTree = 'rerun' }
+$LedgerRoot = "$Private\adr-d03\$RunTree"
 # github.com's SSH host keys and their SHA-256 fingerprints as GitHub publishes them:
 # https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints
 # (read on 6 December 2026; each key below hashes to the fingerprint beside it).
@@ -411,7 +416,7 @@ function Invoke-Unit($U, [string]$BatchDir, [string]$WorkDir) {
         return "refused: renderer/shell/solve_test.py does not exist at $($P.sha)"
       }
       $argv = @('-B', 'renderer\shell\solve_test.py', '--unit', "$($U.profile)/$($U.fixture)", '--script', $script,
-                '--out', $out, '--lane', $U.lane, '--ledger', "$Private\adr-d03\run")
+                '--out', $out, '--lane', $U.lane, '--ledger', $LedgerRoot)
       if ($U.sealed) {
         try { $sealed = Get-SealedFile } catch { return "refused: $($_.Exception.Message)" }
         $argv += @('--defects', $sealed, '--seed', "$($U.seed)")
@@ -462,16 +467,17 @@ function Invoke-Batches {
   } catch { Log "private repository: $($_.Exception.Message)"; Add-Failure 'private repository clone'; return 34 }
   $deadline = [DateTime]::Parse($P.deadline, [Globalization.CultureInfo]::InvariantCulture,
     [Globalization.DateTimeStyles]::AdjustToUniversal -bor [Globalization.DateTimeStyles]::AssumeUniversal)
-  $runDir = "$Private\adr-d03\run\$($P.run_id)"
+  $runDir = "$LedgerRoot\$($P.run_id)"
+  $runRel = "adr-d03/$RunTree/$($P.run_id)"
   $status = 0
   for ($n = 1; ; $n++) {
-    $batchRel = "adr-d03/run/$($P.run_id)/batch-$n"
+    $batchRel = "$runRel/batch-$n"
     $batchDir = "$runDir\batch-$n"
     Log "waiting for $batchRel/READY"
     while (-not (Test-Path -LiteralPath "$batchDir\READY")) {
       if (Test-Path -LiteralPath "$runDir\END") {
         Log 'END found: the run is over'
-        $reported = Invoke-Report $runDir "adr-d03/run/$($P.run_id)"
+        $reported = Invoke-Report $runDir $runRel
         if ($reported -ne 0) { $status = $reported }
         return $status
       }

@@ -9,7 +9,8 @@
 #               on its public sample fixture. Writes a PROBE line to summary.txt. Uses no private input.
 #   d03-run     1 to 12 hours (default 10): build, then play the batches that the run's agents push to the owner's
 #               private repository, adr-d03/run/<run-id>/batch-<n>/, and push each batch's results back.
-#   d03-rerun   1 to 12 hours (default 6): the acceptance re-run, the same loop under its own run id.
+#   d03-rerun   1 to 12 hours (default 6): the acceptance re-run, the same loop under its own run id and its own
+#               tree, adr-d03/rerun/<run-id>/batch-<n>/, which is also its ledger root.
 # --dry, before or after hours, prints the VM, its worst case and the ledger's sum, and creates nothing.
 #
 # The run's agents stay in Claude Code cloud sessions; the VM only builds the product, plays their step scripts
@@ -197,7 +198,8 @@ if ! "${GRANT[@]}" >/dev/null; then
 fi
 echo "started $NAME. Setup takes about an hour before the suite starts. Full logs: gcloud storage ls $BUCKET/$RUN_ID/logs/"
 if [[ "$SUITE" == d03-* ]]; then
-  echo "the run's sessions push batches to adr-d03/run/$RUN_ID/batch-<n>/ of the private repository, and END when done"
+  TREE=run; [[ "$SUITE" == d03-rerun ]] && TREE=rerun
+  echo "the run's sessions push batches to adr-d03/$TREE/$RUN_ID/batch-<n>/ of the private repository, and END when done"
 fi
 echo "summary, to read once the run ends: gcloud storage cat $SUMMARY"
 exit "$STATUS"
