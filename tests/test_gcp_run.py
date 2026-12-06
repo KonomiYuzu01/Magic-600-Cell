@@ -1261,5 +1261,25 @@ class SyntaxTests(unittest.TestCase):
                 self.assertNotIn(b"\r\n", script.read_bytes())
 
 
+class D03PathTests(unittest.TestCase):
+    """Track E's runner package (integrator, 6 December 2026): defects in run.ps1's d03 path, one pin each."""
+
+    def batches(self) -> str:
+        return "\n".join(block(ps_code(RUN_PS1), "function Invoke-Batches", "# --- private repository: end"))
+
+    def test_a1_a_held_file_never_ends_the_run(self):
+        # A lingering core can hold a file of a unit's out folder: the copy back is tolerant, like the probe's, and
+        # logs each file it left out; DONE is still written.
+        body = self.batches()
+        copies = [line for line in body.splitlines() if "Copy-Item" in line]
+        self.assertTrue(copies)
+        for line in copies:
+            self.assertIn("-ErrorAction SilentlyContinue -ErrorVariable copyErrors", line)
+        self.assertIn('Log "batch $n unit $($u.id): not copied: $($e.Exception.Message)"', body)
+        for line in body.splitlines():
+            if "Remove-Item" in line or "Get-FileHash" in line or "Get-ChildItem" in line:
+                self.assertIn("-ErrorAction SilentlyContinue", line, line)
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
