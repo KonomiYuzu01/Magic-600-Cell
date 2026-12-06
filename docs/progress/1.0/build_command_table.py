@@ -725,6 +725,37 @@ for row in rows:
     if row["id"] in {"list.row.copy", "view.preview.scrub"}:
         row["source"] = {"list.row.copy": "DT-M1 C2; DT-J1 O9", "view.preview.scrub": "DT-M1 fix-first 2; Q10(a)"}[row["id"]]
 
+# H-08's amendment (the syntax and IR freeze, packet section 1.6 and appendix A): the IR's kernel rows, a second list
+# beside CM.18's reads. A kernel row is a typed call whose index is a level or a goal and whose answer is a tower type;
+# its form is its own. The tariffs are draft prices; LQ2's policy table (OV-5) is LP6's work.
+KERNEL_ROW_FIELDS = ("id", "grant", "index", "puzzles", "arguments", "answer", "tariff", "bound", "codes", "clauses", "note")
+KERNEL_ROW_OPTIONAL = ("extra_arguments",)
+KERNEL_GRANTS = ("read", "derive", "resolve")
+KERNEL_INDICES = ("puzzle", "level", "goal", "none")
+# KN1.7's levels a puzzle holds and LG2.10's goals defined on it, with each goal's level (c600_ir::Level, Goal).
+KERNEL_LEVELS = {"Full": ("labels", "position"),
+                 "jumbling": ("poses", "sticker_class", "labels", "region_class", "position", "coset", "tree_data", "shape")}
+KERNEL_GOALS = {"Full": ("sticker_test",),
+                "jumbling": ("exact_pose", "sticker_test", "lattice_placement", "low_height", "retained_checkpoint",
+                             "label_checkpoint")}
+# The refusals every kernel row can return and no row lists: the interpreter's before the host is asked and on the
+# answer, the host's, and the jumbling host's for every row.
+KERNEL_SHARED_CODES = ("KN1:input.level_not_held", "KN1:input.identity_mismatch", "LG4:input.pointwise_failed",
+                       "LG4:input.ir_rejected", "KN7:resource_limit.host_exhausted", "LG3:capability.not_granted",
+                       "KN5:input.argument_form", "KN2:stale.epoch_changed", "KN2:stale.value_unavailable",
+                       "KN5:input.menu_word_needs_jumble_on")
+KERNEL_ROWS = [
+    {"id": "snapshot", "grant": "read", "index": "puzzle", "puzzles": {"Full": [], "jumbling": []}, "arguments": [], "answer": "State<P>", "tariff": {"Full": "0", "jumbling": "0"}, "bound": {"Full": 2097152, "jumbling": 16777216}, "codes": ["KN5:input.retained_tool_needs_jumble_off"], "clauses": ["KN2.2", "LG2.8"], "note": "the state at the run's revision; the mode is the puzzle's; Full with Jumble on is KN5:input.retained_tool_needs_jumble_off, and the jumbling host serves only its base state"},
+    {"id": "project", "grant": "read", "index": "level", "puzzles": {"Full": ["labels", "position"], "jumbling": ["poses", "labels", "region_class", "position", "coset", "tree_data", "shape"]}, "arguments": ["State<P>"], "answer": "Partial<LevelValue<P,L>>", "tariff": {"Full": "259800", "jumbling": "177120 per pass, one pass"}, "bound": {"Full": 2097152, "jumbling": 16777216}, "codes": [], "clauses": ["KN1.9", "LG2.3", "LG2.9"], "note": "off the lattice, labels and position answer partial with the off count, never unknown; poses, region_class, coset, tree_data and shape answer total (shape reports its off poses in its value); sticker_class is a type index the host does not serve"},
+    {"id": "digest", "grant": "read", "index": "none", "puzzles": {"Full": [], "jumbling": []}, "arguments": ["LevelValue<P,L>"], "answer": "Digest<P,L>", "tariff": {"Full": "259800", "jumbling": "177120 per pass, one pass"}, "bound": {"Full": 2097152, "jumbling": 16777216}, "codes": [], "clauses": ["KN1.8"], "note": "L is the argument's level"},
+    {"id": "compare", "grant": "read", "index": "level", "puzzles": {"Full": ["labels", "position"], "jumbling": ["poses", "labels", "region_class", "position", "coset", "tree_data", "shape"]}, "arguments": ["State<P>", "State<P>"], "answer": "Partial<Verdict<P,L>>", "tariff": {"Full": "519600", "jumbling": "177120 per pass, two passes"}, "bound": {"Full": 2097152, "jumbling": 16777216}, "codes": [], "clauses": ["ONE.25"], "note": "partial where its level's projection is; two states of different identities are KN1:input.identity_mismatch"},
+    {"id": "derive", "grant": "derive", "index": "none", "puzzles": {"Full": [], "jumbling": []}, "arguments": {"Full": ["State<P>", "Word"], "jumbling": ["State<P>", "MenuWord"]}, "answer": "Derivation<P>", "tariff": {"Full": "the replay read's tariff", "jumbling": "177120 per pass, one pass per letter"}, "bound": {"Full": 2097152, "jumbling": 16777216}, "codes": ["LB1:input.incompatible_alphabet"], "clauses": ["KN2.11", "ONE.20", "ONE.21", "ONE.22"], "note": "derived(State<P>) or refused with the first refused prefix, its outcome, the kernel's code (KN2:protection.piece_would_move, KN2:input.word_blocked_prefix or KN2:input.named_object_invalid) and certificates; LB1:input.incompatible_alphabet is the jumbling host's"},
+    {"id": "import", "grant": "read", "index": "none", "puzzles": {"jumbling": []}, "arguments": ["PoseTable", "Reachability<P>"], "answer": "State<P>", "tariff": {"jumbling": "177120 per pass, one pass"}, "bound": {"jumbling": 16777216}, "codes": [], "clauses": ["KN2.14", "ONE.27"], "note": "the claim is open or promised, which the host checks at the tariff; another claim, or a table that does not validate, is KN5:input.argument_form"},
+    {"id": "reachability", "grant": "read", "index": "none", "puzzles": {"Full": [], "jumbling": []}, "arguments": ["State<P>"], "answer": "Reachability<P>", "tariff": {"Full": "0", "jumbling": "0"}, "bound": {"Full": 2097152, "jumbling": 16777216}, "codes": [], "clauses": ["KN2.13", "ONE.28"], "note": ""},
+    {"id": "check", "grant": "read", "index": "goal", "puzzles": {"Full": ["sticker_test"], "jumbling": ["exact_pose", "sticker_test", "lattice_placement", "low_height", "retained_checkpoint", "label_checkpoint"]}, "arguments": ["State<P>"], "extra_arguments": {"low_height": ["Nat"]}, "answer": "Verdict<P,L,G>", "tariff": {"Full": "259800", "jumbling": "177120 per pass, one pass (label_checkpoint two)"}, "bound": {"Full": 2097152, "jumbling": 16777216}, "codes": ["KN2:consistency.fixed_nu_nonzero"], "clauses": ["LG2.10", "LG2.11", "LG2.20"], "note": "L is G's level; yes carries Holds<P,G>; the class key is check:<goal>; low_height holds when max_left_height, from JI.6's heights map, is at most the bound, and no carries height_above_bound; KN2:consistency.fixed_nu_nonzero is the jumbling label_checkpoint's, from nu"},
+    {"id": "resolve", "grant": "resolve", "index": "none", "puzzles": {"jumbling": []}, "arguments": ["RotationRequest"], "answer": "MenuWord", "tariff": {"jumbling": "177120 per pass, one pass per item of the current state's pinned menu (at least one)"}, "bound": {"jumbling": 16777216}, "codes": ["KN2:input.rotation_request_malformed", "KN2:input.menu_binding_mismatch", "KN2:input.twist_off_menu"], "clauses": ["LG2.4", "KN3.7", "KN3.8", "KN3.9"], "note": "one letter [cap, index]; the host records the kernel's resolution for replay; only menu_direct and menu_drag requests, so the free operation's search bound does not apply"},
+]
+
 NOT_COMMANDS = {
  "T-01": "launch argument", "T-02": "launch argument", "T-03": "launch argument",
  "T-04": "storage policy of the session store", "T-05": "documented procedure",
@@ -1105,13 +1136,83 @@ def validate_reads(reads, services):
             raise TableError(f"{name}: a shared read code is listed again")
 
 
+def _type_list(value):
+    return isinstance(value, list) and all(isinstance(t, str) and t for t in value)
+
+
+def validate_kernel_rows(kernel_rows, taken):
+    """H-08's amendment (packet section 1.6): the kernel rows' own form, beside the reads. taken maps each command,
+    service and read ID to what it is, so no kernel row collides with one."""
+    if not isinstance(kernel_rows, list) or not kernel_rows:
+        raise TableError("kernel rows require a nonempty list")
+    seen = set()
+    for row in kernel_rows:
+        if not isinstance(row, dict) or not set(KERNEL_ROW_FIELDS) <= set(row) \
+                or set(row) - set(KERNEL_ROW_FIELDS) - set(KERNEL_ROW_OPTIONAL):
+            raise TableError("kernel row requires only " + ", ".join(KERNEL_ROW_FIELDS) + " and optionally extra_arguments")
+        name = row["id"]
+        if not isinstance(name, str) or not re.fullmatch(r"[a-z][a-z0-9_]*", name):
+            raise TableError("invalid kernel row id")
+        if name in seen:
+            raise TableError(f"kernel row {name} repeated")
+        seen.add(name)
+        if name in taken:
+            raise TableError(f"kernel row ID collision with a {taken[name]}: {name}")
+        grant, index, puzzles = row["grant"], row["index"], row["puzzles"]
+        if grant not in KERNEL_GRANTS or (grant != "read" and grant != name) \
+                or (name in KERNEL_GRANTS[1:] and grant != name):
+            raise TableError(f"{name}: grant must be read, or derive or resolve for its own row")
+        if index not in KERNEL_INDICES:
+            raise TableError(f"{name}: index must be puzzle, level, goal or none")
+        if not isinstance(puzzles, dict) or not puzzles or not set(puzzles) <= set(KERNEL_LEVELS):
+            raise TableError(f"{name}: puzzles must map Full or jumbling to index values")
+        for puzzle, values in puzzles.items():
+            if not isinstance(values, list) or len(set(values)) != len(values):
+                raise TableError(f"{name}: invalid index values for {puzzle}")
+            allowed = {"level": KERNEL_LEVELS, "goal": KERNEL_GOALS}.get(index)
+            if allowed is None and values:
+                raise TableError(f"{name}: index {index} takes no values")
+            if allowed is not None and (not values or not set(values) <= set(allowed[puzzle])):
+                raise TableError(f"{name}: {puzzle} does not hold these {index} values")
+        arguments = row["arguments"]
+        if isinstance(arguments, dict):
+            if set(arguments) != set(puzzles) or not all(_type_list(a) for a in arguments.values()):
+                raise TableError(f"{name}: per-puzzle arguments must list each puzzle the row serves")
+        elif not _type_list(arguments):
+            raise TableError(f"{name}: arguments must be a list of types")
+        extra = row.get("extra_arguments", {})
+        values = {v for vs in puzzles.values() for v in vs}
+        if "extra_arguments" in row and (not isinstance(extra, dict) or not extra or not set(extra) <= values
+                                         or not all(_type_list(a) and a for a in extra.values())):
+            raise TableError(f"{name}: extra arguments must map index values to types")
+        if not isinstance(row["answer"], str) or not row["answer"]:
+            raise TableError(f"{name}: kernel row needs an answer")
+        tariff, bound = row["tariff"], row["bound"]
+        if not isinstance(tariff, dict) or set(tariff) != set(puzzles) or not all(isinstance(t, str) and t for t in tariff.values()):
+            raise TableError(f"{name}: tariff must price each puzzle the row serves")
+        if not isinstance(bound, dict) or set(bound) != set(puzzles) \
+                or not all(isinstance(b, int) and not isinstance(b, bool) and b > 0 for b in bound.values()):
+            raise TableError(f"{name}: bound must give each puzzle the row serves in bytes")
+        own = row["codes"]
+        if not isinstance(own, list) or any(not isinstance(code, str) or not CODE.fullmatch(code) for code in own) \
+                or len(set(own)) != len(own):
+            raise TableError(f"{name}: invalid kernel row code")
+        if set(own) & set(KERNEL_SHARED_CODES):
+            raise TableError(f"{name}: a shared kernel row refusal is listed")
+        if not isinstance(row["clauses"], list) or not row["clauses"] or any(not isinstance(c, str) or not c for c in row["clauses"]):
+            raise TableError(f"{name}: kernel row needs clauses")
+        if not isinstance(row["note"], str):
+            raise TableError(f"{name}: kernel row note must be text")
+
+
 def default_deltas():
     """The stored table's deltas, in their order."""
     return [load(HERE / name) for name in DELTA_FILES]
 
 
 def build_table(*, base_rows=None, join=None, aliases=None, sources=None,
-                delta=None, draft_without_jumbling=False, bindings=(), services=None, reads=None):
+                delta=None, draft_without_jumbling=False, bindings=(), services=None, reads=None,
+                kernel_rows=None):
     """Build and validate in memory. None means a missing delta, not an empty one.
 
     delta is one H2 delta or a list applied in order.
@@ -1141,6 +1242,10 @@ def build_table(*, base_rows=None, join=None, aliases=None, sources=None,
     validate_services(services, by_id)
     reads = deepcopy({**READ_PROTOCOL, "rows": READS} if reads is None else reads)
     validate_reads(reads, services)
+    kernel_rows = deepcopy(KERNEL_ROWS if kernel_rows is None else kernel_rows)
+    taken = {**{row["id"]: "command" for row in candidate}, **{s["id"]: "service" for s in services},
+             **{r["id"]: "read" for r in reads["rows"]}}
+    validate_kernel_rows(kernel_rows, taken)
     return {"draft": "H-08 EN4", "final": not draft_without_jumbling,
             "source_inventory": "inventory/top-down.json", "source_join": "command-join.json",
             "aliases": {"file": "command-aliases.json", "version": aliases["version"], "content_digest": aliases["content_digest"]},
@@ -1149,7 +1254,8 @@ def build_table(*, base_rows=None, join=None, aliases=None, sources=None,
             "undo_dispatch": {"entry": {"undo": "session.undo", "redo": "session.redo"}, "classes": ["journal", "workspace"], "guard": "action_hint",
                               "stale": "KN5:stale.undo_superseded", "protection": "original_permission_path_including_release_confirmation",
                               "layout": {"entry": {"undo": "layout.undo", "redo": "layout.redo"}, "classes": ["layout"]}},
-            "commands": candidate, "services": services, "reads": reads, "not_commands": NOT_COMMANDS}
+            "commands": candidate, "services": services, "reads": reads,
+            "kernel_rows": kernel_rows, "not_commands": NOT_COMMANDS}
 
 
 def encoded(table):

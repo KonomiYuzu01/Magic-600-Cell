@@ -10,6 +10,7 @@ from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 from copy import deepcopy
 import io
+import json
 from pathlib import Path
 import re
 import unittest
@@ -837,6 +838,74 @@ class CommandTableTests(unittest.TestCase):
             with self.subTest(message=message), self.assertRaisesRegex(builder.TableError, message):
                 self.build(reads=changed)
 
+    def test_kernel_rows_follow_the_freeze_packets_amendment(self):
+        # H-08's amendment (the syntax and IR freeze, packet section 1.6): a kernel_rows list beside the reads, with
+        # exactly appendix A's rows in the amendment's row form.
+        packet = (HERE / "language-ir-freeze-packet.md").read_text(encoding="utf-8")
+        appendix = packet.split("\n## Appendix A.", 1)[1].split("```json\n", 1)[1].split("\n```", 1)[0]
+        rows = self.table["kernel_rows"]
+        self.assertEqual(rows, json.loads(appendix))
+        self.assertEqual(list(self.table)[-2:], ["kernel_rows", "not_commands"])
+        self.assertEqual([r["id"] for r in rows],
+                         ["snapshot", "project", "digest", "compare", "derive", "import", "reachability", "check", "resolve"])
+        for row in rows:
+            self.assertEqual(set(row) - {"extra_arguments"}, set(builder.KERNEL_ROW_FIELDS), row["id"])
+        self.assertEqual({r["id"]: r["grant"] for r in rows if r["grant"] != "read"}, {"derive": "derive", "resolve": "resolve"})
+        self.assertEqual({r["id"] for r in rows if set(r["puzzles"]) == {"jumbling"}}, {"import", "resolve"})
+        # The IR's level and goal tables (c600_ir::Level::name, Goal::name).
+        ir = (ROOT / "rust/c600-ir/src/lib.rs").read_text(encoding="utf-8")
+        levels = set(re.findall(r'Level::[A-Za-z]+ => "([a-z_]+)"', ir))
+        goals = set(re.findall(r'Goal::[A-Za-z]+ => "([a-z_]+)"', ir))
+        self.assertEqual(set(builder.KERNEL_LEVELS["jumbling"]), levels)
+        self.assertEqual(set(builder.KERNEL_GOALS["jumbling"]), goals)
+        self.assertNotIn("sticker_class", next(r for r in rows if r["id"] == "project")["puzzles"]["jumbling"])
+        # Every code a row lists or every row shares is chapter 13's.
+        chapter = (ROOT / "docs/architecture/1.0/language/architecture/13-errors.md").read_text(encoding="utf-8")
+        registry = set(re.findall(r"^\| `([^`]+)` \|", chapter.split("\n## 5. ", 1)[1].split("\n## 6. ", 1)[0], re.M))
+        self.assertLessEqual({c for r in rows for c in r["codes"]} | set(builder.KERNEL_SHARED_CODES), registry)
+        # No ID collides with a command, a service or a read.
+        taken = set(self.by_id) | {s["id"] for s in self.table["services"]} | {r["id"] for r in self.table["reads"]["rows"]}
+        self.assertFalse(taken & {r["id"] for r in rows})
+        for change, message in (({"tier": 1}, "requires only"), ({"id": "Snapshot"}, "invalid kernel row id"),
+                                ({"id": "kernel.outcome"}, "invalid kernel row id"),
+                                ({"id": "replay"}, "collision with a read"),
+                                ({"grant": "derive"}, "grant must be"), ({"grant": "write"}, "grant must be"),
+                                ({"index": "cap"}, "index must be"),
+                                ({"puzzles": {"Full": [], "both": []}}, "puzzles must map"),
+                                ({"index": "level"}, "does not hold these level values"),
+                                ({"index": "goal", "puzzles": {"Full": ["exact_pose"], "jumbling": ["exact_pose"]}},
+                                 "does not hold these goal values"),
+                                ({"puzzles": {"Full": ["labels"], "jumbling": []}}, "takes no values"),
+                                ({"arguments": {"Full": ["Word"]}}, "per-puzzle arguments"),
+                                ({"arguments": [""]}, "arguments must be"),
+                                ({"extra_arguments": {"low_height": ["Nat"]}}, "extra arguments"),
+                                ({"answer": ""}, "needs an answer"),
+                                ({"tariff": {"Full": "0"}}, "tariff must price"),
+                                ({"bound": {"Full": 1, "jumbling": 0}}, "bound must give"),
+                                ({"codes": ["KN5:input.retained_tool_needs_jumble_off"] * 2}, "invalid kernel row code"),
+                                ({"codes": ["LG3:capability.not_granted"]}, "shared kernel row refusal"),
+                                ({"clauses": []}, "needs clauses"), ({"note": None}, "note must be text")):
+            changed = deepcopy(rows)
+            changed[0].update(change)
+            with self.subTest(change=change), self.assertRaisesRegex(builder.TableError, message):
+                self.build(kernel_rows=changed)
+        # Row by row: derive and resolve keep their own grants, a level row lists only levels its puzzle holds, and
+        # extra arguments name an index value the row lists.
+        for index, change, message in ((4, {"grant": "read"}, "grant must be"), (8, {"grant": "read"}, "grant must be"),
+                                       (1, {"puzzles": {"Full": ["labels", "poses"], "jumbling": ["poses"]}},
+                                        "does not hold these level values"),
+                                       (7, {"extra_arguments": {"high_height": ["Nat"]}}, "extra arguments")):
+            changed = deepcopy(rows)
+            changed[index].update(change)
+            with self.subTest(row=rows[index]["id"], change=change), self.assertRaisesRegex(builder.TableError, message):
+                self.build(kernel_rows=changed)
+        missing = deepcopy(rows)
+        del missing[0]["note"]
+        repeated = deepcopy(rows) + [deepcopy(rows[0])]
+        for changed, message in ((missing, "requires only"), (repeated, "repeated"), ([], "nonempty")):
+            with self.subTest(message=message), self.assertRaisesRegex(builder.TableError, message):
+                self.build(kernel_rows=changed)
+
     def test_lp4_document_rows_name_adr_d01_84_and_the_log_rows_follow_adr_d01_82(self):
         # LP4-14 (owner decisions of 23 November 2026): the six document rows are ordinary additions in the last delta,
         # command-rows-lp4.json, each with ADR-D01.84 as its source; the three log rows are amended under ADR-D01.82.
@@ -910,6 +979,8 @@ class CommandTableTests(unittest.TestCase):
             self.assertIn(f"| `{row['id']}` | {row['kind']} | {row['lane']} |", text)
         for row in self.table["reads"]["rows"]:
             self.assertIn(f"| `{row['id']}` | {row['puzzle']} | {row['level']} |", text)
+        self.assertIn("top-level `kernel_rows`", text)
+        self.assertIn("appendix A", text)
         for old in ("workspace.undo", "workspace.redo", "jumble.preview.scrub"):
             self.assertNotIn(old, text)
 
