@@ -117,7 +117,8 @@ PRIVATE_REPO=<owner>/<name> SEALED_PATH=adr-d03/sealed/defects-3.json.gz.b64 SEA
   bash tools/cloud/gcp_run_windows.sh <commit-sha> d03-rerun   # default cap 6 hours
 ```
 
-The run uses sealed list 2, `adr-d03/sealed/defects-2.json.gz.b64`, by default. The VM checks the list's SHA-256 after
+The run uses sealed list 2 as Fable bound it, `adr-d03/sealed/defects-2-bound-b.json.gz.b64`, by default; the re-run
+has no default and must name its list. The VM checks the list's SHA-256 after
 decoding it, and refuses the unit on a mismatch. The acceptance re-run names list 3 and its hash, as shown above. The
 integrator gives you that hash.
 

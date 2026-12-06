@@ -164,6 +164,32 @@ public sealed class LearnLadder
 
     public LearnLevel? Level(string id) => byId.GetValueOrDefault(id);
 
+    /// <summary>M2's start (Fable's answer): the levels the store marks passed, and every bound row that no level names
+    /// (O1), start opened and used in the key map's disclosure, so their bound keys read quiet; the levels not passed
+    /// stay unopened, and only what is opened during the session shows as new. The host calls it once, with the key
+    /// map's bindings.</summary>
+    public void StartDisclosure(KeyDisclosure disclosure, IEnumerable<Binding> bindings)
+    {
+        // O1 (Fable's closure check): a bound row that no level's discloses.keys names can never be opened by a card,
+        // so it starts opened and used too, for every profile; only the rows the levels name wait for their level.
+        IReadOnlyList<Binding> all = bindings.ToList();
+        var named = new HashSet<string>(Levels.SelectMany(level => level.Keys), StringComparer.Ordinal);
+        var commands = new HashSet<string>(Levels.Where(level => Passed(level.Id)).SelectMany(level => level.Keys), StringComparer.Ordinal);
+        foreach (Binding binding in all)
+            if (!named.Contains(binding.Command)) commands.Add(binding.Command);
+        if (commands.Count == 0) return;
+        disclosure.Open(commands);
+        foreach (Binding binding in all)
+            if (commands.Contains(binding.Command)) disclosure.Use(binding.Key);
+    }
+
+    /// <summary>CS M2: a level opens its commands' keys (its discloses.keys) in the key map's disclosure, when its card
+    /// is opened or it is tried; an unknown level opens nothing. Disclosure shows keys and never enables a row (R1).</summary>
+    public void Disclose(KeyDisclosure disclosure, string id)
+    {
+        if (Level(id) is { } level) disclosure.Open(level.Keys);
+    }
+
     public bool Passed(string level) => passed.Contains(level);
     public bool Transferred(string level) => transferred.Contains(level);
 

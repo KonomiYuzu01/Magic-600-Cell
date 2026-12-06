@@ -88,7 +88,7 @@ class BasePick(unittest.TestCase):
         sel, hov = picked(selection), picked(hover)
         cell = selection // 433 if selection is not None else 0
         if anchors is None:
-            anchors = {"Global": [{"name": "target", "x": .4, "y": .6, "slot": 1299, "on_piece": False}], "Local": []}
+            anchors = {"Global": [{"name": "target", "x": .4, "y": .6, "on_piece": False}], "Local": []}
         status = (self.c.hover_name({"piece": hover, "sticker": hover, "slot": hover}) + "  ·  J K L: twist"
                   if hover is not None else "nothing hovered")
         return {"do": step, "sample": True, "lines": [["frame", words] for words in said],
@@ -156,7 +156,6 @@ class BasePick(unittest.TestCase):
             "outside sample mode": lambda d: d[2].update(sample=False),
             "Jumble on or missing": lambda d: d[2]["local_plan"].update(jumble=True),
             "stale and": lambda d: d[-1]["pick"].update(stale=1),
-            "does not draw the target anchor": lambda d: d[3]["d03"]["c_views"]["anchors"]["Global"][0].update(slot=7),
         }
         for words, spoil in cases.items():
             with self.subTest(words):
@@ -165,11 +164,21 @@ class BasePick(unittest.TestCase):
                 found = self.problems(dumps)
                 self.assertTrue(any(words in problem for problem in found), found)
 
-    def test_local_draws_the_anchors_of_the_cell_it_frames(self):
-        dumps = self.good()
-        dumps[3]["d03"]["c_views"]["anchors"]["Global"][0]["slot"] = 7  # the target's slot is in cell 0, framed
-        dumps[3]["d03"]["c_views"]["anchors"]["Local"] = [{"name": "target", "x": .5, "y": .5, "slot": 7, "on_piece": False}]
-        self.assertEqual(self.problems(dumps), [])
+    def test_local_draws_the_target_anchor_when_it_frames_the_targets_cell(self):
+        """The Target's slot comes from the model (CorePlaces.Slot of the strip's orbit and Target), not from the dump."""
+        self.c._RUN = imported("d02_run")
+        target = 5
+        slot = self.c.model_slot(0, target)
+        self.assertIsInstance(slot, int)
+        dump = self.dump("wait 800 ms", selection=41, target=target)
+        dump["local_plan"]["framed"] = slot // 433
+        found = self.c.local_anchor_problems(3, dump)
+        self.assertTrue(any("does not draw the Target's anchor" in problem for problem in found), found)
+        dump["d03"]["c_views"]["anchors"]["Local"] = [{"name": "target", "x": .5, "y": .5, "on_piece": False}]
+        self.assertEqual(self.c.local_anchor_problems(3, dump), [])
+        dump["local_plan"]["framed"] = (slot // 433 + 1) % 600  # another cell: Local need not draw it
+        dump["d03"]["c_views"]["anchors"]["Local"] = []
+        self.assertEqual(self.c.local_anchor_problems(3, dump), [])
 
     def test_the_run_says_whether_the_model_piece_check_ran(self):
         out = io.StringIO()
@@ -214,7 +223,7 @@ class HopfAnchors(unittest.TestCase):
         self.script = json.loads(text(SHELL / "d02_scripts" / f"{self.SCRIPT}.json"))
 
     def dump(self, step: str, chart: str, target) -> dict:
-        anchors = [{"name": "target", "x": target[0], "y": target[1], "slot": 1299, "on_piece": False}]
+        anchors = [{"name": "target", "x": target[0], "y": target[1], "on_piece": False}]
         return {"do": step, "sample": True, "lines": [],
                 "d03": {"c_views": {"outline": {"hover": None, "selection": None, "revision": 3}, "chart": chart,
                                     "target": 4, "orbit": 0, "anchors": {"Global": anchors, "Local": []}}}}
@@ -672,6 +681,33 @@ class GodotConstants(unittest.TestCase):
         broken = ('float top = control.GetParent() is PanelContainer { ThemeTypeVariation: "Chip" } ? control.Position.Y\n'
                   '    : control.GetParent() is HBoxContainer row && row.GetParent() is PanelContainer { ThemeTypeVariation: "Chip" } ? 1 : 2;')
         self.assertEqual(len(self.found(broken)), 2)
+
+
+class DumpHoldsOnlyWhatIsDrawn(unittest.TestCase):
+    """CS, Fable's M3: a dump holds only what is on screen. The anchor layer (Chrome/Ui/SolvingSurface.cs, AnchorLayer)
+    draws each anchor's glyph (its name), at its place, larger when it sits on a piece; it draws no number, and the pick
+    inspector strip is off in sample mode. So an anchor's dump fields are exactly name, x, y and on_piece."""
+
+    def test_rows_c_dumps_only_the_anchor_fields_the_layer_draws(self):
+        """Every key the Anchors block writes, whatever its value, is one the expectation accepts (ANCHOR_DRAWN, written
+        once, in d03_c.py), and every one of those is written."""
+        c = imported("d03_c")
+        self.assertEqual(c.ANCHOR_DRAWN, {"name", "x", "y", "on_piece"})
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        anchors = rows[rows.index("private static object?[]? Anchors("):]
+        anchors = anchors[:anchors.index("}).ToArray();")]
+        self.assertEqual(set(re.findall(r'\["([a-z_]+)"\]\s*=', anchors)), c.ANCHOR_DRAWN)
+        self.assertNotIn("Slot", anchors)
+
+    def test_the_expectation_refuses_an_anchor_field_nothing_draws(self):
+        c = imported("d03_c")
+        dump = {"d03": {"c_views": {"anchors": {
+            "Global": [{"name": "target", "x": .4, "y": .6, "on_piece": False, "slot": 1299}], "Local": []}}}}
+        found = c.anchor_problems(1, dump)
+        self.assertTrue(any("not drawn" in problem for problem in found), found)
+        drawn = {"d03": {"c_views": {"anchors": {
+            "Global": [{"name": "target", "x": .4, "y": .6, "on_piece": False}], "Local": []}}}}
+        self.assertEqual(c.anchor_problems(1, drawn), [])
 
 
 if __name__ == "__main__":

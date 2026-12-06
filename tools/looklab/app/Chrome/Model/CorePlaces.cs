@@ -31,8 +31,9 @@ public sealed record CoreView(IReadOnlyList<double> Q, double CellShrink, double
 }
 
 // ADR-D03 C1: one anchor of the strip as a view draws it (CorePlaces.AnchorPlaces): the anchor's name, its place in the
-// view from 0 to 1 (y down), the slot its position stands for (sample data; none when it has no position) and whether
-// it sits on a piece.
+// view from 0 to 1 (y down) and whether it sits on a piece, which the anchor layer draws; and, for the model only, the
+// slot its position stands for (sample data; none when it has no position). The slot is drawn nowhere, so no run dump
+// carries it (checkpoint CS, M3); the console test uses it to tie an anchor to CorePlaces.Slot.
 public sealed record AnchorPlace(string Name, double X, double Y, int? Slot, bool OnPiece);
 
 // Where the solving surface's anchors sit in a view the core draws (ADR-D01.62): the core's own projection of a
@@ -229,10 +230,10 @@ public sealed class CorePlaces
     public Func<int, int, (double X, double Y)?> Projector(Func<CoreView?> view) =>
         (orbit, position) => Slot(orbit, position) is { } slot && view() is { } shown ? Place(slot, shown) : null;
 
-    // ADR-D03 C1 (D03-C-18, D03-C-02): the strip's anchors as a view draws them, for a run's dump, in name order: each
-    // anchor's name, its place in the view (0 to 1, y down, from the same projection the view's anchor layer uses), the
-    // slot its position stands for and whether it sits on a piece. An anchor the view does not draw is absent; with no
-    // projection none is. It reads the state and changes nothing.
+    // ADR-D03 C1 (D03-C-18, D03-C-02): the strip's anchors as a view draws them, in name order: each anchor's name, its
+    // place in the view (0 to 1, y down, from the same projection the view's anchor layer uses) and whether it sits on a
+    // piece, with the model's slot for its position (AnchorPlace; a run's dump leaves the slot out, CS M3). An anchor
+    // the view does not draw is absent; with no projection none is. It reads the state and changes nothing.
     public IReadOnlyList<AnchorPlace> AnchorPlaces(SolvingState state, Func<int, int, (double X, double Y)?>? project)
     {
         var positions = new Dictionary<string, int?>(StringComparer.Ordinal)

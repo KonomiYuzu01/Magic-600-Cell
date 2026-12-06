@@ -38,10 +38,15 @@ def lines(dump: dict) -> list[str]:
     return [text for _group, text in map(tuple, dump.get("lines") or [])]
 
 
+# What the anchor layer draws of an anchor (Chrome/Ui/SolvingSurface.cs, AnchorLayer): its glyph, its place, its size.
+ANCHOR_DRAWN = {"name", "x", "y", "on_piece"}
+
+
 def anchor_problems(step: int, dump: dict) -> list[str]:
-    """The strip's anchors in Global: at least one is drawn, each inside the view with a finite place, named once, and
-    an anchor with a position names the slot it stands for. Local's anchors are listed and placed the same way; Local
-    frames one cell's turning region, so it may draw none."""
+    """The strip's anchors in Global: at least one is drawn, each inside the view with a finite place and named once.
+    Local's anchors are listed and placed the same way; Local frames one cell's turning region, so it may draw none. A
+    dump holds only what is on screen (CS, M3): an anchor carries its name (the glyph drawn), its place and whether it
+    sits on a piece (drawn larger), and no other field."""
     anchors = views(dump).get("anchors")
     if not isinstance(anchors, dict):
         return [f"step {step}: the dump carries no strip anchors (sample mode off or the model's places unread)"]
@@ -60,23 +65,61 @@ def anchor_problems(step: int, dump: dict) -> list[str]:
             x, y = anchor.get("x"), anchor.get("y")
             if not all(isinstance(v, (int, float)) and math.isfinite(v) and 0 <= v <= 1 for v in (x, y)):
                 problems.append(f"step {step}: {view}'s anchor {anchor.get('name')} sits at {x}, {y}, off the view")
-            slot = anchor.get("slot")
-            if slot is not None and not (isinstance(slot, int) and 0 <= slot < 600 * STICKERS_PER_CELL):
-                problems.append(f"step {step}: {view}'s anchor {anchor.get('name')} names slot {slot}")
+            extra = sorted(set(anchor) - ANCHOR_DRAWN)
+            if extra:
+                problems.append(f"step {step}: {view}'s anchor {anchor.get('name')} carries {extra}, not drawn on screen")
     return problems
 
 
+def model_slot(orbit: int, position: int) -> int | None:
+    """CorePlaces.Slot, in Python: the slot that stands for a position of an orbit (sample data, as in Look Lab): the
+    orbit's position-th piece in piece-id order, at its first slot (assets/model.npz's orbit_id and slot_piece). The
+    check derives it from the strip's Target and orbit, which the strip shows; no dump carries a slot (CS, M3)."""
+    global _ORBIT_FIRST
+    if _ORBIT_FIRST is None:
+        if _RUN is None:
+            return None
+        import struct
+        import zipfile
+        pieces = _RUN.slot_pieces()
+        with zipfile.ZipFile(_RUN.ROOT / "assets" / "model.npz") as archive:
+            data = archive.read("orbit_id.npy")
+        header = struct.unpack("<H", data[8:10])[0]
+        count = (len(data) - 10 - header) // 2
+        orbit_ids = struct.unpack(f"<{count}h", data[10 + header:])
+        first = [-1] * len(orbit_ids)
+        for slot, piece in enumerate(pieces):
+            if first[piece] < 0:
+                first[piece] = slot
+        by_orbit: dict = {}
+        for piece, orbit_id in enumerate(orbit_ids):
+            if orbit_id >= 0:
+                by_orbit.setdefault(orbit_id, []).append(piece)
+        _ORBIT_FIRST = (by_orbit, first)
+    by_orbit, first = _ORBIT_FIRST
+    members = by_orbit.get(orbit) or []
+    return first[members[position]] if 0 <= position < len(members) else None
+
+
+_ORBIT_FIRST = None
+
+
 def local_anchor_problems(step: int, dump: dict) -> list[str]:
-    """Local's anchors, asserted where they must show: Local frames one cell's turning region, so each of the strip's
-    anchors whose slot lies in the framed cell (as Global lists it) must be drawn in Local too."""
-    anchors = views(dump).get("anchors") or {}
+    """Local's anchors, asserted where they must show: Local frames one cell's turning region, so when the strip's
+    Target stands for a slot in the framed cell (model_slot of the strip's orbit and Target) and Global draws the
+    Target's anchor, Local must draw it too."""
+    shown = views(dump)
+    orbit, target = shown.get("orbit"), shown.get("target")
+    if not isinstance(orbit, int) or not isinstance(target, int):
+        return []
+    slot = model_slot(orbit, target)
     framed = (dump.get("local_plan") or {}).get("framed", -1)
-    local = {anchor.get("name") for anchor in anchors.get("Local") or []}
-    return [f"step {step}: Local frames cell {framed} but does not draw the {anchor.get('name')} anchor of slot "
-            f"{anchor.get('slot')} there"
-            for anchor in anchors.get("Global") or []
-            if isinstance(anchor.get("slot"), int) and anchor["slot"] // STICKERS_PER_CELL == framed
-            and anchor.get("name") not in local]
+    anchors = shown.get("anchors") or {}
+    in_global = any(anchor.get("name") == "target" for anchor in anchors.get("Global") or [])
+    in_local = any(anchor.get("name") == "target" for anchor in anchors.get("Local") or [])
+    if slot is not None and slot // STICKERS_PER_CELL == framed and in_global and not in_local:
+        return [f"step {step}: Local frames cell {framed}, the Target's cell, but does not draw the Target's anchor"]
+    return []
 
 
 def selection_problems(step: int, dump: dict, pieces: list[int] | None) -> list[str]:
