@@ -841,6 +841,41 @@ class WindowsScriptStaticTests(unittest.TestCase):
                 self.assertEqual(stack, [], f"{path.name}: unclosed {stack[-3:]}")
 
 
+def find_powershell() -> str | None:
+    """pwsh (PowerShell 7) or Windows PowerShell 5.1, whichever is on PATH."""
+    return shutil.which("pwsh") or shutil.which("powershell")
+
+
+POWERSHELL = find_powershell()
+PARSE_PS1 = r"""
+$failed = 0
+foreach ($path in $args) {
+  $tokens = $null; $errors = $null
+  [void][System.Management.Automation.Language.Parser]::ParseFile($path, [ref]$tokens, [ref]$errors)
+  foreach ($e in $errors) {
+    Write-Output ("{0}:{1}:{2}: {3}" -f [IO.Path]::GetFileName($path), $e.Extent.StartLineNumber, $e.Extent.StartColumnNumber, $e.Message)
+    $failed++
+  }
+}
+exit $failed
+"""
+
+
+@unittest.skipUnless(POWERSHELL, "neither pwsh nor powershell is on PATH, so the .ps1 files are not parsed here "
+                                 "(the Windows headless CI job parses them)")
+class PowerShellParseTests(unittest.TestCase):
+    """startup.ps1 and run.ps1 through PowerShell's own parser (Parser.ParseFile), with every error's line."""
+
+    def test_scripts_parse(self):
+        with tempfile.TemporaryDirectory() as td:
+            checker = Path(td) / "parse.ps1"
+            checker.write_text(PARSE_PS1, encoding="utf-8")
+            r = subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
+                                str(checker), str(STARTUP_PS1), str(RUN_PS1)], capture_output=True, timeout=120)
+        out = (r.stdout + r.stderr).decode("utf-8", "replace")
+        self.assertEqual(r.returncode, 0, "PowerShell parse errors:\n" + out)
+
+
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
 class CostTests(unittest.TestCase):
     """cost.sh's arithmetic on its own."""
