@@ -153,7 +153,9 @@ class D1Dumps(unittest.TestCase):
     def test_console_and_headless_checks_carry_d1(self):
         self.assertIn("(nameof(D03DScreenWordsReadOnlyWhatIsShown), D03DScreenWordsReadOnlyWhatIsShown)",
                       text(LAB / "tests" / "D03DTests.cs"))
-        self.assertIn("ScreenReadsOnlyWhatIsShown(host, fault);", text(LAB / "app" / "Live" / "D03UiD.cs"))
+        ui = text(LAB / "app" / "Live" / "D03UiD.cs")
+        self.assertIn("ScreenReadsOnlyWhatIsShown(host, fault);", ui)
+        self.assertIn('Require(!lines.Contains("D1 hidden popup"), fault, "a hidden popup\'s contents are read");', ui)
 
 
 if __name__ == "__main__":
