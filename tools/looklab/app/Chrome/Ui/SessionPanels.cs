@@ -273,6 +273,9 @@ public sealed partial class PreviewPanel : VBoxContainer
     public event Action<string, string?>? Command;
     // ADR-D01.70: the rail order the effect signature is laid out in (the Library's), or null where no rail is shown.
     public Func<IReadOnlyList<int>?>? RailOrder { get; set; }
+    // ADR-D03.17 (C15): whether the view offers the held flip. Off until a host turns it on.
+    public bool Flips { get; set; }
+    public const string FlipName = "PreviewFlip", FlipTip = "Hold to see the other state in the same place; let go to come back";
 
     public PreviewPanel(PreviewModel model, Func<TokenSet> tokens, bool drawn = false)
     {
@@ -364,6 +367,19 @@ public sealed partial class PreviewPanel : VBoxContainer
         {
             Button side = ChromeWidgets.Tool(Model.Side.ToString(), "What the stage compares: both, before or after. Press for the next."); side.Name = "PreviewSide";
             side.Pressed += () => Safe.Raise(Command, "preview.side.next", null); head.AddChild(side);
+            // ADR-D03.17 (C15): the held flip. Held, by the pointer or by Space on the focused control, the stage
+            // shows the other end in the same place; let go, it shows the first again. It is direct manipulation
+            // of the stage, as a click on a move line is of the scrub, and it changes no side and no preview.
+            if (Flips)
+            {
+                bool both = Model.Side == PreviewSide.Both;
+                Button flip = ChromeWidgets.Tool("Flip", both ? "Flip: " + PreviewModel.FlipsNothing + ". Choose before or after first." : FlipTip); flip.Name = FlipName;
+                flip.Disabled = both;
+                flip.ButtonDown += () => Model.Flip(true);
+                flip.ButtonUp += () => Model.Flip(false);
+                flip.TreeExiting += () => Model.Flip(false);
+                head.AddChild(flip);
+            }
         }
         head.AddChild(ChromeWidgets.Text($"{Model.Scrub} of {p.Moves.Count}", "DimLabel"));
         head.AddChild(SessionWidgets.Tool("step.back", "One move back (Left)", t, () => Safe.Raise(Command, "view.preview.scrub", "back")));
@@ -455,6 +471,26 @@ public sealed partial class HistoryPanel : VBoxContainer
     // A row the host cannot carry out on the history this dock shows is off on its control, with the host's reason.
     public Func<string, string?, string?>? Unavailable { get; set; }
     public event Action<string, string?>? Command;
+    // ADR-D03.16 (C14): the selected entry of the move history, by its id, or null. A press on an entry's row selects
+    // it, and a press on the selected row clears it. Hover selects nothing. The host draws what a selection drives
+    // (the history views and the main pair's outline); the dock only marks the row. Rows take a press only where a
+    // host follows the selection (HistoryViewPanel.Follow turns Selects on), so a dock nobody follows is as it was.
+    public bool Selects { get; set; }
+    public string? Selected { get; private set; }
+    public event Action? SelectionChanged;
+    public void Select(string? entry)
+    {
+        if (entry != null && Moves.Entries.All(e => e.Id != entry)) entry = null;
+        if (Selected == entry) return;
+        Selected = entry;
+        if (IsInstanceValid(this)) Refresh();
+        Safe.Raise(SelectionChanged);
+    }
+    // An entry that is no longer in the line (a commit after an undo moved it to a branch) is no selection.
+    private void DropStaleSelection()
+    {
+        if (Selected is { } id && Moves.Entries.All(e => e.Id != id)) { Selected = null; Safe.Raise(SelectionChanged); }
+    }
     private readonly Func<TokenSet> tokens;
     private readonly HBoxContainer head = new();
     private readonly HashSet<string> open = new(StringComparer.Ordinal);
@@ -524,6 +560,7 @@ public sealed partial class HistoryPanel : VBoxContainer
     {
         if (!IsInstanceValid(this)) return;
         TokenSet t = tokens();
+        DropStaleSelection();
         SessionWidgets.Clear(head); SessionWidgets.Clear(List);
         foreach ((bool layout, string title, string tip) in new[] { (false, "Moves", "The move history: committed transactions"), (true, "Layout", "The layout history: views, workspaces and appearance") })
         {
@@ -625,11 +662,27 @@ public sealed partial class HistoryPanel : VBoxContainer
     {
         HistoryEntry entry = Moves.Entries[index];
         string rollTo = (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture);
-        Control row = Row(t, false, undone, entry.Origin, entry.Name, $"{entry.Id}  {entry.Time}", PlainList ? null : () => Send("history.entry.toggle", entry.Id),
+        Control row = Row(t, Selected == entry.Id, undone, entry.Origin, entry.Name, $"{entry.Id}  {entry.Time}", PlainList ? null : () => Send("history.entry.toggle", entry.Id),
             () => Send("session.rollback", rollTo), IsOpen(entry.Id),
             order == null ? null : SessionWidgets.Signature(t, LibraryModel.Signature(entry.Moves, order), entry.Id),
             ("history.entry.toggle", entry.Id), ("session.rollback", rollTo));
         row.SetMeta("entry", entry.Id);
+        // ADR-D03.16 (C14): where a host follows the selection, a press on the row selects the entry, and a press on
+        // the selected row clears it; the row takes the keyboard focus, and Enter or Space does the same. The row's
+        // words let the press through. Hover does nothing here.
+        if (Selects)
+        {
+            row.FocusMode = FocusModeEnum.All;
+            foreach (Label word in row.FindChildren("*", "Label", true, false).OfType<Label>())
+                if (word.MouseFilter == MouseFilterEnum.Stop) word.MouseFilter = MouseFilterEnum.Pass;
+            row.GuiInput += input =>
+            {
+                bool pressed = input is InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true } || (row.HasFocus() && input.IsActionPressed("ui_accept"));
+                if (!pressed) return;
+                row.AcceptEvent();
+                Select(Selected == entry.Id ? null : entry.Id);
+            };
+        }
         // ADR-D03.35: the first-completed-orbit moment is a mark on the History entry that earned it, before its roll button.
         if (earner == entry.Id && row.GetChild(0) is HBoxContainer line)
         {
@@ -653,6 +706,7 @@ public sealed partial class HistoryPanel : VBoxContainer
     {
         if (!IsInstanceValid(this)) return;
         TokenSet t = tokens();
+        DropStaleSelection();
         IReadOnlyList<int>? order = RailOrder?.Invoke();
         // ADR-D03 A6: a long history is built by its window, so any change builds it again.
         if (ShowLayout || shown is not { } was || !ReferenceEquals(was.Tokens, t) || was.Plain != PlainList || Moves.Entries.Count > LongLists.From

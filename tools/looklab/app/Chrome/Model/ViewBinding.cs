@@ -14,6 +14,9 @@ public sealed record ViewBinding
     public int Position { get; }
     public int Count { get; }
     public int? PreviewId { get; init; }
+    // ADR-D03.17 (C15): a pinned free view keeps this source until it is unpinned or returned to committed. The chip
+    // says so after the source's words.
+    public bool Pinned { get; init; }
 
     private ViewBinding(BindingSource source, int position, int count) { Source = source; Position = position; Count = count; }
 
@@ -27,7 +30,10 @@ public sealed record ViewBinding
             ? throw new ArgumentOutOfRangeException(nameof(position), $"history position {position} of {count}")
             : new(BindingSource.History, position, count);
 
-    public string Words => Source switch
+    public const string PinWord = "pinned", PinTip = "Pinned: it keeps this source until it is unpinned or returned to committed";
+
+    // The source alone, in a word or two.
+    public string SourceWords => Source switch
     {
         BindingSource.Committed => "committed",
         BindingSource.Preview => PreviewId is int id ? $"preview #{id}" : "preview",
@@ -35,13 +41,17 @@ public sealed record ViewBinding
         _ => $"history {Position} of {Count}",
     };
 
-    public string Tip => Source switch
+    public string Words => Pinned ? SourceWords + " \u00b7 " + PinWord : SourceWords;
+
+    private string SourceTip => Source switch
     {
         BindingSource.Committed => "Shows the committed state",
         BindingSource.Preview => "Shows a preview: nothing here is committed",
         BindingSource.Saved => "Shows a saved reference, not the session's state",
         _ => Position == 0 ? $"Shows the start, before move 1 of {Count}" : $"Shows the state after move {Position} of {Count}",
     };
+
+    public string Tip => Pinned ? SourceTip + ". " + PinTip : SourceTip;
 
     // A model's binding words back to a binding: a verified log's Document.Binding is "saved". Anything else has none.
     public static ViewBinding? Of(string? words) => words switch

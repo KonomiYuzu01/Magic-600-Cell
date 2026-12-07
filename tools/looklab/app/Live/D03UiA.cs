@@ -18,6 +18,8 @@ internal static class D03UiA
         LongHistoryBuildsTheRowsInView(host, frame, fault);
         PaletteRunsTheHintAsWritten(host, frame, fault);
         SeatAndTextKeysOnTheFramesKeyPath(host, frame, fault);
+        XOnARailCellIsTheOrbitsLock(host, frame, fault);
+        CommitKeysOnTheFramesKeyPath(host, frame, fault);
         GripFrameRadialTakesTwoKeys(host, frame, fault);
         PaletteRowMenuAddsToARadial(host, frame, fault);
         RadialEditorGesturesAreEdits(host, frame, fault);
@@ -459,7 +461,168 @@ internal static class D03UiA
 
     // One ready sample preview on a standalone PreviewModel that no session reads; it passes no chain (track B's C1 lists this
     // file's one preview call).
-    private static void ShowSample(PreviewModel model) =>
+    // The command rows and the default keys under ADR-D03's overlay, as the shell reads them with D02 on.
+    private static (Keymap Keys, CommandRegistry Registry) OverlaidKeys()
+    {
+        string root = OS.GetCmdlineUserArgs()[0];
+        string design = System.IO.Path.Combine(root, "tools/looklab/data/design");
+        var registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "command-rows-d02.json", "command-rows-draft.json", "command-rows-d03.json" })
+            registry.AddRows(System.IO.File.ReadAllText(System.IO.Path.Combine(design, rows)));
+        Keymap defaults = Keymap.Parse(System.IO.File.ReadAllText(System.IO.Path.Combine(design, "keymap.json")), registry);
+        return (Keymap.Parse(System.IO.File.ReadAllText(System.IO.Path.Combine(design, "keymap-d03.json")), registry, defaults), registry);
+    }
+
+    // A14 (ADR-D03.30; the read of block 3): X on a hovered rail cell, on the frame's own key path and the solving
+    // surface's own key row (LabSolve.KeyRow, which the shell's key path asks through its sample mount). The pointer
+    // moves onto a cell of the rail; with no view context from a hover the key still resolves, because the host says a
+    // view key goes to Global while a rail cell is hovered (ChromeFrame.ViewKeysWithoutHover). The first X locks that
+    // orbit whole and the second unlocks it, and no position lock changes; off the rail X is the position's row again.
+    // The check stands in for a host that binds the keys, as the shell does: Look Lab's own host binds none of them.
+    private static void XOnARailCellIsTheOrbitsLock(Node host, ChromeFrame frame, string fault)
+    {
+        (Keymap overlaid, CommandRegistry registry) = OverlaidKeys();
+        LabSolve solve = LabFrame.SolveOf(frame);
+        SolvingState state = solve.Demo.State;
+        Keymap? keptKeys = frame.Keys;
+        Func<IEnumerable<string>>? keptContexts = frame.Contexts;
+        Func<bool>? keptRoute = frame.ViewKeysWithoutHover;
+        var ran = new List<string>();
+        void Run(Binding binding)
+        {
+            Binding row = solve.KeyRow(binding);
+            ran.Add(row.Argument == null ? row.Command : row.Command + " " + row.Argument);
+            // The orbit's rows run; the position's row is only seen, so the sample's position locks stay as they are.
+            if (row.Command is BlockKeys.OrbitSetRow or BlockKeys.OrbitUnlockRow) solve.BlockKey(row.Command, row.Argument, registry.Commands[row.Command].Label);
+        }
+        var cells = solve.Rail.FindChild("RailCells", true, false) as RailCells;
+        frame.KeyCommand += Run;
+        try
+        {
+            if (frame.OpenOverlay is { } standing) standing.Close();
+            Require(cells != null, fault, "the rail has no cells control");
+            frame.Keys = overlaid;
+            frame.Contexts = () => Array.Empty<string>();
+            frame.ViewKeysWithoutHover = () => solve.Rail.Hovered != null;
+
+            IReadOnlyList<RailCell> all = solve.Rail.Cells();
+            int place = Enumerable.Range(0, all.Count).First(i => !state.Residuals[all[i].Orbit].Protection.HasFlag(ProtectionKinds.Orbit));
+            int orbit = all[place].Orbit;
+            string name = OrbitAtlas.Name(orbit);
+            ProtectionKinds before = state.Residuals[orbit].Protection;
+            int held = solve.Locks.Held(state, state.Orbit).Count;
+            // The middle of the cell, by the control's own rule: a cell is a 35th of the width, and at least one unit
+            // wide where the rail is not laid out (this lane shows another workspace).
+            float step = Math.Max(1, cells!.Size.X / OrbitAtlas.Count);
+            cells._GuiInput(new InputEventMouseMotion { Position = new Vector2((place + .5f) * step, cells.Size.Y / 2) });
+            Require(solve.Rail.Hovered == orbit, fault, $"the pointer on {name}'s cell did not hover it: {solve.Rail.Hovered}");
+            Require(frame.KeyContexts().Any(context => context is "global-view" or "local-view"), fault, "on a rail cell the key contexts name no view: " + string.Join(" ", frame.KeyContexts()));
+
+            Require(frame.Press("X") && ran.SequenceEqual(new[] { BlockKeys.OrbitSetRow + " " + name }), fault, "X on a rail cell did not run the orbit's lock: " + string.Join(", ", ran));
+            Require(state.Residuals[orbit].Protection == (before | ProtectionKinds.Orbit) && (frame.Message ?? "").StartsWith("Locked " + name, StringComparison.Ordinal), fault,
+                $"X on a rail cell did not lock {name}: {state.Residuals[orbit].Protection}, \"{frame.Message}\"");
+            ran.Clear();
+            Require(frame.Press("X") && ran.SequenceEqual(new[] { BlockKeys.OrbitUnlockRow + " " + name }), fault, "the second X did not run the orbit's unlock: " + string.Join(", ", ran));
+            Require(state.Residuals[orbit].Protection == before && (frame.Message ?? "").StartsWith("Unlocked " + name, StringComparison.Ordinal), fault,
+                $"the second X did not unlock {name}: {state.Residuals[orbit].Protection}, \"{frame.Message}\"");
+            Require(solve.Locks.Held(state, state.Orbit).Count == held, fault, "X on a rail cell changed a position lock");
+            ran.Clear();
+
+            // Off the rail the key keeps its own row: over a view it is the position's, and the orbit stays as it is.
+            cells.EmitSignal(Control.SignalName.MouseExited);
+            Require(solve.Rail.Hovered == null, fault, "the pointer left the rail and a cell stays hovered");
+            frame.Contexts = () => new[] { "global-view" };
+            Require(frame.Press("X") && ran.SequenceEqual(new[] { BlockKeys.ProtectRow }) && state.Residuals[orbit].Protection == before, fault,
+                "off the rail X did not run the position's row alone: " + string.Join(", ", ran));
+        }
+        finally
+        {
+            frame.KeyCommand -= Run;
+            frame.Keys = keptKeys; frame.Contexts = keptContexts; frame.ViewKeysWithoutHover = keptRoute;
+            if (cells != null && cells.Hover != null) cells.EmitSignal(Control.SignalName.MouseExited);
+        }
+    }
+
+    // D03-P-24 (ADR-D03.32; the read of block 3): the commit keys on the frame's own key path. A pending preview takes
+    // Ctrl+Enter ahead of a focused control that is no text field (ChromeFrame.PreviewKey, which the shell's preview
+    // keys ask), the key runs operation.execute once, and the sample session commits its preview as one History entry.
+    // In the editor's context Ctrl+Enter is the editor's preview and Ctrl+Shift+Enter commits. A text field, an open
+    // overlay and a key capture keep the key, and a key that runs no preview row is not taken. A standalone sample
+    // session stands in for the product shell's, so the session the other tracks check is untouched.
+    private static void CommitKeysOnTheFramesKeyPath(Node host, ChromeFrame frame, string fault)
+    {
+        (Keymap overlaid, _) = OverlaidKeys();
+        Keymap? keptKeys = frame.Keys;
+        Func<IEnumerable<string>>? keptContexts = frame.Contexts;
+        LabDemo lab = LabFrame.DemoOf(frame);
+        int labRevision = lab.Moves.Revision;
+        Require(lab.Preview.Pending == null, fault, "the lab's own session holds a preview before the commit keys are pressed");
+        LabDemo? session = null;
+        LabDemo own = session = new LabDemo(frame, overlaid, (command, argument) => session!.Execute(command, argument)) { Clock = () => 100 };
+        var ran = new List<string>();
+        void Run(Binding binding)
+        {
+            ran.Add(binding.Command);
+            if (KeyRules.Commits(binding.Command)) own.Execute(binding.Command, binding.Argument);
+        }
+        var button = new Button { Text = "A focused row", FocusMode = Control.FocusModeEnum.All };
+        var field = new LineEdit();
+        host.AddChild(button); host.AddChild(field);
+        frame.KeyCommand += Run;
+        try
+        {
+            if (frame.OpenOverlay is { } standing) standing.Close();
+            frame.Keys = overlaid;
+            frame.Contexts = () => new[] { "global-view" };
+            int entries = own.Moves.Entries.Count;
+            ShowSample(own.Preview);
+
+            // Which keys the preview takes, with a control that is no text field holding the focus.
+            button.GrabFocus();
+            Require(frame.PreviewKey("Ctrl+Enter", KeyRules.Commits)?.Command == KeyRules.Commit, fault, "a pending preview does not take Ctrl+Enter ahead of a focused control");
+            Require(frame.PreviewKey("Ctrl+Shift+Enter", KeyRules.Commits) == null, fault, "Ctrl+Shift+Enter is a commit key outside the editor");
+            Require(frame.PreviewKey("Ctrl+Z", KeyRules.Commits) == null, fault, "the preview takes a key that runs none of its rows");
+            // A text field, an open overlay and a key capture keep the key.
+            field.GrabFocus();
+            Require(frame.PreviewKey("Ctrl+Enter", KeyRules.Commits) == null, fault, "a focused text field does not keep Ctrl+Enter");
+            button.GrabFocus();
+            Require(frame.Press("Space") && frame.OpenOverlay != null, fault, "Space did not open the palette");
+            Require(frame.PreviewKey("Ctrl+Enter", KeyRules.Commits) == null, fault, "an open overlay does not keep Ctrl+Enter");
+            Require(frame.Press("Escape") && frame.OpenOverlay == null, fault, "Esc did not close the palette");
+            frame.KeyCapture = _ => { };
+            Require(frame.PreviewKey("Ctrl+Enter", KeyRules.Commits) == null, fault, "a key capture does not keep Ctrl+Enter");
+            frame.KeyCapture = null;
+            button.GrabFocus();
+            ran.Clear();
+
+            // The press: one row, operation.execute, and the preview is one more History entry.
+            Require(frame.Press("Ctrl+Enter") && ran.SequenceEqual(new[] { KeyRules.Commit }), fault, "Ctrl+Enter did not run operation.execute once: " + string.Join(", ", ran));
+            Require(own.Preview.Pending == null && own.Moves.Entries.Count == entries + 1, fault,
+                $"Ctrl+Enter did not commit the preview as one entry: {own.Moves.Entries.Count - entries} more, \"{frame.Message}\"");
+
+            // In the editor: Ctrl+Enter previews again and is not the preview's key; Ctrl+Shift+Enter commits.
+            frame.Contexts = () => new[] { "editor" };
+            ShowSample(own.Preview);
+            Require(frame.PreviewKey("Ctrl+Enter", KeyRules.Commits) == null, fault, "in the editor Ctrl+Enter is taken as a commit key");
+            Require(frame.PreviewKey("Ctrl+Shift+Enter", KeyRules.Commits)?.Command == KeyRules.Commit, fault, "in the editor a pending preview does not take Ctrl+Shift+Enter");
+            ran.Clear();
+            Require(frame.Press("Ctrl+Shift+Enter") && ran.SequenceEqual(new[] { KeyRules.Commit }), fault, "Ctrl+Shift+Enter did not run operation.execute once: " + string.Join(", ", ran));
+            Require(own.Preview.Pending == null && own.Moves.Entries.Count == entries + 2, fault,
+                $"Ctrl+Shift+Enter did not commit the preview as one entry: {own.Moves.Entries.Count - entries} more, \"{frame.Message}\"");
+            Require(lab.Moves.Revision == labRevision && lab.Preview.Pending == null, fault, "the commit keys changed the lab's own session");
+        }
+        finally
+        {
+            frame.KeyCommand -= Run;
+            frame.Keys = keptKeys; frame.Contexts = keptContexts; frame.KeyCapture = null;
+            if (frame.OpenOverlay is { } open) open.Close();
+            host.RemoveChild(button); button.Free(); host.RemoveChild(field); field.Free();
+            own.History.Free(); own.Bar.Free(); own.PreviewView.Free();
+        }
+    }
+
+    // The checks' one sample preview (track C's check of the held flip stages it as well).
+    internal static void ShowSample(PreviewModel model) =>
         model.Show(Origin.Solver, "preview my.corner_swap(cell 40)", "sample", new[] { "a", "b" }, PreviewStatus.Ready, null, new[] { new OrbitEffect("ring 1", 2, 20) }, "", 0);
 
     // A5 (D03-S-08, D03-P-21): the frame-mode bar shows the check-mode chip, unchecked with no result and off with its

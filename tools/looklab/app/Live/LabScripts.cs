@@ -376,6 +376,13 @@ internal sealed class LabScripts
                     finally { quiet = false; }
                 });
                 frame.Say("Studio layout · F10 returns"); break;
+            case LocalPlans.OrbitStudyRow:
+                // ADR-D03.15 (C11): the sample plan of the working orbit, set through the plan's own model. The .6cs
+                // binding for Local plans is K2's.
+                if (Plans is not { } plans || workingOrbit == null) { frame.Say("orbit_plan: this host shapes no Local plan", true); break; }
+                LocalPreset study = LocalPlans.OrbitStudy(workingOrbit());
+                if (plans.Set(study) is { } refused) { failed.Add(command); Fail("layout.orbit_plan: " + refused); break; }
+                frame.Say($"Local plan {study.Name}: {study.Words()}"); break;
             case "script.mounts.neighbours":
                 Result(entry, "set of 12 cells"); break;
             case "script.mounts.facts":
@@ -424,6 +431,23 @@ internal sealed class LabScripts
     }
 
     public bool Annotated => !SafeMode && ran.Contains("script.mounts.annotate_ring") && Find("script.mounts.annotate_ring") != null && Mounts.IsOn("mounts", MountKind.Overlay);
+
+    // ADR-D03.15 (C11): a Local plan is the whole of what a script shapes in Local. The host hands the scripts Local's
+    // focus layers and the working orbit's name; `changed` draws the views' marks again. A host that does not, has no
+    // plan, and the sample entry says so.
+    public LocalPlans? Plans { get; private set; }
+    private Func<string>? workingOrbit;
+    public void ShapeLocal(FocusLayers local, Func<string> orbit, Action changed)
+    {
+        Plans = new LocalPlans(local); workingOrbit = orbit;
+        Plans.Changed += changed;
+    }
+
+    // The plan's mark on Local's frame; none under the default plan.
+    public IEnumerable<(string Glyph, string Text, string Colour, string Tip)> LocalMarks()
+    {
+        if (Plans?.Mark is { } mark) yield return (mark.Glyph, mark.Text, mark.Colour, mark.Tip);
+    }
 
     // The marks the frame of each main view shows for the scripts: the annotation and the element of a problem row.
     public IEnumerable<(string Glyph, string Text, string Colour, string Tip)> ViewMarks()

@@ -429,7 +429,7 @@ class Review(Sandbox):
     def test_m5_plant_refuses_the_files_the_shell_reads_from_its_build(self):
         # Sample mode reads the packages, the keymap presets and the sample scripts from the build's staged
         # res://sample-root, not from the unit's data root: a change there would never reach the shell.
-        self.assertEqual(solve_test.NOT_READ, ("samples/*.6cs", "samples/packages/*.json", "design/keymaps/*.json"))
+        self.assertEqual(solve_test.NOT_READ, ("samples/*.6cs", "samples/caret-states.json", "samples/packages/*.json", "design/keymaps/*.json"))
         package = sorted((solve_test.ROOT / "tools/looklab/data/samples/packages").glob("*.json"))[0].name
         keymap = sorted((solve_test.ROOT / "tools/looklab/data/design/keymaps").glob("*.json"))[0].name
         for name in (f"samples/packages/{package}", f"tools/looklab/data/design/keymaps/{keymap}"):

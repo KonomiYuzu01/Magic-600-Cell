@@ -296,8 +296,10 @@ public sealed partial class JumbleHost
 
     // Where no sample gives the views their focus layers, the host keeps one set per view and dresses each view with
     // the cycling key and the predicate keys only; the cycling key is the sample's F10 (ADR-D01.46), aimed at the view
-    // with focus.
-    public void OwnLayers()
+    // with focus. ADR-D03.19 (C12): with `picks`, the views also carry the pick-layer keys: each layer's own key picks
+    // it in the view with focus, and the view's frame shows the layer in the slot pick.layer and on its status line,
+    // changed in place. ADR-D02's own views draw no pick layer, so a Jumble session passes false.
+    public void OwnLayers(bool picks = false)
     {
         var own = new Dictionary<string, FocusLayers>(StringComparer.Ordinal) { ["global"] = new FocusLayers(), ["local"] = new FocusLayers() };
         Layers = new[] { own["global"], own["local"] };
@@ -307,14 +309,30 @@ public sealed partial class JumbleHost
             foreach ((ViewFrame? view, string id) in new[] { (frame.Global, "global"), (frame.Local, "local") })
                 if (view != null && GodotObject.IsInstanceValid(view) && view.Tools.GetNodeOrNull("LayerKeys") == null)
                 {
-                    var keys = new LayerKeys(own[id], () => frame.Tokens, key => key == "cycle" ? "F10" : "", picks: false);
+                    var keys = new LayerKeys(own[id], () => frame.Tokens, key => key == "cycle" ? "F10" : picks ? PickLayer.KeyOf(key) : "", picks: picks);
                     view.Tools.AddChild(keys); view.Tools.MoveChild(keys, 0);
                 }
         }
         Dress();
         frame.Rebuilt += Dress;
         if (!frame.HostKeys.ContainsKey("F10")) frame.HostKeys["F10"] = () => own[frame.Local.Focused ? "local" : "global"].Cycle();
+        if (!picks) return;
+        pickLayers = own;
+        foreach (var layer in FocusLayers.Layers)
+        {
+            string id = layer.Id, key = PickLayer.KeyOf(id);
+            if (!frame.HostKeys.ContainsKey(key)) frame.HostKeys[key] = () => own[frame.Local.Focused ? "local" : "global"].SetPick(id);
+        }
+        foreach ((string id, FocusLayers layers) in own)
+            layers.Changed += () =>
+            {
+                if (!GodotObject.IsInstanceValid(frame)) return;
+                ViewFrame? view = id == "local" ? frame.Local : frame.Global;
+                if (view != null && GodotObject.IsInstanceValid(view)) view.ShowPickLayer(layers, named: true);
+            };
     }
+    // The views' own layers where the host shows the pick layers (OwnLayers), else null.
+    private Dictionary<string, FocusLayers>? pickLayers;
 
     // A focus row: the predicate joins every view's layers with its count; run again with the same predicate, it
     // un-focuses. The cycling key then dims or hides the rest (ADR-D01.46, ADR-D02.30).
@@ -778,5 +796,7 @@ public sealed partial class JumbleHost
         // view, Jumble's mode on or off (the raw view's Home acts at any cap Local draws).
         if (view.ViewName == "Local" && Raw != null && Raw() is { } raw)
             foreach (ViewMark mark in raw.Marks()) view.AddMark(mark.Glyph, mark.Words, mark.Colour, mark.Tooltip);
+        // ADR-D03.19 (C12): the pick layer's mark and its words on the status line, where this host shows the pick layers.
+        if (pickLayers != null) view.ShowPickLayer(pickLayers[view.ViewName == "Local" ? "local" : "global"], named: true);
     }
 }

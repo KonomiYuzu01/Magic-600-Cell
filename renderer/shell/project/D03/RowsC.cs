@@ -28,12 +28,54 @@ public sealed class RowsC : IShellRows
     /// row, a table row): it opens an orbit's rail cell in place.
     /// </summary>
     public bool Handles(string command, string? argument) =>
-        command == ViewLink.Row || (command == ResidualsView.Row && Sample?.Invoke() != null);
+        command == ViewLink.Row || command == LocalPlans.DefaultRow || command == ViewPresets.RadialRow || (command == ResidualsView.Row && Sample?.Invoke() != null)
+        || ((command == HistoryViews.OpenRow || command == HistoryViews.CloseRow) && argument == HistoryViews.Source && HistoryView != null)
+        || ((command == FreeViews.PinRow || command == FreeViews.ReturnRow) && Views != null)
+        || command == FreeViews.WipeRow;
+
+    /// <summary>
+    /// C14 (ADR-D03.16): opens and closes the history view, a free view bound to the selected History entry's position.
+    /// ShellChrome sets it with D02 on and sample data; without it the table's view.open and view.close are not handled here.
+    /// </summary>
+    internal static (Action Open, Action Close, Action Stop)? HistoryView { get; set; }
+    private static bool HistoryOpen => Frame?.Invoke() is { } frame && GodotObject.IsInstanceValid(frame) && frame.Model.IsOpen(HistoryViews.Pane);
+
+    /// <summary>
+    /// C15 (ADR-D03.17): the free views' sources and pins. ShellChrome sets it with D02 on and sample data; without it
+    /// the table's view.pin and the draft row that returns a view to committed are not handled here. The split wipe's
+    /// row is always handled here, and always reads unavailable with the reason that names the core change.
+    /// </summary>
+    internal static FreeViews? Views { get; set; }
+
+    /// <summary>C12 (ADR-D03.18): the views' presets, with D02 on; the radial row opens those of the view keys are routed to.</summary>
+    internal static ViewPresets? Presets { get; set; }
+
+    /// <summary>
+    /// Drops what the frame's chrome set here (the history view, the free views and the presets) with the frame that
+    /// set it: RowsA.Forget calls it after its own owner check, so an older frame leaving the tree leaves a newer
+    /// shell's state alone. Sample and Frame are Shell.cs's, which clears them itself.
+    /// </summary>
+    internal static void Forget()
+    {
+        HistoryView = null; Views = null; Presets = null;
+    }
+    private static (string Id, string Name) Routed() =>
+        Frame?.Invoke() is { } frame && ReferenceEquals(frame.RoutedView, frame.Local) ? (ViewPresets.Local, "Local") : (ViewPresets.Global, "Global");
+
+    /// <summary>C11: the plan Local has, with sample data; none without it.</summary>
+    private static LocalPlans? Plans => Sample?.Invoke()?.Scripts.Plans;
+    public const string NoPlans = "Local plans are set by scripts, on sample data in this build";
 
     public string? Unavailable(string command, string? argument) => command switch
     {
         ViewLink.Row => ViewLink.ArgumentReason(argument),
         ResidualsView.Row => ResidualsView.ArgumentReason(argument),
+        LocalPlans.DefaultRow => Plans is { } plans ? plans.RestoreReason(argument) : NoPlans,
+        ViewPresets.RadialRow => Presets is { } presets && RowsA.OpenRadial != null ? presets.RadialReason(Routed().Id, argument) : ViewPresets.NoPresets,
+        HistoryViews.OpenRow or HistoryViews.CloseRow => HistoryViews.Reason(command, ShellLocal.Plan.Jumble, HistoryOpen),
+        FreeViews.PinRow => Views?.PinReason(argument),
+        FreeViews.ReturnRow => Views?.ReturnReason(argument),
+        FreeViews.WipeRow => FreeViews.WipeReason,
         _ => null,
     };
 
@@ -53,6 +95,41 @@ public sealed class RowsC : IShellRows
                 var rail = sample.Solve.Rail;
                 rail.Expand(orbit);
             }
+            return;
+        }
+        // C14 (ADR-D03.16): the history view opens beside the pair and closes again. Unavailable in a Jumble session.
+        if (command == HistoryViews.OpenRow || command == HistoryViews.CloseRow)
+        {
+            if (HistoryView is { } view && HistoryViews.Reason(command, ShellLocal.Plan.Jumble, HistoryOpen) == null)
+            {
+                if (command == HistoryViews.OpenRow) view.Open(); else view.Close();
+            }
+            return;
+        }
+        // C15 (ADR-D03.17): a free view is pinned to its source, unpinned, or returned to the committed state; the
+        // frame says what was done. The split wipe never runs: it reads unavailable.
+        if (command == FreeViews.PinRow || command == FreeViews.ReturnRow)
+        {
+            if (Views is { } views)
+            {
+                string said;
+                string? refused = command == FreeViews.PinRow ? views.Pin(argument, out said) : views.Return(argument, out said);
+                if (refused == null) Frame?.Invoke()?.Say(said);
+            }
+            return;
+        }
+        if (command == FreeViews.WipeRow) return;
+        // C12 (ADR-D03.18): the routed view's presets as a radial menu; an entry runs the preset's own row.
+        if (command == ViewPresets.RadialRow)
+        {
+            (string id, string name) = Routed();
+            if (Presets?.Radial(id, name) is { } menu) RowsA.OpenRadial?.Invoke(menu);
+            return;
+        }
+        // C11 (ADR-D03.15): one row restores the default Local plan; the frame says so.
+        if (command == LocalPlans.DefaultRow)
+        {
+            if (Plans is { } plans && plans.RestoreReason(argument) == null && plans.Restore() == null) Frame?.Invoke()?.Say("Local plan: the default");
             return;
         }
         if (command != ViewLink.Row || ViewLink.Next(ShellLocal.Linked, argument) is not bool linked) return;
@@ -82,6 +159,19 @@ public sealed class RowsC : IShellRows
             },
             // C7: whether Global's and Local's rotation is linked.
             ["linked"] = ShellLocal.Linked,
+            // C10: the steps the pan has taken (a Ctrl+left drag), so a run can tell a pan from a turn.
+            ["pan_steps"] = ShellJumble.Pan.Steps,
+            // C11: the Local plan in force by its name (none without sample data), and whether Local re-frames.
+            ["local_plan"] = Plans?.Current.Name,
+            ["auto_frame"] = ShellLocal.AutoFrame,
+            // C12: the preset each view shows by its name, and the views' pick layers (Global's, then Local's).
+            ["global_preset"] = Presets?.Of(ViewPresets.Global).Present,
+            ["local_preset"] = Presets?.Of(ViewPresets.Local).Present,
+            ["pick_layers"] = ShellJumble.Host?.Layers.Select(layers => layers.Pick).ToArray(),
+            // C13: each view's amount for the class the core draws (Global's, then Local's), and the mode each view's
+            // style was last sent with.
+            ["sticker_opacity"] = ShellJumble.Host?.Layers.Select(layers => layers.ClassOpacity(ClassOpacities.Drawn)).ToArray(),
+            ["sent_modes"] = new[] { ShellStyle.SentGlobalMode.ToString().ToLowerInvariant(), ShellStyle.SentLocalMode.ToString().ToLowerInvariant() },
             // C2: the chart Global draws (its anchors are placed by it).
             ["chart"] = ShellHopf.Drawn == ShellHopf.Rings ? "rings" : ShellHopf.Drawn == ShellHopf.Sheet ? "sheet" : "chain",
         };
@@ -103,6 +193,12 @@ public sealed class RowsC : IShellRows
                 ["Global"] = Blocks(sample.Solve.GlobalBlocks),
                 ["Local"] = Blocks(sample.Solve.LocalBlocks),
             };
+            // C10: the state arrow each view draws: its case by the ADR's letter, its two ends and its mark.
+            views["arrow"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["Global"] = Arrow(sample.Solve.GlobalArrow),
+                ["Local"] = Arrow(sample.Solve.LocalArrow),
+            };
         }
         // C4: the frame-wide marks Global shows, and each shown free pane head's marks, by their words.
         if (Frame?.Invoke() is { } frame && GodotObject.IsInstanceValid(frame))
@@ -112,6 +208,36 @@ public sealed class RowsC : IShellRows
             {
                 ["Global"] = GodotObject.IsInstanceValid(frame.Global) ? frame.Global.Status.Text : null,
                 ["Local"] = GodotObject.IsInstanceValid(frame.Local) ? frame.Local.Status.Text : null,
+            };
+            // C12: each main view's border switcher by its words (null where the view carries none), and the pick layer
+            // its status line names.
+            views["preset_switchers"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["Global"] = GodotObject.IsInstanceValid(frame.Global) ? PresetSwitcher.Of(frame.Global)?.Text : null,
+                ["Local"] = GodotObject.IsInstanceValid(frame.Local) ? PresetSwitcher.Of(frame.Local)?.Text : null,
+            };
+            views["pick_words"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["Global"] = GodotObject.IsInstanceValid(frame.Global) ? frame.Global.PickLayerWords : null,
+                ["Local"] = GodotObject.IsInstanceValid(frame.Local) ? frame.Local.PickLayerWords : null,
+            };
+            // C14: the History dock's selection, the history view's binding (null while it is closed), the main
+            // pair's binding (it carries none: the pair shows the committed state) and how many pieces the last sent
+            // outline marks as moved by the selected entry.
+            if (Sample?.Invoke() is { } withHistory)
+                views["history"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["selected"] = withHistory.Demo.History.Selected,
+                    ["view_binding"] = frame.Model.IsOpen(HistoryViews.Pane) ? frame.BindingOf(HistoryViews.Pane)?.Words : null,
+                    ["pair_binding"] = frame.BindingOf(FrameModel.Pair)?.Words,
+                    ["moved"] = ShellStyle.SentMoved,
+                };
+            // C16: the revision the outline words last went ahead to before its adoption (0 for none), and the
+            // host's answer.
+            views["style_held"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["revision"] = ShellStyle.HeldFor,
+                ["code"] = ShellStyle.HeldCode,
             };
             views["frame_marks"] = frame.PaneMarks().Select(mark => mark.Words).ToArray();
             views["pane_marks"] = frame.FindChildren("PaneMarks", "HBoxContainer", true, false).OfType<HBoxContainer>()
@@ -202,4 +328,22 @@ public sealed class RowsC : IShellRows
                 ["x"] = mark.X,
                 ["y"] = mark.Y,
             }).ToArray();
+
+    // A view's state arrow as its layer draws it (C10), or null when the view has no arrow layer or the layer is not
+    // shown. The places are shares of the layer, as the anchors' are. The dump carries no length: none is drawn as a
+    // value (ADR-D03.26).
+    private static object? Arrow(ArrowLayer? layer) =>
+        layer is null || !GodotObject.IsInstanceValid(layer) || !layer.Visible || layer.Shown() is not { } drawn ? null
+            : new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["case"] = StateArrow.Letter(drawn.Case),
+                ["derived"] = drawn.Derived,
+                ["head"] = Point(drawn.Head),
+                ["mark"] = drawn.Mark,
+                ["mark_at"] = Point(drawn.MarkAt),
+                ["tail"] = Point(drawn.Tail),
+            };
+
+    private static object? Point((double X, double Y)? at) =>
+        at is { } p ? new SortedDictionary<string, object?>(StringComparer.Ordinal) { ["x"] = p.X, ["y"] = p.Y } : null;
 }

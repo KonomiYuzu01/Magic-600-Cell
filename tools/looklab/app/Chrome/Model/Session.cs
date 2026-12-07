@@ -102,6 +102,16 @@ public sealed class PreviewModel
     public Func<bool>? SolvingSession { get; set; }
 
     public void SetSide(PreviewSide side) { if (side == Side) return; Side = side; Safe.Raise(Changed); }
+    // ADR-D03.17 (C15): the held flip. While it is held, a stage that shows one end of the comparison shows the other
+    // in its place; Side is not changed, and letting go shows it again. A stage that shows both ends has nothing to
+    // flip. It raises Flipping and not Changed, so a panel that rebuilds on Changed keeps the control that is held.
+    public bool Flipped { get; private set; }
+    public event Action? Flipping;
+    public const string FlipsNothing = "both states are shown side by side";
+    public void Flip(bool held) { if (held == Flipped) return; Flipped = held; Safe.Raise(Flipping); }
+    public static PreviewSide Other(PreviewSide side) => side == PreviewSide.Before ? PreviewSide.After : side == PreviewSide.After ? PreviewSide.Before : PreviewSide.Both;
+    // What the stage shows now: the side, or the other end while the flip is held.
+    public PreviewSide Shown => Flipped ? Other(Side) : Side;
     public void CycleSide() => SetSide((PreviewSide)(((int)Side + 1) % 3));
     public AffectedRange? Range() => Pending is not { Evaluated: true } p ? null
         : new AffectedRange(p.Effects.Count(e => e.Moved > 0), p.Effects.Count, p.Effects.Sum(e => e.Moved), p.Effects.Sum(e => e.Total));

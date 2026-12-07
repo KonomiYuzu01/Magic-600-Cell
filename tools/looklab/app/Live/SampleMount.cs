@@ -71,9 +71,12 @@ internal sealed class SampleMount
         frame.SetContent(LabDemo.PreviewPane, Demo.PreviewView);
         ViewFields? views = null;
         Func<string, string, double> start = ViewStart();
-        Inspect = new SampleInspect(frame, Demo, SampleCells, inspector => views = new ViewFields(inspector, ViewFields.Product, true, start));
+        // ADR-D03.20 (C13): the View section also holds each element class's amount, bound to the views' own layers.
+        Inspect = new SampleInspect(frame, Demo, SampleCells, inspector => views = new ViewFields(inspector, ViewFields.Product.Concat(ClassOpacities.Fields).ToArray(), true,
+            (view, id) => ClassOpacities.ClassOf(id) is { } layer ? layers[view.ToLowerInvariant()].ClassOpacity(layer) : start(view, id)));
         Views = views!;
         Views.Changed += ViewEdited;
+        ClassOpacities.Bind(Views, view => layers[view.ToLowerInvariant()]);
         // Failures show: the shared error lamp lists them in Problems beside the sample rows (ChromeErrors).
         ChromeErrors.Mount(frame, Inspect.Feedback, ErrorSource);
         Places = LoadPlaces(System.Environment.GetEnvironmentVariable("M600_ASSETS") is { Length: > 0 } assets ? assets : System.IO.Path.Combine(root, "assets"));
@@ -89,6 +92,8 @@ internal sealed class SampleMount
             Demo.Bar.CommitKeys = k.KeysFor(KeyRules.Commit, null); keysChanged(k);
             if (scripts != null) { string set = scripts.Preset + (scripts.Overrides.Bindings.Count > 0 ? " with your bindings" : ""); if (Keys.KeySet != set) { Keys.KeySet = set; frame.Say("Key set: " + set); } }
         });
+        // ADR-D03.15 (C11): the scripts shape Local through one plan, over Local's own focus layers.
+        Scripts.ShapeLocal(layers["local"], () => OrbitAtlas.Name(Solve.Demo.State.Orbit), () => Safe.Raise(Changed));
         palette.Bind += row => Scripts.Capture(row.Command);
         palette.TypedLine += Scripts.RunLine;
         frame.HostKeys["F4"] = () => run("script.bar", null);
@@ -150,6 +155,8 @@ internal sealed class SampleMount
     // A View edit: the host draws it on each view the scope writes; without a host it stays in the section.
     private void ViewEdited(ViewChange change)
     {
+        // A class amount is the view's layers' own (ClassOpacities.Bind); their change redraws the views.
+        if (ClassOpacities.ClassOf(change.Id) != null) return;
         string label = ViewFields.Product.First(f => f.Id == change.Id).Label;
         if (ApplyView == null) frame.Say($"{label} ({ViewFields.Note(change.Scope)}): kept here; the core does not draw it from the inspector yet (sample)", true);
         else
@@ -185,6 +192,18 @@ internal sealed class SampleMount
         };
     }
 
+    // ADR-D03.24 (C10): both main views draw the state arrow, each from its own two points as the model's places see
+    // them. Global fills its slot; Local draws in its slot's opening. `globalChart` names the chart Global draws.
+    // Without the model's places nothing is drawn.
+    public void DrawArrows(Func<string> globalChart)
+    {
+        if (Places is not { } places) return;
+        Solve.DrawArrows(new LabSolve.ArrowView(places.Seer(Global), globalChart),
+            new LabSolve.ArrowView(places.Seer(() => LocalView?.Invoke()),
+                () => LocalView?.Invoke() is { } local ? (local.RawSign != 0 ? "raw " + local.RawSign.ToString(System.Globalization.CultureInfo.InvariantCulture) : "cap") : "none",
+                () => new Rect2(frame.LocalOpening.Position - frame.Local.Slot.GetGlobalRect().Position, frame.LocalOpening.Size)));
+    }
+
     // Local's anchor layer covers Local's whole slot, and the core draws Local in the slot's opening (its top): a place
     // in the opening is moved to its place in the slot.
     private Func<int, int, (double X, double Y)?> LocalPlace(CorePlaces places)
@@ -199,7 +218,7 @@ internal sealed class SampleMount
         };
     }
 
-    private static string LayerKey(string id) => id == "cycle" ? "F10" : ((FocusLayers.Layers.ToList().FindIndex(l => l.Id == id) + 6) % 10).ToString(System.Globalization.CultureInfo.InvariantCulture);
+    private static string LayerKey(string id) => PickLayer.KeyOf(id);
 
     private FocusLayers Aimed() => layers[frame.Local.Focused ? "local" : "global"];
 
@@ -233,9 +252,9 @@ internal sealed class SampleMount
     // ADR-D03.30 (A14): one of the core loop's key rows (BlockKeys), on the sample's solving surface.
     public void BlockKey(string command, string? argument) => Solve.BlockKey(command, argument, registry.Commands[command].Label);
 
-    // ADR-D03.30 (A14): the row a key runs while the pointer is on a rail cell, or null where the key keeps its own:
-    // X there is that orbit's lock. Only a host's key path asks; a row the palette or a menu runs keeps its meaning.
-    public (string Command, string Argument)? OnRail(string command, string? argument) => BlockKeys.OnRail(command, argument, Solve.Rail.Hovered, Solve.Demo.State);
+    // ADR-D03.30 (A14): the row a key runs (LabSolve.KeyRow): X while the pointer is on a rail cell is that orbit's
+    // lock. Only a host's key path asks; a row the palette or a menu runs keeps its meaning.
+    public Binding KeyRow(Binding binding) => Solve.KeyRow(binding);
 
     // ADR-D03.49 (A17): radial.edit on the sample's keys, as one layout-history step (ADR-D01.14). The layout state
     // holds the scripts' key store, so an undo puts the menu back. A refused edit records no step.
@@ -282,8 +301,9 @@ internal sealed class SampleMount
     {
         if (Demo.Preview.Pending != null) view.AddMark("mark.pending", "preview pending (sample)", "state.pending", "A sample preview waits in the preview view; this view still shows the committed state.");
         foreach (var mark in Scripts.ViewMarks()) view.AddMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip);
-        FocusLayers own = layers[view == frame.Global ? "global" : "local"]; var picked = FocusLayers.Layers.First(l => l.Id == own.Pick);
-        view.AddMark(picked.Icon, picked.Name.ToLowerInvariant(), "text.dim", $"A click picks {picked.Name.ToLowerInvariant()} in this view.");
+        if (view == frame.Local) foreach (var mark in Scripts.LocalMarks()) view.AddMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip);
+        FocusLayers own = layers[view == frame.Global ? "global" : "local"];
+        view.ShowPickLayer(own, named: true);
         if (own.Inactive != InactiveMode.Normal)
             view.AddMark("mark.protected", "shows through", "state.protected", $"The other layers are {own.Inactive.ToString().ToLowerInvariant()} and cannot be picked. A protection conflict still shows through every layer (sample).");
     }

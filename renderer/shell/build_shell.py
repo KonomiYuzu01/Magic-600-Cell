@@ -47,8 +47,10 @@ HOPF_RINGS = ROOT / "tools" / "looklab" / "fixtures" / "hopf-rings.json"
 LIVE = ROOT / "tools" / "looklab" / "app" / "Live"
 LIVE_FILES = ("LabDemo.cs", "LabSolve.cs", "LabScripts.cs", "SampleInspect.cs", "SampleMount.cs")
 SAMPLE_ROOT_FILES = ("assets/seed_atlas.json",)
-SAMPLE_ROOT_GLOBS = ("tools/looklab/data/samples/*.6cs", "tools/looklab/data/samples/packages/*.json",
-                     "tools/looklab/data/design/keymaps/*.json")
+# The caret's sample states (ADR-D03 D4) are read at every sample start, so they are staged too: without them each
+# start reported a FileNotFoundException to the error lamp (the capture lane's finding of 7 December 2026).
+SAMPLE_ROOT_GLOBS = ("tools/looklab/data/samples/*.6cs", "tools/looklab/data/samples/caret-states.json",
+                     "tools/looklab/data/samples/packages/*.json", "tools/looklab/data/design/keymaps/*.json")
 # ADR-D03's learning ladder (track E, step E1): its data, staged as learn/ once the folder exists. ADR-D03's draft rows
 # (command-rows-d03.json) are in DESIGN and staged with it.
 LEARN = ROOT / "tools" / "looklab" / "data" / "learn"

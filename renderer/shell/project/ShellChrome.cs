@@ -64,6 +64,7 @@ public sealed class ShellChrome
     private readonly Readout? _queue;
     private readonly HashSet<Key> _taken = new();
     private readonly Func<string, string?, string?> _unavailable;
+    private ViewPresets? _presets;
     private readonly ShellPreview? _preview;
     private readonly HashSet<Key> _previewKeys = new();
     private readonly Action<Vector2>? _openContextMenu;
@@ -542,6 +543,28 @@ public sealed class ShellChrome
             };
             // C8 (ADR-D03.21): each view draws the block map of the solver's blocks.
             sample.Solve.DrawsBlocks = true;
+            // C11 (ADR-D03.15): a Local plan sets the shell's own framing rule, and its pending overlay is the script
+            // overlay the preview already has: the row runs where the two differ and a preview can show one.
+            if (sample.Scripts.Plans is { } plans)
+            {
+                plans.Framing = ShellLocal.Plan;
+                plans.Changed += () =>
+                {
+                    if (_preview is { } shown && shown.ScriptOverlay != plans.Current.Pending) Execute(ShellPreview.OverlayRow, null);
+                };
+            }
+            // C10 (ADR-D03.24): each main view draws the state arrow, by the case of its own two points.
+            sample.DrawArrows(() => ShellHopf.Drawn == ShellHopf.Rings ? "rings" : ShellHopf.Drawn == ShellHopf.Sheet ? "sheet" : "chain");
+            // C14 (ADR-D03.16): a selected entry of the sample's History drives the history view and the main pair's
+            // outline of the pieces it moved, where they are now. Hover drives nothing, and the pair stays committed.
+            // The style asks for the pieces each time it is sent, so the outline follows the bound state as well.
+            HistoryPanel sampleHistory = sample.Demo.History;
+            ShellStyle.MovedNow = () => HistoryViews.Moved(sampleHistory.Moves, sampleHistory.Selected, StatusDraft.Map(), ShellStyle.PieceCount);
+            // C15 (ADR-D03.17): the free views' sources and pins, and the held flip on the sample's preview view.
+            var freeViews = new FreeViews();
+            RowsC.Views = freeViews;
+            RowsC.HistoryView = HistoryViewPanel.Follow(frame, sampleHistory, freeViews, _ => ShellStyle.Invalidate(), ShellStyle.MovedNow);
+            sample.Demo.PreviewView.Flips = true; sample.Demo.PreviewView.Refresh();
         }
         Run = Execute;
         _openContextMenu = contextMenu == null ? null : at => ExecuteAt("menu.context.open", null, at);
@@ -611,8 +634,8 @@ public sealed class ShellChrome
         frame.KeyCommand += binding =>
         {
             // ADR-D03.30 (A14): X on a hovered rail cell is that orbit's lock, and the key's notice names the row that ran.
-            if (sample?.OnRail(binding.Command, binding.Argument) is { } onRail) RunKey(binding.Key, onRail.Command, onRail.Argument, null, UserEvent.Key(binding.Key));
-            else RunKey(binding.Key, binding.Command, binding.Argument, binding.Label, UserEvent.Key(binding.Key));
+            Binding row = sample?.KeyRow(binding) ?? binding;
+            RunKey(binding.Key, row.Command, row.Argument, row.Label, UserEvent.Key(binding.Key));
             if (radial.IsOpen && radial.Menu?.Id == binding.Command) radial.Hold(binding.Key);
         };
         frame.RowCommand += Execute;
@@ -746,10 +769,15 @@ public sealed class ShellChrome
             }
             else
             {
-                host.OwnLayers();
+                // ADR-D03.19 (C12): on the base puzzle the views carry the pick-layer keys in frame mode; a Jumble
+                // session keeps ADR-D02's views, which draw no pick layer.
+                bool pickKeys = !ShellLocal.Plan.Jumble;
+                host.OwnLayers(pickKeys);
                 // ADR-D01.74: the key map names the shell's own keys, as the sample's names its own.
                 if (keyMap != null && frame.HostKeys.ContainsKey("E") && registry.Commands.TryGetValue("target.current.set", out var targetRow)) keyMap.Host["E"] = targetRow.Label;
                 if (keyMap != null && frame.HostKeys.ContainsKey("F10")) keyMap.Host["F10"] = "Inactive cells";
+                if (keyMap != null && pickKeys)
+                    foreach (var layer in FocusLayers.Layers) keyMap.Host[PickLayer.KeyOf(layer.Id)] = "Pick " + layer.Name.ToLowerInvariant();
             }
             // B27: the key map's four held seat entries (ADR-D02.42), from this build's keymap, in either mode.
             if (keyMap != null) keyMap.Seats = SeatKeys.Read(File.ReadAllText(Path.Combine(folder, "keymap.json")));
@@ -761,6 +789,9 @@ public sealed class ShellChrome
             frame.KeyHeldBack = seatKey => KeyMapModel.SeatTakes(keyMap?.Seats, ShellJumble.Host?.SeatHeld == true, seatKey);
             // A key that types runs no row while a text field holds the focus.
             frame.TextFocusKeepsKeys = true;
+            // ADR-D03.36: on a rail cell a view key goes to Global although no view was hovered yet, so X there is the
+            // orbit's lock from the first press. Nothing else changes the chain: a run driven by keys alone keeps its keys.
+            frame.ViewKeysWithoutHover = () => sample?.Solve.Rail.Hovered != null;
             host.CoversSource = ShellJumble.Covers;
             host.RecordSource = ShellJumble.Record;
             host.RequestSource = ShellJumble.Request;
@@ -789,6 +820,14 @@ public sealed class ShellChrome
             // B22 rest: the palette's Global chart rows switch Global's layout; its border names the chart it draws.
             host.ChartRow = ShellHopf.Request;
             host.Chart = ShellHopf.ChartName;
+            // ADR-D03.18 (C12): the views' presets. Global's are its charts and, on sample data, Local's are its plans.
+            // Each is called by its own palette row, by the radial row and by the switcher on the view's border.
+            var presets = new ViewPresets();
+            presets.Give(ViewPresets.Global, () => ViewPresets.Charts(ShellHopf.ChartName()));
+            if (sample?.Scripts.Plans is { } localPlans) presets.Give(ViewPresets.Local, () => ViewPresets.Plans(localPlans));
+            RowsC.Presets = _presets = presets;
+            void DressPresets() => PresetSwitcher.Dress(frame, presets, Execute, (command, argument) => _unavailable(command, argument));
+            DressPresets(); frame.Rebuilt += DressPresets;
             ShellHopf.Applied += Describe;
             // B21: the palette's raw view rows and Local's raw view marks.
             host.RawRow = ShellRaw.Request;
@@ -868,6 +907,8 @@ public sealed class ShellChrome
         Frame.Local.ClearMarks();
         Frame.Local.SetStatus(Frame.LocalDrawn ? null : "not drawn yet", Array.Empty<string>(), null);
         ViewLink.Mark(Frame, _rotationLink);
+        // C12: the switchers read the present presets' names again.
+        _presets?.Refresh();
         Jumble?.Marks(Frame.Global);
         Jumble?.Marks(Frame.Local);
         Sample?.Marks(Frame.Global);
@@ -984,17 +1025,19 @@ public sealed class ShellChrome
         if (Frame.Keys?.Resolve(name, Frame.KeyContexts())?.Command != KeyMapModel.StopRow) jobs.Disarm();
     }
 
+    // The rows a pending preview takes a key for: its own, and the commit row.
+    internal static bool PreviewRow(string command) => ShellPreview.Handles(command) || command == RowsA.CommitRow;
+
     // Preview bindings take precedence over a focused repair list. Text and transients keep their own keys.
     internal bool TakePreviewKey(InputEventKey key)
     {
         if (!key.Pressed) return _previewKeys.Remove(key.PhysicalKeycode);
         if (_previewKeys.Contains(key.PhysicalKeycode)) return true;
-        if (_preview is not { Pending: true } || Frame.KeyCapture != null || Frame.OpenOverlay != null
-            || Frame.GetViewport()?.GuiGetFocusOwner() is LineEdit or TextEdit) return false;
+        if (_preview is not { Pending: true }) return false;
         var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
-        // The commit key raises operation.execute, which commits this preview through RowsA (D03-P-24).
-        if (Frame.Keys?.Resolve(name, Frame.KeyContexts()) is not { } binding
-            || !(ShellPreview.Handles(binding.Command) || binding.Command == RowsA.CommitRow)) return false;
+        // The commit key raises operation.execute, which commits this preview through RowsA (D03-P-24). The frame
+        // decides (ChromeFrame.PreviewKey), so the d03-ui lane drives the same decision.
+        if (Frame.PreviewKey(name, PreviewRow) == null) return false;
         _previewKeys.Add(key.PhysicalKeycode);
         if (!key.Echo) Frame.Press(name);
         return true;

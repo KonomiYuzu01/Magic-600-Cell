@@ -1773,18 +1773,84 @@ Block 3: 39 hours, 7 steps.
   depth sign with its margin. `Chrome/Model/CorePlaces.cs` also returns each placed point's depth, and tells a point
   outside the pane from a point with no projection. Console tests: every case; the band; no case reads the residual;
   the arrow is absent wherever the strip shows `numeral.undefined`.
+- **As built:**
+  - `StateArrow.Of` reads the tuple and one view's two points and answers with a case and what is drawn: the arrow's
+    two ends, or a mark and its place, by the ADR's instrument names. A point is placed, outside the pane or without
+    a projection, and carries its depth (`SeenPoint`). Nothing is drawn yet; C10 draws it.
+  - L_min is the host's, in pixels, with the pane's size (`ArrowMetrics`). The band is 1.25. The depth margin's first
+    value is 0.08 in the units of the view's 3D picture; it is tuned at the sitting, with C10's row.
+  - `ArrowMemory` is one view's memory of case (c). It holds for one committed revision, one chart and one pane; only
+    two placed ends enter or leave (c).
+  - `CorePlaces.Seen` gives a slot's point as a view sees it, and `Seer` hands that to a host. The anchors' own
+    `Place` is the placed answer of the same function, so their places are as they were. A point at or beyond the 4D
+    eye, or at a raw chart's own pole, has no projection for the arrow, although the picture places it.
+  - Where the ADR is silent: in (d), a run to the edge shorter than L_min draws the directed outside mark alone, at
+    the edge. With neither end placed nothing is drawn, and the case reads (d) where both ends are outside the pane
+    and (e) otherwise. Where the strip shows `numeral.undefined` the case reads (f).
 - **Machine:** L, F. 6 hours.
 
 **C10. The arrow and the instruments in the views.** ADR-D03.13, .23, .24; T2-K2 (o), T3-K1; D03-C-15 (part).
 - **Add:** each main view draws the case C9 gives, with the placeholder instruments (`arrow.state`, and the new marks
   as plain glyphs); a change of case is a cut. The dump names the case per view. A test of the click rule on both
   puzzles: a plain click picks, Ctrl+click twists, and no drag commits.
-- **Machine:** L, F; the drawn arrow is a window row. 6 hours.
+- **As built (the arrow):**
+  - `Chrome/Ui/ArrowLayer.cs` is one view's layer. It lies over the block map and under the strip's anchors, takes
+    no input, and draws what `StateArrow.Of` answers for that view's own two points. It reads the case again each
+    frame and draws again when the case, the mark or an end has changed, so a change of case is a cut.
+  - The placeholders are the art hooks list's (section 11.1), in the colour of `arrow.state`, because the design
+    system has no slot for the new marks yet: the overlap mark is a ring at the Target's anchor, with a dot inside
+    for "toward" and a cross for "away"; the outside mark is a short bar, on the pane's edge with a chevron where it
+    has a direction. A derived Wanted piece has a dashed shaft. The arrow's square stands only at a placed head.
+  - L_min is four times the grip mark's radius at the present density (`ArrowLayer.MinLength`). It, the band and the
+    depth margin are first values for the sitting.
+  - Only the shell turns the arrow on, with D02 on and sample data (`SampleMount.DrawArrows`). Global judges by the
+    chart it draws; Local judges in the opening the core draws it in, and its memory of case (c) is also cleared
+    when it changes between the cap's chart and a raw chart.
+  - The dump (`c_views.arrow`) holds, per view, the case by its letter, the two ends, the mark and its place, and
+    whether the Wanted piece is derived. It holds no length. `arrow_problems` judges it against the strip's anchors
+    in the same dump, at every step where the base-pick and the Hopf-anchor runs check the anchors.
+  - The d03-ui lane drives the layer through cases (b) to (e), the band and a change of chart, and the undefined
+    strip, on points it names itself.
+- **As built (the click rule):**
+  - Two window scripts with their expectations in `renderer/shell/d03_c.py` and Linux tests on synthetic dumps.
+    `d03-c-click-rule` runs on the Jumble puzzle, on the fixture and the cap of `grip-frame`: a plain click picks; a
+    plain click at the grip's centre, where a Ctrl+click twists, only picks; Ctrl+click there commits exactly one
+    twist; then a left drag, a right drag and a Ctrl+left drag, each from the gripped cap, commit nothing, are
+    refused nothing and pick nothing. `d03-c-click-rule-base` runs the same clicks and drags on the base puzzle.
+  - The base puzzle has no grip in this build (conflict 1 leaves grip twists there out), so its Ctrl+click twists
+    nothing and the run checks only that it commits nothing. The run fails, and says why, on a build where the base
+    puzzle shows a grip: the Ctrl+click must then be judged as the Jumble run's is.
+  - The player gains two steps: `"ctrl": true` on a click, and `grip_pick`, a plain click at the grip's centre. The
+    dump gains `c_views.pan_steps`, so a run can tell a pan from a turn.
+  - The scripts inject their input inside the shell. They prove the shell's rule and nothing about Windows input,
+    and the rate of accidental twists per 100 picks stays the acceptance run's.
+- **Machine:** L, F; the drawn arrow and the two click-rule scripts are window rows. 6 hours.
 
 **C11. Local plans.** ADR-D03.15; T2-Q1 (1); D03-C-01, C-05.
 - **Add:** in `Chrome/Model/LocalPlan.cs`, a named preset: the framing, a focus predicate, the class opacities, the
   orbit highlight and the optional pending overlay; one row restores the default plan; a sample script sets a plan
   through the route scripts already have.
+- **As built:**
+  - `Chrome/Model/LocalPreset.cs` holds the preset (`LocalPreset`) and the plan Local has (`LocalPlans`). The file is
+    new: D02's console test reads `LocalPlan.cs` whole to prove the framing rule reads nothing of the state, so the
+    framing model stays as it was.
+  - A preset names five things: whether Local re-frames on a selection; one of the predicate focus layers Local has;
+    an amount from 0 to 1 for each element class it names; an orbit to highlight; the pending overlay's switch. It has
+    no field for the pick layer or for how the inactive layers show, and no plan moves either.
+  - Setting a plan is all or nothing: a preset Local cannot take is refused in words and changes nothing. The plan
+    works on Local's own focus layers, so its focus, amounts and highlight are the ones the layer keys already show.
+  - One draft row with no key, `view.local.plan.default` (CR-D03-12), restores the default plan. With the default
+    plan in force and nothing changed by hand it reads unavailable and says so.
+  - The scripts hold the plan (`LabScripts.Plans`), and both hosts hand them Local's layers. The sample entry
+    `layout.orbit_plan` sets the working orbit's sample plan through the scripts' queue, as every sample entry runs.
+    Its `.6cs` text is sample text; the binding for Local plans stays K2's.
+  - Local's frame carries the plan's mark, "plan: " and the name, with a tooltip that says each part; under the
+    default plan it carries none. Global never carries it.
+  - The shell gives the plan its own framing rule (`ShellLocal.Plan`), and the plan's pending overlay is the script
+    overlay the preview already has: the row `preview.overlay.script.toggle` runs where the two differ.
+  - Not built here: the scene draws the stickers' amount as one of the core's three states (C13) and no other
+    class's, and the highlight has no drawing in the core yet. "Per view" (D03-C-05) stays open: there is one plan,
+    and it is Local's.
 - **Machine:** L, F. 5 hours.
 
 **C12. View presets and the pick layer.** ADR-D03.18, .19; T2-Q4 (1), T2-Q7; D03-C-08, C-10 (part).
@@ -1792,12 +1858,68 @@ Block 3: 39 hours, 7 steps.
   shows the present preset's name; a preset stores definitions and never the pick layer; the pick-layer keys mount in
   frame mode; the `pick.layer` mark changes once per change and the status line names the layer. Console test: no
   preset changes the pick layer.
-- **Machine:** L, F. 7 hours.
+- **As built:**
+  - `Chrome/Model/ViewPresets.cs`: a view preset is a name and the row that applies it. Global's presets are its
+    three charts, by D02's rows `view.preset.global.*`; Local's are its plans (C11), on sample data. No entry and no
+    plan has a field for the pick layer.
+  - The three ways to call one: the preset's own palette row; the draft row `view.preset.radial` (CR-D03-12), which
+    opens the presets of the view that keys go to as a radial menu whose entries run those rows; and the switcher on
+    the view's border (`Chrome/Ui/PresetSwitcher.cs`), which shows "preset: " and the present name and lists the
+    presets with the present one checked. A row that cannot run now is listed off with its reason. A view that
+    offers no preset carries no switcher.
+  - The radial row has no default key, as the draft radial rows of A15 and A16 have none: ADR-D03.18's "held key"
+    is the key the keymap binds to the row, and the row opens the menu as the Grip frame radial's row does. Which
+    default key it gets, if any, is a keymap choice left open here.
+  - The pick layer (`PickLayer`, same file): the view's frame keeps the layer's mark in the slot `pick.layer` and
+    replaces it in place when the layer changes, never when the same layer is set again. Both sample hosts and the
+    shell show the mark through `ViewFrame.ShowPickLayer`. The status line ends with "picks " and the layer where the
+    host asks for it: the shell does, in both its modes. Look Lab's own host keeps the mark alone, as it had it, so
+    its screens keep their words: the four words (two for each view) put two of Look Lab's workspaces over the A5
+    sweep's word limits, which the first local sweep of the finished block showed.
+  - The layer keys (6 to 0, and F10 for how the other layers show) mount in frame mode on the base puzzle only
+    (`JumbleHost.OwnLayers(picks)`): ADR-D02's own views draw no pick layer, and its gate scripts stay as they were.
+  - The shell mounts the presets with D02 on. Look Lab's own host mounts no switcher, because its registry holds no
+    D03 row; the d03-ui check mounts one and stands in for the host.
+  - The dump gains `global_preset`, `local_preset`, `pick_layers`, `preset_switchers` and `pick_words`, and the
+    window script `d03-c-presets` judges them at every wait.
+  - Not built here: what a click names by layer in the scene. The layer is display state until the core picks by
+    layer (K2); the shell's click still picks a sticker.
+- **Machine:** L, F; `d03-c-presets` is a window row. 7 hours.
 
 **C13. Class opacity.** ADR-D03.20; T2-Q7 (3); D03-C-10 (part).
 - **Add:** an amount from 0 to 1 per element class (`Chrome/Model/Gallery.cs`), with a control in the view's
   inspector section; the picking rule of ADR-D03.20 as a console test. The scene draws the nearest state the core has
   (full, dimmed, hidden) and the control says so, until the core's style table holds an amount.
+- **As built:**
+  - `Chrome/Model/ClassOpacities.cs` holds the rule: an amount of 1 is normal, 0 is hidden and anything between is
+    dimmed. `FocusLayers.CanPick` now picks only a class at 1 (it picked down to 0.25 before). It is the rule in the
+    model and nothing at run time calls it: only the console tests and the d03-ui check do. The shell's picking is
+    the core's ID pass, which answers no instance for a dimmed or hidden piece. The amounts are the layers' own, one
+    set for each view, kept as set from 0 to 1.
+  - The Inspector's View section gains five fields, one for each class, after the shape fields; they follow the
+    section's scope (both views, Global, Local). A field under 1 says beside its label what the scene does with it:
+    "drawn dimmed" or "drawn hidden" for stickers, "kept, not drawn" for the other four classes. The label's tooltip
+    says that the core draws three states until its style table holds an amount, and that only a class at 1 is
+    picked.
+  - The binding is the model's (`ClassOpacities.Bind`): an edit sets the amount on each view the scope writes, and an
+    amount set elsewhere, such as a Local plan's (C11), shows in the section without counting as an edit.
+  - The scene: stickers are the one class the core draws as a class. The shell's style path
+    (`D02/ShellStyle.cs`, `Focus`) gives the view the state of its stickers' amount on every piece; a protection
+    conflict still breaks through. The core's ID pass answers no instance for a dimmed or hidden piece, so a view
+    whose stickers are under 1 picks nothing.
+  - The core has one mode for each view, so a sticker class under 1 wins over the focus layer: its state is on
+    every piece, the focus layer's members included, and the focus layer is not drawn until the class is back at 1.
+    A hidden class hides everything, and a dimmed class dims everything alike, under a dimming or a hiding focus.
+    Console test `D03C13AClassUnderFullTakesTheWholeView`.
+  - After the read of block 4 (the integrator, 7 December 2026): the first rule drew the stronger of the two, so
+    under a hiding focus layer the members of the focus layer drew full while the class was dimmed, and a full piece
+    is picked. That contradicted ADR-D03.20, and the rule above replaces it. Known limit: under a hiding focus
+    layer, lowering the stickers' amount from 1 shows the hidden pieces again, dimmed, until the core's style table
+    holds an amount.
+  - Only the sample mode has the Inspector, so the control is there (`--d02 --sample`); Look Lab's own View section
+    stays its parameters. The dump gains `sticker_opacity` and `sent_modes`.
+  - Not built here: a drawn amount (K2: an amount per class in the core's style table, and a G4 check for each
+    amount that ships), and any drawing for the cells, grips, axes and orbit classes.
 - **Machine:** L, F. 6 hours.
 
 **C14. History views and the moved outline.** ADR-D03.16; T2-Q2 (3), T2-K3; D03-C-03, C-06 (part).
@@ -1805,18 +1927,107 @@ Block 3: 39 hours, 7 steps.
   history; hover binds nothing; the main pair's binding stays committed (a test). The main pair outlines the present
   places of the pieces the selected entry moved, with the cue D02 already uses for a moved set. In a Jumble session
   the history view reads unavailable. A Look Lab check script for the outline (the record's one Look Lab check).
+- **As built:**
+  - The selection is the History dock's own (`Chrome/Ui/SessionPanels.cs`, `HistoryPanel.Selected`): a press on an
+    entry's row selects it and marks the row, a press on the selected row clears it, and Enter or Space does the same
+    on a focused row. Hover selects nothing. A commit after an undo takes the entry off the line, and then it is no
+    selection. Rows take a press only where a host follows the selection, so Look Lab's own dock and the shell's
+    own History dock are as they were.
+  - One history view, a free pane beside the pair. The table's `view.open` and `view.close`, each with the argument
+    `history`, open and close it; no row is added. Its binding is `ViewBinding.At` after the selected entry's last
+    move, counted in moves of the sample History, and the head's position with nothing selected. The pane's head
+    carries the binding chip, as every free view does.
+  - On sample data the view says its position, the entry and its moves in words, and says that the past state is
+    drawn there once the core opens a snapshot. No scene is drawn in it.
+  - The main pair's binding is never set by a selection (`Chrome/Ui/HistoryViewPanel.cs` binds its own pane only;
+    console test `D03C14ASelectedEntryBindsTheHistoryView` and the lane's check both hold the pair's binding fixed).
+  - The outline: the pieces an entry moved are the sample status map's, as the draft's preview reads them, so the
+    outline draws on the bound sample state that map names and on no other. The style path
+    (`D02/ShellStyle.cs`, `MovedNow`) asks for them each time the style is sent and draws them in the moved set's
+    cue (palette entry 15, the half-turn flash's), under the hover's and the selection's outlines. The art hooks
+    list's slot is `outline.history.moved`.
+  - In a Jumble session both rows read "history views are not available in a Jumble session".
+  - Only the shell turns it on, with D02 on and sample data. The dump gains `history` under the views: `selected`,
+    `view_binding`, `pair_binding` and `moved`.
+  - The Look Lab check is a check of the `d03-ui` mode (`Live/D03UiC.cs`, `HistoryOutlineFollowsTheSelection`), on
+    Look Lab's own History dock with a handler of its own in the host's place. It prints
+    `LOOKLAB_D03_HISTORY_OUTLINE entries=<n> outlined=<m>`, which `lane_d03.py` requires once with both counts above
+    zero, and the lane's second injected fault, `d03-history-hover`, wires hover to the selection and must fail. It
+    checks the rule and the wiring; how the outline looks on the pieces is the sitting's row 48.
+  - Not built here: a past state drawn in the history view (K2: the core opens a snapshot at a position), more than
+    one history view at a time, a style slot of the outline's own, and the moved pieces of a history that is not
+    the sample's (K2: the engine's own record of what a transaction moved).
 - **Machine:** L, F; the Look Lab check runs in the full tier's Godot lane. 8 hours.
 
 **C15. Compare.** ADR-D03.17; T2-Q3 (1), T2-K1; D03-C-07.
 - **Add:** a free view can be pinned and returned to committed; two states compare by a held flip
   (`Chrome/Ui/PreviewCompare.cs`); the split wipe is offered and reads unavailable with the reason that names the core
   change. A pin that the shell sets no cap on views of its own.
+- **As built:**
+  - The pin is on the binding (`Chrome/Model/ViewBinding.cs`, `Pinned`), so the chip in the pane's head says it:
+    "history 5 of 8 · pinned", with the sentence in the tooltip.
+  - `Chrome/Model/FreeViews.cs` holds each open free view's source. What drives a view offers it a source, and a
+    pinned view declines it. The table's `view.pin` takes the view, and `on` or `off` after it; the view alone asks
+    for the other of what it has. An unpinned view stays on its source until its driver acts again.
+  - Returned to committed: the table has no row for it, so `view.committed` is a draft row (CR-D03-17) with no key.
+    It unpins the view and puts it on the committed state; the next History selection moves it again. It does not
+    change the selection.
+  - The history view (C14) is the free view on sample data, named `history`. Its source is that record now. A
+    selection offers it the entry's position; a change of the history counts a pinned position's moves again; a
+    pinned view names the entry at its own position, whatever is selected. A view closed by its pane's own button
+    is no free view any more.
+  - The held flip is the preview view's (`Chrome/Model/Session.cs`, `PreviewModel.Flip`; the control in
+    `Chrome/Ui/SessionPanels.cs`, beside the side button). Held by the pointer, or by Space on the focused control,
+    a stage that shows one end shows the other in the same place; let go, it shows the first again. It changes no
+    side and no preview. It is direct manipulation, as the scrub's click is, so it runs no row; a key of its own is
+    a keymap choice left open here. With both ends side by side the control is off and says why.
+  - Sample mode's stage is `Chrome/Ui/PreviewCompare.cs`, which draws what is shown now. The shell's drawn stage
+    (`D02/ShellPreview.cs`) flips the opening it shows, the split's fall-back to one pane included, and its note
+    says "Flip held".
+  - The split wipe: the table's `view.compare.wipe` is carried by the shell with D02 on and always reads
+    unavailable: "the split wipe needs two states drawn in one pane, a core change (ADR-D03.17); hold Flip in the
+    preview view to compare two states".
+  - No cap: the record holds any number of views and pins (console test `D03C15APinnedViewKeepsItsSource` pins
+    twelve). How many panes draw stays the core's count.
+  - Only the shell turns these on: the pin and the return with D02 on and sample data, the flip with D02 on. Look
+    Lab's own preview view and History dock are as they were.
+  - Not built here: a pin on the preview view or on a saved reference (K2: sample data holds one preview and no
+    reference view), the split wipe (core: two states in one pane and its gate row), and the flip's motion, which
+    stays a cut (art hooks, section 11.4).
 - **Machine:** L, F. 5 hours.
 
 **C16. Styles sent again after an adoption.** ADR-D03's section 9, item 4 (D02-18).
 - **Failing check first:** after the shell adopts a new revision, the per-piece style words it had sent are sent
   again before the next frame.
 - **Fix:** in the shell's style path (`renderer/shell/project/D02/ShellStyle.cs`, `ShellTint.cs`); no core change.
+- **As built:**
+  - What the path did. The shell sent the outline and fill words for the adopted revision only, at the step after
+    the frame that adopted it. By the host's contract (`HostLibrary.SetPieceStyle`) the core drops both channels at
+    an adoption, so the frame that adopts a revision draws no style word and the words come one frame late: at each
+    committed twist, undo and redo. This is read from the code and the contract; no frame was drawn in this session.
+  - The failing check: console test `D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords` plays the shell's step
+    (plan, send, submit a frame) against a stand-in for the host that follows that contract. On the old rule it
+    failed with "revision 2's first frame drew no style words".
+  - The rule is `Chrome/Model/StyleSends.cs`: a step sends the adopted revision's words when they changed or that
+    revision has none yet, as before, and it also sends ahead to the revision that is handed out but not adopted
+    yet. The host holds those and sets them with the adoption, as it already does for the slice and the status
+    channels.
+  - `D02/ShellStyle.cs`: the words that go ahead are the ones that follow the pieces: the selection's and the
+    hover's outlines and the error overlay, packed as the view styles in force read them. The words of the bound
+    state (the tint, the overlay lines, the focus layer, the History entry's outline) still follow the revision's
+    bind, one frame after its adoption, because its state is not known earlier. `ShellTint.cs` needed no change.
+  - A held send is tried once for each pending revision and each change; a refusal leaves the adopted-only send.
+    The dump gains `style_held` under the views: the revision and the host's answer.
+  - After the read of block 4 (the integrator, 7 December 2026): the held send had no behavioural check. Its bytes
+    and its record are now the model's (`StyleSends.Marks`, `StyleSends.Held`, `HeldSend`), and the shell's
+    `SendHeld` only hands them to the host. Console test `D03C16TheHeldSendCarriesThePieceMarksOnce` holds the
+    words and their order, the height mode's packing against `JumbleStyle.Encode`, and the record: against the
+    stand-in host, a revision's first frame draws the pieces' marks; while the core has not finished a revision the
+    send is made once, and again only at a change; a refusal counts as tried. For the words a held send can carry,
+    the height mode's byte equals the plain byte today, so that part holds the function to `Encode` and cannot tell
+    the two branches apart. A window check needs the core: it stays sitting row 50.
+  - Not built here: the bound state's styles on the adopting frame (they need the new state's digests before its
+    adoption), and the additive step that raises the style slots (core).
 - **Machine:** L, F, S; the tint across a sweep is a window row. 4 hours.
 
 **Carried over from the read of block 3** (the integrator, 7 December 2026), built with block 4's first step that
@@ -1825,6 +2036,31 @@ touches the shell's keys:
   path are proved by source-text checks only. Each gets one d03-ui check that drives the behaviour.
 - Known limit: X on a rail cell does nothing until a view has been hovered, because the shell's key path asks the
   hovered view. The fix is to fall back to the view that holds the focus.
+- **As built:**
+  - The row a key runs is the solving surface's (`LabSolve.KeyRow`): the binding's own row, or the orbit's lock for X
+    on a hovered rail cell. The sample mount hands it on and the shell's key path asks nothing else. The d03-ui check
+    `XOnARailCellIsTheOrbitsLock` moves the pointer onto a cell, presses X twice through the frame's key path and
+    sees the orbit lock and unlock, no position lock change, and X keep its own row off the rail. Look Lab's own
+    host binds none of these keys, so the check stands in for the host, as the shell does.
+  - The frame decides which key a pending preview takes ahead of a focused control (`ChromeFrame.PreviewKey`), and
+    the shell names the rows. The d03-ui check `CommitKeysOnTheFramesKeyPath` sees Ctrl+Enter taken with a control
+    focused, kept by a text field, an open overlay and a key capture, run `operation.execute` once and commit a
+    sample session's preview as one History entry; in the editor's context Ctrl+Shift+Enter does the same.
+  - The limit is closed for the rail: while the pointer is on a rail cell a view key goes to Global's context
+    although no view was hovered yet (`ChromeFrame.ViewKeysWithoutHover`, which the shell sets with D02 on;
+    `Keymap.Chain`, console-tested). Nothing else changes the chain, so a run driven by keys alone keeps its keys:
+    a wider fallback would have let the chrome claim R, V, L and Enter before any hover.
+  - The shell's own two lines (the key handler and the preview key's bookkeeping) stay pinned by source text; no
+    lane here runs the shell.
+
+**Folded in from the capture lane** (the integrator, 7 December 2026): seven of its scenes stopped at their first
+step with the error lamp lit by a `FileNotFoundException` from the shell's start.
+- Every sample start reads the caret's sample states (`tools/looklab/data/samples/caret-states.json`, D4) under the
+  build's `sample-root`, and the shell build never staged that file. The read is caught and reported, so the lamp
+  counted one failure from the opening, and those seven scripts are the ones whose expectations read the lamp.
+- **As built:** `renderer/shell/build_shell.py` stages the file, and `tests/test_renderer_shell.py` stages a build
+  and checks that every place the staged wiring reads under its root is there. The plant of the solve test refuses a
+  change to the file, as it does for the other staged sample files. The lane's next run confirms it.
 
 Block 4: 47 hours, 8 steps and 1 check commit, with the two carried-over checks.
 
@@ -1969,6 +2205,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-14 | `grip.frame.radial` and `grip.frame.path`: the Grip frame radial and the row its entries run, with a path's two digits | A15 |
 | CR-D03-15 | `twist.radial`: the gripped cap's twist radial, in Draft only | A16 |
 | CR-D03-16 | `settings.show`: opens a setting's panel at its live control; the argument is the setting | A19 |
+| CR-D03-17 | `view.committed`: returns a free view to the committed state and unpins it; the argument is the view | C15 |
 
 The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
 
@@ -1986,7 +2223,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 15 | A real click on an open orbit's rail cell | D8; ADR-D03, section 10 |
 | 16 | Esc: close the palette while the sample job runs (no stop); Esc twice with nothing open (stop); Rerun | A11, D7 |
 | 17 | Typing with no field focused: which keys still act, and that each names itself | A10, A13 |
-| 18 | The state arrow in Global and Local while the camera turns: arrow, overlap mark and outside mark, with no flicker at the band | C9, C10 |
+| 18 | The state arrow in Global and Local while the camera turns: arrow, overlap mark and outside mark, with no flicker at the band. With `--d02 --sample`: step the Target with E and see each view cut between the arrow, the ring (with its dot or cross) and the bar at the edge, never sliding between two of them; the arrow lies under the anchors and over the block map; in Local it stays inside the opening; judge whether L_min (four mark radii), the band and the depth margin (0.08) read well, and name new values if not | C9, C10 |
 | 19 | The block map's outlines, the moved outline of a selected History entry and the tint after an adoption | C8, C14, C16 |
 | 20 | Dragging a pane to a refused zone; a layout preview's Apply and Dismiss | C18, C20 |
 | 21 | The radial drag editor and the Grip frame radial's two-key paths, by hand | A15, A18 |
@@ -2002,7 +2239,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 31 | The block map: the placeholder outline in Local, the anchor in Global, the outline in Global when the block is selected in the Library, and that the strip's anchors stay readable over it | C8 |
 | 32 | Shift+E, C, Shift+C, X and Shift+X over each view: the notice, the block map's change and the rail's lock words; Shift+E passing a member that sits on a buffer; the key map's caps for C and X over a view and away from one; C and X after `jumble.seat.hold` (no row runs); and a letter typed into a focused text field (no row runs) | A14 |
 | 33 | E from the start tuple: it passes the positions of Buffer A and Buffer B, and with a named Target on a buffer the strip shows the invalid tuple until E leaves it | A14 (block 3) |
-| 34 | X with the pointer on a rail cell: the padlock closes and the notice reads "Set protected orbits"; X again opens it and the orbit's other marks show again; X over a view still protects the position; the same row from the palette does not follow the pointer | A14 (block 3) |
+| 34 | X with the pointer on a rail cell, the first time before the pointer has been over any view: the padlock closes and the notice reads "Set protected orbits"; X again opens it and the orbit's other marks show again; X over a view still protects the position; the same row from the palette does not follow the pointer | A14 (block 3) |
 | 35 | Ctrl+Enter commits a presented preview outside the editor, and the commit bar's hint lists Ctrl+Enter and Ctrl+Shift+Enter; in the editor Ctrl+Enter previews and Ctrl+Shift+Enter commits; the D02 gate scripts `preview` and `nu-band` pass with their Ctrl+Enter chords | D03-P-24 (block 3) |
 | 36 | With `--d02 --sample`: the session cell's count after a twist, after the sample state changes to one with more orbits solved, after undo (the count returns), after another twist (the orbits are earned again, with their History rows on the new entry), and after undo and redo of that twist | B9 (block 3) |
 | 37 | The Learn board's diagram: sixteen columns and two rows of nodes, the arrows (LV6 to LJ1 runs down a row), LJ6's words for S1, each node's two marks in their places with "not measured", the sideways scroll following the focus, Open card from the palette and then Tab and the arrow keys through the nodes, and the open card's words under the diagram at 1280 by 720 | E7 |
@@ -2012,6 +2249,13 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 41 | With `--d02 --sample`: right-click a palette row, press "To View and display", then hold V: the row is the last entry and runs as its palette row does; `layout.undo` takes it out and `layout.redo` brings it back; the keymap export (`file.keymap.export`) writes the edited menu, and the row refuses a ninth entry in words | A17 |
 | 42 | The radial editor (`radial.edit radial.view`, or "Edit View and display" in the palette's row menu on that row) with `--d02 --sample`: drag an entry to another place and out of the ring; drag a row in from the list; Left, Right and Delete on a focused entry and the three buttons; each is one step in the layout history, and undo redraws the ring; the ring and the list fit at 1280 by 720; whether a drag needs a ghost under the pointer | A18 |
 | 43 | With `--d02`: open the palette and type "settings": the group under its heading after the commands; change the density and the display scale in the Appearance panel and see the asterisk beside each, its tooltip naming the default; type "changed" in the palette and see the two rows; run one and see the Appearance tab open with the focus on that control. Hold the key map's key and see "Set", "New-key marks" and (with `--sample`) "Own" in its header; press "Set" and see the mark. Move a knob in the tuning panel and see the asterisk after its value; run a role's settings row and see Advanced open at that role. With `--sample`: bind a key and edit a radial menu, press "Own" and read its notice, then undo the layout and see the binding, the menu and the key set back. | A19 |
+| 44 | `d03-c-click-rule` and `d03-c-click-rule-base` through `d02_run.py`, about a minute each: both pass. Then by hand on each puzzle: click, Ctrl+click and drag with each button for a minute, and say whether any twist came that was not meant | C10 |
+| 45 | With `--d02 --sample`: run "orbit_plan" from the Scripts dock: Local's frame shows "plan: Orbit study" and its tooltip names each part; select a sticker and see that Local keeps its framing; run "Default Local plan" from the palette: the mark goes and Local re-frames on a selection again; the row then reads unavailable | C11 |
+| 46 | `d03-c-presets` through `d02_run.py`, about half a minute: it passes. Then by hand with `--d02 --sample`: press the switcher on Global's border and choose "Hopf rings", then the one on Local's border; run "View presets" from the palette and choose by digit; press 6 to 0 and see only the aimed view's pick mark and status line change, once per press; with `--d02` alone on the base puzzle the same keys work, and in a Jumble session they do nothing | C12 |
+| 47 | With `--d02 --sample`: open the Inspector, choose "Global" in the View section and drag "Stickers opacity" down: Global's pieces dim as soon as the amount leaves 1 and hide at 0, the label says "drawn dimmed" and then "drawn hidden", a click in Global picks nothing, and Local is as it was; click the label: Global is full and picks again. Drag "Cells opacity": the label says "kept, not drawn" and the scene does not change. Run "orbit_plan" and choose "Local": the plan's amounts show in the fields | C13 |
+| 48 | With `--d02 --sample` on the sample state the status map names: move the pointer over the entries of "History (sample)": nothing changes. Click an entry: its row is marked and both main views outline the pieces it moved, where they are now, in the cue a half-turn's flash uses; hover and select a piece and see those outlines on top. Click another entry: the outline moves. Run "Open a view" with `history` from the palette: a History view opens beside the pair, its chip names the position, and its words name the entry and its moves; click entries and see the chip follow, while the pair's chips stay as they were. Click the selected entry: the outline goes and the view names the head. Run "Close a view" with `history`. In a Jumble session both rows read unavailable with the reason | C14 |
+| 49 | With `--d02 --sample`: open the History view (row 48) and click an entry; run "Pin free view" with `history`: the chip says "pinned"; click other entries: the outline moves and the view stays, naming its own entry; run it again: the chip loses the word and the next click moves the view. Run "Return view to committed" with `history`: the chip says "committed" and the selection stays; click an entry: the view follows again. Stage a preview, open the preview view, set its side to "After" and hold "Flip": the stage shows "BEFORE" in the same place while it is held; with the side "Both" the control is off and says why. With `--d02` and no `--sample`, stage a preview and hold "Flip": the drawn opening changes and the note says "Flip held". "Compare with A/B wipe" reads unavailable in the palette with the reason that names the core change | C15 |
+| 50 | With `--d02`, on the base puzzle and in a Jumble session: select a piece and leave the pointer on another, then commit twists, undo and redo: both outlines stay on their pieces through each one, and a recording stepped frame by frame shows no frame without them. In a dump after a twist, `style_held` names that twist's revision with code 0. With the contact tint on: the tint is drawn again on each head that is a sample state, as the gate's adoption check already requires | C16 |
 
 ### 12.7 The second wave
 

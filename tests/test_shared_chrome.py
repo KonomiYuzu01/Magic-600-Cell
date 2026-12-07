@@ -182,7 +182,8 @@ class ViewSection(unittest.TestCase):
 
     def test_both_apps_build_the_section(self):
         mount = text(LIVE / "SampleMount.cs")
-        self.assertIn("inspector => views = new ViewFields(inspector, ViewFields.Product, true, start));", mount)
+        # ADR-D03.20 (C13): the product's section is the eligible shape fields and then one amount for each element class.
+        self.assertIn("inspector => views = new ViewFields(inspector, ViewFields.Product.Concat(ClassOpacities.Fields).ToArray(), true,", mount)
         self.assertIn("public Func<string, ViewFields, string?>? ApplyView { get; set; }", mount)
         self.assertIn('ProjectSettings.GlobalizePath("res://look/local-view.json")', mount)
         lab = text(LIVE / "LabInspect.cs")

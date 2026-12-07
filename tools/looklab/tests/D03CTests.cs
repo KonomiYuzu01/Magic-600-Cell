@@ -23,6 +23,27 @@ internal static partial class Program
         ("ShellEchoKeepsItsColours", ShellEchoKeepsItsColours),
         ("D03CResidualsRowOpensTheOrbitsCell", D03CResidualsRowOpensTheOrbitsCell),
         ("D03C8TheBlockMapInTheViews", D03C8TheBlockMapInTheViews),
+        ("D03C9TheSixCases", D03C9TheSixCases),
+        ("D03C9TheBandAndItsMemory", D03C9TheBandAndItsMemory),
+        ("D03C9NoCaseReadsTheResidual", D03C9NoCaseReadsTheResidual),
+        ("D03C9NoArrowWhereTheStripShowsUndefined", D03C9NoArrowWhereTheStripShowsUndefined),
+        ("D03C9PlacesTellOutsideFromNoProjection", D03C9PlacesTellOutsideFromNoProjection),
+        ("D03C10TheLettersTheMarksAndThePane", D03C10TheLettersTheMarksAndThePane),
+        ("D03C11APlanSetsItsPartsAndTheDefaultRestoresThem", D03C11APlanSetsItsPartsAndTheDefaultRestoresThem),
+        ("D03C11ARefusedPlanChangesNothing", D03C11ARefusedPlanChangesNothing),
+        ("D03C11NoPlanTouchesThePickLayer", D03C11NoPlanTouchesThePickLayer),
+        ("D03C12PresetsAreCalledByTheirRows", D03C12PresetsAreCalledByTheirRows),
+        ("D03C12NoPresetChangesThePickLayer", D03C12NoPresetChangesThePickLayer),
+        ("D03C13OnlyAFullClassIsPicked", D03C13OnlyAFullClassIsPicked),
+        ("D03C13TheViewSectionSetsEachViewsAmounts", D03C13TheViewSectionSetsEachViewsAmounts),
+        ("D03C13AClassUnderFullTakesTheWholeView", D03C13AClassUnderFullTakesTheWholeView),
+        ("D03C14ASelectedEntryBindsTheHistoryView", D03C14ASelectedEntryBindsTheHistoryView),
+        ("D03C14TheOutlineIsTheSelectedEntrysMovedSet", D03C14TheOutlineIsTheSelectedEntrysMovedSet),
+        ("D03C14HistoryViewsAreOffInAJumbleSession", D03C14HistoryViewsAreOffInAJumbleSession),
+        ("D03C15APinnedViewKeepsItsSource", D03C15APinnedViewKeepsItsSource),
+        ("D03C15TheHeldFlipShowsTheOtherState", D03C15TheHeldFlipShowsTheOtherState),
+        ("D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords", D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords),
+        ("D03C16TheHeldSendCarriesThePieceMarksOnce", D03C16TheHeldSendCarriesThePieceMarksOnce),
     };
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
@@ -366,5 +387,822 @@ internal static partial class Program
         string layer = Read("app/Chrome/Ui/BlockLayer.cs");
         Check(layer.Contains("InstrumentGlyphs.Outline(this, region, BlockPlaces.Role(box.Kind), t);", StringComparison.Ordinal)
             && layer.Contains("BlockPlaces.Role(mark.Kind), t);", StringComparison.Ordinal), "the layer does not draw the placeholders");
+    }
+
+    // C9 (ADR-D03.24 to .26; T2-K2 (o)): the state arrow's six cases, read from the tuple and from one view's two points.
+    // The numbers are binary fractions, so "at L_min" and "at the band" are exact.
+    private static readonly ArrowMetrics D03C9Metrics = new(1024, 512, 32);
+    private static SeenPoint D03C9At(double x, double y, double depth = 5) => new(PlaceKind.Placed, x, y, depth);
+    private static SeenPoint D03C9Out(double x, double y) => new(PlaceKind.Outside, x, y, 5);
+    private static SolvingState D03C9State()
+    {
+        SolvingState state = new SolvingDemo(Atlas).State;
+        Check(state.Target is int && state.WantedAt is int && state.WantedAt != state.Target && state.Problems().Count == 0,
+            "the sample tuple is not a valid tuple with the Wanted piece away from the Target");
+        return state;
+    }
+
+    private static void D03C9TheSixCases()
+    {
+        SolvingState state = D03C9State();
+        ArrowDrawing Draw(SeenPoint wanted, SeenPoint target, ArrowMetrics? metrics = null) => StateArrow.Of(state, false, wanted, target, metrics ?? D03C9Metrics);
+        bool Empty(ArrowDrawing d) => !d.HasArrow && d.Tail == null && d.Head == null && d.Mark == null && d.MarkAt == null;
+
+        // (b) Apart: the arrow, its tail at the Wanted piece's place and its head at the Target. Exactly L_min is apart.
+        ArrowDrawing apart = Draw(D03C9At(.25, .5), D03C9At(.75, .5));
+        Check(apart.Case == ArrowCase.Apart && apart.HasArrow && apart.Tail == (.25, .5) && apart.Head == (.75, .5) && apart.Mark == null && apart.MarkAt == null, "apart: " + apart);
+        Equal(apart.Derived, state.WantedDerived, "the arrow says whether the Wanted piece is derived");
+        Equal(Draw(D03C9At(.5, .5), D03C9At(.53125, .5)).Case, ArrowCase.Apart, "two points L_min apart");
+        Equal(Draw(D03C9At(.5, .5), D03C9At(.5, .5625)).Case, ArrowCase.Apart, "two points L_min apart down the pane");
+
+        // (c) Overlapping: below L_min, the overlap mark at the Target and no arrow, never an empty or headless one.
+        ArrowDrawing over = Draw(D03C9At(.5, .5), D03C9At(.515625, .5));
+        Check(over.Case == ArrowCase.Overlapping && !over.HasArrow && over.Tail == null && over.Head == null && over.Mark == StateArrow.OverlapUnsigned && over.MarkAt == (.515625, .5), "overlapping: " + over);
+        // The sign needs the two depths to differ by at least the margin. Toward: the Target is nearer the viewer.
+        var half = D03C9Metrics with { DepthMargin = .5 };
+        Equal(Draw(D03C9At(.5, .5, 5), D03C9At(.515625, .5, 4.5), half).Mark, StateArrow.OverlapToward, "the Target nearer by the margin");
+        Equal(Draw(D03C9At(.5, .5, 5), D03C9At(.515625, .5, 5.5), half).Mark, StateArrow.OverlapAway, "the Target farther by the margin");
+        Equal(Draw(D03C9At(.5, .5, 5), D03C9At(.515625, .5, 4.75), half).Mark, StateArrow.OverlapUnsigned, "the Target nearer by less than the margin");
+        Equal(Draw(D03C9At(.5, .5, 5), D03C9At(.515625, .5, 5.25), half).Mark, StateArrow.OverlapUnsigned, "the Target farther by less than the margin");
+        // Two ends that share a 3D point, and differ only along the 4D projection ray, are unsigned.
+        Equal(Draw(D03C9At(.5, .5, 5), D03C9At(.5, .5, 5)).Mark, StateArrow.OverlapUnsigned, "two ends at one 3D point");
+        Check(StateArrow.DepthMargin > 0 && StateArrow.Band == 1.25, "the tuned values");
+
+        // (d) One end outside the pane: the arrow runs from the placed end to the pane's edge toward the other end, and
+        // the outside end carries the directed outside mark.
+        ArrowDrawing off = Draw(D03C9At(.5, .5), D03C9Out(1.5, .5));
+        Check(off.Case == ArrowCase.OutsidePane && off.Tail == (.5, .5) && off.Head == (1, .5) && off.Mark == StateArrow.OutsideDirected && off.MarkAt == (1, .5), "the Target outside: " + off);
+        ArrowDrawing from = Draw(D03C9Out(-.5, .25), D03C9At(.5, .75));
+        Check(from.Case == ArrowCase.OutsidePane && from.Tail == (0, .5) && from.Head == (.5, .75) && from.Mark == StateArrow.OutsideDirected && from.MarkAt == (0, .5), "the Wanted piece outside: " + from);
+        // Where the run to the edge is too short for a shaft and a head, the mark stands alone at the edge.
+        ArrowDrawing brief = Draw(D03C9At(.984375, .5), D03C9Out(1.5, .5));
+        Check(brief.Case == ArrowCase.OutsidePane && !brief.HasArrow && brief.Tail == null && brief.Head == null && brief.Mark == StateArrow.OutsideDirected && brief.MarkAt == (1, .5), "a short run to the edge: " + brief);
+
+        // (e) One end with no projection: the undirected outside mark at the placed end, and no arrow.
+        ArrowDrawing lost = Draw(D03C9At(.25, .5), SeenPoint.None);
+        Check(lost.Case == ArrowCase.NoProjection && !lost.HasArrow && lost.Mark == StateArrow.OutsideUndirected && lost.MarkAt == (.25, .5), "the Target with no projection: " + lost);
+        ArrowDrawing lostTail = Draw(SeenPoint.None, D03C9At(.75, .5));
+        Check(lostTail.Case == ArrowCase.NoProjection && !lostTail.HasArrow && lostTail.Mark == StateArrow.OutsideUndirected && lostTail.MarkAt == (.75, .5), "the Wanted piece with no projection: " + lostTail);
+        // With neither anchor placed the view draws nothing.
+        Check(Draw(SeenPoint.None, SeenPoint.None) is { Case: ArrowCase.NoProjection } none && Empty(none), "neither end with a projection");
+        Check(Draw(D03C9Out(1.5, .5), SeenPoint.None) is { Case: ArrowCase.NoProjection } mixed && Empty(mixed), "one end outside and one with no projection");
+        Check(Draw(D03C9Out(1.5, .5), D03C9Out(-.5, .5)) is { Case: ArrowCase.OutsidePane } both && Empty(both), "both ends outside the pane");
+
+        // (a) At the Target: no arrow and no mark, wherever the two points are.
+        int home = Enumerable.Range(0, state.Facts.Pieces).First(p => state.Occupant(p) == p && p != state.BufferA && p != state.BufferB);
+        int? keptTarget = state.Target;
+        state.SetFrame(TargetFrameKind.Home); state.Target = home;
+        Check(state.WantedAt == home && state.Problems().Count == 0, "a piece at home is not the Wanted piece at the Target");
+        foreach (var (w, t) in new[] { (D03C9At(.25, .5), D03C9At(.75, .5)), (D03C9At(.5, .5), D03C9At(.5, .5)), (D03C9At(.5, .5), SeenPoint.None), (D03C9Out(1.5, .5), D03C9At(.5, .5)) })
+            Check(Draw(w, t) is { Case: ArrowCase.AtTarget } at && Empty(at), "at the Target something is drawn");
+
+        // (f) No relation: the tuple unset, invalid, or with an unknown Target frame. Nothing is drawn.
+        state.Target = null;
+        Check(Draw(D03C9At(.25, .5), D03C9At(.75, .5)) is { Case: ArrowCase.NoRelation } unset && Empty(unset), "an unset Target draws something");
+        state.Target = state.BufferA;
+        Check(state.Problems().Count > 0 && Draw(D03C9At(.25, .5), D03C9At(.75, .5)) is { Case: ArrowCase.NoRelation } invalid && Empty(invalid), "an invalid tuple draws something");
+        state.Target = null; state.SetFrame(TargetFrameKind.Captured); state.Target = keptTarget;
+        Check(state.Problems().Count > 0 && Draw(D03C9At(.25, .5), D03C9At(.75, .5)) is { Case: ArrowCase.NoRelation } frame && Empty(frame), "a Captured frame with no capture draws something");
+    }
+
+    // C9: a view that has entered (c) returns to (b) only above 1.25 L_min. The memory is cleared at a commit and when
+    // the view's chart or pane changes; a turn of the camera keeps it.
+    private static void D03C9TheBandAndItsMemory()
+    {
+        SolvingState state = D03C9State();
+        var memory = new ArrowMemory(); memory.At(7, "plain", "global 1024x512");
+        ArrowCase At(double pixels, ArrowMemory? with) => StateArrow.Of(state, false, D03C9At(.5, .5), D03C9At(.5 + pixels / 1024, .5), D03C9Metrics, with).Case;
+        Equal(At(36, memory), ArrowCase.Apart, "36 px before any overlap");
+        Check(!memory.Overlapping, "the memory starts in (c)");
+        Equal(At(24, memory), ArrowCase.Overlapping, "24 px");
+        Check(memory.Overlapping, "entering (c) is not remembered");
+        Equal(At(36, memory), ArrowCase.Overlapping, "36 px after an overlap: inside the band");
+        Equal(At(40, memory), ArrowCase.Overlapping, "exactly 1.25 L_min after an overlap");
+        Equal(At(41, memory), ArrowCase.Apart, "above 1.25 L_min");
+        Check(!memory.Overlapping, "leaving (c) is not remembered");
+        Equal(At(36, memory), ArrowCase.Apart, "36 px after leaving the band");
+        // Without a memory there is no band.
+        Equal(At(24, null), ArrowCase.Overlapping, "24 px with no memory");
+        Equal(At(36, null), ArrowCase.Apart, "36 px with no memory");
+
+        // The same revision, chart and pane keep the memory, as a turn of the camera does.
+        Equal(At(24, memory), ArrowCase.Overlapping, "24 px again");
+        memory.At(7, "plain", "global 1024x512");
+        Equal(At(36, memory), ArrowCase.Overlapping, "the memory was dropped with nothing changed");
+        // A commit clears it.
+        memory.At(8, "plain", "global 1024x512");
+        Check(!memory.Overlapping, "a commit kept the memory");
+        Equal(At(36, memory), ArrowCase.Apart, "36 px after a commit");
+        // A change of chart clears it, and so does a change of pane.
+        Equal(At(24, memory), ArrowCase.Overlapping, "24 px at revision 8");
+        memory.At(8, "rings", "global 1024x512");
+        Equal(At(36, memory), ArrowCase.Apart, "36 px after a change of chart");
+        Equal(At(24, memory), ArrowCase.Overlapping, "24 px under the rings");
+        memory.At(8, "rings", "global 800x512");
+        Equal(At(36, memory), ArrowCase.Apart, "36 px after a change of pane");
+        Equal(At(24, memory), ArrowCase.Overlapping, "24 px in the new pane");
+        memory.Clear();
+        Equal(At(36, memory), ArrowCase.Apart, "36 px after the memory was cleared");
+        // The other cases leave the memory as it is: only two placed ends enter or leave (c).
+        Equal(At(24, memory), ArrowCase.Overlapping, "24 px once more");
+        StateArrow.Of(state, false, D03C9At(.5, .5), SeenPoint.None, D03C9Metrics, memory);
+        StateArrow.Of(state, false, D03C9At(.5, .5), D03C9Out(1.5, .5), D03C9Metrics, memory);
+        StateArrow.Of(state, true, D03C9At(.25, .5), D03C9At(.75, .5), D03C9Metrics, memory);
+        Check(memory.Overlapping, "a case without two placed ends changed the memory");
+    }
+
+    // C9 (ADR-D03.26): no case reads the residual, and the arrow's length states no quantity: the drawing carries no
+    // length, and the same tuple draws the same whatever is left of the orbit.
+    private static void D03C9NoCaseReadsTheResidual()
+    {
+        string source = Read("app/Chrome/Model/StateArrow.cs");
+        foreach (string word in new[] { "Residual", "NotHome", "WrongBuffer", "Unfinished", "Orientation", "Displaced" })
+            Check(!source.Contains(word, StringComparison.Ordinal), "the state arrow's model names " + word);
+        Check(typeof(ArrowDrawing).GetProperties().All(p => !p.Name.Contains("Length", StringComparison.Ordinal) && !p.Name.Contains("Distance", StringComparison.Ordinal)), "the drawing carries a length");
+        SolvingState state = D03C9State();
+        (SeenPoint Wanted, SeenPoint Target)[] views =
+        {
+            (D03C9At(.25, .5), D03C9At(.75, .5)), (D03C9At(.5, .5), D03C9At(.515625, .5, 4)), (D03C9At(.5, .5), D03C9Out(1.5, .5)), (D03C9At(.5, .5), SeenPoint.None),
+        };
+        ArrowDrawing[] before = views.Select(v => StateArrow.Of(state, false, v.Wanted, v.Target, D03C9Metrics)).ToArray();
+        OrbitResidual residual = state.Residual;
+        residual.NotHome = (residual.NotHome ?? 0) + 40; residual.WrongBuffer = (residual.WrongBuffer ?? 0) + 3; residual.Orientation = (residual.Orientation ?? 0) + 9;
+        residual.UnknownFrames = 2; residual.Protection |= ProtectionKinds.Orbit;
+        Sequence(views.Select(v => StateArrow.Of(state, false, v.Wanted, v.Target, D03C9Metrics)), before, "the drawings after the residual changed");
+        // The same two points draw the same in a pane twice the size: the case follows the screen, not a quantity.
+        Equal(StateArrow.Of(state, false, D03C9At(.5, .5), D03C9At(.515625, .5), D03C9Metrics with { PaneWidth = 2048 }).Case, ArrowCase.Apart, "the same points in a wider pane");
+    }
+
+    // C9 (ADR-D03.24): where the strip shows numeral.undefined as a whole (ADR-D02.6), no arrow is drawn.
+    private static void D03C9NoArrowWhereTheStripShowsUndefined()
+    {
+        SolvingState state = D03C9State();
+        var offLattice = new JumbleState(true, false, null, 0, JumbleSessionKind.Solving);
+        Check(JumbleNumerals.Undefined(offLattice) && !JumbleNumerals.Undefined(JumbleState.Off()) && !JumbleNumerals.Undefined(offLattice with { LatticeFlag = true }), "the strip's own switch");
+        var memory = new ArrowMemory();
+        foreach (var (w, t) in new[] { (D03C9At(.25, .5), D03C9At(.75, .5)), (D03C9At(.5, .5), D03C9At(.515625, .5)), (D03C9At(.5, .5), D03C9Out(1.5, .5)), (D03C9At(.5, .5), SeenPoint.None), (SeenPoint.None, SeenPoint.None) })
+        {
+            ArrowDrawing drawn = StateArrow.Of(state, JumbleNumerals.Undefined(offLattice), w, t, D03C9Metrics, memory);
+            Check(drawn.Case == ArrowCase.NoRelation && !drawn.HasArrow && drawn.Tail == null && drawn.Head == null && drawn.Mark == null && drawn.MarkAt == null, "off the lattice something is drawn: " + drawn);
+        }
+        Check(!memory.Overlapping, "off the lattice the memory entered (c)");
+        Check(StateArrow.Of(state, JumbleNumerals.Undefined(JumbleState.Off()), D03C9At(.25, .5), D03C9At(.75, .5), D03C9Metrics).HasArrow, "on the lattice the arrow is not drawn");
+    }
+
+    // C9: the placement tells a point outside the pane from a point with no projection, and gives each placed point's
+    // depth. The anchors' own places are as they were.
+    private static void D03C9PlacesTellOutsideFromNoProjection()
+    {
+        CoreView view = CoreView.Default(1.5);
+        int[] slots = Enumerable.Range(0, CorePlaces.Cells).Where(c => c % 7 == 0).SelectMany(c => new[] { c * CorePlaces.StickersPerCell, c * CorePlaces.StickersPerCell + 200, c * CorePlaces.StickersPerCell + 432 }).ToArray();
+        void Agrees(CoreView shown, string name)
+        {
+            foreach (int slot in slots)
+            {
+                var at = CoreModel.Place(slot, shown); SeenPoint seen = CoreModel.Seen(slot, shown);
+                if (at is { } place) Check(seen.Placed && seen.X == place.X && seen.Y == place.Y, $"{name}: slot {slot} is placed at {place} and seen as {seen}");
+                if (seen.Placed) Check(seen.X >= 0 && seen.X <= 1 && seen.Y >= 0 && seen.Y <= 1, $"{name}: slot {slot} is placed outside the pane: {seen}");
+                if (seen.Kind == PlaceKind.Outside) Check(at == null && (seen.X < 0 || seen.X > 1 || seen.Y < 0 || seen.Y > 1), $"{name}: slot {slot} is outside at a place inside the pane: {seen}");
+                if (seen.Kind != PlaceKind.None) Check(seen.Depth >= .05 && seen.Depth <= 100, $"{name}: slot {slot} has the depth {seen.Depth}");
+            }
+        }
+        Agrees(view, "the default view");
+        Check(slots.All(slot => CoreModel.Seen(slot, view).Kind != PlaceKind.None) && slots.Any(slot => CoreModel.Seen(slot, view).Placed), "the default view loses a point or places none");
+
+        // Zoomed far in, a point still has a projection; it lands outside the pane.
+        var zoomed = new CoreView(CoreView.Identity, .76, .82, 1.18, 400, 1);
+        Agrees(zoomed, "zoomed in");
+        Check(slots.All(slot => CoreModel.Seen(slot, zoomed).Kind != PlaceKind.None) && slots.Count(slot => CoreModel.Seen(slot, zoomed).Kind == PlaceKind.Outside) > slots.Length / 2, "zoomed in, the points are not outside the pane");
+        // A panned view: a point the pan moves out of the pane is outside, with where it lands.
+        var panned = view with { PanX = .9 };
+        Agrees(panned, "panned");
+        Check(slots.Any(slot => CoreModel.Seen(slot, panned).Kind == PlaceKind.Outside && CoreModel.Seen(slot, panned).X > 1), "the pan moves no point out to the right");
+
+        // A focused view cuts what is outside its cap: no projection there.
+        double[] pole = CoreModel.CellCentre(0);
+        var focused = new CoreView(CoreView.Identity, .76, .82, 1.18, 1.15, 1.5, false, pole, .9);
+        Agrees(focused, "focused");
+        int far = Enumerable.Range(0, CorePlaces.Cells).First(c => CoreModel.CellCentre(c).Zip(pole, (a, b) => a * b).Sum() < 0);
+        Equal(CoreModel.Seen(far * CorePlaces.StickersPerCell, focused), SeenPoint.None, "a slot outside the focus cap");
+        Check(CoreModel.Seen(0, focused).Kind != PlaceKind.None, "a slot of the focus cell has no projection");
+
+        // At or beyond the 4D eye a point has no projection for the arrow, although the picture places it.
+        var close = new CoreView(CoreView.Identity, .76, .82, .5, 1.15, 1.5);
+        Agrees(close with { D4 = 1.18 }, "the default shape");
+        int past = slots.First(slot => CoreModel.Home(slot, .76)[3] >= .5), before = slots.First(slot => CoreModel.Home(slot, .76)[3] < .4);
+        Equal(CoreModel.Seen(past, close), SeenPoint.None, "a slot beyond the 4D eye");
+        Check(CoreModel.Seen(before, close).Kind != PlaceKind.None, "a slot before the 4D eye has no projection");
+        Check(slots.All(slot => CoreModel.Home(slot, .76)[3] < 1.18), "a slot of the default shape is beyond the 4D eye");
+
+        // The depth is the distance from the viewer: turning the picture over mirrors it about the viewer's 5.
+        var over = new CoreView(new double[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1 }, .76, .82, 1.18, 1.15, 1.5);
+        foreach (int slot in slots)
+            if (CoreModel.Seen(slot, view) is { Kind: not PlaceKind.None } front && CoreModel.Seen(slot, over) is { Kind: not PlaceKind.None } back)
+                Check(Math.Abs(front.Depth + back.Depth - 10) < 1e-9, $"slot {slot}: the depths {front.Depth} and {back.Depth} do not mirror");
+        Check(slots.Select(slot => CoreModel.Seen(slot, view).Depth).Distinct().Count() > slots.Length / 2, "the depths do not tell the points apart");
+
+        // The projection a host hands on: no view, or no such position, is no projection.
+        Equal(CoreModel.Seer(() => null)(0, 0), SeenPoint.None, "a view that is not drawn");
+        Equal(CoreModel.Seer(() => view)(0, -1), SeenPoint.None, "a position the orbit does not have");
+        Equal(CoreModel.Seer(() => view)(0, 0), CoreModel.Seen(CoreModel.Slot(0, 0)!.Value, view), "a position's point");
+    }
+
+    // C10 (ADR-D03.23 to .25): what the arrow layer and the dump take from the model: a case's letter, a mark's plain
+    // glyph, and a drawing moved from a pane's own places into the layer that holds the pane.
+    private static void D03C10TheLettersTheMarksAndThePane()
+    {
+        Sequence(Enum.GetValues<ArrowCase>().Select(StateArrow.Letter), new[] { "a", "b", "c", "d", "e", "f" }, "the cases' letters");
+        string[] marks = { StateArrow.OverlapUnsigned, StateArrow.OverlapToward, StateArrow.OverlapAway, StateArrow.OutsideDirected, StateArrow.OutsideUndirected };
+        // Each mark's placeholder: the overlap mark's ring with a dot (toward), a cross (away) or neither; the outside
+        // mark's bar with a chevron where it has a direction.
+        Sequence(marks.Select(StateArrow.OverlapSign), new int?[] { 0, 1, -1, null, null }, "the overlap marks' signs");
+        Sequence(marks.Select(StateArrow.OutsideHasDirection), new bool?[] { null, null, null, true, false }, "the outside marks' directions");
+        Check(StateArrow.OverlapSign("mark.other") == null && StateArrow.OutsideHasDirection(null) == null, "a mark the arrow does not have");
+        // The marks have no slot of their own yet: they draw in the arrow's role, which the design system has.
+        Check(InstrumentPlaceholders.Resolve(StateArrow.Instrument) is { Form: PlaceholderForm.Arrow }, "arrow.state is not a placeholder arrow");
+        Check(marks.All(mark => InstrumentPlaceholders.Resolve(mark) == null), "a mark has a placeholder of its own");
+
+        // Local's layer covers its slot and the view draws in the slot's opening: a quarter in, half the size.
+        var apart = new ArrowDrawing(ArrowCase.Apart, (0, 0), (1, 1), null, null, true);
+        ArrowDrawing moved = StateArrow.In(apart, .25, .125, .5, .25);
+        Check(moved.Case == ArrowCase.Apart && moved.Tail == (.25, .125) && moved.Head == (.75, .375) && moved.Mark == null && moved.MarkAt == null && moved.Derived, "moved: " + moved);
+        var marked = new ArrowDrawing(ArrowCase.Overlapping, null, null, StateArrow.OverlapToward, (.5, .5), false);
+        ArrowDrawing kept = StateArrow.In(marked, .25, .125, .5, .25);
+        Check(kept.Tail == null && kept.Head == null && kept.Mark == StateArrow.OverlapToward && kept.MarkAt == (.5, .25), "a mark moved: " + kept);
+        Equal(StateArrow.In(apart, 0, 0, 1, 1), apart, "a pane that fills its layer");
+    }
+
+    // C11 (ADR-D03.15; T2-Q1 (1); D03-C-01, C-05): a Local plan is one named preset. Setting it sets the framing, the
+    // focus predicate, the class opacities and the orbit highlight together, and carries the pending overlay's switch;
+    // the default plan puts each back.
+    private static void D03C11APlanSetsItsPartsAndTheDefaultRestoresThem()
+    {
+        var layers = new FocusLayers(); layers.AddPredicate("focus.sample", "Sample focus", Numeral.Of(12));
+        var framing = new LocalPlan(false);
+        var plans = new LocalPlans(layers) { Framing = framing };
+        int changed = 0; plans.Changed += () => changed++;
+        Check(plans.AtDefault && plans.Mark == null && plans.RestoreReason(null) == LocalPlans.AlreadyDefault, "Local does not open in the default plan");
+        var preset = new LocalPreset("Ring study", AutoFrame: false, Focus: "focus.sample",
+            Opacities: new Dictionary<string, double> { ["cells"] = .4, ["axes"] = 0 }, Orbit: "O07", Pending: true);
+        string? refusal = plans.Set(preset);
+        Check(refusal == null, "the plan was refused: " + refusal);
+        Check(!framing.AutoFrame, "the plan did not set the framing");
+        Equal(layers.Focused, "focus.sample", "the plan's focus predicate");
+        Equal(layers.ClassOpacity("cells"), .4, "the cells' amount"); Equal(layers.ClassOpacity("axes"), 0.0, "the axes' amount"); Equal(layers.ClassOpacity("stickers"), 1.0, "a class the plan does not name");
+        Equal(layers.Orbit, "O07", "the orbit highlight");
+        Check(plans.Current.Pending && !plans.AtDefault && plans.RestoreReason(null) == null, "the plan in force is not the one set");
+        Equal(plans.Mark?.Text, "plan: Ring study", "the plan's mark");
+        Equal(preset.Words(layers), "keeps its framing when the selection changes; focus on Sample focus; cells at 40%; axes at 0%; O07 highlighted; the pending overlay on", "the plan's words");
+        Check(plans.Mark!.Tip.Contains(preset.Words(layers), StringComparison.Ordinal) && plans.Mark.Glyph == LocalPlans.Glyph, "the mark's tooltip does not say what the plan sets");
+        // The same plan again is the same state; the default restores every part.
+        Check(plans.Set(preset) == null && layers.Focused == "focus.sample", "setting the plan in force again un-focused its predicate");
+        Check(plans.Restore() == null, "the default plan was refused");
+        Check(framing.AutoFrame && layers.Focused == null && layers.Orbit == null && FocusLayers.Layers.All(layer => layers.ClassOpacity(layer.Id) == 1), "the default plan left a part set");
+        Check(plans.AtDefault && plans.Mark == null && !plans.Current.Pending, "the default plan is not in force after the restore");
+        Equal(changed, 3, "the plan's changes");
+        // A part changed by hand after the default plan: the restore row has something to do again.
+        layers.SetOpacity("grips", .5);
+        Check(!plans.AtDefault && plans.RestoreReason(null) == null && plans.RestoreReason("x") == "nothing to do for x", "the restore row's reason");
+        Check(plans.Restore() == null && plans.AtDefault, "the restore did not put a hand-set amount back");
+        // The default by another name is still no mark; the sample plan names its orbit.
+        Check(new LocalPreset("Plain").IsDefault && !LocalPlans.OrbitStudy("O03").IsDefault, "which presets are the default's state");
+        Equal(LocalPlans.OrbitStudy("O03").Words(), "keeps its framing when the selection changes; cells at 40%; axes at 20%; O03 highlighted", "the sample plan's words");
+        // Without a host that frames by the selection the plan still applies, and keeps the choice itself.
+        var alone = new LocalPlans(new FocusLayers());
+        Check(alone.Set(LocalPlans.OrbitStudy("O00")) == null && !alone.Current.AutoFrame && !alone.AtDefault, "a plan without a framing host");
+    }
+
+    // A preset Local cannot take is refused in words, and nothing of it is applied.
+    private static void D03C11ARefusedPlanChangesNothing()
+    {
+        var layers = new FocusLayers(); layers.AddPredicate("focus.sample", "Sample focus", Numeral.Of(12));
+        var framing = new LocalPlan(false);
+        var plans = new LocalPlans(layers) { Framing = framing };
+        int changed = 0; plans.Changed += () => changed++; layers.Changed += () => changed++;
+        var good = new Dictionary<string, double> { ["cells"] = .4 };
+        (LocalPreset Preset, string Words)[] refused =
+        {
+            (new LocalPreset(" ", AutoFrame: false, Opacities: good), "a Local plan needs a name"),
+            (new LocalPreset("P", AutoFrame: false, Opacities: new Dictionary<string, double> { ["cells"] = .4, ["faces"] = .5 }), "P: no element class is named faces"),
+            (new LocalPreset("P", AutoFrame: false, Opacities: new Dictionary<string, double> { ["cells"] = 1.5 }), "P: the opacity of cells must be from 0 to 1"),
+            (new LocalPreset("P", AutoFrame: false, Opacities: new Dictionary<string, double> { ["cells"] = double.NaN }), "P: the opacity of cells must be from 0 to 1"),
+            (new LocalPreset("P", AutoFrame: false, Focus: "focus.other", Opacities: good), "P: Local has no focus layer focus.other"),
+            (new LocalPreset("P", AutoFrame: false, Opacities: good, Orbit: "O35"), "P: " + BlockKeys.BadOrbit),
+            (new LocalPreset("P", AutoFrame: false, Opacities: good, Orbit: "7"), "P: " + BlockKeys.BadOrbit),
+        };
+        foreach (var (preset, words) in refused)
+        {
+            Equal(plans.Set(preset), words, "the refusal");
+            Check(framing.AutoFrame && layers.ClassOpacity("cells") == 1 && layers.Focused == null && layers.Orbit == null && plans.Current == LocalPreset.Default && changed == 0,
+                "a refused plan changed something: " + words);
+        }
+    }
+
+    // The pick layer and how the inactive layers show are the solver's own: no plan, and not the default, moves them.
+    private static void D03C11NoPlanTouchesThePickLayer()
+    {
+        var layers = new FocusLayers(); layers.SetPick("stickers"); layers.Cycle();
+        var plans = new LocalPlans(layers);
+        foreach (LocalPreset preset in new[] { LocalPlans.OrbitStudy("O07"), new LocalPreset("Dim", Opacities: new Dictionary<string, double> { ["stickers"] = .1 }), LocalPreset.Default })
+        {
+            Check(plans.Set(preset) == null, preset.Name + " was refused");
+            Check(layers.Pick == "stickers" && layers.Inactive == InactiveMode.Dimmed, preset.Name + " moved the pick layer or the inactive mode");
+        }
+        // The record has no field for either.
+        string[] fields = typeof(LocalPreset).GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+            .Select(property => property.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+        Sequence(fields, new[] { "AutoFrame", "Focus", "IsDefault", "Name", "Opacities", "Orbit", "Pending" }, "the preset's fields");
+    }
+
+    // C12 (ADR-D03.18; T2-Q4 (1)): a view's presets are a name and the row that applies it. Global's are its charts and
+    // Local's its plans; the switcher's words name the present one; the radial menu lists them by their own rows; a view
+    // the host says nothing of offers none. The radial's row is a draft row with no default key.
+    private static void D03C12PresetsAreCalledByTheirRows()
+    {
+        ViewPresets.Offer charts = ViewPresets.Charts(null);
+        Sequence(charts.Entries.Select(entry => entry.Name + " = " + entry.Command).ToArray(), new[]
+        {
+            "projection chain = view.preset.global.chain", "ring sheet = view.preset.global.ring_sheet", "Hopf rings = view.preset.global.hopf_rings",
+        }, "Global's presets");
+        Equal(charts.Present, "projection chain", "the present chart on the chain");
+        Equal(ViewPresets.Charts(JumbleViews.HopfRings).Present, "Hopf rings", "the present chart on the Hopf rings");
+
+        var layers = new FocusLayers(); var plans = new LocalPlans(layers);
+        var presets = new ViewPresets();
+        Equal(ViewPresets.Words(presets.Of(ViewPresets.Local)), "preset: none", "a view the host says nothing of");
+        Check(presets.Radial(ViewPresets.Local, "Local") == null, "a view with no presets opens a radial menu");
+        Equal(presets.RadialReason(ViewPresets.Local, null), ViewPresets.NoPresets, "the radial row with no presets");
+        presets.Give(ViewPresets.Global, () => ViewPresets.Charts(null));
+        presets.Give(ViewPresets.Local, () => ViewPresets.Plans(plans));
+        Sequence(presets.Of(ViewPresets.Local).Entries.Select(entry => entry.Name + " = " + entry.Command).ToArray(),
+            new[] { "Default = view.local.plan.default", "Orbit study = script.layout.orbit_plan" }, "Local's presets");
+        Equal(ViewPresets.Words(presets.Of(ViewPresets.Local)), "preset: Default", "the switcher's words under the default plan");
+        Check(plans.Set(LocalPlans.OrbitStudy("O07")) == null, "the sample plan was refused");
+        Equal(ViewPresets.Words(presets.Of(ViewPresets.Local)), "preset: Orbit study", "the switcher's words follow the plan");
+        Check(ViewPresets.Tip("Local", presets.Of(ViewPresets.Local)).Contains("Default, Orbit study", StringComparison.Ordinal), "the switcher's tooltip does not list the presets");
+
+        RadialMenu menu = presets.Radial(ViewPresets.Global, "Global")!;
+        Equal(menu.Id, ViewPresets.RadialRow, "the radial's id"); Equal(menu.Label, "Global presets", "the radial's label");
+        Sequence(menu.Entries.Select(entry => entry.Label + " = " + entry.Command).ToArray(), charts.Entries.Select(entry => entry.Name + " = " + entry.Command).ToArray(), "the radial's entries");
+        Check(presets.RadialReason(ViewPresets.Global, null) == null && presets.RadialReason(ViewPresets.Global, "x") == "nothing to do for x", "the radial row's reasons");
+        int raised = 0; presets.Changed += () => raised++; presets.Refresh();
+        Equal(raised, 1, "the switchers are told once");
+
+        // An entry is a name and a row: it has no field for a pick layer.
+        Sequence(typeof(ViewPresetEntry).GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+            .Select(property => property.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray(), new[] { "Argument", "Command", "Name" }, "an entry's fields");
+        // Every preset's row is a row the palette lists: a chart row, the default plan's row or the sample script's entry.
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" }) registry.AddRows(Read(rows));
+        foreach (ViewPresetEntry entry in charts.Entries.Concat(presets.Of(ViewPresets.Local).Entries).Where(entry => entry.Command != LocalPlans.OrbitStudyRow))
+            Check(registry.Commands.ContainsKey(entry.Command), entry.Command + " is no row");
+        Check(Read("data/samples/layout.6cs").Contains("export command orbit_plan()", StringComparison.Ordinal), "the sample plan's script entry is gone");
+        Check(registry.Commands.ContainsKey(ViewPresets.RadialRow), "the radial's row is no row");
+        Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, Keymap.Parse(Read("data/design/keymap.json"), registry));
+        Check(keys.Bindings.All(binding => binding.Command != ViewPresets.RadialRow), "the radial's row has a default key");
+    }
+
+    // C12 (ADR-D03.19; T2-Q7): the pick layer changes only by its own key. No preset moves it or its mark, whichever
+    // layer is picked; each layer has its own mark and its own words for the status line; the layer keys are 6 to 0.
+    private static void D03C12NoPresetChangesThePickLayer()
+    {
+        foreach (var layer in FocusLayers.Layers)
+        {
+            var layers = new FocusLayers(); layers.SetPick(layer.Id);
+            var plans = new LocalPlans(layers);
+            ViewMark mark = PickLayer.Mark(layers); string words = PickLayer.Status(layers);
+            Equal(mark.Glyph, layer.Icon, layer.Id + "'s mark"); Equal(words, "picks " + layer.Name.ToLowerInvariant(), layer.Id + "'s status words");
+            foreach (LocalPreset preset in new[] { LocalPlans.OrbitStudy("O07"), new LocalPreset("Dim", Opacities: new Dictionary<string, double> { [layer.Id] = .1 }), LocalPreset.Default })
+            {
+                Check(plans.Set(preset) == null, preset.Name + " was refused");
+                Check(layers.Pick == layer.Id && PickLayer.Mark(layers) == mark && PickLayer.Status(layers) == words, $"{preset.Name} moved the pick layer from {layer.Id}");
+            }
+            // The layer's own key is the one way: picking the present layer again changes nothing.
+            int changes = 0; layers.Changed += () => changes++;
+            Check(!layers.SetPick(layer.Id) && changes == 0, "picking the present layer raised a change");
+        }
+        Equal(FocusLayers.Layers.Select(layer => PickLayer.Mark(Picked(layer.Id)).Words).Distinct().Count(), FocusLayers.Layers.Count, "the layers' marks differ");
+        Sequence(FocusLayers.Layers.Select(layer => PickLayer.KeyOf(layer.Id)).Append(PickLayer.KeyOf("cycle")).ToArray(), new[] { "6", "7", "8", "9", "0", "F10" }, "the layer keys");
+        Equal(PickLayer.Slot, "pick.layer", "the mark's slot");
+
+        static FocusLayers Picked(string id) { var layers = new FocusLayers(); layers.SetPick(id); return layers; }
+    }
+
+    // C13 (ADR-D03.20; T2-Q7 (3)): an amount is set continuously from 0 to 1, and for the rule that picking follows
+    // visibility a class at 1 is normal, a class at 0 is hidden and a class anywhere between is dimmed. Only a class
+    // at 1 is picked, in every layer, at every amount of the field's grid.
+    private static void D03C13OnlyAFullClassIsPicked()
+    {
+        Equal(ClassOpacities.State(1), InactiveMode.Normal, "an amount of 1"); Equal(ClassOpacities.State(0), InactiveMode.Hidden, "an amount of 0");
+        foreach (var layer in FocusLayers.Layers)
+        {
+            var layers = new FocusLayers(); layers.SetPick(layer.Id);
+            Check(layers.CanPick(layer.Id), layer.Id + " at full opacity is not picked");
+            for (int step = 99; step >= 0; step--)
+            {
+                double amount = step / 100.0;
+                Check(layers.SetOpacity(layer.Id, amount), $"{layer.Id} refused the amount {amount}");
+                Equal(ClassOpacities.State(amount), step == 0 ? InactiveMode.Hidden : InactiveMode.Dimmed, $"the state of {amount}");
+                Check(!layers.CanPick(layer.Id), $"{layer.Id} at {amount} is picked");
+            }
+            Check(layers.SetOpacity(layer.Id, 1) && layers.CanPick(layer.Id), layer.Id + " back at 1 is not picked");
+            // Another class's amount never decides this class's picking, and a class that is not the pick layer is never picked.
+            string other = FocusLayers.Layers.First(l => l.Id != layer.Id).Id;
+            Check(layers.SetOpacity(other, .5) && layers.CanPick(layer.Id) && !layers.CanPick(other), $"{other}'s amount decided {layer.Id}'s picking");
+        }
+        // The amount is not three levels: every amount of the grid is kept as set.
+        var kept = new FocusLayers();
+        foreach (double amount in new[] { .01, .37, .5, .99 }) { kept.SetOpacity("stickers", amount); Equal(kept.ClassOpacity("stickers"), amount, "the kept amount"); }
+        Check(!kept.SetOpacity("stickers", 1.01) && !kept.SetOpacity("stickers", -.01) && !kept.SetOpacity("stickers", double.NaN) && !kept.SetOpacity("edges", .5), "an amount outside 0 to 1, or a class that is none, was taken");
+        // What the control says: nothing at 1; the state the scene draws for the class the core draws; kept for the rest.
+        Check(ClassOpacities.Says("stickers", 1) == null && ClassOpacities.Says("cells", 1) == null, "a full class says something");
+        Equal(ClassOpacities.Says(ClassOpacities.Drawn, .4), "drawn dimmed", "a dimmed drawn class"); Equal(ClassOpacities.Says(ClassOpacities.Drawn, 0), "drawn hidden", "a hidden drawn class");
+        foreach (var layer in FocusLayers.Layers.Where(l => l.Id != ClassOpacities.Drawn))
+            Check(ClassOpacities.Says(layer.Id, .4) == ClassOpacities.NotDrawn && ClassOpacities.Says(layer.Id, 0) == ClassOpacities.NotDrawn, layer.Id + " says it is drawn");
+    }
+
+    // C13: the View section holds one field for each class, and an edit under a scope sets the amount in each view the
+    // scope writes; an amount set elsewhere (a Local plan's) shows in the section; nothing loops.
+    private static void D03C13TheViewSectionSetsEachViewsAmounts()
+    {
+        var layers = new Dictionary<string, FocusLayers>(StringComparer.Ordinal) { ["Global"] = new FocusLayers(), ["Local"] = new FocusLayers() };
+        var inspector = new InspectorModel(); var changes = new List<ViewChange>(); int edits = 0;
+        var views = new ViewFields(inspector, ViewFields.Product.Concat(ClassOpacities.Fields).ToArray(), true,
+            (view, id) => ClassOpacities.ClassOf(id) is { } layer ? layers[view].ClassOpacity(layer) : id == ViewFields.CellShrink || id == ViewFields.StickerShrink ? .8 : 0);
+        views.Changed += changes.Add; inspector.Edited += _ => edits++;
+        ClassOpacities.Bind(views, view => layers[view]);
+        Sequence(ClassOpacities.Fields.Select(f => f.Id).ToArray(), FocusLayers.Layers.Select(layer => "view.opacity." + layer.Id).ToArray(), "the class fields");
+        Sequence(ClassOpacities.Fields.Select(f => f.Label).ToArray(), new[] { "Cells opacity", "Stickers opacity", "Grips opacity", "Axes opacity", "Orbit opacity" }, "the labels");
+        Check(ClassOpacities.Fields.All(f => f.Min == 0 && f.Max == 1 && f.Step == .01 && f.Choices == null), "a class field is not a continuous amount from 0 to 1");
+        Check(ClassOpacities.ClassOf("view.opacity.stickers") == "stickers" && ClassOpacities.ClassOf(ViewFields.CellShrink) == null && ClassOpacities.ClassOf("view.opacity.edges") == null, "the class of a field");
+        string stickers = ClassOpacities.Field("stickers"), cells = ClassOpacities.Field("cells");
+        InspectField field = inspector[stickers];
+        Check(field.Value == 1 && field.Default == 1 && field.Provenance == Provenance.Default && field.Note == null && field.Tip == ClassOpacities.Tip, "a class field does not open at 1 with nothing said");
+        Check(inspector[ViewFields.CellShrink].Note == null && inspector[ViewFields.CellShrink].Tip == null, "a shape field says something");
+
+        // Under Both an edit sets both views' layers, once.
+        Check(inspector.Set(stickers, .4) && layers["Global"].ClassOpacity("stickers") == .4 && layers["Local"].ClassOpacity("stickers") == .4 && changes.Count == 1 && edits == 1, "an edit under Both");
+        Equal(field.Note, "drawn dimmed", "what the field says at .4");
+        // Under Local only Local's layers change, and Global's value shows again under Global.
+        Check(inspector.SetScope(ViewScope.Local) && inspector.Set(stickers, 0) && layers["Local"].ClassOpacity("stickers") == 0 && layers["Global"].ClassOpacity("stickers") == .4, "an edit under Local reached Global");
+        Equal(field.Note, "drawn hidden", "what the field says at 0");
+        Check(inspector.SetScope(ViewScope.Global) && field.Value == .4 && field.Note == "drawn dimmed", "Global's amount is not shown under Global");
+        Check(inspector.Set(cells, .5) && layers["Global"].ClassOpacity("cells") == .5 && layers["Local"].ClassOpacity("cells") == 1 && inspector[cells].Note == ClassOpacities.NotDrawn, "a class the core does not draw");
+        // A reset is an edit like any other: the amount is 1 again and the field says nothing.
+        inspector.Reset(stickers);
+        Check(layers["Global"].ClassOpacity("stickers") == 1 && field.Note == null && field.Provenance == Provenance.Default, "the reset");
+
+        // An amount set elsewhere shows in the section without being an edit: a Local plan's amounts.
+        int before = changes.Count, edited = edits;
+        var plans = new LocalPlans(layers["Local"]);
+        Check(plans.Set(LocalPlans.OrbitStudy("O07")) == null, "the sample plan was refused");
+        Check(inspector.SetScope(ViewScope.Local), "the scope");
+        foreach (var layer in FocusLayers.Layers)
+        {
+            Equal(views.Value("Local", ClassOpacities.Field(layer.Id)), layers["Local"].ClassOpacity(layer.Id), layer.Id + "'s amount in the section");
+            Equal(inspector[ClassOpacities.Field(layer.Id)].Value, layers["Local"].ClassOpacity(layer.Id), layer.Id + "'s shown amount");
+        }
+        Check(layers["Local"].ClassOpacity("cells") != 1, "the sample plan names no amount: the check reads nothing");
+        Check(changes.Count == before && edits == edited, "an amount set elsewhere counted as an edit");
+        Check(layers["Global"].ClassOpacity("cells") == .5, "Local's plan reached Global's layers");
+        // The default plan puts Local's amounts back, and the section follows.
+        Check(plans.Restore() == null && FocusLayers.Layers.All(layer => inspector[ClassOpacities.Field(layer.Id)].Value == 1), "the default plan's amounts are not shown");
+    }
+
+    // C13 (ADR-D03.20): the core has one mode for each view, so a drawn class under 1 wins over the focus layer: its
+    // state is on every piece, the focus layer's members included, and no piece of it draws full. The read of block 4
+    // found the old rule, the stronger of the two, drawing a hiding focus layer's members full under a dimmed class.
+    private static void D03C13AClassUnderFullTakesTheWholeView()
+    {
+        var layers = new FocusLayers();
+        // What the shell's style path makes of a rule's answer (ShellStyle.Focus): the pieces that take the mode.
+        const int pieces = 8; Func<int, bool> inFocus = piece => piece < 3, conflict = piece => piece == 7;
+        int[] Full(InactiveMode focus)
+        {
+            var (mode, whole) = ClassOpacities.Style(layers, focus);
+            if (mode == InactiveMode.Normal) return Enumerable.Range(0, pieces).ToArray();
+            bool[] outside = StatusPatterns.Outside(pieces, whole ? _ => false : inFocus, conflict);
+            return Enumerable.Range(0, pieces).Where(piece => !outside[piece]).ToArray();
+        }
+        foreach (InactiveMode focus in new[] { InactiveMode.Normal, InactiveMode.Dimmed, InactiveMode.Hidden })
+        {
+            layers.SetOpacity(ClassOpacities.Drawn, 1);
+            Check(ClassOpacities.Style(layers, focus) == (focus, false) && !ClassOpacities.Under(layers), $"a full class changed the focus layer's {focus}");
+            Sequence(Full(focus), focus == InactiveMode.Normal ? Enumerable.Range(0, pieces).ToArray() : new[] { 0, 1, 2, 7 }, $"the full pieces of a full class under the focus layer's {focus}");
+            layers.SetOpacity(ClassOpacities.Drawn, 0);
+            Check(ClassOpacities.Style(layers, focus) == (InactiveMode.Hidden, true) && ClassOpacities.Under(layers), $"a hidden class under the focus layer's {focus}");
+            Sequence(Full(focus), new[] { 7 }, $"the full pieces of a hidden class under the focus layer's {focus}");
+            layers.SetOpacity(ClassOpacities.Drawn, .5);
+            Check(ClassOpacities.Style(layers, focus) == (InactiveMode.Dimmed, true), $"a dimmed class under the focus layer's {focus}");
+            // Only a protection conflict breaks through: no member of the focus layer draws full, so none is picked.
+            Sequence(Full(focus), new[] { 7 }, $"the full pieces of a dimmed class under the focus layer's {focus}");
+        }
+        // Only the class the core draws decides a view's style.
+        var others = new FocusLayers();
+        foreach (var layer in FocusLayers.Layers.Where(l => l.Id != ClassOpacities.Drawn)) others.SetOpacity(layer.Id, 0);
+        Check(ClassOpacities.Style(others, InactiveMode.Normal) == (InactiveMode.Normal, false) && !ClassOpacities.Under(others), "a class the core does not draw changed the view's style");
+        Check(ClassOpacities.Style(null, InactiveMode.Dimmed) == (InactiveMode.Dimmed, false) && !ClassOpacities.Under(null), "a view without layers");
+        // Every piece takes the class's state but a protection conflict (StatusPatterns.Outside with no member).
+        bool[] outside = StatusPatterns.Outside(6, _ => false, piece => piece == 4);
+        Sequence(outside, new[] { true, true, true, true, false, true }, "the whole view but the conflict");
+    }
+
+    private static MoveHistory C14History()
+    {
+        var moves = new MoveHistory();
+        moves.Commit("hand", "First", "10:00", "commit First", new[] { "a1", "a2" });
+        moves.Commit("macro", "Second", "10:01", "commit Second", new[] { "b1", "b2", "b3" });
+        moves.Commit("script", "Third", "10:02", "commit Third", new[] { "c1" });
+        return moves;
+    }
+
+    // C14 (ADR-D03.16; T2-Q2 (3)): a history view is bound to the position after the selected entry's last move, in
+    // moves; with no selection it is bound to the head. An undo moves the head and no selected entry's position.
+    private static void D03C14ASelectedEntryBindsTheHistoryView()
+    {
+        MoveHistory moves = C14History();
+        string first = moves.Entries[0].Id, second = moves.Entries[1].Id, third = moves.Entries[2].Id;
+        Equal(HistoryViews.Count(moves), 6, "the moves of the line");
+        Check(HistoryViews.Span(moves, first) == (0, 2) && HistoryViews.Span(moves, second) == (2, 3) && HistoryViews.Span(moves, third) == (5, 1) && HistoryViews.Span(moves, "t-9999") == null && HistoryViews.Span(moves, null) == null, "an entry's moves");
+        Equal(HistoryViews.Binding(moves, second).Words, "history 5 of 6", "the second entry's binding");
+        Equal(HistoryViews.Binding(moves, first).Words, "history 2 of 6", "the first entry's binding");
+        Equal(HistoryViews.Binding(moves, third), ViewBinding.At(6, 6), "the last entry's binding");
+        Check(HistoryViews.Binding(moves, second).Source == BindingSource.History, "a history view's source is not a history position");
+        // With no selection, or an entry that is not in the line, the view is bound to the head.
+        Equal(HistoryViews.Binding(moves, null), ViewBinding.At(6, 6), "the head with nothing selected");
+        Equal(HistoryViews.Binding(moves, "t-9999"), HistoryViews.Head(moves), "an entry that is not in the line");
+        Check(moves.Undo(), "the undo");
+        Equal(HistoryViews.Head(moves), ViewBinding.At(5, 6), "the head after an undo");
+        Equal(HistoryViews.Binding(moves, second), ViewBinding.At(5, 6), "the selected entry's position after an undo");
+        Equal(HistoryViews.Binding(moves, third), ViewBinding.At(6, 6), "an undone entry's position");
+        Check(moves.StepBack(), "the step back");
+        Equal(HistoryViews.Head(moves), ViewBinding.At(4, 6), "the head inside an entry");
+        Equal(HistoryViews.Binding(moves, second), ViewBinding.At(5, 6), "the selected entry's position with the head inside it");
+        // No call here gives the main pair a binding: every binding made is a history position, and only for the view.
+        Check(new[] { first, second, third, null }.All(id => HistoryViews.Binding(moves, id).Source == BindingSource.History), "a binding that is not a history position");
+        // What the view says on sample data: its position, the entry and its moves, and that no snapshot is drawn.
+        IReadOnlyList<string> lines = HistoryViews.Lines(moves, second);
+        Equal(lines[0], "Shows the state after move 5 of 6", "the view's first line");
+        Check(lines.Any(line => line.Contains("Second") && line.Contains("macro") && line.Contains(second)) && lines.Contains("Moves 3 to 5:") && lines.Contains("    b1") && lines.Contains("    b3") && lines[^1] == HistoryViews.NoSnapshot,
+            "the view's words: " + string.Join(" | ", lines));
+        Check(HistoryViews.Lines(moves, third).Contains("Move 6:"), "an entry of one move");
+        Check(HistoryViews.Lines(moves, null).Contains(HistoryViews.NoSelection) && HistoryViews.Lines(moves, null)[^1] == HistoryViews.NoSnapshot, "the view's words with nothing selected");
+        var longer = new MoveHistory(); longer.Commit("hand", "Long", "10:00", "commit Long", Enumerable.Range(1, HistoryViews.ShownMoves + 3).Select(i => "m" + i).ToArray());
+        Check(HistoryViews.Lines(longer, longer.Entries[0].Id).Contains("    and 3 more"), "a long entry's moves are not cut with their count");
+    }
+
+    // C14: the main pair's outline is the set of pieces the selected entry moved, by the sample status map, in the
+    // cue a moved set already has; the hover's and the selection's outlines, drawn after it, stay on top.
+    private static void D03C14TheOutlineIsTheSelectedEntrysMovedSet()
+    {
+        MoveHistory moves = C14History();
+        string first = moves.Entries[0].Id, second = moves.Entries[1].Id, third = moves.Entries[2].Id;
+        var map = new StatusPatterns.SampleMap("check", new[] { new[] { 1, 2 }, new[] { 4 }, new[] { 2, 7 } }, new[] { 9 });
+        static int[] Set(bool[]? moved) => moved == null ? Array.Empty<int>() : Enumerable.Range(0, moved.Length).Where(piece => moved[piece]).ToArray();
+        // The first entry holds moves 0 and 1; the second 2, 3 and 4 (the map's entries 2, 0 and 1); the third move 5 (entry 2).
+        Sequence(Set(HistoryViews.Moved(moves, first, map, 12)), new[] { 1, 2, 4 }, "the first entry's moved pieces");
+        Sequence(Set(HistoryViews.Moved(moves, second, map, 12)), new[] { 1, 2, 4, 7 }, "the second entry's moved pieces");
+        Sequence(Set(HistoryViews.Moved(moves, third, map, 12)), new[] { 2, 7 }, "the third entry's moved pieces");
+        Check(HistoryViews.Moved(moves, null, map, 12) == null && HistoryViews.Moved(moves, "t-9999", map, 12) == null && HistoryViews.Moved(moves, first, null, 12) == null, "a moved set with no selection or no map");
+        // A map with no moves names no moved piece (it divided by zero before).
+        Check(HistoryViews.Moved(moves, first, new StatusPatterns.SampleMap("empty", Array.Empty<int[]>(), Array.Empty<int>()), 12) == null, "a moved set from a map with no moves");
+        // The set is the entry's, wherever the head is: an undo changes no entry's moved pieces.
+        moves.Undo(); moves.Undo();
+        Sequence(Set(HistoryViews.Moved(moves, third, map, 12)), new[] { 2, 7 }, "an undone entry's moved pieces");
+        // The cue is D02's for a moved set; a piece that is not moved keeps its outline; later outlines stay on top.
+        var outline = new byte[12]; outline[0] = 3; outline[2] = 5;
+        HistoryViews.Outline(outline, HistoryViews.Moved(moves, third, map, 12));
+        Check(outline[2] == JumbleOverlay.Entry && outline[7] == JumbleOverlay.Entry && outline[0] == 3 && outline.Count(value => value == JumbleOverlay.Entry) == 2, "the outline is not the moved set in the moved set's cue");
+        outline[7] = 1;
+        Check(outline[7] == 1 && outline[2] == JumbleOverlay.Entry, "an outline drawn after the moved set does not stay on top");
+        var untouched = new byte[12]; HistoryViews.Outline(untouched, null);
+        Check(untouched.All(value => value == 0), "no moved set drew an outline");
+        Equal(HistoryViews.OutlineSlot, "outline.history.moved", "the art hooks list's slot");
+    }
+
+    // C14: history views are unavailable in a Jumble session, whatever is open; on the base puzzle the view opens once
+    // and closes only while it is open. The rows are the table's own.
+    private static void D03C14HistoryViewsAreOffInAJumbleSession()
+    {
+        foreach (string row in new[] { HistoryViews.OpenRow, HistoryViews.CloseRow })
+            foreach (bool open in new[] { false, true })
+                Equal(HistoryViews.Reason(row, true, open), HistoryViews.InJumble, $"{row} in a Jumble session");
+        Check(HistoryViews.Reason(HistoryViews.OpenRow, false, false) == null && HistoryViews.Reason(HistoryViews.OpenRow, false, true) == HistoryViews.AlreadyOpen, "the open row on the base puzzle");
+        Check(HistoryViews.Reason(HistoryViews.CloseRow, false, true) == null && HistoryViews.Reason(HistoryViews.CloseRow, false, false) == HistoryViews.NotOpen, "the close row on the base puzzle");
+        CommandRegistry table = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Check(table.Commands.ContainsKey(HistoryViews.OpenRow) && table.Commands.ContainsKey(HistoryViews.CloseRow), "view.open or view.close is not a row of the command table");
+    }
+
+    // C15 (ADR-D03.17; T2-Q3 (1), T2-K1): a free view keeps its source while it is pinned, takes its driver's again
+    // when it is unpinned, and returns to the committed state by a row of its own. The shell caps nothing: any number
+    // of views is held and pinned.
+    private static void D03C15APinnedViewKeepsItsSource()
+    {
+        var views = new FreeViews(); var changed = new List<string>(); views.Changed += changed.Add;
+        MoveHistory moves = C14History();
+        string first = moves.Entries[0].Id, second = moves.Entries[1].Id;
+        views.Set("history", HistoryViews.Binding(moves, second));
+        Equal(views.Of("history")!.Words, "history 5 of 6", "the view opens on the selected entry");
+        // The view alone asks for the other of what it has; on and off ask for one.
+        Equal(views.Pin("history", out string said), null, "the pin");
+        Equal(said, "View history: pinned to history 5 of 6", "what the pin said");
+        Check(views.Of("history")!.Pinned && views.Of("history")!.Words == "history 5 of 6 \u00b7 pinned" && views.Of("history")!.Tip.EndsWith(ViewBinding.PinTip, StringComparison.Ordinal),
+            "the chip does not say the pin: " + views.Of("history")!.Words);
+        Equal(views.PinReason("history on"), FreeViews.AlreadyPinned, "a pin on a pinned view");
+        // A driver's source is declined while the view is pinned.
+        Check(!views.Drive("history", HistoryViews.Binding(moves, first)) && views.Of("history")!.Position == 5, "a pinned view took its driver's source");
+        // A held position counts the line's moves again when the line changes, and stays pinned.
+        moves.Commit("hand", "Fourth", "10:03", "commit Fourth", new[] { "d1", "d2" });
+        views.Set("history", HistoryViews.Recount(views.Of("history")!, moves));
+        Equal(views.Of("history")!.Words, "history 5 of 8 \u00b7 pinned", "the held position after the line grew");
+        // A pinned view names the entry at its own position, whatever is selected.
+        IReadOnlyList<string> held = HistoryViews.Lines(moves, views.Of("history")!, false);
+        Check(held.Any(line => line.Contains("Second")) && !held.Contains(HistoryViews.NoSelection), "a pinned view's words: " + string.Join(" | ", held));
+        Equal(views.Pin("history off", out said), null, "the unpin");
+        Equal(said, "View history: unpinned from history 5 of 8", "what the unpin said");
+        Equal(views.PinReason("history off"), FreeViews.NotPinned, "an unpin on a view that is not pinned");
+        Check(views.Drive("history", HistoryViews.Binding(moves, first)) && views.Of("history") == ViewBinding.At(2, 8), "an unpinned view did not take its driver's source");
+        // Returned to committed: unpinned, on the committed state; the next act of the driver moves it again.
+        Equal(views.Pin("history on", out _), null, "the second pin");
+        Equal(views.Return("history", out said), null, "the return");
+        Equal(said, "View history: returned to the committed state", "what the return said");
+        Equal(views.Of("history"), ViewBinding.Committed, "the returned view's source");
+        Equal(views.ReturnReason("history"), FreeViews.AlreadyCommitted, "a return on a view that shows the committed state");
+        Sequence(HistoryViews.Lines(moves, ViewBinding.Committed, true), new[] { "Shows the committed state", HistoryViews.SameAsPair }, "a returned view's words");
+        Check(views.Drive("history", HistoryViews.Binding(moves, second)) && views.Of("history")!.Position == 5, "a returned view did not follow the next selection");
+        // The arguments, in words.
+        Equal(views.PinReason(null), FreeViews.NeedsPin, "a pin with no view");
+        Equal(views.PinReason("history maybe"), FreeViews.NeedsPin, "a pin with another word");
+        Equal(views.PinReason("preview"), "no free view named preview is open", "a pin on a view that is not open");
+        Equal(views.ReturnReason(null), FreeViews.NeedsView, "a return with no view");
+        Equal(views.ReturnReason("reference"), "no free view named reference is open", "a return on a view that is not open");
+        // T2-K1: the shell sets no cap of its own. Twelve more views open and all of them are pinned.
+        for (int i = 0; i < 12; i++)
+        {
+            views.Set("v" + i, ViewBinding.At(i % 7, 8));
+            Equal(views.Pin("v" + i + " on", out _), null, "pin " + i);
+        }
+        Check(views.Open.Count == 13 && views.Open.Count(id => views.Of(id)!.Pinned) == 12, "a cap on the pinned views");
+        views.Close("history");
+        Check(views.Of("history") == null && views.PinReason("history") == "no free view named history is open" && changed.Contains("history"), "a closed view");
+        // The pin and the wipe are the table's rows; the row that returns a view is a draft row (CR-D03-17).
+        CommandRegistry table = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Check(table.Commands.ContainsKey(FreeViews.PinRow) && table.Commands.ContainsKey(FreeViews.WipeRow) && !table.Commands.ContainsKey(FreeViews.ReturnRow), "the rows' places");
+    }
+
+    // C15: the held flip shows the other end of the comparison in the same place and changes no side. It raises its
+    // own event, so the panel that holds the control is not rebuilt under the press. The split wipe's reason names
+    // the core change.
+    private static void D03C15TheHeldFlipShowsTheOtherState()
+    {
+        var model = new PreviewModel(); int changed = 0, flipping = 0;
+        model.Changed += () => changed++; model.Flipping += () => flipping++;
+        model.SetSide(PreviewSide.After); changed = 0;
+        model.Flip(true);
+        Check(model.Flipped && model.Side == PreviewSide.After && model.Shown == PreviewSide.Before && flipping == 1 && changed == 0, "the held flip");
+        model.Flip(true);
+        Equal(flipping, 1, "a flip that is already held");
+        model.Flip(false);
+        Check(!model.Flipped && model.Shown == PreviewSide.After && flipping == 2 && changed == 0, "letting go");
+        model.SetSide(PreviewSide.Before); model.Flip(true);
+        Equal(model.Shown, PreviewSide.After, "the flip from before");
+        model.Flip(false); model.SetSide(PreviewSide.Both); model.Flip(true);
+        Check(model.Shown == PreviewSide.Both && model.Side == PreviewSide.Both, "a stage that shows both ends has nothing to flip");
+        model.Flip(false);
+        // The split's fall-back (ViewPanes.Comparison) flips as well: one pane shows After, and Before while held.
+        Equal(PreviewModel.Other(ViewPanes.Comparison(PreviewSide.Both, ViewPanes.MaxPanes - 1)), PreviewSide.Before, "the flip of the fall-back");
+        Check(FreeViews.WipeReason.Contains("two states drawn in one pane") && FreeViews.WipeReason.Contains("core change") && FreeViews.WipeReason.Contains("ADR-D03.17") && FreeViews.WipeReason.Contains("Flip"),
+            "the wipe's reason does not name the core change");
+    }
+
+    // C16: a stand-in for the host's piece style, by the contract HostLibrary.SetPieceStyle states: the adopted
+    // revision's style is set at once; one for a revision handed out but not adopted yet is held and set with its
+    // adoption; any other is refused; and the adoption drops the style that was set.
+    private sealed class C16Host
+    {
+        public ulong Adopted = 1, Pending;
+        public int Refused, Sets;
+        // The core has not finished the pending revision: a frame adopts nothing while this is set.
+        public bool Stall;
+        private string? drawn;
+        private (ulong Revision, string Words)? held;
+
+        public bool Set(ulong revision, string words)
+        {
+            Sets++;
+            if (revision == Adopted) { drawn = words; return true; }
+            if (Pending != 0 && revision == Pending) { held = (revision, words); return true; }
+            Refused++;
+            return false;
+        }
+
+        // One frame: a revision that is handed out is adopted first, which drops the style. Returns the words drawn.
+        public string? Frame()
+        {
+            if (Pending != 0 && !Stall)
+            {
+                Adopted = Pending; Pending = 0;
+                drawn = held is { } kept && kept.Revision == Adopted ? kept.Words : null;
+                held = null;
+            }
+            return drawn;
+        }
+    }
+
+    // C16 (ADR-D03's section 9, item 4; D02-18): after the shell adopts a new revision, the per-piece style words it
+    // had sent are drawn by that revision's first frame, not one frame late. The steps below are the shell's: plan,
+    // send, then submit a frame.
+    private static void D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords()
+    {
+        var host = new C16Host(); ulong sentAdopted = 0, sentHeld = 0; bool changed = true; string words = "selection";
+        string? Step()
+        {
+            (bool adopted, bool held) = StyleSends.Plan(host.Adopted, host.Pending, sentAdopted, sentHeld, changed);
+            if (adopted && host.Set(host.Adopted, words)) { sentAdopted = host.Adopted; }
+            if (held) { host.Set(host.Pending, words); sentHeld = host.Pending; }
+            changed = false;
+            return host.Frame();
+        }
+        Equal(Step(), "selection", "the first frame of the opening revision");
+        // A committed twist hands out revision 2. The step before its adoption sends its words ahead.
+        host.Pending = 2;
+        Equal(Step(), "selection", "revision 2's first frame drew no style words");
+        Equal(host.Adopted, 2UL, "the adoption");
+        // The next step sends the adopted revision's own words (with its bound state's styles), once.
+        Equal(Step(), "selection", "revision 2's second frame");
+        Equal(sentAdopted, 2UL, "the adopted revision's send");
+        (bool again, bool ahead) = StyleSends.Plan(host.Adopted, host.Pending, sentAdopted, sentHeld, false);
+        Check(!again && !ahead, "an unchanged style was sent again at the same revision");
+        // A change while a revision is pending reaches both: the frame now, and the frame that adopts.
+        host.Pending = 3; Step();
+        host.Pending = 4; words = "hover"; changed = true;
+        (bool now, bool next) = StyleSends.Plan(host.Adopted, host.Pending, sentAdopted, sentHeld, changed);
+        Check(now && next, "a change while a revision is pending");
+        Equal(Step(), "hover", "the changed words at the adopting frame");
+        // A held send is tried once for each pending revision: the same pending revision with no change plans none.
+        host.Pending = 5; Step(); host.Pending = 0;
+        Check(!StyleSends.Plan(5, 5, 5, 5, false).Held && !StyleSends.Plan(5, 0, 5, 0, true).Held, "a held send with nothing pending, or twice for one revision");
+        Equal(host.Refused, 0, "a send the host refused");
+    }
+
+    // C16, after the read of block 4: the held send's bytes and its record are the model's (StyleSends.Held, HeldSend),
+    // and the shell's SendHeld only hands them to the host. The bytes: the hover's, the selection's and the error
+    // overlay's words alone, packed for the view style in force. The record: one send for each pending revision and
+    // each change, counted as tried whatever the host answers.
+    private static void D03C16TheHeldSendCarriesThePieceMarksOnce()
+    {
+        const int pieces = 8; int[] errors = { 5, 7 };
+        static string Words(byte[] outline) => string.Join(",", outline);
+        byte[] plain = StyleSends.Held(pieces, 2, 5, errors, false);
+        Equal(Words(plain), "0,0,2,0,0,17,0,16", "the held send's words");
+        Equal(Words(StyleSends.Held(pieces, 3, 3, Array.Empty<int>(), false)), "0,0,0,1,0,0,0,0", "a piece both hovered and selected");
+        Equal(Words(StyleSends.Held(4, 9, -1, new[] { -1, 4 }, false)), "0,0,0,0", "a piece outside the puzzle");
+        // With a fill height sent, each byte is the height mode's: the stroke, no overlay ink, the error bit kept.
+        byte[] high = StyleSends.Held(pieces, 2, 5, errors, true);
+        for (int piece = 0; piece < pieces; piece++)
+            Equal(high[piece], JumbleStyle.Encode(plain[piece], 0, true, OverlayInk.None, false, false).Outline, $"piece {piece} in the height mode");
+        Check(high.All(word => (word & 0x0c) == 0) && (high[5] & StyleSends.Error) != 0 && (high[5] & 3) == StyleSends.Selected && (high[2] & 3) == StyleSends.Hovered, "the height mode's held bytes");
+        // The adopted send draws the same marks over the bound state's words, which only it carries.
+        var over = new byte[] { JumbleOverlay.Entry, 7, 7, 7 };
+        StyleSends.Marks(over, 1, 2, new[] { 0 });
+        Equal(Words(over), $"{JumbleOverlay.Entry | StyleSends.Error},{StyleSends.Hovered},{StyleSends.Selected},7", "the marks over an earlier outline");
+
+        // The shell's step with the bytes, against the host's contract: plan, the adopted send, the held send, a frame.
+        var host = new C16Host(); var held = new HeldSend(); ulong sentAdopted = 0; bool changed = true; int? hovered = 2, selected = 5;
+        string Adopted() { var outline = new byte[pieces]; outline[0] = JumbleOverlay.Entry; StyleSends.Marks(outline, hovered, selected, errors); return Words(outline); }
+        string Ahead() => Words(StyleSends.Held(pieces, hovered, selected, errors, false));
+        string? Step()
+        {
+            (bool adopted, bool ahead) = StyleSends.Plan(host.Adopted, host.Pending, sentAdopted, held.For, changed);
+            if (adopted && host.Set(host.Adopted, Adopted())) sentAdopted = host.Adopted;
+            if (ahead) held.Send(host.Pending, StyleSends.Held(pieces, hovered, selected, errors, false), (revision, bytes) => host.Set(revision, Words(bytes)) ? 0 : 1);
+            changed = false;
+            return host.Frame();
+        }
+        Equal(Step(), Adopted(), "the opening frame");
+        Check(held.For == 0 && host.Sets == 1, "a held send with nothing pending");
+        // A committed twist hands out revision 2: its first frame draws the pieces' marks, without the old state's word.
+        host.Pending = 2;
+        Equal(Step(), Ahead(), "revision 2's first frame");
+        Check(held.For == 2 && held.Code == 0 && Ahead() != Adopted(), "the held send's record");
+        Equal(Step(), Adopted(), "revision 2's second frame");
+        // While the core has not finished a revision, the held send is made once, and again only at a change.
+        host.Pending = 3; host.Stall = true;
+        int before = host.Sets;
+        Step();
+        Equal(host.Sets - before, 1, "the sends of the first step before an adoption");
+        Step(); Step();
+        Equal(host.Sets - before, 1, "the sends of the steps with nothing changed");
+        hovered = 4; changed = true;
+        Step();
+        Equal(host.Sets - before, 3, "the sends after the hover moved");
+        host.Stall = false;
+        Equal(Step(), Ahead(), "revision 3's first frame, after the hover moved");
+        Check(Ahead().Split(',')[4] == StyleSends.Hovered.ToString(System.Globalization.CultureInfo.InvariantCulture), "the moved hover in the held bytes");
+        Equal(host.Refused, 0, "a send the host refused");
+        // A refusal counts as tried: the record keeps the revision and the code, and no second send is planned.
+        var refused = new HeldSend(); int asked = 0;
+        refused.Send(7, StyleSends.Held(pieces, null, null, Array.Empty<int>(), false), (_, _) => { asked++; return 5; });
+        Check(refused.For == 7 && refused.Code == 5 && asked == 1 && !StyleSends.Plan(6, 7, 6, refused.For, false).Held && StyleSends.Plan(6, 7, 6, refused.For, true).Held, "a refused held send");
     }
 }

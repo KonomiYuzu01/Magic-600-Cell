@@ -40,10 +40,43 @@ internal sealed class LabSolve
             foreach (BlockLayer? layer in new[] { GlobalBlocks, LocalBlocks }) if (layer != null && GodotObject.IsInstanceValid(layer)) layer.Visible = value;
         }
     }
+    // ADR-D03.24, .25 (C10): the state arrow each main view draws, from the case StateArrow gives for that view's own
+    // two points. A view draws one once the host describes it (DrawArrows): how the view sees a position, the name of
+    // its chart, and the part of the view's slot it draws in (null: all of it). Look Lab describes none and draws none.
+    public sealed record ArrowView(Func<int, int, SeenPoint> Seen, Func<string> Chart, Func<Rect2>? Pane = null);
+    public ArrowLayer? GlobalArrow { get; private set; }
+    public ArrowLayer? LocalArrow { get; private set; }
+    private readonly ArrowMemory globalMemory = new(), localMemory = new();
+    private ArrowView? globalArrow, localArrow;
+    public void DrawArrows(ArrowView? global, ArrowView? local)
+    {
+        globalArrow = global; localArrow = local; globalMemory.Clear(); localMemory.Clear();
+        if (GlobalArrow != null && GodotObject.IsInstanceValid(GlobalArrow)) { GlobalArrow.Visible = global != null; GlobalArrow.Again(); }
+        if (LocalArrow != null && GodotObject.IsInstanceValid(LocalArrow)) { LocalArrow.Visible = local != null; LocalArrow.Again(); }
+    }
+    // The case one view is in now. The memory of case (c) holds for the committed revision, the view's chart and its
+    // pane's size; the strip's own switch says where the numerals are undefined (ADR-D02.6), and no arrow is drawn there.
+    private ArrowDrawing? ArrowOf(ArrowView? view, ArrowMemory memory, ArrowLayer? layer)
+    {
+        if (view == null || layer == null || !GodotObject.IsInstanceValid(layer)) return null;
+        Vector2 size = layer.Pane().Size; SolvingState state = Demo.State;
+        if (size.X <= 0 || size.Y <= 0) return null;
+        memory.At(state.Revision, view.Chart(), FormattableString.Invariant($"{size.X:0}x{size.Y:0}"));
+        SeenPoint End(int? position) => position is int p && p >= 0 && p < state.Facts.Pieces ? view.Seen(state.Orbit, p) : SeenPoint.None;
+        return StateArrow.Of(state, Strip.Undefined, End(state.WantedAt), End(state.Target), new ArrowMetrics(size.X, size.Y, ArrowLayer.MinLength(frame.Tokens)), memory);
+    }
     // ADR-D03.30 (A14): the core loop's keys on sample data (BlockKeys): the Target steps through the active block's
     // members, the piece at the Target joins or leaves that block, and a position is protected or released. Only a
     // host that binds the keys calls this; Look Lab does not.
     public PositionLocks Locks { get; } = new();
+
+    // ADR-D03.30 (A14): the row a key runs. X while the pointer is on a rail cell is that orbit's lock, and the key's
+    // notice then names the row that ran, so the binding's own label is dropped; every other key keeps its binding.
+    // Only a host's key path asks: a row the palette or a menu runs keeps its meaning.
+    public Binding KeyRow(Binding binding) =>
+        BlockKeys.OnRail(binding.Command, binding.Argument, Rail.Hovered, Demo.State) is { } onRail
+            ? binding with { Command = onRail.Command, Argument = onRail.Argument, Label = null } : binding;
+
     public void BlockKey(string command, string? argument, string label)
     {
         string? key = Demo.By; string? why; string said;
@@ -121,7 +154,7 @@ internal sealed class LabSolve
         session.PreviewView.RailOrder = session.History.RailOrder = LibraryView.RailOrder;
         Rail.OrderChanged += session.PreviewView.Refresh; Rail.OrderChanged += session.History.Refresh; session.PreviewView.Refresh(); session.History.Refresh();
         frame.SetSeam(Strip); frame.SetPairHead(Rail); frame.HostKeys["F11"] = Demo.NextState;
-        frame.Rebuilt += Attach; frame.Recoloured += () => { Strip.Recolour(); Rail.Recolour(); GlobalBlocks?.Again(); LocalBlocks?.Again(); };
+        frame.Rebuilt += Attach; frame.Recoloured += () => { Strip.Recolour(); Rail.Recolour(); GlobalBlocks?.Again(); LocalBlocks?.Again(); GlobalArrow?.Again(); LocalArrow?.Again(); };
     }
 
     // The view borders are built again with the frame, so the anchors are laid over the new ones.
@@ -136,6 +169,10 @@ internal sealed class LabSolve
         GlobalBlocks = new BlockLayer(() => frame.Tokens, GlobalBlockMarks) { Visible = DrawsBlocks };
         LocalBlocks = new BlockLayer(() => frame.Tokens, LocalBlockMarks) { Visible = DrawsBlocks };
         frame.Global.Slot.AddChild(GlobalBlocks); frame.Local.Slot.AddChild(LocalBlocks);
+        // The state arrow lies over the block map and under the anchors, which mark its two ends.
+        GlobalArrow = new ArrowLayer(() => frame.Tokens, () => ArrowOf(globalArrow, globalMemory, GlobalArrow), () => globalArrow?.Pane?.Invoke() ?? default) { Visible = globalArrow != null };
+        LocalArrow = new ArrowLayer(() => frame.Tokens, () => ArrowOf(localArrow, localMemory, LocalArrow), () => localArrow?.Pane?.Invoke() ?? default) { Visible = localArrow != null };
+        frame.Global.Slot.AddChild(GlobalArrow); frame.Local.Slot.AddChild(LocalArrow);
         frame.Global.Slot.AddChild(GlobalAnchors); frame.Local.Slot.AddChild(LocalAnchors); Line.Refresh();
     }
 

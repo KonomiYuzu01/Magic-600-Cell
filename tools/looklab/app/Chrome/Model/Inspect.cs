@@ -27,6 +27,11 @@ public sealed class InspectField
     public Provenance Provenance { get; internal set; }
     // A choice field's named values: its value is the index of the one in force (ADR-D01.22's projection, frame).
     public IReadOnlyList<string>? Choices { get; internal init; }
+    // What the field says beside its label for its value (ADR-D03.20: the state a class amount draws as), and the
+    // tooltip that explains it; neither for most fields.
+    public Func<double, string?>? Says { get; internal set; }
+    public string? Tip { get; internal set; }
+    public string? Note => IsFact ? null : Says?.Invoke(Value);
 
     internal InspectField(string id, string section, string label, string fact)
     { Id = id; Section = section; Label = label; IsFact = true; Fact = fact; }

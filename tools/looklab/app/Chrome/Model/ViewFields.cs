@@ -11,6 +11,9 @@ public enum ViewScope { Both, Global, Local }
 // One View field: a number, or a choice among named values (its value is the choice's index).
 public sealed record ViewFieldSpec(string Id, string Label, double Min, double Max, double Step, IReadOnlyList<string>? Choices = null)
 {
+    // What the field says beside its label for a value, and the tooltip that explains it (InspectField.Says, Tip).
+    public Func<double, string?>? Says { get; init; }
+    public string? Tip { get; init; }
     public static ViewFieldSpec Choice(string id, string label, params string[] choices) => new(id, label, 0, choices.Length - 1, 1, choices);
 }
 
@@ -56,7 +59,11 @@ public sealed class ViewFields
         {
             double now = values[shown][f.Id], first = defaults[shown][f.Id];
             if (f.Choices is { } choices) inspector.AddChoice(InspectorModel.View, f.Id, f.Label, choices, (int)first, (int)now, false, Of(shown, f.Id));
-            else inspector.AddNumber(InspectorModel.View, f.Id, f.Label, f.Min, f.Max, f.Step, first, now, false, Of(shown, f.Id));
+            else
+            {
+                InspectField field = inspector.AddNumber(InspectorModel.View, f.Id, f.Label, f.Min, f.Max, f.Step, first, now, false, Of(shown, f.Id));
+                field.Says = f.Says; field.Tip = f.Tip;
+            }
         }
         inspector.ScopeChanged += _ => Show();
         inspector.Edited += Edited;

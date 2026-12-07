@@ -186,15 +186,18 @@ public static class ShellPick
     /// A D02 script's <c>click</c> step, <c>{"click": [fx, fy]}</c>: a left click at fractions fx, fy of the Global
     /// opening's width and height, through the shell's input. Answers the step's name for the run's dump.
     /// </summary>
-    public static string ScriptClick(Rect2 opening, JsonElement click, bool local = false)
+    public static string ScriptClick(Rect2 opening, JsonElement click, bool local = false) => ScriptClick(opening, click, local, false);
+
+    /// <summary>ADR-D03 C10: the same click, with Ctrl held through it where <paramref name="ctrl"/> is set (<c>"ctrl": true</c>).</summary>
+    public static string ScriptClick(Rect2 opening, JsonElement click, bool local, bool ctrl)
     {
         var fx = click[0].GetSingle();
         var fy = click[1].GetSingle();
         var at = opening.Position + new Vector2(opening.Size.X * fx, opening.Size.Y * fy);
-        Input.ParseInputEvent(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = at, GlobalPosition = at, ButtonMask = MouseButtonMask.Left });
-        Input.ParseInputEvent(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = at, GlobalPosition = at });
+        Input.ParseInputEvent(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = at, GlobalPosition = at, ButtonMask = MouseButtonMask.Left, CtrlPressed = ctrl });
+        Input.ParseInputEvent(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = at, GlobalPosition = at, CtrlPressed = ctrl });
         return "click " + fx.ToString(CultureInfo.InvariantCulture) + " " + fy.ToString(CultureInfo.InvariantCulture)
-            + (local ? " in local" : "");
+            + (local ? " in local" : "") + (ctrl ? " ctrl" : "");
     }
 
     // F2: the pane layout's name of a host view (ViewPanes' "Global" and "Local").

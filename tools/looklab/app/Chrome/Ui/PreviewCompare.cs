@@ -6,7 +6,8 @@ namespace Magic600.Chrome;
 // The comparison on the preview view's stage (ADR-D01.10): the committed state beside the state after the whole
 // sequence, one row of cells for each orbit. Before, the share of an orbit that will move is outlined; after, it
 // is filled. The line under the panes is the scrub: one notch for each move, filled up to where the stage is.
-// It draws the two ends only; the state between them is the core's to draw.
+// It draws the two ends only; the state between them is the core's to draw. While the flip is held (ADR-D03.17), a
+// stage that shows one end shows the other in the same place.
 public sealed partial class PreviewCompare : Control
 {
     public const int Cells = 24;
@@ -18,13 +19,14 @@ public sealed partial class PreviewCompare : Control
         this.model = model; this.tokens = tokens; Name = "PreviewCompare"; MouseFilter = MouseFilterEnum.Ignore;
         SizeFlagsHorizontal = SizeFlags.ExpandFill; SizeFlagsVertical = SizeFlags.ExpandFill; CustomMinimumSize = new Vector2(0, 96);
         model.Changed += () => { if (IsInstanceValid(this)) QueueRedraw(); };
+        model.Flipping += () => { if (IsInstanceValid(this)) QueueRedraw(); };
     }
 
     public override void _Draw()
     {
         if (model.Pending is not { Status: PreviewStatus.Ready } p) return;
         TokenSet t = tokens(); Font font = GetThemeDefaultFont(); int size = Math.Max(9, GetThemeDefaultFontSize() - 3);
-        bool before = model.Side != PreviewSide.After, after = model.Side != PreviewSide.Before; int panes = (before ? 1 : 0) + (after ? 1 : 0);
+        bool before = model.Shown != PreviewSide.After, after = model.Shown != PreviewSide.Before; int panes = (before ? 1 : 0) + (after ? 1 : 0);
         float pad = 8, gap = 14, width = (Size.X - pad * 2 - gap * (panes - 1)) / panes, x = pad;
         if (before) { Pane(p, t, font, size, x, width, false); x += width + gap; }
         if (after) Pane(p, t, font, size, x, width, true);

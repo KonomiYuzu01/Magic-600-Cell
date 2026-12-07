@@ -443,7 +443,11 @@ class SweepShell(unittest.TestCase):
     def test_the_flash_draws_on_the_overlay_entry_and_the_sweep_on_the_row(self):
         style = text(PROJECT / "D02" / "ShellStyle.cs")
         self.assertIn("if (flash[piece] != 0) outline[piece] = JumbleOverlay.Entry;", style)
-        self.assertLess(style.index("ShellTurn.Flash is { } flash"), style.index("outline[hover.Piece] = Hovered;"))
+        # The flash lies under the hover's and the selection's outlines: the pieces' marks are drawn after it, by
+        # the model's rule (ADR-D03 C16: StyleSends.Marks).
+        self.assertLess(style.index("ShellTurn.Flash is { } flash"), style.index("var (hovered, selected) = PieceMarks(outline);"))
+        marks = text(ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "StyleSends.cs")
+        self.assertLess(marks.index("outline[hover] = Hovered;"), marks.index("outline[pick] = Selected;"))
         self.assertIn("library.SetTransform(host, motion.Revision, row.Plane, row.Angle, row.Moving, phase)", self.turn)
         self.assertIn("var phase = motion.Timing.Phase(elapsed, motion.Curve);", self.turn)
 

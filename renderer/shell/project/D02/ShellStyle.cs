@@ -14,7 +14,7 @@ namespace Magic600.Shell.D02;
 public static class ShellStyle
 {
     /// <summary>The palette entries: 1 the selection's outline, 2 the hover's.</summary>
-    public const byte Selected = 1, Hovered = 2;
+    public const byte Selected = StyleSends.Selected, Hovered = StyleSends.Hovered;
 
     /// <summary>The outline band, in barycentric units of each sticker triangle.</summary>
     public const float OutlineWidth = 0.18f;
@@ -57,6 +57,15 @@ public static class ShellStyle
     private static (InactiveMode, bool[]?) Focus(FocusLayers? layers, Func<int, bool>? member, Func<int, bool> conflict)
     {
         var mode = JumbleStyle.FocusMode(layers, member);
+        // ADR-D03.20 (C13): the sticker class's amount draws as the state the core has. Where that state is at least
+        // as strong as the focus layer's mode, every piece of the view takes it; a protection conflict still breaks
+        // through. The core's ID pass answers no instance for a dimmed or hidden piece, so only a full class is picked.
+        var (drawn, whole) = ClassOpacities.Style(layers, mode);
+        if (whole)
+        {
+            mode = drawn;
+            member = _ => false;
+        }
         if (mode == InactiveMode.Normal) return (mode, null);
         var outside = new bool[PieceCount];
         for (var piece = 0; piece < PieceCount; piece++)
@@ -70,6 +79,7 @@ public static class ShellStyle
     {
         _global = Focus(global, global is { Dimming: true } ? member(global) : null, conflict);
         _local = _global.Outside != null && local is { Dimming: true } && global!.Focused == local.Focused
+                 && !ClassOpacities.Under(global) && !ClassOpacities.Under(local)
             ? (local.Inactive, _global.Outside)
             : Focus(local, local is { Dimming: true } ? member(local) : null, conflict);
         Invalidate();
@@ -127,6 +137,17 @@ public static class ShellStyle
     /// <summary>Marks the style for sending again (the selection or hover changed).</summary>
     public static void Invalidate() => _dirty = true;
 
+    /// <summary>
+    /// ADR-D03.16 (C14): the pieces the selected History entry moved, or null for none. The main pair outlines them
+    /// where they are now, over the committed state, with the cue a moved set already has (palette entry 15, the
+    /// half-turn flash's), under the hover's and the selection's outlines. It is asked each time the style is sent,
+    /// so the outline is true of the state bound then; another length is dropped.
+    /// </summary>
+    public static Func<bool[]?>? MovedNow { get; set; }
+
+    /// <summary>C14: how many pieces the last sent outline marked as moved by the selected History entry.</summary>
+    public static int SentMoved { get; private set; }
+
     /// <summary>B20: whether the slice's inside layer was sent, so Local's slots may draw the slice.</summary>
     private static bool _sliceSent;
     public static bool SliceSent => _sliceSent;
@@ -154,14 +175,23 @@ public static class ShellStyle
             _dirty = true;
         }
         ShellGrip.StepGhost(revision);
-        if (!_dirty && revision == _revision && !ShellSlice.Restyle)
+        // C16 (ADR-D03's section 9, item 4; D02-18): the adopted revision's words when they changed or it has none
+        // yet, and the words that go ahead to a revision handed out but not adopted yet.
+        ulong pending = PendingAfter(revision);
+        var (sendAdopted, sendHeld) = StyleSends.Plan(revision, pending, _revision, _held.For, _dirty || ShellSlice.Restyle);
+        if (!sendAdopted)
         {
+            if (sendHeld) SendHeld(library, host, pending);
             return sliced;
         }
         // B15: the tint's outline bytes under the selection's and the hover's outlines.
         bool stateStyle = JumbleStyle.BoundFor(bound, revision);
         byte[]? tint = stateStyle ? _tintOutline : null;
         var outline = tint is null ? new byte[PieceCount] : (byte[])tint.Clone();
+        // ADR-D03.16 (C14): the selected History entry's moved pieces, where they are now, in the moved set's cue.
+        bool[]? entryMoved = MovedNow?.Invoke();
+        if (entryMoved?.Length != PieceCount) entryMoved = null;
+        HistoryViews.Outline(outline, entryMoved);
         // B18 rest: a half-turn's flash outlines the moved set in palette entry 15 (B16's overlay line) for
         // jumble.half_turn's fixed time, under the selection's and the hover's outlines.
         if (ShellTurn.Flash is { } flash)
@@ -177,21 +207,7 @@ public static class ShellStyle
             for (var piece = 0; piece < PieceCount; piece++)
                 if (moving[piece] != 0) outline[piece] = Hovered;
         }
-        int? hovered = null, selected = null;
-        if (ShellPick.Hover is { } hover && hover.Piece < PieceCount)
-        {
-            outline[hover.Piece] = Hovered;
-            hovered = (int)hover.Piece;
-        }
-        if (ShellPick.Selection is { } selection && selection.Piece < PieceCount)
-        {
-            outline[selection.Piece] = Selected;
-            selected = (int)selection.Piece;
-        }
-        foreach (int piece in ShellError.Pieces)
-        {
-            outline[piece] |= HostLibrary.StyleError;
-        }
+        var (hovered, selected) = PieceMarks(outline);
         var heights = stateStyle ? _tintFill : null;
         var lines = stateStyle ? _lines : null;
         var cut = stateStyle ? _cut : null;
@@ -254,6 +270,7 @@ public static class ShellStyle
         SentCutCap = stateStyle ? _cutCap : null;
         SentGlobalMode = global.Mode;
         SentLocalMode = local.Mode;
+        SentMoved = entryMoved is null ? 0 : System.Linq.Enumerable.Count(entryMoved, piece => piece);
         SentHover = hovered;
         SentSelection = selected;
         SentPalette = _tintPalette;
@@ -270,7 +287,48 @@ public static class ShellStyle
         ShellSlice.Restyle = false;
         _revision = revision;
         _dirty = false;
+        if (sendHeld) SendHeld(library, host, pending);
         return sliced;
+    }
+
+    /// <summary>
+    /// The outlines that follow the pieces and not the bound state: the hover's, the selection's and the error
+    /// overlay, over what the caller drew before. Answers the hovered and the selected piece.
+    /// </summary>
+    private static (int? Hovered, int? Selected) PieceMarks(byte[] outline)
+    {
+        var (hovered, selected) = Picked();
+        StyleSends.Marks(outline, hovered, selected, ShellError.Pieces);
+        return (hovered, selected);
+    }
+
+    /// <summary>The hovered and the selected piece, where each is a piece of this puzzle.</summary>
+    private static (int? Hovered, int? Selected) Picked() =>
+        (ShellPick.Hover is { } hover && hover.Piece < PieceCount ? (int)hover.Piece : null,
+            ShellPick.Selection is { } selection && selection.Piece < PieceCount ? (int)selection.Piece : null);
+
+    private static readonly HeldSend _held = new();
+
+    /// <summary>C16: the revision the last held send was made for (0 before any), and the host's answer to it.</summary>
+    public static ulong HeldFor => _held.For;
+    public static int HeldCode => _held.Code;
+
+    /// <summary>
+    /// C16 (ADR-D03's section 9, item 4; D02-18): the core drops the per-piece style at each adoption, so a frame that
+    /// adopts a revision drew no style word and the words came one frame late. A revision that is handed out but not
+    /// adopted yet now gets, ahead of its adoption, the outline words that follow the pieces: the selection's, the
+    /// hover's and the error overlay. The host holds them and sets them with that revision's adoption, so its first
+    /// frame draws them. The words of the bound state (the tint, the overlay lines, the focus layer, the History
+    /// entry's outline) follow that revision's bind, as before: its state is not known earlier. The bytes are packed
+    /// as the view styles in force read them. It is tried once for each pending revision and each change; a refusal
+    /// leaves the adopted-only send. The bytes and the record are the model's (StyleSends.Held, HeldSend), which the
+    /// console test drives against a stand-in for the host.
+    /// </summary>
+    private static void SendHeld(HostLibrary library, IntPtr host, ulong pending)
+    {
+        var (hovered, selected) = Picked();
+        _held.Send(pending, StyleSends.Held(PieceCount, hovered, selected, ShellError.Pieces, SentHeight),
+            (ahead, outline) => library.SetPieceStyle(host, ahead, HostLibrary.StyleOutline, outline, false));
     }
 
     /// <summary>The jumbled puzzle's pieces (the core's SA2_PIECES, the length of a pose index).</summary>

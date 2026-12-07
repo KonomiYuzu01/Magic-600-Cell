@@ -116,9 +116,32 @@ public sealed partial class ViewFrame : PanelContainer
     public void RefreshStatus()
     {
         string? head = StatusLine.Hovered(status.Host, Hovered?.Invoke());
-        Status.Text = keyNote ?? StatusLine.Compose(head, status.Gestures, status.Values);
-        Status.TooltipText = keyNote ?? StatusLine.Compose(head, status.Gestures, status.Values, 4096);
+        // ADR-D03.19: the present pick layer is named after the view's gestures.
+        IReadOnlyList<string> gestures = pickLayer == null ? status.Gestures : status.Gestures.Append(pickLayer).ToArray();
+        Status.Text = keyNote ?? StatusLine.Compose(head, gestures, status.Values);
+        Status.TooltipText = keyNote ?? StatusLine.Compose(head, gestures, status.Values, 4096);
     }
+
+    // ADR-D03.19 (C12): the pick layer's mark in the slot pick.layer, and the layer named on the status line. A change
+    // of the layer replaces the slot's mark in place, once; with the same layer shown nothing changes. After the host
+    // cleared the marks, the mark is added again. The status line names the layer where the host asks for it: the
+    // shell does. Look Lab's own host shows the mark alone, as it did, so its screens keep their words (the A5
+    // sweep's word limits).
+    public void ShowPickLayer(FocusLayers layers, bool named = false)
+    {
+        ViewMark mark = PickLayer.Mark(layers);
+        int at = added.FindIndex(shown => IsInstanceValid(shown.Chip) && shown.Chip.HasMeta("slot") && shown.Chip.GetMeta("slot").AsString() == PickLayer.Slot);
+        if (at < 0) AddMark(mark.Glyph, mark.Words, mark.Colour, mark.Tooltip).SetMeta("slot", PickLayer.Slot);
+        else if (added[at].Mark != mark)
+        {
+            ReplaceMarks(added[at].Mark.Glyph, mark);
+            added.First(shown => shown.Mark == mark).Chip.SetMeta("slot", PickLayer.Slot);
+        }
+        string? words = named ? PickLayer.Status(layers) : null;
+        if (pickLayer != words) { pickLayer = words; RefreshStatus(); }
+    }
+    public string? PickLayerWords => pickLayer;
+    private string? pickLayer;
 
     // ADR-D03 A10 (ADR-D03.43): the notice of the key last routed to this view takes the status line's place until the
     // frame's notice clears; null shows the status line again.
@@ -449,15 +472,22 @@ public sealed partial class ChromeFrame : Control
 
     // Keys route to the hovered view first, then to the view that was hovered last, then to the global context
     // (ADR-D01.19). A key typed into a text field never arrives here.
-    public IReadOnlyList<string> KeyContexts()
-    {
-        var chain = new List<string>();
-        if (Contexts != null && OpenOverlay == null) chain.AddRange(Contexts());
-        if (HoveredView != null) chain.Add(ReferenceEquals(HoveredView, Global) ? "global-view" : "local-view");
-        if (focusedContext != null && !chain.Contains(focusedContext)) chain.Add(focusedContext);
-        chain.Add(Keymap.Global);
-        return chain;
-    }
+    public IReadOnlyList<string> KeyContexts() =>
+        Keymap.Chain(Contexts != null && OpenOverlay == null ? Contexts() : null,
+            HoveredView == null ? null : ReferenceEquals(HoveredView, Global) ? "global-view" : "local-view", focusedContext,
+            ViewKeysWithoutHover?.Invoke() == true ? "global-view" : null);
+
+    // ADR-D03.36 (the read of block 3): while the host says so, a view key goes to the view keys are routed to, Global,
+    // although no view is hovered and none was. The shell says so while the pointer is on a rail cell, so X there works
+    // from the first press. Every other state keeps the chain it had; null, the default, never adds the step.
+    public Func<bool>? ViewKeysWithoutHover { get; set; }
+
+    // ADR-D03.32 (D03-P-24): the binding a pending preview takes for a key ahead of whatever holds the focus, or null.
+    // A key capture, an open overlay and a text field keep their keys, and the key's row must be one of the preview's;
+    // the host says which rows those are.
+    public Binding? PreviewKey(string key, Func<string, bool> previewRow) =>
+        KeyCapture == null && OpenOverlay == null && GetViewport()?.GuiGetFocusOwner() is not (LineEdit or TextEdit)
+        && Keys?.Resolve(key, KeyContexts()) is { } binding && previewRow(binding.Command) ? binding : null;
 
     // While set, the next key goes to it instead of the keymap: the Scripts dock binds a key this way.
     public Action<string>? KeyCapture { get; set; }

@@ -1,0 +1,33 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-c-click-rule",
+  "resolution": "1280x720",
+  "state": "wj-ia-300",
+  "note": "ADR-D03 C10 (ADR-D03.13; T3-K1; D03-P-25): the click rule on the Jumble puzzle, on the fixture and the cap of grip-frame (cap 150, whose retained twists are admissible). A plain click in Local picks. With the picked cap gripped and the raw view on, a plain click at the grip's centre, where a Ctrl+click twists, only picks. Ctrl+click there commits exactly one twist, the grip's J twist. Then three drags start at the centre of Local's opening, on the gripped cap: a left drag turns the 3D spin, a right drag turns the 4D rotation and a Ctrl+left drag pans; none commits, none is refused a twist and none picks.",
+  "steps": [
+    {"wait_ms": 2500},
+    {"command": "jumble.cap.name", "argument": "150"},
+    {"wait_ms": 1500},
+    {"click_local": [0.5, 0.48]},
+    {"wait_ms": 600},
+    {"command": "grip.select"},
+    {"command": "grip.frame.next"},
+    {"command": "view.mode.raw"},
+    {"wait_ms": 1400},
+    {"grip_pick": "Local"},
+    {"wait_ms": 601},
+    {"hold": "Ctrl"},
+    {"grip_click": "Local"},
+    {"wait_ms": 1600},
+    {"release": "Ctrl"},
+    {"drag": [120, 0], "in": "local"},
+    {"wait_ms": 602},
+    {"drag": [0, 90], "in": "local", "button": "right"},
+    {"wait_ms": 603},
+    {"hold": "Ctrl"},
+    {"drag": [60, 30], "in": "local", "ctrl": true},
+    {"wait_ms": 604},
+    {"release": "Ctrl"},
+    {"wait_ms": 1000}
+  ]
+}

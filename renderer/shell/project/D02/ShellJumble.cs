@@ -818,7 +818,9 @@ internal sealed partial class D02Driver : Node
             // ADR-D02 B17: a left click at fractions of the Global opening (D02/ShellPick.cs); "in": "local" clicks in
             // Local's drawn opening instead (checkpoint C3.9, F2).
             var inLocal = step.TryGetProperty("in", out var view) && view.GetString() == "local";
-            _doing = ShellPick.ScriptClick(inLocal ? _frame.LocalOpening : _frame.Opening, click, inLocal);
+            // ADR-D03 C10: "ctrl": true holds Ctrl through the click (the grip also needs the key held: "hold").
+            var ctrl = step.TryGetProperty("ctrl", out var held) && held.GetBoolean();
+            _doing = ShellPick.ScriptClick(inLocal ? _frame.LocalOpening : _frame.Opening, click, inLocal, ctrl);
         }
         else if (step.TryGetProperty("seat_rhythm", out var rhythm))
         {
@@ -1019,6 +1021,11 @@ internal sealed partial class D02Driver : Node
         {
             _doing = GripPointer("click", gripClick.GetString()!);
         }
+        else if (step.TryGetProperty("grip_pick", out var gripPick))
+        {
+            // ADR-D03 C10: a plain left click at the grip's centre, where a Ctrl+click twists: it must only pick.
+            _doing = GripPointer("pick", gripPick.GetString()!);
+        }
         else if (step.TryGetProperty("wait_ms", out var wait))
         {
             _doing = "wait " + wait.GetInt32().ToString(CultureInfo.InvariantCulture) + " ms";
@@ -1048,14 +1055,16 @@ internal sealed partial class D02Driver : Node
         }
         else
         {
+            // "click" is the grip's Ctrl+click; "pick" is the same click without Ctrl.
+            var ctrl = action == "click";
             Input.ParseInputEvent(new InputEventMouseButton
             {
                 ButtonIndex = MouseButton.Left, ButtonMask = MouseButtonMask.Left, Pressed = true,
-                Position = at, GlobalPosition = at, CtrlPressed = true,
+                Position = at, GlobalPosition = at, CtrlPressed = ctrl,
             });
             Input.ParseInputEvent(new InputEventMouseButton
             {
-                ButtonIndex = MouseButton.Left, Pressed = false, Position = at, GlobalPosition = at, CtrlPressed = true,
+                ButtonIndex = MouseButton.Left, Pressed = false, Position = at, GlobalPosition = at, CtrlPressed = ctrl,
             });
         }
         return name;

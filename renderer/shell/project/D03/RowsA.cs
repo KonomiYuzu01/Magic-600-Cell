@@ -94,6 +94,7 @@ public sealed class RowsA : IShellRows
         }
         Owner = null; Dock = null; Look = null; Keys = null; Presented = null; KeySetNames = null; ApplyKeySet = null; Frame = null; OpenRadial = null; OpenRadialEditor = null;
         Settings = null; ShowSetting = null;
+        RowsC.Forget();
     }
 
     /// <summary>Whether twists join the Draft's active phase now; null where there is no Draft (no sample data).</summary>

@@ -253,7 +253,8 @@ public sealed class FocusLayers
     // How strongly an element shows: the active layer fully, the others by the inactive mode, a breakthrough always.
     public double Shown(string layer, bool breaksThrough = false) =>
         breaksThrough ? 1 : layer == Pick ? ClassOpacity(layer) : Inactive switch { InactiveMode.Normal => ClassOpacity(layer), InactiveMode.Dimmed => .25 * ClassOpacity(layer), _ => 0 };
-    public bool CanPick(string layer) => layer == Pick && ClassOpacity(layer) > .25;
+    // ADR-D03.20: only a class at full opacity is picked (a class anywhere under it is dimmed or hidden).
+    public bool CanPick(string layer) => layer == Pick && ClassOpacities.State(ClassOpacity(layer)) == InactiveMode.Normal;
 
     public string Store() => string.Join(";", new[] { Pick, Inactive.ToString() }.Concat(opacity.Select(o => o.Key + "=" + o.Value.ToString("R", CultureInfo.InvariantCulture))));
     public void Restore(string stored)

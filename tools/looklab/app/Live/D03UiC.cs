@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Godot;
 using Magic600.Chrome;
@@ -12,6 +13,406 @@ internal static class D03UiC
     public static void Run(Node host, ChromeFrame frame, string fault)
     {
         PaneMarksRepeatGlobalsFrameWideMarks(frame, fault);
+        StateArrowFollowsTheCase(frame, fault);
+        LocalPlanIsOneNamedPreset(frame, fault);
+        PresetsAndThePickLayer(frame, fault);
+        ClassAmountsInTheViewSection(frame, fault);
+        HistoryOutlineFollowsTheSelection(frame, fault);
+        APinnedViewKeepsItsSourceAndTheFlipIsHeld(host, frame, fault);
+    }
+
+    // The lane's injected fault for the check below: a host that lets hover select a History entry.
+    public const string HoverFault = "d03-history-hover";
+
+    // C14 (ADR-D03.16), the record's Look Lab check of the history outline. On Look Lab's own History dock: hover over
+    // an entry's row selects nothing and outlines nothing; a press on the row selects the entry, marks its row and
+    // hands the host the pieces that entry moved, which the outline's rule draws in the moved set's cue under the
+    // hover's and the selection's outlines; another entry's press moves the outline to that entry's pieces; a press on
+    // the selected row clears it. An open history view follows the selection by its binding, and the main pair's
+    // binding never changes. Before a host follows the dock, and after it stops, a row takes no press. The check prints
+    // its result line, and leaves the dock and the frame as they were.
+    private static void HistoryOutlineFollowsTheSelection(ChromeFrame frame, string fault)
+    {
+        LabDemo demo = LabFrame.DemoOf(frame); HistoryPanel history = demo.History; MoveHistory moves = demo.Moves;
+        Require(history.Selected == null && !history.ShowLayout && moves.Entries.Count >= 2, fault, "Look Lab's History does not open on its moves with entries and nothing selected");
+        var map = new StatusPatterns.SampleMap("check", new[] { new[] { 3, 5 }, new[] { 8 }, new[] { 5, 13 } }, new[] { 1 });
+        const int pieces = 16;
+        var handed = new List<bool[]?>();
+        Control RowOf(string id) => history.List.GetChildren().OfType<Control>().Single(row => row.HasMeta("entry") && row.GetMeta("entry").AsString() == id);
+        static void Press(Control row) => row.EmitSignal(Control.SignalName.GuiInput, new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = new Vector2(4, 4) });
+        // A dock that no host follows is as it was: its rows take no press.
+        Press(RowOf(moves.Entries[0].Id));
+        Require(!history.Selects && history.Selected == null, fault, "a History dock that no host follows took a press as a selection");
+        (Action open, Action close, Action stop) = HistoryViewPanel.Follow(frame, history, new FreeViews(), handed.Add, () => HistoryViews.Moved(moves, history.Selected, map, pieces));
+        ViewBinding? pair = frame.BindingOf(FrameModel.Pair);
+        int revision = moves.Revision;
+        static int[] Set(bool[]? moved) => moved == null ? Array.Empty<int>() : Enumerable.Range(0, moved.Length).Where(piece => moved[piece]).ToArray();
+        int[] Wanted(string id) => Set(HistoryViews.Moved(moves, id, map, pieces));
+        string first = moves.Entries[0].Id, last = moves.Entries[^1].Id;
+        try
+        {
+            // The injected fault wires hover to the selection, as a host must not.
+            if (fault == HoverFault)
+                foreach (HistoryEntry entry in moves.Entries) { string id = entry.Id; RowOf(id).MouseEntered += () => history.Select(id); }
+            Control hovered = RowOf(last);
+            hovered.EmitSignal(Control.SignalName.MouseEntered);
+            hovered.EmitSignal(Control.SignalName.GuiInput, new InputEventMouseMotion { Position = new Vector2(4, 4) });
+            Require(history.Selected == null && handed.Count == 0, fault, "hover over a History entry selected it or drew the outline");
+
+            Press(RowOf(last));
+            Require(history.Selected == last && handed.Count == 1 && Wanted(last).Length > 0 && Set(handed[^1]).SequenceEqual(Wanted(last)), fault,
+                $"a press on a History entry did not hand the host the pieces it moved: {string.Join(",", Set(handed.LastOrDefault()))}");
+            Require(RowOf(last) is PanelContainer marked && marked.ThemeTypeVariation.ToString() == "RowSelected"
+                && RowOf(first) is PanelContainer plain && plain.ThemeTypeVariation.ToString() == "Row", fault, "the selected entry's row is not the one marked");
+            // The outline's rule: the moved pieces in the moved set's cue, the rest as they were, later outlines on top.
+            var outline = new byte[pieces]; outline[0] = 2;
+            HistoryViews.Outline(outline, handed[^1]);
+            int[] cued = Enumerable.Range(0, pieces).Where(piece => outline[piece] == JumbleOverlay.Entry).ToArray();
+            Require(cued.SequenceEqual(Wanted(last)) && outline[0] == 2, fault, "the outline is not the selected entry's moved set in the moved set's cue");
+            int outlined = cued.Length;
+
+            // An open history view follows the selection by its binding; the main pair keeps its own.
+            open();
+            Require(frame.Model.IsOpen(HistoryViews.Pane) && frame.BindingOf(HistoryViews.Pane) == HistoryViews.Binding(moves, last), fault,
+                "the history view does not open bound to the selected entry: " + frame.BindingOf(HistoryViews.Pane)?.Words);
+            Press(RowOf(first));
+            Require(history.Selected == first && Set(handed[^1]).SequenceEqual(Wanted(first)) && frame.BindingOf(HistoryViews.Pane) == HistoryViews.Binding(moves, first)
+                && frame.BindingOf(HistoryViews.Pane)!.Source == BindingSource.History, fault,
+                "another entry's press did not move the outline and the view's binding to that entry");
+            Require(frame.BindingOf(FrameModel.Pair) == pair, fault, "a History selection changed the main pair's binding");
+            // A press on the selected row clears the selection: no outline, and the view shows the head.
+            Press(RowOf(first));
+            Require(history.Selected == null && handed[^1] == null && frame.BindingOf(HistoryViews.Pane) == HistoryViews.Head(moves), fault,
+                "a press on the selected entry did not clear the outline");
+            Require(moves.Revision == revision, fault, "selecting a History entry recorded an action");
+            GD.Print($"LOOKLAB_D03_HISTORY_OUTLINE entries={moves.Entries.Count} outlined={outlined}");
+        }
+        finally
+        {
+            stop();
+            close();
+        }
+        Press(RowOf(first));
+        Require(!frame.Model.IsOpen(HistoryViews.Pane) && history.Selected == null && !history.Selects && frame.BindingOf(FrameModel.Pair) == pair, fault,
+            "the check left the history view open, an entry selected or the rows taking a press");
+    }
+
+    // C15 (ADR-D03.17): a pinned history view keeps its position while the selection moves on, and its pane's binding
+    // carries the pin for the chip; unpinned, it follows again; returned to committed, it shows the committed state
+    // until the next selection; a view closed by its pane's own button is no free view any more. The preview view's
+    // Flip control, where a host turns it on, shows the other end of the comparison while it is held and changes no
+    // side; a panel that no host turned on has no such control.
+    private static void APinnedViewKeepsItsSourceAndTheFlipIsHeld(Node host, ChromeFrame frame, string fault)
+    {
+        LabDemo demo = LabFrame.DemoOf(frame); HistoryPanel history = demo.History; MoveHistory moves = demo.Moves;
+        var views = new FreeViews();
+        (Action open, Action close, Action stop) = HistoryViewPanel.Follow(frame, history, views, _ => { }, () => null);
+        ViewBinding? pair = frame.BindingOf(FrameModel.Pair);
+        string first = moves.Entries[0].Id, last = moves.Entries[^1].Id;
+        try
+        {
+            history.Select(last); open();
+            ViewBinding at = HistoryViews.Binding(moves, last);
+            Require(views.Of(HistoryViews.Source) == at && frame.BindingOf(HistoryViews.Pane) == at, fault, "the history view did not open on the selected entry");
+            Require(views.Pin(HistoryViews.Source, out string said) == null && said.Contains("pinned to " + at.SourceWords), fault, "the pin was refused or said nothing: " + said);
+            Require(frame.BindingOf(HistoryViews.Pane) == at with { Pinned = true } && frame.BindingOf(HistoryViews.Pane)!.Words.EndsWith(ViewBinding.PinWord, StringComparison.Ordinal), fault,
+                "the pane's binding does not carry the pin: " + frame.BindingOf(HistoryViews.Pane)?.Words);
+            history.Select(first);
+            Require(history.Selected == first && frame.BindingOf(HistoryViews.Pane) == at with { Pinned = true }, fault, "a pinned history view followed the selection");
+            Require(views.Pin(HistoryViews.Source + " off", out _) == null && frame.BindingOf(HistoryViews.Pane) == at, fault, "the unpin did not leave the view on its source, unpinned");
+            history.Select(last); history.Select(first);
+            Require(frame.BindingOf(HistoryViews.Pane) == HistoryViews.Binding(moves, first), fault, "an unpinned history view did not follow the selection");
+            Require(views.Return(HistoryViews.Source, out _) == null && frame.BindingOf(HistoryViews.Pane) == ViewBinding.Committed && history.Selected == first, fault,
+                "the view did not return to committed, or the return changed the selection");
+            history.Select(last);
+            Require(frame.BindingOf(HistoryViews.Pane) == at, fault, "a returned view did not follow the next selection");
+            Require(frame.BindingOf(FrameModel.Pair) == pair, fault, "a pin or a return changed the main pair's binding");
+            // The pane's own close button takes the record with it.
+            frame.Model.Close(HistoryViews.Pane);
+            Require(views.Of(HistoryViews.Source) == null && views.PinReason(HistoryViews.Source) != null, fault, "a closed history view is still a free view");
+        }
+        finally
+        {
+            stop();
+            close();
+        }
+        Require(!frame.Model.IsOpen(HistoryViews.Pane) && history.Selected == null && !history.Selects && views.Open.Count == 0, fault, "the check left the history view open or its record");
+
+        var model = new PreviewModel(); D03UiA.ShowSample(model); model.SetSide(PreviewSide.After);
+        var plain = new PreviewPanel(model, () => frame.Tokens);
+        var flips = new PreviewPanel(model, () => frame.Tokens) { Flips = true };
+        host.AddChild(plain); host.AddChild(flips);
+        try
+        {
+            flips.Refresh();
+            Require(plain.FindChild(PreviewPanel.FlipName, true, false) == null, fault, "a preview view that no host turned on offers the flip");
+            Require(flips.FindChild(PreviewPanel.FlipName, true, false) is Button { Disabled: false }, fault, "the preview view does not offer the flip beside its side");
+            Button held = (Button)flips.FindChild(PreviewPanel.FlipName, true, false);
+            held.EmitSignal(BaseButton.SignalName.ButtonDown);
+            Require(model.Flipped && model.Shown == PreviewSide.Before && model.Side == PreviewSide.After && GodotObject.IsInstanceValid(held) && held.IsInsideTree(), fault,
+                "holding Flip did not show the other state, changed the side, or rebuilt the control under the press");
+            held.EmitSignal(BaseButton.SignalName.ButtonUp);
+            Require(!model.Flipped && model.Shown == PreviewSide.After, fault, "letting Flip go did not show the first state again");
+            // With both ends side by side there is nothing to flip: the control is off and says why.
+            model.SetSide(PreviewSide.Both);
+            Require(flips.FindChild(PreviewPanel.FlipName, true, false) is Button { Disabled: true } off && off.TooltipText.Contains(PreviewModel.FlipsNothing), fault,
+                "with both ends shown the flip is not off with its reason");
+        }
+        finally
+        {
+            host.RemoveChild(plain); plain.Free(); host.RemoveChild(flips); flips.Free();
+        }
+    }
+
+    // C13 (ADR-D03.20): the Inspector's View section holds one amount for each element class. An amount under 1 shows
+    // beside the field's label as the state the scene draws, or as kept for a class the core does not draw, and the
+    // label's tooltip explains it. An edit under Local leaves Global's layers; an amount set elsewhere shows in the
+    // section; a press on the label resets it. The panel is the check's own, on layers of its own, and is taken away.
+    private static void ClassAmountsInTheViewSection(ChromeFrame frame, string fault)
+    {
+        var layers = new Dictionary<string, FocusLayers>(StringComparer.Ordinal) { ["Global"] = new FocusLayers(), ["Local"] = new FocusLayers() };
+        var inspector = new InspectorModel();
+        var views = new ViewFields(inspector, ViewFields.Product.Concat(ClassOpacities.Fields).ToArray(), true,
+            (view, id) => ClassOpacities.ClassOf(id) is { } layer ? layers[view].ClassOpacity(layer) : id == ViewFields.CellShrink || id == ViewFields.StickerShrink ? .8 : 0);
+        ClassOpacities.Bind(views, view => layers[view]);
+        var panel = new InspectorPanel(inspector, () => frame.Tokens, _ => { });
+        frame.AddChild(panel);
+        try
+        {
+            ValueField Of(string layer) => panel.Fields.Single(shown => GodotObject.IsInstanceValid(shown) && shown.Field.Id == ClassOpacities.Field(layer));
+            foreach (var layer in FocusLayers.Layers)
+            {
+                ValueField shown = Of(layer.Id);
+                Require(shown.Caption.Text == layer.Name + " opacity" && shown.Value.Text == "1.00" && shown.Caption.TooltipText.EndsWith(ClassOpacities.Tip, StringComparison.Ordinal), fault,
+                    $"{layer.Id}'s amount does not open at 1 with its tooltip: {shown.Caption.Text}, {shown.Value.Text}");
+            }
+            string stickers = ClassOpacities.Field("stickers");
+            Require(inspector.Set(stickers, .4) && Of("stickers").Caption.Text == "Stickers opacity · drawn dimmed" && Of("stickers").Value.Text == "0.40"
+                && layers["Global"].ClassOpacity("stickers") == .4 && layers["Local"].ClassOpacity("stickers") == .4, fault,
+                "an amount under Both does not reach both views and say what is drawn: " + Of("stickers").Caption.Text);
+            Require(!layers["Global"].CanPick("stickers") && layers["Global"].SetPick("stickers") && !layers["Global"].CanPick("stickers"), fault, "a dimmed class is picked");
+            Require(inspector.SetScope(ViewScope.Local) && inspector.Set(stickers, 0) && Of("stickers").Caption.Text == "Stickers opacity · drawn hidden"
+                && layers["Local"].ClassOpacity("stickers") == 0 && layers["Global"].ClassOpacity("stickers") == .4, fault,
+                "an amount under Local reaches Global, or does not say hidden: " + Of("stickers").Caption.Text);
+            Require(inspector.Set(ClassOpacities.Field("cells"), .5) && Of("cells").Caption.Text == "Cells opacity · " + ClassOpacities.NotDrawn, fault,
+                "a class the core does not draw says it is drawn: " + Of("cells").Caption.Text);
+            // An amount set elsewhere (a Local plan's) shows in the section.
+            layers["Local"].SetOpacity("axes", .25);
+            Require(Of("axes").Value.Text == "0.25" && Of("axes").Caption.Text == "Axes opacity · " + ClassOpacities.NotDrawn, fault,
+                "an amount set on Local's layers does not show in the section: " + Of("axes").Value.Text);
+            // A press on the label resets the amount: full again, picked again, and nothing said.
+            Of("stickers").Caption.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(layers["Local"].ClassOpacity("stickers") == 1 && Of("stickers").Caption.Text == "Stickers opacity" && Of("stickers").Value.Text == "1.00", fault,
+                "the reset does not bring the amount back to 1: " + Of("stickers").Caption.Text);
+            Require(layers["Local"].SetPick("stickers") && layers["Local"].CanPick("stickers"), fault, "a class back at 1 is not picked");
+        }
+        finally
+        {
+            frame.RemoveChild(panel); panel.QueueFree();
+        }
+    }
+
+    // C11 (ADR-D03.15): the scripts shape Local through one plan. The sample entry sets the working orbit's plan
+    // through the scripts' own queue; Local's frame then carries the plan's mark, which says what the plan sets, and
+    // Global's carries none; the default plan takes the mark away. The frame is left as it was.
+    private static void LocalPlanIsOneNamedPreset(ChromeFrame frame, string fault)
+    {
+        LabScripts scripts = LabFrame.ScriptsOf(frame); LabSolve solve = LabFrame.SolveOf(frame);
+        Require(scripts.Plans is { AtDefault: true, Mark: null }, fault, "Look Lab's Local does not open in the default plan");
+        LocalPlans plans = scripts.Plans!;
+        (Control Chip, ViewMark Mark)[] Marked(ViewFrame view) =>
+            view.Shown.Where(shown => shown.Mark.Glyph == LocalPlans.Glyph && shown.Mark.Words.StartsWith("plan: ", StringComparison.Ordinal)).ToArray();
+        Require(Marked(frame.Local).Length == 0 && Marked(frame.Global).Length == 0, fault, "a view carries a plan's mark under the default plan");
+        try
+        {
+            scripts.Start("script.layout.orbit_plan"); scripts.Drain();
+            string orbit = OrbitAtlas.Name(solve.Demo.State.Orbit);
+            Require(plans.Current.Name == "Orbit study" && plans.Current is { AutoFrame: false, Pending: false } && plans.Current.Orbit == orbit && !plans.AtDefault, fault,
+                "the sample entry did not set the working orbit's plan: " + plans.Current.Name + ", " + plans.Current.Orbit);
+            var local = Marked(frame.Local);
+            Require(local.Length == 1 && local[0].Mark.Words == "plan: Orbit study" && Marked(frame.Global).Length == 0, fault,
+                "the plan's mark is not on Local alone: " + local.Length + " on Local, " + Marked(frame.Global).Length + " on Global");
+            Require(local[0].Mark.Tooltip.Contains("cells at 40%; axes at 20%; " + orbit + " highlighted", StringComparison.Ordinal), fault,
+                "the mark's tooltip does not say what the plan sets: " + local[0].Mark.Tooltip);
+            // The entry again keeps the one mark; the default plan takes it away.
+            scripts.Start("script.layout.orbit_plan"); scripts.Drain();
+            Require(Marked(frame.Local).Length == 1, fault, "the plan set again shows " + Marked(frame.Local).Length + " marks");
+            Require(plans.Restore() == null && plans.AtDefault && Marked(frame.Local).Length == 0, fault, "the default plan left the plan's mark on Local");
+        }
+        finally { plans.Restore(); }
+    }
+
+    // C12 (ADR-D03.18, .19): the switcher on Local's border and the pick layer, on Look Lab's frame. The check stands
+    // in for the host that offers the presets, as the shell does: it mounts the switcher and runs the rows it raises.
+    // The switcher shows the present preset's name, lists the presets with the present one checked and a row that
+    // cannot run off with its reason, and a choice runs the preset's row. A layer's own key changes the pick layer of
+    // the view with focus: that view's mark in the slot pick.layer is the one mark that changes, its status line names
+    // the layer, and the other view keeps its marks. No preset moves a pick layer. On a frame of its own, the slot's
+    // mark is replaced in place, once for each change and never for the same layer.
+    private static void PresetsAndThePickLayer(ChromeFrame frame, string fault)
+    {
+        LabScripts scripts = LabFrame.ScriptsOf(frame);
+        LocalPlans plans = scripts.Plans!;
+        Require(plans.AtDefault, fault, "Local is not in the default plan before the presets are called");
+        var presets = new ViewPresets();
+        presets.Give(ViewPresets.Local, () => ViewPresets.Plans(plans));
+        var ran = new List<string>();
+        var switcher = new PresetSwitcher(presets, ViewPresets.Local, "Local") { Unavailable = (command, argument) => command == LocalPlans.DefaultRow ? plans.RestoreReason(argument) : null };
+        switcher.Command += (command, argument) =>
+        {
+            ran.Add(command);
+            if (command == LocalPlans.DefaultRow) plans.Restore(); else { scripts.Start(command); scripts.Drain(); }
+            presets.Refresh();
+        };
+        frame.Local.Tools.AddChild(switcher);
+        static string[] Slot(ViewFrame view) => view.Shown.Where(shown => GodotObject.IsInstanceValid(shown.Chip) && shown.Chip.HasMeta("slot") && shown.Chip.GetMeta("slot").AsString() == PickLayer.Slot)
+            .Select(shown => shown.Mark.Words).ToArray();
+        static string[] Rest(ViewFrame view) => view.Shown.Where(shown => GodotObject.IsInstanceValid(shown.Chip) && !(shown.Chip.HasMeta("slot") && shown.Chip.GetMeta("slot").AsString() == PickLayer.Slot))
+            .Select(shown => shown.Mark.Glyph + " " + shown.Mark.Words).ToArray();
+        ViewFrame aimed = frame.Local.Focused ? frame.Local : frame.Global, other = frame.Local.Focused ? frame.Global : frame.Local;
+        Require(Slot(aimed).Length == 1 && Slot(other).Length == 1, fault, $"the views do not each carry one pick-layer mark: {Slot(aimed).Length} and {Slot(other).Length}");
+        string was = Slot(aimed)[0];
+        var first = FocusLayers.Layers.First(layer => layer.Name.ToLowerInvariant() == was);
+        var next = FocusLayers.Layers.First(layer => layer.Id != first.Id);
+        try
+        {
+            // The switcher: the name, the list, the row that is off, and a choice.
+            Require(switcher.Text == "preset: Default" && !switcher.Disabled, fault, "the switcher does not show the default plan: " + switcher.Text);
+            switcher.Fill();
+            Require(switcher.Menu.ItemCount == 2 && switcher.Menu.IsItemChecked(0) && !switcher.Menu.IsItemChecked(1), fault, "the list does not check the present preset alone");
+            Require(switcher.Menu.IsItemDisabled(0) && switcher.Menu.GetItemTooltip(0) == RowGate.Prefix + LocalPlans.AlreadyDefault && !switcher.Menu.IsItemDisabled(1), fault,
+                "the default plan's row is not off with its reason while Local has the default plan: " + switcher.Menu.GetItemTooltip(0));
+            Require(!switcher.Choose(0) && ran.Count == 0, fault, "a preset whose row is off was raised");
+            switcher.Menu.EmitSignal(PopupMenu.SignalName.IndexPressed, 1);
+            Require(ran.SequenceEqual(new[] { LocalPlans.OrbitStudyRow }) && plans.Current.Name == LocalPlans.OrbitStudyName && switcher.Text == "preset: Orbit study", fault,
+                "a choice did not run the preset's row: " + string.Join(", ", ran) + "; " + switcher.Text);
+            switcher.Fill();
+            Require(switcher.Menu.IsItemChecked(1) && !switcher.Menu.IsItemChecked(0) && !switcher.Menu.IsItemDisabled(0), fault, "the list does not follow the present preset");
+            Require(Slot(aimed).SequenceEqual(new[] { was }) && Slot(other).Length == 1, fault, "a preset moved a pick layer's mark");
+
+            // The radial menu holds the same presets by the same rows.
+            RadialMenu menu = presets.Radial(ViewPresets.Local, "Local")!;
+            Require(menu.Entries.Select(entry => entry.Command).SequenceEqual(new[] { LocalPlans.DefaultRow, LocalPlans.OrbitStudyRow }), fault, "the radial menu does not hold the presets' rows");
+
+            // The layer's own key: one mark changes, in the view with focus, and its status line names the layer.
+            string[] rest = Rest(aimed), otherSlot = Slot(other), otherRest = Rest(other);
+            Require(frame.Press(PickLayer.KeyOf(next.Id)), fault, "the layer's key ran nothing");
+            Require(Slot(aimed).SequenceEqual(new[] { next.Name.ToLowerInvariant() }) && Rest(aimed).SequenceEqual(rest), fault,
+                "the layer's key did not change the one mark: " + string.Join(", ", Slot(aimed)) + " | " + string.Join(", ", Rest(aimed)));
+            Require(Slot(other).SequenceEqual(otherSlot) && Rest(other).SequenceEqual(otherRest), fault, "the layer's key changed the other view's marks");
+            // Look Lab's own host shows the mark alone: its status lines keep their words (the A5 sweep's word limits).
+            Require(aimed.PickLayerWords == null && other.PickLayerWords == null && !aimed.Status.TooltipText.Contains("picks ", StringComparison.Ordinal), fault,
+                "Look Lab's own status line names the pick layer: " + aimed.Status.TooltipText);
+            int redraws = 0; void Count() => redraws++;
+            aimed.MarksChanged += Count;
+            frame.Press(PickLayer.KeyOf(next.Id));
+            aimed.MarksChanged -= Count;
+            Require(redraws == 0, fault, "the key of the present layer changed the marks");
+            // The presets again, with another layer picked: neither moves it.
+            Require(switcher.Choose(0) && plans.AtDefault && switcher.Choose(1), fault, "the presets did not run with another layer picked");
+            Require(Slot(aimed).SequenceEqual(new[] { next.Name.ToLowerInvariant() }) && Slot(other).SequenceEqual(otherSlot), fault, "a preset moved a pick layer");
+
+            // On a frame of its own: the slot's mark is replaced in place, once for each change.
+            var own = new ViewFrame("Check", frame.Tokens); var layers = new FocusLayers();
+            frame.AddChild(own);
+            try
+            {
+                own.AddMark("mark.committed", "committed", "state.committed", "This view shows the committed state.");
+                own.ShowPickLayer(layers);
+                own.AddMark("mark.pending", "pending", "state.pending", "A mark after the slot.");
+                int changes = 0; own.MarksChanged += () => changes++;
+                own.ShowPickLayer(layers);
+                Require(changes == 0, fault, "showing the same pick layer again changed the marks");
+                layers.SetPick(next.Id == layers.Pick ? first.Id : next.Id);
+                own.ShowPickLayer(layers);
+                Require(changes == 1 && Slot(own).SequenceEqual(new[] { PickLayer.Mark(layers).Words }), fault, $"a change of the pick layer changed the marks {changes} times: " + string.Join(", ", Slot(own)));
+                Require(own.Shown.Select(shown => shown.Mark.Words).SequenceEqual(new[] { "committed", PickLayer.Mark(layers).Words, "pending" }) && own.Shown[1].Chip.GetIndex() == 1, fault,
+                    "the slot's mark did not keep its place: " + string.Join(", ", own.Shown.Select(shown => shown.Mark.Words)));
+                // Where the host asks, as the shell does, the status line names the layer, and the marks stay as they are.
+                Require(own.PickLayerWords == null, fault, "a frame whose host did not ask names the pick layer: " + own.PickLayerWords);
+                own.ShowPickLayer(layers, named: true);
+                Require(changes == 1 && own.PickLayerWords == "picks " + PickLayer.Mark(layers).Words && own.Status.Text.Contains(own.PickLayerWords, StringComparison.Ordinal)
+                    && own.Status.TooltipText.Contains(own.PickLayerWords, StringComparison.Ordinal), fault, "the status line does not name the pick layer where the host asks: " + own.Status.TooltipText);
+            }
+            finally { frame.RemoveChild(own); own.Free(); }
+        }
+        finally
+        {
+            if (Slot(aimed).FirstOrDefault() != was) frame.Press(PickLayer.KeyOf(first.Id));
+            plans.Restore();
+            frame.Local.Tools.RemoveChild(switcher); switcher.Free();
+        }
+    }
+
+    // C10 (ADR-D03.24, .25): a main view draws the state arrow once its host describes the view, by the case of the
+    // view's own two points; Look Lab describes none and draws none. The check describes Global with two points of its
+    // own, reads what the layer draws for each case, and leaves the frame as it was.
+    private static void StateArrowFollowsTheCase(ChromeFrame frame, string fault)
+    {
+        LabSolve solve = LabFrame.SolveOf(frame);
+        Require(solve.GlobalArrow is { Visible: false } && solve.LocalArrow is { Visible: false }, fault, "Look Lab has no arrow layers, or shows one");
+        ArrowLayer global = solve.GlobalArrow!;
+        Require(global.Shown() == null && global.MouseFilter == Control.MouseFilterEnum.Ignore && global.GetChildCount() == 0, fault, "the arrow layer draws with no view described, takes the mouse or holds a child");
+        Require(solve.GlobalBlocks!.GetIndex() < global.GetIndex() && global.GetIndex() < solve.GlobalAnchors!.GetIndex(), fault, "the arrow layer is not over the block map and under the anchors");
+        SolvingState state = solve.Demo.State;
+        Require(state.Target is int && state.WantedAt is int && state.WantedAt != state.Target && state.Problems().Count == 0 && !solve.Strip.Undefined, fault,
+            "the sample tuple is not a valid tuple with the Wanted piece away from the Target");
+        // The check runs before the frame's first layout, when the layer has no size yet: it is given one for the
+        // check, off its anchors, and put back on them afterwards.
+        bool sized = global.Size.X > 0 && global.Size.Y > 0;
+        if (!sized) { global.SetAnchorsPreset(Control.LayoutPreset.TopLeft); global.Size = new Vector2(800, 600); }
+        float min = ArrowLayer.MinLength(frame.Tokens);
+        Require(min > 0 && min * 4 < global.Size.X, fault, $"L_min is {min} px in a layer {global.Size.X} px wide");
+        SeenPoint wanted = new(PlaceKind.Placed, .25, .5, 5), target = new(PlaceKind.Placed, .75, .5, 5);
+        string chart = "chain";
+        solve.DrawArrows(new LabSolve.ArrowView((orbit, position) => position == state.Target ? target : position == state.WantedAt ? wanted : SeenPoint.None, () => chart), null);
+        try
+        {
+            Require(global.Visible && !solve.LocalArrow!.Visible, fault, "describing Global did not show Global's arrow alone");
+            // (b) Apart: the arrow from the Wanted piece's place to the Target, drawn as derived under Home.
+            Require(global.Shown() is { Case: ArrowCase.Apart, Mark: null } apart && apart.Tail == (.25, .5) && apart.Head == (.75, .5) && apart.Derived == state.WantedDerived, fault,
+                "two ends apart do not draw the arrow: " + global.Shown());
+            // (c) Overlapping: under L_min, the overlap mark at the Target, signed toward where the Target is nearer.
+            target = new SeenPoint(PlaceKind.Placed, .25 + min * .5 / global.Size.X, .5, 4);
+            Require(global.Shown() is { Case: ArrowCase.Overlapping, Mark: StateArrow.OverlapToward, HasArrow: false } over && over.MarkAt == (target.X, target.Y), fault,
+                "two ends under L_min do not draw the overlap mark: " + global.Shown());
+            // The band: a little over L_min the view stays in (c), and a change of chart clears that memory.
+            target = new SeenPoint(PlaceKind.Placed, .25 + min * 1.1 / global.Size.X, .5, 5);
+            Require(global.Shown() is { Case: ArrowCase.Overlapping, Mark: StateArrow.OverlapUnsigned }, fault, "inside the band the view left (c): " + global.Shown());
+            chart = "rings";
+            Require(global.Shown() is { Case: ArrowCase.Apart }, fault, "a change of chart kept the memory of (c): " + global.Shown());
+            // (d) One end outside the pane: the arrow runs to the edge, and the outside end carries the directed mark.
+            target = new SeenPoint(PlaceKind.Outside, 1.5, .5, 5);
+            Require(global.Shown() is { Case: ArrowCase.OutsidePane, Mark: StateArrow.OutsideDirected } off && off.Tail == (.25, .5) && off.Head == (1, .5) && off.MarkAt == off.Head, fault,
+                "an end outside the pane: " + global.Shown());
+            // (e) One end with no projection: the undirected mark at the placed end, and no arrow.
+            target = SeenPoint.None;
+            Require(global.Shown() is { Case: ArrowCase.NoProjection, Mark: StateArrow.OutsideUndirected, HasArrow: false } lost && lost.MarkAt == (.25, .5), fault,
+                "an end with no projection: " + global.Shown());
+            // Where the strip shows numeral.undefined, nothing is drawn.
+            target = new SeenPoint(PlaceKind.Placed, .75, .5, 5);
+            solve.Strip.SetUndefined(true);
+            Require(global.Shown() is { Case: ArrowCase.NoRelation, Mark: null, HasArrow: false }, fault, "the strip shows undefined numerals and the arrow is drawn: " + global.Shown());
+            solve.Strip.SetUndefined(false);
+            Require(global.Shown() is { Case: ArrowCase.Apart }, fault, "the arrow did not come back with the numerals");
+        }
+        finally
+        {
+            solve.Strip.SetUndefined(false); solve.DrawArrows(null, null);
+            if (!sized) global.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        }
+        Require(!global.Visible && global.Shown() == null, fault, "the arrow stays after the view's description is taken away");
+
+        // A layer whose view draws in a part of it places the arrow in that part, as Local's does in its opening.
+        var holder = new Control { Size = new Vector2(400, 300) };
+        var layer = new ArrowLayer(() => frame.Tokens, () => new ArrowDrawing(ArrowCase.Apart, (0, 0), (1, 1), null, null, false), () => new Rect2(100, 75, 200, 150));
+        holder.AddChild(layer); frame.AddChild(holder);
+        try
+        {
+            layer.SetAnchorsPreset(Control.LayoutPreset.TopLeft); layer.Size = holder.Size;
+            Require(layer.Shown() is { } inside && inside.Tail == (.25, .25) && inside.Head == (.75, .75), fault, "an arrow in a part of its layer: " + layer.Shown());
+        }
+        finally { frame.RemoveChild(holder); holder.Free(); }
     }
 
     // C4 (D03-F-13, D03-S-16, D03-F-20 part): a free pane's head repeats the frame-wide marks Global shows (Explore, the

@@ -48,11 +48,19 @@ def played(script: dict) -> list[str]:
         if "wait_ms" in step:
             names.append(f"wait {step['wait_ms']} ms")
         elif "click" in step:
-            names.append("click " + " ".join(f"{v:g}" for v in step["click"]))
+            names.append("click " + " ".join(f"{v:g}" for v in step["click"]) + (" in local" if step.get("in") == "local" else "")
+                         + (" ctrl" if step.get("ctrl") else ""))
+        elif "click_local" in step:
+            names.append("local click " + " ".join(f"{v:g}" for v in step["click_local"]))
         elif "chord" in step:
             names.append("chord " + step["chord"])
+        elif "hold" in step or "release" in step:
+            names.append("hold " + step["hold"] if "hold" in step else "release " + step["release"])
+        elif "grip_click" in step or "grip_pick" in step:
+            names.append("grip click " + step["grip_click"] if "grip_click" in step else "grip pick " + step["grip_pick"])
         elif "drag" in step:
-            names.append("drag " + " ".join(f"{v:g}" for v in step["drag"]))
+            names.append("drag " + " ".join(f"{v:g}" for v in step["drag"]) + (" in local" if step.get("in") == "local" else "")
+                         + (" right" if step.get("button") == "right" else "") + (" ctrl" if step.get("ctrl") else ""))
         elif "text" in step:
             names.append("text " + step["text"])
         elif "command" in step:
@@ -68,6 +76,10 @@ def imported(name: str):
         return __import__(name)
     finally:
         sys.path.remove(str(SHELL))
+
+
+# C10: what a view's arrow layer dumps where one end has no projection (case (e)) and no mark is drawn.
+NO_ARROW = {"case": "e", "derived": False, "head": None, "mark": None, "mark_at": None, "tail": None}
 
 
 class BasePick(unittest.TestCase):
@@ -99,6 +111,7 @@ class BasePick(unittest.TestCase):
                                     "target": target, "orbit": 0, "anchors": anchors,
                                     "blocks": {"Global": [{"block": "Corner block", "outlined": False, "piece": "pc0000",
                                                            "x": .3, "y": .3}], "Local": []},
+                                    "arrow": {"Global": dict(NO_ARROW), "Local": dict(NO_ARROW)},
                                     "status_lines": {"Global": status, "Local": status}}}}
 
     def good(self) -> list[dict]:
@@ -156,6 +169,9 @@ class BasePick(unittest.TestCase):
             "Local has no anchor layer": lambda d: d[3]["d03"]["c_views"]["anchors"].update(Local=None),
             "carries no strip anchors": lambda d: d[3]["d03"]["c_views"].pop("anchors"),
             "carries no block map": lambda d: d[3]["d03"]["c_views"].pop("blocks"),
+            "carries no state arrow": lambda d: d[3]["d03"]["c_views"].pop("arrow"),
+            "Global draws an arrow in case (e)": lambda d: d[5]["d03"]["c_views"]["arrow"]["Global"].update(
+                tail={"x": .2, "y": .2}, head={"x": .4, "y": .6}),
             "Local anchors a block": lambda d: d[5]["d03"]["c_views"]["blocks"].update(
                 Local=[{"block": "Corner block", "outlined": False, "piece": "pc0000", "x": .3, "y": .3}]),
             "outside sample mode": lambda d: d[2].update(sample=False),
@@ -231,7 +247,8 @@ class HopfAnchors(unittest.TestCase):
         anchors = [{"name": "target", "x": target[0], "y": target[1], "on_piece": False}]
         return {"do": step, "sample": True, "lines": [],
                 "d03": {"c_views": {"outline": {"hover": None, "selection": None, "revision": 3}, "chart": chart,
-                                    "target": 4, "orbit": 0, "anchors": {"Global": anchors, "Local": []}}}}
+                                    "target": 4, "orbit": 0, "anchors": {"Global": anchors, "Local": []},
+                                    "arrow": {"Global": dict(NO_ARROW), "Local": dict(NO_ARROW)}}}}
 
     def good(self) -> list[dict]:
         places = [("chain", (.3, .4)), ("chain", (.3, .4)), ("rings", (.3, .4)), ("rings", (.6, .2)),
@@ -262,6 +279,8 @@ class HopfAnchors(unittest.TestCase):
             "Global draws none of the strip's anchors": lambda d: d[3]["d03"]["c_views"]["anchors"].update(Global=[]),
             "did not follow the rings": spoil_anchor(3, (.3, .4)),
             "the drag turned the rings but not": spoil_anchor(5, (.6, .2)),
+            "carries no state arrow": lambda d: d[5]["d03"]["c_views"].pop("arrow"),
+            "Local has no arrow layer": lambda d: d[3]["d03"]["c_views"]["arrow"].update(Local=None),
             "the revision moved": lambda d: d[4]["d03"]["c_views"]["outline"].update(revision=4),
             "outside sample mode": lambda d: d[0].update(sample=False),
         }
@@ -414,7 +433,8 @@ class SampleStatus(unittest.TestCase):
         self.assertIn('Path.Combine(Path.GetDirectoryName(ShellJumble.JumbleFolder()) ?? "", "d03", MapFile);', draft)
         feed = draft[draft.index("public static StatusPatterns.PreviewFeed? Feed()"):draft.index("public static string Source(")]
         self.assertIn("if (!ShellChrome.SampleOn", feed)
-        self.assertIn("map.State != ShellJumble.Bound", feed)
+        self.assertIn("if (Map() is not { } map) return null;", feed)
+        self.assertIn("return _map is { } map && map.State == ShellJumble.Bound ? map : null;", feed)
         self.assertIn("StatusPatterns.SampleFeed(map, model.Pending, model.Scrub, CorePlaces.Pieces)", feed)
         self.assertIn("catch (Exception error) when (error is IOException", feed)
         self.assertIn("fromSample && fed && pattern != StatusPatterns.Protected - 1 ? SampleSource : \"fed\"", draft)
@@ -646,7 +666,7 @@ class CameraLink(unittest.TestCase):
 
     def test_rows_c_carries_it_and_changes_only_the_link_and_its_mark(self):
         rows = text(PROJECT / "D03" / "RowsC.cs")
-        self.assertIn("command == ViewLink.Row || (command == ResidualsView.Row && Sample?.Invoke() != null);", rows)
+        self.assertIn("command == ViewLink.Row || command == LocalPlans.DefaultRow || command == ViewPresets.RadialRow || (command == ResidualsView.Row && Sample?.Invoke() != null)\n", rows)
         self.assertIn("ViewLink.Row => ViewLink.ArgumentReason(argument),", rows)
         execute = rows[rows.index("public void Execute("):rows.index("public void Dump(")]
         self.assertIn("ShellLocal.Linked = linked;", execute)
@@ -774,7 +794,7 @@ class ResidualsRow(unittest.TestCase):
         self.assertIn(f'"{c.NO_ORBIT}"', solving)
         self.assertIn(f'public const string NoOrbit = "{c.NO_ORBIT}";', text(LAB / "app" / "Chrome" / "Model" / "Frame.cs"))
         rows = text(PROJECT / "D03" / "RowsC.cs")
-        self.assertIn("command == ViewLink.Row || (command == ResidualsView.Row && Sample?.Invoke() != null);", rows)
+        self.assertIn("command == ViewLink.Row || command == LocalPlans.DefaultRow || command == ViewPresets.RadialRow || (command == ResidualsView.Row && Sample?.Invoke() != null)\n", rows)
         self.assertIn('views["rail_expanded"] = sample.Solve.Rail.Expanded;', rows)
         self.assertIn('("D03CResidualsRowOpensTheOrbitsCell", D03CResidualsRowOpensTheOrbitsCell)', text(LAB / "tests" / "D03CTests.cs"))
         run = imported("d02_run")
@@ -865,6 +885,957 @@ class C8BlockMap(unittest.TestCase):
         # The base-pick run checks it at every step it checks the strip's anchors.
         sidecar = text(SHELL / "d03_c.py")
         self.assertEqual(sidecar.count("problems += block_problems(step, dumps[step])"), 1)
+
+
+
+class C9StateArrow(unittest.TestCase):
+    """C9 (ADR-D03.24 to .26; T2-K2 (o)): the state arrow's six cases as a model, with L_min, the band and its memory
+    and the overlap mark's depth sign. The behaviour is the console tests' (D03C9*); these pin the model's shape, the
+    placement's two new answers and that nothing here reads the residual. C10 draws it."""
+
+    def test_the_model_is_six_cases_from_the_tuple_and_two_points(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "StateArrow.cs")
+        self.assertIn("public enum ArrowCase { AtTarget, Apart, Overlapping, OutsidePane, NoProjection, NoRelation }", model)
+        self.assertIn("public enum PlaceKind { None, Outside, Placed }", model)
+        self.assertIn("public readonly record struct SeenPoint(PlaceKind Kind, double X, double Y, double Depth)", model)
+        self.assertIn("public static ArrowDrawing Of(SolvingState state, bool undefined, SeenPoint wanted, SeenPoint target, ArrowMetrics metrics, ArrowMemory? memory = null)", model)
+        self.assertIn("public const double Band = 1.25, DepthMargin = .08;", model)
+        # The marks are the ADR's instruments, by name.
+        adr = text(ROOT / "docs" / "architecture" / "1.0" / "design" / "adr" / "ADR-D03-canvas-ui-ux.md")
+        self.assertIn("`mark.overlap.{unsigned, toward, away}`; `mark.outside.{directed, undirected}` (ADR-D03.25)", adr)
+        for mark in ("arrow.state", "mark.overlap.unsigned", "mark.overlap.toward", "mark.overlap.away", "mark.outside.directed", "mark.outside.undirected"):
+            self.assertIn(f'"{mark}"', model)
+        # A view in (c) returns to (b) only above the band; without two placed ends the memory is left alone.
+        self.assertIn("bool overlapping = memory is { Overlapping: true } ? !(length > metrics.MinLength * metrics.Band) : length < metrics.MinLength;", model)
+        self.assertEqual(model.count("memory?.Enter("), 1)
+        # The memory is for one committed revision, one chart and one pane.
+        self.assertIn("public void At(int revision, string chart, string pane)", model)
+
+    def test_no_case_reads_the_residual_and_the_drawing_has_no_length(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "StateArrow.cs")
+        for word in ("Residual", "NotHome", "WrongBuffer", "Unfinished", "Orientation", "Displaced"):
+            self.assertNotIn(word, model)
+        drawing = next(line for line in model.splitlines() if line.startswith("public sealed record ArrowDrawing("))
+        self.assertEqual(drawing, "public sealed record ArrowDrawing(ArrowCase Case, (double X, double Y)? Tail, (double X, double Y)? Head, string? Mark, (double X, double Y)? MarkAt, bool Derived)")
+
+    def test_the_placement_tells_outside_from_no_projection_and_keeps_the_anchors_places(self):
+        places = text(LAB / "app" / "Chrome" / "Model" / "CorePlaces.cs")
+        self.assertIn("public (double X, double Y)? Place(int slot, CoreView view) => In(Look(slot, view).Point);", places)
+        self.assertIn("private static (double X, double Y)? In(SeenPoint point) => point.Placed ? (point.X, point.Y) : null;", places)
+        self.assertIn("public SeenPoint Seen(int slot, CoreView view)", places)
+        self.assertIn("return pastEye ? SeenPoint.None : point;", places)
+        self.assertIn("public Func<int, int, SeenPoint> Seer(Func<CoreView?> view) =>", places)
+        self.assertIn("return new SeenPoint(Math.Abs(x) > 1 || Math.Abs(y) > 1 ? PlaceKind.Outside : PlaceKind.Placed, (x + 1) / 2, (1 - y) / 2, z);", places)
+        self.assertIn("bool pastEye = !view.Orthographic && w[3] >= view.D4;", places)
+        self.assertNotIn("Clip(", places)
+
+    def test_the_console_tests_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C9TheSixCases", "D03C9TheBandAndItsMemory", "D03C9NoCaseReadsTheResidual", "D03C9NoArrowWhereTheStripShowsUndefined",
+                     "D03C9PlacesTellOutsideFromNoProjection"):
+            self.assertEqual(tests.count(name), 3, name)
+
+
+class C10StateArrowDrawn(unittest.TestCase):
+    """C10 (ADR-D03.24, .25; T2-K2 (o); D03-C-15, part): each main view draws the case C9 gives. The drawing is the
+    d03-ui lane's and the window's; these pin the layer, its place between the block map and the anchors, that only
+    the shell turns it on, what the dump carries, and the expectation that judges a run's dumps."""
+
+    def test_the_layer_draws_the_models_case_and_takes_no_input(self):
+        layer = text(LAB / "app" / "Chrome" / "Ui" / "ArrowLayer.cs")
+        self.assertIn("public sealed partial class ArrowLayer : Control", layer)
+        self.assertIn("public ArrowLayer(Func<TokenSet> tokens, Func<ArrowDrawing?> drawing, Func<Rect2>? pane = null)", layer)
+        self.assertIn("MouseFilter = MouseFilterEnum.Ignore;", layer)
+        # L_min reads the density and nothing of the state.
+        self.assertIn("public static float MinLength(TokenSet tokens) => GripMarks.Radius(tokens) * 4f;", layer)
+        # A change of case is a cut: nothing is animated between two cases.
+        for word in ("Tween", "Lerp", "Animation", "Residual"):
+            self.assertNotIn(word, layer)
+        # The marks are the art hooks list's placeholders, in the arrow's own role colour.
+        glyphs = text(LAB / "app" / "Chrome" / "Ui" / "InstrumentGlyphs.cs")
+        self.assertIn("public static bool State(CanvasItem on, Vector2 tail, Vector2 head, bool derived, bool square, TokenSet tokens)", glyphs)
+        self.assertIn("public static void Overlap(CanvasItem on, Vector2 at, int sign, TokenSet tokens)", glyphs)
+        self.assertIn("public static void Outside(CanvasItem on, Vector2 at, Vector2? outward, TokenSet tokens)", glyphs)
+        self.assertEqual(glyphs.count("tokens.C(StateArrow.Instrument)"), 2)
+        hooks = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-art-hooks.md")
+        self.assertIn("A ring at the Target's anchor; a dot inside it for \"toward\", a cross for \"away\"", hooks)
+        self.assertIn("A short bar on the pane's edge; with a chevron when the direction is known", hooks)
+        model = text(LAB / "app" / "Chrome" / "Model" / "StateArrow.cs")
+        self.assertIn("public static int? OverlapSign(string? mark) => mark switch { OverlapUnsigned => 0, OverlapToward => 1, OverlapAway => -1, _ => null };", model)
+        self.assertIn("public static bool? OutsideHasDirection(string? mark) => mark switch { OutsideDirected => true, OutsideUndirected => false, _ => null };", model)
+
+    def test_the_arrow_lies_over_the_block_map_and_under_the_anchors(self):
+        solve = text(LAB / "app" / "Live" / "LabSolve.cs")
+        attach = solve[solve.index("private void Attach()"):]
+        attach = attach[:attach.index("Line.Refresh();")]
+        blocks, arrow, anchors = (attach.index(f"frame.Global.Slot.AddChild({name});") for name in ("GlobalBlocks", "GlobalArrow", "GlobalAnchors"))
+        self.assertLess(blocks, arrow)
+        self.assertLess(arrow, anchors)
+        self.assertIn("{ Visible = globalArrow != null }", attach)
+        self.assertIn("{ Visible = localArrow != null }", attach)
+        # The memory of case (c) is for the committed revision, the view's chart and its pane's size, and the strip's
+        # own switch says where no arrow is drawn.
+        self.assertIn('memory.At(state.Revision, view.Chart(), FormattableString.Invariant($"{size.X:0}x{size.Y:0}"));', solve)
+        self.assertIn("return StateArrow.Of(state, Strip.Undefined, End(state.WantedAt), End(state.Target), new ArrowMetrics(size.X, size.Y, ArrowLayer.MinLength(frame.Tokens)), memory);", solve)
+
+    def test_only_the_shell_turns_the_arrow_on_and_each_view_has_its_own_points(self):
+        mount = text(LAB / "app" / "Live" / "SampleMount.cs")
+        draw = mount[mount.index("public void DrawArrows(Func<string> globalChart)"):]
+        draw = draw[:draw.index("\n    }\n") + 1]
+        self.assertIn("if (Places is not { } places) return;", draw)
+        self.assertIn("places.Seer(Global)", draw)
+        self.assertIn("places.Seer(() => LocalView?.Invoke())", draw)
+        # Local's arrow is laid in the opening the core draws Local in, as Local's anchors are.
+        self.assertIn("frame.LocalOpening.Position - frame.Local.Slot.GetGlobalRect().Position, frame.LocalOpening.Size", draw)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)")
+        self.assertIn("sample.DrawArrows(() => ShellHopf.Drawn == ShellHopf.Rings ?", chrome[on:on + 3600])
+        every = "".join(text(path) for path in (LAB / "app").rglob("*.cs"))
+        self.assertNotIn("sample.DrawArrows(", every)
+        # Look Lab's own frame describes no view: besides the mount, only the d03-ui check of the layer does.
+        callers = {path.name for path in (LAB / "app").rglob("*.cs") if ".DrawArrows(" in text(path)}
+        self.assertEqual(callers, {"SampleMount.cs", "D03UiC.cs"})
+
+    def test_the_dump_holds_only_what_the_arrow_layer_draws(self):
+        c = imported("d03_c")
+        self.assertEqual(c.ARROW_DRAWN, {"case", "derived", "head", "mark", "mark_at", "tail"})
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn('views["arrow"] = ', rows)
+        arrow = rows[rows.index("private static object? Arrow(ArrowLayer? layer)"):]
+        arrow = arrow[:arrow.index("};")]
+        self.assertEqual(set(re.findall(r'\["([a-z_]+)"\]\s*=', arrow)), c.ARROW_DRAWN)
+        # No length leaves the model as a value (ADR-D03.26).
+        self.assertNotIn("Length", arrow)
+        # The marks a case may carry are the model's names.
+        model = text(LAB / "app" / "Chrome" / "Model" / "StateArrow.cs")
+        for marks in c.ARROW_MARKS.values():
+            for mark in marks - {None}:
+                self.assertIn(f'"{mark}"', model)
+        self.assertEqual(sorted(c.ARROW_MARKS), ["a", "b", "c", "d", "e", "f"])
+        self.assertIn("public static string Letter(ArrowCase found) => ((char)('a' + (int)found)).ToString();", model)
+
+    def test_the_run_checks_the_arrow_each_view_draws(self):
+        c = imported("d03_c")
+        wanted, target = {"name": "wanted", "x": .25, "y": .5}, {"name": "target", "x": .75, "y": .5}
+        at = lambda anchor: {"x": anchor["x"], "y": anchor["y"]}
+
+        def arrow(case, tail=None, head=None, mark=None, mark_at=None, **more):
+            return dict({"case": case, "derived": False, "head": head, "mark": mark, "mark_at": mark_at, "tail": tail}, **more)
+
+        def dump(Global, Local, global_anchors=(wanted, target), local_anchors=(target,)):
+            return {"d03": {"c_views": {"arrow": {"Global": Global, "Local": Local},
+                                        "anchors": {"Global": list(global_anchors), "Local": list(local_anchors)}}}}
+
+        apart, nothing = arrow("b", at(wanted), at(target)), arrow("e")
+        edge = {"x": 1.0, "y": .5}
+        good = [
+            dump(apart, nothing),
+            dump(arrow("c", mark="mark.overlap.toward", mark_at=at(target)), arrow("e", mark="mark.outside.undirected", mark_at=at(target))),
+            dump(arrow("a"), arrow("f"), global_anchors=(target,), local_anchors=()),
+            dump(arrow("d", at(target), edge, "mark.outside.directed", edge), arrow("d"), global_anchors=(target,)),
+        ]
+        for n, fine in enumerate(good):
+            self.assertEqual(c.arrow_problems(1, fine), [], n)
+        cases = {
+            "carries no state arrow": {"d03": {"c_views": {}}},
+            "Local has no arrow layer": dump(apart, None),
+            "not drawn on screen": dump(dict(apart, length=31.5), nothing),
+            "not one of (a) to (f)": dump(arrow("g"), nothing),
+            "in case (b) carries the mark": dump(dict(apart, mark="mark.overlap.unsigned", mark_at=at(target)), nothing),
+            "with one end, or with no length": dump(arrow("b", None, at(target)), nothing),
+            "draws an arrow in case (c)": dump(arrow("c", at(wanted), at(target), "mark.overlap.away", at(target)), nothing),
+            "is in case (b) and draws no arrow": dump(arrow("b"), nothing),
+            "do not go together": dump(arrow("c", mark="mark.overlap.away"), nothing),
+            "off the view": dump(arrow("d", at(target), {"x": 1.25, "y": .5}), nothing, global_anchors=(target,)),
+            "without both the Wanted and the Target anchors": dump(apart, nothing, global_anchors=(target,)),
+            "although it draws both anchors": dump(arrow("d", at(target), edge), nothing),
+            "does not run from the Wanted piece's anchor": dump(arrow("b", at(target), at(wanted)), nothing),
+            "overlap mark is not at the Target's anchor": dump(arrow("c", mark="mark.overlap.unsigned", mark_at=at(wanted)), nothing),
+        }
+        for words, spoiled in cases.items():
+            with self.subTest(words):
+                found = c.arrow_problems(1, spoiled)
+                self.assertTrue(any(words in problem for problem in found), found)
+        # Both runs that check the strip's anchors check the arrow at the same steps.
+        sidecar = text(SHELL / "d03_c.py")
+        self.assertEqual(sidecar.count("problems += arrow_problems(step, dumps[step])"), 2)
+
+    def test_the_checks_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        self.assertEqual(tests.count("D03C10TheLettersTheMarksAndThePane"), 3)
+        ui = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertEqual(ui.count("StateArrowFollowsTheCase(frame, fault)"), 1)
+        self.assertIn("private static void StateArrowFollowsTheCase(ChromeFrame frame, string fault)", ui)
+
+
+class C10ClickRule(unittest.TestCase):
+    """C10 (ADR-D03.13; T3-K1; D03-P-25, D03-C-18 part): a plain click picks, Ctrl+click on a grip commits one twist
+    and no drag commits, on both puzzles. The runs need the product window; these check the two scripts, their
+    expectations on synthetic dumps, the player's two new steps and the shell's rule as it is written."""
+
+    def setUp(self):
+        self.c = imported("d03_c")
+
+    # The Jumble run: what each step's dump holds on a good run.
+    def jumble(self) -> list[dict]:
+        dumps, state = [], {"selection": None, "cap": 0, "committed": 5, "digest": "aa", "revision": 9, "last": None, "turns": 0, "pans": 0}
+        change = {
+            "local click 0.5 0.48": {"selection": (77, 150 * 433 + 7)}, "command grip.select": {"cap": 150},
+            "grip pick Local": {"selection": (78, 150 * 433 + 9)},
+            "grip click Local": {"committed": 6, "digest": "bb", "revision": 10, "last": {"cap": 150, "item": 4}},
+            "drag 120 0 in local": {"turns": 10}, "drag 0 90 in local right": {"turns": 20}, "drag 60 30 in local ctrl": {"pans": 10},
+        }
+        for step in self.c.CLICK_RULE_STEPS:
+            state.update(change.get(step, {}))
+            picked = state["selection"]
+            dumps.append({
+                "do": step, "camera_turns": state["turns"],
+                "pick": {"selection": None if picked is None else {"piece": picked[0], "slot": picked[1]}},
+                "grip": {"cap": state["cap"], "committed": state["committed"], "refused": 0, "state_digest": state["digest"],
+                         "keys": [{"chord": "KeyJ", "item": 4}, {"chord": "KeyK", "item": 7}], "host": {"last": state["last"]}},
+                "motion": {"state_revision": state["revision"], "state_digest": state["digest"]},
+                "d03": {"c_views": {"pan_steps": state["pans"]}}})
+        return dumps
+
+    def base(self) -> list[dict]:
+        dumps, state = [], {"selection": None, "turns": 0, "pans": 0}
+        change = {"click 0.02 0.02": {"selection": 41}, "click 0.5 0.5": {"selection": None}, "click 0.02 0.02 ctrl": {"selection": 41},
+                  "drag 160 0": {"turns": 10}, "drag 0 120 right": {"turns": 20}, "drag 80 40 ctrl": {"pans": 10}}
+        for step in self.c.CLICK_RULE_BASE_STEPS:
+            state.update(change.get(step, {}))
+            picked = state["selection"]
+            dumps.append({
+                "do": step, "camera_turns": state["turns"], "local_plan": {"jumble": False},
+                "pick": {"selection": None if picked is None else {"piece": picked, "slot": picked}},
+                "motion": {"state_revision": 3, "state_digest": "cc"},
+                "d03": {"c_views": {"pan_steps": state["pans"], "outline": {"revision": 3}}}})
+        return dumps
+
+    def problems(self, expect, dumps) -> list[str]:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return expect(dumps, {}, None)
+
+    def at(self, steps, name) -> int:
+        return steps.index(name)
+
+    def test_the_scripts_play_the_expected_steps_on_each_puzzle(self):
+        run = imported("d02_run")
+        jumble = json.loads(text(SHELL / "d02_scripts" / "d03-c-click-rule.json"))
+        self.assertEqual(played(jumble), self.c.CLICK_RULE_STEPS)
+        # The Jumble run is on grip-frame's fixture and cap, whose retained twists are admissible.
+        grip_frame = json.loads(text(SHELL / "d02_scripts" / "grip-frame.json"))
+        self.assertEqual((jumble["state"], jumble.get("puzzle", "jumble-on")), (grip_frame["state"], "jumble-on"))
+        self.assertEqual(jumble["steps"][:5], grip_frame["steps"][:5])
+        self.assertEqual(run.EXPECT["d03-c-click-rule"].__name__, "expect_click_rule")
+        self.assertIn("d03-c-click-rule", run.ON_FIXTURE)
+        base = json.loads(text(SHELL / "d02_scripts" / "d03-c-click-rule-base.json"))
+        self.assertEqual(played(base), self.c.CLICK_RULE_BASE_STEPS)
+        self.assertEqual(base["puzzle"], "jumble-off")
+        self.assertEqual(run.EXPECT["d03-c-click-rule-base"].__name__, "expect_click_rule_base")
+        # Every drag of both scripts is one of the three bindings, and each script has all three.
+        for script in (jumble, base):
+            kinds = [(step.get("button", "left"), bool(step.get("ctrl"))) for step in script["steps"] if "drag" in step]
+            self.assertEqual(kinds, [("left", False), ("right", False), ("left", True)])
+
+    def test_good_runs_pass(self):
+        self.assertEqual(self.problems(self.c.expect_click_rule, self.jumble()), [])
+        self.assertEqual(self.problems(self.c.expect_click_rule_base, self.base()), [])
+
+    def test_each_defect_of_the_jumble_run_is_named(self):
+        steps = self.c.CLICK_RULE_STEPS
+        i = lambda name: self.at(steps, name)
+
+        def grip(name, **values):
+            return lambda d: d[i(name)]["grip"].update(values)
+
+        def from_step(name, change):
+            return lambda d: [change(x) for x in d[i(name):]]
+
+        cases = {
+            "picked slot": lambda d: d[i("wait 600 ms")]["pick"]["selection"].update(slot=12 * 433),
+            "gripped cap 0": grip("wait 1400 ms", cap=0),
+            "picked nothing": lambda d: d[i("wait 601 ms")]["pick"].update(selection=None),
+            "the plain click at the grip's centre changed the head": grip("wait 601 ms", committed=6, state_digest="bb"),
+            "did not commit exactly one twist: committed 5 to 5": from_step("grip click Local", lambda x: x["grip"].update(committed=5)),
+            "refused 0 to 1": from_step("grip click Local", lambda x: x["grip"].update(refused=1)),
+            "not cap 150's twist 4": grip("wait 1600 ms", host={"last": {"cap": 150, "item": 7}}),
+            "did not move the head": from_step("grip click Local", lambda x: x["grip"].update(state_digest="aa")),
+            "the shown head did not follow": from_step("grip click Local", lambda x: x["motion"].update(state_revision=9, state_digest="aa")),
+            "at 'wait 603 ms' the head had moved after a drag": from_step("wait 603 ms", lambda x: x["grip"].update(committed=7)),
+            "the left drag turned the camera by 0 steps": from_step("drag 120 0 in local", lambda x: x.update(camera_turns=x["camera_turns"] - 10)),
+            "the right drag turned the camera by 10 steps and panned by 3": from_step("drag 0 90 in local right", lambda x: x["d03"]["c_views"].update(pan_steps=x["d03"]["c_views"]["pan_steps"] + 3)),
+            "the Ctrl+left drag panned by 0 steps": from_step("drag 60 30 in local ctrl", lambda x: x["d03"]["c_views"].update(pan_steps=0)),
+            "the Ctrl+left drag panned by 10 steps and turned the camera by 4": from_step("drag 60 30 in local ctrl", lambda x: x.update(camera_turns=24)),
+            "the left drag changed the selection": from_step("drag 120 0 in local", lambda x: x["pick"]["selection"].update(piece=80)),
+            "missing a grip checkpoint": lambda d: d[i("wait 603 ms")].pop("grip"),
+            "the steps written were": lambda d: d.pop(i("grip pick Local")),
+        }
+        for words, spoil in cases.items():
+            with self.subTest(words):
+                dumps = self.jumble()
+                spoil(dumps)
+                found = self.problems(self.c.expect_click_rule, dumps)
+                self.assertTrue(any(words in problem for problem in found), found)
+
+    def test_each_defect_of_the_base_run_is_named(self):
+        steps = self.c.CLICK_RULE_BASE_STEPS
+        i = lambda name: self.at(steps, name)
+
+        def from_step(name, change):
+            return lambda d: [change(x) for x in d[i(name):]]
+
+        cases = {
+            "the plain corner click picked no sticker": lambda d: d[i("wait 800 ms")]["pick"].update(selection=None),
+            "did not clear the selection": lambda d: d[i("wait 801 ms")]["pick"].update(selection={"piece": 41, "slot": 41}),
+            "the head moved by 'wait 802 ms', after 'click 0.02 0.02 ctrl'": from_step("click 0.02 0.02 ctrl", lambda x: x["motion"].update(state_revision=4, state_digest="dd")),
+            "the head moved by 'wait 805 ms', after 'drag 80 40 ctrl'": from_step("drag 80 40 ctrl", lambda x: x["motion"].update(state_revision=4)),
+            "the revision moved during the run": from_step("drag 160 0", lambda x: x["d03"]["c_views"]["outline"].update(revision=4)),
+            "no head to judge by": lambda d: [x.pop("motion") for x in d],
+            "the left drag turned the camera by 0 steps": from_step("drag 160 0", lambda x: x.update(camera_turns=x["camera_turns"] - 10)),
+            "the Ctrl+left drag panned by 0 steps": from_step("drag 80 40 ctrl", lambda x: x["d03"]["c_views"].update(pan_steps=0)),
+            "the right drag changed the selection": from_step("drag 0 120 right", lambda x: x["pick"]["selection"].update(piece=42)),
+            "the base puzzle shows a grip": lambda d: d[3].update(grip={"cap": 0}),
+            "Jumble on or missing": lambda d: d[5]["local_plan"].update(jumble=True),
+            "the steps written were": lambda d: d.pop(i("hold Ctrl")),
+        }
+        for words, spoil in cases.items():
+            with self.subTest(words):
+                dumps = self.base()
+                spoil(dumps)
+                found = self.problems(self.c.expect_click_rule_base, dumps)
+                self.assertTrue(any(words in problem for problem in found), found)
+
+    def test_the_player_clicks_with_ctrl_and_picks_at_the_grips_centre(self):
+        pick = text(PROJECT / "D02" / "ShellPick.cs")
+        self.assertIn("public static string ScriptClick(Rect2 opening, JsonElement click, bool local = false) => ScriptClick(opening, click, local, false);", pick)
+        self.assertIn("public static string ScriptClick(Rect2 opening, JsonElement click, bool local, bool ctrl)", pick)
+        self.assertEqual(pick.count("CtrlPressed = ctrl });"), 2)
+        self.assertIn('+ (local ? " in local" : "") + (ctrl ? " ctrl" : "");', pick)
+        player = text(PROJECT / "D02" / "ShellJumble.cs")
+        self.assertIn("_doing = ShellPick.ScriptClick(inLocal ? _frame.LocalOpening : _frame.Opening, click, inLocal, ctrl);", player)
+        self.assertIn('else if (step.TryGetProperty("grip_pick", out var gripPick))', player)
+        self.assertIn('_doing = GripPointer("pick", gripPick.GetString()!);', player)
+        pointer = player[player.index("private static string GripPointer(string action, string pane)"):]
+        pointer = pointer[:pointer.index("return name;")]
+        # The pick is the grip's click at the same point, without Ctrl.
+        self.assertIn('var ctrl = action == "click";', pointer)
+        self.assertEqual(pointer.count("CtrlPressed = ctrl,"), 2)
+        self.assertNotIn("CtrlPressed = true", pointer)
+        self.assertIn('["pan_steps"] = ShellJumble.Pan.Steps,', text(PROJECT / "D03" / "RowsC.cs"))
+
+    def test_the_shells_rule_is_a_click_that_did_not_turn_or_pan_and_ctrl_on_a_grip(self):
+        shell = text(PROJECT / "Shell.cs")
+        # A release that turned the camera or ended a pan is no click, so no drag picks or commits.
+        self.assertIn("var turned = D02.ShellJumble.On && (Turn(@event) | Pan(@event));", shell)
+        self.assertIn("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned:", shell)
+        release = shell[shell.index("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned:"):]
+        release = release[:release.index("break;")]
+        self.assertIn("if (GripClick(up, at)) GetViewport().SetInputAsHandled();", release)
+        self.assertIn("else D02.ShellPick.Click(at.X, at.Y, ViewAt(up.Position));", release)
+        # The twist needs Ctrl at the press and at the release, the key held, and a grip; a plain click never has it.
+        self.assertIn("_gripPress = down.CtrlPressed && D02.ShellGrip.Held && !menuPointer && CanClickGrip() &&", shell)
+        self.assertIn("if (_gripPress is not int press || press != D02.ShellGrip.Gesture || !up.CtrlPressed || !CanClickGrip()) return false;", shell)
+        self.assertIn("if (!D02.ShellJumble.On || !D02.ShellGrip.Model.Ready) return;", shell)
+        # The base puzzle has no grip in this build: the grip is wired on the Jumble puzzle alone (conflict 1).
+        self.assertIn("if (!D02.ShellJumble.On || !D02.ShellLocal.Plan.Jumble || !_session || _hostLibrary is not { } library || _chrome == null) return;", shell)
+        pan = text(PROJECT / "D02" / "ShellPan.cs")
+        self.assertIn("_view = button.CtrlPressed ? viewAt(button.Position) : null;", pan)
+        self.assertIn("return dragged;", pan)
+
+
+class C11LocalPlans(unittest.TestCase):
+    """C11 (ADR-D03.15; T2-Q1 (1); D03-C-01, C-05): a Local plan is one named Local preset, the whole of what a script
+    shapes in Local, and one row restores the default plan. The behaviour is the console tests' (D03C11*) and the
+    d03-ui lane's; these pin the model's shape, the route a sample script takes, the row and the shell's wiring."""
+
+    def test_the_preset_is_five_parts_and_never_the_pick_layer(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "LocalPreset.cs")
+        self.assertIn("public sealed record LocalPreset(string Name, bool AutoFrame = true, string? Focus = null, "
+                      "IReadOnlyDictionary<string, double>? Opacities = null,\n    string? Orbit = null, bool Pending = false)", model)
+        # A refused preset changes nothing: the one check runs before the first change.
+        set_plan = model[model.index("public string? Set(LocalPreset preset)"):]
+        set_plan = set_plan[:set_plan.index("return null;")]
+        self.assertLess(set_plan.index("if (preset.Problem(layers) is { } problem) return problem;"), set_plan.index("Framing.AutoFrame = preset.AutoFrame;"))
+        for call in ("SetPick(", "Cycle(", ".Restore(", "Inactive"):
+            self.assertNotIn(call, set_plan)
+        self.assertIn('public const string DefaultRow = "view.local.plan.default";', model)
+        # D02's rule for the framing model stays as it was: its file is read whole by D02LocalPlanDrawsCellZeroOnTheBasePuzzle.
+        plan = text(LAB / "app" / "Chrome" / "Model" / "LocalPlan.cs")
+        self.assertNotIn("LocalPreset", plan)
+        self.assertNotIn("Class", plan)
+
+    def test_a_sample_script_sets_a_plan_through_the_scripts_own_run(self):
+        sample = text(LAB / "data" / "samples" / "layout.6cs")
+        self.assertIn("export command orbit_plan() -> View effects [view] {", sample)
+        scripts = text(LAB / "app" / "Live" / "LabScripts.cs")
+        entry = scripts[scripts.index("case LocalPlans.OrbitStudyRow:"):]
+        entry = entry[:entry.index("break;\n            case ")]
+        self.assertIn("LocalPreset study = LocalPlans.OrbitStudy(workingOrbit());", entry)
+        self.assertIn("if (plans.Set(study) is { } refused)", entry)
+        # The run goes through the visible queue, as every script's does, and both hosts give the scripts Local's layers.
+        self.assertIn("public void ShapeLocal(FocusLayers local, Func<string> orbit, Action changed)", scripts)
+        for host in ("SampleMount.cs", "LabFrame.cs"):
+            source = text(LAB / "app" / "Live" / host)
+            self.assertEqual(source.count('.ShapeLocal(layers["local"], () => OrbitAtlas.Name('), 1, host)
+            self.assertEqual(source.count("LocalMarks()) view.AddMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip);"), 1, host)
+            self.assertIn("if (view == frame.Local) foreach (var mark in ", source, host)
+
+    def test_one_row_restores_the_default_plan(self):
+        rows = {row["id"]: row for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
+        row = rows["view.local.plan.default"]
+        self.assertEqual((row["label"], row["kind"], row["request"]), ("Default Local plan", "view", "CR-D03-12"))
+        table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertNotIn("view.local.plan.default", table)
+        keymap = text(LAB / "data" / "design" / "keymap-d03.json") + text(LAB / "data" / "design" / "keymap.json")
+        self.assertNotIn("view.local.plan.default", keymap)
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("LocalPlans.DefaultRow => Plans is { } plans ? plans.RestoreReason(argument) : NoPlans,", c)
+        self.assertIn("if (Plans is { } plans && plans.RestoreReason(argument) == null && plans.Restore() == null)", c)
+        self.assertIn('["local_plan"] = Plans?.Current.Name,', c)
+
+    def test_the_shell_gives_the_plan_its_framing_and_the_script_overlay(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)")
+        block = chrome[on:on + 3600]
+        self.assertIn("plans.Framing = ShellLocal.Plan;", block)
+        self.assertIn("if (_preview is { } shown && shown.ScriptOverlay != plans.Current.Pending) Execute(ShellPreview.OverlayRow, null);", block)
+        self.assertIn("internal bool ScriptOverlay => preview.Overlay;", text(PROJECT / "D02" / "ShellPreview.cs"))
+        # Outside the shell nothing gives a plan a framing rule.
+        every = "".join(text(path) for path in (LAB / "app").rglob("*.cs"))
+        self.assertNotIn(".Framing = ", every)
+
+    def test_the_checks_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C11APlanSetsItsPartsAndTheDefaultRestoresThem", "D03C11ARefusedPlanChangesNothing", "D03C11NoPlanTouchesThePickLayer"):
+            self.assertEqual(tests.count(name), 3, name)
+        ui = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertEqual(ui.count("LocalPlanIsOneNamedPreset(frame, fault)"), 1)
+        self.assertIn("private static void LocalPlanIsOneNamedPreset(ChromeFrame frame, string fault)", ui)
+
+
+class C12PresetsAndPickLayer(unittest.TestCase):
+    """C12 (ADR-D03.18, .19; T2-Q4 (1), T2-Q7; D03-C-08, C-10 part): a view preset is called by its own row, by the
+    radial row and by the switcher on the view's border, and the pick layer changes only by its own key. The behaviour
+    is the console tests' (D03C12*) and the d03-ui lane's; these pin the model's shape, the frame's slot, the hosts'
+    wiring, the row, the shell's wiring and the window script."""
+
+    c = imported("d03_c")
+
+    def test_a_preset_is_a_name_and_a_row_and_never_the_pick_layer(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "ViewPresets.cs")
+        self.assertIn("public sealed record ViewPresetEntry(string Name, string Command, string? Argument = null);", model)
+        presets = model[model.index("public sealed class ViewPresets"):model.index("public static class PickLayer")]
+        for call in ("SetPick(", "Cycle(", "FocusLayers", "Inactive"):
+            self.assertNotIn(call, presets)
+        self.assertIn('public const string RadialRow = "view.preset.radial";', presets)
+        # The radial's entries are the presets' own rows; Global's are D02's chart rows and Local's are C11's plans.
+        self.assertIn("new RadialMenu(RadialRow, viewName + \" presets\", offer.Entries.Select(entry => new RadialEntry(entry.Command, entry.Argument, entry.Name)).ToArray());", presets)
+        self.assertIn("new ViewPresetEntry(Chain, JumbleViews.ChainRow), new ViewPresetEntry(JumbleViews.RingSheet, JumbleViews.SheetRow),", presets)
+        self.assertIn("new ViewPresetEntry(LocalPreset.DefaultName, LocalPlans.DefaultRow), new ViewPresetEntry(LocalPlans.OrbitStudyName, LocalPlans.OrbitStudyRow),", presets)
+        pick = model[model.index("public static class PickLayer"):]
+        self.assertIn('public const string Slot = "pick.layer";', pick)
+        self.assertIn('public static string Status(FocusLayers layers) => "picks " + Of(layers).Name.ToLowerInvariant();', pick)
+
+    def test_the_frame_changes_the_slot_in_place_and_names_the_layer(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        show = frame[frame.index("public void ShowPickLayer(FocusLayers layers, bool named = false)"):]
+        show = show[:show.index("public string? PickLayerWords => pickLayer;")]
+        self.assertIn('if (at < 0) AddMark(mark.Glyph, mark.Words, mark.Colour, mark.Tooltip).SetMeta("slot", PickLayer.Slot);', show)
+        self.assertIn("else if (added[at].Mark != mark)", show)
+        self.assertIn("ReplaceMarks(added[at].Mark.Glyph, mark);", show)
+        # The status line names the layer only where the host asks for it.
+        self.assertIn("string? words = named ? PickLayer.Status(layers) : null;\n        if (pickLayer != words) { pickLayer = words; RefreshStatus(); }", show)
+        self.assertIn("IReadOnlyList<string> gestures = pickLayer == null ? status.Gestures : status.Gestures.Append(pickLayer).ToArray();", frame)
+        # Both sample hosts show the mark through the frame, with the layer keys of the one table. The shell's hosts ask
+        # for the words on the status line; Look Lab's own host does not, so its screens keep their words (the A5
+        # sweep's word limits: two views, two words each).
+        for host, call in (("SampleMount.cs", "view.ShowPickLayer(own, named: true);"), ("LabFrame.cs", "view.ShowPickLayer(own);")):
+            source = text(LAB / "app" / "Live" / host)
+            self.assertEqual(source.count("ShowPickLayer("), 1, host)
+            self.assertEqual(source.count(call), 1, host)
+            self.assertIn("LayerKey(string id) => PickLayer.KeyOf(id);", source, host)
+        jumble = text(LAB / "app" / "Chrome" / "Ui" / "JumbleHost.cs")
+        self.assertEqual(jumble.count("ShowPickLayer("), 2)
+        self.assertEqual(jumble.count(", named: true);"), 2)
+        check = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn('Require(aimed.PickLayerWords == null && other.PickLayerWords == null && !aimed.Status.TooltipText.Contains("picks ", StringComparison.Ordinal), fault,', check)
+        self.assertIn("own.ShowPickLayer(layers, named: true);", check)
+
+    def test_the_switcher_takes_the_focus_and_raises_only_rows(self):
+        switcher = text(LAB / "app" / "Chrome" / "Ui" / "PresetSwitcher.cs")
+        self.assertIn("public sealed partial class PresetSwitcher : Button", switcher)
+        self.assertNotIn("FocusMode", switcher)
+        for call in ("SetPick(", "FocusLayers", ".Set(", ".Restore("):
+            self.assertNotIn(call, switcher)
+        self.assertIn("Safe.Raise(Command, entry.Command, entry.Argument);", switcher)
+        self.assertIn("if (RowGate.Why(Unavailable, entry.Command, entry.Argument) is { } why) { Menu.SetItemDisabled(index, true); Menu.SetItemTooltip(index, RowGate.Prefix + why); }", switcher)
+        # A view that offers no preset carries no switcher.
+        self.assertIn("view.Tools.GetNodeOrNull(NodeName) != null || presets.Of(id).Entries.Count == 0) continue;", switcher)
+
+    def test_the_radial_row_is_a_draft_row_with_no_key(self):
+        rows = {row["id"]: row for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
+        row = rows["view.preset.radial"]
+        self.assertEqual((row["label"], row["kind"], row["request"], row["contexts"]), ("View presets", "view", "CR-D03-12", ["puzzle"]))
+        table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertNotIn("view.preset.radial", table)
+        keymap = text(LAB / "data" / "design" / "keymap-d03.json") + text(LAB / "data" / "design" / "keymap.json")
+        self.assertNotIn("view.preset.radial", keymap)
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("ViewPresets.RadialRow => Presets is { } presets && RowsA.OpenRadial != null ? presets.RadialReason(Routed().Id, argument) : ViewPresets.NoPresets,", c)
+        for key in ("global_preset", "local_preset", "pick_layers", "preset_switchers", "pick_words"):
+            self.assertIn(f'["{key}"] = ', c)
+
+    def test_the_shell_mounts_the_pick_keys_on_the_base_puzzle_and_the_presets_with_d02_on(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("bool pickKeys = !ShellLocal.Plan.Jumble;\n                host.OwnLayers(pickKeys);", chrome)
+        self.assertIn("presets.Give(ViewPresets.Global, () => ViewPresets.Charts(ShellHopf.ChartName()));", chrome)
+        self.assertIn("if (sample?.Scripts.Plans is { } localPlans) presets.Give(ViewPresets.Local, () => ViewPresets.Plans(localPlans));", chrome)
+        self.assertIn("void DressPresets() => PresetSwitcher.Dress(frame, presets, Execute, (command, argument) => _unavailable(command, argument));", chrome)
+        self.assertIn("DressPresets(); frame.Rebuilt += DressPresets;", chrome)
+        self.assertLess(chrome.index("if (ShellJumble.On)"), chrome.index("var presets = new ViewPresets();"))
+        # ADR-D02's own views carry no pick layer: the host shows one only where it is asked to.
+        host = text(LAB / "app" / "Chrome" / "Ui" / "JumbleHost.cs")
+        self.assertIn("public void OwnLayers(bool picks = false)", host)
+        self.assertIn("if (!picks) return;\n        pickLayers = own;", host)
+        # Look Lab's own host mounts no switcher: its registry holds no D03 row.
+        every = "".join(text(path) for path in (LAB / "app" / "Live").glob("Lab*.cs")) + text(LAB / "app" / "Live" / "SampleMount.cs")
+        self.assertNotIn("PresetSwitcher", every)
+
+    def test_the_checks_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C12PresetsAreCalledByTheirRows", "D03C12NoPresetChangesThePickLayer"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        ui = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertEqual(ui.count("PresetsAndThePickLayer(frame, fault)"), 1)
+        self.assertIn("static void PresetsAndThePickLayer(", ui)
+
+    def good(self) -> list[dict]:
+        dumps, now = [], (self.c.CHAIN, self.c.DEFAULT_PLAN, ["cells", "cells"])
+        for index, step in enumerate(self.c.PRESETS_STEPS):
+            now = self.c.PRESETS_WANTED.get(index, now)
+            later = min((at for at in self.c.PRESETS_WANTED if at >= index), default=None)
+            shown = self.c.PRESETS_WANTED[later] if later is not None else now
+            dumps.append({"do": step, "sample": True, "d03": {"c_views": {
+                "global_preset": shown[0], "local_preset": shown[1], "pick_layers": list(shown[2]),
+                "preset_switchers": {"Global": "preset: " + shown[0], "Local": "preset: " + shown[1]},
+                "pick_words": {"Global": "picks " + shown[2][0], "Local": "picks " + shown[2][1]},
+                "outline": {"revision": 3}}}})
+        return dumps
+
+    def problems(self, dumps) -> list[str]:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.c.expect_presets(dumps, {}, None)
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode(self):
+        run = imported("d02_run")
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-c-presets.json"))
+        self.assertEqual(played(script), self.c.PRESETS_STEPS)
+        self.assertEqual(script["puzzle"], "jumble-off")
+        self.assertEqual(run.EXPECT["d03-c-presets"].__name__, "expect_presets")
+        self.assertIn("d03-c-presets", run.IN_SAMPLE_MODE)
+        # Every wait is judged, and the two chords are layer keys of the one table (6 cells, 7 stickers).
+        waits = [index for index, step in enumerate(self.c.PRESETS_STEPS) if step.startswith("wait ")]
+        self.assertEqual(waits, sorted(self.c.PRESETS_WANTED))
+        model = text(LAB / "app" / "Chrome" / "Model" / "Gallery.cs")
+        layers = model[model.index("public static readonly IReadOnlyList<(string Id, string Key, string Icon, string Name)> Layers"):]
+        self.assertEqual(re.findall(r'\("([a-z]+)", ', layers[:layers.index("});")])[:2], ["cells", "stickers"])
+
+    def test_a_good_run_passes_and_each_fault_is_named(self):
+        self.assertEqual(self.problems(self.good()), [])
+        moved = self.good(); views = moved[5]["d03"]["c_views"]; views["pick_layers"] = ["cells", "cells"]
+        self.assertTrue(any("step 5: the pick layers" in problem for problem in self.problems(moved)))
+        stuck = self.good(); stuck[7]["d03"]["c_views"]["local_preset"] = self.c.DEFAULT_PLAN
+        self.assertTrue(any("step 7: the presets" in problem for problem in self.problems(stuck)))
+        bare = self.good(); bare[3]["d03"]["c_views"]["preset_switchers"] = {"Global": "preset: " + self.c.CHAIN, "Local": None}
+        self.assertTrue(any("step 3: the border switchers" in problem for problem in self.problems(bare)))
+        silent = self.good(); silent[3]["d03"]["c_views"]["pick_words"] = {"Global": "picks cells", "Local": "picks cells"}
+        self.assertTrue(any("step 3: the status lines" in problem for problem in self.problems(silent)))
+        revised = self.good(); revised[12]["d03"]["c_views"]["outline"] = {"revision": 4}
+        self.assertTrue(any("the revision moved" in problem for problem in self.problems(revised)))
+        outside = self.good(); outside[2]["sample"] = False
+        self.assertTrue(any("outside sample mode" in problem for problem in self.problems(outside)))
+        self.assertTrue(self.problems(self.good()[:-1]))
+
+
+class C13ClassOpacity(unittest.TestCase):
+    """C13 (ADR-D03.20; T2-Q7 (3); D03-C-10 part): each element class has an amount from 0 to 1, the View section
+    holds one field for each, only a class at 1 is picked, and the scene draws the state of the sticker class's amount.
+    The behaviour is the console tests' (D03C13*) and the d03-ui lane's; these pin the rule, the control, the hosts'
+    wiring and the shell's style path."""
+
+    def test_only_a_full_class_is_picked(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "ClassOpacities.cs")
+        self.assertIn("public static InactiveMode State(double amount) => amount >= 1 ? InactiveMode.Normal : amount <= 0 ? InactiveMode.Hidden : InactiveMode.Dimmed;", model)
+        self.assertIn('public const string Drawn = "stickers";', model)
+        gallery = text(LAB / "app" / "Chrome" / "Model" / "Gallery.cs")
+        self.assertIn("public bool CanPick(string layer) => layer == Pick && ClassOpacities.State(ClassOpacity(layer)) == InactiveMode.Normal;", gallery)
+        # The amount stays continuous: the model keeps what is set, from 0 to 1.
+        self.assertIn("if (Layers.All(l => l.Id != layer) || !(value >= 0 && value <= 1)) return false;", gallery)
+
+    def test_the_view_section_holds_one_amount_for_each_class_and_says_what_is_drawn(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "ClassOpacities.cs")
+        self.assertIn('.Select(layer => new ViewFieldSpec(Field(layer.Id), layer.Name + " opacity", 0, 1, .01) { Says = amount => Says(layer.Id, amount), Tip = Tip }).ToArray();', model)
+        self.assertIn('State(amount) is var state && state == InactiveMode.Normal ? null : layer == Drawn ? "drawn " + state.ToString().ToLowerInvariant() : NotDrawn;', model)
+        self.assertIn("until its style table holds an amount", model)
+        fields = text(LAB / "app" / "Chrome" / "Model" / "ViewFields.cs")
+        self.assertIn("field.Says = f.Says; field.Tip = f.Tip;", fields)
+        self.assertIn("public string? Note => IsFact ? null : Says?.Invoke(Value);", text(LAB / "app" / "Chrome" / "Model" / "Inspect.cs"))
+        panel = text(LAB / "app" / "Chrome" / "Ui" / "InspectorPanels.cs")
+        self.assertIn('Caption.Text = Field.Note is { } note ? Field.Label + " · " + note : Field.Label;', panel)
+        self.assertIn('Caption.TooltipText = Field.Label + ": click to reset to its default" + (Field.Tip is { } tip ? ". " + tip : "");', panel)
+
+    def test_the_sample_binds_the_amounts_to_the_views_own_layers(self):
+        mount = text(LAB / "app" / "Live" / "SampleMount.cs")
+        self.assertIn("(view, id) => ClassOpacities.ClassOf(id) is { } layer ? layers[view.ToLowerInvariant()].ClassOpacity(layer) : start(view, id)));", mount)
+        self.assertEqual(mount.count("ClassOpacities.Bind(Views, view => layers[view.ToLowerInvariant()]);"), 1)
+        edited = mount[mount.index("private void ViewEdited(ViewChange change)"):]
+        self.assertLess(edited.index("if (ClassOpacities.ClassOf(change.Id) != null) return;"), edited.index("ViewFields.Product.First(f => f.Id == change.Id).Label"))
+        # The binding is the model's: an edit sets each written view's layers, and a change elsewhere shows in the section.
+        model = text(LAB / "app" / "Chrome" / "Model" / "ClassOpacities.cs")
+        bind = model[model.index("public static void Bind(ViewFields views, Func<string, FocusLayers?> layersOf)"):]
+        self.assertIn("foreach (string view in ViewFields.Written(change.Scope)) layersOf(view)?.SetOpacity(layer, change.Value);", bind)
+        self.assertIn("if (views.Value(view, Field(layer.Id)) != own.ClassOpacity(layer.Id)) views.Sync(view, Field(layer.Id), own.ClassOpacity(layer.Id));", bind)
+        # Look Lab's own section is its parameters, one set for both views.
+        self.assertNotIn("ClassOpacities", text(LAB / "app" / "Live" / "LabInspect.cs"))
+
+    def test_the_shells_style_draws_the_sticker_class_on_every_piece(self):
+        style = text(PROJECT / "D02" / "ShellStyle.cs")
+        focus = style[style.index("private static (InactiveMode, bool[]?) Focus("):style.index("public static void SetFocusViews(")]
+        self.assertLess(focus.index("var mode = JumbleStyle.FocusMode(layers, member);"), focus.index("var (drawn, whole) = ClassOpacities.Style(layers, mode);"))
+        self.assertLess(focus.index("member = _ => false;"), focus.index("if (mode == InactiveMode.Normal) return (mode, null);"))
+        # A conflict still breaks through: the one loop decides for the focus layer and for the class.
+        self.assertEqual(focus.count("outside[piece] = !member!(piece) && !conflict(piece);"), 1)
+        # Two views share one mask only where neither draws a class under full.
+        self.assertIn("&& !ClassOpacities.Under(global) && !ClassOpacities.Under(local)\n            ? (local.Inactive, _global.Outside)", style)
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        for key in ("sticker_opacity", "sent_modes"):
+            self.assertIn(f'["{key}"] = ', c)
+        # Picking follows what the slot drew: the core's contract (pinned in StatusVisibility), which the shell relies on.
+        self.assertIn("The core's ID pass answers no instance for a dimmed or hidden piece, so only a full class is picked.", focus)
+
+    def test_a_class_under_full_wins_over_the_focus_layer(self):
+        # After the read of block 4: under the old rule (the stronger of the two) a hiding focus layer's members drew
+        # full under a dimmed class, so they were picked although the class was under 1 (ADR-D03.20).
+        model = text(LAB / "app" / "Chrome" / "Model" / "ClassOpacities.cs")
+        self.assertIn("return own != InactiveMode.Normal ? (own, true) : (focus, false);", model)
+        self.assertNotIn("own >= focus", model)
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        self.assertIn("Check(ClassOpacities.Style(layers, focus) == (InactiveMode.Dimmed, true), $\"a dimmed class under the focus layer's {focus}\");", tests)
+        self.assertIn("bool[] outside = StatusPatterns.Outside(pieces, whole ? _ => false : inFocus, conflict);", tests)
+        # FocusLayers.CanPick is the rule in the model; nothing at run time calls it. The shell's picking is the core's.
+        callers = [path.name for folder in (LAB / "app", PROJECT) for path in folder.rglob("*.cs")
+                   if "CanPick(" in text(path) and path.name not in ("Gallery.cs", "D03UiC.cs")]
+        self.assertEqual(callers, [])
+
+    def test_the_checks_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C13OnlyAFullClassIsPicked", "D03C13TheViewSectionSetsEachViewsAmounts", "D03C13AClassUnderFullTakesTheWholeView"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        ui = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertEqual(ui.count("ClassAmountsInTheViewSection(frame, fault)"), 1)
+        self.assertIn("static void ClassAmountsInTheViewSection(", ui)
+
+
+class C14HistoryViews(unittest.TestCase):
+    """C14 (ADR-D03.16; T2-Q2 (3), T2-K3; D03-C-03, C-06 part): selecting a History entry binds the history view to
+    that position and outlines, on the main pair, the pieces the entry moved; hover binds nothing; the pair's own
+    binding is never set; a Jumble session has no history view. The behaviour is the console tests' (D03C14*) and the
+    d03-ui lane's check with its injected fault; these pin the rule, the dock's selection, the hosts' wiring and the
+    shell's style path."""
+
+    def test_the_model_binds_by_the_entry_and_keeps_the_rows_words(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "HistoryViews.cs")
+        for needs in ('public const string OpenRow = "view.open", CloseRow = "view.close", Source = "history";',
+                      'public const string InJumble = "history views are not available in a Jumble session";',
+                      "jumble ? InJumble : command == OpenRow ? (open ? AlreadyOpen : null) : open ? null : NotOpen;",
+                      "Span(moves, selected) is { } span ? ViewBinding.At(span.First + span.Count, Count(moves)) : Head(moves);",
+                      "foreach (int piece in map.Moves[move % map.Moves.Count]) moved[piece] = true;",
+                      "if (moved[piece]) outline[piece] = JumbleOverlay.Entry;",
+                      'public const string OutlineSlot = "outline.history.moved";'):
+            self.assertIn(needs, model)
+        # The rows are the frozen table's own: nothing is added to it and no draft row stands in.
+        table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        ids = {row["id"] for row in table["commands"]}
+        self.assertLessEqual({"view.open", "view.close"}, ids)
+        self.assertNotIn("history.view", text(LAB / "data" / "design" / "command-rows-draft.json"))
+
+    def test_the_dock_selects_by_a_press_and_never_by_hover(self):
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        dock = panels[panels.index("public sealed partial class HistoryPanel : VBoxContainer"):]
+        self.assertIn("public bool Selects { get; set; }", dock)
+        self.assertIn("public string? Selected { get; private set; }", dock)
+        self.assertIn("if (entry != null && Moves.Entries.All(e => e.Id != entry)) entry = null;", dock)
+        row = dock[dock.index("HistoryEntry entry = Moves.Entries[index];"):dock.index("// ADR-D03.35: the first-completed-orbit moment")]
+        self.assertIn("Control row = Row(t, Selected == entry.Id, undone,", row)
+        # A row takes a press only where a host follows the selection, so a dock nobody follows is as it was.
+        self.assertLess(row.index("if (Selects)"), row.index("row.GuiInput += input =>"))
+        self.assertIn("Select(Selected == entry.Id ? null : entry.Id);", row)
+        self.assertIn("public void Select(string? entry)", dock)
+        self.assertEqual(len(re.findall(r"(?<![.\w])Select\(", dock)), 2)
+        for hover in ("MouseEntered", "MouseExited", "InputEventMouseMotion"):
+            self.assertNotIn(hover, row)
+        # A commit after an undo moves the entry off the line: it is no selection then.
+        self.assertEqual(dock.count("DropStaleSelection();"), 2)
+
+    def test_the_view_follows_the_selection_and_the_pair_is_never_bound(self):
+        panel = text(LAB / "app" / "Chrome" / "Ui" / "HistoryViewPanel.cs")
+        self.assertIn("public static (Action Open, Action Close, Action Stop) Follow(ChromeFrame frame, HistoryPanel history, FreeViews views, Action<bool[]?> outline, Func<bool[]?> moved)", panel)
+        self.assertIn("views.Drive(HistoryViews.Source, HistoryViews.Binding(history.Moves, history.Selected));", panel)
+        self.assertIn("frame.Bind(HistoryViews.Pane, binding);", panel)
+        self.assertIn("outline(moved());", panel)
+        self.assertIn("history.Selects = true; history.Refresh();", panel)
+        self.assertIn("history.Selects = false; history.Refresh();", panel)
+        # Only the history view's pane is bound or added: the main pair keeps the binding it has.
+        self.assertEqual(panel.count("frame.Bind("), 1)
+        self.assertEqual(panel.count("frame.AddPane(HistoryViews.Pane,"), 1)
+        self.assertNotIn("FrameModel.Pair,", panel.replace("frame.Model.Drop(HistoryViews.Pane, FrameModel.Pair, DropZone.Right);", ""))
+        for hover in ("MouseEntered", "Hover"):
+            self.assertNotIn(hover, panel)
+        # No other file of the shared library or of the shell takes a History selection's binding (the lane's check
+        # reads it to compare).
+        takes = sorted(path.name for path in list((LAB / "app").rglob("*.cs")) + list(PROJECT.rglob("*.cs")) if "HistoryViews.Binding(" in text(path))
+        self.assertEqual(takes, ["D03UiC.cs", "HistoryViewPanel.cs"])
+
+    def test_only_the_shell_turns_it_on_with_d02_on_and_sample_data(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)\n        {\n            FeedbackModel jobs")
+        block = chrome[on:chrome.index("\n        }\n", on)]
+        self.assertIn("HistoryPanel sampleHistory = sample.Demo.History;", block)
+        self.assertIn("ShellStyle.MovedNow = () => HistoryViews.Moved(sampleHistory.Moves, sampleHistory.Selected, StatusDraft.Map(), ShellStyle.PieceCount);", block)
+        self.assertIn("RowsC.HistoryView = HistoryViewPanel.Follow(frame, sampleHistory, freeViews, _ => ShellStyle.Invalidate(), ShellStyle.MovedNow);", block)
+        self.assertEqual(chrome.count("HistoryViewPanel.Follow("), 1)
+        self.assertEqual(chrome.count("ShellStyle.MovedNow = "), 1)
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("|| ((command == HistoryViews.OpenRow || command == HistoryViews.CloseRow) && argument == HistoryViews.Source && HistoryView != null)\n", rows)
+        self.assertEqual(rows.count("HistoryViews.Reason(command, ShellLocal.Plan.Jumble, HistoryOpen)"), 2)
+        self.assertIn("if (command == HistoryViews.OpenRow) view.Open(); else view.Close();", rows)
+        for key in ("selected", "view_binding", "pair_binding", "moved"):
+            self.assertIn(f'["{key}"] = ', rows)
+        # Look Lab's own host follows nothing: its History dock takes no press.
+        live = "".join(text(path) for path in (LAB / "app" / "Live").rglob("*.cs") if path.name != "D03UiC.cs")
+        self.assertNotIn("HistoryViewPanel", live)
+        self.assertNotIn(".Selects", live)
+
+    def test_the_style_draws_the_moved_set_under_the_later_outlines(self):
+        style = text(PROJECT / "D02" / "ShellStyle.cs")
+        self.assertIn("public static Func<bool[]?>? MovedNow { get; set; }", style)
+        apply = style[style.index("public static int Apply(HostLibrary library, IntPtr host, ulong revision, ulong? bound)"):]
+        # Asked each time the style is sent, so the outline is true of the state bound then.
+        self.assertLess(apply.index("bool[]? entryMoved = MovedNow?.Invoke();"), apply.index("HistoryViews.Outline(outline, entryMoved);"))
+        self.assertIn("if (entryMoved?.Length != PieceCount) entryMoved = null;", apply)
+        self.assertLess(apply.index("HistoryViews.Outline(outline, entryMoved);"), apply.index("if (ShellTurn.Flash is { } flash)"))
+        self.assertEqual(style.count("HistoryViews."), 1)
+        # The pieces come from the sample status map on the bound sample state it names, and from nowhere else.
+        draft = text(PROJECT / "D03" / "StatusDraft.cs")
+        self.assertIn("public static StatusPatterns.SampleMap? Map()", draft)
+        self.assertIn("return _map is { } map && map.State == ShellJumble.Bound ? map : null;", draft)
+
+    def test_the_checks_are_registered_and_the_lane_reads_the_result(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C14ASelectedEntryBindsTheHistoryView", "D03C14TheOutlineIsTheSelectedEntrysMovedSet", "D03C14HistoryViewsAreOffInAJumbleSession"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        ui = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertEqual(ui.count("HistoryOutlineFollowsTheSelection(frame, fault)"), 1)
+        self.assertIn('public const string HoverFault = "d03-history-hover";', ui)
+        self.assertIn('GD.Print($"LOOKLAB_D03_HISTORY_OUTLINE entries={moves.Entries.Count} outlined={outlined}");', ui)
+        lane = text(LAB / "lane_d03.py")
+        self.assertIn('"d03-ui": (r"LOOKLAB_D03_HISTORY_OUTLINE entries=[1-9]\\d* outlined=[1-9]\\d*",),', lane)
+        self.assertIn('("d03-ui", "d03-history-hover"),', lane)
+        self.assertIn("if sum(re.fullmatch(also, line) is not None for line in result.stdout.splitlines()) != 1:", lane)
+
+
+class C15Compare(unittest.TestCase):
+    """C15 (ADR-D03.17; T2-Q3 (1), T2-K1; D03-C-07): a free view is pinned and returned to committed; two states
+    compare by a held flip; the split wipe reads unavailable with the reason that names the core change; the shell
+    sets no cap of its own on the views. The behaviour is the console tests' (D03C15*) and the d03-ui lane's; these
+    pin the rule, the controls, the rows and the hosts' wiring."""
+
+    def test_the_pin_is_on_the_binding_and_the_chip_says_it(self):
+        binding = text(LAB / "app" / "Chrome" / "Model" / "ViewBinding.cs")
+        self.assertIn("public bool Pinned { get; init; }", binding)
+        self.assertIn("public string Words => Pinned ? SourceWords + ", binding)
+        self.assertIn('public string Tip => Pinned ? SourceTip + ". " + PinTip : SourceTip;', binding)
+        chip = text(LAB / "app" / "Chrome" / "Ui" / "BindingChip.cs")
+        self.assertIn("TooltipText = binding.Tip;", chip)
+        self.assertIn('AddChild(ChromeWidgets.Text(binding.Words, "MicroLabel"));', chip)
+
+    def test_a_pinned_view_declines_its_driver_and_nothing_caps_the_views(self):
+        views = text(LAB / "app" / "Chrome" / "Model" / "FreeViews.cs")
+        self.assertIn('public const string PinRow = "view.pin", ReturnRow = "view.committed", WipeRow = "view.compare.wipe";', views)
+        self.assertIn("if (Of(view) is not { Pinned: false }) return false;", views)
+        self.assertIn("Set(view, now with { Pinned = on });", views)
+        self.assertIn("Set(view, ViewBinding.Committed);", views)
+        # T2-K1: no cap of the shell's own. The record holds any number of views; the count of drawn panes is the core's.
+        for cap in ("MaxPanes", "Cap", "Count >", "Length >", "at most"):
+            self.assertNotIn(cap, views.split("public sealed class FreeViews")[1], cap)
+        # The pin and the wipe are the frozen table's rows; the return is a draft row with its request.
+        table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertLessEqual({"view.pin", "view.compare.wipe"}, table)
+        self.assertNotIn("view.committed", table)
+        drafts = {row["id"]: row for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
+        row = drafts["view.committed"]
+        self.assertEqual((row["kind"], row["contexts"], row["request"]), ("view", ["any"], "CR-D03-17"))
+        self.assertIn("Argument: ", row["note"])
+        self.assertLessEqual(len(row["note"].split()), 30)
+        self.assertNotIn("view.committed", text(LAB / "data" / "design" / "keymap.json"))
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        self.assertIn("| CR-D03-17 | `view.committed`", framework)
+
+    def test_the_history_view_follows_the_record(self):
+        panel = text(LAB / "app" / "Chrome" / "Ui" / "HistoryViewPanel.cs")
+        for needs in ("if (now.Pinned) views.Set(HistoryViews.Source, HistoryViews.Recount(now, history.Moves));",
+                      "else if (now.Source == BindingSource.History) views.Drive(HistoryViews.Source, HistoryViews.Binding(history.Moves, history.Selected));",
+                      "if (!opening && panel != null && IsInstanceValid(frame) && !frame.Model.IsOpen(HistoryViews.Pane)) Close();",
+                      "foreach (string line in HistoryViews.Lines(history.Moves, binding, history.Selected != null))"):
+            self.assertIn(needs, panel)
+        model = text(LAB / "app" / "Chrome" / "Model" / "HistoryViews.cs")
+        self.assertIn(": ViewBinding.At(Math.Min(binding.Position, Count(moves)), Count(moves)) with { Pinned = binding.Pinned };", model)
+        self.assertIn("if ((selection || binding.Pinned) && EntryEndingAt(moves, binding.Position) is { } entry)", model)
+
+    def test_the_flip_is_held_and_changes_no_side(self):
+        session = text(LAB / "app" / "Chrome" / "Model" / "Session.cs")
+        self.assertIn("public void Flip(bool held) { if (held == Flipped) return; Flipped = held; Safe.Raise(Flipping); }", session)
+        self.assertIn("public PreviewSide Shown => Flipped ? Other(Side) : Side;", session)
+        compare = text(LAB / "app" / "Chrome" / "Ui" / "PreviewCompare.cs")
+        self.assertIn("bool before = model.Shown != PreviewSide.After, after = model.Shown != PreviewSide.Before;", compare)
+        self.assertNotIn("model.Side", compare)
+        self.assertIn("model.Flipping += () => { if (IsInstanceValid(this)) QueueRedraw(); };", compare)
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        view = panels[panels.index("public sealed partial class PreviewPanel : VBoxContainer"):panels.index("public sealed partial class HistoryPanel : VBoxContainer")]
+        self.assertIn("public bool Flips { get; set; }", view)
+        held = view[view.index("if (Flips)"):]
+        for needs in ("flip.Disabled = both;", "flip.ButtonDown += () => Model.Flip(true);", "flip.ButtonUp += () => Model.Flip(false);",
+                      "flip.TreeExiting += () => Model.Flip(false);"):
+            self.assertIn(needs, held)
+        # The control is direct manipulation, as the scrub's click is: it runs no row, and no row is named for it.
+        self.assertNotIn("Safe.Raise(Command", held[:held.index("head.AddChild(flip);")])
+        # Off until a host turns it on: the shell does, with D02 on; Look Lab's own preview view has none.
+        live = "".join(text(path) for path in (LAB / "app" / "Live").rglob("*.cs") if path.name != "D03UiC.cs")
+        self.assertNotIn("Flips", live)
+        preview = text(PROJECT / "D02" / "ShellPreview.cs")
+        self.assertIn("panel = new PreviewPanel(Model, () => frame.Tokens, drawn: true) { Flips = true };", preview)
+        self.assertIn("comparison = Model.Flipped ? PreviewModel.Other(plain) : plain;", preview)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)\n        {\n            FeedbackModel jobs")
+        self.assertIn("sample.Demo.PreviewView.Flips = true; sample.Demo.PreviewView.Refresh();", chrome[on:chrome.index("\n        }\n", on)])
+
+    def test_the_shell_carries_the_rows_and_the_wipe_reads_unavailable(self):
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("|| ((command == FreeViews.PinRow || command == FreeViews.ReturnRow) && Views != null)\n        || command == FreeViews.WipeRow;", rows)
+        for needs in ("FreeViews.PinRow => Views?.PinReason(argument),", "FreeViews.ReturnRow => Views?.ReturnReason(argument),",
+                      "FreeViews.WipeRow => FreeViews.WipeReason,", "if (command == FreeViews.WipeRow) return;",
+                      "string? refused = command == FreeViews.PinRow ? views.Pin(argument, out said) : views.Return(argument, out said);"):
+            self.assertIn(needs, rows)
+        views = text(LAB / "app" / "Chrome" / "Model" / "FreeViews.cs")
+        self.assertIn('public const string WipeReason = "the split wipe needs two states drawn in one pane, a core change (ADR-D03.17); hold Flip in the preview view to compare two states";', views)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)\n        {\n            FeedbackModel jobs")
+        block = chrome[on:chrome.index("\n        }\n", on)]
+        self.assertIn("var freeViews = new FreeViews();", block)
+        self.assertEqual(chrome.count("RowsC.Views = "), 1)
+        self.assertIn("RowsC.Views = freeViews;", block)
+
+    def test_the_checks_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C15APinnedViewKeepsItsSource", "D03C15TheHeldFlipShowsTheOtherState"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        ui = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertEqual(ui.count("APinnedViewKeepsItsSourceAndTheFlipIsHeld(host, frame, fault)"), 1)
+        self.assertIn("static void APinnedViewKeepsItsSourceAndTheFlipIsHeld(", ui)
+
+
+class C16StylesAfterAnAdoption(unittest.TestCase):
+    """C16 (ADR-D03's section 9, item 4; D02-18): the core drops the per-piece style at each adoption. The shell sends
+    the adopted revision's words as before, and the outline words that follow the pieces go ahead to a revision that is
+    handed out but not adopted yet, so its first frame draws them. The rule is the console test's
+    (D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords, which failed on the old rule); these pin the rule, the
+    shell's style path and what the held send may carry."""
+
+    def test_the_rule_sends_ahead_to_a_pending_revision(self):
+        sends = text(LAB / "app" / "Chrome" / "Model" / "StyleSends.cs")
+        self.assertIn("public static (bool Adopted, bool Held) Plan(ulong adopted, ulong pending, ulong sentAdopted, ulong sentHeld, bool changed) =>", sends)
+        self.assertIn("(changed || adopted != sentAdopted, pending != 0 && (changed || pending != sentHeld));", sends)
+        # The host's contract, which the console test's stand-in follows.
+        library = text(PROJECT / "HostLibrary.cs")
+        self.assertIn("one for a revision handed out but not adopted yet is held and set", library)
+        self.assertIn("The core drops it at the next adoption", library)
+
+    def test_the_style_path_follows_the_rule(self):
+        style = text(PROJECT / "D02" / "ShellStyle.cs")
+        apply = style[style.index("public static int Apply(HostLibrary library, IntPtr host, ulong revision, ulong? bound)"):style.index("private static (int? Hovered, int? Selected) PieceMarks(byte[] outline)")]
+        self.assertIn("ulong pending = PendingAfter(revision);", apply)
+        self.assertIn("var (sendAdopted, sendHeld) = StyleSends.Plan(revision, pending, _revision, _held.For, _dirty || ShellSlice.Restyle);", apply)
+        # The adopted revision's send is as it was: skipped only when nothing changed at the same revision.
+        self.assertLess(apply.index("if (!sendAdopted)"), apply.index("bool stateStyle = JumbleStyle.BoundFor(bound, revision);"))
+        self.assertNotIn("revision == _revision", apply)
+        # The held send follows a sent or an unchanged adopted style, never a refused one: both exits come after it.
+        self.assertEqual(apply.count("if (sendHeld) SendHeld(library, host, pending);"), 2)
+        self.assertLess(apply.index("_dirty = false;"), apply.rindex("if (sendHeld) SendHeld(library, host, pending);"))
+        # Both passes draw the pieces' own outlines by the model's one rule.
+        self.assertEqual(style.count("StyleSends.Marks(outline, hovered, selected, ShellError.Pieces);"), 1)
+        self.assertEqual(style.count("StyleSends.Held(PieceCount, hovered, selected, ShellError.Pieces, SentHeight)"), 1)
+
+    def test_the_held_send_carries_only_what_follows_the_pieces(self):
+        # After the read of block 4: the bytes and the record are the model's, so the console test drives them
+        # (D03C16TheHeldSendCarriesThePieceMarksOnce); the shell's SendHeld only hands them to the host.
+        style = text(PROJECT / "D02" / "ShellStyle.cs")
+        held = style[style.index("private static void SendHeld(HostLibrary library, IntPtr host, ulong pending)"):]
+        held = held[:held.index("\n    }\n") + 7]
+        self.assertIn("var (hovered, selected) = Picked();", held)
+        self.assertIn("_held.Send(pending, StyleSends.Held(PieceCount, hovered, selected, ShellError.Pieces, SentHeight),", held)
+        self.assertIn("(ahead, outline) => library.SetPieceStyle(host, ahead, HostLibrary.StyleOutline, outline, false));", held)
+        # Nothing of the bound state goes ahead: its state is not known before the bind.
+        for state in ("_tintOutline", "_tintFill", "_lines", "_cut", "_global", "_local", "MovedNow", "StyleFill", "SetViewStyle", "ShellTurn.Flash"):
+            self.assertNotIn(state, held, state)
+        self.assertIn("public static ulong HeldFor => _held.For;", style)
+        self.assertIn("public static int HeldCode => _held.Code;", style)
+        picked = style[style.index("private static (int? Hovered, int? Selected) Picked() =>"):style.index("private static readonly HeldSend _held = new();")]
+        for own in ("ShellPick.Hover", "ShellPick.Selection", "hover.Piece < PieceCount", "selection.Piece < PieceCount"):
+            self.assertIn(own, picked)
+        # The model: the words, their order, the height mode's packing, and a send that counts as tried at once.
+        sends = text(LAB / "app" / "Chrome" / "Model" / "StyleSends.cs")
+        self.assertIn("public const byte Selected = 1, Hovered = 2, Error = 0x10;", sends)
+        self.assertIn("public const byte StyleError = 0x10;", text(PROJECT / "HostLibrary.cs"))
+        self.assertIn("public const byte Selected = StyleSends.Selected, Hovered = StyleSends.Hovered;", style)
+        marks = sends[sends.index("public static void Marks("):sends.index("public static byte[] Held(")]
+        self.assertLess(marks.index("outline[hover] = Hovered;"), marks.index("outline[pick] = Selected;"))
+        self.assertLess(marks.index("outline[pick] = Selected;"), marks.index("outline[piece] |= Error;"))
+        made = sends[sends.index("public static byte[] Held("):sends.index("public sealed class HeldSend")]
+        self.assertIn("outline[piece] = JumbleStyle.Encode(outline[piece], 0, true, OverlayInk.None, false, false).Outline;", made)
+        record = sends[sends.index("public sealed class HeldSend"):]
+        self.assertLess(record.index("For = pending;"), record.index("Code = send(pending, outline);"))
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn('views["style_held"] = ', rows)
+        self.assertIn('["revision"] = ShellStyle.HeldFor,', rows)
+
+    def test_the_check_is_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords", "D03C16TheHeldSendCarriesThePieceMarksOnce"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        self.assertIn("private sealed class C16Host", tests)
+
+
+class AfterTheReadOfBlock4(unittest.TestCase):
+    """The minors of the read of 2424184f (the integrator, 7 December 2026)."""
+
+    def test_a_map_with_no_moves_names_no_moved_piece(self):
+        views = text(LAB / "app" / "Chrome" / "Model" / "HistoryViews.cs")
+        self.assertIn("if (map == null || map.Moves.Count == 0 || Span(moves, selected) is not { } span) return null;", views)
+        self.assertIn('"a moved set from a map with no moves"', text(LAB / "tests" / "D03CTests.cs"))
+
+    def test_the_canvas_rows_frame_state_is_dropped_with_the_frame(self):
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        forget = c[c.index("internal static void Forget()"):]
+        self.assertIn("HistoryView = null; Views = null; Presets = null;", forget[:200])
+        a = text(PROJECT / "D03" / "RowsA.cs")
+        forgot = a[a.index("internal static void Forget(object frame)"):]
+        forgot = forgot[:forgot.index("\n    }\n")]
+        # RowsA's owner check comes first, so an older frame leaving the tree leaves a newer shell's state alone.
+        self.assertLess(forgot.index("if (!ReferenceEquals(Owner, frame))"), forgot.index("RowsC.Forget();"))
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("frame.TreeExiting += () => RowsA.Forget(frame);", chrome)
+        for line in ("RowsC.Views = freeViews;", "RowsC.HistoryView = HistoryViewPanel.Follow(", "RowsC.Presets = _presets = presets;"):
+            self.assertIn(line, chrome)
 
 
 if __name__ == "__main__":
