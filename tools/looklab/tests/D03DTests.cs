@@ -36,7 +36,102 @@ internal static partial class Program
         (nameof(D03D13ACellIsADeclarationAndItsRegionAndAnEditRunsNothing), D03D13ACellIsADeclarationAndItsRegionAndAnEditRunsNothing),
         (nameof(D03D14ACheckedLogIsAViewOfItsSavedStateAndItsHistoryScrubs), D03D14ACheckedLogIsAViewOfItsSavedStateAndItsHistoryScrubs),
         (nameof(D03D15TheRailAndTheSetsNameTheirInstruments), D03D15TheRailAndTheSetsNameTheirInstruments),
+        (nameof(D03D16BothVersionsAreKeptUntilTheSolverChooses), D03D16BothVersionsAreKeptUntilTheSolverChooses),
     };
+
+    // D16 (ADR-D01.79, revision 6's R-3; D03-E-13): the restore at start and the choice between the two versions of a
+    // document whose file changed on disk since the exit. A dirty document comes back dirty and an untitled one
+    // untitled. A changed document holds both versions until the solver chooses with the one row. "show" flips the
+    // version the pane shows and changes nothing else. "keep" keeps the contents at exit, unsaved against the file
+    // as it is on disk. "file" takes the file's bytes, and a log is checked again. Until the choice a save does not
+    // write over the file on disk, and an exit keeps both versions. Only Save writes a file.
+    private static void D03D16BothVersionsAreKeptUntilTheSolverChooses()
+    {
+        var (store, compiler, _) = D03DSample();
+        var atExit = new DocumentSet(store, compiler);
+        foreach (string path in SampleDocuments.OpenAtExit) atExit.Open(path);
+        Equal(atExit.Edit("sweep.6cs", "edition at exit"), null);
+        Document untitled = atExit.New(DocumentKind.Script);
+        Equal(atExit.Edit(untitled.Id, "# never saved"), null);
+        string inventory = atExit.ExitInventory();
+        // Since the exit two files changed on disk: the edited script's, and the mid log's, which now holds the
+        // endgame log's bytes.
+        string endgame = Encoding.UTF8.GetString(store.Read(SampleDocuments.EndgameLogPath)!);
+        store.Write("sweep.6cs", Encoding.UTF8.GetBytes("edition on disk"));
+        store.Write(SampleDocuments.MidLogPath, Encoding.UTF8.GetBytes(endgame));
+        int writes = store.Writes;
+
+        DocumentSet set = DocumentSet.Restore(inventory, store, compiler);
+        Sequence(set.Documents.Select(d => d.Id), atExit.Documents.Select(d => d.Id), "the restored documents");
+        Document sweep = set.Documents.Single(d => d.Id == "sweep.6cs"), mid = set.Documents.Single(d => d.Id == SampleDocuments.MidLogPath);
+        Document never = set.Documents.Single(d => d.Id == untitled.Id);
+        Check(sweep.Dirty && sweep.Text == "edition at exit" && sweep.DiskText == "edition on disk", "the dirty document did not come back dirty with both versions");
+        Check(never.Dirty && never.Path == null && never.PathMark == "never saved" && never.Text == "# never saved" && never.DiskText == null,
+            "the untitled document did not come back untitled");
+        Check(!mid.Dirty && mid.Verified && mid.Facts!.Moves == 2 && mid.DiskText == endgame, "the clean log did not come back clean with both versions");
+        Check(set.Documents.Where(d => d != sweep && d != mid).All(d => d.DiskText == null), "an unchanged file offers a choice");
+
+        // The row is the set's. It is refused on a document that holds one version, and without one of its words.
+        Check(DocumentSet.Handles(DiskChoice.Row) && DiskChoice.Row == "file.document.disk", "the set does not handle the row");
+        foreach (string id in new[] { "census.6cs", untitled.Id, "session" })
+        {
+            set.Activate(id);
+            foreach (string? word in new[] { null, DiskChoice.ShowWord, DiskChoice.KeepWord, DiskChoice.FileWord })
+                Equal(set.Unavailable(DiskChoice.Row, word), DiskChoice.NotChanged, "the row on " + id);
+            Equal(set.Execute(DiskChoice.Row, DiskChoice.KeepWord), DiskChoice.NotChanged, "the row ran on " + id);
+        }
+        set.Activate("sweep.6cs");
+        foreach (string? word in new[] { null, "", "both", "discard", "Keep" })
+            Equal(set.Unavailable(DiskChoice.Row, word), DiskChoice.Words, "the row with the word " + word);
+        foreach (string word in new[] { DiskChoice.ShowWord, DiskChoice.KeepWord, DiskChoice.FileWord })
+            Equal(set.Unavailable(DiskChoice.Row, word), null, "the row with " + word);
+
+        // Until the choice, a save does not write over the file on disk. A save under another name is no such write.
+        Equal(set.Unavailable("file.document.save", null), DiskChoice.ChooseFirst);
+        Equal(set.Unavailable("file.document.save_as", "SWEEP.6cs"), DiskChoice.ChooseFirst);
+        Equal(set.Unavailable("file.document.save_as", "sweep-kept.6cs"), null);
+        Equal(set.Execute("file.document.save", null), DiskChoice.ChooseFirst);
+        Equal(store.Writes, writes, "a refused save wrote a file");
+
+        // show: the other version in the pane, and nothing else.
+        Check(!sweep.ShowsDisk && sweep.Shown == "edition at exit" && DiskChoice.Line(sweep) == DiskChoice.Notice + " · " + DiskChoice.ShowsKept,
+            "the pane does not begin on the contents at exit");
+        Equal(DiskChoice.ShowLabel(sweep.ShowsDisk), "Show file on disk");
+        string digest = sweep.Digest;
+        string? saved = sweep.SavedDigest;
+        Equal(set.Execute(DiskChoice.Row, DiskChoice.ShowWord), DiskChoice.ShowsFile + " · sweep.6cs");
+        Check(sweep.ShowsDisk && sweep.Shown == "edition on disk" && DiskChoice.Line(sweep) == DiskChoice.Notice + " · " + DiskChoice.ShowsFile, "show does not show the file on disk");
+        Check(sweep.Text == "edition at exit" && sweep.Digest == digest && sweep.SavedDigest == saved && sweep.DiskText == "edition on disk" && sweep.Dirty, "show changed the document");
+        Equal(DiskChoice.ShowLabel(sweep.ShowsDisk), "Show exit contents");
+        Equal(set.Execute(DiskChoice.Row, DiskChoice.ShowWord), DiskChoice.ShowsKept + " · sweep.6cs");
+        Check(!sweep.ShowsDisk && sweep.Shown == "edition at exit", "a second show does not return to the contents at exit");
+        // An exit before the choice keeps both versions, and the next start offers them again.
+        Document again = DocumentSet.Restore(set.ExitInventory(), store, compiler).Documents.Single(d => d.Id == "sweep.6cs");
+        Check(again.Text == "edition at exit" && again.DiskText == "edition on disk" && again.Dirty && !again.ShowsDisk, "an exit before the choice lost a version");
+
+        // keep: the contents at exit stay, from the pane's other version too, unsaved against the file as it is on
+        // disk. The file is written by Save alone.
+        set.Execute(DiskChoice.Row, DiskChoice.ShowWord);
+        Equal(set.Execute(DiskChoice.Row, DiskChoice.KeepWord), "kept the contents at exit · sweep.6cs is not written until Save");
+        Check(sweep.Text == "edition at exit" && sweep.DiskText == null && !sweep.ShowsDisk && sweep.Shown == sweep.Text && sweep.Dirty, "keep did not keep the contents at exit");
+        Equal(sweep.SavedDigest, new DocumentSet(store, compiler).Open("sweep.6cs")!.SavedDigest, "the kept document is not compared with the file on disk");
+        Check(!sweep.Signature(null, false).Tip.Contains("changed on disk", StringComparison.Ordinal), "the tab still says the file changed");
+        Equal(set.Unavailable(DiskChoice.Row, DiskChoice.KeepWord), DiskChoice.NotChanged, "a second choice");
+        Check(store.Writes == writes && Encoding.UTF8.GetString(store.Read("sweep.6cs")!) == "edition on disk", "the choice wrote a file");
+        Equal(set.Execute("file.document.save", null), "saved sweep.6cs");
+        Check(store.Writes == writes + 1 && Encoding.UTF8.GetString(store.Read("sweep.6cs")!) == "edition at exit" && !sweep.Dirty, "Save did not write the kept contents");
+        // A start after the choice offers nothing for that document: its file did not change since.
+        Check(DocumentSet.Restore(set.ExitInventory(), store, compiler).Documents.Single(d => d.Id == "sweep.6cs") is { DiskText: null, Dirty: false }, "a chosen document offers the choice again");
+
+        // file: the document takes the file's bytes and the contents at exit are dropped; a log is checked again.
+        set.Activate(SampleDocuments.MidLogPath);
+        Equal(set.Execute(DiskChoice.Row, DiskChoice.FileWord), "took the file on disk · the contents at exit of mid.sample-log are dropped");
+        Check(mid.Text == endgame && mid.DiskText == null && !mid.Dirty && !mid.ShowsDisk && mid.Shown == endgame, "file did not take the file's bytes");
+        Check(mid.Verified && mid.Facts!.Moves == 3, "the log that took the file's bytes was not checked again");
+        Equal(store.Writes, writes + 1, "taking the file's bytes wrote a file");
+        Equal(set.Unavailable(DiskChoice.Row, DiskChoice.FileWord), DiskChoice.NotChanged, "a second choice on the log");
+        Check(set.Documents.All(d => d.DiskText == null), "a choice is still open");
+    }
 
     // D15 (ADR-D03.23; ADR-D01.77; D03-C-15 (part), D03-S-12): the instruments the canvas places on the rail, on the
     // Library's set rows and on the kinds of the focus-layer editor. Every orbit's orientation group has its

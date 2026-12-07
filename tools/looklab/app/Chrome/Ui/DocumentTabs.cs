@@ -259,6 +259,11 @@ public sealed partial class DocumentBody : VBoxContainer
     // (LogViewBox), a row above the log's details. The host gives the view (View). A pane whose log has no view
     // holds no block.
     private LogViewBox? view;
+    // ADR-D03 D16 (ADR-D01.79, revision 6's R-3): the choice between the two versions of a document whose file
+    // changed on disk since the exit (DiskChoiceBar), a row after the import's gate. It shows while the document
+    // shown holds both versions, and the pane's text is then the version the document names (Document.Shown). The
+    // host takes the word chosen (DiskChosen: show, keep or file).
+    private readonly DiskChoiceBar disk = new();
     private readonly VBoxContainer details = new();
     private readonly TextEdit text = new() { Editable = false, SizeFlagsVertical = SizeFlags.ExpandFill };
     public event Action<string>? ImportAnswered;
@@ -266,12 +271,19 @@ public sealed partial class DocumentBody : VBoxContainer
     public event Action? CompareClosed;
     public bool Compared => compare != null;
     public LogView? Viewing => view?.View;
+    public event Action<string>? DiskChosen;
+    public bool DiskOffered => disk.Offered;
+    public string DiskLine => disk.Line;
+    // The text the pane shows now.
+    public string ShownText => text.Text;
 
     public DocumentBody()
     {
         Name = "DocumentBody";
         gate.Answered += word => Safe.Raise(ImportAnswered, word);
         AddChild(gate);
+        disk.Chosen += word => Safe.Raise(DiskChosen, word);
+        AddChild(disk);
         AddChild(details);
         AddChild(text);
     }
@@ -317,7 +329,8 @@ public sealed partial class DocumentBody : VBoxContainer
         if (document.ReadOnly) Line("read-only: " + document.Reason, "DimLabel");
         foreach (DocumentProblem problem in problems.Where(problem => problem.DocumentId == document.Id))
             Line(problem.Text, problem.Dimmed ? "DimLabel" : "");
-        if (text.Text != document.Text) text.Text = document.Text;
+        disk.Offer(document);
+        if (text.Text != document.Shown) text.Text = document.Shown;
     }
 
     private void Line(string words, string variation)

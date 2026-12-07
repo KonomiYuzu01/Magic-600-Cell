@@ -1,0 +1,56 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-d-restore",
+  "resolution": "1280x720",
+  "note": "ADR-D03 D16 in sample mode (ADR-D01.79, revision 6's R-3; D03-E-13): the choice between the two versions of a document whose file changed on disk since the last exit. The sample's documents come back by the restore, and sweep.6cs alone is marked. On census.6cs the row is refused. On sweep.6cs the pane holds the bar: its line, the other version, Keep exit contents and Use file on disk. The row without a word is refused, and Save is refused until a version is chosen. The bar's first button shows the file on disk in the pane, then the contents at exit again. Showing another document hides the bar, and it is back with sweep.6cs. Keep exit contents closes the bar: the mark goes and the tab reads unsaved; the row is then refused, and Save writes the kept contents. Use file on disk is the console test's and the Look Lab check's: the sample has one changed file. How the bar reads in the pane is the attended row's.",
+  "steps": [
+    {
+      "wait_ms": 3000
+    },
+    {
+      "command": "file.document.open",
+      "argument": "census.6cs"
+    },
+    {
+      "command": "file.document.disk",
+      "argument": "keep"
+    },
+    {
+      "command": "file.document.open",
+      "argument": "sweep.6cs"
+    },
+    {
+      "command": "file.document.disk"
+    },
+    {
+      "command": "file.document.save"
+    },
+    {
+      "click_text": "Show file on disk"
+    },
+    {
+      "click_text": "Show exit contents"
+    },
+    {
+      "command": "file.document.open",
+      "argument": "census.6cs"
+    },
+    {
+      "command": "file.document.open",
+      "argument": "sweep.6cs"
+    },
+    {
+      "click_text": "Keep exit contents"
+    },
+    {
+      "command": "file.document.disk",
+      "argument": "keep"
+    },
+    {
+      "command": "file.document.save"
+    },
+    {
+      "wait_ms": 500
+    }
+  ]
+}

@@ -803,6 +803,110 @@ def expect_instruments(dumps: list[dict], source: dict, state: str | None) -> li
 EXPECT[INSTRUMENTS] = expect_instruments
 IN_SAMPLE_MODE.add(INSTRUMENTS)
 
+
+# D16 (ADR-D01.79, revision 6's R-3; D03-E-13; CR-D03-20): the choice between the two versions of a document whose
+# file changed on disk since the last exit, the draft row file.document.disk, in sample mode. The dump's
+# "documents.disk" object is the choice the pane of the document shown offers, where its bar shows: the document, the
+# version the pane shows (keep: the contents at exit; file: the file on disk), the bar's line, and the lengths of the
+# two versions and of the pane's text. It is null where no bar shows.
+RESTORE = "d03-d-restore"
+RESTORE_CHANGED, RESTORE_OTHER = "sweep.6cs", "census.6cs"
+RESTORE_STEPS = ["start", "wait 3000 ms", f"command file.document.open {RESTORE_OTHER}", "command file.document.disk keep",
+                 f"command file.document.open {RESTORE_CHANGED}", "command file.document.disk", "command file.document.save",
+                 "click text Show file on disk", "click text Show exit contents", f"command file.document.open {RESTORE_OTHER}",
+                 f"command file.document.open {RESTORE_CHANGED}", "click text Keep exit contents", "command file.document.disk keep",
+                 "command file.document.save", "wait 500 ms"]
+# The version the pane shows after each step at which the bar shows, the step whose press keeps the contents at exit,
+# and the step whose Save writes them.
+RESTORE_SHOWS = {4: "keep", 5: "keep", 6: "keep", 7: "file", 8: "keep", 10: "keep"}
+RESTORE_KEPT, RESTORE_SAVED = 11, 13
+# The document shown after each step.
+RESTORE_ACTIVE = ["session"] * 2 + [RESTORE_OTHER] * 2 + [RESTORE_CHANGED] * 5 + [RESTORE_OTHER] + [RESTORE_CHANGED] * 5
+# The bar's words (DiskChoice): its line with the version shown, and its three buttons with the first one's two faces.
+RESTORE_NOTICE = "Changed on disk since the last exit"
+RESTORE_LINE = {"keep": RESTORE_NOTICE + " \u00b7 showing the contents at exit", "file": RESTORE_NOTICE + " \u00b7 showing the file on disk"}
+RESTORE_SHOW = {"keep": "Show file on disk", "file": "Show exit contents"}
+RESTORE_BUTTONS = ("Keep exit contents", "Use file on disk")
+# What the frame says (a refusal is the row's label, then the reason; a row that ran says DiskChoice's line).
+RESTORE_NOT_CHANGED = "Choose document version: its file has not changed on disk since the exit"
+RESTORE_SAID = {
+    3: RESTORE_NOT_CHANGED,
+    5: "Choose document version: choose show, keep or file",
+    6: "Save document: its file changed on disk since the exit \u00b7 choose a version first",
+    7: f"showing the file on disk \u00b7 {RESTORE_CHANGED}",
+    8: f"showing the contents at exit \u00b7 {RESTORE_CHANGED}",
+    11: f"kept the contents at exit \u00b7 {RESTORE_CHANGED} is not written until Save",
+    12: RESTORE_NOT_CHANGED,
+    13: f"saved {RESTORE_CHANGED}",
+}
+
+
+def expect_restore(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """D16 in sample mode (ADR-D01.79, revision 6's R-3): the six sample documents come back by the restore, and
+    sweep.6cs alone is marked changed on disk, until its version is chosen. The row is refused on a document whose
+    file did not change. On sweep.6cs the pane holds the bar, and only while that document is shown: its line names
+    the version in the pane, and the pane's text is that version, the file on disk being one character longer than
+    the contents at exit. The row without a word and Save are refused while both versions are kept, and neither
+    changes a document. Keep exit contents closes the bar: the mark goes, the tab reads unsaved, and the row is
+    refused from then on; Save then writes the kept contents and the tab reads saved. No other tab ever reads
+    unsaved or marked, and no document's lamp changes."""
+    if [dump.get("do") for dump in dumps] != RESTORE_STEPS:
+        return [f"the steps written were {[dump.get('do') for dump in dumps]}"]
+    problems = []
+    if dumps[0].get("sample") is not True:
+        problems.append("the restore's script runs outside sample mode")
+    for i, dump in enumerate(dumps):
+        problems += lamp_problems(i, dump)
+        docs = dump.get("documents") or {}
+        tabs = docs.get("tabs") or []
+        if [tab.get("id") for tab in tabs] != SAMPLE_DOCUMENTS:
+            problems.append(f"step {i}: the documents are {[tab.get('id') for tab in tabs]}")
+        if docs.get("active") != RESTORE_ACTIVE[i]:
+            problems.append(f"step {i}: the document shown is {docs.get('active')!r}, expected {RESTORE_ACTIVE[i]!r}")
+        marked = [tab.get("id") for tab in tabs if tab.get("diskChanged")]
+        if marked != ([RESTORE_CHANGED] if i < RESTORE_KEPT else []):
+            problems.append(f"step {i}: the documents marked changed on disk are {marked}")
+        dirty = [tab.get("id") for tab in tabs if tab.get("dirty")]
+        if dirty != ([RESTORE_CHANGED] if RESTORE_KEPT <= i < RESTORE_SAVED else []):
+            problems.append(f"step {i}: the documents that read unsaved are {dirty}")
+        if lamps(dump) != lamps(dumps[0]):
+            problems.append(f"step {i}: a document's lamp changed")
+        words = [line for _group, line in map(tuple, dump.get("lines") or [])]
+        disk, shows = docs.get("disk"), RESTORE_SHOWS.get(i)
+        if shows is None:
+            if disk is not None:
+                problems.append(f"step {i}: the pane offers a choice where none is open: {disk!r}")
+            on_screen = [word for word in (*RESTORE_LINE.values(), *RESTORE_SHOW.values(), *RESTORE_BUTTONS) if word in words]
+            if on_screen:
+                problems.append(f"step {i}: the bar's words are on screen with no choice open: {on_screen}")
+            continue
+        if not isinstance(disk, dict) or disk.get("document") != RESTORE_CHANGED or disk.get("shows") != shows:
+            problems.append(f"step {i}: the choice is {disk!r}, expected {RESTORE_CHANGED} showing {shows!r}")
+            continue
+        if disk.get("line") != RESTORE_LINE[shows]:
+            problems.append(f"step {i}: the bar's line is {disk.get('line')!r}")
+        kept, file, pane = (disk.get(key) for key in ("kept_chars", "file_chars", "pane_chars"))
+        if not all(isinstance(n, int) and not isinstance(n, bool) for n in (kept, file, pane)) or file != kept + 1:
+            problems.append(f"step {i}: the two versions are {kept!r} and {file!r} characters long")
+        elif pane != (file if shows == "file" else kept):
+            problems.append(f"step {i}: the pane's text is {pane} characters long while it shows {shows!r}")
+        for word in (RESTORE_LINE[shows], RESTORE_SHOW[shows], *RESTORE_BUTTONS):
+            if words.count(word) != 1:
+                problems.append(f"step {i}: {word!r} is on screen {words.count(word)} times")
+        other = "file" if shows == "keep" else "keep"
+        for word in (RESTORE_LINE[other], RESTORE_SHOW[other]):
+            if word in words:
+                problems.append(f"step {i}: {word!r} is on screen while the pane shows {shows!r}")
+    for i, said in RESTORE_SAID.items():
+        if not any(said in line for line in frame_lines(dumps[i])):
+            problems.append(f"step {i}: the frame does not say {said!r}: {frame_lines(dumps[i])!r}")
+    return problems
+
+
+EXPECT[RESTORE] = expect_restore
+IN_SAMPLE_MODE.add(RESTORE)
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); adds, never rebinds."""
     run.EXPECT.update(EXPECT)

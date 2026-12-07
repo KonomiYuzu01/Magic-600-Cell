@@ -153,7 +153,7 @@ class D1Dumps(unittest.TestCase):
         self.assertIs(run.ON_FIXTURE, fixture)
         self.assertIn("d03-d-dump", expect)
         self.assertEqual(sample, {"y", "d03-d-dump", "d03-d-documents", "d03-d-compile-key", "d03-d-import", "d03-d-log-layout",
-                                  "d03-d-log-compare", "d03-d-notebook", "d03-d-log-view", "d03-d-instruments"})
+                                  "d03-d-log-compare", "d03-d-notebook", "d03-d-log-view", "d03-d-instruments", "d03-d-restore"})
         for name in (p.stem for p in (SHELL / "d02_scripts").glob("d03-d-*.json")):
             self.assertIn(name, d.EXPECT)
 
@@ -1130,7 +1130,7 @@ class D12LogCompare(unittest.TestCase):
     def test_console_and_look_lab_checks_carry_d12(self):
         name = "D03D12TwoLogsCompareAtTheLevelNamed"
         self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
-        self.assertIn('"file.log.layout", "file.log.compare" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
+        self.assertIn('"file.log.layout", "file.log.compare", "file.document.disk" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
         lane = text(LAB / "app" / "Live" / "D03UiD.cs")
         self.assertIn("        TwoLogsCompareInABlockOfTheLogsPane(host, frame, fault);\n", lane)
         self.assertIn('GD.Print("LOOKLAB_D03_LOG_COMPARE lines=" + differ.Lines.Count + " drops=" + drops.Count);', lane)
@@ -1618,6 +1618,201 @@ class D15Instruments(unittest.TestCase):
         lane = text(LAB / "app" / "Live" / "D03UiD.cs")
         self.assertIn("        InstrumentsLeadTheRailTheSetRowsAndTheKinds(host, frame, fault);\n", lane)
         self.assertIn('GD.Print("LOOKLAB_D03_INSTRUMENTS rail=" + rail.Glyphs.Count(role => role != null) + " sets=" + sets + " kinds=" + Marks(editor).Count);', lane)
+
+
+class D16Restore(unittest.TestCase):
+    """D16 (ADR-D01.79, revision 6's R-3; D03-E-13; CR-D03-20): the restore at start and the choice between the two
+    versions of a document whose file changed on disk since the exit. The behaviour is the console test's (D03D16*),
+    the Look Lab check's and the window script's; these pin that the document holds both versions until one of the
+    row's words chooses, that the choice writes no file and a save does not write over the file before it, that
+    the bar is a row of the pane which gives its word to the host, the shell's wiring and dump, the draft row, and
+    the script's expectation."""
+
+    MODEL = LAB / "app" / "Chrome" / "Model" / "Documents.cs"
+    BAR = LAB / "app" / "Chrome" / "Ui" / "DiskChoiceBar.cs"
+
+    def test_the_document_holds_both_versions_until_a_word_chooses(self):
+        model = text(self.MODEL)
+        self.assertIn('public const string Row = "file.document.disk";', model)
+        self.assertIn('public const string ShowWord = "show", KeepWord = "keep", FileWord = "file";', model)
+        self.assertIn("public string Shown => ShowsDisk && DiskText != null ? DiskText : Text;", model)
+        # The restore keeps the file's bytes beside the contents at exit, with their digest.
+        self.assertIn("                if (store.Read(path) is { } bytes && Document.Hash(bytes) is { } onDisk && onDisk != doc.SavedDigest)\n"
+                      "                {\n"
+                      "                    doc.DiskText = Encoding.UTF8.GetString(bytes);\n"
+                      "                    doc.DiskDigest = onDisk;\n", model)
+        choice = model.split("    public string? Disk(string id, string? word)")[1].split("    public string? CompileDocument(string id)")[0]
+        self.assertIn("        if (Unavailable(doc, DiskRow, word) is { } reason) return reason;\n", choice)
+        self.assertIn("            doc.ShowsDisk = !doc.ShowsDisk;\n            return null;\n", choice)
+        self.assertIn("        if (word == DiskChoice.FileWord) doc.Text = doc.DiskText!;\n"
+                      "        doc.SavedDigest = doc.DiskDigest ?? Document.Hash(Encoding.UTF8.GetBytes(doc.DiskText!));\n"
+                      "        Settle(doc);\n"
+                      "        if (word == DiskChoice.FileWord && doc.Kind == DocumentKind.Log) Compile(doc);\n", choice)
+        # The choice writes no file: the store is written by Write alone, which Save and Save as call.
+        self.assertNotIn("store.", choice)
+        self.assertEqual(model.count("store.Write(path, bytes);"), 1)
+        # The row is the set's; it is refused on one version and without a word, and a save waits for the choice.
+        self.assertIn("command is NewRow or OpenRow or SaveRow or SaveAsRow or CompileRow or CloseRow or DiskRow;", model)
+        for reason in ("        SaveRow when doc.DiskText != null => DiskChoice.ChooseFirst,\n",
+                       "        SaveAsRow when doc.DiskText != null && SamePath(doc.Path, argument!) => DiskChoice.ChooseFirst,\n",
+                       "        DiskRow when doc.DiskText == null => DiskChoice.NotChanged,\n",
+                       "        DiskRow when argument is not (DiskChoice.ShowWord or DiskChoice.KeepWord or DiskChoice.FileWord) => DiskChoice.Words,\n"):
+            self.assertIn(reason, model)
+        self.assertLess(model.index("DiskRow when doc.DiskText == null"), model.index("DiskRow when argument is not"))
+        self.assertIn("                return Disk(doc.Id, argument) ?? DiskChoice.Said(argument!, doc);\n", model)
+        # An exit's inventory is the contents at exit and the digest saved then, so an exit before the choice keeps both.
+        self.assertIn("new InventoryDocument(doc.Id, KindWord(doc.Kind), doc.Path, doc.PathMark, doc.SavedDigest, doc.Text, doc.Pinned)", model)
+        # The sidecar's words are the model's.
+        d = sidecar()
+        self.assertIn(f'public const string Notice = "{d.RESTORE_NOTICE}";', model)
+        self.assertIn('public const string ShowsKept = "showing the contents at exit", ShowsFile = "showing the file on disk";', model)
+        self.assertIn('public static string Line(Document document) => Notice + " \u00b7 " + (document.ShowsDisk ? ShowsFile : ShowsKept);', model)
+        self.assertIn(f'public static string ShowLabel(bool showsDisk) => showsDisk ? "{d.RESTORE_SHOW["file"]}" : "{d.RESTORE_SHOW["keep"]}";', model)
+        self.assertIn(f'public const string KeepLabel = "{d.RESTORE_BUTTONS[0]}", FileLabel = "{d.RESTORE_BUTTONS[1]}";', model)
+        self.assertIn('public const string NotChanged = "its file has not changed on disk since the exit";', model)
+        self.assertIn('public const string Words = "choose show, keep or file";', model)
+        self.assertIn('public const string ChooseFirst = "its file changed on disk since the exit \u00b7 choose a version first";', model)
+        self.assertIn('KeepWord => "kept the contents at exit \u00b7 " + document.Name + " is not written until Save",', model)
+        for said in (d.RESTORE_SAID[3], d.RESTORE_SAID[5]):
+            self.assertTrue(said.startswith("Choose document version: "), said)
+        self.assertTrue(d.RESTORE_SAID[6].startswith("Save document: "))
+
+    def test_the_bar_is_a_row_of_the_pane_and_gives_its_word(self):
+        bar, tabs = text(self.BAR), text(LAB / "app" / "Chrome" / "Ui" / "DocumentTabs.cs")
+        self.assertIn("public sealed partial class DiskChoiceBar : VBoxContainer", bar)
+        self.assertIn("Name = BarName; Visible = false;", bar)
+        self.assertIn("line.AutowrapMode = TextServer.AutowrapMode.WordSmart; AddChild(line);", bar)
+        self.assertIn("var buttons = new HFlowContainer { Name = ButtonsName }; AddChild(buttons);", bar)
+        for word in ("ShowWord", "KeepWord", "FileWord"):
+            self.assertIn(f"Safe.Raise(Chosen, DiskChoice.{word});", bar)
+        self.assertIn("        Visible = document.DiskText != null;\n        if (!Visible) return;\n", bar)
+        # The bar changes no document and runs no row.
+        for word in ("DocumentSet", "Execute", ".Disk(", "DiskText =", "ShowsDisk =", ".Text ="):
+            self.assertNotIn(word, bar.replace("line.Text =", "").replace("show.Text =", ""), word)
+        body = tabs.split("public sealed partial class DocumentBody : VBoxContainer")[1]
+        self.assertIn("        AddChild(gate);\n        disk.Chosen += word => Safe.Raise(DiskChosen, word);\n        AddChild(disk);\n        AddChild(details);\n", body)
+        self.assertIn("        disk.Offer(document);\n        if (text.Text != document.Shown) text.Text = document.Shown;\n", body)
+        self.assertIn("private readonly TextEdit text = new() { Editable = false, SizeFlagsVertical = SizeFlags.ExpandFill };", body)
+
+    def test_the_shell_runs_the_row_and_dumps_the_choice(self):
+        documents, chrome = text(PROJECT / "D02" / "ShellDocuments.cs"), text(PROJECT / "ShellChrome.cs")
+        self.assertIn("        body.DiskChosen += word => Run?.Invoke(DiskChoice.Row, word, UserEvent.Click(DiskChoice.BarInput));\n", documents)
+        # The row is one of the set's: the documents' host takes it from the registry, and outside sample mode it waits.
+        self.assertIn("            if (DocumentSet.Handles(id)) Rows.Add(id);\n", documents)
+        self.assertIn("        sampleOn ? documents?.Unavailable(command, argument) : Waiting;\n", documents)
+        self.assertIn("        string line = set.Execute(command, argument);\n", documents)
+        self.assertLess(chrome.index("_ when ShellDocuments.Handles(command) => ShellDocuments.Unavailable(command, argument),"),
+                        chrome.index("_ when ShellRows.Answers(command, argument) => ShellRows.Unavailable(command, argument),"))
+        self.assertLess(chrome.index("case var document when ShellDocuments.Handles(document):"),
+                        chrome.index("case var d03 when ShellRows.Handles(d03, argument): ShellRows.Execute(command, argument, asked); break;"))
+        # No track's rows name it: it is the documents' own.
+        for rows in sorted((PROJECT / "D03").glob("Rows*.cs")):
+            self.assertNotIn("DiskChoice", text(rows), rows.name)
+        dump = documents.split("    public static void Dump(Utf8JsonWriter json)")[1]
+        self.assertIn('            if (choosing == null) json.WriteNull("disk");\n', dump)
+        for line in ('json.WriteString("document", set.Active.Id);',
+                     'json.WriteString("shows", set.Active.ShowsDisk ? DiskChoice.FileWord : DiskChoice.KeepWord);',
+                     'json.WriteString("line", choosing.DiskLine);',
+                     'json.WriteNumber("kept_chars", set.Active.Text.Length);',
+                     'json.WriteNumber("file_chars", set.Active.DiskText!.Length);',
+                     'json.WriteNumber("pane_chars", choosing.ShownText.Length);'):
+            self.assertIn(line, dump)
+        self.assertIn("offering.IsVisibleInTree() && offering.DiskOffered ? offering : null;", dump)
+        # The sample's changed file is the one the script chooses on, one line break longer on disk.
+        d = sidecar()
+        self.assertIn(f'private const string ChangedSinceExit = "{d.RESTORE_CHANGED}";', documents)
+        self.assertIn("store.Write(changed, bytes.Concat(new[] { (byte)'\\n' }).ToArray());", text(self.MODEL))
+
+    def test_the_draft_row(self):
+        rows = json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]
+        row = next(r for r in rows if r["id"] == "file.document.disk")
+        self.assertEqual((row["label"], row["kind"], row["contexts"], row["request"]), ("Choose document version", "app", ["any"], "CR-D03-20"))
+        self.assertEqual(rows[-1], row)
+        table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        self.assertNotIn("file.document.disk", [r["id"] for r in table["commands"]])
+        # Its kind is that of the table's row that drops a document's contents and touches no file.
+        self.assertEqual(next(r["kind"] for r in table["commands"] if r["id"] == "file.document.close"), row["kind"])
+        for keys in ("keymap.json", "keymap-d03.json"):
+            self.assertNotIn("file.document.disk", text(LAB / "data" / "design" / keys))
+        self.assertIn("| CR-D03-20 | `file.document.disk`", text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md"))
+
+    def test_the_restore_script_and_its_expectation(self):
+        d = sidecar()
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-restore.json"))
+        self.assertEqual(script["name"], d.RESTORE)
+
+        def did(step):
+            if "wait_ms" in step:
+                return f"wait {step['wait_ms']} ms"
+            if "click_text" in step:
+                return "click text " + step["click_text"]
+            return " ".join(filter(None, ("command", step["command"], step.get("argument"))))
+
+        self.assertEqual(["start"] + [did(step) for step in script["steps"]], d.RESTORE_STEPS)
+        self.assertEqual(len(d.RESTORE_ACTIVE), len(d.RESTORE_STEPS))
+        self.assertIn(d.RESTORE, d.IN_SAMPLE_MODE)
+        self.assertNotIn(d.RESTORE, d.ON_FIXTURE)
+        self.assertIs(d.EXPECT[d.RESTORE], d.expect_restore)
+        # A press is a click on the one control with that text, so the script names each button by its face.
+        self.assertEqual([step["click_text"] for step in script["steps"] if "click_text" in step],
+                         [d.RESTORE_SHOW["keep"], d.RESTORE_SHOW["file"], d.RESTORE_BUTTONS[0]])
+        changed = d.SAMPLE_DOCUMENTS.index(d.RESTORE_CHANGED)
+
+        def dumps(change=None):
+            out = []
+            for i, do in enumerate(d.RESTORE_STEPS):
+                tabs = [{"id": doc, "lamp": "NotCompiled" if doc.endswith(".6cs") else "Clean",
+                         "dirty": doc == d.RESTORE_CHANGED and d.RESTORE_KEPT <= i < d.RESTORE_SAVED,
+                         "diskChanged": doc == d.RESTORE_CHANGED and i < d.RESTORE_KEPT} for doc in d.SAMPLE_DOCUMENTS]
+                lines = [["frame", "Ready"]] + ([["frame", d.RESTORE_SAID[i]]] if i in d.RESTORE_SAID else [])
+                disk, shows = None, d.RESTORE_SHOWS.get(i)
+                if shows:
+                    disk = {"document": d.RESTORE_CHANGED, "shows": shows, "line": d.RESTORE_LINE[shows], "kept_chars": 40, "file_chars": 41,
+                            "pane_chars": 41 if shows == "file" else 40}
+                    lines += [["pane", word] for word in (d.RESTORE_LINE[shows], d.RESTORE_SHOW[shows], *d.RESTORE_BUTTONS)]
+                out.append({"do": do, "sample": True, "errors": {"count": 0, "failures": 0}, "lines": lines,
+                            "documents": {"active": d.RESTORE_ACTIVE[i], "tabs": tabs, "disk": disk}})
+            if change:
+                change(out)
+            return out
+
+        self.assertEqual(d.expect_restore(dumps(), {}, None), [])
+        offered = {"document": d.RESTORE_CHANGED, "shows": "keep", "line": d.RESTORE_LINE["keep"], "kept_chars": 40, "file_chars": 41, "pane_chars": 40}
+        for name, change in (("the mark stays after keep", lambda out: out[12]["documents"]["tabs"][changed].update(diskChanged=True)),
+                             ("another document marked", lambda out: out[0]["documents"]["tabs"][1].update(diskChanged=True)),
+                             ("the mark gone before the choice", lambda out: out[9]["documents"]["tabs"][changed].update(diskChanged=False)),
+                             ("not unsaved after keep", lambda out: out[11]["documents"]["tabs"][changed].update(dirty=False)),
+                             ("unsaved before the choice", lambda out: out[6]["documents"]["tabs"][changed].update(dirty=True)),
+                             ("unsaved after Save", lambda out: out[13]["documents"]["tabs"][changed].update(dirty=True)),
+                             ("a choice on the other document", lambda out: out[2]["documents"].update(disk=dict(offered))),
+                             ("a choice after keep", lambda out: out[12]["documents"].update(disk=dict(offered))),
+                             ("the bar's words with no choice", lambda out: out[9]["lines"].append(["pane", d.RESTORE_BUTTONS[0]])),
+                             ("no choice on the changed document", lambda out: out[4]["documents"].update(disk=None)),
+                             ("the wrong version", lambda out: out[7]["documents"]["disk"].update(shows="keep")),
+                             ("the pane's text is not the file's", lambda out: out[7]["documents"]["disk"].update(pane_chars=40)),
+                             ("the pane's text is not the exit's", lambda out: out[8]["documents"]["disk"].update(pane_chars=41)),
+                             ("the two versions the same", lambda out: out[4]["documents"]["disk"].update(file_chars=40)),
+                             ("the line of the other version", lambda out: out[8]["documents"]["disk"].update(line=d.RESTORE_LINE["file"])),
+                             ("a button gone", lambda out: out[5]["lines"].remove(["pane", d.RESTORE_BUTTONS[1]])),
+                             ("a button twice", lambda out: out[6]["lines"].append(["pane", d.RESTORE_BUTTONS[0]])),
+                             ("both faces of the first button", lambda out: out[4]["lines"].append(["pane", d.RESTORE_SHOW["file"]])),
+                             ("the refusal not said", lambda out: out[3]["lines"].remove(["frame", d.RESTORE_SAID[3]])),
+                             ("Save not refused", lambda out: out[6]["lines"].remove(["frame", d.RESTORE_SAID[6]])),
+                             ("Save not said", lambda out: out[13]["lines"].remove(["frame", d.RESTORE_SAID[13]])),
+                             ("a lamp changed", lambda out: out[13]["documents"]["tabs"][changed].update(lamp="Clean")),
+                             ("another document shown", lambda out: out[10]["documents"].update(active=d.RESTORE_OTHER)),
+                             ("an error", lambda out: out[11]["errors"].update(failures=1)),
+                             ("outside", lambda out: out[0].update(sample=False))):
+            self.assertEqual(len(d.expect_restore(dumps(change), {}, None)), 1, name)
+        self.assertEqual(len(d.expect_restore(dumps()[:-1], {}, None)), 1)
+
+    def test_console_and_look_lab_checks_carry_d16(self):
+        name = "D03D16BothVersionsAreKeptUntilTheSolverChooses"
+        self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
+        self.assertIn('"file.log.compare", "file.document.disk" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
+        lane = text(LAB / "app" / "Live" / "D03UiD.cs")
+        self.assertIn("        ADocumentChangedOnDiskOffersBothVersions(host, frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_DISK_CHOICE words=" + words.Count + " versions=2");', lane)
 
 
 if __name__ == "__main__":

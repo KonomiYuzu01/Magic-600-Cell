@@ -225,6 +225,8 @@ internal static class ShellDocuments
         body.ImportAnswered += word => Run?.Invoke(LogImport.Row, word, UserEvent.Click(LogImport.BarInput));
         // ADR-D03 D12: Close on the comparison's block runs the row with no argument.
         body.CompareClosed += () => Run?.Invoke(LogCompare.Row, null, UserEvent.Click(CompareBoxInput));
+        // ADR-D03 D16: a button of the disk choice's bar runs the row with its word.
+        body.DiskChosen += word => Run?.Invoke(DiskChoice.Row, word, UserEvent.Click(DiskChoice.BarInput));
         Bodies.Add(pane, body);
         return body;
     }
@@ -395,6 +397,22 @@ internal static class ShellDocuments
                 json.WriteStartArray("lines");
                 foreach (string line in viewed.Lines) json.WriteStringValue(line);
                 json.WriteEndArray();
+                json.WriteEndObject();
+            }
+            // ADR-D03 D16: the choice the pane of the document shown offers, where its bar shows: the document, the
+            // version the pane shows, the bar's line, and the lengths of the two versions and of the pane's text.
+            DocumentBody? choosing = set.Active.DiskText != null && PaneOf(set.Active) is { } diskPane && Bodies.TryGetValue(diskPane, out DocumentBody? offering) &&
+                GodotObject.IsInstanceValid(offering) && offering.IsVisibleInTree() && offering.DiskOffered ? offering : null;
+            if (choosing == null) json.WriteNull("disk");
+            else
+            {
+                json.WriteStartObject("disk");
+                json.WriteString("document", set.Active.Id);
+                json.WriteString("shows", set.Active.ShowsDisk ? DiskChoice.FileWord : DiskChoice.KeepWord);
+                json.WriteString("line", choosing.DiskLine);
+                json.WriteNumber("kept_chars", set.Active.Text.Length);
+                json.WriteNumber("file_chars", set.Active.DiskText!.Length);
+                json.WriteNumber("pane_chars", choosing.ShownText.Length);
                 json.WriteEndObject();
             }
         }

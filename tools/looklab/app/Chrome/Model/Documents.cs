@@ -195,6 +195,11 @@ public sealed class Document
     public bool Pinned { get; internal set; }
     public CompileResult? Compile { get; internal set; }
     public string? DiskText { get; internal set; }
+    // ADR-D03 D16: the digest of the file's bytes read at the restore, and whether the pane shows the file on disk
+    // in place of the contents at exit while both versions are kept (DiskChoice).
+    internal string? DiskDigest { get; set; }
+    public bool ShowsDisk { get; internal set; }
+    public string Shown => ShowsDisk && DiskText != null ? DiskText : Text;
 
     internal Document(string id, DocumentKind kind, string name)
     {
@@ -250,10 +255,40 @@ public sealed class Document
     internal static string Hash(byte[] bytes) => Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
 }
 
+// ADR-D03 D16 (ADR-D01.79, revision 6's R-3; D03-E-13): the words of the choice a document offers when its file
+// changed on disk since the exit. The document holds both versions, the contents at exit and the file on disk,
+// until the solver chooses with the one row: show, keep or file (DocumentSet.Disk).
+public static class DiskChoice
+{
+    public const string Row = "file.document.disk";
+    public const string ShowWord = "show", KeepWord = "keep", FileWord = "file";
+    public const string Words = "choose show, keep or file";
+    public const string NotChanged = "its file has not changed on disk since the exit";
+    public const string ChooseFirst = "its file changed on disk since the exit · choose a version first";
+    public const string Notice = "Changed on disk since the last exit";
+    public const string ShowsKept = "showing the contents at exit", ShowsFile = "showing the file on disk";
+    public const string KeepLabel = "Keep exit contents", FileLabel = "Use file on disk";
+    public const string ShowTip = "Show the other version in this pane. Nothing changes.";
+    public const string KeepTip = "Keep the contents at exit. The file on disk is not written until Save.";
+    public const string FileTip = "Take the file on disk. The contents at exit are dropped.";
+    // The source of the user event a button of the bar gives its row.
+    public const string BarInput = "disk choice bar";
+    public static string ShowLabel(bool showsDisk) => showsDisk ? "Show exit contents" : "Show file on disk";
+    public static string Line(Document document) => Notice + " · " + (document.ShowsDisk ? ShowsFile : ShowsKept);
+    // What the frame says after the row ran with a word.
+    public static string Said(string word, Document document) => word switch
+    {
+        ShowWord => (document.ShowsDisk ? ShowsFile : ShowsKept) + " · " + document.Name,
+        KeepWord => "kept the contents at exit · " + document.Name + " is not written until Save",
+        _ => "took the file on disk · the contents at exit of " + document.Name + " are dropped",
+    };
+}
+
 public sealed class DocumentSet
 {
     private const string NewRow = "file.document.new", OpenRow = "file.document.open", SaveRow = "file.document.save",
         SaveAsRow = "file.document.save_as", CompileRow = "file.document.compile", CloseRow = "file.document.close";
+    private const string DiskRow = DiskChoice.Row;
     private const string InventoryFormat = "magic600-document-inventory/1";
     private const string UntitledPrefix = "untitled-";
     private static readonly JsonSerializerOptions InventoryJson = new() { PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower };
@@ -366,7 +401,32 @@ public sealed class DocumentSet
         doc.Path = path;
         doc.Name = name;
         doc.SavedDigest = digest;
-        doc.DiskText = null;
+        Settle(doc);
+    }
+
+    private static void Settle(Document doc)
+    {
+        doc.DiskText = null; doc.DiskDigest = null; doc.ShowsDisk = false;
+    }
+
+    // ADR-D03 D16 (ADR-D01.79, revision 6's R-3): the choice between the two versions of a document whose file
+    // changed on disk since the exit. "show" flips the version the pane shows. "keep" keeps the contents at exit:
+    // the document is then compared with the file as it is on disk, so it reads unsaved until the solver saves.
+    // "file" takes the file's bytes, and a log is checked again. Nothing is written to the file.
+    public string? Disk(string id, string? word)
+    {
+        if (Find(id) is not { } doc) return "no such document";
+        if (Unavailable(doc, DiskRow, word) is { } reason) return reason;
+        if (word == DiskChoice.ShowWord)
+        {
+            doc.ShowsDisk = !doc.ShowsDisk;
+            return null;
+        }
+        if (word == DiskChoice.FileWord) doc.Text = doc.DiskText!;
+        doc.SavedDigest = doc.DiskDigest ?? Document.Hash(Encoding.UTF8.GetBytes(doc.DiskText!));
+        Settle(doc);
+        if (word == DiskChoice.FileWord && doc.Kind == DocumentKind.Log) Compile(doc);
+        return null;
     }
 
     public string? CompileDocument(string id)
@@ -463,8 +523,11 @@ public sealed class DocumentSet
             };
             if (entry.Path is { } path)
             {
-                if (store.Read(path) is { } bytes && Document.Hash(bytes) != doc.SavedDigest)
+                if (store.Read(path) is { } bytes && Document.Hash(bytes) is { } onDisk && onDisk != doc.SavedDigest)
+                {
                     doc.DiskText = Encoding.UTF8.GetString(bytes);
+                    doc.DiskDigest = onDisk;
+                }
                 if (kind == DocumentKind.Log) set.Compile(doc);
             }
             set.opened.Add(doc);
@@ -473,7 +536,7 @@ public sealed class DocumentSet
         return set;
     }
 
-    public static bool Handles(string command) => command is NewRow or OpenRow or SaveRow or SaveAsRow or CompileRow or CloseRow;
+    public static bool Handles(string command) => command is NewRow or OpenRow or SaveRow or SaveAsRow or CompileRow or CloseRow or DiskRow;
 
     public string? Unavailable(string command, string? argument) => Unavailable(Active, command, argument);
 
@@ -484,6 +547,11 @@ public sealed class DocumentSet
         OpenRow or SaveAsRow when string.IsNullOrWhiteSpace(argument) => "give a path",
         SaveRow when doc.Path == null => "never saved · use Save as",
         SaveAsRow when opened.Any(other => other != doc && SamePath(other.Path, argument!)) => "that path is already open",
+        // ADR-D03 D16: while both versions are kept, a save does not write over the file on disk.
+        SaveRow when doc.DiskText != null => DiskChoice.ChooseFirst,
+        SaveAsRow when doc.DiskText != null && SamePath(doc.Path, argument!) => DiskChoice.ChooseFirst,
+        DiskRow when doc.DiskText == null => DiskChoice.NotChanged,
+        DiskRow when argument is not (DiskChoice.ShowWord or DiskChoice.KeepWord or DiskChoice.FileWord) => DiskChoice.Words,
         CompileRow when doc.Kind == DocumentKind.Session => "the session records live",
         CloseRow when doc.Kind == DocumentKind.Session => "the session stays open",
         CloseRow when doc.Dirty && argument != "discard" => "unsaved changes · save or discard before closing",
@@ -511,6 +579,8 @@ public sealed class DocumentSet
                 return CompileDocument(doc.Id) ?? doc.Lamp.Word();
             case CloseRow:
                 return Close(doc.Id, argument == "discard") ?? "closed " + doc.Name;
+            case DiskRow:
+                return Disk(doc.Id, argument) ?? DiskChoice.Said(argument!, doc);
             default:
                 return "unknown document command";
         }

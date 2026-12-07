@@ -2593,6 +2593,32 @@ Block 5: 31 hours, 5 steps.
 - **Add:** at a start the documents come back as they were at exit: their contents, with a dirty and an untitled
   document kept as such; a document whose file changed on disk since then shows the disk-changed mark and offers
   both versions, the kept one and the file's. D3 of part 1 built the restore call and the mark; this adds the choice.
+- **As built** (`DiskChoice` and `DocumentSet.Disk` in `Chrome/Model/Documents.cs`, `Chrome/Ui/DiskChoiceBar.cs`):
+  - The restore is D3's. A document comes back with its contents at exit: a dirty one dirty, an untitled one
+    untitled and never saved. Nothing is written at a start.
+  - A document whose file changed holds both versions: the contents at exit, and the file on disk. Its pane holds
+    a bar after the import's gate, a row of the pane and no overlay. The bar's line says what happened and which
+    version the pane shows. Under it are three buttons: the other version in the pane, "Keep exit contents" and
+    "Use file on disk". The line wraps and the buttons flow, so the bar fits a narrow pane.
+  - The choice is one draft row with no key, `file.document.disk`, "Choose document version" (CR-D03-20), with
+    three words. The bar's buttons run it.
+    - `show` shows the other version in the pane and changes nothing else.
+    - `keep` keeps the contents at exit. The document is then compared with the file as it is on disk, so it
+      reads unsaved; the file is written only when the solver saves.
+    - `file` takes the file on disk. The contents at exit are dropped, and a log is checked again.
+  - The row is refused on a document whose file did not change, and without one of its words.
+  - Until the solver chooses, "Save document" is refused on that document, and "Save document as" is refused
+    under the document's own name, with the reason: a save never writes over the file's version unseen. This is
+    a reason added to two rows of the table; it is listed for the integrator.
+  - An exit before the choice keeps both versions, and the next start offers them again. The choice writes no
+    file.
+  - The sample has one changed file, `sweep.6cs`, so the window script chooses `keep`; `file` is the console
+    test's and the Look Lab check's.
+  - Outside sample mode the row waits for K2 with the other document rows.
+  - Left for K2: the real document store and its file watcher (a change while the program runs); a view of the
+    two versions side by side, if the owner's sitting asks for one.
+  - Checks: one console test; one Look Lab check (the bar alone, in a pane laid out as a document's); pins; the
+    window script `d03-d-restore`. The owner's sitting takes row 67.
 - **Machine:** L, F. 4 hours.
 
 Block 6: 57 hours, 10 steps.
@@ -2651,6 +2677,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-17 | `view.committed`: returns a free view to the committed state and unpins it; the argument is the view | C15 |
 | CR-D03-18 | `view.compare.flip`: shows the preview view's other state in the same place, held by its key or until run again; the argument is on, off or none | block 5, the default keys |
 | CR-D03-19 | `file.log.compare`, "Compare with log" (kind workspace): opens another checked log beside the log shown and compares the two; the argument is the other log's name, or an edge (left, right, up, down), a colon and the name; none closes the comparison | D12 |
+| CR-D03-20 | `file.document.disk`, "Choose document version" (kind app): chooses between the two versions of a document whose file changed on disk since the last exit; the argument is show (the other version in the pane), keep (the contents at exit) or file (the file on disk); it writes no file | D16 |
 
 The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
 
@@ -2717,6 +2744,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 64 | With `--d02 --sample`: from the palette run "Mount script panel" with tools.cycles. The right dock shows "Cycles" with a title that names Three-cycle A and an orbit, a button for each of O00, O02, O06, O17 and O34, a summary, and three panes side by side: Before, Operation and After. Press O06: "12 pieces in 4 cycles: 4 of length 3", four groups of three slots in each pane, at the same places in the three; Before and After carry a piece number at each slot and Operation carries arrows only. Press O17: "No piece of O17 goes to another slot", and no pane. Select Swap pair B in the Library: the panel shows it on the same orbit. Select a block in the Library: the panel says it needs an operation. The views, the history and the preview are as they were throughout. Say whether the three panes read at the dock's width or need a wider place, whether the piece numbers can be read beside the slots, and whether an arrow's direction is clear from the square at its head | B13 |
 | 65 | With `--d02 --sample`: from the palette run "Mount script panel" with tools.macro-facts. The right dock shows "Macro facts" with "not run", Run, Three-cycle A's effect signature and the tool's declaration. Press Run: the slot reads "8 lines", and the lines give the macro's length, a line for each of O00, O02, O06, O17 and O34, and "Other orbits: unknown". Select Swap pair B in the Library: the slot reads "stale" and the lines are dimmed; select Three-cycle A again: the result shows as before. Unmount it and mount tools.compare-macros. Press Run: it says it takes another macro. Press "Swap pair B", then Run: both macros' facts side by side and one line on their effect signatures, with both signatures drawn. Mount tools.protection-check, tools.residuals and tools.structure in turn and press Run on each. The views, the history, the preview and the Library's selection are as they were throughout. Say whether a tool's result reads in the dock at its width, whether a stale result is told apart from a fresh one at a glance, whether the tools belong in the dock or in the Analyse workspace, and whether Compare macros should take its second macro from buttons or from the Library | B14 |
 | 66 | With `--d02 --sample`: look at the orbit rail. Each cell carries a small square with a letter under its id (T, C2, C5, D5 or A5) and ticks under the square, in the place of the dot, bar and pentagon glyphs; the track, the marks and the rail's height are as before. Open the Library and its Sets branch: each of the three set rows begins with a square (Q, P or O) and ends with "Query set", "Piece set" or "Position set"; the macros' and the tools' rows are as before. With a Jumble sample state bound, run "Open focus layer": each of the three kinds is led by the same square as the set of its kind. Say whether the letters read at the rail's size or the rail needs a taller cell, whether the set-kind squares read alone at 16 px so the word can go, and whether the word belongs at the row's end or beside the glyph | D15 |
+| 67 | With `--d02 --sample`: look at the document row. sweep.6cs's tab carries the warning mark. Click the tab. Above the script's text the pane holds a bar: "Changed on disk since the last exit · showing the contents at exit", and under it "Show file on disk", "Keep exit contents" and "Use file on disk". From the palette run "Save document": it is refused, and the reason says to choose a version first. Press "Show file on disk": the text is the file's (one more line break at its end), the line says so, and the button reads "Show exit contents"; press it and the text is the exit's again. Click census.6cs's tab: its pane has no bar. Click sweep.6cs's tab again and press "Keep exit contents": the bar and the tab's warning mark go, and the tab shows the unsaved dot. Run "Save document": the dot goes. Say whether the bar's words say plainly what each button does, whether "Use file on disk" needs a second confirmation because it drops the contents at exit, and whether the two versions should be shown side by side | D16 |
 
 ### 12.7 The second wave
 

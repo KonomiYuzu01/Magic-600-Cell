@@ -21,6 +21,79 @@ internal static class D03UiD
         ACellRunsByItsKeyAndAnEditRunsNothing(host, frame, fault);
         ACheckedLogsViewScrubsItsHistory(host, frame, fault);
         InstrumentsLeadTheRailTheSetRowsAndTheKinds(host, frame, fault);
+        ADocumentChangedOnDiskOffersBothVersions(host, frame, fault);
+    }
+
+    // D16 (ADR-D01.79, revision 6's R-3; D03-E-13): the choice a document's pane offers when its file changed on disk
+    // since the exit, on the bar alone, in a pane laid out as a document's: the import's gate, the bar, the text. The
+    // bar is a row of the pane and no overlay. It shows only for a document that holds both versions: a line that
+    // says what happened and the version the pane shows, and under it the other version, Keep exit contents and Use
+    // file on disk. The line wraps and the buttons flow, so the bar fits a narrow pane. A button gives its word to
+    // the host and changes nothing by itself. The pane's text is the version the document names. After the choice
+    // the bar is gone.
+    private static void ADocumentChangedOnDiskOffersBothVersions(Node host, ChromeFrame frame, string fault)
+    {
+        const string Model = "d03-ui sample";
+        SolvingDemo demo = LabFrame.SolveOf(frame).Demo;
+        var scripts = new System.Collections.Generic.Dictionary<string, string> { ["census.6cs"] = "edition sample", ["sweep.6cs"] = "edition sample\n}" };
+        MemoryDocumentStore store = SampleDocuments.Store(Model, demo.States, scripts);
+        var compiler = new SampleDocumentCompiler(Model, demo.States);
+        DocumentSet set = DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, "sweep.6cs"), store, compiler);
+        Document sweep = set.Documents.Single(d => d.Id == "sweep.6cs"), census = set.Documents.Single(d => d.Id == "census.6cs");
+        var pane = new VBoxContainer { Size = new Vector2(640, 300) };
+        var gate = new ImportGateBar();
+        var bar = new DiskChoiceBar();
+        var text = new TextEdit { Editable = false, SizeFlagsVertical = Control.SizeFlags.ExpandFill };
+        pane.AddChild(gate); pane.AddChild(bar); pane.AddChild(text);
+        host.AddChild(pane);
+        // What the pane's host does when it shows a document.
+        void Show(Document document) { bar.Offer(document); text.Text = document.Shown; }
+        try
+        {
+            bool Reads(string words) => ScreenText.Of(pane).Any(line => line.Text == words);
+            var words = new System.Collections.Generic.List<string>();
+            bar.Chosen += words.Add;
+            Require(bar.Name == DiskChoiceBar.BarName && !bar.Visible && !bar.Offered, fault, "the bar shows before a document is shown");
+            // A document that holds one version: no bar.
+            set.Activate(census.Id); Show(census);
+            Require(!bar.Visible && !bar.Offered && !Reads(DiskChoice.KeepLabel) && text.Text == census.Text, fault, "the bar shows for a document whose file did not change");
+            // The changed document: the bar, after the import's gate, in the pane's own column.
+            set.Activate(sweep.Id); Show(sweep);
+            var buttons = bar.GetNode<HFlowContainer>(DiskChoiceBar.ButtonsName);
+            Button show = buttons.GetNode<Button>(DiskChoiceBar.ShowName), keep = buttons.GetNode<Button>(DiskChoiceBar.KeepName), file = buttons.GetNode<Button>(DiskChoiceBar.FileName);
+            Label line = bar.GetNode<Label>(DiskChoiceBar.LineName);
+            Require(bar.Visible && bar.Offered && bar.GetParent() == pane && bar.GetIndex() == gate.GetIndex() + 1 && !gate.Visible && text.GetIndex() > bar.GetIndex()
+                && bar.Modulate.A >= 1 && text.Visible && text.Modulate == bar.Modulate, fault, "the choice is not a row of the pane after the import's gate");
+            Require(line.Text == DiskChoice.Notice + " · " + DiskChoice.ShowsKept && bar.Line == line.Text && line.AutowrapMode == TextServer.AutowrapMode.WordSmart
+                && line.GetIndex() < buttons.GetIndex() && Reads(line.Text), fault, "the bar does not say what happened and which version the pane shows");
+            Require(show.Text == "Show file on disk" && keep.Text == DiskChoice.KeepLabel && file.Text == DiskChoice.FileLabel && show.GetIndex() < keep.GetIndex() && keep.GetIndex() < file.GetIndex()
+                && show.TooltipText == DiskChoice.ShowTip && keep.TooltipText == DiskChoice.KeepTip && file.TooltipText == DiskChoice.FileTip && bar.GetChildCount() == 2
+                && buttons.GetChildCount() == 3, fault, "the bar's buttons are not the other version, Keep exit contents and Use file on disk");
+            // The bar asks for no more width than its widest button: the line wraps and the buttons flow.
+            float widest = new[] { show, keep, file }.Max(button => button.GetCombinedMinimumSize().X);
+            Require(bar.GetCombinedMinimumSize().X <= widest + 0.5f, fault, "the bar does not fit a narrow pane: it asks for " + bar.GetCombinedMinimumSize().X + " px against a button's " + widest);
+            Require(text.Text == sweep.Text, fault, "the pane does not show the contents at exit");
+            // A button gives its word and changes nothing by itself.
+            show.EmitSignal(BaseButton.SignalName.Pressed); keep.EmitSignal(BaseButton.SignalName.Pressed); file.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(words.SequenceEqual(new[] { DiskChoice.ShowWord, DiskChoice.KeepWord, DiskChoice.FileWord }) && bar.Visible && sweep.DiskText != null && !sweep.ShowsDisk && text.Text == sweep.Text
+                && line.Text == DiskChoice.Notice + " · " + DiskChoice.ShowsKept, fault, "a button of the bar does not give its word to the host, or it changes the document");
+            // The host runs the row. show: the pane shows the file on disk; show again: the contents at exit.
+            set.Execute(DiskChoice.Row, DiskChoice.ShowWord); Show(sweep);
+            Require(text.Text == sweep.DiskText && text.Text != sweep.Text && line.Text == DiskChoice.Notice + " · " + DiskChoice.ShowsFile && show.Text == "Show exit contents" && Reads(line.Text), fault,
+                "show does not show the file on disk in the pane");
+            set.Execute(DiskChoice.Row, DiskChoice.ShowWord); Show(sweep);
+            Require(text.Text == sweep.Text && show.Text == "Show file on disk" && line.Text == DiskChoice.Notice + " · " + DiskChoice.ShowsKept, fault, "a second show does not return to the contents at exit");
+            // keep: the bar is gone, and the pane holds the contents at exit.
+            string kept = sweep.Text;
+            set.Execute(DiskChoice.Row, DiskChoice.KeepWord); Show(sweep);
+            Require(!bar.Visible && !bar.Offered && text.Text == kept && sweep.Dirty && !Reads(DiskChoice.KeepLabel) && !Reads(line.Text), fault, "the bar stays after the choice");
+            GD.Print("LOOKLAB_D03_DISK_CHOICE words=" + words.Count + " versions=2");
+        }
+        finally
+        {
+            host.RemoveChild(pane);
+            pane.QueueFree();
+        }
     }
 
     // D15 (ADR-D03.23; ADR-D01.77): the placed instruments. Until a host asks, the rail draws its own group glyph,

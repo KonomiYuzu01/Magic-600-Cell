@@ -225,6 +225,16 @@
    ],
    "note": "Opens another checked log beside the log shown and compares the two. Argument: the other log's name, or an edge, a colon and the name; none closes the comparison.",
    "request": "CR-D03-19"
+  },
+  {
+   "id": "file.document.disk",
+   "label": "Choose document version",
+   "kind": "app",
+   "contexts": [
+    "any"
+   ],
+   "note": "Chooses a version of a document whose file changed on disk since the last exit. It writes no file. Argument: show, keep (exit contents) or file (file on disk).",
+   "request": "CR-D03-20"
   }
  ]
 }
