@@ -2120,6 +2120,38 @@ of its held keys (Backslash, Down) and no pick-layer key (a console test).
 - **Add:** `Chrome/Model/PanelStates.cs` holds two axes: content (empty, loading, error, ready, stale) and activity
   (idle, busy), so stale and busy can be set together; the plate, the stripes and the tab's ring with Cancel
   (`Chrome/Ui/PanelStateBox.cs`); a refused or budget-stopped slot never sets the error plate (a console test).
+- **As built:**
+  - The model keeps the two axes apart where a host turns them on (`PanelStates.TwoAxes`): the content is what it
+    was, and the activity is what works in the panel, with the job where one runs (`PanelBusy`). Busy leaves the
+    content alone, so a stale panel can be busy. The shell turns the axes on with D02; Look Lab's own host keeps the
+    one state of ADR-D01.33, and its panels draw as they did.
+  - The content draws in the panel. Empty, loading and error draw whole on the ground plate: the glyph, the word,
+    the reason and the action (Retry on an error), under the slots `panel.plate.{empty, loading, error}`. Stale
+    keeps its line with Refresh and draws stripes over the content (`panel.stale`); the content is not dimmed and
+    stays in use under them.
+  - The activity draws on the panel's tab, a rail button or a bottom tab (`PanelTabs`, called by the frame): an
+    open ring (`panel.ring.busy`), what works there in the tab's tooltip, and Cancel beside the tab. While Esc has
+    armed the stop of the panel's job (ADR-D03.53) the ring closes and holds a square (`panel.ring.armed`), so the
+    two are told apart by shape. Nothing moves. Cancel takes the keyboard focus, as the plate's action does.
+  - ADR-D03.11 is `PanelStates.OfSlot` and `SetSlot`: only a slot in error is the error plate. A refused and a
+    budget-stopped slot read ready and idle, and a pending slot is busy over what the panel shows. Console test
+    `D03C17ARefusedOrBudgetStoppedSlotIsNeverTheErrorPlate` goes over every slot state. No panel of the sample
+    calls `SetSlot` yet: the tool panels of block 6 do.
+  - In sample mode the sample's jobs show on their panels (`PanelJobs`): Tasks is busy with a running task and
+    Scripts with a running script, by each origin's job that started last. Cancel beside the tab stops that job,
+    and the jobs' own line says so. A busy state that names no job (the demo's) is let go by Cancel and says
+    "cancelled" with its sentence.
+  - The demo states (F12 in sample mode) now step empty, loading, error, stale, and stale with busy together,
+    because busy no longer replaces the content. The demo leaves a panel's Cancel to the host.
+  - The dump names each panel that is not ready and idle under the views (`panels`), by its content with "+busy"
+    or "+armed". The script `d03-c-panels` plays the job, the arm, both Cancels and the demo states, and its
+    expectation reads that dump. A bottom tab has a name (`DockTab_<id>`), so a script can press it.
+  - The drawings are the defaults: the slots fix the names, and the art line paints them.
+  - Not built here: the read revision per panel that lets real data say "Stale" ([K2] in ADR-D03.10). The health
+    slot's words with no runtime (the rest of D03-P-34) are not addressed.
+  - The d03-ui lane checks the plate, the stripes, the ring, Cancel and a frame laid out again on Look Lab's frame
+    with the axes turned on for the check; the shell's own lines are pinned by source text, and no lane here runs
+    the shell. Sitting row 53.
 - **Machine:** L, F. 6 hours.
 
 **C18. Dragging a pane.** ADR-D03.3; T1-Q1 (a); D03-F-03, F-04.
@@ -2309,6 +2341,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 50 | With `--d02`, on the base puzzle and in a Jumble session: select a piece and leave the pointer on another, then commit twists, undo and redo: both outlines stay on their pieces through each one, and a recording stepped frame by frame shows no frame without them. In a dump after a twist, `style_held` names that twist's revision with code 0. With the contact tint on: the tint is drawn again on each head that is a sample state, as the gate's adoption check already requires | C16 |
 | 51 | With `--d02`, the pointer on Global: hold Shift+V: the view presets' radial opens at the pointer; move to an entry and let V go: that preset is set and the border's switcher names it. Tap Shift+V: the menu stays open; Escape closes it. Do the same on Local with `--sample`. Check that V alone still opens the view radial, and say whether Shift+V is the key you want (the integrator's default) | block 5, the default keys |
 | 52 | With `--d02 --sample`: stage a preview, open the preview view and set its side to "After"; hold K: the stage shows "BEFORE" in the same place and the key's notice says "Flip held"; let K go: it shows "AFTER" again. With the side "Both", K says why nothing flips. With no preview waiting, K does nothing. Run "Flip preview view" from the palette: it stays flipped until run again. Repeat the hold with `--d02` and no `--sample`. Say whether K is the key you want (the integrator's default) | block 5, the default keys |
+| 53 | With `--d02 --sample`: open Tasks and press "Run task": the Tasks tab carries an open ring and a Cancel button beside it, and the tab's tooltip says what works there. Press Esc: the ring closes with a square in it. Press Cancel beside the tab: the task stops and the ring goes. Press F12 five times: every panel shows empty, loading and error whole on its plate (glyph, word, reason, and Retry on the error), then stale as stripes over content that still works, then stale and busy together, with a ring on each tab. Press Cancel beside Scripts: that panel stays stale and its ring goes. F12 again clears all. Say whether the ring and the stripes read well at a glance, and whether Cancel beside a rail button is in the way | C17 |
 
 ### 12.7 The second wave
 

@@ -1939,6 +1939,114 @@ class C16StylesAfterAnAdoption(unittest.TestCase):
         self.assertIn("private sealed class C16Host", tests)
 
 
+class C17PanelStates(unittest.TestCase):
+    """C17 (ADR-D03.10, .11; T1-Q6 (a), T1-K2; D03-P-12, P-34): a panel's content and its activity are two axes where
+    the shell turns them on with D02. The model is the console tests' (D03C17...), the plate, the stripes and the
+    tab's ring are the d03-ui lane's; these pin the shell's wiring, the script and its expectation."""
+
+    def setUp(self):
+        self.c = imported("d03_c")
+        self.script = json.loads(text(SHELL / "d02_scripts" / "d03-c-panels.json"))
+
+    def good(self) -> list[dict]:
+        names = ("console", "history.sample", "inspector", "scripts", "tasks")
+        said = {2: {"tasks": "ready+busy"}, 3: {"tasks": "ready+armed"}}
+        for step, word in self.c.PANELS_DEMO:
+            said[step] = {name: word for name in names}
+        said[10] = said[9]; said[12] = said[11]
+        said[13] = said[14] = {name: "stale" if name == "scripts" else "stale+busy" for name in names}
+        return [{"step": index, "do": step, "sample": True, "errors": {"lamp": True, "count": 0, "failures": 0, "last": None},
+                 "d03": {"c_views": {"panels": dict(said.get(index, {}))}}} for index, step in enumerate(self.c.PANELS_STEPS)]
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode_on_the_base_puzzle(self):
+        run = imported("d02_run")
+        self.assertEqual(played(self.script), self.c.PANELS_STEPS)
+        self.assertEqual((self.script["name"], self.script["puzzle"]), ("d03-c-panels", "jumble-off"))
+        self.assertIn("d03-c-panels", run.IN_SAMPLE_MODE)
+        self.assertNotIn("d03-c-panels", run.ON_FIXTURE)
+
+    def test_the_expectation_reads_the_two_axes(self):
+        expect = imported("d02_run").EXPECT["d03-c-panels"]
+        self.assertEqual(expect(self.good(), {}, None), [])
+        # One axis: the fifth demo state replaces stale, so no panel is stale and busy together.
+        one = self.good()
+        for step in (11, 12):
+            one[step]["d03"]["c_views"]["panels"] = {name: "busy" for name in one[step]["d03"]["c_views"]["panels"]}
+        self.assertTrue(any("step 11: the panels read" in problem for problem in expect(one, {}, None)))
+        unarmed = self.good(); unarmed[3]["d03"]["c_views"]["panels"]["tasks"] = "ready+busy"
+        self.assertTrue(any("step 3: the Tasks panel reads 'ready+busy'" in problem for problem in expect(unarmed, {}, None)))
+        running = self.good(); running[4]["d03"]["c_views"]["panels"]["tasks"] = "ready+busy"
+        self.assertTrue(any("step 4: the Tasks panel reads" in problem for problem in expect(running, {}, None)))
+        cleared = self.good(); cleared[13]["d03"]["c_views"]["panels"]["scripts"] = "ready"
+        self.assertTrue(any("step 13: Cancel beside Scripts left" in problem for problem in expect(cleared, {}, None)))
+        kept = self.good(); kept[15]["d03"]["c_views"]["panels"] = {"tasks": "stale"}
+        self.assertTrue(any("step 15: the last F12 left" in problem for problem in expect(kept, {}, None)))
+        outside = self.good(); outside[5]["sample"] = False
+        self.assertIn("a step ran outside sample mode", expect(outside, {}, None))
+        missed = self.good(); missed[4]["do"] += " (not found)"
+        self.assertTrue(any("the steps written were" in problem for problem in expect(missed, {}, None)))
+        lit = self.good(); lit[6]["errors"] = {"lamp": True, "count": 1, "failures": 1, "last": "FileNotFoundException"}
+        self.assertTrue(any("step 6: the error lamp" in problem for problem in expect(lit, {}, None)))
+
+    def test_each_click_finds_a_control_the_frame_names(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn("tab.Name = \"DockTab_\" + panel.Id.Replace('.', '_');", frame)
+        self.assertIn('run.Name = "RunSampleTask";', text(LAB / "app" / "Live" / "SampleInspect.cs"))
+        box = text(LAB / "app" / "Chrome" / "Ui" / "PanelStateBox.cs")
+        self.assertIn("public static string CancelName(string id) => \"PanelCancel_\" + id.Replace('.', '_');", box)
+        self.assertIn("cancel.Name = CancelName(id); cancel.FocusMode = Control.FocusModeEnum.All;", box)
+        self.assertIn('frame.HostKeys["F12"] = () => ShowPanelState(panelState + 1);', text(LAB / "app" / "Live" / "SampleMount.cs"))
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn('(DockSide.Left, "scripts", "Scripts", "panel.scripts")', chrome)
+        self.assertIn('(DockSide.Bottom, "tasks", "Tasks", "panel.tasks")', chrome)
+
+    def test_the_shell_turns_the_axes_on_with_d02_and_shows_the_sample_jobs(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("frame.PanelStates.TwoAxes = ShellJumble.On;", chrome)
+        sample = chrome[chrome.index("FeedbackModel jobs = sample.Inspect.Feedback;"):]
+        sample = sample[:sample.index("        Run = Execute;")]
+        for line in ('var jobPanels = new Dictionary<string, string>(StringComparer.Ordinal) { ["tasks"] = "tasks", ["script"] = "scripts" };',
+                     "jobs.Changed += () => PanelJobs.Show(panelStates, jobs, jobPanels);",
+                     "panelStates.Asked += (id, action) => { if (action == PanelStates.Cancel && PanelJobs.Cancel(panelStates, jobs, id) is { } cancelled) frame.Say(cancelled); };",
+                     "PanelJobs.Show(panelStates, jobs, jobPanels);\n        }"):
+            self.assertIn(line, sample)
+        mount = text(LAB / "app" / "Live" / "SampleMount.cs")
+        self.assertIn("if (action == PanelStates.Cancel) return; frame.PanelStates.Set(id, PanelCondition.Ready);", mount)
+        # Look Lab's own host keeps one axis, and the frame shows the tabs' activity only with two.
+        self.assertNotIn("TwoAxes", text(LAB / "app" / "Live" / "LabFrame.cs"))
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn("PanelStates.Changed += () => { if (PanelStates.TwoAxes && !dirty && IsInstanceValid(this)) ShowActivity(); };", frame)
+        self.assertIn("if (PanelStates.TwoAxes) ShowActivity();", frame)
+        self.assertEqual(frame.count("ShowActivity()"), 3)
+
+    def test_the_dump_names_each_panel_that_is_not_ready_and_idle(self):
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn('["panels"] = Frame?.Invoke() is { } framed && GodotObject.IsInstanceValid(framed) ? Panels(framed.PanelStates) : null,', c)
+        self.assertIn("if (states.Says(id) is var says && says != PanelStates.Id(PanelCondition.Ready)) said[id] = says;", c)
+        model = text(LAB / "app" / "Chrome" / "Model" / "PanelStates.cs")
+        self.assertIn('public string Says(string id) => Id(Of(id).Condition) + (BusyOf(id) == null ? "" : Armed(id) ? "+" + EscArm.Word : "+busy");', model)
+        self.assertIn('public const string Word = "armed";', text(LAB / "app" / "Chrome" / "Model" / "EscArm.cs"))
+
+    def test_a_refused_or_budget_stopped_slot_is_never_the_error_plate(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "PanelStates.cs")
+        slot = model[model.index("public static (PanelCondition? Content, bool Busy) OfSlot(SlotState slot)"):]
+        slot = slot[:slot.index("};")]
+        self.assertEqual(slot.count("PanelCondition.Error"), 1)
+        self.assertIn("SlotState.Error => (PanelCondition.Error, false),", slot)
+        self.assertNotIn("SlotState.Refused", slot)
+        self.assertNotIn("SlotState.BudgetStopped", slot)
+        self.assertIn("_ => (PanelCondition.Ready, false),", slot)
+        self.assertIn("public enum SlotState { Empty, Pending, Ready, Stale, Refused, BudgetStopped, Error }", text(LAB / "app" / "Chrome" / "Model" / "ToolSlots.cs"))
+
+    def test_the_console_tests_and_the_lane_check_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C17APanelsContentAndActivityAreTwoAxes", "D03C17ARefusedOrBudgetStoppedSlotIsNeverTheErrorPlate", "D03C17TheJobsShowOnTheirPanels"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        lane = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn("        APanelsPlateStripesAndRing(host, frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_PANEL_AXES plates=3 tab=" + id);', lane)
+
+
 class AfterTheReadOfBlock4(unittest.TestCase):
     """The minors of the read of 2424184f (the integrator, 7 December 2026)."""
 

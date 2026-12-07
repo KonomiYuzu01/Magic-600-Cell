@@ -1,0 +1,24 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-c-panels",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 C17 (ADR-D03.10, .53), in sample mode on the base puzzle: a panel's content and its activity are two axes. The Tasks tab opens and a sample task runs: the tab carries the busy ring and Cancel; Escape arms the stop and the ring closes; Cancel beside the tab stops the job. Then F12 steps the demo states over every panel: empty, loading and error on the plate, stale under the stripes, and stale with busy together; Cancel beside the Scripts tab lets that panel's busy state go and leaves it stale; a last F12 clears them.",
+  "steps": [
+    {"click_control": "DockTab_tasks"},
+    {"click_control": "RunSampleTask"},
+    {"chord": "Escape"},
+    {"click_control": "PanelCancel_tasks"},
+    {"wait_ms": 600},
+    {"chord": "F12"},
+    {"chord": "F12"},
+    {"chord": "F12"},
+    {"chord": "F12"},
+    {"wait_ms": 601},
+    {"chord": "F12"},
+    {"wait_ms": 602},
+    {"click_control": "PanelCancel_scripts"},
+    {"wait_ms": 603},
+    {"chord": "F12"}
+  ]
+}

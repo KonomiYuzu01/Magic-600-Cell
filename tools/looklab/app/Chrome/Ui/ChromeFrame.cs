@@ -339,6 +339,9 @@ public sealed partial class ChromeFrame : Control
         Name = "ChromeFrame";
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         Model.Changed += () => dirty = true;
+        // ADR-D03.10: with two axes a change of a panel's activity shows on its tab at once; a frame that waits to be
+        // laid out shows it then.
+        PanelStates.Changed += () => { if (PanelStates.TwoAxes && !dirty && IsInstanceValid(this)) ShowActivity(); };
         Build();
         AddChild(Overlays); Overlays.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
     }
@@ -625,7 +628,7 @@ public sealed partial class ChromeFrame : Control
     {
         var focusOwner = IsInsideTree() ? GetViewport().GuiGetFocusOwner() : null;
         if (focusOwner != null && !dockPanels.Any(panel => panel.Content.IsAncestorOf(focusOwner))) focusOwner = null;
-        dirty = false; HoveredView = null; builtFor = Window; badgeLabels.Clear();
+        dirty = false; HoveredView = null; builtFor = Window; badgeLabels.Clear(); dockTabs.Clear();
         foreach (DockPanel panel in dockPanels) ChromeWidgets.Detach(panel.Content);
         foreach (Pane pane in panes.Values) ChromeWidgets.Detach(pane.Content);
         ChromeWidgets.Detach(globalContent); ChromeWidgets.Detach(localContent); ChromeWidgets.Detach(BarTools); ChromeWidgets.Detach(Health); ChromeWidgets.Detach(strip); ChromeWidgets.Detach(topStrip); ChromeWidgets.Detach(seam); ChromeWidgets.Detach(pairHead);
@@ -672,10 +675,21 @@ public sealed partial class ChromeFrame : Control
         }
         if (strip != null) { var part = new FitScroll(strip, "StripScroll", line); centre.Add(part, part.NaturalHeight); }
         if (!focus) { var (dock, natural) = BottomDock(); centre.Add(dock, natural); middle.AddChild(SideDock(DockSide.Right)); }
+        if (PanelStates.TwoAxes) ShowActivity();
         Safe.Raise(Rebuilt);
         if (focusOwner != null && IsInstanceValid(focusOwner) && focusOwner.IsVisibleInTree() && GetViewport().GuiGetFocusOwner() == null)
             focusOwner.GrabFocus();
     }
+
+    // ADR-D03.10: each dock panel's tab as the frame last made it (a rail button or a bottom tab), with its title. A
+    // busy panel's tab carries the ring and Cancel (PanelTabs); with one axis the tabs are as they were.
+    private readonly Dictionary<string, (Button Tab, string Title)> dockTabs = new(StringComparer.Ordinal);
+    private void ShowActivity()
+    {
+        foreach ((string id, (Button tab, string title)) in dockTabs)
+            if (IsInstanceValid(tab)) PanelTabs.Show(tab, id, title, PanelStates, () => Tokens);
+    }
+    public Button? DockTab(string id) => dockTabs.TryGetValue(id, out var found) && IsInstanceValid(found.Tab) ? found.Tab : null;
 
     private Control TopBar()
     {
@@ -748,7 +762,7 @@ public sealed partial class ChromeFrame : Control
             button.SetPressedNoSignal(state.Open == panel.Id); button.SetMeta("dock_panel", panel.Id);
             button.Name = "DockRail_" + panel.Id.Replace('.', '_'); // a script's click_control finds the rail button by name
             button.Pressed += () => Model.PressRail(side, panel.Id, Folds(side));
-            buttons.AddChild(button);
+            buttons.AddChild(button); dockTabs[panel.Id] = (button, panel.Title);
             if (badges.ContainsKey(panel.Id)) { Label badge = BadgeLabel(panel.Id); badge.MouseFilter = MouseFilterEnum.Ignore; badge.Position = new Vector2(Tokens.Px("rail.width") * .55f, 0); button.AddChild(badge); }
         }
         Control? content = null;
@@ -789,9 +803,10 @@ public sealed partial class ChromeFrame : Control
         {
             Button tab = ChromeWidgets.Tool(panel.Title, panel.Title, true, "TabButton");
             tab.SetPressedNoSignal(state.Open == panel.Id); tab.SetMeta("dock_panel", panel.Id);
+            tab.Name = "DockTab_" + panel.Id.Replace('.', '_'); // a script's click_control finds the tab by name
             tab.Pressed += () => Model.ToggleDock(DockSide.Bottom, panel.Id);
             if (!Labels) ChromeIcons.Apply(tab, panel.Glyph, Tokens.Px("icon.small"));
-            tabs.AddChild(tab);
+            tabs.AddChild(tab); dockTabs[panel.Id] = (tab, panel.Title);
             if (badges.ContainsKey(panel.Id)) { Label badge = BadgeLabel(panel.Id); badge.MouseFilter = MouseFilterEnum.Pass; tabs.AddChild(badge); }
         }
         if (dockPanels.FirstOrDefault(p => p.Side == DockSide.Bottom && p.Id == state.Open) is { } open)

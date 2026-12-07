@@ -142,6 +142,8 @@ public sealed class ShellChrome
         frame.Name = "ShellChrome";
         // ADR-D03 D8: with D02 on, the lamp and Problems show a failure's file by its name; the log file keeps its path.
         ChromeErrors.FileNames = ShellJumble.On;
+        // C17 (ADR-D03.10): with D02 on a panel's content and its activity are two axes, so a stale panel can be busy.
+        frame.PanelStates.TwoAxes = ShellJumble.On;
         parent.AddChild(frame);
         // A check's aid: M600_FRAME_PICTURE names a file that gets the window's own picture (the frame without the
         // core's picture, which lies beneath the window) a few seconds after the start.
@@ -569,6 +571,13 @@ public sealed class ShellChrome
             RowsC.HistoryView = HistoryViewPanel.Follow(frame, sampleHistory, freeViews, _ => ShellStyle.Invalidate(), ShellStyle.MovedNow);
             sample.Demo.PreviewView.Flips = true; sample.Demo.PreviewView.Refresh();
             RowsC.Compared = () => sample.Demo.Preview;
+            // C17 (ADR-D03.10, .53): the sample's jobs show on their panels' tabs. Tasks is busy with a running task and
+            // Scripts with a running script; the armed stop closes the ring; Cancel beside the tab stops that job.
+            var jobPanels = new Dictionary<string, string>(StringComparer.Ordinal) { ["tasks"] = "tasks", ["script"] = "scripts" };
+            PanelStates panelStates = frame.PanelStates;
+            jobs.Changed += () => PanelJobs.Show(panelStates, jobs, jobPanels);
+            panelStates.Asked += (id, action) => { if (action == PanelStates.Cancel && PanelJobs.Cancel(panelStates, jobs, id) is { } cancelled) frame.Say(cancelled); };
+            PanelJobs.Show(panelStates, jobs, jobPanels);
         }
         Run = Execute;
         _openContextMenu = contextMenu == null ? null : at => ExecuteAt("menu.context.open", null, at);

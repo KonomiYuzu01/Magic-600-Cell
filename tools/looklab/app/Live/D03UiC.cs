@@ -19,6 +19,7 @@ internal static class D03UiC
         ClassAmountsInTheViewSection(frame, fault);
         HistoryOutlineFollowsTheSelection(frame, fault);
         APinnedViewKeepsItsSourceAndTheFlipIsHeld(host, frame, fault);
+        APanelsPlateStripesAndRing(host, frame, fault);
     }
 
     // The lane's injected fault for the check below: a host that lets hover select a History entry.
@@ -483,6 +484,92 @@ internal static class D03UiC
         }
         Require(!frame.PaneMarks().Any(mark => mark.Words is "explore: commits paused" or "practice copy"), fault,
             "a removed mark stays on the free panes' heads");
+    }
+
+    // C17 (ADR-D03.10), the record's Look Lab check of the panel states' two axes. A box of a host with one axis keeps
+    // the tree it had. With two axes: empty, loading and error draw whole on the plate (the glyph, the word, the
+    // reason and the action), each under its slot; stale keeps the content in view and in use under the stripes; busy
+    // draws nothing in the box. On the frame's own tab a busy panel carries the ring and Cancel, the armed stop closes
+    // the ring under its own slot, and Cancel asks the host. The frame is left with one axis and its tabs as they were.
+    private static void APanelsPlateStripesAndRing(Node host, ChromeFrame frame, string fault)
+    {
+        var oneAxis = new PanelStates(); var body = new Label { Name = "Body", Text = "content" };
+        var plain = new PanelStateBox("check.one", body, oneAxis, () => frame.Tokens);
+        var states = new PanelStates { TwoAxes = true }; var content = new Button { Name = "Body", Text = "content" };
+        var box = new PanelStateBox("check.two", content, states, () => frame.Tokens);
+        host.AddChild(plain); host.AddChild(box);
+        try
+        {
+            oneAxis.Set(plain.Id, PanelCondition.Stale, "older than r 12"); oneAxis.Set(plain.Id, PanelCondition.Busy, "a run works here");
+            Require(body.GetParent() == plain && plain.FindChild("PanelStateContent", true, false) == null && plain.FindChild("PanelPlate", true, false) == null
+                && plain.GetNode<Control>("PanelStateBanner").Visible && body.Visible, fault, "a box with one axis does not keep its tree and its busy banner");
+            oneAxis.Set(plain.Id, PanelCondition.Empty, "nothing here yet");
+            Require(plain.GetNode<Control>("PanelStateBanner").Visible && plain.GetNode<Control>("PanelStatePlace").Visible && !plain.GetNode<Control>("PanelStatePlace").HasMeta("slot"),
+                fault, "a box with one axis draws the plate of two");
+
+            Control place = box.GetNode<Control>("PanelStatePlace"), banner = box.GetNode<Control>("PanelStateBanner");
+            Control layer = box.GetNode<Control>("PanelStateContent"), stripes = layer.GetNode<Control>("PanelStale");
+            Require(content.GetParent() == layer && layer.Visible && !stripes.Visible && !place.Visible && !banner.Visible, fault, "a ready box with two axes shows a state");
+            Control plate = (Control)place.FindChild("PanelPlate", true, false); Label word = (Label)plate.FindChild("PanelPlateWord", true, false);
+            Button action = plate.GetNode<Button>("PanelPlateAction"); Label reason = plate.GetChild<Label>(1);
+            var asked = new List<string>(); states.Asked += (id, what) => asked.Add(id + ":" + what);
+            foreach (PanelCondition condition in new[] { PanelCondition.Empty, PanelCondition.Loading, PanelCondition.Error })
+            {
+                states.Set(box.Id, condition, PanelStates.Example(condition));
+                Require(place.Visible && !layer.Visible && !banner.Visible && (string)place.GetMeta("slot") == PanelStateBox.PlateSlot + PanelStates.Id(condition), fault,
+                    condition + " does not take the content's place on the plate, under its slot");
+                Require(word.Text == PanelStates.Word(condition) && reason.Text == PanelStates.Example(condition) && action.Visible == (condition == PanelCondition.Error), fault,
+                    condition + ": the plate does not say the word, the reason and the action");
+            }
+            Require(action.Text == "Retry" && action.FocusMode != Control.FocusModeEnum.None, fault, "the error plate's action is not Retry, or takes no keyboard focus");
+            action.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(asked.SequenceEqual(new[] { box.Id + ":retry" }), fault, "the plate's action did not ask for a retry");
+            // Stale: the content stays in view and whole, the stripes lie over it and take no input, the line says why.
+            states.Set(box.Id, PanelCondition.Stale, "older than r 12");
+            Require(layer.Visible && content.Visible && content.Modulate.A == 1 && stripes.Visible && banner.Visible && !place.Visible, fault, "a stale box does not keep its content in view under the stripes");
+            Require((string)stripes.GetMeta("slot") == StaleStripes.Slot && stripes.MouseFilter == Control.MouseFilterEnum.Ignore && stripes.GetIndex() > content.GetIndex(), fault,
+                "the stripes are not over the content, or take its input");
+            Require(StaleStripes.Count(280, 140) == 30 && StaleStripes.Count(0, 140) == 0 && StaleStripes.Count(280, 0) == 0, fault, "the stripes' count");
+            // Busy is the tab's: the box shows the same with it.
+            states.SetBusy(box.Id, "a run works here");
+            Require(layer.Visible && stripes.Visible && banner.Visible && !place.Visible && box.Condition == PanelCondition.Stale, fault, "busy changed what a stale box shows");
+            states.Set(box.Id, PanelCondition.Ready);
+            Require(layer.Visible && !stripes.Visible && !banner.Visible && !place.Visible, fault, "a ready and busy box shows a state");
+        }
+        finally { host.RemoveChild(plain); plain.Free(); host.RemoveChild(box); box.Free(); }
+
+        // The tab of one of the frame's own dock panels. A frame that waits to be laid out shows a change then, so
+        // the check starts from a frame that is laid out.
+        PanelStates own = frame.PanelStates; frame.Flush();
+        string id = own.Known.First(known => frame.DockTab(known) != null); Button tab = frame.DockTab(id)!; string title = tab.TooltipText;
+        Node beside = tab.GetParent(); int children = beside.GetChildCount(); var said = new List<string>();
+        Action<string, string> listen = (panel, what) => { if (what == PanelStates.Cancel) said.Add(panel); };
+        Require(!own.TwoAxes && tab.GetNodeOrNull(PanelRing.RingName) == null, fault, "Look Lab's own frame starts with two axes, or a ring");
+        own.Asked += listen; own.TwoAxes = true;
+        try
+        {
+            own.SetBusy(id, "a run works here", 7);
+            Control? ring = tab.GetNodeOrNull<Control>(PanelRing.RingName); Button? cancel = beside.GetNodeOrNull<Button>(PanelTabs.CancelName(id));
+            Require(ring != null && (string)ring.GetMeta("slot") == PanelRing.BusySlot && ring.MouseFilter == Control.MouseFilterEnum.Ignore, fault, "a busy panel's tab carries no ring under its slot");
+            Require(cancel != null && cancel.GetIndex() == tab.GetIndex() + 1 && cancel.FocusMode == Control.FocusModeEnum.All && cancel.TooltipText.Contains("a run works here", StringComparison.Ordinal), fault,
+                "Cancel is not beside the busy panel's tab, takes no keyboard focus or does not say what it stops");
+            Require(tab.TooltipText == PanelTabs.Tip(title, new PanelBusy("a run works here", 7), false) && tab.TooltipText.Contains("Busy: a run works here", StringComparison.Ordinal), fault,
+                "the busy tab does not say what works there");
+            own.ArmedJob = 7; ring = tab.GetNodeOrNull<Control>(PanelRing.RingName);
+            Require(ring != null && (string)ring.GetMeta("slot") == PanelRing.ArmedSlot && tab.GetChildren().Count(child => child.Name == PanelRing.RingName) == 1
+                && tab.TooltipText.Contains("Armed: Esc again stops it", StringComparison.Ordinal), fault, "the armed stop does not close the ring, once, under its own slot");
+            // A layout that is built again keeps the ring and one Cancel.
+            frame.Model.SetFocusMode(true); frame.Flush(); frame.Model.SetFocusMode(false); frame.Flush();
+            tab = frame.DockTab(id)!; beside = tab.GetParent();
+            Require(tab.GetNodeOrNull(PanelRing.RingName) != null && beside.GetChildCount() == children + 1, fault, "a frame laid out again lost the ring, or doubled Cancel");
+            beside.GetNode<Button>(PanelTabs.CancelName(id)).EmitSignal(BaseButton.SignalName.Pressed);
+            Require(said.SequenceEqual(new[] { id }), fault, "Cancel beside the tab did not ask the host");
+            own.SetBusy(id, null); own.ArmedJob = null;
+            Require(tab.GetNodeOrNull(PanelRing.RingName) == null && beside.GetNodeOrNull(PanelTabs.CancelName(id)) == null && beside.GetChildCount() == children && tab.TooltipText == title, fault,
+                "an idle panel's tab keeps the ring, Cancel or the busy words");
+        }
+        finally { own.SetBusy(id, null); own.ArmedJob = null; own.TwoAxes = false; own.Asked -= listen; }
+        GD.Print("LOOKLAB_D03_PANEL_AXES plates=3 tab=" + id);
     }
 
     private static void Require(bool condition, string fault, string message)

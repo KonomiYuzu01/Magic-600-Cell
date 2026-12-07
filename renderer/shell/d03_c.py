@@ -803,6 +803,52 @@ EXPECT[VIEWS] = capture_only(VIEWS_STEPS)
 IN_SAMPLE_MODE.add(VIEWS)
 
 
+# C17 (ADR-D03.10, .53; T1-Q6 (a)): a panel's content and its activity are two axes. A sample task makes the Tasks
+# panel busy, Escape arms its stop, and Cancel beside the tab stops it. The demo states (F12) then go over every
+# panel: empty, loading, error, stale, and stale with busy together; Cancel beside the Scripts tab lets that panel's
+# busy state go and leaves it stale; the last F12 clears both axes. The dump names each panel that is not ready and
+# idle by its content, with "+busy" or "+armed" (RowsC.Dump, "panels").
+PANELS = "d03-c-panels"
+PANELS_STEPS = ["start", "click DockTab_tasks", "click RunSampleTask", "chord Escape", "click PanelCancel_tasks", "wait 600 ms",
+                "chord F12", "chord F12", "chord F12", "chord F12", "wait 601 ms", "chord F12", "wait 602 ms",
+                "click PanelCancel_scripts", "wait 603 ms", "chord F12"]
+PANELS_DEMO = ((6, "empty"), (7, "loading"), (8, "error"), (9, "stale"), (11, "stale+busy"))
+
+
+def panels(dump: dict) -> dict:
+    return views(dump).get("panels") or {}
+
+
+def expect_panels(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(PANELS_STEPS)] != PANELS_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    for step, word in ((2, "ready+busy"), (3, "ready+armed"), (4, None)):
+        if panels(dumps[step]).get("tasks") != word:
+            problems.append(f"step {step}: the Tasks panel reads {panels(dumps[step]).get('tasks')!r}, not {word!r}")
+    for step, word in PANELS_DEMO:
+        shown = panels(dumps[step])
+        if len(shown) < 2 or set(shown.values()) != {word}:
+            problems.append(f"step {step}: the panels read {shown!r}, not {word!r} on each")
+    after = panels(dumps[13])
+    if after.get("scripts") != "stale" or {word for name, word in after.items() if name != "scripts"} != {"stale+busy"}:
+        problems.append(f"step 13: Cancel beside Scripts left {after!r}")
+    if panels(dumps[15]):
+        problems.append(f"step 15: the last F12 left {panels(dumps[15])!r}")
+    for dump in dumps:
+        errors = dump.get("errors") or {}
+        if errors.get("count") != 0 or errors.get("failures") != 0:
+            problems.append(f"step {dump.get('step')}: the error lamp is {errors!r}")
+    return problems
+
+
+EXPECT[PANELS] = expect_panels
+IN_SAMPLE_MODE.add(PANELS)
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); never rebinds them."""
     global _RUN

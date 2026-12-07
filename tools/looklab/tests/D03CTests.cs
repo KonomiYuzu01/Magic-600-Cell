@@ -46,6 +46,9 @@ internal static partial class Program
         ("D03C16TheHeldSendCarriesThePieceMarksOnce", D03C16TheHeldSendCarriesThePieceMarksOnce),
         ("D03C15TheFlipRowByAKeyAndWithout", D03C15TheFlipRowByAKeyAndWithout),
         ("D03TheTwoDefaultKeysCollideWithNothing", D03TheTwoDefaultKeysCollideWithNothing),
+        ("D03C17APanelsContentAndActivityAreTwoAxes", D03C17APanelsContentAndActivityAreTwoAxes),
+        ("D03C17ARefusedOrBudgetStoppedSlotIsNeverTheErrorPlate", D03C17ARefusedOrBudgetStoppedSlotIsNeverTheErrorPlate),
+        ("D03C17TheJobsShowOnTheirPanels", D03C17TheJobsShowOnTheirPanels),
     };
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
@@ -1283,5 +1286,104 @@ internal static partial class Program
         var refused = new HeldSend(); int asked = 0;
         refused.Send(7, StyleSends.Held(pieces, null, null, Array.Empty<int>(), false), (_, _) => { asked++; return 5; });
         Check(refused.For == 7 && refused.Code == 5 && asked == 1 && !StyleSends.Plan(6, 7, 6, refused.For, false).Held && StyleSends.Plan(6, 7, 6, refused.For, true).Held, "a refused held send");
+    }
+
+    // C17 (ADR-D03.10): where the host turns two axes on, a panel's content (empty, loading, error, ready, stale) and
+    // its activity (idle, busy) are kept apart, so stale and busy are set together. Off, the one state is as it was.
+    private static void D03C17APanelsContentAndActivityAreTwoAxes()
+    {
+        var one = new PanelStates(); one.Register("tasks");
+        one.Set("tasks", PanelCondition.Stale, "older than r 12"); one.Set("tasks", PanelCondition.Busy, "a run works here");
+        Check(!one.TwoAxes && one.Of("tasks") == new PanelState(PanelCondition.Busy, "a run works here") && one.BusyOf("tasks") == null, "one axis: busy did not take the state");
+        Equal(one.Says("tasks"), "busy", "one axis, as a dump reads it");
+
+        var states = new PanelStates { TwoAxes = true }; int changes = 0; states.Changed += () => changes++;
+        states.Register("tasks"); states.Register("scripts");
+        states.Set("tasks", PanelCondition.Stale, "older than r 12"); states.Set("tasks", PanelCondition.Busy, " a run works here ");
+        Check(states.Of("tasks") == new PanelState(PanelCondition.Stale, "older than r 12") && states.BusyOf("tasks") == new PanelBusy("a run works here") && changes == 2,
+            "busy replaced the stale content, or was not kept");
+        Equal(states.Says("tasks"), "stale+busy", "stale and busy together");
+        states.SetBusy("tasks", "a run works here"); Equal(changes, 2, "an unchanged activity raised a change");
+        Refuse(() => states.SetBusy("tasks", " "), "says why");
+        // The content changes under the activity, and the activity ends under the content.
+        states.Set("tasks", PanelCondition.Ready); Equal(states.Says("tasks"), "ready+busy", "the content went ready under a busy panel");
+        states.Set("tasks", PanelCondition.Error, "the file could not be read"); Equal(states.Says("tasks"), "error+busy", "an error under a busy panel");
+        states.SetBusy("tasks", null); states.SetBusy("tasks", null);
+        Check(states.Says("tasks") == "error" && states.BusyOf("tasks") == null && changes == 5, "idle let the content go, or raised a change twice");
+        // The armed stop is of the panel that is busy with that job, and of no other.
+        states.SetBusy("tasks", "Sample task", 7); states.SetBusy("scripts", "sweep.6cs"); changes = 0;
+        states.ArmedJob = 7; states.ArmedJob = 7;
+        Check(states.Armed("tasks") && !states.Armed("scripts") && changes == 1, "the armed job's panel");
+        Equal(states.Says("tasks"), "error+" + EscArm.Word, "an armed panel, as a dump reads it"); Equal(states.Says("scripts"), "ready+busy", "a busy panel with no job");
+        states.ArmedJob = null; Check(!states.Armed("tasks"), "the arm stayed");
+        states.Clear(); states.Clear();
+        Check(states.Says("tasks") == "ready" && states.Says("scripts") == "ready" && changes == 3, "Clear left an axis, or raised a change twice");
+        // The source's own lines: the box draws stripes and the plate only with two axes, and the tab's ring by its slot.
+        string box = Repo("tools/looklab/app/Chrome/Ui/PanelStateBox.cs");
+        foreach (string line in new[] { "banner.Visible = two ? stale : !ready;", "if (two) Layers(state, hides, stale);", "public const string Slot = \"panel.stale\";",
+            "BusySlot = \"panel.ring.busy\", ArmedSlot = \"panel.ring.armed\"", "public const string PlateSlot = \"panel.plate.\";", "() => states.Ask(id, PanelStates.Cancel)" })
+            Check(box.Contains(line, StringComparison.Ordinal), "PanelStateBox.cs lost: " + line);
+    }
+
+    // C17 (ADR-D03.11): a tool slot on its panel's two axes. Only a slot in error is the error plate: a refusal and a
+    // spent budget are answers, so the panel reads ready and idle; a pending slot is busy over what the panel shows.
+    private static void D03C17ARefusedOrBudgetStoppedSlotIsNeverTheErrorPlate()
+    {
+        foreach (SlotState slot in Enum.GetValues<SlotState>())
+        {
+            (PanelCondition? content, bool busy) = PanelStates.OfSlot(slot);
+            Check((content == PanelCondition.Error) == (slot == SlotState.Error), slot + ": the error plate");
+            Check(busy == (slot == SlotState.Pending) && (content == null) == busy, slot + ": the activity");
+            var panel = new PanelStates { TwoAxes = true }; panel.SetSlot("tool", slot, "the slot's own sentence");
+            Check((panel.Of("tool").Condition == PanelCondition.Error) == (slot == SlotState.Error), slot + ": the panel's content");
+            Check(panel.Of("tool").Condition == PanelCondition.Ready || panel.Of("tool").Text == "the slot's own sentence", slot + ": a state that shows says why");
+        }
+        var states = new PanelStates { TwoAxes = true };
+        foreach (SlotState answer in new[] { SlotState.Refused, SlotState.BudgetStopped, SlotState.Ready })
+        {
+            states.Set("tool", PanelCondition.Error, "an earlier fault"); states.SetBusy("tool", "an earlier run");
+            states.SetSlot("tool", answer, "refused: the cap is 4");
+            Equal(states.Says("tool"), "ready", answer + " on a panel");
+        }
+        states.SetSlot("tool", SlotState.Stale, "older than r 12"); states.SetSlot("tool", SlotState.Pending, "searching", 3);
+        Check(states.Of("tool") == new PanelState(PanelCondition.Stale, "older than r 12") && states.BusyOf("tool") == new PanelBusy("searching", 3), "a pending slot replaced what the panel shows");
+        states.SetSlot("tool", SlotState.Empty, "nothing asked yet"); Equal(states.Says("tool"), "empty", "an empty slot");
+        Refuse(() => states.SetSlot("tool", SlotState.Error, null), "says why");
+    }
+
+    // C17 (ADR-D03.10, .53): a host's jobs on the panels. A panel is busy with its origin's running job that started
+    // last; the armed stop is that panel's; Cancel on the panel stops its job, and a busy state with no job is let go.
+    private static void D03C17TheJobsShowOnTheirPanels()
+    {
+        var states = new PanelStates { TwoAxes = true }; var jobs = new FeedbackModel();
+        var panels = new Dictionary<string, string>(StringComparer.Ordinal) { ["tasks"] = "tasks", ["script"] = "scripts" };
+        jobs.Changed += () => PanelJobs.Show(states, jobs, panels);
+        TaskItem first = jobs.Start("Sample task", "tasks", true), script = jobs.Start("sweep.6cs", "script", false), second = jobs.Start("Second task", "tasks", true);
+        Check(states.BusyOf("tasks") == new PanelBusy("Second task", second.Id) && states.BusyOf("scripts") == new PanelBusy("sweep.6cs", script.Id), "each origin's last running job");
+        Check(EscArm.Press(jobs) == EscStep.Armed && states.Armed("tasks") && !states.Armed("scripts"), "the armed stop is not on the job's panel");
+        Check(PanelJobs.Cancel(states, jobs, "scripts") == null && jobs.Tasks.Single(t => t.Id == script.Id).State == TaskState.Cancelled && states.BusyOf("scripts") == null,
+            "Cancel on Scripts did not stop its job");
+        Check(states.Armed("tasks"), "another panel's Cancel let the arm go");
+        Check(PanelJobs.Cancel(states, jobs, "tasks") == null && states.BusyOf("tasks") == new PanelBusy("Sample task", first.Id) && states.ArmedJob == null,
+            "Cancel on Tasks did not stop the armed job and show the one before it");
+        jobs.Finish(first.Id, true); Equal(states.Says("tasks"), "ready", "a finished job left its panel busy");
+        Equal(PanelJobs.Cancel(states, jobs, "tasks"), null, "Cancel on an idle panel");
+        // A busy state that names no job is not the jobs' to end, and Cancel lets it go with its sentence.
+        states.SetBusy("tasks", "a specimen works here"); jobs.Log("a change of the jobs");
+        PanelJobs.Show(states, jobs, panels);
+        Equal(states.Says("tasks"), "ready+busy", "the jobs ended a busy state that was not theirs");
+        Equal(PanelJobs.Cancel(states, jobs, "tasks"), "cancelled a specimen works here", "Cancel on a busy state with no job");
+        Equal(states.Says("tasks"), "ready", "the cancelled state stayed");
+        // A busy state whose job has ended elsewhere is let go the same way.
+        states.SetBusy("scripts", "an old run", script.Id);
+        Equal(PanelJobs.Cancel(states, jobs, "scripts"), "cancelled an old run", "Cancel on a job that had ended");
+        // The shell turns the axes on with D02, shows the sample's jobs and answers Cancel; the demo leaves Cancel alone.
+        string shell = Repo("renderer/shell/project/ShellChrome.cs");
+        foreach (string line in new[] { "frame.PanelStates.TwoAxes = ShellJumble.On;", "{ [\"tasks\"] = \"tasks\", [\"script\"] = \"scripts\" }",
+            "jobs.Changed += () => PanelJobs.Show(panelStates, jobs, jobPanels);", "if (action == PanelStates.Cancel && PanelJobs.Cancel(panelStates, jobs, id) is { } cancelled) frame.Say(cancelled);" })
+            Check(shell.Contains(line, StringComparison.Ordinal), "ShellChrome.cs lost: " + line);
+        Check(Repo("tools/looklab/app/Live/SampleMount.cs").Contains("if (action == PanelStates.Cancel) return; frame.PanelStates.Set(id, PanelCondition.Ready);", StringComparison.Ordinal),
+            "the demo answers a panel's Cancel");
+        Check(Repo("tools/looklab/app/Live/LabFrame.cs").IndexOf("TwoAxes", StringComparison.Ordinal) < 0, "Look Lab's own host turns two axes on");
     }
 }

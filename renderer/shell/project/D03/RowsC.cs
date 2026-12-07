@@ -162,6 +162,13 @@ public sealed class RowsC : IShellRows
     /// drawn by every view's style: Global and Local), and, in sample mode, the strip's Target position and its anchors
     /// in each view as that view's anchor layer places them. Reads only.
     /// </summary>
+    private static SortedDictionary<string, object?> Panels(PanelStates states)
+    {
+        var said = new SortedDictionary<string, object?>(StringComparer.Ordinal);
+        foreach (string id in states.Known) if (states.Says(id) is var says && says != PanelStates.Id(PanelCondition.Ready)) said[id] = says;
+        return said;
+    }
+
     public void Dump(IDictionary<string, object?> line)
     {
         var views = new SortedDictionary<string, object?>(StringComparer.Ordinal)
@@ -176,6 +183,8 @@ public sealed class RowsC : IShellRows
             ["linked"] = ShellLocal.Linked,
             // ADR-D03.17 by a key: whether the preview view's stage is flipped (none where no row flips it).
             ["flipped"] = Compared?.Invoke()?.Flipped,
+            // C17: each panel that is not ready and idle, by its content and "+busy" or "+armed" (none without a frame).
+            ["panels"] = Frame?.Invoke() is { } framed && GodotObject.IsInstanceValid(framed) ? Panels(framed.PanelStates) : null,
             // C10: the steps the pan has taken (a Ctrl+left drag), so a run can tell a pan from a turn.
             ["pan_steps"] = ShellJumble.Pan.Steps,
             // C11: the Local plan in force by its name (none without sample data), and whether Local re-frames.
