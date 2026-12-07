@@ -104,7 +104,7 @@ use c600_kernel::{Kernel, LoadError, Snapshot};
 use c600_render::abi::{
     piece_style_valid, Sa2Pane, Sa2SceneLook, Sa2StatusStyle, Sa2ViewFocus, Sa2ViewLayout, Sa2ViewShape, Sa2ViewStyle,
     StickerColours, PANES_MAX, PIECES, SLOTS, STATUS_WORDS, STICKER_CLASSES, STYLE_CHANNEL_STATUS, STYLE_SLOTS,
-    TARGET_SURFACE,
+    TARGET_SURFACE, VIEW_PAN_MAX,
 };
 use c600_render::backend::PickTicket;
 use c600_render::{DisplayTime, PaneSpec, RenderBackend};
@@ -137,8 +137,9 @@ use turns::{Head, Pending, Press, Puzzle, Turns};
 /// ADR-D02 B18c, over the core's ABI 9); version 13 a view's layout ([`m6h_set_view_layout`], ADR-D02 B23, over the
 /// core's ABI 10); version 14 picks in Jumble ([`m6h_pick_request`] and [`m6h_pick_poll`], ADR-D02 B17); version 15
 /// the key queue off the frame thread ([`m6h_key_post`], [`m6h_key_poll`], [`m6h_key_row`] and [`m6h_key_drain`],
-/// brief SF2).
-pub const M6H_ABI_VERSION: u32 = 15;
+/// brief SF2); version 16 a view's pan ([`m6h_set_view_pan`], the owner's item of 1 December 2026, over the core's
+/// ABI 11).
+pub const M6H_ABI_VERSION: u32 = 16;
 
 pub const M6H_OK: i32 = 0;
 /// A null or malformed argument.
@@ -1612,6 +1613,37 @@ pub unsafe extern "C" fn m6h_set_view_layout(handle: *mut ShellHost, view: u64, 
                 ));
             }
             shell.host.backend.set_view_layout(id, row.as_ref()).map_err(host_error)
+        })
+    }
+}
+
+/// Moves `view`'s picture by (`dx`, `dy`) pixels of the core's target, x right and y down, inside its pane (version
+/// 16, the owner's item of 1 December 2026, "Ctrl+left-drag pans"; the core's ABI 11 `sa2_view_pan_set`): every frame
+/// and pane that draws the view, and their ID passes, so a pick follows the picture. (0, 0) restores it and draws as
+/// before. A view that is not open, or `dx` or `dy` beyond `SA2_VIEW_PAN_MAX` (8191) either way, answers
+/// [`M6H_E_INVALID_ARGUMENT`] and changes nothing. The core keeps the pan across a recovery and with the view's
+/// shape, focus and layout. The pan is view-only: the session, the labels and the command log never see it.
+///
+/// # Safety
+///
+/// `handle` is a live handle that no other thread is using.
+#[no_mangle]
+pub unsafe extern "C" fn m6h_set_view_pan(handle: *mut ShellHost, view: u64, dx: i32, dy: i32) -> i32 {
+    // SAFETY: the contract.
+    unsafe {
+        with_host(handle, |shell| {
+            let id = ViewId(view);
+            if !shell.names_open_view(id) {
+                return Err((M6H_E_INVALID_ARGUMENT, format!("view {view} is not an open view of this host")));
+            }
+            let range = -VIEW_PAN_MAX..=VIEW_PAN_MAX;
+            if !range.contains(&dx) || !range.contains(&dy) {
+                return Err((
+                    M6H_E_INVALID_ARGUMENT,
+                    format!("a view pan ({dx}, {dy}) lies outside -{VIEW_PAN_MAX}..{VIEW_PAN_MAX}"),
+                ));
+            }
+            shell.host.backend.set_view_pan(id, dx, dy).map_err(host_error)
         })
     }
 }

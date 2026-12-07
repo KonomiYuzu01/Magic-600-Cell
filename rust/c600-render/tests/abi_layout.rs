@@ -350,6 +350,7 @@ fn every_constant_has_the_header_value() {
         ("LAYOUT_HOPF_RINGS".into(), i64::from(LAYOUT_HOPF_RINGS)),
         ("LAYOUT_RING_SHEET".into(), i64::from(LAYOUT_RING_SHEET)),
         ("HOPF_RINGS".into(), i64::from(HOPF_RINGS)),
+        ("VIEW_PAN_MAX".into(), i64::from(VIEW_PAN_MAX)),
     ];
     for code in 0..=10 {
         rust.push((Status(code).name().to_owned(), i64::from(code)));

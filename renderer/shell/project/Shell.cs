@@ -237,6 +237,9 @@ public partial class Shell : Control
     private float[]? _globalShape;
     private uint _globalProjection = HostLibrary.ProjectionPerspective;
     private readonly Dictionary<string, double> _frameSeen = new(StringComparer.Ordinal);
+    // The owner's pan (1 December 2026) as last sent to the core (m6h_set_view_pan, the host's version 16), in whole
+    // target pixels, by view; a view with no entry is sent its pan at the next step.
+    private readonly Dictionary<ulong, (int X, int Y)> _panSent = new();
 
     /// <summary>
     /// Sample mode under --d02: the hooks of the shared library that the host sets. ADR-D01.62: the strip's anchors sit
@@ -249,10 +252,13 @@ public partial class Shell : Control
         if (sample.Places is { } places)
         {
             // ADR-D03 C2: under a Hopf chart the anchors are placed by the chart Global draws (Chrome/Model HopfChart).
+            // The owner's pan: the anchors move with the picture (Panned).
             sample.GlobalView = () => _chrome?.Opening() is not { Size.X: > 0, Size.Y: > 0 } g ? null
-                : WithHopfChart(GlobalProjection(opening, (double)g.Size.X / g.Size.Y), places);
+                : WithHopfChart(GlobalProjection(opening, (double)g.Size.X / g.Size.Y), places) is { } drawn
+                    ? Panned(drawn, HostLibrary.View, g.Size.X, g.Size.Y) : null;
             sample.LocalView = () => _chrome?.LocalOpening() is { Size.X: > 0, Size.Y: > 0 } l
-                ? LocalProjection(places, (double)l.Size.X / l.Size.Y) : null;
+                && LocalProjection(places, (double)l.Size.X / l.Size.Y) is { } local
+                    ? Panned(local, HostLibrary.Local, l.Size.X, l.Size.Y) : null;
         }
         if (_host == IntPtr.Zero || _hostLibrary is null)
         {
@@ -1118,6 +1124,39 @@ public partial class Shell : Control
             places.CellCentre(cap), D02.ShellLocal.FocusCos, shape.Spread);
     }
 
+    /// <summary>
+    /// The owner's pan: a view's anchor projection moved by the pan the core draws the view with (as last sent), as a
+    /// share of the pane the anchors are placed in (width and height in window pixels, which are the core's target
+    /// pixels), so an anchor stays on its point of the picture. With no pan the projection is unchanged.
+    /// </summary>
+    private Magic600.Chrome.CoreView Panned(Magic600.Chrome.CoreView view, ulong id, double width, double height) =>
+        _panSent.TryGetValue(id, out var pan) && pan != (0, 0) && width > 0 && height > 0
+            ? view with { PanX = pan.X / width, PanY = pan.Y / height } : view;
+
+    /// <summary>
+    /// The owner's pan (1 December 2026): sends a view's offset (D02.ShellPan), rounded to whole pixels and kept within
+    /// <see cref="HostLibrary.ViewPanMax"/>, when it differs from the one last sent, so the core moves the view's
+    /// picture inside its pane (ABI 11) and a pick follows it. Local is sent only while it is open; the host refuses a
+    /// view that is not. The pan is view-only: it never reaches the session, the labels or the command log.
+    /// </summary>
+    private void SendPan(HostLibrary library, ulong view)
+    {
+        if (view == HostLibrary.Local && !_localOpen)
+        {
+            _panSent.Remove(view);
+            return;
+        }
+        var offset = D02.ShellJumble.Pan.Offset(view);
+        (int X, int Y) pan = (Math.Clamp((int)Math.Round(offset.X), -HostLibrary.ViewPanMax, HostLibrary.ViewPanMax),
+            Math.Clamp((int)Math.Round(offset.Y), -HostLibrary.ViewPanMax, HostLibrary.ViewPanMax));
+        if (_panSent.TryGetValue(view, out var sent) && sent == pan)
+        {
+            return;
+        }
+        Require(library, "m6h_set_view_pan", library.SetViewPan(_host, view, pan.X, pan.Y));
+        _panSent[view] = pan;
+    }
+
     private void WireGrip()
     {
         if (!D02.ShellJumble.On || !D02.ShellLocal.Plan.Jumble || !_session || _hostLibrary is not { } library || _chrome == null) return;
@@ -1135,7 +1174,7 @@ public partial class Shell : Control
             var view = GlobalProjection(shape, (double)rect.Size.X / rect.Size.Y);
             if (D02.ShellHopf.Drawn != D02.ShellHopf.Chain)
                 view = view with { Chart = D02.ShellGrip.Chart(D02.ShellHopf.Drawn, places, Transposed(_camera.Spin)) };
-            yield return new("Global", rect, view);
+            yield return new("Global", rect, Panned(view, HostLibrary.View, rect.Size.X, rect.Size.Y));
         }
         if (_layout is not { } layout || !_localOpen || _chrome?.LocalOpening() is not { Size.X: > 0, Size.Y: > 0 }) yield break;
         var local = layout.Panes[1];
@@ -1146,7 +1185,7 @@ public partial class Shell : Control
                 var rect = Rect(raw.Pane.Rect);
                 if (LocalProjection(places, (double)rect.Size.X / rect.Size.Y) is { } view)
                     yield return new(raw.Antipode ? "Local antipode" : "Local", rect,
-                        view with { RawSign = raw.Antipode ? -1 : 1, FocusCos = raw.H });
+                        Panned(view, HostLibrary.Local, rect.Size.X, rect.Size.Y) with { RawSign = raw.Antipode ? -1 : 1, FocusCos = raw.H });
             }
         }
         else
@@ -1154,7 +1193,8 @@ public partial class Shell : Control
             foreach (var slice in D02.ShellSlice.Panes(local))
             {
                 var rect = Rect(slice.Pane.Rect);
-                if (LocalProjection(places, (double)rect.Size.X / rect.Size.Y) is not { } view) continue;
+                if (LocalProjection(places, (double)rect.Size.X / rect.Size.Y) is not { } projected) continue;
+                var view = Panned(projected, HostLibrary.Local, rect.Size.X, rect.Size.Y);
                 if (D02.ShellStyle.SliceSent)
                     view = view with { FocusCos = Math.Cos(slice.Shell.Max) - 1e-5, FocusCosMax = Math.Cos(slice.Shell.Min) + 1e-5 };
                 yield return new(slice.Layer == Magic600.Chrome.SliceLayer.Inside ? "Local inside" : "Local", rect, view);
@@ -1286,11 +1326,12 @@ public partial class Shell : Control
             {
                 Require(library, "m6h_set_view_shape", D02.ShellShape.ApplyZoom(library, _host, view, D02.ShellJumble.Zoom.Factor(view)));
             }
-            // The owner's pan (1 December 2026) follows each view's pane and zoom. It is not sent: the core draws a pane
-            // with its viewport at the pane's rectangle and has no viewport offset yet (D02.ShellPan's remarks).
+            // The owner's pan (1 December 2026) follows each view's pane and zoom, and goes to the core when it changes
+            // (SendPan, the core's ABI 11): the core moves the view's picture inside its pane.
             foreach (var view in new[] { HostLibrary.View, HostLibrary.Local })
             {
                 D02.ShellJumble.Pan.Refit(view, PaneSize(view), D02.ShellJumble.Zoom.Factor(view));
+                SendPan(library, view);
             }
         }
         // ADR-D02 B17: the selection and hover outlines, sent again for each revision a frame draws; a refusal (before

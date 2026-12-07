@@ -341,6 +341,10 @@ unsafe extern "C" fn status_drawn(ctx: *mut c_void, pane: u32, words: *mut u32, 
     code(unsafe { shim(ctx) }.fake.status_drawn(pane, words), |()| ())
 }
 
+unsafe extern "C" fn view_pan_set(ctx: *mut c_void, view: u64, dx: i32, dy: i32) -> i32 {
+    code(unsafe { shim(ctx) }.fake.view_pan_set(view, dx, dy), |()| ())
+}
+
 pub fn functions() -> CoreFunctions {
     CoreFunctions {
         abi_version,
@@ -373,6 +377,7 @@ pub fn functions() -> CoreFunctions {
         charts_set,
         status_style_set,
         status_drawn,
+        view_pan_set,
     }
 }
 
@@ -386,7 +391,7 @@ impl Shimmed {
     pub fn new(fake: FakeCore, pad: usize) -> Shimmed {
         let shim = Box::into_raw(Box::new(Shim { fake, pad }));
         // SAFETY: the table is the shim's and the context a live shim, which this value owns and frees last.
-        let dll = unsafe { DllCore::new(functions(), shim.cast()) }.expect("the shim speaks ABI 10");
+        let dll = unsafe { DllCore::new(functions(), shim.cast()) }.expect("the shim speaks ABI 11");
         Shimmed { dll, shim }
     }
 }
@@ -476,6 +481,9 @@ impl CoreAbi for Shimmed {
     }
     fn charts_set(&mut self, revision: u64, charts: Option<&[u32]>) -> Result<(), Status> {
         self.dll.charts_set(revision, charts)
+    }
+    fn view_pan_set(&mut self, view: u64, dx: i32, dy: i32) -> Result<(), Status> {
+        self.dll.view_pan_set(view, dx, dy)
     }
 }
 

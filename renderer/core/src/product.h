@@ -108,11 +108,25 @@ struct ViewShape {
     std::array<float, 4> turn_u{}, turn_v{};
     float turn = 0.0f;
     uint32_t antipode = 0; // ADR-D02 B21: a pane's SA2_PANE_ANTIPODE, written into its shape when it is planned
+    int32_t pan_x = 0, pan_y = 0; // ABI 11: the view's pan in pixels, x right and y down (sa2_view_pan_set)
     bool operator==(const ViewShape&) const = default;
 };
 ViewShape view_shape(const sa2_view_shape* shape); // validates (SA2_E_INVALID_ARGUMENT); NULL gives the defaults
 // ABI 9: validates a focus (SA2_E_INVALID_ARGUMENT) and writes it into `shape`; NULL writes the defaults.
 void view_focus(const sa2_view_focus* focus, ViewShape& shape);
+// ABI 11: validates a pan (|dx|, |dy| <= SA2_VIEW_PAN_MAX, else SA2_E_INVALID_ARGUMENT) and writes it into `shape`.
+void view_pan(int32_t dx, int32_t dy, ViewShape& shape);
+// ABI 11: where the product passes draw a view inside its area (a pane, or a one-view frame's whole target, at left and
+// top in the target): the viewport and the zoom the constants take. The viewport is the area's, centred on the area's
+// centre moved by the shape's pan and grown by |pan_x| on the left and the right and by |pan_y| at the top and the
+// bottom, so it covers the area and the picture is cut only by the area's scissor; the zoom is scaled by height /
+// (height + 2 |pan_y|), which keeps the projection's pixel scale (zoom * height / 2 on both axes, geometry.hlsl). A
+// point is drawn where the area's viewport moved by the pan puts it. With a zero pan: the area and the shape's zoom.
+struct Placement {
+    float left = 0, top = 0, zoom = 0;
+    uint32_t width = 0, height = 0;
+};
+Placement placement(int64_t left, int64_t top, uint32_t width, uint32_t height, const ViewShape& shape);
 // ABI 10: the Hopf-ring table the product shaders read (register t18), 5011 float4: the 600 cells' ring charts (rows 0
 // to 2, then the translation), the rings' origins, their origins times J, their base points (w: the ring's half-step
 // parity), J, the 600 cells by ring and place along it (as uint bits, four to an element), then from HopfSheetRow the

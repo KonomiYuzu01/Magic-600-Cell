@@ -1700,10 +1700,11 @@ class D02Fixtures(unittest.TestCase):
 
     def test_the_host_gives_the_state_digest_and_the_shell_binds_only_by_it(self):
         lib = text(ROOT / "renderer" / "bridge" / "host" / "src" / "lib.rs")
-        self.assertIn("pub const M6H_ABI_VERSION: u32 = 15;", lib)
+        self.assertIn("pub const M6H_ABI_VERSION: u32 = 16;", lib)
         self.assertIn('pub unsafe extern "C" fn m6h_state_digest(handle: *mut ShellHost) -> i32', lib)
-        self.assertIn("public const uint AbiVersion = 15;", text(PROJECT / "HostLibrary.cs"))
-        self.assertIn("refuses another version than its `AbiVersion` (15 since brief SF2's key queue; 14 at ADR-D02 B17's "
+        self.assertIn("public const uint AbiVersion = 16;", text(PROJECT / "HostLibrary.cs"))
+        self.assertIn("refuses another version than its `AbiVersion` (16 since the owner's pan over the core's ABI 11; "
+                      "15 at brief SF2's key queue; 14 at ADR-D02 B17's "
                       "picks; 13 at B23's Hopf "
                       "rings; 12 at B18c's view focus; 11 at B18b's two views; 10 at B14's style, 9 at the view shape, 8 at B5)",
                       text(SHELL / "README.md"))

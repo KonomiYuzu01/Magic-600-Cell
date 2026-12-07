@@ -24,12 +24,13 @@ namespace Magic600.Shell;
 /// <see cref="Submitted"/>'s pane count and held flag. Version 12 (ADR-D02 B18c, over the core's ABI 9) adds
 /// <see cref="SetViewFocus"/>, Local's own projection, focus cap and spread. Version 13 (ADR-D02 B23, over the core's
 /// ABI 10) adds <see cref="SetViewLayout"/>, the Hopf-ring opening. Version 14 (ADR-D02 B17) adds
-/// <see cref="PickRequest"/> and <see cref="PickPoll"/>, picks in Jumble.
+/// <see cref="PickRequest"/> and <see cref="PickPoll"/>, picks in Jumble. Version 16 (the owner's item of 1 December
+/// 2026, over the core's ABI 11) adds <see cref="SetViewPan"/>, a view's pan.
 /// </summary>
 public sealed unsafe class HostLibrary : IDisposable
 {
     /// <summary>The C interface this shell speaks; the library's m6h_abi_version must answer it.</summary>
-    public const uint AbiVersion = 15;
+    public const uint AbiVersion = 16;
 
     /// <summary>The name of the correctness control that <see cref="CloseSession"/> runs (the run row's).</summary>
     public const string CorrectnessControl = "journal-reopen-and-kernel-replay";
@@ -98,6 +99,7 @@ public sealed unsafe class HostLibrary : IDisposable
         "m6h_pick_request",
         "m6h_pick_poll",
         "m6h_set_view_layout",
+        "m6h_set_view_pan",
         "m6h_set_piece_style",
         "m6h_set_transform",
         "m6h_twist_transform",
@@ -513,6 +515,18 @@ public sealed unsafe class HostLibrary : IDisposable
             return call(host, view, row);
         }
     }
+
+    /// <summary>SA2_VIEW_PAN_MAX: the largest pan, in pixels, either way on each axis.</summary>
+    public const int ViewPanMax = 8191;
+
+    /// <summary>
+    /// Moves a view's picture inside its pane by (dx, dy) pixels of the core's target, x right and y down (version 16,
+    /// the owner's item of 1 December 2026; the core's ABI 11): every frame and pane that draws the view, and a pick on
+    /// them, follow it. (0, 0) restores the picture. A view that is not open, or a value beyond
+    /// <see cref="ViewPanMax"/>, answers <see cref="InvalidArgument"/> and changes nothing.
+    /// </summary>
+    public int SetViewPan(IntPtr host, ulong view, int dx, int dy) =>
+        ((delegate* unmanaged[Cdecl]<IntPtr, ulong, int, int, int>)_exports["m6h_set_view_pan"])(host, view, dx, dy);
 
     /// <summary>
     /// Sets the shape that a view's frames draw with (version 9): the cell shrink, the sticker shrink, d4 and the zoom,

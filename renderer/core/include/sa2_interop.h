@@ -46,7 +46,7 @@ extern "C" {
 #define SA2_API __declspec(dllimport)
 #endif
 
-#define SA2_ABI_VERSION 10u
+#define SA2_ABI_VERSION 11u
 
 /* Code layout; must match code_layout.json and the host's CodeLayout.cs. */
 #define SA2_CODE_BLOCK_PX 8
@@ -1490,6 +1490,32 @@ SA2_API int32_t sa2_status_drawn(sa2_context* ctx, uint32_t pane, uint32_t* word
  * scene unload. Other panes retain their adopted pose, transform and style bindings. */
 SA2_API int32_t sa2_preview_poses_set(sa2_context* ctx, uint64_t revision, const int32_t* pose_index, uint32_t piece_count, const float* poses, const int32_t* pose_lattice, uint32_t pose_count, const uint8_t* outlined);
 SA2_API int32_t sa2_preview_transform_set(sa2_context* ctx, uint64_t revision, const float plane_u[4], const float plane_v[4], float angle, const uint8_t* moving_mask, uint32_t moving_count, float phase);
+
+/* ABI 11: a view's pan (the owner's item of 1 December 2026, "Ctrl+left-drag pans"; a candidate behind the shell's
+ * --d02). Additive: every ABI 10 call, struct and behaviour is unchanged, and a view whose pan is (0, 0), as every
+ * view's is until one is set, draws byte-identically to ABI 10.
+ *
+ * sa2_view_pan_set moves the picture of `view` by (dx, dy) pixels, x right and y down, in every product frame and pane
+ * that draws the view (a preview pane of it included) and in their ID passes. A pixel shows what it would show if the
+ * viewport of the view's area (its pane, or a one-view frame's whole target) were moved by (dx, dy); the scissor stays
+ * at the area, so nothing is drawn outside it and a neighbouring pane is untouched. D3D12 clips every primitive to the
+ * viewport, so a viewport that was only moved would cut a picture larger than its area at the moved edge. The core
+ * therefore centres the viewport on the moved centre, grows it by |dx| on the left and the right and by |dy| at the top
+ * and the bottom, and draws with the view's zoom times h / (h + 2 |dy|) for an area h pixels high (the projection's
+ * pixel scale is zoom * h / 2 on both axes): the picture keeps its size, and the parts the pan brings into the area
+ * are drawn. |dx| and |dy| are at most SA2_VIEW_PAN_MAX, which keeps the grown viewport of a target of at most 16384
+ * pixels a side inside D3D12's viewport bounds; a value outside is SA2_E_INVALID_ARGUMENT and changes nothing. (0, 0)
+ * restores the unmoved picture.
+ *
+ * A pick follows the pan: an ID pass draws with the pan its frame or pane drew with (not the view's current one), so
+ * a point names the piece the frame shows there. Which pane holds a point is unchanged (its rectangle). The patterns
+ * of the status table (sa2_status_style_set) are laid out in target pixels and do not move with the picture. Like the
+ * shape (ABI 6) the pan is device-free product state: it needs a loaded scene outside a trace (SA2_E_WRONG_STATE),
+ * works during device loss, is kept by sa2_recover and is forgotten by sa2_scene_unload; sa2_view_shape_set,
+ * sa2_view_focus_set and sa2_view_layout_set keep it.
+ */
+#define SA2_VIEW_PAN_MAX 8191
+SA2_API int32_t sa2_view_pan_set(sa2_context* ctx, uint64_t view, int32_t dx, int32_t dy);
 
 #ifdef __cplusplus
 }

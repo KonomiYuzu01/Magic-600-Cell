@@ -4,7 +4,8 @@
 dxil.dll copied from DXC_DIR beside the built DLL. --poses also runs the product pose check on WARP only, --shape
 (ABI 6) the view shape check on WARP only, --style (ABI 7) the piece style check on WARP only, --panes (ABI 8) the
 composite frame check on WARP only, --focus (ABI 9) the view focus check on WARP only, and --hopf (ABI 10) the view
-layout check on WARP only, on Look Lab's tools/looklab/fixtures/hopf-rings.json.
+layout check on WARP only, on Look Lab's tools/looklab/fixtures/hopf-rings.json; --pan (ABI 11) the view pan check
+on WARP only.
 --colours checks the sticker table and scene look on WARP only; --error checks ADR-D01.25's error hatch on WARP only.
 
 Derived from work/experiments/renderer-sa2/native/check_native.py (see PROVENANCE.md).
@@ -57,6 +58,9 @@ CPU_CHECKS = {
     "preview poses and panes",
     # ADR-D02 B21: the raw view's focus and the antipode chart's handedness.
     "raw view",
+    # ABI 11: a view's pan: its checks, kept by the other view setters, recorded with each frame and carried by the
+    # ID pass of the frame it picks in (the owner's item of 1 December 2026).
+    "view pan",
 }
 DXC_LIBRARIES = ("dxcompiler.dll", "dxil.dll")
 BUILD_TEXT = {".make", ".cmake", ".d", ".rsp", ".ninja"}
@@ -174,6 +178,8 @@ def main():
                         help="also run ABI 8's WARP check of the composite frame (sa2_frame_submit_panes)")
     parser.add_argument("--error", action="store_true",
                         help="also run ADR-D01.25's WARP check of the piece error overlay")
+    parser.add_argument("--pan", action="store_true",
+                        help="also run ABI 11's WARP check of a view's pan (sa2_view_pan_set)")
     options = parser.parse_args()
     source = Path(__file__).resolve().parent
     root = source.parent.parent
@@ -235,6 +241,8 @@ def main():
             check_result(executable, build, "warp", vectors, warp_mode="colours")
         if options.error:
             check_result(executable, build, "warp", vectors, warp_mode="error")
+        if options.pan:
+            check_result(executable, build, "warp", vectors, warp_mode="pan")
         summary = " (CPU, WARP and hardware)" if options.gpu else " (source/fixture only; no GPU mode run)"
         warp = " and ".join(name for name, run in (("stage", options.stages), ("pose", options.poses),
                                                    ("shape", options.shape), ("style", options.style),
@@ -242,7 +250,7 @@ def main():
                                                    ("hopf", options.hopf), ("sweep", options.sweep),
                                                    ("slice", options.slice), ("raw", options.raw),
                                                    ("colours", options.colours), ("error", options.error),
-                                                   ("chart", options.chart)) if run)
+                                                   ("chart", options.chart), ("pan", options.pan)) if run)
         if warp:
             summary = f" (CPU, WARP and hardware; WARP {warp} checks)" if options.gpu else f" (CPU and the WARP {warp} checks; no hardware run)"
         print("check_core: ok" + summary)

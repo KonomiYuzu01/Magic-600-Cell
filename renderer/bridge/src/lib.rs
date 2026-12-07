@@ -14,7 +14,7 @@ use c600_render::abi::*;
 use c600_render::api::{CoreAbi, EngineImage, PreparationInput};
 
 /// The exports [`CoreFunctions`] holds, in its field order.
-pub const SYMBOLS: [&str; 30] = [
+pub const SYMBOLS: [&str; 31] = [
     "sa2_abi_version",
     "sa2_last_error",
     "sa2_describe",
@@ -45,9 +45,10 @@ pub const SYMBOLS: [&str; 30] = [
     "sa2_charts_set",
     "sa2_status_style_set",
     "sa2_status_drawn",
+    "sa2_view_pan_set",
 ];
 
-/// The ABI 10 product functions of one loaded core, in [`SYMBOLS`] order. `#[repr(C)]` so that a host in another
+/// The ABI 11 product functions of one loaded core, in [`SYMBOLS`] order. `#[repr(C)]` so that a host in another
 /// language can fill it.
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -92,6 +93,8 @@ pub struct CoreFunctions {
     pub charts_set: unsafe extern "C" fn(*mut c_void, u64, *const u32, u32) -> i32,
     pub status_style_set: unsafe extern "C" fn(*mut c_void, *const Sa2StatusStyle) -> i32,
     pub status_drawn: unsafe extern "C" fn(*mut c_void, u32, *mut u32, u32) -> i32,
+    /// ABI 11: a view's pan.
+    pub view_pan_set: unsafe extern "C" fn(*mut c_void, u64, i32, i32) -> i32,
 }
 
 /// One attached core context. It holds a raw pointer, so it is neither `Send` nor `Sync`: it stays on the thread
@@ -368,6 +371,11 @@ impl CoreAbi for DllCore {
             return Err(Status::INVALID_ARGUMENT);
         }
         Status(unsafe { (self.functions.status_drawn)(self.context, pane, words.as_mut_ptr(), words.len() as u32) }).check()
+    }
+
+    fn view_pan_set(&mut self, view: u64, dx: i32, dy: i32) -> Result<(), Status> {
+        // SAFETY: the call takes only values; the core checks the range.
+        Status(unsafe { (self.functions.view_pan_set)(self.context, view, dx, dy) }).check()
     }
 
     fn style_set(&mut self, revision: u64, piece_style: Option<&[u8]>, channel: u32) -> Result<(), Status> {

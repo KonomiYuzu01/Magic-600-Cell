@@ -2870,6 +2870,162 @@ void run_panes(Suite& suite, const Options& options) {
     suite.check("panes warp", [&] { product_panes(options); });
 }
 
+// ABI 11's WARP check (--warp --pan): a view's pan. A zero pan draws byte-identically to no call, in a one-view frame and
+// in a composite frame. A panned pane shows, inside its rectangle, the window of an unpanned pane larger by the pan's
+// reach on each side at the same pixel scale (at most 1% of the covered pixels differ by more than 2 in a channel), so
+// the picture moves by the pan and the parts the pan brings into the pane are drawn, not cut at the moved edge; the
+// other view's pane and every pixel outside the panned pane are unchanged. A one-view frame moves the same way. A pick
+// follows the pan its frame drew with (not the view's current one) and the other view's pick is unchanged; a refused
+// pan and the shape, focus and layout setters change nothing; (0, 0) restores the unpanned frames; an unloaded scene
+// refuses a pan.
+void product_pan(const Options& options) {
+    using namespace panes_check;
+    constexpr uint32_t W = 640, H = 360, Reach = 30;
+    const Rows Q1 = double_rotation(0, 3, 0.35, 1, 2, 0.2), Q2 = double_rotation(0, 2, 0.9, 1, 3, 0.4);
+    Harness harness(options, SA2_QUEUE_SAME, SA2_BARRIERS_LEGACY, false);
+    load(harness, W, H);
+    auto* ctx = harness.ctx;
+    expect(sa2_view_pan_set(nullptr, 1, 0, 0) == SA2_E_INVALID_ARGUMENT, "a pan was set without a context");
+    const auto set1 = pickable_set(harness, 1, 1), set2 = pickable_set(harness, 2, 1), set3 = pickable_set(harness, 3, 1);
+    PoseFrames frames{harness};
+    // A zero pan draws byte-identically to no call.
+    const auto single = frames.draw(1, 1, set1, Q1);
+    const std::vector<sa2_pane> two{make(1, set1, 10, 30, Side, Side, Q1), make(2, set2, 330, 30, Side, Side, Q2)};
+    const auto plain = frames.draw_panes(1, two);
+    api(ctx, sa2_view_pan_set(ctx, 1, 0, 0));
+    expect(frames.draw(1, 1, set1, Q1) == single && frames.draw_panes(1, two) == plain,
+        "a zero pan does not draw byte-identically to no call");
+    const auto background = single[0];
+    // A flat covered point (5 x 5 pixels of one colour) of an area, nearest its centre and at least 40 pixels inside.
+    const auto flat_point = [&](const std::vector<uint32_t>& image, uint32_t ox, uint32_t oy, uint32_t w, uint32_t h) {
+        std::pair<uint32_t, uint32_t> best{0, 0};
+        uint64_t nearest = UINT64_MAX;
+        for (uint32_t y = 40; y + 40 < h; ++y)
+            for (uint32_t x = 40; x + 40 < w; ++x) {
+                const auto centre = image[size_t(oy + y) * W + ox + x];
+                bool flat = centre != background;
+                for (uint32_t j = 0; j < 5 && flat; ++j)
+                    for (uint32_t i = 0; i < 5 && flat; ++i) flat = image[size_t(oy + y + j - 2) * W + ox + x + i - 2] == centre;
+                const int64_t ddx = int64_t(x) - int64_t(w / 2), ddy = int64_t(y) - int64_t(h / 2);
+                if (flat && uint64_t(ddx * ddx + ddy * ddy) < nearest) { nearest = uint64_t(ddx * ddx + ddy * ddy); best = {x, y}; }
+            }
+        expect(nearest != UINT64_MAX, "an area has no flat covered point");
+        return best;
+    };
+    // View 1 at zoom 6 overflows its 300-pixel pane; view 3 at zoom 5 in a 360-pixel pane has the same pixel scale
+    // (zoom * height / 2 = 900), so its pane holds view 1's picture with Reach more pixels on each side.
+    const sa2_view_shape zoomed{sizeof(sa2_view_shape), SA2_SHAPE_DEFAULT_CELL_SHRINK, SA2_SHAPE_DEFAULT_STICKER_SHRINK,
+                                SA2_SHAPE_DEFAULT_D4, 6.0f, 0};
+    auto wider = zoomed;
+    wider.zoom = 6.0f * float(Side) / float(Side + 2 * Reach);
+    api(ctx, sa2_view_shape_set(ctx, 1, &zoomed));
+    api(ctx, sa2_view_shape_set(ctx, 3, &wider));
+    const auto unpanned = frames.draw_panes(1, two);
+    const auto unpanned_frame = frames.frame;
+    const auto p1 = flat_point(unpanned, 10, 30, Side, Side), p2 = flat_point(unpanned, 330, 30, Side, Side);
+    const auto base1 = pick(harness, unpanned_frame, 10 + p1.first, 30 + p1.second);
+    const auto base2 = pick(harness, unpanned_frame, 330 + p2.first, 30 + p2.second);
+    expect(base1.state == SA2_PICK_READY && base1.view == 1 && base1.instance != 0 && base2.state == SA2_PICK_READY
+        && base2.view == 2 && base2.instance != 0, "an unpanned pick on a flat covered point found no instance");
+    const auto reference = frames.draw_panes(1, {make(3, set3, 0, 0, Side + 2 * Reach, Side + 2 * Reach, Q1)});
+    // Pane 1 of `image` against the reference's window moved by (-dx, -dy): covered, differing, and the pixels of the
+    // strips the pan brings into the pane that the reference covers and that the image covers.
+    struct Window { uint64_t covered = 0, differing = 0, strip_reference = 0, strip_drawn = 0; };
+    const auto window = [&](const std::vector<uint32_t>& image, int32_t dx, int32_t dy) {
+        Window out;
+        for (uint32_t y = 0; y < Side; ++y)
+            for (uint32_t x = 0; x < Side; ++x) {
+                const auto a = image[size_t(30 + y) * W + 10 + x];
+                const auto b = reference[size_t(int64_t(Reach) + y - dy) * W + size_t(int64_t(Reach) + x - dx)];
+                const bool strip = (dx > 0 ? int32_t(x) < dx : int32_t(x) >= int32_t(Side) + dx)
+                    || (dy > 0 ? int32_t(y) < dy : int32_t(y) >= int32_t(Side) + dy);
+                if (strip && b != background) ++out.strip_reference;
+                if (strip && a != background) ++out.strip_drawn;
+                if (a == background && b == background) continue;
+                ++out.covered;
+                for (int shift = 0; shift < 32; shift += 8)
+                    if (std::abs(int((a >> shift) & 255) - int((b >> shift) & 255)) > 2) { ++out.differing; break; }
+            }
+        return out;
+    };
+    const auto still = window(unpanned, 0, 0);
+    expect(still.covered >= uint64_t(Side) * Side / 20 && still.differing * 100 <= still.covered,
+        "the larger pane at the same pixel scale is not the unpanned pane's reference");
+    const std::pair<int32_t, int32_t> pans[] = {{24, -18}, {-int32_t(Reach), int32_t(Reach)}, {7, 0}};
+    for (const auto& [dx, dy] : pans) {
+        api(ctx, sa2_view_pan_set(ctx, 1, dx, dy));
+        const auto moved = frames.draw_panes(1, two);
+        const auto moved_frame = frames.frame;
+        const auto seen = window(moved, dx, dy);
+        std::cout << "pan (" << dx << ", " << dy << "): covered " << seen.covered << ", differing from the larger pane "
+                  << seen.differing << ", strip pixels covered " << seen.strip_drawn << " of the reference's " << seen.strip_reference
+                  << std::endl;
+        expect(seen.covered >= uint64_t(Side) * Side / 20, "a panned pane covers less than 5% of its area");
+        expect(seen.differing * 100 <= seen.covered, "a panned pane is not the larger pane's moved window (over 1% of covered pixels)");
+        expect(seen.strip_reference > 0, "the reference does not cover the strip the pan brings in (the check needs a larger zoom)");
+        expect(seen.strip_drawn * 100 >= seen.strip_reference * 99, "the pan cut the picture at the moved edge");
+        uint64_t changed = 0;
+        for (uint32_t y = 0; y < H; ++y)
+            for (uint32_t x = 0; x < W; ++x) {
+                const bool in = y >= 30 && y < 30 + Side && x >= 10 && x < 10 + Side;
+                if (!in && moved[size_t(y) * W + x] != unpanned[size_t(y) * W + x]) ++changed;
+            }
+        expect(changed == 0, "a pan changed a pixel outside its view's pane");
+        // The view's current pan changes before the picks: each pick draws with the pan its frame drew with.
+        api(ctx, sa2_view_pan_set(ctx, 1, 0, 0));
+        const auto followed = pick(harness, moved_frame, uint32_t(int32_t(10 + p1.first) + dx), uint32_t(int32_t(30 + p1.second) + dy));
+        const auto other = pick(harness, moved_frame, 330 + p2.first, 30 + p2.second);
+        expect(followed.state == SA2_PICK_READY && followed.view == 1 && followed.instance == base1.instance,
+            "a pick at the moved point of a panned pane is not the unpanned pick");
+        expect(other.state == SA2_PICK_READY && other.view == 2 && other.instance == base2.instance, "a pan changed the other view's pick");
+    }
+    // A one-view frame moves the same way, and its pick follows.
+    const auto whole = frames.draw(1, 1, set1, Q1);
+    const auto whole_frame = frames.frame;
+    const auto q = flat_point(whole, 0, 0, W, H);
+    const auto whole_pick = pick(harness, whole_frame, q.first, q.second);
+    constexpr int32_t mx = 17, my = 11;
+    api(ctx, sa2_view_pan_set(ctx, 1, mx, my));
+    const auto moved_whole = frames.draw(1, 1, set1, Q1);
+    const auto moved_whole_frame = frames.frame;
+    uint64_t covered = 0, differing = 0;
+    for (uint32_t y = my; y < H; ++y)
+        for (uint32_t x = mx; x < W; ++x) {
+            const auto a = moved_whole[size_t(y) * W + x], b = whole[size_t(y - my) * W + x - mx];
+            if (a == background && b == background) continue;
+            ++covered;
+            for (int shift = 0; shift < 32; shift += 8)
+                if (std::abs(int((a >> shift) & 255) - int((b >> shift) & 255)) > 2) { ++differing; break; }
+        }
+    std::cout << "pan of a one-view frame: covered " << covered << ", differing from the moved unpanned frame " << differing << std::endl;
+    expect(covered >= uint64_t(W) * H / 20 && differing * 100 <= covered, "a panned one-view frame is not the unpanned frame moved");
+    const auto moved_pick = pick(harness, moved_whole_frame, q.first + mx, q.second + my);
+    expect(whole_pick.state == SA2_PICK_READY && whole_pick.instance != 0 && moved_pick.state == SA2_PICK_READY
+        && moved_pick.instance == whole_pick.instance, "a pick at the moved point of a panned one-view frame is not the unpanned pick");
+    // Refusals change nothing; the shape, focus and layout setters keep the pan.
+    const std::pair<int32_t, int32_t> outside[] = {{SA2_VIEW_PAN_MAX + 1, 0}, {0, -SA2_VIEW_PAN_MAX - 1},
+                                                   {std::numeric_limits<int32_t>::min(), std::numeric_limits<int32_t>::min()}};
+    for (const auto& [dx, dy] : outside)
+        expect(sa2_view_pan_set(ctx, 1, dx, dy) == SA2_E_INVALID_ARGUMENT, "a pan out of range was accepted");
+    api(ctx, sa2_view_shape_set(ctx, 1, &zoomed));
+    api(ctx, sa2_view_focus_set(ctx, 1, nullptr));
+    api(ctx, sa2_view_layout_set(ctx, 1, nullptr));
+    expect(frames.draw(1, 1, set1, Q1) == moved_whole, "a refused pan or the shape, focus or layout setter changed the pan");
+    // (0, 0) restores the unpanned frames.
+    api(ctx, sa2_view_pan_set(ctx, 1, 0, 0));
+    expect(frames.draw(1, 1, set1, Q1) == whole && frames.draw_panes(1, two) == unpanned, "(0, 0) did not restore the unpanned frames");
+    api(ctx, sa2_drain(ctx, harness.wait));
+    api(ctx, sa2_scene_unload(ctx));
+    expect(sa2_view_pan_set(ctx, 1, 1, 1) == SA2_E_WRONG_STATE, "a pan was set without a loaded scene");
+    harness.finish(options.debug);
+}
+
+// ABI 11: --warp --pan. Only WARP; parse refuses any other mode.
+void run_pan(Suite& suite, const Options& options) {
+    expect(options.mode == "warp", "the view pan check runs on WARP only");
+    suite.check("view pan warp", [&] { product_pan(options); });
+}
+
 // ADR-D01.65: compare ink masks in one RGBA8 frame at a time, with a separate piece-only coverage reference.
 void product_status_patterns(const Options& options) {
     using namespace panes_check;

@@ -158,7 +158,11 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(values["SHADERS"], built)
         self.assertEqual(len(built), 8)
         self.assertTrue({"id_ps.dxil", "lattice_cs.dxil", "product_ps.dxil", "product_vs.dxil"} <= set(built))
-        self.assertEqual(len(values["CPU_CHECKS"]), 42)
+        self.assertEqual(len(values["CPU_CHECKS"]), 43)
+        # The self-test's own check names, so a check added to selftest.cpp without its name here fails on Linux too.
+        selftest = (CORE / "src" / "selftest.cpp").read_text(encoding="utf-8")
+        self.assertEqual(set(re.findall(r'suite\.check\("([^"]+)"', selftest)), values["CPU_CHECKS"])
+        self.assertIn("view pan", values["CPU_CHECKS"])  # the owner's pan of 1 December 2026, ABI 11
         self.assertIn("preview poses and panes", values["CPU_CHECKS"])
         self.assertIn("raw view", values["CPU_CHECKS"])  # ADR-D02 B21, the stereographic projection and the antipode pane
         self.assertIn("pane arguments", values["CPU_CHECKS"])  # ADR-D02 B18a, ABI 8
@@ -289,6 +293,11 @@ ABI10 = {
     # 1 December 2026, appended inside ABI 10: a host adapter's LUID for the shell's adapter check.
     "SA2_API int32_t sa2_adapter_luid(uint64_t adapter, uint64_t* out_luid);",
 }
+# ABI 11: a view's pan (the owner's item of 1 December 2026; a candidate behind --d02).
+ABI11 = {
+    "SA2_API int32_t sa2_view_pan_set(sa2_context* ctx, uint64_t view, int32_t dx, int32_t dy);",
+}
+ABI11_DEFINES = {"SA2_VIEW_PAN_MAX": "8191"}
 ABI10_DEFINES = {"SA2_LAYOUT_CHAIN": "0u", "SA2_LAYOUT_HOPF_RINGS": "1u", "SA2_LAYOUT_RING_SHEET": "2u", "SA2_HOPF_RINGS": "20u",
                  "SA2_STYLE_HIDE_MARKED": "3u", "SA2_STYLE_HIDE_UNMARKED": "4u", "SA2_STYLE_ERROR": "0x10u",
                  "SA2_STICKER_CLASSES": "600u", "SA2_PANE_PREVIEW": "2u", "SA2_PANE_PREVIEW_BEFORE": "4u",
@@ -300,8 +309,8 @@ class AbiTests(unittest.TestCase):
         self.header = text(CORE / "include" / "sa2_interop.h")
         self.abi2 = text(SA2_HEADER)
 
-    def test_version_is_10(self):
-        self.assertEqual(re.findall(r"^#define SA2_ABI_VERSION (\S+)$", self.header, re.M), ["10u"])
+    def test_version_is_11(self):
+        self.assertEqual(re.findall(r"^#define SA2_ABI_VERSION (\S+)$", self.header, re.M), ["11u"])
         self.assertEqual(re.findall(r"^#define SA2_ABI_VERSION (\S+)$", self.abi2, re.M), ["2u"])
 
     def test_abi2_scene_config_layout_is_pinned(self):
@@ -328,7 +337,20 @@ class AbiTests(unittest.TestCase):
 
     def test_abi4_and_abi5_additions(self):
         added = declarations(self.header) - declarations(self.abi2)
-        self.assertEqual(added, ABI3 | ABI4 | ABI5 | ABI5_U5 | ABI6 | ABI7 | ABI8 | ABI9 | ABI10)
+        self.assertEqual(added, ABI3 | ABI4 | ABI5 | ABI5_U5 | ABI6 | ABI7 | ABI8 | ABI9 | ABI10 | ABI11)
+
+    def test_abi11_view_pan_is_pinned(self):
+        values = defines(self.header)
+        for name, value in ABI11_DEFINES.items():
+            with self.subTest(define=name):
+                self.assertEqual(values.get(name), value)
+        # No shader changes: the pan moves the viewport (the scissor stays at the pane) and scales the zoom.
+        product = text(CORE / "src" / "product.cpp")
+        self.assertIn("out.zoom = grow_y == 0 ? shape.zoom : float(double(shape.zoom) * double(height) / double(out.height));",
+                      product)
+        scene = text(CORE / "src" / "scene.cpp")
+        self.assertEqual(scene.count("const auto placed = placement("), 2)
+        self.assertEqual(scene.count("drawn.zoom = placed.zoom;"), 3)
 
     def test_abi10_view_layout_is_pinned(self):
         values = defines(self.header)
