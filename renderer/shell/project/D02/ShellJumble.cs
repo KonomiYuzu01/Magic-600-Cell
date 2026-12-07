@@ -1219,7 +1219,7 @@ internal sealed partial class D02Driver : Node
 
     /// <summary>
     /// Ends the run where it stands: one line of d02-screen.jsonl names the step and the reason under "stopped"
-    /// (d02_run.py reports it as the run's mismatch), and the shell quits.
+    /// (d02_run.py reports it as the run's mismatch), and the shell quits with exit code 1.
     /// </summary>
     private void Stop(string reason)
     {
@@ -1245,11 +1245,15 @@ internal sealed partial class D02Driver : Node
                 stream.WriteByte((byte)'\n');
             }
         }
-        catch (IOException)
+        catch (Exception error) when (error is IOException or UnauthorizedAccessException)
         {
             // The reason could not be written; the run still ends, and the runner says no later dump was written.
         }
-        GetTree().Quit();
+        finally
+        {
+            // A stopped run never exits as a passed one, and whatever the write threw, the run ends here.
+            GetTree().Quit(1);
+        }
     }
 
     /// <summary>One line of d02-screen.jsonl: the step, the window's state and the screen's text, pane by pane.</summary>

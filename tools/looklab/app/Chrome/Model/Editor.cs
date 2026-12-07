@@ -550,8 +550,10 @@ public static class ScreenWords
     /// <summary>D-F1: the rail's cells as the rail draws them, in its draw order: each cell's id and group glyph, its
     /// residual level (the track's length) or, when the track is hatched, the track's word ("unknown" for an unknown
     /// level, "undefined" when the rail is undefined, OrbitResidual.Numeral's and the numerals' words), the status that
-    /// colours the track, and its three marks (solved, lock with the lock's words, Next) and the working frame.</summary>
-    public static IReadOnlyList<IReadOnlyDictionary<string, object?>> Rail(IReadOnlyList<RailCell> cells, bool undefined) =>
+    /// colours the track, and its three marks (solved, lock with the lock's words, Next) and the working frame. Where
+    /// the rail draws the orientation glyphs (ADR-D03 D15), a cell also names the instrument drawn in the place of
+    /// its group glyph.</summary>
+    public static IReadOnlyList<IReadOnlyDictionary<string, object?>> Rail(IReadOnlyList<RailCell> cells, bool undefined, bool instruments = false) =>
         cells.Select(cell =>
         {
             var drawn = new SortedDictionary<string, object?>(StringComparer.Ordinal)
@@ -562,6 +564,7 @@ public static class ScreenWords
             };
             if (cell.Level is double level && !undefined) drawn["level"] = Math.Round(level, 3);
             else drawn["track"] = undefined ? "undefined" : OrbitResidual.Numeral(null);
+            if (instruments && InstrumentRoles.Orientation(cell.Group) is { } role) drawn["glyph"] = role;
             return (IReadOnlyDictionary<string, object?>)drawn;
         }).ToArray();
 

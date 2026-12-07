@@ -12,6 +12,7 @@ public sealed partial class ToolSlotBox : HBoxContainer
     public ToolSlot Slot { get; }
     private readonly SlotWords? words; private readonly Func<(string Text, string Mark)>? own; private readonly Func<TokenSet> tokens;
     private readonly Control glyph; private readonly Label name, word;
+    private readonly Action<ToolSlot> changed;
 
     public ToolSlotBox(ToolSlot slot, string displayName, SlotWords? words, Func<TokenSet> tokens, Func<(string Text, string Mark)>? own = null)
     {
@@ -21,9 +22,13 @@ public sealed partial class ToolSlotBox : HBoxContainer
         glyph = new Control { CustomMinimumSize = new Vector2(16, 16), SizeFlagsVertical = SizeFlags.ShrinkCenter }; glyph.Draw += DrawGlyph;
         name = ChromeWidgets.Text(displayName, "AccentLabel"); word = ChromeWidgets.Text("", "DimLabel", true);
         AddChild(glyph); AddChild(name); AddChild(word);
-        slot.Changed += _ => { if (IsInstanceValid(this)) Refresh(); };
+        changed = _ => { if (IsInstanceValid(this)) Refresh(); };
+        slot.Changed += changed;
         Refresh();
     }
+
+    // A freed box lets go of its slot: a panel that is drawn again leaves no handler on the slot.
+    public override void _Notification(int what) { if (what == NotificationPredelete) Slot.Changed -= changed; }
 
     public void Refresh()
     {

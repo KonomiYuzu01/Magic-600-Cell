@@ -21,6 +21,7 @@
     {"key": "5", "context": "global", "command": "work.layout.set", "argument": "layout:gallery", "label": "Workspace: Gallery"},
     {"key": "F", "context": "global", "command": "layout.focus.toggle"},
     {"key": "M", "context": "global", "command": "layout.maximise.toggle"},
+    {"key": "Ctrl+B", "context": "global", "command": "file.document.compile"},
     {"key": "T", "context": "global", "command": ""},
     {"key": "D", "context": "global", "command": ""},
     {"key": "Enter", "context": "global-view", "command": "script.bar"},

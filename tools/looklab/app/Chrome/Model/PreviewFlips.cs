@@ -18,7 +18,7 @@ public static class PreviewFlips
         byKey || (argument == null ? !flipped : argument is "on" or "true");
 
     // The key whose release ends a held flip: a key with modifiers is held by its last part, as a radial menu's is.
-    public static string HeldBy(string key) => key[(key.LastIndexOf('+') + 1)..];
+    public static string HeldBy(string key) => Keymap.KeyOf(key);
 
     // Runs the row on a stage: null where it changed nothing (refused), else what the frame says.
     public static string? Run(PreviewModel? stage, string? argument, bool byKey)

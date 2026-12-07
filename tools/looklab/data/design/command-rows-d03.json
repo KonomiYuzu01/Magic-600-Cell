@@ -205,6 +205,36 @@
    ],
    "note": "Checks a layout file and loads nothing. One layout that is not a legal arrangement refuses the whole file. Argument: the file's name.",
    "request": "CR-D03-8"
+  },
+  {
+   "id": "file.log.layout",
+   "label": "Use this log's layout",
+   "kind": "workspace",
+   "contexts": [
+    "any"
+   ],
+   "note": "Applies the layout that the log shown carries, as one layout-history step. Only on a log that passes model_match; its view and preferences are never applied. Argument: none.",
+   "request": "CR-D03-9"
+  },
+  {
+   "id": "file.log.compare",
+   "label": "Compare with log",
+   "kind": "workspace",
+   "contexts": [
+    "any"
+   ],
+   "note": "Opens another checked log beside the log shown and compares the two. Argument: the other log's name, or an edge, a colon and the name; none closes the comparison.",
+   "request": "CR-D03-19"
+  },
+  {
+   "id": "file.document.disk",
+   "label": "Choose document version",
+   "kind": "app",
+   "contexts": [
+    "any"
+   ],
+   "note": "Chooses a version of a document whose file changed on disk since the last exit. It writes no file. Argument: show, keep (exit contents) or file (file on disk).",
+   "request": "CR-D03-20"
   }
  ]
 }

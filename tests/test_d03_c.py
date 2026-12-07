@@ -1582,6 +1582,11 @@ class TwoDefaultKeys(unittest.TestCase):
         self.assertIn("if (binding.Command == PreviewFlips.Row && stage is { Flipped: true }) Hold(binding.Key, () => stage.Flip(false));", hold)
         self.assertIn("if (what == NotificationWMWindowFocusOut || what == NotificationApplicationFocusOut) Release();", hold)
         self.assertIn("public override void _ExitTree() => Release();", hold)
+        # The key that comes up is compared as the keymap names a key: one function gives a chord's key.
+        self.assertIn("Keymap.KeyOf(Keymap.KeyName(false, false, false, OS.GetKeycodeString(key.Keycode))) == held", hold)
+        self.assertIn("public static string HeldBy(string key) => Keymap.KeyOf(key);", text(LAB / "app" / "Chrome" / "Model" / "PreviewFlips.cs"))
+        self.assertIn('public static string KeyOf(string chord) => chord.EndsWith("+", StringComparison.Ordinal) ? "+" : chord[(chord.LastIndexOf(\'+\') + 1)..];',
+                      text(LAB / "app" / "Chrome" / "Model" / "Commands.cs"))
 
 
 class C13ClassOpacity(unittest.TestCase):
@@ -2135,8 +2140,8 @@ class C18PaneDrag(unittest.TestCase):
         # The pair is a target and never a handle: it has no tab, so no drag starts on it.
         self.assertIn("if (node.Tabs.Contains(FrameModel.Pair)) { Control pair = PairControl(); paneGroups.Add((pair, node)); return pair; }", frame)
         layer = text(LAB / "app" / "Chrome" / "Ui" / "PaneDrag.cs")
-        self.assertIn("Reason = frame.Model.DropReason(pane, target, zone);", layer)
-        self.assertIn("return drop && pane != null && target != null && zone is { } to && frame.Model.Drop(pane, target, to);", layer)
+        self.assertIn("Reason = own != null ? own.Reason(target, zone) : frame.Model.DropReason(pane, target, zone);", layer)
+        self.assertIn("return drop && pane != null && target != null && zone is { } to && (with != null ? with.Drop(target, to) : frame.Model.Drop(pane, target, to));", layer)
         self.assertIn("case InputEventKey { Pressed: true, Keycode: Key.Escape }: End(false); GetViewport()?.SetInputAsHandled(); break;", layer)
         model = text(LAB / "app" / "Chrome" / "Model" / "Frame.cs")
         self.assertIn("if (DropReason(pane, target, zone) is { } reason) return Refuse(reason);", model)
@@ -2211,6 +2216,9 @@ class C19LayoutKeeps(unittest.TestCase):
     def test_the_words_the_script_expects_are_the_models(self):
         keeps = text(LAB / "app" / "Chrome" / "Model" / "LayoutKeeps.cs")
         self.assertIn('public const string UserPrefix = "user:", Format = "magic600-layouts";', keeps)
+        # A saved layout's name is one name in any case, and so is its id in what the session keeps for it.
+        for held in ("Dictionary<string, string> working", "Dictionary<string, string> session", "HashSet<string> opened"):
+            self.assertIn("private readonly " + held + " = new(StringComparer.OrdinalIgnoreCase);", keeps)
         self.assertIn('public const string SaveRow = "workspace.set", SaveArgument = "save:", SessionArgument = "session:";', keeps)
         self.assertIn('public const string ExportRow = "file.layout.export", CheckRow = "file.layout.check";', keeps)
         self.assertIn('public const string Switch = "Load the session\'s layout";', keeps)
@@ -2393,7 +2401,19 @@ class C20LayoutPreview(unittest.TestCase):
         self.assertIn("if (!probe.Apply(value)) return probe.Refusal;", previews)             # a prepared value, on a copy
         self.assertIn("if (!model.Apply(Current!.Value)) return model.Refusal;", previews)    # Apply: the held value
         self.assertIn("public bool Stale => Current != null && Current.Revision != Revision;", previews)
-        self.assertIn("model.Changed += () => { string now = model.Store(); if (now != seen) { seen = now; Revision++; } };", previews)
+        # Stale after any layout change (ADR-D03.6): the stored arrangement, the maximised pair and the host's part.
+        self.assertIn('private string Signature() => model.Store() + "\\n" + (model.PairMaximised ? "maximised" : "") + "\\n" + rest?.Invoke();', previews)
+        self.assertIn("public int Revision { get { Look(); return revision; } }", previews)
+        self.assertIn("if (now != seen) { seen = now; revision++; }", previews)
+        # A previews object that is let go listens to the frame model no more.
+        self.assertIn("watch = Look;\n        model.Changed += watch;", previews)
+        self.assertIn("public void Dispose() => model.Changed -= watch;", previews)
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn("if (previews != null) { previews.Changed -= KeepsChanged; previews.Rest = null; }", frame)
+        self.assertIn("if (previews != null) { previews.Changed += KeepsChanged; previews.Rest = LayoutRest; }", frame)
+        self.assertIn('private string LayoutRest() => Workspace + "\\n" + Tokens.Density + "\\n" + (Labels ? "labels" : "");', frame)
+        self.assertEqual(frame.count("dirty = true; previews?.Look();"), 2)                    # the layout in use changed
+        self.assertIn("frame.Previews = before; made?.Dispose();", text(LAB / "app" / "Live" / "D03UiC.cs"))
         # Nothing but Apply reaches the frame's model: Prepare, the schematic and Dismiss work on a copy or on nothing.
         self.assertEqual(previews.count("model.Apply("), 1)
         self.assertIn("copy.Apply(model.Store());", previews)
@@ -2577,7 +2597,7 @@ class C21LayoutChange(unittest.TestCase):
         self.assertIn("Model.Changed += () => { dirty = true; NoteLayoutChange(); };", frame)
         self.assertIn("set { if (labels != value) { labels = value; dirty = true; NoteLayoutChange(); Safe.Raise(LabelsChanged); } } }", frame)
         self.assertIn("if (tokens.Density != Tokens.Density) NoteLayoutChange();\n        Tokens = tokens;", frame)
-        self.assertIn("private void NoteLayoutChange() => changes?.Note(IsInsideTree() && Input.GetMouseButtonMask() != 0);", frame)
+        self.assertIn("private void NoteLayoutChange() { changes?.Note(IsInsideTree() && Input.GetMouseButtonMask() != 0); previews?.Look(); }", frame)
         # The change is seen before the bar that says it is made, and the marks are shown once the cells are.
         build = frame[frame.index("    private void Build()"):frame.index("    private void ShowActivity()")]
         self.assertLess(build.index("changes?.See(LayoutFacts());"), build.index("column.AddChild(TopBar());"))
@@ -2597,7 +2617,7 @@ class C21LayoutChange(unittest.TestCase):
         self.assertEqual(frame.count('layoutCells[LayoutPreviews.DockKind + ":" + open.Id] = holder;'), 2)
         # The drop that ends a pane drag is the pointer's own step: its layer hears the release before the frame.
         drag = text(LAB / "app" / "Chrome" / "Ui" / "PaneDrag.cs")
-        self.assertIn("if (drop) frame.PointerActs();\n        return drop && pane != null && target != null && zone is { } to && frame.Model.Drop(pane, target, to);", drag)
+        self.assertIn("if (drop) frame.PointerActs();\n        return drop && pane != null && target != null && zone is { } to && (with != null ? with.Drop(target, to) : frame.Model.Drop(pane, target, to));", drag)
         # The mark is one layer over the frame, under the overlays: it draws an edge and takes no pointer.
         layer = text(LAB / "app" / "Chrome" / "Ui" / "LayoutChangeMarks.cs")
         self.assertIn('SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); SetMeta("slot", LayoutChanges.Slot);', layer)
@@ -2679,7 +2699,10 @@ class CaptureFindingsOfBlock5(unittest.TestCase):
         stop = driver[driver.index("private void Stop(string reason)"):driver.index("private void Dump()")]
         self.assertIn('json.WriteString("stopped", reason);', stop)
         self.assertIn("_next = -1;", stop)
-        self.assertIn("GetTree().Quit();", stop)
+        # A stopped run exits nonzero, and it ends whatever the write of its reason threw (the read of 04e491dc).
+        self.assertIn("catch (Exception error) when (error is IOException or UnauthorizedAccessException)", stop)
+        self.assertRegex(stop, r"finally\s*\{[^}]*GetTree\(\)\.Quit\(1\);\s*\}")
+        self.assertNotIn("GetTree().Quit();", stop)
 
     def test_a_step_that_stands_too_long_ends_the_run_with_its_reason(self):
         driver = text(PROJECT / "D02" / "ShellJumble.cs")

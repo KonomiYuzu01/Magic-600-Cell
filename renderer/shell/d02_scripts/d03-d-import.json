@@ -1,0 +1,52 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-d-import",
+  "resolution": "1280x720",
+  "note": "ADR-D03 D10 in sample mode (ADR-D03.40): the import of a checked log. The row asks on a bar across the log's pane; a confirm that is not the bar's press imports nothing; Cancel and showing another document close the question; the bar's Confirm imports, and the layout stays as it was; a log whose check failed is refused with its gate's words. Whether the log reads well under the bar is the attended row's.",
+  "steps": [
+    {
+      "wait_ms": 3000
+    },
+    {
+      "command": "file.document.open",
+      "argument": "endgame.sample-log"
+    },
+    {
+      "command": "file.log.import"
+    },
+    {
+      "command": "file.log.import",
+      "argument": "confirm"
+    },
+    {
+      "click_text": "Cancel"
+    },
+    {
+      "command": "file.log.import"
+    },
+    {
+      "command": "file.document.open",
+      "argument": "mid.sample-log"
+    },
+    {
+      "command": "file.document.open",
+      "argument": "endgame.sample-log"
+    },
+    {
+      "command": "file.log.import"
+    },
+    {
+      "click_text": "Confirm"
+    },
+    {
+      "command": "file.document.open",
+      "argument": "bad-hash.sample-log"
+    },
+    {
+      "command": "file.log.import"
+    },
+    {
+      "wait_ms": 500
+    }
+  ]
+}

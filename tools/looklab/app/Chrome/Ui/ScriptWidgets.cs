@@ -175,6 +175,32 @@ public static class ScriptWidgets
                 surface.Show(canvas.Marks);
                 return surface;
             }
+            case NotebookWidget notebook:
+            {
+                // ADR-D03 D13: the notebook column. A cell's Run, its edit and its loss of the focus reach the host as
+                // the widget's words.
+                var column = new NotebookColumn(notebook.Cells); column.SetMeta("widget", notebook.Id);
+                column.Run += at => changed(notebook.Id, Notebook.RunWord(at));
+                column.Edited += (at, text) => changed(notebook.Id, Notebook.EditWord(at, text));
+                column.Left += at => changed(notebook.Id, Notebook.LeaveWord(at));
+                return column;
+            }
+            case CyclesWidget cycles:
+            {
+                // ADR-D03 B13: the Cycles tool's three panes. An orbit's button reaches the host as the widget's word.
+                var panel = new CyclesPanel(cycles.Shown, tokens); panel.SetMeta("widget", cycles.Id);
+                panel.OrbitChosen += orbit => changed(cycles.Id, CyclesTool.N(orbit));
+                return panel;
+            }
+            case ToolWidget tool:
+            {
+                // ADR-D03 B14: a built-in tool's slot. Run and the macro to compare with reach the host as the
+                // widget's words.
+                var panel = new ToolPanel(tool.Shown, tokens); panel.SetMeta("widget", tool.Id);
+                panel.Run += () => changed(tool.Id, BuiltInTools.RunWord);
+                panel.OtherChosen += macro => changed(tool.Id, BuiltInTools.WithPrefix + macro);
+                return panel;
+            }
             default: throw J.Error(widget.Id, "unknown widget");
         }
     }

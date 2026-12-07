@@ -33,6 +33,8 @@ public sealed partial class DocumentRow : PanelContainer
     public bool ListOpen => popup.Visible;
     public IReadOnlyList<string> ListRows => matches.GetChildren().OfType<Button>().Select(button => button.Text).ToArray();
     public event Action<string>? Activated;
+    // ADR-D03 D12: a host hears each tab the row makes (the shell lets a log's tab drag into a split). None by default.
+    public Action<Button, Document>? TabMade { get; set; }
 
     public DocumentRow(DocumentSet documents, Func<TokenSet> tokens, Func<SolvingState?> live, Func<bool> byId)
     {
@@ -79,6 +81,7 @@ public sealed partial class DocumentRow : PanelContainer
         tab.SetPressedNoSignal(active);
         tab.Pressed += () => Safe.Raise(Activated, document.Id);
         tabs.AddChild(tab);
+        TabMade?.Invoke(tab, document);
 
         var column = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
         var head = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
@@ -244,14 +247,77 @@ public sealed partial class DocumentRow : PanelContainer
 
 public sealed partial class DocumentBody : VBoxContainer
 {
+    // ADR-D03 D10 (ADR-D03.40): the import's confirm gate (ImportGateBar) is the body's first row, across the log's
+    // pane. The host says when the import is asked (AskImport) and takes the answer (ImportAnswered: confirm or
+    // cancel).
+    private readonly ImportGateBar gate = new();
+    // ADR-D03 D12 (ADR-D03.42): the result of comparing this log with the log shown beside it (LogCompareBox), the
+    // body's second row. The host gives the result (Compare) and hears its Close (CompareClosed). A pane that is not
+    // compared holds no block.
+    private LogCompareBox? compare;
+    // ADR-D03 D14 (ADR-D01.82): a checked log's view of its saved state, with the scrub over its history
+    // (LogViewBox), a row above the log's details. The host gives the view (View). A pane whose log has no view
+    // holds no block.
+    private LogViewBox? view;
+    // ADR-D03 D16 (ADR-D01.79, revision 6's R-3): the choice between the two versions of a document whose file
+    // changed on disk since the exit (DiskChoiceBar), a row after the import's gate. It shows while the document
+    // shown holds both versions, and the pane's text is then the version the document names (Document.Shown). The
+    // host takes the word chosen (DiskChosen: show, keep or file).
+    private readonly DiskChoiceBar disk = new();
     private readonly VBoxContainer details = new();
     private readonly TextEdit text = new() { Editable = false, SizeFlagsVertical = SizeFlags.ExpandFill };
+    public event Action<string>? ImportAnswered;
+    public bool ImportAsked => gate.Asked;
+    public event Action? CompareClosed;
+    public bool Compared => compare != null;
+    public LogView? Viewing => view?.View;
+    public event Action<string>? DiskChosen;
+    public bool DiskOffered => disk.Offered;
+    public string DiskLine => disk.Line;
+    // The text the pane shows now.
+    public string ShownText => text.Text;
 
     public DocumentBody()
     {
         Name = "DocumentBody";
+        gate.Answered += word => Safe.Raise(ImportAnswered, word);
+        AddChild(gate);
+        disk.Chosen += word => Safe.Raise(DiskChosen, word);
+        AddChild(disk);
         AddChild(details);
         AddChild(text);
+    }
+
+    public void AskImport(bool asked) => gate.Asked = asked;
+    public void Compare(LogComparison? result)
+    {
+        if (result == null)
+        {
+            if (compare != null) { compare.Visible = false; compare.QueueFree(); compare = null; }
+            return;
+        }
+        if (compare == null)
+        {
+            compare = new LogCompareBox();
+            compare.Closed += () => Safe.Raise(CompareClosed);
+            AddChild(compare); MoveChild(compare, gate.GetIndex() + 1);
+        }
+        compare.Show(result);
+    }
+
+    public void View(LogView? shown)
+    {
+        if (shown == null)
+        {
+            if (view != null) { view.Show(null); view.QueueFree(); view = null; }
+            return;
+        }
+        if (view == null)
+        {
+            view = new LogViewBox();
+            AddChild(view); MoveChild(view, details.GetIndex());
+        }
+        if (view.View != shown) view.Show(shown);
     }
 
     public void Show(Document document, IReadOnlyList<DocumentProblem> problems)
@@ -263,7 +329,8 @@ public sealed partial class DocumentBody : VBoxContainer
         if (document.ReadOnly) Line("read-only: " + document.Reason, "DimLabel");
         foreach (DocumentProblem problem in problems.Where(problem => problem.DocumentId == document.Id))
             Line(problem.Text, problem.Dimmed ? "DimLabel" : "");
-        if (text.Text != document.Text) text.Text = document.Text;
+        disk.Offer(document);
+        if (text.Text != document.Shown) text.Text = document.Shown;
     }
 
     private void Line(string words, string variation)

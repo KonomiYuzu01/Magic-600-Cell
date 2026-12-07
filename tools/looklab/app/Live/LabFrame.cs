@@ -282,6 +282,8 @@ internal static class LabFrame
  demo.Bar.CommitKeys = k.KeysFor(KeyRules.Commit, null);
         });
         AllScripts.Add(frame, scripts);
+        // ADR-D03 B13: the built-in tools' panels mount through the scripts' slots.
+        solve.MountTools(scripts);
         Kits.Add(frame, new LabKit(Execute, commands, appearance, themes.Select(t => t.Id).ToArray(), design.Densities.ToArray()));
         palette.TypedLine += scripts.RunLine;
         app.ViewParts["frame.keymap"] = (() => scripts.Store(), v => scripts.Restore(v));

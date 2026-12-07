@@ -563,6 +563,8 @@ public sealed class ShellChrome
             };
             // C8 (ADR-D03.21): each view draws the block map of the solver's blocks.
             sample.Solve.DrawsBlocks = true;
+            // D15 (ADR-D03.23): the placeholder instruments on the rail's cells and on the Library's set rows.
+            sample.Solve.Rail.Instruments = true; sample.Solve.LibraryView.SetKinds = true;
             // C11 (ADR-D03.15): a Local plan sets the shell's own framing rule, and its pending overlay is the script
             // overlay the preview already has: the row runs where the two differ and a preview can show one.
             if (sample.Scripts.Plans is { } plans)
@@ -708,6 +710,8 @@ public sealed class ShellChrome
 
         var bar = new CommitBar(new PreviewModel(), () => frame.Tokens) { CommitKeys = keymap.KeysFor(KeyRules.Commit, null) };
         bar.Command += (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("commit bar"));
+        // ADR-D03 D10: a control of a document's pane runs its row with the user event that pressed it.
+        ShellDocuments.Run = (row, argument, asked) => ExecuteAt(row, argument, null, asked);
         keysTaken += k => bar.CommitKeys = k.KeysFor(KeyRules.Commit, null);
         if (sample == null)
         {
@@ -800,6 +804,8 @@ public sealed class ShellChrome
             var sentences = ShellJumble.Sentences(folder);
             Jumble = new JumbleHost(frame, ShellJumble.Feed, names, empty, nothing, sentences["totals.unit"], sentences["totals.above"]);
             Jumble.PaletteWords = paletteWords;
+            // ADR-D03 D15 (ADR-D03.23): the set-kind glyphs lead the kinds of the focus-layer editor.
+            if (sample != null) Jumble.FilterEditor.SetKinds = true;
             // B7: Global's totals follow the bound state, pending while none is bound; B8: so does the cap map.
             var host = Jumble;
             if (sample == null && parent is Shell owner)

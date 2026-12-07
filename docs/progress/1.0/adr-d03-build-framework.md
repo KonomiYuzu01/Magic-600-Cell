@@ -2253,8 +2253,10 @@ of its held keys (Backslash, Down) and no pick-layer key (a console test).
   - Apply uses the held value and never a name: it runs the table's `work.layout.set` with the argument
     `preview:<id>` and is one step of the layout history, named "Layout preview: <name>", which `layout.undo`
     takes back. Dismiss lets the preview go and changes nothing.
-  - A preview is stale after any change of the stored arrangement: the chip and the sheet say so, Apply is off with
-    the reason, and the program runs again for a fresh one.
+  - A preview is stale after any layout change: a change of the stored arrangement, of the maximised pair, of the
+    layout in use, of the density or of the labels (the frame names the last three to `LayoutPreviews.Rest`). The
+    chip and the sheet say so, Apply is off with the reason, and the program runs again for a fresh one. A previews
+    object that its host lets go is disposed and listens to the frame model no more.
   - Left for K2: the payload packet for `c600-layout-draft` and a route that carries a whole layout value from a
     program to the shell; until then a prepared layout lives in memory, on sample data.
   - Checks: two console tests (nothing applies without Apply; the schematic's boxes and what closes); the Look Lab
@@ -2309,55 +2311,314 @@ Block 5: 31 hours, 5 steps.
 **D9. Document rows and keys.** ADR-D03.39, .44; T4-Q3 (1); D03-E-12.
 - **Add:** Compile is Ctrl+B (`keymap.json`, editor and document contexts); every document row is offered in every
   mode and refuses outside sample mode with the reason that names K2's row.
+- **As built:**
+  - Compile is Ctrl+B in the D03 key overlay (`keymap-d03.json`), which loads only with D02 on; the default keys
+    and the key sets are as they were. The keymap has five contexts and none of a document, so the key is bound at
+    global: through the chain it reaches the editor and every document tab. The row decides the rest: on a script
+    or a log it compiles, and on the Session tab it refuses with "the session records live".
+  - A key whose row is refused is not the chrome's (the one router's rule), so with a session open Ctrl+B on the
+    Session tab says nothing; the palette's row shows the key and the reason. A key that compiles says so in its
+    notice: "Ctrl+B · Compile document · compiled clean".
+  - The six `file.document.*` rows of the frozen table were offered in every mode since the documents' port
+    (`ShellDocuments.Rows`), and outside sample mode each refuses with one reason, "waits for LP4's document
+    services and K2's wiring (ADR-D01.84)". D9 changes no code there and pins it. K2's plan names its flows and not
+    yet a row for this one, so the reason names the services and K2's wiring.
+  - No row is added to the command table and no core interface changes.
+  - Checks: one console test (the chord is free in the defaults, the key sets and the seat keys and resolves to the
+    row in every context; every document row of the table has a handler); pins; two window scripts,
+    `d03-d-compile-key` in sample mode and `d03-d-document-rows` outside it. The owner's sitting takes row 58.
 - **Machine:** L, F. 3 hours.
 
 **D10. Confirming an import.** ADR-D03.40; T4-Q4 (1); D03-E-17.
 - **Add:** `file.log.import` on sample data: the file check gate, then a bar across the verified log's pane with
   Confirm and Cancel, in the form of the branch switch's gate; the views stay undimmed; preferences, layout and view
   are never applied (a console test).
+- **As built:**
+  - One model holds the two gates (`Chrome/Model/LogImport.cs`). The file check gate: the document shown is a log
+    whose check passed on the bytes it has now, and whose file did not change on disk since; on sample data a log's
+    compile is its check. The confirm gate: `file.log.import` with no argument asks, and the question is of one log
+    at the bytes it was asked at.
+  - The question is a bar at the top of the log's pane, across it (`ImportGateBar`, the first row of
+    `DocumentBody`): "Import this log as the session?", then Confirm and Cancel, with the widgets of the branch
+    switch's gate. Nothing lies over the log or the views, and nothing is dimmed.
+  - Only the press of the bar's Confirm imports. The row with `confirm` from the palette, the command bar or a
+    script imports nothing and says "Confirm is the solver's own action: press Confirm on the log's pane". Cancel,
+    showing another document and a change of the log close the question.
+  - On sample data the import shows the log's saved state as the sample session's: the strip, the rail and the
+    Session tab's signature follow. The sample history keeps its entries. The import takes the log's facts only (its
+    saved state, move count, time and model identity), so it never applies a layout, a view or preferences; a console
+    test imports a log that carries all three and finds the frame's layout as it was.
+  - Outside sample mode the row is offered and refuses with "waits for K2's import commit, its recovery checkpoint
+    and its undo journal (ADR-D01.82)".
+  - Left for K2: the real import commit with its recovery checkpoint and undo journal, and `file.log.check` as a
+    job on a file's bytes.
+  - Checks: one console test; the Look Lab check `TheImportIsAskedOnABarAcrossTheLogsPane`; pins; the window script
+    `d03-d-import`. The owner's sitting takes row 59.
 - **Machine:** L, F. 6 hours.
 
 **D11. "Use this log's layout".** ADR-D03.41; T4-Q8 (1).
 - **Add:** a draft row (CR-D03-9), offered only on a log that passes `model_match`, that applies the log's layout as
   one layout-history step; it never applies the log's view or preferences.
 - **Depends:** C19's layout values.
+- **As built:**
+  - The draft row is `file.log.layout`, "Use this log's layout", a workspace row with no key (CR-D03-9). One model
+    holds its rules (`Chrome/Model/LogLayout.cs`).
+  - It is offered on the log shown when that log passes `model_match` at the bytes it has now and carries a layout.
+    The rest of the log's check is not asked for: a log whose final hash fails is no checked log and cannot be
+    imported, and it still lends its layout. A log of another model's identity, a log with no layout and an argument
+    are refused with the reason.
+  - The layout is a whole value in the form the frame's own store writes, and it goes through the frame's one
+    validator on a copy of the frame (ADR-D03.6): a value the validator refuses is refused whole and nothing moves.
+    A layout that is in force already is refused as such.
+  - The row runs as one step of the layout history, named "Layout of" and the log's name; `layout.undo` takes it
+    back. The pane the log is read in stays: when the log's layout does not hold it, it is kept at the right of the
+    views, in the same step. The layout in use keeps its tab, as after any rearrangement.
+  - The log's view and preferences are never read, and the session is not touched.
+  - Sample data: the sample store holds two more logs when it is given a layout, `with-layout.sample-log` of the
+    sample model and `other-model.sample-log` of another model's identity. Their layout is the first layout's own
+    with the two main views stacked. The logs that were open at the sample's exit are unchanged and carry none.
+  - Outside sample mode the row is offered and refuses with "waits for K2's LayoutRef that names a log's layout and
+    its stored layout value (ADR-D03.41)".
+  - Left for K2: the `LayoutRef` that names a log's layout, and the stored layout value with its payload packet.
+  - Checks: one console test; pins; the window script `d03-d-log-layout`. The owner's sitting takes row 60.
 - **Machine:** L, F. 4 hours.
 
 **D12. Comparing two logs.** ADR-D03.42; T4-Q5 (1); D03-E-21.
 - **Add:** a tab dragged into a split (C18's zones) compares two sample logs; the result reads "Equal" or "differ" at
   the level named, with each orbit's differing slots and the last entry the logs share.
+- **As built:**
+  - The model is `Chrome/Model/LogCompare.cs`. A comparison is of two checked logs: a log whose check did not pass
+    on the bytes it has now is refused by name with its gate's words, and a log is not compared with itself. The
+    result names two levels and reads each: "Saved state" (which piece each slot holds) and "History" (the entries,
+    in their order). Each reads "Equal" or "differ". Where the histories differ the line gives the last entry the
+    logs share, by its number and its text, or says that they share none, and a line gives each log's length.
+  - Where the saved states differ, each differing orbit has a line in orbit-id order: its count and its first six
+    slots in slot-id order, with the rest counted. The model keeps every slot.
+  - Unknown is never equal: an orbit that is unknown in either saved state is listed as "unknown, not compared",
+    and the saved-state level then reads "differ" where another orbit differs and "not known" otherwise, never
+    "Equal". The sample's mid state has one such orbit.
+  - The drag: with D02 on and in sample mode, a log's tab of the document row that moves 8 pixels starts a drag
+    over C18's zones (`PaneDragRules`: a host's own drag on `PaneDragLayer`; `DocumentRow.TabMade`). Only the pane
+    of the log shown takes the drop, at an edge; the middle zone and every other pane are crossed with the reason
+    before the release. The release runs the row with the edge and the log, as the pointer's own action. Tabs of
+    scripts and of the session do not drag, and Look Lab's own tabs are as they were.
+  - The keyboard's way is one draft row with no key, `file.log.compare`, "Compare with log" (CR-D03-19). Its
+    argument is the other log's name, with an edge and a colon before it (left, right, up, down) where it should not
+    open at the right; with no argument it closes the comparison.
+  - The two logs lie side by side as one named step of the layout history ("Compare a with b"), with equal shares
+    of the room they split, and the row is refused where the same drop would change nothing. The compared log's
+    pane carries the result as a block under its head (`Chrome/Ui/LogCompareBox.cs`): the two logs' names with
+    Close, a line for each level, and the orbits' lines in a list that scrolls. It is a row of the pane and no
+    overlay, and a pane that is not compared holds no block.
+  - The comparison ends by Close on the block, by the row with no argument, by showing another document and when
+    either log's bytes change; the compared log's pane then closes as one layout step and its tab stays.
+    `layout.undo` takes the panes back like any layout step.
+  - A comparison reads two logs: it changes no mechanical state, relabels nothing, ranks nothing and proposes no
+    move. An import still takes only the log's facts; the comparison reads a log's entries from its own bytes.
+  - Sample data: the endgame sample log is now a later log of the same solve, with one more entry than the mid log,
+    so the two share their first two entries.
+  - Outside sample mode the row is offered and refuses with "waits for K2's replay of two logs (ADR-D03.42)".
+  - Left for K2: the states of two replayed logs, with orientation at the saved-state level.
+  - Checks: one console test; one Look Lab check (the block, and a host's drag on the zones); pins; the window
+    script `d03-d-log-compare`. The owner's sitting takes row 61.
 - **Machine:** L, F. 6 hours.
 
 **D13. Notebook cells.** ADR-D03.38; T4-Q2 (1); D03-E-08 (part).
 - **Add:** the notebook column as a building block: a cell is a declaration and a region of one module, each cell
   runs by its key on the sample runs, and editing a cell re-runs nothing.
+- **As built:**
+  - The model is `Chrome/Model/Notebook.cs`. A cell is a declaration of the frozen syntax (a fn, view, command,
+    contract or type in column 1) with its lines: from the comment lines directly above its head to the last line
+    before the next cell that is not blank. The edition line, the imports and the module's own comment are above the
+    first cell and belong to no cell. Under the first cell every line that is not blank is in exactly one cell.
+  - A cell runs where its declaration is an entry point (an exported fn or command). Any other declaration is read
+    and edited and has no run.
+  - The column is `Chrome/Ui/NotebookColumn.cs`, drawn for the host's widget `NotebookWidget`
+    (`ScriptWidgets.Build`). Each cell is a block: its declaration's name, what a run may end in with its bound key,
+    Run, its text in an editor that takes the height of its lines, and under it the result of its last run.
+  - A cell runs by its key: Ctrl+Enter while the cell has the focus, its Run button, or a key bound to its entry
+    point. Each goes through the host's run and its visible queue, as the palette would send it. Ctrl+Shift+Enter
+    is the commit key, which a cell never takes.
+  - Editing a cell replaces its region of the module, and nothing else. It asks for no run, of that cell or of any
+    other. The result of a run before the edit stays under the cell, dimmed, and reads "edited since this run".
+    A cell typed back to the text it ran at loses the note, and blank space at a cell's ends is no edit.
+  - The code editor takes a cell's edit (`SixCsEditor.Take`), and an edit in the code editor shows in the cell.
+  - A cell that is typed in is kept. While it has the focus the cells are held as they are (`Notebook.Held`), so a
+    line break or a half-typed declaration stays in its cell; the module is split into its cells again when the
+    cell is left. The column is kept through a redraw of its panel and through a frame that is laid out again, so
+    the cell keeps its caret and the frame gives it its focus back. While a cell is typed in the script slots are
+    not drawn again; what a changed declaration mounts follows when the cell is left.
+  - It is not the default editor (ADR-D01.59): the column shows only where a program arranges it. The sample is
+    the panel `census.notebook`, "Census notebook", with the cells of the census module. It is mounted by
+    `panel.mount census.notebook` and by nothing else, in Look Lab and in the shell's sample mode.
+  - On the sample runs the fibres cell's run opens the canvas pane the first time, as that entry does from the
+    palette. The orbits cell's run mounts the census panel, which takes the dock from the notebook.
+  - Left for K2: running a cell is the language runtime's.
+  - Checks: one console test; one Look Lab check (the panel in the frame, and the column alone); pins; the window
+    script `d03-d-notebook`. The owner's sitting takes row 62.
 - **Machine:** L, F. 6 hours.
 
 **D14. A log as a free view.** D03-E-16, D03-C-06 (part); ADR-D01.82.
 - **Add:** a verified sample log opens a free view bound "saved", with its history scrub as a preview.
+- **As built:**
+  - The model is `Chrome/Model/LogView.cs`. Only a log whose check passed on the bytes it has now has a view
+    (ADR-D01.82, rev6). A log whose check failed, a script and the session have none.
+  - The view opens at the log's saved state. It says the state in words: what the log says of it (its moves and
+    its time), how many orbits are exactly solved, and each other orbit's residuals in orbit-id order. An orbit
+    that is unknown in the saved state is listed as unknown and is never counted as solved.
+  - The log's history scrubs from before its first entry to its saved state, one entry at a time. A position
+    before the last entry is a preview (ADR-D01.10): the view reads "Preview" with the entry it stands after. It
+    shows in this view and nowhere else, and the pane's chip stays "saved": the source is still the log.
+  - The view reads a log. Nothing is committed and no state changes: the session, its history, its preview and the
+    main pair's binding are as they were. Making a log the session is the import's (D10).
+  - The block is `Chrome/Ui/LogViewBox.cs`, a row of the log's pane above the log's details and its text
+    (`DocumentBody.View`): Back, the scrub and Forward, the position, then the view's words. The scrub is direct
+    manipulation, as the preview view's is, so it runs no row. Back is off at the log's start and Forward at the
+    saved state.
+  - The shell shows it in sample mode only (`ShellDocuments.ShowView`). Outside sample mode a log's pane is its
+    text, as it was. The scrub stays where it was while another document is shown and comes back with the log;
+    other bytes of the log are another view, at its saved state. The compared log's pane (D12) has its own view.
+  - On sample data no state is drawn: the saved state and a past entry are said in words, and the view says that
+    the drawing waits for K2. Drawing a second state is a core interface change (T4-K1), which is K2's and is not
+    built here.
+  - Left for K2: the log's states drawn in the view, by a replay of the log; D03-C-06's remaining part.
+  - Checks: one console test; one Look Lab check (the block alone); pins; the window script `d03-d-log-view`. The
+    owner's sitting takes row 63.
 - **Machine:** L, F. 6 hours.
 
 **B13. Cycles.** ADR-D03.33; T3-Q7 (A); D03-S-17 (part).
 - **Add:** `Chrome/Model/Cycles.cs` and `Chrome/Ui/CyclesPanel.cs`: three panes, Before, Operation and After, on one
   layout of fixed positions from a sample cycles read; only the middle pane draws operation arrows, as chrome lines
   over the schematic, not scene arrows.
+- **As built:**
+  - The model is `Chrome/Model/Cycles.cs`. A read is one operation's cycles on one orbit: the piece in a cycle's
+    slot goes to the cycle's next slot. With the piece each slot holds before, the read gives the piece each holds
+    after.
+  - The panel is `Chrome/Ui/CyclesPanel.cs`. Under its title are the orbits the read covers, each a button, then
+    the read's summary and three panes side by side: Before, Operation and After. The three share one layout
+    (`CyclesTool.Places`), which reads the cycles only, so a slot is at the same place in each. Before and After
+    give the piece each slot holds. Only Operation draws the operation arrows, from each slot to the slot its
+    piece goes to, with the placeholder `arrow.operation`: chrome lines in the panel, and no arrows of the scene.
+  - Each cycle follows as text in cycle notation, then the tool's declaration (its boundary class and its
+    principle record, a sample).
+  - Unknown is never zero. An orbit the read does not cover is unknown and has no button. An orbit of which the
+    operation moves no piece says so and draws no pane. Where the state does not know an orbit's pieces, the slots
+    show with "?" and the panel says so.
+  - A read that is no set of cycles (a slot twice, a cycle of one slot, a slot without its piece), a word the
+    sample rule cannot evaluate and a tool without its declaration are refused with the reason, and nothing is
+    drawn. The layout holds twelve cycles; the panel counts the cycles past them in words.
+  - The operation is the Library's selection: a macro as it is, or a Template bound to the strip's roles. Any
+    other record is no operation, and the panel says what it needs. The panel follows the selection and the
+    state. It reads: it stages, previews and commits nothing, and it does not change the selection.
+  - The sample read (`SampleCycles`) covers the five rail orbits the sample check measures and moves as many
+    pieces of each as the macro's effect signature counts. It is demo data and says so.
+  - The tool mounts as a program's panel does (ADR-D01.30): `panel.mount tools.cycles`, in Look Lab and in the
+    shell's sample mode, framed as a built-in tool's. The solving surface's host gives the panel
+    (`LabSolve.MountTools`); B14's tools use the same way in. No default layout holds the panel.
+  - Left for K2: the kernel's cycles read; the frozen rows `view.cycle.select` and `view.cycle.page`, which take
+    that read's result; arrows anchored in the scene (a core interface change).
+  - Checks: one console test; one Look Lab check (the panel mounted in the frame); pins; the window script
+    `d03-b-cycles`. The owner's sitting takes row 64.
 - **Machine:** L, F. 9 hours.
 
 **B14. The other built-in tools' slots.** D03-S-17 (part), D03-S-02, D03-S-13.
 - **Add:** Residuals, Protection check, Macro facts, Compare macros and Structure each fill a host slot or an Analyse
   panel from sample results, through the slot model the setup slot uses, each with its principle-record stub and the
   one effect signature.
+- **As built** (`Chrome/Model/BuiltInTools.cs`, `Chrome/Ui/ToolPanel.cs`):
+  - Each of the five tools has a panel that mounts as a program's panel does (ADR-D01.30), as Cycles does:
+    `panel.mount tools.residuals`, `tools.protection-check`, `tools.macro-facts`, `tools.compare-macros` and
+    `tools.structure`, in Look Lab and in the shell's sample mode, framed as a built-in tool's. No default layout
+    holds one.
+  - A panel holds the tool's slot, drawn by the slot box the setup slot and the Jumble slots use, with Run, the
+    result's lines once the tool has run, and the tool's declaration (its boundary class and its principle record,
+    a sample stub). Protection check is of class protection; the other four are of class analysis.
+  - Each tool fills one `ToolSlot`. A run is a request and its result on the session's one release sequence, the
+    setup slot's. The result is taken as the answer to that request. When the tool's input is no longer the one on
+    screen (another macro selected, another state, another working orbit), the result goes stale and its lines are
+    dimmed; back at that input it shows again, with no new request.
+  - Residuals reads the state: how many orbits are exactly solved and how many unknown, then a line for each orbit
+    that is not exactly solved. Structure reads the working orbit's facts from the orbit atlas.
+  - Protection check, Macro facts and Compare macros read the operation the Library selects, as Cycles does. Each
+    shows that macro's effect signature, drawn by the Library's widget (ADR-D01.70). Macro facts gives the
+    macro's length, its reduced length and what it moves in each of the five measured orbits. Protection check
+    gives the sample check's verdict and names the protected orbit; a fail is a result, not a refusal.
+  - Compare macros takes a second macro from buttons in its panel, one for each other macro of the Library. It
+    refuses a run without one and never compares a macro with itself. Its result sets the two macros' lengths and
+    effects side by side in orbit-id order, with one line on whether their effect signatures differ. It names no
+    better macro and orders nothing by merit.
+  - Unknown is never zero. An orbit the sample check does not measure reads "Other orbits: unknown", and an
+    orbit whose residual is unknown reads as unknown. A word the sample rule cannot evaluate, and a tool without
+    its class or its record, are refused with the reason, and no result shows.
+  - The tools read. A run stages, previews and commits nothing, and changes neither the state nor the Library's
+    selection. The results are demo data and say so.
+  - Shared code touched: a slot box lets go of its slot when it is freed, so a panel that is drawn again leaves no
+    handler behind.
+  - Left for K2: the tools' modules and their kernel reads; each tool's shipped principle record; a place for the
+    tools in the Analyse workspace's default layout, if the owner's sitting asks for one.
+  - Checks: one console test; one Look Lab check (the five panels mounted in the frame); pins; the window script
+    `d03-b-tools`. The owner's sitting takes row 65.
 - **Machine:** L, F. 9 hours.
 
 **D15. Instruments on the rail and the Library.** ADR-D03.23; D03-C-15 (part), D03-S-12.
 - **Add:** `orientation.glyph.*` on the rail's cells in place of the rail's own glyph; `set.kind.*` on Library rows
   and in the focus-layer editor (by hook to C).
+- **As built** (`InstrumentRoles` in `Chrome/Model/InstrumentPlaceholders.cs`, `Chrome/Ui/InstrumentMark.cs`):
+  - `InstrumentRoles` names the role of each placed value: an orbit's orientation group, a Library set's kind, and
+    a focus layer's kind, which is a set's kind (a live query, fixed pieces, watched positions). A value with no
+    placeholder has no role, and its place then draws what it drew before.
+  - The rail: each cell draws its orbit's orientation glyph in the box of the rail's own group glyph, through the
+    one drawing call every placeholder uses, at that box's size. The cells' layout, the rail's height and the
+    rail's screen words are as they were. The dump's rail cells name the instrument drawn (`d03.d.rail[].glyph`),
+    on every cell or on none.
+  - The Library: a set's row begins with its set-kind glyph in the place of the kind's icon, and ends with the
+    kind's word. Rows of every other kind are as they were.
+  - The focus-layer editor: each kind's button is led by its set-kind glyph and keeps its word.
+  - A glyph in a row is an `InstrumentMark`: it draws the placeholder, takes no input, and its words where the
+    screen is read are the value's word and the placeholder's letter.
+  - Each place has a switch that is off until a host asks: `OrbitRail.Instruments`, `LibraryPanel.SetKinds` and
+    `FocusLayerEditor.SetKinds`. Only the shell turns them on, with D02 on and sample data. Look Lab's own
+    screens are as they were.
+  - The word stays beside each set-kind glyph until the glyph reads alone at 16 px (the integrator's reading of
+    A3, 7 December 2026); the owner's sitting judges that.
+  - Left for the art line: the drawings (`docs/progress/1.0/adr-d03-art-hooks.md`).
+  - Not placed by any step: `block.mark.*` (attained, protected, selected), which ADR-D03.23 puts in the views
+    and on Library rows. C8 draws the block outlines and anchors only. It is listed for the integrator.
+  - Checks: one console test; one Look Lab check (the three places, on and off); pins; the window script
+    `d03-d-instruments` (the rail and the Library; the focus-layer editor opens only with a bound state, so its
+    kinds are the Look Lab check's). The owner's sitting takes row 66.
 - **Machine:** L, F. 4 hours.
 
 **D16. Restore at start.** D03-E-13 (the rest; the integrator's answer of 7 December 2026).
 - **Add:** at a start the documents come back as they were at exit: their contents, with a dirty and an untitled
   document kept as such; a document whose file changed on disk since then shows the disk-changed mark and offers
   both versions, the kept one and the file's. D3 of part 1 built the restore call and the mark; this adds the choice.
+- **As built** (`DiskChoice` and `DocumentSet.Disk` in `Chrome/Model/Documents.cs`, `Chrome/Ui/DiskChoiceBar.cs`):
+  - The restore is D3's. A document comes back with its contents at exit: a dirty one dirty, an untitled one
+    untitled and never saved. Nothing is written at a start.
+  - A document whose file changed holds both versions: the contents at exit, and the file on disk. Its pane holds
+    a bar after the import's gate, a row of the pane and no overlay. The bar's line says what happened and which
+    version the pane shows. Under it are three buttons: the other version in the pane, "Keep exit contents" and
+    "Use file on disk". The line wraps and the buttons flow, so the bar fits a narrow pane.
+  - The choice is one draft row with no key, `file.document.disk`, "Choose document version" (CR-D03-20), with
+    three words. The bar's buttons run it.
+    - `show` shows the other version in the pane and changes nothing else.
+    - `keep` keeps the contents at exit. The document is then compared with the file as it is on disk, so it
+      reads unsaved; the file is written only when the solver saves.
+    - `file` takes the file on disk. The contents at exit are dropped, and a log is checked again.
+  - The row is refused on a document whose file did not change, and without one of its words.
+  - Until the solver chooses, "Save document" is refused on that document, and "Save document as" is refused
+    under the document's own name, with the reason: a save never writes over the file's version unseen. This is
+    a reason added to two rows of the table; it is listed for the integrator.
+  - An exit before the choice keeps both versions, and the next start offers them again. The choice writes no
+    file.
+  - The sample has one changed file, `sweep.6cs`, so the window script chooses `keep`; `file` is the console
+    test's and the Look Lab check's.
+  - Outside sample mode the row waits for K2 with the other document rows.
+  - Left for K2: the real document store and its file watcher (a change while the program runs); a view of the
+    two versions side by side, if the owner's sitting asks for one.
+  - Checks: one console test; one Look Lab check (the bar alone, in a pane laid out as a document's); pins; the
+    window script `d03-d-restore`. The owner's sitting takes row 67.
 - **Machine:** L, F. 4 hours.
 
 Block 6: 57 hours, 10 steps.
@@ -2405,7 +2666,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-6 | `setup.search` | none: K2 |
 | CR-D03-7 | The reward switch | B9 |
 | CR-D03-8 | `file.layout.export`, "Export layouts" (kind file), and `file.layout.check`, "Check layout file" (kind query): they mirror `file.keymap.export` and `file.keymap.check`; the argument is the file's name; a file is checked whole | C19 |
-| CR-D03-9 | "Use this log's layout" | D11 |
+| CR-D03-9 | `file.log.layout`, "Use this log's layout" (kind workspace): makes the layout that the log shown carries the frame's, as one step of the layout history; offered only on a log that passes `model_match`; no argument | D11 |
 | CR-D03-10 | `target.block.next`: the row Shift+E runs. C, Shift+C, X and Shift+X run the table's rows | A14 |
 | CR-D03-11 | `pane.move`, "Move pane": moves a centre pane to an edge; the argument is left, right, up or down, then a colon and the pane ("views" is the pair); none steps the pane used last to the next edge | C18 |
 | CR-D03-12 | The Local plan's "restore default" and the preset switcher's rows | C11, C12 |
@@ -2415,6 +2676,8 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-16 | `settings.show`: opens a setting's panel at its live control; the argument is the setting | A19 |
 | CR-D03-17 | `view.committed`: returns a free view to the committed state and unpins it; the argument is the view | C15 |
 | CR-D03-18 | `view.compare.flip`: shows the preview view's other state in the same place, held by its key or until run again; the argument is on, off or none | block 5, the default keys |
+| CR-D03-19 | `file.log.compare`, "Compare with log" (kind workspace): opens another checked log beside the log shown and compares the two; the argument is the other log's name, or an edge (left, right, up, down), a colon and the name; none closes the comparison | D12 |
+| CR-D03-20 | `file.document.disk`, "Choose document version" (kind app): chooses between the two versions of a document whose file changed on disk since the last exit; the argument is show (the other version in the pane), keep (the contents at exit) or file (the file on disk); it writes no file | D16 |
 
 The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
 
@@ -2471,7 +2734,17 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 54 | With `--d02 --sample`: open the History view (it opens right of the views) and stage a preview, so the preview view opens too. Drag the History view's tab over the views: the edge zones show and the one under the pointer fills, with a hint that says where the pane would go. Hold it over the middle of the views: the zone is crossed and the hint says "Not here" with the reason, before you let go; let go there: nothing moves and the notice says the reason. Drop it on the views' top zone: it lies above them. Drag the History view's tab onto the preview view's middle: the two are tabs; drag the shown tab to the group's right zone: it leaves the group. Press Escape during a drag: it is let go. From the palette run "Move pane" several times: the pane goes round the centre's edges; in the command bar run `pane.move left:views`: the pair moves. Say whether the zones read well, whether 8 pixels starts a drag too easily, and whether one "Move pane" row is enough | C18 |
 | 55 | With `--d02 --sample`: open the History view in Solve, so the Solve tab reads rearranged and the bar offers Reset and "Save as". Click Script, then Solve: Solve shows the History view again. Click the Solve tab once more: nothing changes. Click "Save as", type Solve and press Enter: the notice refuses a preset's name. Type Blocks and press Enter: a "Blocks" tab follows the presets and is in use. Click Solve: its edit is still there; click Reset: the preset is back. Click Gallery: its views are wider than the preset's and one notice says the session's layout is loaded; click Reset. Click "Session layout" to turn the switch off. From the palette run "Export layouts" with a file name, then "Check layout file" with that name and with damaged-layouts.json. Say whether the bar reads well with the saved tab, the name field and the toggle, and whether the toggle belongs in the bar | C19 |
 | 56 | With `--d02 --sample`: open the History view, then from the palette run the sample script "stacked" (layout.6cs). Nothing moves; a chip "Layout: Stacked" shows in the top bar and the notice says a layout is prepared. Click the chip: a sheet shows the layout as named boxes, Global over Local, with the History view's box, and says "Closes no pane". Press Escape: the sheet closes and the chip stays. Close the History view: the chip reads stale; open it: Apply is off and the sheet says why. Run the script again, open the chip and press Enter: the pair is stacked, the chip is gone and the History dock's Layout tab has one new step, "Layout preview: Stacked"; Ctrl+Alt+Z takes it back. Prepare it once more and press Delete in the sheet: nothing changes. Say whether the schematic reads as the layout, whether the boxes' names fit, and whether the chip is found | C20 |
-| 57 | With `--d02 --sample`: press 3. The layout changes to Analyse; a line after the layout tabs reads "Layout: Analyse by 3; undo Ctrl+Alt+Z" and each changed cell has a thin edge for about three seconds. Press F twice quickly: the line counts the changes before it ("+2 more"). Press M: the line has no undo key. Click another layout's tab, drag a splitter and drag a pane by its tab: no line is written for these, and the line that stood is gone. Run a layout script from the palette with Enter: its change is named without a key. Press Ctrl+Alt+Z: the line names that key and shows no undo key. Say whether the line is seen where it is, whether its words are right, whether the edge is seen and its three seconds suit, whether the line should clear by itself, and whether a click on a palette row should count as the pointer's own step, as it does now | C21 |
+| 57 | With `--d02 --sample`: press 3. The layout changes to Analyse; a line after the layout tabs reads "Layout: Analyse by 3; undo Ctrl+Alt+Z" and each changed cell has a thin edge for about three seconds. Press F twice quickly: the line counts the changes before it ("+2 more"). Press M: the line has no undo key. Click another layout's tab, drag a splitter and drag a pane by its tab: no line is written for these, and the line that stood is gone. Run a layout script from the palette with Enter: its change is named without a key. Press Ctrl+Alt+Z: the line names that key and shows no undo key. Say whether the line is seen where it is, whether its words are right, whether the edge is seen and its three seconds suit, whether the line should clear by itself, whether a click on a palette row should count as the pointer's own step, as it does now, and whether a program's change made while a mouse button is held may go unnamed, as it does now | C21 |
+| 58 | With `--d02 --sample`: open sweep.6cs from the document tabs and press Ctrl+B. The script compiles, its tab takes a lamp and the notice reads "Ctrl+B · Compile document · compiled" with the lamp's word. Open the palette and type "compile": the row shows Ctrl+B. Go to the Session tab: the palette's row is greyed with "the session records live", and Ctrl+B says nothing. Start again without `--sample`: each of the six document rows in the palette is greyed with the reason that names LP4's document services and K2's wiring. Say whether Ctrl+B suits, whether a key whose row is refused should say why, and whether the reason's words are right | D9 |
+| 59 | With `--d02 --sample`: open endgame.sample-log from the document tabs and run "Import a checked log" from the palette. A bar across the top of the log's pane asks "Import this log as the session?" with Confirm and Cancel; nothing is dimmed and the log can be read under it. Press Cancel: the bar goes. Ask again and click another document's tab: the bar goes. Ask again and press Confirm: the notice reads "Imported endgame.sample-log: 3 moves · 01:23:45" and that the layout, the view and the preferences are as they were; the strip, the rail and the Session tab's signature show the log's saved state. Show bad-hash.sample-log: the palette's row is greyed with "the file check did not pass: final hash does not match". Say whether the bar is where you look, whether its words are right, whether Confirm should take the focus when the bar opens, and whether the import should bring the Session tab forward | D10 |
+| 60 | With `--d02 --sample`: run "Open document" from the palette with with-layout.sample-log, then "Use this log's layout". The two main views stack, the log's pane stays at the right of them, and the notice reads "Using the layout of with-layout.sample-log; the view and the preferences are as they were". Open the History panel's layout list: the newest step reads "Layout of with-layout.sample-log". Press Ctrl+Alt+Z: the views are side by side again. Show mid.sample-log: the palette's row is greyed with "this log carries no layout". Open other-model.sample-log: the row is greyed with "the log does not pass model_match: model identity does not match". Say whether the row's name and its reasons are right, whether the log's pane should stay open as it does or close with the panes the layout does not hold, whether the row should show what it would change before it runs, as a prepared layout does, and whether a log that fails only its final hash should lend its layout, as it does now | D11 |
+| 61 | With `--d02 --sample`: click mid.sample-log's tab, then drag endgame.sample-log's tab from the document row over the log's pane. The edge zones show; the middle and the other panes are crossed, with "Not here:" and the reason. Drop at the right edge: the two logs lie side by side, and the right pane's block reads "mid.sample-log and endgame.sample-log", "Saved state: differ in ... orbits, ... slots; 1 orbit unknown", "History: differ; the last shared entry is 2, C02 R02", the two lengths, and a line for each orbit with its slots. Drag bad-hash.sample-log's tab over the pane: every zone is crossed with "a comparison needs two checked logs". Press Close on the block: the right pane closes and the tab stays. From the palette run "Compare with log" with left:endgame.sample-log, then Ctrl+Alt+Z. Say whether the two levels and their words are right, whether six slots a line is the right number, whether "unknown, not compared" reads well, whether the block belongs on the compared pane or across both, and whether the compared pane should stay open when the comparison is closed | D12 |
+| 62 | With `--d02 --sample`: from the palette run "Mount script panel" with census.notebook. The right dock shows "Census notebook" with two cells, orbits and fibres, each with Run. Press Run on fibres: "= 12" shows under it, and the canvas pane opens. Click in the fibres cell and type: the result dims and reads "= 12 · edited since this run", and nothing runs. Press Ctrl+Enter in the cell: it runs, and the result reads "= 12" again. Press Enter at the cell's end, then delete its closing brace and type it again: the text stays in the cell and the caret stays where it is. Open census.6cs in the code editor: it has the cell's edit. Say whether a cell reads well in the narrow dock, whether the cell should wrap its long lines, and whether a cell should keep the focus after its first run opens the canvas | D13 |
+| 63 | With `--d02 --sample`: click mid.sample-log's tab. Its pane carries the chip "saved" and, above the log's text, a block: Back, a scrub and Forward, "Saved state · after entry 2 of 2", "2 moves, 00:12:34", the orbits line with "1 unknown", one line for each orbit that is not exactly solved, and a sentence that the state is drawn after K2. Press Back: it reads "Preview · after entry 1 of 2" and "Entry 1: C01 R01", and the chip still reads "saved". Drag the scrub to its left end: "Preview · before entry 1 of 2", and Back is off. Click census.6cs's tab, then mid.sample-log's: the scrub is where it was. Press Forward twice: the saved state again, and Forward is off. Click bad-hash.sample-log's tab: no block. The Global and Local views, the history and the preview are as they were throughout. Say whether the block reads as a view of a state and not as part of the log's text, whether a preview position is told apart from the saved state at a glance, and whether the scrub should start again at the saved state when the log is shown again | D14 |
+| 64 | With `--d02 --sample`: from the palette run "Mount script panel" with tools.cycles. The right dock shows "Cycles" with a title that names Three-cycle A and an orbit, a button for each of O00, O02, O06, O17 and O34, a summary, and three panes side by side: Before, Operation and After. Press O06: "12 pieces in 4 cycles: 4 of length 3", four groups of three slots in each pane, at the same places in the three; Before and After carry a piece number at each slot and Operation carries arrows only. Press O17: "No piece of O17 goes to another slot", and no pane. Select Swap pair B in the Library: the panel shows it on the same orbit. Select a block in the Library: the panel says it needs an operation. The views, the history and the preview are as they were throughout. Say whether the three panes read at the dock's width or need a wider place, whether the piece numbers can be read beside the slots, and whether an arrow's direction is clear from the square at its head | B13 |
+| 65 | With `--d02 --sample`: from the palette run "Mount script panel" with tools.macro-facts. The right dock shows "Macro facts" with "not run", Run, Three-cycle A's effect signature and the tool's declaration. Press Run: the slot reads "8 lines", and the lines give the macro's length, a line for each of O00, O02, O06, O17 and O34, and "Other orbits: unknown". Select Swap pair B in the Library: the slot reads "stale" and the lines are dimmed; select Three-cycle A again: the result shows as before. Unmount it and mount tools.compare-macros. Press Run: it says it takes another macro. Press "Swap pair B", then Run: both macros' facts side by side and one line on their effect signatures, with both signatures drawn. Mount tools.protection-check, tools.residuals and tools.structure in turn and press Run on each. The views, the history, the preview and the Library's selection are as they were throughout. Say whether a tool's result reads in the dock at its width, whether a stale result is told apart from a fresh one at a glance, whether the tools belong in the dock or in the Analyse workspace, and whether Compare macros should take its second macro from buttons or from the Library | B14 |
+| 66 | With `--d02 --sample`: look at the orbit rail. Each cell carries a small square with a letter under its id (T, C2, C5, D5 or A5) and ticks under the square, in the place of the dot, bar and pentagon glyphs; the track, the marks and the rail's height are as before. Open the Library and its Sets branch: each of the three set rows begins with a square (Q, P or O) and ends with "Query set", "Piece set" or "Position set"; the macros' and the tools' rows are as before. With a Jumble sample state bound, run "Open focus layer": each of the three kinds is led by the same square as the set of its kind. Say whether the letters read at the rail's size or the rail needs a taller cell, whether the set-kind squares read alone at 16 px so the word can go, and whether the word belongs at the row's end or beside the glyph | D15 |
+| 67 | With `--d02 --sample`: look at the document row. sweep.6cs's tab carries the warning mark. Click the tab. Above the script's text the pane holds a bar: "Changed on disk since the last exit · showing the contents at exit", and under it "Show file on disk", "Keep exit contents" and "Use file on disk". From the palette run "Save document": it is refused, and the reason says to choose a version first. Press "Show file on disk": the text is the file's (one more line break at its end), the line says so, and the button reads "Show exit contents"; press it and the text is the exit's again. Click census.6cs's tab: its pane has no bar. Click sweep.6cs's tab again and press "Keep exit contents": the bar and the tab's warning mark go, and the tab shows the unsaved dot. Run "Save document": the dot goes. Say whether the bar's words say plainly what each button does, whether "Use file on disk" needs a second confirmation because it drops the contents at exit, and whether the two versions should be shown side by side | D16 |
 
 ### 12.7 The second wave
 

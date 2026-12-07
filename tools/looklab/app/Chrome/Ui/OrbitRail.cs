@@ -43,6 +43,12 @@ public sealed partial class OrbitRail : PanelContainer
     public IReadOnlyList<RailCell> Cells() => OrbitRailModel.Cells(Demo.State, ByOrbitId);
     // ADR-D03 D8: whether the screen text names every cell, an open one too; a host turns it on, else only the locks are spelled.
     public bool NamesAll { get; set; }
+    // ADR-D03 D15 (ADR-D03.23): a host turns this on, and each cell then draws its orbit's orientation glyph, the
+    // placeholder instrument, in the box of the rail's own group glyph. Off, the rail draws its own glyph.
+    public bool Instruments { get => instruments; set { if (instruments == value) return; instruments = value; Refresh(); } }
+    private bool instruments;
+    // The instrument each cell draws, in the rail's order: null where a cell draws the rail's own glyph.
+    public IReadOnlyList<string?> Glyphs => Cells().Select(cell => instruments ? InstrumentRoles.Orientation(cell.Group) : null).ToArray();
     public void Recolour() => Refresh();
 
     // A click selects the working orbit; a click on the working orbit opens and closes its cell in place.
@@ -143,6 +149,8 @@ public sealed partial class OrbitRail : PanelContainer
 internal sealed partial class RailCells : Control
 {
     private readonly OrbitRail rail; private readonly Func<TokenSet> tokens;
+    // The half side of the box a cell's group glyph is drawn in.
+    public const int GlyphRadius = 5;
     public int? Hover { get; private set; }
 
     public RailCells(OrbitRail rail, Func<TokenSet> tokens)
@@ -177,7 +185,10 @@ internal sealed partial class RailCells : Control
             RailCell cell = all[i]; float x = i * step; var box = new Rect2(x + 1, 1, step - 2, h - 2); float mid = x + step / 2;
             float line = fontSize + 2;
             DrawString(font, new Vector2(x, line - 1), cell.Id, HorizontalAlignment.Center, step, fontSize, t.C("rail.cell.id"));
-            Group(cell.Group, new Vector2(mid, line + 7), 5, t.C("rail.cell.group"));
+            // D15: the orientation glyph, the placeholder instrument, in the box of the rail's own group glyph; a
+            // pixel higher, so its ticks end above the track.
+            if (!(rail.Instruments && InstrumentRoles.Orientation(cell.Group) is { } role && InstrumentGlyphs.Draw(this, new Vector2(mid, line + 6), role, t, GlyphRadius)))
+                Group(cell.Group, new Vector2(mid, line + 7), GlyphRadius, t.C("rail.cell.group"));
             // The residual level: length carries quantity. Unknown is hatched, apart from an empty track.
             var track = new Rect2(x + 3, line + 15, step - 6, 4);
             DrawRect(track, t.C("panel.border"), false, 1);

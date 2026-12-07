@@ -34,7 +34,8 @@ public sealed partial class KeyHold : Node
 
     public override void _Input(InputEvent input)
     {
-        if (held != null && input is InputEventKey { Pressed: false } key && OS.GetKeycodeString(key.Keycode) == held) Release();
+        // The key that comes up is named as the keymap names a key that goes down, and its chord's key is compared.
+        if (held != null && input is InputEventKey { Pressed: false } key && Keymap.KeyOf(Keymap.KeyName(false, false, false, OS.GetKeycodeString(key.Keycode))) == held) Release();
     }
 
     public override void _Notification(int what)

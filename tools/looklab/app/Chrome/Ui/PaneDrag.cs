@@ -10,6 +10,12 @@ namespace Magic600.Chrome;
 // hint says "Not here" with the model's reason, before the release. The release makes the drop through the
 // model, so a refused one changes nothing and the frame says its reason as it always did; Escape lets the drag
 // go. The locked pair has no tab and no drag: it moves by "Move pane" and by a layout value (PaneMoves).
+//
+// ADR-D03 D12 (ADR-D03.42; ADR-D01.83): a host's own drag over the same zones, for a tab that is no pane of the
+// frame yet (a log's tab of the document row, dragged into a split to compare two logs). The host names what is
+// dragged, says why a zone of a pane would refuse it, and makes the drop itself; the layer draws it as any drag.
+public sealed record PaneDragRules(string Title, Func<string, DropZone, string?> Reason, Func<string, DropZone, bool> Drop);
+
 public sealed partial class PaneDragLayer : Control
 {
     public const string LayerName = "PaneDrag", PlateName = "PaneDropPlate", HintName = "PaneDropHint";
@@ -26,6 +32,8 @@ public sealed partial class PaneDragLayer : Control
     public string? Target { get; private set; }
     public DropZone? Zone { get; private set; }
     public string? Reason { get; private set; }
+    // The host's rules for the drag that is on (D12), or null for a drag of a pane of the frame.
+    private PaneDragRules? own;
     public string Hint => hint.Text;
     public bool HintShown => plate.Visible;
     // Where a target lies in the window. A check that runs before the frame is laid out gives its own.
@@ -38,8 +46,9 @@ public sealed partial class PaneDragLayer : Control
         plate.AddChild(hint); AddChild(plate);
     }
 
-    // A press on this control that moves past the threshold starts a drag of the pane.
-    public void Follow(Control handle, string pane)
+    // A press on this control that moves past the threshold starts a drag of the pane. A host's own drag gives its
+    // rules when the drag starts, or none where that tab does not drag.
+    public void Follow(Control handle, string pane, Func<PaneDragRules?>? rules = null)
     {
         Vector2? pressed = null;
         handle.GuiInput += e =>
@@ -47,14 +56,17 @@ public sealed partial class PaneDragLayer : Control
             if (e is InputEventMouseButton { ButtonIndex: MouseButton.Left } button) pressed = button.Pressed ? button.GlobalPosition : null;
             else if (e is InputEventMouseMotion motion && pressed is { } from && Pane == null && from.DistanceTo(motion.GlobalPosition) >= Threshold)
             {
-                pressed = null; Begin(pane); Move(motion.GlobalPosition);
+                pressed = null;
+                PaneDragRules? with = rules?.Invoke();
+                if (rules != null && with == null) return;
+                Begin(pane, with); Move(motion.GlobalPosition);
             }
         };
     }
 
-    public void Begin(string pane)
+    public void Begin(string pane, PaneDragRules? rules = null)
     {
-        Pane = pane; Target = null; Zone = null; Reason = null; Visible = true; plate.Visible = false; QueueRedraw();
+        own = rules; Pane = pane; Target = null; Zone = null; Reason = null; Visible = true; plate.Visible = false; QueueRedraw();
     }
 
     // The pointer is here, in the window's coordinates.
@@ -66,14 +78,14 @@ public sealed partial class PaneDragLayer : Control
         {
             Rect2 rect = RectOf(over);
             if (PaneDrops.ZoneAt(rect.Size.X, rect.Size.Y, at.X - rect.Position.X, at.Y - rect.Position.Y) is not { } zone) continue;
-            Target = target; Zone = zone; Reason = frame.Model.DropReason(pane, target, zone);
+            Target = target; Zone = zone; Reason = own != null ? own.Reason(target, zone) : frame.Model.DropReason(pane, target, zone);
             area = new Rect2(rect.Position - GlobalPosition, rect.Size);
             break;
         }
         plate.Visible = Zone != null;
         if (Zone is { } shown)
         {
-            hint.Text = PaneDrops.Hint(frame.PaneTitle(pane), shown, frame.PaneTitle(Target!), Reason);
+            hint.Text = PaneDrops.Hint(own?.Title ?? frame.PaneTitle(pane), shown, frame.PaneTitle(Target!), Reason);
             hint.AddThemeColorOverride("font_color", frame.Tokens.C(Reason != null ? "state.invalid" : "text.dim"));
             plate.ResetSize();
             Rect2 lies = ZoneRect(shown);
@@ -85,11 +97,11 @@ public sealed partial class PaneDragLayer : Control
     // The release, or a cancel. The drop is the model's: one it refuses changes nothing, and the frame says why.
     public bool End(bool drop)
     {
-        string? pane = Pane, target = Target; DropZone? zone = Zone;
-        Pane = null; Target = null; Zone = null; Reason = null; Visible = false; plate.Visible = false;
+        string? pane = Pane, target = Target; DropZone? zone = Zone; PaneDragRules? with = own;
+        own = null; Pane = null; Target = null; Zone = null; Reason = null; Visible = false; plate.Visible = false;
         // C21: the drop is the pointer's own step. This layer hears the release before the frame does.
         if (drop) frame.PointerActs();
-        return drop && pane != null && target != null && zone is { } to && frame.Model.Drop(pane, target, to);
+        return drop && pane != null && target != null && zone is { } to && (with != null ? with.Drop(target, to) : frame.Model.Drop(pane, target, to));
     }
 
     private Rect2 ZoneRect(DropZone zone)

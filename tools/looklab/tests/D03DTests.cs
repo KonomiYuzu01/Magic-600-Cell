@@ -29,7 +29,664 @@ internal static partial class Program
         (nameof(D03D6TheBarEchoesItsCall), D03D6TheBarEchoesItsCall),
         (nameof(D03D7AStoppedJobOffersRerun), D03D7AStoppedJobOffersRerun),
         (nameof(D03D8TheDumpNamesEveryCell), D03D8TheDumpNamesEveryCell),
+        (nameof(D03D9CompileIsCtrlBAndEveryDocumentRowHasAHandler), D03D9CompileIsCtrlBAndEveryDocumentRowHasAHandler),
+        (nameof(D03D10AnImportIsConfirmedOnTheBarAndTakesOnlyTheLogsFacts), D03D10AnImportIsConfirmedOnTheBarAndTakesOnlyTheLogsFacts),
+        (nameof(D03D11ALogsLayoutIsUsedOnAModelMatchAsOneLayoutStep), D03D11ALogsLayoutIsUsedOnAModelMatchAsOneLayoutStep),
+        (nameof(D03D12TwoLogsCompareAtTheLevelNamed), D03D12TwoLogsCompareAtTheLevelNamed),
+        (nameof(D03D13ACellIsADeclarationAndItsRegionAndAnEditRunsNothing), D03D13ACellIsADeclarationAndItsRegionAndAnEditRunsNothing),
+        (nameof(D03D14ACheckedLogIsAViewOfItsSavedStateAndItsHistoryScrubs), D03D14ACheckedLogIsAViewOfItsSavedStateAndItsHistoryScrubs),
+        (nameof(D03D15TheRailAndTheSetsNameTheirInstruments), D03D15TheRailAndTheSetsNameTheirInstruments),
+        (nameof(D03D16BothVersionsAreKeptUntilTheSolverChooses), D03D16BothVersionsAreKeptUntilTheSolverChooses),
     };
+
+    // D16 (ADR-D01.79, revision 6's R-3; D03-E-13): the restore at start and the choice between the two versions of a
+    // document whose file changed on disk since the exit. A dirty document comes back dirty and an untitled one
+    // untitled. A changed document holds both versions until the solver chooses with the one row. "show" flips the
+    // version the pane shows and changes nothing else. "keep" keeps the contents at exit, unsaved against the file
+    // as it is on disk. "file" takes the file's bytes, and a log is checked again. Until the choice a save does not
+    // write over the file on disk, and an exit keeps both versions. Only Save writes a file.
+    private static void D03D16BothVersionsAreKeptUntilTheSolverChooses()
+    {
+        var (store, compiler, _) = D03DSample();
+        var atExit = new DocumentSet(store, compiler);
+        foreach (string path in SampleDocuments.OpenAtExit) atExit.Open(path);
+        Equal(atExit.Edit("sweep.6cs", "edition at exit"), null);
+        Document untitled = atExit.New(DocumentKind.Script);
+        Equal(atExit.Edit(untitled.Id, "# never saved"), null);
+        string inventory = atExit.ExitInventory();
+        // Since the exit two files changed on disk: the edited script's, and the mid log's, which now holds the
+        // endgame log's bytes.
+        string endgame = Encoding.UTF8.GetString(store.Read(SampleDocuments.EndgameLogPath)!);
+        store.Write("sweep.6cs", Encoding.UTF8.GetBytes("edition on disk"));
+        store.Write(SampleDocuments.MidLogPath, Encoding.UTF8.GetBytes(endgame));
+        int writes = store.Writes;
+
+        DocumentSet set = DocumentSet.Restore(inventory, store, compiler);
+        Sequence(set.Documents.Select(d => d.Id), atExit.Documents.Select(d => d.Id), "the restored documents");
+        Document sweep = set.Documents.Single(d => d.Id == "sweep.6cs"), mid = set.Documents.Single(d => d.Id == SampleDocuments.MidLogPath);
+        Document never = set.Documents.Single(d => d.Id == untitled.Id);
+        Check(sweep.Dirty && sweep.Text == "edition at exit" && sweep.DiskText == "edition on disk", "the dirty document did not come back dirty with both versions");
+        Check(never.Dirty && never.Path == null && never.PathMark == "never saved" && never.Text == "# never saved" && never.DiskText == null,
+            "the untitled document did not come back untitled");
+        Check(!mid.Dirty && mid.Verified && mid.Facts!.Moves == 2 && mid.DiskText == endgame, "the clean log did not come back clean with both versions");
+        Check(set.Documents.Where(d => d != sweep && d != mid).All(d => d.DiskText == null), "an unchanged file offers a choice");
+
+        // The row is the set's. It is refused on a document that holds one version, and without one of its words.
+        Check(DocumentSet.Handles(DiskChoice.Row) && DiskChoice.Row == "file.document.disk", "the set does not handle the row");
+        foreach (string id in new[] { "census.6cs", untitled.Id, "session" })
+        {
+            set.Activate(id);
+            foreach (string? word in new[] { null, DiskChoice.ShowWord, DiskChoice.KeepWord, DiskChoice.FileWord })
+                Equal(set.Unavailable(DiskChoice.Row, word), DiskChoice.NotChanged, "the row on " + id);
+            Equal(set.Execute(DiskChoice.Row, DiskChoice.KeepWord), DiskChoice.NotChanged, "the row ran on " + id);
+        }
+        set.Activate("sweep.6cs");
+        foreach (string? word in new[] { null, "", "both", "discard", "Keep" })
+            Equal(set.Unavailable(DiskChoice.Row, word), DiskChoice.Words, "the row with the word " + word);
+        foreach (string word in new[] { DiskChoice.ShowWord, DiskChoice.KeepWord, DiskChoice.FileWord })
+            Equal(set.Unavailable(DiskChoice.Row, word), null, "the row with " + word);
+
+        // Until the choice, a save does not write over the file on disk. A save under another name is no such write.
+        Equal(set.Unavailable("file.document.save", null), DiskChoice.ChooseFirst);
+        Equal(set.Unavailable("file.document.save_as", "SWEEP.6cs"), DiskChoice.ChooseFirst);
+        Equal(set.Unavailable("file.document.save_as", "sweep-kept.6cs"), null);
+        Equal(set.Execute("file.document.save", null), DiskChoice.ChooseFirst);
+        Equal(store.Writes, writes, "a refused save wrote a file");
+
+        // show: the other version in the pane, and nothing else.
+        Check(!sweep.ShowsDisk && sweep.Shown == "edition at exit" && DiskChoice.Line(sweep) == DiskChoice.Notice + " · " + DiskChoice.ShowsKept,
+            "the pane does not begin on the contents at exit");
+        Equal(DiskChoice.ShowLabel(sweep.ShowsDisk), "Show file on disk");
+        string digest = sweep.Digest;
+        string? saved = sweep.SavedDigest;
+        Equal(set.Execute(DiskChoice.Row, DiskChoice.ShowWord), DiskChoice.ShowsFile + " · sweep.6cs");
+        Check(sweep.ShowsDisk && sweep.Shown == "edition on disk" && DiskChoice.Line(sweep) == DiskChoice.Notice + " · " + DiskChoice.ShowsFile, "show does not show the file on disk");
+        Check(sweep.Text == "edition at exit" && sweep.Digest == digest && sweep.SavedDigest == saved && sweep.DiskText == "edition on disk" && sweep.Dirty, "show changed the document");
+        Equal(DiskChoice.ShowLabel(sweep.ShowsDisk), "Show exit contents");
+        Equal(set.Execute(DiskChoice.Row, DiskChoice.ShowWord), DiskChoice.ShowsKept + " · sweep.6cs");
+        Check(!sweep.ShowsDisk && sweep.Shown == "edition at exit", "a second show does not return to the contents at exit");
+        // An exit before the choice keeps both versions, and the next start offers them again.
+        Document again = DocumentSet.Restore(set.ExitInventory(), store, compiler).Documents.Single(d => d.Id == "sweep.6cs");
+        Check(again.Text == "edition at exit" && again.DiskText == "edition on disk" && again.Dirty && !again.ShowsDisk, "an exit before the choice lost a version");
+
+        // keep: the contents at exit stay, from the pane's other version too, unsaved against the file as it is on
+        // disk. The file is written by Save alone.
+        set.Execute(DiskChoice.Row, DiskChoice.ShowWord);
+        Equal(set.Execute(DiskChoice.Row, DiskChoice.KeepWord), "kept the contents at exit · sweep.6cs is not written until Save");
+        Check(sweep.Text == "edition at exit" && sweep.DiskText == null && !sweep.ShowsDisk && sweep.Shown == sweep.Text && sweep.Dirty, "keep did not keep the contents at exit");
+        Equal(sweep.SavedDigest, new DocumentSet(store, compiler).Open("sweep.6cs")!.SavedDigest, "the kept document is not compared with the file on disk");
+        Check(!sweep.Signature(null, false).Tip.Contains("changed on disk", StringComparison.Ordinal), "the tab still says the file changed");
+        Equal(set.Unavailable(DiskChoice.Row, DiskChoice.KeepWord), DiskChoice.NotChanged, "a second choice");
+        Check(store.Writes == writes && Encoding.UTF8.GetString(store.Read("sweep.6cs")!) == "edition on disk", "the choice wrote a file");
+        Equal(set.Execute("file.document.save", null), "saved sweep.6cs");
+        Check(store.Writes == writes + 1 && Encoding.UTF8.GetString(store.Read("sweep.6cs")!) == "edition at exit" && !sweep.Dirty, "Save did not write the kept contents");
+        // A start after the choice offers nothing for that document: its file did not change since.
+        Check(DocumentSet.Restore(set.ExitInventory(), store, compiler).Documents.Single(d => d.Id == "sweep.6cs") is { DiskText: null, Dirty: false }, "a chosen document offers the choice again");
+
+        // file: the document takes the file's bytes and the contents at exit are dropped; a log is checked again.
+        set.Activate(SampleDocuments.MidLogPath);
+        Equal(set.Execute(DiskChoice.Row, DiskChoice.FileWord), "took the file on disk · the contents at exit of mid.sample-log are dropped");
+        Check(mid.Text == endgame && mid.DiskText == null && !mid.Dirty && !mid.ShowsDisk && mid.Shown == endgame, "file did not take the file's bytes");
+        Check(mid.Verified && mid.Facts!.Moves == 3, "the log that took the file's bytes was not checked again");
+        Equal(store.Writes, writes + 1, "taking the file's bytes wrote a file");
+        Equal(set.Unavailable(DiskChoice.Row, DiskChoice.FileWord), DiskChoice.NotChanged, "a second choice on the log");
+        Check(set.Documents.All(d => d.DiskText == null), "a choice is still open");
+    }
+
+    // D15 (ADR-D03.23; ADR-D01.77; D03-C-15 (part), D03-S-12): the instruments the canvas places on the rail, on the
+    // Library's set rows and on the kinds of the focus-layer editor. Every orbit's orientation group has its
+    // orientation glyph. The three set kinds have the three set-kind glyphs, and a focus layer's kind is a set's
+    // kind. A value with no placeholder has no role and never a default. The rail's dump names the instrument a
+    // cell draws only where the rail draws the instruments.
+    private static void D03D15TheRailAndTheSetsNameTheirInstruments()
+    {
+        var demo = new SolvingDemo(Atlas);
+        string[] orientation = InstrumentPlaceholders.Values(InstrumentRoles.OrientationGroup).Select(value => InstrumentRoles.OrientationGroup + "." + value).ToArray();
+        string[] sets = InstrumentPlaceholders.Values(InstrumentRoles.SetKindGroup).Select(value => InstrumentRoles.SetKindGroup + "." + value).ToArray();
+        Equal(orientation.Length, 5, "the orientation glyphs"); Equal(sets.Length, 3, "the set-kind glyphs");
+
+        // Every orbit's group has one of the five glyphs, the one named after it, and the atlas uses all five.
+        foreach (OrbitFacts orbit in Atlas.Orbits)
+        {
+            string? role = InstrumentRoles.Orientation(orbit.Orientation);
+            Check(role == InstrumentRoles.OrientationGroup + "." + orbit.Orientation.ToLowerInvariant() && orientation.Contains(role)
+                && InstrumentPlaceholders.Resolve(role!) is { Form: PlaceholderForm.Glyph, Instrument: "orientation-glyphs" }, OrbitAtlas.Name(orbit.Id) + "'s group " + orbit.Orientation + " has no orientation glyph");
+        }
+        Sequence(Atlas.Orbits.Select(orbit => InstrumentRoles.Orientation(orbit.Orientation)!).Distinct().OrderBy(role => Array.IndexOf(orientation, role)), orientation, "the atlas uses the five glyphs");
+        foreach (string? none in new[] { null, "", "S5", "attained", "query" })
+            Check(InstrumentRoles.Orientation(none) == null, "a group with no placeholder has the role " + InstrumentRoles.Orientation(none));
+
+        // The set kinds: the Library's three set kinds and no other kind; a focus layer's three kinds, in the same order.
+        Sequence(new[] { LibraryKind.QuerySet, LibraryKind.PieceSet, LibraryKind.PositionSet }.Select(kind => InstrumentRoles.SetKind(kind)!), sets, "the Library's set kinds");
+        foreach (LibraryKind kind in Enum.GetValues<LibraryKind>().Where(kind => kind is not (LibraryKind.QuerySet or LibraryKind.PieceSet or LibraryKind.PositionSet)))
+            Check(InstrumentRoles.SetKind(kind) == null, kind + " has a set-kind glyph");
+        Sequence(Enum.GetValues<FilterKind>().Select(kind => InstrumentRoles.SetKind(kind)!), sets, "a focus layer's kinds");
+        Check(LibraryModel.Sample.Where(record => InstrumentRoles.SetKind(record.Kind) != null).Select(record => record.Kind)
+            .SequenceEqual(new[] { LibraryKind.QuerySet, LibraryKind.PieceSet, LibraryKind.PositionSet }), "the sample Library has one set of each kind");
+
+        // A mark's words: the value's word, then the letter the placeholder draws.
+        Equal(InstrumentRoles.Words(sets[0], LibraryModel.Word(LibraryKind.QuerySet)), "Query set (placeholder glyph Q)", "a set row's mark");
+        Equal(InstrumentRoles.Words(sets[2], PieceFilterModel.Word(FilterKind.WatchedPositions)), "watched positions (placeholder glyph O)", "a kind's mark");
+        Equal(InstrumentRoles.Words("set.kind.none", "a word"), "a word", "a role with no placeholder says the word alone");
+
+        // The rail's dump: no instrument unless the rail draws them, and then each cell's own.
+        var cells = OrbitRailModel.Cells(demo.State, false);
+        Check(ScreenWords.Rail(cells, false).All(cell => !cell.ContainsKey("glyph")) && ScreenWords.Rail(cells, true).All(cell => !cell.ContainsKey("glyph")), "a rail that draws its own glyphs names an instrument");
+        foreach (bool undefined in new[] { false, true })
+        {
+            var drawn = ScreenWords.Rail(cells, undefined, true);
+            Equal(drawn.Count, 35, "every cell");
+            for (int i = 0; i < cells.Count; i++)
+            {
+                Equal((string?)drawn[i]["glyph"], InstrumentRoles.Orientation(cells[i].Group), "the instrument of " + cells[i].Id);
+                Equal(drawn[i].Count, ScreenWords.Rail(cells, undefined)[i].Count + 1, "the instrument is the one field added to " + cells[i].Id);
+            }
+        }
+    }
+
+    // D14 (ADR-D01.82; ADR-D01.42; D03-E-16; D03-C-06): a checked log is a free view of its saved state. Only a log
+    // whose check passed on the bytes it has now has the view and the chip "saved". The view opens at the saved
+    // state and says it in words, with an unknown orbit never counted as solved. Its history scrubs as a preview,
+    // entry by entry, between the log's start and the saved state. The view reads the log and changes nothing.
+    private static void D03D14ACheckedLogIsAViewOfItsSavedStateAndItsHistoryScrubs()
+    {
+        var (store, compiler, demo) = D03DSample();
+        SolvingState mid = demo.States[0], end = demo.States[1];
+        void Put(string name, SolvingState state, params string[] moves) =>
+            store.Write(name + SampleDocuments.LogExtension, Encoding.UTF8.GetBytes(SampleDocuments.LogText(DocumentTestModel, state, moves, "00:10:00")));
+        Put("three", end, "C01 R01", "C02 R02", "C03 R03");
+        Put("none", mid);
+        Put("midway", mid, "C01 R01", "C02 R02");
+        var set = new DocumentSet(store, compiler);
+        Document Open(string path) => set.Open(path) ?? throw new Exception(path + " did not open");
+        Document Log(string name) => Open(name + SampleDocuments.LogExtension);
+        Document three = Log("three"), none = Log("none"), midway = Log("midway"), bad = Open(SampleDocuments.BadLogPath), script = Open("census.6cs"), session = set.Documents[0];
+        string active = set.Active.Id, texts = string.Join("|", set.Documents.Select(d => d.Id + ":" + d.Digest));
+        int revision = end.Revision;
+
+        // Who has a view: a checked log, and nothing else. The chip is the binding's, and it reads "saved".
+        Check(LogView.Of(session) == null && LogView.Of(script) == null, "the session or a script has a log's view");
+        Check(bad.Facts == null && LogView.Of(bad) == null && ViewBinding.Of(bad.Binding) == null, "a log whose check failed opens bound to a saved state");
+        LogView view = LogView.Of(three) ?? throw new Exception("a checked log has no view");
+        Check(ViewBinding.Of(three.Binding) == ViewBinding.Saved && ViewBinding.Saved.Words == "saved", "a checked log's chip is not saved");
+
+        // It opens at the saved state, which is the last position of the log's own entries.
+        Check(view.Entries.SequenceEqual(new[] { "C01 R01", "C02 R02", "C03 R03" }) && view.Count == 3 && view.Position == 3 && view.AtSaved, "the view does not open at the saved state");
+        Equal(view.PositionWords, "Saved state \u00b7 after entry 3 of 3", "the saved state's position");
+        IReadOnlyList<string> saved = view.Lines;
+        Equal(saved[0], view.PositionWords, "the first line");
+        Equal(saved[1], "3 moves, 00:10:00", "the log's facts");
+        int exact = end.Atlas.Orbits.Count(o => end.Residuals[o.Id].ExactlySolved), unknown = end.Atlas.Orbits.Count(o => !end.Residuals[o.Id].Known);
+        Equal(saved[2], $"Orbits: {exact} of {end.Atlas.Orbits.Count} exactly solved" + (unknown > 0 ? $", {unknown} unknown" : ""), "the orbits' line");
+        Equal(saved[^1], LogView.NotDrawn, "the last line at the saved state");
+        Equal(saved.Count, 4 + end.Atlas.Orbits.Count - exact, "one line for each orbit that is not exactly solved");
+        // Each other orbit is named in orbit-id order with its residual classes.
+        string[] orbits = saved.Skip(3).Take(saved.Count - 4).ToArray();
+        Check(orbits.SequenceEqual(end.Atlas.Orbits.Where(o => !end.Residuals[o.Id].ExactlySolved).Select(o => LogView.OrbitWords(o, end.Residuals[o.Id])!)), "the orbits' lines are not in orbit-id order");
+        Check(orbits.All(line => line.StartsWith("O", StringComparison.Ordinal) && line.Contains(": ", StringComparison.Ordinal) && !line.EndsWith(": ", StringComparison.Ordinal)), "an orbit's line says nothing: " + string.Join(" | ", orbits));
+
+        // Unknown is never solved: the mid state's unknown orbit is counted and named as unknown.
+        LogView other = LogView.Of(midway)!;
+        OrbitFacts lost = mid.Atlas.Orbits.First(o => !mid.Residuals[o.Id].Known);
+        Check(other.Lines.Contains(OrbitAtlas.Name(lost.Id) + ": unknown") && other.Lines[2].EndsWith(", 1 unknown", StringComparison.Ordinal), "an unknown orbit is not said: " + other.Lines[2]);
+        Equal(LogView.OrbitWords(lost, new OrbitResidual { NotHome = 0, WrongBuffer = 0, Orientation = 0, UnknownFrames = 0 }), null, "an exactly solved orbit has a line");
+        Equal(LogView.OrbitWords(lost, new OrbitResidual { NotHome = 8, WrongBuffer = 0, Orientation = 2, UnknownFrames = 0 }), OrbitAtlas.Name(lost.Id) + ": 8 not home, 2 misoriented", "an orbit's residual classes");
+        Equal(LogView.OrbitWords(lost, new OrbitResidual { NotHome = 0, WrongBuffer = 0, Orientation = 0 }), OrbitAtlas.Name(lost.Id) + ": unknown", "an orbit with one unknown class");
+
+        // The scrub: entry by entry, from the saved state back to the log's start, as a preview.
+        int changes = 0; view.Changed += () => changes++;
+        Check(view.Step(-1) && view.Position == 2 && !view.AtSaved && changes == 1, "Back did not step one entry");
+        Equal(view.PositionWords, "Preview \u00b7 after entry 2 of 3", "a preview's position");
+        Check(view.Lines.SequenceEqual(new[] { view.PositionWords, "Entry 2: C02 R02", LogView.NoReplay }), "a preview's lines: " + string.Join(" | ", view.Lines));
+        Check(view.Set(0) && view.Position == 0 && changes == 2, "the scrub did not go to the start");
+        Check(view.Lines.SequenceEqual(new[] { "Preview \u00b7 before entry 1 of 3", "The log's start, before C01 R01", LogView.NoReplay }), "the start's lines: " + string.Join(" | ", view.Lines));
+        Check(!view.Step(-1) && view.Position == 0 && changes == 2, "the scrub left the log's history at its start");
+        Check(view.Set(99) && view.Position == 3 && view.AtSaved && changes == 3 && !view.Step(1) && changes == 3, "the scrub left the log's history at its end");
+        Check(view.Lines.SequenceEqual(saved), "the saved state reads differently after a scrub");
+        // A log with no entries has the saved state alone.
+        LogView empty = LogView.Of(none)!;
+        Check(empty.Count == 0 && empty.AtSaved && !empty.Step(-1) && !empty.Step(1), "a log with no entries scrubs");
+        Equal(empty.PositionWords, "Saved state \u00b7 the log has no entries", "the position of a log with no entries");
+
+        // The view reads the log: the documents, the active document and the sample states are as they were.
+        Check(set.Active.Id == active && texts == string.Join("|", set.Documents.Select(d => d.Id + ":" + d.Digest)) && end.Revision == revision, "the view changed a document or a state");
+        // The view is of the log at the bytes it has: other bytes are another log, and a failed check has no view.
+        Check(view.Shows(three) && !view.Shows(midway) && !view.Shows(script), "the view is of another document");
+        Equal(set.Edit(three.Id, three.Text + " "), null, "editing the checked log");
+        Document edited = set.Documents.Single(d => d.Id == three.Id);
+        Check(!view.Shows(edited), "the view still shows a log whose bytes changed");
+    }
+
+    // D13 (ADR-D03.38; ADR-D01.59; T4-Q2 (1); D03-E-08): the notebook column's cells. A cell is a declaration and a
+    // region of one module, in the module's order; only an entry point's cell runs. An edit replaces the cell's
+    // region and no other line, and is refused where the cell is no longer the module's. While a cell is typed in the
+    // cells are held, so no typed line leaves its cell. An edit is not a run: the only word that asks for one is
+    // Run's, and a result of a run before the edit says that its cell was edited since.
+    private static void D03D13ACellIsADeclarationAndItsRegionAndAnEditRunsNothing()
+    {
+        string source = Sample("census") + "\ntype Tally { rings(Nat); none(); }\n\n# A helper no key runs.\nfn half(n: Nat) -> Nat effects [] {\n    let fn_like = n;\n    return fn_like / 2;\n}\n";
+        var module = new ScriptProgram("census", "census.6cs", source);
+        static string Regions(IEnumerable<NotebookCell> cells) => string.Join(" ", cells.Select(c => c.Name + ":" + c.First + "-" + c.Head + "-" + c.Last));
+        IReadOnlyList<NotebookCell> cells = Notebook.Cells(module);
+        Equal(Regions(cells), "orbits:4-6-10 fibres:12-13-17 Tally:19-19-19 half:21-22-25", "each declaration's region");
+        Equal(string.Join("; ", cells.Select(c => c.Kind)), "read; read; type, no run; fn, no run", "what each cell's head says");
+        Equal(string.Join(" ", cells.Select(c => c.Entry?.Command ?? "-")), "script.census.orbits script.census.fibres - -", "only an entry point's cell runs");
+        NotebookCell orbits = cells[0], fibres = cells[1], tally = cells[2];
+        Check(orbits.Text.StartsWith("# Counts the elements", StringComparison.Ordinal) && orbits.Text.EndsWith("\n}", StringComparison.Ordinal), "a cell's text is not its comment lines and its declaration");
+        string[] lines = source.Split('\n');
+        Equal(string.Join("\n", cells.Select(c => c.Text)), string.Join("\n", Enumerable.Range(0, lines.Length).Where(i => cells.Any(c => i + 1 >= c.First && i + 1 <= c.Last)).Select(i => lines[i])), "the cells' texts are the module's lines");
+        Check(cells[0].First > 2, "the edition line or the module's own comment is in a cell");
+        // Under the first cell every line that is not blank is in exactly one cell.
+        Check(Enumerable.Range(cells[0].First, lines.Length - cells[0].First + 1).All(n => lines[n - 1].Trim().Length == 0 || cells.Count(c => n >= c.First && n <= c.Last) == 1), "a line under the first cell is in no cell or in two");
+
+        // An edit replaces the cell's region and nothing else.
+        string text = fibres.Text.Replace("return count(rings);", "let found = count(rings);\n    return found;");
+        string edited = Notebook.Edit(source, fibres, text) ?? throw new Exception("the edit was refused");
+        IReadOnlyList<NotebookCell> after = Notebook.Cells(module with { Source = edited });
+        Equal(Regions(after), "orbits:4-6-10 fibres:12-13-18 Tally:20-20-20 half:22-23-26", "the regions after the edit");
+        Equal(after[1].Text, text, "the edited cell's text");
+        Check(after[0].Text == orbits.Text && after[2].Text == tally.Text && after[3].Text == cells[3].Text, "an edit of one cell changed another");
+        Equal(string.Join("\n", edited.Split('\n').Take(fibres.First - 1)), string.Join("\n", lines.Take(fibres.First - 1)), "the lines above the cell");
+        Equal(string.Join("\n", edited.Split('\n').Skip(after[1].Last)), string.Join("\n", lines.Skip(fibres.Last)), "the lines under the cell");
+        Equal(Notebook.Edit(edited, fibres, text), null, "an edit of a cell that is no longer the module's");
+        Equal(Notebook.Edit(source, fibres, fibres.Text), source, "an edit to the same text");
+        // The cells held through the edit are the cells the module splits into, where the edit kept its declaration.
+        IReadOnlyList<NotebookCell> held = Notebook.Held(cells, 1, text);
+        Check(held.SequenceEqual(after), "the held cells are not the module's: " + Regions(held));
+
+        // While a cell is typed in, its text is what was typed, whatever the module would split into: a line break
+        // at its end, a half-typed declaration and a brace not yet closed all stay in the cell. Each next edit is
+        // made on the held cell, and the module is the lines above, the typed text and the lines under.
+        string typed = fibres.Text.Replace("\n}", "") + "\n\ntype Half";
+        string typing = Notebook.Edit(source, fibres, typed) ?? throw new Exception("the typed edit was refused");
+        held = Notebook.Held(cells, 1, typed);
+        Equal(Regions(held), "orbits:4-6-10 fibres:12-13-18 Tally:20-20-20 half:22-23-26", "the held regions while typing");
+        Check(held[1].Text == typed && held[1].Entry == fibres.Entry && held[2].Text == tally.Text && held[3].Text == cells[3].Text, "the held cells do not keep what was typed");
+        string more = typed + " { one(); }\n}";
+        string next = Notebook.Edit(typing, held[1], more) ?? throw new Exception("an edit of the held cell was refused");
+        Equal(next, string.Join("\n", lines.Take(fibres.First - 1).Concat(more.Split('\n')).Concat(lines.Skip(fibres.Last))), "the module after two typed edits");
+        // Left, the module is split again: the declaration typed into the cell is a cell of its own, and every typed
+        // line is still in a cell.
+        IReadOnlyList<NotebookCell> left = Notebook.Cells(module with { Source = next });
+        Equal(string.Join(" ", left.Select(c => c.Name)), "orbits fibres Half Tally half", "the cells after the cell is left");
+        Equal(left[1].Text + "\n\n" + left[2].Text, more, "a typed line left the notebook");
+        Equal(string.Join(" ", Notebook.Cells(module with { Source = Notebook.Edit(source, tally, "")! }).Select(c => c.Name)), "orbits fibres half", "an emptied cell");
+
+        // The widget's words name a cell by its place: Run's is the only one that asks for a run, an edit carries the
+        // cell's whole text, and leaving a cell is said.
+        Equal(Notebook.Read(Notebook.RunWord(1)), (Notebook.RunVerb, 1, (string?)null), "Run's word");
+        Equal(Notebook.Read(Notebook.EditWord(1, text)), (Notebook.EditVerb, 1, (string?)text), "an edit's word");
+        Equal(Notebook.Read(Notebook.LeaveWord(3)), (Notebook.LeaveVerb, 3, (string?)null), "the word of a cell that is left");
+        Equal(Notebook.Read("run fibres"), ("", -1, (string?)null), "a word that names no place");
+        Check(new[] { Notebook.RunVerb, Notebook.EditVerb, Notebook.LeaveVerb }.Distinct().Count() == 3, "two of the widget's words read alike");
+
+        // A result of a run before an edit stays and says so; the text alone tells, and no run is asked for.
+        var runs = new NotebookRuns();
+        Check(!runs.EditedSince(fibres), "a cell that never ran reads as edited");
+        runs.Ran(fibres); runs.Ran(tally);
+        Check(!runs.EditedSince(fibres) && !runs.EditedSince(tally), "a cell reads as edited at its run");
+        Check(runs.EditedSince(after[1]) && !runs.EditedSince(after[0]), "the edit is not told on the edited cell alone");
+        Check(!runs.EditedSince(Notebook.Cells(module)[1]), "a cell typed back to its text at the run still reads as edited");
+        Check(!runs.EditedSince(fibres with { Text = fibres.Text + "\n\n" }), "a line break at a cell's end reads as an edit of its declaration");
+        runs.Ran(after[1]); Check(!runs.EditedSince(after[1]), "a run after the edit still reads as edited");
+        runs.Clear(); Check(!runs.EditedSince(after[1]), "a cleared run is remembered");
+        Equal(Notebook.Note(false, null), null, "no note");
+        Equal(Notebook.Note(true, null), Notebook.EditedSince, "the note of an edit");
+        Equal(Notebook.Note(true, "commit 3"), Notebook.EditedSince + " \u00b7 " + Notebook.Before + "commit 3", "the note of an edit and a state change");
+        Equal(Notebook.ResultWords(new NotebookShown(fibres, "Ctrl+1", null, "12", null)), "= 12", "a result");
+        Equal(Notebook.ResultWords(new NotebookShown(fibres, null, null, "12", Notebook.EditedSince)), "= 12 \u00b7 edited since this run", "a result of a run before an edit");
+        Equal(Notebook.ResultWords(new NotebookShown(fibres, null, "pending", null, null)), "", "a cell with no result");
+    }
+
+    // D11 (ADR-D03.41; T4-Q8 (1); CR-D03-9): "Use this log's layout", the draft row file.log.layout. It is offered
+    // only on a log that passes model_match at the bytes it has now, whatever the rest of its check says. The layout
+    // is one whole value through the frame's own validator, and it is one named step of the layout history; the pane
+    // the log is read in stays. The log's view and preferences are never read.
+    private static void D03D11ALogsLayoutIsUsedOnAModelMatchAsOneLayoutStep()
+    {
+        var demo = new SolvingDemo(Atlas);
+        var compiler = new SampleDocumentCompiler(DocumentTestModel, demo.States);
+        FrameModel Desk() { var desk = new FrameModel(); foreach (DockSide side in desk.Docks.Keys) desk.AddDockPanel(side, "panel." + side); return desk; }
+        FrameModel frame = Desk(), logs = Desk();
+        Check(logs.SetPairArrangement("stacked", .3) && logs.Store() != frame.Store(), "the log's layout is the frame's");
+        string carried = logs.Store();
+        string[] moves = { "C01 R01", "C02 R02" };
+        MemoryDocumentStore store = SampleDocuments.Store(DocumentTestModel, demo.States, new Dictionary<string, string> { ["census.6cs"] = "edition sample" }, carried);
+        void Put(string path, string text) => store.Write(path, Encoding.UTF8.GetBytes(text));
+        string good = SampleDocuments.LogText(DocumentTestModel, demo.States[0], moves, "00:12:34", carried);
+        Equal(Encoding.UTF8.GetString(store.Read(SampleDocuments.LayoutLogPath)!), good, "the sample log that carries a layout");
+        // The same log with a wrong final hash, with a layout the validator refuses, and with a view and preferences.
+        string hash = good.Substring(good.IndexOf("\"hash\":\"", StringComparison.Ordinal) + 8, 64);
+        Put("wrong-hash" + SampleDocuments.LogExtension, good.Replace(hash, new string('0', 64)));
+        Put("no-views" + SampleDocuments.LogExtension, SampleDocuments.LogText(DocumentTestModel, demo.States[0], moves, "00:12:34", carried.Replace("\"pair\"]", "\"editor\"]")));
+        Put("carried" + SampleDocuments.LogExtension, good.Substring(0, good.Length - 1) + ",\"view\":{\"projection\":\"other\"},\"preferences\":{\"density\":\"compact\",\"labels\":false}}");
+        var set = new DocumentSet(store, compiler);
+        Document Open(string path) => set.Open(path) ?? throw new Exception(path + " did not open");
+        static string Pane(Document document) => "document:" + document.Id;
+
+        // Where the row is offered.
+        Equal(LogLayout.Reason(set.Active, frame, null, null), LogLayout.NeedsLog, "the row on the Session tab");
+        Document script = Open("census.6cs"); Equal(LogLayout.Reason(script, frame, Pane(script), null), LogLayout.NeedsLog, "the row on a script");
+        Document plain = Open(SampleDocuments.MidLogPath);
+        Check(plain.Passes(LogLayout.Gate) && LogLayout.Of(plain) == null, "the plain sample log carries a layout"); Equal(LogLayout.Reason(plain, frame, Pane(plain), null), LogLayout.NoLayout, "the row on a log with no layout");
+        Document other = Open(SampleDocuments.OtherModelLogPath);
+        Check(!other.Passes(LogLayout.Gate) && LogLayout.Of(other) == carried, "the other model's log passes model_match or carries no layout");
+        Equal(LogLayout.Reason(other, frame, Pane(other), null), "the log does not pass model_match: model identity does not match", "the row on another model's log");
+        Document log = Open(SampleDocuments.LayoutLogPath);
+        Check(log.Verified && log.Passes(LogLayout.Gate) && LogLayout.Of(log) == carried, "the sample log's layout is not read");
+        Equal(LogLayout.Reason(log, frame, Pane(log), null), null, "the row on a log that passes model_match");
+        Equal(LogLayout.Reason(log, frame, Pane(log), "stacked"), LogLayout.NoArgument, "the row with an argument");
+        // model_match alone: a log whose final hash fails is no checked log, and still lends its layout.
+        Document wrong = Open("wrong-hash" + SampleDocuments.LogExtension);
+        Check(!wrong.Verified && wrong.Passes(LogLayout.Gate) && !wrong.Passes("final_hash"), "the wrong-hash log's gates");
+        Equal(LogLayout.Reason(wrong, frame, Pane(wrong), null), null, "the row on a log that fails only its final hash");
+        Equal(new LogImport().Reason(wrong, null), "the file check did not pass: final hash does not match", "the import on the same log");
+        // One validator: a layout the frame's own check refuses is refused whole, and nothing moves.
+        Document broken = Open("no-views" + SampleDocuments.LogExtension); string before = frame.Store();
+        Equal(LogLayout.Reason(broken, frame, Pane(broken), null), "the stored arrangement leaves out the Global and Local views", "the row on a log whose layout is refused");
+        Check(frame.Store() == before && frame.Refusal == null, "a refused layout moved the frame");
+
+        // The row runs: the log's pane is open, as a host shows it, and the layout history is tracked.
+        Check(frame.Drop(Pane(log), FrameModel.Pair, DropZone.Right), "the log's pane did not open");
+        var history = new LayoutHistory(); var tracker = new LayoutTracker(id => id, () => { }, history);
+        tracker.Track(() => new[] { "look", "solve", frame.Store(), "off", "keys" }, parts => frame.Apply(parts[2]));
+        before = frame.Store(); int steps = history.Steps.Count; bool applied = false;
+        Equal(LogLayout.Reason(log, frame, Pane(log), null), null, "the row with the log's pane open");
+        tracker.Run(LogLayout.StepName(log), () => applied = LogLayout.Apply(frame, LogLayout.Of(log)!, Pane(log)));
+        Check(applied && frame.PairArrangement == "stacked" && Math.Abs(frame.PairRatio - .3) < 1e-9, "the log's layout is not the frame's");
+        Check(frame.IsOpen(Pane(log)) && PaneMoves.Describe(frame.Centre) == "[pair | " + Pane(log) + "]", "the log's pane did not stay at the right of the views: " + PaneMoves.Describe(frame.Centre));
+        Check(history.Steps.Count == steps + 1 && history.Steps[history.Cursor].Name == "Layout of with-layout.sample-log", "the layout is not one step named after the log");
+        Equal(LogLayout.Reason(log, frame, Pane(log), null), LayoutPreviews.Same, "the row when the layout is in force");
+        Equal(tracker.Execute("layout.undo", null), null, "layout.undo"); Check(frame.Store() == before, "layout.undo did not take the log's layout back");
+        Equal(LogLayout.Reason(log, frame, Pane(log), null), null, "the row after layout.undo");
+        // A maximised pair is no part of a stored layout: the log's layout ends it, so the row is offered.
+        Check(LogLayout.Apply(frame, LogLayout.Of(log)!, Pane(log)) && frame.SetPairMaximised(true), "the pair is not maximised");
+        Equal(LogLayout.Reason(log, frame, Pane(log), null), null, "the row with the pair maximised over the same layout");
+
+        // The log's view and preferences are never read: a log that carries all three gives its layout alone.
+        Document all = Open("carried" + SampleDocuments.LogExtension);
+        Check(all.Text.Contains("\"view\"") && all.Text.Contains("\"preferences\"") && LogLayout.Of(all) == carried, "the log that carries a view and preferences gives more than its layout");
+        // The gate is of the bytes the log has now: a changed log is not checked until it is compiled again.
+        Check(frame.SetPairMaximised(false) && frame.Apply(before), "the frame did not go back"); Equal(LogLayout.Reason(all, frame, Pane(all), null), null, "the row on the log that carries all three");
+        Equal(set.Edit(all.Id, all.Text + " "), null, "editing the log");
+        Equal(LogLayout.Reason(all, frame, Pane(all), null), "the log does not pass model_match: not compiled yet", "the row on a log changed since its check");
+        Equal(LogLayout.UsedLine(log), "Using the layout of with-layout.sample-log; the view and the preferences are as they were", "what the row says");
+
+        // The sample logs' layout: the first layout's own with the two main views the other way; a legal arrangement.
+        WorkspaceSet presets = WorkspaceSet.Parse(Read("data/design/workspaces.json"));
+        string sample = LogLayout.Sample(presets) ?? throw new Exception("the sample logs have no layout");
+        FrameModel own = Desk(), lent = Desk();
+        Check(own.Apply(presets.Stored[presets.Order[0]]) && lent.Apply(sample), "the sample layout is refused");
+        Check(own.PairArrangement == "side" && lent.PairArrangement == "stacked" && Math.Abs(own.PairRatio - lent.PairRatio) < 1e-9 && PaneMoves.Describe(own.Centre) == PaneMoves.Describe(lent.Centre), "the sample layout is not the first layout with the views stacked");
+        // A store that is given no layout holds the sample logs it always held.
+        Check(D03DSample().Store.Read(SampleDocuments.LayoutLogPath) == null && D03DSample().Store.Read(SampleDocuments.OtherModelLogPath) == null, "a store with no layout holds the layout logs");
+        // The draft row: a workspace row with no key, as the other layout rows.
+        var registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Check(!registry.Commands.ContainsKey(LogLayout.Row), "the frozen table has the row");
+        registry.AddRows(Read("data/design/command-rows-d03.json"));
+        Check(registry.Commands[LogLayout.Row] is { Label: "Use this log's layout", Kind: "workspace" }, "the draft row is not a workspace row named as the ADR names it");
+    }
+
+    // D12 (ADR-D03.42; ADR-D01.83; T4-Q5 (1); D03-E-21; CR-D03-19): comparing two logs. Two checked logs are laid
+    // side by side by a drop at an edge of the pane of the log shown. The result names its two levels, the saved
+    // state and the history, and reads "Equal" or "differ" at each; where the saved states differ it gives each
+    // orbit's differing slots, and it gives the last entry the two logs share. An orbit that is unknown in either
+    // saved state is never read as equal. The comparison reads the two logs and changes nothing.
+    private static void D03D12TwoLogsCompareAtTheLevelNamed()
+    {
+        var (store, compiler, demo) = D03DSample();
+        SolvingState mid = demo.States[0], end = demo.States[1];
+        void Put(string name, SolvingState state, params string[] moves) =>
+            store.Write(name + SampleDocuments.LogExtension, Encoding.UTF8.GetBytes(SampleDocuments.LogText(DocumentTestModel, state, moves, "00:10:00")));
+        Put("twin", end, "C01 R01", "C02 R02", "C03 R03");
+        Put("route", end, "C01 R01", "C09 R09");
+        Put("apart", end, "C07 R07");
+        Put("mid-twin", mid, "C01 R01", "C02 R02");
+        var set = new DocumentSet(store, compiler);
+        Document Open(string path) => set.Open(path) ?? throw new Exception(path + " did not open");
+        Document Log(string name) => Open(name + SampleDocuments.LogExtension);
+        Document midLog = Log("mid"), endLog = Log("endgame"), bad = Log("bad-hash"), twin = Log("twin"), route = Log("route"), apart = Log("apart"), midTwin = Log("mid-twin");
+        Document script = Open("census.6cs"), session = set.Documents[0];
+        Check(midLog.Facts != null && endLog.Facts != null && twin.Facts != null && bad.Facts == null, "the sample logs are not checked as the sample says");
+        int index = demo.Index, revision = end.Revision; string[] digests = set.Documents.Select(document => document.Digest).ToArray();
+
+        // Who is compared: two checked logs, and never a log with itself.
+        Equal(LogCompare.Reason(session, endLog, DropZone.Right), LogCompare.NeedsLog, "a comparison from the Session tab");
+        Equal(LogCompare.Reason(script, endLog, DropZone.Right), LogCompare.NeedsLog, "a comparison from a script");
+        Equal(LogCompare.Reason(midLog, null, DropZone.Right), LogCompare.NeedsOther, "a comparison with no other log");
+        Equal(LogCompare.Reason(midLog, script, DropZone.Right), LogCompare.NeedsOther, "a comparison with a script");
+        Equal(LogCompare.Reason(midLog, midLog, DropZone.Right), LogCompare.Itself, "a log compared with itself");
+        Equal(LogCompare.Reason(midLog, bad, DropZone.Right), "a comparison needs two checked logs: bad-hash.sample-log is not checked: final hash does not match", "a comparison with a log whose check failed");
+        Equal(LogCompare.Reason(bad, midLog, DropZone.Left), "a comparison needs two checked logs: bad-hash.sample-log is not checked: final hash does not match", "a comparison from a log whose check failed");
+        Check(LogCompare.Compare(midLog, bad) == null && LogCompare.Compare(bad, midLog) == null, "a log whose check failed was compared");
+        foreach (DropZone edge in new[] { DropZone.Left, DropZone.Right, DropZone.Top, DropZone.Bottom })
+            Equal(LogCompare.Reason(midLog, endLog, edge), null, "two checked logs at the " + edge + " edge");
+        Equal(LogCompare.Reason(midLog, endLog, DropZone.Tab), LogCompare.AtAnEdge, "two logs as tabs of one pane");
+        // A tab dragged over the panes: only the pane of the log shown takes it, at an edge; who is compared is said first.
+        Equal(LogCompare.DropReason(midLog, endLog, true, DropZone.Left), null, "the drop at an edge of the log shown");
+        Equal(LogCompare.DropReason(midLog, endLog, true, DropZone.Tab), LogCompare.AtAnEdge, "the drop in the middle of the log shown");
+        Equal(LogCompare.DropReason(midLog, endLog, false, DropZone.Left), LogCompare.OnTheLog, "the drop on another pane");
+        Equal(LogCompare.DropReason(midLog, endLog, false, DropZone.Tab), LogCompare.OnTheLog, "the drop in the middle of another pane");
+        Equal(LogCompare.DropReason(session, endLog, false, DropZone.Left), LogCompare.NeedsLog, "the drop with no log shown");
+        Equal(LogCompare.DropReason(midLog, midLog, true, DropZone.Left), LogCompare.Itself, "the shown log's own tab dropped on its pane");
+        Check(LogCompare.DropReason(midLog, bad, true, DropZone.Tab)!.StartsWith(LogCompare.NotChecked, StringComparison.Ordinal), "an unchecked log's drop does not say so first");
+
+        // The row's argument: the other log's name, and an edge before a colon.
+        Equal(LogCompare.Read("endgame.sample-log"), (DropZone.Right, (string?)"endgame.sample-log"), "a name alone");
+        Equal(LogCompare.Read("left:endgame.sample-log"), (DropZone.Left, (string?)"endgame.sample-log"), "an edge and a name");
+        Equal(LogCompare.Read(" up : endgame.sample-log "), (DropZone.Top, (string?)"endgame.sample-log"), "an edge and a name with spaces");
+        Equal(LogCompare.Read("down:x"), (DropZone.Bottom, (string?)"x"), "the bottom edge");
+        Equal(LogCompare.Read("right:x"), (DropZone.Right, (string?)"x"), "the right edge");
+        Equal(LogCompare.Read(null), (DropZone.Right, (string?)null), "no argument");
+        Equal(LogCompare.Read("left:"), (DropZone.Left, (string?)null), "an edge with no name");
+        Equal(LogCompare.Read("nowhere:x"), (DropZone.Right, (string?)"nowhere:x"), "a colon after a word that is no edge");
+        foreach ((string word, DropZone zone, _) in PaneMoves.Edges) Equal(LogCompare.Read(LogCompare.EdgeWord(zone) + ":x").Zone, zone, "the edge word " + word);
+
+        // Equal at both levels: two logs of one saved state with one history.
+        LogComparison same = LogCompare.Compare(endLog, twin)!;
+        Check(same.StatesEqual && same.HistoriesEqual && same.Orbits.Count == 0 && same.Shared == 3 && same.LastShared == "C03 R03", "two logs of one state and one history do not read equal");
+        Sequence(same.Lines, new[] { "endgame.sample-log and twin.sample-log", "Saved state: Equal", "History: Equal, 3 entries" });
+        Equal(same.Said, "Compared endgame.sample-log and twin.sample-log: saved state Equal, history Equal", "what the frame says of two equal logs");
+        // Equal at the saved state, differ at the history: another route to the same state. The last shared entry is named.
+        LogComparison routes = LogCompare.Compare(endLog, route)!;
+        Check(routes.StatesEqual && !routes.HistoriesEqual && routes.Shared == 1, "two routes to one state");
+        Sequence(routes.Lines, new[]
+        {
+            "endgame.sample-log and route.sample-log", "Saved state: Equal", "History: differ; the last shared entry is 1, C01 R01",
+            "endgame.sample-log: 3 entries; route.sample-log: 2 entries",
+        });
+        Equal(routes.Said, "Compared endgame.sample-log and route.sample-log: saved state Equal, history differ", "what the frame says of two routes");
+        LogComparison none = LogCompare.Compare(endLog, apart)!;
+        Check(none.Shared == 0 && none.LastShared == null, "two logs that share no entry");
+        Equal(none.HistoryLine, "History: differ; the logs share no entry", "the history of two logs that share no entry");
+        Equal(none.EntriesLine, "endgame.sample-log: 3 entries; apart.sample-log: 1 entry", "the lengths of two histories");
+
+        // Differ at the saved state: each orbit's differing slots, in orbit-id and slot-id order, against a scan of every slot.
+        LogComparison apartStates = LogCompare.Compare(midLog, endLog)!;
+        Check(!apartStates.StatesEqual && apartStates.StatesDiffer && !apartStates.HistoriesEqual && apartStates.Shared == 2 && apartStates.LastShared == "C02 R02", "the mid log and the endgame log");
+        var scanned = new List<(int Orbit, int[] Slots)>(); var unknown = new List<int>();
+        foreach (OrbitFacts orbit in Atlas.Orbits)
+        {
+            if (!mid.Residuals[orbit.Id].Known || !end.Residuals[orbit.Id].Known) { unknown.Add(orbit.Id); continue; }
+            IReadOnlyDictionary<int, int> a = mid.Displaced(orbit.Id), b = end.Displaced(orbit.Id);
+            int[] slots = Enumerable.Range(0, orbit.Pieces).Where(slot => (a.TryGetValue(slot, out int x) ? x : slot) != (b.TryGetValue(slot, out int y) ? y : slot)).ToArray();
+            if (slots.Length > 0) scanned.Add((orbit.Id, slots));
+        }
+        Check(scanned.Count > 1 && unknown.Count == 1, "the sample states do not differ in several orbits with one unknown: " + scanned.Count + ", " + unknown.Count);
+        Sequence(apartStates.Differing.Select(orbit => orbit.Orbit), scanned.Select(orbit => orbit.Orbit));
+        foreach ((OrbitDifference found, (int Orbit, int[] Slots) wanted) in apartStates.Differing.Zip(scanned)) Sequence(found.Slots, wanted.Slots);
+        Sequence(apartStates.Orbits.Select(orbit => orbit.Orbit), apartStates.Orbits.Select(orbit => orbit.Orbit).OrderBy(orbit => orbit));
+        Sequence(apartStates.Orbits.Where(orbit => orbit.Unknown).Select(orbit => orbit.Orbit), unknown);
+        int total = scanned.Sum(orbit => orbit.Slots.Length);
+        Equal(apartStates.StateLine, FormattableString.Invariant($"Saved state: differ in {scanned.Count} orbits, {total} slots; 1 orbit unknown"), "the saved-state level of two logs that differ");
+        Equal(apartStates.HistoryLine, "History: differ; the last shared entry is 2, C02 R02", "the history level of the mid and the endgame log");
+        Equal(apartStates.EntriesLine, "mid.sample-log: 2 entries; endgame.sample-log: 3 entries", "the two histories' lengths");
+        Equal(apartStates.Said, "Compared mid.sample-log and endgame.sample-log: saved state differ, history differ", "what the frame says of two logs that differ");
+        Sequence(apartStates.Lines, new[] { apartStates.Title, apartStates.StateLine, apartStates.HistoryLine, apartStates.EntriesLine! }.Concat(apartStates.Orbits.Select(orbit => orbit.Words)));
+        Equal(apartStates.Lines.Count, 4 + scanned.Count + 1, "one line for each orbit that differs or is unknown");
+        // An orbit's line: its name, the count, the first slots and the rest counted.
+        Equal(new OrbitDifference(3, new[] { 5 }).Words, "O03: 1 slot: 5", "an orbit with one differing slot");
+        Equal(new OrbitDifference(3, new[] { 1, 2, 3, 4, 5, 6 }).Words, "O03: 6 slots: 1, 2, 3, 4, 5, 6", "an orbit whose slots all fit");
+        Equal(new OrbitDifference(12, new[] { 1, 2, 3, 4, 5, 6, 7, 8 }).Words, "O12: 8 slots: 1, 2, 3, 4, 5, 6 and 2 more", "an orbit with more slots than a line names");
+        Equal(new OrbitDifference(20, Array.Empty<int>(), true).Words, "O20: unknown, not compared", "an unknown orbit");
+
+        // Unknown is never equal: two logs of one saved state with an unknown orbit read "not known" there.
+        LogComparison unknowns = LogCompare.Compare(midLog, midTwin)!;
+        Check(!unknowns.StatesEqual && !unknowns.StatesDiffer && unknowns.UnknownOrbits == 1 && unknowns.HistoriesEqual, "an unknown orbit was read as equal or as differing");
+        Sequence(unknowns.Lines, new[]
+        {
+            "mid.sample-log and mid-twin.sample-log", "Saved state: not known; 1 orbit unknown", "History: Equal, 2 entries", OrbitAtlas.Name(unknown[0]) + ": unknown, not compared",
+        });
+        Equal(unknowns.Said, "Compared mid.sample-log and mid-twin.sample-log: saved state not known, history Equal", "what the frame says where an orbit is unknown");
+
+        // The drop the shell makes: the other log's pane at the edge named of the pane of the log shown.
+        static string Pane(Document document) => "document:" + document.Id;
+        foreach ((string word, string wanted) in new[]
+        {
+            ("right", "[pair | [document:mid.sample-log | document:endgame.sample-log]]"), ("left", "[pair | [document:endgame.sample-log | document:mid.sample-log]]"),
+            ("up", "[pair | [document:endgame.sample-log / document:mid.sample-log]]"), ("down", "[pair | [document:mid.sample-log / document:endgame.sample-log]]"),
+        })
+        {
+            var frame = new FrameModel(); Check(frame.Drop(Pane(midLog), FrameModel.Pair, DropZone.Right), "the shown log's pane did not open");
+            DropZone zone = LogCompare.Read(word + ":" + endLog.Name).Zone;
+            Check(LogCompare.Lay(frame, Pane(endLog), Pane(midLog), zone), "the compared log's pane did not open: " + frame.Refusal);
+            Equal(PaneMoves.Describe(frame.Centre), wanted, "the two logs side by side, " + word);
+            // The two logs take equal shares, and the views keep theirs.
+            Check(frame.Centre.IsSplit && Math.Abs(frame.Centre.Ratio - .6) < 1e-9 && frame.Centre.B!.IsSplit && Math.Abs(frame.Centre.B.Ratio - .5) < 1e-9, "the two logs do not take equal shares, " + word);
+            // The same lay again changes nothing: the row refuses it by that.
+            FrameModel probe = LayoutPreviews.CopyOf(frame); string stored = frame.Store();
+            Check(LogCompare.Lay(probe, Pane(endLog), Pane(midLog), zone) && probe.Store() == stored, "the same lay again changes the arrangement, " + word);
+        }
+        Equal(LogCompare.StepName(midLog, endLog), "Compare mid.sample-log with endgame.sample-log", "the layout step's name");
+
+        // The result is of the two logs at the bytes they have: a change of either ends it.
+        Check(apartStates.Of(midLog, endLog) && !apartStates.Of(endLog, midLog) && !apartStates.Of(midLog, twin), "the result is not of its two logs");
+        Equal(set.Edit(twin.Id, twin.Text + " "), null, "editing the checked log");
+        Check(!same.Of(endLog, twin) && LogCompare.Compare(endLog, twin) == null, "a log changed since its check is still compared");
+        Equal(LogCompare.Reason(endLog, twin, DropZone.Right), "a comparison needs two checked logs: twin.sample-log is not checked: not compiled yet", "a comparison with a log changed since its check");
+
+        // It reads: the session's state, the saved states and every other document are as they were.
+        Check(demo.Index == index && end.Revision == revision, "a comparison changed the session");
+        Sequence(set.Documents.Where(document => document != twin).Select(document => document.Digest), digests.Where((_, at) => set.Documents[at] != twin));
+
+        // The draft row: a workspace row with no key.
+        var registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Check(!registry.Commands.ContainsKey(LogCompare.Row), "the frozen table has the row");
+        registry.AddRows(Read("data/design/command-rows-d03.json"));
+        Check(registry.Commands[LogCompare.Row] is { Label: "Compare with log", Kind: "workspace" }, "the draft row is not a workspace row");
+    }
+
+    // D9 (ADR-D03.39, .44; T4-Q3 (1); D03-E-12): Compile is Ctrl+B, in the D03 key overlay. The keymap has no context
+    // of a document, so the key is bound at global: it reaches the editor and every document tab through the chain,
+    // and on the Session tab the row says why nothing compiles. The chord is free in the defaults, the key sets and
+    // the seat keys. Every document row of the frozen table has a handler, so a host offers each in every mode.
+    private static void D03D9CompileIsCtrlBAndEveryDocumentRowHasAHandler()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        string[] table = registry.Commands.Keys.Where(id => id.StartsWith("file.document.", StringComparison.Ordinal)).OrderBy(id => id, StringComparer.Ordinal).ToArray();
+        Sequence(table, new[] { "file.document.close", "file.document.compile", "file.document.new", "file.document.open", "file.document.save", "file.document.save_as" }, "the table's document rows");
+        Check(table.All(DocumentSet.Handles), "a document row of the table has no handler");
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" }) registry.AddRows(Read(rows));
+        Keymap defaults = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, defaults);
+        const string compile = "file.document.compile", chord = "Ctrl+B";
+        foreach (string? view in new string?[] { null, "global-view", "local-view" })
+            foreach (string? mode in new string?[] { null, "editor", "preview" })
+                Equal(keys.Resolve(chord, Keymap.Chain(mode == null ? null : new[] { mode }, view, null))?.Command, compile, chord + " in " + (mode ?? "no mode") + " on " + (view ?? "no view"));
+        Sequence(keys.Bindings.Where(binding => binding.Command == compile).Select(binding => binding.Key + " " + binding.Context).ToArray(), new[] { "Ctrl+B global" }, "the compile row's keys");
+        Equal(keys.KeysFor(compile, null), chord, "the key the palette shows on the row");
+        Check(defaults.Bindings.All(binding => binding.Key != chord && binding.Command != compile), "the default keys bind the chord or the row");
+        foreach (string file in System.IO.Directory.GetFiles(System.IO.Path.Combine(Root, "tools/looklab/data/design/keymaps"), "*.json"))
+            Check(Keymap.Parse(System.IO.File.ReadAllText(file), registry, defaults).Bindings.All(binding => binding.Key != chord), System.IO.Path.GetFileName(file) + " binds the chord");
+        SeatKeys seats = SeatKeys.Read(Read("data/design/keymap.json")) ?? throw new Exception("keymap.json has no seat keys");
+        Check(seats.Retained.All(key => key.Key != chord) && seats.Held.All(seat => seat.Key != chord), "a seat key is the chord");
+        // The row on the documents: the Session tab says why nothing compiles, and a script compiles. The key's notice
+        // carries what the row said.
+        var (store, compiler, _) = D03DSample();
+        DocumentSet set = DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, "census.6cs"), store, compiler);
+        string label = registry.Commands[compile].Label;
+        Check(set.Activate("session"), "the Session tab is not activated");
+        Equal(set.Unavailable(compile, null), "the session records live", "the compile row on the Session tab");
+        Equal(KeyNotice.Line(chord, label, null, label + ": the session records live"), "Ctrl+B \u00b7 Compile document \u00b7 the session records live", "the key's notice on the Session tab");
+        Check(set.Activate("census.6cs"), "the script is not activated");
+        Equal(set.Unavailable(compile, null), null, "the compile row on a script");
+        string said = set.Execute(compile, null);
+        Check(set.Active.Lamp != CompileLamp.NotCompiled && said == set.Active.Lamp.Word(), "the compile row did not compile the script: " + said);
+        Equal(KeyNotice.Line(chord, label, null, "compiled clean"), "Ctrl+B \u00b7 Compile document \u00b7 compiled clean", "the key's notice after a compile");
+        // Outside sample mode the shell refuses each row with one reason; the palette shows it, and a key's notice
+        // would cut it to the words it has left.
+        const string waiting = "waits for LP4's document services and K2's wiring (ADR-D01.84)";
+        Check(Read("../../renderer/shell/project/D02/ShellDocuments.cs").Contains("private const string Waiting = \"" + waiting + "\";", StringComparison.Ordinal), "the shell's reason outside sample mode changed");
+    }
+
+    // D10 (ADR-D03.40, .41; ADR-D01.82; T4-Q4 (1); D03-E-17): the import of a checked log, on sample data. The file
+    // check gate: the document shown is a log whose check passed on the bytes it has now, and whose file did not
+    // change on disk since. The confirm gate: the row asks, and only the press of the bar's Confirm imports; showing
+    // another document, a change of the log and Cancel close the question. The import takes the log's facts only, so
+    // the layout, the view and the preferences stay as they were, whatever the log carries.
+    private static void D03D10AnImportIsConfirmedOnTheBarAndTakesOnlyTheLogsFacts()
+    {
+        var (store, compiler, demo) = D03DSample();
+        // A log that carries a layout, a view and preferences of its own, as a real log may: the import reads none.
+        var frame = new FrameModel(); frame.Drop("editor", FrameModel.Pair, DropZone.Right);
+        var logs = new FrameModel(); Check(logs.SetPairArrangement("stacked", .3) && logs.Store() != frame.Store(), "the log's layout is the frame's");
+        string carried = SampleDocuments.LogText(DocumentTestModel, demo.States[1], new[] { "C01 R01", "C02 R02", "C03 R03" }, "01:23:45");
+        carried = carried.Substring(0, carried.Length - 1) + ",\"layout\":" + logs.Store() + ",\"view\":{\"projection\":\"other\"},\"preferences\":{\"density\":\"compact\",\"labels\":false}}";
+        const string path = "carried" + SampleDocuments.LogExtension;
+        store.Write(path, Encoding.UTF8.GetBytes(carried));
+        DocumentSet set = DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, "census.6cs"), store, compiler);
+        var gate = new LogImport(); int asked = 0; gate.Asked += () => asked++;
+
+        // The file check gate.
+        Equal(gate.Reason(set.Active, null), LogImport.NeedsLog, "the import on the Session tab");
+        Check(set.Activate("census.6cs"), "the script is not shown"); Equal(gate.Reason(set.Active, null), LogImport.NeedsLog, "the import on a script");
+        Check(set.Activate(SampleDocuments.BadLogPath), "the failed log is not shown");
+        Equal(gate.Reason(set.Active, null), "the file check did not pass: final hash does not match", "the import on a log whose check failed");
+        Document log = set.Open(path) ?? throw new Exception("the carried log did not open");
+        Check(log.Facts is { Moves: 3, Time: "01:23:45" } && ReferenceEquals(log.Facts.Saved, demo.States[1]), "the carried log is not verified");
+        Equal(gate.Reason(log, null), null, "the import on a checked log");
+        Equal(gate.Reason(log, "confirm"), LogImport.NotAsked, "Confirm before the question"); Equal(gate.Reason(log, "cancel"), LogImport.NotAsked, "Cancel before the question");
+        Equal(gate.Reason(log, "now"), LogImport.Words, "another word");
+
+        // The confirm gate: the question, and what closes it.
+        Equal(gate.Ask(log), "Import carried.sample-log? Confirm on the log's pane", "what asking says");
+        Check(gate.Asking == log.Id && gate.AskingOf(log) && asked == 1, "the question is not open on the log");
+        Equal(gate.Reason(log, null), LogImport.AskedAlready, "asking twice"); Equal(gate.Reason(log, " confirm "), null, "Confirm on the question"); Equal(gate.Reason(log, "cancel"), null, "Cancel on the question");
+        // Only the bar's press confirms: no event, a palette row and a key import nothing, and the question stays.
+        SolvingState before = demo.State; UserEvent bar = UserEvent.Click(LogImport.BarInput);
+        Check(LogImport.IsBarPress(bar) && !LogImport.IsBarPress(UserEvent.Key(LogImport.BarInput)), "the bar's press is not a click named by the bar");
+        foreach (UserEvent? other in new[] { null, UserEvent.Click("command palette"), UserEvent.Key("Enter") })
+            Check(gate.Confirm(log, other) == null && gate.AskingOf(log) && ReferenceEquals(demo.State, before), "an import was confirmed by " + (other?.Input ?? "no user event"));
+        Document mid = set.Documents.Single(d => d.Id == SampleDocuments.MidLogPath);
+        Equal(gate.Reason(mid, "confirm"), LogImport.NotAsked, "Confirm on another log than the one asked about");
+        gate.Shown(log); Check(gate.AskingOf(log) && asked == 1, "showing the asked log closed its question");
+        gate.Shown(mid); Check(gate.Asking == null && asked == 2 && gate.Confirm(log, bar) == null, "showing another document did not close the question");
+        gate.Ask(log); Check(gate.Close() && gate.Asking == null && !gate.Close() && asked == 4, "Cancel did not close the question once");
+        // A change of the log: the question was of other bytes, and the file check no longer stands.
+        gate.Ask(mid); Equal(set.Edit(mid.Id, mid.Text + " "), null, "editing the log");
+        Check(!gate.AskingOf(mid) && gate.Confirm(mid, bar) == null, "a changed log is still asked about");
+        gate.Shown(mid); Check(gate.Asking == null, "showing the changed log did not close its question");
+        Equal(gate.Reason(mid, null), "the file check did not pass: not compiled yet", "the import on a log changed since its check");
+
+        // Confirm on the bar: the host gets the log's facts, and on sample data the session shows the log's saved state.
+        string layout = frame.Store();
+        gate.Ask(log);
+        LogFacts facts = gate.Confirm(log, bar) ?? throw new Exception("the bar's press did not confirm");
+        Check(gate.Asking == null && facts == log.Facts, "Confirm left the question open or gave other facts");
+        Check(!ReferenceEquals(demo.State, demo.States[1]) && LogImport.Sample(demo, facts) && ReferenceEquals(demo.State, demo.States[1]), "the session does not show the log's saved state");
+        // What an import takes of a log is its facts: no layout, no view and no preferences, so none is applied.
+        Sequence(typeof(LogFacts).GetProperties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray(), new[] { "ModelIdentity", "Moves", "Saved", "Time" }, "what an import takes of a log");
+        Check(frame.Store() == layout && frame.PairArrangement != "stacked", "the import changed the frame's layout");
+        Equal(LogImport.ImportedLine(log, facts), "Imported carried.sample-log: 3 moves \u00b7 01:23:45; the layout, the view and the preferences are as they were", "what the import says");
+        Equal(LogImport.CancelledLine(log), "Import cancelled: carried.sample-log", "what Cancel says");
+
+        // A log whose file changed on disk since the exit: its check was of the kept version, not of the file.
+        var (changedStore, changedCompiler, _) = D03DSample();
+        DocumentSet changed = DocumentSet.Restore(SampleDocuments.ExitInventory(changedStore, changedCompiler, SampleDocuments.MidLogPath), changedStore, changedCompiler);
+        Document disk = changed.Documents.Single(d => d.Id == SampleDocuments.MidLogPath);
+        Check(disk.DiskText != null && disk.Facts != null, "the kept version of the changed log is not verified");
+        Equal(new LogImport().Reason(disk, null), LogImport.OnDisk, "the import on a log changed on disk");
+    }
 
     // D-F4: the echo rows logged since a reader's last read, its typed lines, results and errors left out; past the
     // console's cap only the lines still kept are given; the count goes on.

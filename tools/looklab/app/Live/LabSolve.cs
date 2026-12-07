@@ -240,6 +240,54 @@ internal sealed class LabSolve
         frame.Flush(); LibraryView.Focus();
     }
 
+    // ADR-D03 B13 (ADR-D03.33; ADR-D01.76): the Cycles tool's panel, on the sample rule. Its operation is the
+    // Library's selection (CyclesTool.For). Its orbit is the one picked in the panel, or the working orbit where the
+    // read covers it. The panel reads: nothing here stages, previews or commits, and the Library's selection is not
+    // changed.
+    public const string CyclesWidgetId = "cycles";
+    private int? cyclesOrbit;
+    public CyclesShown CyclesNow() => CyclesTool.For(Library, Demo.State, cyclesOrbit);
+
+    // ADR-D03 B14 (ADR-D01.76; ADR-D01.61): Residuals, Protection check, Macro facts, Compare macros and Structure,
+    // each a tool slot on sample results. Their release numbers are the setup slot's, the session's one sequence.
+    public const string ToolWidgetId = "tool";
+    private BuiltInTools? tools;
+    public BuiltInTools Tools => tools ??= new BuiltInTools(Setup.Releases);
+
+    // A built-in tool's panel by its id, as a program's panel is given (ADR-D01.30); null for any other id.
+    public ScriptPanelSpec? ToolPanel(string id)
+    {
+        PanelWidget? widget = id == CyclesTool.PanelId ? new CyclesWidget(CyclesWidgetId, "", CyclesNow())
+            : BuiltInTools.Of(id) is { } kind ? new ToolWidget(ToolWidgetId, "", Tools.Shown(kind, Demo.State, Library)) : null;
+        if (widget == null) return null;
+        string name = id == CyclesTool.PanelId ? CyclesTool.Name : BuiltInTools.Name(BuiltInTools.Of(id)!.Value);
+        return new ScriptPanelSpec(id, name, CyclesTool.Program, Array.Empty<(string, string)>(), Array.Empty<(string, double)>()) { Widgets = new[] { widget } };
+    }
+
+    // A tool panel's widget word: the Cycles panel's orbit; a tool's Run; the macro Compare macros compares with.
+    public void ToolUsed(string panel, string widget, string value)
+    {
+        if (panel == CyclesTool.PanelId && widget == CyclesWidgetId && int.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int orbit))
+            cyclesOrbit = orbit;
+        if (BuiltInTools.Of(panel) is not { } kind || widget != ToolWidgetId) return;
+        if (value == BuiltInTools.RunWord) Tools.Run(kind, Demo.State, Library);
+        else if (value.StartsWith(BuiltInTools.WithPrefix, StringComparison.Ordinal)) { Tools.Compare(value.Substring(BuiltInTools.WithPrefix.Length), Library); Tools.Follow(Demo.State, Library); }
+    }
+
+    // The scripts host mounts the tools' panels; a mounted panel follows the state and the Library's selection, and
+    // a tool's shown result goes stale when its input is no longer the one on screen.
+    public void MountTools(LabScripts scripts)
+    {
+        scripts.HostTools(ToolPanel, ToolUsed);
+        void Follow()
+        {
+            Tools.Follow(Demo.State, Library);
+            scripts.ToolChanged(CyclesTool.PanelId);
+            foreach ((_, _, string panel, _) in BuiltInTools.Table) scripts.ToolChanged(panel);
+        }
+        Demo.Changed += Follow; Library.Changed += Follow;
+    }
+
     // Shift+Enter in the Library: the macro alone as the preview; the draft keeps its twists.
     public void PreviewMacro(string name)
     {

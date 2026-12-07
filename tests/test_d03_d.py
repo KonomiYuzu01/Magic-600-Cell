@@ -76,9 +76,11 @@ class D1Dumps(unittest.TestCase):
         model = text(LAB / "app" / "Chrome" / "Model" / "Editor.cs")
         self.assertIn("public static class ScreenWords", model)
 
-    def test_rows_d_dumps_the_layout_and_handles_no_row(self):
+    def test_rows_d_dumps_the_layout_and_handles_the_three_log_rows_only(self):
         rows = text(PROJECT / "D03" / "RowsD.cs")
-        self.assertIn("public bool Handles(string command, string? argument) => false;", rows)
+        # D10, D11 and D12: the rows track D carries out are the import of a checked log, "Use this log's layout"
+        # and "Compare with log"; every other row is none of its.
+        self.assertIn("public bool Handles(string command, string? argument) => command == LogImport.Row || command == LogLayout.Row || command == LogCompare.Row;", rows)
         self.assertIn('line["d"] = new SortedDictionary<string, object?>', rows)
         fields = re.findall(r'\["(\w+)"\] = frame\.', rows)
         self.assertEqual(fields, ["workspace", "focus_mode", "pair_maximised", "rail", "keymap"])
@@ -150,7 +152,8 @@ class D1Dumps(unittest.TestCase):
         self.assertIs(run.IN_SAMPLE_MODE, sample)
         self.assertIs(run.ON_FIXTURE, fixture)
         self.assertIn("d03-d-dump", expect)
-        self.assertEqual(sample, {"y", "d03-d-dump", "d03-d-documents"})
+        self.assertEqual(sample, {"y", "d03-d-dump", "d03-d-documents", "d03-d-compile-key", "d03-d-import", "d03-d-log-layout",
+                                  "d03-d-log-compare", "d03-d-notebook", "d03-d-log-view", "d03-d-instruments", "d03-d-restore"})
         for name in (p.stem for p in (SHELL / "d02_scripts").glob("d03-d-*.json")):
             self.assertIn(name, d.EXPECT)
 
@@ -580,6 +583,1236 @@ class EchoReadsBack(unittest.TestCase):
         self.assertIn("""'"' => out.push_str("\\\\\\""),""", lexer)
         self.assertIn("""'\\\\' => out.push_str("\\\\\\\\"),""", lexer)
         self.assertIn("the echo does not read back: ", text(LAB / "tests" / "D03DTests.cs"))
+
+
+class D9DocumentRowsAndKeys(unittest.TestCase):
+    """D9 (ADR-D03.39, .44; T4-Q3 (1); D03-E-12): Compile is Ctrl+B, and every document row is offered in every mode
+    and refuses outside sample mode with the reason that names LP4's services and K2's wiring. The behaviour is the
+    console test's (D03D9*) and the two window scripts'; these pin the key, the shell's wiring and the expectations."""
+
+    def test_compile_is_ctrl_b_in_the_d03_overlay_only(self):
+        design = LAB / "data" / "design"
+        over = json.loads(text(design / "keymap-d03.json"))["bindings"]
+        self.assertEqual([b for b in over if b["command"] == "file.document.compile"],
+                         [{"key": "Ctrl+B", "context": "global", "command": "file.document.compile"}])
+        self.assertEqual([b["command"] for b in over if b["key"] == "Ctrl+B"], ["file.document.compile"])
+        # The default keys and the key sets leave the chord and the row alone: the overlay loads only with D02 on.
+        for name in ["keymap.json"] + sorted("keymaps/" + p.name for p in (design / "keymaps").glob("*.json")):
+            for binding in json.loads(text(design / name)).get("bindings", []):
+                self.assertNotEqual(binding["key"], "Ctrl+B", name)
+                self.assertNotEqual(binding["command"], "file.document.compile", name)
+        # The keymap has no context of a document: global reaches the editor and every document tab.
+        self.assertIn('public static readonly IReadOnlyList<string> Contexts = Array.AsReadOnly(new[] { Global, "global-view", "local-view", "editor", "preview" });',
+                      text(LAB / "app" / "Chrome" / "Model" / "Commands.cs"))
+
+    def test_every_document_row_is_offered_in_every_mode(self):
+        table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        rows = sorted(row["id"] for row in table["commands"] if row["id"].startswith("file.document."))
+        d = sidecar()
+        self.assertEqual(rows, sorted(row for row, _argument, _label in d.ROWS))
+        labels = {row["id"]: row["label"] for row in table["commands"]}
+        for row, _argument, label in d.ROWS:
+            self.assertEqual(labels[row], label, row)
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        # The rows are the table's that the document set handles, whatever the mode; the mode decides only the reason.
+        self.assertIn("if (DocumentSet.Handles(id)) Rows.Add(id);", documents)
+        self.assertIn("sampleOn ? documents?.Unavailable(command, argument) : Waiting;", documents)
+        self.assertIn(f'private const string Waiting = "{d.WAITING}";', documents)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("_ when ShellDocuments.Handles(command) => ShellDocuments.Unavailable(command, argument),", chrome)
+        self.assertIn('frame.Say($"{registry.Commands[command].Label}: {why}", true);', chrome)
+
+    def test_the_compile_keys_script_and_its_expectation(self):
+        d = sidecar()
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-compile-key.json"))
+        self.assertEqual(script["name"], d.COMPILE_KEY)
+        self.assertEqual([step for step in script["steps"] if "chord" in step], [{"chord": "Ctrl+B"}] * 2)
+        self.assertIn(d.COMPILE_KEY, d.IN_SAMPLE_MODE)
+        self.assertIs(d.EXPECT[d.COMPILE_KEY], d.expect_compile_key)
+
+        def dump(do, active, lamp):
+            line = good_dump(do)
+            line["documents"] = {"row": True, "active": active, "list": False, "list_rows": [], "problems": [],
+                                 "tabs": [{"id": i, "diskChanged": i == "sweep.6cs", "lamp": lamp if i == "sweep.6cs" else
+                                           "NotCompiled" if i.endswith(".6cs") else None} for i in d.SAMPLE_DOCUMENTS]}
+            return line
+        active = ["session"] * 4 + ["sweep.6cs"] * 3
+        dumps = [dump(do, active[i], "Problems" if i >= 5 else "NotCompiled") for i, do in enumerate(d.COMPILE_KEY_STEPS)]
+        dumps[5]["lines"].append(["frame", "Ctrl+B \u00b7 Compile document \u00b7 compiled with problems"])
+        self.assertEqual(d.expect_compile_key(dumps, {}, None), [])
+        clean = json.loads(json.dumps(dumps))
+        for line in clean[5:]:
+            line["documents"]["tabs"][5]["lamp"] = "Clean"
+        self.assertTrue(any("notice" in p for p in d.expect_compile_key(clean, {}, None)))      # the word is the lamp's
+        clean[6]["lines"].append(["frame", "Ctrl+B \u00b7 Compile document \u00b7 compiled clean"])
+        self.assertEqual(d.expect_compile_key(clean, {}, None), [])
+        for break_it, word in ((lambda x: x[3]["documents"]["tabs"][4].update(lamp="Clean"), "changed a lamp"),
+                               (lambda x: x[3]["documents"].update(active="census.6cs"), "steps 2 and 3"),
+                               (lambda x: x[4]["documents"]["tabs"][5].update(lamp="Clean"), "step 4"),
+                               (lambda x: x[6]["documents"]["tabs"][5].update(lamp="NotCompiled"), "step 6"),
+                               (lambda x: x[5]["lines"].pop(), "notice"),
+                               (lambda x: x[0].update(sample=False), "outside sample mode"),
+                               (lambda x: x[2]["errors"].update(count=1), "error lamp"),
+                               (lambda x: x.pop(), "steps written")):
+            broken = json.loads(json.dumps(dumps))
+            break_it(broken)
+            self.assertTrue(any(word in p for p in d.expect_compile_key(broken, {}, None)), word)
+
+    def test_the_document_rows_script_and_its_expectation(self):
+        d = sidecar()
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-document-rows.json"))
+        self.assertEqual(script["name"], d.DOCUMENT_ROWS)
+        self.assertEqual([(step["command"], step.get("argument")) for step in script["steps"] if "command" in step],
+                         [(row, argument) for row, argument, _label in d.ROWS])
+        self.assertNotIn(d.DOCUMENT_ROWS, d.IN_SAMPLE_MODE)                                       # it runs live
+        self.assertNotIn(d.DOCUMENT_ROWS, d.ON_FIXTURE)
+        self.assertIs(d.EXPECT[d.DOCUMENT_ROWS], d.expect_document_rows)
+
+        def dump(i, do):
+            line = good_dump(do)
+            line["sample"] = False
+            line["documents"] = {"row": True, "active": "session", "list": False, "list_rows": [], "problems": [],
+                                 "tabs": [{"id": "session", "diskChanged": False, "lamp": None}]}
+            if i >= 2:
+                line["lines"].append(["frame", f"{d.ROWS[i - 2][2]}: {d.WAITING}"])
+            return line
+        dumps = [dump(i, do) for i, do in enumerate(d.DOCUMENT_ROWS_STEPS)]
+        self.assertEqual(len(dumps), 8)
+        self.assertEqual(d.expect_document_rows(dumps, {}, None), [])
+        for break_it, word in ((lambda x: x[4]["lines"].pop(), "step 4: file.document.save does not refuse"),
+                               (lambda x: x[6]["lines"].__setitem__(-1, ["frame", "Compile document: the session records live"]), "step 6"),
+                               (lambda x: x[2]["documents"]["tabs"].append({"id": "untitled:1", "lamp": "NotCompiled"}), "changed the documents"),
+                               (lambda x: x[0].update(sample=True), "in sample mode"),
+                               (lambda x: x[7]["errors"].update(failures=1), "error lamp"),
+                               (lambda x: x.pop(), "steps written")):
+            broken = json.loads(json.dumps(dumps))
+            break_it(broken)
+            self.assertTrue(any(word in p for p in d.expect_document_rows(broken, {}, None)), word)
+
+    def test_console_checks_carry_d9(self):
+        name = "D03D9CompileIsCtrlBAndEveryDocumentRowHasAHandler"
+        self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
+
+
+class D10ImportGate(unittest.TestCase):
+    """D10 (ADR-D03.40, .41; ADR-D01.82; T4-Q4 (1); D03-E-17): the import of a checked log on sample data, confirmed
+    on a bar across the log's pane. The behaviour is the console test's (D03D10*), the d03-ui lane's and the window
+    script's; these pin the gates, the bar, the shell's wiring and the expectation."""
+
+    def test_the_gates_are_the_models(self):
+        gate = text(LAB / "app" / "Chrome" / "Model" / "LogImport.cs")
+        self.assertIn('public const string Row = "file.log.import", ConfirmWord = "confirm", CancelWord = "cancel";', gate)
+        # The file check gate: a log, a passed check of the bytes it has now, and no change on disk since.
+        self.assertIn("if (shown.Kind != DocumentKind.Log) return NeedsLog;", gate)
+        self.assertIn('if (shown.Facts == null) return "the file check did not pass: " + (shown.Reason ?? "no verified state");', gate)
+        self.assertIn("if (shown.DiskText != null) return OnDisk;", gate)
+        # The confirm gate: only the bar's press confirms, of the log asked about at the bytes it was asked at.
+        self.assertIn('public static bool IsBarPress(UserEvent? asked) => asked is { Kind: "click", Input: BarInput };', gate)
+        self.assertIn("if (!IsBarPress(asked) || !AskingOf(shown) || shown.Facts is not { } facts) return null;", gate)
+        # A user event is made where the press arrives: by the shell, and never in the model.
+        self.assertNotIn("UserEvent.Click(", gate)
+        self.assertNotIn("UserEvent.Key(", gate)
+        self.assertIn("public bool AskingOf(Document shown) => Asking == shown.Id && digest == shown.Digest;", gate)
+        self.assertIn("public void Shown(Document shown) { if (Asking != null && !AskingOf(shown)) Close(); }", gate)
+        # What an import takes of a log: its facts, and on sample data the saved state alone.
+        self.assertIn("public static bool Sample(SolvingDemo demo, LogFacts facts) => demo.Show(facts.Saved.Id);", gate)
+        self.assertIn("public sealed record LogFacts(int Moves, string Time, string ModelIdentity, SolvingState Saved);",
+                      text(LAB / "app" / "Chrome" / "Model" / "Documents.cs"))
+        self.assertEqual(gate.count("FrameModel"), 0)                                            # it holds no layout
+        d = sidecar()
+        self.assertIn(f'public const string Question = "{d.IMPORT_QUESTION}";', gate)
+        for said in (d.IMPORT_SAID[4],):
+            self.assertIn(f'public const string SolversOwn = "{said}";', gate)
+
+    def test_the_bar_is_the_bodys_first_row_in_the_branch_gates_form(self):
+        bar = text(LAB / "app" / "Chrome" / "Ui" / "ImportGateBar.cs")
+        self.assertIn("public sealed partial class ImportGateBar : HBoxContainer", bar)
+        self.assertIn('public const string BarName = "ImportGate", ConfirmName = "ImportConfirm", CancelName = "ImportCancel";', bar)
+        self.assertIn('Label ask = ChromeWidgets.Text(LogImport.Question, "AccentLabel");', bar)
+        self.assertIn('Button yes = ChromeWidgets.Tool("Confirm", LogImport.ConfirmTip); yes.Name = ConfirmName;', bar)
+        self.assertIn('Button no = ChromeWidgets.Tool("Cancel", LogImport.CancelTip); no.Name = CancelName;', bar)
+        self.assertIn("Name = BarName; Visible = false;", bar)
+        self.assertNotIn("Modulate", bar)
+        tabs = text(LAB / "app" / "Chrome" / "Ui" / "DocumentTabs.cs")
+        self.assertIn("private readonly ImportGateBar gate = new();", tabs)
+        self.assertIn("gate.Answered += word => Safe.Raise(ImportAnswered, word);", tabs)
+        body = tabs[tabs.index("public DocumentBody()"):]
+        self.assertLess(body.index("AddChild(gate);"), body.index("AddChild(details);"))
+        self.assertLess(body.index("AddChild(details);"), body.index("AddChild(text);"))
+        # The branch switch's gate, whose form the bar takes: the question in the accent, then Confirm and Cancel.
+        history = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        self.assertIn('Label ask = ChromeWidgets.Text("Switch lines?", "AccentLabel");', history)
+        self.assertIn('Button no = ChromeWidgets.Tool("Cancel", "Keep the current line"); no.Name = "BranchCancel";', history)
+        # No overlay and no dimming: the body is a column of the bar, the details and the text.
+        self.assertNotIn("Modulate", body[:body.index("public void Show(")])
+        self.assertIn("LOOKLAB_D03_IMPORT_BAR asked=1 answers=", text(LAB / "app" / "Live" / "D03UiD.cs"))
+
+    def test_the_shell_runs_the_row_on_sample_data_and_waits_outside_it(self):
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        self.assertIn('private const string ImportWaiting = "waits for K2\'s import commit, its recovery checkpoint and its undo journal (ADR-D01.82)";', documents)
+        self.assertIn("!sampleOn ? ImportWaiting : documents is { } set && imports is { } gate ? gate.Reason(set.Active, argument) : LogImport.NeedsLog;", documents)
+        self.assertIn("if (gate.Confirm(shown, asked) is not { } facts) { frame.Say(LogImport.SolversOwn, true); break; }", documents)
+        self.assertIn("if (sampleDemo is { } demo) LogImport.Sample(demo, facts);", documents)
+        self.assertIn("body.ImportAnswered += word => Run?.Invoke(LogImport.Row, word, UserEvent.Click(LogImport.BarInput));", documents)
+        self.assertIn("imports?.Shown(document);", documents)
+        # The import's handler reaches neither the frame's model nor its tokens: the layout and the preferences stay.
+        handler = documents[documents.index("internal static void Import("):documents.index("private static void ShowImport()")]
+        for word in ("frame.Model", "ApplyTokens", "SetWorkspace", "Labels", "Views"):
+            self.assertNotIn(word, handler, word)
+        rows = text(PROJECT / "D03" / "RowsD.cs")
+        self.assertIn("command == LogImport.Row ? ShellDocuments.ImportReason(argument)", rows)
+        self.assertIn("if (command == LogImport.Row) ShellDocuments.Import(argument, asked);", rows)
+        self.assertIn("ShellDocuments.Run = (row, argument, asked) => ExecuteAt(row, argument, null, asked);", text(PROJECT / "ShellChrome.cs"))
+        table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        row = next(r for r in table["commands"] if r["id"] == "file.log.import")
+        self.assertEqual((row["label"], row["kind"], row["gates"]), ("Import a checked log", "commit", ["file_check", "confirm"]))
+
+    def test_the_imports_script_and_its_expectation(self):
+        d = sidecar()
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-import.json"))
+        self.assertEqual(script["name"], d.IMPORT)
+        self.assertEqual([step["click_text"] for step in script["steps"] if "click_text" in step], ["Cancel", "Confirm"])
+        self.assertEqual(len(script["steps"]) + 1, len(d.IMPORT_STEPS))
+        self.assertIn(d.IMPORT, d.IN_SAMPLE_MODE)
+        self.assertIs(d.EXPECT[d.IMPORT], d.expect_import)
+
+        def dump(i, do):
+            line = good_dump(do)
+            asked = i in d.IMPORT_ASKED
+            line["documents"] = {"row": True, "active": d.IMPORTED, "list": False, "list_rows": [], "problems": [],
+                                 "tabs": [{"id": name, "diskChanged": False, "lamp": None} for name in d.SAMPLE_DOCUMENTS],
+                                 "import": d.IMPORTED if asked else None, "import_bar": asked,
+                                 "imported": d.IMPORTED if i >= d.IMPORT_DONE else None}
+            if asked:
+                line["lines"].append(["view:document", d.IMPORT_QUESTION])
+            if i in d.IMPORT_SAID:
+                line["lines"].append(["frame", d.IMPORT_SAID[i]])
+            return line
+        dumps = [dump(i, do) for i, do in enumerate(d.IMPORT_STEPS)]
+        self.assertEqual(d.expect_import(dumps, {}, None), [])
+        for break_it, word in ((lambda x: x[4]["documents"].update(imported=d.IMPORTED), "step 4: the log imported"),
+                               (lambda x: x[4]["documents"].update({"import": None, "import_bar": False}), "step 4: the import asks"),
+                               (lambda x: x[5]["documents"].update({"import": d.IMPORTED, "import_bar": True}), "step 5: the import asks"),
+                               (lambda x: x[7]["documents"].update({"import": d.IMPORTED, "import_bar": True}), "step 7: the import asks"),
+                               (lambda x: x[9]["documents"].update(import_bar=False), "step 9: the import asks"),
+                               (lambda x: x[9]["lines"].pop(), "step 9: the bar's question is not on screen"),
+                               (lambda x: x[10]["documents"].update(imported=None), "step 10: the log imported"),
+                               (lambda x: x[10]["lines"].pop(), "step 10: the frame does not say"),
+                               (lambda x: x[10]["d03"]["d"].update(workspace="script"), "changed the layout"),
+                               (lambda x: x[12]["lines"].pop(), "step 12: the frame does not say"),
+                               (lambda x: x[12]["documents"].update({"import": "bad-hash.sample-log", "import_bar": True}), "step 12: the import asks"),
+                               (lambda x: x[0].update(sample=False), "outside sample mode"),
+                               (lambda x: x.pop(), "steps written")):
+            broken = json.loads(json.dumps(dumps))
+            break_it(broken)
+            self.assertTrue(any(word in p for p in d.expect_import(broken, {}, None)), word)
+
+    def test_console_checks_carry_d10(self):
+        name = "D03D10AnImportIsConfirmedOnTheBarAndTakesOnlyTheLogsFacts"
+        self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
+
+
+class D11LogLayout(unittest.TestCase):
+    """D11 (ADR-D03.41; T4-Q8 (1); CR-D03-9): "Use this log's layout", on sample data. The behaviour is the console
+    test's (D03D11*) and the window script's; these pin the gate, the one validator, the draft row, the shell's
+    wiring and the expectation."""
+
+    def test_the_gate_is_model_match_and_the_validator_is_the_frames(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "LogLayout.cs")
+        self.assertIn('public const string Row = "file.log.layout", Gate = "model_match", Field = "layout";', model)
+        self.assertIn('if (!shown.Passes(Gate)) return NotMatched + (shown.Reason ?? "it is not checked");', model)
+        # The gate is model_match alone: the model asks for no verified state and no other gate.
+        for word in ("Verified", "Facts", "final_hash"):
+            self.assertNotIn(word, model.replace("final hash", ""), word)
+        self.assertIn("public bool Passes(string gate) => Kind == DocumentKind.Log && CurrentCompile is { } result && result.Gates.Any(g => g.Name == gate && g.Passed);",
+                      text(LAB / "app" / "Chrome" / "Model" / "Documents.cs"))
+        # One validator: the frame's own, on a copy of the frame; the value is applied whole, and the log's pane stays.
+        self.assertIn("FrameModel probe = LayoutPreviews.CopyOf(model);", model)
+        self.assertIn("if (!Apply(probe, value, pane)) return probe.Refusal;", model)
+        self.assertIn("if (!model.Apply(value)) return false;", model)
+        self.assertIn("if (pane != null && !model.IsOpen(pane)) model.Drop(pane, FrameModel.Pair, DropZone.Right);", model)
+        previews = text(LAB / "app" / "Chrome" / "Model" / "LayoutPreviews.cs")
+        self.assertIn("private FrameModel Copy() => CopyOf(model);", previews)
+        self.assertIn("public static FrameModel CopyOf(FrameModel model)", previews)
+        # The log's view and preferences are never read: the model knows the log's "layout" field and the frame model.
+        code = "\n".join(line for line in model.splitlines() if not line.lstrip().startswith("//"))
+        for word in ("Tokens", "Density", "Labels", "ViewFields", "Camera", "SolvingDemo", "MoveHistory", '"view"', '"preferences"'):
+            self.assertNotIn(word, code, word)
+        d = sidecar()
+        for said in (d.LOG_LAYOUT_SAID[3], d.LOG_LAYOUT_SAID[5], d.LOG_LAYOUT_SAID[7]):
+            reason = said.split(": ", 1)[1]
+            self.assertTrue(any(f'"{part}"' in model for part in (reason, reason.split(": ")[0] + ": ")), said)
+        self.assertIn('public static string StepName(Document log) => "Layout of " + log.Name;', model)
+        self.assertIn('"Using the layout of " + log.Name + "; the view and the preferences are as they were"', model)
+
+    def test_the_sample_logs_that_carry_a_layout(self):
+        documents = text(LAB / "app" / "Chrome" / "Model" / "Documents.cs")
+        self.assertIn('public const string LayoutLogPath = "with-layout" + LogExtension;', documents)
+        self.assertIn('public const string OtherModelLogPath = "other-model" + LogExtension;', documents)
+        self.assertIn("Put(LayoutLogPath, LogText(modelIdentity, states[0], moves, \"00:12:34\", layout));", documents)
+        self.assertIn("Put(OtherModelLogPath, LogText(OtherModel, states[0], moves, \"00:12:34\", layout));", documents)
+        # A store that is given no layout is the store it always was, and no sample log open at the exit changed.
+        self.assertIn("string? layout = null)\n    {\n        var store = new MemoryDocumentStore();", documents)
+        self.assertIn("if (layout != null)\n        {\n            Put(LayoutLogPath", documents)
+        self.assertIn('new[] { MidLogPath, EndgameLogPath, BadLogPath, "census.6cs", "sweep.6cs" };', documents)
+        self.assertIn("store = SampleDocuments.Store(SampleModel, states, scripts, LogLayout.Sample(frame.Workspaces));",
+                      text(PROJECT / "D02" / "ShellDocuments.cs"))
+
+    def test_the_draft_row(self):
+        rows = json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]
+        row = next(r for r in rows if r["id"] == "file.log.layout")
+        self.assertEqual((row["label"], row["kind"], row["contexts"], row["request"]), ("Use this log's layout", "workspace", ["any"], "CR-D03-9"))
+        self.assertIn("model_match", row["note"])
+        table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        self.assertNotIn("file.log.layout", [r["id"] for r in table["commands"]])
+        # No key: the row has none in the D03 overlay or the defaults.
+        for keys in ("keymap.json", "keymap-d03.json"):
+            self.assertNotIn("file.log.layout", text(LAB / "data" / "design" / keys))
+
+    def test_the_shell_runs_the_row_as_one_layout_step_and_waits_outside_sample_mode(self):
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        self.assertIn('private const string LayoutWaiting = "waits for K2\'s LayoutRef that names a log\'s layout and its stored layout value (ADR-D03.41)";', documents)
+        self.assertIn("!sampleOn ? LayoutWaiting", documents)
+        self.assertIn("LogLayout.Reason(set.Active, frame.Model, PaneOf(set.Active), argument)", documents)
+        handler = documents[documents.index("internal static void UseLayout()"):documents.index("private static void ShowActive(")]
+        self.assertIn("void Apply() => applied = LogLayout.Apply(frame.Model, value, PaneOf(shown));", handler)
+        self.assertIn("if (D03.RowsC.LayoutStep is { } step) step(LogLayout.StepName(shown), Apply); else Apply();", handler)
+        # The handler reaches the frame's model and nothing else of the frame or the session.
+        for word in ("ApplyTokens", "SetWorkspace", "Labels", "Views", "sampleDemo", "imports", "imported"):
+            self.assertNotIn(word, handler, word)
+        rows = text(PROJECT / "D03" / "RowsD.cs")
+        self.assertIn(": command == LogLayout.Row ? ShellDocuments.LayoutReason(argument)\n", rows)
+        self.assertIn("else if (command == LogLayout.Row) ShellDocuments.UseLayout();", rows)
+
+    def test_the_log_layouts_script_and_its_expectation(self):
+        d = sidecar()
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-log-layout.json"))
+        self.assertEqual(script["name"], d.LOG_LAYOUT)
+        self.assertEqual(len(script["steps"]) + 1, len(d.LOG_LAYOUT_STEPS))
+        self.assertEqual(len(d.LOG_LAYOUT_PAIRS), len(d.LOG_LAYOUT_STEPS))
+        self.assertIn(d.LOG_LAYOUT, d.IN_SAMPLE_MODE)
+        self.assertIs(d.EXPECT[d.LOG_LAYOUT], d.expect_log_layout)
+
+        def dump(i, do):
+            line = good_dump(do)
+            done = d.LOG_LAYOUT_DONE
+            shown = max(step for step in d.LOG_LAYOUT_SHOWN if step <= max(i, 1))
+            line["documents"] = {"row": True, "active": d.LOG_LAYOUT_SHOWN[shown], "import": None, "import_bar": False, "imported": None}
+            steps = 4 + (1 if i >= done else 0)
+            name = d.LOG_LAYOUT_STEP if i in (done, done + 1) else "Arrange panes"
+            line["d03"]["c_views"] = {"pair": d.LOG_LAYOUT_PAIRS[i], "centre": d.LOG_LAYOUT_CENTRE if i >= 6 else "pair",
+                                      "layout_steps": [steps, name]}
+            if i in d.LOG_LAYOUT_SAID:
+                line["lines"].append(["frame", d.LOG_LAYOUT_SAID[i]])
+            return line
+        dumps = [dump(i, do) for i, do in enumerate(d.LOG_LAYOUT_STEPS)]
+        self.assertEqual(d.expect_log_layout(dumps, {}, None), [])
+        views = lambda x, i: x[i]["d03"]["c_views"]
+        for break_it, word in ((lambda x: views(x, 3).update(pair="stacked"), "step 3: the pair"),
+                               (lambda x: x[3]["lines"].pop(), "step 3: the frame does not say"),
+                               (lambda x: x[5]["lines"].pop(), "step 5: the frame does not say"),
+                               (lambda x: views(x, 5).update(layout_steps=[4, d.LOG_LAYOUT_STEP]), "before the row ran"),
+                               (lambda x: x[7]["lines"].pop(), "step 7: the frame does not say"),
+                               (lambda x: views(x, 9).update(pair="side"), "step 9: the pair"),
+                               (lambda x: views(x, 9).update(centre="pair"), "step 9: the centre"),
+                               (lambda x: views(x, 9).update(layout_steps=[6, d.LOG_LAYOUT_STEP]), "step 9: the layout is not one step"),
+                               (lambda x: views(x, 9).update(layout_steps=[5, "Arrange panes"]), "step 9: the layout is not one step"),
+                               (lambda x: x[9]["documents"].update(active="session"), "step 9: the document shown"),
+                               (lambda x: x[9]["documents"].update(imported=d.LAYOUT_LOG), "step 9: an import"),
+                               (lambda x: x[9]["d03"]["d"].update(workspace="script"), "changed the layout in use"),
+                               (lambda x: views(x, 10).update(layout_steps=[6, d.LOG_LAYOUT_STEP]), "step 10: the refused row"),
+                               (lambda x: x[10]["lines"].pop(), "step 10: the frame does not say"),
+                               (lambda x: views(x, 11).update(layout_steps=[5, d.LOG_LAYOUT_STEP]), "step 11: layout.undo"),
+                               (lambda x: views(x, 11).update(pair="stacked"), "step 11: the pair"),
+                               (lambda x: x[4]["errors"].update(count=1), "step 4: error lamp"),
+                               (lambda x: x[0].update(sample=False), "outside sample mode"),
+                               (lambda x: x.pop(), "steps written")):
+            broken = json.loads(json.dumps(dumps))
+            break_it(broken)
+            self.assertTrue(any(word in p for p in d.expect_log_layout(broken, {}, None)), word)
+
+    def test_console_checks_carry_d11(self):
+        name = "D03D11ALogsLayoutIsUsedOnAModelMatchAsOneLayoutStep"
+        self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
+        self.assertIn('"file.layout.export", "file.layout.check", "file.log.layout", ', text(LAB / "tests" / "D03ATests.cs"))
+
+
+class D12LogCompare(unittest.TestCase):
+    """D12 (ADR-D03.42; ADR-D01.83; T4-Q5 (1); D03-E-21; CR-D03-19): comparing two logs, on sample data. The
+    behaviour is the console test's (D03D12*), the Look Lab check's and the window script's; these pin the two
+    levels and their words, who is compared, the host's drag, the draft row, the shell's wiring and the expectation."""
+
+    def test_the_result_names_its_levels_and_reads_equal_or_differ(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "LogCompare.cs")
+        self.assertIn('public const string Row = "file.log.compare";', model)
+        self.assertIn('public const string Equal = "Equal", Differ = "differ", NotKnown = "not known";', model)
+        self.assertIn('public const string StateLevel = "Saved state", HistoryLevel = "History";', model)
+        # Unknown is never equal, and it is no difference either.
+        self.assertIn("public string StateWord => StatesEqual ? LogCompare.Equal : StatesDiffer ? LogCompare.Differ : LogCompare.NotKnown;", model)
+        self.assertIn("if (!shown.Residuals[orbit.Id].Known || !other.Residuals[orbit.Id].Known)", model)
+        self.assertIn('if (Unknown) return OrbitAtlas.Name(Orbit) + ": unknown, not compared";', model)
+        # The last entry the logs share, and each orbit's slots in slot-id order.
+        self.assertIn("public string? LastShared => Shared > 0 ? ShownEntries[Shared - 1] : null;", model)
+        self.assertIn('"the last shared entry is " + Shared.ToString(CultureInfo.InvariantCulture) + ", " + entry', model)
+        self.assertIn(".OrderBy(slot => slot).ToArray();", model)
+        self.assertIn("foreach (OrbitFacts orbit in shown.Atlas.Orbits)", model)
+        d = sidecar()
+        for said in (d.LOG_COMPARE_SAID[3], d.LOG_COMPARE_SAID[5], d.LOG_COMPARE_SAID[7]):
+            self.assertIn('"' + said.split(": ", 1)[1] + '"', model, said)
+        self.assertIn('"' + d.LOG_COMPARE_SAID[12] + '"', model)
+        self.assertIn('=> "Compare " + shown.Name + " with " + other.Name;', model)
+
+    def test_a_comparison_is_of_two_checked_logs_and_changes_nothing(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "LogCompare.cs")
+        self.assertIn('if (log.Facts == null) return NotChecked + log.Name + " is not checked" + (log.Reason is { } why ? ": " + why : "");', model)
+        self.assertIn("shown.Facts is { } a && other.Facts is { } b", model)
+        self.assertIn("if (other.Id == shown.Id) return Itself;", model)
+        # It reads two logs: no user event, no command, no demo, no move history and no write of a document.
+        code = "\n".join(line for line in model.splitlines() if not line.lstrip().startswith("//"))
+        for word in ("UserEvent", "SolvingDemo", "MoveHistory", "Execute(", ".Edit(", ".Write(", "Target =", "BufferA", "Rank", "Suggest"):
+            self.assertNotIn(word, code, word)
+        # An import still takes only the log's facts: the comparison reads the log's entries from its own bytes.
+        self.assertIn("public sealed record LogFacts(int Moves, string Time, string ModelIdentity, SolvingState Saved);",
+                      text(LAB / "app" / "Chrome" / "Model" / "Documents.cs"))
+        self.assertIn('json.RootElement.TryGetProperty("moves", out JsonElement moves)', model)
+
+    def test_the_endgame_sample_log_goes_on_from_the_mid_logs_history(self):
+        documents = text(LAB / "app" / "Chrome" / "Model" / "Documents.cs")
+        self.assertIn('Put(MidLogPath, LogText(modelIdentity, states[0], moves, "00:12:34"));', documents)
+        self.assertIn('Put(EndgameLogPath, LogText(modelIdentity, states[1], moves.Append("C03 R03").ToArray(), "01:23:45"));', documents)
+        # The import's expectation counts the endgame log's three entries.
+        self.assertIn(f"Imported {sidecar().IMPORTED}: 3 moves", sidecar().IMPORT_SAID[sidecar().IMPORT_DONE])
+
+    def test_a_hosts_tab_drags_over_the_panes_zones(self):
+        layer = text(LAB / "app" / "Chrome" / "Ui" / "PaneDrag.cs")
+        self.assertIn("public sealed record PaneDragRules(string Title, Func<string, DropZone, string?> Reason, Func<string, DropZone, bool> Drop);", layer)
+        self.assertIn("public void Follow(Control handle, string pane, Func<PaneDragRules?>? rules = null)", layer)
+        self.assertIn("if (rules != null && with == null) return;", layer)
+        self.assertIn("PaneDragRules? with = own;\n        own = null;", layer)
+        # The document row tells its host of each tab; none by default, so Look Lab's own tabs are as they were.
+        tabs = text(LAB / "app" / "Chrome" / "Ui" / "DocumentTabs.cs")
+        self.assertIn("public Action<Button, Document>? TabMade { get; set; }", tabs)
+        self.assertIn("TabMade?.Invoke(tab, document);", tabs)
+        for host in (LAB / "app" / "Live").glob("*.cs"):
+            self.assertNotIn("TabMade", text(host), host.name)
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        self.assertIn("if (document.Kind == DocumentKind.Log && frame.PaneDrags) frame.PaneDrag.Follow(tab, PaneOf(document)!, () => TabDrag(frame, set, document));", documents)
+        self.assertIn("string? Reason(string target, DropZone zone) => LogCompare.DropReason(set.Active, dragged, target == PaneOf(set.Active), zone);", documents)
+        # The release runs the row, with the edge and the log, as the pointer's own action.
+        self.assertIn('Run?.Invoke(LogCompare.Row, LogCompare.EdgeWord(zone) + ":" + dragged.Name, UserEvent.Click(TabDragInput));', documents)
+
+    def test_the_block_is_a_row_of_the_compared_pane(self):
+        box = text(LAB / "app" / "Chrome" / "Ui" / "LogCompareBox.cs")
+        self.assertIn("public sealed partial class LogCompareBox : VBoxContainer", box)
+        self.assertIn('public const string BoxName = "LogCompare", TitleName = "CompareTitle", LevelName = "CompareLevel", OrbitName = "CompareOrbit", CloseName = "CompareClose";', box)
+        self.assertIn("close.Pressed += () => Safe.Raise(Closed);", box)
+        for word in ("Popup", "Overlay", "Modulate", "Tween", "Colors."):
+            self.assertNotIn(word, box, word)
+        tabs = text(LAB / "app" / "Chrome" / "Ui" / "DocumentTabs.cs")
+        # A pane that is not compared holds no block, so a script's click finds the one Close.
+        self.assertIn("private LogCompareBox? compare;", tabs)
+        self.assertIn("AddChild(compare); MoveChild(compare, gate.GetIndex() + 1);", tabs)
+        self.assertIn("if (compare != null) { compare.Visible = false; compare.QueueFree(); compare = null; }", tabs)
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-log-compare.json"))
+        self.assertIn({"click_control": "CompareClose"}, script["steps"])
+
+    def test_the_draft_row(self):
+        rows = json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]
+        row = next(r for r in rows if r["id"] == "file.log.compare")
+        self.assertEqual((row["label"], row["kind"], row["contexts"], row["request"]), ("Compare with log", "workspace", ["any"], "CR-D03-19"))
+        table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        self.assertNotIn("file.log.compare", [r["id"] for r in table["commands"]])
+        for keys in ("keymap.json", "keymap-d03.json"):
+            self.assertNotIn("file.log.compare", text(LAB / "data" / "design" / keys))
+        self.assertIn("| CR-D03-19 | `file.log.compare`", text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md"))
+
+    def test_the_shell_lays_the_two_logs_side_by_side_as_one_layout_step(self):
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        self.assertIn('private const string CompareWaiting = "waits for K2\'s replay of two logs (ADR-D03.42)";', documents)
+        self.assertIn("if (!sampleOn) return CompareWaiting;", documents)
+        handler = documents[documents.index("internal static void Compare(string? argument)"):documents.index("private static void ShowCompare()")]
+        self.assertIn("if (set.Named(name) is not { } other || LogCompare.Compare(shown, other) is not { } result) return;", handler)
+        self.assertIn("dropped = LogCompare.Lay(frame.Model, pane, beside, zone);", handler)
+        # The row is refused where the same drop would change nothing, by the same lay on a copy of the frame.
+        self.assertIn("LogCompare.Lay(probe, PaneOf(other)!, PaneOf(set.Active)!, zone);", documents)
+        self.assertIn("return probe.Store() == frame.Model.Store() ? LogCompare.Already : null;", documents)
+        model = text(LAB / "app" / "Chrome" / "Model" / "LogCompare.cs")
+        self.assertIn("return SplitOf(model.Centre, pane) is not { } split || model.Resize(split, .5);", model)
+        self.assertIn("if (D03.RowsC.LayoutStep is { } step) step(LogCompare.StepName(shown, other), Apply); else Apply();", handler)
+        self.assertIn("frame.Say(result.Said);", handler)
+        # The handler reaches the frame's model and the two documents, and nothing of the session.
+        for word in ("sampleDemo", "imports", "imported", "ApplyTokens", "SetWorkspace", ".Edit(", "set.Execute("):
+            self.assertNotIn(word, handler, word)
+        # Another document, or other bytes of either log, ends the comparison; so do Close and the row with no argument.
+        self.assertIn("if (compared != null && (pane != shownPane || !StillCompared(set))) EndCompare(frame);", documents)
+        self.assertIn("body.CompareClosed += () => Run?.Invoke(LogCompare.Row, null, UserEvent.Click(CompareBoxInput));", documents)
+        self.assertIn("if (D03.RowsC.LayoutStep is { } step) step(LogCompare.EndStep, Close); else Close();", documents)
+        rows = text(PROJECT / "D03" / "RowsD.cs")
+        self.assertIn(": command == LogCompare.Row ? ShellDocuments.CompareReason(argument) : null;", rows)
+        self.assertIn("else if (command == LogCompare.Row) ShellDocuments.Compare(argument);", rows)
+        # The dump: the log compared, whether its block shows, and the result's lines.
+        for field in ('json.WriteString("compared", comparing ? compared : null);', 'json.WriteBoolean("compare_box",', 'json.WriteStartArray("compare");'):
+            self.assertIn(field, documents)
+
+    def test_the_log_compares_script_and_its_expectation(self):
+        d = sidecar()
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-log-compare.json"))
+        self.assertEqual(script["name"], d.LOG_COMPARE)
+        self.assertEqual(len(script["steps"]) + 1, len(d.LOG_COMPARE_STEPS))
+        self.assertIn(d.LOG_COMPARE, d.IN_SAMPLE_MODE)
+        self.assertIs(d.EXPECT[d.LOG_COMPARE], d.expect_log_compare)
+        mid, end, same = d.COMPARE_MID, d.COMPARE_END, d.COMPARE_SAME
+        differ = [f"{mid} and {end}", "Saved state: differ in 2 orbits, 9 slots; 1 orbit unknown",
+                  "History: differ; the last shared entry is 2, C02 R02", f"{mid}: 2 entries; {end}: 3 entries",
+                  "O03: 8 slots: 1, 2, 3, 4, 5, 6 and 2 more", "O07: 1 slot: 5", "O20: unknown, not compared"]
+        equal = [f"{same} and {mid}", "Saved state: not known; 1 orbit unknown", "History: Equal, 2 entries", "O20: unknown, not compared"]
+        # The layout history as the tracker keeps it: its length, and the name at its cursor.
+        history = {0: [3, "Opened"], 1: [3, "Opened"], 2: [4, "Arrange panes"], 3: [4, "Arrange panes"], 4: [4, "Arrange panes"],
+                   5: [4, "Arrange panes"], 6: [5, d.LOG_COMPARE_STEP], 7: [5, d.LOG_COMPARE_STEP], 8: [6, d.LOG_COMPARE_STEP],
+                   9: [6, d.LOG_COMPARE_STEP], 10: [6, "Arrange panes"], 11: [5, d.LOG_COMPARE_STEP], 12: [6, "Close the comparison"],
+                   13: [7, d.LOG_COMPARE_STEP], 14: [9, "Arrange panes"], 15: [10, "Arrange panes"],
+                   16: [11, f"Compare {same} with {mid}"], 17: [12, "Close the comparison"], 18: [12, "Close the comparison"]}
+
+        def dump(i, do):
+            line = good_dump(do)
+            wanted = d.LOG_COMPARE_WITH.get(i)
+            lines = differ if wanted == end else equal if wanted == mid else []
+            line["documents"] = {"row": True, "active": mid, "import": None, "import_bar": False, "imported": None,
+                                 "compared": wanted, "compare_box": wanted is not None, "compare": list(lines)}
+            line["d03"]["c_views"] = {"pair": "side", "centre": d.LOG_COMPARE_CENTRE.get(i, "pair"), "layout_steps": history[i]}
+            line["lines"] += [["pane", text_] for text_ in lines]
+            if i in d.LOG_COMPARE_SAID:
+                line["lines"].append(["frame", d.LOG_COMPARE_SAID[i]])
+            return line
+        dumps = [dump(i, do) for i, do in enumerate(d.LOG_COMPARE_STEPS)]
+        self.assertEqual(d.expect_log_compare(dumps, {}, None), [])
+        docs = lambda x, i: x[i]["documents"]
+        views = lambda x, i: x[i]["d03"]["c_views"]
+
+        def swap_orbits(x):
+            lines = docs(x, 6)["compare"]
+            lines[4], lines[5] = lines[5], lines[4]
+        for break_it, word in ((lambda x: x[3]["lines"].pop(), "step 3: the frame does not say"),
+                               (lambda x: x[4]["lines"].pop(), "step 4: the frame does not say"),
+                               (lambda x: x[5]["lines"].pop(), "step 5: the frame does not say"),
+                               (lambda x: views(x, 5).update(layout_steps=[5, "Arrange panes"]), "step 5: a refused row"),
+                               (lambda x: docs(x, 5).update(compared=end), "step 5: the log compared"),
+                               (lambda x: docs(x, 6).update(compared=None), "step 6: the log compared"),
+                               (lambda x: docs(x, 6).update(compare_box=False), "step 6: the log compared"),
+                               (lambda x: docs(x, 6).update(compare=[]), "step 6: the log compared"),
+                               (lambda x: docs(x, 6)["compare"].__setitem__(1, "Saved state: Equal"), "step 6: the comparison reads"),
+                               (lambda x: docs(x, 6)["compare"].__setitem__(1, "Saved state: differ in 3 orbits, 9 slots; 1 orbit unknown"), "step 6: the saved-state line counts"),
+                               (lambda x: docs(x, 6)["compare"].__setitem__(2, "History: Equal, 2 entries"), "step 6: the comparison reads"),
+                               (lambda x: docs(x, 6)["compare"].__setitem__(5, "O07: one slot"), "step 6: an orbit's line"),
+                               (swap_orbits, "step 6: the orbits' lines are not in orbit-id order"),
+                               (lambda x: x[6].update(lines=[l for l in x[6]["lines"] if l[0] != "pane"]), "step 6: the block's levels are not on screen"),
+                               (lambda x: views(x, 6).update(centre=f"[pair | document:{mid}]"), "step 6: the centre"),
+                               (lambda x: views(x, 6).update(layout_steps=[5, "Arrange panes"]), "step 6: it is not one layout step"),
+                               (lambda x: views(x, 6).update(layout_steps=[6, d.LOG_COMPARE_STEP]), "step 6: it is not one layout step"),
+                               (lambda x: x[6]["lines"].pop(), "step 6: the frame does not say"),
+                               (lambda x: views(x, 7).update(layout_steps=[6, d.LOG_COMPARE_STEP]), "step 7: a refused row"),
+                               (lambda x: views(x, 8).update(centre=d.LOG_COMPARE_CENTRE[6]), "step 8: the centre"),
+                               (lambda x: docs(x, 10).update(compared=end), "step 10: the log compared"),
+                               (lambda x: views(x, 11).update(layout_steps=[7, d.LOG_COMPARE_STEP]), "step 11: it is not one layout step"),
+                               (lambda x: docs(x, 12).update(compared=end, compare_box=True, compare=list(differ)), "step 12: the log compared"),
+                               (lambda x: x[12]["lines"].pop(), "step 12: the frame does not say"),
+                               (lambda x: docs(x, 14).update(compared=end, compare_box=True, compare=list(differ)), "step 14: the log compared"),
+                               (lambda x: docs(x, 16)["compare"].__setitem__(1, "Saved state: Equal"), "step 16: two logs of one saved state"),
+                               (lambda x: docs(x, 16).update(imported=mid), "step 16: an import"),
+                               (lambda x: docs(x, 17).update(compared=mid, compare_box=True, compare=list(equal)), "step 17: the log compared"),
+                               (lambda x: x[9]["errors"].update(count=1), "step 9: error lamp"),
+                               (lambda x: x[0].update(sample=False), "outside sample mode"),
+                               (lambda x: x.pop(), "steps written")):
+            broken = json.loads(json.dumps(dumps))
+            break_it(broken)
+            self.assertTrue(any(word in p for p in d.expect_log_compare(broken, {}, None)), word)
+
+    def test_console_and_look_lab_checks_carry_d12(self):
+        name = "D03D12TwoLogsCompareAtTheLevelNamed"
+        self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
+        self.assertIn('"file.log.layout", "file.log.compare", "file.document.disk" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
+        lane = text(LAB / "app" / "Live" / "D03UiD.cs")
+        self.assertIn("        TwoLogsCompareInABlockOfTheLogsPane(host, frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_LOG_COMPARE lines=" + differ.Lines.Count + " drops=" + drops.Count);', lane)
+
+
+class D13NotebookCells(unittest.TestCase):
+    """D13 (ADR-D03.38; ADR-D01.59; T4-Q2 (1); D03-E-08): the notebook column, on the sample runs. The behaviour is
+    the console test's (D03D13*), the Look Lab check's and the window script's; these pin what a cell is, that an
+    edit asks for no run, that the column is a widget a program arranges, that a typed cell is kept, and the
+    script's expectation."""
+
+    MODEL = LAB / "app" / "Chrome" / "Model" / "Notebook.cs"
+    COLUMN = LAB / "app" / "Chrome" / "Ui" / "NotebookColumn.cs"
+    HOST = LAB / "app" / "Live" / "LabScripts.cs"
+
+    @staticmethod
+    def code(source: str) -> str:
+        return "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("//"))
+
+    def test_a_cell_is_a_declaration_in_column_one_with_its_region(self):
+        model = text(self.MODEL)
+        self.assertIn(r'new(@"^(?:export\s+)?(fn|view|command|contract|type)\s+([A-Za-z_][A-Za-z0-9_]*)", RegexOptions.Compiled);', model)
+        # The kinds are the frozen syntax's declarations (6cs-1), and an import is no declaration.
+        ast = text(ROOT / "rust" / "c600-syntax" / "src" / "ast.rs")
+        kinds = re.search(r"pub enum DeclKind \{(.*?)\n\}", ast, re.S).group(1)
+        self.assertEqual(re.findall(r"^    (\w+),", kinds, re.M), ["Fn", "View", "Command", "Contract"])
+        self.assertIn("Type(Box<TypeDecl>),", ast)
+        # A region runs to the last line before the next cell that is not blank; it is not cut at a brace, so a
+        # half-typed declaration keeps its lines.
+        self.assertIn("int last = (k + 1 < heads.Count ? heads[k + 1].First : lines.Length) - 1;", model)
+        self.assertIn("while (last > at && lines[last].Trim().Length == 0) last--;", model)
+        self.assertNotIn("SixCsService.Region", self.code(model))
+        self.assertIn("public bool Runs => Entry != null;", model)
+        self.assertIn("entries.FirstOrDefault(entry => entry.Line == at + 1)", model)
+
+    def test_an_edit_replaces_the_cells_region_and_asks_for_no_run(self):
+        model = text(self.MODEL)
+        self.assertIn('public const string RunVerb = "run", EditVerb = "edit", LeaveVerb = "leave";', model)
+        self.assertIn('public const string EditedSince = "edited since this run", Before = "computed before: ";', model)
+        # The model reads and replaces text: it has no queue, no run, no result store and no user event.
+        for word in ("RunQueue", "Enqueue", "ResultStore", "UserEvent", "Execute(", "RunEntry"):
+            self.assertNotIn(word, self.code(model), word)
+        host = text(self.HOST)
+        used = host[host.index("    private void NotebookUsed(string value)"):host.index("    // Every run goes through the visible queue")]
+        # Run goes through the host's run, as a key would send it; the handler runs, queues and starts nothing else.
+        self.assertIn("if (cell.Entry is { } entry) run(entry.Command, null);", used)
+        self.assertEqual(used.count("run("), 1)
+        for word in ("Start(", "Enqueue", "RunEntry", "Queue.", "Results."):
+            self.assertNotIn(word, self.code(used), word)
+        # An edit: the cells are held, the editor takes the text, and the program is told as typed in.
+        self.assertIn("if (verb != Notebook.EditVerb || text == null || text == cell.Text || Notebook.Edit(module.Source, cell, text) is not { } source) return;", used)
+        self.assertIn("heldCells = Notebook.Held(cells, at, text); heldSource = source;", used)
+        self.assertIn("Editor.Take(edited);", used)
+        self.assertIn("ProgramEdited(edited, true);", used)
+        edited = host[host.index("    private void ProgramEdited(ScriptProgram program, bool typing)"):host.index("    // ADR-D03 D13: a module's cells.")]
+        for word in ("Start(", "Enqueue", "RunEntry", "run("):
+            self.assertNotIn(word, self.code(edited), word)
+        # The result of the run before says so: the run keeps the cell's text, and blank ends are no edit.
+        self.assertIn("is { } cell) cellRuns.Ran(cell);", host)
+        self.assertIn("Notebook.Note(cellRuns.EditedSince(cell), result.Since)", host)
+        self.assertIn("ranAt[entry.Command] = cell.Text.Trim();", model)
+
+    def test_the_column_is_a_widget_a_program_arranges_and_not_the_default_editor(self):
+        model, host = text(self.MODEL), text(self.HOST)
+        self.assertIn("public sealed record NotebookWidget(string Id, string Label, IReadOnlyList<NotebookShown> Cells) : PanelWidget(Id, Label);", model)
+        self.assertIn("            case NotebookWidget notebook:\n", text(LAB / "app" / "Chrome" / "Ui" / "ScriptWidgets.cs"))
+        self.assertIn('public const string NotebookPanel = "census.notebook", NotebookModule = "census";', host)
+        self.assertIn('return new ScriptPanelSpec(id, "Census notebook", module.File,', host)
+        # ADR-D01.59: no screen has the column until its panel is mounted by its id; the host mounts it nowhere by
+        # itself, and neither frame host names it.
+        self.assertNotIn("Mount(NotebookPanel)", host)
+        for frame in ("LabFrame.cs", "SampleMount.cs"):
+            self.assertNotIn("Notebook", text(LAB / "app" / "Live" / frame), frame)
+        # The shell stages the scripts host, and the column comes with the shared library.
+        self.assertIn('"LabScripts.cs"', text(SHELL / "build_shell.py"))
+
+    def test_the_cell_typed_in_is_kept(self):
+        column, host = text(self.COLUMN), text(self.HOST)
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "ScriptPanels.cs")
+        # The column never writes a text that is already the one shown, and typing and leaving are told apart from
+        # the column's own redraw and from a panel that is laid out again.
+        self.assertIn("if (edit.Text != shown.Cell.Text) edit.Text = shown.Cell.Text;", column)
+        self.assertIn("edit.TextChanged += () => { if (!showing) Safe.Raise(Edited, at, edit.Text); };", column)
+        self.assertIn("edit.FocusExited += () => { if (!showing && !leaving) Safe.Raise(Left, at); };", column)
+        self.assertIn("edit.TreeExiting += () => leaving = true;", column)
+        # The run key in a cell: Ctrl+Enter without Shift (with Shift it is the commit key, which a cell never takes).
+        self.assertIn("if (e is not InputEventKey { Pressed: true, Echo: false, CtrlPressed: true, ShiftPressed: false } key || key.Keycode is not (Key.Enter or Key.KpEnter)) return;", column)
+        self.assertIn("if (at < Cells.Count && Cells[at].Cell.Runs) Safe.Raise(Run, at);", column)
+        # A panel drawn again keeps the column, and draws it from the cells as they are now.
+        self.assertIn("if (widget is NotebookWidget notebook && kept != null) { kept.Show(notebook.Cells); column.AddChild(kept); kept = null; }", panels)
+        self.assertIn("public void Take(ScriptPanelSpec? spec) => Spec = spec;", panels)
+        self.assertIn("notebookHost.Take(spec);", host)
+        # While a cell is typed in the slots are not drawn again; what the declarations mount follows when it is left.
+        self.assertIn("if (now != exported && !typing) { exported = now; ShowSlots(); ApplyMounts(); }", host)
+        self.assertIn("if (verb == Notebook.LeaveVerb) { NotebookLeft(); return; }", host)
+        # The editor takes a cell's edit and raises nothing.
+        take = panels[panels.index("    public void Take(ScriptProgram program)"):panels.index("    public void Show(string? id, int line = 0)")]
+        self.assertNotIn("Edited", take)
+
+    def test_the_notebooks_script_and_its_expectation(self):
+        d = sidecar()
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-notebook.json"))
+        self.assertEqual(script["name"], d.NOTEBOOK)
+        self.assertEqual(len(script["steps"]) + 1, len(d.NOTEBOOK_STEPS))
+        self.assertIn(d.NOTEBOOK, d.IN_SAMPLE_MODE)
+        self.assertIs(d.EXPECT[d.NOTEBOOK], d.expect_notebook)
+        # The script's names and the expectation's words are the column's and the host's.
+        column, host, model = text(self.COLUMN), text(self.HOST), text(self.MODEL)
+        self.assertIn('public static string RunName(string cell) => "NotebookRun_" + cell;', column)
+        self.assertIn('public static string EditName(string cell) => "NotebookEdit_" + cell;', column)
+        self.assertIn(f'"{d.NOTEBOOK_TITLE}"', host)
+        self.assertIn(f'NotebookPanel = "{d.NOTEBOOK_PANEL}"', host)
+        self.assertIn('"' + d.NOTEBOOK_EDITED.split(" \u00b7 ")[1] + '"', model)
+        self.assertIn('Result(entry, "12", "12 fibres drawn"); break;', host)
+        self.assertIn('? "pending" : failed.Contains(command) ? "failed" : null;', host)
+        self.assertEqual(d.NOTEBOOK_CELLS, re.findall(r"^export fn (\w+)\(", text(LAB / "data" / "samples" / "census.6cs"), re.M))
+        slot = "panel:slot.1"
+        head = [[slot, d.NOTEBOOK_TITLE], [slot, "orbits"], [slot, "read"], [slot, "Run"], [slot, "fibres"], [slot, "read"], [slot, "Run"]]
+        under = {2: [], 3: ["pending"], 4: [d.NOTEBOOK_RAN], 5: [d.NOTEBOOK_RAN], 6: [d.NOTEBOOK_EDITED], 7: [d.NOTEBOOK_EDITED],
+                 8: [d.NOTEBOOK_EDITED, "pending"], 9: [d.NOTEBOOK_RAN]}
+
+        def dumps(change=None):
+            out = []
+            for i, do in enumerate(d.NOTEBOOK_STEPS):
+                lines = [["frame", "Ready"]] + (head + [[slot, line] for line in under[i]] if i in d.NOTEBOOK_MOUNTED else [])
+                out.append({"do": do, "sample": True, "lines": lines})
+            if change:
+                change(out)
+            return out
+
+        self.assertEqual(d.expect_notebook(dumps(), {}, None), [])
+        # Typing ran the cell again: the result lost its note, or a run waits.
+        def reran(out): out[7]["lines"] = [["frame", "Ready"]] + head + [[slot, d.NOTEBOOK_RAN]]
+        def waits(out): out[6]["lines"].append([slot, "pending"])
+        # The typed cell lost the focus, so the run key ran nothing; the panel shows before it is mounted or stays
+        # after it is unmounted; a cell or its Run is missing; the run outside sample mode.
+        def unfocused(out): out[9]["lines"] = [["frame", "Ready"]] + head + [[slot, d.NOTEBOOK_EDITED]]
+        def early(out): out[1]["lines"] += head
+        def stays(out): out[10]["lines"] += head
+        def no_run(out): out[4]["lines"].remove([slot, "Run"])
+        def no_result(out): out[4]["lines"].remove([slot, d.NOTEBOOK_RAN])
+        def outside(out): out[0]["sample"] = False
+        for change in (reran, waits, unfocused, early, stays, no_run, no_result, outside):
+            self.assertEqual(len(d.expect_notebook(dumps(change), {}, None)), 1, change.__name__)
+        self.assertEqual(len(d.expect_notebook(dumps()[:-1], {}, None)), 1)
+
+    def test_console_and_look_lab_checks_carry_d13(self):
+        name = "D03D13ACellIsADeclarationAndItsRegionAndAnEditRunsNothing"
+        self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
+        lane = text(LAB / "app" / "Live" / "D03UiD.cs")
+        self.assertIn("        ACellRunsByItsKeyAndAnEditRunsNothing(host, frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_NOTEBOOK cells=" + ((NotebookColumn)built).Cells.Count + " words=" + words.Count);', lane)
+
+
+class D14LogView(unittest.TestCase):
+    """D14 (ADR-D01.82; ADR-D01.10; D03-E-16; D03-C-06 (part)): a checked log as the view of its saved state, on
+    sample data. The behaviour is the console test's (D03D14*), the Look Lab check's and the window script's; these
+    pin that only a checked log has a view, that it opens at the saved state, that it reads and changes nothing,
+    that unknown is never solved, where the block sits, and the script's expectation."""
+
+    MODEL = LAB / "app" / "Chrome" / "Model" / "LogView.cs"
+    BOX = LAB / "app" / "Chrome" / "Ui" / "LogViewBox.cs"
+    BODY = LAB / "app" / "Chrome" / "Ui" / "DocumentTabs.cs"
+    HOST = SHELL / "project" / "D02" / "ShellDocuments.cs"
+
+    @staticmethod
+    def code(source: str) -> str:
+        return "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("//"))
+
+    def test_only_a_checked_log_has_a_view_and_it_opens_at_the_saved_state(self):
+        model = text(self.MODEL)
+        self.assertIn("public static LogView? Of(Document log) => log.Kind == DocumentKind.Log && log.Facts is { } facts ? new LogView(log, facts) : null;", model)
+        self.assertIn("Entries = LogCompare.Entries(log); Position = Entries.Count;", model)
+        self.assertIn("public bool AtSaved => Position == Count;", model)
+        # The view is of the log at the bytes it has now: other bytes are another view.
+        self.assertIn("public bool Shows(Document log) => log.Kind == DocumentKind.Log && log.Name == Log && log.Digest == Digest && log.Facts != null;", model)
+        self.assertIn("int to = Math.Clamp(position, 0, Count);", model)
+
+    def test_a_position_before_the_last_entry_is_a_preview_in_words(self):
+        model = text(self.MODEL)
+        self.assertIn('public const string SavedWord = "Saved state", PreviewWord = "Preview";', model)
+        for words in (': AtSaved ? SavedWord + " \u00b7 after entry " + N(Count) + " of " + N(Count)',
+                      ': Position == 0 ? PreviewWord + " \u00b7 before entry 1 of " + N(Count)',
+                      ': PreviewWord + " \u00b7 after entry " + N(Position) + " of " + N(Count);',
+                      "if (AtSaved) { lines.AddRange(SavedLines); lines.Add(NotDrawn); }"):
+            self.assertIn(words, model)
+        # No state is drawn on sample data: both sentences say what waits for K2.
+        self.assertEqual(len(re.findall(r'public const string (?:NotDrawn|NoReplay) = "Sample data: [^"]*\(K2\)\.";', model)), 2)
+
+    def test_the_view_reads_a_log_and_changes_nothing(self):
+        model = self.code(text(self.MODEL))
+        for word in ("using Godot", "Commit", "Import", "Undo", "DocumentSet", "FrameModel", ".Edit(", "Revision"):
+            self.assertNotIn(word, model, word)
+        self.assertNotIn(" set; }", model.replace("private set; }", ""))
+        # The pane's chip is the document's binding, which the view never writes.
+        self.assertIn("frame.AddPane(pane, document.Name, body, ViewBinding.Of(document.Binding));", text(self.HOST))
+
+    def test_unknown_is_never_solved(self):
+        model = text(self.MODEL)
+        self.assertIn("if (residual.ExactlySolved) return null;", model)
+        self.assertIn('if (!residual.Known) return OrbitAtlas.Name(orbit.Id) + ": unknown";', model)
+        self.assertIn("int solved = orbits.Count(o => o.Residual.ExactlySolved), unknown = orbits.Count(o => !o.Residual.Known);", model)
+        self.assertIn('(unknown > 0 ? ", " + N(unknown) + " unknown" : "")', model)
+
+    def test_the_block_is_a_row_of_the_logs_pane_and_its_scrub_runs_no_row(self):
+        box, body = text(self.BOX), text(self.BODY)
+        self.assertIn('BoxName = "LogView", ScrubName = "LogViewScrub", BackName = "LogViewBack", ForwardName = "LogViewForward";', box)
+        self.assertIn("Name = BoxName; Visible = false;", box)
+        self.assertIn("back.Pressed += () => View?.Step(-1);", box)
+        self.assertIn("scrub.ValueChanged += value => View?.Set((int)value);", box)
+        self.assertIn("forward.Pressed += () => View?.Step(1);", box)
+        self.assertIn("back.Disabled = view.Position == 0; forward.Disabled = view.AtSaved;", box)
+        # The block follows the view without raising the scrub's own change again.
+        self.assertIn("scrub.SetValueNoSignal(view.Position);", box)
+        for word in ("CommandTable", "Invoke(", "Rows", "TopLevel", "Popup", "ZIndex"):
+            self.assertNotIn(word, self.code(box), word)
+        self.assertIn("AddChild(view); MoveChild(view, details.GetIndex());", body)
+        self.assertIn("if (view != null) { view.Show(null); view.QueueFree(); view = null; }", body)
+
+    def test_the_shell_shows_the_view_in_sample_mode_and_keeps_its_scrub(self):
+        host = text(self.HOST)
+        self.assertIn("LogView? view = !sampleOn ? null : Views.TryGetValue(pane, out LogView? kept) && kept.Shows(document) ? kept : LogView.Of(document);", host)
+        self.assertIn("if (view != null) Views[pane] = view; else Views.Remove(pane);", host)
+        self.assertEqual(host.count("        ShowView(pane, body, "), 2)
+        self.assertIn("        Views.Clear();\n", host)
+        self.assertIn('if (viewed == null) json.WriteNull("view");', host)
+
+    def test_the_log_views_script_and_its_expectation(self):
+        d = sidecar()
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-log-view.json"))
+        self.assertEqual(script["name"], d.LOG_VIEW)
+        self.assertEqual(len(script["steps"]) + 1, len(d.LOG_VIEW_STEPS))
+        self.assertIn(d.LOG_VIEW, d.IN_SAMPLE_MODE)
+        self.assertIs(d.EXPECT[d.LOG_VIEW], d.expect_log_view)
+        # The script's names and the expectation's words are the block's, the model's and the sample's.
+        model, box, sample = text(self.MODEL), text(self.BOX), text(LAB / "app" / "Chrome" / "Model" / "Documents.cs")
+        for name in {step["click_control"] for step in script["steps"] if "click_control" in step}:
+            self.assertIn(f'"{name}"', box)
+        self.assertIn(f'public const string NotDrawn = "{d.VIEW_NOT_DRAWN}";', model)
+        self.assertIn(f'public const string NoReplay = "{d.VIEW_NO_REPLAY}";', model)
+        self.assertIn('string[] moves = { "C01 R01", "C02 R02" };', sample)
+        self.assertIn('Put(MidLogPath, LogText(modelIdentity, states[0], moves, "00:12:34"));', sample)
+        self.assertEqual(d.VIEW_LOG, "mid.sample-log")
+        saved = d.VIEW_SAVED + ["Orbits: 17 of 20 exactly solved, 1 unknown", "O03: 8 not home, 2 misoriented", "O07: 1 not home",
+                                "O20: unknown", d.VIEW_NOT_DRAWN]
+        chip = [f"binding:document:{d.VIEW_LOG}", "saved"]
+        active = {6: "census.6cs", 11: d.VIEW_BAD}
+
+        def dump(i, do):
+            line = good_dump(do)
+            at = d.LOG_VIEW_AT.get(i)
+            lines = [] if at is None else saved if at == d.VIEW_COUNT else d.VIEW_PREVIEWS[at]
+            line["research"] = {"history_entries": 4}
+            line["documents"] = {"row": True, "active": active.get(i, "session" if at is None else d.VIEW_LOG), "import": None,
+                                 "import_bar": False, "imported": None,
+                                 "view": None if at is None else {"log": d.VIEW_LOG, "position": at, "count": d.VIEW_COUNT,
+                                                                  "saved": at == d.VIEW_COUNT, "lines": list(lines)}}
+            line["lines"] += [["pane", text_] for text_ in lines] + ([chip] if at is not None else [])
+            return line
+        dumps = [dump(i, do) for i, do in enumerate(d.LOG_VIEW_STEPS)]
+        self.assertEqual(d.expect_log_view(dumps, {}, None), [])
+        view = lambda x, i: x[i]["documents"]["view"]
+
+        def swap_orbits(x):
+            lines = view(x, 2)["lines"]
+            lines[3], lines[4] = lines[4], lines[3]
+        for break_it, word in ((lambda x: x[1]["documents"].update(view=dict(view(x, 2))), "step 1: 'session' has a view"),
+                               (lambda x: x[2]["documents"].update(view=None), "step 2: the view is None"),
+                               (lambda x: view(x, 2).update(position=1), "step 2: the view is"),
+                               (lambda x: view(x, 2).update(saved=False), "step 2: the view is"),
+                               (lambda x: view(x, 2)["lines"].__setitem__(0, "Preview \u00b7 after entry 2 of 2"), "step 2: the saved state reads"),
+                               (lambda x: view(x, 2)["lines"].pop(), "step 2: the saved state reads"),
+                               (lambda x: view(x, 2)["lines"].__setitem__(2, "Orbits: 18 of 20 exactly solved"), "step 2: the saved state's orbits read"),
+                               (lambda x: view(x, 2)["lines"].__setitem__(2, "Orbits: 18 of 20 exactly solved, 1 unknown"), "step 2: the orbits listed"),
+                               (lambda x: view(x, 2)["lines"].__setitem__(5, "O20: 0 not home"), "step 2: the unknown orbit"),
+                               (swap_orbits, "step 2: the orbits listed"),
+                               (lambda x: x[2].update(lines=[l for l in x[2]["lines"] if l[0] != "pane"]), "step 2: the view's words are not on screen"),
+                               (lambda x: x[2]["lines"].remove(chip), "step 2: the log's pane does not carry the chip"),
+                               (lambda x: view(x, 3).update(saved=True), "step 3: the view is"),
+                               (lambda x: view(x, 3)["lines"].__setitem__(0, d.VIEW_SAVED[0]), "step 3: the preview reads"),
+                               (lambda x: x[3]["lines"].remove(chip), "step 3: the log's pane does not carry the chip"),
+                               (lambda x: view(x, 5).update(position=1), "step 5: the view is"),
+                               (lambda x: x[6]["documents"].update(view=dict(view(x, 5))), "step 6: 'census.6cs' has a view"),
+                               (lambda x: x[7]["documents"].update(view=dict(view(x, 2))), "step 7: the view is"),
+                               (lambda x: x[10]["documents"].update(view=dict(view(x, 8))), "step 10: the view is"),
+                               (lambda x: x[11]["documents"].update(view=dict(view(x, 2))), f"step 11: '{d.VIEW_BAD}' has a view"),
+                               (lambda x: x[12]["documents"].update(view=dict(view(x, 2))), "step 12: 'session' has a view"),
+                               (lambda x: x[4]["documents"].update(imported=d.VIEW_LOG), "step 4: an import"),
+                               (lambda x: x[9]["research"].update(history_entries=5), "step 9: the session's history moved"),
+                               (lambda x: x[9]["errors"].update(count=1), "step 9: error lamp"),
+                               (lambda x: x[0].update(sample=False), "outside sample mode"),
+                               (lambda x: x.pop(), "steps written")):
+            broken = json.loads(json.dumps(dumps))
+            break_it(broken)
+            self.assertTrue(any(word in p for p in d.expect_log_view(broken, {}, None)), word)
+
+    def test_console_and_look_lab_checks_carry_d14(self):
+        name = "D03D14ACheckedLogIsAViewOfItsSavedStateAndItsHistoryScrubs"
+        self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
+        lane = text(LAB / "app" / "Live" / "D03UiD.cs")
+        self.assertIn("        ACheckedLogsViewScrubsItsHistory(host, frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_LOG_VIEW entries=" + view.Count + " lines=" + saved.Length);', lane)
+
+
+class D15Instruments(unittest.TestCase):
+    """D15 (ADR-D03.23; ADR-D01.77; D03-C-15 (part), D03-S-12): the orientation glyphs on the rail's cells and the
+    set-kind glyphs on the Library's set rows and the focus-layer editor's kinds. The behaviour is the console
+    test's (D03D15*), the Look Lab check's and the window script's; these pin that each place draws the placeholder
+    instrument through the one drawing call, that a host turns each on and only the shell's sample mode does, that
+    the rail keeps its layout and its words, that the kind's word stays, and the script's expectation."""
+
+    ROLES = LAB / "app" / "Chrome" / "Model" / "InstrumentPlaceholders.cs"
+    MARK = LAB / "app" / "Chrome" / "Ui" / "InstrumentMark.cs"
+    RAIL = LAB / "app" / "Chrome" / "Ui" / "OrbitRail.cs"
+    LIBRARY = LAB / "app" / "Chrome" / "Ui" / "LibraryPanel.cs"
+    EDITOR = LAB / "app" / "Chrome" / "Ui" / "PieceFilterUi.cs"
+
+    def test_a_value_names_its_role_and_none_resolves_to_a_default(self):
+        roles = text(self.ROLES)
+        self.assertIn('public const string OrientationGroup = "orientation.glyph", SetKindGroup = "set.kind";', roles)
+        self.assertIn('public static string? Orientation(string? group) => string.IsNullOrEmpty(group) ? null : Glyph(OrientationGroup + "." + group.ToLowerInvariant());', roles)
+        self.assertIn('private static string? Glyph(string role) => InstrumentPlaceholders.Resolve(role) is { Form: PlaceholderForm.Glyph } ? role : null;', roles)
+        placed = roles.split("public static class InstrumentRoles")[1]
+        self.assertEqual(placed.count("_ => null,"), 2)
+        for kind, value in (("LibraryKind.QuerySet", "query"), ("LibraryKind.PieceSet", "piece"), ("LibraryKind.PositionSet", "position"),
+                            ("FilterKind.LiveQuery", "query"), ("FilterKind.FixedPieces", "piece"), ("FilterKind.WatchedPositions", "position")):
+            self.assertIn(f'{kind} => Glyph(SetKindGroup + ".{value}")', placed)
+        # The sidecar's groups are the placeholders' five, in their order.
+        d = sidecar()
+        self.assertIn('new[] { ("trivial", "T"), ("c2", "C2"), ("c5", "C5"), ("d5", "D5"), ("a5", "A5") }),', roles)
+        self.assertEqual([group.lower() for group in d.ORIENTATION_GROUPS], ["trivial", "c2", "c5", "d5", "a5"])
+        self.assertEqual(d.orientation_glyph("D5"), "orientation.glyph.d5")
+        self.assertIsNone(d.orientation_glyph("S5"))
+
+    def test_the_rail_draws_the_glyph_in_its_own_glyphs_box(self):
+        rail = text(self.RAIL)
+        self.assertIn("public bool Instruments { get => instruments; set { if (instruments == value) return; instruments = value; Refresh(); } }", rail)
+        self.assertIn("public const int GlyphRadius = 5;", rail)
+        self.assertIn("            if (!(rail.Instruments && InstrumentRoles.Orientation(cell.Group) is { } role && InstrumentGlyphs.Draw(this, new Vector2(mid, line + 6), role, t, GlyphRadius)))\n"
+                      '                Group(cell.Group, new Vector2(mid, line + 7), GlyphRadius, t.C("rail.cell.group"));\n', rail)
+        # The cells' layout and the rail's height do not follow the switch, and the rail's words do not either.
+        self.assertIn('cells.CustomMinimumSize = new Vector2(0, t.Px("rail.height")); cells.QueueRedraw();', rail)
+        self.assertIn("var track = new Rect2(x + 3, line + 15, step - 6, 4);", rail)
+        self.assertIn('public string LockWords => string.Join("\\n", OrbitRailModel.Lines(rail.Cells(), rail.NamesAll));', rail)
+        # One drawing call draws every placeholder; the smaller square is a size of the same call.
+        glyphs = text(LAB / "app" / "Chrome" / "Ui" / "InstrumentGlyphs.cs")
+        self.assertIn("public static bool Draw(CanvasItem on, Vector2 at, string role, TokenSet tokens, int? radius = null) =>", glyphs)
+        self.assertIn("int radius = small ?? GripMarks.Radius(tokens), size = radius + 2;", glyphs)
+        self.assertEqual(glyphs.count("private static bool Square("), 1)
+
+    def test_a_set_row_begins_with_its_glyph_and_keeps_its_word(self):
+        library, mark = text(self.LIBRARY), text(self.MARK)
+        self.assertIn("public bool SetKinds { get => setKinds; set { if (setKinds == value) return; setKinds = value; Refresh(); } }", library)
+        self.assertIn("string? setKind = setKinds ? InstrumentRoles.SetKind(record.Kind) : null;", library)
+        self.assertIn("if (setKind != null) line.AddChild(new InstrumentMark(setKind, LibraryModel.Word(record.Kind), tokens));", library)
+        self.assertIn('if (setKind != null) { Label word = ChromeWidgets.Text(LibraryModel.Word(record.Kind), "DimLabel"); word.Name = SetKindWordName; line.AddChild(word); }', library)
+        # Every other row keeps the kind's icon.
+        self.assertIn('Label kind = ChromeWidgets.Text("", "DimLabel"); ChromeIcons.Apply(kind, LibraryModel.Glyph(record.Kind), t.Px("icon.small"));', library)
+        # The mark draws through the one call, takes no input and says its words in its tooltip.
+        self.assertIn("public override void _Draw() => InstrumentGlyphs.Draw(this, new Vector2(Size.X / 2, GripMarks.Radius(tokens()) + 1), Role, tokens());", mark)
+        self.assertIn("MouseFilter = MouseFilterEnum.Pass;", mark)
+        self.assertIn("TooltipText = InstrumentRoles.Words(role, word);", mark)
+        for word in ("GuiInput", "Pressed", "DrawRect", "DrawString", "DrawLine"):
+            self.assertNotIn(word, mark, word)
+        self.assertIn("InstrumentMark mark => mark.TooltipText,", text(LAB / "app" / "Chrome" / "Ui" / "ScreenText.cs"))
+
+    def test_the_focus_layer_editors_kinds_are_led_by_their_glyphs(self):
+        editor = text(self.EDITOR)
+        self.assertIn("public bool SetKinds { get => setKinds; set { if (setKinds == value) return; setKinds = value; MarkKinds(); } }", editor)
+        marks = editor.split("private void MarkKinds()")[1].split("    public FocusLayerEditor(Func<TokenSet> tokens)")[0]
+        self.assertIn("if (!setKinds) return;", marks)
+        self.assertIn("var mark = new InstrumentMark(role, PieceFilterModel.Word(all[i]), tokens) { Name = KindMarkName(all[i]) };", marks)
+        self.assertIn("kindRow.AddChild(mark); kindRow.MoveChild(mark, kinds[i].GetIndex());", marks)
+        # The buttons, their words and their order are as they were.
+        self.assertIn('var b = new OwnedButton("Kind" + k, char.ToUpperInvariant(word[0]) + word[1..], k switch', editor)
+        self.assertIn("for (int i = 0; i < kinds.Length; i++) kinds[i].SetPressedNoSignal((int)Model.Kind == i);", editor)
+
+    def test_only_the_shells_sample_mode_turns_the_instruments_on(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("            sample.Solve.Rail.Instruments = true; sample.Solve.LibraryView.SetKinds = true;\n", chrome)
+        self.assertIn("            if (sample != null) Jumble.FilterEditor.SetKinds = true;\n", chrome)
+        on, at = chrome.index("if (ShellJumble.On && sample != null)"), chrome.index("sample.Solve.Rail.Instruments = true;")
+        self.assertLess(on, at)
+        self.assertNotIn("\n        }\n", chrome[on:at])
+        # Look Lab's own frame and the shared code never turn one on: each is off until a host asks.
+        for path in list((LAB / "app").rglob("*.cs")):
+            source = text(path)
+            if path.name == "D03UiD.cs":
+                continue
+            for switch in (".Instruments = true", ".SetKinds = true"):
+                self.assertNotIn(switch, source, f"{path.name}: {switch}")
+        # The dump names a cell's instrument only where the rail draws it.
+        self.assertIn("? ScreenWords.Rail(rail.Cells(), rail.Undefined, rail.Instruments) :", text(PROJECT / "D03" / "RowsD.cs"))
+        self.assertIn('if (instruments && InstrumentRoles.Orientation(cell.Group) is { } role) drawn["glyph"] = role;',
+                      text(LAB / "app" / "Chrome" / "Model" / "Editor.cs"))
+
+    @staticmethod
+    def cell(i, group="C5", glyph=True):
+        cell = {"id": f"O{i:02d}", "group": group, "status": "open", "solved": False, "next": False, "working": i == 7, "lock": None, "level": 0.25}
+        if glyph:
+            cell["glyph"] = "orientation.glyph." + group.lower()
+        return cell
+
+    def test_the_rails_dump_takes_an_instrument_on_every_cell_or_on_none(self):
+        d = sidecar()
+        groups = ["trivial", "C2", "C5", "D5", "A5"]
+        rail = [self.cell(i, groups[i % 5]) for i in range(35)]
+        self.assertEqual(d.rail_problems(rail), [])
+        self.assertEqual(d.rail_problems([self.cell(i, groups[i % 5], glyph=False) for i in range(35)]), [])
+        some = [self.cell(i, groups[i % 5], glyph=i != 3) for i in range(35)]
+        self.assertEqual(len(d.rail_problems(some)), 1)
+        other = [dict(cell) for cell in rail]
+        other[4]["glyph"] = "orientation.glyph.c2"                                        # an A5 cell
+        self.assertEqual(len(d.rail_problems(other)), 1)
+        unknown = [dict(cell) for cell in rail]
+        unknown[0]["group"], unknown[0]["glyph"] = "S5", "orientation.glyph.s5"
+        self.assertEqual(len(d.rail_problems(unknown)), 1)
+        extra = [dict(cell) for cell in rail]
+        extra[9]["track"] = "unknown"
+        self.assertEqual(len(d.rail_problems(extra)), 1)
+
+    def test_the_instruments_script_and_its_expectation(self):
+        d = sidecar()
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-instruments.json"))
+        self.assertEqual(script["name"], d.INSTRUMENTS)
+        steps = ["start"] + [f"wait {step['wait_ms']} ms" if "wait_ms" in step
+                             else " ".join(filter(None, ("command", step["command"], step.get("argument")))) for step in script["steps"]]
+        self.assertEqual(steps, d.INSTRUMENTS_STEPS)
+        self.assertIn(d.INSTRUMENTS, d.IN_SAMPLE_MODE)
+        self.assertNotIn(d.INSTRUMENTS, d.ON_FIXTURE)
+        self.assertIs(d.EXPECT[d.INSTRUMENTS], d.expect_instruments)
+        # The expectation's sets, words and letters are the sample Library's and the placeholders'.
+        library, roles = text(LAB / "app" / "Chrome" / "Model" / "Library.cs"), text(self.ROLES)
+        kinds = {"Query set": "QuerySet", "Piece set": "PieceSet", "Position set": "PositionSet"}
+        for name, word, letter in d.INSTRUMENTS_SETS:
+            self.assertIn(f'R("{name}", LibraryKind.{kinds[word]}, ', library)
+            self.assertIn(f'LibraryKind.{kinds[word]} => "{word}"', library)
+        self.assertIn('("set.kind", "set-kind-glyphs", PlaceholderForm.Glyph, new[] { ("query", "Q"), ("piece", "P"), ("position", "O") }),', roles)
+        self.assertIn('InstrumentPlaceholders.Resolve(role) is { } glyph ? word + " (placeholder glyph " + glyph.Letter + ")" : word;', roles)
+        self.assertIn(f'"{d.INSTRUMENTS_BRANCH}", new[] {{ LibraryKind.QuerySet, LibraryKind.PieceSet, LibraryKind.PositionSet }}', library)
+        self.assertIn('{ "Templates", "Sets", "Blocks", "Saved states", "Built-in" };', library)
+        groups = ["trivial", "C2", "C5", "D5", "A5"]
+        rail = [self.cell(i, groups[i % 5]) for i in range(35)]
+        rows = [line for name, word, letter in d.INSTRUMENTS_SETS
+                for line in (["panel:library", d.set_mark(word, letter)], ["panel:library", name], ["panel:library", word])]
+
+        def dumps(change=None):
+            out = [{"do": do, "sample": True, "errors": {"count": 0, "failures": 0}, "d03": {"d": {"rail": [dict(cell) for cell in rail]}},
+                    "library": {"left_dock": "library", "panel": True, "open": ["Macros"] + ([d.INSTRUMENTS_BRANCH] if i == d.INSTRUMENTS_OPEN else [])},
+                    "lines": [["frame", "Ready"], ["panel:library", "Sets 3"]] + ([list(row) for row in rows] if i == d.INSTRUMENTS_OPEN else [])}
+                   for i, do in enumerate(d.INSTRUMENTS_STEPS)]
+            if change:
+                change(out)
+            return out
+
+        self.assertEqual(d.expect_instruments(dumps(), {}, None), [])
+        mark = d.set_mark("Piece set", "P")
+
+        def swap(out):
+            lines = out[3]["lines"]
+            a, b = lines.index(["panel:library", "Corner block pieces"]), lines.index(["panel:library", "Piece set"])
+            lines[a], lines[b] = lines[b], lines[a]
+
+        for name, change in (("no glyph on a cell", lambda out: out[1]["d03"]["d"]["rail"][5].pop("glyph")),
+                             ("no glyph on the rail", lambda out: [cell.pop("glyph") for cell in out[2]["d03"]["d"]["rail"]]),
+                             ("no rail", lambda out: out[0]["d03"]["d"].update(rail=[])),
+                             ("another group's glyph", lambda out: out[4]["d03"]["d"]["rail"][1].update(glyph="orientation.glyph.a5")),
+                             ("a mark while folded", lambda out: out[2]["lines"].append(["panel:library", mark])),
+                             ("a mark before the Library", lambda out: out[1]["lines"].append(["panel:library", mark])),
+                             ("a set without its mark", lambda out: out[3]["lines"].remove(["panel:library", mark])),
+                             ("a fourth mark", lambda out: out[3]["lines"].append(["panel:library", "macro (placeholder glyph M)"])),
+                             ("the word gone", lambda out: out[3]["lines"].remove(["panel:library", "Position set"])),
+                             ("the word before the name", swap),
+                             ("the branch not open", lambda out: out[3]["library"].update(open=["Macros"])),
+                             ("the branch not folded", lambda out: out[4]["library"]["open"].append(d.INSTRUMENTS_BRANCH)),
+                             ("no Library", lambda out: out[2]["library"].update(panel=False)),
+                             ("an error", lambda out: out[3]["errors"].update(count=1)),
+                             ("outside", lambda out: out[0].update(sample=False))):
+            self.assertEqual(len(d.expect_instruments(dumps(change), {}, None)), 1, name)
+        self.assertEqual(len(d.expect_instruments(dumps()[:-1], {}, None)), 1)
+
+    def test_console_and_look_lab_checks_carry_d15(self):
+        name = "D03D15TheRailAndTheSetsNameTheirInstruments"
+        self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
+        lane = text(LAB / "app" / "Live" / "D03UiD.cs")
+        self.assertIn("        InstrumentsLeadTheRailTheSetRowsAndTheKinds(host, frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_INSTRUMENTS rail=" + rail.Glyphs.Count(role => role != null) + " sets=" + sets + " kinds=" + Marks(editor).Count);', lane)
+
+
+class D16Restore(unittest.TestCase):
+    """D16 (ADR-D01.79, revision 6's R-3; D03-E-13; CR-D03-20): the restore at start and the choice between the two
+    versions of a document whose file changed on disk since the exit. The behaviour is the console test's (D03D16*),
+    the Look Lab check's and the window script's; these pin that the document holds both versions until one of the
+    row's words chooses, that the choice writes no file and a save does not write over the file before it, that
+    the bar is a row of the pane which gives its word to the host, the shell's wiring and dump, the draft row, and
+    the script's expectation."""
+
+    MODEL = LAB / "app" / "Chrome" / "Model" / "Documents.cs"
+    BAR = LAB / "app" / "Chrome" / "Ui" / "DiskChoiceBar.cs"
+
+    def test_the_document_holds_both_versions_until_a_word_chooses(self):
+        model = text(self.MODEL)
+        self.assertIn('public const string Row = "file.document.disk";', model)
+        self.assertIn('public const string ShowWord = "show", KeepWord = "keep", FileWord = "file";', model)
+        self.assertIn("public string Shown => ShowsDisk && DiskText != null ? DiskText : Text;", model)
+        # The restore keeps the file's bytes beside the contents at exit, with their digest.
+        self.assertIn("                if (store.Read(path) is { } bytes && Document.Hash(bytes) is { } onDisk && onDisk != doc.SavedDigest)\n"
+                      "                {\n"
+                      "                    doc.DiskText = Encoding.UTF8.GetString(bytes);\n"
+                      "                    doc.DiskDigest = onDisk;\n", model)
+        choice = model.split("    public string? Disk(string id, string? word)")[1].split("    public string? CompileDocument(string id)")[0]
+        self.assertIn("        if (Unavailable(doc, DiskRow, word) is { } reason) return reason;\n", choice)
+        self.assertIn("            doc.ShowsDisk = !doc.ShowsDisk;\n            return null;\n", choice)
+        self.assertIn("        if (word == DiskChoice.FileWord) doc.Text = doc.DiskText!;\n"
+                      "        doc.SavedDigest = doc.DiskDigest ?? Document.Hash(Encoding.UTF8.GetBytes(doc.DiskText!));\n"
+                      "        Settle(doc);\n"
+                      "        if (word == DiskChoice.FileWord && doc.Kind == DocumentKind.Log) Compile(doc);\n", choice)
+        # The choice writes no file: the store is written by Write alone, which Save and Save as call.
+        self.assertNotIn("store.", choice)
+        self.assertEqual(model.count("store.Write(path, bytes);"), 1)
+        # The row is the set's; it is refused on one version and without a word, and a save waits for the choice.
+        self.assertIn("command is NewRow or OpenRow or SaveRow or SaveAsRow or CompileRow or CloseRow or DiskRow;", model)
+        for reason in ("        SaveRow when doc.DiskText != null => DiskChoice.ChooseFirst,\n",
+                       "        SaveAsRow when doc.DiskText != null && SamePath(doc.Path, argument!) => DiskChoice.ChooseFirst,\n",
+                       "        DiskRow when doc.DiskText == null => DiskChoice.NotChanged,\n",
+                       "        DiskRow when argument is not (DiskChoice.ShowWord or DiskChoice.KeepWord or DiskChoice.FileWord) => DiskChoice.Words,\n"):
+            self.assertIn(reason, model)
+        self.assertLess(model.index("DiskRow when doc.DiskText == null"), model.index("DiskRow when argument is not"))
+        self.assertIn("                return Disk(doc.Id, argument) ?? DiskChoice.Said(argument!, doc);\n", model)
+        # An exit's inventory is the contents at exit and the digest saved then, so an exit before the choice keeps both.
+        self.assertIn("new InventoryDocument(doc.Id, KindWord(doc.Kind), doc.Path, doc.PathMark, doc.SavedDigest, doc.Text, doc.Pinned)", model)
+        # The sidecar's words are the model's.
+        d = sidecar()
+        self.assertIn(f'public const string Notice = "{d.RESTORE_NOTICE}";', model)
+        self.assertIn('public const string ShowsKept = "showing the contents at exit", ShowsFile = "showing the file on disk";', model)
+        self.assertIn('public static string Line(Document document) => Notice + " \u00b7 " + (document.ShowsDisk ? ShowsFile : ShowsKept);', model)
+        self.assertIn(f'public static string ShowLabel(bool showsDisk) => showsDisk ? "{d.RESTORE_SHOW["file"]}" : "{d.RESTORE_SHOW["keep"]}";', model)
+        self.assertIn(f'public const string KeepLabel = "{d.RESTORE_BUTTONS[0]}", FileLabel = "{d.RESTORE_BUTTONS[1]}";', model)
+        self.assertIn('public const string NotChanged = "its file has not changed on disk since the exit";', model)
+        self.assertIn('public const string Words = "choose show, keep or file";', model)
+        self.assertIn('public const string ChooseFirst = "its file changed on disk since the exit \u00b7 choose a version first";', model)
+        self.assertIn('KeepWord => "kept the contents at exit \u00b7 " + document.Name + " is not written until Save",', model)
+        for said in (d.RESTORE_SAID[3], d.RESTORE_SAID[5]):
+            self.assertTrue(said.startswith("Choose document version: "), said)
+        self.assertTrue(d.RESTORE_SAID[6].startswith("Save document: "))
+
+    def test_the_bar_is_a_row_of_the_pane_and_gives_its_word(self):
+        bar, tabs = text(self.BAR), text(LAB / "app" / "Chrome" / "Ui" / "DocumentTabs.cs")
+        self.assertIn("public sealed partial class DiskChoiceBar : VBoxContainer", bar)
+        self.assertIn("Name = BarName; Visible = false;", bar)
+        self.assertIn("line.AutowrapMode = TextServer.AutowrapMode.WordSmart; AddChild(line);", bar)
+        self.assertIn("var buttons = new HFlowContainer { Name = ButtonsName }; AddChild(buttons);", bar)
+        for word in ("ShowWord", "KeepWord", "FileWord"):
+            self.assertIn(f"Safe.Raise(Chosen, DiskChoice.{word});", bar)
+        self.assertIn("        Visible = document.DiskText != null;\n        if (!Visible) return;\n", bar)
+        # The bar changes no document and runs no row.
+        for word in ("DocumentSet", "Execute", ".Disk(", "DiskText =", "ShowsDisk =", ".Text ="):
+            self.assertNotIn(word, bar.replace("line.Text =", "").replace("show.Text =", ""), word)
+        body = tabs.split("public sealed partial class DocumentBody : VBoxContainer")[1]
+        self.assertIn("        AddChild(gate);\n        disk.Chosen += word => Safe.Raise(DiskChosen, word);\n        AddChild(disk);\n        AddChild(details);\n", body)
+        self.assertIn("        disk.Offer(document);\n        if (text.Text != document.Shown) text.Text = document.Shown;\n", body)
+        self.assertIn("private readonly TextEdit text = new() { Editable = false, SizeFlagsVertical = SizeFlags.ExpandFill };", body)
+
+    def test_the_shell_runs_the_row_and_dumps_the_choice(self):
+        documents, chrome = text(PROJECT / "D02" / "ShellDocuments.cs"), text(PROJECT / "ShellChrome.cs")
+        self.assertIn("        body.DiskChosen += word => Run?.Invoke(DiskChoice.Row, word, UserEvent.Click(DiskChoice.BarInput));\n", documents)
+        # The row is one of the set's: the documents' host takes it from the registry, and outside sample mode it waits.
+        self.assertIn("            if (DocumentSet.Handles(id)) Rows.Add(id);\n", documents)
+        self.assertIn("        sampleOn ? documents?.Unavailable(command, argument) : Waiting;\n", documents)
+        self.assertIn("        string line = set.Execute(command, argument);\n", documents)
+        self.assertLess(chrome.index("_ when ShellDocuments.Handles(command) => ShellDocuments.Unavailable(command, argument),"),
+                        chrome.index("_ when ShellRows.Answers(command, argument) => ShellRows.Unavailable(command, argument),"))
+        self.assertLess(chrome.index("case var document when ShellDocuments.Handles(document):"),
+                        chrome.index("case var d03 when ShellRows.Handles(d03, argument): ShellRows.Execute(command, argument, asked); break;"))
+        # No track's rows name it: it is the documents' own.
+        for rows in sorted((PROJECT / "D03").glob("Rows*.cs")):
+            self.assertNotIn("DiskChoice", text(rows), rows.name)
+        dump = documents.split("    public static void Dump(Utf8JsonWriter json)")[1]
+        self.assertIn('            if (choosing == null) json.WriteNull("disk");\n', dump)
+        for line in ('json.WriteString("document", set.Active.Id);',
+                     'json.WriteString("shows", set.Active.ShowsDisk ? DiskChoice.FileWord : DiskChoice.KeepWord);',
+                     'json.WriteString("line", choosing.DiskLine);',
+                     'json.WriteNumber("kept_chars", set.Active.Text.Length);',
+                     'json.WriteNumber("file_chars", set.Active.DiskText!.Length);',
+                     'json.WriteNumber("pane_chars", choosing.ShownText.Length);'):
+            self.assertIn(line, dump)
+        self.assertIn("offering.IsVisibleInTree() && offering.DiskOffered ? offering : null;", dump)
+        # The sample's changed file is the one the script chooses on, one line break longer on disk.
+        d = sidecar()
+        self.assertIn(f'private const string ChangedSinceExit = "{d.RESTORE_CHANGED}";', documents)
+        self.assertIn("store.Write(changed, bytes.Concat(new[] { (byte)'\\n' }).ToArray());", text(self.MODEL))
+
+    def test_the_draft_row(self):
+        rows = json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]
+        row = next(r for r in rows if r["id"] == "file.document.disk")
+        self.assertEqual((row["label"], row["kind"], row["contexts"], row["request"]), ("Choose document version", "app", ["any"], "CR-D03-20"))
+        self.assertEqual(rows[-1], row)
+        table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        self.assertNotIn("file.document.disk", [r["id"] for r in table["commands"]])
+        # Its kind is that of the table's row that drops a document's contents and touches no file.
+        self.assertEqual(next(r["kind"] for r in table["commands"] if r["id"] == "file.document.close"), row["kind"])
+        for keys in ("keymap.json", "keymap-d03.json"):
+            self.assertNotIn("file.document.disk", text(LAB / "data" / "design" / keys))
+        self.assertIn("| CR-D03-20 | `file.document.disk`", text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md"))
+
+    def test_the_restore_script_and_its_expectation(self):
+        d = sidecar()
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-restore.json"))
+        self.assertEqual(script["name"], d.RESTORE)
+
+        def did(step):
+            if "wait_ms" in step:
+                return f"wait {step['wait_ms']} ms"
+            if "click_text" in step:
+                return "click text " + step["click_text"]
+            return " ".join(filter(None, ("command", step["command"], step.get("argument"))))
+
+        self.assertEqual(["start"] + [did(step) for step in script["steps"]], d.RESTORE_STEPS)
+        self.assertEqual(len(d.RESTORE_ACTIVE), len(d.RESTORE_STEPS))
+        self.assertIn(d.RESTORE, d.IN_SAMPLE_MODE)
+        self.assertNotIn(d.RESTORE, d.ON_FIXTURE)
+        self.assertIs(d.EXPECT[d.RESTORE], d.expect_restore)
+        # A press is a click on the one control with that text, so the script names each button by its face.
+        self.assertEqual([step["click_text"] for step in script["steps"] if "click_text" in step],
+                         [d.RESTORE_SHOW["keep"], d.RESTORE_SHOW["file"], d.RESTORE_BUTTONS[0]])
+        changed = d.SAMPLE_DOCUMENTS.index(d.RESTORE_CHANGED)
+
+        def dumps(change=None):
+            out = []
+            for i, do in enumerate(d.RESTORE_STEPS):
+                tabs = [{"id": doc, "lamp": "NotCompiled" if doc.endswith(".6cs") else "Clean",
+                         "dirty": doc == d.RESTORE_CHANGED and d.RESTORE_KEPT <= i < d.RESTORE_SAVED,
+                         "diskChanged": doc == d.RESTORE_CHANGED and i < d.RESTORE_KEPT} for doc in d.SAMPLE_DOCUMENTS]
+                lines = [["frame", "Ready"]] + ([["frame", d.RESTORE_SAID[i]]] if i in d.RESTORE_SAID else [])
+                disk, shows = None, d.RESTORE_SHOWS.get(i)
+                if shows:
+                    disk = {"document": d.RESTORE_CHANGED, "shows": shows, "line": d.RESTORE_LINE[shows], "kept_chars": 40, "file_chars": 41,
+                            "pane_chars": 41 if shows == "file" else 40}
+                    lines += [["pane", word] for word in (d.RESTORE_LINE[shows], d.RESTORE_SHOW[shows], *d.RESTORE_BUTTONS)]
+                out.append({"do": do, "sample": True, "errors": {"count": 0, "failures": 0}, "lines": lines,
+                            "documents": {"active": d.RESTORE_ACTIVE[i], "tabs": tabs, "disk": disk}})
+            if change:
+                change(out)
+            return out
+
+        self.assertEqual(d.expect_restore(dumps(), {}, None), [])
+        offered = {"document": d.RESTORE_CHANGED, "shows": "keep", "line": d.RESTORE_LINE["keep"], "kept_chars": 40, "file_chars": 41, "pane_chars": 40}
+        for name, change in (("the mark stays after keep", lambda out: out[12]["documents"]["tabs"][changed].update(diskChanged=True)),
+                             ("another document marked", lambda out: out[0]["documents"]["tabs"][1].update(diskChanged=True)),
+                             ("the mark gone before the choice", lambda out: out[9]["documents"]["tabs"][changed].update(diskChanged=False)),
+                             ("not unsaved after keep", lambda out: out[11]["documents"]["tabs"][changed].update(dirty=False)),
+                             ("unsaved before the choice", lambda out: out[6]["documents"]["tabs"][changed].update(dirty=True)),
+                             ("unsaved after Save", lambda out: out[13]["documents"]["tabs"][changed].update(dirty=True)),
+                             ("a choice on the other document", lambda out: out[2]["documents"].update(disk=dict(offered))),
+                             ("a choice after keep", lambda out: out[12]["documents"].update(disk=dict(offered))),
+                             ("the bar's words with no choice", lambda out: out[9]["lines"].append(["pane", d.RESTORE_BUTTONS[0]])),
+                             ("no choice on the changed document", lambda out: out[4]["documents"].update(disk=None)),
+                             ("the wrong version", lambda out: out[7]["documents"]["disk"].update(shows="keep")),
+                             ("the pane's text is not the file's", lambda out: out[7]["documents"]["disk"].update(pane_chars=40)),
+                             ("the pane's text is not the exit's", lambda out: out[8]["documents"]["disk"].update(pane_chars=41)),
+                             ("the two versions the same", lambda out: out[4]["documents"]["disk"].update(file_chars=40)),
+                             ("the line of the other version", lambda out: out[8]["documents"]["disk"].update(line=d.RESTORE_LINE["file"])),
+                             ("a button gone", lambda out: out[5]["lines"].remove(["pane", d.RESTORE_BUTTONS[1]])),
+                             ("a button twice", lambda out: out[6]["lines"].append(["pane", d.RESTORE_BUTTONS[0]])),
+                             ("both faces of the first button", lambda out: out[4]["lines"].append(["pane", d.RESTORE_SHOW["file"]])),
+                             ("the refusal not said", lambda out: out[3]["lines"].remove(["frame", d.RESTORE_SAID[3]])),
+                             ("Save not refused", lambda out: out[6]["lines"].remove(["frame", d.RESTORE_SAID[6]])),
+                             ("Save not said", lambda out: out[13]["lines"].remove(["frame", d.RESTORE_SAID[13]])),
+                             ("a lamp changed", lambda out: out[13]["documents"]["tabs"][changed].update(lamp="Clean")),
+                             ("another document shown", lambda out: out[10]["documents"].update(active=d.RESTORE_OTHER)),
+                             ("an error", lambda out: out[11]["errors"].update(failures=1)),
+                             ("outside", lambda out: out[0].update(sample=False))):
+            self.assertEqual(len(d.expect_restore(dumps(change), {}, None)), 1, name)
+        self.assertEqual(len(d.expect_restore(dumps()[:-1], {}, None)), 1)
+
+    def test_console_and_look_lab_checks_carry_d16(self):
+        name = "D03D16BothVersionsAreKeptUntilTheSolverChooses"
+        self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
+        self.assertIn('"file.log.compare", "file.document.disk" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
+        lane = text(LAB / "app" / "Live" / "D03UiD.cs")
+        self.assertIn("        ADocumentChangedOnDiskOffersBothVersions(host, frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_DISK_CHOICE words=" + words.Count + " versions=2");', lane)
 
 
 if __name__ == "__main__":

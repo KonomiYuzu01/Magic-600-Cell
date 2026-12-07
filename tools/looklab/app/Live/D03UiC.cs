@@ -761,7 +761,7 @@ internal static class D03UiC
     // is left with its arrangement and without previews.
     private static void APreparedLayoutIsAChipWithItsSchematic(ChromeFrame frame, string fault)
     {
-        string stored = frame.Model.Store(); LayoutPreviews? before = frame.Previews;
+        string stored = frame.Model.Store(); LayoutPreviews? before = frame.Previews; LayoutPreviews? made = null;
         var content = new Label { Text = "p" }; frame.AddPane("check.p", "Check P", content);
         Button? Named(string name) => frame.FindChild(name, true, false) as Button;
         PanelContainer[] Cells(LayoutPreviewSheet from) => from.FindChild(LayoutPreviewSheet.SchematicName, true, false).GetChildren().OfType<PanelContainer>().ToArray();
@@ -769,7 +769,7 @@ internal static class D03UiC
         try
         {
             Require(before == null && Named(ChromeFrame.PreviewChip) == null, fault, "Look Lab's own frame holds layout previews");
-            var previews = new LayoutPreviews(frame.Model); frame.Previews = previews; frame.Flush();
+            LayoutPreviews previews = made = new LayoutPreviews(frame.Model); frame.Previews = previews; frame.Flush();
             Require(Named(ChromeFrame.PreviewChip) == null && !frame.OpenLayoutPreview(), fault, "a chip shows, or a sheet opens, with no layout prepared");
             string shown = frame.Model.Store(), other = frame.Model.PairArrangement == "side" ? "stacked" : "side";
             Require(previews.Prepare("layout.stacked", "Stacked", "layout.6cs", arranged => arranged.SetPairArrangement(other, .5)) == null, fault, "the layout was not prepared");
@@ -822,7 +822,7 @@ internal static class D03UiC
         }
         finally
         {
-            frame.PreviewSheet?.Close(); frame.Previews = before;
+            frame.PreviewSheet?.Close(); frame.Previews = before; made?.Dispose();
             frame.RemovePane("check.p"); content.Free();
             frame.Model.Apply(stored); frame.Flush();
         }

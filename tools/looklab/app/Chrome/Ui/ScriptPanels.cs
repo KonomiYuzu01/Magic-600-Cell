@@ -142,6 +142,15 @@ public sealed partial class SixCsEditor : VBoxContainer
         Show(Open != null && programs.Any(p => p.Id == Open.Id) ? Open.Id : programs.FirstOrDefault()?.Id);
     }
 
+    // ADR-D03 D13: another surface (a notebook cell) edited a program. The editor takes its text and raises nothing.
+    public void Take(ScriptProgram program)
+    {
+        int at = programs.FindIndex(p => p.Id == program.Id);
+        if (at < 0) return;
+        programs[at] = program;
+        if (Open?.Id == program.Id) Show(program.Id, Code.GetCaretLine() + 1);
+    }
+
     public void Show(string? id, int line = 0)
     {
         Open = programs.FirstOrDefault(p => p.Id == id);
@@ -662,7 +671,7 @@ public static class ScriptFrames
 public sealed partial class ScriptPanelHost : PanelContainer
 {
     public AuthorClass Author { get; }
-    public ScriptPanelSpec? Spec { get; }
+    public ScriptPanelSpec? Spec { get; private set; }
     public string PanelId { get; }
     public bool Pinned { get; private set; }
     public string Target { get; private set; } = "";
@@ -681,6 +690,10 @@ public sealed partial class ScriptPanelHost : PanelContainer
         Refresh();
     }
 
+    // ADR-D03 D13: the host's spec changed and a widget of the panel shows the change in place (a notebook cell that
+    // is typed in). The panel keeps the spec for the next time it is drawn, and draws nothing now.
+    public void Take(ScriptPanelSpec? spec) => Spec = spec;
+
     // What the panel is about: the selection, unless it is pinned.
     public void SetTarget(string target) { if (Pinned || Target == target) return; Target = target; Refresh(); }
 
@@ -688,6 +701,10 @@ public sealed partial class ScriptPanelHost : PanelContainer
     public void Refresh()
     {
         if (!IsInstanceValid(this)) return;
+        // ADR-D03 D13: a notebook column is kept through a redraw and shown its cells again in place, so the cell that
+        // is typed in keeps its caret, and the frame gives it its focus back.
+        NotebookColumn? kept = FindChild(NotebookColumn.ColumnName, true, false) as NotebookColumn;
+        kept?.GetParent().RemoveChild(kept);
         SessionWidgets.Clear(this);
         TokenSet t = tokens(); ScriptPanelSpec? spec = Spec; string id = PanelId;
         var column = new VBoxContainer(); AddChild(column);
@@ -700,7 +717,7 @@ public sealed partial class ScriptPanelHost : PanelContainer
         pin.SetPressedNoSignal(Pinned); pin.Toggled += on => { Pinned = on; Refresh(); }; head.AddChild(pin);
         if (closable) head.AddChild(SessionWidgets.Tool("pane.close", "Unmount this panel", t, () => Safe.Raise(Unmount, id)));
         column.AddChild(new HSeparator());
-        if (spec == null) { column.AddChild(ChromeWidgets.Empty("panel.scripts", "Program missing, slot kept")); return; }
+        if (spec == null) { kept?.QueueFree(); column.AddChild(ChromeWidgets.Empty("panel.scripts", "Program missing, slot kept")); return; }
         if (spec.Rows.Count > 0)
         {
             var grid = new GridContainer { Columns = 2 }; column.AddChild(grid);
@@ -710,7 +727,12 @@ public sealed partial class ScriptPanelHost : PanelContainer
             }
         }
         if (spec.Bars.Count > 0) column.AddChild(new ChartView(new ChartWidget("bars", "", "bars", spec.Bars), tokens));
-        foreach (PanelWidget widget in spec.Widgets) column.AddChild(ScriptWidgets.Build(widget, tokens, (w, v) => Safe.Raise(Edited, w, v)));
+        foreach (PanelWidget widget in spec.Widgets)
+        {
+            if (widget is NotebookWidget notebook && kept != null) { kept.Show(notebook.Cells); column.AddChild(kept); kept = null; }
+            else column.AddChild(ScriptWidgets.Build(widget, tokens, (w, v) => Safe.Raise(Edited, w, v)));
+        }
+        kept?.QueueFree();
     }
 }
 

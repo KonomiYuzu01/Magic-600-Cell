@@ -1,0 +1,50 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-b-tools",
+  "resolution": "1280x720",
+  "note": "ADR-D03 B14 in sample mode (ADR-D01.76; ADR-D01.61): three of the built-in tools' panels, one at a time. panel.mount tools.macro-facts shows Macro facts not run; Run fills its slot with the facts of the macro selected in the Library. Compare macros refuses a run until it is given a second macro, goes stale when Swap pair B is picked and then runs on the two macros. Protection check says whether the macro moves a piece of the locked sample orbit. Each panel carries its declaration, and panel.unmount takes it away. No preview is staged. Residuals and Structure, the effect signatures drawn and a stale result's dimmed lines are the Look Lab check's; whether the panels read well in the dock is the attended row's.",
+  "steps": [
+    {
+      "wait_ms": 3000
+    },
+    {
+      "command": "panel.mount",
+      "argument": "tools.macro-facts"
+    },
+    {
+      "click_control": "ToolRun"
+    },
+    {
+      "command": "panel.unmount",
+      "argument": "tools.macro-facts"
+    },
+    {
+      "command": "panel.mount",
+      "argument": "tools.compare-macros"
+    },
+    {
+      "click_control": "ToolRun"
+    },
+    {
+      "click_control": "ToolOther_Swap_pair_B"
+    },
+    {
+      "click_control": "ToolRun"
+    },
+    {
+      "command": "panel.unmount",
+      "argument": "tools.compare-macros"
+    },
+    {
+      "command": "panel.mount",
+      "argument": "tools.protection-check"
+    },
+    {
+      "click_control": "ToolRun"
+    },
+    {
+      "command": "panel.unmount",
+      "argument": "tools.protection-check"
+    }
+  ]
+}

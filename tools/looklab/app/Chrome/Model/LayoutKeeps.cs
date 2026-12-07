@@ -30,9 +30,11 @@ public sealed class LayoutKeeps
     public const string NoName = "give the layout a name", NoPath = "give a file name", NothingSaved = "no layout is saved; Save as writes one";
     public const string SwitchWords = "it takes session:on or session:off";
 
-    private readonly Dictionary<string, string> working = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, string> session = new(StringComparer.Ordinal);
-    private readonly HashSet<string> opened = new(StringComparer.Ordinal);
+    // A saved layout's name is one name in any case, so a layout's id is too: "user:Blocks" saved over as "blocks" is
+    // the same layout, with the same working arrangement. No two presets' ids differ by case alone.
+    private readonly Dictionary<string, string> working = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Dictionary<string, string> session = new(StringComparer.OrdinalIgnoreCase);
+    private readonly HashSet<string> opened = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<string> names = new();
     private readonly Dictionary<string, string> saved = new(StringComparer.OrdinalIgnoreCase);
 

@@ -1,0 +1,49 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-d-log-view",
+  "resolution": "1280x720",
+  "note": "ADR-D03 D14 in sample mode (ADR-D01.82): a checked log's pane is the view of its saved state. It opens at the saved state with the chip \"saved\"; Back steps through the log's entries as a preview and stops at the log's start; showing another document and the log again keeps the scrub where it was; Forward comes back to the saved state and stops there; a log whose check failed, a script and the session have no view. Nothing is committed and nothing is imported. The scrub's drag, and whether the block reads well above the log's text, are the attended row's.",
+  "steps": [
+    {
+      "wait_ms": 3000
+    },
+    {
+      "command": "file.document.open",
+      "argument": "mid.sample-log"
+    },
+    {
+      "click_control": "LogViewBack"
+    },
+    {
+      "click_control": "LogViewBack"
+    },
+    {
+      "click_control": "LogViewBack"
+    },
+    {
+      "command": "file.document.open",
+      "argument": "census.6cs"
+    },
+    {
+      "command": "file.document.open",
+      "argument": "mid.sample-log"
+    },
+    {
+      "click_control": "LogViewForward"
+    },
+    {
+      "click_control": "LogViewForward"
+    },
+    {
+      "click_control": "LogViewForward"
+    },
+    {
+      "command": "file.document.open",
+      "argument": "bad-hash.sample-log"
+    },
+    {
+      "command": "file.document.open",
+      "argument": "session"
+    }
+  ]
+}

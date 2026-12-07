@@ -449,8 +449,16 @@ public sealed partial class ChromeFrame : Control
     public LayoutPreviews? Previews
     {
         get => previews;
-        set { if (previews != null) previews.Changed -= KeepsChanged; previews = value; if (previews != null) previews.Changed += KeepsChanged; dirty = true; }
+        set
+        {
+            if (previews != null) { previews.Changed -= KeepsChanged; previews.Rest = null; }
+            previews = value;
+            if (previews != null) { previews.Changed += KeepsChanged; previews.Rest = LayoutRest; }
+            dirty = true;
+        }
     }
+    // The parts of the layout that the frame model does not hold: a change of any makes a prepared layout stale.
+    private string LayoutRest() => Workspace + "\n" + Tokens.Density + "\n" + (Labels ? "labels" : "");
 
     // ADR-D03 C21 (ADR-D03.8): a layout change the pointer did not make says what changed, for a host that gives the
     // frame a LayoutChanges (the shell with D02 on): one line in the layout row, and a one-time mark on each changed
@@ -482,7 +490,7 @@ public sealed partial class ChromeFrame : Control
         new(Workspace, WorkspaceName(Workspace), Model.Store(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Tokens.Density, Labels);
 
     // Who changes the layout is read at the change: a button that is down counts as the pointer acting.
-    private void NoteLayoutChange() => changes?.Note(IsInsideTree() && Input.GetMouseButtonMask() != 0);
+    private void NoteLayoutChange() { changes?.Note(IsInsideTree() && Input.GetMouseButtonMask() != 0); previews?.Look(); }
 
     // The pointer makes the step that follows (a drop that ends a drag): it is not named.
     public void PointerActs() { if (changes != null) changes.Pointer = true; }
@@ -554,7 +562,7 @@ public sealed partial class ChromeFrame : Control
             if (!Model.Apply(stored)) return false;
             baseline = Model.Store();
         }
-        Workspace = id; entered = true; naming = false; dirty = true;
+        Workspace = id; entered = true; naming = false; dirty = true; previews?.Look();
         Safe.Raise(WorkspaceSelected, id);
         return true;
     }
@@ -580,7 +588,7 @@ public sealed partial class ChromeFrame : Control
         if (keeps == null) return "this window keeps no layouts";
         if (LayoutKeeps.NameReason(name, PresetNames) is { } reason) return reason;
         bool over = keeps.IsSaved(name!);
-        Workspace = keeps.SaveAs(Model, Workspace, baseline, name!); baseline = Model.Store(); entered = true; naming = false; dirty = true;
+        Workspace = keeps.SaveAs(Model, Workspace, baseline, name!); baseline = Model.Store(); entered = true; naming = false; dirty = true; previews?.Look();
         Safe.Raise(WorkspaceSelected, Workspace);
         Say(LayoutKeeps.SavedLine(WorkspaceName(Workspace), over));
         return null;

@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using Godot;
 using LookLab.App.Live;
@@ -14,11 +15,30 @@ internal static class ShellDocuments
     private const string SampleModel = "600-cell-Full sample";
     private static readonly HashSet<string> Rows = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, DocumentBody> Bodies = new(StringComparer.Ordinal);
+    // ADR-D03 D14: each log pane's view of its saved state. A pane keeps its view while it shows the same log at the
+    // same bytes, so the scrub stays where it was put.
+    private static readonly Dictionary<string, LogView> Views = new(StringComparer.Ordinal);
     private static DocumentSet? documents;
     private static DocumentRow? row;
     private static bool sampleOn;
     private static string? shownPane;
     private const string ChangedSinceExit = "sweep.6cs";
+    // ADR-D03 D10 (ADR-D03.40): the import of a checked log, on sample data; outside sample mode the row waits.
+    private const string ImportWaiting = "waits for K2's import commit, its recovery checkpoint and its undo journal (ADR-D01.82)";
+    private static LogImport? imports;
+    private static SolvingDemo? sampleDemo;
+    private static ChromeFrame? owner;
+    private static string? imported;
+    // ADR-D03 D11 (ADR-D03.41): "Use this log's layout", on sample data; outside sample mode the row waits.
+    private const string LayoutWaiting = "waits for K2's LayoutRef that names a log's layout and its stored layout value (ADR-D03.41)";
+    // ADR-D03 D12 (ADR-D03.42): comparing two logs, on sample data; outside sample mode the row waits. The log
+    // compared with the log shown (its document id) and the result, or null.
+    private const string CompareWaiting = "waits for K2's replay of two logs (ADR-D03.42)";
+    private const string TabDragInput = "log tab drag", CompareBoxInput = "compare box";
+    private static string? compared;
+    private static LogComparison? comparison;
+    /// <summary>Runs a row for a control of a document's pane, with the user event that asked (ShellChrome sets it).</summary>
+    internal static Action<string, string?, UserEvent?>? Run { get; set; }
 
     public static void Load(ChromeFrame frame, CommandRegistry registry, SampleMount? sample)
     {
@@ -26,8 +46,15 @@ internal static class ShellDocuments
         foreach (string id in registry.Order)
             if (DocumentSet.Handles(id)) Rows.Add(id);
         Bodies.Clear();
+        Views.Clear();
         shownPane = null;
         sampleOn = sample != null;
+        owner = frame;
+        imported = null;
+        compared = null;
+        comparison = null;
+        LogImport gate = imports = new LogImport();
+        gate.Asked += ShowImport;
         // ADR-D03 D3: compile problems go to the shared Problems tab (D03/RowsD.cs, DocumentProblems).
         D03.DocumentProblems.Mount(sample?.Inspect.Feedback);
         // ADR-D03 D4: in sample mode, picks, rail cells and the caret reach the inspector and the editor.
@@ -35,6 +62,7 @@ internal static class ShellDocuments
 
         OrbitRail? rail = sample?.Solve.Rail;
         SolvingDemo? demo = sample?.Solve.Demo;
+        sampleDemo = demo;
         IReadOnlyList<SolvingState> states = demo?.States ?? Array.Empty<SolvingState>();
         var store = new MemoryDocumentStore();
         if (demo != null)
@@ -45,7 +73,8 @@ internal static class ShellDocuments
                 ["census.6cs"] = File.ReadAllText(Path.Combine(folder, "census.6cs")),
                 ["sweep.6cs"] = File.ReadAllText(Path.Combine(folder, "sweep.6cs")),
             };
-            store = SampleDocuments.Store(SampleModel, states, scripts);
+            // ADR-D03 D11: two sample logs carry a layout, one of this model and one of another model's identity.
+            store = SampleDocuments.Store(SampleModel, states, scripts, LogLayout.Sample(frame.Workspaces));
         }
         var compiler = new SampleDocumentCompiler(SampleModel, states);
         // ADR-D03 D3 (D03-E-13): in sample mode the documents come back by the model's restore, from the sample
@@ -57,6 +86,12 @@ internal static class ShellDocuments
 
         var tabs = row = new DocumentRow(set, () => frame.Tokens, () => demo?.State, () => rail?.ByOrbitId ?? false);
         tabs.Activated += id => { if (set.Activate(id)) ShowActive(frame, set); };
+        // ADR-D03 D12: in sample mode a log's tab drags into a split of the pane of the log shown (C18's zones).
+        if (demo != null)
+            tabs.TabMade = (tab, document) =>
+            {
+                if (document.Kind == DocumentKind.Log && frame.PaneDrags) frame.PaneDrag.Follow(tab, PaneOf(document)!, () => TabDrag(frame, set, document));
+            };
         frame.SetDocumentRow(tabs);
         frame.Rebuilt += tabs.Refresh;
         frame.Recoloured += tabs.Refresh;
@@ -86,10 +121,85 @@ internal static class ShellDocuments
         frame.Say(line);
     }
 
+    /// <summary>ADR-D03 D10: why the import row cannot run now, or null. Outside sample mode it waits for K2.</summary>
+    internal static string? ImportReason(string? argument) =>
+        !sampleOn ? ImportWaiting : documents is { } set && imports is { } gate ? gate.Reason(set.Active, argument) : LogImport.NeedsLog;
+
+    /// <summary>
+    /// ADR-D03 D10: the import row on sample data. No argument asks on the log's pane; cancel closes the question;
+    /// confirm, by the bar's press only, shows the log's saved state as the sample session's. The layout, the view
+    /// and the preferences are not touched.
+    /// </summary>
+    internal static void Import(string? argument, UserEvent? asked)
+    {
+        if (!sampleOn || documents is not { } set || imports is not { } gate || owner is not { } frame || !GodotObject.IsInstanceValid(frame)) return;
+        Document shown = set.Active;
+        switch (LogImport.Word(argument))
+        {
+            case LogImport.CancelWord:
+                if (gate.Close()) frame.Say(LogImport.CancelledLine(shown));
+                break;
+            case LogImport.ConfirmWord:
+                if (gate.Confirm(shown, asked) is not { } facts) { frame.Say(LogImport.SolversOwn, true); break; }
+                if (sampleDemo is { } demo) LogImport.Sample(demo, facts);
+                imported = shown.Id;
+                frame.Say(LogImport.ImportedLine(shown, facts));
+                break;
+            default:
+                frame.Say(gate.Ask(shown));
+                break;
+        }
+    }
+
+    // The import's bar shows on the pane of the log that is asked about, and on no other.
+    private static void ShowImport()
+    {
+        if (documents is not { } set || imports is not { } gate) return;
+        foreach (KeyValuePair<string, DocumentBody> body in Bodies)
+            if (GodotObject.IsInstanceValid(body.Value)) body.Value.AskImport(body.Key == "document:" + set.Active.Id && gate.AskingOf(set.Active));
+    }
+
+    private static string? PaneOf(Document document) => document.Kind == DocumentKind.Session ? null : "document:" + document.Id;
+
+    // ADR-D03 D14 (ADR-D01.82; D03-E-16): in sample mode the pane of a checked log is the view of its saved state,
+    // with the scrub over its history. A log whose check did not pass, a script and the session have no view, and
+    // outside sample mode a log's pane is its text, as it was. The view reads the log: the session is not touched.
+    private static void ShowView(string pane, DocumentBody body, Document document)
+    {
+        LogView? view = !sampleOn ? null : Views.TryGetValue(pane, out LogView? kept) && kept.Shows(document) ? kept : LogView.Of(document);
+        if (view != null) Views[pane] = view; else Views.Remove(pane);
+        body.View(view);
+    }
+
+    /// <summary>ADR-D03 D11: why "Use this log's layout" cannot run now, or null. Outside sample mode it waits for K2.</summary>
+    internal static string? LayoutReason(string? argument) =>
+        !sampleOn ? LayoutWaiting
+        : documents is { } set && owner is { } frame && GodotObject.IsInstanceValid(frame) ? LogLayout.Reason(set.Active, frame.Model, PaneOf(set.Active), argument) : LogLayout.NeedsLog;
+
+    /// <summary>
+    /// ADR-D03 D11: the layout the log shown carries becomes the frame's arrangement, as one named step of the layout
+    /// history; the log's pane stays. The log's view and preferences are not read, and the session is not touched.
+    /// </summary>
+    internal static void UseLayout()
+    {
+        if (!sampleOn || documents is not { } set || owner is not { } frame || !GodotObject.IsInstanceValid(frame)) return;
+        Document shown = set.Active;
+        if (LogLayout.Of(shown) is not { } value) return;
+        bool applied = false;
+        void Apply() => applied = LogLayout.Apply(frame.Model, value, PaneOf(shown));
+        if (D03.RowsC.LayoutStep is { } step) step(LogLayout.StepName(shown), Apply); else Apply();
+        if (applied) frame.Say(LogLayout.UsedLine(shown)); else frame.Say(frame.Model.Refusal ?? LogLayout.NoLayout, true);
+    }
+
     private static void ShowActive(ChromeFrame frame, DocumentSet set)
     {
         Document document = set.Active;
-        string? pane = document.Kind == DocumentKind.Session ? null : "document:" + document.Id;
+        // ADR-D03 D10: a question about another log, or about other bytes of this one, closes.
+        imports?.Shown(document);
+        string? pane = PaneOf(document);
+        // ADR-D03 D12: a comparison is of the log shown at the bytes both logs have: another document, or other
+        // bytes, ends it.
+        if (compared != null && (pane != shownPane || !StillCompared(set))) EndCompare(frame);
         if (shownPane is { } old && old != pane && frame.Model.IsOpen(old)) frame.Model.Close(old);
         shownPane = pane;
         if (pane == null)
@@ -97,17 +207,133 @@ internal static class ShellDocuments
             frame.Model.Activate(FrameModel.Pair);
             return;
         }
-        if (!Bodies.TryGetValue(pane, out DocumentBody? body))
-        {
-            body = new DocumentBody();
-            Bodies.Add(pane, body);
-        }
+        DocumentBody body = BodyOf(pane);
         body.Show(document, set.Problems());
+        ShowView(pane, body, document);
+        ShowImport();
         // A verified log opens as a free view bound to its saved state (ADR-D01.42, rev5); a log whose compile fails
         // carries no chip (rev6), and a script is an editor pane, no view of a state.
         frame.AddPane(pane, document.Name, body, ViewBinding.Of(document.Binding));
         if (!frame.Model.IsOpen(pane)) frame.Model.Drop(pane, FrameModel.Pair, DropZone.Right);
         else frame.Model.Activate(pane);
+    }
+
+    private static DocumentBody BodyOf(string pane)
+    {
+        if (Bodies.TryGetValue(pane, out DocumentBody? body)) return body;
+        body = new DocumentBody();
+        body.ImportAnswered += word => Run?.Invoke(LogImport.Row, word, UserEvent.Click(LogImport.BarInput));
+        // ADR-D03 D12: Close on the comparison's block runs the row with no argument.
+        body.CompareClosed += () => Run?.Invoke(LogCompare.Row, null, UserEvent.Click(CompareBoxInput));
+        // ADR-D03 D16: a button of the disk choice's bar runs the row with its word.
+        body.DiskChosen += word => Run?.Invoke(DiskChoice.Row, word, UserEvent.Click(DiskChoice.BarInput));
+        Bodies.Add(pane, body);
+        return body;
+    }
+
+    // ADR-D03 D12: whether the result held is still of the log shown and the log compared, at the bytes they have.
+    private static bool StillCompared(DocumentSet set) =>
+        compared is { } id && comparison is { } result && set.Documents.FirstOrDefault(document => document.Id == id) is { } other && result.Of(set.Active, other);
+
+    // Whether the two logs are side by side now: the comparison holds and both panes are open.
+    private static bool Comparing(ChromeFrame frame, DocumentSet set) =>
+        StillCompared(set) && PaneOf(set.Active) is { } pane && frame.Model.IsOpen(pane) && frame.Model.IsOpen("document:" + compared);
+
+    /// <summary>ADR-D03 D12: why "Compare with log" cannot run now, or null. Outside sample mode it waits for K2.</summary>
+    internal static string? CompareReason(string? argument)
+    {
+        if (!sampleOn) return CompareWaiting;
+        if (documents is not { } set || owner is not { } frame || !GodotObject.IsInstanceValid(frame)) return LogCompare.NeedsLog;
+        (DropZone zone, string? name) = LogCompare.Read(argument);
+        // No name closes the comparison shown; with none shown the row needs the other log's name.
+        if (name == null) return Comparing(frame, set) ? null : LogCompare.Reason(set.Active, null, zone);
+        Document? other = set.Named(name);
+        if (LogCompare.Reason(set.Active, other, zone) is { } why) return why;
+        if (!Comparing(frame, set) || other!.Id != compared) return null;
+        FrameModel probe = LayoutPreviews.CopyOf(frame.Model);
+        LogCompare.Lay(probe, PaneOf(other)!, PaneOf(set.Active)!, zone);
+        return probe.Store() == frame.Model.Store() ? LogCompare.Already : null;
+    }
+
+    /// <summary>
+    /// ADR-D03 D12: the log named opens beside the log shown, at the edge named, as one named step of the layout
+    /// history, and its pane shows the result of comparing the two. No argument closes the comparison. It reads the
+    /// two logs: the session is not touched.
+    /// </summary>
+    internal static void Compare(string? argument)
+    {
+        if (!sampleOn || documents is not { } set || owner is not { } frame || !GodotObject.IsInstanceValid(frame)) return;
+        (DropZone zone, string? name) = LogCompare.Read(argument);
+        if (name == null)
+        {
+            if (EndCompare(frame)) frame.Say(LogCompare.Ended);
+            return;
+        }
+        Document shown = set.Active;
+        if (set.Named(name) is not { } other || LogCompare.Compare(shown, other) is not { } result) return;
+        if (PaneOf(shown) is not { } beside || PaneOf(other) is not { } pane) return;
+        DocumentBody body = BodyOf(pane);
+        body.Show(other, set.Problems());
+        ShowView(pane, body, other);
+        frame.AddPane(pane, other.Name, body, ViewBinding.Of(other.Binding));
+        string? before = compared is { } old && old != other.Id ? "document:" + old : null;
+        bool dropped = false;
+        void Apply()
+        {
+            // A log compared before gives its place to this one, in the same step.
+            if (before != null && frame.Model.IsOpen(before)) frame.Model.Close(before);
+            dropped = LogCompare.Lay(frame.Model, pane, beside, zone);
+        }
+        if (D03.RowsC.LayoutStep is { } step) step(LogCompare.StepName(shown, other), Apply); else Apply();
+        if (!dropped)
+        {
+            frame.Say(frame.Model.Refusal ?? LogCompare.NeedsOther, true);
+            return;
+        }
+        compared = other.Id;
+        comparison = result;
+        ShowCompare();
+        frame.Say(result.Said);
+    }
+
+    // The comparison's block shows on the pane of the log compared, and on no other.
+    private static void ShowCompare()
+    {
+        foreach (KeyValuePair<string, DocumentBody> body in Bodies)
+            if (GodotObject.IsInstanceValid(body.Value)) body.Value.Compare(compared != null && body.Key == "document:" + compared ? comparison : null);
+    }
+
+    // Ends the comparison: the compared log's pane closes, as one named layout step, and its tab stays.
+    private static bool EndCompare(ChromeFrame frame)
+    {
+        if (compared is not { } old) return false;
+        compared = null;
+        comparison = null;
+        string pane = "document:" + old;
+        if (frame.Model.IsOpen(pane))
+        {
+            void Close() => frame.Model.Close(pane);
+            if (D03.RowsC.LayoutStep is { } step) step(LogCompare.EndStep, Close); else Close();
+        }
+        ShowCompare();
+        return true;
+    }
+
+    // The rules of a log's tab dragged over the centre's panes: the drop is on the pane of the log shown, at an
+    // edge, and it runs the row with the edge and the log, by the pointer's own release.
+    private static PaneDragRules TabDrag(ChromeFrame frame, DocumentSet set, Document dragged)
+    {
+        string? Reason(string target, DropZone zone) => LogCompare.DropReason(set.Active, dragged, target == PaneOf(set.Active), zone);
+        return new PaneDragRules(dragged.Name, Reason, (target, zone) =>
+        {
+            if (Reason(target, zone) is { } why)
+            {
+                frame.Say(why, true);
+                return false;
+            }
+            Run?.Invoke(LogCompare.Row, LogCompare.EdgeWord(zone) + ":" + dragged.Name, UserEvent.Click(TabDragInput));
+            return compared == dragged.Id;
+        });
     }
 
     public static void Dump(Utf8JsonWriter json)
@@ -145,6 +371,50 @@ internal static class ShellDocuments
             json.WriteStartArray("problems");
             foreach (DocumentProblem problem in set.Problems()) json.WriteStringValue(problem.Text);
             json.WriteEndArray();
+            // ADR-D03 D10: the log the import asks about, whether its bar shows, and the log last imported.
+            json.WriteString("import", imports?.Asking);
+            json.WriteBoolean("import_bar", Bodies.Values.Any(body => GodotObject.IsInstanceValid(body) && body.ImportAsked && body.IsVisibleInTree()));
+            json.WriteString("imported", imported);
+            // ADR-D03 D12: the log compared with the log shown, whether its block shows, and the result's lines.
+            bool comparing = owner is { } frame && GodotObject.IsInstanceValid(frame) && Comparing(frame, set);
+            json.WriteString("compared", comparing ? compared : null);
+            json.WriteBoolean("compare_box", Bodies.Values.Any(body => GodotObject.IsInstanceValid(body) && body.Compared && body.IsVisibleInTree()));
+            json.WriteStartArray("compare");
+            foreach (string line in comparing && comparison is { } result ? result.Lines : Array.Empty<string>()) json.WriteStringValue(line);
+            json.WriteEndArray();
+            // ADR-D03 D14: the view of the log shown, where its block shows: the scrub's position in the log's
+            // history, whether that is the saved state, and the view's words.
+            LogView? viewed = PaneOf(set.Active) is { } pane && Bodies.TryGetValue(pane, out DocumentBody? shown) && GodotObject.IsInstanceValid(shown) && shown.IsVisibleInTree()
+                ? shown.Viewing : null;
+            if (viewed == null) json.WriteNull("view");
+            else
+            {
+                json.WriteStartObject("view");
+                json.WriteString("log", viewed.Log);
+                json.WriteNumber("position", viewed.Position);
+                json.WriteNumber("count", viewed.Count);
+                json.WriteBoolean("saved", viewed.AtSaved);
+                json.WriteStartArray("lines");
+                foreach (string line in viewed.Lines) json.WriteStringValue(line);
+                json.WriteEndArray();
+                json.WriteEndObject();
+            }
+            // ADR-D03 D16: the choice the pane of the document shown offers, where its bar shows: the document, the
+            // version the pane shows, the bar's line, and the lengths of the two versions and of the pane's text.
+            DocumentBody? choosing = set.Active.DiskText != null && PaneOf(set.Active) is { } diskPane && Bodies.TryGetValue(diskPane, out DocumentBody? offering) &&
+                GodotObject.IsInstanceValid(offering) && offering.IsVisibleInTree() && offering.DiskOffered ? offering : null;
+            if (choosing == null) json.WriteNull("disk");
+            else
+            {
+                json.WriteStartObject("disk");
+                json.WriteString("document", set.Active.Id);
+                json.WriteString("shows", set.Active.ShowsDisk ? DiskChoice.FileWord : DiskChoice.KeepWord);
+                json.WriteString("line", choosing.DiskLine);
+                json.WriteNumber("kept_chars", set.Active.Text.Length);
+                json.WriteNumber("file_chars", set.Active.DiskText!.Length);
+                json.WriteNumber("pane_chars", choosing.ShownText.Length);
+                json.WriteEndObject();
+            }
         }
         json.WriteEndObject();
     }

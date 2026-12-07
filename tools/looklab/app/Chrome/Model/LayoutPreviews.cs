@@ -13,6 +13,8 @@ namespace Magic600.Chrome;
 //   panes the layout would close, with Apply and Dismiss.
 // - Apply is the solver's action. It uses the held value and never a name; the host makes it one step of the layout
 //   history. A preview is stale after any layout change, and a stale preview is not applied: the program runs again.
+//   A layout change is a change of the frame's stored arrangement, of the maximised pair, or of a part of the layout
+//   the frame model does not hold (the layout in use, the density, the labels), which the host names (Rest).
 // No layout value is stored before its payload packet exists (K2): previews live on sample data, in memory.
 public sealed record LayoutPreview(string Id, string Name, string Source, string Value, int Revision);
 
@@ -20,7 +22,7 @@ public sealed record LayoutPreview(string Id, string Name, string Source, string
 // group of panes with its tabs.
 public sealed record LayoutBox(string Kind, IReadOnlyList<string> Panes, double X, double Y, double W, double H);
 
-public sealed class LayoutPreviews
+public sealed class LayoutPreviews : IDisposable
 {
     // The layout row's argument that applies a preview (work.layout.set): "preview:<id>".
     public const string ApplyRow = "work.layout.set", Argument = "preview:";
@@ -31,24 +33,51 @@ public sealed class LayoutPreviews
     public const string NoPreview = "no layout is prepared", Same = "the layout is arranged so already";
 
     private readonly FrameModel model;
+    private readonly Action watch;
+    private Func<string>? rest;
     private string seen;
+    private int revision;
 
     public LayoutPreview? Current { get; private set; }
-    // The layout revision: it moves with every change of the frame's stored arrangement.
-    public int Revision { get; private set; }
+    // The layout revision: it moves with every layout change. It is read at each change of the frame model and each
+    // time it is asked for, so a change of the host's part is seen whoever asks.
+    public int Revision { get { Look(); return revision; } }
     public bool Stale => Current != null && Current.Revision != Revision;
     // A preview was prepared, applied or dismissed: the frame draws its bar again.
     public event Action? Changed;
 
+    // The parts of the layout the frame model does not hold, as the host reads them now. A host with none leaves it
+    // out. Giving it, or taking it away, is no layout change.
+    public Func<string>? Rest
+    {
+        get => rest;
+        set { Look(); rest = value; seen = Signature(); }
+    }
+
     public LayoutPreviews(FrameModel model)
     {
-        this.model = model; seen = model.Store();
-        model.Changed += () => { string now = model.Store(); if (now != seen) { seen = now; Revision++; } };
+        this.model = model; seen = Signature();
+        watch = Look;
+        model.Changed += watch;
     }
+
+    private string Signature() => model.Store() + "\n" + (model.PairMaximised ? "maximised" : "") + "\n" + rest?.Invoke();
+
+    // Looks at the layout: a difference from what was seen last is one more revision.
+    public void Look()
+    {
+        string now = Signature();
+        if (now != seen) { seen = now; revision++; }
+    }
+
+    // Let go: it listens to the frame model no more.
+    public void Dispose() => model.Changed -= watch;
 
     // The frame's arrangement on a model of its own, with the frame's dock panels: what a program changes and what
     // the validator runs on, so nothing of the frame moves.
-    private FrameModel Copy()
+    private FrameModel Copy() => CopyOf(model);
+
+    public static FrameModel CopyOf(FrameModel model)
     {
         var copy = new FrameModel();
         foreach (var dock in model.Docks) foreach (string panel in dock.Value.Panels) copy.AddDockPanel(dock.Key, panel);

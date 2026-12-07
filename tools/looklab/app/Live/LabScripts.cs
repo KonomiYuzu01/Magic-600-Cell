@@ -16,6 +16,15 @@ namespace LookLab.App.Live;
 internal sealed class LabScripts
 {
     public const string DefaultPreset = "default", CensusPanel = "census.orbits", TunerPanel = "mounts.tuner", FactsPanel = "mounts.facts", RingView = "scriptview";
+    // ADR-D03 D13 (ADR-D03.38): the sample notebook, a panel of the census module whose one widget is a notebook
+    // column of the module's cells. It is mounted by panel.mount with its id, and by nothing else.
+    public const string NotebookPanel = "census.notebook", NotebookModule = "census";
+    private readonly NotebookRuns cellRuns = new();
+    // The notebook's cells while one of them is typed in, and the module text they are the cells of.
+    private IReadOnlyList<NotebookCell>? heldCells;
+    private string? heldSource;
+    // The panel host that draws the notebook now, if its panel is the one shown in its slot.
+    private ScriptPanelHost? notebookHost;
     public static string SlotId(int slot) => "slot." + (slot + 1);
     public SixCsEditor Editor { get; }
     public ScriptList List { get; }
@@ -122,15 +131,7 @@ internal sealed class LabScripts
             if (entry.Kind != ScriptKind.Preview || SafeMode || !Editor.Code.HasFocus() || (followed == entry.Command && demo.Preview.Pending != null) || Queue.Active.Any()) return;
             followed = entry.Command; run(entry.Command, null);
         };
-        Editor.Edited += program =>
-        {
-            programs[programs.FindIndex(p => p.Id == program.Id)] = program;
-            Register(); List.SetPrograms(programs);
-            feedback.ClearSource(program.File);
-            foreach (ScriptDiagnostic d in SixCsService.Diagnose(program.Source)) feedback.Report(d.Severity, d.Text, program.File, d.Line);
-            string now = string.Join(" ", programs.SelectMany(x => x.Entries).Select(x => x.Command));
-            if (now != exported) { exported = now; ShowSlots(); ApplyMounts(); }
-        };
+        Editor.Edited += program => ProgramEdited(program, false);
         List.Opened += (program, line) => Open(program.Id, line);
         List.RunEntry += entry => run(entry.Command, null);
         List.BindEntry += entry => Capture(entry.Command);
@@ -169,6 +170,8 @@ internal sealed class LabScripts
             RunEntry(item.Command);
         };
         Queue.Changed += () => { if (GodotObject.IsInstanceValid(List)) List.Refresh(); };
+        // ADR-D03 D13: a mounted notebook shows each cell's run and result as they change.
+        Queue.Changed += ShowNotebook; Results.Changed += ShowNotebook;
         // A cancelled task takes its run with it: Esc and a commit both cancel through the task list.
         feedback.Ended += task =>
         {
@@ -233,7 +236,7 @@ internal sealed class LabScripts
     public void Restart()
     {
         foreach (int task in tasks.Values.ToArray()) feedback.Cancel(task);
-        tasks.Clear(); Queue.Clear(); Results.Clear(); ran.Clear(); failed.Clear(); followed = null;
+        tasks.Clear(); cellRuns.Clear(); heldCells = null; Queue.Clear(); Results.Clear(); ran.Clear(); failed.Clear(); followed = null;
         Reload(); Say(ConsoleKind.Echo, $"restarted {programs.Count} programs");
     }
 
@@ -317,6 +320,80 @@ internal sealed class LabScripts
         feedback.Log(argument == null ? word + "();" : $"{word}(\"{argument}\");");
     }
 
+    // A program's text changed, in the editor or in a notebook cell: its entry points, its problems and what its
+    // declarations mount follow. Nothing is run. While a notebook cell is typed in, the script slots are not drawn
+    // again under the caret: what the declarations mount follows when the cell is left (NotebookLeft).
+    private void ProgramEdited(ScriptProgram program, bool typing)
+    {
+        programs[programs.FindIndex(p => p.Id == program.Id)] = program;
+        Register(); List.SetPrograms(programs);
+        feedback.ClearSource(program.File);
+        foreach (ScriptDiagnostic d in SixCsService.Diagnose(program.Source)) feedback.Report(d.Severity, d.Text, program.File, d.Line);
+        string now = string.Join(" ", programs.SelectMany(x => x.Entries).Select(x => x.Command));
+        if (now != exported && !typing) { exported = now; ShowSlots(); ApplyMounts(); }
+        else ShowNotebook();
+    }
+
+    // ADR-D03 D13: a module's cells. The notebook's module keeps the cells it holds while one of them is typed in,
+    // for as long as its text is the one they were held for.
+    private IReadOnlyList<NotebookCell> CellsOf(ScriptProgram module)
+    {
+        if (module.Id != NotebookModule) return Notebook.Cells(module);
+        if (heldCells == null || heldSource != module.Source) { heldCells = Notebook.Cells(module); heldSource = module.Source; }
+        return heldCells;
+    }
+
+    // The notebook's cells as the column shows them: each with its key, a run that waits or failed, the result of
+    // its last run and that result's note.
+    private IReadOnlyList<NotebookShown> NotebookCells(ScriptProgram module) => CellsOf(module).Select(cell =>
+    {
+        string? command = cell.Entry?.Command; ScriptResult? result = command == null ? null : Results.Of(command);
+        string? state = command == null ? null : Queue.Active.Any(item => item.Command == command) ? "pending" : failed.Contains(command) ? "failed" : null;
+        string keys = command == null ? "" : Keys.KeysFor(command, null);
+        return new NotebookShown(cell, keys.Length > 0 ? keys : null, state, result?.Text, result == null ? null : Notebook.Note(cellRuns.EditedSince(cell), result.Since));
+    }).ToArray();
+
+    // The notebook's panel, if a slot shows it, takes the module's cells as they are now: its column shows them in
+    // place, and the panel keeps them for the next time it is drawn (a new target, a theme).
+    private void ShowNotebook()
+    {
+        if (notebookHost == null || !GodotObject.IsInstanceValid(notebookHost)) return;
+        ScriptPanelSpec? spec = Spec(NotebookPanel);
+        notebookHost.Take(spec);
+        if (spec?.Widgets.OfType<NotebookWidget>().FirstOrDefault() is { } widget && notebookHost.FindChild(NotebookColumn.ColumnName, true, false) is NotebookColumn column) column.Show(widget.Cells);
+    }
+
+    // The cell typed in was left: the module is split into its cells again, and what its declarations mount follows.
+    private void NotebookLeft()
+    {
+        heldCells = null;
+        string now = string.Join(" ", programs.SelectMany(x => x.Entries).Select(x => x.Command));
+        if (now != exported) { exported = now; ShowSlots(); ApplyMounts(); }
+        else ShowNotebook();
+    }
+
+    // ADR-D03 D13: a use of the notebook's widget. Run goes through the host's run, as a key or the palette would
+    // send it. An edit replaces the cell's region of its module, which the editor takes, and runs nothing.
+    private void NotebookUsed(string value)
+    {
+        if (programs.FirstOrDefault(p => p.Id == NotebookModule) is not { } module) return;
+        (string verb, int at, string? text) = Notebook.Read(value);
+        if (verb == Notebook.LeaveVerb) { NotebookLeft(); return; }
+        IReadOnlyList<NotebookCell> cells = CellsOf(module);
+        if (at < 0 || at >= cells.Count) return;
+        NotebookCell cell = cells[at];
+        if (verb == Notebook.RunVerb)
+        {
+            if (cell.Entry is { } entry) run(entry.Command, null);
+            return;
+        }
+        if (verb != Notebook.EditVerb || text == null || text == cell.Text || Notebook.Edit(module.Source, cell, text) is not { } source) return;
+        ScriptProgram edited = module with { Source = source };
+        heldCells = Notebook.Held(cells, at, text); heldSource = source;
+        Editor.Take(edited);
+        ProgramEdited(edited, true);
+    }
+
     // Every run goes through the visible queue; the lab's own script commands act at once.
     public void Start(string command)
     {
@@ -332,6 +409,8 @@ internal sealed class LabScripts
         }
         if (Find(command) is not { } entry) { Fail(command + ": its program no longer exports it"); return; }
         (int first, int last) = SixCsService.Region(programs.First(p => p.Id == entry.Program).Source, entry.Line);
+        // ADR-D03 D13: the notebook cell's text at this run, so a later edit of the cell is said on its result.
+        if (entry.Program == NotebookModule && CellsOf(programs.First(p => p.Id == entry.Program)).FirstOrDefault(c => c.Entry?.Command == command) is { } cell) cellRuns.Ran(cell);
         RunItem item = Queue.Enqueue(entry, first, last); failed.Remove(command);
         tasks[item.Id] = feedback.Start($"{entry.Program}.{entry.Name}", "script", entry.Kind != ScriptKind.View).Id;
     }
@@ -645,6 +724,22 @@ internal sealed class LabScripts
         Reload(); Apply();
     }
 
+    // ADR-D03 B13 (ADR-D01.76; ADR-D01.30): the built-in tools' panels. A shipped tool mounts as a program's panel
+    // does, by panel.mount with its id. The solving surface's host gives each panel's spec and takes its widgets'
+    // words; a panel it does not name is a program's.
+    private Func<string, ScriptPanelSpec?>? toolSpec;
+    private Action<string, string, string>? toolUsed;
+    private readonly Dictionary<string, ScriptPanelHost> toolHosts = new(StringComparer.Ordinal);
+    public void HostTools(Func<string, ScriptPanelSpec?> spec, Action<string, string, string> used) { toolSpec = spec; toolUsed = used; }
+
+    // A tool's panel is drawn again where it is mounted: its read follows the state and the Library. No other
+    // panel is drawn again.
+    public void ToolChanged(string panel)
+    {
+        if (!toolHosts.TryGetValue(panel, out ScriptPanelHost? host) || !GodotObject.IsInstanceValid(host)) return;
+        host.Take(Spec(panel)); host.Refresh();
+    }
+
     public bool Mount(string panel)
     {
         frame.Model.ShowDock(DockSide.Right, SlotId(Slots.Mount(panel)));
@@ -655,6 +750,7 @@ internal sealed class LabScripts
 
     private ScriptPanelSpec? Spec(string id)
     {
+        if (toolSpec?.Invoke(id) is { } tool) return tool;
         if (id == CensusPanel && Find("script.census.orbits") != null)
             return new ScriptPanelSpec(id, "Element census", "census.6cs",
                 new (string, string)[] { ("Cells", "600"), ("Sticker slots per cell", "433"), ("Sticker slots", "259,800"), ("Legal generators", "1,200") },
@@ -681,6 +777,11 @@ internal sealed class LabScripts
                 },
             };
         }
+        if (id == NotebookPanel && programs.FirstOrDefault(p => p.Id == NotebookModule) is { } module)
+            return new ScriptPanelSpec(id, "Census notebook", module.File, Array.Empty<(string, string)>(), Array.Empty<(string, double)>())
+            {
+                Widgets = new PanelWidget[] { new NotebookWidget("cells", "", NotebookCells(module)) },
+            };
         if (id == FactsPanel && Find("script.mounts.facts") != null)
             return new ScriptPanelSpec(id, "Selection rings", "mounts.6cs", new (string, string)[] { ("Cells", inspect.Inspector.SelectionCount.ToString()), ("Rings", "1"), ("Orbits", "5") }, Array.Empty<(string, double)>())
             {
@@ -691,6 +792,8 @@ internal sealed class LabScripts
 
     private void Edit(string panel, string widget, string value)
     {
+        if (panel == NotebookPanel) { NotebookUsed(value); return; }
+        if (toolSpec?.Invoke(panel) != null) { toolUsed?.Invoke(panel, widget, value); ToolChanged(panel); return; }
         if (panel != TunerPanel || !tuner.ContainsKey(widget)) return;
         tuner[widget] = widget == "anchor" ? "cell " + (117 + 13 * (int.Parse(tuner["anchor"].Substring(5), CultureInfo.InvariantCulture) - 104) % 600 % 483 + 0) : value;
         ShowSlots(); if (ran.Contains("script.mounts.ring_view")) ApplyMounts(); else frame.Invalidate();
@@ -699,6 +802,7 @@ internal sealed class LabScripts
     private void ShowSlots()
     {
         if (!GodotObject.IsInstanceValid(frame)) return;
+        notebookHost = null; toolHosts.Clear();
         for (int i = 0; i < SlotTabs.Count; i++)
         {
             string? id = Slots.Shown(i);
@@ -714,8 +818,11 @@ internal sealed class LabScripts
                     tab.Pressed += () => Slots.Mount(name); tabs.AddChild(tab);
                 }
             }
-            var host = new ScriptPanelHost(id, Spec(id), () => frame.Tokens, true, AuthorOf(Spec(id)?.Program)) { SizeFlagsVertical = Control.SizeFlags.ExpandFill }; host.Unmount += panel => run("panel.unmount", panel);
+            bool builtIn = toolSpec?.Invoke(id) != null;
+            var host = new ScriptPanelHost(id, Spec(id), () => frame.Tokens, true, builtIn ? AuthorClass.BuiltIn : AuthorOf(Spec(id)?.Program)) { SizeFlagsVertical = Control.SizeFlags.ExpandFill }; host.Unmount += panel => run("panel.unmount", panel);
             host.Edited += (widget, value) => Edit(id, widget, value);
+            if (id == NotebookPanel) notebookHost = host;
+            if (builtIn) toolHosts[id] = host;
             var scroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled }; scroll.AddChild(host); host.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
             column.AddChild(scroll); frame.SetContent(SlotId(i), column);
         }
