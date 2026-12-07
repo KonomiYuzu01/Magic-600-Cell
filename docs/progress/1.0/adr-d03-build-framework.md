@@ -2323,6 +2323,27 @@ Block 5: 31 hours, 5 steps.
 - **Add:** `file.log.import` on sample data: the file check gate, then a bar across the verified log's pane with
   Confirm and Cancel, in the form of the branch switch's gate; the views stay undimmed; preferences, layout and view
   are never applied (a console test).
+- **As built:**
+  - One model holds the two gates (`Chrome/Model/LogImport.cs`). The file check gate: the document shown is a log
+    whose check passed on the bytes it has now, and whose file did not change on disk since; on sample data a log's
+    compile is its check. The confirm gate: `file.log.import` with no argument asks, and the question is of one log
+    at the bytes it was asked at.
+  - The question is a bar at the top of the log's pane, across it (`ImportGateBar`, the first row of
+    `DocumentBody`): "Import this log as the session?", then Confirm and Cancel, with the widgets of the branch
+    switch's gate. Nothing lies over the log or the views, and nothing is dimmed.
+  - Only the press of the bar's Confirm imports. The row with `confirm` from the palette, the command bar or a
+    script imports nothing and says "Confirm is the solver's own action: press Confirm on the log's pane". Cancel,
+    showing another document and a change of the log close the question.
+  - On sample data the import shows the log's saved state as the sample session's: the strip, the rail and the
+    Session tab's signature follow. The sample history keeps its entries. The import takes the log's facts only (its
+    saved state, move count, time and model identity), so it never applies a layout, a view or preferences; a console
+    test imports a log that carries all three and finds the frame's layout as it was.
+  - Outside sample mode the row is offered and refuses with "waits for K2's import commit, its recovery checkpoint
+    and its undo journal (ADR-D01.82)".
+  - Left for K2: the real import commit with its recovery checkpoint and undo journal, and `file.log.check` as a
+    job on a file's bytes.
+  - Checks: one console test; the Look Lab check `TheImportIsAskedOnABarAcrossTheLogsPane`; pins; the window script
+    `d03-d-import`. The owner's sitting takes row 59.
 - **Machine:** L, F. 6 hours.
 
 **D11. "Use this log's layout".** ADR-D03.41; T4-Q8 (1).
@@ -2481,6 +2502,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 56 | With `--d02 --sample`: open the History view, then from the palette run the sample script "stacked" (layout.6cs). Nothing moves; a chip "Layout: Stacked" shows in the top bar and the notice says a layout is prepared. Click the chip: a sheet shows the layout as named boxes, Global over Local, with the History view's box, and says "Closes no pane". Press Escape: the sheet closes and the chip stays. Close the History view: the chip reads stale; open it: Apply is off and the sheet says why. Run the script again, open the chip and press Enter: the pair is stacked, the chip is gone and the History dock's Layout tab has one new step, "Layout preview: Stacked"; Ctrl+Alt+Z takes it back. Prepare it once more and press Delete in the sheet: nothing changes. Say whether the schematic reads as the layout, whether the boxes' names fit, and whether the chip is found | C20 |
 | 57 | With `--d02 --sample`: press 3. The layout changes to Analyse; a line after the layout tabs reads "Layout: Analyse by 3; undo Ctrl+Alt+Z" and each changed cell has a thin edge for about three seconds. Press F twice quickly: the line counts the changes before it ("+2 more"). Press M: the line has no undo key. Click another layout's tab, drag a splitter and drag a pane by its tab: no line is written for these, and the line that stood is gone. Run a layout script from the palette with Enter: its change is named without a key. Press Ctrl+Alt+Z: the line names that key and shows no undo key. Say whether the line is seen where it is, whether its words are right, whether the edge is seen and its three seconds suit, whether the line should clear by itself, whether a click on a palette row should count as the pointer's own step, as it does now, and whether a program's change made while a mouse button is held may go unnamed, as it does now | C21 |
 | 58 | With `--d02 --sample`: open sweep.6cs from the document tabs and press Ctrl+B. The script compiles, its tab takes a lamp and the notice reads "Ctrl+B · Compile document · compiled" with the lamp's word. Open the palette and type "compile": the row shows Ctrl+B. Go to the Session tab: the palette's row is greyed with "the session records live", and Ctrl+B says nothing. Start again without `--sample`: each of the six document rows in the palette is greyed with the reason that names LP4's document services and K2's wiring. Say whether Ctrl+B suits, whether a key whose row is refused should say why, and whether the reason's words are right | D9 |
+| 59 | With `--d02 --sample`: open endgame.sample-log from the document tabs and run "Import a checked log" from the palette. A bar across the top of the log's pane asks "Import this log as the session?" with Confirm and Cancel; nothing is dimmed and the log can be read under it. Press Cancel: the bar goes. Ask again and click another document's tab: the bar goes. Ask again and press Confirm: the notice reads "Imported endgame.sample-log: 2 moves · 01:23:45" and that the layout, the view and the preferences are as they were; the strip, the rail and the Session tab's signature show the log's saved state. Show bad-hash.sample-log: the palette's row is greyed with "the file check did not pass: final hash does not match". Say whether the bar is where you look, whether its words are right, whether Confirm should take the focus when the bar opens, and whether the import should bring the Session tab forward | D10 |
 
 ### 12.7 The second wave
 

@@ -30,6 +30,7 @@ internal static partial class Program
         (nameof(D03D7AStoppedJobOffersRerun), D03D7AStoppedJobOffersRerun),
         (nameof(D03D8TheDumpNamesEveryCell), D03D8TheDumpNamesEveryCell),
         (nameof(D03D9CompileIsCtrlBAndEveryDocumentRowHasAHandler), D03D9CompileIsCtrlBAndEveryDocumentRowHasAHandler),
+        (nameof(D03D10AnImportIsConfirmedOnTheBarAndTakesOnlyTheLogsFacts), D03D10AnImportIsConfirmedOnTheBarAndTakesOnlyTheLogsFacts),
     };
 
     // D9 (ADR-D03.39, .44; T4-Q3 (1); D03-E-12): Compile is Ctrl+B, in the D03 key overlay. The keymap has no context
@@ -73,6 +74,75 @@ internal static partial class Program
         // would cut it to the words it has left.
         const string waiting = "waits for LP4's document services and K2's wiring (ADR-D01.84)";
         Check(Read("../../renderer/shell/project/D02/ShellDocuments.cs").Contains("private const string Waiting = \"" + waiting + "\";", StringComparison.Ordinal), "the shell's reason outside sample mode changed");
+    }
+
+    // D10 (ADR-D03.40, .41; ADR-D01.82; T4-Q4 (1); D03-E-17): the import of a checked log, on sample data. The file
+    // check gate: the document shown is a log whose check passed on the bytes it has now, and whose file did not
+    // change on disk since. The confirm gate: the row asks, and only the press of the bar's Confirm imports; showing
+    // another document, a change of the log and Cancel close the question. The import takes the log's facts only, so
+    // the layout, the view and the preferences stay as they were, whatever the log carries.
+    private static void D03D10AnImportIsConfirmedOnTheBarAndTakesOnlyTheLogsFacts()
+    {
+        var (store, compiler, demo) = D03DSample();
+        // A log that carries a layout, a view and preferences of its own, as a real log may: the import reads none.
+        var frame = new FrameModel(); frame.Drop("editor", FrameModel.Pair, DropZone.Right);
+        var logs = new FrameModel(); Check(logs.SetPairArrangement("stacked", .3) && logs.Store() != frame.Store(), "the log's layout is the frame's");
+        string carried = SampleDocuments.LogText(DocumentTestModel, demo.States[1], new[] { "C01 R01", "C02 R02", "C03 R03" }, "01:23:45");
+        carried = carried.Substring(0, carried.Length - 1) + ",\"layout\":" + logs.Store() + ",\"view\":{\"projection\":\"other\"},\"preferences\":{\"density\":\"compact\",\"labels\":false}}";
+        const string path = "carried" + SampleDocuments.LogExtension;
+        store.Write(path, Encoding.UTF8.GetBytes(carried));
+        DocumentSet set = DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, "census.6cs"), store, compiler);
+        var gate = new LogImport(); int asked = 0; gate.Asked += () => asked++;
+
+        // The file check gate.
+        Equal(gate.Reason(set.Active, null), LogImport.NeedsLog, "the import on the Session tab");
+        Check(set.Activate("census.6cs"), "the script is not shown"); Equal(gate.Reason(set.Active, null), LogImport.NeedsLog, "the import on a script");
+        Check(set.Activate(SampleDocuments.BadLogPath), "the failed log is not shown");
+        Equal(gate.Reason(set.Active, null), "the file check did not pass: final hash does not match", "the import on a log whose check failed");
+        Document log = set.Open(path) ?? throw new Exception("the carried log did not open");
+        Check(log.Facts is { Moves: 3, Time: "01:23:45" } && ReferenceEquals(log.Facts.Saved, demo.States[1]), "the carried log is not verified");
+        Equal(gate.Reason(log, null), null, "the import on a checked log");
+        Equal(gate.Reason(log, "confirm"), LogImport.NotAsked, "Confirm before the question"); Equal(gate.Reason(log, "cancel"), LogImport.NotAsked, "Cancel before the question");
+        Equal(gate.Reason(log, "now"), LogImport.Words, "another word");
+
+        // The confirm gate: the question, and what closes it.
+        Equal(gate.Ask(log), "Import carried.sample-log? Confirm on the log's pane", "what asking says");
+        Check(gate.Asking == log.Id && gate.AskingOf(log) && asked == 1, "the question is not open on the log");
+        Equal(gate.Reason(log, null), LogImport.AskedAlready, "asking twice"); Equal(gate.Reason(log, " confirm "), null, "Confirm on the question"); Equal(gate.Reason(log, "cancel"), null, "Cancel on the question");
+        // Only the bar's press confirms: no event, a palette row and a key import nothing, and the question stays.
+        SolvingState before = demo.State; UserEvent bar = UserEvent.Click(LogImport.BarInput);
+        Check(LogImport.IsBarPress(bar) && !LogImport.IsBarPress(UserEvent.Key(LogImport.BarInput)), "the bar's press is not a click named by the bar");
+        foreach (UserEvent? other in new[] { null, UserEvent.Click("command palette"), UserEvent.Key("Enter") })
+            Check(gate.Confirm(log, other) == null && gate.AskingOf(log) && ReferenceEquals(demo.State, before), "an import was confirmed by " + (other?.Input ?? "no user event"));
+        Document mid = set.Documents.Single(d => d.Id == SampleDocuments.MidLogPath);
+        Equal(gate.Reason(mid, "confirm"), LogImport.NotAsked, "Confirm on another log than the one asked about");
+        gate.Shown(log); Check(gate.AskingOf(log) && asked == 1, "showing the asked log closed its question");
+        gate.Shown(mid); Check(gate.Asking == null && asked == 2 && gate.Confirm(log, bar) == null, "showing another document did not close the question");
+        gate.Ask(log); Check(gate.Close() && gate.Asking == null && !gate.Close() && asked == 4, "Cancel did not close the question once");
+        // A change of the log: the question was of other bytes, and the file check no longer stands.
+        gate.Ask(mid); Equal(set.Edit(mid.Id, mid.Text + " "), null, "editing the log");
+        Check(!gate.AskingOf(mid) && gate.Confirm(mid, bar) == null, "a changed log is still asked about");
+        gate.Shown(mid); Check(gate.Asking == null, "showing the changed log did not close its question");
+        Equal(gate.Reason(mid, null), "the file check did not pass: not compiled yet", "the import on a log changed since its check");
+
+        // Confirm on the bar: the host gets the log's facts, and on sample data the session shows the log's saved state.
+        string layout = frame.Store();
+        gate.Ask(log);
+        LogFacts facts = gate.Confirm(log, bar) ?? throw new Exception("the bar's press did not confirm");
+        Check(gate.Asking == null && facts == log.Facts, "Confirm left the question open or gave other facts");
+        Check(!ReferenceEquals(demo.State, demo.States[1]) && LogImport.Sample(demo, facts) && ReferenceEquals(demo.State, demo.States[1]), "the session does not show the log's saved state");
+        // What an import takes of a log is its facts: no layout, no view and no preferences, so none is applied.
+        Sequence(typeof(LogFacts).GetProperties().Select(p => p.Name).OrderBy(n => n, StringComparer.Ordinal).ToArray(), new[] { "ModelIdentity", "Moves", "Saved", "Time" }, "what an import takes of a log");
+        Check(frame.Store() == layout && frame.PairArrangement != "stacked", "the import changed the frame's layout");
+        Equal(LogImport.ImportedLine(log, facts), "Imported carried.sample-log: 3 moves \u00b7 01:23:45; the layout, the view and the preferences are as they were", "what the import says");
+        Equal(LogImport.CancelledLine(log), "Import cancelled: carried.sample-log", "what Cancel says");
+
+        // A log whose file changed on disk since the exit: its check was of the kept version, not of the file.
+        var (changedStore, changedCompiler, _) = D03DSample();
+        DocumentSet changed = DocumentSet.Restore(SampleDocuments.ExitInventory(changedStore, changedCompiler, SampleDocuments.MidLogPath), changedStore, changedCompiler);
+        Document disk = changed.Documents.Single(d => d.Id == SampleDocuments.MidLogPath);
+        Check(disk.DiskText != null && disk.Facts != null, "the kept version of the changed log is not verified");
+        Equal(new LogImport().Reason(disk, null), LogImport.OnDisk, "the import on a log changed on disk");
     }
 
     // D-F4: the echo rows logged since a reader's last read, its typed lines, results and errors left out; past the

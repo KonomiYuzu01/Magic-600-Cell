@@ -327,11 +327,70 @@ def expect_document_rows(dumps: list[dict], source: dict, state: str | None) -> 
     return problems
 
 
+# D10 (ADR-D03.40; ADR-D01.82; T4-Q4 (1); D03-E-17): the import of a checked log is confirmed on a bar across its pane.
+IMPORT = "d03-d-import"
+IMPORTED = "endgame.sample-log"
+IMPORT_STEPS = ["start", "wait 3000 ms", f"command file.document.open {IMPORTED}", "command file.log.import",
+                "command file.log.import confirm", "click text Cancel", "command file.log.import",
+                "command file.document.open mid.sample-log", f"command file.document.open {IMPORTED}",
+                "command file.log.import", "click text Confirm", "command file.document.open bad-hash.sample-log",
+                "command file.log.import", "wait 500 ms"]
+# The steps after which the question is open on the log, and the step whose press imports it.
+IMPORT_ASKED = (3, 4, 6, 9)
+IMPORT_DONE = 10
+# The bar's question (LogImport.Question) and what the frame says at a step (LogImport's lines; the shell's refusal).
+IMPORT_QUESTION = "Import this log as the session?"
+IMPORT_SAID = {
+    3: f"Import {IMPORTED}? Confirm on the log's pane",
+    4: "Confirm is the solver's own action: press Confirm on the log's pane",
+    5: f"Import cancelled: {IMPORTED}",
+    10: f"Imported {IMPORTED}: 2 moves \u00b7 01:23:45; the layout, the view and the preferences are as they were",
+    12: "Import a checked log: the file check did not pass: final hash does not match",
+}
+# The layout the frame shows, as track D's fields name it: an import changes none of them.
+LAYOUT_FIELDS = ("workspace", "focus_mode", "pair_maximised")
+
+
+def expect_import(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """D10 in sample mode (ADR-D03.40, .41): file.log.import asks on a bar across the checked log's pane, and the
+    bar's question is on screen while it is asked. A confirm that is not the bar's press imports nothing and leaves
+    the question open; Cancel closes it; showing another document closes it. The bar's Confirm imports the log and
+    closes the question, and the layout the frame shows is the one before it. A log whose check failed is refused
+    with its gate's words and is never asked about."""
+    if [dump.get("do") for dump in dumps] != IMPORT_STEPS:
+        return [f"the steps written were {[dump.get('do') for dump in dumps]}"]
+    problems = []
+    if dumps[0].get("sample") is not True:
+        problems.append("the import's script runs outside sample mode")
+    for i, dump in enumerate(dumps):
+        problems += lamp_problems(i, dump)
+        docs = dump.get("documents") or {}
+        asked = IMPORTED if i in IMPORT_ASKED else None
+        if docs.get("import") != asked or docs.get("import_bar") is not (asked is not None):
+            problems.append(f"step {i}: the import asks about {docs.get('import')!r} with its bar "
+                            f"{'shown' if docs.get('import_bar') else 'hidden'}, expected {asked!r}")
+        shown = any(line == IMPORT_QUESTION for _group, line in map(tuple, dump.get("lines") or []))
+        if shown is not (asked is not None):
+            problems.append(f"step {i}: the bar's question is {'on' if shown else 'not on'} screen")
+        done = IMPORTED if i >= IMPORT_DONE else None
+        if docs.get("imported") != done:
+            problems.append(f"step {i}: the log imported is {docs.get('imported')!r}, expected {done!r}")
+    for i, said in IMPORT_SAID.items():
+        if not any(said in line for line in frame_lines(dumps[i])):
+            problems.append(f"step {i}: the frame does not say {said!r}: {frame_lines(dumps[i])!r}")
+    before, after = ((dumps[i].get("d03") or {}).get("d") or {} for i in (IMPORT_DONE - 1, IMPORT_DONE))
+    if [before.get(key) for key in LAYOUT_FIELDS] != [after.get(key) for key in LAYOUT_FIELDS]:
+        problems.append(f"step {IMPORT_DONE}: the import changed the layout the frame shows")
+    if lamps(dumps[IMPORT_DONE]) != lamps(dumps[IMPORT_DONE - 1]):
+        problems.append(f"step {IMPORT_DONE}: the import changed a document's lamp")
+    return problems
+
+
 # The track's scripts and their expectations: {script name: expect(dumps, source, state) -> problems}.
 EXPECT: dict = {"d03-d-dump": expect_dump, "d03-d-documents": expect_documents, COMPILE_KEY: expect_compile_key,
-                DOCUMENT_ROWS: expect_document_rows}
+                DOCUMENT_ROWS: expect_document_rows, IMPORT: expect_import}
 # The scripts that run in sample mode, and those that need a sample state's session fixture.
-IN_SAMPLE_MODE: set = {"d03-d-dump", "d03-d-documents", COMPILE_KEY}
+IN_SAMPLE_MODE: set = {"d03-d-dump", "d03-d-documents", COMPILE_KEY, IMPORT}
 ON_FIXTURE: set = set()
 
 

@@ -76,9 +76,10 @@ class D1Dumps(unittest.TestCase):
         model = text(LAB / "app" / "Chrome" / "Model" / "Editor.cs")
         self.assertIn("public static class ScreenWords", model)
 
-    def test_rows_d_dumps_the_layout_and_handles_no_row(self):
+    def test_rows_d_dumps_the_layout_and_handles_the_import_row_only(self):
         rows = text(PROJECT / "D03" / "RowsD.cs")
-        self.assertIn("public bool Handles(string command, string? argument) => false;", rows)
+        # D10: the one row track D carries out is the import of a checked log; every other row is none of its.
+        self.assertIn("public bool Handles(string command, string? argument) => command == LogImport.Row;", rows)
         self.assertIn('line["d"] = new SortedDictionary<string, object?>', rows)
         fields = re.findall(r'\["(\w+)"\] = frame\.', rows)
         self.assertEqual(fields, ["workspace", "focus_mode", "pair_maximised", "rail", "keymap"])
@@ -150,7 +151,7 @@ class D1Dumps(unittest.TestCase):
         self.assertIs(run.IN_SAMPLE_MODE, sample)
         self.assertIs(run.ON_FIXTURE, fixture)
         self.assertIn("d03-d-dump", expect)
-        self.assertEqual(sample, {"y", "d03-d-dump", "d03-d-documents", "d03-d-compile-key"})
+        self.assertEqual(sample, {"y", "d03-d-dump", "d03-d-documents", "d03-d-compile-key", "d03-d-import"})
         for name in (p.stem for p in (SHELL / "d02_scripts").glob("d03-d-*.json")):
             self.assertIn(name, d.EXPECT)
 
@@ -688,6 +689,124 @@ class D9DocumentRowsAndKeys(unittest.TestCase):
 
     def test_console_checks_carry_d9(self):
         name = "D03D9CompileIsCtrlBAndEveryDocumentRowHasAHandler"
+        self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
+
+
+class D10ImportGate(unittest.TestCase):
+    """D10 (ADR-D03.40, .41; ADR-D01.82; T4-Q4 (1); D03-E-17): the import of a checked log on sample data, confirmed
+    on a bar across the log's pane. The behaviour is the console test's (D03D10*), the d03-ui lane's and the window
+    script's; these pin the gates, the bar, the shell's wiring and the expectation."""
+
+    def test_the_gates_are_the_models(self):
+        gate = text(LAB / "app" / "Chrome" / "Model" / "LogImport.cs")
+        self.assertIn('public const string Row = "file.log.import", ConfirmWord = "confirm", CancelWord = "cancel";', gate)
+        # The file check gate: a log, a passed check of the bytes it has now, and no change on disk since.
+        self.assertIn("if (shown.Kind != DocumentKind.Log) return NeedsLog;", gate)
+        self.assertIn('if (shown.Facts == null) return "the file check did not pass: " + (shown.Reason ?? "no verified state");', gate)
+        self.assertIn("if (shown.DiskText != null) return OnDisk;", gate)
+        # The confirm gate: only the bar's press confirms, of the log asked about at the bytes it was asked at.
+        self.assertIn('public static bool IsBarPress(UserEvent? asked) => asked is { Kind: "click", Input: BarInput };', gate)
+        self.assertIn("if (!IsBarPress(asked) || !AskingOf(shown) || shown.Facts is not { } facts) return null;", gate)
+        # A user event is made where the press arrives: by the shell, and never in the model.
+        self.assertNotIn("UserEvent.Click(", gate)
+        self.assertNotIn("UserEvent.Key(", gate)
+        self.assertIn("public bool AskingOf(Document shown) => Asking == shown.Id && digest == shown.Digest;", gate)
+        self.assertIn("public void Shown(Document shown) { if (Asking != null && !AskingOf(shown)) Close(); }", gate)
+        # What an import takes of a log: its facts, and on sample data the saved state alone.
+        self.assertIn("public static bool Sample(SolvingDemo demo, LogFacts facts) => demo.Show(facts.Saved.Id);", gate)
+        self.assertIn("public sealed record LogFacts(int Moves, string Time, string ModelIdentity, SolvingState Saved);",
+                      text(LAB / "app" / "Chrome" / "Model" / "Documents.cs"))
+        self.assertEqual(gate.count("FrameModel"), 0)                                            # it holds no layout
+        d = sidecar()
+        self.assertIn(f'public const string Question = "{d.IMPORT_QUESTION}";', gate)
+        for said in (d.IMPORT_SAID[4],):
+            self.assertIn(f'public const string SolversOwn = "{said}";', gate)
+
+    def test_the_bar_is_the_bodys_first_row_in_the_branch_gates_form(self):
+        bar = text(LAB / "app" / "Chrome" / "Ui" / "ImportGateBar.cs")
+        self.assertIn("public sealed partial class ImportGateBar : HBoxContainer", bar)
+        self.assertIn('public const string BarName = "ImportGate", ConfirmName = "ImportConfirm", CancelName = "ImportCancel";', bar)
+        self.assertIn('Label ask = ChromeWidgets.Text(LogImport.Question, "AccentLabel");', bar)
+        self.assertIn('Button yes = ChromeWidgets.Tool("Confirm", LogImport.ConfirmTip); yes.Name = ConfirmName;', bar)
+        self.assertIn('Button no = ChromeWidgets.Tool("Cancel", LogImport.CancelTip); no.Name = CancelName;', bar)
+        self.assertIn("Name = BarName; Visible = false;", bar)
+        self.assertNotIn("Modulate", bar)
+        tabs = text(LAB / "app" / "Chrome" / "Ui" / "DocumentTabs.cs")
+        self.assertIn("private readonly ImportGateBar gate = new();", tabs)
+        self.assertIn("gate.Answered += word => Safe.Raise(ImportAnswered, word);", tabs)
+        body = tabs[tabs.index("public DocumentBody()"):]
+        self.assertLess(body.index("AddChild(gate);"), body.index("AddChild(details);"))
+        self.assertLess(body.index("AddChild(details);"), body.index("AddChild(text);"))
+        # The branch switch's gate, whose form the bar takes: the question in the accent, then Confirm and Cancel.
+        history = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        self.assertIn('Label ask = ChromeWidgets.Text("Switch lines?", "AccentLabel");', history)
+        self.assertIn('Button no = ChromeWidgets.Tool("Cancel", "Keep the current line"); no.Name = "BranchCancel";', history)
+        # No overlay and no dimming: the body is a column of the bar, the details and the text.
+        self.assertNotIn("Modulate", body[:body.index("public void Show(")])
+        self.assertIn("LOOKLAB_D03_IMPORT_BAR asked=1 answers=", text(LAB / "app" / "Live" / "D03UiD.cs"))
+
+    def test_the_shell_runs_the_row_on_sample_data_and_waits_outside_it(self):
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        self.assertIn('private const string ImportWaiting = "waits for K2\'s import commit, its recovery checkpoint and its undo journal (ADR-D01.82)";', documents)
+        self.assertIn("!sampleOn ? ImportWaiting : documents is { } set && imports is { } gate ? gate.Reason(set.Active, argument) : LogImport.NeedsLog;", documents)
+        self.assertIn("if (gate.Confirm(shown, asked) is not { } facts) { frame.Say(LogImport.SolversOwn, true); break; }", documents)
+        self.assertIn("if (sampleDemo is { } demo) LogImport.Sample(demo, facts);", documents)
+        self.assertIn("body.ImportAnswered += word => Run?.Invoke(LogImport.Row, word, UserEvent.Click(LogImport.BarInput));", documents)
+        self.assertIn("imports?.Shown(document);", documents)
+        # The import's handler reaches neither the frame's model nor its tokens: the layout and the preferences stay.
+        handler = documents[documents.index("internal static void Import("):documents.index("private static void ShowImport()")]
+        for word in ("frame.Model", "ApplyTokens", "SetWorkspace", "Labels", "Views"):
+            self.assertNotIn(word, handler, word)
+        rows = text(PROJECT / "D03" / "RowsD.cs")
+        self.assertIn("public bool Handles(string command, string? argument) => command == LogImport.Row;", rows)
+        self.assertIn("if (command == LogImport.Row) ShellDocuments.Import(argument, asked);", rows)
+        self.assertIn("ShellDocuments.Run = (row, argument, asked) => ExecuteAt(row, argument, null, asked);", text(PROJECT / "ShellChrome.cs"))
+        table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        row = next(r for r in table["commands"] if r["id"] == "file.log.import")
+        self.assertEqual((row["label"], row["kind"], row["gates"]), ("Import a checked log", "commit", ["file_check", "confirm"]))
+
+    def test_the_imports_script_and_its_expectation(self):
+        d = sidecar()
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-import.json"))
+        self.assertEqual(script["name"], d.IMPORT)
+        self.assertEqual([step["click_text"] for step in script["steps"] if "click_text" in step], ["Cancel", "Confirm"])
+        self.assertEqual(len(script["steps"]) + 1, len(d.IMPORT_STEPS))
+        self.assertIn(d.IMPORT, d.IN_SAMPLE_MODE)
+        self.assertIs(d.EXPECT[d.IMPORT], d.expect_import)
+
+        def dump(i, do):
+            line = good_dump(do)
+            asked = i in d.IMPORT_ASKED
+            line["documents"] = {"row": True, "active": d.IMPORTED, "list": False, "list_rows": [], "problems": [],
+                                 "tabs": [{"id": name, "diskChanged": False, "lamp": None} for name in d.SAMPLE_DOCUMENTS],
+                                 "import": d.IMPORTED if asked else None, "import_bar": asked,
+                                 "imported": d.IMPORTED if i >= d.IMPORT_DONE else None}
+            if asked:
+                line["lines"].append(["view:document", d.IMPORT_QUESTION])
+            if i in d.IMPORT_SAID:
+                line["lines"].append(["frame", d.IMPORT_SAID[i]])
+            return line
+        dumps = [dump(i, do) for i, do in enumerate(d.IMPORT_STEPS)]
+        self.assertEqual(d.expect_import(dumps, {}, None), [])
+        for break_it, word in ((lambda x: x[4]["documents"].update(imported=d.IMPORTED), "step 4: the log imported"),
+                               (lambda x: x[4]["documents"].update({"import": None, "import_bar": False}), "step 4: the import asks"),
+                               (lambda x: x[5]["documents"].update({"import": d.IMPORTED, "import_bar": True}), "step 5: the import asks"),
+                               (lambda x: x[7]["documents"].update({"import": d.IMPORTED, "import_bar": True}), "step 7: the import asks"),
+                               (lambda x: x[9]["documents"].update(import_bar=False), "step 9: the import asks"),
+                               (lambda x: x[9]["lines"].pop(), "step 9: the bar's question is not on screen"),
+                               (lambda x: x[10]["documents"].update(imported=None), "step 10: the log imported"),
+                               (lambda x: x[10]["lines"].pop(), "step 10: the frame does not say"),
+                               (lambda x: x[10]["d03"]["d"].update(workspace="script"), "changed the layout"),
+                               (lambda x: x[12]["lines"].pop(), "step 12: the frame does not say"),
+                               (lambda x: x[12]["documents"].update({"import": "bad-hash.sample-log", "import_bar": True}), "step 12: the import asks"),
+                               (lambda x: x[0].update(sample=False), "outside sample mode"),
+                               (lambda x: x.pop(), "steps written")):
+            broken = json.loads(json.dumps(dumps))
+            break_it(broken)
+            self.assertTrue(any(word in p for p in d.expect_import(broken, {}, None)), word)
+
+    def test_console_checks_carry_d10(self):
+        name = "D03D10AnImportIsConfirmedOnTheBarAndTakesOnlyTheLogsFacts"
         self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
 
 

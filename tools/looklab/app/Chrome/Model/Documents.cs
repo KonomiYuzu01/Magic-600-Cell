@@ -199,6 +199,8 @@ public sealed class Document
         _ => CompileLamp.Problems,
     };
     public bool Verified => VerifiedFacts != null;
+    // What a passed check found of a log at the bytes it has now, or null (ADR-D03 D10: what an import takes).
+    public LogFacts? Facts => VerifiedFacts;
     public string? Binding => Verified ? "saved" : null;
     public bool ReadOnly => Kind == DocumentKind.Log && !Verified;
     public string? Reason

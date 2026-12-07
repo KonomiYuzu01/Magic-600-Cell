@@ -16,6 +16,50 @@ internal static class D03UiD
         ScreenReadsOnlyWhatIsShown(host, fault);
         TabTakesASymbolInAField(fault);
         TheCaretDrivesTheStateAndARevealDoesNot(host, frame, fault);
+        TheImportIsAskedOnABarAcrossTheLogsPane(host, fault);
+    }
+
+    // D10 (ADR-D03.40): the import's confirm gate, the bar a log's pane holds as its first row. The bar is hidden until
+    // the host asks; asked, it is a row of the pane and no overlay: the question, then Confirm and Cancel, in the form
+    // of the branch switch's gate, with nothing dimmed. Each button gives its word to the host and hides nothing by
+    // itself: the host closes the question.
+    private static void TheImportIsAskedOnABarAcrossTheLogsPane(Node host, string fault)
+    {
+        var pane = new VBoxContainer { Size = new Vector2(480, 240) };
+        var bar = new ImportGateBar();
+        pane.AddChild(bar);
+        pane.AddChild(new TextEdit { Text = "a log", SizeFlagsVertical = Control.SizeFlags.ExpandFill });
+        host.AddChild(pane);
+        try
+        {
+            Require(bar.Name == ImportGateBar.BarName && !bar.Asked && !bar.Visible && !ScreenText.Of(pane).Any(line => line.Text == LogImport.Question), fault,
+                "the import's bar shows before it is asked");
+            bar.Asked = true;
+            Require(bar.Asked && bar.Visible && bar.GetIndex() == 0, fault, "the asked import is not a bar at the top of the pane");
+            Label ask = bar.GetChildren().OfType<Label>().Single();
+            Button yes = bar.GetNode<Button>(ImportGateBar.ConfirmName), no = bar.GetNode<Button>(ImportGateBar.CancelName);
+            Require(ask.Text == LogImport.Question && ask.ThemeTypeVariation == "AccentLabel" && ask.SizeFlagsHorizontal == Control.SizeFlags.ExpandFill, fault, "the bar's question is not the gate's");
+            Require(yes.Text == "Confirm" && no.Text == "Cancel" && yes.GetIndex() < no.GetIndex() && yes.TooltipText == LogImport.ConfirmTip && no.TooltipText == LogImport.CancelTip, fault,
+                "the bar's buttons are not Confirm, then Cancel");
+            // Nothing is dimmed and nothing lies over the pane: the bar is the question and its two buttons, in the
+            // pane's own column, and the log's text is shown under it as it was.
+            TextEdit text = pane.GetChildren().OfType<TextEdit>().Single();
+            Require(bar.GetChildCount() == 3 && bar.GetParent() == pane && text.Visible && text.GetIndex() > bar.GetIndex() && text.Modulate == bar.Modulate && bar.Modulate.A >= 1 && pane.Modulate.A >= 1, fault,
+                "something lies over the log while its import is asked");
+            Require(ScreenText.Of(pane).Any(line => line.Text == LogImport.Question), fault, "the bar's question is not read from the screen");
+            var answers = new System.Collections.Generic.List<string>();
+            bar.Answered += answers.Add;
+            yes.EmitSignal(BaseButton.SignalName.Pressed); no.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(answers.SequenceEqual(new[] { LogImport.ConfirmWord, LogImport.CancelWord }) && bar.Asked, fault, "the bar's buttons do not give their words to the host");
+            bar.Asked = false;
+            Require(!bar.Asked && !bar.Visible, fault, "the host does not close the bar");
+            GD.Print("LOOKLAB_D03_IMPORT_BAR asked=1 answers=" + answers.Count);
+        }
+        finally
+        {
+            host.RemoveChild(pane);
+            pane.QueueFree();
+        }
     }
 
     // D4 and D-F5: the caret's resting line reaches CaretRested and names the sample state after it; Pause holds it; a

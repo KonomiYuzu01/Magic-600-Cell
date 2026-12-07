@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Text.Json;
 using Godot;
 using LookLab.App.Live;
@@ -19,6 +20,14 @@ internal static class ShellDocuments
     private static bool sampleOn;
     private static string? shownPane;
     private const string ChangedSinceExit = "sweep.6cs";
+    // ADR-D03 D10 (ADR-D03.40): the import of a checked log, on sample data; outside sample mode the row waits.
+    private const string ImportWaiting = "waits for K2's import commit, its recovery checkpoint and its undo journal (ADR-D01.82)";
+    private static LogImport? imports;
+    private static SolvingDemo? sampleDemo;
+    private static ChromeFrame? owner;
+    private static string? imported;
+    /// <summary>Runs a row for a control of a document's pane, with the user event that asked (ShellChrome sets it).</summary>
+    internal static Action<string, string?, UserEvent?>? Run { get; set; }
 
     public static void Load(ChromeFrame frame, CommandRegistry registry, SampleMount? sample)
     {
@@ -28,6 +37,10 @@ internal static class ShellDocuments
         Bodies.Clear();
         shownPane = null;
         sampleOn = sample != null;
+        owner = frame;
+        imported = null;
+        LogImport gate = imports = new LogImport();
+        gate.Asked += ShowImport;
         // ADR-D03 D3: compile problems go to the shared Problems tab (D03/RowsD.cs, DocumentProblems).
         D03.DocumentProblems.Mount(sample?.Inspect.Feedback);
         // ADR-D03 D4: in sample mode, picks, rail cells and the caret reach the inspector and the editor.
@@ -35,6 +48,7 @@ internal static class ShellDocuments
 
         OrbitRail? rail = sample?.Solve.Rail;
         SolvingDemo? demo = sample?.Solve.Demo;
+        sampleDemo = demo;
         IReadOnlyList<SolvingState> states = demo?.States ?? Array.Empty<SolvingState>();
         var store = new MemoryDocumentStore();
         if (demo != null)
@@ -86,9 +100,49 @@ internal static class ShellDocuments
         frame.Say(line);
     }
 
+    /// <summary>ADR-D03 D10: why the import row cannot run now, or null. Outside sample mode it waits for K2.</summary>
+    internal static string? ImportReason(string? argument) =>
+        !sampleOn ? ImportWaiting : documents is { } set && imports is { } gate ? gate.Reason(set.Active, argument) : LogImport.NeedsLog;
+
+    /// <summary>
+    /// ADR-D03 D10: the import row on sample data. No argument asks on the log's pane; cancel closes the question;
+    /// confirm, by the bar's press only, shows the log's saved state as the sample session's. The layout, the view
+    /// and the preferences are not touched.
+    /// </summary>
+    internal static void Import(string? argument, UserEvent? asked)
+    {
+        if (!sampleOn || documents is not { } set || imports is not { } gate || owner is not { } frame || !GodotObject.IsInstanceValid(frame)) return;
+        Document shown = set.Active;
+        switch (LogImport.Word(argument))
+        {
+            case LogImport.CancelWord:
+                if (gate.Close()) frame.Say(LogImport.CancelledLine(shown));
+                break;
+            case LogImport.ConfirmWord:
+                if (gate.Confirm(shown, asked) is not { } facts) { frame.Say(LogImport.SolversOwn, true); break; }
+                if (sampleDemo is { } demo) LogImport.Sample(demo, facts);
+                imported = shown.Id;
+                frame.Say(LogImport.ImportedLine(shown, facts));
+                break;
+            default:
+                frame.Say(gate.Ask(shown));
+                break;
+        }
+    }
+
+    // The import's bar shows on the pane of the log that is asked about, and on no other.
+    private static void ShowImport()
+    {
+        if (documents is not { } set || imports is not { } gate) return;
+        foreach (KeyValuePair<string, DocumentBody> body in Bodies)
+            if (GodotObject.IsInstanceValid(body.Value)) body.Value.AskImport(body.Key == "document:" + set.Active.Id && gate.AskingOf(set.Active));
+    }
+
     private static void ShowActive(ChromeFrame frame, DocumentSet set)
     {
         Document document = set.Active;
+        // ADR-D03 D10: a question about another log, or about other bytes of this one, closes.
+        imports?.Shown(document);
         string? pane = document.Kind == DocumentKind.Session ? null : "document:" + document.Id;
         if (shownPane is { } old && old != pane && frame.Model.IsOpen(old)) frame.Model.Close(old);
         shownPane = pane;
@@ -100,9 +154,11 @@ internal static class ShellDocuments
         if (!Bodies.TryGetValue(pane, out DocumentBody? body))
         {
             body = new DocumentBody();
+            body.ImportAnswered += word => Run?.Invoke(LogImport.Row, word, UserEvent.Click(LogImport.BarInput));
             Bodies.Add(pane, body);
         }
         body.Show(document, set.Problems());
+        ShowImport();
         // A verified log opens as a free view bound to its saved state (ADR-D01.42, rev5); a log whose compile fails
         // carries no chip (rev6), and a script is an editor pane, no view of a state.
         frame.AddPane(pane, document.Name, body, ViewBinding.Of(document.Binding));
@@ -145,6 +201,10 @@ internal static class ShellDocuments
             json.WriteStartArray("problems");
             foreach (DocumentProblem problem in set.Problems()) json.WriteStringValue(problem.Text);
             json.WriteEndArray();
+            // ADR-D03 D10: the log the import asks about, whether its bar shows, and the log last imported.
+            json.WriteString("import", imports?.Asking);
+            json.WriteBoolean("import_bar", Bodies.Values.Any(body => GodotObject.IsInstanceValid(body) && body.ImportAsked && body.IsVisibleInTree()));
+            json.WriteString("imported", imported);
         }
         json.WriteEndObject();
     }

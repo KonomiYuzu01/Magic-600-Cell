@@ -708,6 +708,8 @@ public sealed class ShellChrome
 
         var bar = new CommitBar(new PreviewModel(), () => frame.Tokens) { CommitKeys = keymap.KeysFor(KeyRules.Commit, null) };
         bar.Command += (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("commit bar"));
+        // ADR-D03 D10: a control of a document's pane runs its row with the user event that pressed it.
+        ShellDocuments.Run = (row, argument, asked) => ExecuteAt(row, argument, null, asked);
         keysTaken += k => bar.CommitKeys = k.KeysFor(KeyRules.Commit, null);
         if (sample == null)
         {

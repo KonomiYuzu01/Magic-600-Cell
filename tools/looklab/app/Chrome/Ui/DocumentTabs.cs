@@ -244,15 +244,25 @@ public sealed partial class DocumentRow : PanelContainer
 
 public sealed partial class DocumentBody : VBoxContainer
 {
+    // ADR-D03 D10 (ADR-D03.40): the import's confirm gate (ImportGateBar) is the body's first row, across the log's
+    // pane. The host says when the import is asked (AskImport) and takes the answer (ImportAnswered: confirm or
+    // cancel).
+    private readonly ImportGateBar gate = new();
     private readonly VBoxContainer details = new();
     private readonly TextEdit text = new() { Editable = false, SizeFlagsVertical = SizeFlags.ExpandFill };
+    public event Action<string>? ImportAnswered;
+    public bool ImportAsked => gate.Asked;
 
     public DocumentBody()
     {
         Name = "DocumentBody";
+        gate.Answered += word => Safe.Raise(ImportAnswered, word);
+        AddChild(gate);
         AddChild(details);
         AddChild(text);
     }
+
+    public void AskImport(bool asked) => gate.Asked = asked;
 
     public void Show(Document document, IReadOnlyList<DocumentProblem> problems)
     {
