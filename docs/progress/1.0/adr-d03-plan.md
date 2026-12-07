@@ -87,8 +87,27 @@ Out of scope:
 | d | A2, the precedents, in the cloud from the private repository | Ready to run now; at the latest beside the run | |
 | e | A3, the design-table rounds | Packets can be drafted from A1 now | A2's precedents and the run's findings |
 | f | A4, the owner's pick page | | A3 and the run's results |
+| | The owner's fix-first items (below) | Built in source on 7 December 2026; not yet built or run on Windows | The sprint read; a product-window run on a free Windows runner; pan's drawing waits for the owner's acceptance |
 | | The ADR text, the rest of the build, an optional acceptance re-run and the decision page | | A4 (section 8) |
 | | LP6 | Runs in parallel | K2 starts only when ADR-D03 and LP6 are both done |
+
+**The owner's fix-first items (1 December 2026).** The owner named these for ADR-D03 to fix in the shell; they were
+left out of this plan until 7 December 2026, and they are built before ADR-D03's acceptance:
+1. **Mouse bindings.** A right drag turns the 4D rotation, a left drag turns the 3D spin, the wheel zooms, a Ctrl+left
+   drag pans and a Ctrl+right drag is unbound (`renderer/shell/project/D02/ShellCamera.cs`). The A3 reading of P-25
+   (a Ctrl drag twists directly) gives way to this binding; A4 item T3-K1 carries the note.
+2. **Zoom and pan.** The zoom-in limit rises from 4 to 16 times (`ShellZoom.cs`, `ShellShape.cs`), and a pan offset
+   per view keeps the zoomed puzzle in reach (`ShellPan.cs`). Drawing the offset needs one additive call in the
+   renderer core's interface, which renderer-freeze PHS.52 puts to the owner's acceptance; it is item O-1 on the A4
+   page. Until then the offset is kept and clamped but not drawn.
+3. **The puzzle views in a window.** Below 1920x1080 a side dock narrows with the window and folds under half its width
+   (`tools/looklab/app/Chrome/Model/FrameFit.cs`), so the view pair keeps at least its full-screen share in the default
+   layout (at 1600x900 it rises from 0.554 to 0.607 of the window). A panel the person opens at 1280x720 still leaves
+   the views 0.463; A4 item O-2 asks what to do.
+4. **The art hooks.** What the canvas and the shell leave for K2's art line: `adr-d03-art-hooks.md`.
+
+Checks: `tests/test_d03_owner_items.py` (headless). The product-window scripts and the owner-machine checks of the
+bindings, the zoom and the window sizes have not run yet.
 
 Rules for A1 to A4:
 - **No paid API without the owner's card.** The design and art line uses no API until the owner says so

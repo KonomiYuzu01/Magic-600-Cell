@@ -82,6 +82,8 @@ public static class ShellJumble
     public static ShellCamera Camera { get; } = new();
     /// <summary>The wheel zoom of the view under the pointer (owner, 26 November 2026).</summary>
     public static ShellZoom Zoom { get; } = new();
+    /// <summary>The pan of each view, Ctrl+left-drag (owner, 1 December 2026); not drawn until the core takes it.</summary>
+    public static ShellPan Pan { get; } = new();
     private static JumbleHost? _host;
     private static InspectorModel? _pickInspector;
     internal static string PickInspectLine => _pickInspector?.Piece?.Line ?? "";
@@ -784,9 +786,13 @@ internal sealed partial class D02Driver : Node
             var dy = drag[1].GetSingle();
             // ADR-D01.41: "in": "local" starts the drag in Local's drawn opening instead of Global's.
             var inLocal = step.TryGetProperty("in", out var view) && view.GetString() == "local";
+            // The owner's bindings of 1 December 2026: "button": "right" rotates in 4D (the left button, the default,
+            // rotates in 3D), and "ctrl": true holds Ctrl (with the left button, a pan).
+            var right = step.TryGetProperty("button", out var button) && button.GetString() == "right";
+            var ctrl = step.TryGetProperty("ctrl", out var held) && held.GetBoolean();
             _doing = "drag " + dx.ToString(CultureInfo.InvariantCulture) + " " + dy.ToString(CultureInfo.InvariantCulture)
-                + (inLocal ? " in local" : "");
-            Drag(inLocal ? _frame.LocalOpening : _frame.Opening, new Vector2(dx, dy));
+                + (inLocal ? " in local" : "") + (right ? " right" : "") + (ctrl ? " ctrl" : "");
+            Drag(inLocal ? _frame.LocalOpening : _frame.Opening, new Vector2(dx, dy), right ? MouseButton.Right : MouseButton.Left, ctrl);
         }
         else if (step.TryGetProperty("link", out var link))
         {
@@ -1142,18 +1148,22 @@ internal sealed partial class D02Driver : Node
         return "";
     }
 
-    /// <summary>A left-button drag from the opening's centre, in ten motion steps, through the shell's input.</summary>
-    private static void Drag(Rect2 opening, Vector2 by)
+    /// <summary>
+    /// A drag from the opening's centre with one button (left or right) and Ctrl held or not, in ten motion steps,
+    /// through the shell's input.
+    /// </summary>
+    private static void Drag(Rect2 opening, Vector2 by, MouseButton button, bool ctrl)
     {
+        var mask = button == MouseButton.Right ? MouseButtonMask.Right : MouseButtonMask.Left;
         var at = opening.Position + opening.Size / 2;
-        Input.ParseInputEvent(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = at, GlobalPosition = at, ButtonMask = MouseButtonMask.Left });
+        Input.ParseInputEvent(new InputEventMouseButton { ButtonIndex = button, Pressed = true, Position = at, GlobalPosition = at, ButtonMask = mask, CtrlPressed = ctrl });
         for (var i = 0; i < 10; i++)
         {
             at += by / 10;
-            Input.ParseInputEvent(new InputEventMouseMotion { Position = at, GlobalPosition = at, Relative = by / 10, ButtonMask = MouseButtonMask.Left });
+            Input.ParseInputEvent(new InputEventMouseMotion { Position = at, GlobalPosition = at, Relative = by / 10, ButtonMask = mask, CtrlPressed = ctrl });
             Input.FlushBufferedEvents();
         }
-        Input.ParseInputEvent(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = at, GlobalPosition = at });
+        Input.ParseInputEvent(new InputEventMouseButton { ButtonIndex = button, Pressed = false, Position = at, GlobalPosition = at, CtrlPressed = ctrl });
     }
 
     private static void Send(Key key, long unicode, bool ctrl, bool alt, bool shift)
@@ -1330,10 +1340,11 @@ internal sealed partial class D02Driver : Node
                 json.WriteStartObject("tuning");
                 json.WriteString("right_dock", _frame.Model.Docks[DockSide.Right].Open ?? "");
                 json.WriteBoolean("shown", GodotObject.IsInstanceValid(tuning) && tuning.IsVisibleInTree());
-                // Below ChromeFrame.RightDockBelow the right dock's panel folds to its rail (owner, 26 November 2026).
+                // Below ChromeFrame.RightDockBelow the right dock's panel folds to its rail (owner, 26 November 2026),
+                // and in a window too small for half its width (the owner's item of 1 December 2026: FrameFit).
                 float width = _frame.IsInsideTree() ? _frame.GetViewportRect().Size.X : 0;
                 json.WriteNumber("window_width", width);
-                json.WriteBoolean("folded", width > 0 && width < ChromeFrame.RightDockBelow);
+                json.WriteBoolean("folded", _frame.Folds(DockSide.Right));
                 json.WriteString("slot", tuning.Model.Shown);
                 json.WriteBoolean("holding", tuning.Model.Holding);
                 json.WriteString("live", tuning.Model.Live.Text);

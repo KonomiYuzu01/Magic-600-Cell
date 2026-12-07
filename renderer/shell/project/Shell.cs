@@ -647,7 +647,9 @@ public partial class Shell : Control
         if (@event is InputEventMouseButton { ButtonIndex: MouseButton.Left } left)
             _contextMenuPress = contextMenuOpen && left.Pressed;
         FollowGripInput(@event, menuPointer);
-        var turned = D02.ShellJumble.On && Turn(@event);
+        // Owner, 1 December 2026: right-drag rotates in 4D, left-drag in 3D, Ctrl+left-drag pans the view under the
+        // press and Ctrl+right-drag is unbound; the release of a drag, a pan's included, is no click.
+        var turned = D02.ShellJumble.On && (Turn(@event) | Pan(@event));
         if (turned)
         {
             GetViewport().SetInputAsHandled();
@@ -754,6 +756,21 @@ public partial class Shell : Control
         var global = _camera.Follow(input, InOpening);
         var local = D02.ShellLocal.Own.Follow(input, InLocal);
         return global || local;
+    }
+
+    /// <summary>
+    /// The owner's item of 1 December 2026: a Ctrl+left drag pans the view under the press (Global or Local) inside its
+    /// pane, clamped by its pane and its zoom (<see cref="D02.ShellPan"/>).
+    /// </summary>
+    private bool Pan(InputEvent input) =>
+        !_menuPointer && D02.ShellJumble.Pan.Follow(input, ViewAt, PaneSize, D02.ShellJumble.Zoom.Factor);
+
+    /// <summary>A view's pane in window pixels: Global's opening, or Local's drawn opening.</summary>
+    private Vector2 PaneSize(ulong view)
+    {
+        var size = _chrome is not { } framed ? DisplayServer.WindowGetSize()
+            : view == HostLibrary.Local ? framed.LocalOpening().Size : framed.Opening().Size;
+        return new Vector2(size.X, size.Y);
     }
 
     /// <summary>A window point in Local's drawn opening (through the pane layout's hit), outside Global's.</summary>
@@ -1063,7 +1080,10 @@ public partial class Shell : Control
     private Magic600.Chrome.CoreView GlobalProjection(float[] opening, double aspect)
     {
         var shape = _globalShape ?? opening;
-        return new(_camera.Q, shape[0], shape[1], shape[2], D02.ShellShape.SentZoom(HostLibrary.View) ?? shape[3],
+        // The chain's camera as the core is sent it: the spin after Q (owner, 1 December 2026); a Hopf chart draws
+        // from the spin itself.
+        var q = D02.ShellHopf.Drawn == D02.ShellHopf.Chain ? _camera.Chain() : _camera.Q;
+        return new(q, shape[0], shape[1], shape[2], D02.ShellShape.SentZoom(HostLibrary.View) ?? shape[3],
             aspect, _globalProjection == HostLibrary.ProjectionOrthographic);
     }
 
@@ -1239,7 +1259,9 @@ public partial class Shell : Control
         {
             if (_camera.Dirty)
             {
-                var camera = _hopf ? SpinOf(_camera) : _camera.ColumnMajor();
+                // Owner, 1 December 2026: the chain draws the left drag's 3D spin after the right drag's 4D rotation.
+                var camera = _hopf ? SpinOf(_camera)
+                    : D02.ShellHopf.Drawn == D02.ShellHopf.Chain ? _camera.ChainCamera() : _camera.ColumnMajor();
                 Require(library, "m6h_set_camera", library.SetCamera(_host, camera));
                 D02.ShellLocal.Sent(HostLibrary.View, camera);
             }
@@ -1263,6 +1285,12 @@ public partial class Shell : Control
             foreach (var view in D02.ShellJumble.Zoom.TakeDirty())
             {
                 Require(library, "m6h_set_view_shape", D02.ShellShape.ApplyZoom(library, _host, view, D02.ShellJumble.Zoom.Factor(view)));
+            }
+            // The owner's pan (1 December 2026) follows each view's pane and zoom. It is not sent: the core draws a pane
+            // with its viewport at the pane's rectangle and has no viewport offset yet (D02.ShellPan's remarks).
+            foreach (var view in new[] { HostLibrary.View, HostLibrary.Local })
+            {
+                D02.ShellJumble.Pan.Refit(view, PaneSize(view), D02.ShellJumble.Zoom.Factor(view));
             }
         }
         // ADR-D02 B17: the selection and hover outlines, sent again for each revision a frame draws; a refusal (before

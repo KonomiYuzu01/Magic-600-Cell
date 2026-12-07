@@ -84,6 +84,11 @@ public static class ShellShape
         var code = library.SetViewShape(host, view, shape);
         if (code == HostLibrary.Ok)
         {
+            // The owner's pan (1 December 2026) returns to zero when the view's opening is restored: a new opening shape.
+            if (!Openings.TryGetValue(view, out var was) || !System.Linq.Enumerable.SequenceEqual(was, opening))
+            {
+                ShellJumble.Pan.Reset(view);
+            }
             Openings[view] = opening;
             Sent[view] = shape;
         }
@@ -91,8 +96,16 @@ public static class ShellShape
     }
 
     /// <summary>
-    /// Sends a view's opening shape with its zoom scaled by the wheel's factor (<see cref="ShellZoom"/>); a view with
-    /// no opening shape keeps the core's and answers <see cref="HostLibrary.Ok"/> without a call.
+    /// SA2_SHAPE_ZOOM_MAX of renderer/core/include/sa2_interop.h: the core refuses a larger zoom. Local's opening zoom
+    /// (about 4.5) times <see cref="ShellZoom.MaxFactor"/> (16, the owner's item of 1 December 2026) would pass it, so
+    /// the zoom sent stops here.
+    /// </summary>
+    public const float CoreZoomMax = 64f;
+
+    /// <summary>
+    /// Sends a view's opening shape with its zoom scaled by the wheel's factor (<see cref="ShellZoom"/>), at most the
+    /// core's <see cref="CoreZoomMax"/>; a view with no opening shape keeps the core's and answers
+    /// <see cref="HostLibrary.Ok"/> without a call.
     /// </summary>
     public static int ApplyZoom(HostLibrary library, IntPtr host, ulong view, double factor)
     {
@@ -102,7 +115,7 @@ public static class ShellShape
         }
         var shape = (float[])opening.Clone();
         var zoom = JumbleViews.OpeningZoom(opening[3], view == HostLibrary.View ? _sheetAspect : null);
-        shape[3] = (float)(zoom * factor);
+        shape[3] = (float)Math.Min(zoom * factor, CoreZoomMax);
         var code = library.SetViewShape(host, view, shape);
         if (code == HostLibrary.Ok)
         {
