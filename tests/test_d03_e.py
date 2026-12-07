@@ -384,7 +384,7 @@ class Fixtures(unittest.TestCase):
         self.assertIn('runs.Add(("F11", d => d.NextState()));', tests)
         self.assertIn('frame.HostKeys["F11"] = Demo.NextState;', text(LAB / "app" / "Live" / "LabSolve.cs"))
         lab = text(LAB / "app" / "Live" / "LabSolve.cs")
-        lab = lab[lab.index("string? why = command switch"):]
+        lab = lab[lab.index("why = command switch"):]  # B8 put the dispatch in a try block; its rows are the same
         lab = [line.strip() for line in lab[:lab.index("};")].splitlines()[2:]]
         mine = tests[tests.index("_ = command switch"):]
         mine = [line.strip().replace("demo.", "Demo.") for line in mine[:mine.index("};")].splitlines()[2:]]

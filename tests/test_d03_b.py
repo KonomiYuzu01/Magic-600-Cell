@@ -412,8 +412,17 @@ class B7(unittest.TestCase):
                       '" not at Home, not exact" : " not exact"'):
             self.assertIn(needs, solving)
         view = text(CHROME / "Ui" / "SolvingSurface.cs")
-        self.assertIn("value.Text = undefined ? Numeral.Undefined.Word : cell.Reading ?? cell.Value;", view)
+        self.assertIn("value.Text = undefined ? Numeral.Undefined.Word : reads ? cell.Reading! : cell.Value;", view)
         self.assertIn("detail.Visible = !reads;", view)
+        # The reading shows only where the host turns it on: the shell does with D02 on, and Look Lab's strip stays
+        # ADR-D01's.
+        self.assertIn("bool reads = readings && !undefined && cell.Reading != null;", view)
+        self.assertIn("cells[cell.Slot].Set(cell, Undefined, Reads);", view)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)")
+        self.assertIn("sample.Solve.Strip.Reads = true;", chrome[on:on + 700])
+        self.assertEqual(chrome.count(".Reads = true"), 1)
+        self.assertNotIn(".Reads = true", "".join(text(path) for path in (LAB / "app").rglob("*.cs")))
         # The truth text carries the reading, so its round trip holds the whole cell.
         truth = text(CHROME / "Model" / "TruthText.cs")
         self.assertIn("RailFields = 11, StripFields = 7;", truth)
@@ -425,6 +434,49 @@ class B7(unittest.TestCase):
                             ("O33 · 2058", None), ("O33 · 2058 of 7200", None), ("Residual 14", None)):
             read = solve.RESIDUAL_READING.match(line)
             self.assertEqual(read.groups() if read else None, reads, line)
+
+
+class B8(unittest.TestCase):
+    def test_b8_a_strip_change_says_who_made_it(self):
+        """B8 (ADR-D03.29; T3-Q3 (A)): each strip command leaves a record of the cells it changed, with their old and new
+        words and who asked; the notice says it; a changed cell keeps a static edge and holds the record in its hover
+        readout until the next command."""
+        self.assertTrue(registered("D03B8StripChangeSaysWhoMadeIt"))
+        delta = text(CHROME / "Model" / "StripDelta.cs")
+        for needs in ("public sealed record StripChange(string Slot, string Word, string Before, string After, string Was, string Now)",
+                      "public sealed record StripDelta(string? By, string OrbitBefore, string OrbitAfter, IReadOnlyList<StripChange> Cells)",
+                      "public static StripDelta Between(", "public string Words()", "public string? Fact(string slot)"):
+            self.assertIn(needs, delta)
+        # The record reports; it holds no word that chooses, ranks or suggests.
+        self.assertIsNone(re.search(r"\b(best|suggest|recommend|should|try|better)\b", delta, re.I))
+        solving = text(CHROME / "Model" / "Solving.cs")
+        self.assertIn("public StripDelta? Delta { get; private set; }", solving)
+        self.assertIn("public void Settle() { if (Delta == null) return; Delta = null; Safe.Raise(Settled); }", solving)
+        # Every command of the strip takes its reading first: seven handlers.
+        demo = solving[solving.index("public sealed class SolvingDemo"):solving.index("public sealed record RailCell")]
+        self.assertEqual(demo.count("Before();"), 7)
+        for handler in ("SetTarget", "AssignBuffer", "SetFrame", "SwitchOrbit", "SetNext", "ActivateNext"):
+            body = demo[demo.index(f"public string? {handler}("):]
+            self.assertLess(body.index("Before();"), body.index("Tell("), handler)
+        self.assertIn("public string? ClearNext() { Before(); ", demo)
+        # A change of demo state leaves no record.
+        self.assertEqual(demo.count("Swapped("), 3)
+        view = text(CHROME / "Ui" / "SolvingSurface.cs")
+        for needs in ("cells[cell.Slot].Hold(Reads ? Demo.Delta?.Fact(cell.Slot) : null);", "if (flash > 0 || held)",
+                      "demo.Settled += () => { if (IsInstanceValid(this)) Refresh(false); };", "view.Tip = view.TooltipText = cell.Slot switch"):
+            self.assertIn(needs, view)
+        host = text(LAB / "app" / "Live" / "LabSolve.cs")
+        for needs in ("Demo.By = key == null ? label : key + KeyNotice.Separator + label;", "finally { Demo.By = key; }",
+                      "string said = !Strip.Reads ? (s.Wanted != null"):
+            self.assertIn(needs, host)
+        # The shell: a key names itself in the record, and the next command of any kind settles it.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        run = chrome[chrome.index("void ExecuteAt(string command, string? argument, Vector2? pointer, UserEvent? asked = null)"):]
+        self.assertLess(run.index("_strip?.Settle();"), run.index("if (gated(command, argument) is { } why)"))
+        key = chrome[chrome.index("void RunKey(string key, string command, string? argument, string? label, UserEvent? asked)"):]
+        self.assertLess(key.index("if (_strip != null) _strip.By = key;"), key.index("try { ExecuteAt(command, argument, null, asked); }"))
+        self.assertIn("finally { if (_strip != null) _strip.By = null; }", key[:900])
+        self.assertIn("_strip = sample.Solve.Demo;", chrome)
 
 
 if __name__ == "__main__":

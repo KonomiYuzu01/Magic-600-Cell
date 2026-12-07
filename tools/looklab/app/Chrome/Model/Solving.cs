@@ -271,6 +271,15 @@ public sealed class SolvingDemo
     // What the last command changed, for the strip's change motion: slot names.
     public IReadOnlyList<string> LastChanged { get; private set; } = Array.Empty<string>();
     public event Action? Changed;
+    // ADR-D03 B8 (ADR-D03.29): what the last strip command changed, cell by cell (StripDelta); null before any command,
+    // after a change of demo state and once settled. By: who asks the command that runs next (the host names the key
+    // and the row's label before the handler runs). Settle: the next command of any kind ends the changed cells' edge.
+    public StripDelta? Delta { get; private set; }
+    public string? By { get; set; }
+    public event Action? Settled;
+    private IReadOnlyList<StripCell> was = Array.Empty<StripCell>(); private int wasOrbit;
+    private void Before() { was = State.Cells(); wasOrbit = State.Orbit; }
+    public void Settle() { if (Delta == null) return; Delta = null; Safe.Raise(Settled); }
     // The operation draft of the working orbit. Each orbit owns its draft (ADR-D01.63): leaving an orbit, by a
     // switch or by activating Next, saves the draft and its settings, and the orbit entered gets its own back.
     public OperationDraft? Draft { get; set; }
@@ -338,15 +347,22 @@ public sealed class SolvingDemo
     public void NextState()
     {
         SolvingState left = State; Index = (Index + 1) % States.Count; Carry(left, left.Orbit);
-        Tell("target", "occupant", "wanted", "buffer_a", "buffer_b", "target_frame", "residual", "next");
+        Swapped("target", "occupant", "wanted", "buffer_a", "buffer_b", "target_frame", "residual", "next");
     }
 
     public bool Show(string id)
     {
         int at = States.ToList().FindIndex(s => s.Id == id); if (at < 0) return false;
-        SolvingState left = State; Index = at; Carry(left, left.Orbit); Tell(); return true;
+        SolvingState left = State; Index = at; Carry(left, left.Orbit); Swapped(); return true;
     }
-    private void Tell(params string[] slots) { LastChanged = slots; Safe.Raise(Changed); }
+    // A strip command's change: the record names the cells that differ from the reading taken before it ran.
+    private void Tell(params string[] slots)
+    {
+        LastChanged = slots; Delta = StripDelta.Between(By, OrbitAtlas.Name(wasOrbit), OrbitAtlas.Name(State.Orbit), was, State.Cells(), slots);
+        Safe.Raise(Changed);
+    }
+    // Another demo state on screen: no command of the strip's changed it, so there is no record.
+    private void Swapped(params string[] slots) { LastChanged = slots; Delta = null; Safe.Raise(Changed); }
 
     private static int? Number(string? text) => text != null && int.TryParse(text.TrimStart('p', 'c', 'O'), NumberStyles.None, CultureInfo.InvariantCulture, out int n) ? n : null;
     // The next unfinished position after a place, in position-id order, round and round.
@@ -361,6 +377,7 @@ public sealed class SolvingDemo
     // Each returns null when done, or why not. An ill-formed result is kept and shown.
     public string? SetTarget(string? argument)
     {
+        Before();
         int? to = argument == null ? Step(State.Target) : Number(argument);
         if (to == null) return argument == null ? "no unfinished position is listed in this orbit" : "it needs a position such as p0412";
         State.Target = to; Tell("target", "occupant", "wanted"); return null;
@@ -368,6 +385,7 @@ public sealed class SolvingDemo
 
     public string? AssignBuffer(string? argument)
     {
+        Before();
         string[] parts = (argument ?? "").Split(':'); string role = parts[0].ToUpperInvariant();
         if (role != "A" && role != "B") return "it needs the role A or B";
         int? now = role == "A" ? State.BufferA : State.BufferB;
@@ -379,6 +397,7 @@ public sealed class SolvingDemo
 
     public string? SetFrame(string? argument)
     {
+        Before();
         TargetFrameKind to = argument?.ToLowerInvariant() switch { "home" => TargetFrameKind.Home, "captured" => TargetFrameKind.Captured, _ => State.Frame == TargetFrameKind.Home ? TargetFrameKind.Captured : TargetFrameKind.Home };
         if (argument != null && argument.ToLowerInvariant() is not ("home" or "captured")) return "it needs Home or Captured";
         State.SetFrame(to); Tell("target_frame", "wanted", "occupant"); return null;
@@ -386,6 +405,7 @@ public sealed class SolvingDemo
 
     public string? SwitchOrbit(string? argument)
     {
+        Before();
         IReadOnlyList<int> order = Atlas.StageOrder;
         int? to = argument == null ? order[(order.ToList().IndexOf(State.Orbit) + 1) % order.Count] : Number(argument);
         if (to == null || to < 0 || to >= OrbitAtlas.Count) return "it needs an orbit from O00 to O34";
@@ -397,16 +417,18 @@ public sealed class SolvingDemo
     // Next bookmarks a piece: the Wanted piece when there is one, or the piece an argument names.
     public string? SetNext(string? argument)
     {
+        Before();
         int? piece = argument == null ? State.Wanted : Number(argument);
         if (piece == null) return argument == null ? "there is no Wanted piece to bookmark" : "it needs a piece such as pc0412";
         State.Next = (State.Orbit, piece.Value); Tell("next"); return null;
     }
 
-    public string? ClearNext() { if (State.Next == null) return "no Next is set"; State.Next = null; Tell("next"); return null; }
+    public string? ClearNext() { Before(); if (State.Next == null) return "no Next is set"; State.Next = null; Tell("next"); return null; }
 
     // Activating Next goes to its orbit, which keeps the present orbit's tuple, and names its home as the Target.
     public string? ActivateNext()
     {
+        Before();
         if (State.Next is not { } next) return "no Next is set";
         int from = State.Orbit;
         State.SwitchOrbit(next.Orbit); Carry(State, from); State.Target = next.Piece; State.Next = null;

@@ -69,6 +69,8 @@ public sealed class ShellChrome
     private readonly Action<Vector2>? _openContextMenu;
     // ADR-D03 A11 (ADR-D03.53): the sample jobs whose stop a first Esc arms, with D02 on; null otherwise.
     private readonly FeedbackModel? _stopArm;
+    // ADR-D03 B8 (ADR-D03.29): the sample strip's commands, whose change record the next command settles; with D02 on.
+    private readonly SolvingDemo? _strip;
     private ulong _shown;
 
     /// <summary>The folders installed font and icon packages are looked for in: tools/node of every folder above the
@@ -394,6 +396,8 @@ public sealed class ShellChrome
             if (ShellJumble.On) ShellGrip.CancelGesture();
             // ADR-D03 A11 (ADR-D03.53): any row other than the stop key's own lets a standing stop arm go.
             if (command != KeyMapModel.StopRow) _stopArm?.Disarm();
+            // ADR-D03 B8 (ADR-D03.29): a changed strip cell keeps its edge until the next command, whichever row that is.
+            _strip?.Settle();
             if (gated(command, argument) is { } why)
             {
                 frame.Say($"{registry.Commands[command].Label}: {why}", true);
@@ -505,6 +509,8 @@ public sealed class ShellChrome
             FeedbackModel jobs = sample.Inspect.Feedback;
             jobs.ArmsFirst = true; _stopArm = jobs;
             if (keyMap != null) keyMap.StopArmed = () => jobs.Armed != null;
+            // ADR-D03 B7, B8 (ADR-D03.28, .29): the strip's cells read their sentences, and a change says who made it.
+            _strip = sample.Solve.Demo; sample.Solve.Strip.Reads = true;
         }
         Run = Execute;
         _openContextMenu = contextMenu == null ? null : at => ExecuteAt("menu.context.open", null, at);
@@ -527,7 +533,10 @@ public sealed class ShellChrome
         void RunKey(string key, string command, string? argument, string? label, UserEvent? asked)
         {
             int said = frame.Said;
-            ExecuteAt(command, argument, null, asked);
+            // ADR-D03 B8: a strip change made by a key names that key in its record.
+            if (_strip != null) _strip.By = key;
+            try { ExecuteAt(command, argument, null, asked); }
+            finally { if (_strip != null) _strip.By = null; }
             if (!ShellJumble.On) return;
             bool spoke = frame.Said != said;
             string row = registry.Commands[command].Label;

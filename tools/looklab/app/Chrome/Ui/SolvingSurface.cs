@@ -53,7 +53,11 @@ internal sealed partial class StripCellView : PanelContainer
 {
     public StripCell Cell { get; private set; }
     private readonly Func<TokenSet> tokens; private readonly Control glyph; private readonly Label word, value, detail;
-    private float flash; private bool hovered;
+    private float flash; private bool hovered, held;
+    // ADR-D03 B8: the cell's own tooltip, and the edge and the readout of a change the last command made (StripDelta).
+    public string Tip { get; set; } = "";
+    public const float HeldEdge = .6f;
+    public void Hold(string? fact) { held = fact != null; TooltipText = fact == null ? Tip : Tip + "\n" + fact; QueueRedraw(); }
     private Tween? flashTween;
     public event Action<string, bool>? Hover;
     public event Action<string>? Chosen;
@@ -83,17 +87,17 @@ internal sealed partial class StripCellView : PanelContainer
     private Color Colour() => tokens().C(Cell.State == "invalid" ? "state.invalid" : StripGlyphs.Token(Cell.Slot), Cell.State == "unset" ? .45f : 1);
 
     // With `undefined` (ADR-D02.6) the cell's numeral is numeral.undefined, said in its word, whatever the value.
-    public void Set(StripCell cell, bool undefined = false)
+    public void Set(StripCell cell, bool undefined = false, bool readings = false)
     {
         Cell = cell; TokenSet t = tokens();
         // The state is said in words too, never by colour alone.
-        string mark = cell.State switch { "derived" => "derived", "match" => "is Wanted", "mismatch" => "not Wanted", "invalid" => "invalid", "other_orbit" => "other orbit", _ => "" };
+        string mark = StripDelta.Mark(cell.State);
         word.Text = cell.Word + (mark.Length > 0 ? " · " + mark : "");
         word.AddThemeColorOverride("font_color", t.C(cell.State == "invalid" ? "state.invalid" : "text.dim"));
-        // ADR-D03 B7 (ADR-D03.28): a cell with a reading of its own (the Residual) shows that sentence, wrapped inside the
-        // strip's width, in place of its value and detail.
-        bool reads = !undefined && cell.Reading != null;
-        value.Text = undefined ? Numeral.Undefined.Word : cell.Reading ?? cell.Value;
+        // ADR-D03 B7 (ADR-D03.28): where the host turns readings on, a cell with a reading of its own (the Residual) shows
+        // that sentence, wrapped inside the strip's width, in place of its value and detail.
+        bool reads = readings && !undefined && cell.Reading != null;
+        value.Text = undefined ? Numeral.Undefined.Word : reads ? cell.Reading! : cell.Value;
         value.AutowrapMode = reads ? TextServer.AutowrapMode.WordSmart : TextServer.AutowrapMode.Off;
         value.SizeFlagsHorizontal = reads ? SizeFlags.ExpandFill : SizeFlags.Fill;
         value.CustomMinimumSize = reads ? new Vector2(t.Px("strip.width") * .6f, 0) : Vector2.Zero;
@@ -123,7 +127,8 @@ internal sealed partial class StripCellView : PanelContainer
         if (Cell.State == "invalid") DrawRect(all.Grow(-1), t.C("state.invalid"), false, 1);
         else if (Cell.State == "unset") DrawDashedLine(new Vector2(2, Size.Y - 1), new Vector2(Size.X - 2, Size.Y - 1), t.C("panel.border"), 1, 3);
         if (hovered) DrawRect(all.Grow(-1), t.C("strip.link"), false, 1);
-        if (flash > 0) DrawRect(all.Grow(-1), t.C(StripGlyphs.Token(Cell.Slot), flash), false, 2);
+        // ADR-D03 B8: the edge of a change stays, at a fixed strength, until the next command; the motion settles onto it.
+        if (flash > 0 || held) DrawRect(all.Grow(-1), t.C(StripGlyphs.Token(Cell.Slot), Math.Max(flash, held ? HeldEdge : 0f)), false, 2);
     }
 
     public override void _GuiInput(InputEvent @event)
@@ -148,7 +153,11 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
     public event Action<string, string?>? Command;
     public event Action? DemoNext;
     public IReadOnlyList<string> Slots => cells.Keys.ToArray();
-    public string Said(string slot) => cells[slot].Cell.Word + " " + (cells[slot].Cell.Reading ?? cells[slot].Cell.Value + " " + cells[slot].Cell.Detail) + " " + cells[slot].Cell.State;
+    public string Said(string slot) => cells[slot].Cell.Word + " " + ((Reads ? cells[slot].Cell.Reading : null) ?? cells[slot].Cell.Value + " " + cells[slot].Cell.Detail) + " " + cells[slot].Cell.State;
+    // ADR-D03 B7, B8: the cells read their sentences (the Residual's), and a changed cell keeps its edge and holds the
+    // change in its hover readout. Off, the strip is ADR-D01's; a host with ADR-D03's surfaces turns it on.
+    public bool Reads { get => reads; set { if (reads == value) return; reads = value; Refresh(false); } }
+    private bool reads;
     public bool Expanded => expanded;
     // ADR-D02.6: with Jumble on and pieces off the lattice the strip shows numeral.undefined as a whole; the host
     // switches it on the exact lattice flag (JumbleNumerals), never on N.
@@ -159,6 +168,7 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
     {
         Demo = demo; this.tokens = tokens; this.seconds = seconds; Name = "RelationStrip"; ThemeTypeVariation = "StripGround";
         demo.Changed += () => { if (IsInstanceValid(this)) Refresh(true); };
+        demo.Settled += () => { if (IsInstanceValid(this)) Refresh(false); };
         Refresh(false);
     }
 
@@ -173,7 +183,8 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
         built = key;
         foreach (StripCell cell in now)
         {
-            cells[cell.Slot].Set(cell, Undefined);
+            cells[cell.Slot].Set(cell, Undefined, Reads);
+            cells[cell.Slot].Hold(Reads ? Demo.Delta?.Fact(cell.Slot) : null);
             if (changed && Demo.LastChanged.Contains(cell.Slot))
                 cells[cell.Slot].Flash(seconds(MotionUses.StripChange), t.System.Curves[Motions?[MotionUses.StripChange].Curve ?? "linear"]);
         }
@@ -214,7 +225,7 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
                 box.AddChild(vertical ? new HSeparator() : new VSeparator());
             }
             var view = new StripCellView(cell, tokens);
-            view.TooltipText = cell.Slot switch
+            view.Tip = view.TooltipText = cell.Slot switch
             {
                 "target" => "Target: a position. Click or press the key to step through the unfinished positions.",
                 "occupant" => "Occupant: the piece that sits in the Target now.",

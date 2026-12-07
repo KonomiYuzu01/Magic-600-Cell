@@ -20,6 +20,7 @@ internal static partial class Program
         ("D03TuningOverrideShownWhenAdvancedOff", D03TuningOverrideShownWhenAdvancedOff),
         ("D03TruthRoundTripOnModelText", D03TruthRoundTripOnModelText),
         ("D03B7ResidualReadsItsUnit", D03B7ResidualReadsItsUnit),
+        ("D03B8StripChangeSaysWhoMadeIt", D03B8StripChangeSaysWhoMadeIt),
     };
 
     private static readonly IReadOnlyList<OrbitEffect> D03BEffects = new[] { new OrbitEffect("orbit 1", 2, 10), new OrbitEffect("orbit 2", 0, 10) };
@@ -398,6 +399,82 @@ internal static partial class Program
         Equal(demo.State.ResidualReading(solved), OrbitAtlas.Name(solved) + " \u00b7 unknown", "unknown is never zero");
         // The screen shows the reading in the value's place (the view), and the bare numeral form is gone from it.
         string view = Read("app/Chrome/Ui/SolvingSurface.cs");
-        Check(view.Contains("value.Text = undefined ? Numeral.Undefined.Word : cell.Reading ?? cell.Value;", StringComparison.Ordinal), "the strip's view does not show the reading");
+        Check(view.Contains("value.Text = undefined ? Numeral.Undefined.Word : reads ? cell.Reading! : cell.Value;", StringComparison.Ordinal), "the strip's view does not show the reading");
+        Check(view.Contains("bool reads = readings && !undefined && cell.Reading != null;", StringComparison.Ordinal), "the reading shows without the host's switch");
+    }
+
+    // B8 (ADR-D03.29; T3-Q3 (A); run findings: orbit.switch with no argument unset five cells in silence, and E moved the
+    // Target without saying so): a strip command leaves a record of the cells it changed, each with its old and its new
+    // words, and of who asked. The notice's words fit a key's line; a changed cell's readout holds the record's facts;
+    // the next command settles the record; a change of demo state leaves none.
+    private static void D03B8StripChangeSaysWhoMadeIt()
+    {
+        var demo = new SolvingDemo(Atlas);
+        Check(demo.Show("mid"), "mid-solve");
+        Equal(demo.Delta, null, "a demo state on screen leaves a record");
+        StripCell Cell(string slot) => demo.State.Cells().Single(c => c.Slot == slot);
+        int settled = 0, changed = 0; demo.Settled += () => settled++; demo.Changed += () => changed++;
+
+        // E: the Target steps to the following unfinished position, and the record says from where to where, and who.
+        IReadOnlyList<StripCell> before = demo.State.Cells(); string was = Cell("target").Value;
+        demo.By = "E" + KeyNotice.Separator + "Set Target";
+        Equal(demo.SetTarget(null), null, "E's row");
+        demo.By = null;
+        StripDelta e = demo.Delta ?? throw new InvalidOperationException("E left no record");
+        string now = Cell("target").Value;
+        Check(was != now, "the Target did not move");
+        Equal(e.Cells[0].Slot, "target", "the cell the command names comes first");
+        Equal((e.Cells[0].Was, e.Cells[0].Now), (was, now), "the Target's old and new value");
+        Check(!e.OrbitChanged, "E changed the orbit");
+        Check(e.Words().StartsWith("Target " + was + StripDelta.Arrow + now, StringComparison.Ordinal), "the notice does not say the Target's move: " + e.Words());
+        Equal(e.Fact("target"), "Changed by E · Set Target: " + was + StripDelta.Arrow + StripDelta.Shown(Cell("target")), "the Target's readout");
+        // Every cell whose words differ is in the record with both readings, and no other cell is.
+        foreach (StripCell cell in demo.State.Cells())
+        {
+            StripCell old = before.Single(c => c.Slot == cell.Slot); StripChange? change = e.Cells.SingleOrDefault(c => c.Slot == cell.Slot);
+            bool differs = StripDelta.Shown(old) != StripDelta.Shown(cell);
+            Equal(change != null, differs, cell.Slot + ": in the record");
+            Equal(e.Fact(cell.Slot) != null, differs, cell.Slot + ": a readout");
+            if (change != null) Equal((change.Before, change.After, change.Word), (StripDelta.Shown(old), StripDelta.Shown(cell), cell.Word), cell.Slot + ": the old and the new words");
+        }
+        Check(e.Cells.Count >= 2 && e.Words().EndsWith(" changed", StringComparison.Ordinal), "the other changed cells are not named: " + e.Words());
+        Check(KeyNotice.Count("E · Set Target · " + e.Words()) <= KeyNotice.Words, "E's notice is over a key line's words: " + e.Words());
+
+        // orbit.switch with no argument: the following orbit, whose tuple is unset. The record says the orbit and counts.
+        string orbit = OrbitAtlas.Name(demo.State.Orbit); before = demo.State.Cells();
+        Equal(demo.SwitchOrbit(null), null, "orbit.switch");
+        StripDelta s = demo.Delta ?? throw new InvalidOperationException("the switch left no record");
+        Check(!ReferenceEquals(s, e), "the switch kept E's record");
+        Equal(s.By, null, "no host named who asked");
+        Check(s.Fact("target")!.StartsWith("Changed by " + StripDelta.Someone + ": ", StringComparison.Ordinal), "a change nobody is named for: " + s.Fact("target"));
+        Equal((s.OrbitBefore, s.OrbitAfter), (orbit, OrbitAtlas.Name(demo.State.Orbit)), "the orbit before and after");
+        int unset = demo.State.Cells().Count(c => c.Value == StripDelta.Unset && before.Single(b => b.Slot == c.Slot).Value != StripDelta.Unset);
+        Check(unset >= 4, $"the switch unset {unset} cells: the demo's following orbit has a tuple");
+        Equal(s.Cells.Count(c => c.Unset), unset, "the cells the switch unset");
+        Check(s.Words().StartsWith("Orbit " + orbit + StripDelta.Arrow + OrbitAtlas.Name(demo.State.Orbit) + "; " + unset + " cells unset", StringComparison.Ordinal), "the notice does not say the switch: " + s.Words());
+        Check(KeyNotice.Count("Tab · Switch orbit · " + s.Words()) <= KeyNotice.Words, "the switch's notice is over a key line's words: " + s.Words());
+        Check(s.Cells.Any(c => c.Slot == "residual" && c.Before.StartsWith(orbit + " · ", StringComparison.Ordinal)), "the Residual's old reading is not in the record");
+
+        // A refused command leaves the record; a command that changes nothing leaves an empty one, said as such.
+        Check(demo.SetTarget("nowhere") != null, "a wrong position is not refused");
+        Check(ReferenceEquals(demo.Delta, s), "a refused command changed the record");
+        Equal(demo.SetFrame("home"), null, "Home on Home");
+        Equal((demo.Delta!.Cells.Count, demo.Delta.Words()), (0, StripDelta.Nothing), "a command that changed nothing");
+
+        // The next command settles the record once; a change of demo state leaves none.
+        int told = changed;
+        demo.Settle(); demo.Settle();
+        Equal((demo.Delta, settled, changed), ((StripDelta?)null, 1, told), "settling");
+        Equal(demo.SetTarget(null), null, "a Target in the new orbit");
+        Check(demo.Delta != null, "no record after settling");
+        demo.NextState();
+        Equal(demo.Delta, null, "another demo state kept a record");
+
+        // The view keeps the edge and the readout only where the host turns the readings on; the live host says the record.
+        string view = Read("app/Chrome/Ui/SolvingSurface.cs"), host = Read("app/Live/LabSolve.cs");
+        foreach (string needs in new[] { "cells[cell.Slot].Hold(Reads ? Demo.Delta?.Fact(cell.Slot) : null);", "if (flash > 0 || held)", "demo.Settled += ", "string mark = StripDelta.Mark(cell.State);" })
+            Check(view.Contains(needs, StringComparison.Ordinal), "the strip's view lacks: " + needs);
+        foreach (string needs in new[] { "Demo.By = key == null ? label : key + KeyNotice.Separator + label;", "finally { Demo.By = key; }", "delta.Words() : StripDelta.Nothing" })
+            Check(host.Contains(needs, StringComparison.Ordinal), "the live host lacks: " + needs);
     }
 }

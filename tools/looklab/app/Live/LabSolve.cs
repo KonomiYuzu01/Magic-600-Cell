@@ -180,19 +180,30 @@ internal sealed class LabSolve
     public void Execute(string command, string? argument, string label)
     {
         if (Drafting(command, argument, label)) return;
-        string? why = command switch
+        // ADR-D03 B8: the change's record names who asked: the key, where the host named one, and the row's label.
+        string? key = Demo.By; StripDelta? last = Demo.Delta; string? why;
+        Demo.By = key == null ? label : key + KeyNotice.Separator + label;
+        try
         {
-            "target.current.set" => Demo.SetTarget(argument),
-            "buffer.assign" => Demo.AssignBuffer(argument),
-            "target.frame.set" => Demo.SetFrame(argument),
-            "orbit.switch" => Demo.SwitchOrbit(argument),
-            "target.next.set" => Demo.SetNext(argument),
-            "target.next.clear" => Demo.ClearNext(),
-            _ => Demo.ActivateNext(),
-        };
+            why = command switch
+            {
+                "target.current.set" => Demo.SetTarget(argument),
+                "buffer.assign" => Demo.AssignBuffer(argument),
+                "target.frame.set" => Demo.SetFrame(argument),
+                "orbit.switch" => Demo.SwitchOrbit(argument),
+                "target.next.set" => Demo.SetNext(argument),
+                "target.next.clear" => Demo.ClearNext(),
+                _ => Demo.ActivateNext(),
+            };
+        }
+        finally { Demo.By = key; }
         if (why != null) { frame.Say($"{label}: {why}", true); return; }
         // A fact, never an instruction.
         SolvingState s = Demo.State; var bad = s.Problems();
-        frame.Say(bad.Count > 0 ? "invalid: " + bad[0].Text : s.Wanted != null && s.WantedPlace().Length > 0 ? "Wanted is " + s.WantedPlace() : label, bad.Count > 0);
+        // ADR-D03 B8 (ADR-D03.29): with the strip's readings on, the notice says what changed, in the record's words; a
+        // command that ran and left the strip as it was says so.
+        string said = !Strip.Reads ? (s.Wanted != null && s.WantedPlace().Length > 0 ? "Wanted is " + s.WantedPlace() : label)
+            : Demo.Delta is { } delta && !ReferenceEquals(delta, last) ? delta.Words() : StripDelta.Nothing;
+        frame.Say(bad.Count > 0 ? "invalid: " + bad[0].Text : said, bad.Count > 0);
     }
 }
