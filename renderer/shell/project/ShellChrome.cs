@@ -494,9 +494,20 @@ public sealed class ShellChrome
         if (contextMenu != null) contextMenu.Chosen += entry => Execute(entry.Command, entry.Argument);
         frame.Keys = keymap;
         // ADR-D01.20: a radial menu opened by its key follows the pointer while that key stays down.
+        // ADR-D03 A10 (ADR-D03.43; T4-Q6): every key reports itself. With D02 on, a key that runs a row writes one notice
+        // with the key, the row's label, its argument and what the row's handler said, in labels.
+        void RunKey(string key, string command, string? argument, string? label, UserEvent? asked)
+        {
+            int said = frame.Said;
+            ExecuteAt(command, argument, null, asked);
+            if (!ShellJumble.On) return;
+            bool spoke = frame.Said != said;
+            string row = registry.Commands[command].Label;
+            frame.SayKey(KeyNotice.Line(key, label ?? row, label == null ? argument : null, spoke ? KeyNotice.Result(row, frame.Message) : null), spoke && frame.MessageWarns);
+        }
         frame.KeyCommand += binding =>
         {
-            ExecuteAt(binding.Command, binding.Argument, null, UserEvent.Key(binding.Key));
+            RunKey(binding.Key, binding.Command, binding.Argument, binding.Label, UserEvent.Key(binding.Key));
             if (radial.IsOpen && radial.Menu?.Id == binding.Command) radial.Hold(binding.Key);
         };
         frame.RowCommand += Execute;
@@ -594,7 +605,7 @@ public sealed class ShellChrome
             ShellJumble.Attach(parent, frame, palette, () => cards?.ObservePicks());
             // The live Target key and the menu share the shell's existing picked-cell action.
             if (frame.HostKeys.TryGetValue("E", out pickedTarget))
-                frame.HostKeys["E"] = () => Execute("target.current.set", null);
+                frame.HostKeys["E"] = () => RunKey("E", "target.current.set", null, null, null);
             // B6: the Jumble host in Solve, fed at each shown revision; Local shows its sections.
             var (names, empty, nothing) = ShellJumble.Words(folder);
             // B32 findings: in sample mode the key map holds the help key (ADR-D01.74), so Local's hint names the key

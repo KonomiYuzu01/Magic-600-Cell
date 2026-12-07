@@ -653,5 +653,38 @@ class A9(unittest.TestCase):
         self.assertIn("role", aliases["buffer.assign"])
 
 
+class A10(unittest.TestCase):
+    """Part 2, A10 (ADR-D03.43; T4-Q6): every key that runs a row reports itself, in the notice and in the status line
+    of the view it was routed to. An unbound key's "no binding" is the command layer's (K2)."""
+
+    def test_the_shell_reports_each_key_through_one_path(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        has(self, "void RunKey(string key, string command, string? argument, string? label, UserEvent? asked)", chrome)
+        has(self, "RunKey(binding.Key, binding.Command, binding.Argument, binding.Label, UserEvent.Key(binding.Key));", chrome)
+        has(self, 'frame.HostKeys["E"] = () => RunKey("E", "target.current.set", null, null, null);', chrome)
+        run = chrome.split("void RunKey(")[1].split("\n        }\n")[0]
+        has(self, "if (!ShellJumble.On) return;", run)
+        has(self, "frame.SayKey(KeyNotice.Line(", run)
+        # The key path runs the row exactly once and through the same gate as every other source.
+        self.assertEqual(run.count("ExecuteAt("), 1)
+
+    def test_the_notice_is_also_the_routed_views_status_line(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        has(self, "public void SayKey(string line, bool warning = false)", frame)
+        has(self, "if (HoveredView is { } view && IsInstanceValid(view)) { noted = view; view.KeyNote = line; }", frame)
+        has(self, "Status.Text = keyNote ?? StatusLine.Compose(head, status.Gestures, status.Values);", frame)
+        has(self, "message = null; ClearKeyNote(); }", frame)
+
+    def test_the_line_is_in_labels_and_about_twelve_words(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "KeyNotice.cs")
+        has(self, "public const int Words = 12;", model)
+        has(self, "public static bool InLabels(string line)", model)
+        lacks(self, "using Godot", model)
+        has(self, "(nameof(D03A10AKeyReportsItself), D03A10AKeyReportsItself)", text(LAB / "tests" / "D03ATests.cs"))
+        # Every binding's label fits the budget before any result (the console test checks the same on the registry).
+        for binding in json.loads(text(LAB / "data" / "design" / "keymap.json"))["bindings"]:
+            self.assertLessEqual(len((binding.get("label") or "").split()), 8, binding)
+
+
 if __name__ == "__main__":
     unittest.main()

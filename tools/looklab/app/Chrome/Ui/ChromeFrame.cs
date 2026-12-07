@@ -115,9 +115,14 @@ public sealed partial class ViewFrame : PanelContainer
     public void RefreshStatus()
     {
         string? head = StatusLine.Hovered(status.Host, Hovered?.Invoke());
-        Status.Text = StatusLine.Compose(head, status.Gestures, status.Values);
-        Status.TooltipText = StatusLine.Compose(head, status.Gestures, status.Values, 4096);
+        Status.Text = keyNote ?? StatusLine.Compose(head, status.Gestures, status.Values);
+        Status.TooltipText = keyNote ?? StatusLine.Compose(head, status.Gestures, status.Values, 4096);
     }
+
+    // ADR-D03 A10 (ADR-D03.43): the notice of the key last routed to this view takes the status line's place until the
+    // frame's notice clears; null shows the status line again.
+    public string? KeyNote { get => keyNote; set { if (keyNote == value) return; keyNote = value; RefreshStatus(); } }
+    private string? keyNote;
 
     // A mark on the view frame: a state role in its colour with its cue as a glyph and a word, never colour alone.
     public Control AddMark(string glyph, string text, string colourToken, string tooltip)
@@ -403,9 +408,31 @@ public sealed partial class ChromeFrame : Control
     // Feedback in place (ADR-D01.24): one line above the views, never a dialog.
     public void Say(string text, bool warning = false)
     {
-        message = text; messageWarns = warning; noticeLeft = 6;
+        message = text; messageWarns = warning; noticeLeft = 6; Said++;
         Notice.Text = text; Notice.TooltipText = text; Notice.Visible = true;
         Notice.AddThemeColorOverride("font_color", Tokens.C(warning ? "severity.warning" : "text.dim"));
+    }
+
+    // ADR-D03 A10 (ADR-D03.43): how often the frame has spoken, and its standing words, so a host can tell what a
+    // row's handler said while a key ran it.
+    public int Said { get; private set; }
+    public string? Message => message;
+    public bool MessageWarns => messageWarns;
+    private ViewFrame? noted;
+
+    // A key's notice: the line above the views, and the same line in the status line of the view the key was routed
+    // to (the hovered view), until the notice clears.
+    public void SayKey(string line, bool warning = false)
+    {
+        Say(line, warning);
+        ClearKeyNote();
+        if (HoveredView is { } view && IsInstanceValid(view)) { noted = view; view.KeyNote = line; }
+    }
+
+    private void ClearKeyNote()
+    {
+        if (noted != null && IsInstanceValid(noted)) noted.KeyNote = null;
+        noted = null;
     }
 
     // Keys route to the hovered view first, then to the view that was hovered last, then to the global context
@@ -530,7 +557,7 @@ public sealed partial class ChromeFrame : Control
         if (GetViewportRect().Size != builtFor) { builtFor = GetViewportRect().Size; dirty = true; }
         Flush();
         Hover(pointer is not { } mouse ? null : Global.GetGlobalRect().HasPoint(mouse) ? Global : Local.GetGlobalRect().HasPoint(mouse) ? Local : null);
-        if (noticeLeft > 0 && (noticeLeft -= delta) <= 0) { Notice.Text = ""; Notice.TooltipText = ""; message = null; }
+        if (noticeLeft > 0 && (noticeLeft -= delta) <= 0) { Notice.Text = ""; Notice.TooltipText = ""; message = null; ClearKeyNote(); }
     }
 
     private Container Tight(Container container) { container.AddThemeConstantOverride("separation", 0); return container; }

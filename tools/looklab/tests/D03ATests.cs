@@ -22,6 +22,7 @@ internal static partial class Program
         (nameof(D03AFixRadialTipIsTheEntryLabel), D03AFixRadialTipIsTheEntryLabel),
         (nameof(D03AFixTypedHintNamesTheCap), D03AFixTypedHintNamesTheCap),
         (nameof(D03A9PaletteReadsACall), D03A9PaletteReadsACall),
+        (nameof(D03A10AKeyReportsItself), D03A10AKeyReportsItself),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -339,5 +340,33 @@ internal static partial class Program
         // The strip's words find their rows (the run's friction: nothing for "wanted" or "position").
         foreach ((string word, string row) in new[] { ("wanted", "target.current.set"), ("position", "buffer.assign"), ("role", "buffer.assign"), ("bookmark", "target.next.set") })
             Check(model.Rows(word).Any(r => r.Command == row), $"\"{word}\" does not find {row}");
+    }
+
+    // A10 (ADR-D03.43; T4-Q6): a key that runs a command writes one line with the key, the label, the argument and the
+    // result, in labels and in about twelve words.
+    private static void D03A10AKeyReportsItself()
+    {
+        Equal(KeyNotice.Line("P", "Select phase", null, null), "P \u00b7 Select phase", "a key with no result");
+        Equal(KeyNotice.Line("A", "Assign Buffer A or B", "A", "Wanted is c117"), "A \u00b7 Assign Buffer A or B \u00b7 A \u00b7 Wanted is c117", "a key with an argument and a result");
+        // The handler's own "label: why" is not said twice; saying only the label adds nothing.
+        Equal(KeyNotice.Line("E", "Set Target", null, "Set Target: no unfinished position is listed in this orbit"),
+            "E \u00b7 Set Target \u00b7 no unfinished position is listed in this orbit", "the label is repeated");
+        Equal(KeyNotice.Line("N", "Activate Next", null, "Activate Next"), "N \u00b7 Activate Next", "the label alone is a result");
+        // About twelve words: a long result is cut, and at least one word of it stays.
+        string longest = KeyNotice.Line("Ctrl+Alt+Z", "Undo layout change", "layout:analyse", string.Join(" ", Enumerable.Repeat("word", 40)));
+        Check(KeyNotice.Count(longest) <= KeyNotice.Words && longest.EndsWith("\u2026", StringComparison.Ordinal), "a long result is not cut to the budget: " + longest);
+        string tight = KeyNotice.Line("K", string.Join(" ", Enumerable.Repeat("label", KeyNotice.Words)), null, "one two three");
+        Check(tight.EndsWith(" \u00b7 one\u2026", StringComparison.Ordinal), "a full head leaves no word of the result: " + tight);
+        // In labels: every row of the default keymap reports without a call form, with its own label or the binding's.
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" })
+            registry.AddRows(Read(rows));
+        Keymap keymap = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        foreach (Binding binding in keymap.Bindings)
+        {
+            string line = KeyNotice.Line(binding.Key, binding.Label ?? registry.Commands[binding.Command].Label, binding.Label == null ? binding.Argument : null, null);
+            Check(KeyNotice.InLabels(line) && !line.Contains(binding.Command, StringComparison.Ordinal) && KeyNotice.Count(line) <= KeyNotice.Words, "not in labels or too long: " + line);
+        }
+        Check(!KeyNotice.InLabels("buffer.assign(\"B:p3599\");"), "a .6cs line passes as labels");
     }
 }
