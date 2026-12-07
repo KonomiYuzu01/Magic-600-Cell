@@ -1,7 +1,8 @@
 # ADR-D03 art hooks for K2's art line
 
 What ADR-D03's canvas and UI/UX shell leave for the art line, read on main at `243ab760` (7 December 2026), after
-part 1 of the build framework (`docs/progress/1.0/adr-d03-build-framework.md`). K2's art script reads this list
+part 1 of the build framework (`docs/progress/1.0/adr-d03-build-framework.md`); section 11 adds what part 2 will
+leave, from the A4 picks. K2's art script reads this list
 together with ADR-D02's (`docs/progress/1.0/adr-d02-art-hooks.md`). It holds no owner rating data and cites no Taste
 Lab candidate.
 
@@ -281,6 +282,80 @@ on its unmerged branch (probe :250-262).
 - The art lands in the one art and refinement round, before one full frame-rate gate. D03's gate row for the shell
   is at least 30 fps on average and a 99th-percentile frame time of at most 33.3 ms (framework :653).
 
+## 11. Part 2: what the A4 picks leave for the art line
+
+Added on 7 December 2026 with part 2 of the framework (its section 12). Part 2 builds each art-heavy pick as
+structure on sample data: plain boxes, plain lines, words and the design data's existing tokens. The drawing is listed
+here. "Step" is the framework's step; "ADR-D03" is the item of the draft record,
+`docs/architecture/1.0/design/adr/ADR-D03-canvas-ui-ux.md`. Nothing below exists on main yet: each row names what the
+step will leave, and its file and line are filled in when the step lands.
+
+### 11.1 Proposed slots
+
+ADR-D03's section 7 proposes these. As in section 2.3, each needs the owner's acceptance at K2's card; until then the
+build draws the placeholder.
+
+| Proposed slot | Placeholder the step draws | Step | ADR-D03 |
+|---|---|---|---|
+| `mark.overlap.{unsigned, toward, away}` | A ring at the Target's anchor; a dot inside it for "toward", a cross for "away" | C10 | .25 |
+| `mark.outside.{directed, undirected}` | A short bar on the pane's edge; with a chevron when the direction is known | C10 | .25 |
+| `layout.change` | The one-time edge `state.preview` gives, on each changed layout cell | C21 | .8 |
+| `strip.change` | A static edge on each changed strip cell, until the next command | B8 | .29 |
+| `pick.layer` | The pick-layer cell's border, and the layer's name in the status line | C12 | .19 |
+| `panel.plate.{empty, loading, error}` | A text plate with one line of words | C17 | .10 |
+| `panel.stale` | Diagonal stripes over the content, drawn in code | C17 | .10 |
+| `panel.ring.{busy, armed}` | A ring on the tab, drawn in code; the armed ring is thicker | C17, A11 | .10, .53 |
+| `keymap.key.armed` | The Esc keycap with the bound look and the word "armed" | A11 | .53 |
+| `outline.history.moved` | The cue D02 uses for a moved set | C14 | .16 |
+| `block.anchor` | A small square at the block's projected place, with the block's name | C8 | .21 |
+
+`keymap.key.disclosed`, `learn.level.*`, `reward.unlock.*` and `moment.whole_puzzle` stay as section 2.3 lists them;
+A12 keeps the word "new" and E7 the three words.
+
+### 11.2 Instruments
+
+| Instrument | What part 2 does | What the art line draws | Step |
+|---|---|---|---|
+| `arrow.state` | Placed in each main view, between the two anchors, as a plain line with a head | The arrow, and how it reads over both theme families and every scene look; its minimum length is a value (11.5) | C10 |
+| The overlap and outside marks | Placed as plain glyphs | Their drawing, as one family with the arrow | C10 |
+| `orientation.glyph.*` | Placed on the rail's cells in place of the rail's own glyph | The glyphs, at the rail's cell size | D15 |
+| `set.kind.*` | Placed on Library rows and in the focus-layer editor | The glyphs | D15 |
+| Operation arrows in Cycles | Chrome lines over the schematic's fixed positions, in the middle pane only | The arrows and the schematic's nodes; scene arrows wait for K2 | B13 |
+
+### 11.3 Figures and surfaces
+
+| Surface | Structure part 2 builds | What the art line draws | Step |
+|---|---|---|---|
+| The ladder's sequence diagram | Nodes in columns by the `after` arrows; plain boxes and lines; card, Try and marks on each node | The nodes, the arrows, the route's look as a whole, and the thirteen figure plates of section 4 inside the cards | E7 |
+| The unlock surfaces | What a reward unlocks, as a line of words on the LV8 and LV10 cards | The two unlock drawings and the whole-puzzle moment | E8 |
+| The reward mark on a History entry | A text mark in the entry's row, withdrawn on undo | The mark and its motion (`reward.mark`, section 6) | B9 |
+| The layout preview's schematic | Named boxes in the layout's proportions; the panes it would close are marked by a word | The schematic's look and the mark for a pane that closes | C20 |
+| The radial drag editor | The radial drawn open with text sectors; drag targets as plain outlines | The open radial, the drag's hint and the drop's hint | A18 |
+| The twist radial and the Grip frame radial | Text sectors; the Grip frame radial shows each path's two keys | Sector glyphs for the eight third-turns, the three half-turns and the twelve frames | A15, A16 |
+| The pane drag's drop zones | Plain rectangles; the refused zone shows the invalid hint and its reason | The zones and the refused hint | C18 |
+| The import's confirm bar and the commit bar | One line of words and buttons, in the form of the branch switch's gate | The bars' surface, shared with section 3's styled surfaces | B12, D10 |
+| The compare result | Words: "Equal" or "differ", each orbit's differing slots, the last shared entry | A mark for a differing slot | D12 |
+| The block map | Outlines with the views' existing cue; anchors as squares | The outline's look per block and the anchor glyph | C8 |
+
+### 11.4 Motion
+
+| Motion | Now | Step |
+|---|---|---|
+| The state arrow's change of case | A cut, by ADR-D03.25; no motion row | C10 |
+| The held flip of Compare | A cut between the two states while the key is held | C15 |
+| The one-time marks (`layout.change`, `pick.layer`) | Appear and clear with no curve | C12, C21 |
+
+A curve for any of these is a request under the frozen motion table, as section 6 says.
+
+### 11.5 Values
+
+| Value | Now | Who settles it |
+|---|---|---|
+| The arrow's minimum length L_min and the 1.25 band | Tuned values in the design data | The art round, with the arrow's drawing |
+| The depth margin that signs the overlap mark | A tuned value | The art round; a numeric rate is K2's (ADR-D03, section 10) |
+| The class-opacity amounts that ship as presets | The control runs from 0 to 1; no amount ships | A G4 check per shipped amount (ADR-D03.20) |
+| The pinned cards' cap | 4, set from 1 to 8 | Settled (ADR-D03.34) |
+
 ## Counts
 
 | Group | Hooks |
@@ -293,6 +368,7 @@ on its unmerged branch (probe :250-262).
 | 6. Motion | 3 (curves and durations, unused rows, rewards) |
 | 7. Sound | 2 (the cues, the mute surface) |
 | 8. Values | 5 |
+| 11. Part 2 (not built yet) | 33 (11 proposed slots, 5 instruments, 10 figures and surfaces, 3 motions, 4 values) |
 
 Not placed to a line, because no code exists for them: `reward.unlock.*`, `moment.whole_puzzle`, the thirteen figure
 plates, the progress ring, gesture icons, any sound player, and D02's R-8 (its record keeps only the ID).

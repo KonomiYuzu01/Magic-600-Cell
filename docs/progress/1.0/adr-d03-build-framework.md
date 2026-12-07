@@ -1,13 +1,17 @@
-# ADR-D03 shell: build-direction framework, part 1
+# ADR-D03 shell: build-direction framework, parts 1 and 2
 
-Status: part 1, the build rows on frozen forms; part 2 follows A4. Revision 2 of 6 December 2026: the reduced run's
+Status: revision 3 of 7 December 2026 adds part 2, the build after A4, as section 12: a row for each of the 59 picks,
+the steps in order, the owner's sitting and the estimate. Sections 0 to 11 are part 1 as it was built, and section 12
+says where it changes them. Part 1, the build rows on frozen forms. Revision 2 of 6 December 2026: the reduced run's
 rows and the sealed defects come first (section 0). Written by Fable in a Linux cloud session for the integrator, on the
-subscription with no API. Revision 1 is commit `18f4bc40`. It is a framework only: nothing has started, it
-accepts nothing and freezes nothing, and it resolves no recorded conflict. The integrator's dispositions are in
+subscription with no API. Revision 1 is commit `18f4bc40`. It is a framework only: it
+accepts nothing and freezes nothing, and it resolves no recorded conflict. Part 1 is built; nothing of part 2 has
+started. The integrator's dispositions are in
 section 11 (6 December 2026).
 
 Owner decision behind the framework: [25 November 2026](../../wiki/decisions/owner-decisions-2026-11-25.md), item 5:
-Fable frames, Opus builds one step per commit, and Fable reviews at checkpoints. The plan is
+Fable frames, Opus builds one step per commit, and Fable reviews at checkpoints. For part 2 the owner changed who
+builds (7 December 2026, section 12): Fable writes and builds, and the integrator reads, merges and records. The plan is
 [adr-d03-plan.md](adr-d03-plan.md); its section 9 names the lever this part uses: start the rows marked `build` beside
 A2 and A3. The rows are those of [A1, the gap list](adr-d03-a1-gap-list.md). The model for this page is
 [ADR-D02's framework](adr-d02-build-framework.md), revision 2.
@@ -819,6 +823,8 @@ and `python tests/test_shared_chrome.py`. No step edits `docs/progress/1.0/comma
 
 ## 7. Room for part 2
 
+Part 2 is section 12. What follows is what part 1 left for it.
+
 Part 2 follows A4 and takes the rows A3 and A4 settle. Part 1 leaves these places for it and builds none of them:
 - **Rows and handlers:** part 2 adds `RowsF.cs` and later files to A0's list, and its draft rows to the same file.
 - **The fault switch** (D03-T-03): revision 2 plants every defect as data (section 0.5). A switch for the four classes
@@ -1232,3 +1238,566 @@ plan as corrected in pull request 476. Nothing blocks. The dispositions:
         fields are not checked and no .6cs checker is wired (E). `StartDisclosure` marks a key name used in every
         context, and a later key set keeps the old names (E). C1's check must fail when the strip only prints its
         refusal (C). `RowsA.Palette` is set and never read (A).
+
+## 12. Part 2: the build after A4
+
+Revision 3 of 7 December 2026, written by Fable after A4. It takes the room that section 7 left. Parts of sections 0
+to 11 that it changes are named here; the rest stands.
+
+**What changed.**
+- A4 is done (owner, 7 December 2026; a private record until its decision page is written). The record's draft text is
+  `docs/architecture/1.0/design/adr/ADR-D03-canvas-ui-ux.md`; this part cites its items as ADR-D03.n.
+- **Who builds** (owner, 7 December 2026, relayed by the integrator): Fable writes the ADR text, this framework and the
+  build; the integrator reads each pull request once with a fresh smaller Claude subagent, merges and records. This
+  replaces the split of 25 November (Fable frames, Opus builds, Fable reviews at checkpoints), so checkpoints C0 to C3
+  give way to that one read per pull request.
+- **Priority** (the same message): most of the build now. Measurement waits for next week: frame rate, PresentMon and
+  the owner's sitting. For now it is enough that the product opens and works on a Windows machine.
+- Another session builds the windowed side panels (A4 item O-2) and a Windows capture lane. Part 2 touches neither.
+
+Evidence kind: as part 1. Source reading in a Linux cloud session with no .NET SDK, no Godot and no Windows. Every
+statement about the code is a lead until a test confirms it.
+
+### 12.1 Rules of part 2
+
+Section 1's rules hold, with these changes.
+- **Tracks and files.** The tracks keep their letters and their files (section 2), and the steps continue the
+  numbers: A9, B7, C8, D6, E7. Files that no list named are assigned here:
+  - to A: `Chrome/Model/RadialHold.cs`, `GripFrame.cs`, `ContextMenus.cs`; `Chrome/Ui/ShortcutSheet.cs`,
+    `ContextMenu.cs`; `tools/looklab/data/design/keymap.json`;
+  - to B: `Chrome/Model/PinnedCards.cs`, `SetupSearch.cs`; `Chrome/Ui/SolvingSurface.cs`, `DraftLine.cs`,
+    `SetupSlotView.cs`, `PinnedCardsPanel.cs`, `ToolSlotBox.cs`; `Live/LabSolve.cs`;
+  - to C: `Chrome/Model/PanelStates.cs`, `LocalPlan.cs`, `ViewBinding.cs`, `ViewPanes.cs`, `PieceFilter.cs`,
+    `LayoutTracker.cs`; `Chrome/Ui/PanelStateBox.cs`, `PreviewCompare.cs`, `PieceFilterUi.cs`, `InstrumentGlyphs.cs`;
+    `tools/looklab/data/design/workspaces.json`;
+  - to E: `Chrome/Ui/HelpCard.cs`.
+  A new file belongs to the track of the step that adds it.
+- **Another session's files.** `Chrome/Model/FrameFit.cs` and whatever else the integrator names for O-2 and the
+  capture lane. A step that needs `Chrome/Ui/ChromeFrame.cs` (C17 to C21, and the status line of A10 and D6) comes
+  after O-2 has merged, or stays in a region the integrator names as safe.
+- **Keys and words.** Part 1 invented none. Part 2 adds exactly the keys and words that A4 settled, each named in its
+  step with its ADR-D03 item; `keymap.json` and `workspaces.json` are edited only by those steps. Anything else stays
+  a draft row with no key.
+- **The command table** (`docs/progress/1.0/command-table.json`) is still not edited. New rows are draft rows in
+  `tools/looklab/data/design/command-rows-d03.json` and row requests CR-D03-5 onward (section 12.5).
+- **The core and the host.** No step changes `renderer/core` or `renderer/bridge`. A step that finds it needs either
+  stops and reports. The interface changes that the picks need are listed in ADR-D03's section 9 for the owner's
+  acceptance under PHS.52; until then their steps build the chrome half and the unavailable state of the scene half.
+- **Checks.** L on every step. F and S (one `workflow_dispatch` of the Windows workflow with `tier: full`) at the end
+  of each block, because nothing compiles C# on Linux; a block's pull request merges only on a green full-tier run of
+  its head. W and G rows wait for the owner's sitting (section 12.6), and no step waits for them.
+- **Pull requests.** One draft pull request per block of section 12.4, not one per commit. Each body names the owner's
+  change of 7 December and the checks that ran.
+- **Defect steps** still commit their failing check first.
+
+### 12.2 The pick map
+
+Every item of the A4 card, in the card's order. "Pick" is the option the owner took; a star marks the eight that are
+not the recommended option. "D03" is the step that builds the item on sample data; "K2" is what is handed on, with the
+reason. Art is listed in `adr-d03-art-hooks.md`, section 11.
+
+| Item | Pick | ADR-D03 | Gap rows | D03 step | K2, with the reason |
+|---|---|---|---|---|---|
+| T1-Q1 | a | .3 | D03-F-03, F-04 | C18 | none |
+| T1-Q2 | a | .4 | D03-F-11 | C19 | The session's per-layout state and the user's store are the session store's; `file.layout.export` and `file.layout.check` are new rows |
+| T1-Q3 | a | .5 | D03-F-11 | C19 | A real session's layout needs a stored layout value |
+| T1-Q4 | a | .6 | D03-F-12 | C20 | No frozen format carries a layout value: the payload packet and a route for a whole layout value come first |
+| T1-Q5 | a | .9 | D03-F-16 | A19 | none |
+| T1-Q6 | a | .10 | D03-P-12, P-34 | C17 | A read revision per panel, so that real data can say "Stale" |
+| T1-Q7 | a | .8 | D03-F-11 | C21 | none |
+| T2-Q1 | 1 | .15 | D03-C-01, C-05 | C11 | A `.6cs` binding for Local plans: the language product is frozen |
+| T2-Q2 | 3 * | .16 | D03-C-03, C-06 | C14 | `Session::open_snapshot(At)` and a reference pose slot (core); select-to-frame time; a style slot for the outline (core) |
+| T2-Q3 | 1 | .17 | D03-C-07 | C15: pin, return, held flip | The split wipe needs two states in one pane (core) and a gate row of four full panes |
+| T2-Q4 | 1 | .18 | D03-C-10 | C12 | none |
+| T2-Q5 | 1 | .21 | D03-C-14 | B10, C8 | The engine's block records; D03 draws sample blocks |
+| T2-Q6 | 1 | .22 | D03-C-14 | B10, A14 | none |
+| T2-Q7 | 3 * | .19, .20 | D03-C-08, C-10 | C12, C13 | An amount per class in the core's style table, and a G4 check per shipped amount |
+| T3-Q1 | A | .27 | D03-S-03 | C8: the default only; both forms are built | The glance test confirms it (E10) |
+| T3-Q2 | i | .28 | D03-S-03 | B7 | none |
+| T3-Q3 | A | .29 | D03-S-03 | B8 | none |
+| T3-Q4 | A | .30 | D03-S-01, S-07, S-10 | A14 | `setup.search` has no row, so S stays unbound |
+| T3-Q5 | B | .31 | D03-S-05 | none: as built; D8 fixes the dump's rail lines | The glance test compares ticks; whether a click on an open cell misses in the product |
+| T3-Q6 | A | .32 | D03-S-08, S-09 | B12 | `operation.check` on the host under OV-5; until then the chip reads "unchecked" |
+| T3-Q7 | A | .33 | D03-S-17 | B13 | The kernel's cycles read; arrows anchored in the scene (core, after revision 4's experiment 5) |
+| T3-Q8 | A | .34 | D03-P-32 | B11 | The piece-position read in frame mode |
+| T3-Q9 | A | .35 | D03-S-18 | B9 | none |
+| T3-Q10 | A | .62 | D03-T-04 | E9 | The verdict against 3,000 hours, on K2's measured run |
+| T3-Q11 | A | .63 | D03-T-05 | E10: the kit | The frames come from a Windows window; the owner answers the card |
+| T4-Q1 | 1 | .36 | D03-E-08, F-06 | D6 | none |
+| T4-Q2 | 1 | .38 | D03-E-08 | D13 | Running a cell is the language runtime's |
+| T4-Q3 | 1 | .39 | D03-E-12 | D9 | The document services (LP4) behind the rows |
+| T4-Q4 | 1 | .40 | D03-E-17 | D10 | The real import commit, its recovery checkpoint and undo journal |
+| T4-Q5 | 1 | .42 | D03-E-21 | D12 | none |
+| T4-Q6 | 2 * | .43 | none (run finding) | A10 | Dispatch carries the key that ran a command; an unbound key returns "no binding" |
+| T4-Q7 | 1 | .37 | D03-E-08 | D6 | none |
+| T4-Q8 | 1 | .41 | D03-E-17 | D11 | A `LayoutRef` that names a log's layout; a stored layout value |
+| T5-Q1 | 2 * | .45 | D03-L-03 | E7: the diagram's structure | "Transferred" from the learning store; the plates and the drawing are the art line's |
+| T5-Q2 | 2 * | .46 | D03-L-04 | A12 | The learning store keeps the used-key set |
+| T5-Q3 | 1 | .35 | D03-L-05 | B9, E8 | none |
+| T5-Q4 | 1 | .47 | D03-L-10, C-16 | A15 | none |
+| T5-Q5 | 2 | .48 | D03-L-10 | A16 | none |
+| T5-Q6 | 2 * | .49 | D03-L-10 | A17, A18 | The keymap store keeps the user's radials |
+| T5-Q7 | 1 | .50 | none (run finding) | A13 | none; the wider move stays open until the acceptance run |
+| T5-Q8 | 1 | .51 | none (run finding) | A13: a pin that the finder has one key | none |
+| T5-Q9 | 1 | .52 | D03-L-08 | A9 | The registry exposes each argument's kind |
+| T5-Q10 | 1 | .54 | D03-P-35 | D7 | The stop's notice waits for the job's Ended event |
+| T5-Q11 | 2 * | .53 | D03-P-34 | A11 | The arm state in the command layer's dispatch; `job.stop` takes the armed job |
+| T1-K1 | p | .53 | D03-P-34 | A11 | as T5-Q11 |
+| T1-K2 | p | .11 | D03-S-02 | C17 | none |
+| T1-K3 | p | section 6 | D03-F-09 | none: not settled | Docks with tabs and the "Gallery" layout stay open |
+| T1-K4 | p | .6 | D03-F-11, F-12 | none: sample data only | The layout payload packet; who writes it is open |
+| T2-K1 | p | section 6 | none | C15: a pin that the shell sets no cap of its own | More than four panes is a core change |
+| T2-K2 | o * | .24 to .26 | D03-C-15 | C9, C10 | A numeric rate for the overlap case; the drawing is the art line's |
+| T2-K3 | p | .16 | D03-C-03 | C14: a test that the main pair's binding is always committed | none |
+| T3-K1 | p | .13 | D03-P-25, C-18 | C10: a test of the click rule on both puzzles | Accidental twists per 100 picks, counted in the acceptance run |
+| T3-K2 | p | .35 | D03-S-18 | B9 | none |
+| T4-K1 | p | section 9 | D03-E-16 | none | More than one revision per frame is a core change, as a K2 row with a gate run |
+| T5-K1 | p | .46 | D03-L-04 | A12 | none |
+| T5-K2 | p | .53 | D03-P-34 | A11 | as T5-Q11 |
+| T5-K3 | p | section 10 | none | none: not proposed | Raised only if the acceptance run still shows mistaken commits |
+| O-1 | 1 | .14 | fix-first item 2 | built: pull requests 498 and 499 | The frame-rate gate with the pan, at the owner's sitting |
+| O-2 | 1 | .12 | fix-first item 3 | the other session | none |
+
+Counts: 59 items. 47 have a step in part 2; 2 are built already or by the other session; 2 need no build beyond a pin
+inside another step; 8 have no D03 build (T3-Q5, T1-K3, T1-K4, T4-K1, T5-K3 and the three that only repeat another
+item: T1-K1, T5-K1, T5-K2). 34 items hand something to K2.
+
+### 12.3 The run's findings
+
+Each finding of the re-run that is the build's own behaviour (ADR-D03, "Facts every item rests on") has a step. They
+come first, in block 1, because the acceptance run meets them first.
+
+| Finding | Step |
+|---|---|
+| Typed text with no field focused runs single-key commands (digits switch the layout, P picks a phase) | A13 (T and D lose their keys; layout keys move to `work.layout.set`), A10 (the key names itself) |
+| A job is stopped by an Esc that was closing something else, or with nothing open; no way to run it again | A11, D7 |
+| The palette reads a role and a position as one argument, and refuses the echoed call form | A9 |
+| `orbit.switch` with no argument unsets five cells in silence; E moves the Target without saying so | B8 |
+| The top bar says Space while the key map says unbound | A12 |
+| A file-not-found path in the error lamp and in Problems | D8 |
+| The record's text lines list only rail cells with lock words; a click by name on an open cell misses | D8 |
+| "Residual 14" reads as an orbit id | B7 |
+| A command run in the command bar echoes nothing | D6 |
+| Friction, 18 entries: a click "not found" on rail cells, on Jumble and on the named cap | D8 (the names the dump gives are the names a click takes) |
+| Friction, 8 entries: `buffer.assign` refuses a role | A9 |
+| Friction, 6 entries: "Active phase: Cleanup" | A10, A13 (a stray P; the notice names the key) |
+| Friction, kernel rows: the palette finds nothing for "wanted" or a position; a typed cap number answers "no cap named"; Local's refusal points to a cap with no data | A9 for the palette's synonyms; the two cap entries are ADR-D02's surfaces and go to K2 (ADR-D03.60) |
+
+### 12.4 Blocks and steps
+
+Seven blocks, in this order. A block is one pull request. Hours are agent hours at part 1's scale.
+
+**Block 1: the run's findings.**
+
+**A9. The palette reads a call.** ADR-D03.52; T5-Q9; D03-L-08 (part).
+- **Failing check first:** console tests that `>buffer.assign B p3599` and `buffer.assign("B", "p3599")` both resolve to
+  the row with two arguments, and that "orbit O14" is a search and not a call.
+- **Add:** in `Chrome/Model/Commands.cs`, one reader for a typed line: a line is a call only when it begins with a
+  whole command id; arguments are split by the row's argument list, bare or quoted, and the form the program echoes
+  reads back. Synonyms for the strip's roles ("wanted", "target", "buffer") find their rows.
+- **Machine:** L, F. 5 hours.
+
+**A10. A key reports itself.** ADR-D03.43; T4-Q6 (2).
+- **Add:** `Chrome/Model/KeyNotice.cs`: the line "key · command label · arguments · result" in labels, with a console
+  test of its word count (at most about 12) and that it never holds a `.6cs` line. `ShellChrome` writes it for every
+  key that runs a row and for a key with no binding; the routed view's status line shows the same line.
+- **Hook:** the status line is C's (`Chrome/Ui/ChromeFrame.cs`); A10 calls the setter C5 added.
+- **Machine:** L, F. 5 hours.
+
+**A11. Esc arms, then stops.** ADR-D03.53; T5-Q11 (2), T1-K1, T5-K2; D03-P-34 (part).
+- **Failing check first:** a console test of the rule on the sample job: an Esc that closes a transient neither arms
+  nor stops; the first Esc with nothing open arms; any other input disarms; the second Esc stops.
+- **Add:** `Chrome/Model/EscArm.cs`, the state; `ShellChrome` routes Escape through it before `transient.close`'s
+  fall-through; the armed state shows on the job's ring (C17 draws the ring; until then on the Tasks row and the quiet
+  status slot) and on the Esc keycap, as a seventh key state `armed` in `Chrome/Model/KeyMap.cs`.
+- **Machine:** L, F. 7 hours.
+
+**A12. Every acting key shows its label.** ADR-D03.46; T5-Q2 (2), T5-K1; D03-L-04.
+- **Failing check first:** with disclosure on, no bound key reads as unbound.
+- **Fix:** in `Chrome/Model/KeyMap.cs` disclosure only adds the disclosed mark to a key that a level has opened and
+  the solver has not used; the set of used keys is kept on the sample store. `StartDisclosure`'s workaround in track
+  E's `Learn.cs` goes (hook: E removes it in the same block).
+- **Machine:** L, F. 3 hours.
+
+**A13. Stray keys.** ADR-D03.7, .50, .51; T5-Q7 (1), T5-Q8 (1).
+- **Edit `keymap.json`:** T and D lose their bindings (theme and density stay palette rows with no key, as high
+  contrast is); the layout keys 1 to 5 run `work.layout.set`, and focus and maximise run toggle rows whose undo class
+  is layout, instead of `workspace.set`. Pins in `tests/test_d03_a.py`: no binding names `workspace.set`; the finder
+  has exactly one key.
+- **Lead:** `ShellChrome` handles `workspace.set` for the digits today; the handler moves with the binding, and a
+  console test shows that a digit adds a layout-history step and no step that `session.undo` reaches.
+- **Machine:** L, F. 4 hours.
+
+**B7. The Residual's words.** ADR-D03.28; T3-Q2 (i).
+- **Fix:** the strip's Residual cell reads `<orbit> · <n> of <N> not exact` (`Chrome/Model/Solving.cs`), from the same
+  number that sets the rail's length; a console test ties the two and checks that zero reads as exactly solved.
+- **Machine:** L, F. 2 hours.
+
+**B8. A strip change says who made it.** ADR-D03.29; T3-Q3 (A).
+- **Add:** in `Chrome/Model/Solving.cs`, each command that changes the strip returns the changed cells with their old
+  and new values; the notice names the key, the role and the change; each changed cell keeps a static edge
+  (`strip.change`) until the next command (`Chrome/Ui/SolvingSurface.cs`); the hover readout holds the log's facts.
+  Console tests on `orbit.switch` with no argument and on E.
+- **Machine:** L, F. 5 hours.
+
+**D6. The command bar.** ADR-D03.36, .37; T4-Q1 (1), T4-Q7 (1); D03-E-08 (part), D03-F-06.
+- **Add:** the bar opens at the bottom of the routed view, in the status line's place, without dimming
+  (`Chrome/Ui/ScriptWidgets.cs`); a call echoes with its result there; Enter in a view context opens it and F4 stays
+  (`keymap.json`, by A13's owner in the same block).
+- **Machine:** L, F. 5 hours.
+
+**D7. Rerun after a stop.** ADR-D03.54; T5-Q10 (1).
+- **Add:** a stopped job's row in the Tasks tab offers Rerun (`Chrome/Model/Inspect.cs`,
+  `Chrome/Ui/InspectorPanels.cs`); the stop's notice names the key and the job.
+- **Machine:** L, F. 3 hours.
+
+**D8. What the dump and the lamp say.** Run findings.
+- **Failing check first:** the rail's dump lines list all 35 cells by the name a click takes; a missing sample file
+  writes no raw path to the error lamp or to Problems.
+- **Fix:** `Chrome/Ui/ScreenText.cs` and `Chrome/Ui/OrbitRail.cs`; the lamp's words in `Chrome/Model/Inspect.cs`.
+  Whether a real click on an open cell misses is a window question for the sitting (section 12.6).
+- **Machine:** L, F. 3 hours.
+
+Block 1: 42 hours, 10 steps and 5 check commits.
+
+**Block 2: the solving surface.**
+
+**B9. Rewards.** ADR-D03.35; T3-Q9 (A), T3-K2, T5-Q3 (1); D03-S-18, conflict 9.
+- **Failing check first:** with rewards off the completion entry still shows its slot; undoing the completing step
+  withdraws the entry and the moment.
+- **Fix and add:** the default is on (`Chrome/Model/SessionCells.cs`); the switch hides only the reward's drawing; the
+  mark sits on the History entry that earned it (`Chrome/Ui/SessionPanels.cs`, A's file, by hook); the switch is a
+  draft row with no key (CR-D03-7).
+- **Machine:** L, F. 5 hours.
+
+**B10. Blocks.** ADR-D03.21, .22; T2-Q5 (1), T2-Q6 (1); D03-C-14 (model half).
+- **Add:** `Chrome/Model/Blocks.cs`: the sample blocks as Library records, the active block (the Library's selected
+  block, else the working orbit's Home block), adding and removing the piece at the Target, and for each view the
+  set it outlines: Local, every block of the focus set; Global, the active block only, with one anchor per other
+  block. Console tests: no block changes state; the active block is never chosen from the residual.
+- **Machine:** L, F. 7 hours.
+
+**B11. Pinned cards.** ADR-D03.34; T3-Q8 (A); D03-P-32 (part).
+- **Add:** the cap defaults to 4 and is set from 1 to 8, with "Remove all" (`Chrome/Model/PinnedCards.cs`,
+  `Chrome/Ui/PinnedCardsPanel.cs`); cards also show with Jumble off.
+- **Machine:** L, F. 3 hours.
+
+**B12. One commit bar.** ADR-D03.32; T3-Q6 (A); D03-S-09, D03-S-08.
+- **Add:** frame mode and sample mode share one bar: the Draft line and a presented preview on one line, folding to
+  two at the compact density (`Chrome/Ui/DraftLine.cs`; `Chrome/Ui/SessionPanels.cs` by hook); the chip reads
+  "unchecked" where no check ran.
+- **Machine:** L, F. 5 hours.
+
+**A14. The core loop's keys.** ADR-D03.30; T3-Q4 (A); D03-S-01, S-07 (part), S-10.
+- **Add to `keymap.json`, in the view contexts:** Shift+E steps the Target through the active block's members; C and
+  Shift+C add the piece at the Target to the active block and remove it; X and Shift+X set and release protection. S
+  stays unbound. Handlers on sample data in `Live/SampleMount.cs`. The exact rows are confirmed with the integrator
+  before this step (the card names the keys, not the rows).
+- **Depends:** B10.
+- **Machine:** L, F. 4 hours.
+
+**C8. The strip's default and the block map in the views.** ADR-D03.21, .27; T3-Q1 (A), T2-Q5 (1); D03-C-14 (view half).
+- **Set:** the strip's column at the seam as the default form (both forms exist).
+- **Add:** the block map drawn from B10's sets: outlines with the style cue the views already have for an outlined
+  set, and Global's anchors as chrome glyphs placed by `Chrome/Model/CorePlaces.cs`, as the strip's anchors are. If
+  the views have no free cue, the outline shows its unavailable state and the step reports it (ADR-D03's section 9,
+  item 4).
+- **Machine:** L, F; the drawn outline is a window row. 7 hours.
+
+Block 2: 31 hours, 6 steps and 1 check commit.
+
+**Block 3: learning and input.**
+
+**E7. The ladder as a sequence diagram.** ADR-D03.45; T5-Q1 (2); D03-L-03.
+- **Add:** `levels.json` gains each level's `after` list, word for word the arrows of the learning sequence's figure;
+  `Chrome/Model/Learn.cs` lays the levels out in columns by those arrows (a layout by rank, no crossing rule beyond
+  the file's order); `Chrome/Ui/LearnPane.cs` draws nodes and arrows with the card, Try and the two marks on each
+  node, and "not measured" on the transferred mark. Every node is reached by the keyboard. Console tests: the layout
+  uses every level once; an arrow enables nothing.
+- **Art:** the nodes are plain boxes and the arrows plain lines; the plates and the drawing are hooks.
+- **Machine:** L, F. 9 hours.
+
+**E8. The unlock surfaces.** ADR-D03.35; T5-Q3 (1); D03-L-05.
+- **Add:** what a reward unlocks reads on the LV8 and LV10 cards, in place; the slots `reward.unlock.*` and
+  `moment.whole_puzzle` exist as named surfaces with no drawing of their own.
+- **Machine:** L, F. 3 hours.
+
+**A15. The Grip frame radial.** ADR-D03.47; T5-Q4 (1); D03-L-10 (part), D03-C-16.
+- **Add:** in `Chrome/Model/GripFrame.cs`, the 12 frames as two-key paths: the corner that takes mark 1, then which of
+  the remaining three marks becomes mark 2 in ascending order. Console tests: the 12 paths reach the 12 frames once
+  each; a path resolves through the group and not through a list position; the present frame's entry says it is
+  already set. The radial's sectors and digits follow the present frame (`Chrome/Model/RadialHold.cs`).
+- **Machine:** L, F. 6 hours.
+
+**A16. The twist radial.** ADR-D03.48; T5-Q5 (2).
+- **Add:** a radial of the gripped cap's 11 twists, offered in Draft only: the eight third-turns in inverse pairs and
+  the three half-turns apart; each entry appends to the active phase exactly as its key does.
+- **Machine:** L, F. 4 hours.
+
+**A17. Editing a radial from its row.** ADR-D03.49 (part); T5-Q6.
+- **Add:** `radial.edit` from the palette's row menu, as a layout-history step on the sample store; the keymap file
+  carries the user's radials (`file.keymap.apply`, which A7 built).
+- **Machine:** L, F. 4 hours.
+
+**A18. The radial drag editor.** ADR-D03.49; T5-Q6 (2).
+- **Add:** `Chrome/Ui/RadialEditor.cs`: the radial drawn open, entries dragged between sectors and in from the
+  palette's rows; every drag has a keyboard twin (move entry left, right, out); each change is one `radial.edit` step.
+- **Machine:** L, F. 7 hours.
+
+**A19. Settings search.** ADR-D03.9; T1-Q5 (a); D03-F-16.
+- **Add:** a "Settings" group in the palette that lists every setting of Appearance, motion, keys and Tuning, each a
+  live control in its panel; a mark on every value that differs from its default (`Chrome/Ui/AppearancePanel.cs`,
+  `KeyMapPanel.cs`; Tuning's panel by hook to B).
+- **Machine:** L, F. 6 hours.
+
+Block 3: 39 hours, 7 steps.
+
+**Block 4: the canvas.**
+
+**C9. The state arrow's cases.** ADR-D03.24 to .26; T2-K2 (o).
+- **Add:** `Chrome/Model/StateArrow.cs`: from the strip's state and a view's two anchors, one of the six cases of
+  ADR-D03.25, with L_min, the 1.25 band and its memory (cleared at a commit and at a change of chart or pane), and the
+  depth sign with its margin. `Chrome/Model/CorePlaces.cs` also returns each placed point's depth, and tells a point
+  outside the pane from a point with no projection. Console tests: every case; the band; no case reads the residual;
+  the arrow is absent wherever the strip shows `numeral.undefined`.
+- **Machine:** L, F. 6 hours.
+
+**C10. The arrow and the instruments in the views.** ADR-D03.13, .23, .24; T2-K2 (o), T3-K1; D03-C-15 (part).
+- **Add:** each main view draws the case C9 gives, with the placeholder instruments (`arrow.state`, and the new marks
+  as plain glyphs); a change of case is a cut. The dump names the case per view. A test of the click rule on both
+  puzzles: a plain click picks, Ctrl+click twists, and no drag commits.
+- **Machine:** L, F; the drawn arrow is a window row. 6 hours.
+
+**C11. Local plans.** ADR-D03.15; T2-Q1 (1); D03-C-01, C-05.
+- **Add:** in `Chrome/Model/LocalPlan.cs`, a named preset: the framing, a focus predicate, the class opacities, the
+  orbit highlight and the optional pending overlay; one row restores the default plan; a sample script sets a plan
+  through the route scripts already have.
+- **Machine:** L, F. 5 hours.
+
+**C12. View presets and the pick layer.** ADR-D03.18, .19; T2-Q4 (1), T2-Q7; D03-C-08, C-10 (part).
+- **Add:** presets are called from a held-key radial, from palette rows and from a switcher on the view border that
+  shows the present preset's name; a preset stores definitions and never the pick layer; the pick-layer keys mount in
+  frame mode; the `pick.layer` mark changes once per change and the status line names the layer. Console test: no
+  preset changes the pick layer.
+- **Machine:** L, F. 7 hours.
+
+**C13. Class opacity.** ADR-D03.20; T2-Q7 (3); D03-C-10 (part).
+- **Add:** an amount from 0 to 1 per element class (`Chrome/Model/Gallery.cs`), with a control in the view's
+  inspector section; the picking rule of ADR-D03.20 as a console test. The scene draws the nearest state the core has
+  (full, dimmed, hidden) and the control says so, until the core's style table holds an amount.
+- **Machine:** L, F. 6 hours.
+
+**C14. History views and the moved outline.** ADR-D03.16; T2-Q2 (3), T2-K3; D03-C-03, C-06 (part).
+- **Add:** selecting a History entry binds the history views (`ViewBinding.At`) to that position on the sample
+  history; hover binds nothing; the main pair's binding stays committed (a test). The main pair outlines the present
+  places of the pieces the selected entry moved, with the cue D02 already uses for a moved set. In a Jumble session
+  the history view reads unavailable. A Look Lab check script for the outline (the record's one Look Lab check).
+- **Machine:** L, F; the Look Lab check runs in the full tier's Godot lane. 8 hours.
+
+**C15. Compare.** ADR-D03.17; T2-Q3 (1), T2-K1; D03-C-07.
+- **Add:** a free view can be pinned and returned to committed; two states compare by a held flip
+  (`Chrome/Ui/PreviewCompare.cs`); the split wipe is offered and reads unavailable with the reason that names the core
+  change. A pin that the shell sets no cap on views of its own.
+- **Machine:** L, F. 5 hours.
+
+**C16. Styles sent again after an adoption.** ADR-D03's section 9, item 4 (D02-18).
+- **Failing check first:** after the shell adopts a new revision, the per-piece style words it had sent are sent
+  again before the next frame.
+- **Fix:** in the shell's style path (`renderer/shell/project/D02/ShellStyle.cs`, `ShellTint.cs`); no core change.
+- **Machine:** L, F, S; the tint across a sweep is a window row. 4 hours.
+
+Block 4: 47 hours, 8 steps and 1 check commit.
+
+**Block 5: frame and layouts** (after O-2 merges).
+
+**C17. Panel states.** ADR-D03.10, .11; T1-Q6 (a), T1-K2; D03-P-12, P-34.
+- **Add:** `Chrome/Model/PanelStates.cs` holds two axes: content (empty, loading, error, ready, stale) and activity
+  (idle, busy), so stale and busy can be set together; the plate, the stripes and the tab's ring with Cancel
+  (`Chrome/Ui/PanelStateBox.cs`); a refused or budget-stopped slot never sets the error plate (a console test).
+- **Machine:** L, F. 6 hours.
+
+**C18. Dragging a pane.** ADR-D03.3; T1-Q1 (a); D03-F-03, F-04.
+- **Add:** a pane or tab drag draws its drop zones; a refused zone shows the invalid hint and `Frame.Drop`'s reason
+  before the release; "Move pane" rows for the keyboard. No link-symbol drag for the pair.
+- **Machine:** L, F; the drag itself is a window row. 7 hours.
+
+**C19. What a layout keeps.** ADR-D03.4, .5; T1-Q2 (a), T1-Q3 (a); D03-F-11.
+- **Add:** each layout keeps its working arrangement for the session; "Save as" writes a named layout to the sample
+  user store, "Reset" restores the preset, and no edit saves itself; "Load the session's layout" defaults to on and
+  writes one notice when it takes effect; draft rows for export and check (CR-D03-8).
+- **Machine:** L, F. 9 hours.
+
+**C20. A layout preview.** ADR-D03.6; T1-Q4 (a); D03-F-12.
+- **Add:** a sample script prepares a layout; a chip appears in the layout cell; the chip opens a schematic of named
+  boxes that marks the panes the layout would close, with Apply and Dismiss; Apply is one layout-history step and
+  nothing applies without it (a console test).
+- **Machine:** L, F. 6 hours.
+
+**C21. A layout change says what changed.** ADR-D03.8; T1-Q7 (a).
+- **Add:** one line in the layout label row and a one-time `layout.change` mark on each changed cell, for every
+  change that is not the solver's own drag.
+- **Machine:** L, F. 3 hours.
+
+Block 5: 31 hours, 5 steps.
+
+**Block 6: documents and tools.**
+
+**D9. Document rows and keys.** ADR-D03.39, .44; T4-Q3 (1); D03-E-12.
+- **Add:** Compile is Ctrl+B (`keymap.json`, editor and document contexts); every document row is offered in every
+  mode and refuses outside sample mode with the reason that names K2's row.
+- **Machine:** L, F. 3 hours.
+
+**D10. Confirming an import.** ADR-D03.40; T4-Q4 (1); D03-E-17.
+- **Add:** `file.log.import` on sample data: the file check gate, then a bar across the verified log's pane with
+  Confirm and Cancel, in the form of the branch switch's gate; the views stay undimmed; preferences, layout and view
+  are never applied (a console test).
+- **Machine:** L, F. 6 hours.
+
+**D11. "Use this log's layout".** ADR-D03.41; T4-Q8 (1).
+- **Add:** a draft row (CR-D03-9), offered only on a log that passes `model_match`, that applies the log's layout as
+  one layout-history step; it never applies the log's view or preferences.
+- **Depends:** C19's layout values.
+- **Machine:** L, F. 4 hours.
+
+**D12. Comparing two logs.** ADR-D03.42; T4-Q5 (1); D03-E-21.
+- **Add:** a tab dragged into a split (C18's zones) compares two sample logs; the result reads "Equal" or "differ" at
+  the level named, with each orbit's differing slots and the last entry the logs share.
+- **Machine:** L, F. 6 hours.
+
+**D13. Notebook cells.** ADR-D03.38; T4-Q2 (1); D03-E-08 (part).
+- **Add:** the notebook column as a building block: a cell is a declaration and a region of one module, each cell
+  runs by its key on the sample runs, and editing a cell re-runs nothing.
+- **Machine:** L, F. 6 hours.
+
+**D14. A log as a free view.** D03-E-16, D03-C-06 (part); ADR-D01.82.
+- **Add:** a verified sample log opens a free view bound "saved", with its history scrub as a preview.
+- **Machine:** L, F. 6 hours.
+
+**B13. Cycles.** ADR-D03.33; T3-Q7 (A); D03-S-17 (part).
+- **Add:** `Chrome/Model/Cycles.cs` and `Chrome/Ui/CyclesPanel.cs`: three panes, Before, Operation and After, on one
+  layout of fixed positions from a sample cycles read; only the middle pane draws operation arrows, as chrome lines
+  over the schematic, not scene arrows.
+- **Machine:** L, F. 9 hours.
+
+**B14. The other built-in tools' slots.** D03-S-17 (part), D03-S-02, D03-S-13.
+- **Add:** Residuals, Protection check, Macro facts, Compare macros and Structure each fill a host slot or an Analyse
+  panel from sample results, through the slot model the setup slot uses, each with its principle-record stub and the
+  one effect signature.
+- **Machine:** L, F. 9 hours.
+
+**D15. Instruments on the rail and the Library.** ADR-D03.23; D03-C-15 (part), D03-S-12.
+- **Add:** `orientation.glyph.*` on the rail's cells in place of the rail's own glyph; `set.kind.*` on Library rows
+  and in the focus-layer editor (by hook to C).
+- **Machine:** L, F. 4 hours.
+
+Block 6: 53 hours, 9 steps.
+
+**Block 7: the test.**
+
+**E9. Track B's estimate.** ADR-D03.62; T3-Q10 (A); D03-T-04.
+- **Add:** in `renderer/shell/solve_test.py`'s report, the layered sum from the run's measured costs and the
+  keystroke model's constants, as an interval between the two aiming strategies; with no fixture that completes a
+  star cycle, only the per-star budget and the table of counts. It prints no verdict.
+- **Machine:** L. 6 hours.
+
+**E10. The glance test's kit.** ADR-D03.63; T3-Q11 (A); D03-T-05.
+- **Add:** the card's six questions, the frame list (both families, colour-vision simulation, high contrast, compact
+  density) and the screening protocol for subscription subagents, at most 300 frames. The frames themselves come from
+  a Windows window (section 12.6).
+- **Machine:** L. 4 hours.
+
+**E11. Fixtures and dumps for what the build now carries.** D03-L-06, D03-T-08.
+- **Add:** fixtures for the levels whose surfaces blocks 1 to 6 built, and the dump fields each new surface needs.
+  The acceptance run's sealed list is written after the build, and the binding rule of section 0.5 holds.
+- **Machine:** L, F. 8 hours.
+
+Block 7: 18 hours, 3 steps.
+
+### 12.5 Row requests
+
+Draft rows in `command-rows-d03.json`, with no key unless a step above names one.
+
+| Request | Row | Step |
+|---|---|---|
+| CR-D03-5 | The layout toggles for focus and maximise, with undo class layout | A13 |
+| CR-D03-6 | `setup.search` | none: K2 |
+| CR-D03-7 | The reward switch | B9 |
+| CR-D03-8 | `file.layout.export`, `file.layout.check` | C19 |
+| CR-D03-9 | "Use this log's layout" | D11 |
+| CR-D03-10 | The block rows that Shift+E, C and X run, if the table has none | A14 |
+| CR-D03-11 | "Move pane" | C18 |
+| CR-D03-12 | The Local plan's "restore default" and the preset switcher's rows | C11, C12 |
+
+The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
+
+### 12.6 The owner's sitting
+
+One sitting on the owner's machine, next week, on one product build of the merged head. It extends the table of
+section 2, "GS", from row 12. This list is kept current as steps land.
+
+| Row | What the sitting checks | From |
+|---|---|---|
+| 1 to 11 | Part 1's rows, which have not run yet | section 2, GS |
+| 12 | The product opens and works: both puzzles, frame mode with sample data, each layout | priority of 7 December |
+| 13 | The mouse bindings, zoom to 16 times and pan, by hand; the frame-rate gate with the pan drawn | fix-first items; O-1 |
+| 14 | The window sizes 1280×720, 1600×900 and 1920×1080 with a side panel opened by hand | O-2 (the other session's build) |
+| 15 | A real click on an open orbit's rail cell | D8; ADR-D03, section 10 |
+| 16 | Esc: close the palette while the sample job runs (no stop); Esc twice with nothing open (stop); Rerun | A11, D7 |
+| 17 | Typing with no field focused: which keys still act, and that each names itself | A10, A13 |
+| 18 | The state arrow in Global and Local while the camera turns: arrow, overlap mark and outside mark, with no flicker at the band | C9, C10 |
+| 19 | The block map's outlines, the moved outline of a selected History entry and the tint after an adoption | C8, C14, C16 |
+| 20 | Dragging a pane to a refused zone; a layout preview's Apply and Dismiss | C18, C20 |
+| 21 | The radial drag editor and the Grip frame radial's two-key paths, by hand | A15, A18 |
+| 22 | The glance test's frames, captured from the window; then the owner's two-minute card | E10 |
+| 23 | Cold start: the time the window holds the foreground (33 s on the run's instance) | the re-run's machine findings |
+| 24 | The renderer gate with the full chrome, the preview view and four panes | section 2, GS row 11; ADR-D03, section 9 |
+
+### 12.7 The second wave
+
+Part 1 left 29 rows out and took 23 in part (section 4). Part 2's steps close these: D03-F-03, F-04, F-06, F-11,
+F-12, F-16, P-12, P-34 (part), C-01, C-03, C-05, C-06, C-07, C-08, C-10, C-14, C-15, C-16, S-01, S-03, S-05, S-08,
+S-09, S-10, S-12, S-17, S-18, P-32 (part), E-08, E-12, E-16, E-17, E-21, L-03, L-04, L-05, L-10 and T-04.
+
+These rows stay open after the card. Each waits for a line of A3's conclusions or for another line's work; none is
+ordered yet:
+- **Needs A3's line** (asked of the integrator): D03-P-06 (the open-source key), P-13 (full text on hover), P-21
+  (Promote's name field), P-24 (the commit key), P-27 (copy as .6cs, save as macro, replay), F-02 (gesture icons, set
+  and effective values), F-08 and E-05, E-10 (the LP4 editor into the editor pane), F-09 (the words "workspace" and
+  "reference" in the data), C-04 (a key for the camera link), C-17 (camera keys), S-07 (locks set on the rail), S-14
+  (the Timer's key), E-07 (drags out of a view), E-13 (choosing between two versions), L-08 (the selection filter),
+  L-09 (the orbit-jump key).
+- **Another line's:** D03-P-15 (the transforms' names: the language product), P-38 (the canvas primitive's
+  scene-anchored marks: the core), P-41 and F-19 (scale steps, per-monitor DPI and the live Windows theme: the owner's
+  machine), F-20 (no screenshot row exists), T-06 (latency and arrows: K2), T-09 (the art probe, after the instruments
+  are placed), G-01 (point 12: the owner).
+
+At A1's size midpoints the first list is about 60 agent hours.
+
+### 12.8 Estimate
+
+| Block | Steps | Hours | Check commits |
+|---|---|---|---|
+| 1. The run's findings | 10 | 42 | 5 |
+| 2. The solving surface | 6 | 31 | 1 |
+| 3. Learning and input | 7 | 39 | 0 |
+| 4. The canvas | 8 | 47 | 1 |
+| 5. Frame and layouts | 5 | 31 | 0 |
+| 6. Documents and tools | 9 | 53 | 0 |
+| 7. The test | 3 | 18 | 0 |
+| **Part 2** | **48** | **261** | **7** |
+
+- **How large the remaining build is:** about 261 agent hours in 48 steps, so 48 commits plus 7 failing-check
+  commits and the fixes that the full-tier runs ask for, in 7 pull requests. The second wave adds about 60 hours when
+  its lines arrive. The plan's figure for the rest of the build was about 350 agent hours at the size midpoints, an
+  upper bound; part 2 is smaller because 8 picks need no build and the core changes are listed and not built.
+- **At the measured pace.** D02's build was estimated at about 210 agent hours in 36 steps and ran in about five
+  calendar days on parallel tracks: about 42 estimated hours a day. D03's part 1 was estimated at about 161 agent
+  hours in 33 steps and ran in about a day and a half in five sessions, with 82 step commits for those 33 steps. At
+  D02's pace part 2 takes about six calendar days; at part 1's pace, with four tracks at once, about two and a half.
+  Fable builds it in one session with subagents in their own worktrees on the tracks' disjoint files, so the honest
+  range is three to six calendar days, and block 5 cannot start before O-2 merges.
+- **What limits it.** Nothing compiles C# before a full-tier run, so each block costs at least one run and each
+  compile error another. Blocks 1 to 3 touch no drawing and can merge on the full tier alone; the window rows of
+  blocks 4 to 6 are proven only at the sitting.
+- **The owner:** one sitting of about 40 minutes next week (section 12.6), of which rows 13, 16, 17 and 21 are by
+  hand.
