@@ -153,7 +153,7 @@ class D1Dumps(unittest.TestCase):
         self.assertIs(run.ON_FIXTURE, fixture)
         self.assertIn("d03-d-dump", expect)
         self.assertEqual(sample, {"y", "d03-d-dump", "d03-d-documents", "d03-d-compile-key", "d03-d-import", "d03-d-log-layout",
-                                  "d03-d-log-compare"})
+                                  "d03-d-log-compare", "d03-d-notebook"})
         for name in (p.stem for p in (SHELL / "d02_scripts").glob("d03-d-*.json")):
             self.assertIn(name, d.EXPECT)
 
@@ -1134,6 +1134,155 @@ class D12LogCompare(unittest.TestCase):
         lane = text(LAB / "app" / "Live" / "D03UiD.cs")
         self.assertIn("        TwoLogsCompareInABlockOfTheLogsPane(host, frame, fault);\n", lane)
         self.assertIn('GD.Print("LOOKLAB_D03_LOG_COMPARE lines=" + differ.Lines.Count + " drops=" + drops.Count);', lane)
+
+
+class D13NotebookCells(unittest.TestCase):
+    """D13 (ADR-D03.38; ADR-D01.59; T4-Q2 (1); D03-E-08): the notebook column, on the sample runs. The behaviour is
+    the console test's (D03D13*), the Look Lab check's and the window script's; these pin what a cell is, that an
+    edit asks for no run, that the column is a widget a program arranges, that a typed cell is kept, and the
+    script's expectation."""
+
+    MODEL = LAB / "app" / "Chrome" / "Model" / "Notebook.cs"
+    COLUMN = LAB / "app" / "Chrome" / "Ui" / "NotebookColumn.cs"
+    HOST = LAB / "app" / "Live" / "LabScripts.cs"
+
+    @staticmethod
+    def code(source: str) -> str:
+        return "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("//"))
+
+    def test_a_cell_is_a_declaration_in_column_one_with_its_region(self):
+        model = text(self.MODEL)
+        self.assertIn(r'new(@"^(?:export\s+)?(fn|view|command|contract|type)\s+([A-Za-z_][A-Za-z0-9_]*)", RegexOptions.Compiled);', model)
+        # The kinds are the frozen syntax's declarations (6cs-1), and an import is no declaration.
+        ast = text(ROOT / "rust" / "c600-syntax" / "src" / "ast.rs")
+        kinds = re.search(r"pub enum DeclKind \{(.*?)\n\}", ast, re.S).group(1)
+        self.assertEqual(re.findall(r"^    (\w+),", kinds, re.M), ["Fn", "View", "Command", "Contract"])
+        self.assertIn("Type(Box<TypeDecl>),", ast)
+        # A region runs to the last line before the next cell that is not blank; it is not cut at a brace, so a
+        # half-typed declaration keeps its lines.
+        self.assertIn("int last = (k + 1 < heads.Count ? heads[k + 1].First : lines.Length) - 1;", model)
+        self.assertIn("while (last > at && lines[last].Trim().Length == 0) last--;", model)
+        self.assertNotIn("SixCsService.Region", self.code(model))
+        self.assertIn("public bool Runs => Entry != null;", model)
+        self.assertIn("entries.FirstOrDefault(entry => entry.Line == at + 1)", model)
+
+    def test_an_edit_replaces_the_cells_region_and_asks_for_no_run(self):
+        model = text(self.MODEL)
+        self.assertIn('public const string RunVerb = "run", EditVerb = "edit", LeaveVerb = "leave";', model)
+        self.assertIn('public const string EditedSince = "edited since this run", Before = "computed before: ";', model)
+        # The model reads and replaces text: it has no queue, no run, no result store and no user event.
+        for word in ("RunQueue", "Enqueue", "ResultStore", "UserEvent", "Execute(", "RunEntry"):
+            self.assertNotIn(word, self.code(model), word)
+        host = text(self.HOST)
+        used = host[host.index("    private void NotebookUsed(string value)"):host.index("    // Every run goes through the visible queue")]
+        # Run goes through the host's run, as a key would send it; the handler runs, queues and starts nothing else.
+        self.assertIn("if (cell.Entry is { } entry) run(entry.Command, null);", used)
+        self.assertEqual(used.count("run("), 1)
+        for word in ("Start(", "Enqueue", "RunEntry", "Queue.", "Results."):
+            self.assertNotIn(word, self.code(used), word)
+        # An edit: the cells are held, the editor takes the text, and the program is told as typed in.
+        self.assertIn("if (verb != Notebook.EditVerb || text == null || text == cell.Text || Notebook.Edit(module.Source, cell, text) is not { } source) return;", used)
+        self.assertIn("heldCells = Notebook.Held(cells, at, text); heldSource = source;", used)
+        self.assertIn("Editor.Take(edited);", used)
+        self.assertIn("ProgramEdited(edited, true);", used)
+        edited = host[host.index("    private void ProgramEdited(ScriptProgram program, bool typing)"):host.index("    // ADR-D03 D13: a module's cells.")]
+        for word in ("Start(", "Enqueue", "RunEntry", "run("):
+            self.assertNotIn(word, self.code(edited), word)
+        # The result of the run before says so: the run keeps the cell's text, and blank ends are no edit.
+        self.assertIn("is { } cell) cellRuns.Ran(cell);", host)
+        self.assertIn("Notebook.Note(cellRuns.EditedSince(cell), result.Since)", host)
+        self.assertIn("ranAt[entry.Command] = cell.Text.Trim();", model)
+
+    def test_the_column_is_a_widget_a_program_arranges_and_not_the_default_editor(self):
+        model, host = text(self.MODEL), text(self.HOST)
+        self.assertIn("public sealed record NotebookWidget(string Id, string Label, IReadOnlyList<NotebookShown> Cells) : PanelWidget(Id, Label);", model)
+        self.assertIn("            case NotebookWidget notebook:\n", text(LAB / "app" / "Chrome" / "Ui" / "ScriptWidgets.cs"))
+        self.assertIn('public const string NotebookPanel = "census.notebook", NotebookModule = "census";', host)
+        self.assertIn('return new ScriptPanelSpec(id, "Census notebook", module.File,', host)
+        # ADR-D01.59: no screen has the column until its panel is mounted by its id; the host mounts it nowhere by
+        # itself, and neither frame host names it.
+        self.assertNotIn("Mount(NotebookPanel)", host)
+        for frame in ("LabFrame.cs", "SampleMount.cs"):
+            self.assertNotIn("Notebook", text(LAB / "app" / "Live" / frame), frame)
+        # The shell stages the scripts host, and the column comes with the shared library.
+        self.assertIn('"LabScripts.cs"', text(SHELL / "build_shell.py"))
+
+    def test_the_cell_typed_in_is_kept(self):
+        column, host = text(self.COLUMN), text(self.HOST)
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "ScriptPanels.cs")
+        # The column never writes a text that is already the one shown, and typing and leaving are told apart from
+        # the column's own redraw and from a panel that is laid out again.
+        self.assertIn("if (edit.Text != shown.Cell.Text) edit.Text = shown.Cell.Text;", column)
+        self.assertIn("edit.TextChanged += () => { if (!showing) Safe.Raise(Edited, at, edit.Text); };", column)
+        self.assertIn("edit.FocusExited += () => { if (!showing && !leaving) Safe.Raise(Left, at); };", column)
+        self.assertIn("edit.TreeExiting += () => leaving = true;", column)
+        # The run key in a cell: Ctrl+Enter without Shift (with Shift it is the commit key, which a cell never takes).
+        self.assertIn("if (e is not InputEventKey { Pressed: true, Echo: false, CtrlPressed: true, ShiftPressed: false } key || key.Keycode is not (Key.Enter or Key.KpEnter)) return;", column)
+        self.assertIn("if (at < Cells.Count && Cells[at].Cell.Runs) Safe.Raise(Run, at);", column)
+        # A panel drawn again keeps the column, and draws it from the cells as they are now.
+        self.assertIn("if (widget is NotebookWidget notebook && kept != null) { kept.Show(notebook.Cells); column.AddChild(kept); kept = null; }", panels)
+        self.assertIn("public void Take(ScriptPanelSpec? spec) => Spec = spec;", panels)
+        self.assertIn("notebookHost.Take(spec);", host)
+        # While a cell is typed in the slots are not drawn again; what the declarations mount follows when it is left.
+        self.assertIn("if (now != exported && !typing) { exported = now; ShowSlots(); ApplyMounts(); }", host)
+        self.assertIn("if (verb == Notebook.LeaveVerb) { NotebookLeft(); return; }", host)
+        # The editor takes a cell's edit and raises nothing.
+        take = panels[panels.index("    public void Take(ScriptProgram program)"):panels.index("    public void Show(string? id, int line = 0)")]
+        self.assertNotIn("Edited", take)
+
+    def test_the_notebooks_script_and_its_expectation(self):
+        d = sidecar()
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-notebook.json"))
+        self.assertEqual(script["name"], d.NOTEBOOK)
+        self.assertEqual(len(script["steps"]) + 1, len(d.NOTEBOOK_STEPS))
+        self.assertIn(d.NOTEBOOK, d.IN_SAMPLE_MODE)
+        self.assertIs(d.EXPECT[d.NOTEBOOK], d.expect_notebook)
+        # The script's names and the expectation's words are the column's and the host's.
+        column, host, model = text(self.COLUMN), text(self.HOST), text(self.MODEL)
+        self.assertIn('public static string RunName(string cell) => "NotebookRun_" + cell;', column)
+        self.assertIn('public static string EditName(string cell) => "NotebookEdit_" + cell;', column)
+        self.assertIn(f'"{d.NOTEBOOK_TITLE}"', host)
+        self.assertIn(f'NotebookPanel = "{d.NOTEBOOK_PANEL}"', host)
+        self.assertIn('"' + d.NOTEBOOK_EDITED.split(" \u00b7 ")[1] + '"', model)
+        self.assertIn('Result(entry, "12", "12 fibres drawn"); break;', host)
+        self.assertIn('? "pending" : failed.Contains(command) ? "failed" : null;', host)
+        self.assertEqual(d.NOTEBOOK_CELLS, re.findall(r"^export fn (\w+)\(", text(LAB / "data" / "samples" / "census.6cs"), re.M))
+        slot = "panel:slot.1"
+        head = [[slot, d.NOTEBOOK_TITLE], [slot, "orbits"], [slot, "read"], [slot, "Run"], [slot, "fibres"], [slot, "read"], [slot, "Run"]]
+        under = {2: [], 3: ["pending"], 4: [d.NOTEBOOK_RAN], 5: [d.NOTEBOOK_RAN], 6: [d.NOTEBOOK_EDITED], 7: [d.NOTEBOOK_EDITED],
+                 8: [d.NOTEBOOK_EDITED, "pending"], 9: [d.NOTEBOOK_RAN]}
+
+        def dumps(change=None):
+            out = []
+            for i, do in enumerate(d.NOTEBOOK_STEPS):
+                lines = [["frame", "Ready"]] + (head + [[slot, line] for line in under[i]] if i in d.NOTEBOOK_MOUNTED else [])
+                out.append({"do": do, "sample": True, "lines": lines})
+            if change:
+                change(out)
+            return out
+
+        self.assertEqual(d.expect_notebook(dumps(), {}, None), [])
+        # Typing ran the cell again: the result lost its note, or a run waits.
+        def reran(out): out[7]["lines"] = [["frame", "Ready"]] + head + [[slot, d.NOTEBOOK_RAN]]
+        def waits(out): out[6]["lines"].append([slot, "pending"])
+        # The typed cell lost the focus, so the run key ran nothing; the panel shows before it is mounted or stays
+        # after it is unmounted; a cell or its Run is missing; the run outside sample mode.
+        def unfocused(out): out[9]["lines"] = [["frame", "Ready"]] + head + [[slot, d.NOTEBOOK_EDITED]]
+        def early(out): out[1]["lines"] += head
+        def stays(out): out[10]["lines"] += head
+        def no_run(out): out[4]["lines"].remove([slot, "Run"])
+        def no_result(out): out[4]["lines"].remove([slot, d.NOTEBOOK_RAN])
+        def outside(out): out[0]["sample"] = False
+        for change in (reran, waits, unfocused, early, stays, no_run, no_result, outside):
+            self.assertEqual(len(d.expect_notebook(dumps(change), {}, None)), 1, change.__name__)
+        self.assertEqual(len(d.expect_notebook(dumps()[:-1], {}, None)), 1)
+
+    def test_console_and_look_lab_checks_carry_d13(self):
+        name = "D03D13ACellIsADeclarationAndItsRegionAndAnEditRunsNothing"
+        self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
+        lane = text(LAB / "app" / "Live" / "D03UiD.cs")
+        self.assertIn("        ACellRunsByItsKeyAndAnEditRunsNothing(host, frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_NOTEBOOK cells=" + ((NotebookColumn)built).Cells.Count + " words=" + words.Count);', lane)
 
 
 if __name__ == "__main__":

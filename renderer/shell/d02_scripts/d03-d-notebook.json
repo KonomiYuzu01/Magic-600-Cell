@@ -1,0 +1,40 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-d-notebook",
+  "resolution": "1280x720",
+  "note": "ADR-D03 D13 in sample mode (ADR-D03.38): the notebook column, in the sample panel census.notebook. The panel is mounted by its id and shows the module's two cells, each with Run and no result. Run on the fibres cell runs it and its result shows under it. A click in the cell and a typed letter change the cell: the result of the run before says that the cell was edited since, and a wait later nothing ran again. The run key in the cell then runs it, which also shows that the typed cell kept the focus. Unmounting the panel takes the column away. How the column reads in a narrow dock is the attended row's.",
+  "steps": [
+    {
+      "wait_ms": 3000
+    },
+    {
+      "command": "panel.mount",
+      "argument": "census.notebook"
+    },
+    {
+      "click_control": "NotebookRun_fibres"
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "click_control": "NotebookEdit_fibres"
+    },
+    {
+      "text": "x"
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "chord": "Ctrl+Enter"
+    },
+    {
+      "wait_ms": 1500
+    },
+    {
+      "command": "panel.unmount",
+      "argument": "census.notebook"
+    }
+  ]
+}

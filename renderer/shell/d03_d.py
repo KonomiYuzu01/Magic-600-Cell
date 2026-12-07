@@ -571,12 +571,65 @@ def expect_log_compare(dumps: list[dict], source: dict, state: str | None) -> li
     return problems
 
 
+# D13 (ADR-D03.38; ADR-D01.59): the notebook column in sample mode, in the sample panel census.notebook. The dump's
+# "lines" give the words of the slot's panel that shows it: the panel's title, each cell's name, each Run and each
+# result. A cell's text is in an editor, which the lines do not read.
+NOTEBOOK = "d03-d-notebook"
+NOTEBOOK_PANEL = "census.notebook"
+NOTEBOOK_TITLE = "Census notebook"
+NOTEBOOK_CELLS = ["orbits", "fibres"]
+NOTEBOOK_STEPS = ["start", "wait 3000 ms", f"command panel.mount {NOTEBOOK_PANEL}", "click NotebookRun_fibres", "wait 1500 ms",
+                  "click NotebookEdit_fibres", "text x", "wait 1500 ms", "chord Ctrl+Enter", "wait 1500 ms",
+                  f"command panel.unmount {NOTEBOOK_PANEL}"]
+NOTEBOOK_MOUNTED = range(2, 10)
+NOTEBOOK_RAN = "= 12"
+NOTEBOOK_EDITED = NOTEBOOK_RAN + " \u00b7 edited since this run"
+# The results the panel shows after a step: none before a run; the run's; the same result with its note once the cell
+# is typed in, and still so a wait later, since an edit runs nothing; the run's again after the run key in the cell.
+NOTEBOOK_RESULTS = {2: [], 4: [NOTEBOOK_RAN], 5: [NOTEBOOK_RAN], 6: [NOTEBOOK_EDITED], 7: [NOTEBOOK_EDITED], 9: [NOTEBOOK_RAN]}
+
+
+def notebook_lines(dump: dict) -> list[str] | None:
+    """The words of the panel that shows the notebook: the lines of the one group its title is in, or None."""
+    lines = [tuple(line) for line in dump.get("lines") or []]
+    groups = {group for group, line in lines if line == NOTEBOOK_TITLE}
+    return [line for group, line in lines if group in groups] if len(groups) == 1 else None
+
+
+def expect_notebook(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """D13 in sample mode (ADR-D03.38): the notebook column shows only while its panel is mounted, with the module's
+    cells in its order and Run on each. A cell's run shows its result under it. Typing in the cell runs nothing: no
+    run waits, and the result of the run before stays and says that the cell was edited since. The run key in the
+    cell runs it again, so the typed cell kept the focus."""
+    if [dump.get("do") for dump in dumps] != NOTEBOOK_STEPS:
+        return [f"the steps written were {[dump.get('do') for dump in dumps]}"]
+    problems = []
+    if dumps[0].get("sample") is not True:
+        problems.append("the notebook's script runs outside sample mode")
+    for i, dump in enumerate(dumps):
+        lines = notebook_lines(dump)
+        if (lines is not None) is not (i in NOTEBOOK_MOUNTED):
+            problems.append(f"step {i}: the notebook's panel is {'shown' if lines is not None else 'not shown'}")
+        if lines is None:
+            continue
+        cells = [line for line in lines if line in NOTEBOOK_CELLS]
+        if cells != NOTEBOOK_CELLS or lines.count("Run") != len(NOTEBOOK_CELLS):
+            problems.append(f"step {i}: the column's cells are {cells!r} with {lines.count('Run')} Run buttons")
+        if i in NOTEBOOK_RESULTS:
+            results = [line for line in lines if line.startswith("= ")]
+            if results != NOTEBOOK_RESULTS[i]:
+                problems.append(f"step {i}: the results under the cells are {results!r}, expected {NOTEBOOK_RESULTS[i]!r}")
+            if "pending" in lines:
+                problems.append(f"step {i}: a run waits")
+    return problems
+
+
 # The track's scripts and their expectations: {script name: expect(dumps, source, state) -> problems}.
 EXPECT: dict = {"d03-d-dump": expect_dump, "d03-d-documents": expect_documents, COMPILE_KEY: expect_compile_key,
                 DOCUMENT_ROWS: expect_document_rows, IMPORT: expect_import, LOG_LAYOUT: expect_log_layout,
-                LOG_COMPARE: expect_log_compare}
+                LOG_COMPARE: expect_log_compare, NOTEBOOK: expect_notebook}
 # The scripts that run in sample mode, and those that need a sample state's session fixture.
-IN_SAMPLE_MODE: set = {"d03-d-dump", "d03-d-documents", COMPILE_KEY, IMPORT, LOG_LAYOUT, LOG_COMPARE}
+IN_SAMPLE_MODE: set = {"d03-d-dump", "d03-d-documents", COMPILE_KEY, IMPORT, LOG_LAYOUT, LOG_COMPARE, NOTEBOOK}
 ON_FIXTURE: set = set()
 
 

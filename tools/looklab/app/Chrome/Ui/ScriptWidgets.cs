@@ -175,6 +175,16 @@ public static class ScriptWidgets
                 surface.Show(canvas.Marks);
                 return surface;
             }
+            case NotebookWidget notebook:
+            {
+                // ADR-D03 D13: the notebook column. A cell's Run, its edit and its loss of the focus reach the host as
+                // the widget's words.
+                var column = new NotebookColumn(notebook.Cells); column.SetMeta("widget", notebook.Id);
+                column.Run += at => changed(notebook.Id, Notebook.RunWord(at));
+                column.Edited += (at, text) => changed(notebook.Id, Notebook.EditWord(at, text));
+                column.Left += at => changed(notebook.Id, Notebook.LeaveWord(at));
+                return column;
+            }
             default: throw J.Error(widget.Id, "unknown widget");
         }
     }

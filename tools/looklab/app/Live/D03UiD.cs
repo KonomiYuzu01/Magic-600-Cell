@@ -18,6 +18,138 @@ internal static class D03UiD
         TheCaretDrivesTheStateAndARevealDoesNot(host, frame, fault);
         TheImportIsAskedOnABarAcrossTheLogsPane(host, fault);
         TwoLogsCompareInABlockOfTheLogsPane(host, frame, fault);
+        ACellRunsByItsKeyAndAnEditRunsNothing(host, frame, fault);
+    }
+
+    // D13 (ADR-D03.38; ADR-D01.59): the notebook column, in the sample panel census.notebook and alone.
+    // - It shows only where a program arranges it: the panel is mounted by its id, and no screen has it before.
+    // - Each cell is a block: its declaration's name, what a run may end in, Run where it runs, its text and, after
+    //   a run, its result under it.
+    // - Run and the run key in a cell run that cell through the host's queue. The commit key and a line break run
+    //   nothing.
+    // - Typing in a cell changes its region of the module, which the editor takes, and runs nothing: the queue is as
+    //   it was, and the result of the run before says that the cell was edited since. The block typed in stays the
+    //   same control with the typed text, also where the typed text is no whole declaration, and also where the
+    //   frame is laid out again or the panel is drawn again.
+    // - A cell that is left is split into the module's cells again.
+    // - A cell whose declaration is no entry point has no Run, and the run key does nothing there.
+    private static void ACellRunsByItsKeyAndAnEditRunsNothing(Node host, ChromeFrame frame, string fault)
+    {
+        const string Fibres = "script.census.fibres";
+        LabScripts scripts = LabFrame.ScriptsOf(frame);
+        string Source() => scripts.Programs.Single(p => p.Id == LabScripts.NotebookModule).Source;
+        string source = Source(), slots = scripts.Slots.Store(), layout = frame.Model.Store();
+        string? open = scripts.Editor.Open?.Id;
+        static T Part<T>(Node within, string name) where T : Node => within.FindChild(name, true, false) as T ?? throw new Exception("d03-ui D: " + name + " is not in the notebook column");
+        static InputEventKey Enter(bool ctrl, bool shift = false) => new() { Keycode = Godot.Key.Enter, Pressed = true, CtrlPressed = ctrl, ShiftPressed = shift };
+        try
+        {
+            Require(frame.FindChild(NotebookColumn.ColumnName, true, false) == null, fault, "a notebook column shows before a program's panel is mounted");
+            scripts.Mount(LabScripts.NotebookPanel); frame.Flush();
+            NotebookColumn column = Part<NotebookColumn>(frame, NotebookColumn.ColumnName);
+            Require(column.Cells.Select(shown => shown.Cell.Name).SequenceEqual(new[] { "orbits", "fibres" }) && column.GetChildCount() == 2
+                && column.GetChild(0).Name == NotebookColumn.CellName("orbits") && column.GetChild(1).Name == NotebookColumn.CellName("fibres"), fault,
+                "the column's blocks are not the module's declarations in its order");
+            Button run = Part<Button>(column, NotebookColumn.RunName("fibres"));
+            TextEdit edit = Part<TextEdit>(column, NotebookColumn.EditName("fibres")), other = Part<TextEdit>(column, NotebookColumn.EditName("orbits"));
+            Label result = Part<Label>(column, NotebookColumn.ResultName("fibres"));
+            NotebookCell cell = column.Cells[1].Cell;
+            Require(run.Text == "Run" && run.TooltipText == NotebookColumn.RunTip && edit.Text == cell.Text && edit.ScrollFitContentHeight
+                && run.GetParent().GetIndex() < edit.GetIndex() && edit.GetIndex() < result.GetIndex() && result.GetParent() == edit.GetParent(), fault,
+                "a cell is not its head with Run, its text and its result under it");
+            Require(ScreenText.Of(column).Any(line => line.Text == "fibres") && ScreenText.Of(column).Any(line => line.Text.StartsWith("read", StringComparison.Ordinal)), fault,
+                "a cell's head does not name its declaration and what a run may end in");
+
+            // Run, then the run key: each is one run of that cell in the host's queue, and its result is shown under it.
+            run.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(scripts.Queue.Active.Count(item => item.Command == Fibres) == 1 && scripts.Queue.Active.Count() == 1 && column.Cells[1].State == "pending", fault, "Run did not queue one run of its cell");
+            scripts.Drain(); frame.Flush();
+            // The sample's run opens the canvas pane, and a frame that is laid out again draws its script panels again:
+            // the column is kept through it.
+            Require(!scripts.Queue.Active.Any() && frame.Model.IsOpen("canvas"), fault, "the cell's run did not end");
+            Require(Part<NotebookColumn>(frame, NotebookColumn.ColumnName) == column && Part<TextEdit>(frame, NotebookColumn.EditName("fibres")) == edit, fault,
+                "a frame laid out again built the notebook's cells again");
+            Require(result.Visible && result.Text == "= 12" && result.ThemeTypeVariation == "" && column.Cells[1].State == null, fault,
+                "the cell's run did not end in its result under it: " + result.Text + " / " + result.Visible + " / " + result.ThemeTypeVariation + " / " + column.Cells[1].State);
+            edit.EmitSignal(Control.SignalName.GuiInput, Enter(true));
+            Require(scripts.Queue.Active.Count(item => item.Command == Fibres) == 1 && scripts.Queue.Active.Count() == 1, fault, "the run key in a cell did not run that cell");
+            scripts.Drain(); frame.Flush();
+            Require(Part<NotebookColumn>(frame, NotebookColumn.ColumnName) == column && result.Text == "= 12", fault, "a second run of the cell built the column again");
+            edit.EmitSignal(Control.SignalName.GuiInput, Enter(true, true)); edit.EmitSignal(Control.SignalName.GuiInput, Enter(false));
+            Require(!scripts.Queue.Active.Any(), fault, "the commit key or a line break in a cell ran something");
+
+            // Typing in the cell: TextEdit raises text_changed deferred, so the check raises it as the next frame would.
+            scripts.Editor.Show(LabScripts.NotebookModule, 1);
+            int queued = scripts.Queue.Items.Count; string was = other.Text;
+            string typed = cell.Text.Replace("return count(rings);", "return count(rings) + 0;");
+            edit.Text = typed; edit.EmitSignal(TextEdit.SignalName.TextChanged); frame.Flush();
+            Require(Source() == source.Replace(cell.Text, typed) && typed != cell.Text, fault, "typing in a cell did not replace its region of the module, and that alone");
+            Require(scripts.Queue.Items.Count == queued && !scripts.Queue.Active.Any(), fault, "typing in a cell asked for a run");
+            Require(scripts.Editor.Open?.Source == Source() && scripts.Editor.Code.Text == Source(), fault, "the editor did not take the cell's edit");
+            Require(Part<TextEdit>(frame, NotebookColumn.EditName("fibres")) == edit && edit.Text == typed && other.Text == was, fault, "the cell typed in was built again, or another cell changed");
+            Require(result.Visible && result.Text == "= 12 \u00b7 " + Notebook.EditedSince && result.ThemeTypeVariation == "DimLabel", fault,
+                "the result of the run before the edit does not say that the cell was edited since: " + result.Text);
+            // A half-typed line stays in its cell: the brace is not closed and a line break follows it.
+            string half = typed.Substring(0, typed.LastIndexOf('}')) + "\n";
+            edit.Text = half; edit.EmitSignal(TextEdit.SignalName.TextChanged); frame.Invalidate(); frame.Flush();
+            Require(edit.Text == half && Part<TextEdit>(frame, NotebookColumn.EditName("fibres")) == edit && Source() == source.Replace(cell.Text, half)
+                && scripts.Queue.Items.Count == queued, fault, "a half-typed cell lost its text or ran");
+            // Typed back, and the cell left: the cells are the module's again and the result is the run's.
+            edit.Text = cell.Text; edit.EmitSignal(TextEdit.SignalName.TextChanged);
+            edit.EmitSignal(Control.SignalName.FocusExited);
+            Require(Source() == source && Part<TextEdit>(frame, NotebookColumn.EditName("fibres")) == edit && result.Text == "= 12" && result.ThemeTypeVariation == ""
+                && scripts.Queue.Items.Count == queued, fault, "a cell typed back to its run's text still reads as edited: " + result.Text);
+            // The editor's edit reaches the column: the cell shows the module's text, and nothing runs.
+            scripts.Editor.Replace(source.Replace(cell.Text, typed));
+            Require(edit.Text == typed && result.Text == "= 12 \u00b7 " + Notebook.EditedSince && scripts.Queue.Items.Count == queued, fault, "an edit in the editor did not reach the notebook's cell");
+            scripts.Editor.Replace(source);
+            Require(edit.Text == cell.Text && Source() == source, fault, "the module was not put back");
+            // The panel drawn again (a new target, a theme) keeps the column and shows the cells as they are now, not
+            // as they were mounted.
+            edit.Text = typed; edit.EmitSignal(TextEdit.SignalName.TextChanged);
+            ScriptPanelHost panel = Part<ScriptPanelHost>(frame, "ScriptPanel_" + LabScripts.NotebookPanel.Replace('.', '_'));
+            panel.Refresh();
+            Require(Part<NotebookColumn>(panel, NotebookColumn.ColumnName) == column && panel.FindChildren(NotebookColumn.ColumnName, "", true, false).Count == 1
+                && Part<TextEdit>(panel, NotebookColumn.EditName("fibres")) == edit && edit.Text == typed
+                && result.Text == "= 12 \u00b7 " + Notebook.EditedSince && scripts.Queue.Items.Count == queued, fault,
+                "the panel drawn again built the column again, or shows the cells as they were mounted");
+        }
+        finally
+        {
+            if (Source() != source) { scripts.Editor.Show(LabScripts.NotebookModule, 1); scripts.Editor.Replace(source); }
+            scripts.Editor.Show(open, 1);
+            scripts.Slots.Restore(slots); frame.Model.Apply(layout); frame.Flush();
+        }
+        Require(frame.FindChild(NotebookColumn.ColumnName, true, false) == null, fault, "the notebook column stays after its panel is unmounted");
+
+        // Alone: a declaration that is no entry point has no Run and no run key, and each use is one word to the host.
+        var module = new ScriptProgram("alone", "alone.6cs", "edition \"6cs-1\";\n\ntype Tally { rings(Nat); none(); }\n\n# Counts.\nexport fn count_rings() -> Nat effects [snapshot] {\n    return 12;\n}\n");
+        var words = new System.Collections.Generic.List<string>();
+        Control built = ScriptWidgets.Build(new NotebookWidget("cells", "", Notebook.Cells(module).Select(c => new NotebookShown(c, c.Runs ? "F7" : null, null, null, null)).ToArray()),
+            () => frame.Tokens, (widget, value) => words.Add(widget + ": " + value));
+        host.AddChild(built);
+        try
+        {
+            Require(built is NotebookColumn && built.FindChild(NotebookColumn.RunName("Tally"), true, false) == null && built.FindChild(NotebookColumn.RunName("count_rings"), true, false) is Button, fault,
+                "Run is not on the entry point's cell alone");
+            TextEdit type = Part<TextEdit>(built, NotebookColumn.EditName("Tally")), entry = Part<TextEdit>(built, NotebookColumn.EditName("count_rings"));
+            Require(ScreenText.Of(built).Any(line => line.Text == "type, no run") && ScreenText.Of(built).Any(line => line.Text == "read \u00b7 F7")
+                && !Part<Label>(built, NotebookColumn.ResultName("count_rings")).Visible, fault, "the cells' heads do not say what runs, or a result shows before a run");
+            type.EmitSignal(Control.SignalName.GuiInput, Enter(true));
+            Require(words.Count == 0, fault, "the run key ran a declaration that is no entry point");
+            entry.EmitSignal(Control.SignalName.GuiInput, Enter(true));
+            Part<Button>(built, NotebookColumn.RunName("count_rings")).EmitSignal(BaseButton.SignalName.Pressed);
+            type.Text = "type Tally { rings(Nat); }"; type.EmitSignal(TextEdit.SignalName.TextChanged);
+            type.EmitSignal(Control.SignalName.FocusExited);
+            Require(words.SequenceEqual(new[] { "cells: run 1", "cells: run 1", "cells: edit 0\ntype Tally { rings(Nat); }", "cells: leave 0" }), fault,
+                "the column's uses are not its words to the host: " + string.Join(" | ", words));
+            GD.Print("LOOKLAB_D03_NOTEBOOK cells=" + ((NotebookColumn)built).Cells.Count + " words=" + words.Count);
+        }
+        finally
+        {
+            host.RemoveChild(built);
+            built.QueueFree();
+        }
     }
 
     // D12 (ADR-D03.42): comparing two logs. The result is a block of a log's pane, hidden until the host gives a

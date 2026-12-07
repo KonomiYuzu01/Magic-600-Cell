@@ -2426,6 +2426,36 @@ Block 5: 31 hours, 5 steps.
 **D13. Notebook cells.** ADR-D03.38; T4-Q2 (1); D03-E-08 (part).
 - **Add:** the notebook column as a building block: a cell is a declaration and a region of one module, each cell
   runs by its key on the sample runs, and editing a cell re-runs nothing.
+- **As built:**
+  - The model is `Chrome/Model/Notebook.cs`. A cell is a declaration of the frozen syntax (a fn, view, command,
+    contract or type in column 1) with its lines: from the comment lines directly above its head to the last line
+    before the next cell that is not blank. The edition line, the imports and the module's own comment are above the
+    first cell and belong to no cell. Under the first cell every line that is not blank is in exactly one cell.
+  - A cell runs where its declaration is an entry point (an exported fn or command). Any other declaration is read
+    and edited and has no run.
+  - The column is `Chrome/Ui/NotebookColumn.cs`, drawn for the host's widget `NotebookWidget`
+    (`ScriptWidgets.Build`). Each cell is a block: its declaration's name, what a run may end in with its bound key,
+    Run, its text in an editor that takes the height of its lines, and under it the result of its last run.
+  - A cell runs by its key: Ctrl+Enter while the cell has the focus, its Run button, or a key bound to its entry
+    point. Each goes through the host's run and its visible queue, as the palette would send it. Ctrl+Shift+Enter
+    is the commit key, which a cell never takes.
+  - Editing a cell replaces its region of the module, and nothing else. It asks for no run, of that cell or of any
+    other. The result of a run before the edit stays under the cell, dimmed, and reads "edited since this run".
+    A cell typed back to the text it ran at loses the note, and blank space at a cell's ends is no edit.
+  - The code editor takes a cell's edit (`SixCsEditor.Take`), and an edit in the code editor shows in the cell.
+  - A cell that is typed in is kept. While it has the focus the cells are held as they are (`Notebook.Held`), so a
+    line break or a half-typed declaration stays in its cell; the module is split into its cells again when the
+    cell is left. The column is kept through a redraw of its panel and through a frame that is laid out again, so
+    the cell keeps its caret and the frame gives it its focus back. While a cell is typed in the script slots are
+    not drawn again; what a changed declaration mounts follows when the cell is left.
+  - It is not the default editor (ADR-D01.59): the column shows only where a program arranges it. The sample is
+    the panel `census.notebook`, "Census notebook", with the cells of the census module. It is mounted by
+    `panel.mount census.notebook` and by nothing else, in Look Lab and in the shell's sample mode.
+  - On the sample runs the fibres cell's run opens the canvas pane the first time, as that entry does from the
+    palette. The orbits cell's run mounts the census panel, which takes the dock from the notebook.
+  - Left for K2: running a cell is the language runtime's.
+  - Checks: one console test; one Look Lab check (the panel in the frame, and the column alone); pins; the window
+    script `d03-d-notebook`. The owner's sitting takes row 62.
 - **Machine:** L, F. 6 hours.
 
 **D14. A log as a free view.** D03-E-16, D03-C-06 (part); ADR-D01.82.
@@ -2572,6 +2602,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 59 | With `--d02 --sample`: open endgame.sample-log from the document tabs and run "Import a checked log" from the palette. A bar across the top of the log's pane asks "Import this log as the session?" with Confirm and Cancel; nothing is dimmed and the log can be read under it. Press Cancel: the bar goes. Ask again and click another document's tab: the bar goes. Ask again and press Confirm: the notice reads "Imported endgame.sample-log: 3 moves · 01:23:45" and that the layout, the view and the preferences are as they were; the strip, the rail and the Session tab's signature show the log's saved state. Show bad-hash.sample-log: the palette's row is greyed with "the file check did not pass: final hash does not match". Say whether the bar is where you look, whether its words are right, whether Confirm should take the focus when the bar opens, and whether the import should bring the Session tab forward | D10 |
 | 60 | With `--d02 --sample`: run "Open document" from the palette with with-layout.sample-log, then "Use this log's layout". The two main views stack, the log's pane stays at the right of them, and the notice reads "Using the layout of with-layout.sample-log; the view and the preferences are as they were". Open the History panel's layout list: the newest step reads "Layout of with-layout.sample-log". Press Ctrl+Alt+Z: the views are side by side again. Show mid.sample-log: the palette's row is greyed with "this log carries no layout". Open other-model.sample-log: the row is greyed with "the log does not pass model_match: model identity does not match". Say whether the row's name and its reasons are right, whether the log's pane should stay open as it does or close with the panes the layout does not hold, whether the row should show what it would change before it runs, as a prepared layout does, and whether a log that fails only its final hash should lend its layout, as it does now | D11 |
 | 61 | With `--d02 --sample`: click mid.sample-log's tab, then drag endgame.sample-log's tab from the document row over the log's pane. The edge zones show; the middle and the other panes are crossed, with "Not here:" and the reason. Drop at the right edge: the two logs lie side by side, and the right pane's block reads "mid.sample-log and endgame.sample-log", "Saved state: differ in ... orbits, ... slots; 1 orbit unknown", "History: differ; the last shared entry is 2, C02 R02", the two lengths, and a line for each orbit with its slots. Drag bad-hash.sample-log's tab over the pane: every zone is crossed with "a comparison needs two checked logs". Press Close on the block: the right pane closes and the tab stays. From the palette run "Compare with log" with left:endgame.sample-log, then Ctrl+Alt+Z. Say whether the two levels and their words are right, whether six slots a line is the right number, whether "unknown, not compared" reads well, whether the block belongs on the compared pane or across both, and whether the compared pane should stay open when the comparison is closed | D12 |
+| 62 | With `--d02 --sample`: from the palette run "Mount script panel" with census.notebook. The right dock shows "Census notebook" with two cells, orbits and fibres, each with Run. Press Run on fibres: "= 12" shows under it, and the canvas pane opens. Click in the fibres cell and type: the result dims and reads "= 12 · edited since this run", and nothing runs. Press Ctrl+Enter in the cell: it runs, and the result reads "= 12" again. Press Enter at the cell's end, then delete its closing brace and type it again: the text stays in the cell and the caret stays where it is. Open census.6cs in the code editor: it has the cell's edit. Say whether a cell reads well in the narrow dock, whether the cell should wrap its long lines, and whether a cell should keep the focus after its first run opens the canvas | D13 |
 
 ### 12.7 The second wave
 

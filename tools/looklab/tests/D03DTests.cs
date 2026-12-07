@@ -33,7 +33,89 @@ internal static partial class Program
         (nameof(D03D10AnImportIsConfirmedOnTheBarAndTakesOnlyTheLogsFacts), D03D10AnImportIsConfirmedOnTheBarAndTakesOnlyTheLogsFacts),
         (nameof(D03D11ALogsLayoutIsUsedOnAModelMatchAsOneLayoutStep), D03D11ALogsLayoutIsUsedOnAModelMatchAsOneLayoutStep),
         (nameof(D03D12TwoLogsCompareAtTheLevelNamed), D03D12TwoLogsCompareAtTheLevelNamed),
+        (nameof(D03D13ACellIsADeclarationAndItsRegionAndAnEditRunsNothing), D03D13ACellIsADeclarationAndItsRegionAndAnEditRunsNothing),
     };
+
+    // D13 (ADR-D03.38; ADR-D01.59; T4-Q2 (1); D03-E-08): the notebook column's cells. A cell is a declaration and a
+    // region of one module, in the module's order; only an entry point's cell runs. An edit replaces the cell's
+    // region and no other line, and is refused where the cell is no longer the module's. While a cell is typed in the
+    // cells are held, so no typed line leaves its cell. An edit is not a run: the only word that asks for one is
+    // Run's, and a result of a run before the edit says that its cell was edited since.
+    private static void D03D13ACellIsADeclarationAndItsRegionAndAnEditRunsNothing()
+    {
+        string source = Sample("census") + "\ntype Tally { rings(Nat); none(); }\n\n# A helper no key runs.\nfn half(n: Nat) -> Nat effects [] {\n    let fn_like = n;\n    return fn_like / 2;\n}\n";
+        var module = new ScriptProgram("census", "census.6cs", source);
+        static string Regions(IEnumerable<NotebookCell> cells) => string.Join(" ", cells.Select(c => c.Name + ":" + c.First + "-" + c.Head + "-" + c.Last));
+        IReadOnlyList<NotebookCell> cells = Notebook.Cells(module);
+        Equal(Regions(cells), "orbits:4-6-10 fibres:12-13-17 Tally:19-19-19 half:21-22-25", "each declaration's region");
+        Equal(string.Join("; ", cells.Select(c => c.Kind)), "read; read; type, no run; fn, no run", "what each cell's head says");
+        Equal(string.Join(" ", cells.Select(c => c.Entry?.Command ?? "-")), "script.census.orbits script.census.fibres - -", "only an entry point's cell runs");
+        NotebookCell orbits = cells[0], fibres = cells[1], tally = cells[2];
+        Check(orbits.Text.StartsWith("# Counts the elements", StringComparison.Ordinal) && orbits.Text.EndsWith("\n}", StringComparison.Ordinal), "a cell's text is not its comment lines and its declaration");
+        string[] lines = source.Split('\n');
+        Equal(string.Join("\n", cells.Select(c => c.Text)), string.Join("\n", Enumerable.Range(0, lines.Length).Where(i => cells.Any(c => i + 1 >= c.First && i + 1 <= c.Last)).Select(i => lines[i])), "the cells' texts are the module's lines");
+        Check(cells[0].First > 2, "the edition line or the module's own comment is in a cell");
+        // Under the first cell every line that is not blank is in exactly one cell.
+        Check(Enumerable.Range(cells[0].First, lines.Length - cells[0].First + 1).All(n => lines[n - 1].Trim().Length == 0 || cells.Count(c => n >= c.First && n <= c.Last) == 1), "a line under the first cell is in no cell or in two");
+
+        // An edit replaces the cell's region and nothing else.
+        string text = fibres.Text.Replace("return count(rings);", "let found = count(rings);\n    return found;");
+        string edited = Notebook.Edit(source, fibres, text) ?? throw new Exception("the edit was refused");
+        IReadOnlyList<NotebookCell> after = Notebook.Cells(module with { Source = edited });
+        Equal(Regions(after), "orbits:4-6-10 fibres:12-13-18 Tally:20-20-20 half:22-23-26", "the regions after the edit");
+        Equal(after[1].Text, text, "the edited cell's text");
+        Check(after[0].Text == orbits.Text && after[2].Text == tally.Text && after[3].Text == cells[3].Text, "an edit of one cell changed another");
+        Equal(string.Join("\n", edited.Split('\n').Take(fibres.First - 1)), string.Join("\n", lines.Take(fibres.First - 1)), "the lines above the cell");
+        Equal(string.Join("\n", edited.Split('\n').Skip(after[1].Last)), string.Join("\n", lines.Skip(fibres.Last)), "the lines under the cell");
+        Equal(Notebook.Edit(edited, fibres, text), null, "an edit of a cell that is no longer the module's");
+        Equal(Notebook.Edit(source, fibres, fibres.Text), source, "an edit to the same text");
+        // The cells held through the edit are the cells the module splits into, where the edit kept its declaration.
+        IReadOnlyList<NotebookCell> held = Notebook.Held(cells, 1, text);
+        Check(held.SequenceEqual(after), "the held cells are not the module's: " + Regions(held));
+
+        // While a cell is typed in, its text is what was typed, whatever the module would split into: a line break
+        // at its end, a half-typed declaration and a brace not yet closed all stay in the cell. Each next edit is
+        // made on the held cell, and the module is the lines above, the typed text and the lines under.
+        string typed = fibres.Text.Replace("\n}", "") + "\n\ntype Half";
+        string typing = Notebook.Edit(source, fibres, typed) ?? throw new Exception("the typed edit was refused");
+        held = Notebook.Held(cells, 1, typed);
+        Equal(Regions(held), "orbits:4-6-10 fibres:12-13-18 Tally:20-20-20 half:22-23-26", "the held regions while typing");
+        Check(held[1].Text == typed && held[1].Entry == fibres.Entry && held[2].Text == tally.Text && held[3].Text == cells[3].Text, "the held cells do not keep what was typed");
+        string more = typed + " { one(); }\n}";
+        string next = Notebook.Edit(typing, held[1], more) ?? throw new Exception("an edit of the held cell was refused");
+        Equal(next, string.Join("\n", lines.Take(fibres.First - 1).Concat(more.Split('\n')).Concat(lines.Skip(fibres.Last))), "the module after two typed edits");
+        // Left, the module is split again: the declaration typed into the cell is a cell of its own, and every typed
+        // line is still in a cell.
+        IReadOnlyList<NotebookCell> left = Notebook.Cells(module with { Source = next });
+        Equal(string.Join(" ", left.Select(c => c.Name)), "orbits fibres Half Tally half", "the cells after the cell is left");
+        Equal(left[1].Text + "\n\n" + left[2].Text, more, "a typed line left the notebook");
+        Equal(string.Join(" ", Notebook.Cells(module with { Source = Notebook.Edit(source, tally, "")! }).Select(c => c.Name)), "orbits fibres half", "an emptied cell");
+
+        // The widget's words name a cell by its place: Run's is the only one that asks for a run, an edit carries the
+        // cell's whole text, and leaving a cell is said.
+        Equal(Notebook.Read(Notebook.RunWord(1)), (Notebook.RunVerb, 1, (string?)null), "Run's word");
+        Equal(Notebook.Read(Notebook.EditWord(1, text)), (Notebook.EditVerb, 1, (string?)text), "an edit's word");
+        Equal(Notebook.Read(Notebook.LeaveWord(3)), (Notebook.LeaveVerb, 3, (string?)null), "the word of a cell that is left");
+        Equal(Notebook.Read("run fibres"), ("", -1, (string?)null), "a word that names no place");
+        Check(new[] { Notebook.RunVerb, Notebook.EditVerb, Notebook.LeaveVerb }.Distinct().Count() == 3, "two of the widget's words read alike");
+
+        // A result of a run before an edit stays and says so; the text alone tells, and no run is asked for.
+        var runs = new NotebookRuns();
+        Check(!runs.EditedSince(fibres), "a cell that never ran reads as edited");
+        runs.Ran(fibres); runs.Ran(tally);
+        Check(!runs.EditedSince(fibres) && !runs.EditedSince(tally), "a cell reads as edited at its run");
+        Check(runs.EditedSince(after[1]) && !runs.EditedSince(after[0]), "the edit is not told on the edited cell alone");
+        Check(!runs.EditedSince(Notebook.Cells(module)[1]), "a cell typed back to its text at the run still reads as edited");
+        Check(!runs.EditedSince(fibres with { Text = fibres.Text + "\n\n" }), "a line break at a cell's end reads as an edit of its declaration");
+        runs.Ran(after[1]); Check(!runs.EditedSince(after[1]), "a run after the edit still reads as edited");
+        runs.Clear(); Check(!runs.EditedSince(after[1]), "a cleared run is remembered");
+        Equal(Notebook.Note(false, null), null, "no note");
+        Equal(Notebook.Note(true, null), Notebook.EditedSince, "the note of an edit");
+        Equal(Notebook.Note(true, "commit 3"), Notebook.EditedSince + " \u00b7 " + Notebook.Before + "commit 3", "the note of an edit and a state change");
+        Equal(Notebook.ResultWords(new NotebookShown(fibres, "Ctrl+1", null, "12", null)), "= 12", "a result");
+        Equal(Notebook.ResultWords(new NotebookShown(fibres, null, null, "12", Notebook.EditedSince)), "= 12 \u00b7 edited since this run", "a result of a run before an edit");
+        Equal(Notebook.ResultWords(new NotebookShown(fibres, null, "pending", null, null)), "", "a cell with no result");
+    }
 
     // D11 (ADR-D03.41; T4-Q8 (1); CR-D03-9): "Use this log's layout", the draft row file.log.layout. It is offered
     // only on a log that passes model_match at the bytes it has now, whatever the rest of its check says. The layout
