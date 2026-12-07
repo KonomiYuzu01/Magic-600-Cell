@@ -2699,7 +2699,10 @@ class CaptureFindingsOfBlock5(unittest.TestCase):
         stop = driver[driver.index("private void Stop(string reason)"):driver.index("private void Dump()")]
         self.assertIn('json.WriteString("stopped", reason);', stop)
         self.assertIn("_next = -1;", stop)
-        self.assertIn("GetTree().Quit();", stop)
+        # A stopped run exits nonzero, and it ends whatever the write of its reason threw (the read of 04e491dc).
+        self.assertIn("catch (Exception error) when (error is IOException or UnauthorizedAccessException)", stop)
+        self.assertRegex(stop, r"finally\s*\{[^}]*GetTree\(\)\.Quit\(1\);\s*\}")
+        self.assertNotIn("GetTree().Quit();", stop)
 
     def test_a_step_that_stands_too_long_ends_the_run_with_its_reason(self):
         driver = text(PROJECT / "D02" / "ShellJumble.cs")
