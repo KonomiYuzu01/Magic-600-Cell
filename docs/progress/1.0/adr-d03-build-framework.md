@@ -1496,6 +1496,12 @@ Block 1: 42 hours, 10 steps and 5 check commits.
   - With no entry applied nothing is earned. The one exception is the opening, before any History entry exists:
     what is solved then is recorded with no earning step and always stands (the D02 gate script reads those 11
     opening completions).
+  - After the read of 1bc08305 (in block 3): the shell made its check only when the sample state changed, and a
+    step, an undo and a redo change the History alone, so the next step after an undo earned nothing until the
+    state changed. The check is now the model's `CompletionWatch`, which the shell keeps; it looks at the opening
+    and whenever the sample state or the History changes. The console test drives that same watch through its
+    events. No shell scene checks it: the shell's History steps are the core session's answers (a twist, an undo,
+    a redo), so the scene needs the core open, and it is row 36 of the sitting.
 - **Machine:** L, F. 5 hours.
 
 **B10. Blocks.** ADR-D03.21, .22; T2-Q5 (1), T2-Q6 (1); D03-C-14 (model half).
@@ -1863,6 +1869,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 33 | E from the start tuple: it passes the positions of Buffer A and Buffer B, and with a named Target on a buffer the strip shows the invalid tuple until E leaves it | A14 (block 3) |
 | 34 | X with the pointer on a rail cell: the padlock closes and the notice reads "Set protected orbits"; X again opens it and the orbit's other marks show again; X over a view still protects the position; the same row from the palette does not follow the pointer | A14 (block 3) |
 | 35 | Ctrl+Enter commits a presented preview outside the editor, and the commit bar's hint lists Ctrl+Enter and Ctrl+Shift+Enter; in the editor Ctrl+Enter previews and Ctrl+Shift+Enter commits; the D02 gate scripts `preview` and `nu-band` pass with their Ctrl+Enter chords | D03-P-24 (block 3) |
+| 36 | With `--d02 --sample`: the session cell's count after a twist, after the sample state changes to one with more orbits solved, after undo (the count returns), after another twist (the orbits are earned again, with their History rows on the new entry), and after undo and redo of that twist | B9 (block 3) |
 
 ### 12.7 The second wave
 
