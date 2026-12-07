@@ -37,7 +37,64 @@ internal static partial class Program
         (nameof(D03D14ACheckedLogIsAViewOfItsSavedStateAndItsHistoryScrubs), D03D14ACheckedLogIsAViewOfItsSavedStateAndItsHistoryScrubs),
         (nameof(D03D15TheRailAndTheSetsNameTheirInstruments), D03D15TheRailAndTheSetsNameTheirInstruments),
         (nameof(D03D16BothVersionsAreKeptUntilTheSolverChooses), D03D16BothVersionsAreKeptUntilTheSolverChooses),
+        (nameof(D03DAPathHasOneSpellingAndALogOneVersion), D03DAPathHasOneSpellingAndALogOneVersion),
     };
+
+    // The read of block 6 (its minors 1, 3 and 4). A path has one spelling: outer spaces, a "./" before the name, a
+    // backslash and a ".." that comes back name no other file. So a save as under any spelling of the document's
+    // own path waits for the choice, and a save writes under the one spelling. A log that holds two versions is not
+    // imported, compared or asked for its layout until the solver chooses one. A comparison is of two documents by
+    // their ids, so two logs of one name and the same bytes are not taken for each other.
+    private static void D03DAPathHasOneSpellingAndALogOneVersion()
+    {
+        foreach ((string spelled, string normal) in new[] { (" sweep.6cs ", "sweep.6cs"), ("./sweep.6cs", "sweep.6cs"), (".\\sweep.6cs", "sweep.6cs"), ("a/../sweep.6cs", "sweep.6cs"),
+            ("a//b/./c.6cs", "a/b/c.6cs"), ("../up.6cs", "../up.6cs"), ("/root/x.6cs", "/root/x.6cs"), ("C:\\logs\\x.sample-log", "C:/logs/x.sample-log"), (".", ""), ("./", "") })
+            Equal(DocumentSet.NormalPath(spelled), normal, "the one spelling of " + spelled);
+
+        var (store, compiler, demo) = D03DSample();
+        DocumentSet set = DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, "sweep.6cs"), store, compiler);
+        set.Activate("sweep.6cs");
+        foreach (string spelled in new[] { "sweep.6cs", " sweep.6cs", "./sweep.6cs", ".\\SWEEP.6cs", "x/../sweep.6cs" })
+            Equal(set.Unavailable("file.document.save_as", spelled), DiskChoice.ChooseFirst, "a save as under " + spelled);
+        Equal(set.Unavailable("file.document.save_as", "./"), "give a path", "a save as with no name");
+        Equal(set.Unavailable("file.document.save_as", " ./census.6cs"), "that path is already open", "a save as over an open document");
+        Equal(set.Route(" ./census.6cs"), OpenRoute.Activate, "another spelling of an open document's path");
+        int writes = store.Writes;
+        Equal(set.Execute("file.document.save_as", " ./kept/../copy.6cs "), "saved copy.6cs");
+        Check(set.Active.Path == "copy.6cs" && set.Active.Name == "copy.6cs" && store.Read("copy.6cs") != null && store.Read(" ./kept/../copy.6cs ") == null && store.Writes == writes + 1,
+            "the save did not write under the one spelling");
+        // A file is opened under the one spelling too: the document's path and identity are that spelling.
+        store.Write("notes/plan.6cs", Encoding.UTF8.GetBytes("note\n"));
+        Equal(set.Route(" .\\notes\\plan.6cs "), OpenRoute.Read, "another spelling of a file's path");
+        Document plan = set.Open(" .\\notes\\plan.6cs ") ?? throw new InvalidOperationException("the file did not open under another spelling");
+        Check(plan.Path == "notes/plan.6cs" && plan.Id == "notes/plan.6cs" && plan.Name == "plan.6cs" && set.Open("notes/./plan.6cs") == plan, "the opened document is not under the one spelling");
+
+        // A log that holds two versions waits for the choice in all three of its rows.
+        var (logs, checker, _) = D03DSample();
+        DocumentSet two = DocumentSet.Restore(SampleDocuments.ExitInventory(logs, checker, SampleDocuments.MidLogPath), logs, checker);
+        Document mid = two.Documents.Single(d => d.Id == SampleDocuments.MidLogPath), end = two.Documents.Single(d => d.Id == SampleDocuments.EndgameLogPath);
+        Check(mid.DiskText != null && mid.Facts != null && end.DiskText == null && end.Facts != null, "the sample's changed log");
+        Equal(LogImport.OnDisk, DiskChoice.ChooseFirst, "the import's reason");
+        Equal(new LogImport().Reason(mid, null), DiskChoice.ChooseFirst, "the import of a log that holds two versions");
+        Equal(LogLayout.Reason(mid, new FrameModel(), "document:" + mid.Id, null), DiskChoice.ChooseFirst, "the layout of a log that holds two versions");
+        Equal(LogCompare.Reason(mid, end, DropZone.Right), DiskChoice.ChooseFirstOf(mid), "a comparison from a log that holds two versions");
+        Equal(LogCompare.Reason(end, mid, DropZone.Right), DiskChoice.ChooseFirstOf(mid), "a comparison with a log that holds two versions");
+        Equal(DiskChoice.ChooseFirstOf(mid), "mid.sample-log changed on disk since the exit · choose a version first");
+        Check(LogCompare.Compare(mid, end) == null && LogCompare.Compare(end, mid) == null, "a log that holds two versions is compared");
+        two.Activate(mid.Id);
+        Equal(two.Execute(DiskChoice.Row, DiskChoice.KeepWord), "kept the contents at exit · mid.sample-log is not written until Save");
+        Equal(new LogImport().Reason(mid, null), null, "the import after the choice");
+        Equal(LogLayout.Reason(mid, new FrameModel(), "document:" + mid.Id, null), LogLayout.NoLayout, "the layout after the choice");
+        Equal(LogCompare.Reason(mid, end, DropZone.Right), null, "a comparison after the choice");
+
+        // A comparison names its two documents by their ids.
+        LogComparison result = LogCompare.Compare(mid, end) ?? throw new InvalidOperationException("the two sample logs do not compare");
+        Check(result.ShownId == mid.Id && result.OtherId == end.Id && result.Of(mid, end) && !result.Of(end, mid), "the result is not of its two documents");
+        logs.Write("other/" + SampleDocuments.MidLogPath, Encoding.UTF8.GetBytes(mid.Text));
+        Document twin = two.Open("other/" + SampleDocuments.MidLogPath) ?? throw new InvalidOperationException("the twin did not open");
+        Check(twin.Id != mid.Id && twin.Name == mid.Name && twin.Digest == mid.Digest && twin.Facts != null, "the twin is not a second log of the same name and bytes");
+        Check(!result.Of(twin, end) && LogCompare.Compare(twin, end) is { } other && other.Of(twin, end) && !other.Of(mid, end), "two logs of one name and the same bytes are taken for each other");
+    }
 
     // D16 (ADR-D01.79, revision 6's R-3; D03-E-13): the restore at start and the choice between the two versions of a
     // document whose file changed on disk since the exit. A dirty document comes back dirty and an untitled one

@@ -265,6 +265,8 @@ public static class DiskChoice
     public const string Words = "choose show, keep or file";
     public const string NotChanged = "its file has not changed on disk since the exit";
     public const string ChooseFirst = "its file changed on disk since the exit · choose a version first";
+    // The same, of a document that the row names beside the one shown.
+    public static string ChooseFirstOf(Document document) => document.Name + " changed on disk since the exit · choose a version first";
     public const string Notice = "Changed on disk since the last exit";
     public const string ShowsKept = "showing the contents at exit", ShowsFile = "showing the file on disk";
     public const string KeepLabel = "Keep exit contents", FileLabel = "Use file on disk";
@@ -343,7 +345,7 @@ public sealed class DocumentSet
     {
         if (string.IsNullOrWhiteSpace(argument)) return OpenRoute.Missing;
         if (opened.Any(doc => SamePath(doc.Path, argument.Trim()))) return OpenRoute.Activate;
-        if (store.Read(argument.Trim()) != null) return OpenRoute.Read;
+        if (store.Read(NormalPath(argument)) != null) return OpenRoute.Read;
         if (Named(argument) != null) return OpenRoute.Activate;
         return Search(argument).Count > 0 ? OpenRoute.List : OpenRoute.Missing;
     }
@@ -352,7 +354,9 @@ public sealed class DocumentSet
     {
         if (string.IsNullOrWhiteSpace(path)) return null;
         if (opened.FirstOrDefault(doc => SamePath(doc.Path, path)) is { } alreadyOpen) return Active = alreadyOpen;
-        if (store.Read(path) is not { } bytes) return Named(path) is { } named ? Active = named : null;
+        // A file is read under the one spelling of its path, which is then the document's path and its identity.
+        if (store.Read(NormalPath(path)) is not { } bytes) return Named(path) is { } named ? Active = named : null;
+        path = NormalPath(path);
 
         DocumentKind kind = path.EndsWith(".6cs", StringComparison.OrdinalIgnoreCase) ? DocumentKind.Script : DocumentKind.Log;
         // A saved document's identity is its path (ADR-D01.80, rev 6 R-3); a path reused after Save as gets a suffix.
@@ -394,6 +398,7 @@ public sealed class DocumentSet
 
     private void Write(Document doc, string path)
     {
+        path = NormalPath(path);
         byte[] bytes = Encoding.UTF8.GetBytes(doc.Text);
         string digest = Document.Hash(bytes);
         string name = Path.GetFileName(path);
@@ -545,6 +550,7 @@ public sealed class DocumentSet
         NewRow when argument is not ("log" or "script") => "choose log or script",
         SaveRow or SaveAsRow when doc.Kind == DocumentKind.Session => "the session is saved at exit without a prompt",
         OpenRow or SaveAsRow when string.IsNullOrWhiteSpace(argument) => "give a path",
+        SaveAsRow when NormalPath(argument!).Length == 0 => "give a path",
         SaveRow when doc.Path == null => "never saved · use Save as",
         SaveAsRow when opened.Any(other => other != doc && SamePath(other.Path, argument!)) => "that path is already open",
         // ADR-D03 D16: while both versions are kept, a save does not write over the file on disk.
@@ -587,7 +593,21 @@ public sealed class DocumentSet
     }
 
     private Document? Find(string id) => opened.FirstOrDefault(doc => doc.Id == id);
-    private static bool SamePath(string? left, string right) => string.Equals(left, right, StringComparison.OrdinalIgnoreCase);
+    private static bool SamePath(string? left, string right) => left != null && string.Equals(NormalPath(left), NormalPath(right), StringComparison.OrdinalIgnoreCase);
+
+    // One spelling of a document's path: no outer spaces, "/" between its parts, no "." part, and ".." taken with
+    // the part before it. Two spellings of one file compare as the same path, and a save writes under the one.
+    internal static string NormalPath(string path)
+    {
+        var parts = new List<string>();
+        foreach (string part in path.Trim().Replace('\\', '/').Split('/'))
+        {
+            if (part == "." || (part.Length == 0 && parts.Count > 0)) continue;
+            if (part == ".." && parts.Count > 0 && parts[^1].Length > 0 && parts[^1] != "..") parts.RemoveAt(parts.Count - 1);
+            else parts.Add(part);
+        }
+        return string.Join("/", parts);
+    }
     private static string KindWord(DocumentKind kind) => kind == DocumentKind.Log ? "log" : "script";
     private static string UntitledName(string id, DocumentKind kind) => $"Untitled {KindWord(kind)} {id[UntitledPrefix.Length..]}";
 }

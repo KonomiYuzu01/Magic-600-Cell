@@ -818,6 +818,16 @@ internal static class D03UiC
             Require(Closes(sheet) == "x Closes: Check P" && Cells(sheet).All(cell => !(bool)cell.GetMeta("opens")) && frame.Model.IsOpen("check.p"), fault, "the pane the layout would close is not named with a cross: " + Closes(sheet));
             sheet.ApplyButton.EmitSignal(BaseButton.SignalName.Pressed);
             Require(!frame.Model.IsOpen("check.p") && previews.Current == null && !sheet.IsOpen && frame.Message == "Applied the layout Plain", fault, "Apply does not close the pane the layout leaves out");
+
+            // The frame lets go of the previews it held when others take their place: the first listens to the
+            // frame model no more, so a change and its return are two revisions for the new one and none for it.
+            var next = new LayoutPreviews(frame.Model); made = next; frame.Previews = next;
+            int let = previews.Revision, held = next.Revision;
+            frame.Model.SetPairMaximised(true); frame.Model.SetPairMaximised(false);
+            Require(next.Revision == held + 2 && previews.Revision == let && frame.Previews == next, fault, "the previews the frame let go still listen to the frame model");
+            frame.Previews = next;
+            frame.Model.SetPairMaximised(true); frame.Model.SetPairMaximised(false);
+            Require(next.Revision == held + 4, fault, "the previews the frame holds were let go when they were given again");
             GD.Print("LOOKLAB_D03_LAYOUT_PREVIEW applied=2 dismissed=1 stale=1");
         }
         finally

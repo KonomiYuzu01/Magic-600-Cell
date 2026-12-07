@@ -87,9 +87,14 @@ public sealed record LogComparison(string Shown, string Other, string ShownDiges
             return lines;
         }
     }
+    // The two documents compared. A name is a file's name, and two folders can hold files of one name and the same
+    // bytes, so the documents are told apart by their ids.
+    public string? ShownId { get; init; }
+    public string? OtherId { get; init; }
     // Whether this is still the comparison of these two logs at the bytes they have now.
     public bool Of(Document shown, Document other) =>
-        shown.Name == Shown && other.Name == Other && shown.Digest == ShownDigest && other.Digest == OtherDigest && shown.Facts != null && other.Facts != null;
+        shown.Id == ShownId && other.Id == OtherId && shown.Name == Shown && other.Name == Other && shown.Digest == ShownDigest && other.Digest == OtherDigest
+        && shown.Facts != null && other.Facts != null && shown.DiskText == null && other.DiskText == null;
 }
 
 public static class LogCompare
@@ -148,7 +153,11 @@ public static class LogCompare
         if (other == null || other.Kind != DocumentKind.Log) return NeedsOther;
         if (other.Id == shown.Id) return Itself;
         foreach (Document log in new[] { shown, other })
+        {
+            // ADR-D03 D16: a comparison is of one version of each log; a log that holds two waits for the choice.
+            if (log.DiskText != null) return DiskChoice.ChooseFirstOf(log);
             if (log.Facts == null) return NotChecked + log.Name + " is not checked" + (log.Reason is { } why ? ": " + why : "");
+        }
         return zone == DropZone.Tab ? AtAnEdge : null;
     }
 
@@ -191,7 +200,7 @@ public static class LogCompare
 
     // The comparison of two checked logs, or null where one of them is not checked.
     public static LogComparison? Compare(Document shown, Document other) =>
-        shown.Facts is { } a && other.Facts is { } b
-            ? new LogComparison(shown.Name, other.Name, shown.Digest, other.Digest, Differences(a.Saved, b.Saved), Entries(shown), Entries(other))
+        shown.Facts is { } a && other.Facts is { } b && shown.DiskText == null && other.DiskText == null
+            ? new LogComparison(shown.Name, other.Name, shown.Digest, other.Digest, Differences(a.Saved, b.Saved), Entries(shown), Entries(other)) { ShownId = shown.Id, OtherId = other.Id }
             : null;
 }

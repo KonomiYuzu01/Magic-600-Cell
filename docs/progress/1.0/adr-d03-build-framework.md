@@ -2616,6 +2616,15 @@ Block 5: 31 hours, 5 steps.
   - The sample has one changed file, `sweep.6cs`, so the window script chooses `keep`; `file` is the console
     test's and the Look Lab check's.
   - Outside sample mode the row waits for K2 with the other document rows.
+  - After the read of block 6 (four minors, fixed at the start of block 7):
+    - A path has one spelling wherever it is compared, read or written (`DocumentSet.NormalPath`: no outer spaces,
+      `/` between parts, no `.` part, `..` taken with the part before it), so a save as under another spelling of
+      the document's own path waits for the choice too.
+    - A log that holds two versions waits for the choice in import, layout and compare, and while its pane shows
+      the file on disk it carries no view block and no chip: both belong to the contents at exit.
+    - A comparison names its two documents by their ids, so two logs of one name and the same bytes are not taken
+      for each other.
+    - The frame disposes the layout previews it replaces.
   - Left for K2: the real document store and its file watcher (a change while the program runs); a view of the
     two versions side by side, if the owner's sitting asks for one.
   - Checks: one console test; one Look Lab check (the bar alone, in a pane laid out as a document's); pins; the

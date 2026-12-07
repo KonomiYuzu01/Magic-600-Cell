@@ -2409,7 +2409,11 @@ class C20LayoutPreview(unittest.TestCase):
         self.assertIn("watch = Look;\n        model.Changed += watch;", previews)
         self.assertIn("public void Dispose() => model.Changed -= watch;", previews)
         frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
-        self.assertIn("if (previews != null) { previews.Changed -= KeepsChanged; previews.Rest = null; }", frame)
+        # The frame lets go of the previews it held (the read of block 6), and the same ones given again stay.
+        self.assertIn("            if (ReferenceEquals(previews, value)) return;\n", frame)
+        self.assertIn("if (previews != null) { previews.Changed -= KeepsChanged; previews.Rest = null; previews.Dispose(); }", frame)
+        self.assertIn('Require(next.Revision == held + 2 && previews.Revision == let && frame.Previews == next, fault, "the previews the frame let go still listen to the frame model");',
+                      text(LAB / "app" / "Live" / "D03UiC.cs"))
         self.assertIn("if (previews != null) { previews.Changed += KeepsChanged; previews.Rest = LayoutRest; }", frame)
         self.assertIn('private string LayoutRest() => Workspace + "\\n" + Tokens.Density + "\\n" + (Labels ? "labels" : "");', frame)
         self.assertEqual(frame.count("dirty = true; previews?.Look();"), 2)                    # the layout in use changed
