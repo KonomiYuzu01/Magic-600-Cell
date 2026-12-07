@@ -386,11 +386,81 @@ def expect_import(dumps: list[dict], source: dict, state: str | None) -> list[st
     return problems
 
 
+# D11 (ADR-D03.41; CR-D03-9): "Use this log's layout", the draft row file.log.layout, in sample mode. The dump's
+# "c_views" object (RowsC.Dump) gives the pair's arrangement, the centre's panes and the layout history's step count
+# with the newest step's name.
+LOG_LAYOUT = "d03-d-log-layout"
+LAYOUT_LOG = "with-layout.sample-log"
+LOG_LAYOUT_STEPS = ["start", "wait 3000 ms", "command file.document.open mid.sample-log", "command file.log.layout",
+                    "command file.document.open other-model.sample-log", "command file.log.layout",
+                    f"command file.document.open {LAYOUT_LOG}", "command file.log.layout stacked", "wait 500 ms",
+                    "command file.log.layout", "command file.log.layout", "command layout.undo", "wait 501 ms"]
+# The step whose row applies the layout, the pair's arrangement after each step, and the document shown.
+LOG_LAYOUT_DONE = 9
+LOG_LAYOUT_PAIRS = ["side"] * 9 + ["stacked", "stacked", "side", "side"]
+LOG_LAYOUT_SHOWN = {1: "session", 3: "mid.sample-log", 5: "other-model.sample-log", 7: LAYOUT_LOG, 9: LAYOUT_LOG,
+                    10: LAYOUT_LOG, 12: LAYOUT_LOG}
+LOG_LAYOUT_CENTRE = f"[pair | document:{LAYOUT_LOG}]"
+LOG_LAYOUT_STEP = f"Layout of {LAYOUT_LOG}"
+# What the frame says (LogLayout's reasons after the row's label; its line when the layout is used).
+LOG_LAYOUT_SAID = {
+    3: "Use this log's layout: this log carries no layout",
+    5: "Use this log's layout: the log does not pass model_match: model identity does not match",
+    7: "Use this log's layout: it takes no argument: it uses the layout of the log shown",
+    9: f"Using the layout of {LAYOUT_LOG}; the view and the preferences are as they were",
+    10: "Use this log's layout: the layout is arranged so already",
+}
+
+
+def expect_log_layout(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """D11 in sample mode (ADR-D03.41): the row is refused on a log with no layout, on a log that fails model_match
+    and with an argument, and nothing moves. On the log that passes model_match it stacks the two main views as one
+    step of the layout history named after the log; the log's pane stays, the layout in use keeps its tab and no
+    log is imported. Run again it is refused, and layout.undo takes the layout back."""
+    if [dump.get("do") for dump in dumps] != LOG_LAYOUT_STEPS:
+        return [f"the steps written were {[dump.get('do') for dump in dumps]}"]
+    problems = []
+    if dumps[0].get("sample") is not True:
+        problems.append("the log layout's script runs outside sample mode")
+    views = [(dump.get("d03") or {}).get("c_views") or {} for dump in dumps]
+    for i, dump in enumerate(dumps):
+        problems += lamp_problems(i, dump)
+        if views[i].get("pair") != LOG_LAYOUT_PAIRS[i]:
+            problems.append(f"step {i}: the pair is {views[i].get('pair')!r}, not {LOG_LAYOUT_PAIRS[i]!r}")
+        docs = dump.get("documents") or {}
+        if docs.get("imported") is not None or docs.get("import") is not None:
+            problems.append(f"step {i}: an import is asked or made: {docs.get('import')!r}, {docs.get('imported')!r}")
+        if i in LOG_LAYOUT_SHOWN and docs.get("active") != LOG_LAYOUT_SHOWN[i]:
+            problems.append(f"step {i}: the document shown is {docs.get('active')!r}, not {LOG_LAYOUT_SHOWN[i]!r}")
+    for i, said in LOG_LAYOUT_SAID.items():
+        if not any(said in line for line in frame_lines(dumps[i])):
+            problems.append(f"step {i}: the frame does not say {said!r}: {frame_lines(dumps[i])!r}")
+    done = LOG_LAYOUT_DONE
+    # The log's pane stays at the right of the views, before the row, after it and after layout.undo.
+    for i in (done - 1, done, done + 1, done + 2):
+        if views[i].get("centre") != LOG_LAYOUT_CENTRE:
+            problems.append(f"step {i}: the centre is {views[i].get('centre')!r}, not {LOG_LAYOUT_CENTRE!r}")
+    counts = [list(view.get("layout_steps") or [None, None]) for view in views]
+    if any(count[1] == LOG_LAYOUT_STEP for count in counts[:done]):
+        problems.append(f"a step is named {LOG_LAYOUT_STEP!r} before the row ran: {counts[:done]!r}")
+    if counts[done - 1][0] is None or counts[done] != [counts[done - 1][0] + 1, LOG_LAYOUT_STEP]:
+        problems.append(f"step {done}: the layout is not one step named {LOG_LAYOUT_STEP!r}: "
+                        f"{counts[done - 1]!r} then {counts[done]!r}")
+    if counts[done + 1] != counts[done]:
+        problems.append(f"step {done + 1}: the refused row moved the layout history: {counts[done + 1]!r}")
+    if counts[done + 2][0] != counts[done][0] or counts[done + 2][1] == LOG_LAYOUT_STEP:
+        problems.append(f"step {done + 2}: layout.undo did not step back from the log's layout: {counts[done + 2]!r}")
+    before, after = ((dumps[i].get("d03") or {}).get("d") or {} for i in (done - 1, done))
+    if [before.get(key) for key in LAYOUT_FIELDS] != [after.get(key) for key in LAYOUT_FIELDS]:
+        problems.append(f"step {done}: the row changed the layout in use, focus mode or the maximised pair")
+    return problems
+
+
 # The track's scripts and their expectations: {script name: expect(dumps, source, state) -> problems}.
 EXPECT: dict = {"d03-d-dump": expect_dump, "d03-d-documents": expect_documents, COMPILE_KEY: expect_compile_key,
-                DOCUMENT_ROWS: expect_document_rows, IMPORT: expect_import}
+                DOCUMENT_ROWS: expect_document_rows, IMPORT: expect_import, LOG_LAYOUT: expect_log_layout}
 # The scripts that run in sample mode, and those that need a sample state's session fixture.
-IN_SAMPLE_MODE: set = {"d03-d-dump", "d03-d-documents", COMPILE_KEY, IMPORT}
+IN_SAMPLE_MODE: set = {"d03-d-dump", "d03-d-documents", COMPILE_KEY, IMPORT, LOG_LAYOUT}
 ON_FIXTURE: set = set()
 
 

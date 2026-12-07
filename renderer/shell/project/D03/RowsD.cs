@@ -22,14 +22,17 @@ public sealed class RowsD : IShellRows
     /// <summary>The frame a scripted run dumps (set by ShellJumble's D02Driver when it starts), or null.</summary>
     internal static ChromeFrame? Frame { get; set; }
 
-    // D10 (ADR-D03.40): the import of a checked log is the documents' (ShellDocuments), in every mode.
-    public bool Handles(string command, string? argument) => command == LogImport.Row;
+    // D10 (ADR-D03.40) and D11 (ADR-D03.41): the import of a checked log and "Use this log's layout" are the
+    // documents' (ShellDocuments), in every mode.
+    public bool Handles(string command, string? argument) => command == LogImport.Row || command == LogLayout.Row;
 
-    public string? Unavailable(string command, string? argument) => command == LogImport.Row ? ShellDocuments.ImportReason(argument) : null;
+    public string? Unavailable(string command, string? argument) =>
+        command == LogImport.Row ? ShellDocuments.ImportReason(argument) : command == LogLayout.Row ? ShellDocuments.LayoutReason(argument) : null;
 
     public void Execute(string command, string? argument, UserEvent? asked)
     {
         if (command == LogImport.Row) ShellDocuments.Import(argument, asked);
+        else if (command == LogLayout.Row) ShellDocuments.UseLayout();
     }
 
     public void Dump(IDictionary<string, object?> line)

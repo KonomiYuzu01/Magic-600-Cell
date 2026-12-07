@@ -75,7 +75,9 @@ public sealed class LayoutPreviews : IDisposable
 
     // The frame's arrangement on a model of its own, with the frame's dock panels: what a program changes and what
     // the validator runs on, so nothing of the frame moves.
-    private FrameModel Copy()
+    private FrameModel Copy() => CopyOf(model);
+
+    public static FrameModel CopyOf(FrameModel model)
     {
         var copy = new FrameModel();
         foreach (var dock in model.Docks) foreach (string panel in dock.Value.Panels) copy.AddDockPanel(dock.Key, panel);

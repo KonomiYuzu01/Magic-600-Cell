@@ -205,6 +205,16 @@
    ],
    "note": "Checks a layout file and loads nothing. One layout that is not a legal arrangement refuses the whole file. Argument: the file's name.",
    "request": "CR-D03-8"
+  },
+  {
+   "id": "file.log.layout",
+   "label": "Use this log's layout",
+   "kind": "workspace",
+   "contexts": [
+    "any"
+   ],
+   "note": "Applies the layout that the log shown carries, as one layout-history step. Only on a log that passes model_match; its view and preferences are never applied. Argument: none.",
+   "request": "CR-D03-9"
   }
  ]
 }

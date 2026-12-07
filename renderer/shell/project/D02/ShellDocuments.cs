@@ -26,6 +26,8 @@ internal static class ShellDocuments
     private static SolvingDemo? sampleDemo;
     private static ChromeFrame? owner;
     private static string? imported;
+    // ADR-D03 D11 (ADR-D03.41): "Use this log's layout", on sample data; outside sample mode the row waits.
+    private const string LayoutWaiting = "waits for K2's LayoutRef that names a log's layout and its stored layout value (ADR-D03.41)";
     /// <summary>Runs a row for a control of a document's pane, with the user event that asked (ShellChrome sets it).</summary>
     internal static Action<string, string?, UserEvent?>? Run { get; set; }
 
@@ -59,7 +61,8 @@ internal static class ShellDocuments
                 ["census.6cs"] = File.ReadAllText(Path.Combine(folder, "census.6cs")),
                 ["sweep.6cs"] = File.ReadAllText(Path.Combine(folder, "sweep.6cs")),
             };
-            store = SampleDocuments.Store(SampleModel, states, scripts);
+            // ADR-D03 D11: two sample logs carry a layout, one of this model and one of another model's identity.
+            store = SampleDocuments.Store(SampleModel, states, scripts, LogLayout.Sample(frame.Workspaces));
         }
         var compiler = new SampleDocumentCompiler(SampleModel, states);
         // ADR-D03 D3 (D03-E-13): in sample mode the documents come back by the model's restore, from the sample
@@ -138,12 +141,34 @@ internal static class ShellDocuments
             if (GodotObject.IsInstanceValid(body.Value)) body.Value.AskImport(body.Key == "document:" + set.Active.Id && gate.AskingOf(set.Active));
     }
 
+    private static string? PaneOf(Document document) => document.Kind == DocumentKind.Session ? null : "document:" + document.Id;
+
+    /// <summary>ADR-D03 D11: why "Use this log's layout" cannot run now, or null. Outside sample mode it waits for K2.</summary>
+    internal static string? LayoutReason(string? argument) =>
+        !sampleOn ? LayoutWaiting
+        : documents is { } set && owner is { } frame && GodotObject.IsInstanceValid(frame) ? LogLayout.Reason(set.Active, frame.Model, PaneOf(set.Active), argument) : LogLayout.NeedsLog;
+
+    /// <summary>
+    /// ADR-D03 D11: the layout the log shown carries becomes the frame's arrangement, as one named step of the layout
+    /// history; the log's pane stays. The log's view and preferences are not read, and the session is not touched.
+    /// </summary>
+    internal static void UseLayout()
+    {
+        if (!sampleOn || documents is not { } set || owner is not { } frame || !GodotObject.IsInstanceValid(frame)) return;
+        Document shown = set.Active;
+        if (LogLayout.Of(shown) is not { } value) return;
+        bool applied = false;
+        void Apply() => applied = LogLayout.Apply(frame.Model, value, PaneOf(shown));
+        if (D03.RowsC.LayoutStep is { } step) step(LogLayout.StepName(shown), Apply); else Apply();
+        if (applied) frame.Say(LogLayout.UsedLine(shown)); else frame.Say(frame.Model.Refusal ?? LogLayout.NoLayout, true);
+    }
+
     private static void ShowActive(ChromeFrame frame, DocumentSet set)
     {
         Document document = set.Active;
         // ADR-D03 D10: a question about another log, or about other bytes of this one, closes.
         imports?.Shown(document);
-        string? pane = document.Kind == DocumentKind.Session ? null : "document:" + document.Id;
+        string? pane = PaneOf(document);
         if (shownPane is { } old && old != pane && frame.Model.IsOpen(old)) frame.Model.Close(old);
         shownPane = pane;
         if (pane == null)

@@ -76,10 +76,11 @@ class D1Dumps(unittest.TestCase):
         model = text(LAB / "app" / "Chrome" / "Model" / "Editor.cs")
         self.assertIn("public static class ScreenWords", model)
 
-    def test_rows_d_dumps_the_layout_and_handles_the_import_row_only(self):
+    def test_rows_d_dumps_the_layout_and_handles_the_two_log_rows_only(self):
         rows = text(PROJECT / "D03" / "RowsD.cs")
-        # D10: the one row track D carries out is the import of a checked log; every other row is none of its.
-        self.assertIn("public bool Handles(string command, string? argument) => command == LogImport.Row;", rows)
+        # D10 and D11: the rows track D carries out are the import of a checked log and "Use this log's layout";
+        # every other row is none of its.
+        self.assertIn("public bool Handles(string command, string? argument) => command == LogImport.Row || command == LogLayout.Row;", rows)
         self.assertIn('line["d"] = new SortedDictionary<string, object?>', rows)
         fields = re.findall(r'\["(\w+)"\] = frame\.', rows)
         self.assertEqual(fields, ["workspace", "focus_mode", "pair_maximised", "rail", "keymap"])
@@ -151,7 +152,7 @@ class D1Dumps(unittest.TestCase):
         self.assertIs(run.IN_SAMPLE_MODE, sample)
         self.assertIs(run.ON_FIXTURE, fixture)
         self.assertIn("d03-d-dump", expect)
-        self.assertEqual(sample, {"y", "d03-d-dump", "d03-d-documents", "d03-d-compile-key", "d03-d-import"})
+        self.assertEqual(sample, {"y", "d03-d-dump", "d03-d-documents", "d03-d-compile-key", "d03-d-import", "d03-d-log-layout"})
         for name in (p.stem for p in (SHELL / "d02_scripts").glob("d03-d-*.json")):
             self.assertIn(name, d.EXPECT)
 
@@ -758,7 +759,7 @@ class D10ImportGate(unittest.TestCase):
         for word in ("frame.Model", "ApplyTokens", "SetWorkspace", "Labels", "Views"):
             self.assertNotIn(word, handler, word)
         rows = text(PROJECT / "D03" / "RowsD.cs")
-        self.assertIn("public bool Handles(string command, string? argument) => command == LogImport.Row;", rows)
+        self.assertIn("command == LogImport.Row ? ShellDocuments.ImportReason(argument)", rows)
         self.assertIn("if (command == LogImport.Row) ShellDocuments.Import(argument, asked);", rows)
         self.assertIn("ShellDocuments.Run = (row, argument, asked) => ExecuteAt(row, argument, null, asked);", text(PROJECT / "ShellChrome.cs"))
         table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
@@ -808,6 +809,131 @@ class D10ImportGate(unittest.TestCase):
     def test_console_checks_carry_d10(self):
         name = "D03D10AnImportIsConfirmedOnTheBarAndTakesOnlyTheLogsFacts"
         self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
+
+
+class D11LogLayout(unittest.TestCase):
+    """D11 (ADR-D03.41; T4-Q8 (1); CR-D03-9): "Use this log's layout", on sample data. The behaviour is the console
+    test's (D03D11*) and the window script's; these pin the gate, the one validator, the draft row, the shell's
+    wiring and the expectation."""
+
+    def test_the_gate_is_model_match_and_the_validator_is_the_frames(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "LogLayout.cs")
+        self.assertIn('public const string Row = "file.log.layout", Gate = "model_match", Field = "layout";', model)
+        self.assertIn('if (!shown.Passes(Gate)) return NotMatched + (shown.Reason ?? "it is not checked");', model)
+        # The gate is model_match alone: the model asks for no verified state and no other gate.
+        for word in ("Verified", "Facts", "final_hash"):
+            self.assertNotIn(word, model.replace("final hash", ""), word)
+        self.assertIn("public bool Passes(string gate) => Kind == DocumentKind.Log && CurrentCompile is { } result && result.Gates.Any(g => g.Name == gate && g.Passed);",
+                      text(LAB / "app" / "Chrome" / "Model" / "Documents.cs"))
+        # One validator: the frame's own, on a copy of the frame; the value is applied whole, and the log's pane stays.
+        self.assertIn("FrameModel probe = LayoutPreviews.CopyOf(model);", model)
+        self.assertIn("if (!Apply(probe, value, pane)) return probe.Refusal;", model)
+        self.assertIn("if (!model.Apply(value)) return false;", model)
+        self.assertIn("if (pane != null && !model.IsOpen(pane)) model.Drop(pane, FrameModel.Pair, DropZone.Right);", model)
+        previews = text(LAB / "app" / "Chrome" / "Model" / "LayoutPreviews.cs")
+        self.assertIn("private FrameModel Copy() => CopyOf(model);", previews)
+        self.assertIn("public static FrameModel CopyOf(FrameModel model)", previews)
+        # The log's view and preferences are never read: the model knows the log's "layout" field and the frame model.
+        code = "\n".join(line for line in model.splitlines() if not line.lstrip().startswith("//"))
+        for word in ("Tokens", "Density", "Labels", "ViewFields", "Camera", "SolvingDemo", "MoveHistory", '"view"', '"preferences"'):
+            self.assertNotIn(word, code, word)
+        d = sidecar()
+        for said in (d.LOG_LAYOUT_SAID[3], d.LOG_LAYOUT_SAID[5], d.LOG_LAYOUT_SAID[7]):
+            reason = said.split(": ", 1)[1]
+            self.assertTrue(any(f'"{part}"' in model for part in (reason, reason.split(": ")[0] + ": ")), said)
+        self.assertIn('public static string StepName(Document log) => "Layout of " + log.Name;', model)
+        self.assertIn('"Using the layout of " + log.Name + "; the view and the preferences are as they were"', model)
+
+    def test_the_sample_logs_that_carry_a_layout(self):
+        documents = text(LAB / "app" / "Chrome" / "Model" / "Documents.cs")
+        self.assertIn('public const string LayoutLogPath = "with-layout" + LogExtension;', documents)
+        self.assertIn('public const string OtherModelLogPath = "other-model" + LogExtension;', documents)
+        self.assertIn("Put(LayoutLogPath, LogText(modelIdentity, states[0], moves, \"00:12:34\", layout));", documents)
+        self.assertIn("Put(OtherModelLogPath, LogText(OtherModel, states[0], moves, \"00:12:34\", layout));", documents)
+        # A store that is given no layout is the store it always was, and no sample log open at the exit changed.
+        self.assertIn("string? layout = null)\n    {\n        var store = new MemoryDocumentStore();", documents)
+        self.assertIn("if (layout != null)\n        {\n            Put(LayoutLogPath", documents)
+        self.assertIn('new[] { MidLogPath, EndgameLogPath, BadLogPath, "census.6cs", "sweep.6cs" };', documents)
+        self.assertIn("store = SampleDocuments.Store(SampleModel, states, scripts, LogLayout.Sample(frame.Workspaces));",
+                      text(PROJECT / "D02" / "ShellDocuments.cs"))
+
+    def test_the_draft_row(self):
+        rows = json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]
+        row = next(r for r in rows if r["id"] == "file.log.layout")
+        self.assertEqual((row["label"], row["kind"], row["contexts"], row["request"]), ("Use this log's layout", "workspace", ["any"], "CR-D03-9"))
+        self.assertIn("model_match", row["note"])
+        table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        self.assertNotIn("file.log.layout", [r["id"] for r in table["commands"]])
+        # No key: the row has none in the D03 overlay or the defaults.
+        for keys in ("keymap.json", "keymap-d03.json"):
+            self.assertNotIn("file.log.layout", text(LAB / "data" / "design" / keys))
+
+    def test_the_shell_runs_the_row_as_one_layout_step_and_waits_outside_sample_mode(self):
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        self.assertIn('private const string LayoutWaiting = "waits for K2\'s LayoutRef that names a log\'s layout and its stored layout value (ADR-D03.41)";', documents)
+        self.assertIn("!sampleOn ? LayoutWaiting", documents)
+        self.assertIn("LogLayout.Reason(set.Active, frame.Model, PaneOf(set.Active), argument)", documents)
+        handler = documents[documents.index("internal static void UseLayout()"):documents.index("private static void ShowActive(")]
+        self.assertIn("void Apply() => applied = LogLayout.Apply(frame.Model, value, PaneOf(shown));", handler)
+        self.assertIn("if (D03.RowsC.LayoutStep is { } step) step(LogLayout.StepName(shown), Apply); else Apply();", handler)
+        # The handler reaches the frame's model and nothing else of the frame or the session.
+        for word in ("ApplyTokens", "SetWorkspace", "Labels", "Views", "sampleDemo", "imports", "imported"):
+            self.assertNotIn(word, handler, word)
+        rows = text(PROJECT / "D03" / "RowsD.cs")
+        self.assertIn("command == LogLayout.Row ? ShellDocuments.LayoutReason(argument) : null;", rows)
+        self.assertIn("else if (command == LogLayout.Row) ShellDocuments.UseLayout();", rows)
+
+    def test_the_log_layouts_script_and_its_expectation(self):
+        d = sidecar()
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-log-layout.json"))
+        self.assertEqual(script["name"], d.LOG_LAYOUT)
+        self.assertEqual(len(script["steps"]) + 1, len(d.LOG_LAYOUT_STEPS))
+        self.assertEqual(len(d.LOG_LAYOUT_PAIRS), len(d.LOG_LAYOUT_STEPS))
+        self.assertIn(d.LOG_LAYOUT, d.IN_SAMPLE_MODE)
+        self.assertIs(d.EXPECT[d.LOG_LAYOUT], d.expect_log_layout)
+
+        def dump(i, do):
+            line = good_dump(do)
+            done = d.LOG_LAYOUT_DONE
+            shown = max(step for step in d.LOG_LAYOUT_SHOWN if step <= max(i, 1))
+            line["documents"] = {"row": True, "active": d.LOG_LAYOUT_SHOWN[shown], "import": None, "import_bar": False, "imported": None}
+            steps = 4 + (1 if i >= done else 0)
+            name = d.LOG_LAYOUT_STEP if i in (done, done + 1) else "Arrange panes"
+            line["d03"]["c_views"] = {"pair": d.LOG_LAYOUT_PAIRS[i], "centre": d.LOG_LAYOUT_CENTRE if i >= 6 else "pair",
+                                      "layout_steps": [steps, name]}
+            if i in d.LOG_LAYOUT_SAID:
+                line["lines"].append(["frame", d.LOG_LAYOUT_SAID[i]])
+            return line
+        dumps = [dump(i, do) for i, do in enumerate(d.LOG_LAYOUT_STEPS)]
+        self.assertEqual(d.expect_log_layout(dumps, {}, None), [])
+        views = lambda x, i: x[i]["d03"]["c_views"]
+        for break_it, word in ((lambda x: views(x, 3).update(pair="stacked"), "step 3: the pair"),
+                               (lambda x: x[3]["lines"].pop(), "step 3: the frame does not say"),
+                               (lambda x: x[5]["lines"].pop(), "step 5: the frame does not say"),
+                               (lambda x: views(x, 5).update(layout_steps=[4, d.LOG_LAYOUT_STEP]), "before the row ran"),
+                               (lambda x: x[7]["lines"].pop(), "step 7: the frame does not say"),
+                               (lambda x: views(x, 9).update(pair="side"), "step 9: the pair"),
+                               (lambda x: views(x, 9).update(centre="pair"), "step 9: the centre"),
+                               (lambda x: views(x, 9).update(layout_steps=[6, d.LOG_LAYOUT_STEP]), "step 9: the layout is not one step"),
+                               (lambda x: views(x, 9).update(layout_steps=[5, "Arrange panes"]), "step 9: the layout is not one step"),
+                               (lambda x: x[9]["documents"].update(active="session"), "step 9: the document shown"),
+                               (lambda x: x[9]["documents"].update(imported=d.LAYOUT_LOG), "step 9: an import"),
+                               (lambda x: x[9]["d03"]["d"].update(workspace="script"), "changed the layout in use"),
+                               (lambda x: views(x, 10).update(layout_steps=[6, d.LOG_LAYOUT_STEP]), "step 10: the refused row"),
+                               (lambda x: x[10]["lines"].pop(), "step 10: the frame does not say"),
+                               (lambda x: views(x, 11).update(layout_steps=[5, d.LOG_LAYOUT_STEP]), "step 11: layout.undo"),
+                               (lambda x: views(x, 11).update(pair="stacked"), "step 11: the pair"),
+                               (lambda x: x[4]["errors"].update(count=1), "step 4: error lamp"),
+                               (lambda x: x[0].update(sample=False), "outside sample mode"),
+                               (lambda x: x.pop(), "steps written")):
+            broken = json.loads(json.dumps(dumps))
+            break_it(broken)
+            self.assertTrue(any(word in p for p in d.expect_log_layout(broken, {}, None)), word)
+
+    def test_console_checks_carry_d11(self):
+        name = "D03D11ALogsLayoutIsUsedOnAModelMatchAsOneLayoutStep"
+        self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
+        self.assertIn('"file.layout.export", "file.layout.check", "file.log.layout" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
 
 
 if __name__ == "__main__":

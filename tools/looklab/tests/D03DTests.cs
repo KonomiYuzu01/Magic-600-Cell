@@ -31,7 +31,97 @@ internal static partial class Program
         (nameof(D03D8TheDumpNamesEveryCell), D03D8TheDumpNamesEveryCell),
         (nameof(D03D9CompileIsCtrlBAndEveryDocumentRowHasAHandler), D03D9CompileIsCtrlBAndEveryDocumentRowHasAHandler),
         (nameof(D03D10AnImportIsConfirmedOnTheBarAndTakesOnlyTheLogsFacts), D03D10AnImportIsConfirmedOnTheBarAndTakesOnlyTheLogsFacts),
+        (nameof(D03D11ALogsLayoutIsUsedOnAModelMatchAsOneLayoutStep), D03D11ALogsLayoutIsUsedOnAModelMatchAsOneLayoutStep),
     };
+
+    // D11 (ADR-D03.41; T4-Q8 (1); CR-D03-9): "Use this log's layout", the draft row file.log.layout. It is offered
+    // only on a log that passes model_match at the bytes it has now, whatever the rest of its check says. The layout
+    // is one whole value through the frame's own validator, and it is one named step of the layout history; the pane
+    // the log is read in stays. The log's view and preferences are never read.
+    private static void D03D11ALogsLayoutIsUsedOnAModelMatchAsOneLayoutStep()
+    {
+        var demo = new SolvingDemo(Atlas);
+        var compiler = new SampleDocumentCompiler(DocumentTestModel, demo.States);
+        FrameModel Desk() { var desk = new FrameModel(); foreach (DockSide side in desk.Docks.Keys) desk.AddDockPanel(side, "panel." + side); return desk; }
+        FrameModel frame = Desk(), logs = Desk();
+        Check(logs.SetPairArrangement("stacked", .3) && logs.Store() != frame.Store(), "the log's layout is the frame's");
+        string carried = logs.Store();
+        string[] moves = { "C01 R01", "C02 R02" };
+        MemoryDocumentStore store = SampleDocuments.Store(DocumentTestModel, demo.States, new Dictionary<string, string> { ["census.6cs"] = "edition sample" }, carried);
+        void Put(string path, string text) => store.Write(path, Encoding.UTF8.GetBytes(text));
+        string good = SampleDocuments.LogText(DocumentTestModel, demo.States[0], moves, "00:12:34", carried);
+        Equal(Encoding.UTF8.GetString(store.Read(SampleDocuments.LayoutLogPath)!), good, "the sample log that carries a layout");
+        // The same log with a wrong final hash, with a layout the validator refuses, and with a view and preferences.
+        string hash = good.Substring(good.IndexOf("\"hash\":\"", StringComparison.Ordinal) + 8, 64);
+        Put("wrong-hash" + SampleDocuments.LogExtension, good.Replace(hash, new string('0', 64)));
+        Put("no-views" + SampleDocuments.LogExtension, SampleDocuments.LogText(DocumentTestModel, demo.States[0], moves, "00:12:34", carried.Replace("\"pair\"]", "\"editor\"]")));
+        Put("carried" + SampleDocuments.LogExtension, good.Substring(0, good.Length - 1) + ",\"view\":{\"projection\":\"other\"},\"preferences\":{\"density\":\"compact\",\"labels\":false}}");
+        var set = new DocumentSet(store, compiler);
+        Document Open(string path) => set.Open(path) ?? throw new Exception(path + " did not open");
+        static string Pane(Document document) => "document:" + document.Id;
+
+        // Where the row is offered.
+        Equal(LogLayout.Reason(set.Active, frame, null, null), LogLayout.NeedsLog, "the row on the Session tab");
+        Document script = Open("census.6cs"); Equal(LogLayout.Reason(script, frame, Pane(script), null), LogLayout.NeedsLog, "the row on a script");
+        Document plain = Open(SampleDocuments.MidLogPath);
+        Check(plain.Passes(LogLayout.Gate) && LogLayout.Of(plain) == null, "the plain sample log carries a layout"); Equal(LogLayout.Reason(plain, frame, Pane(plain), null), LogLayout.NoLayout, "the row on a log with no layout");
+        Document other = Open(SampleDocuments.OtherModelLogPath);
+        Check(!other.Passes(LogLayout.Gate) && LogLayout.Of(other) == carried, "the other model's log passes model_match or carries no layout");
+        Equal(LogLayout.Reason(other, frame, Pane(other), null), "the log does not pass model_match: model identity does not match", "the row on another model's log");
+        Document log = Open(SampleDocuments.LayoutLogPath);
+        Check(log.Verified && log.Passes(LogLayout.Gate) && LogLayout.Of(log) == carried, "the sample log's layout is not read");
+        Equal(LogLayout.Reason(log, frame, Pane(log), null), null, "the row on a log that passes model_match");
+        Equal(LogLayout.Reason(log, frame, Pane(log), "stacked"), LogLayout.NoArgument, "the row with an argument");
+        // model_match alone: a log whose final hash fails is no checked log, and still lends its layout.
+        Document wrong = Open("wrong-hash" + SampleDocuments.LogExtension);
+        Check(!wrong.Verified && wrong.Passes(LogLayout.Gate) && !wrong.Passes("final_hash"), "the wrong-hash log's gates");
+        Equal(LogLayout.Reason(wrong, frame, Pane(wrong), null), null, "the row on a log that fails only its final hash");
+        Equal(new LogImport().Reason(wrong, null), "the file check did not pass: final hash does not match", "the import on the same log");
+        // One validator: a layout the frame's own check refuses is refused whole, and nothing moves.
+        Document broken = Open("no-views" + SampleDocuments.LogExtension); string before = frame.Store();
+        Equal(LogLayout.Reason(broken, frame, Pane(broken), null), "the stored arrangement leaves out the Global and Local views", "the row on a log whose layout is refused");
+        Check(frame.Store() == before && frame.Refusal == null, "a refused layout moved the frame");
+
+        // The row runs: the log's pane is open, as a host shows it, and the layout history is tracked.
+        Check(frame.Drop(Pane(log), FrameModel.Pair, DropZone.Right), "the log's pane did not open");
+        var history = new LayoutHistory(); var tracker = new LayoutTracker(id => id, () => { }, history);
+        tracker.Track(() => new[] { "look", "solve", frame.Store(), "off", "keys" }, parts => frame.Apply(parts[2]));
+        before = frame.Store(); int steps = history.Steps.Count; bool applied = false;
+        Equal(LogLayout.Reason(log, frame, Pane(log), null), null, "the row with the log's pane open");
+        tracker.Run(LogLayout.StepName(log), () => applied = LogLayout.Apply(frame, LogLayout.Of(log)!, Pane(log)));
+        Check(applied && frame.PairArrangement == "stacked" && Math.Abs(frame.PairRatio - .3) < 1e-9, "the log's layout is not the frame's");
+        Check(frame.IsOpen(Pane(log)) && PaneMoves.Describe(frame.Centre) == "[pair | " + Pane(log) + "]", "the log's pane did not stay at the right of the views: " + PaneMoves.Describe(frame.Centre));
+        Check(history.Steps.Count == steps + 1 && history.Steps[history.Cursor].Name == "Layout of with-layout.sample-log", "the layout is not one step named after the log");
+        Equal(LogLayout.Reason(log, frame, Pane(log), null), LayoutPreviews.Same, "the row when the layout is in force");
+        Equal(tracker.Execute("layout.undo", null), null, "layout.undo"); Check(frame.Store() == before, "layout.undo did not take the log's layout back");
+        Equal(LogLayout.Reason(log, frame, Pane(log), null), null, "the row after layout.undo");
+        // A maximised pair is no part of a stored layout: the log's layout ends it, so the row is offered.
+        Check(LogLayout.Apply(frame, LogLayout.Of(log)!, Pane(log)) && frame.SetPairMaximised(true), "the pair is not maximised");
+        Equal(LogLayout.Reason(log, frame, Pane(log), null), null, "the row with the pair maximised over the same layout");
+
+        // The log's view and preferences are never read: a log that carries all three gives its layout alone.
+        Document all = Open("carried" + SampleDocuments.LogExtension);
+        Check(all.Text.Contains("\"view\"") && all.Text.Contains("\"preferences\"") && LogLayout.Of(all) == carried, "the log that carries a view and preferences gives more than its layout");
+        // The gate is of the bytes the log has now: a changed log is not checked until it is compiled again.
+        Check(frame.SetPairMaximised(false) && frame.Apply(before), "the frame did not go back"); Equal(LogLayout.Reason(all, frame, Pane(all), null), null, "the row on the log that carries all three");
+        Equal(set.Edit(all.Id, all.Text + " "), null, "editing the log");
+        Equal(LogLayout.Reason(all, frame, Pane(all), null), "the log does not pass model_match: not compiled yet", "the row on a log changed since its check");
+        Equal(LogLayout.UsedLine(log), "Using the layout of with-layout.sample-log; the view and the preferences are as they were", "what the row says");
+
+        // The sample logs' layout: the first layout's own with the two main views the other way; a legal arrangement.
+        WorkspaceSet presets = WorkspaceSet.Parse(Read("data/design/workspaces.json"));
+        string sample = LogLayout.Sample(presets) ?? throw new Exception("the sample logs have no layout");
+        FrameModel own = Desk(), lent = Desk();
+        Check(own.Apply(presets.Stored[presets.Order[0]]) && lent.Apply(sample), "the sample layout is refused");
+        Check(own.PairArrangement == "side" && lent.PairArrangement == "stacked" && Math.Abs(own.PairRatio - lent.PairRatio) < 1e-9 && PaneMoves.Describe(own.Centre) == PaneMoves.Describe(lent.Centre), "the sample layout is not the first layout with the views stacked");
+        // A store that is given no layout holds the sample logs it always held.
+        Check(D03DSample().Store.Read(SampleDocuments.LayoutLogPath) == null && D03DSample().Store.Read(SampleDocuments.OtherModelLogPath) == null, "a store with no layout holds the layout logs");
+        // The draft row: a workspace row with no key, as the other layout rows.
+        var registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Check(!registry.Commands.ContainsKey(LogLayout.Row), "the frozen table has the row");
+        registry.AddRows(Read("data/design/command-rows-d03.json"));
+        Check(registry.Commands[LogLayout.Row] is { Label: "Use this log's layout", Kind: "workspace" }, "the draft row is not a workspace row named as the ADR names it");
+    }
 
     // D9 (ADR-D03.39, .44; T4-Q3 (1); D03-E-12): Compile is Ctrl+B, in the D03 key overlay. The keymap has no context
     // of a document, so the key is bound at global: it reaches the editor and every document tab through the chain,

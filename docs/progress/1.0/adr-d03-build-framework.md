@@ -2350,6 +2350,27 @@ Block 5: 31 hours, 5 steps.
 - **Add:** a draft row (CR-D03-9), offered only on a log that passes `model_match`, that applies the log's layout as
   one layout-history step; it never applies the log's view or preferences.
 - **Depends:** C19's layout values.
+- **As built:**
+  - The draft row is `file.log.layout`, "Use this log's layout", a workspace row with no key (CR-D03-9). One model
+    holds its rules (`Chrome/Model/LogLayout.cs`).
+  - It is offered on the log shown when that log passes `model_match` at the bytes it has now and carries a layout.
+    The rest of the log's check is not asked for: a log whose final hash fails is no checked log and cannot be
+    imported, and it still lends its layout. A log of another model's identity, a log with no layout and an argument
+    are refused with the reason.
+  - The layout is a whole value in the form the frame's own store writes, and it goes through the frame's one
+    validator on a copy of the frame (ADR-D03.6): a value the validator refuses is refused whole and nothing moves.
+    A layout that is in force already is refused as such.
+  - The row runs as one step of the layout history, named "Layout of" and the log's name; `layout.undo` takes it
+    back. The pane the log is read in stays: when the log's layout does not hold it, it is kept at the right of the
+    views, in the same step. The layout in use keeps its tab, as after any rearrangement.
+  - The log's view and preferences are never read, and the session is not touched.
+  - Sample data: the sample store holds two more logs when it is given a layout, `with-layout.sample-log` of the
+    sample model and `other-model.sample-log` of another model's identity. Their layout is the first layout's own
+    with the two main views stacked. The logs that were open at the sample's exit are unchanged and carry none.
+  - Outside sample mode the row is offered and refuses with "waits for K2's LayoutRef that names a log's layout and
+    its stored layout value (ADR-D03.41)".
+  - Left for K2: the `LayoutRef` that names a log's layout, and the stored layout value with its payload packet.
+  - Checks: one console test; pins; the window script `d03-d-log-layout`. The owner's sitting takes row 60.
 - **Machine:** L, F. 4 hours.
 
 **D12. Comparing two logs.** ADR-D03.42; T4-Q5 (1); D03-E-21.
@@ -2434,7 +2455,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-6 | `setup.search` | none: K2 |
 | CR-D03-7 | The reward switch | B9 |
 | CR-D03-8 | `file.layout.export`, "Export layouts" (kind file), and `file.layout.check`, "Check layout file" (kind query): they mirror `file.keymap.export` and `file.keymap.check`; the argument is the file's name; a file is checked whole | C19 |
-| CR-D03-9 | "Use this log's layout" | D11 |
+| CR-D03-9 | `file.log.layout`, "Use this log's layout" (kind workspace): makes the layout that the log shown carries the frame's, as one step of the layout history; offered only on a log that passes `model_match`; no argument | D11 |
 | CR-D03-10 | `target.block.next`: the row Shift+E runs. C, Shift+C, X and Shift+X run the table's rows | A14 |
 | CR-D03-11 | `pane.move`, "Move pane": moves a centre pane to an edge; the argument is left, right, up or down, then a colon and the pane ("views" is the pair); none steps the pane used last to the next edge | C18 |
 | CR-D03-12 | The Local plan's "restore default" and the preset switcher's rows | C11, C12 |
@@ -2503,6 +2524,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 57 | With `--d02 --sample`: press 3. The layout changes to Analyse; a line after the layout tabs reads "Layout: Analyse by 3; undo Ctrl+Alt+Z" and each changed cell has a thin edge for about three seconds. Press F twice quickly: the line counts the changes before it ("+2 more"). Press M: the line has no undo key. Click another layout's tab, drag a splitter and drag a pane by its tab: no line is written for these, and the line that stood is gone. Run a layout script from the palette with Enter: its change is named without a key. Press Ctrl+Alt+Z: the line names that key and shows no undo key. Say whether the line is seen where it is, whether its words are right, whether the edge is seen and its three seconds suit, whether the line should clear by itself, whether a click on a palette row should count as the pointer's own step, as it does now, and whether a program's change made while a mouse button is held may go unnamed, as it does now | C21 |
 | 58 | With `--d02 --sample`: open sweep.6cs from the document tabs and press Ctrl+B. The script compiles, its tab takes a lamp and the notice reads "Ctrl+B · Compile document · compiled" with the lamp's word. Open the palette and type "compile": the row shows Ctrl+B. Go to the Session tab: the palette's row is greyed with "the session records live", and Ctrl+B says nothing. Start again without `--sample`: each of the six document rows in the palette is greyed with the reason that names LP4's document services and K2's wiring. Say whether Ctrl+B suits, whether a key whose row is refused should say why, and whether the reason's words are right | D9 |
 | 59 | With `--d02 --sample`: open endgame.sample-log from the document tabs and run "Import a checked log" from the palette. A bar across the top of the log's pane asks "Import this log as the session?" with Confirm and Cancel; nothing is dimmed and the log can be read under it. Press Cancel: the bar goes. Ask again and click another document's tab: the bar goes. Ask again and press Confirm: the notice reads "Imported endgame.sample-log: 2 moves · 01:23:45" and that the layout, the view and the preferences are as they were; the strip, the rail and the Session tab's signature show the log's saved state. Show bad-hash.sample-log: the palette's row is greyed with "the file check did not pass: final hash does not match". Say whether the bar is where you look, whether its words are right, whether Confirm should take the focus when the bar opens, and whether the import should bring the Session tab forward | D10 |
+| 60 | With `--d02 --sample`: run "Open document" from the palette with with-layout.sample-log, then "Use this log's layout". The two main views stack, the log's pane stays at the right of them, and the notice reads "Using the layout of with-layout.sample-log; the view and the preferences are as they were". Open the History panel's layout list: the newest step reads "Layout of with-layout.sample-log". Press Ctrl+Alt+Z: the views are side by side again. Show mid.sample-log: the palette's row is greyed with "this log carries no layout". Open other-model.sample-log: the row is greyed with "the log does not pass model_match: model identity does not match". Say whether the row's name and its reasons are right, whether the log's pane should stay open as it does or close with the panes the layout does not hold, whether the row should show what it would change before it runs, as a prepared layout does, and whether a log that fails only its final hash should lend its layout, as it does now | D11 |
 
 ### 12.7 The second wave
 

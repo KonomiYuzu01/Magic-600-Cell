@@ -115,12 +115,17 @@ public static class SampleDocuments
     public const string MidLogPath = "mid" + LogExtension;
     public const string EndgameLogPath = "endgame" + LogExtension;
     public const string BadLogPath = "bad-hash" + LogExtension;
+    // ADR-D03 D11: the sample logs that carry a layout, in a store that is given one: a log of this model, and a log
+    // of another model's identity.
+    public const string LayoutLogPath = "with-layout" + LogExtension;
+    public const string OtherModelLogPath = "other-model" + LogExtension;
+    public const string OtherModel = "another model's sample";
     internal const string LogFormat = "magic600-sample-log/1";
 
-    public static string LogText(string modelIdentity, SolvingState state, IReadOnlyList<string> moves, string time) =>
-        WriteLog(modelIdentity, state.Id, moves, time, LogHash(state.Id, moves));
+    public static string LogText(string modelIdentity, SolvingState state, IReadOnlyList<string> moves, string time, string? layout = null) =>
+        WriteLog(modelIdentity, state.Id, moves, time, LogHash(state.Id, moves), layout);
 
-    public static MemoryDocumentStore Store(string modelIdentity, IReadOnlyList<SolvingState> states, IReadOnlyDictionary<string, string> scripts)
+    public static MemoryDocumentStore Store(string modelIdentity, IReadOnlyList<SolvingState> states, IReadOnlyDictionary<string, string> scripts, string? layout = null)
     {
         var store = new MemoryDocumentStore();
         void Put(string path, string text) => store.Write(path, Encoding.UTF8.GetBytes(text));
@@ -128,6 +133,11 @@ public static class SampleDocuments
         Put(MidLogPath, LogText(modelIdentity, states[0], moves, "00:12:34"));
         Put(EndgameLogPath, LogText(modelIdentity, states[1], moves, "01:23:45"));
         Put(BadLogPath, WriteLog(modelIdentity, states[0].Id, moves, "00:12:34", new string('0', 64)));
+        if (layout != null)
+        {
+            Put(LayoutLogPath, LogText(modelIdentity, states[0], moves, "00:12:34", layout));
+            Put(OtherModelLogPath, LogText(OtherModel, states[0], moves, "00:12:34", layout));
+        }
         foreach ((string path, string text) in scripts) Put(path, text);
         return store;
     }
@@ -152,8 +162,12 @@ public static class SampleDocuments
     internal static string LogHash(string stateId, IReadOnlyList<string> moves) =>
         Document.Hash(Encoding.UTF8.GetBytes(stateId + "\n" + string.Join("\n", moves)));
 
-    private static string WriteLog(string model, string state, IReadOnlyList<string> moves, string time, string hash) =>
-        JsonSerializer.Serialize(new { format = LogFormat, model, state, moves, time, hash });
+    // A log's layout is the last field, in the form the frame's own store writes one.
+    private static string WriteLog(string model, string state, IReadOnlyList<string> moves, string time, string hash, string? layout = null)
+    {
+        string log = JsonSerializer.Serialize(new { format = LogFormat, model, state, moves, time, hash });
+        return layout == null ? log : log.Substring(0, log.Length - 1) + ",\"" + LogLayout.Field + "\":" + layout + "}";
+    }
 }
 
 // ADR-D03 D3 (D03-E-20): what file.document.open does with its argument. A document already open (by path, then
@@ -201,6 +215,8 @@ public sealed class Document
     public bool Verified => VerifiedFacts != null;
     // What a passed check found of a log at the bytes it has now, or null (ADR-D03 D10: what an import takes).
     public LogFacts? Facts => VerifiedFacts;
+    // Whether a named gate of the log's check passed at the bytes it has now (ADR-D03 D11: model_match alone).
+    public bool Passes(string gate) => Kind == DocumentKind.Log && CurrentCompile is { } result && result.Gates.Any(g => g.Name == gate && g.Passed);
     public string? Binding => Verified ? "saved" : null;
     public bool ReadOnly => Kind == DocumentKind.Log && !Verified;
     public string? Reason

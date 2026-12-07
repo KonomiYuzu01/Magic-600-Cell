@@ -1,0 +1,48 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-d-log-layout",
+  "resolution": "1280x720",
+  "note": "ADR-D03 D11 in sample mode (ADR-D03.41): \"Use this log's layout\", the draft row file.log.layout. A log that carries no layout and a log of another model's identity are refused with the reason; an argument is refused; on the log that passes model_match the row stacks the two main views as one step of the layout history named after the log, and the log's pane stays; run again it is refused because the layout is in force; layout.undo takes it back. Whether the change reads well in the window is the attended row's.",
+  "steps": [
+    {
+      "wait_ms": 3000
+    },
+    {
+      "command": "file.document.open",
+      "argument": "mid.sample-log"
+    },
+    {
+      "command": "file.log.layout"
+    },
+    {
+      "command": "file.document.open",
+      "argument": "other-model.sample-log"
+    },
+    {
+      "command": "file.log.layout"
+    },
+    {
+      "command": "file.document.open",
+      "argument": "with-layout.sample-log"
+    },
+    {
+      "command": "file.log.layout",
+      "argument": "stacked"
+    },
+    {
+      "wait_ms": 500
+    },
+    {
+      "command": "file.log.layout"
+    },
+    {
+      "command": "file.log.layout"
+    },
+    {
+      "command": "layout.undo"
+    },
+    {
+      "wait_ms": 501
+    }
+  ]
+}
