@@ -23,6 +23,11 @@ internal static partial class Program
         ("ShellEchoKeepsItsColours", ShellEchoKeepsItsColours),
         ("D03CResidualsRowOpensTheOrbitsCell", D03CResidualsRowOpensTheOrbitsCell),
         ("D03C8TheBlockMapInTheViews", D03C8TheBlockMapInTheViews),
+        ("D03C9TheSixCases", D03C9TheSixCases),
+        ("D03C9TheBandAndItsMemory", D03C9TheBandAndItsMemory),
+        ("D03C9NoCaseReadsTheResidual", D03C9NoCaseReadsTheResidual),
+        ("D03C9NoArrowWhereTheStripShowsUndefined", D03C9NoArrowWhereTheStripShowsUndefined),
+        ("D03C9PlacesTellOutsideFromNoProjection", D03C9PlacesTellOutsideFromNoProjection),
     };
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
@@ -366,5 +371,223 @@ internal static partial class Program
         string layer = Read("app/Chrome/Ui/BlockLayer.cs");
         Check(layer.Contains("InstrumentGlyphs.Outline(this, region, BlockPlaces.Role(box.Kind), t);", StringComparison.Ordinal)
             && layer.Contains("BlockPlaces.Role(mark.Kind), t);", StringComparison.Ordinal), "the layer does not draw the placeholders");
+    }
+
+    // C9 (ADR-D03.24 to .26; T2-K2 (o)): the state arrow's six cases, read from the tuple and from one view's two points.
+    // The numbers are binary fractions, so "at L_min" and "at the band" are exact.
+    private static readonly ArrowMetrics D03C9Metrics = new(1024, 512, 32);
+    private static SeenPoint D03C9At(double x, double y, double depth = 5) => new(PlaceKind.Placed, x, y, depth);
+    private static SeenPoint D03C9Out(double x, double y) => new(PlaceKind.Outside, x, y, 5);
+    private static SolvingState D03C9State()
+    {
+        SolvingState state = new SolvingDemo(Atlas).State;
+        Check(state.Target is int && state.WantedAt is int && state.WantedAt != state.Target && state.Problems().Count == 0,
+            "the sample tuple is not a valid tuple with the Wanted piece away from the Target");
+        return state;
+    }
+
+    private static void D03C9TheSixCases()
+    {
+        SolvingState state = D03C9State();
+        ArrowDrawing Draw(SeenPoint wanted, SeenPoint target, ArrowMetrics? metrics = null) => StateArrow.Of(state, false, wanted, target, metrics ?? D03C9Metrics);
+        bool Empty(ArrowDrawing d) => !d.HasArrow && d.Tail == null && d.Head == null && d.Mark == null && d.MarkAt == null;
+
+        // (b) Apart: the arrow, its tail at the Wanted piece's place and its head at the Target. Exactly L_min is apart.
+        ArrowDrawing apart = Draw(D03C9At(.25, .5), D03C9At(.75, .5));
+        Check(apart.Case == ArrowCase.Apart && apart.HasArrow && apart.Tail == (.25, .5) && apart.Head == (.75, .5) && apart.Mark == null && apart.MarkAt == null, "apart: " + apart);
+        Equal(apart.Derived, state.WantedDerived, "the arrow says whether the Wanted piece is derived");
+        Equal(Draw(D03C9At(.5, .5), D03C9At(.53125, .5)).Case, ArrowCase.Apart, "two points L_min apart");
+        Equal(Draw(D03C9At(.5, .5), D03C9At(.5, .5625)).Case, ArrowCase.Apart, "two points L_min apart down the pane");
+
+        // (c) Overlapping: below L_min, the overlap mark at the Target and no arrow, never an empty or headless one.
+        ArrowDrawing over = Draw(D03C9At(.5, .5), D03C9At(.515625, .5));
+        Check(over.Case == ArrowCase.Overlapping && !over.HasArrow && over.Tail == null && over.Head == null && over.Mark == StateArrow.OverlapUnsigned && over.MarkAt == (.515625, .5), "overlapping: " + over);
+        // The sign needs the two depths to differ by at least the margin. Toward: the Target is nearer the viewer.
+        var half = D03C9Metrics with { DepthMargin = .5 };
+        Equal(Draw(D03C9At(.5, .5, 5), D03C9At(.515625, .5, 4.5), half).Mark, StateArrow.OverlapToward, "the Target nearer by the margin");
+        Equal(Draw(D03C9At(.5, .5, 5), D03C9At(.515625, .5, 5.5), half).Mark, StateArrow.OverlapAway, "the Target farther by the margin");
+        Equal(Draw(D03C9At(.5, .5, 5), D03C9At(.515625, .5, 4.75), half).Mark, StateArrow.OverlapUnsigned, "the Target nearer by less than the margin");
+        Equal(Draw(D03C9At(.5, .5, 5), D03C9At(.515625, .5, 5.25), half).Mark, StateArrow.OverlapUnsigned, "the Target farther by less than the margin");
+        // Two ends that share a 3D point, and differ only along the 4D projection ray, are unsigned.
+        Equal(Draw(D03C9At(.5, .5, 5), D03C9At(.5, .5, 5)).Mark, StateArrow.OverlapUnsigned, "two ends at one 3D point");
+        Check(StateArrow.DepthMargin > 0 && StateArrow.Band == 1.25, "the tuned values");
+
+        // (d) One end outside the pane: the arrow runs from the placed end to the pane's edge toward the other end, and
+        // the outside end carries the directed outside mark.
+        ArrowDrawing off = Draw(D03C9At(.5, .5), D03C9Out(1.5, .5));
+        Check(off.Case == ArrowCase.OutsidePane && off.Tail == (.5, .5) && off.Head == (1, .5) && off.Mark == StateArrow.OutsideDirected && off.MarkAt == (1, .5), "the Target outside: " + off);
+        ArrowDrawing from = Draw(D03C9Out(-.5, .25), D03C9At(.5, .75));
+        Check(from.Case == ArrowCase.OutsidePane && from.Tail == (0, .5) && from.Head == (.5, .75) && from.Mark == StateArrow.OutsideDirected && from.MarkAt == (0, .5), "the Wanted piece outside: " + from);
+        // Where the run to the edge is too short for a shaft and a head, the mark stands alone at the edge.
+        ArrowDrawing brief = Draw(D03C9At(.984375, .5), D03C9Out(1.5, .5));
+        Check(brief.Case == ArrowCase.OutsidePane && !brief.HasArrow && brief.Tail == null && brief.Head == null && brief.Mark == StateArrow.OutsideDirected && brief.MarkAt == (1, .5), "a short run to the edge: " + brief);
+
+        // (e) One end with no projection: the undirected outside mark at the placed end, and no arrow.
+        ArrowDrawing lost = Draw(D03C9At(.25, .5), SeenPoint.None);
+        Check(lost.Case == ArrowCase.NoProjection && !lost.HasArrow && lost.Mark == StateArrow.OutsideUndirected && lost.MarkAt == (.25, .5), "the Target with no projection: " + lost);
+        ArrowDrawing lostTail = Draw(SeenPoint.None, D03C9At(.75, .5));
+        Check(lostTail.Case == ArrowCase.NoProjection && !lostTail.HasArrow && lostTail.Mark == StateArrow.OutsideUndirected && lostTail.MarkAt == (.75, .5), "the Wanted piece with no projection: " + lostTail);
+        // With neither anchor placed the view draws nothing.
+        Check(Draw(SeenPoint.None, SeenPoint.None) is { Case: ArrowCase.NoProjection } none && Empty(none), "neither end with a projection");
+        Check(Draw(D03C9Out(1.5, .5), SeenPoint.None) is { Case: ArrowCase.NoProjection } mixed && Empty(mixed), "one end outside and one with no projection");
+        Check(Draw(D03C9Out(1.5, .5), D03C9Out(-.5, .5)) is { Case: ArrowCase.OutsidePane } both && Empty(both), "both ends outside the pane");
+
+        // (a) At the Target: no arrow and no mark, wherever the two points are.
+        int home = Enumerable.Range(0, state.Facts.Pieces).First(p => state.Occupant(p) == p && p != state.BufferA && p != state.BufferB);
+        int? keptTarget = state.Target;
+        state.SetFrame(TargetFrameKind.Home); state.Target = home;
+        Check(state.WantedAt == home && state.Problems().Count == 0, "a piece at home is not the Wanted piece at the Target");
+        foreach (var (w, t) in new[] { (D03C9At(.25, .5), D03C9At(.75, .5)), (D03C9At(.5, .5), D03C9At(.5, .5)), (D03C9At(.5, .5), SeenPoint.None), (D03C9Out(1.5, .5), D03C9At(.5, .5)) })
+            Check(Draw(w, t) is { Case: ArrowCase.AtTarget } at && Empty(at), "at the Target something is drawn");
+
+        // (f) No relation: the tuple unset, invalid, or with an unknown Target frame. Nothing is drawn.
+        state.Target = null;
+        Check(Draw(D03C9At(.25, .5), D03C9At(.75, .5)) is { Case: ArrowCase.NoRelation } unset && Empty(unset), "an unset Target draws something");
+        state.Target = state.BufferA;
+        Check(state.Problems().Count > 0 && Draw(D03C9At(.25, .5), D03C9At(.75, .5)) is { Case: ArrowCase.NoRelation } invalid && Empty(invalid), "an invalid tuple draws something");
+        state.Target = null; state.SetFrame(TargetFrameKind.Captured); state.Target = keptTarget;
+        Check(state.Problems().Count > 0 && Draw(D03C9At(.25, .5), D03C9At(.75, .5)) is { Case: ArrowCase.NoRelation } frame && Empty(frame), "a Captured frame with no capture draws something");
+    }
+
+    // C9: a view that has entered (c) returns to (b) only above 1.25 L_min. The memory is cleared at a commit and when
+    // the view's chart or pane changes; a turn of the camera keeps it.
+    private static void D03C9TheBandAndItsMemory()
+    {
+        SolvingState state = D03C9State();
+        var memory = new ArrowMemory(); memory.At(7, "plain", "global 1024x512");
+        ArrowCase At(double pixels, ArrowMemory? with) => StateArrow.Of(state, false, D03C9At(.5, .5), D03C9At(.5 + pixels / 1024, .5), D03C9Metrics, with).Case;
+        Equal(At(36, memory), ArrowCase.Apart, "36 px before any overlap");
+        Check(!memory.Overlapping, "the memory starts in (c)");
+        Equal(At(24, memory), ArrowCase.Overlapping, "24 px");
+        Check(memory.Overlapping, "entering (c) is not remembered");
+        Equal(At(36, memory), ArrowCase.Overlapping, "36 px after an overlap: inside the band");
+        Equal(At(40, memory), ArrowCase.Overlapping, "exactly 1.25 L_min after an overlap");
+        Equal(At(41, memory), ArrowCase.Apart, "above 1.25 L_min");
+        Check(!memory.Overlapping, "leaving (c) is not remembered");
+        Equal(At(36, memory), ArrowCase.Apart, "36 px after leaving the band");
+        // Without a memory there is no band.
+        Equal(At(24, null), ArrowCase.Overlapping, "24 px with no memory");
+        Equal(At(36, null), ArrowCase.Apart, "36 px with no memory");
+
+        // The same revision, chart and pane keep the memory, as a turn of the camera does.
+        Equal(At(24, memory), ArrowCase.Overlapping, "24 px again");
+        memory.At(7, "plain", "global 1024x512");
+        Equal(At(36, memory), ArrowCase.Overlapping, "the memory was dropped with nothing changed");
+        // A commit clears it.
+        memory.At(8, "plain", "global 1024x512");
+        Check(!memory.Overlapping, "a commit kept the memory");
+        Equal(At(36, memory), ArrowCase.Apart, "36 px after a commit");
+        // A change of chart clears it, and so does a change of pane.
+        Equal(At(24, memory), ArrowCase.Overlapping, "24 px at revision 8");
+        memory.At(8, "rings", "global 1024x512");
+        Equal(At(36, memory), ArrowCase.Apart, "36 px after a change of chart");
+        Equal(At(24, memory), ArrowCase.Overlapping, "24 px under the rings");
+        memory.At(8, "rings", "global 800x512");
+        Equal(At(36, memory), ArrowCase.Apart, "36 px after a change of pane");
+        Equal(At(24, memory), ArrowCase.Overlapping, "24 px in the new pane");
+        memory.Clear();
+        Equal(At(36, memory), ArrowCase.Apart, "36 px after the memory was cleared");
+        // The other cases leave the memory as it is: only two placed ends enter or leave (c).
+        Equal(At(24, memory), ArrowCase.Overlapping, "24 px once more");
+        StateArrow.Of(state, false, D03C9At(.5, .5), SeenPoint.None, D03C9Metrics, memory);
+        StateArrow.Of(state, false, D03C9At(.5, .5), D03C9Out(1.5, .5), D03C9Metrics, memory);
+        StateArrow.Of(state, true, D03C9At(.25, .5), D03C9At(.75, .5), D03C9Metrics, memory);
+        Check(memory.Overlapping, "a case without two placed ends changed the memory");
+    }
+
+    // C9 (ADR-D03.26): no case reads the residual, and the arrow's length states no quantity: the drawing carries no
+    // length, and the same tuple draws the same whatever is left of the orbit.
+    private static void D03C9NoCaseReadsTheResidual()
+    {
+        string source = Read("app/Chrome/Model/StateArrow.cs");
+        foreach (string word in new[] { "Residual", "NotHome", "WrongBuffer", "Unfinished", "Orientation", "Displaced" })
+            Check(!source.Contains(word, StringComparison.Ordinal), "the state arrow's model names " + word);
+        Check(typeof(ArrowDrawing).GetProperties().All(p => !p.Name.Contains("Length", StringComparison.Ordinal) && !p.Name.Contains("Distance", StringComparison.Ordinal)), "the drawing carries a length");
+        SolvingState state = D03C9State();
+        (SeenPoint Wanted, SeenPoint Target)[] views =
+        {
+            (D03C9At(.25, .5), D03C9At(.75, .5)), (D03C9At(.5, .5), D03C9At(.515625, .5, 4)), (D03C9At(.5, .5), D03C9Out(1.5, .5)), (D03C9At(.5, .5), SeenPoint.None),
+        };
+        ArrowDrawing[] before = views.Select(v => StateArrow.Of(state, false, v.Wanted, v.Target, D03C9Metrics)).ToArray();
+        OrbitResidual residual = state.Residual;
+        residual.NotHome = (residual.NotHome ?? 0) + 40; residual.WrongBuffer = (residual.WrongBuffer ?? 0) + 3; residual.Orientation = (residual.Orientation ?? 0) + 9;
+        residual.UnknownFrames = 2; residual.Protection |= ProtectionKinds.Orbit;
+        Sequence(views.Select(v => StateArrow.Of(state, false, v.Wanted, v.Target, D03C9Metrics)), before, "the drawings after the residual changed");
+        // The same two points draw the same in a pane twice the size: the case follows the screen, not a quantity.
+        Equal(StateArrow.Of(state, false, D03C9At(.5, .5), D03C9At(.515625, .5), D03C9Metrics with { PaneWidth = 2048 }).Case, ArrowCase.Apart, "the same points in a wider pane");
+    }
+
+    // C9 (ADR-D03.24): where the strip shows numeral.undefined as a whole (ADR-D02.6), no arrow is drawn.
+    private static void D03C9NoArrowWhereTheStripShowsUndefined()
+    {
+        SolvingState state = D03C9State();
+        var offLattice = new JumbleState(true, false, null, 0, JumbleSessionKind.Solving);
+        Check(JumbleNumerals.Undefined(offLattice) && !JumbleNumerals.Undefined(JumbleState.Off()) && !JumbleNumerals.Undefined(offLattice with { LatticeFlag = true }), "the strip's own switch");
+        var memory = new ArrowMemory();
+        foreach (var (w, t) in new[] { (D03C9At(.25, .5), D03C9At(.75, .5)), (D03C9At(.5, .5), D03C9At(.515625, .5)), (D03C9At(.5, .5), D03C9Out(1.5, .5)), (D03C9At(.5, .5), SeenPoint.None), (SeenPoint.None, SeenPoint.None) })
+        {
+            ArrowDrawing drawn = StateArrow.Of(state, JumbleNumerals.Undefined(offLattice), w, t, D03C9Metrics, memory);
+            Check(drawn.Case == ArrowCase.NoRelation && !drawn.HasArrow && drawn.Tail == null && drawn.Head == null && drawn.Mark == null && drawn.MarkAt == null, "off the lattice something is drawn: " + drawn);
+        }
+        Check(!memory.Overlapping, "off the lattice the memory entered (c)");
+        Check(StateArrow.Of(state, JumbleNumerals.Undefined(JumbleState.Off()), D03C9At(.25, .5), D03C9At(.75, .5), D03C9Metrics).HasArrow, "on the lattice the arrow is not drawn");
+    }
+
+    // C9: the placement tells a point outside the pane from a point with no projection, and gives each placed point's
+    // depth. The anchors' own places are as they were.
+    private static void D03C9PlacesTellOutsideFromNoProjection()
+    {
+        CoreView view = CoreView.Default(1.5);
+        int[] slots = Enumerable.Range(0, CorePlaces.Cells).Where(c => c % 7 == 0).SelectMany(c => new[] { c * CorePlaces.StickersPerCell, c * CorePlaces.StickersPerCell + 200, c * CorePlaces.StickersPerCell + 432 }).ToArray();
+        void Agrees(CoreView shown, string name)
+        {
+            foreach (int slot in slots)
+            {
+                var at = CoreModel.Place(slot, shown); SeenPoint seen = CoreModel.Seen(slot, shown);
+                if (at is { } place) Check(seen.Placed && seen.X == place.X && seen.Y == place.Y, $"{name}: slot {slot} is placed at {place} and seen as {seen}");
+                if (seen.Placed) Check(seen.X >= 0 && seen.X <= 1 && seen.Y >= 0 && seen.Y <= 1, $"{name}: slot {slot} is placed outside the pane: {seen}");
+                if (seen.Kind == PlaceKind.Outside) Check(at == null && (seen.X < 0 || seen.X > 1 || seen.Y < 0 || seen.Y > 1), $"{name}: slot {slot} is outside at a place inside the pane: {seen}");
+                if (seen.Kind != PlaceKind.None) Check(seen.Depth >= .05 && seen.Depth <= 100, $"{name}: slot {slot} has the depth {seen.Depth}");
+            }
+        }
+        Agrees(view, "the default view");
+        Check(slots.All(slot => CoreModel.Seen(slot, view).Kind != PlaceKind.None) && slots.Any(slot => CoreModel.Seen(slot, view).Placed), "the default view loses a point or places none");
+
+        // Zoomed far in, a point still has a projection; it lands outside the pane.
+        var zoomed = new CoreView(CoreView.Identity, .76, .82, 1.18, 400, 1);
+        Agrees(zoomed, "zoomed in");
+        Check(slots.All(slot => CoreModel.Seen(slot, zoomed).Kind != PlaceKind.None) && slots.Count(slot => CoreModel.Seen(slot, zoomed).Kind == PlaceKind.Outside) > slots.Length / 2, "zoomed in, the points are not outside the pane");
+        // A panned view: a point the pan moves out of the pane is outside, with where it lands.
+        var panned = view with { PanX = .9 };
+        Agrees(panned, "panned");
+        Check(slots.Any(slot => CoreModel.Seen(slot, panned).Kind == PlaceKind.Outside && CoreModel.Seen(slot, panned).X > 1), "the pan moves no point out to the right");
+
+        // A focused view cuts what is outside its cap: no projection there.
+        double[] pole = CoreModel.CellCentre(0);
+        var focused = new CoreView(CoreView.Identity, .76, .82, 1.18, 1.15, 1.5, false, pole, .9);
+        Agrees(focused, "focused");
+        int far = Enumerable.Range(0, CorePlaces.Cells).First(c => CoreModel.CellCentre(c).Zip(pole, (a, b) => a * b).Sum() < 0);
+        Equal(CoreModel.Seen(far * CorePlaces.StickersPerCell, focused), SeenPoint.None, "a slot outside the focus cap");
+        Check(CoreModel.Seen(0, focused).Kind != PlaceKind.None, "a slot of the focus cell has no projection");
+
+        // At or beyond the 4D eye a point has no projection for the arrow, although the picture places it.
+        var close = new CoreView(CoreView.Identity, .76, .82, .5, 1.15, 1.5);
+        Agrees(close with { D4 = 1.18 }, "the default shape");
+        int past = slots.First(slot => CoreModel.Home(slot, .76)[3] >= .5), before = slots.First(slot => CoreModel.Home(slot, .76)[3] < .4);
+        Equal(CoreModel.Seen(past, close), SeenPoint.None, "a slot beyond the 4D eye");
+        Check(CoreModel.Seen(before, close).Kind != PlaceKind.None, "a slot before the 4D eye has no projection");
+        Check(slots.All(slot => CoreModel.Home(slot, .76)[3] < 1.18), "a slot of the default shape is beyond the 4D eye");
+
+        // The depth is the distance from the viewer: turning the picture over mirrors it about the viewer's 5.
+        var over = new CoreView(new double[] { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1 }, .76, .82, 1.18, 1.15, 1.5);
+        foreach (int slot in slots)
+            if (CoreModel.Seen(slot, view) is { Kind: not PlaceKind.None } front && CoreModel.Seen(slot, over) is { Kind: not PlaceKind.None } back)
+                Check(Math.Abs(front.Depth + back.Depth - 10) < 1e-9, $"slot {slot}: the depths {front.Depth} and {back.Depth} do not mirror");
+        Check(slots.Select(slot => CoreModel.Seen(slot, view).Depth).Distinct().Count() > slots.Length / 2, "the depths do not tell the points apart");
+
+        // The projection a host hands on: no view, or no such position, is no projection.
+        Equal(CoreModel.Seer(() => null)(0, 0), SeenPoint.None, "a view that is not drawn");
+        Equal(CoreModel.Seer(() => view)(0, -1), SeenPoint.None, "a position the orbit does not have");
+        Equal(CoreModel.Seer(() => view)(0, 0), CoreModel.Seen(CoreModel.Slot(0, 0)!.Value, view), "a position's point");
     }
 }

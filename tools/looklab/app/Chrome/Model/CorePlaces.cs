@@ -222,17 +222,34 @@ public sealed class CorePlaces
 
     // A slot's place in a view from 0 to 1 (y down), or null when the view does not draw it: outside the focus cap,
     // behind the camera's near plane or off the pane.
-    public (double X, double Y)? Place(int slot, CoreView view)
+    public (double X, double Y)? Place(int slot, CoreView view) => In(Look(slot, view).Point);
+
+    // ADR-D03.25 (C9): a slot as a view sees it, for the state arrow: placed, outside the pane (with where it lands, so
+    // a direction can be read) or with no projection, and its depth in the view's 3D picture. A point at or beyond the
+    // 4D eye has no projection here although the picture places it, because its direction would be false.
+    public SeenPoint Seen(int slot, CoreView view)
+    {
+        var (point, pastEye) = Look(slot, view);
+        return pastEye ? SeenPoint.None : point;
+    }
+
+    private (SeenPoint Point, bool PastEye) Look(int slot, CoreView view)
     {
         int cell = slot / StickersPerCell, local = slot % StickersPerCell;
         var anchor = new double[4];
         for (int i = 0; i < 4; i++) anchor[i] = anchors[local * 4 + i] / radius;
-        return Project(cell, Home(slot, view.CellShrink), Framed(cell, anchor), view);
+        return Look(cell, Home(slot, view.CellShrink), Framed(cell, anchor), view);
     }
+
+    private static (double X, double Y)? In(SeenPoint point) => point.Placed ? (point.X, point.Y) : null;
 
     // The anchors' projection for a view the host describes (null: the view is not drawn).
     public Func<int, int, (double X, double Y)?> Projector(Func<CoreView?> view) =>
         (orbit, position) => Slot(orbit, position) is { } slot && view() is { } shown ? Place(slot, shown) : null;
+
+    // The same for the state arrow's two ends: a position's point as the view sees it; no view is no projection.
+    public Func<int, int, SeenPoint> Seer(Func<CoreView?> view) =>
+        (orbit, position) => Slot(orbit, position) is { } slot && view() is { } shown ? Seen(slot, shown) : SeenPoint.None;
 
     // ADR-D03 C1 (D03-C-18, D03-C-02): the strip's anchors as a view draws them, in name order: each anchor's name, its
     // place in the view (0 to 1, y down, from the same projection the view's anchor layer uses) and whether it sits on a
@@ -258,24 +275,26 @@ public sealed class CorePlaces
     public (double X, double Y)? PlaceCellPoint(int cell, IReadOnlyList<double>? point, CoreView view)
     {
         var centre = CellCentre(cell);
-        if (point == null) return Project(cell, centre, centre, view);
+        if (point == null) return In(Look(cell, centre, centre, view).Point);
         var anchor = point.Select(x => x / radius).ToArray();
         var world = anchor.Select((x, i) => centre[i] + view.CellShrink * (x - centre[i])).ToArray();
-        return Project(cell, world, anchor, view);
+        return In(Look(cell, world, anchor, view).Point);
     }
 
-    private (double X, double Y)? Project(int cell, double[] world, double[] anchor, CoreView view)
+    // A point as the core's picture places it, and whether it is at or beyond the 4D eye (or at a raw chart's own
+    // pole), where the picture's place gives no true direction.
+    private (SeenPoint Point, bool PastEye) Look(int cell, double[] world, double[] anchor, CoreView view)
     {
         if (view.Chart is { } chart)
         {
             var (x, y, z) = chart(cell, world);
-            return Clip(x, y, z, view);
+            return (See(x, y, z, view), false);
         }
         IReadOnlyList<double> q = view.Q;
         if (view.FocusPole is { } pole)
         {
             double dot = 0; for (int i = 0; i < 4; i++) dot += anchor[i] * pole[i];
-            if (view.RawSign < 0 ? -dot <= view.FocusCos : dot < view.FocusCos || dot > view.FocusCosMax) return null;
+            if (view.RawSign < 0 ? -dot <= view.FocusCos : dot < view.FocusCos || dot > view.FocusCosMax) return (SeenPoint.None, false);
             q = FocusedCamera(view.Q, pole);
         }
         double[] w = Times(q, world);
@@ -283,35 +302,37 @@ public sealed class CorePlaces
         {
             double length = Math.Sqrt(w.Sum(x => x * x));
             double factor = 2 * view.RawSign / Math.Max(length + view.RawSign * w[3], .0001 * length);
-            return Clip(w[0] * factor, w[1] * factor, w[2] * factor, view);
+            return (See(w[0] * factor, w[1] * factor, w[2] * factor, view), length + view.RawSign * w[3] <= .0001 * length);
         }
         double scale = view.Orthographic ? 1 : view.D4 / (view.D4 - w[3]);
         double px = w[0] * scale, py = w[1] * scale, pz = w[2] * scale;
+        bool pastEye = !view.Orthographic && w[3] >= view.D4;
         if (view.Spread > 1)
         {
             var n = new double[4]; for (int i = 0; i < 4; i++) n[i] = normal[i] / radius;
             double[] c = Times(q, Framed(cell, n));
             double factor = (view.Orthographic ? 1 : view.D4 / (view.D4 - c[3])) * (view.Spread - 1);
             px += c[0] * factor; py += c[1] * factor; pz += c[2] * factor;
+            pastEye |= !view.Orthographic && c[3] >= view.D4;
         }
-        return Clip(px, py, pz, view);
+        return (See(px, py, pz, view), pastEye);
     }
 
-    private static (double X, double Y)? Clip(double px, double py, double pz, CoreView view)
+    // The 3D picture's point in the pane: no projection outside the depth range, else placed or outside the pane, with
+    // the depth, which is the distance from the viewer. A placed point is exactly where the view draws it.
+    private static SeenPoint See(double px, double py, double pz, CoreView view)
     {
         double z = 5 - pz;
-        if (z < .05 || z > 100 || !(view.Aspect > 0)) return null;
+        if (z < .05 || z > 100 || !(view.Aspect > 0)) return SeenPoint.None;
         double x = px * view.Zoom / view.Aspect / z, y = py * view.Zoom / z;
+        if (!double.IsFinite(x) || !double.IsFinite(y)) return SeenPoint.None;
         if (view.PanX == 0 && view.PanY == 0)
-        {
-            if (Math.Abs(x) > 1 || Math.Abs(y) > 1 || !double.IsFinite(x) || !double.IsFinite(y)) return null;
-            return ((x + 1) / 2, (1 - y) / 2);
-        }
+            return new SeenPoint(Math.Abs(x) > 1 || Math.Abs(y) > 1 ? PlaceKind.Outside : PlaceKind.Placed, (x + 1) / 2, (1 - y) / 2, z);
         // A panned view: the core moves the picture by the pan and cuts it at the pane (its scissor), not at the
         // unmoved clip square, so a point shows where it lands inside the pane.
         double u = (x + 1) / 2 + view.PanX, v = (1 - y) / 2 + view.PanY;
-        if (!double.IsFinite(u) || !double.IsFinite(v) || u < 0 || u > 1 || v < 0 || v > 1) return null;
-        return (u, v);
+        if (!double.IsFinite(u) || !double.IsFinite(v)) return SeenPoint.None;
+        return new SeenPoint(u < 0 || u > 1 || v < 0 || v > 1 ? PlaceKind.Outside : PlaceKind.Placed, u, v, z);
     }
 
 }

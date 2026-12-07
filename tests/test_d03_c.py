@@ -867,5 +867,54 @@ class C8BlockMap(unittest.TestCase):
         self.assertEqual(sidecar.count("problems += block_problems(step, dumps[step])"), 1)
 
 
+
+class C9StateArrow(unittest.TestCase):
+    """C9 (ADR-D03.24 to .26; T2-K2 (o)): the state arrow's six cases as a model, with L_min, the band and its memory
+    and the overlap mark's depth sign. The behaviour is the console tests' (D03C9*); these pin the model's shape, the
+    placement's two new answers and that nothing here reads the residual. C10 draws it."""
+
+    def test_the_model_is_six_cases_from_the_tuple_and_two_points(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "StateArrow.cs")
+        self.assertIn("public enum ArrowCase { AtTarget, Apart, Overlapping, OutsidePane, NoProjection, NoRelation }", model)
+        self.assertIn("public enum PlaceKind { None, Outside, Placed }", model)
+        self.assertIn("public readonly record struct SeenPoint(PlaceKind Kind, double X, double Y, double Depth)", model)
+        self.assertIn("public static ArrowDrawing Of(SolvingState state, bool undefined, SeenPoint wanted, SeenPoint target, ArrowMetrics metrics, ArrowMemory? memory = null)", model)
+        self.assertIn("public const double Band = 1.25, DepthMargin = .08;", model)
+        # The marks are the ADR's instruments, by name.
+        adr = text(ROOT / "docs" / "architecture" / "1.0" / "design" / "adr" / "ADR-D03-canvas-ui-ux.md")
+        self.assertIn("`mark.overlap.{unsigned, toward, away}`; `mark.outside.{directed, undirected}` (ADR-D03.25)", adr)
+        for mark in ("arrow.state", "mark.overlap.unsigned", "mark.overlap.toward", "mark.overlap.away", "mark.outside.directed", "mark.outside.undirected"):
+            self.assertIn(f'"{mark}"', model)
+        # A view in (c) returns to (b) only above the band; without two placed ends the memory is left alone.
+        self.assertIn("bool overlapping = memory is { Overlapping: true } ? !(length > metrics.MinLength * metrics.Band) : length < metrics.MinLength;", model)
+        self.assertEqual(model.count("memory?.Enter("), 1)
+        # The memory is for one committed revision, one chart and one pane.
+        self.assertIn("public void At(int revision, string chart, string pane)", model)
+
+    def test_no_case_reads_the_residual_and_the_drawing_has_no_length(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "StateArrow.cs")
+        for word in ("Residual", "NotHome", "WrongBuffer", "Unfinished", "Orientation", "Displaced"):
+            self.assertNotIn(word, model)
+        drawing = next(line for line in model.splitlines() if line.startswith("public sealed record ArrowDrawing("))
+        self.assertEqual(drawing, "public sealed record ArrowDrawing(ArrowCase Case, (double X, double Y)? Tail, (double X, double Y)? Head, string? Mark, (double X, double Y)? MarkAt, bool Derived)")
+
+    def test_the_placement_tells_outside_from_no_projection_and_keeps_the_anchors_places(self):
+        places = text(LAB / "app" / "Chrome" / "Model" / "CorePlaces.cs")
+        self.assertIn("public (double X, double Y)? Place(int slot, CoreView view) => In(Look(slot, view).Point);", places)
+        self.assertIn("private static (double X, double Y)? In(SeenPoint point) => point.Placed ? (point.X, point.Y) : null;", places)
+        self.assertIn("public SeenPoint Seen(int slot, CoreView view)", places)
+        self.assertIn("return pastEye ? SeenPoint.None : point;", places)
+        self.assertIn("public Func<int, int, SeenPoint> Seer(Func<CoreView?> view) =>", places)
+        self.assertIn("return new SeenPoint(Math.Abs(x) > 1 || Math.Abs(y) > 1 ? PlaceKind.Outside : PlaceKind.Placed, (x + 1) / 2, (1 - y) / 2, z);", places)
+        self.assertIn("bool pastEye = !view.Orthographic && w[3] >= view.D4;", places)
+        self.assertNotIn("Clip(", places)
+
+    def test_the_console_tests_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C9TheSixCases", "D03C9TheBandAndItsMemory", "D03C9NoCaseReadsTheResidual", "D03C9NoArrowWhereTheStripShowsUndefined",
+                     "D03C9PlacesTellOutsideFromNoProjection"):
+            self.assertEqual(tests.count(name), 3, name)
+
+
 if __name__ == "__main__":
     unittest.main()

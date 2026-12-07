@@ -1773,6 +1773,20 @@ Block 3: 39 hours, 7 steps.
   depth sign with its margin. `Chrome/Model/CorePlaces.cs` also returns each placed point's depth, and tells a point
   outside the pane from a point with no projection. Console tests: every case; the band; no case reads the residual;
   the arrow is absent wherever the strip shows `numeral.undefined`.
+- **As built:**
+  - `StateArrow.Of` reads the tuple and one view's two points and answers with a case and what is drawn: the arrow's
+    two ends, or a mark and its place, by the ADR's instrument names. A point is placed, outside the pane or without
+    a projection, and carries its depth (`SeenPoint`). Nothing is drawn yet; C10 draws it.
+  - L_min is the host's, in pixels, with the pane's size (`ArrowMetrics`). The band is 1.25. The depth margin's first
+    value is 0.08 in the units of the view's 3D picture; it is tuned at the sitting, with C10's row.
+  - `ArrowMemory` is one view's memory of case (c). It holds for one committed revision, one chart and one pane; only
+    two placed ends enter or leave (c).
+  - `CorePlaces.Seen` gives a slot's point as a view sees it, and `Seer` hands that to a host. The anchors' own
+    `Place` is the placed answer of the same function, so their places are as they were. A point at or beyond the 4D
+    eye, or at a raw chart's own pole, has no projection for the arrow, although the picture places it.
+  - Where the ADR is silent: in (d), a run to the edge shorter than L_min draws the directed outside mark alone, at
+    the edge. With neither end placed nothing is drawn, and the case reads (d) where both ends are outside the pane
+    and (e) otherwise. Where the strip shows `numeral.undefined` the case reads (f).
 - **Machine:** L, F. 6 hours.
 
 **C10. The arrow and the instruments in the views.** ADR-D03.13, .23, .24; T2-K2 (o), T3-K1; D03-C-15 (part).
