@@ -48,11 +48,19 @@ def played(script: dict) -> list[str]:
         if "wait_ms" in step:
             names.append(f"wait {step['wait_ms']} ms")
         elif "click" in step:
-            names.append("click " + " ".join(f"{v:g}" for v in step["click"]))
+            names.append("click " + " ".join(f"{v:g}" for v in step["click"]) + (" in local" if step.get("in") == "local" else "")
+                         + (" ctrl" if step.get("ctrl") else ""))
+        elif "click_local" in step:
+            names.append("local click " + " ".join(f"{v:g}" for v in step["click_local"]))
         elif "chord" in step:
             names.append("chord " + step["chord"])
+        elif "hold" in step or "release" in step:
+            names.append("hold " + step["hold"] if "hold" in step else "release " + step["release"])
+        elif "grip_click" in step or "grip_pick" in step:
+            names.append("grip click " + step["grip_click"] if "grip_click" in step else "grip pick " + step["grip_pick"])
         elif "drag" in step:
-            names.append("drag " + " ".join(f"{v:g}" for v in step["drag"]))
+            names.append("drag " + " ".join(f"{v:g}" for v in step["drag"]) + (" in local" if step.get("in") == "local" else "")
+                         + (" right" if step.get("button") == "right" else "") + (" ctrl" if step.get("ctrl") else ""))
         elif "text" in step:
             names.append("text " + step["text"])
         elif "command" in step:
@@ -1057,6 +1065,181 @@ class C10StateArrowDrawn(unittest.TestCase):
         ui = text(LAB / "app" / "Live" / "D03UiC.cs")
         self.assertEqual(ui.count("StateArrowFollowsTheCase(frame, fault)"), 1)
         self.assertIn("private static void StateArrowFollowsTheCase(ChromeFrame frame, string fault)", ui)
+
+
+class C10ClickRule(unittest.TestCase):
+    """C10 (ADR-D03.13; T3-K1; D03-P-25, D03-C-18 part): a plain click picks, Ctrl+click on a grip commits one twist
+    and no drag commits, on both puzzles. The runs need the product window; these check the two scripts, their
+    expectations on synthetic dumps, the player's two new steps and the shell's rule as it is written."""
+
+    def setUp(self):
+        self.c = imported("d03_c")
+
+    # The Jumble run: what each step's dump holds on a good run.
+    def jumble(self) -> list[dict]:
+        dumps, state = [], {"selection": None, "cap": 0, "committed": 5, "digest": "aa", "revision": 9, "last": None, "turns": 0, "pans": 0}
+        change = {
+            "local click 0.5 0.48": {"selection": (77, 150 * 433 + 7)}, "command grip.select": {"cap": 150},
+            "grip pick Local": {"selection": (78, 150 * 433 + 9)},
+            "grip click Local": {"committed": 6, "digest": "bb", "revision": 10, "last": {"cap": 150, "item": 4}},
+            "drag 120 0 in local": {"turns": 10}, "drag 0 90 in local right": {"turns": 20}, "drag 60 30 in local ctrl": {"pans": 10},
+        }
+        for step in self.c.CLICK_RULE_STEPS:
+            state.update(change.get(step, {}))
+            picked = state["selection"]
+            dumps.append({
+                "do": step, "camera_turns": state["turns"],
+                "pick": {"selection": None if picked is None else {"piece": picked[0], "slot": picked[1]}},
+                "grip": {"cap": state["cap"], "committed": state["committed"], "refused": 0, "state_digest": state["digest"],
+                         "keys": [{"chord": "KeyJ", "item": 4}, {"chord": "KeyK", "item": 7}], "host": {"last": state["last"]}},
+                "motion": {"state_revision": state["revision"], "state_digest": state["digest"]},
+                "d03": {"c_views": {"pan_steps": state["pans"]}}})
+        return dumps
+
+    def base(self) -> list[dict]:
+        dumps, state = [], {"selection": None, "turns": 0, "pans": 0}
+        change = {"click 0.02 0.02": {"selection": 41}, "click 0.5 0.5": {"selection": None}, "click 0.02 0.02 ctrl": {"selection": 41},
+                  "drag 160 0": {"turns": 10}, "drag 0 120 right": {"turns": 20}, "drag 80 40 ctrl": {"pans": 10}}
+        for step in self.c.CLICK_RULE_BASE_STEPS:
+            state.update(change.get(step, {}))
+            picked = state["selection"]
+            dumps.append({
+                "do": step, "camera_turns": state["turns"], "local_plan": {"jumble": False},
+                "pick": {"selection": None if picked is None else {"piece": picked, "slot": picked}},
+                "motion": {"state_revision": 3, "state_digest": "cc"},
+                "d03": {"c_views": {"pan_steps": state["pans"], "outline": {"revision": 3}}}})
+        return dumps
+
+    def problems(self, expect, dumps) -> list[str]:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return expect(dumps, {}, None)
+
+    def at(self, steps, name) -> int:
+        return steps.index(name)
+
+    def test_the_scripts_play_the_expected_steps_on_each_puzzle(self):
+        run = imported("d02_run")
+        jumble = json.loads(text(SHELL / "d02_scripts" / "d03-c-click-rule.json"))
+        self.assertEqual(played(jumble), self.c.CLICK_RULE_STEPS)
+        # The Jumble run is on grip-frame's fixture and cap, whose retained twists are admissible.
+        grip_frame = json.loads(text(SHELL / "d02_scripts" / "grip-frame.json"))
+        self.assertEqual((jumble["state"], jumble.get("puzzle", "jumble-on")), (grip_frame["state"], "jumble-on"))
+        self.assertEqual(jumble["steps"][:5], grip_frame["steps"][:5])
+        self.assertEqual(run.EXPECT["d03-c-click-rule"].__name__, "expect_click_rule")
+        self.assertIn("d03-c-click-rule", run.ON_FIXTURE)
+        base = json.loads(text(SHELL / "d02_scripts" / "d03-c-click-rule-base.json"))
+        self.assertEqual(played(base), self.c.CLICK_RULE_BASE_STEPS)
+        self.assertEqual(base["puzzle"], "jumble-off")
+        self.assertEqual(run.EXPECT["d03-c-click-rule-base"].__name__, "expect_click_rule_base")
+        # Every drag of both scripts is one of the three bindings, and each script has all three.
+        for script in (jumble, base):
+            kinds = [(step.get("button", "left"), bool(step.get("ctrl"))) for step in script["steps"] if "drag" in step]
+            self.assertEqual(kinds, [("left", False), ("right", False), ("left", True)])
+
+    def test_good_runs_pass(self):
+        self.assertEqual(self.problems(self.c.expect_click_rule, self.jumble()), [])
+        self.assertEqual(self.problems(self.c.expect_click_rule_base, self.base()), [])
+
+    def test_each_defect_of_the_jumble_run_is_named(self):
+        steps = self.c.CLICK_RULE_STEPS
+        i = lambda name: self.at(steps, name)
+
+        def grip(name, **values):
+            return lambda d: d[i(name)]["grip"].update(values)
+
+        def from_step(name, change):
+            return lambda d: [change(x) for x in d[i(name):]]
+
+        cases = {
+            "picked slot": lambda d: d[i("wait 600 ms")]["pick"]["selection"].update(slot=12 * 433),
+            "gripped cap 0": grip("wait 1400 ms", cap=0),
+            "picked nothing": lambda d: d[i("wait 601 ms")]["pick"].update(selection=None),
+            "the plain click at the grip's centre changed the head": grip("wait 601 ms", committed=6, state_digest="bb"),
+            "did not commit exactly one twist: committed 5 to 5": from_step("grip click Local", lambda x: x["grip"].update(committed=5)),
+            "refused 0 to 1": from_step("grip click Local", lambda x: x["grip"].update(refused=1)),
+            "not cap 150's twist 4": grip("wait 1600 ms", host={"last": {"cap": 150, "item": 7}}),
+            "did not move the head": from_step("grip click Local", lambda x: x["grip"].update(state_digest="aa")),
+            "the shown head did not follow": from_step("grip click Local", lambda x: x["motion"].update(state_revision=9, state_digest="aa")),
+            "at 'wait 603 ms' the head had moved after a drag": from_step("wait 603 ms", lambda x: x["grip"].update(committed=7)),
+            "the left drag turned the camera by 0 steps": from_step("drag 120 0 in local", lambda x: x.update(camera_turns=x["camera_turns"] - 10)),
+            "the right drag turned the camera by 10 steps and panned by 3": from_step("drag 0 90 in local right", lambda x: x["d03"]["c_views"].update(pan_steps=x["d03"]["c_views"]["pan_steps"] + 3)),
+            "the Ctrl+left drag panned by 0 steps": from_step("drag 60 30 in local ctrl", lambda x: x["d03"]["c_views"].update(pan_steps=0)),
+            "the Ctrl+left drag panned by 10 steps and turned the camera by 4": from_step("drag 60 30 in local ctrl", lambda x: x.update(camera_turns=24)),
+            "the left drag changed the selection": from_step("drag 120 0 in local", lambda x: x["pick"]["selection"].update(piece=80)),
+            "missing a grip checkpoint": lambda d: d[i("wait 603 ms")].pop("grip"),
+            "the steps written were": lambda d: d.pop(i("grip pick Local")),
+        }
+        for words, spoil in cases.items():
+            with self.subTest(words):
+                dumps = self.jumble()
+                spoil(dumps)
+                found = self.problems(self.c.expect_click_rule, dumps)
+                self.assertTrue(any(words in problem for problem in found), found)
+
+    def test_each_defect_of_the_base_run_is_named(self):
+        steps = self.c.CLICK_RULE_BASE_STEPS
+        i = lambda name: self.at(steps, name)
+
+        def from_step(name, change):
+            return lambda d: [change(x) for x in d[i(name):]]
+
+        cases = {
+            "the plain corner click picked no sticker": lambda d: d[i("wait 800 ms")]["pick"].update(selection=None),
+            "did not clear the selection": lambda d: d[i("wait 801 ms")]["pick"].update(selection={"piece": 41, "slot": 41}),
+            "the head moved by 'wait 802 ms', after 'click 0.02 0.02 ctrl'": from_step("click 0.02 0.02 ctrl", lambda x: x["motion"].update(state_revision=4, state_digest="dd")),
+            "the head moved by 'wait 805 ms', after 'drag 80 40 ctrl'": from_step("drag 80 40 ctrl", lambda x: x["motion"].update(state_revision=4)),
+            "the revision moved during the run": from_step("drag 160 0", lambda x: x["d03"]["c_views"]["outline"].update(revision=4)),
+            "no head to judge by": lambda d: [x.pop("motion") for x in d],
+            "the left drag turned the camera by 0 steps": from_step("drag 160 0", lambda x: x.update(camera_turns=x["camera_turns"] - 10)),
+            "the Ctrl+left drag panned by 0 steps": from_step("drag 80 40 ctrl", lambda x: x["d03"]["c_views"].update(pan_steps=0)),
+            "the right drag changed the selection": from_step("drag 0 120 right", lambda x: x["pick"]["selection"].update(piece=42)),
+            "the base puzzle shows a grip": lambda d: d[3].update(grip={"cap": 0}),
+            "Jumble on or missing": lambda d: d[5]["local_plan"].update(jumble=True),
+            "the steps written were": lambda d: d.pop(i("hold Ctrl")),
+        }
+        for words, spoil in cases.items():
+            with self.subTest(words):
+                dumps = self.base()
+                spoil(dumps)
+                found = self.problems(self.c.expect_click_rule_base, dumps)
+                self.assertTrue(any(words in problem for problem in found), found)
+
+    def test_the_player_clicks_with_ctrl_and_picks_at_the_grips_centre(self):
+        pick = text(PROJECT / "D02" / "ShellPick.cs")
+        self.assertIn("public static string ScriptClick(Rect2 opening, JsonElement click, bool local = false) => ScriptClick(opening, click, local, false);", pick)
+        self.assertIn("public static string ScriptClick(Rect2 opening, JsonElement click, bool local, bool ctrl)", pick)
+        self.assertEqual(pick.count("CtrlPressed = ctrl });"), 2)
+        self.assertIn('+ (local ? " in local" : "") + (ctrl ? " ctrl" : "");', pick)
+        player = text(PROJECT / "D02" / "ShellJumble.cs")
+        self.assertIn("_doing = ShellPick.ScriptClick(inLocal ? _frame.LocalOpening : _frame.Opening, click, inLocal, ctrl);", player)
+        self.assertIn('else if (step.TryGetProperty("grip_pick", out var gripPick))', player)
+        self.assertIn('_doing = GripPointer("pick", gripPick.GetString()!);', player)
+        pointer = player[player.index("private static string GripPointer(string action, string pane)"):]
+        pointer = pointer[:pointer.index("return name;")]
+        # The pick is the grip's click at the same point, without Ctrl.
+        self.assertIn('var ctrl = action == "click";', pointer)
+        self.assertEqual(pointer.count("CtrlPressed = ctrl,"), 2)
+        self.assertNotIn("CtrlPressed = true", pointer)
+        self.assertIn('["pan_steps"] = ShellJumble.Pan.Steps,', text(PROJECT / "D03" / "RowsC.cs"))
+
+    def test_the_shells_rule_is_a_click_that_did_not_turn_or_pan_and_ctrl_on_a_grip(self):
+        shell = text(PROJECT / "Shell.cs")
+        # A release that turned the camera or ended a pan is no click, so no drag picks or commits.
+        self.assertIn("var turned = D02.ShellJumble.On && (Turn(@event) | Pan(@event));", shell)
+        self.assertIn("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned:", shell)
+        release = shell[shell.index("case InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: false } up when !turned:"):]
+        release = release[:release.index("break;")]
+        self.assertIn("if (GripClick(up, at)) GetViewport().SetInputAsHandled();", release)
+        self.assertIn("else D02.ShellPick.Click(at.X, at.Y, ViewAt(up.Position));", release)
+        # The twist needs Ctrl at the press and at the release, the key held, and a grip; a plain click never has it.
+        self.assertIn("_gripPress = down.CtrlPressed && D02.ShellGrip.Held && !menuPointer && CanClickGrip() &&", shell)
+        self.assertIn("if (_gripPress is not int press || press != D02.ShellGrip.Gesture || !up.CtrlPressed || !CanClickGrip()) return false;", shell)
+        self.assertIn("if (!D02.ShellJumble.On || !D02.ShellGrip.Model.Ready) return;", shell)
+        # The base puzzle has no grip in this build: the grip is wired on the Jumble puzzle alone (conflict 1).
+        self.assertIn("if (!D02.ShellJumble.On || !D02.ShellLocal.Plan.Jumble || !_session || _hostLibrary is not { } library || _chrome == null) return;", shell)
+        pan = text(PROJECT / "D02" / "ShellPan.cs")
+        self.assertIn("_view = button.CtrlPressed ? viewAt(button.Position) : null;", pan)
+        self.assertIn("return dragged;", pan)
 
 
 if __name__ == "__main__":

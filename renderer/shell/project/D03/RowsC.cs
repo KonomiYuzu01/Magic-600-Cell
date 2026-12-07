@@ -82,6 +82,8 @@ public sealed class RowsC : IShellRows
             },
             // C7: whether Global's and Local's rotation is linked.
             ["linked"] = ShellLocal.Linked,
+            // C10: the steps the pan has taken (a Ctrl+left drag), so a run can tell a pan from a turn.
+            ["pan_steps"] = ShellJumble.Pan.Steps,
             // C2: the chart Global draws (its anchors are placed by it).
             ["chart"] = ShellHopf.Drawn == ShellHopf.Rings ? "rings" : ShellHopf.Drawn == ShellHopf.Sheet ? "sheet" : "chain",
         };

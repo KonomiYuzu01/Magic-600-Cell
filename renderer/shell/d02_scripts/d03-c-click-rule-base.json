@@ -1,0 +1,27 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-c-click-rule-base",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 C10 (ADR-D03.13; T3-K1; D03-C-18, part): the click rule on the base puzzle (600-cell-Full, Jumble off, its solved opening state). The corner click picks a sticker and the click at the opening's centre, where the opening state draws none, clears the selection. The base puzzle has no grip in this build (grip twists there are left out, conflict 1), so a Ctrl+click twists nothing: it commits nothing, as the plain clicks do. Then a left drag turns the 3D spin, a right drag turns the 4D rotation and a Ctrl+left drag pans; none commits and none changes the selection. The head (the shown revision and the state digest) is the opening's at every wait.",
+  "steps": [
+    {"wait_ms": 2500},
+    {"click": [0.02, 0.02]},
+    {"wait_ms": 800},
+    {"click": [0.5, 0.5]},
+    {"wait_ms": 801},
+    {"hold": "Ctrl"},
+    {"click": [0.02, 0.02], "ctrl": true},
+    {"wait_ms": 802},
+    {"release": "Ctrl"},
+    {"drag": [160, 0]},
+    {"wait_ms": 803},
+    {"drag": [0, 120], "button": "right"},
+    {"wait_ms": 804},
+    {"hold": "Ctrl"},
+    {"drag": [80, 40], "ctrl": true},
+    {"wait_ms": 805},
+    {"release": "Ctrl"},
+    {"wait_ms": 806}
+  ]
+}

@@ -581,6 +581,155 @@ EXPECT[RESIDUALS] = expect_residuals
 IN_SAMPLE_MODE.add(RESIDUALS)
 
 
+# C10 (ADR-D03.13; T3-K1; D03-P-25, D03-C-18 part): the click rule. A plain left click picks, Ctrl+click on a grip
+# commits one direct twist, and no drag commits: a left drag turns the 3D spin, a right drag the 4D rotation, and a
+# Ctrl+left drag pans. The scripts inject their input inside the shell, so they prove the shell's rule and nothing
+# about Windows input; the rate of accidental twists per 100 picks is the acceptance run's.
+CLICK_RULE = "d03-c-click-rule"
+CLICK_RULE_STEPS = ["start", "wait 2500 ms", "command jumble.cap.name 150", "wait 1500 ms", "local click 0.5 0.48",
+                    "wait 600 ms", "command grip.select", "command grip.frame.next", "command view.mode.raw",
+                    "wait 1400 ms", "grip pick Local", "wait 601 ms", "hold Ctrl", "grip click Local", "wait 1600 ms",
+                    "release Ctrl", "drag 120 0 in local", "wait 602 ms", "drag 0 90 in local right", "wait 603 ms",
+                    "hold Ctrl", "drag 60 30 in local ctrl", "wait 604 ms", "release Ctrl", "wait 1000 ms"]
+CLICK_RULE_BASE = "d03-c-click-rule-base"
+CLICK_RULE_BASE_STEPS = ["start", "wait 2500 ms", "click 0.02 0.02", "wait 800 ms", "click 0.5 0.5", "wait 801 ms",
+                         "hold Ctrl", "click 0.02 0.02 ctrl", "wait 802 ms", "release Ctrl", "drag 160 0", "wait 803 ms",
+                         "drag 0 120 right", "wait 804 ms", "hold Ctrl", "drag 80 40 ctrl", "wait 805 ms",
+                         "release Ctrl", "wait 806 ms"]
+CLICK_RULE_CAP = 150
+# The three drags of each script, by the wait that follows each: what the drag is, the wait before it, and whether it
+# turns the camera (the pan does not; it moves the picture).
+CLICK_RULE_DRAGS = (("the left drag", "wait 1600 ms", "wait 602 ms", True), ("the right drag", "wait 602 ms", "wait 603 ms", True),
+                    ("the Ctrl+left drag", "wait 603 ms", "wait 604 ms", False))
+CLICK_RULE_BASE_DRAGS = (("the left drag", "wait 802 ms", "wait 803 ms", True), ("the right drag", "wait 803 ms", "wait 804 ms", True),
+                         ("the Ctrl+left drag", "wait 804 ms", "wait 805 ms", False))
+
+
+def shown_head(dump: dict) -> tuple:
+    """The head a dump shows: the revision the shell last bound and its state digest (ShellJumble.Bind)."""
+    motion = dump.get("motion") or {}
+    return motion.get("state_revision"), motion.get("state_digest")
+
+
+def picked_piece(dump: dict):
+    return ((dump.get("pick") or {}).get("selection") or {}).get("piece")
+
+
+def drag_problems(dumps: dict, drags: tuple) -> list[str]:
+    """Each drag did what its binding says and nothing else: a left and a right drag turn the camera and do not pan; a
+    Ctrl+left drag pans and does not turn; no drag's release is a click, so the selection stays."""
+    problems = []
+    for name, before, after, turns in drags:
+        was, now = dumps[before], dumps[after]
+        turned = now.get("camera_turns", 0) - was.get("camera_turns", 0)
+        panned = views(now).get("pan_steps", 0) - views(was).get("pan_steps", 0)
+        if turns and (turned <= 0 or panned != 0):
+            problems.append(f"{name} turned the camera by {turned} steps and panned by {panned}; it must turn and not pan")
+        if not turns and (panned <= 0 or turned != 0):
+            problems.append(f"{name} panned by {panned} steps and turned the camera by {turned}; it must pan and not turn")
+        if picked_piece(now) != picked_piece(was):
+            problems.append(f"{name} changed the selection: its release was taken as a click")
+    return problems
+
+
+def expect_click_rule(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """The Jumble puzzle, on grip-frame's fixture and cap. The plain click in Local picks a sticker of the cap and
+    commits nothing; with the cap gripped, the plain click at the grip's centre picks and commits nothing; the
+    Ctrl+click there commits exactly one twist, the grip's J twist, and the shown head follows; after it no drag
+    commits or is refused a twist."""
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(CLICK_RULE_STEPS)] != CLICK_RULE_STEPS:
+        return [f"the steps written were {steps}"]
+    at = {name: dumps[index] for index, name in enumerate(CLICK_RULE_STEPS)}
+    waits = [name for name in CLICK_RULE_STEPS if name.startswith("wait ") and name != "wait 2500 ms"]
+    if any(not at[name].get("grip") for name in waits):
+        return ["the click-rule script is missing a grip checkpoint: it needs the fixture's live Jumble session"]
+    problems = []
+
+    def head(name):
+        grip = at[name]["grip"]
+        return tuple(grip.get(field) for field in ("state_digest", "committed", "refused"))
+
+    opening = head("wait 1500 ms")
+    slot = ((at["wait 600 ms"].get("pick") or {}).get("selection") or {}).get("slot")
+    if not isinstance(slot, int) or slot // STICKERS_PER_CELL != CLICK_RULE_CAP:
+        problems.append(f"the plain click in Local picked slot {slot}, not a sticker of cap {CLICK_RULE_CAP}")
+    grip = at["wait 1400 ms"]["grip"]
+    if grip.get("cap") != CLICK_RULE_CAP:
+        problems.append(f"grip.select gripped cap {grip.get('cap')}, not the picked cap {CLICK_RULE_CAP}")
+    if picked_piece(at["wait 601 ms"]) is None:
+        problems.append("the plain click at the grip's centre picked nothing")
+    for name, what in (("wait 600 ms", "the plain click in Local"), ("wait 1400 ms", "gripping the cap"),
+                       ("wait 601 ms", "the plain click at the grip's centre")):
+        if head(name) != opening:
+            problems.append(f"{what} changed the head: {opening} to {head(name)}")
+    # The Ctrl+click: one commit, none refused, the grip's own J twist, and the head the shell shows follows it.
+    before, after = at["wait 601 ms"]["grip"], at["wait 1600 ms"]["grip"]
+    item = next((row.get("item") for row in grip.get("keys") or [] if row.get("chord") == "KeyJ"), None)
+    if after.get("committed") != before.get("committed", -1) + 1 or after.get("refused") != before.get("refused"):
+        problems.append(f"Ctrl+click on the grip did not commit exactly one twist: committed {before.get('committed')} to "
+                        f"{after.get('committed')}, refused {before.get('refused')} to {after.get('refused')}")
+    if (after.get("host") or {}).get("last") != {"cap": CLICK_RULE_CAP, "item": item}:
+        problems.append(f"Ctrl+click committed {(after.get('host') or {}).get('last')}, not cap {CLICK_RULE_CAP}'s twist {item}")
+    if after.get("state_digest") == before.get("state_digest"):
+        problems.append("Ctrl+click on the grip did not move the head")
+    if shown_head(at["wait 1600 ms"]) == shown_head(at["wait 601 ms"]) or None in shown_head(at["wait 1600 ms"]):
+        problems.append(f"the shown head did not follow the Ctrl+click's twist: {shown_head(at['wait 1600 ms'])}")
+    # No drag commits: the grip's head and the shown head are the twist's from there on.
+    twisted, shown = head("wait 1600 ms"), shown_head(at["wait 1600 ms"])
+    for name in ("wait 602 ms", "wait 603 ms", "wait 604 ms", "wait 1000 ms"):
+        if head(name) != twisted or shown_head(at[name]) != shown:
+            problems.append(f"at {name!r} the head had moved after a drag: {twisted} to {head(name)}")
+    problems += drag_problems(at, CLICK_RULE_DRAGS)
+    counts = [head(name)[1] for name in ("wait 1500 ms", "wait 601 ms", "wait 1600 ms", "wait 1000 ms")]
+    if all(isinstance(count, int) for count in counts):
+        print(f"{CLICK_RULE}: twists committed by the two plain clicks {counts[1] - counts[0]}, by the Ctrl+click "
+              f"{counts[2] - counts[1]}, by the three drags {counts[3] - counts[2]}")
+    return problems
+
+
+EXPECT[CLICK_RULE] = expect_click_rule
+ON_FIXTURE.add(CLICK_RULE)
+
+
+def expect_click_rule_base(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """The base puzzle. The corner click picks and the centre click clears; the base puzzle has no grip in this build
+    (conflict 1), so the Ctrl+click twists nothing; no drag commits or changes the selection. The head the shell shows,
+    and the revision of the outline it sent, are the opening's at every wait."""
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(CLICK_RULE_BASE_STEPS)] != CLICK_RULE_BASE_STEPS:
+        return [f"the steps written were {steps}"]
+    at = {name: dumps[index] for index, name in enumerate(CLICK_RULE_BASE_STEPS)}
+    problems = []
+    if any((dump.get("local_plan") or {}).get("jumble") is not False for dump in dumps[1:]):
+        problems.append("Local's plan is not the base puzzle's (Jumble on or missing)")
+    if any(dump.get("grip") for dump in dumps):
+        problems.append("the base puzzle shows a grip: this run is written for a build without one (conflict 1), and its "
+                        "Ctrl+click must then be judged as the Jumble run's is")
+    if picked_piece(at["wait 800 ms"]) is None:
+        problems.append("the plain corner click picked no sticker")
+    if picked_piece(at["wait 801 ms"]) is not None:
+        problems.append("the plain click at the opening's centre did not clear the selection")
+    waits = [name for name in CLICK_RULE_BASE_STEPS if name.startswith("wait ")]
+    opening = shown_head(at[waits[0]])
+    if not isinstance(opening[0], int) or opening[0] < 0 or not opening[1]:
+        problems.append(f"the dump carries no head to judge by: {opening}")
+    for index, name in enumerate(waits[1:], 1):
+        before = CLICK_RULE_BASE_STEPS[CLICK_RULE_BASE_STEPS.index(name) - 1]
+        if shown_head(at[name]) != opening:
+            problems.append(f"the head moved by {name!r}, after {before!r}: {opening} to {shown_head(at[name])}")
+    revisions = {views(at[name]).get("outline", {}).get("revision") for name in waits}
+    if len(revisions) != 1:
+        problems.append(f"the revision moved during the run: {sorted(revisions, key=str)}")
+    problems += drag_problems(at, CLICK_RULE_BASE_DRAGS)
+    print(f"{CLICK_RULE_BASE}: the Ctrl+click with no grip {'picked' if picked_piece(at['wait 802 ms']) is not None else 'picked nothing'}"
+          f"; head {opening[0]} throughout: {not any('head moved' in problem for problem in problems)}")
+    return problems
+
+
+EXPECT[CLICK_RULE_BASE] = expect_click_rule_base
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); never rebinds them."""
     global _RUN

@@ -1811,7 +1811,20 @@ Block 3: 39 hours, 7 steps.
     in the same dump, at every step where the base-pick and the Hopf-anchor runs check the anchors.
   - The d03-ui lane drives the layer through cases (b) to (e), the band and a change of chart, and the undefined
     strip, on points it names itself.
-- **Machine:** L, F; the drawn arrow is a window row. 6 hours.
+- **As built (the click rule):**
+  - Two window scripts with their expectations in `renderer/shell/d03_c.py` and Linux tests on synthetic dumps.
+    `d03-c-click-rule` runs on the Jumble puzzle, on the fixture and the cap of `grip-frame`: a plain click picks; a
+    plain click at the grip's centre, where a Ctrl+click twists, only picks; Ctrl+click there commits exactly one
+    twist; then a left drag, a right drag and a Ctrl+left drag, each from the gripped cap, commit nothing, are
+    refused nothing and pick nothing. `d03-c-click-rule-base` runs the same clicks and drags on the base puzzle.
+  - The base puzzle has no grip in this build (conflict 1 leaves grip twists there out), so its Ctrl+click twists
+    nothing and the run checks only that it commits nothing. The run fails, and says why, on a build where the base
+    puzzle shows a grip: the Ctrl+click must then be judged as the Jumble run's is.
+  - The player gains two steps: `"ctrl": true` on a click, and `grip_pick`, a plain click at the grip's centre. The
+    dump gains `c_views.pan_steps`, so a run can tell a pan from a turn.
+  - The scripts inject their input inside the shell. They prove the shell's rule and nothing about Windows input,
+    and the rate of accidental twists per 100 picks stays the acceptance run's.
+- **Machine:** L, F; the drawn arrow and the two click-rule scripts are window rows. 6 hours.
 
 **C11. Local plans.** ADR-D03.15; T2-Q1 (1); D03-C-01, C-05.
 - **Add:** in `Chrome/Model/LocalPlan.cs`, a named preset: the framing, a focus predicate, the class opacities, the
@@ -2044,6 +2057,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 41 | With `--d02 --sample`: right-click a palette row, press "To View and display", then hold V: the row is the last entry and runs as its palette row does; `layout.undo` takes it out and `layout.redo` brings it back; the keymap export (`file.keymap.export`) writes the edited menu, and the row refuses a ninth entry in words | A17 |
 | 42 | The radial editor (`radial.edit radial.view`, or "Edit View and display" in the palette's row menu on that row) with `--d02 --sample`: drag an entry to another place and out of the ring; drag a row in from the list; Left, Right and Delete on a focused entry and the three buttons; each is one step in the layout history, and undo redraws the ring; the ring and the list fit at 1280 by 720; whether a drag needs a ghost under the pointer | A18 |
 | 43 | With `--d02`: open the palette and type "settings": the group under its heading after the commands; change the density and the display scale in the Appearance panel and see the asterisk beside each, its tooltip naming the default; type "changed" in the palette and see the two rows; run one and see the Appearance tab open with the focus on that control. Hold the key map's key and see "Set", "New-key marks" and (with `--sample`) "Own" in its header; press "Set" and see the mark. Move a knob in the tuning panel and see the asterisk after its value; run a role's settings row and see Advanced open at that role. With `--sample`: bind a key and edit a radial menu, press "Own" and read its notice, then undo the layout and see the binding, the menu and the key set back. | A19 |
+| 44 | `d03-c-click-rule` and `d03-c-click-rule-base` through `d02_run.py`, about a minute each: both pass. Then by hand on each puzzle: click, Ctrl+click and drag with each button for a minute, and say whether any twist came that was not meant | C10 |
 
 ### 12.7 The second wave
 
