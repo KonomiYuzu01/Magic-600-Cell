@@ -26,6 +26,7 @@ internal static partial class Program
         (nameof(D03DAPickFillsSelectionFactsAndRevealsItsLine), D03DAPickFillsSelectionFactsAndRevealsItsLine),
         (nameof(D03DTheRailAndTheKeyMapAreDumpedAsDrawn), D03DTheRailAndTheKeyMapAreDumpedAsDrawn),
         (nameof(D03DTheEchoSinceTheLastDump), D03DTheEchoSinceTheLastDump),
+        (nameof(D03D6TheBarEchoesItsCall), D03D6TheBarEchoesItsCall),
     };
 
     // D-F4: the echo rows logged since a reader's last read, its typed lines, results and errors left out; past the
@@ -401,5 +402,50 @@ internal static partial class Program
         Equal(ScreenWords.Step(9, 10, (_, _) => throw new Exception("not asked past the end")), 1, "the last line");
         Equal(ScreenWords.Text(new[] { "", "  let a = 1;  ", "", "show(a);", " " }), "  let a = 1;\n\nshow(a);", "the editor's lines");
         Equal(ScreenWords.Text(new[] { " ", "" }), "", "an empty editor");
+    }
+
+    // D6 (ADR-D03.36, .37; T4-Q1 (1), T4-Q7 (1); run finding: a command run in the command bar echoed nothing): the bar's
+    // call is echoed, with what its handler said, in the form the console writes and the palette and the bar read back.
+    // The bar opens in the routed view's status line without dimming; Enter opens it from a view context and F4 stays.
+    private static void D03D6TheBarEchoesItsCall()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" })
+            registry.AddRows(Read(rows));
+        // The echo is the console's own form, and it reads back to the call it was written from.
+        Equal(CallLine.Echo("buffer.assign", "B:p3599"), "buffer.assign(\"B:p3599\");", "a call with an argument");
+        Equal(CallLine.Echo("orbit.switch", null), "orbit.switch();", "a call with none");
+        foreach ((string command, string? argument) in new (string, string?)[] { ("buffer.assign", "B:p3599"), ("orbit.switch", null), ("target.current.set", "p0412"), ("work.layout.set", "layout:analyse") })
+            Equal(CallLine.Read(CallLine.Echo(command, argument), registry), new TypedCall(command, argument), "the echo of " + command + " does not read back");
+        // What the bar's line reads: the echoed form, separate quoted arguments, and bare words.
+        foreach (string line in new[] { "buffer.assign(\"B:p3599\");", "buffer.assign(\"B\", \"p3599\")", "buffer.assign B p3599", "> buffer.assign B:p3599" })
+            Equal(CallLine.Read(line, registry), new TypedCall("buffer.assign", "B:p3599"), "the bar does not read: " + line);
+        Equal(CallLine.Read("no.such.row 1", registry), null, "an unknown word is read as a call");
+        // The echo's line: the call, then what the handler said without the label it repeats; a silent call shows alone.
+        string label = registry.Commands["buffer.assign"].Label;
+        Equal(KeyNotice.Echo("buffer.assign(\"B:p3599\");", label, "Buffer B p0012 \u2192 p3599; Wanted changed"), "buffer.assign(\"B:p3599\"); \u00b7 Buffer B p0012 \u2192 p3599; Wanted changed", "a call with its result");
+        Equal(KeyNotice.Echo("buffer.assign(\"C\");", label, label + ": it needs the role A or B"), "buffer.assign(\"C\"); \u00b7 it needs the role A or B", "a refusal without its label");
+        Equal(KeyNotice.Echo("orbit.switch();", "Switch orbit", null), "orbit.switch();", "a silent call");
+        Equal(KeyNotice.Echo("orbit.switch();", "Switch orbit", "Switch orbit"), "orbit.switch();", "a call that said only its label");
+        Equal(KeyNotice.Echo("nonsense words", null, "unknown word `nonsense`"), "nonsense words \u00b7 unknown word `nonsense`", "a line the bar could not read");
+        // Enter opens the bar from the two view contexts, in the D03 key overlay; the default keys bind no Enter alone.
+        Keymap defaults = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, defaults);
+        foreach (string context in new[] { "global-view", "local-view" })
+        {
+            Equal(keys.Resolve("Enter", new[] { context, Keymap.Global })?.Command, "script.bar", "Enter in " + context);
+            Equal(defaults.Resolve("Enter", new[] { context, Keymap.Global }), null, "the default keys bind Enter in " + context);
+        }
+        Equal(keys.Resolve("Enter", new[] { Keymap.Global }), null, "Enter opens the bar outside a view");
+        Equal(keys.Bindings.Count(b => b.Command == "script.bar"), 2, "the bar's bindings");
+        Check(Read("app/Live/SampleMount.cs").Contains("frame.HostKeys[\"F4\"] = () => run(\"script.bar\", null);", StringComparison.Ordinal), "F4 no longer opens the bar");
+        // The bar's place and its three moments, and the overlay that can open in a place of the frame.
+        string bar = Read("app/Chrome/Ui/ScriptWidgets.cs"), overlay = Read("app/Chrome/Ui/CommandPalette.cs"), scripts = Read("app/Live/LabScripts.cs");
+        foreach (string needs in new[] { "public Func<Rect2?>? Place { get; set; }", "Safe.Raise(Entering, line); Safe.Raise(Entered, line); Safe.Raise(Ran, line);",
+            "Input.FocusExited += () => { if (Docked) Close(); };", "Dock(place is { } on ? new Rect2(on.Position - GlobalPosition, on.Size) : (Rect2?)null);" })
+            Check(bar.Contains(needs, StringComparison.Ordinal), "the command bar lacks: " + needs);
+        foreach (string needs in new[] { "protected void Dock(Rect2? at)", "ground.Visible = at == null; MouseFilter = at == null ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;", "Panel.GrowVertical = GrowDirection.Begin;" })
+            Check(overlay.Contains(needs, StringComparison.Ordinal), "the overlay lacks: " + needs);
+        Check(scripts.Contains("else if (CallLine.Read(line, registry) is { } typed) run(typed.Command, typed.Argument);", StringComparison.Ordinal), "a typed line does not read a call");
     }
 }

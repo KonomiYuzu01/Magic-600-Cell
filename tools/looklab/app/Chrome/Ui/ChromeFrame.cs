@@ -78,6 +78,7 @@ public sealed partial class ViewFrame : PanelContainer
         column.Add(Slot, main: true);
         var line = new PanelContainer { ThemeTypeVariation = "BarBottom", CustomMinimumSize = new Vector2(0, tokens.Px("status.height")) };
         var footer = new FitScroll(line, "FooterScroll", tokens.Px("status.height"));
+        footerBox = footer;
         column.Add(footer, footer.NaturalHeight);
         var lines = new VBoxContainer(); lines.AddThemeConstantOverride("separation", 0); line.AddChild(lines);
         Readouts.AddThemeConstantOverride("separation", 0); lines.AddChild(Readouts);
@@ -123,6 +124,10 @@ public sealed partial class ViewFrame : PanelContainer
     // frame's notice clears; null shows the status line again.
     public string? KeyNote { get => keyNote; set { if (keyNote == value) return; keyNote = value; RefreshStatus(); } }
     private string? keyNote;
+
+    // ADR-D03 D6 (ADR-D03.36): the footer's rectangle on screen: where the command bar opens, in the status line's place.
+    public Rect2 FooterRect => footerBox.GetGlobalRect();
+    private readonly Control footerBox;
 
     // A mark on the view frame: a state role in its colour with its cue as a glyph and a word, never colour alone.
     public Control AddMark(string glyph, string text, string colourToken, string tooltip)
@@ -422,12 +427,19 @@ public sealed partial class ChromeFrame : Control
 
     // A key's notice: the line above the views, and the same line in the status line of the view the key was routed
     // to (the hovered view), until the notice clears.
-    public void SayKey(string line, bool warning = false)
+    public void SayKey(string line, bool warning = false) => SayIn(HoveredView, line, warning);
+
+    // ADR-D03 D6 (ADR-D03.37): the same for a line that was routed to a view by other means (the command bar's echo).
+    public void SayIn(ViewFrame? view, string line, bool warning = false)
     {
         Say(line, warning);
         ClearKeyNote();
-        if (HoveredView is { } view && IsInstanceValid(view)) { noted = view; view.KeyNote = line; }
+        if (view != null && IsInstanceValid(view)) { noted = view; view.KeyNote = line; }
     }
+
+    // ADR-D03 D6 (ADR-D03.36): the view a key or the command bar is routed to: the hovered view, else the view hovered
+    // last, else Global.
+    public ViewFrame RoutedView => HoveredView is { } hovered && IsInstanceValid(hovered) ? hovered : focusedContext == "local-view" ? Local : Global;
 
     private void ClearKeyNote()
     {

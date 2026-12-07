@@ -22,6 +22,8 @@
     {"key": "F", "context": "global", "command": "layout.focus.toggle"},
     {"key": "M", "context": "global", "command": "layout.maximise.toggle"},
     {"key": "T", "context": "global", "command": ""},
-    {"key": "D", "context": "global", "command": ""}
+    {"key": "D", "context": "global", "command": ""},
+    {"key": "Enter", "context": "global-view", "command": "script.bar"},
+    {"key": "Enter", "context": "local-view", "command": "script.bar"}
   ]
 }

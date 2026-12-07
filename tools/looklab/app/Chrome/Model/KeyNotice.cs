@@ -34,6 +34,14 @@ public static class KeyNotice
         return string.Equals(said, label, StringComparison.Ordinal) ? "" : said;
     }
 
+    // ADR-D03 D6 (ADR-D03.37; T4-Q7): the command bar's echo, shown where the bar was: the call as the console writes
+    // it, then what its handler said. A line the bar could not read is shown as it was typed.
+    public static string Echo(string call, string? label, string? result)
+    {
+        string said = label == null ? (result ?? "").Replace('\n', ' ').Replace('\r', ' ').Trim() : Result(label, result);
+        return said.Length == 0 ? call : call + Separator + said;
+    }
+
     public static int Count(string line) => line.Split(new[] { ' ', '·' }, StringSplitOptions.RemoveEmptyEntries).Length;
 
     // Whether a line is written in labels: it holds no call form and no statement end.

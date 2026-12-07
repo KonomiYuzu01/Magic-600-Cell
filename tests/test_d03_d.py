@@ -425,5 +425,56 @@ class F5Minors(unittest.TestCase):
         self.assertIn("D-F5: raised on every click", text(LAB / "app" / "Chrome" / "Ui" / "OrbitRail.cs"))
 
 
+class D6CommandBar(unittest.TestCase):
+    """Part 2, D6 (ADR-D03.36, .37; T4-Q1 (1), T4-Q7 (1)): the command bar opens in the routed view's status line
+    without dimming, echoes its call there with its result, and Enter opens it from a view context while F4 stays."""
+
+    def test_the_bar_has_a_row_and_enter_in_the_two_view_contexts(self):
+        import json
+        design = LAB / "data" / "design"
+        rows = {row["id"]: row for row in json.loads(text(design / "command-rows-d03.json"))["commands"]}
+        self.assertEqual((rows["script.bar"]["label"], rows["script.bar"]["request"]), ("Command bar", "CR-D03-13"))
+        # The lab registers the same id with the same label, and only where no row has it.
+        scripts = text(LAB / "app" / "Live" / "LabScripts.cs")
+        self.assertIn('("script.bar", "Command bar", ', scripts)
+        self.assertIn("if (!registry.Commands.ContainsKey(id)) registry.Add(", scripts)
+        over = json.loads(text(design / "keymap-d03.json"))["bindings"]
+        self.assertEqual(sorted((b["key"], b["context"]) for b in over if b["command"] == "script.bar"),
+                         [("Enter", "global-view"), ("Enter", "local-view")])
+        base = json.loads(text(design / "keymap.json"))["bindings"]
+        self.assertEqual([b for b in base if b["key"] == "Enter"], [])
+        self.assertNotIn('"script.bar"', text(design / "keymap.json"))
+        self.assertIn('frame.HostKeys["F4"] = () => run("script.bar", null);', text(LAB / "app" / "Live" / "SampleMount.cs"))
+        # The row is registered before the overlay that binds it is read.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertLess(chrome.index("d03Drafts = ShellRows.AddDrafts(registry, folder);"), chrome.index("RowsA.KeyOverlay"))
+
+    def test_the_bar_opens_in_the_routed_views_status_line_and_echoes_there(self):
+        self.assertIn("(nameof(D03D6TheBarEchoesItsCall), D03D6TheBarEchoesItsCall)", text(LAB / "tests" / "D03DTests.cs"))
+        bar = text(LAB / "app" / "Chrome" / "Ui" / "ScriptWidgets.cs")
+        for needs in ("public Func<Rect2?>? Place { get; set; }", "public event Action<string>? Entering;", "public event Action<string>? Ran;",
+                      "Rect2? place = IsInsideTree() ? Place?.Invoke() : null; Docked = place != null;",
+                      "Input.FocusExited += () => { if (Docked) Close(); };"):
+            self.assertIn(needs, bar)
+        overlay = text(LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs")
+        self.assertIn("protected void Dock(Rect2? at)", overlay)
+        self.assertIn("ground.Visible = at == null;", overlay)
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        for needs in ("public Rect2 FooterRect => footerBox.GetGlobalRect();", "public void SayIn(ViewFrame? view, string line, bool warning = false)",
+                      "public ViewFrame RoutedView => "):
+            self.assertIn(needs, frame)
+        # Only the shell gives the bar a place, with D02 on in sample mode; Look Lab's bar stays ADR-D01's overlay.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)")
+        block = chrome[on:on + 1900]
+        for needs in ("commandBar.Place = () => { barView = frame.RoutedView; return barView.FooterRect; };",
+                      "commandBar.Entering += _ => barSaid = frame.Said;", "commandBar.Ran += typedLine =>",
+                      "frame.SayIn(barView, KeyNotice.Echo("):
+            self.assertIn(needs, block)
+        self.assertNotIn(".Place = ", "".join(text(path) for path in (LAB / "app" / "Live").rglob("*.cs")))
+        self.assertIn("public static string Echo(string command, string? argument)", text(LAB / "app" / "Chrome" / "Model" / "Commands.cs"))
+        self.assertIn("public static string Echo(string call, string? label, string? result)", text(LAB / "app" / "Chrome" / "Model" / "KeyNotice.cs"))
+
+
 if __name__ == "__main__":
     unittest.main()

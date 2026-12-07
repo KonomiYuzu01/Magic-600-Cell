@@ -19,12 +19,35 @@ public abstract partial class ChromeOverlay : Control
     protected ChromeOverlay(Func<TokenSet> tokens, float widthShare, float top)
     {
         Tokens = tokens; Visible = false; SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); MouseFilter = MouseFilterEnum.Stop;
-        var ground = new ColorRect { Color = tokens().C("text", .3f), MouseFilter = MouseFilterEnum.Stop }; AddChild(ground);
+        this.widthShare = widthShare; this.top = top;
+        ground = new ColorRect { Color = tokens().C("text", .3f), MouseFilter = MouseFilterEnum.Stop }; AddChild(ground);
         ground.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
         ground.GuiInput += e => { if (e is InputEventMouseButton { Pressed: true }) Close(); };
         AddChild(Panel);
         Panel.AnchorLeft = (1 - widthShare) / 2; Panel.AnchorRight = 1 - (1 - widthShare) / 2; Panel.AnchorTop = top; Panel.AnchorBottom = top;
         Panel.GrowVertical = GrowDirection.End;
+    }
+
+    private readonly ColorRect ground; private readonly float widthShare, top;
+
+    // ADR-D03 D6 (ADR-D03.36): an overlay may open in a place of the frame instead of over it. With a rectangle (in this
+    // overlay's own coordinates) the panel takes its width and grows upward from its bottom edge, the dimming ground is
+    // not drawn and the pointer reaches the frame around the panel. With none the overlay is as it was built.
+    protected void Dock(Rect2? at)
+    {
+        ground.Visible = at == null; MouseFilter = at == null ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
+        if (at is { } place)
+        {
+            Panel.AnchorLeft = 0; Panel.AnchorRight = 0; Panel.AnchorTop = 0; Panel.AnchorBottom = 0;
+            Panel.OffsetLeft = place.Position.X; Panel.OffsetRight = place.End.X; Panel.OffsetTop = place.End.Y; Panel.OffsetBottom = place.End.Y;
+            Panel.GrowVertical = GrowDirection.Begin;
+        }
+        else
+        {
+            Panel.AnchorLeft = (1 - widthShare) / 2; Panel.AnchorRight = 1 - (1 - widthShare) / 2; Panel.AnchorTop = top; Panel.AnchorBottom = top;
+            Panel.OffsetLeft = 0; Panel.OffsetRight = 0; Panel.OffsetTop = 0; Panel.OffsetBottom = 0;
+            Panel.GrowVertical = GrowDirection.End;
+        }
     }
 
     // One overlay at a time: opening one closes the others.

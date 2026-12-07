@@ -671,7 +671,8 @@ class A10(unittest.TestCase):
     def test_the_notice_is_also_the_routed_views_status_line(self):
         frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
         has(self, "public void SayKey(string line, bool warning = false)", frame)
-        has(self, "if (HoveredView is { } view && IsInstanceValid(view)) { noted = view; view.KeyNote = line; }", frame)
+        has(self, "public void SayKey(string line, bool warning = false) => SayIn(HoveredView, line, warning);", frame)
+        has(self, "if (view != null && IsInstanceValid(view)) { noted = view; view.KeyNote = line; }", frame)
         has(self, "Status.Text = keyNote ?? StatusLine.Compose(head, status.Gestures, status.Values);", frame)
         has(self, "message = null; ClearKeyNote(); }", frame)
 

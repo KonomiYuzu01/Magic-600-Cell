@@ -511,6 +511,18 @@ public sealed class ShellChrome
             if (keyMap != null) keyMap.StopArmed = () => jobs.Armed != null;
             // ADR-D03 B7, B8 (ADR-D03.28, .29): the strip's cells read their sentences, and a change says who made it.
             _strip = sample.Solve.Demo; sample.Solve.Strip.Reads = true;
+            // ADR-D03 D6 (ADR-D03.36, .37; T4-Q1, T4-Q7): the command bar opens in the status line of the view it is
+            // routed to, without dimming, and its call is echoed there with what the row's handler said.
+            CommandBar commandBar = sample.Scripts.Bar; ViewFrame? barView = null; int barSaid = 0;
+            commandBar.Place = () => { barView = frame.RoutedView; return barView.FooterRect; };
+            commandBar.Entering += _ => barSaid = frame.Said;
+            commandBar.Ran += typedLine =>
+            {
+                bool spoke = frame.Said != barSaid;
+                TypedCall? typedCall = CallLine.Read(typedLine, registry);
+                frame.SayIn(barView, KeyNotice.Echo(typedCall != null ? CallLine.Echo(typedCall.Command, typedCall.Argument) : typedLine,
+                    typedCall != null ? registry.Commands[typedCall.Command].Label : null, spoke ? frame.Message : null), spoke && frame.MessageWarns);
+            };
         }
         Run = Execute;
         _openContextMenu = contextMenu == null ? null : at => ExecuteAt("menu.context.open", null, at);

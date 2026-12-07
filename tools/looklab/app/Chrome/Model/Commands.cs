@@ -347,6 +347,9 @@ public static class CallLine
         return new TypedCall(head, parts.Count == 0 ? null : string.Join(Join, parts));
     }
 
+    // ADR-D03 D6 (ADR-D03.37): a call as the console echoes it: row("argument"); or row();
+    public static string Echo(string command, string? argument) => argument == null ? command + "();" : command + "(\"" + argument + "\");";
+
     // How many bare words a row reads; the last one takes the rest of the line.
     public static int BareWords(ChromeCommand command)
     {

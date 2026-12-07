@@ -498,6 +498,9 @@ internal sealed class LabScripts
             Match call = Regex.Match(line, @"^(?:preview\s+|run\s+)?([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\s*(?:\(.*\))?$");
             string[] parts = line.Split(' ', 2);
             if (call.Success && Find($"script.{call.Groups[1].Value}.{call.Groups[2].Value}") is { } entry) run(entry.Command, null);
+            // ADR-D03 D6 (ADR-D03.52): a typed line reads a call as the palette does: the echoed form with its brackets
+            // and quotes, or bare words; several arguments are joined as the row's handler takes them.
+            else if (CallLine.Read(line, registry) is { } typed) run(typed.Command, typed.Argument);
             else if (registry.Commands.ContainsKey(parts[0])) run(parts[0], parts.Length > 1 ? parts[1].Trim() : null);
             else Fail($"unknown word `{parts[0]}`");
         }
