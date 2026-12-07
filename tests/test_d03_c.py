@@ -1374,14 +1374,17 @@ class C12PresetsAndPickLayer(unittest.TestCase):
         # A view that offers no preset carries no switcher.
         self.assertIn("view.Tools.GetNodeOrNull(NodeName) != null || presets.Of(id).Entries.Count == 0) continue;", switcher)
 
-    def test_the_radial_row_is_a_draft_row_with_no_key(self):
+    def test_the_radial_row_is_a_draft_row_with_shift_v_in_the_view_contexts(self):
         rows = {row["id"]: row for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
         row = rows["view.preset.radial"]
         self.assertEqual((row["label"], row["kind"], row["request"], row["contexts"]), ("View presets", "view", "CR-D03-12", ["puzzle"]))
         table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
         self.assertNotIn("view.preset.radial", table)
-        keymap = text(LAB / "data" / "design" / "keymap-d03.json") + text(LAB / "data" / "design" / "keymap.json")
-        self.assertNotIn("view.preset.radial", keymap)
+        # Its default key is the integrator's (7 December 2026): Shift+V, in the two view contexts of the D03 overlay.
+        self.assertNotIn("view.preset.radial", text(LAB / "data" / "design" / "keymap.json"))
+        over = json.loads(text(LAB / "data" / "design" / "keymap-d03.json"))["bindings"]
+        self.assertEqual([b for b in over if b["command"] == "view.preset.radial"],
+                         [{"key": "Shift+V", "context": context, "command": "view.preset.radial"} for context in ("global-view", "local-view")])
         c = text(PROJECT / "D03" / "RowsC.cs")
         self.assertIn("ViewPresets.RadialRow => Presets is { } presets && RowsA.OpenRadial != null ? presets.RadialReason(Routed().Id, argument) : ViewPresets.NoPresets,", c)
         for key in ("global_preset", "local_preset", "pick_layers", "preset_switchers", "pick_words"):
@@ -1515,6 +1518,67 @@ class CaptureViews(unittest.TestCase):
         self.assertIn('Source = "history"', text(LAB / "app" / "Chrome" / "Model" / "HistoryViews.cs"))
         self.assertIn('PinRow = "view.pin"', text(LAB / "app" / "Chrome" / "Model" / "FreeViews.cs"))
         self.assertIn('public const string RadialRow = "view.preset.radial";', text(LAB / "app" / "Chrome" / "Model" / "ViewPresets.cs"))
+
+
+class TwoDefaultKeys(unittest.TestCase):
+    """Block 5's first step (the integrator's defaults, 7 December 2026; checked at the sitting): Shift+V opens the
+    view presets' radial in the two view contexts (ADR-D03.18's held key), and K holds the preview view's flip while a
+    preview waits (ADR-D03.17), by the draft row view.compare.flip (CR-D03-18). The behaviour is the console tests'
+    (D03C15TheFlipRowByAKeyAndWithout, D03TheTwoDefaultKeysCollideWithNothing) and the d03-ui lane's; these pin the
+    data, the shell's wiring and the record."""
+
+    def test_the_two_keys_are_bound_in_the_overlay_and_nowhere_else(self):
+        design = LAB / "data" / "design"
+        base = json.loads(text(design / "keymap.json"))
+        over = json.loads(text(design / "keymap-d03.json"))["bindings"]
+        self.assertEqual([b for b in over if b["key"].split("+")[-1] == "K"], [{"key": "K", "context": "preview", "command": "view.compare.flip"}])
+        self.assertEqual([(b["context"], b["command"]) for b in over if b["key"] == "Shift+V"],
+                         [("global-view", "view.preset.radial"), ("local-view", "view.preset.radial")])
+        self.assertEqual([b for b in base["bindings"] if b["key"] == "Shift+V" or b["key"].split("+")[-1] == "K"], [])
+        seats = [key["key"] for key in base["seats"]["retained"]] + [seat["key"] for seat in base["seats"]["held"]]
+        self.assertFalse({"K", "V"} & set(seats))
+        for other in sorted((design / "keymaps").glob("*.json")):
+            self.assertEqual([b for b in json.loads(text(other))["bindings"] if b["key"] == "Shift+V" or b["key"].split("+")[-1] == "K"], [], other.name)
+        self.assertIn('public const string SplitKey = "Backslash", PreviewKey = "Down";', text(LAB / "app" / "Chrome" / "Model" / "JumbleViews.cs"))
+
+    def test_the_flip_has_a_draft_row(self):
+        drafts = json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))
+        row = {row["id"]: row for row in drafts["commands"]}["view.compare.flip"]
+        self.assertEqual((row["label"], row["kind"], row["request"], row["contexts"]), ("Flip preview view", "view", "CR-D03-18", ["any"]))
+        self.assertIn("the view presets' radial has Shift+V there and the preview view's flip has K in the preview context", drafts["note"])
+        table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertNotIn("view.compare.flip", table)
+        flips = text(LAB / "app" / "Chrome" / "Model" / "PreviewFlips.cs")
+        self.assertIn('public const string Row = "view.compare.flip";', flips)
+        self.assertIn(": stage.Side == PreviewSide.Both ? PreviewModel.FlipsNothing : null;", flips)
+        self.assertIn("byKey || (argument == null ? !flipped : argument is \"on\" or \"true\");", flips)
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        self.assertIn("| CR-D03-18 | `view.compare.flip`", framework)
+
+    def test_the_shell_carries_the_row_and_holds_its_key(self):
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("|| (command == PreviewFlips.Row && Compared != null)\n", c)
+        self.assertIn("PreviewFlips.Row => PreviewFlips.Reason(Compared?.Invoke(), argument),", c)
+        self.assertIn('if (PreviewFlips.Run(Compared?.Invoke(), argument, asked?.Kind == "key") is { } flipped) Frame?.Invoke()?.Say(flipped);', c)
+        self.assertIn("HistoryView = null; Views = null; Presets = null; Compared = null;", c)
+        self.assertIn('["flipped"] = Compared?.Invoke()?.Flipped,', c)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn('var keyHold = new KeyHold { Name = "KeyHold" };', chrome)
+        self.assertIn("frame.AddChild(keyHold);", chrome)
+        # The key's row runs first, then the hold takes the key: the same binding the radial's hold reads.
+        ran = chrome.index("RunKey(binding.Key, row.Command, row.Argument, row.Label, UserEvent.Key(binding.Key));")
+        held = chrome.index("keyHold.HoldFlip(row, RowsC.Compared?.Invoke());")
+        self.assertLess(ran, held)
+        self.assertLess(chrome.index("if (radial.IsOpen && radial.Menu?.Id == binding.Command) radial.Hold(binding.Key);"), held)
+        # The stage is the sample's preview in sample mode and the session's otherwise, each set with D02 on.
+        sample = chrome.index("RowsC.Compared = () => sample.Demo.Preview;")
+        self.assertLess(chrome.index("sample.Demo.PreviewView.Flips = true; sample.Demo.PreviewView.Refresh();"), sample)
+        self.assertIn("RowsC.Compared = () => flips.Stage;", chrome)
+        self.assertIn("internal PreviewModel Stage => Model;", text(PROJECT / "D02" / "ShellPreview.cs"))
+        hold = text(LAB / "app" / "Chrome" / "Ui" / "KeyHold.cs")
+        self.assertIn("if (binding.Command == PreviewFlips.Row && stage is { Flipped: true }) Hold(binding.Key, () => stage.Flip(false));", hold)
+        self.assertIn("if (what == NotificationWMWindowFocusOut || what == NotificationApplicationFocusOut) Release();", hold)
+        self.assertIn("public override void _ExitTree() => Release();", hold)
 
 
 class C13ClassOpacity(unittest.TestCase):

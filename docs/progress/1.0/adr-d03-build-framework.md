@@ -1867,9 +1867,9 @@ Block 3: 39 hours, 7 steps.
     the view's border (`Chrome/Ui/PresetSwitcher.cs`), which shows "preset: " and the present name and lists the
     presets with the present one checked. A row that cannot run now is listed off with its reason. A view that
     offers no preset carries no switcher.
-  - The radial row has no default key, as the draft radial rows of A15 and A16 have none: ADR-D03.18's "held key"
-    is the key the keymap binds to the row, and the row opens the menu as the Grip frame radial's row does. Which
-    default key it gets, if any, is a keymap choice left open here.
+  - ADR-D03.18's "held key" is the key the keymap binds to the radial row, and the row opens the menu as the Grip
+    frame radial's row does. Its default key is Shift+V in the two view contexts (block 5's first step, below); the
+    draft radial rows of A15 and A16 have none.
   - The pick layer (`PickLayer`, same file): the view's frame keeps the layer's mark in the slot `pick.layer` and
     replaces it in place when the layer changes, never when the same layer is set again. Both sample hosts and the
     shell show the mark through `ViewFrame.ShowPickLayer`. The status line ends with "picks " and the layer where the
@@ -1979,8 +1979,8 @@ Block 3: 39 hours, 7 steps.
   - The held flip is the preview view's (`Chrome/Model/Session.cs`, `PreviewModel.Flip`; the control in
     `Chrome/Ui/SessionPanels.cs`, beside the side button). Held by the pointer, or by Space on the focused control,
     a stage that shows one end shows the other in the same place; let go, it shows the first again. It changes no
-    side and no preview. It is direct manipulation, as the scrub's click is, so it runs no row; a key of its own is
-    a keymap choice left open here. With both ends side by side the control is off and says why.
+    side and no preview. It is direct manipulation, as the scrub's click is, so the control runs no row. Its key
+    is K, by a draft row (block 5's first step, below). With both ends side by side the control is off and says why.
   - Sample mode's stage is `Chrome/Ui/PreviewCompare.cs`, which draws what is shown now. The shell's drawn stage
     (`D02/ShellPreview.cs`) flips the opening it shows, the split's fall-back to one pane included, and its note
     says "Flip held".
@@ -2083,6 +2083,25 @@ blocks 3 and 4 added to the window.
 - **After the read of block 4** (the integrator, 7 December 2026): the comment on the shell's focus step says the
   rule as it is now (a class under 1 wins over the focus layer), and the held send's console test pins the height
   mode's bytes as fixed words.
+
+**Two default keys** (the integrator's defaults, 7 December 2026; the sitting checks them, rows 51 and 52). C12 and
+C15 left two keys open. Each key here is bound by no default binding, no other key set, no seat key of ADR-D02, none
+of its held keys (Backslash, Down) and no pick-layer key (a console test).
+- **As built:**
+  - Shift+V opens the view presets' radial (`view.preset.radial`) in the two view contexts. V alone stays the view
+    radial there. The menu is held by V, as every keymap radial is held by the last part of its key: release on an
+    entry runs it, a tap leaves the menu open.
+  - K holds the preview view's flip while a preview waits (the `preview` context). A key needs a row, so the flip
+    has a draft row, `view.compare.flip` (CR-D03-18; `Chrome/Model/PreviewFlips.cs`). Run by a key, the flip lasts
+    until that key comes up (`Chrome/Ui/KeyHold.cs`, which the shell mounts): the window losing the focus ends it
+    too. Run from the palette, it stays until the row runs again; `on` and `off` say which.
+  - The row follows the control: it needs a ready preview and a stage that shows one end, and reads unavailable with
+    the control's own reason otherwise. The frame says "Flip held: showing before", and the key's notice carries it.
+  - K was the last letter no binding had. Shift+V keeps both view radials on one key.
+  - Known limit: a change of the preview while K is down (a scrub step) rebuilds the preview view, which lets the
+    flip go, as it does for the control held by the pointer; press K again.
+  - The d03-ui lane drives the key hold with key events; the shell's own lines are pinned by source text, and no
+    lane here runs the shell.
 
 **C17. Panel states.** ADR-D03.10, .11; T1-Q6 (a), T1-K2; D03-P-12, P-34.
 - **Add:** `Chrome/Model/PanelStates.cs` holds two axes: content (empty, loading, error, ready, stale) and activity
@@ -2224,6 +2243,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-15 | `twist.radial`: the gripped cap's twist radial, in Draft only | A16 |
 | CR-D03-16 | `settings.show`: opens a setting's panel at its live control; the argument is the setting | A19 |
 | CR-D03-17 | `view.committed`: returns a free view to the committed state and unpins it; the argument is the view | C15 |
+| CR-D03-18 | `view.compare.flip`: shows the preview view's other state in the same place, held by its key or until run again; the argument is on, off or none | block 5, the default keys |
 
 The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
 
@@ -2274,6 +2294,8 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 48 | With `--d02 --sample` on the sample state the status map names: move the pointer over the entries of "History (sample)": nothing changes. Click an entry: its row is marked and both main views outline the pieces it moved, where they are now, in the cue a half-turn's flash uses; hover and select a piece and see those outlines on top. Click another entry: the outline moves. Run "Open a view" with `history` from the palette: a History view opens beside the pair, its chip names the position, and its words name the entry and its moves; click entries and see the chip follow, while the pair's chips stay as they were. Click the selected entry: the outline goes and the view names the head. Run "Close a view" with `history`. In a Jumble session both rows read unavailable with the reason | C14 |
 | 49 | With `--d02 --sample`: open the History view (row 48) and click an entry; run "Pin free view" with `history`: the chip says "pinned"; click other entries: the outline moves and the view stays, naming its own entry; run it again: the chip loses the word and the next click moves the view. Run "Return view to committed" with `history`: the chip says "committed" and the selection stays; click an entry: the view follows again. Stage a preview, open the preview view, set its side to "After" and hold "Flip": the stage shows "BEFORE" in the same place while it is held; with the side "Both" the control is off and says why. With `--d02` and no `--sample`, stage a preview and hold "Flip": the drawn opening changes and the note says "Flip held". "Compare with A/B wipe" reads unavailable in the palette with the reason that names the core change | C15 |
 | 50 | With `--d02`, on the base puzzle and in a Jumble session: select a piece and leave the pointer on another, then commit twists, undo and redo: both outlines stay on their pieces through each one, and a recording stepped frame by frame shows no frame without them. In a dump after a twist, `style_held` names that twist's revision with code 0. With the contact tint on: the tint is drawn again on each head that is a sample state, as the gate's adoption check already requires | C16 |
+| 51 | With `--d02`, the pointer on Global: hold Shift+V: the view presets' radial opens at the pointer; move to an entry and let V go: that preset is set and the border's switcher names it. Tap Shift+V: the menu stays open; Escape closes it. Do the same on Local with `--sample`. Check that V alone still opens the view radial, and say whether Shift+V is the key you want (the integrator's default) | block 5, the default keys |
+| 52 | With `--d02 --sample`: stage a preview, open the preview view and set its side to "After"; hold K: the stage shows "BEFORE" in the same place and the key's notice says "Flip held"; let K go: it shows "AFTER" again. With the side "Both", K says why nothing flips. With no preview waiting, K does nothing. Run "Flip preview view" from the palette: it stays flipped until run again. Repeat the hold with `--d02` and no `--sample`. Say whether K is the key you want (the integrator's default) | block 5, the default keys |
 
 ### 12.7 The second wave
 

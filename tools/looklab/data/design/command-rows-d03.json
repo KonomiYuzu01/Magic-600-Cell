@@ -1,7 +1,7 @@
 {
  "format": "magic600-design-command-rows",
  "version": 1,
- "note": "ADR-D03's draft command rows (build framework, part 1, sections 0.4 and 5). Each names its row request or provisional choice. The shell registers them with D02 on (--d02) after D02's rows, and the palette marks each one \"draft row\". No key is bound here. The two layout toggles keep the F and M keys of the rows they replace, the command bar has Enter in the two view contexts, and the block step has Shift+E there, in the D03 key overlay (keymap-d03.json); no other row has a default key. A row is deleted from this file the day the command table gains its id (D03DraftRowsAbsentFromTable). The existing draft rows of CR-D03-3 and CR-D03-4 (history.show, history.entry.toggle, layout.roll, preview.side.*, session.branch.replay) stay in command-rows-draft.json: a repeated id is refused, so they are not copied here.",
+ "note": "ADR-D03's draft command rows (build framework, part 1, sections 0.4 and 5). Each names its row request or provisional choice. The shell registers them with D02 on (--d02) after D02's rows, and the palette marks each one \"draft row\". No key is bound here. The two layout toggles keep the F and M keys of the rows they replace, the command bar has Enter in the two view contexts, the block step has Shift+E there, the view presets' radial has Shift+V there and the preview view's flip has K in the preview context, in the D03 key overlay (keymap-d03.json); no other row has a default key. A row is deleted from this file the day the command table gains its id (D03DraftRowsAbsentFromTable). The existing draft rows of CR-D03-3 and CR-D03-4 (history.show, history.entry.toggle, layout.roll, preview.side.*, session.branch.replay) stay in command-rows-draft.json: a repeated id is refused, so they are not copied here.",
  "commands": [
   {
    "id": "appearance.high_contrast.set",
@@ -165,6 +165,16 @@
    ],
    "note": "Returns a free view to the committed state and unpins it; its driver, such as a History selection, moves it again. Argument: the view, such as history.",
    "request": "CR-D03-17"
+  },
+  {
+   "id": "view.compare.flip",
+   "label": "Flip preview view",
+   "kind": "view",
+   "contexts": [
+    "any"
+   ],
+   "note": "Shows the preview view's other state in the same place. A key holds it while down; otherwise it stays until run again. Argument: on, off or none.",
+   "request": "CR-D03-18"
   }
  ]
 }

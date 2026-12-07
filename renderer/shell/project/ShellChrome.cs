@@ -305,6 +305,9 @@ public sealed class ShellChrome
         frame.Overlays.AddChild(radial);
         // ADR-D03 A15 (ADR-D03.47): the Grip frame radial opens at the pointer, as a keymap radial does.
         if (ShellJumble.On) RowsA.OpenRadial = menu => radial.Open(menu, frame.LocalPointer);
+        // ADR-D03.17 by a key: the flip lasts while the key that ran its row stays down.
+        var keyHold = new KeyHold { Name = "KeyHold" };
+        frame.AddChild(keyHold);
         var contextMenu = contextMenus == null ? null : new ContextMenuOverlay(registry, gated, () => frame.Tokens);
         if (contextMenu != null) frame.Overlays.AddChild(contextMenu);
         frame.OverlayCommands.Add("transient.close");
@@ -565,6 +568,7 @@ public sealed class ShellChrome
             RowsC.Views = freeViews;
             RowsC.HistoryView = HistoryViewPanel.Follow(frame, sampleHistory, freeViews, _ => ShellStyle.Invalidate(), ShellStyle.MovedNow);
             sample.Demo.PreviewView.Flips = true; sample.Demo.PreviewView.Refresh();
+            RowsC.Compared = () => sample.Demo.Preview;
         }
         Run = Execute;
         _openContextMenu = contextMenu == null ? null : at => ExecuteAt("menu.context.open", null, at);
@@ -637,6 +641,7 @@ public sealed class ShellChrome
             Binding row = sample?.KeyRow(binding) ?? binding;
             RunKey(binding.Key, row.Command, row.Argument, row.Label, UserEvent.Key(binding.Key));
             if (radial.IsOpen && radial.Menu?.Id == binding.Command) radial.Hold(binding.Key);
+            keyHold.HoldFlip(row, RowsC.Compared?.Invoke());
         };
         frame.RowCommand += Execute;
         // Without the sample mount the shell tracks the layout itself (with it, SampleMount does).
@@ -760,6 +765,9 @@ public sealed class ShellChrome
                     CommitPreviewLetter, (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("preview")));
                 // PV-7: the bar's operation.execute commits this preview (RowsA).
                 RowsA.Presented = preview;
+                // ADR-D03.17 by a key: the flip row flips this preview's stage.
+                ShellPreview flips = preview;
+                RowsC.Compared = () => flips.Stage;
             }
             var layout = ShellJumble.Layout();
             // B11: the focus layers of Global and Local take the three predicates; the pose rows count them.

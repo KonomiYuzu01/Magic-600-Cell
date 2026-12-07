@@ -44,6 +44,8 @@ internal static partial class Program
         ("D03C15TheHeldFlipShowsTheOtherState", D03C15TheHeldFlipShowsTheOtherState),
         ("D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords", D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords),
         ("D03C16TheHeldSendCarriesThePieceMarksOnce", D03C16TheHeldSendCarriesThePieceMarksOnce),
+        ("D03C15TheFlipRowByAKeyAndWithout", D03C15TheFlipRowByAKeyAndWithout),
+        ("D03TheTwoDefaultKeysCollideWithNothing", D03TheTwoDefaultKeysCollideWithNothing),
     };
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
@@ -759,7 +761,81 @@ internal static partial class Program
         Check(Read("data/samples/layout.6cs").Contains("export command orbit_plan()", StringComparison.Ordinal), "the sample plan's script entry is gone");
         Check(registry.Commands.ContainsKey(ViewPresets.RadialRow), "the radial's row is no row");
         Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, Keymap.Parse(Read("data/design/keymap.json"), registry));
-        Check(keys.Bindings.All(binding => binding.Command != ViewPresets.RadialRow), "the radial's row has a default key");
+        // Its default key is Shift+V in the two view contexts (the integrator's default; D03TheTwoDefaultKeysCollideWithNothing).
+        Sequence(keys.Bindings.Where(binding => binding.Command == ViewPresets.RadialRow).Select(binding => binding.Key + " " + binding.Context).ToArray(),
+            new[] { "Shift+V global-view", "Shift+V local-view" }, "the radial row's keys");
+    }
+
+    // ADR-D03.17 by a key (the integrator's default key, 7 December 2026): the flip's row. It needs a ready preview
+    // and a stage that shows one end, as the control in the preview view does. A key always holds the flip on; without
+    // a key the argument says on or off, and none asks for the other of what it is.
+    private static void D03C15TheFlipRowByAKeyAndWithout()
+    {
+        var stage = new PreviewModel();
+        Equal(PreviewFlips.Reason(null, null), PreviewFlips.NoPreview, "no stage");
+        Equal(PreviewFlips.Reason(stage, null), PreviewFlips.NoPreview, "no preview");
+        Check(PreviewFlips.Run(stage, null, true) == null && PreviewFlips.Run(null, null, true) == null && !stage.Flipped, "a flip with no preview");
+        stage.Show(Origin.Solver, "preview refused", "test", new[] { "a" }, PreviewStatus.Refused, "refused", new[] { new OrbitEffect("orbit 1", 2, 10) }, "Protected orbits untouched.", 0);
+        Equal(PreviewFlips.Reason(stage, null), PreviewFlips.NoPreview, "a preview that is not ready");
+        stage.Show(Origin.Solver, "preview a", "test", new[] { "a" }, PreviewStatus.Ready, null, new[] { new OrbitEffect("orbit 1", 2, 10) }, "Protected orbits untouched.", 10);
+        stage.SetSide(PreviewSide.Both);
+        Equal(PreviewFlips.Reason(stage, null), PreviewModel.FlipsNothing, "a stage that shows both ends");
+        Check(PreviewFlips.Run(stage, null, true) == null && !stage.Flipped, "a flip of a stage that shows both ends");
+        stage.SetSide(PreviewSide.After);
+        Equal(PreviewFlips.Reason(stage, null), null, "a ready preview that shows one end");
+        Equal(PreviewFlips.Reason(stage, "sideways"), ExploreState.ArgumentReason("sideways"), "an argument that is neither on nor off");
+        Check(PreviewFlips.Run(stage, "sideways", false) == null && !stage.Flipped, "a refused argument flipped the stage");
+        // By a key: on, and on again at the next press, whatever the argument; the key's release is the host's.
+        Equal(PreviewFlips.Run(stage, null, true), "Flip held: showing before", "the key's first press");
+        Check(stage.Flipped && stage.Side == PreviewSide.After && stage.Shown == PreviewSide.Before, "the key did not flip the stage, or changed the side");
+        Equal(PreviewFlips.Run(stage, "off", true), "Flip held: showing before", "a key press while the flip is on");
+        Check(stage.Flipped, "a second key press let the flip go");
+        stage.Flip(false);
+        // Without a key: none asks for the other of what it is, on and off say which.
+        Equal(PreviewFlips.Run(stage, null, false), "Flip on: showing before", "the row without a key");
+        Equal(PreviewFlips.Run(stage, null, false), "Flip off: showing after", "the row again");
+        Check(PreviewFlips.Run(stage, "on", false) != null && PreviewFlips.Run(stage, "true", false) != null && stage.Flipped, "on, twice");
+        Check(PreviewFlips.Run(stage, "off", false) == "Flip off: showing after" && PreviewFlips.Run(stage, "false", false) != null && !stage.Flipped, "off, twice");
+        Check(PreviewFlips.Next(false, null, false) && !PreviewFlips.Next(true, null, false) && PreviewFlips.Next(true, "off", true), "what the row leaves the flip at");
+        // A key with modifiers is held by its last part, as a radial menu's key is.
+        Check(PreviewFlips.HeldBy("K") == "K" && PreviewFlips.HeldBy("Shift+V") == "V" && PreviewFlips.HeldBy("Ctrl+Shift+Enter") == "Enter", "the key that holds");
+        CommandRegistry table = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Check(!table.Commands.ContainsKey(PreviewFlips.Row), "the table has the flip's row now: delete the draft row (CR-D03-18)");
+    }
+
+    // The integrator's two default keys (7 December 2026; checked at the sitting): Shift+V opens the view presets'
+    // radial in the two view contexts, and K holds the preview view's flip while a preview waits. Each is free: no
+    // default binding, no other key set, no seat key and no held key of ADR-D02 has it.
+    private static void D03TheTwoDefaultKeysCollideWithNothing()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" }) registry.AddRows(Read(rows));
+        Keymap defaults = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, defaults);
+        foreach (string view in new[] { "global-view", "local-view" })
+        {
+            Equal(keys.Resolve("Shift+V", Keymap.Chain(null, view, null))?.Command, ViewPresets.RadialRow, "Shift+V on " + view);
+            Equal(keys.Resolve("V", Keymap.Chain(null, view, null))?.Command, "radial.view", "V on " + view);
+            Equal(keys.Resolve("K", Keymap.Chain(new[] { "preview" }, view, null))?.Command, PreviewFlips.Row, "K on " + view + " while a preview waits");
+            Check(keys.Resolve("K", Keymap.Chain(null, view, null)) == null, "K runs a row on " + view + " with no preview waiting");
+        }
+        Check(keys.Resolve("Shift+V", Keymap.Chain(null, null, null)) == null, "Shift+V runs a row outside the views");
+        Equal(keys.Resolve("K", Keymap.Chain(new[] { "preview" }, null, null))?.Command, PreviewFlips.Row, "K while a preview waits, outside the views");
+        Equal(keys.Bindings.Count(binding => binding.Command == PreviewFlips.Row), 1, "the flip's keys");
+        // Free among the defaults: no binding on the chord, and none on the same key with other modifiers for K.
+        Check(defaults.Bindings.All(binding => binding.Key != "Shift+V" && PreviewFlips.HeldBy(binding.Key) != "K"), "a default binding has one of the two keys");
+        Check(keys.Bindings.Count(binding => PreviewFlips.HeldBy(binding.Key) == "K") == 1 && keys.Bindings.Count(binding => binding.Key == "Shift+V") == 2, "the overlay binds one of the two keys twice");
+        foreach (string file in Directory.GetFiles(Path.Combine(Root, "tools/looklab/data/design/keymaps"), "*.json"))
+        {
+            Keymap set = Keymap.Parse(File.ReadAllText(file), registry, defaults);
+            Check(set.Bindings.Where(binding => !defaults.Bindings.Contains(binding)).All(binding => binding.Key != "Shift+V" && PreviewFlips.HeldBy(binding.Key) != "K"),
+                Path.GetFileName(file) + " binds one of the two keys");
+        }
+        SeatKeys seats = SeatKeys.Read(Read("data/design/keymap.json")) ?? throw new Exception("keymap.json has no seat keys");
+        var seatKeys = seats.Retained.Select(key => key.Key).Concat(seats.Held.Select(seat => seat.Key)).ToHashSet(StringComparer.Ordinal);
+        Check(!seatKeys.Contains("K") && !seatKeys.Contains("V"), "one of the two keys is a seat key");
+        Check(CutSlice.SplitKey != "K" && CutSlice.PreviewKey != "K" && CutSlice.SplitKey != "V" && CutSlice.PreviewKey != "V", "one of the two keys is a held key of ADR-D02");
+        Check(FocusLayers.Layers.All(layer => PickLayer.KeyOf(layer.Id) is not ("K" or "V")), "one of the two keys is a pick-layer key");
     }
 
     // C12 (ADR-D03.19; T2-Q7): the pick layer changes only by its own key. No preset moves it or its mark, whichever

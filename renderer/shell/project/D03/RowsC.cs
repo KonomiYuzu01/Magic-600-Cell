@@ -30,6 +30,7 @@ public sealed class RowsC : IShellRows
     public bool Handles(string command, string? argument) =>
         command == ViewLink.Row || command == LocalPlans.DefaultRow || command == ViewPresets.RadialRow || (command == ResidualsView.Row && Sample?.Invoke() != null)
         || ((command == HistoryViews.OpenRow || command == HistoryViews.CloseRow) && argument == HistoryViews.Source && HistoryView != null)
+        || (command == PreviewFlips.Row && Compared != null)
         || ((command == FreeViews.PinRow || command == FreeViews.ReturnRow) && Views != null)
         || command == FreeViews.WipeRow;
 
@@ -51,13 +52,19 @@ public sealed class RowsC : IShellRows
     internal static ViewPresets? Presets { get; set; }
 
     /// <summary>
+    /// ADR-D03.17 by a key: the preview view's model whose stage the flip row flips, with D02 on (the sample's preview
+    /// in sample mode, the session's otherwise). Without it the draft row view.compare.flip is not handled here.
+    /// </summary>
+    internal static Func<PreviewModel?>? Compared { get; set; }
+
+    /// <summary>
     /// Drops what the frame's chrome set here (the history view, the free views and the presets) with the frame that
     /// set it: RowsA.Forget calls it after its own owner check, so an older frame leaving the tree leaves a newer
     /// shell's state alone. Sample and Frame are Shell.cs's, which clears them itself.
     /// </summary>
     internal static void Forget()
     {
-        HistoryView = null; Views = null; Presets = null;
+        HistoryView = null; Views = null; Presets = null; Compared = null;
     }
     private static (string Id, string Name) Routed() =>
         Frame?.Invoke() is { } frame && ReferenceEquals(frame.RoutedView, frame.Local) ? (ViewPresets.Local, "Local") : (ViewPresets.Global, "Global");
@@ -76,6 +83,7 @@ public sealed class RowsC : IShellRows
         FreeViews.PinRow => Views?.PinReason(argument),
         FreeViews.ReturnRow => Views?.ReturnReason(argument),
         FreeViews.WipeRow => FreeViews.WipeReason,
+        PreviewFlips.Row => PreviewFlips.Reason(Compared?.Invoke(), argument),
         _ => null,
     };
 
@@ -119,6 +127,13 @@ public sealed class RowsC : IShellRows
             return;
         }
         if (command == FreeViews.WipeRow) return;
+        // ADR-D03.17 by a key: the preview view's stage shows its other state. A key holds it (the frame's key hold
+        // ends it with the key's release); without a key it stays until the row runs again.
+        if (command == PreviewFlips.Row)
+        {
+            if (PreviewFlips.Run(Compared?.Invoke(), argument, asked?.Kind == "key") is { } flipped) Frame?.Invoke()?.Say(flipped);
+            return;
+        }
         // C12 (ADR-D03.18): the routed view's presets as a radial menu; an entry runs the preset's own row.
         if (command == ViewPresets.RadialRow)
         {
@@ -159,6 +174,8 @@ public sealed class RowsC : IShellRows
             },
             // C7: whether Global's and Local's rotation is linked.
             ["linked"] = ShellLocal.Linked,
+            // ADR-D03.17 by a key: whether the preview view's stage is flipped (none where no row flips it).
+            ["flipped"] = Compared?.Invoke()?.Flipped,
             // C10: the steps the pan has taken (a Ctrl+left drag), so a run can tell a pan from a turn.
             ["pan_steps"] = ShellJumble.Pan.Steps,
             // C11: the Local plan in force by its name (none without sample data), and whether Local re-frames.

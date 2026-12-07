@@ -157,6 +157,40 @@ internal static class D03UiC
                 "holding Flip did not show the other state, changed the side, or rebuilt the control under the press");
             held.EmitSignal(BaseButton.SignalName.ButtonUp);
             Require(!model.Flipped && model.Shown == PreviewSide.After, fault, "letting Flip go did not show the first state again");
+            // ADR-D03.17 by a key: the flip's row, run by its key, holds the flip until that key comes up. The key hold
+            // is the node the shell mounts, and it is given the key events the window gives.
+            var keyHold = new KeyHold();
+            host.AddChild(keyHold);
+            try
+            {
+                var flipKey = new Binding("K", "preview", PreviewFlips.Row, null, null);
+                Require(PreviewFlips.Run(model, null, true) != null && model.Flipped, fault, "the flip's row, run by a key, did not flip the stage");
+                keyHold.HoldFlip(flipKey, model);
+                Require(keyHold.HeldKey == "K", fault, "the key hold does not hold the flip's key");
+                keyHold._Input(new InputEventKey { Keycode = Godot.Key.J, Pressed = false });
+                keyHold._Input(new InputEventKey { Keycode = Godot.Key.K, Pressed = true, Echo = true });
+                Require(model.Flipped && keyHold.HeldKey == "K", fault, "another key's release, or the held key's repeat, ended the flip");
+                keyHold._Input(new InputEventKey { Keycode = Godot.Key.K, Pressed = false });
+                Require(!model.Flipped && keyHold.HeldKey == null && model.Shown == PreviewSide.After, fault, "the held key's release did not end the flip");
+                // Without a key the row leaves the flip on and the hold takes no key; another row's key holds nothing.
+                Require(PreviewFlips.Run(model, null, false) != null && model.Flipped, fault, "the flip's row without a key did not flip the stage");
+                keyHold.HoldFlip(new Binding("K", "preview", "view.reset", null, null), model);
+                Require(keyHold.HeldKey == null && model.Flipped, fault, "the key hold holds a key for another row");
+                // A chord is held by its last part, and the window losing the focus ends the hold.
+                keyHold.HoldFlip(new Binding("Shift+K", "preview", PreviewFlips.Row, null, null), model);
+                Require(keyHold.HeldKey == "K", fault, "a chord is not held by its last part");
+                keyHold.Notification((int)Node.NotificationWMWindowFocusOut);
+                Require(!model.Flipped && keyHold.HeldKey == null, fault, "a window that loses the focus keeps the flip held");
+                // A hold that leaves the tree lets go.
+                model.Flip(true); keyHold.HoldFlip(flipKey, model);
+                host.RemoveChild(keyHold);
+                Require(!model.Flipped && keyHold.HeldKey == null, fault, "a key hold that left the tree keeps the flip held");
+            }
+            finally
+            {
+                if (keyHold.GetParent() != null) host.RemoveChild(keyHold);
+                keyHold.Free(); model.Flip(false);
+            }
             // With both ends side by side there is nothing to flip: the control is off and says why.
             model.SetSide(PreviewSide.Both);
             Require(flips.FindChild(PreviewPanel.FlipName, true, false) is Button { Disabled: true } off && off.TooltipText.Contains(PreviewModel.FlipsNothing), fault,
