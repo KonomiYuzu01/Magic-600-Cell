@@ -306,6 +306,43 @@ fn the_host_sets_a_view_layout() {
 }
 
 #[test]
+fn the_host_sets_a_view_pan() {
+    let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));
+    // SAFETY: the host uses the shim only inside its calls, never at the same time as the test.
+    let fake = || unsafe { &mut (*shim).fake };
+    let (code, host) = create(&functions(), shim, &assets_path());
+    assert_eq!(code, M6H_OK, "{}", last_error(ptr::null_mut()));
+    let max = c600_render::abi::VIEW_PAN_MAX;
+    // SAFETY: a live handle, or null where the refusal is the point.
+    unsafe {
+        // Local is not open yet: its pan is refused and nothing reaches the core.
+        assert_eq!(m6h_set_view_pan(host, LOCAL.0, 12, -7), M6H_E_INVALID_ARGUMENT);
+        assert!(fake().pans.is_empty());
+        assert_eq!(m6h_set_view_pan(host, VIEW.0, 12, -7), M6H_OK, "{}", last_error(host));
+        assert_eq!(fake().pans[&VIEW.0], (12, -7));
+        assert_eq!(m6h_open_local(host), M6H_OK, "{}", last_error(host));
+        assert_eq!(m6h_set_view_pan(host, LOCAL.0, -max, max), M6H_OK, "{}", last_error(host));
+        assert_eq!(fake().pans[&LOCAL.0], (-max, max));
+        // Beyond SA2_VIEW_PAN_MAX either way changes nothing.
+        for (dx, dy) in [(max + 1, 0), (0, -max - 1), (i32::MIN, 0), (0, i32::MAX)] {
+            assert_eq!(m6h_set_view_pan(host, VIEW.0, dx, dy), M6H_E_INVALID_ARGUMENT);
+        }
+        assert_eq!(fake().pans[&VIEW.0], (12, -7));
+        // Another setter of the view leaves its pan alone.
+        assert_eq!(m6h_set_view_focus(host, VIEW.0, 1, u32::MAX, -1.0, 1.0), M6H_OK, "{}", last_error(host));
+        assert_eq!(fake().pans[&VIEW.0], (12, -7));
+        // (0, 0) restores each view; another view keeps its pan until then.
+        assert_eq!(m6h_set_view_pan(host, VIEW.0, 0, 0), M6H_OK);
+        assert_eq!(fake().pans.len(), 1);
+        assert_eq!(m6h_set_view_pan(host, LOCAL.0, 0, 0), M6H_OK);
+        assert!(fake().pans.is_empty());
+        assert_eq!(m6h_set_view_pan(ptr::null_mut(), VIEW.0, 0, 0), M6H_E_INVALID_ARGUMENT);
+        m6h_destroy(host);
+        drop(Box::from_raw(shim));
+    }
+}
+
+#[test]
 fn the_host_sets_its_view_shape() {
     let shim = Box::into_raw(Box::new(Shim { fake: FakeCore::on_surface(SIZE), pad: 0 }));
     // SAFETY: the host uses the shim only inside its calls, never at the same time as the test.

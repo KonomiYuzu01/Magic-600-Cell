@@ -6,8 +6,9 @@ use std::mem::size_of;
 
 /// `SA2_ABI_VERSION`. ABI 6 adds a view's shape ([`Sa2ViewShape`]); ABI 7 the piece style and the style slots
 /// ([`Sa2ViewStyle`]); ABI 8 the composite frame ([`Sa2Pane`], [`Sa2PaneRow`]); ABI 9 a view's focus
-/// ([`Sa2ViewFocus`]); ABI 10 a view's layout ([`Sa2ViewLayout`]).
-pub const ABI_VERSION: u32 = 10;
+/// ([`Sa2ViewFocus`]); ABI 10 a view's layout ([`Sa2ViewLayout`]); ABI 11 a view's pan (`sa2_view_pan_set`,
+/// [`VIEW_PAN_MAX`]).
+pub const ABI_VERSION: u32 = 11;
 /// `SA2_SLOTS`: the labelled sticker slots of 600-cell-Full.
 pub const SLOTS: usize = 259_800;
 /// `SA2_PIECES`: the length of a pose index.
@@ -134,6 +135,10 @@ pub const LAYOUT_HOPF_RINGS: u32 = 1;
 pub const LAYOUT_RING_SHEET: u32 = 2;
 /// `SA2_HOPF_RINGS`.
 pub const HOPF_RINGS: u32 = 20;
+
+// ABI 11: a view's pan (`sa2_view_pan_set`).
+/// `SA2_VIEW_PAN_MAX`: the largest |dx| and |dy| of a view's pan, in pixels.
+pub const VIEW_PAN_MAX: i32 = 8191;
 
 // ABI 7: the piece style (`sa2_style_set`) and the style slots (`sa2_view_style`).
 /// `SA2_STYLE_CHANNEL_FILL`.

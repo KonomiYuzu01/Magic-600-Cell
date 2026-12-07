@@ -143,6 +143,25 @@ void view_focus(const sa2_view_focus* focus, ViewShape& shape) {
     shape.focus_cos = focus->focus_cell == SA2_FOCUS_NONE ? defaults.focus_cos : focus->focus_cos; shape.spread = focus->spread;
 }
 
+// ABI 11.
+void view_pan(int32_t dx, int32_t dy, ViewShape& shape) {
+    const auto within = [](int32_t value) { return value >= -SA2_VIEW_PAN_MAX && value <= SA2_VIEW_PAN_MAX; };
+    argument(within(dx) && within(dy), "dx and dy must lie within -SA2_VIEW_PAN_MAX..SA2_VIEW_PAN_MAX");
+    shape.pan_x = dx; shape.pan_y = dy;
+}
+Placement placement(int64_t left, int64_t top, uint32_t width, uint32_t height, const ViewShape& shape) {
+    const int64_t grow_x = shape.pan_x < 0 ? -int64_t(shape.pan_x) : int64_t(shape.pan_x);
+    const int64_t grow_y = shape.pan_y < 0 ? -int64_t(shape.pan_y) : int64_t(shape.pan_y);
+    Placement out;
+    out.left = float(left + shape.pan_x - grow_x);
+    out.top = float(top + shape.pan_y - grow_y);
+    out.width = uint32_t(int64_t(width) + 2 * grow_x);
+    out.height = uint32_t(int64_t(height) + 2 * grow_y);
+    // A zero pan keeps the shape's zoom bit for bit; a vertical pan keeps zoom * height / 2 pixels per unit.
+    out.zoom = grow_y == 0 ? shape.zoom : float(double(shape.zoom) * double(height) / double(out.height));
+    return out;
+}
+
 // ABI 10.
 uint32_t view_layout_kind(const sa2_view_layout* layout) {
     if (!layout) return SA2_LAYOUT_CHAIN;

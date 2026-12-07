@@ -65,12 +65,12 @@ def fixture_folder(test, prefix):
 class CoreFocus(unittest.TestCase):
     """The core's ABI 9 on its three sides: the C header, c600-render's Rust ABI and the bridge's function table."""
 
-    def test_the_version_is_10_everywhere(self):
+    def test_the_version_is_11_everywhere(self):
         header = text(CORE / "include" / "sa2_interop.h")
-        self.assertEqual(re.findall(r"^#define SA2_ABI_VERSION (\S+)$", header, re.M), ["10u"])
-        self.assertIn("pub const ABI_VERSION: u32 = 10;", text(ROOT / "rust" / "c600-render" / "src" / "abi.rs"))
-        self.assertIn("public const uint AbiVersion = 10;", text(PROJECT / "CoreLibrary.cs"))
-        self.assertIn("public const uint SA2_ABI_VERSION = 10;", text(ROOT / "renderer" / "acceptance" / "project" / "Native.cs"))
+        self.assertEqual(re.findall(r"^#define SA2_ABI_VERSION (\S+)$", header, re.M), ["11u"])
+        self.assertIn("pub const ABI_VERSION: u32 = 11;", text(ROOT / "rust" / "c600-render" / "src" / "abi.rs"))
+        self.assertIn("public const uint AbiVersion = 11;", text(PROJECT / "CoreLibrary.cs"))
+        self.assertIn("public const uint SA2_ABI_VERSION = 11;", text(ROOT / "renderer" / "acceptance" / "project" / "Native.cs"))
 
     def test_the_focus_struct_and_constants_agree(self):
         header = text(CORE / "include" / "sa2_interop.h")
@@ -99,26 +99,26 @@ class CoreFocus(unittest.TestCase):
         block = re.search(r"pub const SYMBOLS: \[&str; (\d+)\] = \[(.*?)\];", bridge, re.S)
         self.assertTrue(block)
         names = re.findall(r'"(sa2_[a-z_]+)"', block.group(2))
-        # Each feature appends its exports after the previous ABI 10 rows.
+        # Each feature appends its exports after the previous ABI 10 rows; ABI 11 appends the pan.
         last = ["sa2_view_focus_set", "sa2_view_layout_set", "sa2_transform_set", "sa2_sticker_colours_set",
-                "sa2_scene_look_set", "sa2_charts_set", "sa2_status_style_set", "sa2_status_drawn"]
+                "sa2_scene_look_set", "sa2_charts_set", "sa2_status_style_set", "sa2_status_drawn", "sa2_view_pan_set"]
         self.assertEqual(names[-len(last):], last)
         self.assertEqual(len(names), int(block.group(1)))
         core = text(PROJECT / "CoreLibrary.cs")
         exports = re.findall(r'"(sa2_[a-z_]+)"', re.search(r"\bSymbols = new\[\]\s*\{(.*?)\};", core, re.S).group(1))
         self.assertEqual(exports[-len(last):], last)
-        self.assertIn("view_focus_set,\n        view_layout_set,\n        transform_set,\n        sticker_colours_set,\n        scene_look_set,\n        charts_set,\n        status_style_set,\n        status_drawn,\n    }\n}", text(ROOT / "renderer" / "bridge" / "tests" / "common" / "mod.rs"))
+        self.assertIn("view_focus_set,\n        view_layout_set,\n        transform_set,\n        sticker_colours_set,\n        scene_look_set,\n        charts_set,\n        status_style_set,\n        status_drawn,\n        view_pan_set,\n    }\n}", text(ROOT / "renderer" / "bridge" / "tests" / "common" / "mod.rs"))
 
 
 class HostFocus(unittest.TestCase):
     """The host library's version 12: m6h_set_view_focus, the same on the Rust and C# sides."""
 
-    def test_the_host_and_the_shell_speak_version_15(self):
+    def test_the_host_and_the_shell_speak_version_16(self):
         lib = text(ROOT / "renderer" / "bridge" / "host" / "src" / "lib.rs")
         host = text(PROJECT / "HostLibrary.cs")
-        self.assertIn("pub const M6H_ABI_VERSION: u32 = 15;", lib)
-        self.assertIn("public const uint AbiVersion = 15;", host)
-        self.assertIn("assert_eq!(m6h_abi_version(), 15);", text(ROOT / "renderer" / "bridge" / "host" / "tests" / "turns.rs"))
+        self.assertIn("pub const M6H_ABI_VERSION: u32 = 16;", lib)
+        self.assertIn("public const uint AbiVersion = 16;", host)
+        self.assertIn("assert_eq!(m6h_abi_version(), 16);", text(ROOT / "renderer" / "bridge" / "host" / "tests" / "turns.rs"))
         self.assertRegex(lib, r'pub unsafe extern "C" fn m6h_set_view_focus\(\s*handle: \*mut ShellHost,\s*view: u64,\s*'
                               r'projection: u32,\s*focus_cell: u32,\s*focus_cos: f32,\s*spread: f32,\s*\) -> i32')
         self.assertIn("public int SetViewFocus(IntPtr host, ulong view, uint projection, uint focusCell, float focusCos, float spread)",

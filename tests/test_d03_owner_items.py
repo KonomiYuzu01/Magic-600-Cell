@@ -318,7 +318,8 @@ class PanSamples(unittest.TestCase):
         self.assertIn("Move(view, _pending, pane(view), factor(view));", PAN)
         self.assertIn("public void Reset(ulong view) => _offsets.Remove(view);", PAN)
         self.assertIn("if (pane.X > 0 && pane.Y > 0 && _offsets.TryGetValue(view, out var offset))", PAN)
-        # View-only: the pan reaches neither the host, the session, the labels nor the command log.
+        # View-only: ShellPan names neither the host, the session, the labels nor the command log; the shell sends
+        # its offset to the core (ABI 11) as view state.
         for word in ("HostLibrary", "Session", "Command", "Label", "Log"):
             self.assertNotIn(word, PAN, word)
         self.assertIn("public static ShellPan Pan { get; } = new();", text(D02 / "ShellJumble.cs"))
@@ -330,9 +331,20 @@ class PanSamples(unittest.TestCase):
         self.assertRegex(shell, r"foreach \(var view in new\[\] \{ HostLibrary\.View, HostLibrary\.Local \}\)\s*\{\s*"
                                 r"D02\.ShellJumble\.Pan\.Refit\(view, PaneSize\(view\), "
                                 r"D02\.ShellJumble\.Zoom\.Factor\(view\)\);")
-        # Not drawn until the core takes a viewport offset: no host call carries it (ShellPan's remarks).
-        self.assertIn("Not drawn yet.", PAN)
-        self.assertNotIn("Pan.Offset(", shell)
+        # Drawn by the core's ABI 11 (a candidate): each view's offset, rounded and kept within SA2_VIEW_PAN_MAX, is
+        # sent when it changes, Local only while it is open, and the anchors move with the picture.
+        self.assertIn("Drawn by the core since its ABI 11", PAN)
+        self.assertNotIn("Not drawn yet.", PAN)
+        self.assertRegex(shell, r"D02\.ShellJumble\.Pan\.Refit\(view, PaneSize\(view\), "
+                                r"D02\.ShellJumble\.Zoom\.Factor\(view\)\);\s*SendPan\(library, view\);")
+        send = body(shell, "private void SendPan(")
+        self.assertIn("var offset = D02.ShellJumble.Pan.Offset(view);", send)
+        self.assertIn("if (view == HostLibrary.Local && !_localOpen)", send)
+        self.assertIn("Math.Clamp((int)Math.Round(offset.X), -HostLibrary.ViewPanMax, HostLibrary.ViewPanMax)", send)
+        self.assertIn("if (_panSent.TryGetValue(view, out var sent) && sent == pan)", send)
+        self.assertIn('Require(library, "m6h_set_view_pan", library.SetViewPan(_host, view, pan.X, pan.Y));', send)
+        self.assertIn("public const int ViewPanMax = 8191;", text(PROJECT / "HostLibrary.cs"))
+        self.assertEqual(shell.count("Panned("), 6)  # the helper, the two strip views and the three grip panes
 
 
 # --- Item 2: windowed mode ------------------------------------------------------------------------------------------

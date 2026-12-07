@@ -15,11 +15,11 @@ namespace Magic600.Shell.D02;
 /// it never touches the session, the labels or the command log. Pure apart from Godot's input types.
 /// </summary>
 /// <remarks>
-/// Not drawn yet. The core draws a pane with its viewport and its scissor both at the pane's rectangle, and a one-view
-/// frame with both at the whole target (renderer/core/src/scene.cpp, ABI 8), and no call moves the viewport alone; the
-/// projection (geometry.hlsl) has no offset either. Moving the picture inside its pane without changing what is drawn
-/// therefore needs a core ABI change (a view's viewport offset, the scissor kept at the pane), which the shell does not
-/// make. Until the core takes it, the shell keeps each view's offset, clamped and reset, and sends nothing.
+/// Drawn by the core since its ABI 11 (sa2_view_pan_set, the host's version 16; a candidate that merges only with the
+/// owner's acceptance of that core change): the shell sends each view's offset, rounded to whole pixels, when it
+/// changes (Shell.SendPan), and the core moves the view's picture inside its pane by it, the scissor kept at the pane
+/// and the viewport grown so the parts the pan brings in are drawn. A window pixel is a pixel of the core's target. A
+/// pick and the anchors follow the offset. This class only keeps each view's offset, clamped and reset.
 /// </remarks>
 public sealed class ShellPan
 {

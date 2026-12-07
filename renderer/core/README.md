@@ -1,4 +1,4 @@
-# Renderer core (S-A2, ABI 10)
+# Renderer core (S-A2, ABI 11)
 
 `renderer/core/` is the product copy of the selected S-A2 renderer core. It is a native Direct3D 12 producer DLL, `sa2_interop.dll`, that a Godot 4.7.2 .NET host loads. It draws into textures that Godot shares with it, on Godot's device and queue. W-J's per-piece pose path is added as ABI 3, so W-J item 5 (S4, I_a, I_b) and the W3 re-acceptance can run on the S-A2 host with unchanged bars. ABI 4 adds the product API that the Rust display host calls, one C call per RM.14 operation. ABI 5 adds route B: the core's own device presenting in a DirectComposition layer. Route B is accepted for now by the owner on 18 Nov 2026, pending three owner-machine checks. `PROVENANCE.md` lists every file's source under `work/experiments/` and how it changed. The build compiles nothing from there.
 
@@ -202,6 +202,27 @@ SA2_API int32_t sa2_view_layout_set(sa2_context* ctx, uint64_t view, const sa2_v
 - Picking follows visibility: the ID pass of a frame, or of the pane under the point, draws with the style that frame or pane drew with (the embedded `styledVs` and `styledIdPs`), and a piece the slot hides or dims answers no instance. A tint, an outline or the matrix leaves the answer unchanged; a frame drawn without a style picks as before. A pick on a styled frame whose engine copy has since taken another piece style is `SA2_PICK_STALE_ENGINE`.
 - `python renderer/core/check_core.py --style` also runs the WARP focus-layer check: hiding the marked pieces draws what a set without them draws (at most 1% of covered pixels differ by more than 2 in a channel); at sample points the hiding frame's picks never name a hidden piece and name the piece behind where there is one, the dimming frame's never name a dimmed one, and an outline alone changes no pick; one styled pane covering the target picks as the one-view frame; the stale rule holds.
 
+## ABI 11: a view's pan (the owner's item of 1 December 2026; a candidate behind --d02)
+
+ABI 11 moves a view's picture inside its pane (or a one-view frame's whole target) by a number of pixels. Every ABI 10 call, struct and behaviour is unchanged, and a view whose pan is (0, 0), as every view's is until one is set, draws byte-identically to ABI 10.
+
+```c
+#define SA2_VIEW_PAN_MAX 8191
+SA2_API int32_t sa2_view_pan_set(sa2_context* ctx, uint64_t view, int32_t dx, int32_t dy);
+```
+
+- The pan is (dx, dy) pixels, x right and y down, at most `SA2_VIEW_PAN_MAX` on each axis (a value outside is `SA2_E_INVALID_ARGUMENT` and changes nothing). It applies to every product frame and pane that draws the view, a preview pane of it included, and to their ID passes. The scissor stays at the pane, so nothing is drawn outside it and a neighbouring pane is untouched.
+- D3D12 clips every primitive to the viewport, so a viewport that was only moved would cut the picture at the moved edge. The core therefore centres the viewport on the pane's centre moved by the pan, grows it by |dx| on the left and the right and by |dy| at the top and the bottom, and scales the view's zoom by h / (h + 2 |dy|) for a pane h pixels high (`product.cpp`'s `placement`). The projection's pixel scale (zoom × h / 2 on both axes, `geometry.hlsl`) is kept, so the picture keeps its size and the parts the pan brings in are drawn. No shader changes. With a zero pan, the viewport and the zoom are the pane's and the shape's, bit for bit. `SA2_VIEW_PAN_MAX` keeps the grown viewport of a 16384-pixel target inside D3D12's viewport bounds.
+- A pick follows the pan: a frame and each pane record the shape they drew with (the pan included), and the ID pass draws with that pan, not the view's current one, through the same placement. Which pane holds a point is unchanged. The status table's patterns (ADR-D01.65) are laid out in target pixels and do not move with the picture.
+- Like the shape, the pan is device-free product state kept with the view's shape: it needs a loaded scene outside a trace, works during device loss, is kept by `sa2_recover` and forgotten by `sa2_scene_unload`. `sa2_view_shape_set`, `sa2_view_focus_set` and `sa2_view_layout_set` keep it.
+- The CPU self-test's check view pan covers the range, the placement (a zero pan, the grown viewport's centre and cover, the pixel scale, the viewport bounds), the pan per view in frames and panes, a pick's frame pan, and device loss.
+- `python renderer/core/check_core.py --pan` runs `sa2_selftest.exe --warp --pan --debug` on WARP only. It checks that:
+  - a zero pan draws byte-identically to no call, in a one-view frame and in a composite frame;
+  - a panned pane is the window of an unpanned pane larger by the pan's reach at the same pixel scale (at most 1% of covered pixels differ by more than 2 in a channel), and the strip the pan brings in is drawn;
+  - the other pane and every pixel outside the panned pane are unchanged, and a one-view frame moves the same way;
+  - a pick at the moved point names the unpanned pick's instance after the view's pan has changed again, and the other view's pick is unchanged;
+  - a refused pan and the shape, focus and layout setters change nothing, (0, 0) restores the unpanned frames, and an unloaded scene refuses a pan.
+
 ## Build and CPU check
 
 These need Windows, MSVC x64, the Windows SDK's `dxc` and the pinned `renderer-spike` CMake and Ninja. A worktree without `tools/.venv/renderer-spike` can set `M600_RENDERER_SPIKE_SCRIPTS` to another checkout's `Scripts` folder.
@@ -248,4 +269,4 @@ None of these has been run for this copy. Each starts a D3D12 device:
 - The ABI 4 GPU paths: the engine and preparation uploads, a product frame with its timestamp and pipeline-statistics queries, the ID pass and its readback, `sa2_resize`, and device loss during product work. They compile, but no self-test mode exercises them yet.
 - The ABI 5 route B paths: `sa2_create`, the surface calls in a real window, surface frames and their presentation, `sa2_presented` and a traced run's `presented.jsonl` against real frame statistics, `sa2_resize` of the swap chain, and `sa2_recover` after `sa2_remove_device`. They compile, but no self-test mode exercises them; route B's three owner-machine checks are still open.
 
-The S-A2 host project under `work/experiments/renderer-sa2/project/` pins ABI 2 in `Native.cs`. A host that loads this DLL must expect ABI 10 and bind the new functions; the acceptance harness `renderer/acceptance/` pins ABI 10 and uses only ABI 1 to 3 calls.
+The S-A2 host project under `work/experiments/renderer-sa2/project/` pins ABI 2 in `Native.cs`. A host that loads this DLL must expect ABI 11 and bind the new functions; the acceptance harness `renderer/acceptance/` pins ABI 11 and uses only ABI 1 to 3 calls.

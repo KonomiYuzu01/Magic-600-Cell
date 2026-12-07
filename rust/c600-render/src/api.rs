@@ -94,6 +94,12 @@ pub trait CoreAbi {
         let _ = (view, layout);
         Err(Status::UNSUPPORTED)
     }
+    /// ABI 11's `sa2_view_pan_set`: moves `view`'s picture by (dx, dy) pixels, x right and y down, inside its pane;
+    /// (0, 0) restores it. A core without it answers `UNSUPPORTED`.
+    fn view_pan_set(&mut self, view: u64, dx: i32, dy: i32) -> Result<(), Status> {
+        let _ = (view, dx, dy);
+        Err(Status::UNSUPPORTED)
+    }
     /// ADR-D02 B18's `sa2_transform_set` (added to ABI 10 before any release): the adopted revision's transform, the
     /// plane's rows u and v, the angle, the moving set (`PIECES` bytes of 0 or 1) and the phase, or `None` to clear
     /// it. A core without it answers `UNSUPPORTED`.

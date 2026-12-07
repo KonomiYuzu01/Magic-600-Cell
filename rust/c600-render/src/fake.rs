@@ -130,6 +130,8 @@ pub struct FakeCore {
     pub focuses: BTreeMap<u64, Sa2ViewFocus>,
     /// ABI 10: every view's layout kind that `sa2_view_layout_set` set and did not restore to the chain.
     pub layouts: BTreeMap<u64, u32>,
+    /// ABI 11: every view's pan (dx, dy) that `sa2_view_pan_set` set and did not restore to (0, 0).
+    pub pans: BTreeMap<u64, (i32, i32)>,
     /// ABI 7: the adopted revision's piece style by channel (fill, outline), dropped by an adoption.
     pub piece_styles: [Option<Vec<u8>>; 4], // fill, outline, slice and status
     /// ABI 7: the style slots 1 to 4 (index 0 is slot 1).
@@ -164,6 +166,7 @@ impl FakeCore {
             shapes: BTreeMap::new(),
             focuses: BTreeMap::new(),
             layouts: BTreeMap::new(),
+            pans: BTreeMap::new(),
             piece_styles: [None, None, None, None],
             view_styles: [None; 4],
             status_style: None,
@@ -787,6 +790,19 @@ impl CoreAbi for FakeCore {
             self.layouts.remove(&view);
         } else {
             self.layouts.insert(view, kind);
+        }
+        Ok(())
+    }
+
+    /// The header's range; device-free, so it works during device loss.
+    fn view_pan_set(&mut self, view: u64, dx: i32, dy: i32) -> Result<(), Status> {
+        if !(-VIEW_PAN_MAX..=VIEW_PAN_MAX).contains(&dx) || !(-VIEW_PAN_MAX..=VIEW_PAN_MAX).contains(&dy) {
+            return self.fail(Status::INVALID_ARGUMENT, "dx and dy must lie within -SA2_VIEW_PAN_MAX..SA2_VIEW_PAN_MAX");
+        }
+        if (dx, dy) == (0, 0) {
+            self.pans.remove(&view);
+        } else {
+            self.pans.insert(view, (dx, dy));
         }
         Ok(())
     }

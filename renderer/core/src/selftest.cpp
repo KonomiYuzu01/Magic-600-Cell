@@ -152,7 +152,7 @@ std::pair<uint64_t, uint64_t> ready_set(sa2::Product& product, const sa2::Prepar
     return {ticket, row.resource_set};
 }
 void run_cpu(Suite& suite, const Options& options) {
-    suite.check("abi", [] { expect(sa2_abi_version() == 10, "ABI version mismatch"); });
+    suite.check("abi", [] { expect(sa2_abi_version() == 11, "ABI version mismatch"); });
     suite.check("exports", [] {
         const auto dll = executable_path().parent_path() / "sa2_interop.dll";
         HMODULE module = LoadLibraryW(dll.c_str());
@@ -168,7 +168,7 @@ void run_cpu(Suite& suite, const Options& options) {
             "sa2_surface_detach", "sa2_surface_swap_chain", "sa2_view_shape_set", "sa2_style_set", "sa2_view_style_set", "sa2_frame_submit_panes", "sa2_frame_panes",
             "sa2_view_focus_set", "sa2_view_layout_set", "sa2_transform_set", "sa2_sticker_colours_set", "sa2_scene_look_set",
             "sa2_charts_set", "sa2_preview_poses_set", "sa2_preview_transform_set",
-            "sa2_status_style_set", "sa2_status_drawn", "sa2_adapter_luid"};
+            "sa2_status_style_set", "sa2_status_drawn", "sa2_adapter_luid", "sa2_view_pan_set"};
         // The header declares 19 functions (the packet's count of 21 is not
         // reflected in ABI v1). Test every declared name without inventing ABI.
         bool found = true;
@@ -1044,7 +1044,7 @@ void run_cpu(Suite& suite, const Options& options) {
     });
     suite.check("product describe", [] {
         const auto json = Json::parse(sa2::describe("abc", 0).dump());
-        expect(json.at("interface_version").integer() == 10 && json.at("backend_build").string() == "abc" && json.at("device_epoch").integer() == 1
+        expect(json.at("interface_version").integer() == 11 && json.at("backend_build").string() == "abc" && json.at("device_epoch").integer() == 1
             && json.at("device_removed").null() && json.at("evidence").array().empty(), "the SupportReport header is wrong");
         const auto& features = json.at("features");
         expect(features.object().size() == 8, "the SupportReport does not list eight rows");
@@ -1058,7 +1058,7 @@ void run_cpu(Suite& suite, const Options& options) {
         expect(sa2::removed_text(int32_t(0x887A0005)) == "0x887a0005", "the removal text is not 0x%08x");
         // ABI 5, route B: F22 and F23 on a sa2_create context with a surface.
         const auto route_b = Json::parse(sa2::describe("abc", 0, 3, true).dump());
-        expect(route_b.at("interface_version").integer() == 10 && route_b.at("device_epoch").integer() == 3, "the route B header is wrong");
+        expect(route_b.at("interface_version").integer() == 11 && route_b.at("device_epoch").integer() == 3, "the route B header is wrong");
         for (const char* row : {"F22", "F23"})
             expect(route_b.at("features").at(row).at("status").string() == "supported"
                 && route_b.at("features").at(row).at("layout_version").integer() == 1, "route B does not support F22 and F23");
@@ -1186,6 +1186,93 @@ void run_cpu(Suite& suite, const Options& options) {
             expect(rejects([&] { product.set_shape(5, laid); }) && product.shape(5) == sa2::ViewShape{},
                 "a Hopf layout was taken without the Hopf table");
         }
+    });
+    // ABI 11: a view's pan, its placement of the picture in an area, and that frames, panes and picks carry it.
+    suite.check("view pan", [] {
+        static_assert(SA2_VIEW_PAN_MAX == 8191, "the ABI 11 define changed");
+        sa2::ViewShape panned;
+        sa2::view_pan(SA2_VIEW_PAN_MAX, -SA2_VIEW_PAN_MAX, panned);
+        expect(panned.pan_x == SA2_VIEW_PAN_MAX && panned.pan_y == -SA2_VIEW_PAN_MAX, "a pan at the bound was not taken");
+        const std::pair<int32_t, int32_t> outside[] = {{SA2_VIEW_PAN_MAX + 1, 0}, {0, -SA2_VIEW_PAN_MAX - 1},
+                                                       {std::numeric_limits<int32_t>::min(), 0}, {0, std::numeric_limits<int32_t>::max()}};
+        for (const auto& pan : outside) {
+            auto kept = panned;
+            expect(rejects([&] { sa2::view_pan(pan.first, pan.second, kept); }) && kept == panned,
+                "a pan out of range was taken or changed the shape");
+        }
+        // The focus setter's helper keeps the pan (the interop's shape and layout setters write only their own fields).
+        sa2::view_focus(nullptr, panned);
+        expect(panned.pan_x == SA2_VIEW_PAN_MAX && panned.pan_y == -SA2_VIEW_PAN_MAX, "a focus reset lost the pan");
+        sa2::view_pan(0, 0, panned);
+        expect(panned == sa2::ViewShape{}, "a zero pan did not restore the defaults");
+        // A zero pan places at the area with the shape's zoom, bit for bit.
+        sa2::ViewShape zoomed;
+        zoomed.zoom = 1.37f;
+        auto at = sa2::placement(10, 20, 300, 200, zoomed);
+        expect(at.left == 10.0f && at.top == 20.0f && at.width == 300 && at.height == 200
+            && std::memcmp(&at.zoom, &zoomed.zoom, sizeof(float)) == 0, "a zero pan did not place at the area");
+        // A pan grows the viewport about the moved centre, covers the area and keeps the pixel scale.
+        const std::pair<int32_t, int32_t> pans[] = {{30, -40}, {-25, 0}, {0, 17}, {-300, 250}};
+        for (const auto& [dx, dy] : pans) {
+            auto shape = zoomed;
+            sa2::view_pan(dx, dy, shape);
+            at = sa2::placement(10, 20, 300, 200, shape);
+            expect(at.width == 300u + 2u * uint32_t(std::abs(dx)) && at.height == 200u + 2u * uint32_t(std::abs(dy))
+                && at.left + float(at.width) / 2.0f == 160.0f + float(dx) && at.top + float(at.height) / 2.0f == 120.0f + float(dy),
+                "a pan did not centre the grown viewport on the moved centre");
+            expect(at.left <= 10.0f && at.top <= 20.0f && at.left + float(at.width) >= 310.0f && at.top + float(at.height) >= 220.0f,
+                "a panned viewport does not cover its area");
+            expect(std::abs(double(at.zoom) * at.height / 2.0 - double(zoomed.zoom) * 200 / 2.0) < 1e-3
+                && (dy != 0 || std::memcmp(&at.zoom, &zoomed.zoom, sizeof(float)) == 0), "a pan changed the picture's pixel scale");
+        }
+        // The largest pan of an area of a 16384-pixel target stays inside D3D12's viewport bounds (-32768..32767).
+        const std::pair<int64_t, uint32_t> areas[] = {{0, 16384u}, {16383, 1u}, {0, 1u}};
+        for (const int32_t sign : {1, -1}) {
+            auto shape = zoomed;
+            sa2::view_pan(sign * SA2_VIEW_PAN_MAX, sign * SA2_VIEW_PAN_MAX, shape);
+            for (const auto& [x, w] : areas) {
+                at = sa2::placement(x, x, w, w, shape);
+                expect(at.left >= -32768.0f && at.left + float(at.width) <= 32767.0f && at.top >= -32768.0f
+                    && at.top + float(at.height) <= 32767.0f, "the largest pan leaves D3D12's viewport bounds");
+            }
+        }
+        // The pan is per view, drawn by the view's frames and panes, and an ID pass uses its frame's pan.
+        sa2::Product product;
+        EngineArrays engine(1, 0);
+        product.adopt(sa2::engine_image(&engine.image));
+        sa2::ViewShape moved;
+        sa2::view_pan(12, -7, moved);
+        product.set_shape(2, moved);
+        expect(product.shape(1) == sa2::ViewShape{} && product.shape(2).pan_x == 12 && product.shape(2).pan_y == -7, "a pan is not per view");
+        auto input = frame_input(1, 1);
+        input.view = 2;
+        auto plan = product.plan(input, 256, 256);
+        expect(plan.shape.pan_x == 12 && plan.shape.pan_y == -7, "a frame does not draw with its view's pan");
+        const auto first = frame_input(1, 1);
+        sa2_pane two[2]{};
+        for (uint32_t i = 0; i < 2; ++i) {
+            two[i].view = i + 1; two[i].view_generation = 1; two[i].x = int32_t(128 * i); two[i].width = 128; two[i].height = 256;
+            std::copy(std::begin(first.camera_matrix), std::end(first.camera_matrix), std::begin(two[i].camera_matrix));
+        }
+        const auto panes = product.plan_panes(first, two, 2, 256, 256);
+        expect(panes.panes[0].shape.pan_x == 0 && panes.panes[1].shape.pan_x == 12 && panes.panes[1].shape.pan_y == -7,
+            "a pane does not draw with its view's pan");
+        PreparationArrays arrays(2, 1, 1);
+        const auto readied = ready_set(product, sa2::preparation(&arrays.value), 0);
+        const uint8_t stamp[32]{};
+        product.activate(readied.second, stamp);
+        input.resource_set = readied.second;
+        plan = product.plan(input, 256, 256);
+        product.commit(input, plan, 1, 0);
+        product.produced(1, 100, 1);
+        product.set_shape(2, sa2::ViewShape{});
+        const auto pass = product.pick_plan(1, 10, 20);
+        expect(pass.pass && pass.input.shape.pan_x == 12 && pass.input.shape.pan_y == -7, "an ID pass does not use its frame's pan");
+        // Device loss and recovery keep it.
+        product.observe_removal(int32_t(0x887A0005));
+        product.set_shape(3, moved);
+        product.recovered(sa2::DeviceEpoch + 1);
+        expect(product.shape(3) == moved, "a pan was lost across device loss and recovery");
     });
     // ABI 7 (ADR-D02 B14): the piece style and the style slots, without a device.
     suite.check("piece style", [] {
@@ -1927,6 +2014,7 @@ Options parse(int argc, char** argv, bool& colours, bool& error_overlay) {
         else if (arg == "--sweep") options.sweep = true;
         else if (arg == "--slice") options.slice = true;
         else if (arg == "--raw") options.raw = true;
+        else if (arg == "--pan") options.pan = true;
         else if (arg == "--colours") colours = true;
         else if (arg == "--error") error_overlay = true;
         else if (arg == "--hopf") options.hopf = value();
@@ -1999,6 +2087,10 @@ Options parse(int argc, char** argv, bool& colours, bool& error_overlay) {
     expect(!error_overlay || (options.mode == "warp" && options.child.empty() && !options.stages && !options.poses && !options.shape
         && !options.style && !options.panes && !options.focus && options.hopf.empty() && !options.sweep && !options.slice
         && !options.raw && !colours && options.measure.empty() && !options.prepares), "--error requires --warp, alone");
+    // ABI 11: the view pan check runs on WARP only, alone.
+    expect(!options.pan || (options.mode == "warp" && options.child.empty() && !options.stages && !options.poses && !options.shape
+        && !options.style && !options.panes && !options.focus && options.hopf.empty() && !options.sweep && !options.slice
+        && !options.raw && !colours && !error_overlay && options.measure.empty() && !options.prepares), "--pan requires --warp, alone");
     // C9 U5c: the overdraw measurement also runs on WARP only, alone.
     expect(options.measure.empty() || (options.mode == "warp" && options.child.empty() && !options.stages && !options.out.empty()
         && options.frames + uint64_t(options.traced) > 0), "--measure-stages requires --warp, --out and frames, without --stages");
@@ -2038,6 +2130,7 @@ int main(int argc, char** argv) {
         else if (options.sweep) sa2test::run_sweep(suite, options);
         else if (options.slice) sa2test::run_slice(suite, options);
         else if (options.raw) sa2test::run_raw(suite, options);
+        else if (options.pan) sa2test::run_pan(suite, options);
         else if (colours) sa2test::run_colours(suite, options);
         else if (error_overlay) sa2test::run_error(suite, options);
         else sa2test::run_gpu(suite, options);

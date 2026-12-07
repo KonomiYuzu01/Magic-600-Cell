@@ -301,6 +301,16 @@ impl<C: CoreAbi> RenderBackend<C> {
         self.core.view_layout_set(view.0, row.as_ref()).map_err(|status| self.error(status))
     }
 
+    /// ABI 11: moves `view`'s picture by (dx, dy) pixels, x right and y down, in every frame and pane that draws it and
+    /// in their ID passes, so a pick follows it; (0, 0) restores it. The core keeps it across a recovery and with the
+    /// view's shape, focus and layout. A value beyond [`VIEW_PAN_MAX`] is refused before the core is asked.
+    pub fn set_view_pan(&mut self, view: ViewId, dx: i32, dy: i32) -> Result<(), Error> {
+        if !(-VIEW_PAN_MAX..=VIEW_PAN_MAX).contains(&dx) || !(-VIEW_PAN_MAX..=VIEW_PAN_MAX).contains(&dy) {
+            return Err(Error::invalid("a view pan lies outside -VIEW_PAN_MAX..VIEW_PAN_MAX"));
+        }
+        self.core.view_pan_set(view.0, dx, dy).map_err(|status| self.error(status))
+    }
+
     /// ABI 9: the focus `view`'s frames and their ID passes draw with, or `None` for the defaults. The core keeps it
     /// across a recovery. A value out of the header's range is refused before the core is asked.
     pub fn set_view_focus(&mut self, view: ViewId, focus: Option<Sa2ViewFocus>) -> Result<(), Error> {

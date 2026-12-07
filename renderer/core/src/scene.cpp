@@ -1044,7 +1044,8 @@ struct Scene::Impl {
                       uint64_t set_ticket, D3D12_CPU_DESCRIPTOR_HANDLE rtv, UINT width, UINT height, const float* colour, const D3D12_RECT* pixel,
                       const Buffer* style = nullptr, const Buffer* style_constants = nullptr, const D3D12_RECT* area = nullptr,
                       bool clear = true, bool turning = false, const Buffer* sticker_colours = nullptr,
-                      const ProductGpu::PreviewBinding* preview = nullptr, bool before = false, size_t status_pane = 0) {
+                      const ProductGpu::PreviewBinding* preview = nullptr, bool before = false, size_t status_pane = 0,
+                      const Placement* placed = nullptr) {
         auto& p = product_gpu();
         const auto [visible, instances] = product_set(set_ticket);
         list->SetPipelineState(pipeline); list->SetGraphicsRootSignature(style ? p.styled_root.Get() : p.root.Get());
@@ -1071,7 +1072,11 @@ struct Scene::Impl {
             list->SetGraphicsRootShaderResourceView(i + 10, preview && !before && i >= 1 && i <= 3
                 ? preview->pose[i - 1] : additional[i]->resource->GetGPUVirtualAddress());
         // ABI 8: a pane's area sets the viewport and the scissor; a composite frame clears only before its first pane.
-        const D3D12_VIEWPORT viewport = area
+        // ABI 11: a view's placement (its pan) sets the viewport instead; the scissor stays at the area. A zero pan
+        // places the viewport at the area itself, so the viewport is the same either way.
+        const D3D12_VIEWPORT viewport = placed
+            ? D3D12_VIEWPORT{placed->left, placed->top, float(placed->width), float(placed->height), 0, 1}
+            : area
             ? D3D12_VIEWPORT{float(area->left), float(area->top), float(area->right - area->left), float(area->bottom - area->top), 0, 1}
             : D3D12_VIEWPORT{0, 0, float(width), float(height), 0, 1};
         const D3D12_RECT rect = pixel ? *pixel : area ? *area : D3D12_RECT{0, 0, LONG(width), LONG(height)};
@@ -1570,7 +1575,10 @@ void Scene::product_frame(ID3D12GraphicsCommandList* list, const sa2_frame_input
     p.pane_count[ring] = 0; // ABI 8: a one-view frame
     g.begin_status_capture(list, ring, 1, plan.status);
     std::array<float, 16> camera; std::copy(std::begin(input.camera_matrix), std::end(input.camera_matrix), camera.begin());
-    const auto c = g.product_constants(camera, input.viewport_width, input.viewport_height, plan.pose_count, plan.shape);
+    // ABI 11: the view's pan places the picture in the whole target (placement; a zero pan changes nothing).
+    const auto placed = placement(0, 0, input.viewport_width, input.viewport_height, plan.shape);
+    auto drawn = plan.shape; drawn.zoom = placed.zoom;
+    const auto c = g.product_constants(camera, placed.width, placed.height, plan.pose_count, drawn);
     std::memcpy(p.cb_data[ring], &c, sizeof(c));
     list->EndQuery(p.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2 * ring);
     list->BeginQuery(p.statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, ring);
@@ -1582,7 +1590,8 @@ void Scene::product_frame(ID3D12GraphicsCommandList* list, const sa2_frame_input
         style = plan.style ? &copy.style : &p.no_instances;
     }
     g.product_draw(list, pso, p.cb[ring], copy, plan.set_ticket, target, input.viewport_width, input.viewport_height, background, nullptr,
-                   style, style ? &p.style_cb[ring] : nullptr, nullptr, true, plan.shape.turn != 0.0f, &p.sticker_colours[ring]);
+                   style, style ? &p.style_cb[ring] : nullptr, nullptr, true, plan.shape.turn != 0.0f, &p.sticker_colours[ring],
+                   nullptr, false, 0, &placed);
     g.end_status_capture(list);
     list->EndQuery(p.statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, ring);
     list->EndQuery(p.timestamps.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 2 * ring + 1);
@@ -1674,7 +1683,10 @@ void Scene::product_frame_panes(ID3D12GraphicsCommandList* list, const sa2_frame
         const auto pose_count = preview_pane && !before ? plan.preview->poses.pose_count : plan.pose_count;
         const size_t slot = size_t(ring) * SA2_PANES_MAX + i;
         std::array<float, 16> camera; std::copy(std::begin(pane.pane.camera_matrix), std::end(pane.pane.camera_matrix), camera.begin());
-        const auto c = g.product_constants(camera, pane.pane.width, pane.pane.height, pose_count, pane.shape);
+        // ABI 11: the pane's view's pan places the picture in the pane (placement; a zero pan changes nothing).
+        const auto placed = placement(pane.pane.x, pane.pane.y, pane.pane.width, pane.pane.height, pane.shape);
+        auto drawn = pane.shape; drawn.zoom = placed.zoom;
+        const auto c = g.product_constants(camera, placed.width, placed.height, pose_count, drawn);
         std::memcpy(p.pane_cb_data[slot], &c, sizeof(c));
         ID3D12PipelineState* pso = surface ? p.surface_pso.Get() : p.draw_pso.Get();
         const Buffer* style = nullptr;
@@ -1688,7 +1700,7 @@ void Scene::product_frame_panes(ID3D12GraphicsCommandList* list, const sa2_frame
         list->BeginQuery(p.pane_statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, UINT(slot));
         g.product_draw(list, pso, p.pane_cb[slot], copy, preview_pane ? 0 : pane.set_ticket, target, input.viewport_width, input.viewport_height, background, nullptr,
                        style, style ? &p.pane_style_cb[slot] : nullptr, &area, i == 0, pane.shape.turn != 0.0f, &p.sticker_colours[ring],
-                       preview_pane ? &preview : nullptr, before, i);
+                       preview_pane ? &preview : nullptr, before, i, &placed);
         list->EndQuery(p.pane_statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, UINT(slot));
         list->ResolveQueryData(p.pane_statistics.Get(), D3D12_QUERY_TYPE_PIPELINE_STATISTICS, UINT(slot), 1, p.pane_read.resource.Get(),
                                uint64_t(ring) * 512 + i * 128);
@@ -1718,8 +1730,12 @@ uint64_t Scene::product_pick(uint64_t ticket, const PassInput& input, ID3D12Comm
         std::memcpy(g.map(pick.style), &input.view_style, sizeof(input.view_style)); pick.style.resource->Unmap(0, nullptr);
     }
     const bool pane = input.view_width != 0; // ABI 8: a composite frame's pane draws at its own size and origin
-    const auto c = g.product_constants(input.camera, pane ? input.view_width : input.width, pane ? input.view_height : input.height,
-                                       input.pose_count, input.shape);
+    // ABI 11: the pass places the picture as its frame or pane did, with the pan it drew with (input.shape), so the
+    // pixel under the point is the pixel the frame showed there.
+    const auto placed = pane ? placement(input.origin_x, input.origin_y, input.view_width, input.view_height, input.shape)
+                             : placement(0, 0, input.width, input.height, input.shape);
+    auto drawn = input.shape; drawn.zoom = placed.zoom;
+    const auto c = g.product_constants(input.camera, placed.width, placed.height, input.pose_count, drawn);
     std::memcpy(g.map(pick.constants), &c, sizeof(c)); pick.constants.resource->Unmap(0, nullptr);
     auto& stored = p.picks[ticket] = std::move(pick);
     bool submitted = false;
@@ -1734,7 +1750,8 @@ uint64_t Scene::product_pick(uint64_t ticket, const PassInput& input, ID3D12Comm
         const Buffer* style = input.styled ? (input.piece_style ? &copy.style : &p.no_instances) : nullptr;
         g.product_draw(list, pipeline, stored.constants, copy, input.set_ticket,
                        p.id_heap->GetCPUDescriptorHandleForHeapStart(), input.width, input.height, zero, &pixel, style,
-                       style ? &stored.style : nullptr, pane ? &area : nullptr, true, input.shape.turn != 0.0f);
+                       style ? &stored.style : nullptr, pane ? &area : nullptr, true, input.shape.turn != 0.0f, nullptr, nullptr,
+                       false, 0, &placed);
         g.texture_barrier(list, p.id_target.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
         D3D12_TEXTURE_COPY_LOCATION destination{}; destination.pResource = stored.read.resource.Get();
         destination.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;

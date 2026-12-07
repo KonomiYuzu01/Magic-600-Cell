@@ -2183,6 +2183,21 @@ int32_t sa2_view_layout_set(sa2_context* ctx, uint64_t view, const sa2_view_layo
     });
 }
 
+// ABI 11: a view's pan (sa2_interop.h). Device-free product state, kept with the view's shape, so it works during
+// device loss; the shape, focus and layout setters keep it.
+int32_t sa2_view_pan_set(sa2_context* ctx, uint64_t view, int32_t dx, int32_t dy) {
+    return invoke(ctx, "sa2_view_pan_set", [&] {
+        context(ctx);
+        sa2::ViewShape checked;
+        sa2::view_pan(dx, dy, checked);
+        auto& scene = product_scene(ctx);
+        auto merged = scene.product.shape(view);
+        sa2::view_pan(dx, dy, merged);
+        scene.product.set_shape(view, merged);
+        return SA2_OK;
+    });
+}
+
 // ABI 7: per-piece style (sa2_interop.h). Device-free product state, so both work during device loss.
 int32_t sa2_style_set(sa2_context* ctx, uint64_t revision, const uint8_t* piece_style, uint32_t channel) {
     return invoke(ctx, "sa2_style_set", [&] {

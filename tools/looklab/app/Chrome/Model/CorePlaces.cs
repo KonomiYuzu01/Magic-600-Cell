@@ -28,6 +28,10 @@ public sealed record CoreView(IReadOnlyList<double> Q, double CellShrink, double
     public Func<int, double[], (double X, double Y, double Z)>? Chart { get; init; }
     public int RawSign { get; init; }
     public double FocusCosMax { get; init; } = double.PositiveInfinity;
+    // The owner's pan (1 December 2026; the core's ABI 11, sa2_view_pan_set): how far the core moves the view's picture
+    // inside its pane, as a share of the pane's width and height, x right and y down. Zero places as before.
+    public double PanX { get; init; }
+    public double PanY { get; init; }
 }
 
 // ADR-D03 C1: one anchor of the strip as a view draws it (CorePlaces.AnchorPlaces): the anchor's name, its place in the
@@ -298,8 +302,16 @@ public sealed class CorePlaces
         double z = 5 - pz;
         if (z < .05 || z > 100 || !(view.Aspect > 0)) return null;
         double x = px * view.Zoom / view.Aspect / z, y = py * view.Zoom / z;
-        if (Math.Abs(x) > 1 || Math.Abs(y) > 1 || !double.IsFinite(x) || !double.IsFinite(y)) return null;
-        return ((x + 1) / 2, (1 - y) / 2);
+        if (view.PanX == 0 && view.PanY == 0)
+        {
+            if (Math.Abs(x) > 1 || Math.Abs(y) > 1 || !double.IsFinite(x) || !double.IsFinite(y)) return null;
+            return ((x + 1) / 2, (1 - y) / 2);
+        }
+        // A panned view: the core moves the picture by the pan and cuts it at the pane (its scissor), not at the
+        // unmoved clip square, so a point shows where it lands inside the pane.
+        double u = (x + 1) / 2 + view.PanX, v = (1 - y) / 2 + view.PanY;
+        if (!double.IsFinite(u) || !double.IsFinite(v) || u < 0 || u > 1 || v < 0 || v > 1) return null;
+        return (u, v);
     }
 
 }
