@@ -130,6 +130,10 @@ public sealed class Keymap
     public static string KeyName(bool ctrl, bool alt, bool shift, string key) =>
         (ctrl ? "Ctrl+" : "") + (alt ? "Alt+" : "") + (shift ? "Shift+" : "") + key;
 
+    // A chord's key without its modifiers: what KeyName was given as the key. A chord that ends in "+" has "+" itself
+    // as its key.
+    public static string KeyOf(string chord) => chord.EndsWith("+", StringComparison.Ordinal) ? "+" : chord[(chord.LastIndexOf('+') + 1)..];
+
     private static string CheckKey(string key)
     {
         string[] parts = key.Split('+');

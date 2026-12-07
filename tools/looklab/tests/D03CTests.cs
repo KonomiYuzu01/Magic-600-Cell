@@ -55,6 +55,7 @@ internal static partial class Program
         ("D03C19ALayoutKeepsItsWorkingArrangement", D03C19ALayoutKeepsItsWorkingArrangement),
         ("D03C19OnlySaveAsWritesTheUsersStore", D03C19OnlySaveAsWritesTheUsersStore),
         ("D03C19TheSessionsLayoutLoadsOnceAndSaysSo", D03C19TheSessionsLayoutLoadsOnceAndSaysSo),
+        ("D03C19ASavedNameInAnotherCaseIsTheSameLayout", D03C19ASavedNameInAnotherCaseIsTheSameLayout),
         ("D03C20APreparedLayoutAppliesOnlyByApply", D03C20APreparedLayoutAppliesOnlyByApply),
         ("D03C20TheSchematicNamesItsBoxesAndWhatCloses", D03C20TheSchematicNamesItsBoxesAndWhatCloses),
         ("D03C21AChangeThePointerDidNotMakeIsNamed", D03C21AChangeThePointerDidNotMakeIsNamed),
@@ -117,7 +118,9 @@ internal static partial class Program
         // Stale after any layout change: it is said and not applied, and a refused Apply makes no step.
         previews.Prepare("layout.stacked", "Stacked", "layout.6cs", arranged => arranged.SetPairArrangement("stacked", .5)); held = previews.Current!;
         Check(held.Revision == previews.Revision && !previews.Stale, "a fresh preview is stale");
-        Check(model.SetPairMaximised(true) && !previews.Stale, "a change that is not of the stored arrangement made the preview stale");
+        // Any layout change (ADR-D03.6): the maximised pair, which no stored arrangement holds, is one, and restoring it
+        // is another.
+        Check(model.SetPairMaximised(true) && previews.Stale && model.SetPairMaximised(false) && previews.Stale, "maximising the pair did not make the preview stale, or restoring it made it fresh");
         Check(model.Drop("log", "editor", DropZone.Tab) && previews.Stale, "a layout change did not make the preview stale");
         // The frame records the solver's own change after it is laid out, as its tracker does on a rebuild.
         tracker.Record();
@@ -128,6 +131,22 @@ internal static partial class Program
         // The program runs again: the new preview is read at the new revision.
         Equal(previews.Prepare("layout.stacked", "Stacked", "layout.6cs", arranged => arranged.SetPairArrangement("stacked", .5)), null, "the program runs again");
         Check(!previews.Stale && previews.Current!.Revision == previews.Revision && previews.Apply() == null && model.PairArrangement == "stacked" && model.IsOpen("log"), "the new preview does not apply on the changed layout");
+        // The parts of the layout the frame model does not hold, as the host names them: giving them is no change, and
+        // a change of one (here the density) is a layout change.
+        Equal(previews.Prepare("layout.side", "Side", "layout.6cs", arranged => arranged.SetPairArrangement("side", .5)), null, "a third layout is prepared");
+        string rest = "solve\ncomfortable\nlabels"; int read = previews.Revision;
+        previews.Rest = () => rest;
+        Check(!previews.Stale && previews.Revision == read, "naming the rest of the layout made the preview stale");
+        rest = "solve\ncompact\nlabels";
+        Check(previews.Stale && previews.Revision == read + 1 && previews.ApplyReason() == LayoutPreviews.StaleReason(previews.Current!), "a change of the density did not make the preview stale");
+        previews.Rest = null;
+        Check(previews.Revision == read + 1, "taking the host's part away moved the revision");
+        // Each change of the frame model is seen as it is made; a previews object that is let go sees none.
+        model.SetPairMaximised(true); model.SetPairMaximised(false);
+        Check(previews.Revision == read + 3, "a change and its return are not two revisions");
+        previews.Dispose();
+        model.SetPairMaximised(true); model.SetPairMaximised(false);
+        Check(previews.Revision == read + 3, "a previews object that was let go still listens to the frame model");
         // The words.
         Equal(LayoutPreviews.ChipText(held, false), "Layout: Stacked", "the chip"); Equal(LayoutPreviews.ChipText(held, true), "Layout: Stacked (stale)", "a stale chip");
         Equal(LayoutPreviews.ChipTip(held, false), "A layout prepared by layout.stacked (layout.6cs). Open it to see what it would change; nothing moves before Apply", "the chip's tooltip");
@@ -426,6 +445,26 @@ internal static partial class Program
     // session holds for it takes effect, once, and one notice says so; Reset restores the layout's own and the session's
     // does not come back; with the switch off the layout opens at its own arrangement. A session layout that fails the
     // check is refused whole.
+    // A saved layout's name is one name in any case: its working arrangement and the session's are found by it, and
+    // saving over it in another case leaves nothing behind under the old spelling.
+    private static void D03C19ASavedNameInAnotherCaseIsTheSameLayout()
+    {
+        var keeps = new LayoutKeeps(); var model = new FrameModel();
+        string own = model.Store();
+        model.Drop("editor", FrameModel.Pair, DropZone.Right); string edited = model.Store();
+        string id = keeps.Save("Blocks", own);
+        Check(id == "user:Blocks" && keeps.Working(id) == null, "a layout that was just saved has a working arrangement");
+        keeps.Keep(id, edited, own);
+        Check(keeps.Working("user:Blocks") == edited && keeps.Working("user:blocks") == edited, "a saved layout's working arrangement is not found by its name in another case");
+        string again = keeps.Save("blocks", edited);
+        Check(again == "user:blocks" && keeps.Saved.SequenceEqual(new[] { "user:blocks" }) && keeps.Name("user:BLOCKS") == "blocks", "saving over a name in another case is not the one layout under the new spelling");
+        Check(keeps.Working("user:Blocks") == null && keeps.Working(again) == null, "saving over a name in another case left the old spelling's working arrangement behind");
+        keeps.Keep("user:BLOCKS", own, edited); keeps.Forget("user:blocks");
+        Check(keeps.Working("user:BLOCKS") == null && keeps.Working("user:Blocks") == null, "Forget does not find the layout by its name in another case");
+        Equal(keeps.SetSession("user:Blocks", own), null, "the session's arrangement for the saved layout");
+        Check(keeps.TakeSession("user:blocks") == own && keeps.TakeSession("user:Blocks") == null, "the session's layout is not given once to the layout in any case");
+    }
+
     private static void D03C19TheSessionsLayoutLoadsOnceAndSaysSo()
     {
         var desk = new LayoutDesk();
@@ -1206,6 +1245,8 @@ internal static partial class Program
         Check(PreviewFlips.Next(false, null, false) && !PreviewFlips.Next(true, null, false) && PreviewFlips.Next(true, "off", true), "what the row leaves the flip at");
         // A key with modifiers is held by its last part, as a radial menu's key is.
         Check(PreviewFlips.HeldBy("K") == "K" && PreviewFlips.HeldBy("Shift+V") == "V" && PreviewFlips.HeldBy("Ctrl+Shift+Enter") == "Enter", "the key that holds");
+        Check(Keymap.KeyOf("Ctrl++") == "+" && Keymap.KeyOf("+") == "+" && Keymap.KeyOf("Shift+Kp Enter") == "Kp Enter" && Keymap.KeyOf(Keymap.KeyName(true, false, true, "Kp Enter")) == "Kp Enter",
+            "a chord's key is not what the keymap's key name was given");
         CommandRegistry table = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
         Check(!table.Commands.ContainsKey(PreviewFlips.Row), "the table has the flip's row now: delete the draft row (CR-D03-18)");
     }
