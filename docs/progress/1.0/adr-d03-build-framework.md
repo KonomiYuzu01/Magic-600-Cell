@@ -2582,8 +2582,9 @@ Block 5: 31 hours, 5 steps.
   - The word stays beside each set-kind glyph until the glyph reads alone at 16 px (the integrator's reading of
     A3, 7 December 2026); the owner's sitting judges that.
   - Left for the art line: the drawings (`docs/progress/1.0/adr-d03-art-hooks.md`).
-  - Not placed by any step: `block.mark.*` (attained, protected, selected), which ADR-D03.23 puts in the views
-    and on Library rows. C8 draws the block outlines and anchors only. It is listed for the integrator.
+  - Not placed here: `block.mark.*` (attained, protected, selected), which ADR-D03.23 puts in the views and on
+    Library rows. C8 draws the block outlines and anchors only. The marks are step C22 of the second wave
+    (section 12.7).
   - Checks: one console test; one Look Lab check (the three places, on and off); pins; the window script
     `d03-d-instruments` (the rail and the Library; the focus-layer editor opens only with a bound state, so its
     kinds are the Look Lab check's). The owner's sitting takes row 66.
@@ -2789,7 +2790,19 @@ Rows outside those 21 that stay open:
 - **Closed:** D03-G-01 (point 12) has no recorded content, and the owner does not recall it (7 December 2026).
   Nothing is built, and it reopens if its content is found.
 
-At A1's size midpoints the second wave and the commit-key step are about 45 agent hours.
+One step joins the second wave from ADR-D03's own clauses, so that no clause is left unplaced (the integrator's
+answer of 7 December 2026 to block 6's list):
+
+**C22. Block marks in the views and on Library rows.** ADR-D03.23; ADR-D01.69; D03-C-14 (the marks), D03-C-15 (the
+rest).
+- **Add:** `block.mark.*` beside each block's outline in a view's block map, and before the name on the Library's
+  block rows: attained, protected and selected, as separate marks, each from what the sample says of the block. Each
+  is ADR-D01.77's placeholder square, drawn through the one drawing call every placeholder uses. By hooks to C8's
+  layer and to the Library, off until the shell's sample mode asks, as D15's are. A block in none of the three
+  states draws no mark, and a state the sample cannot tell draws none and is named in the step's record.
+- **Machine:** L, F. 5 hours.
+
+At A1's size midpoints the second wave and the commit-key step are about 45 agent hours, and C22 adds about 5.
 
 ### 12.8 Estimate
 
@@ -2805,7 +2818,7 @@ At A1's size midpoints the second wave and the commit-key step are about 45 agen
 | **Part 2** | **50** | **271** | **7** |
 
 - **How large the remaining build is:** about 271 agent hours in 50 steps, so 50 commits plus 7 failing-check
-  commits and the fixes that the full-tier runs ask for, in 7 pull requests. The second wave adds about 45 hours
+  commits and the fixes that the full-tier runs ask for, in 7 pull requests. The second wave adds about 50 hours
   after block 7. The plan's figure for the rest of the build was about 350 agent hours at the size midpoints, an
   upper bound; part 2 is smaller because 8 picks need no build and the core changes are listed and not built.
 - **At the measured pace.** D02's build was estimated at about 210 agent hours in 36 steps and ran in about five
