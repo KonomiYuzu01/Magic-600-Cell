@@ -776,6 +776,33 @@ EXPECT[PRESETS] = expect_presets
 IN_SAMPLE_MODE.add(PRESETS)
 
 
+def capture_only(steps: list[str]):
+    """A capture-only script's expectation: the steps played are the script's, and the frame's error lamp counts no
+    failure. It judges nothing else: the script is played for its pictures (tools/cloud/windows/capture.ps1)."""
+    def expect(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+        played = [dump.get("do") for dump in dumps]
+        problems = [] if played == steps else [f"the steps written were {played}"]
+        for dump in dumps:
+            errors = dump.get("errors") or {}
+            if errors.get("lamp") is not True or errors.get("count") != 0 or errors.get("failures") != 0:
+                problems.append(f"step {dump.get('step')}: the error lamp is {errors!r}")
+        return problems
+    return expect
+
+
+# Block 4's capture script (the integrator's request, 7 December 2026): the history view and a selected entry (C14),
+# the pin (C15), the view presets' radial menu (C12) and the Inspector's View section, where the class opacity
+# fields are (C13). What the core draws for them (the arrow, the dimming, the outlines) is not in a chrome-lane
+# picture.
+VIEWS = "d03-c-views"
+VIEWS_STEPS = ["start", "wait 2500 ms", "click DockRail_history_sample", "command view.open history", "click HistoryEntry1",
+               "wait 1500 ms", "command view.pin history", "click HistoryEntry3", "wait 1501 ms", "hover GlobalFrame",
+               "command view.preset.radial", "wait 1502 ms", "chord Escape", "click DockRail_inspector", "click ScopeGlobal",
+               "wait 2501 ms"]
+EXPECT[VIEWS] = capture_only(VIEWS_STEPS)
+IN_SAMPLE_MODE.add(VIEWS)
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); never rebinds them."""
     global _RUN

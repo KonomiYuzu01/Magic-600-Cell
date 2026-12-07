@@ -2066,6 +2066,24 @@ Block 4: 47 hours, 8 steps and 1 check commit, with the two carried-over checks.
 
 **Block 5: frame and layouts** (after O-2 merges).
 
+**Two capture-only scripts for milestone 1** (the integrator, 7 December 2026), so the capture lane can show what
+blocks 3 and 4 added to the window.
+- **As built:**
+  - `d03-a-menus` (block 3): the radial editor on the view radial (`radial.edit`), Settings on one setting
+    (`settings.show`), the command palette with a search, and the learning card LV8 (`learn.card.open`).
+  - `d03-c-views` (block 4): the History view opened from the dock and following an entry (`view.open`), pinned
+    (`view.pin`) with another entry selected, the presets' radial on Global (`view.preset.radial`), and the
+    Inspector's View section on Global's scope.
+  - Each runs in sample mode and expects only that every step found its control and that the error lamp is on with
+    no error and no failure. Each is registered by its track's sidecar (`d03_a.py`, `d03_c.py`).
+  - A History entry's label carries a name (`HistoryPanel.EntryName`) where the dock is followed, so a script can
+    press an entry; the d03-ui lane checks the name and that a press on it reaches the row.
+  - No lane here plays a window script, so the capture lane's run is their first play. The capture lane's tour
+    names them on the capture branch only; that file is the capture lane's.
+- **After the read of block 4** (the integrator, 7 December 2026): the comment on the shell's focus step says the
+  rule as it is now (a class under 1 wins over the focus layer), and the held send's console test pins the height
+  mode's bytes as fixed words.
+
 **C17. Panel states.** ADR-D03.10, .11; T1-Q6 (a), T1-K2; D03-P-12, P-34.
 - **Add:** `Chrome/Model/PanelStates.cs` holds two axes: content (empty, loading, error, ready, stale) and activity
   (idle, busy), so stale and busy can be set together; the plate, the stripes and the tab's ring with Cancel

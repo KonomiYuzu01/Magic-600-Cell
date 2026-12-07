@@ -1159,6 +1159,9 @@ internal static partial class Program
         Equal(Words(StyleSends.Held(4, 9, -1, new[] { -1, 4 }, false)), "0,0,0,0", "a piece outside the puzzle");
         // With a fill height sent, each byte is the height mode's: the stroke, no overlay ink, the error bit kept.
         byte[] high = StyleSends.Held(pieces, 2, 5, errors, true);
+        // A fixed byte for the selected piece that is also an error: stroke 1, no ink in bits 2 and 3, the error bit.
+        Equal(high[5], (byte)0x11, "the selected error piece's byte in the height mode");
+        Equal(Words(high), "0,0,2,0,0,17,0,16", "the height mode's held words");
         for (int piece = 0; piece < pieces; piece++)
             Equal(high[piece], JumbleStyle.Encode(plain[piece], 0, true, OverlayInk.None, false, false).Outline, $"piece {piece} in the height mode");
         Check(high.All(word => (word & 0x0c) == 0) && (high[5] & StyleSends.Error) != 0 && (high[5] & 3) == StyleSends.Selected && (high[2] & 3) == StyleSends.Hovered, "the height mode's held bytes");

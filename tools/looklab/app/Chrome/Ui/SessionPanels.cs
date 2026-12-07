@@ -658,6 +658,8 @@ public sealed partial class HistoryPanel : VBoxContainer
     }
 
     // An entry's row: its origin, name, id and time, its toggle and rollback, and its signature in the rail's order.
+    public static string EntryName(int index) => "HistoryEntry" + index.ToString(CultureInfo.InvariantCulture);
+
     private Control EntryRow(TokenSet t, int index, bool undone, IReadOnlyList<int>? order)
     {
         HistoryEntry entry = Moves.Entries[index];
@@ -673,6 +675,9 @@ public sealed partial class HistoryPanel : VBoxContainer
         if (Selects)
         {
             row.FocusMode = FocusModeEnum.All;
+            // A window script's click finds an entry's name by the entry's place in the list (EntryName); the press
+            // on the name is a press on the row.
+            if (row.FindChild("EntryWords", true, false)?.GetChild(0) is Label named) named.Name = EntryName(index);
             foreach (Label word in row.FindChildren("*", "Label", true, false).OfType<Label>())
                 if (word.MouseFilter == MouseFilterEnum.Stop) word.MouseFilter = MouseFilterEnum.Pass;
             row.GuiInput += input =>

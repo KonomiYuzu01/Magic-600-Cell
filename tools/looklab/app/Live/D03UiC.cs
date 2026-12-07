@@ -43,7 +43,11 @@ internal static class D03UiC
         // A dock that no host follows is as it was: its rows take no press.
         Press(RowOf(moves.Entries[0].Id));
         Require(!history.Selects && history.Selected == null, fault, "a History dock that no host follows took a press as a selection");
+        Require(history.List.FindChild(HistoryPanel.EntryName(0), true, false) == null, fault, "a History dock that no host follows names its entries for a script's click");
         (Action open, Action close, Action stop) = HistoryViewPanel.Follow(frame, history, new FreeViews(), handed.Add, () => HistoryViews.Moved(moves, history.Selected, map, pieces));
+        // A followed dock names each entry's name by its place, and the name lets a press through to its row.
+        Require(history.List.FindChild(HistoryPanel.EntryName(0), true, false) is Label named && named.Text == moves.Entries[0].Name && named.MouseFilter != Control.MouseFilterEnum.Stop
+            && named.GetParent().GetParent().GetParent() == RowOf(moves.Entries[0].Id), fault, "a followed History dock does not name its first entry for a script's click");
         ViewBinding? pair = frame.BindingOf(FrameModel.Pair);
         int revision = moves.Revision;
         static int[] Set(bool[]? moved) => moved == null ? Array.Empty<int>() : Enumerable.Range(0, moved.Length).Where(piece => moved[piece]).ToArray();

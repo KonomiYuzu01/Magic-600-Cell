@@ -1,0 +1,21 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-a-menus",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 block 3, capture only, in sample mode on the base puzzle: the radial editor on the View and display radial (A18); settings.show puts the focus on the Density control of the Appearance panel (A19); the palette lists the Settings group for the word settings (A19); Open card shows LV8's card with its reward line (E7, E8). The expectation checks the steps and the error lamp and nothing else: the script is played for its pictures.",
+  "steps": [
+    {"wait_ms": 2500},
+    {"command": "radial.edit", "argument": "radial.view"},
+    {"wait_ms": 1500},
+    {"chord": "Escape"},
+    {"command": "settings.show", "argument": "appearance.density"},
+    {"wait_ms": 1501},
+    {"chord": "F1"},
+    {"text": "settings"},
+    {"wait_ms": 1200},
+    {"chord": "Escape"},
+    {"command": "learn.card.open", "argument": "LV8"},
+    {"wait_ms": 2501}
+  ]
+}
