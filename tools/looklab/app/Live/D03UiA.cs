@@ -94,7 +94,7 @@ internal static class D03UiA
             host.AddChild(field);
             field.GrabFocus();
             // Leave edit mode where this engine has the call, so the field holds the focus without editing.
-            field.Call("unedit");
+            if (field.HasMethod("unedit")) field.Call("unedit");
             TypeX();
             Require(ran.Count == 0, fault, "a typed x ran a row while a text field held the focus: " + string.Join(", ", ran));
             field.Edit();
