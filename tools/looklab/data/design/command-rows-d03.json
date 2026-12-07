@@ -215,6 +215,16 @@
    ],
    "note": "Applies the layout that the log shown carries, as one layout-history step. Only on a log that passes model_match; its view and preferences are never applied. Argument: none.",
    "request": "CR-D03-9"
+  },
+  {
+   "id": "file.log.compare",
+   "label": "Compare with log",
+   "kind": "workspace",
+   "contexts": [
+    "any"
+   ],
+   "note": "Opens another checked log beside the log shown and compares the two. Argument: the other log's name, or an edge, a colon and the name; none closes the comparison.",
+   "request": "CR-D03-19"
   }
  ]
 }

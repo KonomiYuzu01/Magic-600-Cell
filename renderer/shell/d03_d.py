@@ -344,7 +344,7 @@ IMPORT_SAID = {
     3: f"Import {IMPORTED}? Confirm on the log's pane",
     4: "Confirm is the solver's own action: press Confirm on the log's pane",
     5: f"Import cancelled: {IMPORTED}",
-    10: f"Imported {IMPORTED}: 2 moves \u00b7 01:23:45; the layout, the view and the preferences are as they were",
+    10: f"Imported {IMPORTED}: 3 moves \u00b7 01:23:45; the layout, the view and the preferences are as they were",
     12: "Import a checked log: the file check did not pass: final hash does not match",
 }
 # The layout the frame shows, as track D's fields name it: an import changes none of them.
@@ -456,11 +456,127 @@ def expect_log_layout(dumps: list[dict], source: dict, state: str | None) -> lis
     return problems
 
 
+# D12 (ADR-D03.42): comparing two logs, in sample mode.
+LOG_COMPARE = "d03-d-log-compare"
+COMPARE_MID, COMPARE_END, COMPARE_SAME = "mid.sample-log", "endgame.sample-log", "with-layout.sample-log"
+LOG_COMPARE_STEPS = ["start", "wait 3000 ms", f"command file.document.open {COMPARE_MID}", "command file.log.compare",
+                     "command file.log.compare bad-hash.sample-log", f"command file.log.compare {COMPARE_MID}",
+                     f"command file.log.compare {COMPARE_END}", f"command file.log.compare {COMPARE_END}",
+                     f"command file.log.compare left:{COMPARE_END}", "command layout.undo", "command layout.undo",
+                     f"command file.log.compare up:{COMPARE_END}", "click CompareClose",
+                     f"command file.log.compare {COMPARE_END}", "command file.document.open census.6cs",
+                     f"command file.document.open {COMPARE_SAME}", f"command file.log.compare {COMPARE_MID}",
+                     "command file.log.compare", "wait 500 ms"]
+# After each step: the log compared with the log shown (none where no comparison shows) and the centre's panes.
+_ALONE, _RIGHT = f"[pair | document:{COMPARE_MID}]", f"[pair | [document:{COMPARE_MID} | document:{COMPARE_END}]]"
+LOG_COMPARE_WITH = {6: COMPARE_END, 7: COMPARE_END, 8: COMPARE_END, 9: COMPARE_END, 11: COMPARE_END, 13: COMPARE_END,
+                    16: COMPARE_MID}
+LOG_COMPARE_CENTRE = {2: _ALONE, 3: _ALONE, 4: _ALONE, 5: _ALONE, 6: _RIGHT, 7: _RIGHT,
+                      8: f"[pair | [document:{COMPARE_END} | document:{COMPARE_MID}]]", 9: _RIGHT, 10: _ALONE,
+                      11: f"[pair | [document:{COMPARE_END} / document:{COMPARE_MID}]]", 12: _ALONE, 13: _RIGHT,
+                      14: "[pair | document:census.6cs]", 15: f"[pair | document:{COMPARE_SAME}]",
+                      16: f"[pair | [document:{COMPARE_SAME} | document:{COMPARE_MID}]]",
+                      17: f"[pair | document:{COMPARE_SAME}]", 18: f"[pair | document:{COMPARE_SAME}]"}
+LOG_COMPARE_STEP = f"Compare {COMPARE_MID} with {COMPARE_END}"
+# The steps that add one layout-history step: {step: (the step it follows in the history, its name)}. Step 11
+# follows step 5, since the two layout.undo steps before it took the history back there. Then the steps that leave
+# the history as it was.
+LOG_COMPARE_ADDS = {6: (5, LOG_COMPARE_STEP), 8: (7, LOG_COMPARE_STEP), 11: (5, LOG_COMPARE_STEP),
+                    12: (11, "Close the comparison"), 13: (12, LOG_COMPARE_STEP),
+                    16: (15, f"Compare {COMPARE_SAME} with {COMPARE_MID}"), 17: (16, "Close the comparison")}
+LOG_COMPARE_KEEPS = (3, 4, 5, 7)
+# What the frame says (LogCompare's reasons after the row's label; its line when two logs are compared).
+LOG_COMPARE_SAID = {
+    3: "Compare with log: it takes the name of another open log",
+    4: "Compare with log: a comparison needs two checked logs: bad-hash.sample-log is not checked: "
+       "final hash does not match",
+    5: "Compare with log: a log is not compared with itself",
+    6: f"Compared {COMPARE_MID} and {COMPARE_END}: saved state differ, history differ",
+    7: "Compare with log: the two logs are compared there already",
+    12: "The comparison is closed",
+    16: f"Compared {COMPARE_SAME} and {COMPARE_MID}: saved state not known, history Equal",
+    17: "The comparison is closed",
+}
+_STATE_DIFFERS = re.compile(r"\ASaved state: differ in (\d+) orbits?, (\d+) slots?; 1 orbit unknown\Z")
+_ORBIT_LINE = re.compile(r"\AO\d\d: (?:(\d+) slots?: \d+(?:, \d+){0,5}(?: and \d+ more)?|unknown, not compared)\Z")
+
+
+def compare_line_problems(i: int, lines: list, first: str, second: str) -> list[str]:
+    """The result of the mid log against the endgame log: the two logs, the saved-state level with its counts, the
+    history level with the last shared entry, the two lengths, then one line for each differing or unknown orbit."""
+    head = [f"{first} and {second}", None, "History: differ; the last shared entry is 2, C02 R02",
+            f"{COMPARE_MID}: 2 entries; {COMPARE_END}: 3 entries" if first == COMPARE_MID
+            else f"{COMPARE_END}: 3 entries; {COMPARE_MID}: 2 entries"]
+    state = _STATE_DIFFERS.match(lines[1]) if len(lines) > 1 and isinstance(lines[1], str) else None
+    if len(lines) < 5 or state is None or [lines[0]] + lines[2:4] != [head[0]] + head[2:]:
+        return [f"step {i}: the comparison reads {lines[:5]!r}"]
+    orbits = [_ORBIT_LINE.match(line) if isinstance(line, str) else None for line in lines[4:]]
+    if any(orbit is None for orbit in orbits):
+        return [f"step {i}: an orbit's line reads {[l for l, o in zip(lines[4:], orbits) if o is None][:3]!r}"]
+    differing = [int(orbit.group(1)) for orbit in orbits if orbit.group(1)]
+    problems = []
+    if len(differing) != int(state.group(1)) or sum(differing) != int(state.group(2)) or len(orbits) != len(differing) + 1:
+        problems.append(f"step {i}: the saved-state line counts {state.group(1)} orbits and {state.group(2)} slots, "
+                        f"and the orbits' lines give {len(differing)} orbits and {sum(differing)} slots, with "
+                        f"{len(orbits) - len(differing)} unknown")
+    if lines[4:] != sorted(lines[4:]):
+        problems.append(f"step {i}: the orbits' lines are not in orbit-id order")
+    return problems
+
+
+def expect_log_compare(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """D12 in sample mode (ADR-D03.42): the row is refused with no other log, with a log whose check failed and with
+    the log itself, and nothing moves. With another checked log the two lie side by side as one named step of the
+    layout history, and the compared pane's block reads each level and each differing orbit; run again it is
+    refused; an edge word moves the compared log as one more step; layout.undo takes the steps back. Close on the
+    block, the row with no argument and showing another document end the comparison. No import is asked or made."""
+    if [dump.get("do") for dump in dumps] != LOG_COMPARE_STEPS:
+        return [f"the steps written were {[dump.get('do') for dump in dumps]}"]
+    problems = []
+    if dumps[0].get("sample") is not True:
+        problems.append("the log comparison's script runs outside sample mode")
+    views = [(dump.get("d03") or {}).get("c_views") or {} for dump in dumps]
+    for i, dump in enumerate(dumps):
+        problems += lamp_problems(i, dump)
+        docs = dump.get("documents") or {}
+        if docs.get("imported") is not None or docs.get("import") is not None:
+            problems.append(f"step {i}: an import is asked or made: {docs.get('import')!r}, {docs.get('imported')!r}")
+        wanted = LOG_COMPARE_WITH.get(i)
+        lines = list(docs.get("compare") or [])
+        if docs.get("compared") != wanted or docs.get("compare_box") is not (wanted is not None) or bool(lines) != (wanted is not None):
+            problems.append(f"step {i}: the log compared is {docs.get('compared')!r} with its block "
+                            f"{'shown' if docs.get('compare_box') else 'hidden'} and {len(lines)} lines, expected {wanted!r}")
+        elif wanted == COMPARE_END:
+            problems += compare_line_problems(i, lines, COMPARE_MID, COMPARE_END)
+            screen = [text for _group, text in map(tuple, dump.get("lines") or [])]
+            if any(line not in screen for line in lines[:4]):
+                problems.append(f"step {i}: the block's levels are not on screen: {lines[:4]!r}")
+        elif wanted == COMPARE_MID:
+            if lines[:3] != [f"{COMPARE_SAME} and {COMPARE_MID}", "Saved state: not known; 1 orbit unknown",
+                             "History: Equal, 2 entries"] or len(lines) != 4 or not lines[3].endswith(": unknown, not compared"):
+                problems.append(f"step {i}: two logs of one saved state read {lines!r}")
+        if i in LOG_COMPARE_CENTRE and views[i].get("centre") != LOG_COMPARE_CENTRE[i]:
+            problems.append(f"step {i}: the centre is {views[i].get('centre')!r}, not {LOG_COMPARE_CENTRE[i]!r}")
+    for i, said in LOG_COMPARE_SAID.items():
+        if not any(said in line for line in frame_lines(dumps[i])):
+            problems.append(f"step {i}: the frame does not say {said!r}: {frame_lines(dumps[i])!r}")
+    counts = [list(view.get("layout_steps") or [None, None]) for view in views]
+    for i, (after, name) in LOG_COMPARE_ADDS.items():
+        if counts[after][0] is None or counts[i] != [counts[after][0] + 1, name]:
+            problems.append(f"step {i}: it is not one layout step named {name!r} after step {after}: "
+                            f"{counts[after]!r} then {counts[i]!r}")
+    for i in LOG_COMPARE_KEEPS:
+        if counts[i] != counts[i - 1]:
+            problems.append(f"step {i}: a refused row moved the layout history: {counts[i - 1]!r} then {counts[i]!r}")
+    return problems
+
+
 # The track's scripts and their expectations: {script name: expect(dumps, source, state) -> problems}.
 EXPECT: dict = {"d03-d-dump": expect_dump, "d03-d-documents": expect_documents, COMPILE_KEY: expect_compile_key,
-                DOCUMENT_ROWS: expect_document_rows, IMPORT: expect_import, LOG_LAYOUT: expect_log_layout}
+                DOCUMENT_ROWS: expect_document_rows, IMPORT: expect_import, LOG_LAYOUT: expect_log_layout,
+                LOG_COMPARE: expect_log_compare}
 # The scripts that run in sample mode, and those that need a sample state's session fixture.
-IN_SAMPLE_MODE: set = {"d03-d-dump", "d03-d-documents", COMPILE_KEY, IMPORT, LOG_LAYOUT}
+IN_SAMPLE_MODE: set = {"d03-d-dump", "d03-d-documents", COMPILE_KEY, IMPORT, LOG_LAYOUT, LOG_COMPARE}
 ON_FIXTURE: set = set()
 
 

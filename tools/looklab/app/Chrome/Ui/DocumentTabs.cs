@@ -33,6 +33,8 @@ public sealed partial class DocumentRow : PanelContainer
     public bool ListOpen => popup.Visible;
     public IReadOnlyList<string> ListRows => matches.GetChildren().OfType<Button>().Select(button => button.Text).ToArray();
     public event Action<string>? Activated;
+    // ADR-D03 D12: a host hears each tab the row makes (the shell lets a log's tab drag into a split). None by default.
+    public Action<Button, Document>? TabMade { get; set; }
 
     public DocumentRow(DocumentSet documents, Func<TokenSet> tokens, Func<SolvingState?> live, Func<bool> byId)
     {
@@ -79,6 +81,7 @@ public sealed partial class DocumentRow : PanelContainer
         tab.SetPressedNoSignal(active);
         tab.Pressed += () => Safe.Raise(Activated, document.Id);
         tabs.AddChild(tab);
+        TabMade?.Invoke(tab, document);
 
         var column = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
         var head = new HBoxContainer { MouseFilter = MouseFilterEnum.Ignore };
@@ -248,10 +251,16 @@ public sealed partial class DocumentBody : VBoxContainer
     // pane. The host says when the import is asked (AskImport) and takes the answer (ImportAnswered: confirm or
     // cancel).
     private readonly ImportGateBar gate = new();
+    // ADR-D03 D12 (ADR-D03.42): the result of comparing this log with the log shown beside it (LogCompareBox), the
+    // body's second row. The host gives the result (Compare) and hears its Close (CompareClosed). A pane that is not
+    // compared holds no block.
+    private LogCompareBox? compare;
     private readonly VBoxContainer details = new();
     private readonly TextEdit text = new() { Editable = false, SizeFlagsVertical = SizeFlags.ExpandFill };
     public event Action<string>? ImportAnswered;
     public bool ImportAsked => gate.Asked;
+    public event Action? CompareClosed;
+    public bool Compared => compare != null;
 
     public DocumentBody()
     {
@@ -263,6 +272,21 @@ public sealed partial class DocumentBody : VBoxContainer
     }
 
     public void AskImport(bool asked) => gate.Asked = asked;
+    public void Compare(LogComparison? result)
+    {
+        if (result == null)
+        {
+            if (compare != null) { compare.Visible = false; compare.QueueFree(); compare = null; }
+            return;
+        }
+        if (compare == null)
+        {
+            compare = new LogCompareBox();
+            compare.Closed += () => Safe.Raise(CompareClosed);
+            AddChild(compare); MoveChild(compare, gate.GetIndex() + 1);
+        }
+        compare.Show(result);
+    }
 
     public void Show(Document document, IReadOnlyList<DocumentProblem> problems)
     {

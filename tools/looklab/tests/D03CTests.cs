@@ -1933,8 +1933,8 @@ internal static partial class Program
         Check(shell.Contains("frame.PaneDrags = ShellJumble.On;", StringComparison.Ordinal), "the shell does not turn the pane drag on with D02");
         Check(Repo("tools/looklab/app/Live/LabFrame.cs").IndexOf("PaneDrags", StringComparison.Ordinal) < 0, "Look Lab's own host turns the pane drag on");
         string layer = Repo("tools/looklab/app/Chrome/Ui/PaneDrag.cs");
-        foreach (string line in new[] { "Reason = frame.Model.DropReason(pane, target, zone);", "return drop && pane != null && target != null && zone is { } to && frame.Model.Drop(pane, target, to);",
-            "hint.Text = PaneDrops.Hint(frame.PaneTitle(pane), shown, frame.PaneTitle(Target!), Reason);" })
+        foreach (string line in new[] { "Reason = own != null ? own.Reason(target, zone) : frame.Model.DropReason(pane, target, zone);", "return drop && pane != null && target != null && zone is { } to && (with != null ? with.Drop(target, to) : frame.Model.Drop(pane, target, to));",
+            "hint.Text = PaneDrops.Hint(own?.Title ?? frame.PaneTitle(pane), shown, frame.PaneTitle(Target!), Reason);" })
             Check(layer.Contains(line, StringComparison.Ordinal), "PaneDrag.cs lost: " + line);
     }
 }

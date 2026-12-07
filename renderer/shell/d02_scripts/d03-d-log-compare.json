@@ -1,0 +1,73 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-d-log-compare",
+  "resolution": "1280x720",
+  "note": "ADR-D03 D12 in sample mode (ADR-D03.42): comparing two logs. The row is refused with no other log, with a log whose check failed and with the log itself; with another checked log it lays the two side by side as one layout step and the compared pane reads each level and each differing orbit; an edge word moves the compared log; layout.undo takes the steps back; Close on the block, the row with no argument and showing another document end the comparison. The drag of a log's tab into a split, and whether the block reads well, are the attended row's.",
+  "steps": [
+    {
+      "wait_ms": 3000
+    },
+    {
+      "command": "file.document.open",
+      "argument": "mid.sample-log"
+    },
+    {
+      "command": "file.log.compare"
+    },
+    {
+      "command": "file.log.compare",
+      "argument": "bad-hash.sample-log"
+    },
+    {
+      "command": "file.log.compare",
+      "argument": "mid.sample-log"
+    },
+    {
+      "command": "file.log.compare",
+      "argument": "endgame.sample-log"
+    },
+    {
+      "command": "file.log.compare",
+      "argument": "endgame.sample-log"
+    },
+    {
+      "command": "file.log.compare",
+      "argument": "left:endgame.sample-log"
+    },
+    {
+      "command": "layout.undo"
+    },
+    {
+      "command": "layout.undo"
+    },
+    {
+      "command": "file.log.compare",
+      "argument": "up:endgame.sample-log"
+    },
+    {
+      "click_control": "CompareClose"
+    },
+    {
+      "command": "file.log.compare",
+      "argument": "endgame.sample-log"
+    },
+    {
+      "command": "file.document.open",
+      "argument": "census.6cs"
+    },
+    {
+      "command": "file.document.open",
+      "argument": "with-layout.sample-log"
+    },
+    {
+      "command": "file.log.compare",
+      "argument": "mid.sample-log"
+    },
+    {
+      "command": "file.log.compare"
+    },
+    {
+      "wait_ms": 500
+    }
+  ]
+}

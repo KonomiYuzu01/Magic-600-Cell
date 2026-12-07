@@ -17,6 +17,105 @@ internal static class D03UiD
         TabTakesASymbolInAField(fault);
         TheCaretDrivesTheStateAndARevealDoesNot(host, frame, fault);
         TheImportIsAskedOnABarAcrossTheLogsPane(host, fault);
+        TwoLogsCompareInABlockOfTheLogsPane(host, frame, fault);
+    }
+
+    // D12 (ADR-D03.42): comparing two logs. The result is a block of a log's pane, hidden until the host gives a
+    // result: its head names the two logs and carries Close; each level reads on a line of its own; each differing
+    // orbit has a line with its slots, and the orbits scroll. It is a row of the pane and no overlay. A tab that is
+    // no pane of the frame drags over the same zones as a pane does, by its host's rules: the host names what is
+    // dragged, its reason shows before the release, and the release is the host's drop, not the frame's.
+    private static void TwoLogsCompareInABlockOfTheLogsPane(Node host, ChromeFrame frame, string fault)
+    {
+        var pane = new VBoxContainer { Size = new Vector2(480, 320) };
+        var box = new LogCompareBox();
+        pane.AddChild(box);
+        pane.AddChild(new TextEdit { Text = "a log", SizeFlagsVertical = Control.SizeFlags.ExpandFill });
+        host.AddChild(pane);
+        string stored = frame.Model.Store(); bool drags = frame.PaneDrags;
+        var beside = new Label { Text = "a" }; var handle = new Button { Text = "a log's tab" }; var still = new Button { Text = "a script's tab" };
+        host.AddChild(handle); host.AddChild(still);
+        frame.AddPane("check.log", "Check log", beside);
+        try
+        {
+            var differ = new LogComparison("a.sample-log", "b.sample-log", "x", "y",
+                new[] { new OrbitDifference(3, new[] { 1, 2, 3, 4, 5, 6, 7, 8 }), new OrbitDifference(20, Array.Empty<int>(), true) },
+                new[] { "C01 R01", "C02 R02" }, new[] { "C01 R01", "C09 R09", "C03 R03" });
+            Require(box.Name == LogCompareBox.BoxName && !box.Visible && box.Lines.Count == 0, fault, "the comparison's block shows before a result");
+            box.Show(differ);
+            Label title = box.GetChild(0).GetNode<Label>(LogCompareBox.TitleName);
+            Button close = box.GetChild(0).GetNode<Button>(LogCompareBox.CloseName);
+            Require(box.Visible && box.GetParent() == pane && box.GetIndex() == 0 && title.Text == "a.sample-log and b.sample-log" && title.ThemeTypeVariation == "AccentLabel", fault,
+                "the block's head does not name the two logs");
+            Require(close.Text == "Close" && close.TooltipText == LogCompareBox.CloseTip && close.GetIndex() > title.GetIndex(), fault, "the block's head has no Close after the logs' names");
+            string[] levels = box.FindChildren("*", "Label", true, false).OfType<Label>().Where(label => label.Name.ToString().StartsWith(LogCompareBox.LevelName, StringComparison.Ordinal)).Select(label => label.Text).ToArray();
+            Require(levels.SequenceEqual(new[] { "Saved state: differ in 1 orbit, 8 slots; 1 orbit unknown", "History: differ; the last shared entry is 1, C01 R01", "a.sample-log: 2 entries; b.sample-log: 3 entries" }), fault,
+                "the levels do not read on their own lines: " + string.Join(" | ", levels));
+            ScrollContainer scroll = box.GetChildren().OfType<ScrollContainer>().Single();
+            Label[] orbits = scroll.FindChildren("*", "Label", true, false).OfType<Label>().ToArray();
+            Require(scroll.Visible && orbits.Select(row => row.Text).SequenceEqual(new[] { "O03: 8 slots: 1, 2, 3, 4, 5, 6 and 2 more", "O20: unknown, not compared" })
+                && orbits.Select(row => row.GetMeta("orbit").AsInt32()).SequenceEqual(new[] { 3, 20 }) && box.SizeFlagsVertical == Control.SizeFlags.ExpandFill, fault,
+                "each differing orbit does not have its line in the scrolling list");
+            Require(box.Lines.SequenceEqual(differ.Lines) && differ.Lines.All(line => ScreenText.Of(pane).Any(read => read.Text == line)), fault, "the result's lines are not read from the screen");
+            // Nothing lies over the pane: the log's text is shown under the block as it was.
+            TextEdit text = pane.GetChildren().OfType<TextEdit>().Single();
+            Require(text.Visible && text.GetIndex() > box.GetIndex() && box.Modulate.A >= 1 && pane.Modulate.A >= 1, fault, "something lies over the log while it is compared");
+            int closed = 0; box.Closed += () => closed++;
+            close.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(closed == 1 && box.Visible, fault, "Close does not tell the host, or it hides the block by itself");
+            // Two equal logs: the levels alone, and the block takes only the room of its lines.
+            var equal = new LogComparison("a.sample-log", "b.sample-log", "x", "y", Array.Empty<OrbitDifference>(), new[] { "C01 R01" }, new[] { "C01 R01" });
+            box.Show(equal);
+            Require(box.Lines.SequenceEqual(new[] { "a.sample-log and b.sample-log", "Saved state: Equal", "History: Equal, 1 entry" }) && !scroll.Visible && box.SizeFlagsVertical == Control.SizeFlags.ShrinkBegin
+                && !ScreenText.Of(pane).Any(read => read.Text.StartsWith("O03", StringComparison.Ordinal)), fault, "two equal logs do not read as the two levels alone");
+            box.Show(null);
+            Require(!box.Visible && box.Lines.Count == 0 && !ScreenText.Of(pane).Any(read => read.Text == "Saved state: Equal"), fault, "the host does not close the block");
+
+            // The drag of a tab that is no pane of the frame, by its host's rules.
+            Require(frame.Model.Drop("check.log", FrameModel.Pair, DropZone.Right), fault, "the check's pane did not open beside the pair");
+            frame.PaneDrags = true; frame.Flush();
+            PaneDragLayer layer = frame.PaneDrag;
+            Rect2 pairAt = new(0, 40, 800, 600), groupAt = new(800, 40, 400, 600);
+            layer.RectOf = over => over.Name == "MainPair" || over.FindChild("MainPair", true, false) != null ? pairAt : groupAt;
+            var drops = new System.Collections.Generic.List<(string Target, DropZone Zone)>();
+            var rules = new PaneDragRules("b.sample-log", (target, zone) => target != "check.log" ? LogCompare.OnTheLog : zone == DropZone.Tab ? LogCompare.AtAnEdge : null,
+                (target, zone) => { drops.Add((target, zone)); return true; });
+            void Press(Control on, Vector2 at) => on.EmitSignal(Control.SignalName.GuiInput, new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, GlobalPosition = at, Position = at });
+            void Drag(Control on, Vector2 to) => on.EmitSignal(Control.SignalName.GuiInput, new InputEventMouseMotion { GlobalPosition = to, Position = to, ButtonMask = MouseButtonMask.Left });
+            void Point(Vector2 at) => layer._Input(new InputEventMouseMotion { GlobalPosition = at, Position = at, ButtonMask = MouseButtonMask.Left });
+            void Release() => layer._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false });
+            layer.Follow(handle, "document:b.sample-log", () => rules); layer.Follow(still, "document:c.6cs", () => null);
+            // A tab whose host gives no rules does not drag.
+            Press(still, new Vector2(300, 20)); Drag(still, new Vector2(300 + PaneDragLayer.Threshold + 1, 20));
+            Require(layer.Pane == null && !layer.Visible, fault, "a tab whose host gives no rules started a drag");
+            Press(handle, new Vector2(200, 20)); Drag(handle, new Vector2(200 + PaneDragLayer.Threshold + 1, 20));
+            Require(layer.Pane == "document:b.sample-log" && layer.Visible, fault, "a press that moves past the threshold did not start the tab's drag");
+            string shape = PaneMoves.Describe(frame.Model.Centre);
+            Point(new Vector2(1150, 340));
+            Require(layer.Target == "check.log" && layer.Zone == DropZone.Right && layer.Reason == null && layer.Hint == "b.sample-log: right of Check log", fault,
+                "the zone is not named with the host's name of the tab: " + layer.Hint);
+            Point(new Vector2(1000, 340));
+            Require(layer.Zone == DropZone.Tab && layer.Reason == LogCompare.AtAnEdge && layer.Hint == PaneDrops.Invalid + LogCompare.AtAnEdge, fault, "the host's reason does not show before the release: " + layer.Hint);
+            Point(new Vector2(60, 300));
+            Require(layer.Target == FrameModel.Pair && layer.Reason == LogCompare.OnTheLog, fault, "another pane is not refused by the host's reason");
+            Point(new Vector2(1150, 340)); Release();
+            Require(layer.Pane == null && !layer.Visible && drops.SequenceEqual(new[] { ("check.log", DropZone.Right) }), fault, "the release is not the host's drop, once, with the pane and the zone");
+            Require(PaneMoves.Describe(frame.Model.Centre) == shape && frame.Model.Refusal == null, fault, "the frame dropped a tab that is the host's to drop");
+            // The next drag of a pane of the frame is the frame's own again.
+            layer.Begin("check.log"); Point(new Vector2(400, 340));
+            Require(layer.Reason == "a tab here would hide the Global and Local views; drop beside the pair instead" && layer.Hint == PaneDrops.Invalid + layer.Reason, fault,
+                "a pane's drag after a host's drag is not read by the frame's model");
+            layer.End(false);
+            GD.Print("LOOKLAB_D03_LOG_COMPARE lines=" + differ.Lines.Count + " drops=" + drops.Count);
+        }
+        finally
+        {
+            if (frame.FindChild(PaneDragLayer.LayerName, false, false) != null) { frame.PaneDrag.End(false); frame.PaneDrag.RectOf = over => over.GetGlobalRect(); }
+            frame.RemovePane("check.log"); beside.Free();
+            frame.Model.Apply(stored); frame.PaneDrags = drags; frame.Flush();
+            host.RemoveChild(pane); pane.QueueFree();
+            host.RemoveChild(handle); handle.QueueFree(); host.RemoveChild(still); still.QueueFree();
+        }
     }
 
     // D10 (ADR-D03.40): the import's confirm gate, the bar a log's pane holds as its first row. The bar is hidden until

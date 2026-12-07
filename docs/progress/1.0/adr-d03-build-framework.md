@@ -2386,6 +2386,41 @@ Block 5: 31 hours, 5 steps.
 **D12. Comparing two logs.** ADR-D03.42; T4-Q5 (1); D03-E-21.
 - **Add:** a tab dragged into a split (C18's zones) compares two sample logs; the result reads "Equal" or "differ" at
   the level named, with each orbit's differing slots and the last entry the logs share.
+- **As built:**
+  - The model is `Chrome/Model/LogCompare.cs`. A comparison is of two checked logs: a log whose check did not pass
+    on the bytes it has now is refused by name with its gate's words, and a log is not compared with itself. The
+    result names two levels and reads each: "Saved state" (which piece each slot holds) and "History" (the entries,
+    in their order). Each reads "Equal" or "differ". Where the histories differ the line gives the last entry the
+    logs share, by its number and its text, or says that they share none, and a line gives each log's length.
+  - Where the saved states differ, each differing orbit has a line in orbit-id order: its count and its first six
+    slots in slot-id order, with the rest counted. The model keeps every slot.
+  - Unknown is never equal: an orbit that is unknown in either saved state is listed as "unknown, not compared",
+    and the saved-state level then reads "differ" where another orbit differs and "not known" otherwise, never
+    "Equal". The sample's mid state has one such orbit.
+  - The drag: with D02 on and in sample mode, a log's tab of the document row that moves 8 pixels starts a drag
+    over C18's zones (`PaneDragRules`: a host's own drag on `PaneDragLayer`; `DocumentRow.TabMade`). Only the pane
+    of the log shown takes the drop, at an edge; the middle zone and every other pane are crossed with the reason
+    before the release. The release runs the row with the edge and the log, as the pointer's own action. Tabs of
+    scripts and of the session do not drag, and Look Lab's own tabs are as they were.
+  - The keyboard's way is one draft row with no key, `file.log.compare`, "Compare with log" (CR-D03-19). Its
+    argument is the other log's name, with an edge and a colon before it (left, right, up, down) where it should not
+    open at the right; with no argument it closes the comparison.
+  - The two logs lie side by side as one named step of the layout history ("Compare a with b"), with equal shares
+    of the room they split, and the row is refused where the same drop would change nothing. The compared log's
+    pane carries the result as a block under its head (`Chrome/Ui/LogCompareBox.cs`): the two logs' names with
+    Close, a line for each level, and the orbits' lines in a list that scrolls. It is a row of the pane and no
+    overlay, and a pane that is not compared holds no block.
+  - The comparison ends by Close on the block, by the row with no argument, by showing another document and when
+    either log's bytes change; the compared log's pane then closes as one layout step and its tab stays.
+    `layout.undo` takes the panes back like any layout step.
+  - A comparison reads two logs: it changes no mechanical state, relabels nothing, ranks nothing and proposes no
+    move. An import still takes only the log's facts; the comparison reads a log's entries from its own bytes.
+  - Sample data: the endgame sample log is now a later log of the same solve, with one more entry than the mid log,
+    so the two share their first two entries.
+  - Outside sample mode the row is offered and refuses with "waits for K2's replay of two logs (ADR-D03.42)".
+  - Left for K2: the states of two replayed logs, with orientation at the saved-state level.
+  - Checks: one console test; one Look Lab check (the block, and a host's drag on the zones); pins; the window
+    script `d03-d-log-compare`. The owner's sitting takes row 61.
 - **Machine:** L, F. 6 hours.
 
 **D13. Notebook cells.** ADR-D03.38; T4-Q2 (1); D03-E-08 (part).
@@ -2475,6 +2510,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-16 | `settings.show`: opens a setting's panel at its live control; the argument is the setting | A19 |
 | CR-D03-17 | `view.committed`: returns a free view to the committed state and unpins it; the argument is the view | C15 |
 | CR-D03-18 | `view.compare.flip`: shows the preview view's other state in the same place, held by its key or until run again; the argument is on, off or none | block 5, the default keys |
+| CR-D03-19 | `file.log.compare`, "Compare with log" (kind workspace): opens another checked log beside the log shown and compares the two; the argument is the other log's name, or an edge (left, right, up, down), a colon and the name; none closes the comparison | D12 |
 
 The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
 
@@ -2533,8 +2569,9 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 56 | With `--d02 --sample`: open the History view, then from the palette run the sample script "stacked" (layout.6cs). Nothing moves; a chip "Layout: Stacked" shows in the top bar and the notice says a layout is prepared. Click the chip: a sheet shows the layout as named boxes, Global over Local, with the History view's box, and says "Closes no pane". Press Escape: the sheet closes and the chip stays. Close the History view: the chip reads stale; open it: Apply is off and the sheet says why. Run the script again, open the chip and press Enter: the pair is stacked, the chip is gone and the History dock's Layout tab has one new step, "Layout preview: Stacked"; Ctrl+Alt+Z takes it back. Prepare it once more and press Delete in the sheet: nothing changes. Say whether the schematic reads as the layout, whether the boxes' names fit, and whether the chip is found | C20 |
 | 57 | With `--d02 --sample`: press 3. The layout changes to Analyse; a line after the layout tabs reads "Layout: Analyse by 3; undo Ctrl+Alt+Z" and each changed cell has a thin edge for about three seconds. Press F twice quickly: the line counts the changes before it ("+2 more"). Press M: the line has no undo key. Click another layout's tab, drag a splitter and drag a pane by its tab: no line is written for these, and the line that stood is gone. Run a layout script from the palette with Enter: its change is named without a key. Press Ctrl+Alt+Z: the line names that key and shows no undo key. Say whether the line is seen where it is, whether its words are right, whether the edge is seen and its three seconds suit, whether the line should clear by itself, whether a click on a palette row should count as the pointer's own step, as it does now, and whether a program's change made while a mouse button is held may go unnamed, as it does now | C21 |
 | 58 | With `--d02 --sample`: open sweep.6cs from the document tabs and press Ctrl+B. The script compiles, its tab takes a lamp and the notice reads "Ctrl+B · Compile document · compiled" with the lamp's word. Open the palette and type "compile": the row shows Ctrl+B. Go to the Session tab: the palette's row is greyed with "the session records live", and Ctrl+B says nothing. Start again without `--sample`: each of the six document rows in the palette is greyed with the reason that names LP4's document services and K2's wiring. Say whether Ctrl+B suits, whether a key whose row is refused should say why, and whether the reason's words are right | D9 |
-| 59 | With `--d02 --sample`: open endgame.sample-log from the document tabs and run "Import a checked log" from the palette. A bar across the top of the log's pane asks "Import this log as the session?" with Confirm and Cancel; nothing is dimmed and the log can be read under it. Press Cancel: the bar goes. Ask again and click another document's tab: the bar goes. Ask again and press Confirm: the notice reads "Imported endgame.sample-log: 2 moves · 01:23:45" and that the layout, the view and the preferences are as they were; the strip, the rail and the Session tab's signature show the log's saved state. Show bad-hash.sample-log: the palette's row is greyed with "the file check did not pass: final hash does not match". Say whether the bar is where you look, whether its words are right, whether Confirm should take the focus when the bar opens, and whether the import should bring the Session tab forward | D10 |
+| 59 | With `--d02 --sample`: open endgame.sample-log from the document tabs and run "Import a checked log" from the palette. A bar across the top of the log's pane asks "Import this log as the session?" with Confirm and Cancel; nothing is dimmed and the log can be read under it. Press Cancel: the bar goes. Ask again and click another document's tab: the bar goes. Ask again and press Confirm: the notice reads "Imported endgame.sample-log: 3 moves · 01:23:45" and that the layout, the view and the preferences are as they were; the strip, the rail and the Session tab's signature show the log's saved state. Show bad-hash.sample-log: the palette's row is greyed with "the file check did not pass: final hash does not match". Say whether the bar is where you look, whether its words are right, whether Confirm should take the focus when the bar opens, and whether the import should bring the Session tab forward | D10 |
 | 60 | With `--d02 --sample`: run "Open document" from the palette with with-layout.sample-log, then "Use this log's layout". The two main views stack, the log's pane stays at the right of them, and the notice reads "Using the layout of with-layout.sample-log; the view and the preferences are as they were". Open the History panel's layout list: the newest step reads "Layout of with-layout.sample-log". Press Ctrl+Alt+Z: the views are side by side again. Show mid.sample-log: the palette's row is greyed with "this log carries no layout". Open other-model.sample-log: the row is greyed with "the log does not pass model_match: model identity does not match". Say whether the row's name and its reasons are right, whether the log's pane should stay open as it does or close with the panes the layout does not hold, whether the row should show what it would change before it runs, as a prepared layout does, and whether a log that fails only its final hash should lend its layout, as it does now | D11 |
+| 61 | With `--d02 --sample`: click mid.sample-log's tab, then drag endgame.sample-log's tab from the document row over the log's pane. The edge zones show; the middle and the other panes are crossed, with "Not here:" and the reason. Drop at the right edge: the two logs lie side by side, and the right pane's block reads "mid.sample-log and endgame.sample-log", "Saved state: differ in ... orbits, ... slots; 1 orbit unknown", "History: differ; the last shared entry is 2, C02 R02", the two lengths, and a line for each orbit with its slots. Drag bad-hash.sample-log's tab over the pane: every zone is crossed with "a comparison needs two checked logs". Press Close on the block: the right pane closes and the tab stays. From the palette run "Compare with log" with left:endgame.sample-log, then Ctrl+Alt+Z. Say whether the two levels and their words are right, whether six slots a line is the right number, whether "unknown, not compared" reads well, whether the block belongs on the compared pane or across both, and whether the compared pane should stay open when the comparison is closed | D12 |
 
 ### 12.7 The second wave
 

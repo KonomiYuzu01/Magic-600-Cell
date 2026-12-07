@@ -131,7 +131,8 @@ public static class SampleDocuments
         void Put(string path, string text) => store.Write(path, Encoding.UTF8.GetBytes(text));
         string[] moves = { "C01 R01", "C02 R02" };
         Put(MidLogPath, LogText(modelIdentity, states[0], moves, "00:12:34"));
-        Put(EndgameLogPath, LogText(modelIdentity, states[1], moves, "01:23:45"));
+        // ADR-D03 D12: the endgame log is a later log of the same solve: its history goes on from the mid log's.
+        Put(EndgameLogPath, LogText(modelIdentity, states[1], moves.Append("C03 R03").ToArray(), "01:23:45"));
         Put(BadLogPath, WriteLog(modelIdentity, states[0].Id, moves, "00:12:34", new string('0', 64)));
         if (layout != null)
         {

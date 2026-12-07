@@ -76,11 +76,11 @@ class D1Dumps(unittest.TestCase):
         model = text(LAB / "app" / "Chrome" / "Model" / "Editor.cs")
         self.assertIn("public static class ScreenWords", model)
 
-    def test_rows_d_dumps_the_layout_and_handles_the_two_log_rows_only(self):
+    def test_rows_d_dumps_the_layout_and_handles_the_three_log_rows_only(self):
         rows = text(PROJECT / "D03" / "RowsD.cs")
-        # D10 and D11: the rows track D carries out are the import of a checked log and "Use this log's layout";
-        # every other row is none of its.
-        self.assertIn("public bool Handles(string command, string? argument) => command == LogImport.Row || command == LogLayout.Row;", rows)
+        # D10, D11 and D12: the rows track D carries out are the import of a checked log, "Use this log's layout"
+        # and "Compare with log"; every other row is none of its.
+        self.assertIn("public bool Handles(string command, string? argument) => command == LogImport.Row || command == LogLayout.Row || command == LogCompare.Row;", rows)
         self.assertIn('line["d"] = new SortedDictionary<string, object?>', rows)
         fields = re.findall(r'\["(\w+)"\] = frame\.', rows)
         self.assertEqual(fields, ["workspace", "focus_mode", "pair_maximised", "rail", "keymap"])
@@ -152,7 +152,8 @@ class D1Dumps(unittest.TestCase):
         self.assertIs(run.IN_SAMPLE_MODE, sample)
         self.assertIs(run.ON_FIXTURE, fixture)
         self.assertIn("d03-d-dump", expect)
-        self.assertEqual(sample, {"y", "d03-d-dump", "d03-d-documents", "d03-d-compile-key", "d03-d-import", "d03-d-log-layout"})
+        self.assertEqual(sample, {"y", "d03-d-dump", "d03-d-documents", "d03-d-compile-key", "d03-d-import", "d03-d-log-layout",
+                                  "d03-d-log-compare"})
         for name in (p.stem for p in (SHELL / "d02_scripts").glob("d03-d-*.json")):
             self.assertIn(name, d.EXPECT)
 
@@ -880,7 +881,7 @@ class D11LogLayout(unittest.TestCase):
         for word in ("ApplyTokens", "SetWorkspace", "Labels", "Views", "sampleDemo", "imports", "imported"):
             self.assertNotIn(word, handler, word)
         rows = text(PROJECT / "D03" / "RowsD.cs")
-        self.assertIn("command == LogLayout.Row ? ShellDocuments.LayoutReason(argument) : null;", rows)
+        self.assertIn(": command == LogLayout.Row ? ShellDocuments.LayoutReason(argument)\n", rows)
         self.assertIn("else if (command == LogLayout.Row) ShellDocuments.UseLayout();", rows)
 
     def test_the_log_layouts_script_and_its_expectation(self):
@@ -933,7 +934,206 @@ class D11LogLayout(unittest.TestCase):
     def test_console_checks_carry_d11(self):
         name = "D03D11ALogsLayoutIsUsedOnAModelMatchAsOneLayoutStep"
         self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
-        self.assertIn('"file.layout.export", "file.layout.check", "file.log.layout" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
+        self.assertIn('"file.layout.export", "file.layout.check", "file.log.layout", ', text(LAB / "tests" / "D03ATests.cs"))
+
+
+class D12LogCompare(unittest.TestCase):
+    """D12 (ADR-D03.42; ADR-D01.83; T4-Q5 (1); D03-E-21; CR-D03-19): comparing two logs, on sample data. The
+    behaviour is the console test's (D03D12*), the Look Lab check's and the window script's; these pin the two
+    levels and their words, who is compared, the host's drag, the draft row, the shell's wiring and the expectation."""
+
+    def test_the_result_names_its_levels_and_reads_equal_or_differ(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "LogCompare.cs")
+        self.assertIn('public const string Row = "file.log.compare";', model)
+        self.assertIn('public const string Equal = "Equal", Differ = "differ", NotKnown = "not known";', model)
+        self.assertIn('public const string StateLevel = "Saved state", HistoryLevel = "History";', model)
+        # Unknown is never equal, and it is no difference either.
+        self.assertIn("public string StateWord => StatesEqual ? LogCompare.Equal : StatesDiffer ? LogCompare.Differ : LogCompare.NotKnown;", model)
+        self.assertIn("if (!shown.Residuals[orbit.Id].Known || !other.Residuals[orbit.Id].Known)", model)
+        self.assertIn('if (Unknown) return OrbitAtlas.Name(Orbit) + ": unknown, not compared";', model)
+        # The last entry the logs share, and each orbit's slots in slot-id order.
+        self.assertIn("public string? LastShared => Shared > 0 ? ShownEntries[Shared - 1] : null;", model)
+        self.assertIn('"the last shared entry is " + Shared.ToString(CultureInfo.InvariantCulture) + ", " + entry', model)
+        self.assertIn(".OrderBy(slot => slot).ToArray();", model)
+        self.assertIn("foreach (OrbitFacts orbit in shown.Atlas.Orbits)", model)
+        d = sidecar()
+        for said in (d.LOG_COMPARE_SAID[3], d.LOG_COMPARE_SAID[5], d.LOG_COMPARE_SAID[7]):
+            self.assertIn('"' + said.split(": ", 1)[1] + '"', model, said)
+        self.assertIn('"' + d.LOG_COMPARE_SAID[12] + '"', model)
+        self.assertIn('=> "Compare " + shown.Name + " with " + other.Name;', model)
+
+    def test_a_comparison_is_of_two_checked_logs_and_changes_nothing(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "LogCompare.cs")
+        self.assertIn('if (log.Facts == null) return NotChecked + log.Name + " is not checked" + (log.Reason is { } why ? ": " + why : "");', model)
+        self.assertIn("shown.Facts is { } a && other.Facts is { } b", model)
+        self.assertIn("if (other.Id == shown.Id) return Itself;", model)
+        # It reads two logs: no user event, no command, no demo, no move history and no write of a document.
+        code = "\n".join(line for line in model.splitlines() if not line.lstrip().startswith("//"))
+        for word in ("UserEvent", "SolvingDemo", "MoveHistory", "Execute(", ".Edit(", ".Write(", "Target =", "BufferA", "Rank", "Suggest"):
+            self.assertNotIn(word, code, word)
+        # An import still takes only the log's facts: the comparison reads the log's entries from its own bytes.
+        self.assertIn("public sealed record LogFacts(int Moves, string Time, string ModelIdentity, SolvingState Saved);",
+                      text(LAB / "app" / "Chrome" / "Model" / "Documents.cs"))
+        self.assertIn('json.RootElement.TryGetProperty("moves", out JsonElement moves)', model)
+
+    def test_the_endgame_sample_log_goes_on_from_the_mid_logs_history(self):
+        documents = text(LAB / "app" / "Chrome" / "Model" / "Documents.cs")
+        self.assertIn('Put(MidLogPath, LogText(modelIdentity, states[0], moves, "00:12:34"));', documents)
+        self.assertIn('Put(EndgameLogPath, LogText(modelIdentity, states[1], moves.Append("C03 R03").ToArray(), "01:23:45"));', documents)
+        # The import's expectation counts the endgame log's three entries.
+        self.assertIn(f"Imported {sidecar().IMPORTED}: 3 moves", sidecar().IMPORT_SAID[sidecar().IMPORT_DONE])
+
+    def test_a_hosts_tab_drags_over_the_panes_zones(self):
+        layer = text(LAB / "app" / "Chrome" / "Ui" / "PaneDrag.cs")
+        self.assertIn("public sealed record PaneDragRules(string Title, Func<string, DropZone, string?> Reason, Func<string, DropZone, bool> Drop);", layer)
+        self.assertIn("public void Follow(Control handle, string pane, Func<PaneDragRules?>? rules = null)", layer)
+        self.assertIn("if (rules != null && with == null) return;", layer)
+        self.assertIn("PaneDragRules? with = own;\n        own = null;", layer)
+        # The document row tells its host of each tab; none by default, so Look Lab's own tabs are as they were.
+        tabs = text(LAB / "app" / "Chrome" / "Ui" / "DocumentTabs.cs")
+        self.assertIn("public Action<Button, Document>? TabMade { get; set; }", tabs)
+        self.assertIn("TabMade?.Invoke(tab, document);", tabs)
+        for host in (LAB / "app" / "Live").glob("*.cs"):
+            self.assertNotIn("TabMade", text(host), host.name)
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        self.assertIn("if (document.Kind == DocumentKind.Log && frame.PaneDrags) frame.PaneDrag.Follow(tab, PaneOf(document)!, () => TabDrag(frame, set, document));", documents)
+        self.assertIn("string? Reason(string target, DropZone zone) => LogCompare.DropReason(set.Active, dragged, target == PaneOf(set.Active), zone);", documents)
+        # The release runs the row, with the edge and the log, as the pointer's own action.
+        self.assertIn('Run?.Invoke(LogCompare.Row, LogCompare.EdgeWord(zone) + ":" + dragged.Name, UserEvent.Click(TabDragInput));', documents)
+
+    def test_the_block_is_a_row_of_the_compared_pane(self):
+        box = text(LAB / "app" / "Chrome" / "Ui" / "LogCompareBox.cs")
+        self.assertIn("public sealed partial class LogCompareBox : VBoxContainer", box)
+        self.assertIn('public const string BoxName = "LogCompare", TitleName = "CompareTitle", LevelName = "CompareLevel", OrbitName = "CompareOrbit", CloseName = "CompareClose";', box)
+        self.assertIn("close.Pressed += () => Safe.Raise(Closed);", box)
+        for word in ("Popup", "Overlay", "Modulate", "Tween", "Colors."):
+            self.assertNotIn(word, box, word)
+        tabs = text(LAB / "app" / "Chrome" / "Ui" / "DocumentTabs.cs")
+        # A pane that is not compared holds no block, so a script's click finds the one Close.
+        self.assertIn("private LogCompareBox? compare;", tabs)
+        self.assertIn("AddChild(compare); MoveChild(compare, gate.GetIndex() + 1);", tabs)
+        self.assertIn("if (compare != null) { compare.Visible = false; compare.QueueFree(); compare = null; }", tabs)
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-log-compare.json"))
+        self.assertIn({"click_control": "CompareClose"}, script["steps"])
+
+    def test_the_draft_row(self):
+        rows = json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]
+        row = next(r for r in rows if r["id"] == "file.log.compare")
+        self.assertEqual((row["label"], row["kind"], row["contexts"], row["request"]), ("Compare with log", "workspace", ["any"], "CR-D03-19"))
+        table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        self.assertNotIn("file.log.compare", [r["id"] for r in table["commands"]])
+        for keys in ("keymap.json", "keymap-d03.json"):
+            self.assertNotIn("file.log.compare", text(LAB / "data" / "design" / keys))
+        self.assertIn("| CR-D03-19 | `file.log.compare`", text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md"))
+
+    def test_the_shell_lays_the_two_logs_side_by_side_as_one_layout_step(self):
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        self.assertIn('private const string CompareWaiting = "waits for K2\'s replay of two logs (ADR-D03.42)";', documents)
+        self.assertIn("if (!sampleOn) return CompareWaiting;", documents)
+        handler = documents[documents.index("internal static void Compare(string? argument)"):documents.index("private static void ShowCompare()")]
+        self.assertIn("if (set.Named(name) is not { } other || LogCompare.Compare(shown, other) is not { } result) return;", handler)
+        self.assertIn("dropped = LogCompare.Lay(frame.Model, pane, beside, zone);", handler)
+        # The row is refused where the same drop would change nothing, by the same lay on a copy of the frame.
+        self.assertIn("LogCompare.Lay(probe, PaneOf(other)!, PaneOf(set.Active)!, zone);", documents)
+        self.assertIn("return probe.Store() == frame.Model.Store() ? LogCompare.Already : null;", documents)
+        model = text(LAB / "app" / "Chrome" / "Model" / "LogCompare.cs")
+        self.assertIn("return SplitOf(model.Centre, pane) is not { } split || model.Resize(split, .5);", model)
+        self.assertIn("if (D03.RowsC.LayoutStep is { } step) step(LogCompare.StepName(shown, other), Apply); else Apply();", handler)
+        self.assertIn("frame.Say(result.Said);", handler)
+        # The handler reaches the frame's model and the two documents, and nothing of the session.
+        for word in ("sampleDemo", "imports", "imported", "ApplyTokens", "SetWorkspace", ".Edit(", "set.Execute("):
+            self.assertNotIn(word, handler, word)
+        # Another document, or other bytes of either log, ends the comparison; so do Close and the row with no argument.
+        self.assertIn("if (compared != null && (pane != shownPane || !StillCompared(set))) EndCompare(frame);", documents)
+        self.assertIn("body.CompareClosed += () => Run?.Invoke(LogCompare.Row, null, UserEvent.Click(CompareBoxInput));", documents)
+        self.assertIn("if (D03.RowsC.LayoutStep is { } step) step(LogCompare.EndStep, Close); else Close();", documents)
+        rows = text(PROJECT / "D03" / "RowsD.cs")
+        self.assertIn(": command == LogCompare.Row ? ShellDocuments.CompareReason(argument) : null;", rows)
+        self.assertIn("else if (command == LogCompare.Row) ShellDocuments.Compare(argument);", rows)
+        # The dump: the log compared, whether its block shows, and the result's lines.
+        for field in ('json.WriteString("compared", comparing ? compared : null);', 'json.WriteBoolean("compare_box",', 'json.WriteStartArray("compare");'):
+            self.assertIn(field, documents)
+
+    def test_the_log_compares_script_and_its_expectation(self):
+        d = sidecar()
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-log-compare.json"))
+        self.assertEqual(script["name"], d.LOG_COMPARE)
+        self.assertEqual(len(script["steps"]) + 1, len(d.LOG_COMPARE_STEPS))
+        self.assertIn(d.LOG_COMPARE, d.IN_SAMPLE_MODE)
+        self.assertIs(d.EXPECT[d.LOG_COMPARE], d.expect_log_compare)
+        mid, end, same = d.COMPARE_MID, d.COMPARE_END, d.COMPARE_SAME
+        differ = [f"{mid} and {end}", "Saved state: differ in 2 orbits, 9 slots; 1 orbit unknown",
+                  "History: differ; the last shared entry is 2, C02 R02", f"{mid}: 2 entries; {end}: 3 entries",
+                  "O03: 8 slots: 1, 2, 3, 4, 5, 6 and 2 more", "O07: 1 slot: 5", "O20: unknown, not compared"]
+        equal = [f"{same} and {mid}", "Saved state: not known; 1 orbit unknown", "History: Equal, 2 entries", "O20: unknown, not compared"]
+        # The layout history as the tracker keeps it: its length, and the name at its cursor.
+        history = {0: [3, "Opened"], 1: [3, "Opened"], 2: [4, "Arrange panes"], 3: [4, "Arrange panes"], 4: [4, "Arrange panes"],
+                   5: [4, "Arrange panes"], 6: [5, d.LOG_COMPARE_STEP], 7: [5, d.LOG_COMPARE_STEP], 8: [6, d.LOG_COMPARE_STEP],
+                   9: [6, d.LOG_COMPARE_STEP], 10: [6, "Arrange panes"], 11: [5, d.LOG_COMPARE_STEP], 12: [6, "Close the comparison"],
+                   13: [7, d.LOG_COMPARE_STEP], 14: [9, "Arrange panes"], 15: [10, "Arrange panes"],
+                   16: [11, f"Compare {same} with {mid}"], 17: [12, "Close the comparison"], 18: [12, "Close the comparison"]}
+
+        def dump(i, do):
+            line = good_dump(do)
+            wanted = d.LOG_COMPARE_WITH.get(i)
+            lines = differ if wanted == end else equal if wanted == mid else []
+            line["documents"] = {"row": True, "active": mid, "import": None, "import_bar": False, "imported": None,
+                                 "compared": wanted, "compare_box": wanted is not None, "compare": list(lines)}
+            line["d03"]["c_views"] = {"pair": "side", "centre": d.LOG_COMPARE_CENTRE.get(i, "pair"), "layout_steps": history[i]}
+            line["lines"] += [["pane", text_] for text_ in lines]
+            if i in d.LOG_COMPARE_SAID:
+                line["lines"].append(["frame", d.LOG_COMPARE_SAID[i]])
+            return line
+        dumps = [dump(i, do) for i, do in enumerate(d.LOG_COMPARE_STEPS)]
+        self.assertEqual(d.expect_log_compare(dumps, {}, None), [])
+        docs = lambda x, i: x[i]["documents"]
+        views = lambda x, i: x[i]["d03"]["c_views"]
+
+        def swap_orbits(x):
+            lines = docs(x, 6)["compare"]
+            lines[4], lines[5] = lines[5], lines[4]
+        for break_it, word in ((lambda x: x[3]["lines"].pop(), "step 3: the frame does not say"),
+                               (lambda x: x[4]["lines"].pop(), "step 4: the frame does not say"),
+                               (lambda x: x[5]["lines"].pop(), "step 5: the frame does not say"),
+                               (lambda x: views(x, 5).update(layout_steps=[5, "Arrange panes"]), "step 5: a refused row"),
+                               (lambda x: docs(x, 5).update(compared=end), "step 5: the log compared"),
+                               (lambda x: docs(x, 6).update(compared=None), "step 6: the log compared"),
+                               (lambda x: docs(x, 6).update(compare_box=False), "step 6: the log compared"),
+                               (lambda x: docs(x, 6).update(compare=[]), "step 6: the log compared"),
+                               (lambda x: docs(x, 6)["compare"].__setitem__(1, "Saved state: Equal"), "step 6: the comparison reads"),
+                               (lambda x: docs(x, 6)["compare"].__setitem__(1, "Saved state: differ in 3 orbits, 9 slots; 1 orbit unknown"), "step 6: the saved-state line counts"),
+                               (lambda x: docs(x, 6)["compare"].__setitem__(2, "History: Equal, 2 entries"), "step 6: the comparison reads"),
+                               (lambda x: docs(x, 6)["compare"].__setitem__(5, "O07: one slot"), "step 6: an orbit's line"),
+                               (swap_orbits, "step 6: the orbits' lines are not in orbit-id order"),
+                               (lambda x: x[6].update(lines=[l for l in x[6]["lines"] if l[0] != "pane"]), "step 6: the block's levels are not on screen"),
+                               (lambda x: views(x, 6).update(centre=f"[pair | document:{mid}]"), "step 6: the centre"),
+                               (lambda x: views(x, 6).update(layout_steps=[5, "Arrange panes"]), "step 6: it is not one layout step"),
+                               (lambda x: views(x, 6).update(layout_steps=[6, d.LOG_COMPARE_STEP]), "step 6: it is not one layout step"),
+                               (lambda x: x[6]["lines"].pop(), "step 6: the frame does not say"),
+                               (lambda x: views(x, 7).update(layout_steps=[6, d.LOG_COMPARE_STEP]), "step 7: a refused row"),
+                               (lambda x: views(x, 8).update(centre=d.LOG_COMPARE_CENTRE[6]), "step 8: the centre"),
+                               (lambda x: docs(x, 10).update(compared=end), "step 10: the log compared"),
+                               (lambda x: views(x, 11).update(layout_steps=[7, d.LOG_COMPARE_STEP]), "step 11: it is not one layout step"),
+                               (lambda x: docs(x, 12).update(compared=end, compare_box=True, compare=list(differ)), "step 12: the log compared"),
+                               (lambda x: x[12]["lines"].pop(), "step 12: the frame does not say"),
+                               (lambda x: docs(x, 14).update(compared=end, compare_box=True, compare=list(differ)), "step 14: the log compared"),
+                               (lambda x: docs(x, 16)["compare"].__setitem__(1, "Saved state: Equal"), "step 16: two logs of one saved state"),
+                               (lambda x: docs(x, 16).update(imported=mid), "step 16: an import"),
+                               (lambda x: docs(x, 17).update(compared=mid, compare_box=True, compare=list(equal)), "step 17: the log compared"),
+                               (lambda x: x[9]["errors"].update(count=1), "step 9: error lamp"),
+                               (lambda x: x[0].update(sample=False), "outside sample mode"),
+                               (lambda x: x.pop(), "steps written")):
+            broken = json.loads(json.dumps(dumps))
+            break_it(broken)
+            self.assertTrue(any(word in p for p in d.expect_log_compare(broken, {}, None)), word)
+
+    def test_console_and_look_lab_checks_carry_d12(self):
+        name = "D03D12TwoLogsCompareAtTheLevelNamed"
+        self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
+        self.assertIn('"file.log.layout", "file.log.compare" }, "the D03 draft rows differ");', text(LAB / "tests" / "D03ATests.cs"))
+        lane = text(LAB / "app" / "Live" / "D03UiD.cs")
+        self.assertIn("        TwoLogsCompareInABlockOfTheLogsPane(host, frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_LOG_COMPARE lines=" + differ.Lines.Count + " drops=" + drops.Count);', lane)
 
 
 if __name__ == "__main__":

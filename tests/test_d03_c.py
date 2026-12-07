@@ -2140,8 +2140,8 @@ class C18PaneDrag(unittest.TestCase):
         # The pair is a target and never a handle: it has no tab, so no drag starts on it.
         self.assertIn("if (node.Tabs.Contains(FrameModel.Pair)) { Control pair = PairControl(); paneGroups.Add((pair, node)); return pair; }", frame)
         layer = text(LAB / "app" / "Chrome" / "Ui" / "PaneDrag.cs")
-        self.assertIn("Reason = frame.Model.DropReason(pane, target, zone);", layer)
-        self.assertIn("return drop && pane != null && target != null && zone is { } to && frame.Model.Drop(pane, target, to);", layer)
+        self.assertIn("Reason = own != null ? own.Reason(target, zone) : frame.Model.DropReason(pane, target, zone);", layer)
+        self.assertIn("return drop && pane != null && target != null && zone is { } to && (with != null ? with.Drop(target, to) : frame.Model.Drop(pane, target, to));", layer)
         self.assertIn("case InputEventKey { Pressed: true, Keycode: Key.Escape }: End(false); GetViewport()?.SetInputAsHandled(); break;", layer)
         model = text(LAB / "app" / "Chrome" / "Model" / "Frame.cs")
         self.assertIn("if (DropReason(pane, target, zone) is { } reason) return Refuse(reason);", model)
@@ -2617,7 +2617,7 @@ class C21LayoutChange(unittest.TestCase):
         self.assertEqual(frame.count('layoutCells[LayoutPreviews.DockKind + ":" + open.Id] = holder;'), 2)
         # The drop that ends a pane drag is the pointer's own step: its layer hears the release before the frame.
         drag = text(LAB / "app" / "Chrome" / "Ui" / "PaneDrag.cs")
-        self.assertIn("if (drop) frame.PointerActs();\n        return drop && pane != null && target != null && zone is { } to && frame.Model.Drop(pane, target, to);", drag)
+        self.assertIn("if (drop) frame.PointerActs();\n        return drop && pane != null && target != null && zone is { } to && (with != null ? with.Drop(target, to) : frame.Model.Drop(pane, target, to));", drag)
         # The mark is one layer over the frame, under the overlays: it draws an edge and takes no pointer.
         layer = text(LAB / "app" / "Chrome" / "Ui" / "LayoutChangeMarks.cs")
         self.assertIn('SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); SetMeta("slot", LayoutChanges.Slot);', layer)

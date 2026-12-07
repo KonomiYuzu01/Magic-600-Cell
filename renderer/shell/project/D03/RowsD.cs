@@ -22,17 +22,20 @@ public sealed class RowsD : IShellRows
     /// <summary>The frame a scripted run dumps (set by ShellJumble's D02Driver when it starts), or null.</summary>
     internal static ChromeFrame? Frame { get; set; }
 
-    // D10 (ADR-D03.40) and D11 (ADR-D03.41): the import of a checked log and "Use this log's layout" are the
-    // documents' (ShellDocuments), in every mode.
-    public bool Handles(string command, string? argument) => command == LogImport.Row || command == LogLayout.Row;
+    // D10 (ADR-D03.40), D11 (ADR-D03.41) and D12 (ADR-D03.42): the import of a checked log, "Use this log's layout"
+    // and "Compare with log" are the documents' (ShellDocuments), in every mode.
+    public bool Handles(string command, string? argument) => command == LogImport.Row || command == LogLayout.Row || command == LogCompare.Row;
 
     public string? Unavailable(string command, string? argument) =>
-        command == LogImport.Row ? ShellDocuments.ImportReason(argument) : command == LogLayout.Row ? ShellDocuments.LayoutReason(argument) : null;
+        command == LogImport.Row ? ShellDocuments.ImportReason(argument)
+        : command == LogLayout.Row ? ShellDocuments.LayoutReason(argument)
+        : command == LogCompare.Row ? ShellDocuments.CompareReason(argument) : null;
 
     public void Execute(string command, string? argument, UserEvent? asked)
     {
         if (command == LogImport.Row) ShellDocuments.Import(argument, asked);
         else if (command == LogLayout.Row) ShellDocuments.UseLayout();
+        else if (command == LogCompare.Row) ShellDocuments.Compare(argument);
     }
 
     public void Dump(IDictionary<string, object?> line)
