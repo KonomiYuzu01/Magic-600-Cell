@@ -2157,6 +2157,34 @@ of its held keys (Backslash, Down) and no pick-layer key (a console test).
 **C18. Dragging a pane.** ADR-D03.3; T1-Q1 (a); D03-F-03, F-04.
 - **Add:** a pane or tab drag draws its drop zones; a refused zone shows the invalid hint and `Frame.Drop`'s reason
   before the release; "Move pane" rows for the keyboard. No link-symbol drag for the pair.
+- **As built:**
+  - The frame's model says why a drop would be refused without making it (`FrameModel.DropReason`), and the drop
+    itself refuses by the same line, so the reason before the release is the reason after it (a console test over
+    every pane, target and zone).
+  - The drag (`Chrome/Ui/PaneDrag.cs`; the shell turns it on with D02, and Look Lab's own host keeps its tabs as
+    they were). A press on a free pane's tab, or on the empty part of its head, that moves 8 pixels starts a drag
+    of that pane. The layer draws the edge zones of the pane under the pointer and fills the zone a release would
+    take: an edge's outer quarter is that edge's zone and the middle is the tab zone (`PaneDrops.ZoneAt`), drawn
+    where the dropped pane would lie. A hint in the zone says where the pane would go ("Editor: left of the views").
+  - A zone the model would refuse is crossed and drawn in the invalid colour, and its hint says "Not here:" with
+    the model's reason, before the release (D03-F-04's reason is now reachable). The release goes through the
+    model: a refused one changes nothing and the frame says the reason in its notice, as it always did. Escape
+    lets the drag go.
+  - A group's shown tab can leave its own group: over that group its drop is made on another of the group's tabs.
+  - The pair has no tab, so no drag starts on it, and no link-symbol drag was added.
+  - "Move pane" is one draft row, `pane.move` (CR-D03-11; `PaneMoves`), with no default key: the palette and the
+    command bar run it. A call takes one pane to an edge of the centre, alone and across its whole side
+    (`FrameModel.MoveToEdge`). The argument names the edge (left, right, up, down), the pane after a colon, both or
+    neither. With no pane it moves the free pane opened, shown or moved last; with no edge it steps that pane to the
+    next edge, so the row alone, run again from the palette, takes a pane round the centre. The pair is "views": it
+    moves the same way and keeps the larger share. A move is one layout-history step, as every layout change is.
+  - This is one row with an argument and not four rows, so the owner accepts one id. The sitting says whether the
+    palette's one row is enough or the four directions want rows or keys of their own.
+  - The dump gives the centre's arrangement in one line under the views (`centre`); the script `d03-c-panes` plays
+    the row and reads it.
+  - The d03-ui lane drives the drag with pointer events on Look Lab's frame, with the drag turned on for the check
+    and the targets' rectangles given by the check, because that lane runs before the frame is laid out. Where the
+    zones lie on a real window, and the drag by a real pointer, are sitting row 54.
 - **Machine:** L, F; the drag itself is a window row. 7 hours.
 
 **C19. What a layout keeps.** ADR-D03.4, .5; T1-Q2 (a), T1-Q3 (a); D03-F-11.
@@ -2281,7 +2309,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-8 | `file.layout.export`, `file.layout.check` | C19 |
 | CR-D03-9 | "Use this log's layout" | D11 |
 | CR-D03-10 | `target.block.next`: the row Shift+E runs. C, Shift+C, X and Shift+X run the table's rows | A14 |
-| CR-D03-11 | "Move pane" | C18 |
+| CR-D03-11 | `pane.move`, "Move pane": moves a centre pane to an edge; the argument is left, right, up or down, then a colon and the pane ("views" is the pair); none steps the pane used last to the next edge | C18 |
 | CR-D03-12 | The Local plan's "restore default" and the preset switcher's rows | C11, C12 |
 | CR-D03-13 | `script.bar`, "Command bar": opens the bar at the routed view's foot; Enter in a view context | D6 |
 | CR-D03-14 | `grip.frame.radial` and `grip.frame.path`: the Grip frame radial and the row its entries run, with a path's two digits | A15 |
@@ -2342,6 +2370,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 51 | With `--d02`, the pointer on Global: hold Shift+V: the view presets' radial opens at the pointer; move to an entry and let V go: that preset is set and the border's switcher names it. Tap Shift+V: the menu stays open; Escape closes it. Do the same on Local with `--sample`. Check that V alone still opens the view radial, and say whether Shift+V is the key you want (the integrator's default) | block 5, the default keys |
 | 52 | With `--d02 --sample`: stage a preview, open the preview view and set its side to "After"; hold K: the stage shows "BEFORE" in the same place and the key's notice says "Flip held"; let K go: it shows "AFTER" again. With the side "Both", K says why nothing flips. With no preview waiting, K does nothing. Run "Flip preview view" from the palette: it stays flipped until run again. Repeat the hold with `--d02` and no `--sample`. Say whether K is the key you want (the integrator's default) | block 5, the default keys |
 | 53 | With `--d02 --sample`: open Tasks and press "Run task": the Tasks tab carries an open ring and a Cancel button beside it, and the tab's tooltip says what works there. Press Esc: the ring closes with a square in it. Press Cancel beside the tab: the task stops and the ring goes. Press F12 five times: every panel shows empty, loading and error whole on its plate (glyph, word, reason, and Retry on the error), then stale as stripes over content that still works, then stale and busy together, with a ring on each tab. Press Cancel beside Scripts: that panel stays stale and its ring goes. F12 again clears all. Say whether the ring and the stripes read well at a glance, and whether Cancel beside a rail button is in the way | C17 |
+| 54 | With `--d02 --sample`: open the History view (it opens right of the views) and stage a preview, so the preview view opens too. Drag the History view's tab over the views: the edge zones show and the one under the pointer fills, with a hint that says where the pane would go. Hold it over the middle of the views: the zone is crossed and the hint says "Not here" with the reason, before you let go; let go there: nothing moves and the notice says the reason. Drop it on the views' top zone: it lies above them. Drag the History view's tab onto the preview view's middle: the two are tabs; drag the shown tab to the group's right zone: it leaves the group. Press Escape during a drag: it is let go. From the palette run "Move pane" several times: the pane goes round the centre's edges; in the command bar run `pane.move left:views`: the pair moves. Say whether the zones read well, whether 8 pixels starts a drag too easily, and whether one "Move pane" row is enough | C18 |
 
 ### 12.7 The second wave
 

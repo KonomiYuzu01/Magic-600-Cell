@@ -20,6 +20,7 @@ internal static class D03UiC
         HistoryOutlineFollowsTheSelection(frame, fault);
         APinnedViewKeepsItsSourceAndTheFlipIsHeld(host, frame, fault);
         APanelsPlateStripesAndRing(host, frame, fault);
+        APaneDragDrawsItsDropZones(frame, fault);
     }
 
     // The lane's injected fault for the check below: a host that lets hover select a History entry.
@@ -570,6 +571,84 @@ internal static class D03UiC
         }
         finally { own.SetBusy(id, null); own.ArmedJob = null; own.TwoAxes = false; own.Asked -= listen; }
         GD.Print("LOOKLAB_D03_PANEL_AXES plates=3 tab=" + id);
+    }
+
+    // C18 (ADR-D03.3), the record's Look Lab check of the pane drag. With the drag off, as Look Lab's own host has
+    // it, a press that moves on a tab starts nothing and no layer is made. With it on: a press that moves past the
+    // threshold starts a drag of the tab's pane; over a pane the layer names the zone under the pointer and says where
+    // the pane would go; over a zone the model would refuse it says "Not here" with the model's reason while the frame
+    // is unchanged and has said nothing; a release there changes nothing and the frame says that reason; Escape lets
+    // the drag go; a release on a zone the model takes makes the drop; the shown tab of a group can leave its own
+    // group. The check runs before the frame is laid out, so it gives the targets' rectangles itself. The frame is
+    // left with its arrangement and the drag off.
+    private static void APaneDragDrawsItsDropZones(ChromeFrame frame, string fault)
+    {
+        string stored = frame.Model.Store(); bool drags = frame.PaneDrags;
+        var first = new Label { Text = "a" }; var second = new Label { Text = "b" };
+        frame.AddPane("check.a", "Check A", first); frame.AddPane("check.b", "Check B", second);
+        Button Tab(string pane) => frame.FindChildren("*", "Button", true, false).OfType<Button>().First(button => button.HasMeta("pane") && (string)button.GetMeta("pane") == pane);
+        void Press(Control on, Vector2 at) => on.EmitSignal(Control.SignalName.GuiInput, new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, GlobalPosition = at, Position = at });
+        void Drag(Control on, Vector2 to) => on.EmitSignal(Control.SignalName.GuiInput, new InputEventMouseMotion { GlobalPosition = to, Position = to, ButtonMask = MouseButtonMask.Left });
+        try
+        {
+            Require(frame.Model.Drop("check.a", FrameModel.Pair, DropZone.Right), fault, "the check's pane did not open beside the pair");
+            frame.PaneDrags = false; frame.Flush();
+            Press(Tab("check.a"), new Vector2(900, 20)); Drag(Tab("check.a"), new Vector2(700, 300));
+            Require(frame.FindChild(PaneDragLayer.LayerName, false, false) == null, fault, "with the drag off a press that moves on a tab made the drag's layer");
+            frame.PaneDrags = true; frame.Flush();
+            PaneDragLayer layer = frame.PaneDrag;
+            // The pair fills the left of this window and the pane's group the right.
+            Rect2 pairAt = new(0, 40, 800, 600), groupAt = new(800, 40, 400, 600);
+            layer.RectOf = over => over.Name == "MainPair" || over.FindChild("MainPair", true, false) != null ? pairAt : groupAt;
+            void Point(Vector2 at) => layer._Input(new InputEventMouseMotion { GlobalPosition = at, Position = at, ButtonMask = MouseButtonMask.Left });
+            void Release() => layer._Input(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false });
+            void Start(string pane)
+            {
+                Button tab = Tab(pane);
+                Press(tab, new Vector2(900, 20)); Drag(tab, new Vector2(900 + PaneDragLayer.Threshold / 2, 20));
+                Require(layer.Pane == null && !layer.Visible, fault, "a press that moves less than the threshold started a drag");
+                Drag(tab, new Vector2(900 + PaneDragLayer.Threshold + 1, 20));
+                Require(layer.Pane == pane && layer.Visible, fault, "a press that moves past the threshold did not start a drag of the tab's pane");
+            }
+            string shape = PaneMoves.Describe(frame.Model.Centre);
+            Start("check.a");
+            Point(new Vector2(60, 300));
+            Require(layer.Target == FrameModel.Pair && layer.Zone == DropZone.Left && layer.Reason == null && layer.HintShown && layer.Hint == "Check A: left of the views", fault,
+                "the pair's left zone is not named with where the pane would go: " + layer.Hint);
+            Point(new Vector2(400, 340));
+            Require(layer.Zone == DropZone.Tab && layer.Reason == "a tab here would hide the Global and Local views; drop beside the pair instead" && layer.Hint == PaneDrops.Invalid + layer.Reason, fault,
+                "a tab on the pair is not shown as refused, with the model's reason, before the release");
+            Require(PaneMoves.Describe(frame.Model.Centre) == shape && frame.Model.Refusal == null, fault, "the hint of a refused zone changed the frame, or the frame spoke before the release");
+            Point(new Vector2(1000, 340));
+            Require(layer.Target == "check.a" && layer.Reason == "a pane cannot be dropped on itself", fault, "a pane over its own group, alone there, is not refused");
+            Point(new Vector2(-20, -20));
+            Require(layer.Target == null && layer.Zone == null && !layer.HintShown, fault, "outside every pane the drag still names a zone");
+            // A release on a refused zone: nothing changes and the frame says the reason, as a refused drop always did.
+            Point(new Vector2(400, 340)); Release();
+            Require(layer.Pane == null && !layer.Visible && PaneMoves.Describe(frame.Model.Centre) == shape, fault, "a release on a refused zone changed the frame, or the drag stayed");
+            Require(frame.Model.Refusal == "a tab here would hide the Global and Local views; drop beside the pair instead", fault, "the frame does not say why the drop was refused");
+            // Escape lets the drag go.
+            Start("check.a"); Point(new Vector2(60, 300));
+            layer._Input(new InputEventKey { Keycode = Godot.Key.Escape, Pressed = true });
+            Require(layer.Pane == null && !layer.Visible && PaneMoves.Describe(frame.Model.Centre) == shape, fault, "Escape did not let the drag go, or the frame changed");
+            // A release on a zone the model takes makes the drop.
+            Start("check.a"); Point(new Vector2(400, 60)); Release();
+            Require(PaneMoves.Describe(frame.Model.Centre) == "[check.a / pair]" && frame.Model.Refusal == null, fault, "a release on the pair's top zone did not put the pane above it: " + PaneMoves.Describe(frame.Model.Centre));
+            // The shown tab of a group can leave its own group: its drop there is made on the group's other tab.
+            Require(frame.Model.Drop("check.b", "check.a", DropZone.Tab), fault, "the second pane did not open as a tab"); frame.Flush();
+            layer.RectOf = over => over.Name == "MainPair" || over.FindChild("MainPair", true, false) != null ? new Rect2(0, 340, 1200, 300) : new Rect2(0, 40, 1200, 300);
+            Start("check.b"); Point(new Vector2(1150, 150));
+            Require(layer.Target == "check.a" && layer.Zone == DropZone.Right && layer.Reason == null && layer.Hint == "Check B: right of Check A", fault, "the shown tab cannot leave its own group: " + layer.Hint);
+            Release();
+            Require(PaneMoves.Describe(frame.Model.Centre) == "[[check.a | check.b] / pair]", fault, "the tab did not leave its group to the right: " + PaneMoves.Describe(frame.Model.Centre));
+            GD.Print("LOOKLAB_D03_PANE_DRAG drops=2 refused=1");
+        }
+        finally
+        {
+            if (frame.FindChild(PaneDragLayer.LayerName, false, false) != null) { frame.PaneDrag.End(false); frame.PaneDrag.RectOf = over => over.GetGlobalRect(); }
+            frame.RemovePane("check.a"); frame.RemovePane("check.b"); first.Free(); second.Free();
+            frame.Model.Apply(stored); frame.PaneDrags = drags; frame.Flush();
+        }
     }
 
     private static void Require(bool condition, string fault, string message)

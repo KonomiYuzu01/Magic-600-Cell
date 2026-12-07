@@ -144,6 +144,8 @@ public sealed class ShellChrome
         ChromeErrors.FileNames = ShellJumble.On;
         // C17 (ADR-D03.10): with D02 on a panel's content and its activity are two axes, so a stale panel can be busy.
         frame.PanelStates.TwoAxes = ShellJumble.On;
+        // C18 (ADR-D03.3): with D02 on a free pane's tab starts a drag, which draws its drop zones.
+        frame.PaneDrags = ShellJumble.On;
         parent.AddChild(frame);
         // A check's aid: M600_FRAME_PICTURE names a file that gets the window's own picture (the frame without the
         // core's picture, which lies beneath the window) a few seconds after the start.

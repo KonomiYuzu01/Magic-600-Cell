@@ -30,6 +30,7 @@ public sealed class RowsC : IShellRows
     public bool Handles(string command, string? argument) =>
         command == ViewLink.Row || command == LocalPlans.DefaultRow || command == ViewPresets.RadialRow || (command == ResidualsView.Row && Sample?.Invoke() != null)
         || ((command == HistoryViews.OpenRow || command == HistoryViews.CloseRow) && argument == HistoryViews.Source && HistoryView != null)
+        || (command == PaneMoves.Row && Frame?.Invoke() != null)
         || (command == PreviewFlips.Row && Compared != null)
         || ((command == FreeViews.PinRow || command == FreeViews.ReturnRow) && Views != null)
         || command == FreeViews.WipeRow;
@@ -84,6 +85,7 @@ public sealed class RowsC : IShellRows
         FreeViews.ReturnRow => Views?.ReturnReason(argument),
         FreeViews.WipeRow => FreeViews.WipeReason,
         PreviewFlips.Row => PreviewFlips.Reason(Compared?.Invoke(), argument),
+        PaneMoves.Row => Frame?.Invoke() is { } framed ? PaneMoves.Reason(framed.Model, argument) : PaneMoves.NoPane,
         _ => null,
     };
 
@@ -127,6 +129,12 @@ public sealed class RowsC : IShellRows
             return;
         }
         if (command == FreeViews.WipeRow) return;
+        // C18 (ADR-D03.3): "Move pane", the keyboard's move of a centre pane to an edge; the frame says where it went.
+        if (command == PaneMoves.Row)
+        {
+            if (Frame?.Invoke() is { } framed && PaneMoves.Run(framed.Model, argument, framed.PaneTitle) is { } moved) framed.Say(moved);
+            return;
+        }
         // ADR-D03.17 by a key: the preview view's stage shows its other state. A key holds it (the frame's key hold
         // ends it with the key's release); without a key it stays until the row runs again.
         if (command == PreviewFlips.Row)
@@ -183,6 +191,8 @@ public sealed class RowsC : IShellRows
             ["linked"] = ShellLocal.Linked,
             // ADR-D03.17 by a key: whether the preview view's stage is flipped (none where no row flips it).
             ["flipped"] = Compared?.Invoke()?.Flipped,
+            // C18: the centre's arrangement in one line (none without a frame).
+            ["centre"] = Frame?.Invoke() is { } arranged && GodotObject.IsInstanceValid(arranged) ? PaneMoves.Describe(arranged.Model.Centre) : null,
             // C17: each panel that is not ready and idle, by its content and "+busy" or "+armed" (none without a frame).
             ["panels"] = Frame?.Invoke() is { } framed && GodotObject.IsInstanceValid(framed) ? Panels(framed.PanelStates) : null,
             // C10: the steps the pan has taken (a Ctrl+left drag), so a run can tell a pan from a turn.

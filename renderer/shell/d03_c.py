@@ -849,6 +849,43 @@ EXPECT[PANELS] = expect_panels
 IN_SAMPLE_MODE.add(PANELS)
 
 
+# C18 (ADR-D03.3; T1-Q1 (a)): "Move pane", the keyboard's move of a centre pane to an edge (the draft row pane.move).
+# The dump gives the centre's arrangement in one line (RowsC.Dump, "centre"): a split side by side is "[a | b]",
+# stacked "[a / b]". The pane drag is a window row of the sitting.
+PANES = "d03-c-panes"
+PANES_STEPS = ["start", "command view.open history", "command pane.move", "command pane.move left", "command pane.move up:views",
+               "command pane.move tab", "command pane.move down:views", "command view.close history", "command pane.move"]
+PANES_CENTRES = ["pair", "[pair | history.view]", "[pair / history.view]", "[history.view | pair]", "[pair / history.view]",
+                 "[pair / history.view]", "[history.view / pair]", "pair", "pair"]
+PANES_SAID = {2: "History view: moved to the bottom edge", 3: "History view: moved to the left edge", 4: "the views: moved to the top edge",
+              5: "Move pane: it takes left, right, up or down, and a pane's name after a colon", 6: "the views: moved to the bottom edge",
+              8: "Move pane: no other pane is open: the views fill the centre"}
+
+
+def expect_panes(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(PANES_STEPS)] != PANES_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    for step, centre in enumerate(PANES_CENTRES):
+        if views(dumps[step]).get("centre") != centre:
+            problems.append(f"step {step}: the centre is {views(dumps[step]).get('centre')!r}, not {centre!r}")
+    for step, said in PANES_SAID.items():
+        if not any(said in line for line in lines(dumps[step])):
+            problems.append(f"step {step}: the frame does not say {said!r}")
+    for dump in dumps:
+        errors = dump.get("errors") or {}
+        if errors.get("count") != 0 or errors.get("failures") != 0:
+            problems.append(f"step {dump.get('step')}: the error lamp is {errors!r}")
+    return problems
+
+
+EXPECT[PANES] = expect_panes
+IN_SAMPLE_MODE.add(PANES)
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); never rebinds them."""
     global _RUN

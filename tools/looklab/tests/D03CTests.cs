@@ -49,6 +49,9 @@ internal static partial class Program
         ("D03C17APanelsContentAndActivityAreTwoAxes", D03C17APanelsContentAndActivityAreTwoAxes),
         ("D03C17ARefusedOrBudgetStoppedSlotIsNeverTheErrorPlate", D03C17ARefusedOrBudgetStoppedSlotIsNeverTheErrorPlate),
         ("D03C17TheJobsShowOnTheirPanels", D03C17TheJobsShowOnTheirPanels),
+        ("D03C18ADropSaysItsReasonBeforeItIsMade", D03C18ADropSaysItsReasonBeforeItIsMade),
+        ("D03C18TheDropZonesOfATarget", D03C18TheDropZonesOfATarget),
+        ("D03C18MovePaneTakesAPaneToAnEdge", D03C18MovePaneTakesAPaneToAnEdge),
     };
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
@@ -1385,5 +1388,111 @@ internal static partial class Program
         Check(Repo("tools/looklab/app/Live/SampleMount.cs").Contains("if (action == PanelStates.Cancel) return; frame.PanelStates.Set(id, PanelCondition.Ready);", StringComparison.Ordinal),
             "the demo answers a panel's Cancel");
         Check(Repo("tools/looklab/app/Live/LabFrame.cs").IndexOf("TwoAxes", StringComparison.Ordinal) < 0, "Look Lab's own host turns two axes on");
+    }
+
+    // C18 (ADR-D03.3): the model says why a drop would be refused without making it, and that reason is the one the
+    // drop itself gives, for every pane, target and zone; a drop it has no reason against is made.
+    private static void D03C18ADropSaysItsReasonBeforeItIsMade()
+    {
+        var model = new FrameModel(); int changes = 0;
+        Check(model.Drop("editor", FrameModel.Pair, DropZone.Right) && model.Drop("log", "editor", DropZone.Tab), "the arrangement could not be made");
+        model.Changed += () => changes++;
+        string before = model.Store();
+        foreach (string pane in new[] { FrameModel.Pair, "editor", "log", "canvas" })
+            foreach (string target in new[] { FrameModel.Pair, "editor", "log", "closed" })
+                foreach (DropZone zone in PaneDrops.Zones)
+                {
+                    string? reason = model.DropReason(pane, target, zone);
+                    Check(changes == 0 && model.Store() == before && model.Refusal == null, $"asking about {pane} on {target} changed the frame");
+                    var copy = new FrameModel(); Check(copy.Apply(before), "the stored arrangement was refused");
+                    bool made = copy.Drop(pane, target, zone);
+                    Check(made == (reason == null) && copy.Refusal == reason, $"{pane} on {target} at {zone}: the reason before ({reason}) is not the drop's ({copy.Refusal})");
+                    if (!made) Equal(copy.Store(), before, "a refused drop changed the frame");
+                }
+        Equal(model.DropReason(FrameModel.Pair, "editor", DropZone.Left), "the main pair stays where the workspace puts it; arrange other panes around it", "the pair by a drag");
+        Equal(model.DropReason("editor", FrameModel.Pair, DropZone.Tab), "a tab here would hide the Global and Local views; drop beside the pair instead", "a tab on the pair");
+        Equal(model.DropReason("editor", "editor", DropZone.Left), "a pane cannot be dropped on itself", "a pane on itself");
+        Equal(model.DropReason("canvas", "closed", DropZone.Left), "closed is not open", "a target that is not open");
+        Equal(model.DropReason("canvas", FrameModel.Pair, DropZone.Bottom), null, "a pane that opens below the pair");
+    }
+
+    // C18 (ADR-D03.3): the zones a drag draws over the pane under the pointer. Each edge's outer quarter is that
+    // edge's zone, by the nearest edge; the middle is the tab zone; a zone draws where the dropped pane would lie.
+    private static void D03C18TheDropZonesOfATarget()
+    {
+        Sequence(PaneDrops.Zones, new[] { DropZone.Left, DropZone.Right, DropZone.Top, DropZone.Bottom, DropZone.Tab });
+        const double w = 400, h = 200;
+        foreach ((double x, double y, DropZone zone) in new[] { (10.0, 100.0, DropZone.Left), (99, 100, DropZone.Left), (390, 100, DropZone.Right), (301, 100, DropZone.Right), (200, 5, DropZone.Top),
+            (200, 49, DropZone.Top), (200, 195, DropZone.Bottom), (200, 151, DropZone.Bottom), (200, 100, DropZone.Tab), (101, 51, DropZone.Tab), (299, 149, DropZone.Tab),
+            // A corner is the nearer edge's, by its share of the side.
+            (20, 5, DropZone.Top), (5, 20, DropZone.Left), (395, 180, DropZone.Right), (380, 199, DropZone.Bottom), (0, 0, DropZone.Left), (400, 200, DropZone.Right) })
+            Equal(PaneDrops.ZoneAt(w, h, x, y), zone, $"the zone at {x}, {y}");
+        foreach ((double x, double y) in new[] { (-1.0, 100.0), (401, 100), (200, -1), (200, 201), (double.NaN, 100) })
+            Equal(PaneDrops.ZoneAt(w, h, x, y), null, $"a point outside the target, {x}, {y}");
+        Check(PaneDrops.ZoneAt(0, h, 0, 10) == null && PaneDrops.ZoneAt(w, 0, 10, 0) == null, "a target with no size has a zone");
+        // Each zone draws the part a dropped pane takes: the model's split gives it two fifths of the target.
+        Equal(PaneDrops.Rect(DropZone.Left, w, h), (0, 0, 160, 200), "left"); Equal(PaneDrops.Rect(DropZone.Right, w, h), (240, 0, 160, 200), "right");
+        Equal(PaneDrops.Rect(DropZone.Top, w, h), (0, 0, 400, 80), "top"); Equal(PaneDrops.Rect(DropZone.Bottom, w, h), (0, 120, 400, 80), "bottom");
+        Equal(PaneDrops.Rect(DropZone.Tab, w, h), (0, 0, 400, 200), "tab");
+        var model = new FrameModel(); model.Drop("editor", FrameModel.Pair, DropZone.Left);
+        Check(model.Centre.IsSplit && model.Centre.Ratio == PaneDrops.Share && model.Centre.A!.Tabs.Contains("editor"), "the zone's share is not the split's");
+        // The hint: where the pane would go, or "Not here" with the model's reason.
+        Equal(PaneDrops.Hint("Editor", DropZone.Left, "the views", null), "Editor: left of the views", "left"); Equal(PaneDrops.Hint("Editor", DropZone.Right, "Log", null), "Editor: right of Log", "right");
+        Equal(PaneDrops.Hint("Editor", DropZone.Top, "Log", null), "Editor: above Log", "top"); Equal(PaneDrops.Hint("Editor", DropZone.Bottom, "Log", null), "Editor: below Log", "bottom");
+        Equal(PaneDrops.Hint("Editor", DropZone.Tab, "Log", null), "Editor: a tab with Log", "tab");
+        Equal(PaneDrops.Hint("Editor", DropZone.Tab, "the views", "a tab here would hide the views"), "Not here: a tab here would hide the views", "a refused zone");
+    }
+
+    // C18 (ADR-D03.3): "Move pane" (the draft row pane.move, CR-D03-11). A call takes one pane to an edge of the
+    // centre; with no edge it steps the pane to the next one; with no pane it moves the free pane used last; the locked
+    // pair moves this way, as "views", and keeps the larger share. The pair is never closed, tabbed or doubled by it.
+    private static void D03C18MovePaneTakesAPaneToAnEdge()
+    {
+        string Title(string pane) => pane == FrameModel.Pair ? "the views" : char.ToUpperInvariant(pane[0]) + pane.Substring(1);
+        var model = new FrameModel();
+        Equal(PaneMoves.Describe(model.Centre), "pair", "the centre with the pair alone");
+        Equal(PaneMoves.Reason(model, null), PaneMoves.NoPane, "no free pane"); Equal(PaneMoves.Reason(model, ":views"), "no other pane is open: the views fill the centre", "the pair alone");
+        Check(PaneMoves.Run(model, null, Title) == null && PaneMoves.Run(model, "left:views", Title) == null && PaneMoves.Describe(model.Centre) == "pair", "a refused call moved a pane");
+        foreach (string bad in new[] { "sideways", "left:", "left:editor:more", "tab", "Left" }) Equal(PaneMoves.Reason(model, bad), PaneMoves.ArgumentWords, "the argument " + bad);
+        model.Drop("editor", FrameModel.Pair, DropZone.Right);
+        Equal(PaneMoves.Describe(model.Centre), "[pair | editor]", "a pane opened beside the pair"); Equal(PaneMoves.EdgeOf(model, "editor"), DropZone.Right, "the edge it lies along");
+        Equal(PaneMoves.Reason(model, "left:canvas"), "canvas is not open", "a pane that is not open"); Equal(PaneMoves.Reason(model, "right"), PaneMoves.There, "the edge it lies along already");
+        Check(PaneMoves.Run(model, "right", Title) == null && PaneMoves.Describe(model.Centre) == "[pair | editor]", "a move to its own edge changed the frame");
+        // The row alone, run again, takes the pane round the centre: after the right come the bottom, the left and the top.
+        var said = new List<string?>(); var shown = new List<string>();
+        for (int i = 0; i < 4; i++) { said.Add(PaneMoves.Run(model, null, Title)); shown.Add(PaneMoves.Describe(model.Centre)); }
+        Sequence(said, new[] { "Editor: moved to the bottom edge", "Editor: moved to the left edge", "Editor: moved to the top edge", "Editor: moved to the right edge" }, "what the steps said");
+        Sequence(shown, new[] { "[pair / editor]", "[editor | pair]", "[editor / pair]", "[pair | editor]" }, "where the steps took the pane");
+        Check(model.Centre.Ratio == 1 - FrameModel.MovedShare, "a moved free pane does not take the smaller share");
+        // The pair moves the same way, by its name, and keeps the larger share.
+        Equal(PaneMoves.Run(model, "down:views", Title), "the views: moved to the bottom edge", "the pair by the keyboard");
+        Check(PaneMoves.Describe(model.Centre) == "[editor / pair]" && model.Centre.Ratio == FrameModel.MovedShare, "the pair did not move below with the larger share");
+        Equal(PaneMoves.Run(model, ":views", Title), "the views: moved to the left edge", "the pair stepped to its next edge");
+        Check(PaneMoves.Describe(model.Centre) == "[pair | editor]" && model.Centre.Ratio == 1 - FrameModel.MovedShare, "the pair did not move left with the larger share");
+        // With more panes: the one used last moves where none is named; a named one moves across the whole side.
+        model.Drop("log", "editor", DropZone.Tab); model.Drop("canvas", "editor", DropZone.Bottom);
+        Equal(PaneMoves.Describe(model.Centre), "[pair | [editor+log / canvas]]", "three free panes"); Equal(model.LastFree, "canvas", "the pane used last");
+        Equal(PaneMoves.EdgeOf(model, "canvas"), null, "a pane inside the arrangement lies along no edge");
+        Equal(PaneMoves.Run(model, null, Title), "Canvas: moved to the right edge", "a pane at no edge goes to the right");
+        Equal(PaneMoves.Describe(model.Centre), "[[pair | editor+log] | canvas]", "the pane used last, moved");
+        Equal(PaneMoves.Run(model, "up:log", Title), "Log: moved to the top edge", "a tab by its name");
+        Equal(PaneMoves.Describe(model.Centre), "[log / [[pair | editor] | canvas]]", "a tab left its group"); Equal(model.LastFree, "log", "the moved pane is the one used last");
+        model.Activate("editor"); Equal(PaneMoves.Pane(model, null), "editor", "an activated pane is the one used last");
+        model.Close("editor"); Check(model.LastFree == null && PaneMoves.Pane(model, null) == "canvas", "a closed pane stayed the one used last");
+        Equal(PaneMoves.Run(model, "down:views", Title), "the views: moved to the bottom edge", "the pair past two panes");
+        Equal(PaneMoves.Describe(model.Centre), "[[log / canvas] / pair]", "the pair below the rest");
+        Check(model.Centre.Panes().Count(pane => pane == FrameModel.Pair) == 1 && new FrameModel().Apply(model.Store()), "the moves left an arrangement the frame does not take");
+        Check(!model.MoveToEdge("log", DropZone.Tab) && model.Refusal == "a pane moves to an edge: left, right, up or down", "a move to the tab zone");
+        // The shell carries the row, turns the drag on with D02 and dumps the arrangement; Look Lab's own host does not.
+        string rows = Repo("renderer/shell/project/D03/RowsC.cs"), shell = Repo("renderer/shell/project/ShellChrome.cs");
+        foreach (string line in new[] { "|| (command == PaneMoves.Row && Frame?.Invoke() != null)", "PaneMoves.Row => Frame?.Invoke() is { } framed ? PaneMoves.Reason(framed.Model, argument) : PaneMoves.NoPane,",
+            "if (Frame?.Invoke() is { } framed && PaneMoves.Run(framed.Model, argument, framed.PaneTitle) is { } moved) framed.Say(moved);", "PaneMoves.Describe(arranged.Model.Centre)" })
+            Check(rows.Contains(line, StringComparison.Ordinal), "RowsC.cs lost: " + line);
+        Check(shell.Contains("frame.PaneDrags = ShellJumble.On;", StringComparison.Ordinal), "the shell does not turn the pane drag on with D02");
+        Check(Repo("tools/looklab/app/Live/LabFrame.cs").IndexOf("PaneDrags", StringComparison.Ordinal) < 0, "Look Lab's own host turns the pane drag on");
+        string layer = Repo("tools/looklab/app/Chrome/Ui/PaneDrag.cs");
+        foreach (string line in new[] { "Reason = frame.Model.DropReason(pane, target, zone);", "return drop && pane != null && target != null && zone is { } to && frame.Model.Drop(pane, target, to);",
+            "hint.Text = PaneDrops.Hint(frame.PaneTitle(pane), shown, frame.PaneTitle(Target!), Reason);" })
+            Check(layer.Contains(line, StringComparison.Ordinal), "PaneDrag.cs lost: " + line);
     }
 }

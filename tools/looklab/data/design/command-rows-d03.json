@@ -175,6 +175,16 @@
    ],
    "note": "Shows the preview view's other state in the same place. A key holds it while down; otherwise it stays until run again. Argument: on, off or none.",
    "request": "CR-D03-18"
+  },
+  {
+   "id": "pane.move",
+   "label": "Move pane",
+   "kind": "workspace",
+   "contexts": [
+    "any"
+   ],
+   "note": "Moves a centre pane to an edge. Argument: left, right, up or down, then a colon and the pane; none steps the pane used last to the next edge.",
+   "request": "CR-D03-11"
   }
  ]
 }

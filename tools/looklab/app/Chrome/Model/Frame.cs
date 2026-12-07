@@ -143,14 +143,24 @@ public sealed class FrameModel
         return Replace(node.A!, target, with) || Replace(node.B!, target, with);
     }
 
+    // ADR-D03.3: why a drop would be refused, or null, without making it: a drag says so before the release.
+    public string? DropReason(string pane, string target, DropZone zone) =>
+        pane == Pair ? "the main pair stays where the workspace puts it; arrange other panes around it"
+        : pane == target ? "a pane cannot be dropped on itself"
+        : Find(Centre, target) == null ? $"{target} is not open"
+        : zone == DropZone.Tab && target == Pair ? "a tab here would hide the Global and Local views; drop beside the pair instead"
+        : null;
+
+    // ADR-D03.3: the free pane the solver opened, activated or moved last. "Move pane" moves it where it names none.
+    // It is not part of a stored arrangement.
+    public string? LastFree { get; private set; }
+
     // Opens a pane, or moves an open one, beside or into the group that holds the target pane.
     public bool Drop(string pane, string target, DropZone zone)
     {
         if (string.IsNullOrWhiteSpace(pane)) throw J.Error("pane", "empty pane id");
-        if (pane == Pair) return Refuse("the main pair stays where the workspace puts it; arrange other panes around it");
-        if (pane == target) return Refuse("a pane cannot be dropped on itself");
-        if (Find(Centre, target) == null) return Refuse($"{target} is not open");
-        if (zone == DropZone.Tab && target == Pair) return Refuse("a tab here would hide the Global and Local views; drop beside the pair instead");
+        if (DropReason(pane, target, zone) is { } reason) return Refuse(reason);
+        LastFree = pane;
         PaneNode centre = Centre.Clone();
         centre = Without(centre, pane) ?? PaneNode.Group(Pair);
         PaneNode group = Find(centre, target)!;
@@ -166,11 +176,34 @@ public sealed class FrameModel
         return Accept();
     }
 
+    // ADR-D03.3: "Move pane", the keyboard's move. The pane goes to that edge of the centre, alone and across its
+    // whole side. The locked pair moves this way and by a layout value, and by nothing else. The side that holds
+    // the pair keeps the larger share.
+    public const double MovedShare = .4;
+    public string? EdgeReason(string pane, DropZone zone) =>
+        zone == DropZone.Tab ? "a pane moves to an edge: left, right, up or down"
+        : Find(Centre, pane) == null ? $"{pane} is not open"
+        : !Centre.IsSplit && Centre.Tabs.Count == 1 ? "no other pane is open: the views fill the centre"
+        : null;
+
+    public bool MoveToEdge(string pane, DropZone zone)
+    {
+        if (string.IsNullOrWhiteSpace(pane)) throw J.Error("pane", "empty pane id");
+        if (EdgeReason(pane, zone) is { } reason) return Refuse(reason);
+        PaneNode rest = Without(Centre.Clone(), pane)!, moved = PaneNode.Group(pane);
+        bool first = zone is DropZone.Left or DropZone.Top;
+        double share = pane == Pair ? 1 - MovedShare : MovedShare;
+        Centre = PaneNode.Split(zone is DropZone.Left or DropZone.Right, first ? share : 1 - share, first ? moved : rest, first ? rest : moved);
+        if (pane != Pair) LastFree = pane;
+        return Accept();
+    }
+
     public bool Close(string pane)
     {
         if (pane == Pair) return Refuse("the Global and Local views cannot be closed");
         if (Find(Centre, pane) == null) return Refuse($"{pane} is not open");
         Centre = Without(Centre.Clone(), pane) ?? PaneNode.Group(Pair);
+        if (LastFree == pane) LastFree = null;
         return Accept();
     }
 
@@ -179,6 +212,7 @@ public sealed class FrameModel
         PaneNode? group = Find(Centre, pane);
         if (group == null) return Refuse($"{pane} is not open");
         group.Active = group.Tabs.IndexOf(pane);
+        if (pane != Pair) LastFree = pane;
         return Accept();
     }
 

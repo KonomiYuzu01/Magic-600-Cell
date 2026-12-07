@@ -2047,6 +2047,106 @@ class C17PanelStates(unittest.TestCase):
         self.assertIn('GD.Print("LOOKLAB_D03_PANEL_AXES plates=3 tab=" + id);', lane)
 
 
+class C18PaneDrag(unittest.TestCase):
+    """C18 (ADR-D03.3; T1-Q1 (a); D03-F-03, F-04): a pane or tab drag draws its drop zones and says a refused zone's
+    reason before the release, and "Move pane" is the keyboard's move (the draft row pane.move, CR-D03-11). The model
+    is the console tests' (D03C18...), the drag layer is the d03-ui lane's; these pin the row, the shell's wiring, the
+    script and its expectation."""
+
+    def setUp(self):
+        self.c = imported("d03_c")
+        self.script = json.loads(text(SHELL / "d02_scripts" / "d03-c-panes.json"))
+
+    def good(self) -> list[dict]:
+        rows = []
+        for index, step in enumerate(self.c.PANES_STEPS):
+            said = self.c.PANES_SAID.get(index)
+            rows.append({"step": index, "do": step, "sample": True, "errors": {"lamp": True, "count": 0, "failures": 0, "last": None},
+                         "lines": [["frame", said]] if said else [], "d03": {"c_views": {"centre": self.c.PANES_CENTRES[index]}}})
+        return rows
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode_on_the_base_puzzle(self):
+        run = imported("d02_run")
+        self.assertEqual(played(self.script), self.c.PANES_STEPS)
+        self.assertEqual(len(self.c.PANES_CENTRES), len(self.c.PANES_STEPS))
+        self.assertEqual((self.script["name"], self.script["puzzle"]), ("d03-c-panes", "jumble-off"))
+        self.assertIn("d03-c-panes", run.IN_SAMPLE_MODE)
+        self.assertNotIn("d03-c-panes", run.ON_FIXTURE)
+
+    def test_the_expectation_reads_the_centre_and_what_the_frame_says(self):
+        expect = imported("d02_run").EXPECT["d03-c-panes"]
+        self.assertEqual(expect(self.good(), {}, None), [])
+        stuck = self.good(); stuck[2]["d03"]["c_views"]["centre"] = "[pair | history.view]"
+        self.assertTrue(any("step 2: the centre is '[pair | history.view]'" in problem for problem in expect(stuck, {}, None)))
+        moved = self.good(); moved[5]["d03"]["c_views"]["centre"] = "[history.view+pair]"
+        self.assertTrue(any("step 5: the centre is" in problem for problem in expect(moved, {}, None)))
+        silent = self.good(); silent[5]["lines"] = []
+        self.assertTrue(any("step 5: the frame does not say" in problem for problem in expect(silent, {}, None)))
+        outside = self.good(); outside[1]["sample"] = False
+        self.assertIn("a step ran outside sample mode", expect(outside, {}, None))
+        missed = self.good(); missed[3]["do"] += " (unavailable)"
+        self.assertTrue(any("the steps written were" in problem for problem in expect(missed, {}, None)))
+        lit = self.good(); lit[6]["errors"] = {"lamp": True, "count": 1, "failures": 1, "last": "InvalidOperationException"}
+        self.assertTrue(any("step 6: the error lamp" in problem for problem in expect(lit, {}, None)))
+
+    def test_the_words_the_script_expects_are_the_models(self):
+        moves = text(LAB / "app" / "Chrome" / "Model" / "PaneDrops.cs")
+        self.assertIn('public const string Row = "pane.move", PairName = "views";', moves)
+        self.assertIn('public const string ArgumentWords = "it takes left, right, up or down, and a pane\'s name after a colon";', moves)
+        self.assertIn('public const string NoPane = "no other pane is open: the views fill the centre";', moves)
+        self.assertIn('("left", DropZone.Left, "the left edge"), ("up", DropZone.Top, "the top edge"), ("right", DropZone.Right, "the right edge"), ("down", DropZone.Bottom, "the bottom edge"),', moves)
+        self.assertIn('return model.MoveToEdge(pane, edge) ? title(pane) + ": moved to " + Edges.First(e => e.Zone == edge).Says : null;', moves)
+        self.assertIn('node.IsSplit ? "[" + Describe(node.A!) + (node.Horizontal ? " | " : " / ") + Describe(node.B!) + "]" : string.Join("+", node.Tabs);', moves)
+        self.assertIn('public const string Pane = "history.view", Title = "History view";', text(LAB / "app" / "Chrome" / "Model" / "HistoryViews.cs"))
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn('public string PaneTitle(string id) => id == FrameModel.Pair ? "the views" : panes.TryGetValue(id, out Pane? pane) ? pane.Title : id;', frame)
+
+    def test_the_row_is_a_draft_row_with_no_key(self):
+        drafts = json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))
+        row = {row["id"]: row for row in drafts["commands"]}["pane.move"]
+        self.assertEqual((row["label"], row["kind"], row["request"], row["contexts"]), ("Move pane", "workspace", "CR-D03-11", ["any"]))
+        self.assertIn("Argument: ", row["note"])
+        table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertNotIn("pane.move", table)
+        over = json.loads(text(LAB / "data" / "design" / "keymap-d03.json"))["bindings"]
+        self.assertEqual([binding for binding in over if binding["command"] == "pane.move"], [])
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        self.assertIn("| CR-D03-11 | `pane.move`", framework)
+
+    def test_the_shell_carries_the_row_and_turns_the_drag_on_with_d02(self):
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("|| (command == PaneMoves.Row && Frame?.Invoke() != null)\n", c)
+        self.assertIn("PaneMoves.Row => Frame?.Invoke() is { } framed ? PaneMoves.Reason(framed.Model, argument) : PaneMoves.NoPane,", c)
+        self.assertIn("if (Frame?.Invoke() is { } framed && PaneMoves.Run(framed.Model, argument, framed.PaneTitle) is { } moved) framed.Say(moved);", c)
+        self.assertIn('["centre"] = Frame?.Invoke() is { } arranged && GodotObject.IsInstanceValid(arranged) ? PaneMoves.Describe(arranged.Model.Centre) : null,', c)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("frame.PaneDrags = ShellJumble.On;", chrome)
+        self.assertNotIn("PaneDrags", text(LAB / "app" / "Live" / "LabFrame.cs"))
+
+    def test_the_frame_starts_a_drag_only_where_its_host_turned_it_on(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertEqual(frame.count("if (PaneDrags) PaneDrag.Follow("), 2)
+        self.assertIn("if (PaneDrags) PaneDrag.Follow(tab, id);", frame)
+        self.assertIn("if (PaneDrags) PaneDrag.Follow(rest, active);", frame)
+        self.assertIn("set { if (value != paneDrags) { paneDrags = value; dirty = true; } }", frame)
+        # The pair is a target and never a handle: it has no tab, so no drag starts on it.
+        self.assertIn("if (node.Tabs.Contains(FrameModel.Pair)) { Control pair = PairControl(); paneGroups.Add((pair, node)); return pair; }", frame)
+        layer = text(LAB / "app" / "Chrome" / "Ui" / "PaneDrag.cs")
+        self.assertIn("Reason = frame.Model.DropReason(pane, target, zone);", layer)
+        self.assertIn("return drop && pane != null && target != null && zone is { } to && frame.Model.Drop(pane, target, to);", layer)
+        self.assertIn("case InputEventKey { Pressed: true, Keycode: Key.Escape }: End(false); GetViewport()?.SetInputAsHandled(); break;", layer)
+        model = text(LAB / "app" / "Chrome" / "Model" / "Frame.cs")
+        self.assertIn("if (DropReason(pane, target, zone) is { } reason) return Refuse(reason);", model)
+
+    def test_the_console_tests_and_the_lane_check_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C18ADropSaysItsReasonBeforeItIsMade", "D03C18TheDropZonesOfATarget", "D03C18MovePaneTakesAPaneToAnEdge"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        lane = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn("        APaneDragDrawsItsDropZones(frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_PANE_DRAG drops=2 refused=1");', lane)
+
+
 class AfterTheReadOfBlock4(unittest.TestCase):
     """The minors of the read of 2424184f (the integrator, 7 December 2026)."""
 

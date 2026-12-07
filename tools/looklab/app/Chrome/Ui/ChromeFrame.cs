@@ -628,7 +628,7 @@ public sealed partial class ChromeFrame : Control
     {
         var focusOwner = IsInsideTree() ? GetViewport().GuiGetFocusOwner() : null;
         if (focusOwner != null && !dockPanels.Any(panel => panel.Content.IsAncestorOf(focusOwner))) focusOwner = null;
-        dirty = false; HoveredView = null; builtFor = Window; badgeLabels.Clear(); dockTabs.Clear();
+        dirty = false; HoveredView = null; builtFor = Window; badgeLabels.Clear(); dockTabs.Clear(); paneGroups.Clear();
         foreach (DockPanel panel in dockPanels) ChromeWidgets.Detach(panel.Content);
         foreach (Pane pane in panes.Values) ChromeWidgets.Detach(pane.Content);
         ChromeWidgets.Detach(globalContent); ChromeWidgets.Detach(localContent); ChromeWidgets.Detach(BarTools); ChromeWidgets.Detach(Health); ChromeWidgets.Detach(strip); ChromeWidgets.Detach(topStrip); ChromeWidgets.Detach(seam); ChromeWidgets.Detach(pairHead);
@@ -900,7 +900,7 @@ public sealed partial class ChromeFrame : Control
             split.DragEnded += () => Model.Resize(node, Ratio(split));
             return split;
         }
-        if (node.Tabs.Contains(FrameModel.Pair)) return PairControl();
+        if (node.Tabs.Contains(FrameModel.Pair)) { Control pair = PairControl(); paneGroups.Add((pair, node)); return pair; }
         // D02-CU-05/06: a free pane beside the pair (a peer pane, a preview) has a least width and scrolls its contents
         // inside it, so its contents never widen the frame past the window; its tab row clips.
         var group = (VBoxContainer)Tight(new VBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill, CustomMinimumSize = new Vector2(FrameFit.FreePaneMinWidth, 0) });
@@ -915,8 +915,12 @@ public sealed partial class ChromeFrame : Control
             tab.SetPressedNoSignal(id == active); tab.SetMeta("pane", id);
             tab.Pressed += () => Model.Activate(id);
             tabs.AddChild(tab);
+            if (PaneDrags) PaneDrag.Follow(tab, id);
         }
-        tabs.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
+        var rest = new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill }; tabs.AddChild(rest);
+        // ADR-D03.3: a tab, and the empty part of the head for the shown pane, start a pane drag.
+        paneGroups.Add((group, node));
+        if (PaneDrags) PaneDrag.Follow(rest, active);
         // ADR-D03 C4 (ADR-D01.39, .51; D03-F-13, D03-S-16, D03-F-20): the pane's head is its only frame, so it carries
         // the frame-wide marks beside its binding chip.
         if (PaneMarksShown)
@@ -938,6 +942,35 @@ public sealed partial class ChromeFrame : Control
         if (pane != null) paneScrolls[active] = scroll;
         return group;
     }
+
+    // ADR-D03.3: a pane or tab drag draws its drop zones (PaneDragLayer). Off by default: a host turns it on (the
+    // product shell with --d02 only) and the frame is built again; with it off a tab only shows its pane, as before.
+    public bool PaneDrags
+    {
+        get => paneDrags;
+        set { if (value != paneDrags) { paneDrags = value; dirty = true; } }
+    }
+    private bool paneDrags;
+    private PaneDragLayer? paneDrag;
+    public PaneDragLayer PaneDrag
+    {
+        get { if (paneDrag == null) { paneDrag = new PaneDragLayer(this); AddChild(paneDrag); } return paneDrag; }
+    }
+    // The centre's groups as the frame last made them: the pair, and each group of free panes.
+    private readonly List<(Control Area, PaneNode Group)> paneGroups = new();
+    // Where a dragged pane can drop: each group on screen, by the pane a drop there is made on. That is the group's
+    // shown pane, or another of its tabs where the shown one is the pane dragged, so a tab can leave its own group.
+    public IEnumerable<(Control Area, string Target)> PaneTargets(string dragged)
+    {
+        foreach ((Control over, PaneNode group) in paneGroups)
+        {
+            if (!IsInstanceValid(over) || !over.IsVisibleInTree() || group.Tabs.Count == 0) continue;
+            string shown = group.Tabs[Math.Clamp(group.Active, 0, group.Tabs.Count - 1)];
+            yield return (over, shown != dragged ? shown : group.Tabs.FirstOrDefault(tab => tab != dragged) ?? shown);
+        }
+    }
+    // A pane's name as the frame's lines say it.
+    public string PaneTitle(string id) => id == FrameModel.Pair ? "the views" : panes.TryGetValue(id, out Pane? pane) ? pane.Title : id;
 
     // ADR-D03 C5: the name of the element under the pointer in either main view (the host's pick), or null.
     public Func<string?>? HoverName { get; set; }
