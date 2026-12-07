@@ -567,5 +567,20 @@ class D8DumpAndLamp(unittest.TestCase):
         self.assertNotIn("FileNames = ", "".join(text(path) for path in (LAB / "app").rglob("*.cs")))
 
 
+class EchoReadsBack(unittest.TestCase):
+    """Block 1's read, on A9 and D6: the echo of an argument that holds a quote or a backslash reads back to it."""
+
+    def test_the_echo_escapes_as_the_languages_strings_do(self):
+        commands = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
+        self.assertIn('command + "(\\"" + Escape(argument) + "\\");";', commands)
+        self.assertIn("int close = Closing(text, at + 1); if (close < 0) return null;", commands)
+        self.assertIn("word = Unescape(text.Substring(at + 1, close - at - 1)); at = close + 1;", commands)
+        # The language's own writer escapes the same two characters the same way (rust/c600-syntax/src/lex.rs, quote).
+        lexer = text(ROOT / "rust" / "c600-syntax" / "src" / "lex.rs")
+        self.assertIn("""'"' => out.push_str("\\\\\\""),""", lexer)
+        self.assertIn("""'\\\\' => out.push_str("\\\\\\\\"),""", lexer)
+        self.assertIn("the echo does not read back: ", text(LAB / "tests" / "D03DTests.cs"))
+
+
 if __name__ == "__main__":
     unittest.main()

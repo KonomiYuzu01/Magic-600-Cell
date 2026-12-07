@@ -309,6 +309,24 @@ public sealed class MoveHistory
         return true;
     }
 
+    // ADR-D03.35 (B9): whether the entry is applied in full now: before the cursor, and not the entry a partial undo
+    // has stepped into. An entry on a kept branch is not applied.
+    public bool Applied(string id)
+    {
+        int at = entries.FindIndex(entry => entry.Id == id);
+        return at >= 0 && at < Cursor - (Inner > 0 ? 1 : 0);
+    }
+
+    // Entry ids are this history's serials in the order the entries were made (t-0001, t-0002, and on): whether
+    // entry `a` was made after entry `b`.
+    public static bool MadeAfter(string a, string b) => a.Length != b.Length ? a.Length > b.Length : string.CompareOrdinal(a, b) > 0;
+
+    // The last entry that is applied in full, by the same rule: the entry a completion is earned by. Null with none.
+    public string? LastApplied
+    {
+        get { int full = Cursor - (Inner > 0 ? 1 : 0); return full > 0 ? entries[full - 1].Id : null; }
+    }
+
     // One move back inside the last applied entry; the action names the entry and the move (ADR-D01.15).
     public bool StepBack()
     {

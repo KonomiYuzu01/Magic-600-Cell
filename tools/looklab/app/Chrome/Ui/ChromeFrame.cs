@@ -496,12 +496,19 @@ public sealed partial class ChromeFrame : Control
         ReferenceEquals(view, Local) && localLayout != null && IsInstanceValid(localLayout) && view.Slot.IsAncestorOf(localLayout)
             ? LocalOpening : null;
 
+    // A key the host keeps back in its present state (ADR-D02.42: a held seat's four keys). No keymap row runs on it
+    // and the chrome does not claim it, so it stays the session's. Null holds nothing back.
+    public Func<string, bool>? KeyHeldBack { get; set; }
+    // ADR-D03 A14: while a text field holds the focus, a key that types runs no row, whether or not the field is
+    // editing (a field that is focused and not editing leaves the key unhandled). Off by default; a host turns it on.
+    public bool TextFocusKeepsKeys { get; set; }
+
     // Whether the chrome takes this key. A host that also routes keys elsewhere asks first, so that no key does both.
     public bool Claims(string key, Func<Binding, bool>? can = null)
     {
         if (KeyCapture != null || OpenOverlay != null || HostKeys.ContainsKey(key)) return true;
         if (GetViewport()?.GuiGetFocusOwner() is LineEdit or TextEdit or IOwnKeys) return true;
-        return Keys?.Resolve(key, KeyContexts()) is { } binding && (can == null || can(binding));
+        return KeyHeldBack?.Invoke(key) != true && Keys?.Resolve(key, KeyContexts()) is { } binding && (can == null || can(binding));
     }
 
     public bool Press(string key)
@@ -510,6 +517,7 @@ public sealed partial class ChromeFrame : Control
         if ((OpenOverlay == null || HostKeysOverOverlays.Contains(key)) && HostKeys.TryGetValue(key, out Action? host)) { Safe.Raise(host); return true; }
         ChromeOverlay? overlay = OpenOverlay;
         if (overlay != null && overlay.Key(key)) return true;
+        if (KeyHeldBack?.Invoke(key) == true) return false;
         if (Keys?.Resolve(key, KeyContexts()) is not { } binding) return false;
         if (overlay != null && !OverlayCommands.Contains(binding.Command)) return false;
         Safe.Raise(KeyCommand, binding);
@@ -519,6 +527,8 @@ public sealed partial class ChromeFrame : Control
     public override void _UnhandledKeyInput(InputEvent input)
     {
         if (input is not InputEventKey { Pressed: true, Echo: false } key || key.Keycode is Key.Shift or Key.Ctrl or Key.Alt or Key.Meta or Key.None) return;
+        if (TextFocusKeepsKeys && KeyMapModel.TypesText(key.CtrlPressed, key.AltPressed, key.MetaPressed, key.Unicode)
+            && GetViewport().GuiGetFocusOwner() is LineEdit or TextEdit) return;
         if (Press(Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode)))) GetViewport().SetInputAsHandled();
     }
 

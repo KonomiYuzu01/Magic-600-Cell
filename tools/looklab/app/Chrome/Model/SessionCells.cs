@@ -134,13 +134,29 @@ public sealed class CompletionLog
 
     public CompletionLog() => Entries = entries.AsReadOnly();
 
-    public IReadOnlyList<CompletionEntry> Check(SolvingState state, int revision, string? afterEntry, bool sample)
+    // Records each orbit that is exactly solved and has no entry yet. With `applied` given (ADR-D03.35's rule) a
+    // completion is earned by a step:
+    // - An orbit has an entry only while one stands. A completion whose step was undone is earned again by a step
+    //   made after that one, with the moment if no standing entry holds it: a step that does not stand never blocks
+    //   a later step.
+    // - Applying the old step again returns its entry, so nothing is added twice for one orbit and one step. A step
+    //   made before the one that earned an orbit never earns it afterwards, so undoing the earning step withdraws
+    //   the completion whatever the state shows. The revision tells nothing here: sample data keeps its state, at an
+    //   unchanged revision, when a step is undone.
+    // - With no step applied nothing is earned, except at the opening (`opening`: the history holds no entry): what
+    //   is solved before any step is recorded with no earning step and always stands.
+    public IReadOnlyList<CompletionEntry> Check(SolvingState state, int revision, string? afterEntry, bool sample, Func<string, bool>? applied = null, bool opening = false)
     {
+        if (applied != null && afterEntry == null && !opening) return Array.Empty<CompletionEntry>();
+        bool Stands(CompletionEntry kept) => applied == null || kept.AfterEntry == null || applied(kept.AfterEntry);
+        // An entry bars this step from its orbit while it stands, or when its own step is this one or a later one.
+        bool Bars(CompletionEntry kept) => Stands(kept) || (afterEntry != null && kept.AfterEntry != null && !MoveHistory.MadeAfter(afterEntry, kept.AfterEntry));
         var added = new List<CompletionEntry>();
         foreach (int orbit in state.Atlas.StageOrder)
         {
-            if (!state.Residuals[orbit].ExactlySolved || entries.Any(entry => entry.Orbit == orbit)) continue;
-            var entry = new CompletionEntry(orbit, OrbitAtlas.Name(orbit), revision, afterEntry, entries.Count == 0, sample);
+            if (!state.Residuals[orbit].ExactlySolved) continue;
+            if (entries.Any(kept => kept.Orbit == orbit && Bars(kept))) continue;
+            var entry = new CompletionEntry(orbit, OrbitAtlas.Name(orbit), revision, afterEntry, !entries.Any(kept => kept.Moment && Stands(kept)), sample);
             entries.Add(entry);
             added.Add(entry);
         }
@@ -149,6 +165,18 @@ public sealed class CompletionLog
     }
 
     public CompletionEntry? Find(string name) => entries.Find(entry => entry.Name == name);
+
+    // ADR-D03.35 (B9; the owner's reward rule of 2 October 2026): the entries that stand. An entry stands while the
+    // step that earned it is applied (`applied` says so for a History entry's id); undoing that step withdraws the
+    // entry and, with the first one, the moment. The log keeps the record, so applying the step again returns both.
+    // An entry earned before any History entry always stands.
+    // One orbit has at most one standing entry: the first recorded of those that stand.
+    public IReadOnlyList<CompletionEntry> Standing(Func<string, bool> applied) =>
+        entries.Where(entry => entry.AfterEntry == null || applied(entry.AfterEntry)).GroupBy(entry => entry.Orbit).Select(orbit => orbit.First()).ToArray();
+
+    // The History entry that earned the moment among the entries that stand: the mark sits on its row. Null when the
+    // moment does not stand, or was earned before any History entry (then it stays on the completion entry's own row).
+    public static string? Earner(IEnumerable<CompletionEntry> standing) => standing.FirstOrDefault(entry => entry.Moment)?.AfterEntry;
 
     public static string Line(CompletionEntry entry) =>
         FormattableString.Invariant($"{entry.Name} complete · exact check of every label · revision {entry.Revision}");

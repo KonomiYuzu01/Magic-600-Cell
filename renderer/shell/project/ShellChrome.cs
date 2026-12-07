@@ -153,6 +153,9 @@ public sealed class ShellChrome
         // ADR-D01.14: the layout history, shared by History's dock and the layout rows.
         var layouts = new LayoutHistory();
         var history = new HistoryPanel(Moves, layouts, () => frame.Tokens);
+        // ADR-D03 B9 (ADR-D03.35): with D02 on, a completion stands only while its step is applied, its mark sits on the
+        // History entry that earned it, and rewards off hides only the mark's drawing.
+        history.EarnedMarks = ShellJumble.On;
         frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history);
         foreach (var panel in Panels)
         {
@@ -515,6 +518,8 @@ public sealed class ShellChrome
             _strip = sample.Solve.Demo; sample.Solve.Strip.Reads = true;
             // ADR-D03 D8: the rail's screen text names all 35 cells, each by the name a click by text takes.
             sample.Solve.Rail.NamesAll = true;
+            // ADR-D03 B12 (ADR-D03.32): the Draft line and the commit bar are one line, two at the compact density.
+            if (sample.Solve.Both is { } commitLine) commitLine.OneLine = true;
             // ADR-D03 D7 (ADR-D03.54; T5-Q10): a stopped job's Tasks row offers Rerun; each origin's host runs it again.
             SampleMount mount = sample;
             jobs.Reruns["script"] = mount.Scripts.Rerun; jobs.Reruns["tasks"] = _ => mount.Inspect.StartTask();
@@ -530,6 +535,8 @@ public sealed class ShellChrome
                 frame.SayIn(barView, KeyNotice.Echo(typedCall != null ? CallLine.Echo(typedCall.Command, typedCall.Argument) : typedLine,
                     typedCall != null ? registry.Commands[typedCall.Command].Label : null, spoke ? frame.Message : null), spoke && frame.MessageWarns);
             };
+            // C8 (ADR-D03.21): each view draws the block map of the solver's blocks.
+            sample.Solve.DrawsBlocks = true;
         }
         Run = Execute;
         _openContextMenu = contextMenu == null ? null : at => ExecuteAt("menu.context.open", null, at);
@@ -704,6 +711,14 @@ public sealed class ShellChrome
             }
             // B27: the key map's four held seat entries (ADR-D02.42), from this build's keymap, in either mode.
             if (keyMap != null) keyMap.Seats = SeatKeys.Read(File.ReadAllText(Path.Combine(folder, "keymap.json")));
+            // ADR-D03 A14 beside ADR-D02.42: C, X and S are seat keys too. While the Jumble host holds a seat, a plain
+            // seat key is the seat's and runs no view row; with no seat held it runs only the view's row.
+            // Both are set only here, with D02 on, because the D03 key overlay (keymap-d03.json) loads only with D02 on
+            // (RowsA.KeyOverlay, where the keymap is read above): without it no letter key runs a view row. If the
+            // overlay ever loads without D02, these two lines move with it.
+            frame.KeyHeldBack = seatKey => KeyMapModel.SeatTakes(keyMap?.Seats, ShellJumble.Host?.SeatHeld == true, seatKey);
+            // A key that types runs no row while a text field holds the focus.
+            frame.TextFocusKeepsKeys = true;
             host.CoversSource = ShellJumble.Covers;
             host.RecordSource = ShellJumble.Record;
             host.RequestSource = ShellJumble.Request;

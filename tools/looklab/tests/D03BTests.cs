@@ -21,6 +21,12 @@ internal static partial class Program
         ("D03TruthRoundTripOnModelText", D03TruthRoundTripOnModelText),
         ("D03B7ResidualReadsItsUnit", D03B7ResidualReadsItsUnit),
         ("D03B8StripChangeSaysWhoMadeIt", D03B8StripChangeSaysWhoMadeIt),
+        ("D03B9UndoWithdrawsTheCompletion", D03B9UndoWithdrawsTheCompletion),
+        ("D03B9AnotherStepEarnsItAgain", D03B9AnotherStepEarnsItAgain),
+        ("D03B9TheShellsCheckAtOneRevision", D03B9TheShellsCheckAtOneRevision),
+        ("D03B10BlocksAreTheSolversLists", D03B10BlocksAreTheSolversLists),
+        ("D03B11CardsCapAndRemoveAll", D03B11CardsCapAndRemoveAll),
+        ("D03B12OneCommitBar", D03B12OneCommitBar),
     };
 
     private static readonly IReadOnlyList<OrbitEffect> D03BEffects = new[] { new OrbitEffect("orbit 1", 2, 10), new OrbitEffect("orbit 2", 0, 10) };
@@ -476,5 +482,298 @@ internal static partial class Program
             Check(view.Contains(needs, StringComparison.Ordinal), "the strip's view lacks: " + needs);
         foreach (string needs in new[] { "Demo.By = key == null ? label : key + KeyNotice.Separator + label;", "finally { Demo.By = key; }", "delta.Words() : StripDelta.Nothing" })
             Check(host.Contains(needs, StringComparison.Ordinal), "the live host lacks: " + needs);
+    }
+
+    // ADR-D03.35 (B9, after the read of block 2): a completion whose step was undone is earned again when another step
+    // solves the orbit, with the moment. Applying the old step again returns the old entries and adds none. One orbit
+    // never has two standing entries, and sample data's unchanged state is not a second completion.
+    private static void D03B9TheShellsCheckAtOneRevision()
+    {
+        var demo = new SolvingDemo(Atlas); var moves = new MoveHistory(); var log = new CompletionLog();
+        // The call ShellSession.CheckCompletion makes with the reward rule on. The sample state's revision never
+        // changes with a step, so it tells nothing about which step earned a completion.
+        IReadOnlyList<CompletionEntry> Look()
+        {
+            SolvingState state = demo.State;
+            return log.Check(state, state.Revision, moves.LastApplied, sample: true, moves.Applied, opening: moves.Entries.Count == 0);
+        }
+        // The opening: what is solved before any step has no earning step and always stands.
+        IReadOnlyList<CompletionEntry> opened = Look();
+        Check(opened.Count > 1 && opened[0].Moment && opened.All(entry => entry.AfterEntry == null), "the opening's completions");
+        Equal(Look().Count, 0, "the opening twice");
+        HistoryEntry first = moves.Commit("hand", "a", "10:00", "commit a", new[] { "a" })!;
+        Equal(Look().Count, 0, "a step that solves nothing new");
+        // The sample's other state shows more orbits solved: the applied step earns them.
+        Check(demo.Show("endgame"), "the endgame state");
+        int revision = demo.State.Revision;
+        IReadOnlyList<CompletionEntry> earned = Look();
+        Check(earned.Count > 0 && earned.All(entry => entry.AfterEntry == first.Id && !entry.Moment && entry.Revision == revision), "the step's completions");
+        // Undo: they are withdrawn. With no step applied the unchanged state earns nothing, at this revision or another.
+        Check(moves.Undo(), "undo");
+        Equal(Look().Count, 0, "everything undone");
+        Sequence(log.Standing(moves.Applied), opened, "the opening stands alone");
+        demo.State.Revision = revision + 1;
+        Equal(Look().Count, 0, "everything undone at another revision");
+        demo.State.Revision = revision;
+        Equal(log.Entries.Count(entry => entry.AfterEntry == null), opened.Count, "a completion with no earning step after the opening");
+        // Another step at the same revision earns the orbits again: a step that does not stand never blocks it.
+        HistoryEntry second = moves.Commit("hand", "b", "10:01", "commit b", new[] { "b" })!;
+        IReadOnlyList<CompletionEntry> again = Look();
+        Equal(demo.State.Revision, revision, "the sample's revision moved");
+        Equal(again.Count, earned.Count, "the orbits earned again at the same revision");
+        Check(again.All(entry => entry.AfterEntry == second.Id && entry.Revision == revision), "the entries earned again");
+        Equal(Look().Count, 0, "the second step twice");
+        Check(moves.Undo(), "undo the second step");
+        Equal(Look().Count, 0, "after the second undo");
+        Check(moves.Redo(), "redo");
+        Equal(Look().Count, 0, "after redo");
+        Sequence(log.Standing(moves.Applied), opened.Concat(again), "the entries that stand after redo");
+        Equal(log.Entries.Count, opened.Count + earned.Count + again.Count, "a duplicate");
+        // A step made before the one that earned an orbit never earns it afterwards, looked at before or not.
+        var line = new MoveHistory(); var other = new CompletionLog(); SolvingState solved = demo.State;
+        HistoryEntry older = line.Commit("hand", "a", "10:00", "commit a", new[] { "a" })!;
+        HistoryEntry earner = line.Commit("hand", "b", "10:01", "commit b", new[] { "b" })!;
+        int count = other.Check(solved, solved.Revision, line.LastApplied, sample: true, line.Applied).Count;
+        Check(count > 0 && line.Undo() && line.LastApplied == older.Id, "the earning step undone");
+        Equal(other.Check(solved, solved.Revision, line.LastApplied, sample: true, line.Applied).Count, 0, "an older step earned a withdrawn completion");
+        Check(MoveHistory.MadeAfter(earner.Id, older.Id) && !MoveHistory.MadeAfter(older.Id, earner.Id) && !MoveHistory.MadeAfter(older.Id, older.Id), "the order of two entries");
+        Check(MoveHistory.MadeAfter("t-10000", "t-9999") && !MoveHistory.MadeAfter("t-9999", "t-10000"), "the order past four digits");
+        // The shell makes this call, and the log no longer reads the revision to tell completions apart.
+        Check(Repo("renderer/shell/project/D02/ShellSession.cs").Contains("log.Check(state, state.Revision, earnedBy, sample: true, history.EarnedMarks ? moves.Applied : null, opening: moves.Entries.Count == 0);", StringComparison.Ordinal), "the shell's call changed");
+        Check(!Read("app/Chrome/Model/SessionCells.cs").Contains("kept.Revision == revision", StringComparison.Ordinal), "the log tells completions apart by the revision");
+    }
+
+    private static void D03B9AnotherStepEarnsItAgain()
+    {
+        var demo = new SolvingDemo(Atlas); var moves = new MoveHistory();
+        HistoryEntry before = moves.Commit("hand", "a", "10:00", "commit a", new[] { "a" })!;
+        HistoryEntry first = moves.Commit("macro", "b", "10:01", "commit b", new[] { "b1", "b2" })!;
+        SolvingState solved = demo.States[0];
+        // The earning entry follows the same rule as Applied: none inside a partial undo of the only applied entry.
+        Equal(moves.LastApplied, first.Id, "the last applied entry");
+        var log = new CompletionLog();
+        IReadOnlyList<CompletionEntry> earned = log.Check(solved, 7, moves.LastApplied, sample: true, moves.Applied);
+        Check(earned.Count > 1 && earned[0].Moment, "the first completion");
+        Equal(log.Check(solved, 7, moves.LastApplied, sample: true, moves.Applied).Count, 0, "the same check twice");
+        Check(moves.StepBack(), "a partial undo");
+        Equal(moves.LastApplied, before.Id, "the last applied entry inside a partial undo");
+        Check(moves.Redo(), "the redo of the partial undo");
+        // Undo: the entries are withdrawn. The sample's state is unchanged, so a check there is no new completion.
+        Check(moves.Undo(), "undo");
+        Equal(moves.LastApplied, before.Id, "the last applied entry after undo");
+        Equal(log.Standing(moves.Applied).Count, 0, "after undo");
+        Equal(log.Check(solved, 7, moves.LastApplied, sample: true, moves.Applied).Count, 0, "the unchanged state after undo");
+        // Redo instead: the old entries stand again, and nothing is added.
+        Check(moves.Redo(), "redo");
+        Equal(log.Check(solved, 7, moves.LastApplied, sample: true, moves.Applied).Count, 0, "after redo");
+        Sequence(log.Standing(moves.Applied), earned, "the old entries after redo");
+        Equal(log.Entries.Count, earned.Count, "a duplicate after redo");
+        // Another step solves the same orbits: the first step stays on a kept branch, and the orbits are earned again.
+        Check(moves.Undo(), "undo again");
+        HistoryEntry second = moves.Commit("hand", "c", "10:02", "commit c", new[] { "c" })!;
+        Check(!moves.Applied(first.Id) && moves.Applied(second.Id), "the kept branch");
+        IReadOnlyList<CompletionEntry> again = log.Check(solved, 7, moves.LastApplied, sample: true, moves.Applied);
+        Equal(again.Count, earned.Count, "the orbits earned again");
+        Check(again[0].Moment && again.Skip(1).All(entry => !entry.Moment) && again.All(entry => entry.AfterEntry == second.Id && entry.Revision == 7), "the entries earned again");
+        Sequence(log.Standing(moves.Applied), again, "the entries that stand on the other line");
+        Equal(CompletionLog.Earner(log.Standing(moves.Applied)), second.Id, "the moment's entry on the other line");
+        Equal(log.Check(solved, 7, moves.LastApplied, sample: true, moves.Applied).Count, 0, "the second step's check twice");
+        bool rule = again.Count > 0;
+        Equal(log.Check(solved, 7, moves.LastApplied, sample: true, rule ? moves.Applied : null).Count, 0, "the rule passed as the shell passes it");
+        // One orbit has one standing entry, whatever the log holds.
+        IReadOnlyList<CompletionEntry> all = log.Standing(_ => true);
+        Equal(all.Count, earned.Count, "two standing entries for one orbit");
+        Equal(all.Select(entry => entry.Orbit).Distinct().Count(), all.Count, "an orbit stands twice");
+        // Without the rule (no `applied`), the log is as before: one entry for an orbit, for good.
+        var plain = new CompletionLog(); int once = plain.Check(solved, 7, first.Id, sample: true).Count;
+        Equal(plain.Check(solved, 9, second.Id, sample: true).Count, 0, "the plain log recorded an orbit twice");
+        Equal(plain.Entries.Count, once, "the plain log's entries");
+        // The shell earns by the last applied entry and passes the rule.
+        string shell = Repo("renderer/shell/project/D02/ShellSession.cs");
+        Check(shell.Contains("string? earnedBy = history.EarnedMarks ? moves.LastApplied : moves.Entries.LastOrDefault()?.Id;", StringComparison.Ordinal)
+            && shell.Contains("log.Check(state, state.Revision, earnedBy, sample: true, history.EarnedMarks ? moves.Applied : null, opening: moves.Entries.Count == 0);", StringComparison.Ordinal),
+            "the shell does not earn by the last applied entry, or does not pass the rule");
+    }
+
+    // B9 (ADR-D03.35; T3-Q9 (A), T3-K2; the owner's reward rule of 2 October 2026): a completion entry and its moment
+    // stand only while the step that earned them is applied in full. Undoing that step withdraws both, and applying it
+    // again returns both: the log keeps the record. The reward switch is no part of this rule; it hides a drawing.
+    private static void D03B9UndoWithdrawsTheCompletion()
+    {
+        var demo = new SolvingDemo(Atlas); var log = new CompletionLog(); var moves = new MoveHistory();
+        HistoryEntry before = moves.Commit("hand", "a", "10:00", "commit a", new[] { "a" })!;
+        HistoryEntry earned = moves.Commit("macro", "b", "10:01", "commit b", new[] { "b1", "b2" })!;
+        IReadOnlyList<CompletionEntry> first = log.Check(demo.States[0], 7, earned.Id, sample: true);
+        Check(first.Count > 1 && first[0].Moment && first.Skip(1).All(entry => !entry.Moment), "the first check");
+        // Applied: every entry stands, and the mark sits on the History entry that earned it.
+        Sequence(log.Standing(moves.Applied), first, "the entries that stand");
+        Equal(CompletionLog.Earner(log.Standing(moves.Applied)), earned.Id, "the mark's entry");
+        Check(moves.Applied(before.Id) && moves.Applied(earned.Id) && !moves.Applied("t-9999"), "which entries are applied");
+        // One move back inside the completing step: it is no longer applied in full, so the entries and the moment go.
+        Check(moves.StepBack() && !moves.Applied(earned.Id) && moves.Applied(before.Id), "a partial undo");
+        Equal(log.Standing(moves.Applied).Count, 0, "after a partial undo");
+        Equal(CompletionLog.Earner(log.Standing(moves.Applied)), (string?)null, "the mark after a partial undo");
+        Check(moves.Redo() && moves.Applied(earned.Id), "the redo of a partial undo");
+        Sequence(log.Standing(moves.Applied), first, "after that redo");
+        // Undo of the completing step withdraws; the log keeps the record, so Redo returns it with its moment.
+        Check(moves.Undo() && !moves.Applied(earned.Id), "undo");
+        Equal(log.Standing(moves.Applied).Count, 0, "after undo");
+        Equal(log.Entries.Count, first.Count, "the log's record");
+        Check(moves.Redo(), "redo");
+        Sequence(log.Standing(moves.Applied), first, "after redo");
+        Equal(CompletionLog.Earner(log.Standing(moves.Applied)), earned.Id, "the mark after redo");
+        // Another step after the undo puts the completing step on a kept branch: it is not applied, and its entries stay withdrawn.
+        Check(moves.Undo(), "undo again");
+        HistoryEntry other = moves.Commit("hand", "c", "10:02", "commit c", new[] { "c" })!;
+        Check(!moves.Applied(earned.Id) && moves.Applied(other.Id), "the kept branch");
+        Equal(log.Standing(moves.Applied).Count, 0, "on the other line");
+        // An entry earned before any History entry always stands, and its mark stays on its own row.
+        var early = new CompletionLog(); IReadOnlyList<CompletionEntry> opening = early.Check(demo.States[0], 1, null, sample: true);
+        Sequence(early.Standing(_ => false), opening, "earned before any entry");
+        Equal(CompletionLog.Earner(opening), (string?)null, "no History entry earned it");
+        // Rewards are on by default, and the switch decides only whether the moment is drawn.
+        Check(new MotionSettings().Rewards && Read("app/Chrome/Model/Appearance.cs").Contains("public bool Rewards { get; set; } = true;", StringComparison.Ordinal), "rewards are off by default");
+        Check(MotionSettings.Shows(MotionUses.OrbitComplete, true) && !MotionSettings.Shows(MotionUses.OrbitComplete, false), "the switch");
+        string panel = Read("app/Chrome/Ui/SessionPanels.cs");
+        Check(panel.Contains("if (!drawn) return moment;", StringComparison.Ordinal) && panel.Contains("IReadOnlyList<CompletionEntry> standing = EarnedMarks ? log.Standing(Moves.Applied) : log.Entries;", StringComparison.Ordinal),
+            "History does not keep the slot or read the entries that stand");
+        // The switch is a draft row with no key (CR-D03-7).
+        Check(Read("data/design/command-rows-d03.json").Contains("\"id\": \"appearance.rewards.set\"", StringComparison.Ordinal), "the switch has no row");
+        foreach (string keys in new[] { "data/design/keymap.json", "data/design/keymap-d03.json" })
+            Check(!Read(keys).Contains("appearance.rewards.set", StringComparison.Ordinal), "the switch has a key in " + keys);
+    }
+
+    // B10 (ADR-D03.21, .22; T2-Q5 (1), T2-Q6 (1)): a block is the solver's own list of pieces of one orbit. No block
+    // changes the state; the active block is the Library's selected block, else the working orbit's Home block, and is
+    // never chosen from the residual; Local outlines every block of the focus set, and Global outlines only the active
+    // block and anchors the others.
+    private static void D03B10BlocksAreTheSolversLists()
+    {
+        var demo = new SolvingDemo(Atlas); SolvingState state = demo.State; int orbit = state.Orbit, other = state.Atlas.StageOrder.First(id => id != orbit);
+        var library = new LibraryModel();
+        BlockSet set = BlockSet.Sample(state.Atlas, library.Records, orbit);
+        string[] named = library.Records.Where(record => record.Kind == LibraryKind.Block).Select(record => record.Name).ToArray();
+        Check(named.Length >= 1, "the sample Library has no block record");
+        // The sample blocks are the Library's block records, each with pieces of the one orbit.
+        Sequence(set.Blocks.Select(block => block.Name), named, "the sample blocks");
+        Check(set.Blocks.All(block => block.Kind == BlockKind.Named && block.Orbit == orbit && block.Members.Count == 3 && block.Members.All(piece => piece >= 0 && piece < state.Atlas.Orbits[orbit].Pieces)), "a sample block's pieces");
+        Block corner = set.Find(named[0])!;
+
+        // The active block: the Library's selected block; any other selection, or none, gives the working orbit's Home block.
+        string before = TruthText.Write(state, false);
+        Check(ReferenceEquals(set.Active(named[0], orbit), corner), "the selected block is not active");
+        string macro = library.Records.First(record => record.Kind == LibraryKind.Macro).Name;
+        Block home = set.Active(macro, orbit);
+        Equal((home.Name, home.Kind, home.Orbit, home.Members.Count), (BlockSet.HomeName(orbit), BlockKind.Home, orbit, 0), "the default active block");
+        Check(ReferenceEquals(set.Active(null, orbit), home) && ReferenceEquals(set.Home(orbit), home), "the Home block is made twice");
+        Check(ReferenceEquals(set.Active(BlockSet.HomeName(orbit), other), set.Home(other)), "a Home block's name chose it from another orbit");
+        // Never from the residual: with every residual changed, the same selection and working orbit give the same block.
+        foreach (OrbitResidual residual in state.Residuals.Values) (residual.NotHome, residual.WrongBuffer, residual.Orientation, residual.UnknownFrames) = (null, null, null, null);
+        state.Target = null;
+        Check(ReferenceEquals(set.Active(named[0], orbit), corner) && ReferenceEquals(set.Active(null, orbit), home), "the residual or the Target changed the active block");
+        demo.Reset(); state = demo.State;
+        Equal(TruthText.Write(state, false), before, "the demo state");
+
+        // The block keys: the piece at the Target joins the active block, and leaves it; each says why when nothing changed.
+        int changes = 0; set.Changed += () => changes++;
+        int piece = state.Occupant(state.Target ?? 0);
+        Equal(set.Add(home, orbit, piece), (string?)null, "adding the piece at the Target");
+        Check(home.Holds(piece) && home.Members.Count == 1 && changes == 1, "the piece did not join");
+        Equal(set.Add(home, orbit, piece), OrbitAtlas.Piece(piece) + " is already in " + home.Name, "adding it twice");
+        Equal(set.Add(home, other, piece),
+            $"{home.Name} is a block of {OrbitAtlas.Name(orbit)}, and the Target is in {OrbitAtlas.Name(other)}; select a block of {OrbitAtlas.Name(other)} in the Library, or none, to use its Home block",
+            "a piece of another orbit");
+        Equal(set.Add(home, orbit, state.Atlas.Orbits[orbit].Pieces), $"{OrbitAtlas.Name(orbit)} has no piece {OrbitAtlas.Piece(state.Atlas.Orbits[orbit].Pieces)}", "a piece the orbit does not have");
+        Equal(changes, 1, "a refused add told the views");
+        Equal(set.Remove(home, orbit, piece), (string?)null, "removing it");
+        Equal(set.Remove(home, orbit, piece), OrbitAtlas.Piece(piece) + " is not in " + home.Name, "removing it twice");
+        Check(!home.Holds(piece) && changes == 2, "the piece did not leave");
+        // No block changes the state: the strip and the rail read the same after every add and remove.
+        Equal(TruthText.Write(state, false), before, "a block changed the state");
+
+        // Stepping through a block's members follows the solver's order and goes around; an empty block has no step.
+        Equal(BlockSet.After(home, null), (int?)null, "a step in an empty block");
+        Sequence(new int?[] { BlockSet.After(corner, null), BlockSet.After(corner, corner.Members[0]), BlockSet.After(corner, corner.Members[2]), BlockSet.After(corner, -5) },
+            new int?[] { corner.Members[0], corner.Members[1], corner.Members[0], corner.Members[0] }, "the steps");
+
+        // The views. Local: every block of the focus set, no anchor. Global: only the active block, one anchor for each other.
+        Block far = set.Define("Far block", other, 0, 1);
+        Equal(set.Add(home, orbit, 9), (string?)null, "a member for the Home block");
+        BlockMap local = set.Local((o, _) => o == orbit);
+        Sequence(local.Outlined, new[] { corner, home }, "Local's outlines");
+        Equal(local.Anchored.Count, 0, "Local anchors a block");
+        Equal(set.Local((_, _) => false).Outlined.Count, 0, "a block outside the focus set is outlined");
+        Sequence(set.Local((o, p) => o == other && p == 1).Outlined, new[] { far }, "a block with one member in focus");
+        BlockMap global = set.Global(corner);
+        Sequence(global.Outlined, new[] { corner }, "Global's outline");
+        Sequence(global.Anchored, new[] { home, far }, "Global's anchors");
+        // An empty block draws nothing, active or not.
+        Block empty = set.Home(state.Atlas.StageOrder.First(id => id != orbit && id != other));
+        Equal(set.Global(empty).Outlined.Count, 0, "an empty active block is outlined");
+        Check(!set.Global(corner).Anchored.Contains(empty) && !set.Local((_, _) => true).Outlined.Contains(empty), "an empty block is drawn");
+        // Two blocks never share a name, and a block holds each of its pieces once, from its own orbit.
+        Refuse(() => set.Define("Far block", orbit, 3), "Far block");
+        Refuse(() => set.Define("Twice", orbit, 3, 3), "Twice");
+        Refuse(() => set.Define("Outside", orbit, state.Atlas.Orbits[orbit].Pieces), "Outside");
+        // The model reads no state: its file names no residual, Target or solving state.
+        string source = Read("app/Chrome/Model/Blocks.cs");
+        foreach (string word in new[] { "SolvingState", "OrbitResidual", "Residuals", "NotHome", ".Target" })
+            Check(!source.Contains(word, StringComparison.Ordinal), "the block model reads " + word);
+    }
+
+    // B11 (ADR-D03.34; T3-Q8 (A)): pinned cards are capped at 4 by default; the cap is set from 1 to 8, and one action
+    // removes all. Lowering the cap removes no card.
+    private static void D03B11CardsCapAndRemoveAll()
+    {
+        var cards = new PinnedCards(PinnedCards.SolveCap); int changes = 0; cards.Changed += () => changes++;
+        Equal((PinnedCards.SolveCap, PinnedCards.MinCap, PinnedCards.MaxCap, cards.Cap), (4, 1, 8, 4), "the cap's default and range");
+        for (int cap = 0; cap < 4; cap++) Equal(cards.Pin(cap), (string?)null, "pin " + cap);
+        Equal(cards.Pin(4), "at most 4 pinned cards; unpin one first", "the fifth card");
+        Equal(cards.CountWords, "4 of 4 pinned", "the count line");
+        // The cap is set from 1 to 8; a refused cap changes nothing.
+        Equal(cards.SetCap(0), "the cap is 1 to 8", "a cap of 0");
+        Equal(cards.SetCap(9), "the cap is 1 to 8", "a cap of 9");
+        Equal(cards.Cap, 4, "a refused cap");
+        changes = 0;
+        Equal(cards.SetCap(8), (string?)null, "a cap of 8");
+        Equal((cards.Cap, changes), (8, 1), "the cap of 8");
+        Equal(cards.SetCap(8), (string?)null, "the same cap again");
+        Equal(changes, 1, "the same cap told the panel");
+        for (int cap = 4; cap < 8; cap++) Equal(cards.Pin(cap), (string?)null, "pin " + cap);
+        Equal(cards.Track(4021), "at most 8 pinned cards; unpin one first", "the ninth card");
+        // Lowering the cap removes no card; it stops new pins until cards are unpinned.
+        Equal(cards.SetCap(1), (string?)null, "a cap of 1");
+        Equal((cards.Cards.Count, cards.CountWords), (8, "8 of 1 pinned"), "lowering the cap");
+        Equal(cards.Pin(20), "at most 1 pinned card; unpin one first", "a pin over the lowered cap");
+        // The cap is kept with the cards.
+        var kept = new PinnedCards(PinnedCards.SolveCap); kept.Restore(cards.Store());
+        Equal((kept.Cap, kept.Cards.Count), (1, 1), "the kept cap");
+        // Remove all: every card goes in one action, and the reference state stays.
+        cards.SetReference(new CardReader("saved")); changes = 0;
+        Equal(cards.UnpinAll(), 8, "Remove all");
+        Equal((cards.Cards.Count, cards.Reference, changes), (0, "saved", 1), "after Remove all");
+        Equal(cards.UnpinAll(), 0, "Remove all with no card");
+        Equal(changes, 1, "an empty Remove all told the panel");
+        Equal(cards.Pin(20), (string?)null, "a pin after Remove all");
+        // A host that names no cap keeps ADR-D01.24's default.
+        Equal((new PinnedCards().Cap, PinnedCards.DefaultCap), (6, 6), "ADR-D01.24's default");
+        // The shell's cards take the cap of 4 and ask the panel for its head.
+        string shell = Repo("renderer/shell/project/D02/ShellCards.cs");
+        Check(shell.Contains("new(PinnedCards.SolveCap)", StringComparison.Ordinal) && shell.Contains("{ CapControls = true }", StringComparison.Ordinal), "the shell's cards");
+    }
+
+    // B12 (ADR-D03.32; T3-Q6 (A)): the commit bar is one line for the Draft line and a presented preview, and folds into
+    // two lines at the compact density; its check-mode chip reads unchecked where no check ran.
+    private static void D03B12OneCommitBar()
+    {
+        DesignSystem system = DesignSystem.Parse(Read("data/design/system.json"));
+        Check(system.Densities.Contains(CommitLines.FoldsAt), "the folding density is no preset");
+        foreach (string density in system.Densities) Equal(CommitLines.Of(density), density == "compact" ? 2 : 1, "the lines at " + density);
+        Check(system.Densities.Any(density => CommitLines.Of(density) == 1), "no density shows the bar on one line");
+        string line = Read("app/Chrome/Ui/DraftLine.cs");
+        Check(line.Contains("public int Lines => OneLine ? CommitLines.Of(tokens().Density) : 2;", StringComparison.Ordinal) && line.Contains("Vertical = Lines == 2;", StringComparison.Ordinal),
+            "the bar does not follow the rule");
+        // Where no check ran, the chip reads unchecked in each mode (A5 of part 1; the host's operation.check is K2's).
+        Equal(CheckChipWords.Text(CheckChipWords.None), "Net \u00b7 unchecked", "the chip with no check");
     }
 }

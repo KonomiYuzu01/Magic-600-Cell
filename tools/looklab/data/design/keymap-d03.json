@@ -24,6 +24,16 @@
     {"key": "T", "context": "global", "command": ""},
     {"key": "D", "context": "global", "command": ""},
     {"key": "Enter", "context": "global-view", "command": "script.bar"},
-    {"key": "Enter", "context": "local-view", "command": "script.bar"}
+    {"key": "Enter", "context": "local-view", "command": "script.bar"},
+    {"key": "Shift+E", "context": "global-view", "command": "target.block.next"},
+    {"key": "Shift+E", "context": "local-view", "command": "target.block.next"},
+    {"key": "C", "context": "global-view", "command": "block.add_current"},
+    {"key": "C", "context": "local-view", "command": "block.add_current"},
+    {"key": "Shift+C", "context": "global-view", "command": "block.remove"},
+    {"key": "Shift+C", "context": "local-view", "command": "block.remove"},
+    {"key": "X", "context": "global-view", "command": "protection.position.protect"},
+    {"key": "X", "context": "local-view", "command": "protection.position.protect"},
+    {"key": "Shift+X", "context": "global-view", "command": "protection.position.release"},
+    {"key": "Shift+X", "context": "local-view", "command": "protection.position.release"}
   ]
 }

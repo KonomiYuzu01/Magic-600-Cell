@@ -22,6 +22,7 @@ internal static partial class Program
         ("D03CCameraLinkRowSwitchesTheLink", D03CCameraLinkRowSwitchesTheLink),
         ("ShellEchoKeepsItsColours", ShellEchoKeepsItsColours),
         ("D03CResidualsRowOpensTheOrbitsCell", D03CResidualsRowOpensTheOrbitsCell),
+        ("D03C8TheBlockMapInTheViews", D03C8TheBlockMapInTheViews),
     };
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
@@ -298,5 +299,72 @@ internal static partial class Program
         Check(ResidualsView.ArgumentReason(null) == null && ResidualsView.ArgumentReason("O07") == null, "a good argument is refused");
         var demo = new SolvingDemo(Atlas);
         Equal(demo.SwitchOrbit("O99"), ResidualsView.NoOrbit, "the orbit switch's own words");
+    }
+
+    // C8 (ADR-D03.21, .27; T3-Q1 (A), T2-Q5 (1); D03-C-14, the view half): the block map as a view draws it. Global
+    // outlines only the active block and gives every other block one anchor, on its first member the view shows; Local
+    // outlines each block it shows a member of and anchors none. A mark sits on the position that holds its piece now.
+    // The map reads the state and changes nothing, and with no projection it draws nothing.
+    private static void D03C8TheBlockMapInTheViews()
+    {
+        var demo = new SolvingDemo(Atlas); SolvingState state = demo.State; int orbit = state.Orbit;
+        IReadOnlyDictionary<int, int> displaced = state.Displaced(orbit);
+        Check(displaced.Count > 0, "the sample state has no displaced piece");
+        KeyValuePair<int, int> moved = displaced.First(); int away = moved.Value, at = moved.Key;
+        int[] still = Enumerable.Range(0, state.Facts.Pieces).Where(piece => !displaced.ContainsKey(piece) && !displaced.Values.Contains(piece)).Take(5).ToArray();
+        Equal(still.Length, 5, "the sample orbit's pieces at home");
+        Equal(BlockPlaces.Where(state, orbit, away), at, "a displaced piece's position");
+        Equal(BlockPlaces.Where(state, orbit, still[0]), still[0], "a home piece's position");
+
+        // A view that shows the working orbit, apart from two positions.
+        var hidden = new HashSet<int> { still[1], still[3] };
+        (double X, double Y) Place(int position) => (position / 20000.0, .25 + position / 40000.0);
+        Func<int, int, (double X, double Y)?> project = (o, position) =>
+        {
+            if (o != orbit || hidden.Contains(position)) return null;
+            return Place(position);
+        };
+        var set = new BlockSet(state.Atlas);
+        Block corner = set.Define("Corner block", orbit, away, still[0]), edge = set.Define("Edge block", orbit, still[1], still[2]);
+        set.Define("Lost block", orbit, still[3]);
+        Block home = set.Home(orbit);
+        Equal(set.Add(home, orbit, still[4]), null, "the Home block's piece");
+        string before = TruthText.Write(state, false);
+
+        // Global, with the Corner block active: its two members outlined, then one anchor for each other block the view
+        // shows a member of. The Edge block's first member is hidden, so its anchor sits on the second; the Lost block has none.
+        IReadOnlyList<BlockMark> inGlobal = BlockPlaces.Of(set.Global(corner), state, project);
+        Sequence(inGlobal.Select(mark => (mark.Block, mark.Outlined, mark.Piece)),
+            new[] { ("Corner block", true, away), ("Corner block", true, still[0]), ("Edge block", false, still[2]), (home.Name, false, still[4]) }, "Global's marks");
+        Sequence(inGlobal.Select(mark => (mark.X, mark.Y)), new[] { Place(at), Place(still[0]), Place(still[2]), Place(still[4]) }, "the marks' places");
+        Sequence(inGlobal.Select(mark => mark.Kind), new[] { BlockKind.Named, BlockKind.Named, BlockKind.Named, BlockKind.Home }, "the marks' kinds");
+        // With the Home block active (the default), it alone is outlined.
+        IReadOnlyList<BlockMark> byDefault = BlockPlaces.Of(set.Global(set.Active(null, orbit)), state, project);
+        Sequence(byDefault.Select(mark => (mark.Block, mark.Outlined, mark.Piece)),
+            new[] { (home.Name, true, still[4]), ("Corner block", false, away), ("Edge block", false, still[2]) }, "Global's marks by default");
+
+        // Local: every block it shows a member of is outlined, by the members it shows; none is anchored.
+        IReadOnlyList<BlockMark> inLocal = BlockPlaces.Of(set.Local((o, piece) => project(o, BlockPlaces.Where(state, o, piece)) != null), state, project);
+        Sequence(inLocal.Select(mark => (mark.Block, mark.Outlined, mark.Piece)),
+            new[] { ("Corner block", true, away), ("Corner block", true, still[0]), ("Edge block", true, still[2]), (home.Name, true, still[4]) }, "Local's marks");
+
+        // One box for each outlined block, round its members' places; a block of one shown member has a box of no size.
+        IReadOnlyList<BlockBox> boxes = BlockPlaces.Boxes(inGlobal);
+        Equal(boxes.Count, 1, "Global's outlines");
+        (double X, double Y) a = Place(at), b = Place(still[0]);
+        Equal(boxes[0], new BlockBox("Corner block", BlockKind.Named, Math.Min(a.X, b.X), Math.Min(a.Y, b.Y), Math.Abs(a.X - b.X), Math.Abs(a.Y - b.Y)), "the Corner block's box");
+        Sequence(BlockPlaces.Boxes(inLocal).Select(box => (box.Block, box.Width == 0 && box.Height == 0)),
+            new[] { ("Corner block", false), ("Edge block", true), (home.Name, true) }, "Local's outlines");
+
+        // No projection, no map; and the map changed nothing.
+        Equal(BlockPlaces.Of(set.Global(corner), state, null).Count, 0, "a view with no projection");
+        Equal(TruthText.Write(state, false), before, "the block map changed the state");
+
+        // Each kind draws ADR-D01.77's outline placeholder, and the layer draws with those alone.
+        foreach (BlockKind kind in new[] { BlockKind.Home, BlockKind.Named })
+            Check(InstrumentPlaceholders.Resolve(BlockPlaces.Role(kind)) is { Form: PlaceholderForm.Outline }, kind + " has no outline placeholder");
+        string layer = Read("app/Chrome/Ui/BlockLayer.cs");
+        Check(layer.Contains("InstrumentGlyphs.Outline(this, region, BlockPlaces.Role(box.Kind), t);", StringComparison.Ordinal)
+            && layer.Contains("BlockPlaces.Role(mark.Kind), t);", StringComparison.Ordinal), "the layer does not draw the placeholders");
     }
 }

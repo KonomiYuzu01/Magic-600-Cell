@@ -419,6 +419,12 @@ internal static partial class Program
         Equal(CallLine.Echo("orbit.switch", null), "orbit.switch();", "a call with none");
         foreach ((string command, string? argument) in new (string, string?)[] { ("buffer.assign", "B:p3599"), ("orbit.switch", null), ("target.current.set", "p0412"), ("work.layout.set", "layout:analyse") })
             Equal(CallLine.Read(CallLine.Echo(command, argument), registry), new TypedCall(command, argument), "the echo of " + command + " does not read back");
+        // A quote or a backslash in an argument is escaped as the language's strings escape it, and reads back.
+        Equal(CallLine.Echo("macro.filter", "say \"hi\""), "macro.filter(\"say \\\"hi\\\"\");", "the echo of a quote");
+        foreach (string odd in new[] { "say \"hi\"", "\"", "a\\b", "ends with \\", "\\\"", "C:\\dir\\file.6cs", "a, b", "x\\\\\"y" })
+            Equal(CallLine.Read(CallLine.Echo("macro.filter", odd), registry), new TypedCall("macro.filter", odd), "the echo does not read back: " + odd);
+        // A typed quoted word keeps a backslash that escapes nothing, so a path typed in quotes is read as typed.
+        Equal(CallLine.Read("macro.filter(\"C:\\dir\\file.6cs\")", registry), new TypedCall("macro.filter", "C:\\dir\\file.6cs"), "a typed path");
         // What the bar's line reads: the echoed form, separate quoted arguments, and bare words.
         foreach (string line in new[] { "buffer.assign(\"B:p3599\");", "buffer.assign(\"B\", \"p3599\")", "buffer.assign B p3599", "> buffer.assign B:p3599" })
             Equal(CallLine.Read(line, registry), new TypedCall("buffer.assign", "B:p3599"), "the bar does not read: " + line);

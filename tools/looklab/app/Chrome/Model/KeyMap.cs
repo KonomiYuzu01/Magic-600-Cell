@@ -54,6 +54,14 @@ public static class KeyMapModel
     // Twist keys have their own mark: they change the puzzle or the draft, the others do not.
     public static bool IsTwist(string command) => command == "operation.phase.append_twist";
 
+    // ADR-D02.42 beside ADR-D03.30: while a seat is held its four keys are the seat's, so a plain seat key runs no
+    // keymap row then (over a view, C and X carry block and protection rows). With a modifier it is no seat key.
+    public static bool SeatTakes(SeatKeys? seats, bool held, string key) => held && seats?.OfKey(key) != null;
+
+    // A key that types a character: no Ctrl, Alt or Meta, and a printing character. While a text field holds the
+    // focus such a key runs no row, whether or not the field is editing.
+    public static bool TypesText(bool ctrl, bool alt, bool meta, long unicode) => !ctrl && !alt && !meta && unicode >= 32;
+
     // The context a cap names when it carries the selected grip's twist (ADR-D01.75).
     public const string GripContext = "grip";
 

@@ -288,6 +288,9 @@ internal static class LabFrame
         app.ViewParts["frame.scripts"] = (() => scripts.StoreState(), v => scripts.RestoreState(v));
         app.ViewParts["frame.slots"] = (() => scripts.Slots.Store(), v => scripts.Slots.Restore(v));
         app.ViewParts["frame.labels"] = (() => frame.Labels ? "on" : "off", v => frame.Labels = v == "on");
+        // ADR-D03 A12 (ADR-D03.46): the keys the solver has used are kept with the view, so a key used once stays
+        // quiet after a restart.
+        app.ViewParts["frame.keyuse"] = (() => keys.Disclosure.Store(), v => keys.Disclosure.Restore(v));
         frame.Contexts = () => demo.Preview.Pending != null ? new[] { "preview" } : Array.Empty<string>();
         app.ViewParts["frame.palette"] = (() => commands.Store(), v => { try { commands.Restore(v); } catch (FormatException) { } });
         // The token specimen in the left dock follows every change of the appearance.

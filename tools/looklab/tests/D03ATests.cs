@@ -25,6 +25,8 @@ internal static partial class Program
         (nameof(D03A10AKeyReportsItself), D03A10AKeyReportsItself),
         (nameof(D03A11EscArmsThenStops), D03A11EscArmsThenStops),
         (nameof(D03A13LayoutKeysLeaveWorkspaceSet), D03A13LayoutKeysLeaveWorkspaceSet),
+        (nameof(D03A14TheCoreLoopsKeys), D03A14TheCoreLoopsKeys),
+        (nameof(D03A14SeatKeysAndTextKeepTheirKeys), D03A14SeatKeysAndTextKeepTheirKeys),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -44,7 +46,8 @@ internal static partial class Program
         Equal(rows.RootElement.GetProperty("format").GetString(), "magic600-design-command-rows");
         var commands = rows.RootElement.GetProperty("commands").EnumerateArray().ToArray();
         var ids = commands.Select(row => row.GetProperty("id").GetString()).ToArray();
-        Sequence(ids, new[] { "appearance.high_contrast.set", "camera.link", "learn.card.open", "learn.level.try", "layout.focus.toggle", "layout.maximise.toggle", "script.bar" }, "the D03 draft rows differ");
+        Sequence(ids, new[] { "appearance.high_contrast.set", "camera.link", "learn.card.open", "learn.level.try", "layout.focus.toggle", "layout.maximise.toggle", "script.bar", "appearance.rewards.set",
+            "target.block.next" }, "the D03 draft rows differ");
         Equal(ids.Distinct().Count(), ids.Length, "a D03 draft row is repeated");
         foreach (var row in commands)
         {
@@ -457,5 +460,181 @@ internal static partial class Program
         foreach (Binding was in defaults.Bindings)
             if (was.Command != "workspace.set" && !(was.Context == Keymap.Global && (was.Key == "T" || was.Key == "D")))
                 Check(keys.Bindings.Contains(was), "the overlay changed " + was.Key + " in " + was.Context);
+    }
+
+    // A14 beside ADR-D02.42 (after the read of block 2). C, X and S are seat keys too. While a seat is held, a plain
+    // seat key is the seat's and runs no keymap row; with a modifier, or with no seat held, the view's row runs. A key
+    // that types runs no row while a text field holds the focus. The frame's key path asks both before a binding.
+    private static void D03A14SeatKeysAndTextKeepTheirKeys()
+    {
+        string tableText = File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json"));
+        CommandRegistry registry = CommandRegistry.FromTable(tableText);
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" })
+            registry.AddRows(Read(rows));
+        string defaultsText = Read("data/design/keymap.json");
+        Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, Keymap.Parse(defaultsText, registry));
+        SeatKeys seats = SeatKeys.Read(defaultsText) ?? throw new InvalidOperationException("the default keymap has no seat keys");
+        string[] seatKeys = seats.Held.Select(seat => seat.Key).ToArray();
+        Sequence(seatKeys, new[] { "Z", "X", "C", "S" }, "the placeholder seat keys changed: review A14's keys");
+        // The overlap: over a view, C and X carry the block and protection rows.
+        foreach (string view in new[] { "global-view", "local-view" })
+        {
+            Equal(keys.Resolve("C", new[] { view, Keymap.Global })?.Command, BlockKeys.AddRow, "C over " + view);
+            Equal(keys.Resolve("X", new[] { view, Keymap.Global })?.Command, BlockKeys.ProtectRow, "X over " + view);
+        }
+        // Off the views the letters run nothing.
+        foreach (string key in new[] { "C", "X", "Shift+C", "Shift+X", "Shift+E" })
+            Equal(keys.Resolve(key, new[] { Keymap.Global })?.Command, (string?)null, key + " off the views");
+        // A held seat takes its four plain keys; a modifier makes another key; no held seat takes none.
+        foreach (string key in seatKeys)
+        {
+            Check(KeyMapModel.SeatTakes(seats, true, key), "a held seat does not take " + key);
+            Check(!KeyMapModel.SeatTakes(seats, false, key), "a seat key is taken with no seat held: " + key);
+            Check(!KeyMapModel.SeatTakes(seats, true, "Shift+" + key), "a held seat takes Shift+" + key);
+        }
+        Check(!KeyMapModel.SeatTakes(seats, true, "E") && !KeyMapModel.SeatTakes(null, true, "X"), "a key that is no seat key is taken");
+        // A key that types: a printing character with no Ctrl, Alt or Meta. Function keys, Escape and chords still act.
+        Check(KeyMapModel.TypesText(false, false, false, 'x') && KeyMapModel.TypesText(false, false, false, 'X') && KeyMapModel.TypesText(false, false, false, ' '), "a typed key");
+        Check(!KeyMapModel.TypesText(true, false, false, 'z') && !KeyMapModel.TypesText(false, true, false, 'x') && !KeyMapModel.TypesText(false, false, true, 'x'), "a chord types");
+        Check(!KeyMapModel.TypesText(false, false, false, 0) && !KeyMapModel.TypesText(false, false, false, 27), "a key with no printing character types");
+        // The frame's key path: a held-back key is neither claimed nor run, and a typed key is left to a text field.
+        string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
+        Check(frame.Contains("public Func<string, bool>? KeyHeldBack { get; set; }", StringComparison.Ordinal)
+            && frame.Contains("return KeyHeldBack?.Invoke(key) != true && Keys?.Resolve(key, KeyContexts()) is { } binding && (can == null || can(binding));", StringComparison.Ordinal)
+            && frame.Contains("if (KeyHeldBack?.Invoke(key) == true) return false;", StringComparison.Ordinal), "the frame does not hold a key back");
+        Check(frame.Contains("public bool TextFocusKeepsKeys { get; set; }", StringComparison.Ordinal)
+            && frame.Contains("if (TextFocusKeepsKeys && KeyMapModel.TypesText(key.CtrlPressed, key.AltPressed, key.MetaPressed, key.Unicode)", StringComparison.Ordinal),
+            "the frame does not leave a typed key to a text field");
+        // The shell holds the seat keys back while the Jumble host holds a seat, and turns the text rule on.
+        string shell = Repo("renderer/shell/project/ShellChrome.cs");
+        Check(shell.Contains("frame.KeyHeldBack = seatKey => KeyMapModel.SeatTakes(keyMap?.Seats, ShellJumble.Host?.SeatHeld == true, seatKey);", StringComparison.Ordinal),
+            "the shell does not hold the seat keys back");
+        Check(shell.Contains("frame.TextFocusKeepsKeys = true;", StringComparison.Ordinal), "the shell does not turn the text rule on");
+        Check(Read("app/Chrome/Ui/JumbleHost.cs").Contains("public bool SeatHeld => seat.Held;", StringComparison.Ordinal), "the Jumble host does not say a seat is held");
+        // The mounted frame's own check presses the keys (the d03-ui lane).
+        string ui = Read("app/Live/D03UiA.cs");
+        Check(ui.Contains("SeatAndTextKeysOnTheFramesKeyPath(host, frame, fault);", StringComparison.Ordinal), "the d03-ui lane does not press the keys");
+    }
+
+    // A14 (ADR-D03.30; T3-Q4 (A); D03-S-01, S-07 (part), S-10): the core loop's remaining keys. The D03 key overlay
+    // binds five keys in the two view contexts and nowhere else, and S stays unbound. On sample data, Shift+E steps the
+    // Target through the active block's members in the solver's own order, C and Shift+C add the piece at the Target to
+    // the active block and remove it, and X and Shift+X protect and release a position. No key moves a piece.
+    private static void D03A14TheCoreLoopsKeys()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" })
+            registry.AddRows(Read(rows));
+        Keymap defaults = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, defaults);
+        var bound = new[] { ("Shift+E", BlockKeys.NextRow), ("C", BlockKeys.AddRow), ("Shift+C", BlockKeys.RemoveRow), ("X", BlockKeys.ProtectRow), ("Shift+X", BlockKeys.ReleaseRow) };
+        foreach ((string key, string row) in bound)
+        {
+            foreach (string view in new[] { "global-view", "local-view" })
+                Equal(keys.Resolve(key, new[] { view, Keymap.Global })?.Command, row, key + " in " + view);
+            Check(keys.Resolve(key, new[] { Keymap.Global }) == null && keys.Resolve(key, new[] { "editor", Keymap.Global }) == null, key + " is bound outside the views");
+            Check(defaults.Bindings.All(b => b.Key != key), key + " was a default key");
+            Check(BlockKeys.Handles(row) && registry.Commands.ContainsKey(row), row + " is not a row of the registry");
+        }
+        Check(keys.Bindings.All(b => b.Key != "S" && !b.Key.EndsWith("+S", StringComparison.Ordinal)), "S is bound");
+        Check(!BlockKeys.Handles("target.current.set") && !BlockKeys.Handles("setup.search"), "the keys carry another row");
+
+        var demo = new SolvingDemo(Atlas); SolvingState state = demo.State; int orbit = state.Orbit;
+        IReadOnlyDictionary<int, int> displaced = state.Displaced(orbit);
+        Check(displaced.Count > 0, "the sample state has no displaced piece");
+        (int Key, int Value)[] before = displaced.OrderBy(pair => pair.Key).Select(pair => (pair.Key, pair.Value)).ToArray();
+        KeyValuePair<int, int> moved = displaced.First(); int away = moved.Value, at = moved.Key;
+        int[] still = Enumerable.Range(0, state.Facts.Pieces).Where(piece => !displaced.ContainsKey(piece) && !displaced.Values.Contains(piece)).Take(3).ToArray();
+        Equal(still.Length, 3, "the sample orbit's pieces at home");
+        var set = new BlockSet(state.Atlas); var locks = new PositionLocks(); string said = "";
+        // The sample's buffers are set aside until the step that passes them.
+        state.BufferA = null; state.BufferB = null;
+        string? Do(string command, string? selected = null, string? argument = null) => BlockKeys.Run(command, argument, demo, set, locks, selected, out said);
+        void Aim(int position) => Equal(demo.SetTarget(OrbitAtlas.Position(position)), null, "the Target");
+        Block home = set.Home(orbit);
+
+        // An empty block has no member to step to.
+        Equal(Do(BlockKeys.NextRow), home.Name + " has no piece yet", "the step through an empty block");
+        // C adds the piece at the Target to the active block: by default the working orbit's Home block.
+        Aim(still[0]);
+        Equal(Do(BlockKeys.AddRow), null, "C");
+        Equal(said, $"{OrbitAtlas.Piece(still[0])} added to {home.Name}: 1 piece", "C's words");
+        Equal(Do(BlockKeys.AddRow), $"{OrbitAtlas.Piece(still[0])} is already in {home.Name}", "C twice");
+        // The piece at the Target, not the position's own: a displaced position holds another piece.
+        Aim(at);
+        Equal(Do(BlockKeys.AddRow), null, "C on a displaced position");
+        Sequence(home.Members, new[] { still[0], away }, "the Home block's members");
+        Equal(said, $"{OrbitAtlas.Piece(away)} added to {home.Name}: 2 pieces", "C's count");
+
+        // Shift+E: the member after the piece at the Target, in the order they were added, round to the first; the
+        // Target goes to the position that holds the member now.
+        Equal(Do(BlockKeys.NextRow), null, "Shift+E");
+        Equal(state.Target, still[0], "the step from the last member");
+        Equal(said, $"Target: {OrbitAtlas.Position(still[0])}, which holds {OrbitAtlas.Piece(still[0])} of {home.Name}", "Shift+E's words");
+        Equal(Do(BlockKeys.NextRow), null, "Shift+E again");
+        Equal(state.Target, at, "the step to a displaced member");
+        Aim(still[1]);
+        Equal(Do(BlockKeys.NextRow), null, "Shift+E from a piece outside the block");
+        Equal(state.Target, still[0], "the step from outside the block");
+        // A member on Buffer A or Buffer B is passed: a Target there would be no Target. With every member on a
+        // buffer the step says so and the Target stays.
+        state.BufferA = still[0]; Aim(still[1]);
+        Equal(Do(BlockKeys.NextRow), null, "Shift+E past Buffer A");
+        Equal(state.Target, at, "the step past a member on Buffer A");
+        Equal(state.Problems().Count, 0, "the step left an ill-formed tuple");
+        state.BufferB = at; Aim(still[1]);
+        Equal(Do(BlockKeys.NextRow), $"every piece of {home.Name} sits on a buffer", "Shift+E with every member on a buffer");
+        Equal(state.Target, still[1], "a refused step moved the Target");
+        state.BufferA = null; state.BufferB = null;
+
+        // The Library's selected block is the active one: C and Shift+C change it, and the Home block stays.
+        Block corner = set.Define("Corner block", orbit, still[2]);
+        Aim(still[1]);
+        Equal(Do(BlockKeys.AddRow, "Corner block"), null, "C with a block selected");
+        Sequence(corner.Members, new[] { still[2], still[1] }, "the selected block's members");
+        Sequence(home.Members, new[] { still[0], away }, "the Home block changed");
+        Equal(Do(BlockKeys.RemoveRow, "Corner block"), null, "Shift+C");
+        Equal(said, $"{OrbitAtlas.Piece(still[1])} removed from Corner block: 1 piece", "Shift+C's words");
+        Equal(Do(BlockKeys.RemoveRow, "Corner block"), $"{OrbitAtlas.Piece(still[1])} is not in Corner block", "Shift+C twice");
+        // A block of another orbit is refused in the block's own words, and nothing changes.
+        int other = state.Atlas.StageOrder.First(id => id != orbit);
+        Block far = set.Define("Far block", other, 0);
+        Check(Do(BlockKeys.NextRow, "Far block") is { } step && step.Contains("is a block of " + OrbitAtlas.Name(other), StringComparison.Ordinal), "the step into another orbit's block");
+        Check(Do(BlockKeys.AddRow, "Far block") is { } add && add.Contains("is a block of " + OrbitAtlas.Name(other), StringComparison.Ordinal), "C on another orbit's block");
+        Sequence(far.Members, new[] { 0 }, "another orbit's block changed");
+
+        // X and Shift+X: the position at the Target, or the one the argument names. The orbit keeps the kinds its
+        // sample state gave it, and holds the position kind while a position is protected.
+        ProtectionKinds given = state.Residual.Protection;
+        Aim(at);
+        Equal(Do(BlockKeys.ProtectRow), null, "X");
+        Equal(said, $"Protected {OrbitAtlas.Position(at)} in {OrbitAtlas.Name(orbit)}: 1 position protected", "X's words");
+        Equal(Do(BlockKeys.ProtectRow), OrbitAtlas.Position(at) + " is already protected", "X twice");
+        Equal(Do(BlockKeys.ProtectRow, null, OrbitAtlas.Position(still[0])), null, "X with a position");
+        Sequence(locks.Held(state, orbit), new[] { at, still[0] }.OrderBy(position => position), "the protected positions");
+        Equal(state.Residual.Protection, given | ProtectionKinds.Position, "the orbit's protection while a position is held");
+        Equal(Do(BlockKeys.ReleaseRow, null, OrbitAtlas.Position(still[1])), OrbitAtlas.Position(still[1]) + " is not a position you protected", "Shift+X on a free position");
+        Equal(Do(BlockKeys.ReleaseRow), null, "Shift+X");
+        Equal(said, $"Released {OrbitAtlas.Position(at)} in {OrbitAtlas.Name(orbit)}: 1 position protected", "Shift+X's words");
+        Equal(Do(BlockKeys.ReleaseRow, null, OrbitAtlas.Position(still[0])), null, "Shift+X with a position");
+        Equal(state.Residual.Protection, given, "the orbit's protection after the last release");
+        Equal(locks.Held(state, orbit).Count, 0, "the protected positions after the last release");
+
+        // The rows: the table's own for C, Shift+C, X and Shift+X; the step is the one request.
+        Equal((BlockKeys.AddRow, BlockKeys.RemoveRow, BlockKeys.ProtectRow, BlockKeys.ReleaseRow),
+            ("block.add_current", "block.remove", "protection.position.protect", "protection.position.release"), "the table's rows");
+        // Arguments: the block rows take none; a protection row takes a position of the working orbit.
+        Equal(BlockKeys.ArgumentReason(BlockKeys.AddRow, "pc0001"), "nothing to do for pc0001", "an argument to C");
+        Equal(BlockKeys.ArgumentReason(BlockKeys.ProtectRow, "seven"), BlockKeys.BadPosition, "a bad position");
+        Equal(BlockKeys.ArgumentReason(BlockKeys.ProtectRow, "p0003"), null, "a position");
+        Equal(Do(BlockKeys.ProtectRow, null, OrbitAtlas.Position(state.Facts.Pieces)), $"{OrbitAtlas.Name(orbit)} has no position {OrbitAtlas.Position(state.Facts.Pieces)}", "a position outside the orbit");
+        // With no Target, C, Shift+C, X and Shift+X say so; Shift+E starts at the block's first member.
+        state.Target = null;
+        foreach (string row in new[] { BlockKeys.AddRow, BlockKeys.RemoveRow, BlockKeys.ProtectRow, BlockKeys.ReleaseRow })
+            Equal(Do(row), BlockKeys.NoTarget, row + " with no Target");
+        Equal(Do(BlockKeys.NextRow), null, "Shift+E with no Target");
+        Equal(state.Target, still[0], "the step with no Target");
+        // No key moved a piece.
+        Sequence(state.Displaced(orbit).OrderBy(pair => pair.Key).Select(pair => (pair.Key, pair.Value)), before, "a key moved a piece");
     }
 }

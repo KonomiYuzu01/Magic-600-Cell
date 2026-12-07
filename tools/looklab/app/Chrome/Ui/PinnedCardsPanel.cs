@@ -10,6 +10,10 @@ public sealed partial class PinnedCardsPanel : VBoxContainer
     private readonly PinnedCards model;
     private readonly Func<ICardReader> current;
     private readonly Func<TokenSet> tokens;
+    // ADR-D03.34 (B11): a host asks for the head line: the count against the cap, the cap's two steps and Remove all.
+    // The panel is built once in its constructor, before a host can ask, so asking builds it again.
+    private bool capControls;
+    public bool CapControls { get => capControls; set { if (capControls == value) return; capControls = value; Refresh(); } }
 
     public PinnedCardsPanel(PinnedCards model, Func<ICardReader> current, Func<TokenSet> tokens)
     {
@@ -22,6 +26,7 @@ public sealed partial class PinnedCardsPanel : VBoxContainer
     {
         if (!IsInstanceValid(this)) return;
         SessionWidgets.Clear(this);
+        if (CapControls) AddChild(Head());
         if (model.Reference is { } name) AddChild(Text("Reference: " + name, "HeadingLabel"));
         if (model.Cards.Count == 0)
         {
@@ -59,6 +64,23 @@ public sealed partial class PinnedCardsPanel : VBoxContainer
             }
             body.AddChild(new HSeparator());
         }
+    }
+
+    // ADR-D03.34 (B11): how many cards are pinned against the cap, one card fewer or more (1 to 8), and Remove all.
+    private Control Head()
+    {
+        var head = new HBoxContainer { Name = "CardsHead" };
+        Label count = Text(model.CountWords, "DimLabel"); count.Name = "CardsCount"; head.AddChild(count);
+        Button fewer = ChromeWidgets.Tool("-", FormattableString.Invariant($"Allow one card fewer (down to {PinnedCards.MinCap})")); fewer.Name = "CardsFewer";
+        fewer.Disabled = model.Cap <= PinnedCards.MinCap;
+        fewer.Pressed += () => model.SetCap(model.Cap - 1); head.AddChild(fewer);
+        Button more = ChromeWidgets.Tool("+", FormattableString.Invariant($"Allow one card more (up to {PinnedCards.MaxCap})")); more.Name = "CardsMore";
+        more.Disabled = model.Cap >= PinnedCards.MaxCap;
+        more.Pressed += () => model.SetCap(model.Cap + 1); head.AddChild(more);
+        Button all = ChromeWidgets.Tool("Remove all", "Unpin every card; the reference state stays"); all.Name = "CardsRemoveAll";
+        all.Disabled = model.Cards.Count == 0;
+        all.Pressed += () => model.UnpinAll(); head.AddChild(all);
+        return head;
     }
 
     private static Label Text(string text, string variation = "MicroLabel")

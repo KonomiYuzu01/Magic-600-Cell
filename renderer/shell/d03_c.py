@@ -104,6 +104,41 @@ def model_slot(orbit: int, position: int) -> int | None:
 _ORBIT_FIRST = None
 
 
+# What the block layer draws of a block (Chrome/Ui/BlockLayer.cs): its outline round its members' places, or one anchor.
+BLOCK_DRAWN = {"block", "outlined", "piece", "x", "y"}
+
+
+def block_problems(step: int, dump: dict) -> list[str]:
+    """C8 (ADR-D03.21): the block map each view draws. Global outlines only the active block and gives every other
+    block one anchor; Local outlines the blocks it shows and anchors none. A view may show no member of any block, so
+    an empty list passes. Each mark sits inside the view and carries only what is drawn."""
+    blocks = views(dump).get("blocks")
+    if not isinstance(blocks, dict):
+        return [f"step {step}: the dump carries no block map"]
+    problems = []
+    for view in ("Global", "Local"):
+        shown = blocks.get(view)
+        if shown is None:
+            problems.append(f"step {step}: {view} has no block layer")
+            continue
+        outlined = {str(mark.get("block")) for mark in shown if mark.get("outlined")}
+        anchored = [str(mark.get("block")) for mark in shown if not mark.get("outlined")]
+        if view == "Local" and anchored:
+            problems.append(f"step {step}: Local anchors a block: {anchored}")
+        if view == "Global" and len(outlined) > 1:
+            problems.append(f"step {step}: Global outlines more than the active block: {sorted(outlined)}")
+        if len(set(anchored)) != len(anchored) or outlined & set(anchored):
+            problems.append(f"step {step}: {view} marks a block twice: {anchored}")
+        for mark in shown:
+            x, y = mark.get("x"), mark.get("y")
+            if not all(isinstance(v, (int, float)) and math.isfinite(v) and 0 <= v <= 1 for v in (x, y)):
+                problems.append(f"step {step}: {view}'s mark of {mark.get('block')} sits at {x}, {y}, off the view")
+            extra = sorted(set(mark) - BLOCK_DRAWN)
+            if extra:
+                problems.append(f"step {step}: {view}'s mark of {mark.get('block')} carries {extra}, not drawn on screen")
+    return problems
+
+
 def local_anchor_problems(step: int, dump: dict) -> list[str]:
     """Local's anchors, asserted where they must show: Local frames one cell's turning region, so when the strip's
     Target stands for a slot in the framed cell (model_slot of the strip's orbit and Target) and Global draws the
@@ -176,6 +211,7 @@ def expect_base_pick(dumps: list[dict], source: dict, state: str | None, pieces:
         problems.append("Local's plan is not the base puzzle's (Jumble on or missing)")
     for step in range(1, len(BASE_PICK_STEPS), 2):
         problems += anchor_problems(step, dumps[step])
+        problems += block_problems(step, dumps[step])
     for step in SELECTED_AT:
         problems += selection_problems(step, dumps[step], pieces)
         problems += local_anchor_problems(step, dumps[step])

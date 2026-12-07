@@ -77,6 +77,32 @@ public sealed partial class DraftLine : PanelContainer
     }
 }
 
+// ADR-D03.32 (B12): the one commit bar. With OneLine on, the Draft line and the host's commit bar stand on one line and
+// fold into two lines at the compact density (CommitLines). A host turns OneLine on; off, the Draft line stands over
+// the commit bar, as ADR-D01.66 built it.
+public sealed partial class CommitLine : BoxContainer
+{
+    private readonly Func<TokenSet> tokens;
+    private bool oneLine;
+    public bool OneLine { get => oneLine; set { oneLine = value; Arrange(); } }
+    public int Lines => OneLine ? CommitLines.Of(tokens().Density) : 2;
+
+    public CommitLine(Control draftLine, Control commitBar, Func<TokenSet> tokens)
+    {
+        this.tokens = tokens; Name = "DraftAndCommit"; AddThemeConstantOverride("separation", 0);
+        // On one line each half takes half of the width; stacked, each takes the whole width as before.
+        draftLine.SizeFlagsHorizontal = SizeFlags.ExpandFill; commitBar.SizeFlagsHorizontal = SizeFlags.ExpandFill;
+        AddChild(draftLine); AddChild(commitBar); Arrange();
+    }
+
+    // Follows the density; the host calls it when the tokens change.
+    public void Arrange()
+    {
+        if (!IsInstanceValid(this)) return;
+        Vertical = Lines == 2;
+    }
+}
+
 // The route mark, one drawing for the draft line's cap and the grip marker: broken for Draft, whole for Direct.
 public static class RouteMark
 {

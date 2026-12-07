@@ -117,7 +117,9 @@ class SamplePreview(unittest.TestCase):
         shell_session = text(PROJECT / "D02" / "ShellSession.cs")
         self.assertIn("SamplePreview = sample?.Demo.Preview;", shell_session)
         self.assertIn("internal static bool SamplePreviewShown => frame?.Model.IsOpen(LabDemo.PreviewPane) == true;", shell_session)
-        self.assertIn("public bool Handles(string command, string? argument) => false;", text(PROJECT / "D03" / "RowsB.cs"))
+        # Part 1's track B handled no row; part 2's B9 adds the reward switch, its only row.
+        self.assertIn("public bool Handles(string command, string? argument) => command == RewardsRow && Godot.GodotObject.IsInstanceValid(RowsA.Look);",
+                      text(PROJECT / "D03" / "RowsB.cs"))
         self.assertIn("script.ThemeTypeVariation = Model.Pending?.Frame ?? ScriptMarks.Frame(AuthorClass.Own);",
                       text(PROJECT / "D02" / "ShellPreview.cs"))
 
@@ -477,6 +479,188 @@ class B8(unittest.TestCase):
         self.assertLess(key.index("if (_strip != null) _strip.By = key;"), key.index("try { ExecuteAt(command, argument, null, asked); }"))
         self.assertIn("finally { if (_strip != null) _strip.By = null; }", key[:900])
         self.assertIn("_strip = sample.Solve.Demo;", chrome)
+
+
+class B9(unittest.TestCase):
+    """Part 2, B9 (ADR-D03.35; T3-Q9 (A), T3-K2, T5-Q3 (1); D03-S-18): rewards."""
+
+    ROW = "appearance.rewards.set"
+
+    def test_a_completion_stands_only_while_its_step_is_applied(self):
+        self.assertTrue(registered("D03B9UndoWithdrawsTheCompletion"))
+        cells = text(CHROME / "Model" / "SessionCells.cs")
+        self.assertIn("public IReadOnlyList<CompletionEntry> Standing(Func<string, bool> applied) =>", cells)
+        self.assertIn("public static string? Earner(IEnumerable<CompletionEntry> standing) =>", cells)
+        self.assertIn("public bool Applied(string id)", text(CHROME / "Model" / "Session.cs"))
+        # The shell's session reads the entries that stand: the cell's count, the row that reads one, and the dump.
+        session = text(PROJECT / "D02" / "ShellSession.cs")
+        self.assertIn("history is { EarnedMarks: true } panel ? completions.Standing(panel.Moves.Applied) : completions.Entries;", session)
+        self.assertEqual(session.count("Standing()"), 4)  # its definition and three reads
+        self.assertNotIn("completions.Find(", session)
+
+    def test_rewards_off_hides_only_the_drawing(self):
+        panel = text(CHROME / "Ui" / "SessionPanels.cs")
+        self.assertIn("public bool EarnedMarks { get; set; }", panel)
+        self.assertIn("IReadOnlyList<CompletionEntry> standing = EarnedMarks ? log.Standing(Moves.Applied) : log.Entries;", panel)
+        # The mark sits on the History entry that earned it; its slot stays, and only the drawing follows the switch.
+        self.assertIn("if (earner == entry.Id && row.GetChild(0) is HBoxContainer line)", panel)
+        self.assertEqual(panel.count("MomentMark(t, MotionSettings.Shows(MotionUses.OrbitComplete, Rewards))"), 2)
+        mark = panel[panel.index("private Control MomentMark(TokenSet t, bool drawn)"):]
+        mark = mark[:mark.index("\n    }\n") + 1]
+        self.assertIn('Name = "MomentSlot"', mark)
+        self.assertIn('CustomMinimumSize = new Vector2(t.Px("icon.small"), 0)', mark)
+        self.assertLess(mark.index("if (!drawn) return moment;"), mark.index("ChromeIcons.Apply(moment,"))
+        # Rewards are on by default wherever the setting is held.
+        for path in ("Model/Appearance.cs", "Model/Gallery.cs", "Ui/SessionPanels.cs"):
+            self.assertIn("public bool Rewards { get; set; } = true;", text(CHROME / path))
+        # Only the shell turns the rule on, with D02 on, before the session loads.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("history.EarnedMarks = ShellJumble.On;", chrome)
+        self.assertLess(chrome.index("history.EarnedMarks = ShellJumble.On;"), chrome.index("ShellSession.Load("))
+        self.assertNotIn("EarnedMarks = ", "".join(text(path) for path in (LAB / "app").rglob("*.cs")))
+
+    def test_the_switch_is_a_draft_row_with_no_key(self):
+        design = LAB / "data" / "design"
+        rows = {row["id"]: row for row in json.loads(text(design / "command-rows-d03.json"))["commands"]}
+        self.assertEqual(rows[self.ROW]["request"], "CR-D03-7")
+        self.assertIn("Argument: on or off; none toggles.", rows[self.ROW]["note"])
+        for keys in ("keymap.json", "keymap-d03.json"):
+            self.assertNotIn(self.ROW, text(design / keys))
+        self.assertNotIn(self.ROW, text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        track = text(PROJECT / "D03" / "RowsB.cs")
+        self.assertIn(f'public const string RewardsRow = "{self.ROW}";', track)
+        # As the gallery's own switch does: one appearance edit, kept in the layout history.
+        self.assertIn('RowsA.Look!.Edit(a => a.Rewards = argument == null ? !a.Rewards : argument == "on", true, false);', track)
+
+
+class B10(unittest.TestCase):
+    """Part 2, B10 (ADR-D03.21, .22; T2-Q5 (1), T2-Q6 (1); D03-C-14, the model half): blocks."""
+
+    def test_blocks_are_the_solvers_lists_and_read_no_state(self):
+        self.assertTrue(registered("D03B10BlocksAreTheSolversLists"))
+        model = text(CHROME / "Model" / "Blocks.cs")
+        for needs in ("public Block Active(string? selected, int workingOrbit) =>",
+                      "Find(selected) is { Kind: BlockKind.Named } named ? named : Home(workingOrbit);",
+                      "public string? Add(Block block, int orbit, int piece)", "public string? Remove(Block block, int orbit, int piece)",
+                      "public BlockMap Local(Func<int, int, bool> inFocus) =>", "public BlockMap Global(Block active) =>",
+                      "public static int? After(Block block, int? piece)"):
+            self.assertIn(needs, model)
+        # The active block is never chosen from the residual, and no block changes the state: the model names neither.
+        for word in ("SolvingState", "OrbitResidual", "Residuals", "NotHome", ".Target", "Unfinished", "Displaced"):
+            self.assertNotIn(word, model)
+        # The sample blocks are the Library's block records; the Library's sample is as ADR-D01.69 left it.
+        self.assertIn("library.Where(record => record.Kind == LibraryKind.Block)", model)
+        self.assertEqual(text(CHROME / "Model" / "Library.cs").count("LibraryKind.Block, "), 1)
+
+
+class B11(unittest.TestCase):
+    """Part 2, B11 (ADR-D03.34; T3-Q8 (A); D03-P-32, part): pinned cards."""
+
+    def test_the_cap_is_four_by_default_and_set_from_one_to_eight(self):
+        self.assertTrue(registered("D03B11CardsCapAndRemoveAll"))
+        model = text(CHROME / "Model" / "PinnedCards.cs")
+        self.assertIn("public const int SolveCap = 4, MinCap = 1, MaxCap = 8;", model)
+        self.assertIn("public string? SetCap(int cap)", model)
+        self.assertIn("public int UnpinAll()", model)
+        # ADR-D01.24's own default stands for a host that names no cap.
+        self.assertIn("public const int DefaultCap = 6;", model)
+        # The shell's cards take the cap of 4 and show the cap's controls; ShellCards is made only with D02 on.
+        cards = text(PROJECT / "D02" / "ShellCards.cs")
+        self.assertIn("private readonly PinnedCards _cards = new(PinnedCards.SolveCap);", cards)
+        self.assertIn("{ CapControls = true };", cards)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        made = chrome.index("cards = new ShellCards(")
+        self.assertLess(chrome.rindex("        if (ShellJumble.On)\n", 0, made), made)
+
+    def test_the_panel_sets_the_cap_and_removes_all(self):
+        panel = text(CHROME / "Ui" / "PinnedCardsPanel.cs")
+        self.assertIn("public bool CapControls { get => capControls; set { if (capControls == value) return; capControls = value; Refresh(); } }", panel)
+        head = panel[panel.index("private Control Head()"):]
+        for needs in ('Name = "CardsHead"', "model.CountWords", "model.SetCap(model.Cap - 1)", "model.SetCap(model.Cap + 1)",
+                      "model.UnpinAll()", 'ChromeWidgets.Tool("Remove all", "Unpin every card; the reference state stays")',
+                      "fewer.Disabled = model.Cap <= PinnedCards.MinCap;", "more.Disabled = model.Cap >= PinnedCards.MaxCap;",
+                      "all.Disabled = model.Cards.Count == 0;"):
+            self.assertIn(needs, head)
+        # The head shows with no card pinned too, so the cap can be set first.
+        self.assertLess(panel.index("if (CapControls) AddChild(Head());"), panel.index("if (model.Cards.Count == 0)"))
+        # No line of the head begins as a card's title does (the pinned-cards row counts cards by those words).
+        self.assertNotIn('"Cap ', head)
+
+
+class B12(unittest.TestCase):
+    """Part 2, B12 (ADR-D03.32; T3-Q6 (A); D03-S-09, D03-S-08): one commit bar."""
+
+    def test_the_bar_is_one_line_and_folds_at_the_compact_density(self):
+        self.assertTrue(registered("D03B12OneCommitBar"))
+        rule = text(CHROME / "Model" / "CommitLines.cs")
+        self.assertIn('public const string FoldsAt = "compact";', rule)
+        self.assertIn("public static int Of(string density) => density == FoldsAt ? 2 : 1;", rule)
+        # The folding density is one of the design system's presets (it is the shipped one).
+        density = json.loads(text(LAB / "data" / "design" / "system.json"))["density"]
+        self.assertIn("compact", density["presets"])
+        line = text(CHROME / "Ui" / "DraftLine.cs")
+        bar = line[line.index("public sealed partial class CommitLine : BoxContainer"):]
+        bar = bar[:bar.index("\n}\n") + 2]
+        self.assertIn("public int Lines => OneLine ? CommitLines.Of(tokens().Density) : 2;", bar)
+        self.assertIn("Vertical = Lines == 2;", bar)
+        self.assertIn('Name = "DraftAndCommit";', bar)
+
+    def test_only_the_shell_asks_for_one_line(self):
+        solve = text(LAB / "app" / "Live" / "LabSolve.cs")
+        self.assertIn("Both = new CommitLine(Line, commitBar, () => frame.Tokens);", solve)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)")
+        self.assertIn("if (sample.Solve.Both is { } commitLine) commitLine.OneLine = true;", chrome[on:on + 1800])
+        self.assertNotIn("OneLine = ", "".join(text(path) for path in (LAB / "app").rglob("*.cs") if path.name != "DraftLine.cs"))
+
+    def test_the_chip_reads_unchecked_where_no_check_ran(self):
+        # A5 of part 1 built it: the frame-mode bar shows the chip, and without a check source it reads unchecked.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("bar.ShowCheck = ShellJumble.On;", chrome)
+        self.assertNotIn("bar.Check = ", chrome)
+        self.assertIn("CheckChipWords.None", text(CHROME / "Ui" / "SessionPanels.cs"))
+
+
+class B9EarnedAgain(unittest.TestCase):
+    """B9 after the read of block 2: a completion whose step was undone is earned again by another step.
+
+    The behaviour is tested by D03B9AnotherStepEarnsItAgain (console), which runs only in CI's LookLab lane.
+    """
+
+    def test_the_log_ignores_entries_that_do_not_stand(self):
+        cells = text(LAB / "app" / "Chrome" / "Model" / "SessionCells.cs")
+        self.assertIn("public IReadOnlyList<CompletionEntry> Check(SolvingState state, int revision, string? afterEntry, bool sample, "
+                      "Func<string, bool>? applied = null, bool opening = false)", cells)
+        # A step that does not stand never blocks a later step, and the revision tells no completions apart: the
+        # sample's never changes with a step.
+        self.assertIn("if (applied != null && afterEntry == null && !opening) return Array.Empty<CompletionEntry>();", cells)
+        self.assertIn("bool Bars(CompletionEntry kept) => Stands(kept) || (afterEntry != null && kept.AfterEntry != null && !MoveHistory.MadeAfter(afterEntry, kept.AfterEntry));", cells)
+        self.assertIn("if (entries.Any(kept => kept.Orbit == orbit && Bars(kept))) continue;", cells)
+        self.assertNotIn("kept.Revision == revision", cells)
+        self.assertIn("!entries.Any(kept => kept.Moment && Stands(kept))", cells)
+        # One orbit, one standing entry.
+        self.assertIn(".GroupBy(entry => entry.Orbit).Select(orbit => orbit.First()).ToArray();", cells)
+
+    def test_the_shell_earns_by_the_last_applied_entry(self):
+        session = text(PROJECT / "D02" / "ShellSession.cs")
+        self.assertIn("string? earnedBy = history.EarnedMarks ? moves.LastApplied : moves.Entries.LastOrDefault()?.Id;", session)
+        self.assertIn("log.Check(state, state.Revision, earnedBy, sample: true, history.EarnedMarks ? moves.Applied : null, opening: moves.Entries.Count == 0);", session)
+        self.assertNotIn("(moves.Cursor > 0 ? moves.Entries[moves.Cursor - 1].Id : null)", session)
+        history = text(LAB / "app" / "Chrome" / "Model" / "Session.cs")
+        # The earning entry and Applied share one rule.
+        self.assertIn("get { int full = Cursor - (Inner > 0 ? 1 : 0); return full > 0 ? entries[full - 1].Id : null; }", history)
+        self.assertIn("return at >= 0 && at < Cursor - (Inner > 0 ? 1 : 0);", history)
+        self.assertIn("public static bool MadeAfter(string a, string b) => a.Length != b.Length ? a.Length > b.Length : string.CompareOrdinal(a, b) > 0;", history)
+
+    def test_the_console_test_drives_the_shells_call_at_one_revision(self):
+        tests = text(LAB / "tests" / "D03BTests.cs")
+        self.assertEqual(tests.count("D03B9TheShellsCheckAtOneRevision"), 3)
+        self.assertIn("return log.Check(state, state.Revision, moves.LastApplied, sample: true, moves.Applied, opening: moves.Entries.Count == 0);", tests)
+        self.assertNotIn("log.Check(solved, 9,", tests)
+
+    def test_the_frames_two_switches_are_tied_to_the_d03_overlay(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("// Both are set only here, with D02 on, because the D03 key overlay (keymap-d03.json) loads only with D02 on", chrome)
 
 
 if __name__ == "__main__":

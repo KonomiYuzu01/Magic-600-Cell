@@ -25,6 +25,39 @@ internal sealed class LabSolve
     private readonly LabDemo session; private int sample; private bool staged;
     public AnchorLayer? GlobalAnchors { get; private set; }
     public AnchorLayer? LocalAnchors { get; private set; }
+    // ADR-D03.21 (C8): the solver's blocks (sample data: one for each block record of the Library) and the block map
+    // each view draws of them. The map is off until the host turns it on: Look Lab draws none.
+    public BlockSet Blocks { get; }
+    public BlockLayer? GlobalBlocks { get; private set; }
+    public BlockLayer? LocalBlocks { get; private set; }
+    private bool drawsBlocks;
+    public bool DrawsBlocks
+    {
+        get => drawsBlocks;
+        set
+        {
+            drawsBlocks = value;
+            foreach (BlockLayer? layer in new[] { GlobalBlocks, LocalBlocks }) if (layer != null && GodotObject.IsInstanceValid(layer)) layer.Visible = value;
+        }
+    }
+    // ADR-D03.30 (A14): the core loop's keys on sample data (BlockKeys): the Target steps through the active block's
+    // members, the piece at the Target joins or leaves that block, and a position is protected or released. Only a
+    // host that binds the keys calls this; Look Lab does not.
+    public PositionLocks Locks { get; } = new();
+    public void BlockKey(string command, string? argument, string label)
+    {
+        string? key = Demo.By; string? why; string said;
+        Demo.By = key == null ? label : key + KeyNotice.Separator + label;
+        try { why = BlockKeys.Run(command, argument, Demo, Blocks, Locks, Library.Selected, out said); }
+        finally { Demo.By = key; }
+        if (why != null) { frame.Say($"{label}: {why}", true); return; }
+        Rail.Refresh(); frame.Say(said);
+    }
+    // Global outlines only the active block and anchors every other; Local outlines each block it shows a member of.
+    public IReadOnlyList<BlockMark> GlobalBlockMarks() =>
+        BlockPlaces.Of(Blocks.Global(Blocks.Active(Library.Selected, Demo.State.Orbit)), Demo.State, globalPlace);
+    public IReadOnlyList<BlockMark> LocalBlockMarks() =>
+        BlockPlaces.Of(Blocks.Local((orbit, piece) => localPlace?.Invoke(orbit, BlockPlaces.Where(Demo.State, orbit, piece)) != null), Demo.State, localPlace);
     private readonly ChromeFrame frame;
 
     public static bool Handles(string command) => command is "target.current.set" or "target.next.set" or "target.next.activate" or "target.next.clear" or
@@ -78,6 +111,7 @@ internal sealed class LabSolve
         Demo.Setup = Setup;
         // The setup rows answer one revision: when the state on screen changes they go stale (rev 6 J-7).
         Demo.Changed += () => Setup.Follow(Demo.State);
+        Blocks = BlockSet.Sample(Demo.Atlas, Library.Records, Demo.State.Orbit);
         Strip = new RelationStrip(Demo, () => frame.Tokens, seconds);
         Strip.Command += run; Strip.DemoNext += Demo.NextState;
         Rail = new OrbitRail(Demo, () => frame.Tokens); Rail.Command += run;
@@ -87,7 +121,7 @@ internal sealed class LabSolve
         session.PreviewView.RailOrder = session.History.RailOrder = LibraryView.RailOrder;
         Rail.OrderChanged += session.PreviewView.Refresh; Rail.OrderChanged += session.History.Refresh; session.PreviewView.Refresh(); session.History.Refresh();
         frame.SetSeam(Strip); frame.SetPairHead(Rail); frame.HostKeys["F11"] = Demo.NextState;
-        frame.Rebuilt += Attach; frame.Recoloured += () => { Strip.Recolour(); Rail.Recolour(); };
+        frame.Rebuilt += Attach; frame.Recoloured += () => { Strip.Recolour(); Rail.Recolour(); GlobalBlocks?.Again(); LocalBlocks?.Again(); };
     }
 
     // The view borders are built again with the frame, so the anchors are laid over the new ones.
@@ -98,6 +132,10 @@ internal sealed class LabSolve
         LocalAnchors = new AnchorLayer(Strip, () => frame.Tokens, false, () => frame.PairSideBySide ? new Vector2(0, .5f) : new Vector2(.5f, 0));
         LocalAnchors.GripDraft = () => Draft.Route == InputRoute.Draft;
         GlobalAnchors.Project = globalPlace; LocalAnchors.Project = localPlace;
+        // The block map lies under the strip's anchors, so an anchor stays readable on a block.
+        GlobalBlocks = new BlockLayer(() => frame.Tokens, GlobalBlockMarks) { Visible = DrawsBlocks };
+        LocalBlocks = new BlockLayer(() => frame.Tokens, LocalBlockMarks) { Visible = DrawsBlocks };
+        frame.Global.Slot.AddChild(GlobalBlocks); frame.Local.Slot.AddChild(LocalBlocks);
         frame.Global.Slot.AddChild(GlobalAnchors); frame.Local.Slot.AddChild(LocalAnchors); Line.Refresh();
     }
 
@@ -109,11 +147,16 @@ internal sealed class LabSolve
         else if (staged && session.Preview.Pending is { Source: "draft" }) { staged = false; session.Preview.Discard(); }
     }
 
-    // The bar under the views: the draft line over the host's commit bar.
+    // The bar under the views: the draft line over the host's commit bar, or beside it where the host asks for the one
+    // commit bar of ADR-D03.32 (CommitLine.OneLine); it follows the density when the tokens change.
+    public CommitLine? Both { get; private set; }
+
     public Control Bars(Control commitBar)
     {
-        var both = new VBoxContainer { Name = "DraftAndCommit" }; both.AddThemeConstantOverride("separation", 0);
-        both.AddChild(Line); both.AddChild(commitBar); return both;
+        Both = new CommitLine(Line, commitBar, () => frame.Tokens);
+        CommitLine both = Both;
+        frame.Rebuilt += both.Arrange; frame.Recoloured += both.Arrange;
+        return both;
     }
 
     private bool Drafting(string command, string? argument, string label)
