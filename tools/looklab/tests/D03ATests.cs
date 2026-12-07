@@ -27,6 +27,7 @@ internal static partial class Program
         (nameof(D03A13LayoutKeysLeaveWorkspaceSet), D03A13LayoutKeysLeaveWorkspaceSet),
         (nameof(D03A14TheCoreLoopsKeys), D03A14TheCoreLoopsKeys),
         (nameof(D03A14SeatKeysAndTextKeepTheirKeys), D03A14SeatKeysAndTextKeepTheirKeys),
+        (nameof(D03A14TheTargetStepPassesTheBuffers), D03A14TheTargetStepPassesTheBuffers),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -514,6 +515,48 @@ internal static partial class Program
         // The mounted frame's own check presses the keys (the d03-ui lane).
         string ui = Read("app/Live/D03UiA.cs");
         Check(ui.Contains("SeatAndTextKeysOnTheFramesKeyPath(host, frame, fault);", StringComparison.Ordinal), "the d03-ui lane does not press the keys");
+    }
+
+    // A14 (ADR-D03.30; T3-M2-2): E steps the Target to the next unfinished position and passes Buffer A and Buffer B,
+    // as Shift+E does, so the step never makes an ill-formed tuple. Naming a buffer's position outright is the
+    // solver's own act: its ill-formed tuple is kept and shown, never corrected.
+    private static void D03A14TheTargetStepPassesTheBuffers()
+    {
+        var demo = new SolvingDemo(Atlas); SolvingState state = demo.State;
+        IReadOnlyList<int> open = state.Unfinished();
+        int[] free = open.Where(p => p != state.BufferA && p != state.BufferB).ToArray();
+        Check(free.Length >= 2 && free.Length == open.Count - 2, "the sample's two buffers are not among its unfinished positions");
+        var seen = new List<int>();
+        for (int i = 0; i < free.Length; i++)
+        {
+            int from = state.Target!.Value;
+            Equal(demo.SetTarget(null), null, "E");
+            Equal(state.Target, free.Where(p => p > from).DefaultIfEmpty(free[0]).First(), "E's step from " + OrbitAtlas.Position(from));
+            Equal(state.Problems().Count, 0, "E left an ill-formed tuple");
+            seen.Add(state.Target!.Value);
+        }
+        Sequence(seen.OrderBy(p => p), free, "one round of E");
+
+        // The solver names a buffer's position: the tuple is ill-formed and stays so until the solver acts. E is such
+        // an act, and it goes on from there to a position that is no buffer.
+        int a = state.BufferA!.Value;
+        Equal(demo.SetTarget(OrbitAtlas.Position(a)), null, "naming Buffer A's position");
+        Equal(state.Problems().Single().Text, "Target and Buffer A are one position", "the named Target's tuple");
+        Equal(demo.SetTarget(null), null, "E from a buffer");
+        Equal(state.Target, free.Where(p => p > a).DefaultIfEmpty(free[0]).First(), "E's step from Buffer A");
+        Equal(state.Problems().Count, 0, "E from a buffer left an ill-formed tuple");
+
+        // With every unfinished position a buffer the step says so, and the Target stays.
+        Check(demo.Show("endgame"), "the endgame state");
+        state = demo.State; open = state.Unfinished();
+        Equal(open.Count, 2, "the endgame's unfinished positions");
+        int home = Enumerable.Range(0, state.Facts.Pieces).First(p => !open.Contains(p));
+        (state.Target, state.BufferA, state.BufferB) = (home, open[0], open[1]);
+        Equal(demo.SetTarget(null), "every unfinished position in this orbit is a buffer", "E with only buffers left");
+        Equal(state.Target, home, "a refused step moved the Target");
+        state.BufferB = null;
+        Equal(demo.SetTarget(null), null, "E with one buffer cleared");
+        Equal(state.Target, open[1], "E's step to the one free position");
     }
 
     // A14 (ADR-D03.30; T3-Q4 (A); D03-S-01, S-07 (part), S-10): the core loop's remaining keys. The D03 key overlay

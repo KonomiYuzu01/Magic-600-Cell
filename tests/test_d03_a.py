@@ -876,6 +876,27 @@ class A12UsedKeysAreKept(unittest.TestCase):
         has(self, "public void Restore(string stored)", model)
 
 
+class A14TargetStep(unittest.TestCase):
+    """E passes Buffer A and Buffer B, as Shift+E does (T3-M2-2)."""
+
+    def test_the_targets_step_passes_both_buffers(self):
+        solving = (LAB / "app/Chrome/Model/Solving.cs").read_text(encoding="utf-8")
+        self.assertIn("Step(State.Target, State.BufferA, State.BufferB)", solving)
+        self.assertIn('"every unfinished position in this orbit is a buffer"', solving)
+        # A buffer's own step is not the Target's: it keeps its rule.
+        self.assertIn("Step(now)", solving)
+
+    def test_the_console_test_runs_it(self):
+        tests = (LAB / "tests/D03ATests.cs").read_text(encoding="utf-8")
+        self.assertEqual(tests.count("D03A14TheTargetStepPassesTheBuffers"), 3)
+        self.assertIn('"E with only buffers left"', tests)
+
+    def test_the_framework_says_so(self):
+        framework = (ROOT / "docs/progress/1.0/adr-d03-build-framework.md").read_text(encoding="utf-8")
+        self.assertIn("E passes Buffer A and Buffer B as well", framework)
+        self.assertNotIn("E's own step in the sample does not pass the buffers", framework)
+
+
 class A14SeatKeysAndTextFocus(unittest.TestCase):
     """A14 beside ADR-D02.42, after the read of block 2: C, X and S are seat keys too.
 

@@ -1527,8 +1527,10 @@ Block 1: 42 hours, 10 steps and 5 check commits.
   `protection.position.release` (the integrator's ruling of 7 December 2026; the step was first built on three draft
   rows). The table has no row that steps the Target through a block, so Shift+E runs the draft row
   `target.block.next` (CR-D03-10). It passes a member that sits on Buffer A or Buffer B, and when every member sits on
-  a buffer it refuses and says so. E's own step in the sample does not pass the buffers: it keeps an ill-formed tuple
-  and shows it, as part 1 built it.
+  a buffer it refuses and says so. E passes Buffer A and Buffer B as well (T3-M2-2; the integrator's ruling of
+  7 December 2026, built in block 3): with every unfinished position a buffer it refuses and says so. A position the
+  solver names outright is taken as named, so an ill-formed tuple is still shown, through that act or a fixture state
+  and never through a step.
 - **As built, the sample's reading of the table's rows:** a block's member stands for one requirement. C adds the
   piece at the Target, and Shift+C removes that piece's requirement. The rows' arguments (positions, a mode and a
   revision; a requirement's name) are the command layer's, in K2, and sample data refuses an argument. X and Shift+X
