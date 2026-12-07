@@ -263,7 +263,7 @@ class Pan:
         self.offsets[view] = clamp((before[0] + by[0], before[1] + by[1]), pane, factor)
 
     def refit(self, view, pane, factor):
-        if view in self.offsets:
+        if pane[0] > 0 and pane[1] > 0 and view in self.offsets:
             self.offsets[view] = clamp(self.offsets[view], pane, factor)
 
     def reset(self, view):
@@ -304,6 +304,9 @@ class PanSamples(unittest.TestCase):
         self.assertAlmostEqual(pan.offsets["Local"][0], reach(local, 4))
         pan.refit("Local", local, .5)  # zooming out reaches less far
         self.assertAlmostEqual(math.hypot(*pan.offsets["Local"]), reach(local, .5))
+        kept = pan.offsets["Local"]
+        pan.refit("Local", (0, 0), 4)  # a hidden pane keeps its pan
+        self.assertEqual(pan.offsets["Local"], kept)
         self.assertEqual(pan.offsets["Global"], (40, -25))
         pan.reset("Local")
         self.assertNotIn("Local", pan.offsets)
@@ -314,6 +317,7 @@ class PanSamples(unittest.TestCase):
         self.assertIn("return half * (Keep + PictureShare * factor);", PAN)
         self.assertIn("Move(view, _pending, pane(view), factor(view));", PAN)
         self.assertIn("public void Reset(ulong view) => _offsets.Remove(view);", PAN)
+        self.assertIn("if (pane.X > 0 && pane.Y > 0 && _offsets.TryGetValue(view, out var offset))", PAN)
         # View-only: the pan reaches neither the host, the session, the labels nor the command log.
         for word in ("HostLibrary", "Session", "Command", "Label", "Log"):
             self.assertNotIn(word, PAN, word)

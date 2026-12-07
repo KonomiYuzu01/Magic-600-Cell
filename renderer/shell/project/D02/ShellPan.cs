@@ -127,10 +127,13 @@ public sealed class ShellPan
         return true;
     }
 
-    /// <summary>Clamps a view's offset again after its zoom or its pane changed (zooming out reaches less far).</summary>
+    /// <summary>
+    /// Clamps a view's offset again after its zoom or its pane changed (zooming out reaches less far). A pane with no
+    /// area (Local's opening hidden, or a layout in passing) keeps the offset, so a hidden view does not lose its pan.
+    /// </summary>
     public void Refit(ulong view, Vector2 pane, double factor)
     {
-        if (_offsets.TryGetValue(view, out var offset))
+        if (pane.X > 0 && pane.Y > 0 && _offsets.TryGetValue(view, out var offset))
         {
             _offsets[view] = Clamp(offset, pane, factor);
         }
