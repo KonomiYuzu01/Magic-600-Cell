@@ -23,6 +23,7 @@ internal static partial class Program
         (nameof(D03AFixTypedHintNamesTheCap), D03AFixTypedHintNamesTheCap),
         (nameof(D03A9PaletteReadsACall), D03A9PaletteReadsACall),
         (nameof(D03A10AKeyReportsItself), D03A10AKeyReportsItself),
+        (nameof(D03A11EscArmsThenStops), D03A11EscArmsThenStops),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -368,5 +369,45 @@ internal static partial class Program
             Check(KeyNotice.InLabels(line) && !line.Contains(binding.Command, StringComparison.Ordinal) && KeyNotice.Count(line) <= KeyNotice.Words, "not in labels or too long: " + line);
         }
         Check(!KeyNotice.InLabels("buffer.assign(\"B:p3599\");"), "a .6cs line passes as labels");
+    }
+
+    // A11 (ADR-D03.53; T5-Q11 (2), T1-K1, T5-K2): with nothing open and a job running, the first Esc arms the stop and
+    // stops nothing; any other input lets the arm go; the second Esc stops the armed job. The host calls Press only when
+    // its Esc closed nothing, so an Esc that closed something neither arms nor stops.
+    private static void D03A11EscArmsThenStops()
+    {
+        var feedback = new FeedbackModel { ArmsFirst = true };
+        Equal(EscArm.Press(feedback), EscStep.Nothing, "Esc with no job running");
+        TaskItem job = feedback.Start("census.orbits", "script", true);
+        Equal(EscArm.Press(feedback), EscStep.Armed, "the first Esc");
+        Check(feedback.Armed == job.Id && feedback.Running == 1, "the first Esc stopped the job or armed nothing");
+        // Any other input disarms: the next Esc arms again and still stops nothing.
+        feedback.Disarm();
+        Check(feedback.Armed == null && feedback.Running == 1, "other input did not let the arm go");
+        Equal(EscArm.Press(feedback), EscStep.Armed, "Esc after other input");
+        Equal(feedback.Running, 1, "Esc after other input stopped the job");
+        Equal(EscArm.Press(feedback), EscStep.Stopped, "the second Esc");
+        Check(feedback.Running == 0 && feedback.Armed == null && feedback.Tasks[0].State == TaskState.Cancelled, "the second Esc did not stop the armed job");
+        Equal(EscArm.Press(feedback), EscStep.Nothing, "Esc after the stop");
+        // A job that ends by itself lets its arm go; a job started later is the one the next Esc arms.
+        TaskItem second = feedback.Start("sweep.ring", "script", false);
+        Equal(EscArm.Press(feedback), EscStep.Armed, "arming the second job"); feedback.Finish(second.Id, true);
+        Equal(feedback.Armed, (int?)null, "a finished job stays armed");
+        TaskItem third = feedback.Start("census.orbits", "script", true); EscArm.Press(feedback);
+        TaskItem fourth = feedback.Start("sweep.ring", "script", false);
+        Equal(EscArm.Press(feedback), EscStep.Armed, "Esc with a newer job"); Check(feedback.Armed == fourth.Id && feedback.Running == 2, "the newer job was not armed, or a job stopped");
+        Check(third.Id != fourth.Id && EscArm.ArmedWords(fourth).Contains("sweep.ring", StringComparison.Ordinal) && EscArm.StoppedWords(fourth).Contains("sweep.ring", StringComparison.Ordinal), "the notice does not name the job");
+        // The key map's cap of the stop key reads armed while a stop is armed, and nothing else changes.
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Keymap keymap = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        Binding stop = keymap.Bindings.Single(b => b.Command == KeyMapModel.StopRow);
+        IReadOnlyList<IReadOnlyList<KeyCap>> caps = new IReadOnlyList<KeyCap>[] { new[]
+        {
+            new KeyCap(stop.Key, "Esc", 1f, KeyCapState.Bound, false, "Close", stop.Context), new KeyCap("Space", "Space", 1f, KeyCapState.Bound, false, "Find", Keymap.Global),
+        } };
+        var contexts = new[] { Keymap.Global };
+        Check(ReferenceEquals(KeyMapModel.Arm(caps, keymap, contexts, false, false, false, false), caps), "the caps change with no stop armed");
+        var armed = KeyMapModel.Arm(caps, keymap, contexts, false, false, false, true);
+        Check(armed[0][0].State == KeyCapState.Armed && armed[0][0].Label == "Close" && armed[0][1].State == KeyCapState.Bound, "the stop key's cap does not read armed, or another cap changed");
     }
 }

@@ -259,7 +259,7 @@ class A8(unittest.TestCase):
         drawing; the keymap file is unchanged and no slot is invented (console test D03A8KeyDisclosure)."""
         import json
         model = text(LAB / "app" / "Chrome" / "Model" / "KeyMap.cs")
-        has(self, "public enum KeyCapState { Bound, Unbound, Held, OutOfContext, Twist, Disclosed }", model)
+        has(self, "public enum KeyCapState { Bound, Unbound, Held, OutOfContext, Twist, Disclosed, Armed }", model)
         has(self, 'public const string Row = "keyboard.disclosure.set";', model)
         has(self, 'public const string Word = "new";', model)
         table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
@@ -684,6 +684,47 @@ class A10(unittest.TestCase):
         # Every binding's label fits the budget before any result (the console test checks the same on the registry).
         for binding in json.loads(text(LAB / "data" / "design" / "keymap.json"))["bindings"]:
             self.assertLessEqual(len((binding.get("label") or "").split()), 8, binding)
+
+
+class A11(unittest.TestCase):
+    """Part 2, A11 (ADR-D03.53; T5-Q11 (2), T1-K1, T5-K2): Esc closes the innermost transient; with nothing open and a
+    job running the first Esc arms the stop and the second stops the armed job; any other input disarms."""
+
+    def test_the_escape_chain_arms_before_it_stops(self):
+        shell = text(PROJECT / "ShellChrome.cs")
+        case = shell.split('case "transient.close":')[1].split("break;")[0]
+        has(self, "(sample.Inspect.Feedback.ArmsFirst ? EscStops(sample.Inspect.Feedback) : sample.Inspect.Feedback.CancelLatest())", case)
+        # Everything that closes something stands before it in the else-if chain, so such an Esc never arms or stops.
+        self.assertLess(case.index("Tuning.Escape()"), case.index("EscStops("))
+        stops = shell.split("bool EscStops(FeedbackModel feedback)")[1].split("\n        }\n")[0]
+        has(self, "switch (EscArm.Press(feedback))", stops)
+        lacks(self, "CancelLatest", stops)
+        has(self, "jobs.ArmsFirst = true; _stopArm = jobs;", shell)
+        has(self, "if (ShellJumble.On && sample != null)", shell)
+
+    def test_any_other_input_lets_the_arm_go(self):
+        shell = text(PROJECT / "ShellChrome.cs")
+        has(self, "if (command != KeyMapModel.StopRow) _stopArm?.Disarm();", shell)
+        saw = shell.split("internal void SawInput(InputEvent input)")[1].split("\n    }\n")[0]
+        has(self, "if (input is InputEventMouseButton { Pressed: true }) { jobs.Disarm(); return; }", saw)
+        has(self, "?.Command != KeyMapModel.StopRow) jobs.Disarm();", saw)
+        window = text(PROJECT / "Shell.cs")
+        head = window.split("public override void _Input(InputEvent @event)")[1][:200]
+        has(self, "_chrome?.SawInput(@event);", head)
+
+    def test_the_arm_is_drawn_on_the_job_and_on_the_keycap(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "Inspect.cs")
+        has(self, "public int? Armed { get; private set; }", model)
+        has(self, "if (ended && Armed == id) Armed = null;", model)
+        arm = text(LAB / "app" / "Chrome" / "Model" / "EscArm.cs")
+        has(self, "if (feedback.Armed == latest.Id) return feedback.Cancel(latest.Id) ? EscStep.Stopped : EscStep.Nothing;", arm)
+        has(self, "bool armed = task.State == TaskState.Running && Model.Armed == task.Id;", text(LAB / "app" / "Chrome" / "Ui" / "InspectorPanels.cs"))
+        keys = text(LAB / "app" / "Chrome" / "Model" / "KeyMap.cs")
+        has(self, "public enum KeyCapState { Bound, Unbound, Held, OutOfContext, Twist, Disclosed, Armed }", keys)
+        has(self, 'public const string StopRow = "transient.close";', keys)
+        panel = text(LAB / "app" / "Chrome" / "Ui" / "KeyMapPanel.cs")
+        has(self, "public Func<bool>? StopArmed { get; set; }", panel)
+        has(self, "(nameof(D03A11EscArmsThenStops), D03A11EscArmsThenStops)", text(LAB / "tests" / "D03ATests.cs"))
 
 
 if __name__ == "__main__":

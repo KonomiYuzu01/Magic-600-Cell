@@ -67,6 +67,8 @@ public sealed class ShellChrome
     private readonly ShellPreview? _preview;
     private readonly HashSet<Key> _previewKeys = new();
     private readonly Action<Vector2>? _openContextMenu;
+    // ADR-D03 A11 (ADR-D03.53): the sample jobs whose stop a first Esc arms, with D02 on; null otherwise.
+    private readonly FeedbackModel? _stopArm;
     private ulong _shown;
 
     /// <summary>The folders installed font and icon packages are looked for in: tools/node of every folder above the
@@ -385,6 +387,8 @@ public sealed class ShellChrome
             if (registry.Commands[command].Kind == "commit" || command is "session.resume" or "explore.set" or "operation.phase.append_twist")
                 (parent as Shell)?.FlushMotion();
             if (ShellJumble.On) ShellGrip.CancelGesture();
+            // ADR-D03 A11 (ADR-D03.53): any row other than the stop key's own lets a standing stop arm go.
+            if (command != KeyMapModel.StopRow) _stopArm?.Disarm();
             if (gated(command, argument) is { } why)
             {
                 frame.Say($"{registry.Commands[command].Label}: {why}", true);
@@ -449,7 +453,8 @@ public sealed class ShellChrome
                     // ADR-D01.50: Esc reverts the tuning panel's live change and is spent on it; the other transients
                     // close only when no change is pending.
                     else if (Tuning != null && Tuning.Escape()) { }
-                    else if (sample != null && sample.Inspect.Feedback.CancelLatest()) { }
+                    // ADR-D03 A11 (ADR-D03.53): with D02 on the first Esc arms the job's stop and the second stops it.
+                    else if (sample != null && (sample.Inspect.Feedback.ArmsFirst ? EscStops(sample.Inspect.Feedback) : sample.Inspect.Feedback.CancelLatest())) { }
                     else if (frame.Model.FocusMode) frame.Model.SetFocusMode(false);
                     else if (frame.Model.PairMaximised) frame.Model.SetPairMaximised(false);
                     break;
@@ -477,6 +482,24 @@ public sealed class ShellChrome
                 // ADR-D03 (A0): the tracks' rows, after every existing arm, with D02 on only.
                 case var d03 when ShellRows.Handles(d03, argument): ShellRows.Execute(command, argument, asked); break;
             }
+        }
+        // ADR-D03 A11 (ADR-D03.53): Esc with nothing open and a job running. The first press arms the stop of the job
+        // started last and stops nothing; the second stops the armed job. The notice names the job; the key names itself.
+        bool EscStops(FeedbackModel feedback)
+        {
+            TaskItem? job = feedback.Tasks.LastOrDefault(t => t.State == TaskState.Running);
+            switch (EscArm.Press(feedback))
+            {
+                case EscStep.Armed: frame.Say(EscArm.ArmedWords(job!)); return true;
+                case EscStep.Stopped: frame.Say(EscArm.StoppedWords(job!)); return true;
+                default: return false;
+            }
+        }
+        if (ShellJumble.On && sample != null)
+        {
+            FeedbackModel jobs = sample.Inspect.Feedback;
+            jobs.ArmsFirst = true; _stopArm = jobs;
+            if (keyMap != null) keyMap.StopArmed = () => jobs.Armed != null;
         }
         Run = Execute;
         _openContextMenu = contextMenu == null ? null : at => ExecuteAt("menu.context.open", null, at);
@@ -858,6 +881,16 @@ public sealed class ShellChrome
             _taken.Add(key.PhysicalKeycode);
         }
         return takes;
+    }
+
+    /// <summary>ADR-D03 A11 (ADR-D03.53): any input other than the stop key lets a standing stop arm go.</summary>
+    internal void SawInput(InputEvent input)
+    {
+        if (_stopArm is not { Armed: not null } jobs) return;
+        if (input is InputEventMouseButton { Pressed: true }) { jobs.Disarm(); return; }
+        if (input is not InputEventKey { Pressed: true, Echo: false } key || key.Keycode is Key.Shift or Key.Ctrl or Key.Alt or Key.Meta or Key.None) return;
+        var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
+        if (Frame.Keys?.Resolve(name, Frame.KeyContexts())?.Command != KeyMapModel.StopRow) jobs.Disarm();
     }
 
     // Preview bindings take precedence over a focused repair list. Text and transients keep their own keys.

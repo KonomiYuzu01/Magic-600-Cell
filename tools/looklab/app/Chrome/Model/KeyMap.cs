@@ -8,7 +8,8 @@ using System.Text.Json;
 namespace Magic600.Chrome;
 
 // Disclosed (ADR-D03 A8, D03-L-04): a key a level has opened and the solver has not yet used (KeyDisclosure).
-public enum KeyCapState { Bound, Unbound, Held, OutOfContext, Twist, Disclosed }
+// Armed (ADR-D03 A11, ADR-D03.53): the key of transient.close after a first Esc armed a job's stop (EscArm).
+public enum KeyCapState { Bound, Unbound, Held, OutOfContext, Twist, Disclosed, Armed }
 
 // One keycap of the key map: what the key does now, in the contexts and with the modifiers given.
 public sealed record KeyCap(string Key, string Legend, float Width, KeyCapState State, bool Down, string? Label, string? Context)
@@ -186,6 +187,19 @@ public static class KeyMapModel
             };
         }).ToArray()).ToArray();
     }
+
+    // ADR-D03 A11 (ADR-D03.53): while a job's stop is armed, the cap whose key, under the held modifiers, runs
+    // transient.close here reads armed: the next press of it stops the job. Proposed slot keymap.key.armed; until the
+    // owner accepts it the cap draws as bound with the word "armed".
+    public static IReadOnlyList<IReadOnlyList<KeyCap>> Arm(IReadOnlyList<IReadOnlyList<KeyCap>> caps, Keymap keymap, IReadOnlyList<string> contexts,
+        bool ctrl, bool alt, bool shift, bool armed)
+    {
+        if (!armed) return caps;
+        return caps.Select(row => (IReadOnlyList<KeyCap>)row.Select(cap =>
+            cap.State is (KeyCapState.Bound or KeyCapState.Disclosed) && keymap.Resolve(Keymap.KeyName(ctrl, alt, shift, cap.Key), contexts)?.Command == StopRow
+                ? cap with { State = KeyCapState.Armed } : cap).ToArray()).ToArray();
+    }
+    public const string StopRow = "transient.close";
 
     // The caps a change marks under the held modifiers: each cap whose key, with them, changed meaning in any context.
     public static IReadOnlyList<IReadOnlyList<KeyCap>> Mark(IReadOnlyList<IReadOnlyList<KeyCap>> caps, IReadOnlyList<KeyChange> changes, bool ctrl, bool alt, bool shift)

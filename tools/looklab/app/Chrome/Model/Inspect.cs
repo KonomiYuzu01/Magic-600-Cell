@@ -398,10 +398,23 @@ public sealed class FeedbackModel
     {
         int at = tasks.FindIndex(t => t.Id == id && t.State == TaskState.Running);
         if (at < 0) return false;
+        if (ended && Armed == id) Armed = null;
         tasks[at] = change(tasks[at]); Safe.Raise(Changed);
         if (ended) Safe.Raise(Ended, tasks[at]);
         return true;
     }
+
+    // ADR-D03 A11 (ADR-D03.53): the running job a first Esc armed for stopping, or null. Arming stops nothing, and a job
+    // that ends lets its arm go. ArmsFirst is the host's rule: Esc arms and then stops (EscArm) rather than cancel at once.
+    public int? Armed { get; private set; }
+    public bool ArmsFirst { get; set; }
+    public bool Arm(int id)
+    {
+        if (!tasks.Any(t => t.Id == id && t.State == TaskState.Running)) return false;
+        if (Armed != id) { Armed = id; Safe.Raise(Changed); }
+        return true;
+    }
+    public void Disarm() { if (Armed == null) return; Armed = null; Safe.Raise(Changed); }
 
     public bool Progress(int id, double progress) => Replace(id, t => t with { Progress = Math.Clamp(progress, 0, 1) }, false);
     public bool Finish(int id, bool ok) => Replace(id, t => t with { Progress = ok ? 1 : t.Progress, State = ok ? TaskState.Ok : TaskState.Failed }, true);
