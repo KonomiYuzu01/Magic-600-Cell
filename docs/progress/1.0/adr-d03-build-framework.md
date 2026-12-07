@@ -2525,6 +2525,39 @@ Block 5: 31 hours, 5 steps.
 - **Add:** Residuals, Protection check, Macro facts, Compare macros and Structure each fill a host slot or an Analyse
   panel from sample results, through the slot model the setup slot uses, each with its principle-record stub and the
   one effect signature.
+- **As built** (`Chrome/Model/BuiltInTools.cs`, `Chrome/Ui/ToolPanel.cs`):
+  - Each of the five tools has a panel that mounts as a program's panel does (ADR-D01.30), as Cycles does:
+    `panel.mount tools.residuals`, `tools.protection-check`, `tools.macro-facts`, `tools.compare-macros` and
+    `tools.structure`, in Look Lab and in the shell's sample mode, framed as a built-in tool's. No default layout
+    holds one.
+  - A panel holds the tool's slot, drawn by the slot box the setup slot and the Jumble slots use, with Run, the
+    result's lines once the tool has run, and the tool's declaration (its boundary class and its principle record,
+    a sample stub). Protection check is of class protection; the other four are of class analysis.
+  - Each tool fills one `ToolSlot`. A run is a request and its result on the session's one release sequence, the
+    setup slot's. The result is taken as the answer to that request. When the tool's input is no longer the one on
+    screen (another macro selected, another state, another working orbit), the result goes stale and its lines are
+    dimmed; back at that input it shows again, with no new request.
+  - Residuals reads the state: how many orbits are exactly solved and how many unknown, then a line for each orbit
+    that is not exactly solved. Structure reads the working orbit's facts from the orbit atlas.
+  - Protection check, Macro facts and Compare macros read the operation the Library selects, as Cycles does. Each
+    shows that macro's effect signature, drawn by the Library's widget (ADR-D01.70). Macro facts gives the
+    macro's length, its reduced length and what it moves in each of the five measured orbits. Protection check
+    gives the sample check's verdict and names the protected orbit; a fail is a result, not a refusal.
+  - Compare macros takes a second macro from buttons in its panel, one for each other macro of the Library. It
+    refuses a run without one and never compares a macro with itself. Its result sets the two macros' lengths and
+    effects side by side in orbit-id order, with one line on whether their effect signatures differ. It names no
+    better macro and orders nothing by merit.
+  - Unknown is never zero. An orbit the sample check does not measure reads "Other orbits: unknown", and an
+    orbit whose residual is unknown reads as unknown. A word the sample rule cannot evaluate, and a tool without
+    its class or its record, are refused with the reason, and no result shows.
+  - The tools read. A run stages, previews and commits nothing, and changes neither the state nor the Library's
+    selection. The results are demo data and say so.
+  - Shared code touched: a slot box lets go of its slot when it is freed, so a panel that is drawn again leaves no
+    handler behind.
+  - Left for K2: the tools' modules and their kernel reads; each tool's shipped principle record; a place for the
+    tools in the Analyse workspace's default layout, if the owner's sitting asks for one.
+  - Checks: one console test; one Look Lab check (the five panels mounted in the frame); pins; the window script
+    `d03-b-tools`. The owner's sitting takes row 65.
 - **Machine:** L, F. 9 hours.
 
 **D15. Instruments on the rail and the Library.** ADR-D03.23; D03-C-15 (part), D03-S-12.
@@ -2658,6 +2691,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 62 | With `--d02 --sample`: from the palette run "Mount script panel" with census.notebook. The right dock shows "Census notebook" with two cells, orbits and fibres, each with Run. Press Run on fibres: "= 12" shows under it, and the canvas pane opens. Click in the fibres cell and type: the result dims and reads "= 12 · edited since this run", and nothing runs. Press Ctrl+Enter in the cell: it runs, and the result reads "= 12" again. Press Enter at the cell's end, then delete its closing brace and type it again: the text stays in the cell and the caret stays where it is. Open census.6cs in the code editor: it has the cell's edit. Say whether a cell reads well in the narrow dock, whether the cell should wrap its long lines, and whether a cell should keep the focus after its first run opens the canvas | D13 |
 | 63 | With `--d02 --sample`: click mid.sample-log's tab. Its pane carries the chip "saved" and, above the log's text, a block: Back, a scrub and Forward, "Saved state · after entry 2 of 2", "2 moves, 00:12:34", the orbits line with "1 unknown", one line for each orbit that is not exactly solved, and a sentence that the state is drawn after K2. Press Back: it reads "Preview · after entry 1 of 2" and "Entry 1: C01 R01", and the chip still reads "saved". Drag the scrub to its left end: "Preview · before entry 1 of 2", and Back is off. Click census.6cs's tab, then mid.sample-log's: the scrub is where it was. Press Forward twice: the saved state again, and Forward is off. Click bad-hash.sample-log's tab: no block. The Global and Local views, the history and the preview are as they were throughout. Say whether the block reads as a view of a state and not as part of the log's text, whether a preview position is told apart from the saved state at a glance, and whether the scrub should start again at the saved state when the log is shown again | D14 |
 | 64 | With `--d02 --sample`: from the palette run "Mount script panel" with tools.cycles. The right dock shows "Cycles" with a title that names Three-cycle A and an orbit, a button for each of O00, O02, O06, O17 and O34, a summary, and three panes side by side: Before, Operation and After. Press O06: "12 pieces in 4 cycles: 4 of length 3", four groups of three slots in each pane, at the same places in the three; Before and After carry a piece number at each slot and Operation carries arrows only. Press O17: "No piece of O17 goes to another slot", and no pane. Select Swap pair B in the Library: the panel shows it on the same orbit. Select a block in the Library: the panel says it needs an operation. The views, the history and the preview are as they were throughout. Say whether the three panes read at the dock's width or need a wider place, whether the piece numbers can be read beside the slots, and whether an arrow's direction is clear from the square at its head | B13 |
+| 65 | With `--d02 --sample`: from the palette run "Mount script panel" with tools.macro-facts. The right dock shows "Macro facts" with "not run", Run, Three-cycle A's effect signature and the tool's declaration. Press Run: the slot reads "8 lines", and the lines give the macro's length, a line for each of O00, O02, O06, O17 and O34, and "Other orbits: unknown". Select Swap pair B in the Library: the slot reads "stale" and the lines are dimmed; select Three-cycle A again: the result shows as before. Unmount it and mount tools.compare-macros. Press Run: it says it takes another macro. Press "Swap pair B", then Run: both macros' facts side by side and one line on their effect signatures, with both signatures drawn. Mount tools.protection-check, tools.residuals and tools.structure in turn and press Run on each. The views, the history, the preview and the Library's selection are as they were throughout. Say whether a tool's result reads in the dock at its width, whether a stale result is told apart from a fresh one at a glance, whether the tools belong in the dock or in the Analyse workspace, and whether Compare macros should take its second macro from buttons or from the Library | B14 |
 
 ### 12.7 The second wave
 

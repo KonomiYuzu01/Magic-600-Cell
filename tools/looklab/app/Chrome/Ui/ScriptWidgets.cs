@@ -192,6 +192,15 @@ public static class ScriptWidgets
                 panel.OrbitChosen += orbit => changed(cycles.Id, CyclesTool.N(orbit));
                 return panel;
             }
+            case ToolWidget tool:
+            {
+                // ADR-D03 B14: a built-in tool's slot. Run and the macro to compare with reach the host as the
+                // widget's words.
+                var panel = new ToolPanel(tool.Shown, tokens); panel.SetMeta("widget", tool.Id);
+                panel.Run += () => changed(tool.Id, BuiltInTools.RunWord);
+                panel.OtherChosen += macro => changed(tool.Id, BuiltInTools.WithPrefix + macro);
+                return panel;
+            }
             default: throw J.Error(widget.Id, "unknown widget");
         }
     }

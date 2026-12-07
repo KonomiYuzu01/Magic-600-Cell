@@ -28,7 +28,125 @@ internal static partial class Program
         ("D03B11CardsCapAndRemoveAll", D03B11CardsCapAndRemoveAll),
         ("D03B12OneCommitBar", D03B12OneCommitBar),
         (nameof(D03B13CyclesSharesOneLayoutAndOnlyOperationDrawsArrows), D03B13CyclesSharesOneLayoutAndOnlyOperationDrawsArrows),
+        (nameof(D03B14EachBuiltInToolFillsItsSlotAndOnlyReads), D03B14EachBuiltInToolFillsItsSlotAndOnlyReads),
     };
+
+    // B14 (ADR-D01.76; ADR-D01.61; ADR-D01.70; D03-S-17, D03-S-02, D03-S-13): Residuals, Protection check, Macro facts,
+    // Compare macros and Structure on sample results. With Setup search and Cycles they are the seven shipped tools.
+    // Each has its class and its record and refuses without them. Each fills a tool slot: not run, then a result
+    // that answers the request, stale when its input is no longer the one on screen, and shown again back at it.
+    // Release numbers are one sequence. A tool that speaks of a macro shows the Library's signature of it. Unknown
+    // is never zero. The tools read: the state and the Library's selection are as they were, and Compare macros
+    // names no better macro.
+    private static void D03B14EachBuiltInToolFillsItsSlotAndOnlyReads()
+    {
+        var demo = new SolvingDemo(Atlas);
+        SolvingState state = demo.State;
+        int revision = state.Revision, working = state.Orbit;
+        var library = new LibraryModel();
+        var releases = new ReleaseRecord();
+        var tools = new BuiltInTools(releases);
+        BuiltInTool[] kinds = BuiltInTools.Table.Select(row => row.Kind).ToArray();
+        ToolShown Shown(BuiltInTool kind) => tools.Shown(kind, state, library);
+
+        // The seven shipped tools, by the names the solver sees in the Library.
+        Check(BuiltInTools.Table.Select(row => row.Name).Concat(new[] { SetupSearch.Declared.Name, CyclesTool.Name }).OrderBy(name => name, StringComparer.Ordinal)
+            .SequenceEqual(LibraryModel.Sample.Where(record => record.Kind == LibraryKind.BuiltInTool).Select(record => record.Name).OrderBy(name => name, StringComparer.Ordinal)),
+            "the tools are not the Library's seven built-in tools");
+        Check(kinds.Length == 5 && kinds.Distinct().Count() == 5 && BuiltInTools.Table.Select(row => row.PanelId).Distinct().Count() == 5, "the five tools and their panels");
+        foreach (BuiltInTool kind in kinds)
+        {
+            ToolDeclaration tool = tools.Tool(kind);
+            Check(tool.Refusal() == null && tool.Class != null && tool.Principle is { Sample: true } && tool.Name == BuiltInTools.Name(kind), kind + " ships without its class or its record");
+            Check(BuiltInTools.Of(BuiltInTools.PanelId(kind)) == kind && tools.Slot(kind).Id == BuiltInTools.PanelId(kind), kind + "'s panel does not name it");
+            ToolShown empty = Shown(kind);
+            Check(tools.Slot(kind).State == SlotState.Empty && empty.Word.Text == "not run" && empty.Lines.Count == 0 && !empty.Stale && empty.Tool == tool, kind + " shows a result before it is run");
+        }
+        Check(tools.Tool(BuiltInTool.ProtectionCheck).Class == BoundaryClass.Protection && tools.Tool(BuiltInTool.Residuals).Class == BoundaryClass.Analysis, "the tools' boundary classes");
+        Check(BuiltInTools.Of(CyclesTool.PanelId) == null && BuiltInTools.Of("census.orbits") == null, "a panel that is no tool's names a tool");
+
+        // Residuals: every orbit, the unknown ones as unknown and never as solved.
+        Check(tools.Run(BuiltInTool.Residuals, state, library) == null && tools.Slot(BuiltInTool.Residuals).State == SlotState.Ready, "Residuals did not fill its slot");
+        IReadOnlyList<string> residuals = Shown(BuiltInTool.Residuals).Lines;
+        int unknown = state.Atlas.Orbits.Count(orbit => !state.Residuals[orbit.Id].Known), solved = state.Atlas.Orbits.Count(orbit => state.Residuals[orbit.Id].ExactlySolved);
+        Check(residuals[0] == "Orbits: " + solved + " of " + state.Atlas.Orbits.Count + " exactly solved" + (unknown > 0 ? ", " + unknown + " unknown" : "") && residuals[^1] == BuiltInTools.SampleLine
+            && residuals.Count(line => line.EndsWith(": unknown", StringComparison.Ordinal)) == unknown && residuals.Count == 2 + state.Atlas.Orbits.Count - solved,
+            "Residuals reads " + string.Join(" | ", residuals));
+        Check(Shown(BuiltInTool.Residuals).Word.Text == residuals.Count + " lines" && Shown(BuiltInTool.Residuals).Signatures.Count == 0, "Residuals' word, or a signature it has no macro for");
+
+        // Structure: the working orbit's facts. Its release follows Residuals': one sequence.
+        long first = tools.Slot(BuiltInTool.Residuals).Latest ?? -1;
+        Check(tools.Run(BuiltInTool.Structure, state, library) == null && tools.Slot(BuiltInTool.Structure).Latest == first + 1, "the tools' releases are not one sequence");
+        IReadOnlyList<string> structure = Shown(BuiltInTool.Structure).Lines;
+        Check(structure[0] == OrbitAtlas.Name(working) + ": " + state.Facts.Pieces + " pieces" && structure[1] == "Orientation group: " + state.Facts.Orientation
+            && structure[2] == "Stage " + state.Facts.Stage + " of " + state.Atlas.Orbits.Count && structure[3].StartsWith("Touches: ", StringComparison.Ordinal), "Structure reads " + string.Join(" | ", structure));
+
+        // Macro facts: the selected macro, with the Library's signature of it.
+        Equal(library.Selected, "Three-cycle A", "the Library's first selection");
+        Check(tools.Run(BuiltInTool.MacroFacts, state, library) == null, "Macro facts did not run");
+        ToolShown facts = Shown(BuiltInTool.MacroFacts);
+        Check(facts.Lines[0] == "Three-cycle A: 4 twists, 4 after reduction" && facts.Lines.Contains("O06: 12 of 720 pieces moved") && facts.Lines.Contains("O17: no piece moved")
+            && facts.Lines.Contains(BuiltInTools.OtherOrbits) && facts.Lines[^1] == SampleCheck.Mark.Trim(), "Macro facts reads " + string.Join(" | ", facts.Lines));
+        LibraryRecord macro = LibraryModel.Sample.First(record => record.IsMacro);
+        Check(facts.Signatures.Count == 1 && facts.Signatures[0].Macro == macro.Name
+            && LibraryModel.SignatureText(facts.Signatures[0].Signature) == LibraryModel.SignatureText(LibraryModel.Signature(macro.Word, state.Atlas.StageOrder)), "Macro facts does not show the Library's signature");
+
+        // Protection check: a pass and a fail are both results; a word that cannot be evaluated is refused.
+        Check(tools.Run(BuiltInTool.ProtectionCheck, state, library) == null, "Protection check did not run");
+        Check(Shown(BuiltInTool.ProtectionCheck).Lines.SequenceEqual(new[] { "Three-cycle A: Protected orbits untouched." + SampleCheck.Mark, "Protected: O17 (sample orbit 4, locked)" }),
+            "Protection check reads " + string.Join(" | ", Shown(BuiltInTool.ProtectionCheck).Lines));
+        var own = new LibraryModel(new[]
+        {
+            new LibraryRecord("Breaker", LibraryKind.Macro, new[] { "twist(cell 3, axis 0, +1)" }, "moves the locked sample orbit"),
+            new LibraryRecord("Typed", LibraryKind.Macro, new[] { "R U R'" }, "no typed twists"),
+        });
+        var checks = new BuiltInTools(releases);
+        Check(checks.Run(BuiltInTool.ProtectionCheck, state, own) == null && checks.Slot(BuiltInTool.ProtectionCheck).State == SlotState.Ready
+            && checks.Shown(BuiltInTool.ProtectionCheck, state, own).Lines[0] == "Breaker: Would move protected sample orbit 4: 2 pieces." + SampleCheck.Mark, "a failed check is not a result");
+        Check(own.Select("Typed") == null && checks.Run(BuiltInTool.ProtectionCheck, state, own) == SampleCheck.NotTwists && checks.Slot(BuiltInTool.ProtectionCheck).State == SlotState.Refused
+            && checks.Shown(BuiltInTool.ProtectionCheck, state, own).Lines.Count == 0 && checks.Run(BuiltInTool.MacroFacts, state, own) == SampleCheck.NotTwists, "a word that cannot be evaluated is not refused");
+
+        // Compare macros: refused until it has another macro; then both macros' facts side by side, in orbit-id order.
+        Check(tools.Run(BuiltInTool.CompareMacros, state, library) == BuiltInTools.NeedsOther && tools.Slot(BuiltInTool.CompareMacros).State == SlotState.Refused, "Compare macros ran with one macro");
+        Check(Shown(BuiltInTool.CompareMacros).Others.SequenceEqual(new[] { "Swap pair B", "Orient twin" }) && Shown(BuiltInTool.CompareMacros).Other == null, "the macros to compare with");
+        Check(tools.Compare("Three-cycle A", library) == null && tools.Run(BuiltInTool.CompareMacros, state, library) == BuiltInTools.NeedsOther, "a macro is compared with itself");
+        Check(tools.Compare("Corner block", library) == BuiltInTools.NeedsOther && tools.Compare(null, library) == BuiltInTools.NeedsOther && tools.Other == "Three-cycle A", "a record that is no macro is taken to compare with");
+        Check(tools.Compare("Swap pair B", library) == null && tools.Run(BuiltInTool.CompareMacros, state, library) == null, "Compare macros did not run with two macros");
+        ToolShown compare = Shown(BuiltInTool.CompareMacros);
+        string[] orbits = compare.Lines.Where(line => line.Length > 4 && line[0] == 'O' && char.IsDigit(line[1]) && line[3] == ':').Select(line => line.Substring(0, 3)).ToArray();
+        Check(compare.Lines[0] == "Three-cycle A and Swap pair B" && compare.Lines[1] == "Twists: 4 and 3" && orbits.SequenceEqual(new[] { "O00", "O02", "O06", "O17", "O34" })
+            && compare.Lines.Contains("O17: no piece moved by either") && compare.Lines.Count(line => line.StartsWith("Effect signatures: ", StringComparison.Ordinal)) == 1
+            && compare.Lines.Contains(BuiltInTools.OtherOrbits) && compare.Other == "Swap pair B", "Compare macros reads " + string.Join(" | ", compare.Lines));
+        Check(compare.Signatures.Select(s => s.Macro).SequenceEqual(new[] { "Three-cycle A", "Swap pair B" }), "Compare macros does not show both macros' signatures");
+        foreach (string word in new[] { "better", "best", "worse", "prefer", "recommend", "shorter", "winner" })
+            Check(!compare.Lines.Any(line => line.Contains(word, StringComparison.OrdinalIgnoreCase)), "Compare macros ranks: " + word);
+
+        // Stale and back: another selection makes the macro's result stale, with its lines kept; back at the macro it
+        // shows again, with no new request.
+        long latest = tools.Slot(BuiltInTool.MacroFacts).Latest ?? -1;
+        Check(library.Select("Orient twin") == null, "the third sample macro is not in the Library");
+        tools.Follow(state, library);
+        ToolShown stale = Shown(BuiltInTool.MacroFacts);
+        Check(tools.Slot(BuiltInTool.MacroFacts).State == SlotState.Stale && stale.Stale && stale.Word.Text == "stale" && stale.Lines.SequenceEqual(facts.Lines)
+            && stale.Signatures.Single().Macro == "Orient twin", "a result for another macro does not go stale");
+        Check(tools.Slot(BuiltInTool.Residuals).State == SlotState.Ready && tools.Slot(BuiltInTool.Structure).State == SlotState.Ready, "a tool that reads no macro went stale with the selection");
+        Check(library.Select("Three-cycle A") == null, "the first sample macro is not in the Library");
+        tools.Follow(state, library);
+        Check(tools.Slot(BuiltInTool.MacroFacts).State == SlotState.Ready && !Shown(BuiltInTool.MacroFacts).Stale && tools.Slot(BuiltInTool.MacroFacts).Latest == latest
+            && tools.Slot(BuiltInTool.CompareMacros).State == SlotState.Ready, "back at its input a result does not show again");
+        // Another state: Residuals answers the state it was run on.
+        demo.NextState();
+        tools.Follow(demo.State, library);
+        Check(demo.State != state && tools.Slot(BuiltInTool.Residuals).State == SlotState.Stale && tools.Shown(BuiltInTool.Residuals, demo.State, library).Stale, "Residuals did not go stale with the state");
+
+        // A tool without its declaration refuses every run.
+        var bare = new BuiltInTools(new ReleaseRecord(), kind => new ToolDeclaration(BuiltInTools.Name(kind), null, null));
+        Check(bare.Run(BuiltInTool.Residuals, state, library) == "Residuals ships without its BoundaryClass and its PrincipleRecord" && bare.Slot(BuiltInTool.Residuals).State == SlotState.Refused
+            && bare.Shown(BuiltInTool.Residuals, state, library).Lines.Count == 0, "a tool without its declaration ran");
+
+        // The tools read.
+        Check(state.Revision == revision && state.Orbit == working && library.Selected == "Three-cycle A", "a tool changed the state or the Library's selection");
+    }
 
     // B13 (ADR-D03.33; ADR-D01.76; T3-Q7 (A); D03-S-17): Cycles on the sample rule. The read covers the orbits the
     // sample check measures and moves as many pieces of each as the effect signature counts; every other orbit is

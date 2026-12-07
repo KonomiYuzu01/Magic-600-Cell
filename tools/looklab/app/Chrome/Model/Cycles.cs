@@ -203,20 +203,15 @@ public static class CyclesTool
         return new CyclesShown(operation, orbits, shown, SampleCycles.Read(operation, word, shown, state), NotCovered(shown), tool);
     }
 
-    // What the panel shows for the Library's selection: a macro as it is, a Template bound to the strip's roles (or
-    // why it does not bind), and the first macro of the Library while nothing is selected. Any other record is no
-    // operation. The Library's selection is read and never changed.
+    // What the panel shows for the operation the Library selects (BuiltInTools.Operation): a macro as it is, a
+    // Template bound to the strip's roles (or why it does not bind), and the first macro of the Library while
+    // nothing is selected. Any other record is no operation. The Library's selection is read and never changed.
     public static CyclesShown For(LibraryModel library, SolvingState state, int? chosen)
     {
-        if (library.Current is not { } selected)
-        {
-            LibraryRecord? first = library.Records.FirstOrDefault(record => record.IsMacro);
-            return Of(first?.Name, first?.Word, state, chosen);
-        }
-        if (!selected.IsMacro && !selected.IsTemplate) return Of(null, null, state, chosen);
-        (LibraryRecord? macro, string? why) = library.Macro(selected.Name, state);
+        (LibraryRecord? macro, string? name, string? why) = BuiltInTools.Operation(library, state);
         return macro != null ? Of(macro.Name, macro.Word, state, chosen)
-            : new CyclesShown(selected.Name, Array.Empty<(int, int)>(), null, null, why, Declared);
+            : name == null ? Of(null, null, state, chosen)
+            : new CyclesShown(name, Array.Empty<(int, int)>(), null, null, why, Declared);
     }
 }
 

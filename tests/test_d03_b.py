@@ -757,8 +757,8 @@ class B13Cycles(unittest.TestCase):
         self.assertIn("host.Take(Spec(panel)); host.Refresh();", changed)
         self.assertNotIn("ShowSlots", changed)
         self.assertIn("scripts.HostTools(ToolPanel, ToolUsed);", solve)
-        self.assertIn("Demo.Changed += () => scripts.ToolChanged(CyclesTool.PanelId);", solve)
-        self.assertIn("Library.Changed += () => scripts.ToolChanged(CyclesTool.PanelId);", solve)
+        self.assertIn("            scripts.ToolChanged(CyclesTool.PanelId);\n", solve)
+        self.assertIn("        Demo.Changed += Follow; Library.Changed += Follow;\n", solve)
         for frame in ("LabFrame.cs", "SampleMount.cs"):
             self.assertRegex(text(LAB / "app" / "Live" / frame), r"\b[Ss]olve\.MountTools\([Ss]cripts\);")
         self.assertIn("case CyclesWidget cycles:", text(LAB / "app" / "Chrome" / "Ui" / "ScriptWidgets.cs"))
@@ -829,6 +829,193 @@ class B13Cycles(unittest.TestCase):
         lane = text(LAB / "app" / "Live" / "D03UiB.cs")
         self.assertIn("        CyclesDrawsThreePanesOnOneLayout(host, frame, fault);\n", lane)
         self.assertIn('GD.Print("LOOKLAB_D03_CYCLES panes=" + panes.Count + " arrows=" + panes[1].Arrows.Count + " cycles=" + read.Cycles.Count);', lane)
+
+
+class B14Tools(unittest.TestCase):
+    """B14 (ADR-D01.76; ADR-D01.61; ADR-D01.70; D03-S-17, D03-S-02, D03-S-13): Residuals, Protection check, Macro
+    facts, Compare macros and Structure, on sample results. The behaviour is the console test's (D03B14*), the Look
+    Lab check's and the window script's; these pin the five tools and their classes, that each fills a slot of the
+    one slot model on the session's one release sequence, the one effect signature, that the tools read and rank
+    nothing, that unknown is never zero, how the panels mount, and the script's expectation."""
+
+    MODEL = LAB / "app" / "Chrome" / "Model" / "BuiltInTools.cs"
+    PANEL = LAB / "app" / "Chrome" / "Ui" / "ToolPanel.cs"
+    SOLVE = LAB / "app" / "Live" / "LabSolve.cs"
+
+    code = staticmethod(B13Cycles.code)
+
+    def test_the_five_tools_with_their_classes_and_records(self):
+        model = text(self.MODEL)
+        for row in ('(BuiltInTool.Residuals, "Residuals", "tools.residuals", BoundaryClass.Analysis),',
+                    '(BuiltInTool.ProtectionCheck, "Protection check", "tools.protection-check", BoundaryClass.Protection),',
+                    '(BuiltInTool.MacroFacts, "Macro facts", "tools.macro-facts", BoundaryClass.Analysis),',
+                    '(BuiltInTool.CompareMacros, "Compare macros", "tools.compare-macros", BoundaryClass.Analysis),',
+                    '(BuiltInTool.Structure, "Structure", "tools.structure", BoundaryClass.Analysis),'):
+            self.assertIn(row, model)
+        self.assertIn("public enum BuiltInTool { Residuals, ProtectionCheck, MacroFacts, CompareMacros, Structure }", model)
+        # A tool without its class or its record is refused before it reads anything.
+        run = model.split("public string? Run(BuiltInTool kind, SolvingState state, LibraryModel library)")[1].split("    // The state or the Library changed")[0]
+        self.assertIn("string? refused = declared[kind].Refusal();", run)
+        self.assertLess(run.index("declared[kind].Refusal()"), run.index("Result(kind, state, library)"))
+        # With Setup search and Cycles they are the Library's seven built-in tools.
+        library = text(LAB / "app" / "Chrome" / "Model" / "Library.cs")
+        for name in ("Residuals", "Protection check", "Macro facts", "Compare macros", "Structure", "Setup search", "Cycles"):
+            self.assertIn(f'R("{name}", LibraryKind.BuiltInTool, "a shipped tool")', library)
+        self.assertEqual(library.count("LibraryKind.BuiltInTool, "), 7)
+
+    def test_each_tool_fills_a_slot_of_the_slot_model_on_one_release_sequence(self):
+        model, panel, solve = text(self.MODEL), text(self.PANEL), text(self.SOLVE)
+        self.assertIn("public BuiltInTools Tools => tools ??= new BuiltInTools(Setup.Releases);", solve)
+        self.assertIn("            slots[kind] = new ToolSlot(panel); declared[kind] = declare?.Invoke(kind) ?? Declared(kind);\n", model)
+        run = model.split("public string? Run(BuiltInTool kind, SolvingState state, LibraryModel library)")[1].split("    // The state or the Library changed")[0]
+        for line in ("long release = releases.Next();", "slot.Request(release, digest, parameters);", "slot.Finish(new ToolResult(release, digest, parameters, JobEnd.Completed,",
+                     "slot.Refuse(refused ?? "):
+            self.assertIn(line, run)
+        self.assertIn("slot.Invalidate(now);", model)
+        # No slot state, word or glyph of its own: the panel draws the slot with the slot box.
+        for word in ("enum SlotState", "class ToolSlot", "DrawGlyph"):
+            self.assertNotIn(word, model + panel, word)
+        self.assertIn("head.AddChild(new ToolSlotBox(shown.Slot, shown.Name, null, tokens, () => Shown.Word));", panel)
+        # A panel that is drawn again leaves no handler on the tool's slot.
+        self.assertIn("public override void _Notification(int what) { if (what == NotificationPredelete) Slot.Changed -= changed; }",
+                      text(LAB / "app" / "Chrome" / "Ui" / "ToolSlotBox.cs"))
+
+    def test_one_effect_signature(self):
+        model, panel = self.code(text(self.MODEL)), self.code(text(self.PANEL))
+        self.assertEqual(model.count("LibraryModel.Signature("), 2)
+        self.assertIn("signatures.Add((macro!.Name, LibraryModel.Signature(macro.Word, state.Atlas.StageOrder)));", model)
+        self.assertIn("row.AddChild(SessionWidgets.Signature(tokens(), signature, macro));", panel)
+        for word in ("new EffectSignature", "SignatureMarks(", "_Draw"):
+            self.assertNotIn(word, model + panel, word)
+
+    def test_the_tools_read_and_rank_nothing(self):
+        b = imported("d03_b")
+        model, panel, solve = self.code(text(self.MODEL)), self.code(text(self.PANEL)), text(self.SOLVE)
+        for word in ("using Godot", "Commit", ".Select(\"", "library.Select(", "SetTarget", "Enqueue", "Rank", "OrderByDescending", "NextState", "Preview(",
+                     "StageMacro", "Undo", "Redo", "Apply("):
+            self.assertNotIn(word, model, word)
+        for word in ("LineEdit", "TextEdit", "GuiInput", "_Input(", "_UnhandledInput(", "Demo", ".Run("):
+            self.assertNotIn(word, panel, word)
+        # The result's lines hold no ranking word, and the orbits are in orbit-id order.
+        result = model.split("private (IReadOnlyList<string>? Lines, int Examined, string? Why) Result(")[1].split("private static (int Reduced")[0]
+        for word in b.TOOLS_NO_RANKING:
+            self.assertNotIn(word, result.lower(), word)
+        self.assertIn(".OrderBy(o => o.Orbit).ToArray());", model)
+        # The host's part: Run, and the macro to compare with. Neither changes the Library's selection or the state.
+        used = solve.split("public void ToolUsed(string panel, string widget, string value)")[1].split("    // The scripts host mounts")[0]
+        self.assertIn("if (value == BuiltInTools.RunWord) Tools.Run(kind, Demo.State, Library);", used)
+        self.assertIn("Tools.Compare(value.Substring(BuiltInTools.WithPrefix.Length), Library); Tools.Follow(Demo.State, Library);", used)
+        for word in ("Library.Select", "Demo.Next", "session.", "Stage"):
+            self.assertNotIn(word, used, word)
+
+    def test_unknown_is_never_zero_and_a_refusal_is_no_result(self):
+        b = imported("d03_b")
+        model = text(self.MODEL)
+        self.assertIn(f'public const string OtherOrbits = "{b.TOOLS_UNKNOWN}";', model)
+        self.assertEqual(model.count("lines.Add(OtherOrbits); lines.Add(SampleCheck.Mark.Trim());"), 2)
+        self.assertIn("lines.AddRange(orbits.Select(o => LogView.OrbitWords(o.Orbit, o.Residual)).Where(words => words != null)!);", model)
+        self.assertIn(f'public const string NeedsOther = "{b.TOOLS_NEEDS_OTHER}";', model)
+        self.assertIn("if (check.Status == PreviewStatus.Refused) return (null, 0, check.Reason ?? SampleCheck.NotTwists);", model)
+        self.assertIn("if (Second(library, macro) is not { } other) return (null, \"\", NeedsOther);", model)
+        # A macro is never compared with itself.
+        self.assertIn("record.Name == Other && record.Name != first.Name", model)
+
+    def test_the_panels_mount_as_a_programs_panel_does(self):
+        solve = text(self.SOLVE)
+        self.assertIn(': BuiltInTools.Of(id) is { } kind ? new ToolWidget(ToolWidgetId, "", Tools.Shown(kind, Demo.State, Library)) : null;', solve)
+        self.assertIn("            foreach ((_, _, string panel, _) in BuiltInTools.Table) scripts.ToolChanged(panel);\n", solve)
+        self.assertIn("            Tools.Follow(Demo.State, Library);\n", solve)
+        widgets = text(LAB / "app" / "Chrome" / "Ui" / "ScriptWidgets.cs")
+        self.assertIn("case ToolWidget tool:", widgets)
+        self.assertIn("panel.Run += () => changed(tool.Id, BuiltInTools.RunWord);", widgets)
+        self.assertIn("panel.OtherChosen += macro => changed(tool.Id, BuiltInTools.WithPrefix + macro);", widgets)
+        # The default screens hold no tool's panel: one shows only where it is mounted.
+        self.assertNotIn('"tools.', text(LAB / "data" / "design" / "workspaces.json"))
+
+    def test_the_tools_script_and_its_expectation(self):
+        b = imported("d03_b")
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-b-tools.json"))
+        self.assertEqual(script["name"], b.TOOLS)
+        steps = ["start"] + [f"wait {step['wait_ms']} ms" if "wait_ms" in step else f"click {step['click_control']}" if "click_control" in step
+                             else " ".join(filter(None, ("command", step["command"], step.get("argument")))) for step in script["steps"]]
+        self.assertEqual(steps, b.TOOLS_STEPS)
+        self.assertIn(b.TOOLS, b.IN_SAMPLE_MODE)
+        self.assertNotIn(b.TOOLS, b.ON_FIXTURE)
+        self.assertIs(b.EXPECT[b.TOOLS], b.expect_tools)
+        # The script's names and the expectation's words are the panel's and the model's.
+        model, panel = text(self.MODEL), text(self.PANEL)
+        for name, panel_id in b.TOOLS_PANELS.items():
+            self.assertIn(f'"{name}", "{panel_id}", BoundaryClass.', model)
+        self.assertIn('RunName = "ToolRun"', panel)
+        self.assertIn("""public static string OtherName(string macro) => "ToolOther_" + macro.Replace(' ', '_');""", panel)
+        self.assertIn('Button run = ChromeWidgets.Tool("Run", BuiltInTools.RunTip(shown.Name)); run.Name = RunName;', panel)
+        for word in ('SlotState.Empty => ("not run", mark),', 'SlotState.Stale => ("stale", mark),', 'SlotState.Pending => ("pending", mark),',
+                     'SlotState.Ready => (LogCompare.Count(slot.Result?.Lines?.Count ?? 0, "line"), mark),'):
+            self.assertIn(word, model)
+        self.assertEqual(b.TOOLS_MARK, b.CYCLES_MARK.strip())
+        slot = "panel:slot.1"
+
+        def shown(name, word, result=(), others=(), macros=()):
+            return [[slot, name], [slot, name], [slot, word], [slot, "Run"]] + ([[slot, "with"]] + [[slot, other] for other in others] if others else []) \
+                + [[slot, line] for line in result] + [[slot, macro] for macro in macros] + [[slot, b.TOOLS_DECLARATION[name]]]
+
+        facts = [b.TOOLS_FACTS_HEAD, "O00: 8 of 1200 pieces moved", "O02: 9 of 2400 pieces moved", "O06: 12 of 720 pieces moved", "O17: no piece moved",
+                 "O34: 6 of 120 pieces moved", b.TOOLS_UNKNOWN, b.TOOLS_MARK]
+        compare = [b.TOOLS_COMPARE_HEAD, "Twists: 4 and 3", "O00: 8 and 0 pieces moved", "O02: 9 and 4 pieces moved", "O06: 12 and 6 pieces moved",
+                   "O17: no piece moved by either", "O34: 6 and 2 pieces moved", "Effect signatures: differ in 1 orbit", b.TOOLS_UNKNOWN, b.TOOLS_MARK]
+        self.assertEqual((len(facts), len(compare), len(b.TOOLS_PROTECTION_LINES)), (8, 10, 2))
+        one, two = [b.PREVIEW_MACRO], [b.PREVIEW_MACRO, b.TOOLS_OTHER]
+        panels = {2: shown(b.TOOLS_FACTS, "not run", macros=one), 3: shown(b.TOOLS_FACTS, "8 lines", facts, macros=one),
+                  5: shown(b.TOOLS_COMPARE, "not run", others=b.TOOLS_OTHERS, macros=one),
+                  6: shown(b.TOOLS_COMPARE, b.TOOLS_NEEDS_OTHER, others=b.TOOLS_OTHERS, macros=one),
+                  7: shown(b.TOOLS_COMPARE, "stale", others=b.TOOLS_OTHERS, macros=two),
+                  8: shown(b.TOOLS_COMPARE, "10 lines", compare, others=b.TOOLS_OTHERS, macros=two),
+                  10: shown(b.TOOLS_PROTECTION, "not run", macros=one),
+                  11: shown(b.TOOLS_PROTECTION, "2 lines", b.TOOLS_PROTECTION_LINES, macros=one)}
+        self.assertEqual(sorted(panels), sorted(b.TOOLS_SHOWN))
+
+        def dumps(change=None):
+            out = [{"do": do, "sample": True, "errors": {"count": 0, "failures": 0}, "d03": {"sample_preview": None},
+                    "lines": [["frame", "Ready"], ["panel:library", "Macro facts"], ["panel:library", "Compare macros"]] + [list(line) for line in panels.get(i, [])]}
+                   for i, do in enumerate(b.TOOLS_STEPS)]
+            if change:
+                change(out)
+            return out
+
+        self.assertEqual(b.expect_tools(dumps(), {}, None), [])
+
+        def drop(i, line): return lambda out: out[i]["lines"].remove([slot, line])
+        def put(i, at, line): return lambda out: out[i]["lines"].__setitem__(out[i]["lines"].index([slot, at]), [slot, line])
+        for name, change in (("early", lambda out: out[1]["lines"].extend(panels[2])), ("stays", lambda out: out[4]["lines"].extend(panels[3])),
+                             ("two tools", lambda out: out[6]["lines"].extend([["panel:slot.2", b.TOOLS_FACTS]])),
+                             ("no run", drop(2, "Run")), ("no declaration", drop(3, b.TOOLS_DECLARATION[b.TOOLS_FACTS])),
+                             ("another class", put(11, b.TOOLS_PROTECTION_DECLARATION, b.CYCLES_DECLARATION)),
+                             ("a result before the run", lambda out: out[2]["lines"].append([slot, b.TOOLS_FACTS_HEAD])),
+                             ("ran without a word", put(3, "8 lines", "not run")), ("two words", lambda out: out[3]["lines"].append([slot, "stale"])),
+                             ("an orbit short", drop(3, "O34: 6 of 120 pieces moved")), ("unknown as untouched", drop(3, b.TOOLS_UNKNOWN)),
+                             ("zero for the locked orbit", put(3, "O17: no piece moved", "O17: 2 of 600 pieces moved")),
+                             ("no signature's macro", lambda out: out[3]["lines"].remove([slot, b.PREVIEW_MACRO])),
+                             ("no others", drop(5, "Orient twin")), ("ran with one macro", put(6, b.TOOLS_NEEDS_OTHER, "10 lines")),
+                             ("a result with one macro", lambda out: out[6]["lines"].append([slot, b.TOOLS_COMPARE_HEAD])),
+                             ("not stale", put(7, "stale", b.TOOLS_NEEDS_OTHER)), ("other macros", put(8, b.TOOLS_COMPARE_HEAD, f"{b.PREVIEW_MACRO} and Orient twin")),
+                             ("two signature lines", lambda out: out[8]["lines"].append([slot, "Effect signatures: Equal"])),
+                             ("orbits out of order", lambda out: (out[8]["lines"].remove([slot, "O34: 6 and 2 pieces moved"]),
+                                                                  out[8]["lines"].insert(3, [slot, "O34: 6 and 2 pieces moved"]))),
+                             ("ranks", lambda out: out[8]["lines"].append([slot, f"{b.PREVIEW_MACRO} is the shorter one"])),
+                             ("protection short", drop(11, b.TOOLS_PROTECTION_LINES[1])),
+                             ("protection before the run", lambda out: out[10]["lines"].append([slot, b.TOOLS_PROTECTION_LINES[0]])),
+                             ("a preview", lambda out: out[3]["d03"].update(sample_preview={"id": 1})),
+                             ("an error", lambda out: out[8]["errors"].update(failures=1)),
+                             ("outside", lambda out: out[0].update(sample=False))):
+            self.assertEqual(len(b.expect_tools(dumps(change), {}, None)), 1, name)
+        self.assertEqual(len(b.expect_tools(dumps()[:-1], {}, None)), 1)
+
+    def test_console_and_look_lab_checks_carry_b14(self):
+        name = "D03B14EachBuiltInToolFillsItsSlotAndOnlyReads"
+        self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03BTests.cs"))
+        lane = text(LAB / "app" / "Live" / "D03UiB.cs")
+        self.assertIn("        EachToolFillsItsSlotInItsPanel(host, frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_TOOLS tools=" + results + " signatures=" + signatures);', lane)
 
 
 if __name__ == "__main__":
