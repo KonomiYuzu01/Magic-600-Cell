@@ -317,6 +317,12 @@ public sealed class MoveHistory
         return at >= 0 && at < Cursor - (Inner > 0 ? 1 : 0);
     }
 
+    // The last entry that is applied in full, by the same rule: the entry a completion is earned by. Null with none.
+    public string? LastApplied
+    {
+        get { int full = Cursor - (Inner > 0 ? 1 : 0); return full > 0 ? entries[full - 1].Id : null; }
+    }
+
     // One move back inside the last applied entry; the action names the entry and the move (ADR-D01.15).
     public bool StepBack()
     {

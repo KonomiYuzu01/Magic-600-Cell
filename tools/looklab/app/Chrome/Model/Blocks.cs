@@ -113,7 +113,11 @@ public sealed class BlockSet
     }
 
     private static string? Elsewhere(Block block, int orbit) =>
-        orbit == block.Orbit ? null : $"{block.Name} is a block of {OrbitAtlas.Name(block.Orbit)}, and the Target is in {OrbitAtlas.Name(orbit)}";
+        orbit == block.Orbit ? null
+        : $"{block.Name} is a block of {OrbitAtlas.Name(block.Orbit)}, and the Target is in {OrbitAtlas.Name(orbit)}; {Reselect(orbit)}";
+
+    // What to do when the active block belongs to another orbit than the one the solver works in.
+    public static string Reselect(int orbit) => $"select a block of {OrbitAtlas.Name(orbit)} in the Library, or none, to use its Home block";
 
     // The member after `piece` in the order the solver added them, around to the first again; the first member when
     // `piece` is none of them; null for an empty block. The order is the solver's: nothing is ranked.

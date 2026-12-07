@@ -22,6 +22,7 @@ internal static partial class Program
         ("D03B7ResidualReadsItsUnit", D03B7ResidualReadsItsUnit),
         ("D03B8StripChangeSaysWhoMadeIt", D03B8StripChangeSaysWhoMadeIt),
         ("D03B9UndoWithdrawsTheCompletion", D03B9UndoWithdrawsTheCompletion),
+        ("D03B9AnotherStepEarnsItAgain", D03B9AnotherStepEarnsItAgain),
         ("D03B10BlocksAreTheSolversLists", D03B10BlocksAreTheSolversLists),
         ("D03B11CardsCapAndRemoveAll", D03B11CardsCapAndRemoveAll),
         ("D03B12OneCommitBar", D03B12OneCommitBar),
@@ -482,6 +483,61 @@ internal static partial class Program
             Check(host.Contains(needs, StringComparison.Ordinal), "the live host lacks: " + needs);
     }
 
+    // ADR-D03.35 (B9, after the read of block 2): a completion whose step was undone is earned again when another step
+    // solves the orbit, with the moment. Applying the old step again returns the old entries and adds none. One orbit
+    // never has two standing entries, and sample data's unchanged state is not a second completion.
+    private static void D03B9AnotherStepEarnsItAgain()
+    {
+        var demo = new SolvingDemo(Atlas); var moves = new MoveHistory();
+        HistoryEntry before = moves.Commit("hand", "a", "10:00", "commit a", new[] { "a" })!;
+        HistoryEntry first = moves.Commit("macro", "b", "10:01", "commit b", new[] { "b1", "b2" })!;
+        SolvingState solved = demo.States[0];
+        // The earning entry follows the same rule as Applied: none inside a partial undo of the only applied entry.
+        Equal(moves.LastApplied, first.Id, "the last applied entry");
+        var log = new CompletionLog();
+        IReadOnlyList<CompletionEntry> earned = log.Check(solved, 7, moves.LastApplied, sample: true, moves.Applied);
+        Check(earned.Count > 1 && earned[0].Moment, "the first completion");
+        Equal(log.Check(solved, 7, moves.LastApplied, sample: true, moves.Applied).Count, 0, "the same check twice");
+        Check(moves.StepBack(), "a partial undo");
+        Equal(moves.LastApplied, before.Id, "the last applied entry inside a partial undo");
+        Check(moves.Redo(), "the redo of the partial undo");
+        // Undo: the entries are withdrawn. The sample's state is unchanged, so a check there is no new completion.
+        Check(moves.Undo(), "undo");
+        Equal(moves.LastApplied, before.Id, "the last applied entry after undo");
+        Equal(log.Standing(moves.Applied).Count, 0, "after undo");
+        Equal(log.Check(solved, 7, moves.LastApplied, sample: true, moves.Applied).Count, 0, "the unchanged state after undo");
+        // Redo instead: the old entries stand again, and nothing is added.
+        Check(moves.Redo(), "redo");
+        Equal(log.Check(solved, 7, moves.LastApplied, sample: true, moves.Applied).Count, 0, "after redo");
+        Sequence(log.Standing(moves.Applied), earned, "the old entries after redo");
+        Equal(log.Entries.Count, earned.Count, "a duplicate after redo");
+        // Another step solves the same orbits: the first step stays on a kept branch, and the orbits are earned again.
+        Check(moves.Undo(), "undo again");
+        HistoryEntry second = moves.Commit("hand", "c", "10:02", "commit c", new[] { "c" })!;
+        Check(!moves.Applied(first.Id) && moves.Applied(second.Id), "the kept branch");
+        IReadOnlyList<CompletionEntry> again = log.Check(solved, 9, moves.LastApplied, sample: true, moves.Applied);
+        Equal(again.Count, earned.Count, "the orbits earned again");
+        Check(again[0].Moment && again.Skip(1).All(entry => !entry.Moment) && again.All(entry => entry.AfterEntry == second.Id && entry.Revision == 9), "the entries earned again");
+        Sequence(log.Standing(moves.Applied), again, "the entries that stand on the other line");
+        Equal(CompletionLog.Earner(log.Standing(moves.Applied)), second.Id, "the moment's entry on the other line");
+        Equal(log.Check(solved, 9, moves.LastApplied, sample: true, moves.Applied).Count, 0, "the second step's check twice");
+        bool rule = again.Count > 0;
+        Equal(log.Check(solved, 9, moves.LastApplied, sample: true, rule ? moves.Applied : null).Count, 0, "the rule passed as the shell passes it");
+        // One orbit has one standing entry, whatever the log holds.
+        IReadOnlyList<CompletionEntry> all = log.Standing(_ => true);
+        Equal(all.Count, earned.Count, "two standing entries for one orbit");
+        Equal(all.Select(entry => entry.Orbit).Distinct().Count(), all.Count, "an orbit stands twice");
+        // Without the rule (no `applied`), the log is as before: one entry for an orbit, for good.
+        var plain = new CompletionLog(); int once = plain.Check(solved, 7, first.Id, sample: true).Count;
+        Equal(plain.Check(solved, 9, second.Id, sample: true).Count, 0, "the plain log recorded an orbit twice");
+        Equal(plain.Entries.Count, once, "the plain log's entries");
+        // The shell earns by the last applied entry and passes the rule.
+        string shell = Repo("renderer/shell/project/D02/ShellSession.cs");
+        Check(shell.Contains("string? earnedBy = history.EarnedMarks ? moves.LastApplied : moves.Entries.LastOrDefault()?.Id;", StringComparison.Ordinal)
+            && shell.Contains("log.Check(state, state.Revision, earnedBy, sample: true, history.EarnedMarks ? moves.Applied : null);", StringComparison.Ordinal),
+            "the shell does not earn by the last applied entry, or does not pass the rule");
+    }
+
     // B9 (ADR-D03.35; T3-Q9 (A), T3-K2; the owner's reward rule of 2 October 2026): a completion entry and its moment
     // stand only while the step that earned them is applied in full. Undoing that step withdraws both, and applying it
     // again returns both: the log keeps the record. The reward switch is no part of this rule; it hides a drawing.
@@ -567,7 +623,9 @@ internal static partial class Program
         Equal(set.Add(home, orbit, piece), (string?)null, "adding the piece at the Target");
         Check(home.Holds(piece) && home.Members.Count == 1 && changes == 1, "the piece did not join");
         Equal(set.Add(home, orbit, piece), OrbitAtlas.Piece(piece) + " is already in " + home.Name, "adding it twice");
-        Equal(set.Add(home, other, piece), $"{home.Name} is a block of {OrbitAtlas.Name(orbit)}, and the Target is in {OrbitAtlas.Name(other)}", "a piece of another orbit");
+        Equal(set.Add(home, other, piece),
+            $"{home.Name} is a block of {OrbitAtlas.Name(orbit)}, and the Target is in {OrbitAtlas.Name(other)}; select a block of {OrbitAtlas.Name(other)} in the Library, or none, to use its Home block",
+            "a piece of another orbit");
         Equal(set.Add(home, orbit, state.Atlas.Orbits[orbit].Pieces), $"{OrbitAtlas.Name(orbit)} has no piece {OrbitAtlas.Piece(state.Atlas.Orbits[orbit].Pieces)}", "a piece the orbit does not have");
         Equal(changes, 1, "a refused add told the views");
         Equal(set.Remove(home, orbit, piece), (string?)null, "removing it");

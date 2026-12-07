@@ -621,5 +621,31 @@ class B12(unittest.TestCase):
         self.assertIn("CheckChipWords.None", text(CHROME / "Ui" / "SessionPanels.cs"))
 
 
+class B9EarnedAgain(unittest.TestCase):
+    """B9 after the read of block 2: a completion whose step was undone is earned again by another step.
+
+    The behaviour is tested by D03B9AnotherStepEarnsItAgain (console), which runs only in CI's LookLab lane.
+    """
+
+    def test_the_log_ignores_entries_that_do_not_stand(self):
+        cells = text(LAB / "app" / "Chrome" / "Model" / "SessionCells.cs")
+        self.assertIn("public IReadOnlyList<CompletionEntry> Check(SolvingState state, int revision, string? afterEntry, bool sample, "
+                      "Func<string, bool>? applied = null)", cells)
+        self.assertIn("if (entries.Any(kept => kept.Orbit == orbit && (Stands(kept) || kept.AfterEntry == afterEntry || kept.Revision == revision))) continue;", cells)
+        self.assertIn("!entries.Any(kept => kept.Moment && Stands(kept))", cells)
+        # One orbit, one standing entry.
+        self.assertIn(".GroupBy(entry => entry.Orbit).Select(orbit => orbit.First()).ToArray();", cells)
+
+    def test_the_shell_earns_by_the_last_applied_entry(self):
+        session = text(PROJECT / "D02" / "ShellSession.cs")
+        self.assertIn("string? earnedBy = history.EarnedMarks ? moves.LastApplied : moves.Entries.LastOrDefault()?.Id;", session)
+        self.assertIn("log.Check(state, state.Revision, earnedBy, sample: true, history.EarnedMarks ? moves.Applied : null);", session)
+        self.assertNotIn("(moves.Cursor > 0 ? moves.Entries[moves.Cursor - 1].Id : null)", session)
+        history = text(LAB / "app" / "Chrome" / "Model" / "Session.cs")
+        # The earning entry and Applied share one rule.
+        self.assertIn("get { int full = Cursor - (Inner > 0 ? 1 : 0); return full > 0 ? entries[full - 1].Id : null; }", history)
+        self.assertIn("return at >= 0 && at < Cursor - (Inner > 0 ? 1 : 0);", history)
+
+
 if __name__ == "__main__":
     unittest.main()

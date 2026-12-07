@@ -77,7 +77,7 @@ public static class BlockKeys
         Block active = blocks.Active(selected, orbit);
         if (command == NextRow)
         {
-            if (active.Orbit != orbit) return $"{active.Name} is a block of {OrbitAtlas.Name(active.Orbit)}, and the working orbit is {OrbitAtlas.Name(orbit)}";
+            if (active.Orbit != orbit) return $"{active.Name} is a block of {OrbitAtlas.Name(active.Orbit)}, and the working orbit is {OrbitAtlas.Name(orbit)}; {BlockSet.Reselect(orbit)}";
             if (active.Members.Count == 0) return $"{active.Name} has no piece yet";
             // A Target on a buffer is no Target (the strip's tuple), so the step passes a member that sits on Buffer A
             // or Buffer B.

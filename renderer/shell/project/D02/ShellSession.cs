@@ -69,9 +69,10 @@ internal static class ShellSession
             void CheckCompletion()
             {
                 SolvingState state = demo.State;
-                // ADR-D03.35: with the reward rule on, a completion is earned by the last applied entry, not by an undone one.
-                string? earnedBy = history.EarnedMarks ? (moves.Cursor > 0 ? moves.Entries[moves.Cursor - 1].Id : null) : moves.Entries.LastOrDefault()?.Id;
-                log.Check(state, state.Revision, earnedBy, sample: true);
+                // ADR-D03.35: with the reward rule on, a completion is earned by the last entry that is applied in full
+                // (the rule of MoveHistory.Applied), and an orbit whose entry does not stand can be earned again.
+                string? earnedBy = history.EarnedMarks ? moves.LastApplied : moves.Entries.LastOrDefault()?.Id;
+                log.Check(state, state.Revision, earnedBy, sample: true, history.EarnedMarks ? moves.Applied : null);
             }
             demo.Changed += CheckCompletion;
             CheckCompletion();
