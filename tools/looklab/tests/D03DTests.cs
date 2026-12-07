@@ -27,6 +27,7 @@ internal static partial class Program
         (nameof(D03DTheRailAndTheKeyMapAreDumpedAsDrawn), D03DTheRailAndTheKeyMapAreDumpedAsDrawn),
         (nameof(D03DTheEchoSinceTheLastDump), D03DTheEchoSinceTheLastDump),
         (nameof(D03D6TheBarEchoesItsCall), D03D6TheBarEchoesItsCall),
+        (nameof(D03D7AStoppedJobOffersRerun), D03D7AStoppedJobOffersRerun),
     };
 
     // D-F4: the echo rows logged since a reader's last read, its typed lines, results and errors left out; past the
@@ -447,5 +448,42 @@ internal static partial class Program
         foreach (string needs in new[] { "protected void Dock(Rect2? at)", "ground.Visible = at == null; MouseFilter = at == null ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;", "Panel.GrowVertical = GrowDirection.Begin;" })
             Check(overlay.Contains(needs, StringComparison.Ordinal), "the overlay lacks: " + needs);
         Check(scripts.Contains("else if (CallLine.Read(line, registry) is { } typed) run(typed.Command, typed.Argument);", StringComparison.Ordinal), "a typed line does not read a call");
+    }
+
+    // D7 (ADR-D03.54; T5-Q10 (1); run finding: a stopped job could not be run again): a stopped job whose origin has a
+    // host offers Rerun once. Running it again starts a new job through that host; the stopped one stays as it ended.
+    // A job that finished, failed or still runs offers none, and nothing runs again by itself.
+    private static void D03D7AStoppedJobOffersRerun()
+    {
+        var feedback = new FeedbackModel(); var again = new List<string>();
+        TaskItem census = feedback.Start("orbit census (sample)", "tasks", true), done = feedback.Start("render", "tasks", false), failed = feedback.Start("probe", "tasks", false);
+        TaskItem script = feedback.Start("census.count", "script", true);
+        Check(feedback.Finish(done.Id, true) && feedback.Finish(failed.Id, false) && feedback.Cancel(census.Id) && feedback.Cancel(script.Id), "the jobs did not end");
+        TaskItem Now(TaskItem task) => feedback.Tasks.Single(t => t.Id == task.Id);
+        // No host yet: nothing offers Rerun, and asking changes nothing.
+        Check(feedback.Tasks.All(t => !feedback.CanRerun(t)) && !feedback.Rerun(census.Id), "a job with no host offers Rerun");
+        feedback.Reruns["tasks"] = task => { again.Add(task.Name); feedback.Start(task.Name, task.Origin, task.ReadsState); };
+        Check(feedback.CanRerun(Now(census)), "the stopped job offers no Rerun");
+        Check(!feedback.CanRerun(Now(done)) && !feedback.CanRerun(Now(failed)), "a job that finished or failed offers Rerun");
+        Check(!feedback.CanRerun(Now(script)) && !feedback.Rerun(script.Id), "a stopped job of an origin with no host offers Rerun");
+        Equal(again.Count, 0, "a job ran again by itself");
+        int changes = 0; feedback.Changed += () => changes++;
+        Check(feedback.Rerun(census.Id), "Rerun refused");
+        Sequence(again, new[] { "orbit census (sample)" }, "the host's rerun");
+        Check(changes >= 1, "the list was not told");
+        // The stopped job stays as it ended, and a new one runs.
+        Equal(Now(census).State, TaskState.Cancelled, "the stopped job");
+        TaskItem fresh = feedback.Tasks.Last();
+        Equal((fresh.Name, fresh.State, fresh.Id != census.Id), ("orbit census (sample)", TaskState.Running, true), "the new job");
+        // Once: the same row does not offer it twice; the new job offers it when it is stopped in turn.
+        Check(!feedback.CanRerun(Now(census)) && !feedback.Rerun(census.Id) && again.Count == 1, "Rerun offered twice for one stop");
+        Check(!feedback.CanRerun(fresh), "a running job offers Rerun");
+        Check(feedback.Cancel(fresh.Id) && feedback.CanRerun(Now(fresh)), "the new job, stopped, offers no Rerun");
+        Check(!feedback.Rerun(-1), "an unknown job ran again");
+        // The Tasks row draws the offer from the model, in its word; the shell names the hosts with D02 on.
+        string panel = Read("app/Chrome/Ui/InspectorPanels.cs");
+        Check(panel.Contains("if (Model.CanRerun(task))", StringComparison.Ordinal) && panel.Contains("() => Model.Rerun(task.Id), FeedbackModel.RerunWord);", StringComparison.Ordinal), "the Tasks row does not offer Rerun");
+        Equal(FeedbackModel.RerunWord, "Rerun", "the word");
+        Check(Read("app/Live/LabScripts.cs").Contains("public void Rerun(TaskItem task)", StringComparison.Ordinal), "the scripts host cannot run a stopped run again");
     }
 }

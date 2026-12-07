@@ -511,6 +511,9 @@ public sealed class ShellChrome
             if (keyMap != null) keyMap.StopArmed = () => jobs.Armed != null;
             // ADR-D03 B7, B8 (ADR-D03.28, .29): the strip's cells read their sentences, and a change says who made it.
             _strip = sample.Solve.Demo; sample.Solve.Strip.Reads = true;
+            // ADR-D03 D7 (ADR-D03.54; T5-Q10): a stopped job's Tasks row offers Rerun; each origin's host runs it again.
+            SampleMount mount = sample;
+            jobs.Reruns["script"] = mount.Scripts.Rerun; jobs.Reruns["tasks"] = _ => mount.Inspect.StartTask();
             // ADR-D03 D6 (ADR-D03.36, .37; T4-Q1, T4-Q7): the command bar opens in the status line of the view it is
             // routed to, without dimming, and its call is echoed there with what the row's handler said.
             CommandBar commandBar = sample.Scripts.Bar; ViewFrame? barView = null; int barSaid = 0;

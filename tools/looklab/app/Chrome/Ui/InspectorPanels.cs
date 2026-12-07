@@ -444,6 +444,13 @@ public sealed partial class FeedbackPanel : VBoxContainer
                 if (armed) { state.Name = "TaskArmed"; state.AddThemeColorOverride("font_color", t.C("severity.warning")); }
                 line.AddChild(state);
                 if (task.State == TaskState.Running) line.AddChild(SessionWidgets.Tool("task.cancel", Model.ArmsFirst ? EscArm.CancelTip : "Cancel this task (Esc cancels the latest)", t, () => Model.Cancel(task.Id)));
+                // ADR-D03 D7 (ADR-D03.54): a stopped job offers Rerun where its host can run it again. The glyph is the
+                // restart glyph until the art line draws the row's own.
+                if (Model.CanRerun(task))
+                {
+                    Button again = SessionWidgets.Tool("scripts.restart", FeedbackModel.RerunTip, t, () => Model.Rerun(task.Id), FeedbackModel.RerunWord);
+                    again.Name = "TaskRerun"; line.AddChild(again);
+                }
             }
             if (Model.Tasks.Count == 0) List.AddChild(ChromeWidgets.Text("  No task has run.", "MicroLabel"));
         }

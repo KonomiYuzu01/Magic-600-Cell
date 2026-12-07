@@ -423,6 +423,22 @@ public sealed class FeedbackModel
     // Esc cancels the task started last.
     public bool CancelLatest() => tasks.LastOrDefault(t => t.State == TaskState.Running) is { } task && Cancel(task.Id);
 
+    // ADR-D03 D7 (ADR-D03.54; T5-Q10 (1); run finding: a stopped job could not be run again): a stopped job can be asked
+    // again. The host that starts the jobs of an origin says how one is run again (Reruns); a cancelled job of such an
+    // origin offers Rerun on its Tasks row, once. Running it again starts a new job through its host, and the stopped
+    // one stays in the list as it ended. Nothing runs again by itself.
+    public const string RerunWord = "Rerun", RerunTip = "Run this stopped job again";
+    public IDictionary<string, Action<TaskItem>> Reruns { get; } = new Dictionary<string, Action<TaskItem>>(StringComparer.Ordinal);
+    private readonly HashSet<int> asked = new();
+    public bool CanRerun(TaskItem task) => task.State == TaskState.Cancelled && Reruns.ContainsKey(task.Origin) && !asked.Contains(task.Id);
+    public bool Rerun(int id)
+    {
+        TaskItem? task = tasks.FirstOrDefault(t => t.Id == id);
+        if (task == null || !CanRerun(task)) return false;
+        asked.Add(id); Reruns[task.Origin](task); Safe.Raise(Changed);
+        return true;
+    }
+
     // A commit changed the state: every running task that reads it is cancelled (ADR-D01.26).
     public int StateChanged()
     {

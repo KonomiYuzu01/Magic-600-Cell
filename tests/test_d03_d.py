@@ -476,5 +476,33 @@ class D6CommandBar(unittest.TestCase):
         self.assertIn("public static string Echo(string call, string? label, string? result)", text(LAB / "app" / "Chrome" / "Model" / "KeyNotice.cs"))
 
 
+class D7Rerun(unittest.TestCase):
+    """Part 2, D7 (ADR-D03.54; T5-Q10 (1)): a stopped job's Tasks row offers Rerun; its host runs it again."""
+
+    def test_a_stopped_job_offers_rerun_where_the_shell_names_a_host(self):
+        self.assertIn("(nameof(D03D7AStoppedJobOffersRerun), D03D7AStoppedJobOffersRerun)", text(LAB / "tests" / "D03DTests.cs"))
+        model = text(LAB / "app" / "Chrome" / "Model" / "Inspect.cs")
+        for needs in ("public IDictionary<string, Action<TaskItem>> Reruns { get; }",
+                      "public bool CanRerun(TaskItem task) => task.State == TaskState.Cancelled && Reruns.ContainsKey(task.Origin) && !asked.Contains(task.Id);",
+                      "public bool Rerun(int id)", 'public const string RerunWord = "Rerun"'):
+            self.assertIn(needs, model)
+        panel = text(LAB / "app" / "Chrome" / "Ui" / "InspectorPanels.cs")
+        self.assertIn("if (Model.CanRerun(task))", panel)
+        self.assertIn('again.Name = "TaskRerun";', panel)
+        # The scripts host sends a rerun through the host's run, so it passes the same gate and joins the queue.
+        scripts = text(LAB / "app" / "Live" / "LabScripts.cs")
+        body = scripts[scripts.index("public void Rerun(TaskItem task)"):]
+        self.assertIn("run(entry.Command, null);", body[:600])
+        # Only the shell names hosts, with D02 on in sample mode: without it no row offers Rerun.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)")
+        self.assertIn('jobs.Reruns["script"] = mount.Scripts.Rerun; jobs.Reruns["tasks"] = _ => mount.Inspect.StartTask();', chrome[on:on + 1200])
+        self.assertNotIn("Reruns[", "".join(text(path) for path in (LAB / "app").rglob("*.cs") if path.name != "Inspect.cs"))
+        # The stop's notice names the key and the job (A10, A11).
+        arm = text(LAB / "app" / "Chrome" / "Model" / "EscArm.cs")
+        self.assertIn("StoppedWords", arm)
+        self.assertIn("case EscStep.Stopped: frame.Say(EscArm.StoppedWords(job!)); return true;", chrome)
+
+
 if __name__ == "__main__":
     unittest.main()

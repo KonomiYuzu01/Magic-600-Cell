@@ -322,6 +322,15 @@ internal sealed class LabScripts
         tasks[item.Id] = feedback.Start($"{entry.Program}.{entry.Name}", "script", entry.Kind != ScriptKind.View).Id;
     }
 
+    // ADR-D03 D7 (ADR-D03.54): a stopped run asked again from its Tasks row goes through the host's run, as a key or the
+    // palette would send it, and joins the visible queue as a new run.
+    public void Rerun(TaskItem task)
+    {
+        ScriptEntry? entry = programs.SelectMany(p => p.Entries).FirstOrDefault(e => $"{e.Program}.{e.Name}" == task.Name);
+        if (entry == null) { Fail(task.Name + ": its program no longer exports it"); return; }
+        run(entry.Command, null);
+    }
+
     // Runs what waits to its end at once: the checks use it instead of waiting.
     public void Drain() { for (int i = 0; i < 1000 && Queue.Active.Any(); i++) Queue.Advance(RunQueue.Cost); }
 
