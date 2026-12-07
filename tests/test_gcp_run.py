@@ -1277,7 +1277,7 @@ class CaptureLane(unittest.TestCase):
         self.assertIn("persist-credentials: false", text)
         # A dispatch input reaches PowerShell only through the environment, checked against the script-name pattern.
         self.assertNotIn("${{ inputs.", text.split("steps:")[1])
-        self.assertIn("$env:SCENES -notmatch '^[a-z0-9-]+(,[a-z0-9-]+)*$'", text)
+        self.assertIn("$env:SCENES -notmatch '^[a-z0-9-]+(:core)?(,[a-z0-9-]+(:core)?)*$'", text)
 
     def test_the_build_is_the_rehearsals_and_the_artifact_is_pictures_for_one_day(self):
         text = CAPTURE_YML.read_text(encoding="utf-8")
@@ -1296,19 +1296,43 @@ class CaptureLane(unittest.TestCase):
         self.assertLess(code.index("RUNNER_ENVIRONMENT -ne"), code.index("Start-Process"))
         # The driver's run folder and logs go to the work folder; -Out gets PNG files and index.json only.
         self.assertIn('$work = "$env:RUNNER_TEMP\\m600-capture-work"', code)
-        self.assertIn('--out $run"', code)
+        self.assertIn('renderer\\shell $scene `"$run`" wj-ia-300 $lane"', code)
+        # No foreign window in a picture (the runner's console shows its agent's log): everything is minimized
+        # before a scene, and a frame is kept only when the product's window alone is open.
+        self.assertLess(code.index("$ShellApp.MinimizeAll()"), code.index("renderer\\shell $scene"))
+        self.assertIn("$clear = $windows.Product.Count -gt 0 -and $windows.Foreign.Count -eq 0 -and $new.Count -eq 0", code)
+        self.assertIn("if ($clear -and $frames.Count -lt $MaxFrames) {", code)
+        # A scene's reason is the driver's last line with paths and names replaced, at most 200 characters.
+        reason = code[code.index("function Get-Safe"):code.index("New-Item -ItemType Directory -Force -Path $Out")]
+        for part in ("'<path>'", "$env:USERNAME", "$env:COMPUTERNAME", "$line.Substring(0, 200)"):
+            self.assertIn(part, reason)
+        # The Jumble state's fixture is built before the tour.
+        self.assertLess(code.index("build_d02_fixtures.py --state wj-ia-300"), code.index("foreach ($entry in"))
         self.assertIn('$run = "$work\\$folder"', code)
         writes = [line.strip() for line in code.splitlines() if "WriteAll" in line]
         self.assertEqual(len(writes), 2)
         self.assertTrue(writes[0].startswith("[IO.File]::WriteAllBytes(\"$Out\\") and ".png" in code)
         self.assertTrue(writes[1].startswith("[IO.File]::WriteAllText(\"$Out\\index.json\""))
         self.assertIn("CopyFromScreen", code)
+        # Every function the script calls is defined in it (run 47778886437 lost Get-Frame and took no frame).
+        defined = set(re.findall(r"^function ([A-Za-z-]+)", code, flags=re.M))
+        called = set(re.findall(r"(?<![\w.:$-])(Get-(?:Frame|Windows|Safe|Reason))\b", code))
+        self.assertEqual(called, {"Get-Frame", "Get-Windows", "Get-Safe", "Get-Reason"})
+        self.assertLessEqual(called, defined)
+        for name in set(re.findall(r"\$(Sha256|Screen|ShellApp|Player|Py|Repo)\b", code)):
+            self.assertRegex(code, rf"(?m)^\${name} = ", name)
         # Every scene of the default tour is a script of the driver, played through d02_run.py.
-        scenes = re.search(r"\[string\]\$Scenes = '([a-z0-9,-]+)'", code).group(1).split(",")
+        scenes = re.search(r"\[string\]\$Scenes = '([a-z0-9,:-]+)'", code).group(1).split(",")
         self.assertGreaterEqual(len(scenes), 8)
+        self.assertEqual(scenes[0], "smoke:core")   # one start on the core lane says whether the runner carries it
         for scene in scenes:
-            self.assertTrue((ROOT / "renderer" / "shell" / "d02_scripts" / f"{scene}.json").is_file(), scene)
-        self.assertIn("renderer\\shell\\d02_run.py --script $scene", code)
+            name = scene.split(":")[0]
+            self.assertTrue((ROOT / "renderer" / "shell" / "d02_scripts" / f"{name}.json").is_file(), scene)
+        # The chrome lane: the same launch with Godot's OpenGL renderer, through d02_run.run's own launcher parameter.
+        player = (ROOT / "tools" / "cloud" / "windows" / "capture_play.py").read_text(encoding="utf-8")
+        self.assertIn('command[at + 1:at + 2] = ["opengl3", "--rendering-method", "gl_compatibility"]', player)
+        self.assertIn("d02_run.run(script, out, None, state, launcher=chrome if lane == \"chrome\" else launch.main)", player)
+        self.assertIn('"--rendering-driver", "d3d12"', (ROOT / "renderer" / "shell" / "launch.py").read_text(encoding="utf-8"))
         # The index says what the pictures are not.
         self.assertIn("not Windows/DirectX or performance evidence", code)
 
