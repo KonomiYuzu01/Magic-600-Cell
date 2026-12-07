@@ -2295,6 +2295,151 @@ class C19LayoutKeeps(unittest.TestCase):
         self.assertIn('GD.Print("LOOKLAB_D03_LAYOUT_KEEPS saved=" + keeps.Saved.Count + " writes=" + keeps.Writes + " session=1");', lane)
 
 
+class C20LayoutPreview(unittest.TestCase):
+    """C20 (ADR-D03.6; T1-Q4 (a); D03-F-12): a layout that a program prepares is held as a preview, a chip in the top
+    bar whose sheet is a schematic of named boxes with Apply and Dismiss; nothing applies without Apply, which is one
+    named step of the layout history. The rules are the console tests' (D03C20...), the chip and the sheet are the
+    d03-ui lane's; these pin the shell's wiring, the script and its expectation."""
+
+    def setUp(self):
+        self.c = imported("d03_c")
+        self.script = json.loads(text(SHELL / "d02_scripts" / "d03-c-layout-preview.json"))
+
+    def good(self) -> list[dict]:
+        rows = []
+        steps = {0: [1, "Opened"], 1: [2, "Arrange panes"], 2: [2, "Arrange panes"], 3: [2, "Arrange panes"], 4: [2, "Arrange panes"],
+                 5: [3, "Arrange panes"], 6: [3, "Arrange panes"], 7: [3, "Arrange panes"], 8: [3, "Arrange panes"],
+                 9: [4, self.c.PREVIEW_STEP], 10: [4, "Arrange panes"]}
+        for index, step in enumerate(self.c.PREVIEW_STEPS):
+            held = None
+            if index in self.c.PREVIEW_HELD or index == 7:
+                held = {"id": "layout.stacked", "name": "Stacked", "stale": self.c.PREVIEW_HELD.get(index, True), "closes": [], "opens": [], "sheet": False}
+            said = self.c.PREVIEW_SAID.get(index)
+            rows.append({"step": index, "do": step, "sample": True, "errors": {"lamp": True, "count": 0, "failures": 0, "last": None},
+                         "lines": [["frame", said]] if said else [],
+                         "d03": {"c_views": {"layout_preview": held, "pair": "stacked" if index == 9 else "side", "layout_steps": steps[index]}}})
+        return rows
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode_on_the_base_puzzle(self):
+        run = imported("d02_run")
+        self.assertEqual(played(self.script), self.c.PREVIEW_STEPS)
+        self.assertEqual((self.script["name"], self.script["puzzle"]), ("d03-c-layout-preview", "jumble-off"))
+        self.assertIn("d03-c-layout-preview", run.IN_SAMPLE_MODE)
+        self.assertNotIn("d03-c-layout-preview", run.ON_FIXTURE)
+        # The program is the sample's own layout program, whose entry arranges the pair.
+        program = text(LAB / "data" / "samples" / "layout.6cs")
+        self.assertIn("export command stacked() -> View effects [view] {\n    return arrange(pair(stacked, 0.5));", program)
+
+    def test_the_expectation_reads_the_preview_the_pair_and_the_layout_history(self):
+        expect = imported("d02_run").EXPECT["d03-c-layout-preview"]
+        self.assertEqual(expect(self.good(), {}, None), [])
+        moved = self.good(); moved[3]["d03"]["c_views"]["pair"] = "stacked"
+        self.assertTrue(any("step 3: the pair is 'stacked', not 'side'" in problem for problem in expect(moved, {}, None)))
+        none = self.good(); none[3]["d03"]["c_views"]["layout_preview"] = None
+        self.assertTrue(any("step 3: the layout preview is (None," in problem for problem in expect(none, {}, None)))
+        fresh = self.good(); fresh[5]["d03"]["c_views"]["layout_preview"]["stale"] = False
+        self.assertTrue(any("step 5: the layout preview is" in problem for problem in expect(fresh, {}, None)))
+        applied = self.good(); applied[6]["d03"]["c_views"]["pair"] = "stacked"
+        self.assertTrue(any("step 6: the pair is 'stacked'" in problem for problem in expect(applied, {}, None)))
+        early = self.good(); early[4]["d03"]["c_views"]["layout_steps"] = [3, self.c.PREVIEW_STEP]
+        problems = expect(early, {}, None)
+        self.assertTrue(any("steps 3 and 4: the layout history moved" in problem for problem in problems))
+        self.assertTrue(any("before Apply" in problem for problem in problems))
+        nostep = self.good(); nostep[9]["d03"]["c_views"]["layout_steps"] = [3, "Arrange panes"]
+        self.assertTrue(any("step 9: Apply is not one step named 'Layout preview: Stacked'" in problem for problem in expect(nostep, {}, None)))
+        two = self.good(); two[9]["d03"]["c_views"]["layout_steps"] = [5, self.c.PREVIEW_STEP]
+        self.assertTrue(any("step 9: Apply is not one step" in problem for problem in expect(two, {}, None)))
+        kept = self.good(); kept[9]["d03"]["c_views"]["layout_preview"] = kept[8]["d03"]["c_views"]["layout_preview"]
+        self.assertTrue(any("step 9: a layout preview is held" in problem for problem in expect(kept, {}, None)))
+        stuck = self.good(); stuck[10]["d03"]["c_views"]["layout_steps"] = [4, self.c.PREVIEW_STEP]
+        self.assertTrue(any("step 10: layout.undo did not step back" in problem for problem in expect(stuck, {}, None)))
+        untracked = self.good()
+        for row in untracked:
+            row["d03"]["c_views"]["layout_steps"] = None
+        self.assertTrue(any("step 9: Apply is not one step" in problem for problem in expect(untracked, {}, None)))
+        silent = self.good(); silent[6]["lines"] = []
+        self.assertTrue(any("step 6: the frame does not say" in problem for problem in expect(silent, {}, None)))
+        outside = self.good(); outside[1]["sample"] = False
+        self.assertIn("a step ran outside sample mode", expect(outside, {}, None))
+        missed = self.good(); missed[9]["do"] += " (unavailable)"
+        self.assertTrue(any("the steps written were" in problem for problem in expect(missed, {}, None)))
+
+    def test_the_words_the_script_expects_are_the_models(self):
+        previews = text(LAB / "app" / "Chrome" / "Model" / "LayoutPreviews.cs")
+        self.assertIn('public const string ApplyRow = "work.layout.set", Argument = "preview:";', previews)
+        self.assertIn('public const string NoPreview = "no layout is prepared", Same = "the layout is arranged so already";', previews)
+        self.assertIn('public static string StaleReason(LayoutPreview preview) => "the layout changed after " + preview.Name + " was prepared; run " + preview.Id + " again";', previews)
+        self.assertIn('Current == null ? NoPreview : id != null && id != Current.Id ? "no layout preview is named " + id : Stale ? StaleReason(Current) : null;', previews)
+        self.assertIn('public static string PreparedLine(LayoutPreview preview) => preview.Name + ": a layout is prepared; its chip in the top bar opens it";', previews)
+        self.assertIn('public static string AppliedLine(LayoutPreview preview) => "Applied the layout " + preview.Name;', previews)
+        self.assertIn('public static string StepName(LayoutPreview preview) => "Layout preview: " + preview.Name;', previews)
+        scripts = text(LAB / "app" / "Live" / "LabScripts.cs")
+        self.assertIn('if (Prepared(command, entry, "Stacked", model => model.SetPairArrangement("stacked", .5))) break;', scripts)
+        self.assertIn('string id = entry.Program + "." + entry.Name;', scripts)
+
+    def test_a_preview_holds_a_value_and_the_frames_validator_checks_it(self):
+        previews = text(LAB / "app" / "Chrome" / "Model" / "LayoutPreviews.cs")
+        self.assertIn("public sealed record LayoutPreview(string Id, string Name, string Source, string Value, int Revision);", previews)
+        self.assertIn("if (!probe.Apply(value)) return probe.Refusal;", previews)             # a prepared value, on a copy
+        self.assertIn("if (!model.Apply(Current!.Value)) return model.Refusal;", previews)    # Apply: the held value
+        self.assertIn("public bool Stale => Current != null && Current.Revision != Revision;", previews)
+        self.assertIn("model.Changed += () => { string now = model.Store(); if (now != seen) { seen = now; Revision++; } };", previews)
+        # Nothing but Apply reaches the frame's model: Prepare, the schematic and Dismiss work on a copy or on nothing.
+        self.assertEqual(previews.count("model.Apply("), 1)
+        self.assertIn("copy.Apply(model.Store());", previews)
+
+    def test_a_program_prepares_a_layout_only_where_the_frame_holds_previews(self):
+        scripts = text(LAB / "app" / "Live" / "LabScripts.cs")
+        self.assertIn("if (frame.Previews is not { } previews) return false;", scripts)
+        self.assertEqual(scripts.count("if (Prepared(command, entry, "), 3)
+        # Look Lab's own runs arrange the frame as they did.
+        self.assertIn('demo.LayoutRun("Script: stacked", () => frame.Model.SetPairArrangement("stacked", .5)); frame.Say("Stacked"); break;', scripts)
+        for host in ("LabFrame.cs", "SampleMount.cs", "LabDemo.cs"):
+            self.assertNotIn("Previews =", text(LAB / "app" / "Live" / host), host)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("if (ShellJumble.On) frame.Previews = new LayoutPreviews(frame.Model);", chrome)
+        self.assertIn("RowsC.LayoutStep = (name, change) => sample.Demo.Tracker.Run(name, change);", chrome)
+
+    def test_apply_is_the_layout_rows_and_one_named_step(self):
+        a = text(PROJECT / "D03" / "RowsA.cs")
+        self.assertIn("LayoutRow when LayoutPreviews.IdOf(argument) is { } previewed => GodotObject.IsInstanceValid(Frame) && Frame!.Previews is { } held ? held.ApplyReason(previewed) : LayoutPreviews.NoPreview,", a)
+        self.assertIn("case LayoutRow when LayoutPreviews.IdOf(argument) is { } previewed && GodotObject.IsInstanceValid(Frame): RowsC.ApplyPreview(Frame!, previewed); break;", a)
+        # The preview's arm comes before the arm that reads the argument as a layout's name.
+        self.assertLess(a.index("case LayoutRow when LayoutPreviews.IdOf(argument)"), a.index("case LayoutRow when LayoutOf(argument) is { } layout"))
+        self.assertLess(a.index("LayoutRow when LayoutPreviews.IdOf(argument) is { } previewed =>"), a.index("LayoutRow when LayoutOf(argument) == null =>"))
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("if (frame.Previews.ApplyReason(id) is { } reason) { frame.Say(reason, true); return; }", c)
+        self.assertIn("if (LayoutStep != null) LayoutStep(LayoutPreviews.StepName(preview), Apply); else Apply();", c)
+        self.assertIn('["layout_steps"] = LayoutSteps?.Invoke() is { } stepped ? new object?[] { stepped.Count, stepped.Newest } : null,', c)
+        self.assertIn('["pair"] = Frame?.Invoke() is { } paired && GodotObject.IsInstanceValid(paired) ? paired.Model.PairArrangement : null,', c)
+        self.assertIn("LayoutFiles = new MemoryDocumentStore(); LayoutStep = null; LayoutSteps = null;", c)
+        table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertIn("a program may only prepare one as a layout preview", table["work.layout.set"]["note"])
+
+    def test_the_frame_shows_the_chip_only_for_a_host_that_holds_previews(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn("private LayoutPreviews? previews;", frame)
+        self.assertIn("if (previews?.Current is { } prepared)\n", frame)
+        self.assertIn("chip.Pressed += () => OpenLayoutPreview();", frame)
+        self.assertIn("if (RowCommand != null) RowCommand(LayoutPreviews.ApplyRow, LayoutPreviews.Argument + shown.Id);", frame)
+        sheet = text(LAB / "app" / "Chrome" / "Ui" / "LayoutPreviewSheet.cs")
+        self.assertIn("public sealed partial class LayoutPreviewSheet : ChromeOverlay", sheet)
+        self.assertIn("ApplyButton.Disabled = stale != null;", sheet)
+        self.assertIn('case "Enter" or "Kp Enter": Apply(); return true;', sheet)
+        self.assertIn('case "Delete": Dismiss(); return true;', sheet)
+        self.assertIn("public void Apply() { if (Preview is { } preview && !ApplyButton.Disabled) Safe.Raise(Applied, preview); }", sheet)
+        # The sheet draws and asks; it never arranges the frame.
+        self.assertNotIn("Model.", sheet)
+
+    def test_the_console_tests_and_the_lane_check_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C20APreparedLayoutAppliesOnlyByApply", "D03C20TheSchematicNamesItsBoxesAndWhatCloses"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        lane = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn("        APreparedLayoutIsAChipWithItsSchematic(frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_LAYOUT_PREVIEW applied=2 dismissed=1 stale=1");', lane)
+
+
 class AfterTheReadOfBlock4(unittest.TestCase):
     """The minors of the read of 2424184f (the integrator, 7 December 2026)."""
 

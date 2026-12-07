@@ -441,6 +441,56 @@ public sealed partial class ChromeFrame : Control
     public IEnumerable<string> PresetNames => Workspaces.Order.Concat(Workspaces.Names.Values);
     private string? OwnArrangement(string id) => Workspaces.Stored.TryGetValue(id, out string? stored) ? stored : keeps?.Stored(id);
 
+    // ADR-D03 C20 (ADR-D03.6): a layout that a program prepared, for a host that holds layout previews (the shell with
+    // D02 on). It shows as a chip in the layout row; the chip opens the schematic with Apply and Dismiss; nothing of
+    // the frame moves before Apply. Without it the bar has no chip.
+    private LayoutPreviews? previews;
+    public LayoutPreviews? Previews
+    {
+        get => previews;
+        set { if (previews != null) previews.Changed -= KeepsChanged; previews = value; if (previews != null) previews.Changed += KeepsChanged; dirty = true; }
+    }
+    public LayoutPreviewSheet? PreviewSheet { get; private set; }
+    public const string PreviewChip = "LayoutPreviewChip";
+    // A pane's or a dock panel's shown name.
+    public string LayoutTitle(string id) => dockPanels.FirstOrDefault(panel => panel.Id == id) is { } docked ? docked.Title : PaneTitle(id);
+
+    // The chip's press: the schematic of the prepared layout, with what it would close and open.
+    public bool OpenLayoutPreview()
+    {
+        if (previews?.Current is not { } preview) return false;
+        if (PreviewSheet == null)
+        {
+            PreviewSheet = new LayoutPreviewSheet(() => Tokens); Overlays.AddChild(PreviewSheet);
+            // Apply goes through the host's registry where it listens, so the row's reason and the layout history apply.
+            PreviewSheet.Applied += shown =>
+            {
+                if (RowCommand != null) RowCommand(LayoutPreviews.ApplyRow, LayoutPreviews.Argument + shown.Id);
+                else if (ApplyLayoutPreview(shown.Id) is { } reason) Say(reason, true);
+            };
+            PreviewSheet.Dismissed += _ => DismissLayoutPreview();
+        }
+        PreviewSheet.Show(preview, previews.Boxes(preview.Value), previews.Closes(preview.Value), previews.Opens(preview.Value), previews.Stale ? LayoutPreviews.StaleReason(preview) : null, LayoutTitle);
+        return true;
+    }
+
+    // Apply, the solver's action: the held value becomes the frame's arrangement. Why it did not, or null.
+    public string? ApplyLayoutPreview(string? id = null)
+    {
+        if (previews == null) return LayoutPreviews.NoPreview;
+        LayoutPreview? preview = previews.Current;
+        if (previews.Apply(id) is { } reason) return reason;
+        PreviewSheet?.Close(); Say(LayoutPreviews.AppliedLine(preview!));
+        return null;
+    }
+
+    public bool DismissLayoutPreview()
+    {
+        if (previews?.Current is not { } preview || !previews.Dismiss()) return false;
+        PreviewSheet?.Close(); Say(LayoutPreviews.DismissedLine(preview));
+        return true;
+    }
+
     // Applying a workspace is the solver's action; it changes the arrangement and nothing else (ADR-D01.38, ADR-D01.39).
     public bool SelectWorkspace(string id)
     {
@@ -824,6 +874,16 @@ public sealed partial class ChromeFrame : Control
                 };
                 row.AddChild(session);
             }
+        }
+        // C20: a layout a program prepared is a chip here; the chip opens its schematic.
+        if (previews?.Current is { } prepared)
+        {
+            bool stale = previews.Stale;
+            Button chip = ChromeWidgets.Tool(LayoutPreviews.ChipText(prepared, stale), LayoutPreviews.ChipTip(prepared, stale)); chip.Name = PreviewChip;
+            chip.AddThemeColorOverride("font_color", Tokens.C(stale ? "state.stale" : "state.preview"));
+            chip.SetMeta("stale", stale);
+            chip.Pressed += () => OpenLayoutPreview();
+            row.AddChild(chip);
         }
         row.AddChild(Notice);
         if (alerts > 0)

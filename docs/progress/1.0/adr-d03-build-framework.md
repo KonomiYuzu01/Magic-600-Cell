@@ -2231,6 +2231,32 @@ of its held keys (Backslash, Down) and no pick-layer key (a console test).
 - **Add:** a sample script prepares a layout; a chip appears in the layout cell; the chip opens a schematic of named
   boxes that marks the panes the layout would close, with Apply and Dismiss; Apply is one layout-history step and
   nothing applies without it (a console test).
+- **As built:**
+  - A prepared layout is one model (`Chrome/Model/LayoutPreviews.cs`), for a host that gives the frame one
+    (`ChromeFrame.Previews`; the shell does with D02 on, and Look Lab's own host keeps its frame as it was). A
+    preview holds a whole layout value in the frame's own stored form, an id, a name, its source and the layout
+    revision it was read at. Preparing it changes neither the frame nor the layout history.
+  - A program prepares a layout by its change to a copy of the arrangement in force, or by a whole value; the
+    frame's own validator (`FrameModel.Apply`) checks it on a copy, and a value it refuses is refused whole. A
+    layout that would change nothing is said and not held. A new preview takes the held one's place.
+  - The sample scripts: on a frame that holds previews the entries of the sample program `layout.6cs`
+    (`side_by_side`, `stacked`, `studio`) prepare their layout and arrange nothing; `studio`'s density and key
+    steps are not part of a layout preview and do not run there. On Look Lab's own frame they arrange it as before.
+  - The chip is in the top bar, after the layouts' tabs: "Layout: Stacked". It opens a sheet in the window
+    (`Chrome/Ui/LayoutPreviewSheet.cs`): the schematic's boxes are each open dock panel, the two main views by
+    the pair's arrangement and ratio, and each group of panes with its tabs, in fractions of the frame; a box whose
+    pane is not shown now is outlined in the preview's colour; one line under it names the panes the layout would
+    close, with a cross. Enter is Apply and Delete is Dismiss; Escape closes the sheet and the chip stays.
+  - Apply uses the held value and never a name: it runs the table's `work.layout.set` with the argument
+    `preview:<id>` and is one step of the layout history, named "Layout preview: <name>", which `layout.undo`
+    takes back. Dismiss lets the preview go and changes nothing.
+  - A preview is stale after any change of the stored arrangement: the chip and the sheet say so, Apply is off with
+    the reason, and the program runs again for a fresh one.
+  - Left for K2: the payload packet for `c600-layout-draft` and a route that carries a whole layout value from a
+    program to the shell; until then a prepared layout lives in memory, on sample data.
+  - Checks: two console tests (nothing applies without Apply; the schematic's boxes and what closes); the Look Lab
+    check `APreparedLayoutIsAChipWithItsSchematic`; the window script `d03-c-layout-preview`. How the chip and the
+    schematic read is sitting row 56.
 - **Machine:** L, F. 6 hours.
 
 **C21. A layout change says what changed.** ADR-D03.8; T1-Q7 (a).
@@ -2406,6 +2432,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 53 | With `--d02 --sample`: open Tasks and press "Run task": the Tasks tab carries an open ring and a Cancel button beside it, and the tab's tooltip says what works there. Press Esc: the ring closes with a square in it. Press Cancel beside the tab: the task stops and the ring goes. Press F12 five times: every panel shows empty, loading and error whole on its plate (glyph, word, reason, and Retry on the error), then stale as stripes over content that still works, then stale and busy together, with a ring on each tab. Press Cancel beside Scripts: that panel stays stale and its ring goes. F12 again clears all. Say whether the ring and the stripes read well at a glance, and whether Cancel beside a rail button is in the way | C17 |
 | 54 | With `--d02 --sample`: open the History view (it opens right of the views) and stage a preview, so the preview view opens too. Drag the History view's tab over the views: the edge zones show and the one under the pointer fills, with a hint that says where the pane would go. Hold it over the middle of the views: the zone is crossed and the hint says "Not here" with the reason, before you let go; let go there: nothing moves and the notice says the reason. Drop it on the views' top zone: it lies above them. Drag the History view's tab onto the preview view's middle: the two are tabs; drag the shown tab to the group's right zone: it leaves the group. Press Escape during a drag: it is let go. From the palette run "Move pane" several times: the pane goes round the centre's edges; in the command bar run `pane.move left:views`: the pair moves. Say whether the zones read well, whether 8 pixels starts a drag too easily, and whether one "Move pane" row is enough | C18 |
 | 55 | With `--d02 --sample`: open the History view in Solve, so the Solve tab reads rearranged and the bar offers Reset and "Save as". Click Script, then Solve: Solve shows the History view again. Click the Solve tab once more: nothing changes. Click "Save as", type Solve and press Enter: the notice refuses a preset's name. Type Blocks and press Enter: a "Blocks" tab follows the presets and is in use. Click Solve: its edit is still there; click Reset: the preset is back. Click Gallery: its views are wider than the preset's and one notice says the session's layout is loaded; click Reset. Click "Session layout" to turn the switch off. From the palette run "Export layouts" with a file name, then "Check layout file" with that name and with damaged-layouts.json. Say whether the bar reads well with the saved tab, the name field and the toggle, and whether the toggle belongs in the bar | C19 |
+| 56 | With `--d02 --sample`: open the History view, then from the palette run the sample script "stacked" (layout.6cs). Nothing moves; a chip "Layout: Stacked" shows in the top bar and the notice says a layout is prepared. Click the chip: a sheet shows the layout as named boxes, Global over Local, with the History view's box, and says "Closes no pane". Press Escape: the sheet closes and the chip stays. Close the History view: the chip reads stale; open it: Apply is off and the sheet says why. Run the script again, open the chip and press Enter: the pair is stacked, the chip is gone and the History dock's Layout tab has one new step, "Layout preview: Stacked"; Ctrl+Alt+Z takes it back. Prepare it once more and press Delete in the sheet: nothing changes. Say whether the schematic reads as the layout, whether the boxes' names fit, and whether the chip is found | C20 |
 
 ### 12.7 The second wave
 

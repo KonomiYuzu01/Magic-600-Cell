@@ -29,6 +29,23 @@ public sealed class RowsC : IShellRows
     internal static MemoryDocumentStore LayoutFiles { get; private set; } = new();
     private static LayoutKeeps? Keeps => Frame?.Invoke() is { } framed && GodotObject.IsInstanceValid(framed) ? framed.Keeps : null;
 
+    /// <summary>C20 (ADR-D03.6): the layout history's named step, and its step count with the newest step's name
+    /// (ShellChrome sets both in sample mode; wiring only).</summary>
+    internal static Action<string, Action>? LayoutStep { get; set; }
+    internal static Func<(int Count, string? Newest)>? LayoutSteps { get; set; }
+
+    /// <summary>C20: Apply, the solver's action, by the preview's id: the held value becomes the frame's arrangement as
+    /// one named step of the layout history. A refusal is said and no step is made.</summary>
+    internal static void ApplyPreview(ChromeFrame frame, string id)
+    {
+        if (frame.Previews?.Current is not { } preview) return;
+        if (frame.Previews.ApplyReason(id) is { } reason) { frame.Say(reason, true); return; }
+        string? refused = null;
+        void Apply() => refused = frame.ApplyLayoutPreview(id);
+        if (LayoutStep != null) LayoutStep(LayoutPreviews.StepName(preview), Apply); else Apply();
+        if (refused != null) frame.Say(refused, true);
+    }
+
     /// <summary>
     /// C7 (D03-C-04 part): the draft row camera.link, with no key; and, in sample mode, view.residuals (the LV3 card's
     /// row, a table row): it opens an orbit's rail cell in place.
@@ -73,7 +90,7 @@ public sealed class RowsC : IShellRows
     internal static void Forget()
     {
         HistoryView = null; Views = null; Presets = null; Compared = null;
-        LayoutFiles = new MemoryDocumentStore();
+        LayoutFiles = new MemoryDocumentStore(); LayoutStep = null; LayoutSteps = null;
     }
     private static (string Id, string Name) Routed() =>
         Frame?.Invoke() is { } frame && ReferenceEquals(frame.RoutedView, frame.Local) ? (ViewPresets.Local, "Local") : (ViewPresets.Global, "Global");
@@ -225,6 +242,8 @@ public sealed class RowsC : IShellRows
             ["flipped"] = Compared?.Invoke()?.Flipped,
             // C18: the centre's arrangement in one line (none without a frame).
             ["centre"] = Frame?.Invoke() is { } arranged && GodotObject.IsInstanceValid(arranged) ? PaneMoves.Describe(arranged.Model.Centre) : null,
+            // C20: how the pair is arranged, side by side or stacked (none without a frame).
+            ["pair"] = Frame?.Invoke() is { } paired && GodotObject.IsInstanceValid(paired) ? paired.Model.PairArrangement : null,
             // C19: the layout in use, whether it is rearranged, the layouts the user saved, how often the user's store
             // was written and the session's switch (none where the frame keeps no layouts).
             ["layouts"] = Frame?.Invoke() is { Keeps: { } keeps } kept && GodotObject.IsInstanceValid(kept) ? new SortedDictionary<string, object?>(StringComparer.Ordinal)
@@ -232,6 +251,15 @@ public sealed class RowsC : IShellRows
                 ["in_use"] = kept.Workspace, ["rearranged"] = kept.WorkspaceModified, ["saved"] = keeps.Saved.Select(id => keeps.Name(id)).ToArray(),
                 ["writes"] = keeps.Writes, ["session"] = keeps.LoadSession,
             } : null,
+            // C20: the layout a program prepared (none where none is held): its id and name, whether it is stale,
+            // the panes it would close and open, and whether its sheet is open; and the layout history's step count
+            // with the newest step's name (none outside sample mode).
+            ["layout_preview"] = Frame?.Invoke() is { Previews: { Current: { } preview } previews } previewing && GodotObject.IsInstanceValid(previewing) ? new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["id"] = preview.Id, ["name"] = preview.Name, ["stale"] = previews.Stale, ["closes"] = previews.Closes(preview.Value).ToArray(), ["opens"] = previews.Opens(preview.Value).ToArray(),
+                ["sheet"] = previewing.PreviewSheet is { IsOpen: true },
+            } : null,
+            ["layout_steps"] = LayoutSteps?.Invoke() is { } stepped ? new object?[] { stepped.Count, stepped.Newest } : null,
             // C17: each panel that is not ready and idle, by its content and "+busy" or "+armed" (none without a frame).
             ["panels"] = Frame?.Invoke() is { } framed && GodotObject.IsInstanceValid(framed) ? Panels(framed.PanelStates) : null,
             // C10: the steps the pan has taken (a Ctrl+left drag), so a run can tell a pan from a turn.

@@ -943,6 +943,67 @@ EXPECT[LAYOUTS] = expect_layouts
 IN_SAMPLE_MODE.add(LAYOUTS)
 
 
+# C20 (ADR-D03.6; T1-Q4 (a); D03-F-12): a layout that a program prepares. The dump's "layout_preview" object
+# (RowsC.Dump) gives the held preview's id, its name, whether it is stale, the panes it would close and open and
+# whether its sheet is open; "pair" is the pair's arrangement and "layout_steps" the layout history's step count with
+# the newest step's name. Preparing changes nothing; Apply, by the preview's id, is one named step.
+PREVIEW = "d03-c-layout-preview"
+PREVIEW_STEPS = ["start", "command view.open history", "command script.layout.stacked", "wait 1500 ms",
+                 "command work.layout.set preview:layout.other", "command view.close history",
+                 "command work.layout.set preview:layout.stacked", "command script.layout.stacked", "wait 1501 ms",
+                 "command work.layout.set preview:layout.stacked", "command layout.undo"]
+# Each step from the first wait on: whether a preview is held and whether it is stale; the pair's arrangement.
+PREVIEW_HELD = {3: False, 4: False, 5: True, 6: True, 8: False}
+PREVIEW_PAIRS = {1: "side", 3: "side", 6: "side", 8: "side", 9: "stacked", 10: "side"}
+PREVIEW_SAID = {3: "Stacked: a layout is prepared; its chip in the top bar opens it", 4: "no layout preview is named layout.other",
+                6: "the layout changed after Stacked was prepared; run layout.stacked again", 9: "Applied the layout Stacked"}
+PREVIEW_STEP = "Layout preview: Stacked"
+
+
+def expect_layout_preview(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(PREVIEW_STEPS)] != PREVIEW_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    for step in (0, 1, 9, 10):
+        if views(dumps[step]).get("layout_preview") is not None:
+            problems.append(f"step {step}: a layout preview is held: {views(dumps[step]).get('layout_preview')!r}")
+    for step, stale in PREVIEW_HELD.items():
+        held = views(dumps[step]).get("layout_preview") or {}
+        found = (held.get("id"), held.get("name"), held.get("stale"), held.get("closes"), held.get("opens"), held.get("sheet"))
+        if found != ("layout.stacked", "Stacked", stale, [], [], False):
+            problems.append(f"step {step}: the layout preview is {found!r}")
+    for step, pair in PREVIEW_PAIRS.items():
+        if views(dumps[step]).get("pair") != pair:
+            problems.append(f"step {step}: the pair is {views(dumps[step]).get('pair')!r}, not {pair!r}")
+    for step, said in PREVIEW_SAID.items():
+        if not any(said in line for line in lines(dumps[step])):
+            problems.append(f"step {step}: the frame does not say {said!r}")
+    counts = [list(views(dump).get("layout_steps") or [None, None]) for dump in dumps]
+    # Preparing a layout and a refused Apply make no step: the history is the same after the first wait and after
+    # the refused Apply, and no step is named after the preview before Apply. (The history view's own open and
+    # close are steps of the frame's, recorded when it is laid out.)
+    if counts[3][0] is None or counts[4] != counts[3]:
+        problems.append(f"steps 3 and 4: the layout history moved: {counts[3]!r} then {counts[4]!r}")
+    if any(counts[step][1] == PREVIEW_STEP for step in range(0, 9)):
+        problems.append(f"a step is named {PREVIEW_STEP!r} before Apply: {counts[:9]!r}")
+    if counts[8][0] is None or counts[9] != [counts[8][0] + 1, PREVIEW_STEP]:
+        problems.append(f"step 9: Apply is not one step named {PREVIEW_STEP!r}: {counts[8]!r} then {counts[9]!r}")
+    if counts[10][0] != counts[9][0] or counts[10][1] == PREVIEW_STEP:
+        problems.append(f"step 10: layout.undo did not step back from the applied layout: {counts[10]!r}")
+    for dump in dumps:
+        errors = dump.get("errors") or {}
+        if errors.get("count") != 0 or errors.get("failures") != 0:
+            problems.append(f"step {dump.get('step')}: the error lamp is {errors!r}")
+    return problems
+
+
+EXPECT[PREVIEW] = expect_layout_preview
+IN_SAMPLE_MODE.add(PREVIEW)
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); never rebinds them."""
     global _RUN

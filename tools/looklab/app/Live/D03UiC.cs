@@ -22,6 +22,7 @@ internal static class D03UiC
         APanelsPlateStripesAndRing(host, frame, fault);
         APaneDragDrawsItsDropZones(frame, fault);
         ALayoutKeepsItsArrangement(frame, fault);
+        APreparedLayoutIsAChipWithItsSchematic(frame, fault);
     }
 
     // The lane's injected fault for the check below: a host that lets hover select a History entry.
@@ -738,6 +739,82 @@ internal static class D03UiC
             frame.Keeps = before; frame.SelectWorkspace(layout); frame.Model.Apply(stored);
             if (!rearranged) frame.MarkBaseline();
             frame.Flush();
+        }
+    }
+
+    // C20 (ADR-D03.6), the record's Look Lab check of a prepared layout. Look Lab's own host holds no layout previews
+    // and its bar has no chip. With a LayoutPreviews on the frame: a prepared layout is a chip in the top bar and
+    // the frame has not moved; the chip opens the schematic, with a box for each main view and each pane the layout
+    // shows and the line of what it would close; closing the sheet leaves the chip; after a layout change the chip
+    // and the sheet say stale and Enter applies nothing; Delete dismisses; a layout that opens a pane outlines its
+    // box, and Enter applies it; a layout that closes a pane names it with a cross, and Apply closes it. The frame
+    // is left with its arrangement and without previews.
+    private static void APreparedLayoutIsAChipWithItsSchematic(ChromeFrame frame, string fault)
+    {
+        string stored = frame.Model.Store(); LayoutPreviews? before = frame.Previews;
+        var content = new Label { Text = "p" }; frame.AddPane("check.p", "Check P", content);
+        Button? Named(string name) => frame.FindChild(name, true, false) as Button;
+        PanelContainer[] Cells(LayoutPreviewSheet from) => from.FindChild(LayoutPreviewSheet.SchematicName, true, false).GetChildren().OfType<PanelContainer>().ToArray();
+        string Closes(LayoutPreviewSheet from) => string.Join(" ", from.FindChild(LayoutPreviewSheet.ClosesName, true, false).GetChildren().OfType<Label>().Select(label => label.HasMeta("icon") ? "x" : label.Text));
+        try
+        {
+            Require(before == null && Named(ChromeFrame.PreviewChip) == null, fault, "Look Lab's own frame holds layout previews");
+            var previews = new LayoutPreviews(frame.Model); frame.Previews = previews; frame.Flush();
+            Require(Named(ChromeFrame.PreviewChip) == null && !frame.OpenLayoutPreview(), fault, "a chip shows, or a sheet opens, with no layout prepared");
+            string shown = frame.Model.Store(), other = frame.Model.PairArrangement == "side" ? "stacked" : "side";
+            Require(previews.Prepare("layout.stacked", "Stacked", "layout.6cs", arranged => arranged.SetPairArrangement(other, .5)) == null, fault, "the layout was not prepared");
+            frame.Flush();
+            Require(Named(ChromeFrame.PreviewChip) is { Text: "Layout: Stacked" } chip && !(bool)chip.GetMeta("stale") && frame.Model.Store() == shown, fault, "a prepared layout is not a chip in the top bar, or the frame moved");
+            Named(ChromeFrame.PreviewChip)!.EmitSignal(BaseButton.SignalName.Pressed);
+            LayoutPreviewSheet sheet = frame.PreviewSheet!;
+            Require(sheet is { IsOpen: true } && ReferenceEquals(frame.OpenOverlay, sheet) && ReferenceEquals(sheet.Preview, previews.Current), fault, "the chip does not open the schematic");
+            PanelContainer[] cells = Cells(sheet);
+            Require(cells.Length == previews.Boxes(previews.Current!.Value).Count && cells.Count(cell => (string)cell.GetMeta("kind") == LayoutPreviews.ViewKind) == 2, fault, "the schematic does not have a box for each view and pane");
+            PanelContainer global = cells.First(cell => (string)cell.GetMeta("panes") == LayoutPreviews.Global), local = cells.First(cell => (string)cell.GetMeta("panes") == LayoutPreviews.Local);
+            Require(other == "stacked" ? local.AnchorTop > global.AnchorTop && local.AnchorLeft == global.AnchorLeft : local.AnchorLeft > global.AnchorLeft && local.AnchorTop == global.AnchorTop, fault,
+                "the two views are not drawn as the prepared layout arranges them");
+            Require(global.GetChildren().OfType<Label>().Single().Text == "Global" && Closes(sheet) == "Closes no pane" && !sheet.ApplyButton.Disabled && frame.Model.Store() == shown, fault,
+                "the schematic does not name its boxes, or says something closes, or the frame moved: " + Closes(sheet));
+            sheet.Close(); frame.Flush();
+            Require(Named(ChromeFrame.PreviewChip) != null && previews.Current != null, fault, "closing the sheet let the prepared layout go");
+
+            // Stale after a layout change: said on the chip and in the sheet, and not applied.
+            frame.Model.SetPairArrangement(frame.Model.PairArrangement, .6); frame.Flush();
+            string changed = frame.Model.Store();
+            Require(Named(ChromeFrame.PreviewChip) is { Text: "Layout: Stacked (stale)" } stale && (bool)stale.GetMeta("stale"), fault, "after a layout change the chip does not say stale");
+            Named(ChromeFrame.PreviewChip)!.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(sheet.IsOpen && sheet.ApplyButton.Disabled && sheet.FindChild(LayoutPreviewSheet.StaleName, true, false) is Label { Text: "Stale: the layout changed after Stacked was prepared; run layout.stacked again" }, fault,
+                "a stale preview's sheet does not say why, or offers Apply");
+            Require(sheet.Key("Enter") && frame.Model.Store() == changed && previews.Current != null, fault, "Enter applied a stale preview");
+            int said = frame.Said;
+            Require(sheet.Key("Delete") && previews.Current == null && !sheet.IsOpen && frame.Model.Store() == changed && frame.Said == said + 1 && frame.Message == "Dismissed the layout Stacked", fault,
+                "Delete does not dismiss the prepared layout: " + frame.Message);
+            frame.Flush();
+            Require(Named(ChromeFrame.PreviewChip) == null, fault, "a dismissed layout keeps its chip");
+
+            // A layout that opens a pane: its box is outlined, nothing closes, and Enter applies it.
+            Require(previews.Prepare("layout.study", "Study", "layout.6cs", arranged => arranged.Drop("check.p", FrameModel.Pair, DropZone.Right)) == null, fault, "the second layout was not prepared");
+            frame.Flush(); frame.OpenLayoutPreview();
+            PanelContainer opened = Cells(sheet).Single(cell => (bool)cell.GetMeta("opens"));
+            Require((string)opened.GetMeta("panes") == "check.p" && opened.GetChildren().OfType<Label>().Single().Text == "Check P" && Closes(sheet) == "Closes no pane" && !frame.Model.IsOpen("check.p"), fault,
+                "the box of a pane the layout opens is not marked and named, or the pane opened before Apply");
+            Require(sheet.Key("Enter") && frame.Model.IsOpen("check.p") && previews.Current == null && !sheet.IsOpen && frame.Message == "Applied the layout Study", fault, "Enter does not apply the prepared layout: " + frame.Message);
+            frame.Flush();
+            Require(Named(ChromeFrame.PreviewChip) == null, fault, "an applied layout keeps its chip");
+
+            // A layout that closes a pane: the line names it with a cross, and Apply closes it.
+            Require(previews.Prepare("layout.plain", "Plain", "layout.6cs", arranged => arranged.Close("check.p")) == null, fault, "the third layout was not prepared");
+            frame.Flush(); frame.OpenLayoutPreview();
+            Require(Closes(sheet) == "x Closes: Check P" && Cells(sheet).All(cell => !(bool)cell.GetMeta("opens")) && frame.Model.IsOpen("check.p"), fault, "the pane the layout would close is not named with a cross: " + Closes(sheet));
+            sheet.ApplyButton.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(!frame.Model.IsOpen("check.p") && previews.Current == null && !sheet.IsOpen && frame.Message == "Applied the layout Plain", fault, "Apply does not close the pane the layout leaves out");
+            GD.Print("LOOKLAB_D03_LAYOUT_PREVIEW applied=2 dismissed=1 stale=1");
+        }
+        finally
+        {
+            frame.PreviewSheet?.Close(); frame.Previews = before;
+            frame.RemovePane("check.p"); content.Free();
+            frame.Model.Apply(stored); frame.Flush();
         }
     }
 

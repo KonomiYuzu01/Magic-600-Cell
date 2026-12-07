@@ -149,6 +149,8 @@ public sealed class ShellChrome
         // C19 (ADR-D03.4, .5): with D02 on each layout keeps its working arrangement, "Save as" alone writes the
         // user's store, and the bar's Reset runs the layout history's reset row.
         if (ShellJumble.On) { frame.Keeps = new LayoutKeeps(); frame.ResetRow = RowsC.LayoutResetRow; }
+        // C20 (ADR-D03.6): with D02 on a program's layout is held as a preview, a chip in the layout row.
+        if (ShellJumble.On) frame.Previews = new LayoutPreviews(frame.Model);
         parent.AddChild(frame);
         // A check's aid: M600_FRAME_PICTURE names a file that gets the window's own picture (the frame without the
         // core's picture, which lies beneath the window) a few seconds after the start.
@@ -584,6 +586,9 @@ public sealed class ShellChrome
             RowsC.HistoryView = HistoryViewPanel.Follow(frame, sampleHistory, freeViews, _ => ShellStyle.Invalidate(), ShellStyle.MovedNow);
             sample.Demo.PreviewView.Flips = true; sample.Demo.PreviewView.Refresh();
             RowsC.Compared = () => sample.Demo.Preview;
+            // C20 (ADR-D03.6): applying a prepared layout is one named step of the sample's layout history.
+            RowsC.LayoutStep = (name, change) => sample.Demo.Tracker.Run(name, change);
+            RowsC.LayoutSteps = () => (sample.Demo.Layout.Steps.Count, sample.Demo.Layout.Cursor >= 0 ? sample.Demo.Layout.Steps[sample.Demo.Layout.Cursor].Name : null);
             // C19 (ADR-D03.5): the sample session holds a layout for Gallery, which takes effect when Gallery first
             // opens; and the sample store holds two layout files for file.layout.check, one of them damaged.
             if (frame.Keeps is { } layoutKeeps)

@@ -55,7 +55,113 @@ internal static partial class Program
         ("D03C19ALayoutKeepsItsWorkingArrangement", D03C19ALayoutKeepsItsWorkingArrangement),
         ("D03C19OnlySaveAsWritesTheUsersStore", D03C19OnlySaveAsWritesTheUsersStore),
         ("D03C19TheSessionsLayoutLoadsOnceAndSaysSo", D03C19TheSessionsLayoutLoadsOnceAndSaysSo),
+        ("D03C20APreparedLayoutAppliesOnlyByApply", D03C20APreparedLayoutAppliesOnlyByApply),
+        ("D03C20TheSchematicNamesItsBoxesAndWhatCloses", D03C20TheSchematicNamesItsBoxesAndWhatCloses),
     };
+
+    // C20: a frame's model with the docks' panels, in the Solve preset with an editor beside the pair and a canvas
+    // under the editor.
+    private static FrameModel PreviewDesk()
+    {
+        var model = new FrameModel();
+        foreach (string panel in new[] { "library", "scripts" }) model.AddDockPanel(DockSide.Left, panel);
+        model.AddDockPanel(DockSide.Right, "history"); model.AddDockPanel(DockSide.Bottom, "problems");
+        WorkspaceSet presets = WorkspaceSet.Parse(Read("data/design/workspaces.json"));
+        Check(model.Apply(presets.Stored["solve"]) && model.Drop("editor", FrameModel.Pair, DropZone.Right) && model.Drop("canvas", "editor", DropZone.Bottom), "the desk was not arranged");
+        return model;
+    }
+
+    // C20 (ADR-D03.6): a program prepares a layout and nothing applies without Apply. Preparing it holds a whole value,
+    // an id and the layout revision it was read at, and changes neither the frame nor the layout history; a value the
+    // frame's validator refuses is refused whole; Dismiss applies nothing; Apply uses the held value and is one named
+    // step of the layout history, which layout.undo takes back; after any layout change the preview is stale and is
+    // not applied.
+    private static void D03C20APreparedLayoutAppliesOnlyByApply()
+    {
+        FrameModel model = PreviewDesk();
+        var layout = new LayoutHistory(); var tracker = new LayoutTracker(id => id, () => { }, layout);
+        tracker.Track(() => new[] { "look", "solve", model.Store(), "off", "keys" }, parts => model.Apply(parts[2]));
+        var previews = new LayoutPreviews(model);
+        string before = model.Store(); int steps = layout.Steps.Count, changes = 0; previews.Changed += () => changes++;
+        Equal(previews.Apply(), LayoutPreviews.NoPreview, "Apply with nothing prepared"); Check(!previews.Dismiss(), "Dismiss with nothing prepared");
+
+        Equal(previews.Prepare("layout.stacked", "Stacked", "layout.6cs", arranged => arranged.SetPairArrangement("stacked", .5)), null, "a program prepares a layout");
+        Check(model.Store() == before && layout.Steps.Count == steps && previews.Revision == 0 && changes == 1, "preparing a layout changed the frame, its revision or its history");
+        LayoutPreview held = previews.Current!;
+        Check(held.Id == "layout.stacked" && held.Name == "Stacked" && held.Source == "layout.6cs" && held.Revision == 0 && !previews.Stale, "the preview does not hold its id, its name and the revision it was read at");
+        // The value is whole, in the store's own form: it is the frame's arrangement with the one change.
+        var whole = new FrameModel(); foreach (var dock in model.Docks) foreach (string panel in dock.Value.Panels) whole.AddDockPanel(dock.Key, panel);
+        Check(whole.Apply(held.Value) && whole.PairArrangement == "stacked" && PaneMoves.Describe(whole.Centre) == PaneMoves.Describe(model.Centre) && whole.Docks[DockSide.Left].Open == "library", "the held value is not the whole layout");
+        // What is not held: a layout that changes nothing, a change the model refuses, a value the validator refuses.
+        Equal(previews.Prepare("layout.side_by_side", "Side by side", "layout.6cs", arranged => arranged.SetPairArrangement("side", .5)), LayoutPreviews.Same, "a layout that is in force already");
+        Equal(previews.Prepare("layout.thin", "Thin", "layout.6cs", arranged => arranged.SetPairArrangement("stacked", .1)), "each main view keeps at least a fifth of the pair", "a change the model refuses");
+        Equal(previews.Prepare("layout.tabbed", "Tabbed", "layout.6cs", "{\"docks\":{\"left\":null,\"right\":null,\"bottom\":null},\"pair\":{\"arrangement\":\"side\",\"ratio\":0.5},\"focus\":false,\"centre\":{\"tabs\":[\"pair\",\"editor\"],\"active\":0}}"),
+            "the stored arrangement tabs a pane over the Global and Local views", "a value the validator refuses");
+        Check(ReferenceEquals(previews.Current, held) && changes == 1 && model.Store() == before && model.Refusal == null, "a refused layout took the held one's place or touched the frame");
+
+        // Dismiss applies nothing.
+        Check(previews.Dismiss() && previews.Current == null && changes == 2 && model.Store() == before && layout.Steps.Count == steps, "Dismiss changed the frame or its history");
+
+        // Apply: by the preview's id, with the held value, as one named step.
+        previews.Prepare("layout.stacked", "Stacked", "layout.6cs", arranged => arranged.SetPairArrangement("stacked", .5)); held = previews.Current!;
+        Equal(previews.ApplyReason("layout.studio"), "no layout preview is named layout.studio", "Apply of another id"); Equal(previews.ApplyReason("layout.stacked"), null, "Apply of the held id"); Equal(previews.ApplyReason(), null, "Apply of what is held");
+        Equal(LayoutPreviews.IdOf("preview:layout.stacked"), "layout.stacked", "the row's argument"); Equal(LayoutPreviews.IdOf("layout:solve"), null, "a layout's name is not a preview"); Equal(LayoutPreviews.IdOf("preview:"), null, "no id");
+        string? refused = "unset";
+        tracker.Run(LayoutPreviews.StepName(held), () => refused = previews.Apply("layout.stacked"));
+        Check(refused == null && model.PairArrangement == "stacked" && previews.Current == null && previews.Revision == 1, "Apply did not arrange the frame by the held value");
+        Check(layout.Steps.Count == steps + 1 && layout.Steps[^1].Name == "Layout preview: Stacked", "Apply is not one named step of the layout history");
+        Equal(tracker.Execute("layout.undo", null), null, "the layout history's undo"); Check(model.Store() == before, "layout.undo did not take the applied layout back");
+
+        // Stale after any layout change: it is said and not applied, and a refused Apply makes no step.
+        previews.Prepare("layout.stacked", "Stacked", "layout.6cs", arranged => arranged.SetPairArrangement("stacked", .5)); held = previews.Current!;
+        Check(held.Revision == previews.Revision && !previews.Stale, "a fresh preview is stale");
+        Check(model.SetPairMaximised(true) && !previews.Stale, "a change that is not of the stored arrangement made the preview stale");
+        Check(model.Drop("log", "editor", DropZone.Tab) && previews.Stale, "a layout change did not make the preview stale");
+        // The frame records the solver's own change after it is laid out, as its tracker does on a rebuild.
+        tracker.Record();
+        string changed = model.Store(); int now = layout.Steps.Count;
+        Equal(previews.ApplyReason(), "the layout changed after Stacked was prepared; run layout.stacked again", "why a stale preview is not applied");
+        tracker.Run(LayoutPreviews.StepName(held), () => refused = previews.Apply());
+        Check(refused == LayoutPreviews.StaleReason(held) && model.Store() == changed && ReferenceEquals(previews.Current, held) && layout.Steps.Count == now, "a stale preview was applied or made a step");
+        // The program runs again: the new preview is read at the new revision.
+        Equal(previews.Prepare("layout.stacked", "Stacked", "layout.6cs", arranged => arranged.SetPairArrangement("stacked", .5)), null, "the program runs again");
+        Check(!previews.Stale && previews.Current!.Revision == previews.Revision && previews.Apply() == null && model.PairArrangement == "stacked" && model.IsOpen("log"), "the new preview does not apply on the changed layout");
+        // The words.
+        Equal(LayoutPreviews.ChipText(held, false), "Layout: Stacked", "the chip"); Equal(LayoutPreviews.ChipText(held, true), "Layout: Stacked (stale)", "a stale chip");
+        Equal(LayoutPreviews.ChipTip(held, false), "A layout prepared by layout.stacked (layout.6cs). Open it to see what it would change; nothing moves before Apply", "the chip's tooltip");
+        Equal(LayoutPreviews.PreparedLine(held), "Stacked: a layout is prepared; its chip in the top bar opens it", "what preparing says");
+        Equal(LayoutPreviews.AppliedLine(held), "Applied the layout Stacked", "what Apply says"); Equal(LayoutPreviews.DismissedLine(held), "Dismissed the layout Stacked", "what Dismiss says");
+    }
+
+    // C20 (ADR-D03.6): the schematic of a prepared layout, as the frame would show it. Its boxes are each open dock
+    // panel, the two main views by the pair's arrangement and ratio, and each group of panes with its tabs, in
+    // fractions of the frame; and it marks the panes the layout would close, which are shown now and not by it.
+    private static void D03C20TheSchematicNamesItsBoxesAndWhatCloses()
+    {
+        FrameModel model = PreviewDesk();
+        var previews = new LayoutPreviews(model);
+        string Lines(IEnumerable<LayoutBox> boxes) => string.Join("; ", boxes.Select(box =>
+            FormattableString.Invariant($"{box.Kind} {string.Join("+", box.Panes)} {box.X:0.###},{box.Y:0.###} {box.W:0.###}x{box.H:0.###}")));
+        // The arrangement in force: both side docks, the pair left of the editor over the canvas.
+        Equal(Lines(LayoutPreviews.Boxes(model)), "dock library 0,0 0.18x1; dock history 0.82,0 0.18x1; view Global 0.18,0 0.192x1; view Local 0.372,0 0.192x1; pane editor 0.564,0 0.256x0.6; pane canvas 0.564,0.6 0.256x0.4", "the boxes of the layout in force");
+        // The Script preset on this frame: the Scripts dock, no right dock, the pair at six tenths, the editor.
+        string script = WorkspaceSet.Parse(Read("data/design/workspaces.json")).Stored["script"];
+        Equal(Lines(previews.Boxes(script)), "dock scripts 0,0 0.18x1; view Global 0.18,0 0.246x1; view Local 0.426,0 0.246x1; pane editor 0.672,0 0.328x1", "the boxes of the prepared layout");
+        Sequence(previews.Closes(script), new[] { "library", "history", "canvas" }, "what the prepared layout would close"); Sequence(previews.Opens(script), new[] { "scripts" }, "what it would open");
+        Equal(LayoutPreviews.ClosesLine(new[] { "Library", "History", "Canvas" }), "Closes: Library, History, Canvas", "the line of what closes"); Equal(LayoutPreviews.ClosesLine(Array.Empty<string>()), "Closes no pane", "the line when nothing closes");
+        // A stacked pair, a bottom dock and a group with two tabs.
+        var other = new FrameModel(); foreach (var dock in model.Docks) foreach (string panel in dock.Value.Panels) other.AddDockPanel(dock.Key, panel);
+        other.Apply(model.Store()); other.ShowDock(DockSide.Right, null); other.ShowDock(DockSide.Bottom, "problems"); other.SetPairArrangement("stacked", .75); other.Drop("canvas", "editor", DropZone.Tab);
+        Equal(Lines(previews.Boxes(other.Store())), "dock library 0,0 0.18x1; dock problems 0.18,0.76 0.82x0.24; view Global 0.18,0 0.492x0.57; view Local 0.18,0.57 0.492x0.19; pane editor+canvas 0.672,0 0.328x0.76", "a stacked pair, a bottom dock and tabs");
+        Sequence(previews.Closes(other.Store()), new[] { "history" }, "a layout that hides one dock"); Sequence(previews.Opens(other.Store()), new[] { "problems" }, "and opens another");
+        // Focus mode shows the pair alone, so every pane and panel closes.
+        other.SetFocusMode(true);
+        Equal(Lines(previews.Boxes(other.Store())), "view Global 0,0 1x0.75; view Local 0,0.75 1x0.25", "focus mode");
+        Sequence(previews.Closes(other.Store()), new[] { "library", "history", "editor", "canvas" }, "what focus mode closes");
+        // A value the validator refuses has no schematic; the frame is as it was.
+        string before = model.Store();
+        Check(previews.Boxes("{}").Count == 0 && previews.Closes("{}").Count == 0 && previews.Opens("{}").Count == 0 && model.Store() == before && model.Refusal == null, "a refused value has boxes, or the schematic touched the frame");
+    }
 
     // C19: the frame's part of the layout rules (ChromeFrame.SelectWorkspace, ResetWorkspace, SaveWorkspace), on a
     // model alone: the layout in use, its own arrangement as the frame stores it, and what the frame said last.

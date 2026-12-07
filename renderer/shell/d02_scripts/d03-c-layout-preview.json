@@ -1,0 +1,19 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-c-layout-preview",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 C20 (ADR-D03.6), in sample mode on the base puzzle: a layout that a program prepares. The history view opens; the sample program layout.stacked runs and prepares a layout: a preview is held, the pair stays side by side and the layout history has no new step; Apply by another id is refused; closing the history view makes the preview stale and Apply is refused with the reason; the program runs again and the new preview is fresh; Apply by the preview's id stacks the pair as one step named after the preview; layout.undo takes it back. The chip, the schematic and its two buttons are a window row of the sitting.",
+  "steps": [
+    {"command": "view.open", "argument": "history"},
+    {"command": "script.layout.stacked"},
+    {"wait_ms": 1500},
+    {"command": "work.layout.set", "argument": "preview:layout.other"},
+    {"command": "view.close", "argument": "history"},
+    {"command": "work.layout.set", "argument": "preview:layout.stacked"},
+    {"command": "script.layout.stacked"},
+    {"wait_ms": 1501},
+    {"command": "work.layout.set", "argument": "preview:layout.stacked"},
+    {"command": "layout.undo"}
+  ]
+}

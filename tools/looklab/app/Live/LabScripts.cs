@@ -287,6 +287,20 @@ internal sealed class LabScripts
 
     private void Fail(string text) => Say(ConsoleKind.Error, text);
 
+    // ADR-D03 C20 (ADR-D03.6): on a frame that holds layout previews a program re-tiles nothing. Its layout is prepared
+    // as a preview, by the whole value its change gives on a copy of the arrangement, and the solver applies it from
+    // its chip. On Look Lab's own frame, which holds none, the run arranges the frame as it always did.
+    private bool Prepared(string command, ScriptEntry entry, string name, Func<FrameModel, bool> change)
+    {
+        if (frame.Previews is not { } previews) return false;
+        string id = entry.Program + "." + entry.Name;
+        string? refused = previews.Prepare(id, name, entry.Program + ".6cs", change);
+        if (refused == null) Say(ConsoleKind.Echo, id + ": a layout is prepared", LayoutPreviews.PreparedLine(previews.Current!));
+        else if (refused == LayoutPreviews.Same) Say(ConsoleKind.Echo, id + ": " + refused, name + ": " + refused);
+        else { failed.Add(command); Fail(id + ": " + refused); }
+        return true;
+    }
+
     private void Result(ScriptEntry entry, string value, string? notice = null)
     {
         Results.Set(entry, value); LastResult = $"{entry.Program}.{entry.Name}({Argument(entry)}) = {value}";
@@ -364,10 +378,14 @@ internal sealed class LabScripts
                 if (!frame.Model.IsOpen("canvas")) frame.Model.Drop("canvas", FrameModel.Pair, DropZone.Bottom); else frame.Model.Activate("canvas");
                 Result(entry, "12", "12 fibres drawn"); break;
             case "script.layout.side_by_side":
+                if (Prepared(command, entry, "Side by side", model => model.SetPairArrangement("side", .5))) break;
                 demo.LayoutRun("Script: side by side", () => frame.Model.SetPairArrangement("side", .5)); frame.Say("Side by side"); break;
             case "script.layout.stacked":
+                if (Prepared(command, entry, "Stacked", model => model.SetPairArrangement("stacked", .5))) break;
                 demo.LayoutRun("Script: stacked", () => frame.Model.SetPairArrangement("stacked", .5)); frame.Say("Stacked"); break;
             case "script.layout.studio":
+                // C20: a layout preview holds the arrangement alone; the run's density and key steps are not part of it.
+                if (Prepared(command, entry, "Studio", model => model.SetPairArrangement("stacked", .6))) break;
                 // Layout, density and a key in one run: one step of the layout history.
                 demo.LayoutRun("Script: studio", () =>
                 {

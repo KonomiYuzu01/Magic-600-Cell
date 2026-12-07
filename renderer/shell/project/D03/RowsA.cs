@@ -130,6 +130,8 @@ public sealed class RowsA : IShellRows
         // The shell's own words for a row that needs an argument, and the key sets' for a name they do not hold.
         KeymapFileRow when argument == null => "it needs an argument; choose one of its rows",
         KeymapFileRow => KeySets.Unavailable(KeySetNames?.Invoke(), KeySetOf(argument)),
+        // C20 (ADR-D03.6): a prepared layout is applied by its preview's id, never by a name.
+        LayoutRow when LayoutPreviews.IdOf(argument) is { } previewed => GodotObject.IsInstanceValid(Frame) && Frame!.Previews is { } held ? held.ApplyReason(previewed) : LayoutPreviews.NoPreview,
         LayoutRow when LayoutOf(argument) == null => "it needs an argument; choose one of its rows",
         FocusRow or MaximiseRow when argument is not (null or "on" or "off") => "nothing to do for " + argument,
         // The radial needs the grip, which is the live Jumble session's; a path says why it cannot run, the present
@@ -155,6 +157,8 @@ public sealed class RowsA : IShellRows
             case CommitRow: Presented?.Execute(ShellPreview.CommitRow, argument, asked); break;
             case KeyDisclosure.Row when GodotObject.IsInstanceValid(Keys): Keys!.Disclosure.Set(argument); break;
             case KeymapFileRow when KeySetOf(argument) is { } name: ApplyKeySet?.Invoke(name); break;
+            // C20: Apply of a prepared layout, the solver's action: one named step of the layout history.
+            case LayoutRow when LayoutPreviews.IdOf(argument) is { } previewed && GodotObject.IsInstanceValid(Frame): RowsC.ApplyPreview(Frame!, previewed); break;
             // A13: the frame's own layout change, which its layout history records; no session step is made.
             case LayoutRow when LayoutOf(argument) is { } layout && GodotObject.IsInstanceValid(Frame):
                 if (!Frame!.SelectWorkspace(layout)) Frame.Say("No layout is named " + layout, true);
