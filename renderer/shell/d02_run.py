@@ -3270,12 +3270,14 @@ def expect_rail_locks(dumps: list[dict], source: dict, state: str | None) -> lis
     if [dump["do"] for dump in dumps] != RAIL_LOCK_STEPS:
         return [f"the steps written were {[dump['do'] for dump in dumps]}"]
     problems = []
-    lock_line = re.compile(r"^O\d\d lock: (whole orbit|(positions|identities|a block)(, (identities|a block))*)$")
+    lock_line = re.compile(r"^O\d\d lock: (none|whole orbit|(positions|identities|a block)(, (identities|a block))*)$")
     for i in (1, 5):
-        locks = [line for text in texts(dumps[i], "rail") for line in text.splitlines()]
+        # ADR-D03 D8: with D02 on the rail names its open cells too, each as "lock: none"; those are not locks.
+        lines = [line for text in texts(dumps[i], "rail") for line in text.splitlines()]
+        locks = [line for line in lines if not line.endswith(" lock: none")]
         if not locks:
             problems.append(f"step {i}: the rail spells no lock")
-        bad = [line for line in locks if not lock_line.match(line)]
+        bad = [line for line in lines if not lock_line.match(line)]
         if bad:
             problems.append(f"step {i}: lock lines that name no kind: {bad[:3]}")
         words = " ".join(locks)
@@ -3297,7 +3299,7 @@ def expect_rail_locks(dumps: list[dict], source: dict, state: str | None) -> lis
         problems.append(f"the check-mode chip reads {shown}")
     elif not (modes[0] != modes[1] and modes[2] == modes[0]):
         problems.append(f"the chip's mode went {modes}, not there and back")
-    print(f"rail-locks: modes {modes}; locks {[line for text in texts(dumps[1], 'rail') for line in text.splitlines()][:6]}")
+    print(f"rail-locks: modes {modes}; locks {[line for text in texts(dumps[1], 'rail') for line in text.splitlines() if not line.endswith(' lock: none')][:6]}")
     return problems
 
 

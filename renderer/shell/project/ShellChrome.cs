@@ -139,6 +139,8 @@ public sealed class ShellChrome
         var frame = Frame = new ChromeFrame(look.Resolve(), WorkspaceSet.Load(Path.Combine(folder, "workspaces.json"))) { OpenGround = live, LocalDrawn = live && ShellJumble.On };
         frame.Overlays.ChildEnteredTree += child => { if (child is ChromeOverlay overlay) overlay.Motions = motions; };
         frame.Name = "ShellChrome";
+        // ADR-D03 D8: with D02 on, the lamp and Problems show a failure's file by its name; the log file keeps its path.
+        ChromeErrors.FileNames = ShellJumble.On;
         parent.AddChild(frame);
         // A check's aid: M600_FRAME_PICTURE names a file that gets the window's own picture (the frame without the
         // core's picture, which lies beneath the window) a few seconds after the start.
@@ -511,6 +513,8 @@ public sealed class ShellChrome
             if (keyMap != null) keyMap.StopArmed = () => jobs.Armed != null;
             // ADR-D03 B7, B8 (ADR-D03.28, .29): the strip's cells read their sentences, and a change says who made it.
             _strip = sample.Solve.Demo; sample.Solve.Strip.Reads = true;
+            // ADR-D03 D8: the rail's screen text names all 35 cells, each by the name a click by text takes.
+            sample.Solve.Rail.NamesAll = true;
             // ADR-D03 D7 (ADR-D03.54; T5-Q10): a stopped job's Tasks row offers Rerun; each origin's host runs it again.
             SampleMount mount = sample;
             jobs.Reruns["script"] = mount.Scripts.Rerun; jobs.Reruns["tasks"] = _ => mount.Inspect.StartTask();

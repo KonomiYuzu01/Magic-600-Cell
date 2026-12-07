@@ -504,5 +504,68 @@ class D7Rerun(unittest.TestCase):
         self.assertIn("case EscStep.Stopped: frame.Say(EscArm.StoppedWords(job!)); return true;", chrome)
 
 
+class D8DumpAndLamp(unittest.TestCase):
+    """Part 2, D8 (run findings): the rail's dump lines name all 35 cells, and the lamp shows no raw path."""
+
+    @staticmethod
+    def dumps(rail: str) -> list[dict]:
+        sys.path.insert(0, str(SHELL))
+        try:
+            import importlib
+            run = importlib.import_module("d02_run")
+        finally:
+            sys.path.remove(str(SHELL))
+        chip = ["Net \u00b7 unchecked", "Strict \u00b7 unchecked", "Net \u00b7 unchecked"]
+        frames = {1: chip[0], 3: chip[1], 5: chip[2]}
+        return run, [{"do": do, "lines": [["rail", rail]] + ([["frame", frames[i]]] if i in frames else [])}
+                     for i, do in enumerate(run.RAIL_LOCK_STEPS)]
+
+    def test_the_rail_names_every_cell_by_the_name_a_click_takes(self):
+        self.assertIn("(nameof(D03D8TheDumpNamesEveryCell), D03D8TheDumpNamesEveryCell)", text(LAB / "tests" / "D03DTests.cs"))
+        model = text(LAB / "app" / "Chrome" / "Model" / "Solving.cs")
+        self.assertIn('public static string Line(RailCell cell) => $"{cell.Id} lock: {Protections.Words(cell.Protection)}";', model)
+        self.assertIn("cells.Where(cell => all || cell.Protection != ProtectionKinds.None).Select(Line);", model)
+        rail = text(LAB / "app" / "Chrome" / "Ui" / "OrbitRail.cs")
+        self.assertIn("public bool NamesAll { get; set; }", rail)
+        self.assertIn('public string LockWords => string.Join("\\n", OrbitRailModel.Lines(rail.Cells(), rail.NamesAll));', rail)
+        # Only the shell asks for every cell, with D02 on in sample mode: Look Lab's rail spells its locks as before.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)")
+        self.assertIn("sample.Solve.Rail.NamesAll = true;", chrome[on:on + 1400])
+        self.assertNotIn("NamesAll = ", "".join(text(path) for path in (LAB / "app").rglob("*.cs")))
+        # A click by text takes a cell's id or its whole dump line.
+        self.assertIn("if (all[i].Id == wanted || OrbitRailModel.Line(all[i]) == wanted)", text(PROJECT / "D02" / "ShellJumble.cs"))
+
+    def test_the_rail_locks_row_reads_a_rail_that_names_every_cell(self):
+        locked = ["O01 lock: whole orbit", "O02 lock: positions", "O03 lock: identities", "O04 lock: positions, a block"]
+        every = locked + [f"O{i:02d} lock: none" for i in range(5, 36)]
+        self.assertEqual(len(every), 35)
+        for lines in (locked, every):
+            run, dumps = self.dumps("\n".join(lines))
+            self.assertEqual(run.expect_rail_locks(dumps, {}, None), [])
+        # A rail of open cells only spells no lock, and a line that names no kind is still refused.
+        run, dumps = self.dumps("\n".join(f"O{i:02d} lock: none" for i in range(1, 36)))
+        self.assertIn("step 1: the rail spells no lock", run.expect_rail_locks(dumps, {}, None))
+        run, dumps = self.dumps("\n".join(locked + ["O05 lock: partial", "O06 open"]))
+        problems = run.expect_rail_locks(dumps, {}, None)
+        self.assertTrue(any("O05 lock: partial" in problem and "O06 open" in problem for problem in problems), problems)
+
+    def test_the_lamp_and_problems_show_a_file_by_its_name(self):
+        log = text(LAB / "app" / "Chrome" / "Model" / "ErrorLog.cs")
+        self.assertIn("public static string Line(string text, bool names) => names ? Paths.Replace(Line(text), path => Leaf(path.Value)) : Line(text);", log)
+        # The log file still takes the whole text: only the shown line is cut.
+        self.assertIn('File.AppendAllText(file, DateTime.Now.ToString("HH:mm:ss ", System.Globalization.CultureInfo.InvariantCulture) + text + "\\n");', log)
+        errors = text(LAB / "app" / "Chrome" / "Ui" / "ChromeErrors.cs")
+        self.assertIn("public static bool FileNames { get; set; }", errors)
+        self.assertIn("first = ErrorLog.Line(now.Fresh[0], ChromeErrors.FileNames);", errors)
+        self.assertIn("Problems.Report(Severity.Error, ErrorLog.Line(failure, ChromeErrors.FileNames), Source, 0);", errors)
+        # The shell turns it on with D02 on, before the sample mounts the lamp; nothing in Look Lab does.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("ChromeErrors.FileNames = ShellJumble.On;", chrome)
+        self.assertLess(chrome.index("ChromeErrors.FileNames = ShellJumble.On;"), chrome.index("new SampleMount("))
+        self.assertLess(chrome.index("ChromeErrors.FileNames = ShellJumble.On;"), chrome.index("ChromeErrors.Mount("))
+        self.assertNotIn("FileNames = ", "".join(text(path) for path in (LAB / "app").rglob("*.cs")))
+
+
 if __name__ == "__main__":
     unittest.main()

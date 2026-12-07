@@ -453,6 +453,14 @@ public static class OrbitRailModel
         string status = !r.Known || r.UnknownFrames > 0 ? "unknown_frame" : r.ExactlySolved ? "solved" : r.LastBuffer == "permitted" ? "permitted_residual" : "open";
         return new RailCell(id, OrbitAtlas.Name(id), facts.Orientation, r.Level(facts.Pieces), r.ExactlySolved, r.Lock, id == state.Orbit, state.Next is { } n && n.Orbit == id, status, r.Protection);
     }).ToArray();
+
+    // The rail's screen text (ADR-D01.65; ADR-D03 D8). A cell's line begins with its id, the name a click by text
+    // takes, and spells its lock as its tooltip does, "none" for an open cell. `all` lists every cell in the rail's
+    // order; else only the locked ones are listed.
+    public static string Line(RailCell cell) => $"{cell.Id} lock: {Protections.Words(cell.Protection)}";
+
+    public static IEnumerable<string> Lines(IEnumerable<RailCell> cells, bool all) =>
+        cells.Where(cell => all || cell.Protection != ProtectionKinds.None).Select(Line);
 }
 
 // The typed orbit jump: a held orbit key followed by two digits.

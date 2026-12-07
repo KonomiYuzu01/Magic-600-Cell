@@ -41,6 +41,8 @@ public sealed partial class OrbitRail : PanelContainer
     public event Action<int>? Chosen;
     public void SetOrder(bool byId) { ByOrbitId = byId; Refresh(); Safe.Raise(OrderChanged); }
     public IReadOnlyList<RailCell> Cells() => OrbitRailModel.Cells(Demo.State, ByOrbitId);
+    // ADR-D03 D8: whether the screen text names every cell, an open one too; a host turns it on, else only the locks are spelled.
+    public bool NamesAll { get; set; }
     public void Recolour() => Refresh();
 
     // A click selects the working orbit; a click on the working orbit opens and closes its cell in place.
@@ -229,6 +231,5 @@ internal sealed partial class RailCells : Control
     }
 
     // The locks in words, cell by cell (ADR-D01.65), for the screen text: drawn marks are spelled as their tooltips are.
-    public string LockWords => string.Join("\n", rail.Cells().Where(cell => cell.Protection != ProtectionKinds.None)
-        .Select(cell => $"{cell.Id} lock: {Protections.Words(cell.Protection)}"));
+    public string LockWords => string.Join("\n", OrbitRailModel.Lines(rail.Cells(), rail.NamesAll));
 }

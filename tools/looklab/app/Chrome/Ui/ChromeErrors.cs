@@ -14,6 +14,9 @@ public static class ChromeErrors
     private static ChromeErrorListener? listener;
     private static bool leaving;
     public static bool Installed => listener != null;
+    // ADR-D03 D8: whether the lamp and Problems show a failure's file by its name, not by its path (ErrorLog.Line). A
+    // host turns it on before it mounts the lamp; the log file keeps the path either way.
+    public static bool FileNames { get; set; }
     public static int Count => Log.Count;
     public static System.Collections.Generic.IReadOnlyList<string> All => Log.All;
 
@@ -110,8 +113,8 @@ public sealed partial class ErrorLamp : Node
         ErrorsSince now = ChromeErrors.Log.Since(cleared, shown);
         if (now.Fresh.Count == 0 && !now.Restarted) return;
         if (now.Restarted) first = "";
-        if (first.Length == 0 && now.Fresh.Count > 0) first = ErrorLog.Line(now.Fresh[0]);
-        foreach (string failure in now.Fresh) Problems.Report(Severity.Error, ErrorLog.Line(failure), Source, 0);
+        if (first.Length == 0 && now.Fresh.Count > 0) first = ErrorLog.Line(now.Fresh[0], ChromeErrors.FileNames);
+        foreach (string failure in now.Fresh) Problems.Report(Severity.Error, ErrorLog.Line(failure, ChromeErrors.FileNames), Source, 0);
         shown = now.Shown; cleared = now.Cleared;
         if (GodotObject.IsInstanceValid(frame)) frame.SetAlert(shown, shown == 0 ? "" : first);
     }

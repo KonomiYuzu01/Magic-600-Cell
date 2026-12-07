@@ -24,7 +24,7 @@
       "id": "lv3-residual",
       "level": "LV3",
       "state": "mid-solve",
-      "digest": "6be0769b913214b8f979c2bf646eae3a8203002ab71080a2b37e16ccca9b6930",
+      "digest": "cad42507ef4bf975788ba6e9901ab7ecd89a0b7e08c40fb229c6e7e677190bdf",
       "task": "Make O33 the working orbit and read the strip's Residual: how many of its positions are not at Home.",
       "answer": {
         "kind": "value",
@@ -35,7 +35,7 @@
       "id": "lv3-unknown",
       "level": "LV3",
       "state": "mid-solve",
-      "digest": "6be0769b913214b8f979c2bf646eae3a8203002ab71080a2b37e16ccca9b6930",
+      "digest": "cad42507ef4bf975788ba6e9901ab7ecd89a0b7e08c40fb229c6e7e677190bdf",
       "task": "Make O14 the working orbit and read the strip's Residual.",
       "answer": {
         "kind": "value",
@@ -55,7 +55,7 @@
       "id": "lv5-wanted",
       "level": "LV5",
       "state": "mid-solve",
-      "digest": "6be0769b913214b8f979c2bf646eae3a8203002ab71080a2b37e16ccca9b6930",
+      "digest": "cad42507ef4bf975788ba6e9901ab7ecd89a0b7e08c40fb229c6e7e677190bdf",
       "task": "Name p3415 as the Target and read from the strip where its Wanted piece is now.",
       "answer": {
         "kind": "value",
@@ -66,7 +66,7 @@
       "id": "lv5-buffer",
       "level": "LV5",
       "state": "mid-solve",
-      "digest": "6be0769b913214b8f979c2bf646eae3a8203002ab71080a2b37e16ccca9b6930",
+      "digest": "cad42507ef4bf975788ba6e9901ab7ecd89a0b7e08c40fb229c6e7e677190bdf",
       "task": "Assign p3599 as Buffer B and read from the strip which piece it holds.",
       "answer": {
         "kind": "value",

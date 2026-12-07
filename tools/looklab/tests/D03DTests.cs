@@ -28,6 +28,7 @@ internal static partial class Program
         (nameof(D03DTheEchoSinceTheLastDump), D03DTheEchoSinceTheLastDump),
         (nameof(D03D6TheBarEchoesItsCall), D03D6TheBarEchoesItsCall),
         (nameof(D03D7AStoppedJobOffersRerun), D03D7AStoppedJobOffersRerun),
+        (nameof(D03D8TheDumpNamesEveryCell), D03D8TheDumpNamesEveryCell),
     };
 
     // D-F4: the echo rows logged since a reader's last read, its typed lines, results and errors left out; past the
@@ -485,5 +486,60 @@ internal static partial class Program
         Check(panel.Contains("if (Model.CanRerun(task))", StringComparison.Ordinal) && panel.Contains("() => Model.Rerun(task.Id), FeedbackModel.RerunWord);", StringComparison.Ordinal), "the Tasks row does not offer Rerun");
         Equal(FeedbackModel.RerunWord, "Rerun", "the word");
         Check(Read("app/Live/LabScripts.cs").Contains("public void Rerun(TaskItem task)", StringComparison.Ordinal), "the scripts host cannot run a stopped run again");
+    }
+
+    // D8 (run findings: the rail's screen text named only the locked cells, so a click by text had no name to take for
+    // an open one; a missing sample file wrote its whole path to the error lamp): the rail's lines name all 35 cells,
+    // each beginning with its id; the lamp's line shows a file by its name, and a line with no path is unchanged.
+    private static void D03D8TheDumpNamesEveryCell()
+    {
+        var demo = new SolvingDemo(Atlas);
+        foreach (string id in new[] { "mid", "endgame", "fresh" })
+        {
+            Check(demo.Show(id), "no demo state " + id);
+            foreach (bool byId in new[] { false, true })
+            {
+                IReadOnlyList<RailCell> cells = OrbitRailModel.Cells(demo.State, byId);
+                string[] every = OrbitRailModel.Lines(cells, true).ToArray(), locks = OrbitRailModel.Lines(cells, false).ToArray();
+                Equal(every.Length, OrbitAtlas.Count, $"{id}: the rail's lines");
+                // Each line begins with the name a click by text takes, in the rail's order, and each name is said once.
+                Sequence(every.Select(line => line.Split(' ')[0]), cells.Select(cell => cell.Id), $"{id}: the names");
+                Equal(every.Distinct().Count(), OrbitAtlas.Count, $"{id}: a line said twice");
+                for (int i = 0; i < cells.Count; i++)
+                    Equal(every[i], cells[i].Id + " lock: " + (cells[i].Protection == ProtectionKinds.None ? "none" : Protections.Words(cells[i].Protection)), $"{id}: cell {cells[i].Id}");
+                // Without the host's word only the locks are spelled, as before.
+                Sequence(locks, every.Where(line => !line.EndsWith(" lock: none", StringComparison.Ordinal)), $"{id}: the locks alone");
+                Equal(locks.Length, cells.Count(cell => cell.Protection != ProtectionKinds.None), $"{id}: the locked cells");
+            }
+        }
+        Check(demo.Show("mid") && OrbitRailModel.Lines(OrbitRailModel.Cells(demo.State, false), false).Any(), "the mid-solve sample locks nothing");
+        Check(Read("app/Chrome/Ui/OrbitRail.cs").Contains("OrbitRailModel.Lines(rail.Cells(), rail.NamesAll)", StringComparison.Ordinal), "the rail's screen text is not the model's lines");
+
+        // The lamp's line: the first line of the failure, with each absolute path cut to its last name.
+        (string Failure, string Shown)[] failures =
+        {
+            ("first\nsecond", "first"),
+            ("InvalidOperationException: a panel could not repaint\n   at X.Y() in C:\\src\\x.cs:line 4", "InvalidOperationException: a panel could not repaint"),
+            ("FileNotFoundException: Could not find file 'C:\\Users\\some one\\work\\sample-root\\session.json'.\n   at System.IO", "FileNotFoundException: Could not find file 'session.json'."),
+            ("Failed to open file 'C:/Users/someone/AppData/Roaming/app/sample root/atlas.json'.", "Failed to open file 'atlas.json'."),
+            ("could not read /home/someone/work/sample-root/session.json: No such file or directory", "could not read session.json: No such file or directory"),
+            ("\\\\server\\share\\some folder\\my file.6cs is missing", "my file.6cs is missing"),
+            ("the folder C:\\Users\\someone\\work\\ has no sample", "the folder work has no sample"),
+            ("at x.cs:line 12 in C:\\src\\app\\x.cs:line 12", "at x.cs:line 12 in x.cs:line 12"),
+            ("file:///C:/Users/someone/x.json", "file:///x.json"),
+        };
+        foreach ((string failure, string shown) in failures)
+        {
+            Equal(ErrorLog.Line(failure, true), shown, "the lamp's line");
+            Equal(ErrorLog.Line(failure, false), ErrorLog.Line(failure), "a host that did not ask");
+            Check(!ErrorLog.Line(failure, true).Contains("someone", StringComparison.Ordinal) && !ErrorLog.Line(failure, true).Contains("some one", StringComparison.Ordinal), "a folder's name shows: " + ErrorLog.Line(failure, true));
+        }
+        // A line with no absolute path is shown as written: a project path, a URL, a ratio, a source place.
+        foreach (string plain in new[] { "res://sample-root/session.json did not load", "see https://example.org/a/b for the passed/failed count", "Net \u00b7 failed: 3 / 5 / 7 cells",
+            "unknown word `swep`; did you mean `sweep`?", "Residual: O13 \u00b7 5 of 60 not exact", "core/io/file_access.cpp:123 - the file did not open", "Ctrl+/ has no binding", "ratio 1/2 and/or 3" })
+            Equal(ErrorLog.Line(plain, true), plain, "a line with no path");
+        // The log keeps the whole text: only the shown line is cut.
+        var log = new ErrorLog(); log.Add(failures[2].Failure);
+        Equal(log.All[0], failures[2].Failure, "the log's text");
     }
 }
