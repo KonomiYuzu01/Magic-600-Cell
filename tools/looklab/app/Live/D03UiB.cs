@@ -13,6 +13,74 @@ internal static class D03UiB
     public static void Run(Node host, ChromeFrame frame, string fault)
     {
         ScriptTablesTreesAndPlaceholder(host, frame, fault);
+        CyclesDrawsThreePanesOnOneLayout(host, frame, fault);
+    }
+
+    // B13 (ADR-D03.33; ADR-D01.76; D03-S-17): the Cycles tool's panel. It mounts as a program's panel does, by its
+    // id, and is framed as a built-in tool's. Under its title are the orbits the read covers, then three panes side
+    // by side, Before, Operation and After, on one layout: a slot is at the same place in each. Only Operation
+    // draws arrows. An orbit's button shows that orbit, and the panel follows the Library's selection. The panes
+    // take no input and the state is as it was.
+    private static void CyclesDrawsThreePanesOnOneLayout(Node host, ChromeFrame frame, string fault)
+    {
+        LabScripts scripts = LabFrame.ScriptsOf(frame); LabSolve solve = LabFrame.SolveOf(frame);
+        string slots = scripts.Slots.Store(), layout = frame.Model.Store();
+        string? selected = solve.Library.Selected;
+        SolvingState state = solve.Demo.State; int revision = state.Revision;
+        static T Part<T>(Node within, string name) where T : Node => within.FindChild(name, true, false) as T ?? throw new Exception("d03-ui B: " + name + " is not in the Cycles panel");
+        static string Want(IReadOnlyDictionary<int, int>? pieces, int slot) => pieces == null ? CyclesTool.UnknownPiece : CyclesTool.N(pieces[slot]);
+        try
+        {
+            Require(frame.FindChild(CyclesPanel.PanelName, true, false) == null, fault, "the Cycles panel shows before it is mounted");
+            Require(solve.Library.Select("Three-cycle A") == null, fault, "the sample macro is not in the Library");
+            scripts.Mount(CyclesTool.PanelId); frame.Flush();
+            ScriptPanelHost slot = Find<ScriptPanelHost>(frame).Single(h => h.PanelId == CyclesTool.PanelId);
+            Require(slot.Author == AuthorClass.BuiltIn && slot.Spec?.Title == CyclesTool.Name && slot.Spec.Program == CyclesTool.Program, fault, "the panel is not mounted as a built-in tool's");
+            // An orbit's button shows that orbit.
+            Part<Button>(Part<CyclesPanel>(frame, CyclesPanel.PanelName), CyclesPanel.OrbitName(6)).EmitSignal(BaseButton.SignalName.Pressed); frame.Flush();
+            CyclesPanel panel = Part<CyclesPanel>(frame, CyclesPanel.PanelName);
+            CyclesShown shown = panel.Shown;
+            CyclesRead read = shown.Drawn ?? throw new Exception("d03-ui B: the sample macro has no cycles on O06: " + shown.Refusal);
+            Require(shown.Orbit == 6 && Part<Label>(panel, CyclesPanel.TitleName).Text == "Three-cycle A on O06" && Part<Button>(panel, CyclesPanel.OrbitName(6)).ButtonPressed
+                && !Part<Button>(panel, CyclesPanel.OrbitName(0)).ButtonPressed, fault, "an orbit's button did not show its orbit");
+            Require(Part<Control>(panel, CyclesPanel.OrbitsName).GetChildren().Select(child => child.Name.ToString()).SequenceEqual(shown.Orbits.Select(o => CyclesPanel.OrbitName(o.Orbit)))
+                && shown.Orbits.All(o => Part<Button>(panel, CyclesPanel.OrbitName(o.Orbit)).TooltipText == CyclesTool.OrbitTip(o.Orbit, o.Moved)), fault,
+                "the orbits' buttons are not the orbits the read covers, each with what the operation does to it");
+            // Three panes side by side, in their order, on one layout.
+            IReadOnlyList<CyclesPaneView> panes = panel.Panes;
+            Require(Part<Control>(panel, CyclesPanel.PanesName) is HBoxContainer && panes.Select(p => p.Pane).SequenceEqual(CyclesTool.Panes.Select(p => p.Pane))
+                && panes.Select(p => p.Name.ToString()).SequenceEqual(CyclesTool.Panes.Select(p => CyclesPanel.PaneName(p.Pane)))
+                && panes.Select(p => ((Label)p.GetParent().GetChild(0)).Text).SequenceEqual(new[] { "Before", "Operation", "After" }), fault,
+                "the panes are not Before, Operation and After side by side");
+            Require(panes.All(p => ReferenceEquals(p.Places, panes[0].Places) && p.Read == read) && panes[0].Places.Select(p => p.Slot).SequenceEqual(read.Cycles.SelectMany(cycle => cycle)), fault,
+                "the three panes do not share one layout of the read's slots");
+            foreach (CyclesPaneView pane in panes) pane.Size = new Vector2(180, 150);
+            Require(panes[0].Places.All(place => panes.All(p => p.At(place) == panes[0].At(place)) && new Rect2(Vector2.Zero, panes[0].Size).HasPoint(panes[0].At(place))), fault,
+                "a slot is not at the same place in the three panes, inside the pane");
+            // Only Operation draws arrows: one from each slot to the slot its piece goes to.
+            Require(panes[0].Arrows.Count == 0 && panes[2].Arrows.Count == 0 && panes[1].Arrows.Count == read.Moved && panes[1].Arrows.SequenceEqual(CyclesTool.Arrows(read, CyclesPane.Operation)), fault,
+                "the operation arrows are not Operation's alone");
+            Require(read.Cycles.SelectMany(cycle => cycle).All(s => panes[0].TextAt(s) == Want(read.Before, s) && panes[1].TextAt(s) == null && panes[2].TextAt(s) == Want(read.After, s)), fault,
+                "Before and After do not give the piece each slot holds");
+            // Its words are read from the screen, with the tool's declaration last.
+            string[] said = ScreenText.Of(panel).Select(line => line.Text).ToArray();
+            Require(shown.Lines.All(said.Contains) && said[^1] == CyclesTool.Declared.Line() && said[0] == shown.Title, fault, "the panel's words are not read from the screen: " + string.Join(" | ", said));
+            // The panes take no input, and the panel's only controls are the orbits' buttons.
+            Require(panes.All(p => p.MouseFilter == Control.MouseFilterEnum.Ignore) && Find<BaseButton>(panel).All(button => button.GetParent().Name == CyclesPanel.OrbitsName)
+                && !Find<LineEdit>(panel).Any() && !Find<TextEdit>(panel).Any(), fault, "the panel has a control that is no orbit's button");
+            // It follows the Library's selection and keeps its orbit.
+            Require(solve.Library.Select("Swap pair B") == null, fault, "the second sample macro is not in the Library"); frame.Flush();
+            panel = Part<CyclesPanel>(frame, CyclesPanel.PanelName);
+            Require(panel.Shown.Operation == "Swap pair B" && panel.Shown.Orbit == 6 && Part<Label>(panel, CyclesPanel.TitleName).Text == "Swap pair B on O06", fault,
+                "the panel does not follow the Library's selection, or lost its orbit");
+            Require(state.Revision == revision && solve.Demo.State == state, fault, "the Cycles panel changed the state");
+            GD.Print("LOOKLAB_D03_CYCLES panes=" + panes.Count + " arrows=" + panes[1].Arrows.Count + " cycles=" + read.Cycles.Count);
+        }
+        finally
+        {
+            if (selected != null) solve.Library.Select(selected);
+            scripts.Slots.Restore(slots); frame.Model.Apply(layout); frame.Flush();
+        }
     }
 
     // B6, rows D03-P-36 and D03-P-37 (ADR-D01.29, .30, .32): a program's panel draws a table and a tree with the host's

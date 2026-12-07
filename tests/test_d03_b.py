@@ -676,5 +676,160 @@ class B9EarnedAgain(unittest.TestCase):
         self.assertIn("// Both are set only here, with D02 on, because the D03 key overlay (keymap-d03.json) loads only with D02 on", chrome)
 
 
+class B13Cycles(unittest.TestCase):
+    """B13 (ADR-D03.33; ADR-D01.76; T3-Q7 (A); D03-S-17): the Cycles tool, on the sample rule. The behaviour is the
+    console test's (D03B13*), the Look Lab check's and the window script's; these pin the three panes on one layout,
+    that only Operation has arrows and that they are chrome lines, that the tool reads and changes nothing, that
+    unknown is never zero, how the panel mounts, and the script's expectation."""
+
+    MODEL = LAB / "app" / "Chrome" / "Model" / "Cycles.cs"
+    PANEL = LAB / "app" / "Chrome" / "Ui" / "CyclesPanel.cs"
+    HOST = LAB / "app" / "Live" / "LabScripts.cs"
+    SOLVE = LAB / "app" / "Live" / "LabSolve.cs"
+
+    @staticmethod
+    def code(source: str) -> str:
+        return "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("//"))
+
+    def test_three_panes_side_by_side_on_one_layout(self):
+        model, panel = text(self.MODEL), text(self.PANEL)
+        self.assertIn('(CyclesPane.Before, "Before"), (CyclesPane.Operation, "Operation"), (CyclesPane.After, "After"),', model)
+        # The layout reads the cycles and nothing else, and the panel builds it once for the three panes.
+        self.assertIn("public static IReadOnlyList<CyclePlace> Places(CyclesRead read)", model)
+        places = model.split("public static IReadOnlyList<CyclePlace> Places(CyclesRead read)")[1].split("    // What a pane says")[0]
+        for word in ("Before", "After", "pane", "Random", "DateTime"):
+            self.assertNotIn(word, places, word)
+        self.assertEqual(panel.count("CyclesTool.Places("), 1)
+        self.assertIn("IReadOnlyList<CyclePlace> places = CyclesTool.Places(read);", panel)
+        self.assertIn("var row = new HBoxContainer { Name = PanesName };", panel)
+        self.assertIn("foreach ((CyclesPane pane, string word) in CyclesTool.Panes)", panel)
+        self.assertIn("column.AddChild(new CyclesPaneView(pane, read, places, tokens) { Name = PaneName(pane) });", panel)
+
+    def test_only_operation_draws_arrows_and_they_are_chrome_lines(self):
+        model, panel = text(self.MODEL), text(self.PANEL)
+        self.assertIn("if (pane != CyclesPane.Operation) return arrows;", model)
+        self.assertIn("Arrows = CyclesTool.Arrows(read, pane);", panel)
+        self.assertIn('foreach ((int from, int to) in Arrows) InstrumentGlyphs.Arrow(this, at[from], at[to], "arrow.operation", t);', panel)
+        self.assertEqual(self.code(panel).count("InstrumentGlyphs.Arrow("), 1)
+        # The placeholder instrument exists, and nothing here reaches the scene, the core or a view.
+        self.assertIn('("arrow", "arrows", PlaceholderForm.Arrow, new[] { ("state", "S"), ("operation", "O") }),',
+                      text(LAB / "app" / "Chrome" / "Model" / "InstrumentPlaceholders.cs"))
+        for word in ("ViewFrame", "Camera", "Node3D", "SubViewport", "ArrowLayer", "Renderer", "Bridge"):
+            self.assertNotIn(word, self.code(panel), word)
+
+    def test_the_tool_reads_and_changes_nothing(self):
+        model, panel, solve = self.code(text(self.MODEL)), self.code(text(self.PANEL)), text(self.SOLVE)
+        for word in ("using Godot", "Commit", "Stage", "Preview(", ".Select(\"", "SetTarget", "Revision", "Enqueue", "Rank", "OrderByDescending"):
+            self.assertNotIn(word, model, word)
+        self.assertIn("MouseFilter = MouseFilterEnum.Ignore;", panel)
+        for word in ("LineEdit", "TextEdit", "GuiInput", "_Input(", "_UnhandledInput("):
+            self.assertNotIn(word, panel, word)
+        # The host's part: the panel's only word is its orbit, and the Library's selection is read.
+        self.assertIn("public CyclesShown CyclesNow() => CyclesTool.For(Library, Demo.State, cyclesOrbit);", solve)
+        used = solve.split("public void ToolUsed(string panel, string widget, string value)")[1].split("    // The scripts host mounts")[0]
+        self.assertEqual(used.count(" = "), 1)
+        self.assertIn("cyclesOrbit = orbit;", used)
+        self.assertNotIn("Library.Select", solve.split("public CyclesShown CyclesNow()")[1].split("public void PreviewMacro")[0])
+
+    def test_unknown_is_never_zero_and_a_bad_read_is_refused(self):
+        model = text(self.MODEL)
+        self.assertIn("if (sample < 0 || SampleCheck.Reduce(word) is not { } twists || SampleCheck.Effects(word) is not { } effects) return null;", model)
+        self.assertIn('public static string NotCovered(int orbit) => "the read does not cover " + OrbitAtlas.Name(orbit) + ": unknown";', model)
+        self.assertIn('public const string UnknownPiece = "?";', model)
+        self.assertIn("if (state != null && state.Residuals.TryGetValue(orbit, out OrbitResidual? residual) && residual.Known)", model)
+        self.assertIn('if (Cycles.Count == 0) return "No piece of " + OrbitAtlas.Name(Orbit) + " goes to another slot"', model)
+        self.assertIn("public string? Refusal => Tool.Refusal() ?? Read?.Problem() ?? (Read == null ? Why ?? CyclesTool.NoRead : null);", model)
+        self.assertIn("public CyclesRead? Drawn => Refusal == null ? Read : null;", model)
+        self.assertIn('" not shown");', model)
+        # The sample read moves what the sample check counts, so it agrees with the effect signature.
+        self.assertIn("int total = SampleCheck.Totals[sample], moved = effects[sample].Moved;", model)
+        self.assertIn("public const string Mark = SampleCheck.Mark;", model)
+
+    def test_the_tool_ships_with_its_class_and_record_and_mounts_as_a_programs_panel(self):
+        model, host, solve = text(self.MODEL), text(self.HOST), text(self.SOLVE)
+        self.assertIn("public static readonly ToolDeclaration Declared = new(Name, BoundaryClass.Analysis, SamplePrinciple);", model)
+        self.assertIn('public const string PanelId = "tools.cycles", Name = "Cycles", Program = "built-in";', model)
+        self.assertIn("        if (toolSpec?.Invoke(id) is { } tool) return tool;\n", host)
+        self.assertIn("builtIn ? AuthorClass.BuiltIn : AuthorOf(Spec(id)?.Program)", host)
+        self.assertIn("if (toolSpec?.Invoke(panel) != null) { toolUsed?.Invoke(panel, widget, value); ToolChanged(panel); return; }", host)
+        # A tool's panel alone is drawn again when the state or the Library changes.
+        changed = host.split("public void ToolChanged(string panel)")[1].split("    public bool Mount(string panel)")[0]
+        self.assertIn("host.Take(Spec(panel)); host.Refresh();", changed)
+        self.assertNotIn("ShowSlots", changed)
+        self.assertIn("scripts.HostTools(ToolPanel, ToolUsed);", solve)
+        self.assertIn("Demo.Changed += () => scripts.ToolChanged(CyclesTool.PanelId);", solve)
+        self.assertIn("Library.Changed += () => scripts.ToolChanged(CyclesTool.PanelId);", solve)
+        for frame in ("LabFrame.cs", "SampleMount.cs"):
+            self.assertRegex(text(LAB / "app" / "Live" / frame), r"\b[Ss]olve\.MountTools\([Ss]cripts\);")
+        self.assertIn("case CyclesWidget cycles:", text(LAB / "app" / "Chrome" / "Ui" / "ScriptWidgets.cs"))
+        # The default screens hold no Cycles panel: it shows only where it is mounted.
+        self.assertNotIn("tools.cycles", text(LAB / "data" / "design" / "workspaces.json"))
+
+    def test_the_cycles_script_and_its_expectation(self):
+        b = imported("d03_b")
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-b-cycles.json"))
+        self.assertEqual(script["name"], b.CYCLES)
+        steps = ["start"] + [f"wait {step['wait_ms']} ms" if "wait_ms" in step else f"click {step['click_control']}" if "click_control" in step
+                             else " ".join(filter(None, ("command", step["command"], step.get("argument")))) for step in script["steps"]]
+        self.assertEqual(steps, b.CYCLES_STEPS)
+        self.assertIn(b.CYCLES, b.IN_SAMPLE_MODE)
+        self.assertNotIn(b.CYCLES, b.ON_FIXTURE)
+        self.assertIs(b.EXPECT[b.CYCLES], b.expect_cycles)
+        # The script's names and the expectation's words are the panel's, the model's and the sample's.
+        model, panel = text(self.MODEL), text(self.PANEL)
+        self.assertIn(f'PanelId = "{b.CYCLES_PANEL}", Name = "{b.CYCLES_NAME}"', model)
+        self.assertIn('public static string OrbitName(int orbit) => "CyclesOrbit_" + OrbitAtlas.Name(orbit);', panel)
+        self.assertIn(f'public const string Legend = "{b.CYCLES_LEGEND}";', model)
+        self.assertIn(f'public const string Mark = "{b.CYCLES_MARK}";', text(LAB / "app" / "Chrome" / "Model" / "SampleCheck.cs"))
+        self.assertIn("public static readonly IReadOnlyList<int> RailOrbits = Array.AsReadOnly(new[] { 34, 6, 0, 17, 2 });",
+                      text(LAB / "app" / "Chrome" / "Model" / "SampleCheck.cs"))
+        self.assertEqual(b.CYCLES_ORBITS, [f"O{orbit:02d}" for orbit in sorted((34, 6, 0, 17, 2))])
+        slot = "panel:slot.1"
+        head = [[slot, b.CYCLES_NAME]]
+        buttons = [[slot, orbit] for orbit in b.CYCLES_ORBITS]
+        end = [[slot, b.CYCLES_DECLARATION]]
+        zero = head + [[slot, f"{b.PREVIEW_MACRO} on O00"]] + buttons + [[slot, "8 pieces in 3 cycles: 1 of length 2, 2 of length 3" + b.CYCLES_MARK]] \
+            + [[slot, word] for word in b.CYCLES_PANES] + [[slot, "Cycle 1: (85 91 97)"], [slot, "Cycle 2: (1 2 3)"], [slot, "Cycle 3: (7 8)"],
+                                                          [slot, b.CYCLES_LEGEND]] + end
+        six = head + [[slot, b.CYCLES_SIX[0]]] + buttons + [[slot, b.CYCLES_SIX[1]]] + [[slot, word] for word in b.CYCLES_PANES] \
+            + [[slot, f"Cycle {i + 1}: ({3 * i + 10} {3 * i + 11} {3 * i + 12})"] for i in range(4)] + [[slot, b.CYCLES_LEGEND]] + end
+        locked = head + [[slot, b.CYCLES_LOCKED[0]]] + buttons + [[slot, b.CYCLES_LOCKED[1]]] + end
+        shown = {2: zero, 3: six, 4: locked}
+
+        def dumps(change=None):
+            out = [{"do": do, "sample": True, "errors": {"count": 0, "failures": 0}, "d03": {"sample_preview": None},
+                    "lines": [["frame", "Ready"], ["panel:library", "Cycles"]] + [list(line) for line in shown.get(i, [])]}
+                   for i, do in enumerate(b.CYCLES_STEPS)]
+            if change:
+                change(out)
+            return out
+
+        self.assertEqual(b.expect_cycles(dumps(), {}, None), [])
+
+        def drop(i, line): return lambda out: out[i]["lines"].remove([slot, line])
+        def put(i, at, line): return lambda out: out[i]["lines"].__setitem__(out[i]["lines"].index([slot, at]), [slot, line])
+        for name, change in (("early", lambda out: out[1]["lines"].extend(six)), ("stays", lambda out: out[5]["lines"].extend(locked)),
+                             ("no button", drop(2, "O17")), ("no declaration", drop(3, b.CYCLES_DECLARATION)),
+                             ("other operation", put(2, f"{b.PREVIEW_MACRO} on O00", "Swap pair B on O00")),
+                             ("other orbit", put(3, b.CYCLES_SIX[0], f"{b.PREVIEW_MACRO} on O00")),
+                             ("other count", put(3, b.CYCLES_SIX[1], "9 pieces in 3 cycles: 3 of length 3" + b.CYCLES_MARK)),
+                             ("no pane", drop(3, "Operation")), ("a slot twice", put(3, "Cycle 2: (13 14 15)", "Cycle 2: (10 14 15)")),
+                             ("a cycle short", put(3, "Cycle 4: (19 20 21)", "Cycle 4: (19 20)")), ("no legend", drop(3, b.CYCLES_LEGEND)),
+                             ("unknown as zero", put(4, b.CYCLES_LOCKED[1], "unknown")),
+                             ("panes at zero", lambda out: out[4]["lines"].append([slot, "Before"])),
+                             ("a preview", lambda out: out[3]["d03"].update(sample_preview={"id": 1})),
+                             ("an error", lambda out: out[4]["errors"].update(count=1)),
+                             ("outside", lambda out: out[0].update(sample=False))):
+            self.assertEqual(len(b.expect_cycles(dumps(change), {}, None)), 1, name)
+        self.assertEqual(len(b.expect_cycles(dumps()[:-1], {}, None)), 1)
+
+    def test_console_and_look_lab_checks_carry_b13(self):
+        name = "D03B13CyclesSharesOneLayoutAndOnlyOperationDrawsArrows"
+        self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03BTests.cs"))
+        lane = text(LAB / "app" / "Live" / "D03UiB.cs")
+        self.assertIn("        CyclesDrawsThreePanesOnOneLayout(host, frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_CYCLES panes=" + panes.Count + " arrows=" + panes[1].Arrows.Count + " cycles=" + read.Cycles.Count);', lane)
+
+
 if __name__ == "__main__":
     unittest.main()

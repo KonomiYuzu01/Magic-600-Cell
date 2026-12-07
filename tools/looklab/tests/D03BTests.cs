@@ -27,7 +27,134 @@ internal static partial class Program
         ("D03B10BlocksAreTheSolversLists", D03B10BlocksAreTheSolversLists),
         ("D03B11CardsCapAndRemoveAll", D03B11CardsCapAndRemoveAll),
         ("D03B12OneCommitBar", D03B12OneCommitBar),
+        (nameof(D03B13CyclesSharesOneLayoutAndOnlyOperationDrawsArrows), D03B13CyclesSharesOneLayoutAndOnlyOperationDrawsArrows),
     };
+
+    // B13 (ADR-D03.33; ADR-D01.76; T3-Q7 (A); D03-S-17): Cycles on the sample rule. The read covers the orbits the
+    // sample check measures and moves as many pieces of each as the effect signature counts; every other orbit is
+    // unknown, and a known zero is said as no piece moving. Before, Operation and After share one layout of fixed
+    // positions that reads the cycles only; only Operation has arrows, one from each slot to the slot its piece goes
+    // to, and After is Before carried along them. A read that is no set of cycles, a word the rule cannot evaluate
+    // and a tool without its declaration are refused with the reason. The read changes nothing.
+    private static void D03B13CyclesSharesOneLayoutAndOnlyOperationDrawsArrows()
+    {
+        var demo = new SolvingDemo(Atlas);
+        SolvingState state = demo.State;
+        int revision = state.Revision, working = state.Orbit; int? target = state.Target;
+        LibraryRecord macro = LibraryModel.Sample.First(record => record.IsMacro);
+        Equal(macro.Name, "Three-cycle A", "the first sample macro");
+
+        // Every sample macro on every covered orbit: a set of cycles that holds what the signature counts.
+        foreach (LibraryRecord word in LibraryModel.Sample.Where(record => record.IsMacro))
+        {
+            var covered = SampleCycles.Orbits(word.Word) ?? throw new InvalidOperationException(word.Name + " has no sample read");
+            Check(covered.Select(o => o.Orbit).SequenceEqual(SampleCheck.RailOrbits.OrderBy(o => o)), "the read's orbits are not the sample check's, in orbit-id order");
+            IReadOnlyList<OrbitEffect> effects = SampleCheck.Effects(word.Word)!;
+            foreach ((int orbit, int moved) in covered)
+            {
+                Equal(moved, effects[SampleCheck.RailOrbits.ToList().IndexOf(orbit)].Moved, word.Name + ": the read and the signature count differently on " + OrbitAtlas.Name(orbit));
+                CyclesRead read = SampleCycles.Read(word.Name, word.Word, orbit, state) ?? throw new InvalidOperationException("a covered orbit has no read");
+                Check(read.Problem() == null, word.Name + ": the sample read is no set of cycles: " + read.Problem());
+                Equal(read.Moved + read.InPlace, moved, word.Name + ": the cycles hold other pieces than the signature counts on " + OrbitAtlas.Name(orbit));
+                Check(read.Sample && read.InPlace is 0 or 1 && read.Cycles.All(cycle => cycle.Count is 2 or 3), word.Name + ": the sample read's shape");
+                if (read.Before is { } pieces && read.After is { } carried)
+                    Check(carried.Values.OrderBy(p => p).SequenceEqual(pieces.Values.OrderBy(p => p)), word.Name + ": a piece is lost or made");
+            }
+        }
+
+        var orbits = SampleCycles.Orbits(macro.Word)!;
+        // The locked sample orbit: a known zero, said as no piece moving and never as unknown.
+        int locked = SampleCheck.RailOrbits[SampleCheck.Locked];
+        CyclesRead none = SampleCycles.Read(macro.Name, macro.Word, locked, state)!;
+        Check(none.Cycles.Count == 0 && none.InPlace == 0 && none.Summary == "No piece of " + OrbitAtlas.Name(locked) + " goes to another slot", "a known zero does not read as no piece moving");
+        CyclesShown still = CyclesTool.Of(macro.Name, macro.Word, state, locked);
+        Check(still.Drawn is { Cycles.Count: 0 } && still.Orbit == locked && still.Lines.Count == 1 && still.Lines[0] == none.Summary + SampleCycles.Mark, "the panel's words for a known zero");
+        // An orbit the rule does not cover is unknown: it has no read, and a pick of it is not shown.
+        int outside = Atlas.Orbits.Select(o => o.Id).First(id => !SampleCheck.RailOrbits.Contains(id));
+        Check(SampleCycles.Read(macro.Name, macro.Word, outside, state) == null, "an orbit the rule does not cover has a read");
+        Check(CyclesTool.NotCovered(outside).EndsWith(": unknown", StringComparison.Ordinal), "an orbit that is not covered does not read as unknown");
+        int first = orbits.Any(o => o.Orbit == working) ? working : orbits.First(o => o.Moved > 0).Orbit;
+        Equal(CyclesTool.Of(macro.Name, macro.Word, state, null).Orbit, first, "the orbit shown without a pick");
+        Equal(CyclesTool.Of(macro.Name, macro.Word, state, outside).Orbit, first, "a pick the read does not cover is shown");
+        // A word the rule cannot evaluate, and no operation at all, are refused with the reason.
+        Check(SampleCycles.Orbits(new[] { "R U R'" }) == null, "a word that is not typed twists has a read");
+        CyclesShown typed = CyclesTool.Of("typed", new[] { "R U R'" }, state, null);
+        Check(typed.Drawn == null && typed.Orbits.Count == 0 && typed.Lines.Single() == CyclesTool.Refused + SampleCheck.NotTwists, "a word that cannot be evaluated is not refused with its reason");
+        CyclesShown nothing = CyclesTool.Of(null, null, state, null);
+        Check(nothing.Drawn == null && nothing.Title == CyclesTool.Name && nothing.Lines.Single() == CyclesTool.Refused + CyclesTool.NoOperation, "no operation is not refused with its reason");
+
+        // Three-cycle A on O06: twelve pieces in four cycles of three.
+        CyclesShown shown = CyclesTool.Of(macro.Name, macro.Word, state, 6);
+        CyclesRead six = shown.Drawn ?? throw new InvalidOperationException("the sample macro has no read on O06: " + shown.Refusal);
+        Equal(shown.Title, "Three-cycle A on O06", "the panel's title");
+        Equal(six.Summary, "12 pieces in 4 cycles: 4 of length 3", "the read's summary");
+        Check(shown.Lines[0] == six.Summary + SampleCycles.Mark && shown.Lines.Skip(1).Take(4).SequenceEqual(Enumerable.Range(0, 4).Select(six.CycleLine))
+            && shown.Lines[^1] == CyclesTool.Legend && shown.Lines.Count == 6, "the panel's words: " + string.Join(" | ", shown.Lines));
+        Check(six.CycleLine(0) == "Cycle 1: (" + string.Join(" ", six.Cycles[0]) + ")", "a cycle is not in cycle notation");
+
+        // One layout of fixed positions: each slot once, inside the pane, no two at one place; it reads the cycles
+        // only, so the three panes share it.
+        IReadOnlyList<CyclePlace> places = CyclesTool.Places(six);
+        Check(places.Select(p => p.Slot).SequenceEqual(six.Cycles.SelectMany(cycle => cycle)), "the layout does not hold each slot once, in the read's order");
+        Check(places.All(p => p.X > 0 && p.X < 1 && p.Y > 0 && p.Y < 1), "a place is outside the pane");
+        Check(places.Select(p => (Math.Round(p.X, 6), Math.Round(p.Y, 6))).Distinct().Count() == places.Count, "two slots share a place");
+        Check(CyclesTool.Places(six with { Before = null }).SequenceEqual(places) && CyclesTool.Places(six).SequenceEqual(places), "the layout is not fixed by the cycles alone");
+
+        // Only Operation has arrows; After is Before carried along them.
+        Check(CyclesTool.Arrows(six, CyclesPane.Before).Count == 0 && CyclesTool.Arrows(six, CyclesPane.After).Count == 0, "a pane other than Operation has arrows");
+        var arrows = CyclesTool.Arrows(six, CyclesPane.Operation);
+        Check(arrows.Count == six.Moved && arrows.Select(a => a.From).Distinct().Count() == six.Moved && arrows.Select(a => a.To).Distinct().Count() == six.Moved,
+            "Operation does not have one arrow from each slot and one to each");
+        IReadOnlyDictionary<int, int> before = six.Before ?? throw new InvalidOperationException("the state does not know O06's pieces"), after = six.After!;
+        Check(arrows.All(a => after[a.To] == before[a.From]), "After is not Before carried along the arrows");
+        int slot = six.Cycles[0][0];
+        Check(CyclesTool.Text(six, CyclesPane.Before, slot) == CyclesTool.N(before[slot]) && CyclesTool.Text(six, CyclesPane.After, slot) == CyclesTool.N(after[slot])
+            && CyclesTool.Text(six, CyclesPane.Operation, slot) == null, "a pane's words at a slot");
+        Check(CyclesTool.Panes.Select(p => p.Word).SequenceEqual(new[] { "Before", "Operation", "After" }), "the panes' names and order");
+
+        // Pieces that are unknown: the slots show without them, and the panel says so. Unknown is no piece number.
+        CyclesRead blind = SampleCycles.Read(macro.Name, macro.Word, 6, null)!;
+        Check(blind.Before == null && blind.After == null && blind.Cycles.Count == six.Cycles.Count && CyclesTool.Text(blind, CyclesPane.Before, slot) == CyclesTool.UnknownPiece
+            && CyclesTool.Text(blind, CyclesPane.After, slot) == CyclesTool.UnknownPiece && CyclesTool.Arrows(blind, CyclesPane.Operation).Count == blind.Moved, "unknown pieces do not show as unknown");
+        Check((shown with { Read = blind }).Lines.Contains(CyclesTool.PiecesUnknown(6)), "the panel does not say that the pieces are unknown");
+
+        // A read that is no set of cycles is refused with its reason, and nothing is drawn from it.
+        IReadOnlyList<IReadOnlyList<int>> Of(params int[][] cycles) => cycles;
+        Equal((six with { Cycles = Of(new[] { 1, 2 }, new[] { 2, 3 }), Before = null }).Problem(), "slot 2 is in the read twice", "a slot in two cycles");
+        Equal((six with { Cycles = Of(new[] { 1 }), Before = null }).Problem(), "cycle 1 has 1 slot: a cycle has two or more", "a cycle of one slot");
+        Equal((six with { Cycles = Of(new[] { 1, 2 }), Before = new Dictionary<int, int> { [1] = 1 } }).Problem(), "slot 2 has no piece in the read", "a slot without its piece");
+        CyclesShown bad = shown with { Read = six with { Cycles = Of(new[] { 1, 2 }, new[] { 2, 3 }), Before = null } };
+        Check(bad.Drawn == null && bad.Lines.Single() == CyclesTool.Refused + "slot 2 is in the read twice", "a bad read is drawn");
+
+        // More cycles than the layout holds are counted in words, never dropped in silence.
+        var many = new CyclesRead("big", 6, Enumerable.Range(0, CyclesTool.Shown + 3).Select(i => (IReadOnlyList<int>)new[] { 2 * i, 2 * i + 1 }).ToArray(), null);
+        Check(CyclesTool.Places(many).Select(p => p.Cycle).Distinct().Count() == CyclesTool.Shown && CyclesTool.Arrows(many, CyclesPane.Operation).Count == 2 * CyclesTool.Shown
+            && (shown with { Read = many }).Lines.Contains("3 more cycles are not shown"), "cycles past the layout are dropped in silence");
+        // A piece turned in place is in no cycle, and the summary counts it.
+        Equal((six with { Cycles = Of(), InPlace = 1 }).Summary, "No piece of O06 goes to another slot; 1 piece turned in place", "a piece turned in place");
+
+        // The tool ships with its class and its record; without them it refuses every read.
+        Check(CyclesTool.Declared.Refusal() == null && CyclesTool.Declared.Class == BoundaryClass.Analysis && CyclesTool.SamplePrinciple.Sample, "the tool's declaration");
+        CyclesShown undeclared = CyclesTool.Of(macro.Name, macro.Word, state, 6, new ToolDeclaration(CyclesTool.Name, null, null));
+        Check(undeclared.Drawn == null && undeclared.Lines.Single() == CyclesTool.Refused + "Cycles ships without its BoundaryClass and its PrincipleRecord", "a tool without its declaration draws");
+
+        // The operation is the Library's selection: a macro as it is, and any record that is no word is no operation.
+        // The selection is read and never changed.
+        var library = new LibraryModel();
+        Equal(library.Selected, macro.Name, "the Library's first selection");
+        Check(CyclesTool.For(library, state, 6).Title == "Three-cycle A on O06", "the panel does not show the selected macro");
+        Check(library.Select("Swap pair B") == null && CyclesTool.For(library, state, 6).Title == "Swap pair B on O06" && CyclesTool.For(library, state, 6).Drawn != null, "the panel does not follow the selection");
+        Check(library.Select("Corner block") == null, "the sample block is not in the Library");
+        CyclesShown block = CyclesTool.For(library, state, 6);
+        Check(block.Drawn == null && block.Operation == null && block.Lines.Single() == CyclesTool.Refused + CyclesTool.NoOperation && library.Selected == "Corner block", "a record that is no word is drawn as an operation");
+        Check(library.Select("Three-cycle on roles") == null, "the sample Template is not in the Library");
+        CyclesShown template = CyclesTool.For(library, state, 6);
+        Check(template.Operation != null && template.Operation.StartsWith("Three-cycle on roles", StringComparison.Ordinal) && (template.Drawn != null || template.Refusal != null) && library.Selected == "Three-cycle on roles",
+            "a Template is neither bound nor refused: " + template.Title);
+
+        // The read changed nothing.
+        Check(state.Revision == revision && state.Orbit == working && state.Target == target && demo.State == state, "the read changed the state");
+    }
 
     private static readonly IReadOnlyList<OrbitEffect> D03BEffects = new[] { new OrbitEffect("orbit 1", 2, 10), new OrbitEffect("orbit 2", 0, 10) };
     private const string D03BProtection = "Protected orbits untouched.";

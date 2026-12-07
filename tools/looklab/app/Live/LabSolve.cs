@@ -241,6 +241,36 @@ internal sealed class LabSolve
     }
 
     // Shift+Enter in the Library: the macro alone as the preview; the draft keeps its twists.
+    // ADR-D03 B13 (ADR-D03.33; ADR-D01.76): the Cycles tool's panel, on the sample rule. Its operation is the
+    // Library's selection (CyclesTool.For). Its orbit is the one picked in the panel, or the working orbit where the
+    // read covers it. The panel reads: nothing here stages, previews or commits, and the Library's selection is not
+    // changed.
+    public const string CyclesWidgetId = "cycles";
+    private int? cyclesOrbit;
+    public CyclesShown CyclesNow() => CyclesTool.For(Library, Demo.State, cyclesOrbit);
+
+    // A built-in tool's panel by its id, as a program's panel is given (ADR-D01.30); null for any other id.
+    public ScriptPanelSpec? ToolPanel(string id) => id != CyclesTool.PanelId ? null
+        : new ScriptPanelSpec(id, CyclesTool.Name, CyclesTool.Program, Array.Empty<(string, string)>(), Array.Empty<(string, double)>())
+        {
+            Widgets = new PanelWidget[] { new CyclesWidget(CyclesWidgetId, "", CyclesNow()) },
+        };
+
+    // A tool panel's widget word: the Cycles panel's orbit.
+    public void ToolUsed(string panel, string widget, string value)
+    {
+        if (panel == CyclesTool.PanelId && widget == CyclesWidgetId && int.TryParse(value, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int orbit))
+            cyclesOrbit = orbit;
+    }
+
+    // The scripts host mounts the tools' panels; a mounted panel follows the state and the Library's selection.
+    public void MountTools(LabScripts scripts)
+    {
+        scripts.HostTools(ToolPanel, ToolUsed);
+        Demo.Changed += () => scripts.ToolChanged(CyclesTool.PanelId);
+        Library.Changed += () => scripts.ToolChanged(CyclesTool.PanelId);
+    }
+
     public void PreviewMacro(string name)
     {
         (LibraryRecord? macro, string? why) = Library.Macro(name, Demo.State);

@@ -185,6 +185,13 @@ public static class ScriptWidgets
                 column.Left += at => changed(notebook.Id, Notebook.LeaveWord(at));
                 return column;
             }
+            case CyclesWidget cycles:
+            {
+                // ADR-D03 B13: the Cycles tool's three panes. An orbit's button reaches the host as the widget's word.
+                var panel = new CyclesPanel(cycles.Shown, tokens); panel.SetMeta("widget", cycles.Id);
+                panel.OrbitChosen += orbit => changed(cycles.Id, CyclesTool.N(orbit));
+                return panel;
+            }
             default: throw J.Error(widget.Id, "unknown widget");
         }
     }

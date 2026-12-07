@@ -2490,6 +2490,35 @@ Block 5: 31 hours, 5 steps.
 - **Add:** `Chrome/Model/Cycles.cs` and `Chrome/Ui/CyclesPanel.cs`: three panes, Before, Operation and After, on one
   layout of fixed positions from a sample cycles read; only the middle pane draws operation arrows, as chrome lines
   over the schematic, not scene arrows.
+- **As built:**
+  - The model is `Chrome/Model/Cycles.cs`. A read is one operation's cycles on one orbit: the piece in a cycle's
+    slot goes to the cycle's next slot. With the piece each slot holds before, the read gives the piece each holds
+    after.
+  - The panel is `Chrome/Ui/CyclesPanel.cs`. Under its title are the orbits the read covers, each a button, then
+    the read's summary and three panes side by side: Before, Operation and After. The three share one layout
+    (`CyclesTool.Places`), which reads the cycles only, so a slot is at the same place in each. Before and After
+    give the piece each slot holds. Only Operation draws the operation arrows, from each slot to the slot its
+    piece goes to, with the placeholder `arrow.operation`: chrome lines in the panel, and no arrows of the scene.
+  - Each cycle follows as text in cycle notation, then the tool's declaration (its boundary class and its
+    principle record, a sample).
+  - Unknown is never zero. An orbit the read does not cover is unknown and has no button. An orbit of which the
+    operation moves no piece says so and draws no pane. Where the state does not know an orbit's pieces, the slots
+    show with "?" and the panel says so.
+  - A read that is no set of cycles (a slot twice, a cycle of one slot, a slot without its piece), a word the
+    sample rule cannot evaluate and a tool without its declaration are refused with the reason, and nothing is
+    drawn. The layout holds twelve cycles; the panel counts the cycles past them in words.
+  - The operation is the Library's selection: a macro as it is, or a Template bound to the strip's roles. Any
+    other record is no operation, and the panel says what it needs. The panel follows the selection and the
+    state. It reads: it stages, previews and commits nothing, and it does not change the selection.
+  - The sample read (`SampleCycles`) covers the five rail orbits the sample check measures and moves as many
+    pieces of each as the macro's effect signature counts. It is demo data and says so.
+  - The tool mounts as a program's panel does (ADR-D01.30): `panel.mount tools.cycles`, in Look Lab and in the
+    shell's sample mode, framed as a built-in tool's. The solving surface's host gives the panel
+    (`LabSolve.MountTools`); B14's tools use the same way in. No default layout holds the panel.
+  - Left for K2: the kernel's cycles read; the frozen rows `view.cycle.select` and `view.cycle.page`, which take
+    that read's result; arrows anchored in the scene (a core interface change).
+  - Checks: one console test; one Look Lab check (the panel mounted in the frame); pins; the window script
+    `d03-b-cycles`. The owner's sitting takes row 64.
 - **Machine:** L, F. 9 hours.
 
 **B14. The other built-in tools' slots.** D03-S-17 (part), D03-S-02, D03-S-13.
@@ -2628,6 +2657,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 61 | With `--d02 --sample`: click mid.sample-log's tab, then drag endgame.sample-log's tab from the document row over the log's pane. The edge zones show; the middle and the other panes are crossed, with "Not here:" and the reason. Drop at the right edge: the two logs lie side by side, and the right pane's block reads "mid.sample-log and endgame.sample-log", "Saved state: differ in ... orbits, ... slots; 1 orbit unknown", "History: differ; the last shared entry is 2, C02 R02", the two lengths, and a line for each orbit with its slots. Drag bad-hash.sample-log's tab over the pane: every zone is crossed with "a comparison needs two checked logs". Press Close on the block: the right pane closes and the tab stays. From the palette run "Compare with log" with left:endgame.sample-log, then Ctrl+Alt+Z. Say whether the two levels and their words are right, whether six slots a line is the right number, whether "unknown, not compared" reads well, whether the block belongs on the compared pane or across both, and whether the compared pane should stay open when the comparison is closed | D12 |
 | 62 | With `--d02 --sample`: from the palette run "Mount script panel" with census.notebook. The right dock shows "Census notebook" with two cells, orbits and fibres, each with Run. Press Run on fibres: "= 12" shows under it, and the canvas pane opens. Click in the fibres cell and type: the result dims and reads "= 12 · edited since this run", and nothing runs. Press Ctrl+Enter in the cell: it runs, and the result reads "= 12" again. Press Enter at the cell's end, then delete its closing brace and type it again: the text stays in the cell and the caret stays where it is. Open census.6cs in the code editor: it has the cell's edit. Say whether a cell reads well in the narrow dock, whether the cell should wrap its long lines, and whether a cell should keep the focus after its first run opens the canvas | D13 |
 | 63 | With `--d02 --sample`: click mid.sample-log's tab. Its pane carries the chip "saved" and, above the log's text, a block: Back, a scrub and Forward, "Saved state · after entry 2 of 2", "2 moves, 00:12:34", the orbits line with "1 unknown", one line for each orbit that is not exactly solved, and a sentence that the state is drawn after K2. Press Back: it reads "Preview · after entry 1 of 2" and "Entry 1: C01 R01", and the chip still reads "saved". Drag the scrub to its left end: "Preview · before entry 1 of 2", and Back is off. Click census.6cs's tab, then mid.sample-log's: the scrub is where it was. Press Forward twice: the saved state again, and Forward is off. Click bad-hash.sample-log's tab: no block. The Global and Local views, the history and the preview are as they were throughout. Say whether the block reads as a view of a state and not as part of the log's text, whether a preview position is told apart from the saved state at a glance, and whether the scrub should start again at the saved state when the log is shown again | D14 |
+| 64 | With `--d02 --sample`: from the palette run "Mount script panel" with tools.cycles. The right dock shows "Cycles" with a title that names Three-cycle A and an orbit, a button for each of O00, O02, O06, O17 and O34, a summary, and three panes side by side: Before, Operation and After. Press O06: "12 pieces in 4 cycles: 4 of length 3", four groups of three slots in each pane, at the same places in the three; Before and After carry a piece number at each slot and Operation carries arrows only. Press O17: "No piece of O17 goes to another slot", and no pane. Select Swap pair B in the Library: the panel shows it on the same orbit. Select a block in the Library: the panel says it needs an operation. The views, the history and the preview are as they were throughout. Say whether the three panes read at the dock's width or need a wider place, whether the piece numbers can be read beside the slots, and whether an arrow's direction is clear from the square at its head | B13 |
 
 ### 12.7 The second wave
 

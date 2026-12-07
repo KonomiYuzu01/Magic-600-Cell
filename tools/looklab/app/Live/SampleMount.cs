@@ -94,6 +94,8 @@ internal sealed class SampleMount
         });
         // ADR-D03.15 (C11): the scripts shape Local through one plan, over Local's own focus layers.
         Scripts.ShapeLocal(layers["local"], () => OrbitAtlas.Name(Solve.Demo.State.Orbit), () => Safe.Raise(Changed));
+        // ADR-D03 B13: the built-in tools' panels mount through the scripts' slots.
+        Solve.MountTools(Scripts);
         palette.Bind += row => Scripts.Capture(row.Command);
         palette.TypedLine += Scripts.RunLine;
         frame.HostKeys["F4"] = () => run("script.bar", null);

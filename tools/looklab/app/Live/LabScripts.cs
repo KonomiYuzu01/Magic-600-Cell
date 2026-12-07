@@ -724,6 +724,22 @@ internal sealed class LabScripts
         Reload(); Apply();
     }
 
+    // ADR-D03 B13 (ADR-D01.76; ADR-D01.30): the built-in tools' panels. A shipped tool mounts as a program's panel
+    // does, by panel.mount with its id. The solving surface's host gives each panel's spec and takes its widgets'
+    // words; a panel it does not name is a program's.
+    private Func<string, ScriptPanelSpec?>? toolSpec;
+    private Action<string, string, string>? toolUsed;
+    private readonly Dictionary<string, ScriptPanelHost> toolHosts = new(StringComparer.Ordinal);
+    public void HostTools(Func<string, ScriptPanelSpec?> spec, Action<string, string, string> used) { toolSpec = spec; toolUsed = used; }
+
+    // A tool's panel is drawn again where it is mounted: its read follows the state and the Library. No other
+    // panel is drawn again.
+    public void ToolChanged(string panel)
+    {
+        if (!toolHosts.TryGetValue(panel, out ScriptPanelHost? host) || !GodotObject.IsInstanceValid(host)) return;
+        host.Take(Spec(panel)); host.Refresh();
+    }
+
     public bool Mount(string panel)
     {
         frame.Model.ShowDock(DockSide.Right, SlotId(Slots.Mount(panel)));
@@ -734,6 +750,7 @@ internal sealed class LabScripts
 
     private ScriptPanelSpec? Spec(string id)
     {
+        if (toolSpec?.Invoke(id) is { } tool) return tool;
         if (id == CensusPanel && Find("script.census.orbits") != null)
             return new ScriptPanelSpec(id, "Element census", "census.6cs",
                 new (string, string)[] { ("Cells", "600"), ("Sticker slots per cell", "433"), ("Sticker slots", "259,800"), ("Legal generators", "1,200") },
@@ -776,6 +793,7 @@ internal sealed class LabScripts
     private void Edit(string panel, string widget, string value)
     {
         if (panel == NotebookPanel) { NotebookUsed(value); return; }
+        if (toolSpec?.Invoke(panel) != null) { toolUsed?.Invoke(panel, widget, value); ToolChanged(panel); return; }
         if (panel != TunerPanel || !tuner.ContainsKey(widget)) return;
         tuner[widget] = widget == "anchor" ? "cell " + (117 + 13 * (int.Parse(tuner["anchor"].Substring(5), CultureInfo.InvariantCulture) - 104) % 600 % 483 + 0) : value;
         ShowSlots(); if (ran.Contains("script.mounts.ring_view")) ApplyMounts(); else frame.Invalidate();
@@ -784,7 +802,7 @@ internal sealed class LabScripts
     private void ShowSlots()
     {
         if (!GodotObject.IsInstanceValid(frame)) return;
-        notebookHost = null;
+        notebookHost = null; toolHosts.Clear();
         for (int i = 0; i < SlotTabs.Count; i++)
         {
             string? id = Slots.Shown(i);
@@ -800,9 +818,11 @@ internal sealed class LabScripts
                     tab.Pressed += () => Slots.Mount(name); tabs.AddChild(tab);
                 }
             }
-            var host = new ScriptPanelHost(id, Spec(id), () => frame.Tokens, true, AuthorOf(Spec(id)?.Program)) { SizeFlagsVertical = Control.SizeFlags.ExpandFill }; host.Unmount += panel => run("panel.unmount", panel);
+            bool builtIn = toolSpec?.Invoke(id) != null;
+            var host = new ScriptPanelHost(id, Spec(id), () => frame.Tokens, true, builtIn ? AuthorClass.BuiltIn : AuthorOf(Spec(id)?.Program)) { SizeFlagsVertical = Control.SizeFlags.ExpandFill }; host.Unmount += panel => run("panel.unmount", panel);
             host.Edited += (widget, value) => Edit(id, widget, value);
             if (id == NotebookPanel) notebookHost = host;
+            if (builtIn) toolHosts[id] = host;
             var scroll = new ScrollContainer { SizeFlagsVertical = Control.SizeFlags.ExpandFill, HorizontalScrollMode = ScrollContainer.ScrollMode.Disabled }; scroll.AddChild(host); host.SizeFlagsHorizontal = Control.SizeFlags.ExpandFill;
             column.AddChild(scroll); frame.SetContent(SlotId(i), column);
         }
