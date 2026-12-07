@@ -553,5 +553,39 @@ class B10(unittest.TestCase):
         self.assertEqual(text(CHROME / "Model" / "Library.cs").count("LibraryKind.Block, "), 1)
 
 
+class B11(unittest.TestCase):
+    """Part 2, B11 (ADR-D03.34; T3-Q8 (A); D03-P-32, part): pinned cards."""
+
+    def test_the_cap_is_four_by_default_and_set_from_one_to_eight(self):
+        self.assertTrue(registered("D03B11CardsCapAndRemoveAll"))
+        model = text(CHROME / "Model" / "PinnedCards.cs")
+        self.assertIn("public const int SolveCap = 4, MinCap = 1, MaxCap = 8;", model)
+        self.assertIn("public string? SetCap(int cap)", model)
+        self.assertIn("public int UnpinAll()", model)
+        # ADR-D01.24's own default stands for a host that names no cap.
+        self.assertIn("public const int DefaultCap = 6;", model)
+        # The shell's cards take the cap of 4 and show the cap's controls; ShellCards is made only with D02 on.
+        cards = text(PROJECT / "D02" / "ShellCards.cs")
+        self.assertIn("private readonly PinnedCards _cards = new(PinnedCards.SolveCap);", cards)
+        self.assertIn("{ CapControls = true };", cards)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        made = chrome.index("cards = new ShellCards(")
+        self.assertLess(chrome.rindex("        if (ShellJumble.On)\n", 0, made), made)
+
+    def test_the_panel_sets_the_cap_and_removes_all(self):
+        panel = text(CHROME / "Ui" / "PinnedCardsPanel.cs")
+        self.assertIn("public bool CapControls { get => capControls; set { if (capControls == value) return; capControls = value; Refresh(); } }", panel)
+        head = panel[panel.index("private Control Head()"):]
+        for needs in ('Name = "CardsHead"', "model.CountWords", "model.SetCap(model.Cap - 1)", "model.SetCap(model.Cap + 1)",
+                      "model.UnpinAll()", 'ChromeWidgets.Tool("Remove all", "Unpin every card; the reference state stays")',
+                      "fewer.Disabled = model.Cap <= PinnedCards.MinCap;", "more.Disabled = model.Cap >= PinnedCards.MaxCap;",
+                      "all.Disabled = model.Cards.Count == 0;"):
+            self.assertIn(needs, head)
+        # The head shows with no card pinned too, so the cap can be set first.
+        self.assertLess(panel.index("if (CapControls) AddChild(Head());"), panel.index("if (model.Cards.Count == 0)"))
+        # No line of the head begins as a card's title does (the pinned-cards row counts cards by those words).
+        self.assertNotIn('"Cap ', head)
+
+
 if __name__ == "__main__":
     unittest.main()

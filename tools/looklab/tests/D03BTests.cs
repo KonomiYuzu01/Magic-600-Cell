@@ -23,6 +23,7 @@ internal static partial class Program
         ("D03B8StripChangeSaysWhoMadeIt", D03B8StripChangeSaysWhoMadeIt),
         ("D03B9UndoWithdrawsTheCompletion", D03B9UndoWithdrawsTheCompletion),
         ("D03B10BlocksAreTheSolversLists", D03B10BlocksAreTheSolversLists),
+        ("D03B11CardsCapAndRemoveAll", D03B11CardsCapAndRemoveAll),
     };
 
     private static readonly IReadOnlyList<OrbitEffect> D03BEffects = new[] { new OrbitEffect("orbit 1", 2, 10), new OrbitEffect("orbit 2", 0, 10) };
@@ -602,5 +603,46 @@ internal static partial class Program
         string source = Read("app/Chrome/Model/Blocks.cs");
         foreach (string word in new[] { "SolvingState", "OrbitResidual", "Residuals", "NotHome", ".Target" })
             Check(!source.Contains(word, StringComparison.Ordinal), "the block model reads " + word);
+    }
+
+    // B11 (ADR-D03.34; T3-Q8 (A)): pinned cards are capped at 4 by default; the cap is set from 1 to 8, and one action
+    // removes all. Lowering the cap removes no card.
+    private static void D03B11CardsCapAndRemoveAll()
+    {
+        var cards = new PinnedCards(PinnedCards.SolveCap); int changes = 0; cards.Changed += () => changes++;
+        Equal((PinnedCards.SolveCap, PinnedCards.MinCap, PinnedCards.MaxCap, cards.Cap), (4, 1, 8, 4), "the cap's default and range");
+        for (int cap = 0; cap < 4; cap++) Equal(cards.Pin(cap), (string?)null, "pin " + cap);
+        Equal(cards.Pin(4), "at most 4 pinned cards; unpin one first", "the fifth card");
+        Equal(cards.CountWords, "4 of 4 pinned", "the count line");
+        // The cap is set from 1 to 8; a refused cap changes nothing.
+        Equal(cards.SetCap(0), "the cap is 1 to 8", "a cap of 0");
+        Equal(cards.SetCap(9), "the cap is 1 to 8", "a cap of 9");
+        Equal(cards.Cap, 4, "a refused cap");
+        changes = 0;
+        Equal(cards.SetCap(8), (string?)null, "a cap of 8");
+        Equal((cards.Cap, changes), (8, 1), "the cap of 8");
+        Equal(cards.SetCap(8), (string?)null, "the same cap again");
+        Equal(changes, 1, "the same cap told the panel");
+        for (int cap = 4; cap < 8; cap++) Equal(cards.Pin(cap), (string?)null, "pin " + cap);
+        Equal(cards.Track(4021), "at most 8 pinned cards; unpin one first", "the ninth card");
+        // Lowering the cap removes no card; it stops new pins until cards are unpinned.
+        Equal(cards.SetCap(1), (string?)null, "a cap of 1");
+        Equal((cards.Cards.Count, cards.CountWords), (8, "8 of 1 pinned"), "lowering the cap");
+        Equal(cards.Pin(20), "at most 1 pinned card; unpin one first", "a pin over the lowered cap");
+        // The cap is kept with the cards.
+        var kept = new PinnedCards(PinnedCards.SolveCap); kept.Restore(cards.Store());
+        Equal((kept.Cap, kept.Cards.Count), (1, 1), "the kept cap");
+        // Remove all: every card goes in one action, and the reference state stays.
+        cards.SetReference(new CardReader("saved")); changes = 0;
+        Equal(cards.UnpinAll(), 8, "Remove all");
+        Equal((cards.Cards.Count, cards.Reference, changes), (0, "saved", 1), "after Remove all");
+        Equal(cards.UnpinAll(), 0, "Remove all with no card");
+        Equal(changes, 1, "an empty Remove all told the panel");
+        Equal(cards.Pin(20), (string?)null, "a pin after Remove all");
+        // A host that names no cap keeps ADR-D01.24's default.
+        Equal((new PinnedCards().Cap, PinnedCards.DefaultCap), (6, 6), "ADR-D01.24's default");
+        // The shell's cards take the cap of 4 and ask the panel for its head.
+        string shell = Repo("renderer/shell/project/D02/ShellCards.cs");
+        Check(shell.Contains("new(PinnedCards.SolveCap)", StringComparison.Ordinal) && shell.Contains("{ CapControls = true }", StringComparison.Ordinal), "the shell's cards");
     }
 }

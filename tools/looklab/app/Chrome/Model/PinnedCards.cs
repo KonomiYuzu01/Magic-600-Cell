@@ -23,6 +23,8 @@ public interface ICardReader
 public sealed class PinnedCards
 {
     public const int DefaultCap = 6;
+    // ADR-D03.34 (B11; T3-Q8 (A)): the solving surface pins at most 4 by default; the cap is set from 1 to 8.
+    public const int SolveCap = 4, MinCap = 1, MaxCap = 8;
     public int Cap { get; private set; }
     public IReadOnlyList<PinnedCard> Cards { get; }
     public string? Reference => reference?.Name;
@@ -43,7 +45,7 @@ public sealed class PinnedCards
         if (subject is not int key || key < 0)
             return kind == PinnedCardKind.TrackedPiece ? "select a piece first" : "select a cap or name one first";
         if (cards.Any(c => c.Kind == kind && c.Subject == key)) return "that subject is already pinned";
-        return cards.Count >= Cap ? FormattableString.Invariant($"at most {Cap} pinned cards; unpin one first") : null;
+        return cards.Count >= Cap ? FormattableString.Invariant($"at most {Cap} pinned {(Cap == 1 ? "card" : "cards")}; unpin one first") : null;
     }
 
     public string? Pin(int? subject, string? title = null) => Add(PinnedCardKind.Card, subject, title);
@@ -63,6 +65,28 @@ public sealed class PinnedCards
         return new PinnedCard((tracked ? "piece-" : "card-") + key, kind, subject,
             string.IsNullOrWhiteSpace(title) ? (tracked ? "Tracked piece " : "Cap ") + key : title);
     }
+
+    // ADR-D03.34: the cap is set from 1 to 8; null when it is set, else why not. Lowering the cap removes no card: it
+    // stops new pins until cards are unpinned.
+    public string? SetCap(int cap)
+    {
+        if (cap < MinCap || cap > MaxCap) return FormattableString.Invariant($"the cap is {MinCap} to {MaxCap}");
+        if (cap == Cap) return null;
+        Cap = cap; Safe.Raise(Changed);
+        return null;
+    }
+
+    // ADR-D03.34: one action removes all. The reference state stays. Returns how many cards went.
+    public int UnpinAll()
+    {
+        int removed = cards.Count;
+        if (removed == 0) return 0;
+        cards.Clear(); Safe.Raise(Changed);
+        return removed;
+    }
+
+    // The panel's count line: the cards pinned against the cap.
+    public string CountWords => FormattableString.Invariant($"{cards.Count} of {Cap} pinned");
 
     public bool Unpin(string id)
     {

@@ -12,7 +12,8 @@ internal sealed class ShellCards
     private readonly ChromeFrame _frame;
     private readonly JumbleHost _host;
     private readonly string _unit;
-    private readonly PinnedCards _cards = new();
+    // ADR-D03 B11 (ADR-D03.34): at most 4 cards by default; the panel's head sets the cap from 1 to 8 and removes all.
+    private readonly PinnedCards _cards = new(PinnedCards.SolveCap);
     private readonly PinnedCardsPanel _panel;
     private readonly Dictionary<int, ShellPick.Picked> _locations = new();
     private ShellPick.Picked? _selection, _hover;
@@ -22,7 +23,7 @@ internal sealed class ShellCards
     {
         _frame = frame; _host = host; _unit = unit;
         _current = ReadState();
-        _panel = new PinnedCardsPanel(_cards, () => _current, () => frame.Tokens);
+        _panel = new PinnedCardsPanel(_cards, () => _current, () => frame.Tokens) { CapControls = true };
         frame.AddDockPanel(DockSide.Right, PinnedCardsPanel.PanelId, "Cards", "palette.pin", _panel);
         frame.Rebuilt += _panel.Refresh;
         frame.Recoloured += _panel.Refresh;
