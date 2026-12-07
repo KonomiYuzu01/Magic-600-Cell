@@ -2152,6 +2152,9 @@ of its held keys (Backslash, Down) and no pick-layer key (a console test).
   - The d03-ui lane checks the plate, the stripes, the ring, Cancel and a frame laid out again on Look Lab's frame
     with the axes turned on for the check; the shell's own lines are pinned by source text, and no lane here runs
     the shell. Sitting row 53.
+  - A finding of the capture lane's first play on a window (7 December 2026): a click on Cancel beside the tab,
+    with the stop armed, stopped nothing. The press let the arm go, the tab was shown again, and Cancel was made
+    anew before it saw the release. The Cancel that stands now stays the same button while its panel is busy.
 - **Machine:** L, F. 6 hours.
 
 **C18. Dragging a pane.** ADR-D03.3; T1-Q1 (a); D03-F-03, F-04.
@@ -2257,6 +2260,13 @@ of its held keys (Backslash, Down) and no pick-layer key (a console test).
   - Checks: two console tests (nothing applies without Apply; the schematic's boxes and what closes); the Look Lab
     check `APreparedLayoutIsAChipWithItsSchematic`; the window script `d03-c-layout-preview`. How the chip and the
     schematic read is sitting row 56.
+  - Two findings of the capture lane's first play on a window (7 December 2026). The script's expectation was
+    wrong: the stale preview was prepared with the history view open, so it would open that view again, and the
+    dump says so. And the smoke scene, which runs with no core, never left its start: the flip row's stage was
+    read from a preview that a session with no core does not have, so every dump threw. The stage is now set only
+    where there is a preview. The script player ends a run whose dump fails, or whose step stands 60 seconds
+    without its dump, with the reason in a "stopped" line, and the runner reports it last and names the step a
+    stopped run reached.
 - **Machine:** L, F. 6 hours.
 
 **C21. A layout change says what changed.** ADR-D03.8; T1-Q7 (a).

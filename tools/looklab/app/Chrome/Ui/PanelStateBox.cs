@@ -176,13 +176,23 @@ public static class PanelTabs
     {
         if (tab.GetNodeOrNull(PanelRing.RingName) is { } ring) { tab.RemoveChild(ring); ring.QueueFree(); }
         Node? beside = tab.GetParent();
-        if (beside?.GetNodeOrNull(CancelName(id)) is { } old) { beside.RemoveChild(old); old.QueueFree(); }
+        Button? standing = beside?.GetNodeOrNull<Button>(CancelName(id));
         PanelBusy? busy = states.TwoAxes ? states.BusyOf(id) : null;
-        if (busy == null) { tab.TooltipText = title; return; }
+        if (busy == null)
+        {
+            if (standing != null) { beside!.RemoveChild(standing); standing.QueueFree(); }
+            tab.TooltipText = title; return;
+        }
         bool armed = states.Armed(id);
         tab.AddChild(new PanelRing(armed, tokens)); tab.TooltipText = Tip(title, busy, armed);
         if (beside == null) return;
-        Button cancel = SessionWidgets.Tool("task.cancel", "Cancel in " + title + ": " + busy.Text, tokens(), () => states.Ask(id, PanelStates.Cancel));
+        string stops = "Cancel in " + title + ": " + busy.Text;
+        // The Cancel that stands stays the same button while its panel is busy. A press on it lets a standing stop arm
+        // go (any input but the stop key does), which shows the tab again between the press and the release: a new
+        // button there has not seen the press, so the click stopped nothing (the capture lane's d03-c-panels scene,
+        // 7 December 2026).
+        if (standing != null) { standing.TooltipText = stops; return; }
+        Button cancel = SessionWidgets.Tool("task.cancel", stops, tokens(), () => states.Ask(id, PanelStates.Cancel));
         // Cancel takes the keyboard focus, so the keyboard reaches it beside the tab.
         cancel.Name = CancelName(id); cancel.FocusMode = Control.FocusModeEnum.All;
         beside.AddChild(cancel); beside.MoveChild(cancel, tab.GetIndex() + 1);
