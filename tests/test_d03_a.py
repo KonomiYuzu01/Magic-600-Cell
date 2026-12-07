@@ -795,5 +795,72 @@ class A13(unittest.TestCase):
         has(self, "(nameof(D03A13LayoutKeysLeaveWorkspaceSet), D03A13LayoutKeysLeaveWorkspaceSet)", text(LAB / "tests" / "D03ATests.cs"))
 
 
+class A14(unittest.TestCase):
+    """Part 2, A14 (ADR-D03.30; T3-Q4 (A); D03-S-01, S-07 (part), S-10): the core loop's remaining keys, in the two view
+    contexts, on sample data. Shift+E steps the Target through the active block's members, C and Shift+C add the piece
+    at the Target to the active block and remove it, X and Shift+X protect and release the position at the Target. S
+    stays unbound until setup.search has a command row."""
+
+    KEYS = {"Shift+E": "target.block.next", "C": "block.piece.add", "Shift+C": "block.piece.remove",
+            "X": "protection.position.protect", "Shift+X": "protection.position.release"}
+
+    def test_the_overlay_binds_the_five_keys_in_the_view_contexts_and_s_stays_unbound(self):
+        design = LAB / "data" / "design"
+        base = json.loads(text(design / "keymap.json"))
+        over = json.loads(text(design / "keymap-d03.json"))
+        bound = {(b["key"], b["context"]): b for b in over["bindings"]}
+        taken = {(b["key"], b["context"]) for b in base["bindings"]}
+        for key, row in self.KEYS.items():
+            for context in ("global-view", "local-view"):
+                self.assertEqual(bound[(key, context)], {"key": key, "context": context, "command": row})
+            # A new key, never a default one taken away; and never frame-wide.
+            for context in ("global", "global-view", "local-view", "editor", "preview"):
+                self.assertNotIn((key, context), taken)
+            self.assertNotIn((key, "global"), bound)
+        self.assertEqual([b for b in base["bindings"] + over["bindings"] if b["key"].split("+")[-1] == "S"], [])
+        table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertNotIn("setup.search", table, "setup.search has a row now: bind S (ADR-D03.30)")
+
+    def test_the_block_rows_are_requests_and_the_protection_rows_are_the_tables(self):
+        design = LAB / "data" / "design"
+        d03 = {row["id"]: row for row in json.loads(text(design / "command-rows-d03.json"))["commands"]}
+        table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        for row in ("target.block.next", "block.piece.add", "block.piece.remove"):
+            self.assertEqual(d03[row]["request"], "CR-D03-10")
+            self.assertNotIn(row, table)
+        for row in ("protection.position.protect", "protection.position.release"):
+            self.assertIn(row, table)
+            self.assertNotIn(row, d03)
+        note = json.loads(text(design / "command-rows-d03.json"))["note"]
+        has(self, "Shift+E, C and Shift+C", note)
+
+    def test_the_rows_run_on_the_samples_blocks_and_only_in_the_shell(self):
+        keys = text(LAB / "app" / "Chrome" / "Model" / "BlockKeys.cs")
+        for needs in ('public const string NextRow = "target.block.next", AddRow = "block.piece.add", RemoveRow = "block.piece.remove";',
+                      'public const string ProtectRow = "protection.position.protect", ReleaseRow = "protection.position.release";',
+                      "public sealed class PositionLocks",
+                      # The step follows the solver's own order: no list of unfinished positions, no residual, no rank.
+                      "BlockSet.After(active, "):
+            has(self, needs, keys)
+        for word in ("Unfinished", "NotHome", "OrderBy", "Level("):
+            lacks(self, word, keys)
+        solve = text(LAB / "app" / "Live" / "LabSolve.cs")
+        has(self, "public void BlockKey(string command, string? argument, string label)", solve)
+        has(self, "BlockKeys.Run(command, argument, Demo, Blocks, Locks, Library.Selected, out said)", solve)
+        mount = text(LAB / "app" / "Live" / "SampleMount.cs")
+        has(self, "public void BlockKey(string command, string? argument) => Solve.BlockKey(command, argument, registry.Commands[command].Label);", mount)
+        # Look Lab carries none of the rows: its sample handlers do not name them, so there they stay "not in this build".
+        handles = solve[solve.index("public static bool Handles(string command)"):]
+        handles = handles[:handles.index(";") + 1]
+        for row in self.KEYS.values():
+            lacks(self, row, handles)
+        lacks(self, "BlockKeys.Handles", solve + mount)
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        has(self, "_ when BlockKeys.Handles(command) => RowsC.Sample?.Invoke() != null,", rows)
+        has(self, "_ when BlockKeys.Handles(command) => BlockKeys.ArgumentReason(command, argument),", rows)
+        has(self, "RowsC.Sample?.Invoke()?.BlockKey(command, argument);", rows)
+        has(self, "(nameof(D03A14TheCoreLoopsKeys), D03A14TheCoreLoopsKeys)", text(LAB / "tests" / "D03ATests.cs"))
+
+
 if __name__ == "__main__":
     unittest.main()

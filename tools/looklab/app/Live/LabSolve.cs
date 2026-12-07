@@ -40,6 +40,19 @@ internal sealed class LabSolve
             foreach (BlockLayer? layer in new[] { GlobalBlocks, LocalBlocks }) if (layer != null && GodotObject.IsInstanceValid(layer)) layer.Visible = value;
         }
     }
+    // ADR-D03.30 (A14): the core loop's keys on sample data (BlockKeys): the Target steps through the active block's
+    // members, the piece at the Target joins or leaves that block, and a position is protected or released. Only a
+    // host that binds the keys calls this; Look Lab does not.
+    public PositionLocks Locks { get; } = new();
+    public void BlockKey(string command, string? argument, string label)
+    {
+        string? key = Demo.By; string? why; string said;
+        Demo.By = key == null ? label : key + KeyNotice.Separator + label;
+        try { why = BlockKeys.Run(command, argument, Demo, Blocks, Locks, Library.Selected, out said); }
+        finally { Demo.By = key; }
+        if (why != null) { frame.Say($"{label}: {why}", true); return; }
+        Rail.Refresh(); frame.Say(said);
+    }
     // Global outlines only the active block and anchors every other; Local outlines each block it shows a member of.
     public IReadOnlyList<BlockMark> GlobalBlockMarks() =>
         BlockPlaces.Of(Blocks.Global(Blocks.Active(Library.Selected, Demo.State.Orbit)), Demo.State, globalPlace);

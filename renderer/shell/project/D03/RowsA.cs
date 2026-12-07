@@ -92,6 +92,8 @@ public sealed class RowsA : IShellRows
         KeyDisclosure.Row => GodotObject.IsInstanceValid(Keys),
         KeymapFileRow => ApplyKeySet != null,
         LayoutRow or FocusRow or MaximiseRow => GodotObject.IsInstanceValid(Frame),
+        // A14 (ADR-D03.30): the core loop's key rows run on the sample's blocks, in sample mode.
+        _ when BlockKeys.Handles(command) => RowsC.Sample?.Invoke() != null,
         _ => false,
     };
 
@@ -108,6 +110,7 @@ public sealed class RowsA : IShellRows
         KeymapFileRow => KeySets.Unavailable(KeySetNames?.Invoke(), KeySetOf(argument)),
         LayoutRow when LayoutOf(argument) == null => "it needs an argument; choose one of its rows",
         FocusRow or MaximiseRow when argument is not (null or "on" or "off") => "nothing to do for " + argument,
+        _ when BlockKeys.Handles(command) => BlockKeys.ArgumentReason(command, argument),
         _ => null,
     };
 
@@ -127,6 +130,8 @@ public sealed class RowsA : IShellRows
                 break;
             case FocusRow when GodotObject.IsInstanceValid(Frame): Frame!.Model.SetFocusMode(argument == null ? !Frame.Model.FocusMode : argument == "on"); break;
             case MaximiseRow when GodotObject.IsInstanceValid(Frame): Frame!.Model.SetPairMaximised(argument == null ? !Frame.Model.PairMaximised : argument == "on"); break;
+            // A14: the sample's solving surface carries the row out and says what it did, or why not.
+            case var blockKey when BlockKeys.Handles(blockKey): RowsC.Sample?.Invoke()?.BlockKey(command, argument); break;
             // As the Appearance panel's own control and the gallery's ask do: one appearance edit, kept in the layout history.
             case ContrastRow when GodotObject.IsInstanceValid(Look): Look!.Edit(a => a.HighContrast = argument == null ? !a.HighContrast : argument == "on", true, false); break;
         }

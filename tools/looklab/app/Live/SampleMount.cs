@@ -230,6 +230,9 @@ internal sealed class SampleMount
         _ => null,
     };
 
+    // ADR-D03.30 (A14): one of the core loop's key rows (BlockKeys), on the sample's solving surface.
+    public void BlockKey(string command, string? argument) => Solve.BlockKey(command, argument, registry.Commands[command].Label);
+
     // Every command the host carries out is echoed in the sample console, as Look Lab does.
     public void Echo(string command, string? argument) => Scripts.Echo(command, argument);
 
