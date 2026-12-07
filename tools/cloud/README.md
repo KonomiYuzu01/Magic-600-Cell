@@ -232,3 +232,18 @@ Then delete it:
 ```bash
 gcloud compute instances delete <name> --zone=<zone>
 ```
+
+## Progress pictures from a free runner
+
+The **Windows capture** workflow (`.github/workflows/windows-capture.yml`) costs nothing and uses no cloud project. It
+runs only on request, on a GitHub-hosted `windows-2025` runner. It builds the product as the rehearsal does, plays a
+tour of existing `d02` scripts on sample data with `tools/cloud/windows/capture.ps1`, and copies the desktop about five
+times a second. The artifact `windows-capture` holds PNG files and `index.json` for one day.
+
+```bash
+gh workflow run windows-capture.yml --ref <branch>
+gh workflow run windows-capture.yml --ref <branch> -f scenes=smoke,tuning
+```
+
+The runner has no GPU and a small desktop. The pictures show progress; they are never Windows/DirectX, input,
+long-session or performance evidence. When `index.json` says `chrome_only`, the core drew no picture on the runner.

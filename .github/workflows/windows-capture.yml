@@ -1,0 +1,77 @@
+# The Windows capture lane (owner, 7 December 2026): screenshots and short frame bursts of the product on sample
+# data, so the owner can see the build's progress. It runs on request only, on a free GitHub-hosted windows-2025
+# runner, and gets no secret and no private input.
+# It reuses the cloud rehearsal's build: tools/cloud/windows/rehearse.ps1's prepare and setup phases install the
+# pinned tools and build the product from this commit, as the VM's startup does. tools/cloud/windows/capture.ps1
+# then plays a tour of existing d02 scripts through d02_run.py in the runner's session and copies the desktop.
+# The artifact holds only PNG files and index.json (the scenes and their frames), for one day. The driver's logs
+# stay on the runner: they hold its paths.
+# The runner has no GPU (WARP) and a small desktop: the pictures are progress pictures, never Windows/DirectX,
+# input, long-session or performance evidence. If the core's picture does not appear, index.json says chrome_only.
+name: Windows capture
+
+on:
+  workflow_dispatch:
+    inputs:
+      scenes:
+        description: "d02 scripts to play, comma-separated (empty: capture.ps1's tour)"
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-capture-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  capture:
+    name: Capture the product on sample data
+    runs-on: windows-2025
+    timeout-minutes: 180
+    env:
+      REPO_URL: ${{ github.server_url }}/${{ github.repository }}.git
+      SCENES: ${{ inputs.scenes }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Prepare the runner like the VM's fresh image
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\cloud\windows\rehearse.ps1 -Phase prepare
+          exit $LASTEXITCODE
+      - name: Setup (the pinned tools and the product build)
+        shell: powershell
+        run: |
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File tools\cloud\windows\rehearse.ps1 -Phase setup -AsSystem -Sha $env:GITHUB_SHA -RepoUrl $env:REPO_URL -RunId $env:GITHUB_RUN_ID -Suite probe
+          exit $LASTEXITCODE
+      - name: Play the tour and copy the desktop
+        shell: powershell
+        run: |
+          if ($env:SCENES -and $env:SCENES -notmatch '^[a-z0-9-]+(,[a-z0-9-]+)*$') { Write-Host 'scenes: names of d02 scripts, comma-separated'; exit 2 }
+          $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'tools\cloud\windows\capture.ps1', '-Out', "$env:RUNNER_TEMP\m600-capture")
+          if ($env:SCENES) { $arguments += @('-Scenes', $env:SCENES) }
+          & powershell.exe @arguments
+          exit $LASTEXITCODE
+      - name: Summary
+        if: always()
+        shell: powershell
+        run: |
+          $file = "$env:RUNNER_TEMP\m600-capture\index.json"
+          if (-not (Test-Path -LiteralPath $file)) { Write-Host 'no index.json: the tour did not finish'; exit 0 }
+          $index = Get-Content -Raw -LiteralPath $file | ConvertFrom-Json
+          $lines = @('### Windows capture', '', "commit $($index.commit), desktop $($index.desktop); progress pictures only, not Windows/DirectX or performance evidence", '', '| scene | exit | seconds | frames | chrome only |', '| --- | --- | --- | --- | --- |')
+          foreach ($scene in $index.scenes) { $lines += "| $($scene.name) | $($scene.exit) | $($scene.seconds) | $(@($scene.frames).Count) | $($scene.chrome_only) |" }
+          $lines | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding UTF8
+      - name: Upload the pictures and their index (one day)
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: windows-capture
+          path: |
+            ${{ runner.temp }}/m600-capture/**/*.png
+            ${{ runner.temp }}/m600-capture/index.json
+          retention-days: 1
+          if-no-files-found: warn
