@@ -7,7 +7,14 @@ using System.Text.Json;
 
 namespace Magic600.Chrome;
 
-public sealed record ChromeCommand(string Id, string Label, string Kind, IReadOnlyList<string> Contexts, string Help);
+public sealed record ChromeCommand(string Id, string Label, string Kind, IReadOnlyList<string> Contexts, string Help)
+{
+    // ADR-D03 A9: the row's arguments in the table's order, without the user-action token. A draft row lists none.
+    public IReadOnlyList<CommandArgument> Arguments { get; init; } = Array.Empty<CommandArgument>();
+}
+
+// One argument of a command row, as the command table names it: its name and its kind ("PositionId", "A|B", "Text").
+public sealed record CommandArgument(string Name, string Kind);
 
 // One registry of commands (ADR-D01.17): the rows of the command table, and the radial menus, which are
 // commands themselves. The palette, the keymap, the shortcut sheet and the radial menus are generated from it.
@@ -74,7 +81,11 @@ public sealed class CommandRegistry
         {
             string id = J.Text(row, "id");
             string help = row.TryGetProperty("note", out JsonElement note) && note.ValueKind == JsonValueKind.String ? note.GetString()! : "";
-            Add(new ChromeCommand(id, J.Text(row, "label"), J.Text(row, "kind"), Array.AsReadOnly(J.Strings(row.GetProperty("contexts"), id)), help));
+            var arguments = new List<CommandArgument>();
+            if (row.TryGetProperty("arguments", out JsonElement listed) && listed.ValueKind == JsonValueKind.Object)
+                foreach (JsonProperty argument in listed.EnumerateObject())
+                    if (argument.Value.ValueKind == JsonValueKind.String && argument.Value.GetString() is { } kind && kind != CallLine.Token) arguments.Add(new CommandArgument(argument.Name, kind));
+            Add(new ChromeCommand(id, J.Text(row, "label"), J.Text(row, "kind"), Array.AsReadOnly(J.Strings(row.GetProperty("contexts"), id)), help) { Arguments = arguments.AsReadOnly() });
         }
     }
 }
@@ -245,12 +256,13 @@ public sealed class PaletteModel
     // ADR-D03 fix 5: a filter whose first word is exactly a row id, with an argument after it and no search hit, reads as
     // typed mode, "> row argument", so the Local view's frozen hint (ADR-D02.12) works as written. A filter the search
     // matches, one without an argument, or one that starts with another word stays a search. Null when it stays.
+    // ADR-D03 A9 (ADR-D03.52): the call form the program echoes, "row(\"argument\");", is typed mode whatever the search
+    // finds, because no label or id holds a bracket; the line is read by CallLine, the one reader of a typed call.
     public string? AsTyped(string text)
     {
-        if (text.StartsWith('>')) return null;
-        string[] parts = text.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length < 2 || !registry.Commands.ContainsKey(parts[0]) || Rows(text).Count > 0) return null;
-        return "> " + parts[0] + " " + parts[1].Trim();
+        if (text.StartsWith('>') || CallLine.Read(text, registry) is not { } call) return null;
+        if (!CallLine.IsForm(text) && (call.Argument == null || Rows(text).Count > 0)) return null;
+        return "> " + call.Command + (call.Argument == null ? "" : " " + call.Argument);
     }
 
     // The palette's list for the text in its field (ADR-D01.18): a search, or typed mode's rows.
@@ -258,14 +270,18 @@ public sealed class PaletteModel
     {
         text = AsTyped(text) ?? text;
         if (!text.StartsWith('>')) return Rows(text);
-        // Typed mode: "> command.id argument" names one row exactly.
+        // Typed mode: "> command.id argument" names one row exactly. A call's several arguments reach the row joined.
+        if (CallLine.Read(text, registry) is { } call)
+        {
+            PaletteRow[] exact = Rows("").Where(r => r.Command == call.Command && r.Argument == call.Argument).ToArray();
+            if (exact.Length > 0) return exact;
+            // A command with an argument of the solver's own is a row too: "> orbit.switch O05".
+            if (call.Argument != null && Typed(call.Command, call.Argument) is { } own) return new[] { own };
+        }
+        // No whole id: typed mode lists the rows whose id begins with the typed word.
         string[] parts = text.Substring(1).Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length == 0) return Array.Empty<PaletteRow>();
-        string? argument = parts.Length > 1 ? parts[1].Trim() : null;
-        PaletteRow[] exact = Rows("").Where(r => r.Command == parts[0] && r.Argument == argument).ToArray();
-        // A command with an argument of the solver's own is a row too: "> orbit.switch O05".
-        if (exact.Length == 0 && argument != null && Typed(parts[0], argument) is { } own) return new[] { own };
-        return exact.Length > 0 ? exact : Rows("").Where(r => r.Command.StartsWith(parts[0], StringComparison.Ordinal) && r.Argument == null).ToArray();
+        return Rows("").Where(r => r.Command.StartsWith(parts[0], StringComparison.Ordinal) && r.Argument == null).ToArray();
     }
 
     public string Store() => string.Join("\n", pins.Select(p => "pin|" + p).Concat(aliases.OrderBy(a => a.Key, StringComparer.Ordinal).Select(a => "alias|" + a.Key + "|" + a.Value))
@@ -288,6 +304,108 @@ public sealed class PaletteModel
         pins.Clear(); foreach (string pin in newPins) pins.Add(pin);
         aliases.Clear(); foreach (var a in newAliases) aliases[a.Key] = a.Value;
         clock = newest;
+    }
+}
+
+// ADR-D03 A9 (ADR-D03.52; T5-Q9): the one reader of a typed command call. A line is a call only when it begins with a
+// whole command id; anything else is a search. After the id come the arguments: bare words, quoted words, or the call
+// form the program itself echoes, row("a", "b");. A row's handler takes one argument string, so several arguments are
+// joined by ":" ("B:p3599", "layout:analyse"), the form the rows already take. Bare words are split by the row's
+// argument list: a word is split off for each leading argument of a closed kind, a choice ("A|B") or an id
+// ("PositionId"), and the argument after them takes all that is left, so an expression keeps its spaces
+// ("filter.preview not lattice"). A row with one argument, or a draft row with no list, keeps the rest of the line.
+// It reads; it never runs a row and never guesses a command from a label.
+public sealed record TypedCall(string Command, string? Argument);
+
+public static class CallLine
+{
+    public const char Join = ':';
+    public const string Token = "UserActionToken";
+
+    // Whether the line is written in the call form: a bracket straight after its first word.
+    public static bool IsForm(string text)
+    {
+        string line = Body(text); int end = HeadEnd(line);
+        return end < line.Length && line[end] == '(';
+    }
+
+    public static TypedCall? Read(string text, CommandRegistry registry)
+    {
+        string line = Body(text); int end = HeadEnd(line);
+        string head = line.Substring(0, end);
+        if (!registry.Commands.TryGetValue(head, out ChromeCommand? command)) return null;
+        string rest = line.Substring(end).Trim();
+        if (rest.Length == 0) return new TypedCall(head, null);
+        IReadOnlyList<string>? parts;
+        if (rest[0] == '(')
+        {
+            if (rest[^1] != ')') return null;
+            parts = Split(rest.Substring(1, rest.Length - 2), ',', int.MaxValue);
+        }
+        else parts = Split(rest, ' ', BareWords(command));
+        if (parts == null) return null;
+        return new TypedCall(head, parts.Count == 0 ? null : string.Join(Join, parts));
+    }
+
+    // How many bare words a row reads; the last one takes the rest of the line.
+    public static int BareWords(ChromeCommand command)
+    {
+        int closed = 0;
+        while (closed < command.Arguments.Count && Closed(command.Arguments[closed].Kind)) closed++;
+        return Math.Max(1, Math.Min(command.Arguments.Count, closed + 1));
+    }
+
+    // A closed kind is one word: a choice between listed values, or an id.
+    private static bool Closed(string kind) => kind.Contains('|') || kind.TrimEnd('?').EndsWith("Id", StringComparison.Ordinal);
+
+    private static string Body(string text)
+    {
+        string line = text.Trim();
+        if (line.StartsWith('>')) line = line.Substring(1).TrimStart();
+        if (line.EndsWith(';')) line = line.Substring(0, line.Length - 1).TrimEnd();
+        return line;
+    }
+
+    private static int HeadEnd(string line)
+    {
+        int end = 0;
+        while (end < line.Length && line[end] != ' ' && line[end] != '(') end++;
+        return end;
+    }
+
+    // The words between separators, each trimmed and without its quotes; a quoted word keeps its separators. After
+    // most - 1 words the last takes what is left. Null for a quote that never closes or text after a closing quote.
+    private static IReadOnlyList<string>? Split(string text, char separator, int most)
+    {
+        var parts = new List<string>(); int at = 0;
+        while (true)
+        {
+            while (at < text.Length && text[at] == ' ') at++;
+            if (at >= text.Length) break;
+            if (parts.Count == most - 1)
+            {
+                string last = text.Substring(at).Trim();
+                parts.Add(last.Length >= 2 && last[0] == '"' && last[^1] == '"' && last.IndexOf('"', 1) == last.Length - 1 ? last.Substring(1, last.Length - 2) : last);
+                break;
+            }
+            int start = at; string word;
+            if (text[at] == '"')
+            {
+                int close = text.IndexOf('"', at + 1); if (close < 0) return null;
+                word = text.Substring(at + 1, close - at - 1); at = close + 1;
+                if (separator != ' ') while (at < text.Length && text[at] == ' ') at++;
+                if (at < text.Length && text[at] != separator) return null;
+            }
+            else
+            {
+                while (at < text.Length && text[at] != separator) at++;
+                word = text.Substring(start, at - start).Trim();
+            }
+            if (word.Length == 0 && separator != ' ') return null;
+            parts.Add(word);
+            if (at < text.Length && text[at] == separator) at++;
+        }
+        return parts;
     }
 }
 

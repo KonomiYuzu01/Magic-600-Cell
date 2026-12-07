@@ -621,5 +621,37 @@ class FixTypedHint(unittest.TestCase):
         has(self, "PaletteRunsTheHintAsWritten(host, frame, fault);", text(LAB / "app" / "Live" / "D03UiA.cs"))
 
 
+class A9(unittest.TestCase):
+    """Part 2, A9 (ADR-D03.52; T5-Q9): one reader for a typed call. A line is a call only when it begins with a whole
+    command id; its arguments are read bare, quoted or in the echoed call form and joined by ":"."""
+
+    def test_the_palette_reads_a_call_through_one_reader(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
+        has(self, "public static class CallLine", model)
+        has(self, "public static TypedCall? Read(string text, CommandRegistry registry)", model)
+        has(self, "if (!registry.Commands.TryGetValue(head, out ChromeCommand? command)) return null;", model)
+        typed = model.split("public string? AsTyped(string text)")[1].split("\n    }\n")[0]
+        has(self, "CallLine.Read(text, registry) is not { } call", typed)
+        find = model.split("public IReadOnlyList<PaletteRow> Find(string text)")[1].split("\n    }\n")[0]
+        has(self, "if (CallLine.Read(text, registry) is { } call)", find)
+        # The reader runs no row and guesses no command: it holds no handler and no label lookup.
+        reader = model.split("public static class CallLine")[1].split("\n}\n")[0]
+        for word in ("Label", "Execute", "Run(", "Rows("):
+            lacks(self, word, reader)
+        has(self, "(nameof(D03A9PaletteReadsACall), D03A9PaletteReadsACall)", text(LAB / "tests" / "D03ATests.cs"))
+
+    def test_the_table_lists_the_arguments_the_reader_splits_by(self):
+        rows = {r["id"]: r for r in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertEqual(list(rows["buffer.assign"]["arguments"].items()), [("role", "A|B"), ("position", "PositionId")])
+        # An expression keeps its spaces: its first argument is no closed kind.
+        self.assertEqual(next(iter(rows["filter.preview"]["arguments"].values())), "FilterRef")
+
+    def test_the_strips_words_find_their_rows(self):
+        aliases = json.loads(text(LAB / "data" / "design" / "command-labels.json"))["aliases"]
+        self.assertIn("wanted", aliases["target.current.set"])
+        self.assertIn("position", aliases["buffer.assign"])
+        self.assertIn("role", aliases["buffer.assign"])
+
+
 if __name__ == "__main__":
     unittest.main()
