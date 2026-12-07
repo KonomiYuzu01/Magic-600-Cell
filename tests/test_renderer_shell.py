@@ -1383,6 +1383,15 @@ class SampleMode(unittest.TestCase):
             self.assertTrue(found, pattern)
             for path in found:
                 self.assertTrue((project / "sample-root" / path.relative_to(ROOT)).is_file(), path.name)
+        # Every place the staged wiring reads under its root is staged. The caret's sample states were not, so every
+        # sample start reported a FileNotFoundException to the error lamp (the capture lane's finding).
+        reads: set[str] = set()
+        for name in build_shell.LIVE_FILES:
+            reads.update(re.findall(r'Path\.Combine\(root, "([^"]+)"\)', (live / name).read_text(encoding="utf-8")))
+        reads.discard("work/loop-memory/looklab/keymap-export.json")  # written by an export; nothing reads it at a start
+        self.assertIn("tools/looklab/data/samples/caret-states.json", reads)
+        for read in sorted(reads):
+            self.assertTrue((project / "sample-root" / read).exists(), read)
         # One copy: the shell's own sources hold none of the shared wiring.
         for name in build_shell.LIVE_FILES:
             self.assertFalse(list(SHELL.rglob(name)), name)

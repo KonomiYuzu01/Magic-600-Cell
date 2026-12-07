@@ -1891,6 +1891,15 @@ touches the shell's keys:
 - Known limit: X on a rail cell does nothing until a view has been hovered, because the shell's key path asks the
   hovered view. The fix is to fall back to the view that holds the focus.
 
+**Folded in from the capture lane** (the integrator, 7 December 2026): seven of its scenes stopped at their first
+step with the error lamp lit by a `FileNotFoundException` from the shell's start.
+- Every sample start reads the caret's sample states (`tools/looklab/data/samples/caret-states.json`, D4) under the
+  build's `sample-root`, and the shell build never staged that file. The read is caught and reported, so the lamp
+  counted one failure from the opening, and those seven scripts are the ones whose expectations read the lamp.
+- **As built:** `renderer/shell/build_shell.py` stages the file, and `tests/test_renderer_shell.py` stages a build
+  and checks that every place the staged wiring reads under its root is there. The plant of the solve test refuses a
+  change to the file, as it does for the other staged sample files. The lane's next run confirms it.
+
 Block 4: 47 hours, 8 steps and 1 check commit, with the two carried-over checks.
 
 **Block 5: frame and layouts** (after O-2 merges).
