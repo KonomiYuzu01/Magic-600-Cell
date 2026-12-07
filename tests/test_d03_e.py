@@ -221,17 +221,18 @@ class LadderPane(unittest.TestCase):
         self.assertIn('("D03EPassedLevelsStartQuiet", D03EPassedLevelsStartQuiet)', tests)
         start = tests[tests.index("private static void D03EPassedLevelsStartQuiet"):]
         self.assertIn('Equal(disclosure.State("orbit.switch", "Tab"), KeyCapState.Bound);', start)
-        self.assertIn('Equal(disclosure.State("target.current.set", "T"), KeyCapState.Unbound);', start)
+        self.assertIn('Equal(disclosure.State("target.current.set", "T"), (KeyCapState?)null);', start)
         self.assertIn('Equal(disclosure.State("target.current.set", "T"), KeyCapState.Disclosed);', start)
-        # O1 (Fable's closure check): a bound row that no level names opens quiet at the start, for every profile.
-        self.assertIn('Equal(disclosure.State("appearance.high_contrast.set", "H"), KeyCapState.Bound);', start)
-        self.assertIn('Equal(none.State("appearance.high_contrast.set", "H"), KeyCapState.Bound);', start)
-        self.assertIn('Equal(none.State("orbit.switch", "Tab"), KeyCapState.Unbound);', start)
+        # Part 2, A12 (ADR-D03.46): a key no level opened shows its label as it is, so part 1's O1 workaround (opening
+        # every row no level names) is gone: such a row is neither opened nor changed.
+        self.assertIn('Equal(disclosure.State("appearance.high_contrast.set", "H"), (KeyCapState?)null);', start)
+        self.assertIn('Check(none.Opened.Count == 0 && !none.On, "a profile with no passed level opened keys");', start)
+        self.assertIn('Equal(none.State("orbit.switch", "Tab"), (KeyCapState?)null);', start)
         learn = text(LAB / "app" / "Chrome" / "Model" / "Learn.cs")
         method = learn[learn.index("public void StartDisclosure("):]
         method = method[:method.index("\n    }\n")]
-        self.assertIn("var named = new HashSet<string>(Levels.SelectMany(level => level.Keys), StringComparer.Ordinal);", method)
-        self.assertIn("if (!named.Contains(binding.Command)) commands.Add(binding.Command);", method)
+        self.assertNotIn("named", method)
+        self.assertIn("Levels.Where(level => Passed(level.Id)).SelectMany(level => level.Keys)", method)
 
     def test_the_ladder_enables_nothing(self):
         """Rule R1: no ladder code names a command's availability, a key or a layout's vocabulary. The behavioural half

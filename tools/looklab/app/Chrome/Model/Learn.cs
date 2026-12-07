@@ -164,19 +164,15 @@ public sealed class LearnLadder
 
     public LearnLevel? Level(string id) => byId.GetValueOrDefault(id);
 
-    /// <summary>M2's start (Fable's answer): the levels the store marks passed, and every bound row that no level names
-    /// (O1), start opened and used in the key map's disclosure, so their bound keys read quiet; the levels not passed
-    /// stay unopened, and only what is opened during the session shows as new. The host calls it once, with the key
-    /// map's bindings.</summary>
+    /// <summary>M2's start (Fable's answer): the levels the store marks passed start opened and used in the key map's
+    /// disclosure, so opening their cards again marks nothing as new; the levels not passed stay unopened, and only what
+    /// is opened during the session shows as new. ADR-D03 A12 (ADR-D03.46): a key no level opened shows its label as it
+    /// is, so the rows no level names need no opening here (part 1's O1 workaround is gone). The host calls it once,
+    /// with the key map's bindings.</summary>
     public void StartDisclosure(KeyDisclosure disclosure, IEnumerable<Binding> bindings)
     {
-        // O1 (Fable's closure check): a bound row that no level's discloses.keys names can never be opened by a card,
-        // so it starts opened and used too, for every profile; only the rows the levels name wait for their level.
         IReadOnlyList<Binding> all = bindings.ToList();
-        var named = new HashSet<string>(Levels.SelectMany(level => level.Keys), StringComparer.Ordinal);
         var commands = new HashSet<string>(Levels.Where(level => Passed(level.Id)).SelectMany(level => level.Keys), StringComparer.Ordinal);
-        foreach (Binding binding in all)
-            if (!named.Contains(binding.Command)) commands.Add(binding.Command);
         if (commands.Count == 0) return;
         disclosure.Open(commands);
         foreach (Binding binding in all)

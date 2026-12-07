@@ -28,7 +28,7 @@ D_FIELDS = {"workspace": str, "focus_mode": bool, "pair_maximised": bool, "statu
 # D-F1, D-F2: the keys of a drawn rail cell and of a drawn key cap; a cap's states as the key map draws them.
 RAIL_KEYS = {"id", "group", "status", "solved", "next", "working", "lock"}
 CAP_KEYS = {"row", "key", "legend", "state", "changed", "label"}
-CAP_STATES = {"bound", "unbound", "held", "out_of_context", "twist", "disclosed"}
+CAP_STATES = {"bound", "unbound", "held", "out_of_context", "twist", "disclosed", "armed"}
 # CS M6 (framework section 0.3): the status patterns' roles and their shape words, as status-patterns.json names them.
 PATTERN_SHAPES = {role: entry["shape"] for role, entry in json.loads(
     (ROOT / "tools" / "looklab" / "data" / "design" / "status-patterns.json").read_text(encoding="utf-8"))["patterns"].items()}
