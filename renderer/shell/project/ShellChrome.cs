@@ -811,9 +811,10 @@ public sealed class ShellChrome
                     CommitPreviewLetter, (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("preview")));
                 // PV-7: the bar's operation.execute commits this preview (RowsA).
                 RowsA.Presented = preview;
-                // ADR-D03.17 by a key: the flip row flips this preview's stage.
-                ShellPreview flips = preview;
-                RowsC.Compared = () => flips.Stage;
+                // ADR-D03.17 by a key: the flip row flips this preview's stage. A session with no core has no preview
+                // (AttachPreview gives none), and the flip row then has no stage: it is not handled here. A stage
+                // read from no preview threw in every dump, so a scripted run without a core never left its start.
+                if (preview is { } flips) RowsC.Compared = () => flips.Stage;
             }
             var layout = ShellJumble.Layout();
             // B11: the focus layers of Global and Local take the three predicates; the pose rows count them.

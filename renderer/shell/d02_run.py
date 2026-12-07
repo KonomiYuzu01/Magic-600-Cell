@@ -3624,6 +3624,24 @@ def watch_topmost(desktop, pid: int, thread: threading.Thread) -> dict:
     return {"period_s": period, "samples": samples, "topmost_samples": topmost}
 
 
+STOPPED = "stopped"
+
+
+def stall_problems(dumps: list[dict], stops: list[dict], timed_out: bool) -> list[str]:
+    """Where a run that did not reach its end stood, as the run's last mismatches, so a reader of the last line sees
+    the step. The shell ends a run itself, with a "stopped" line, when a dump fails or a step stands too long without
+    its dump (D02Driver.Stop); a shell that hangs is stopped here after RUN_TIMEOUT_S, and the last dump it wrote
+    names the step it reached."""
+    problems = []
+    if timed_out:
+        last = dumps[-1] if dumps else None
+        reached = f"step {last.get('step')} ({last.get('do')})" if last else "no step: the start was not dumped"
+        problems.append(f"the run stood still after {reached}; no later dump was written in {RUN_TIMEOUT_S:.0f} s")
+    for stop in stops:
+        problems.append(f"step {stop.get('step')} ({stop.get('do')}): the shell stopped the run: {stop.get(STOPPED)}")
+    return problems
+
+
 def run(script: str, out: Path, build: Path | None, state: str | None, desktop=None, launcher=launch.main,
         clock=time.monotonic, sleep=time.sleep, path: Path | None = None, foreground=None) -> tuple[int, dict]:
     """Launches the run, watches the foreground, and compares the screens. Returns the exit code and the record.
@@ -3696,7 +3714,8 @@ def run(script: str, out: Path, build: Path | None, state: str | None, desktop=N
         watch = watch_topmost(desktop, pid, thread)
     thread.join(RUN_TIMEOUT_S if watch is None else 0)
     problems = []
-    if thread.is_alive():
+    timed_out = thread.is_alive()
+    if timed_out:
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(started["process"].pid)], capture_output=True)
         problems.append(f"the shell ran longer than {RUN_TIMEOUT_S:.0f} s and was stopped")
         thread.join(30)
@@ -3714,10 +3733,13 @@ def run(script: str, out: Path, build: Path | None, state: str | None, desktop=N
     if watch and watch["topmost_samples"]:
         problems.append(f"the shell's window carried WS_EX_TOPMOST at {watch['topmost_samples']} of "
                         f"{watch['samples']} samples during the run")
-    dumps = []
+    dumps, stops = [], []
     screen = out / SCREEN
     if screen.is_file():
-        dumps = [json.loads(line) for line in screen.read_text(encoding="utf-8").splitlines() if line.strip()]
+        written_lines = [json.loads(line) for line in screen.read_text(encoding="utf-8").splitlines() if line.strip()]
+        # A line with "stopped" is the shell's own end of a run that could not go on (D02Driver.Stop); it is no dump.
+        stops = [line for line in written_lines if STOPPED in line]
+        dumps = [line for line in written_lines if STOPPED not in line]
     else:
         problems.append("the shell wrote no d02-screen.jsonl")
     if dumps:
@@ -3727,6 +3749,7 @@ def run(script: str, out: Path, build: Path | None, state: str | None, desktop=N
         problems += EVENT_CHECKS[script](out / "events.jsonl")
     if script in FOLDER_CHECKS:
         problems += FOLDER_CHECKS[script](out)
+    problems += stall_problems(dumps, stops, timed_out)
     record = {"format": FORMAT, "script": script, "state": state, "steps": len(dumps), "mismatches": problems,
               "foreground_kept": after is not None and after == before,
               "topmost": bool(topmost) or bool(watch and watch["topmost_samples"]), "topmost_watch": watch, "windows": seen,

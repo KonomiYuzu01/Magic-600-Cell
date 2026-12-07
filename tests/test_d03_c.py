@@ -1573,7 +1573,10 @@ class TwoDefaultKeys(unittest.TestCase):
         # The stage is the sample's preview in sample mode and the session's otherwise, each set with D02 on.
         sample = chrome.index("RowsC.Compared = () => sample.Demo.Preview;")
         self.assertLess(chrome.index("sample.Demo.PreviewView.Flips = true; sample.Demo.PreviewView.Refresh();"), sample)
-        self.assertIn("RowsC.Compared = () => flips.Stage;", chrome)
+        # A session with no core has no preview: the stage is set only where there is one, so no dump reads a stage
+        # of nothing.
+        self.assertIn("if (preview is { } flips) RowsC.Compared = () => flips.Stage;", chrome)
+        self.assertNotIn("ShellPreview flips = preview;", chrome)
         self.assertIn("internal PreviewModel Stage => Model;", text(PROJECT / "D02" / "ShellPreview.cs"))
         hold = text(LAB / "app" / "Chrome" / "Ui" / "KeyHold.cs")
         self.assertIn("if (binding.Command == PreviewFlips.Row && stage is { Flipped: true }) Hold(binding.Key, () => stage.Flip(false));", hold)
@@ -2321,7 +2324,8 @@ class C20LayoutPreview(unittest.TestCase):
         for index, step in enumerate(self.c.PREVIEW_STEPS):
             held = None
             if index in self.c.PREVIEW_HELD or index == 7:
-                held = {"id": "layout.stacked", "name": "Stacked", "stale": self.c.PREVIEW_HELD.get(index, True), "closes": [], "opens": [], "sheet": False}
+                held = {"id": "layout.stacked", "name": "Stacked", "stale": self.c.PREVIEW_HELD.get(index, True), "closes": [],
+                        "opens": self.c.PREVIEW_OPENS.get(index, []), "sheet": False}
             said = self.c.PREVIEW_SAID.get(index)
             rows.append({"step": index, "do": step, "sample": True, "errors": {"lamp": True, "count": 0, "failures": 0, "last": None},
                          "lines": [["frame", said]] if said else [],
@@ -2347,6 +2351,12 @@ class C20LayoutPreview(unittest.TestCase):
         self.assertTrue(any("step 3: the layout preview is (None," in problem for problem in expect(none, {}, None)))
         fresh = self.good(); fresh[5]["d03"]["c_views"]["layout_preview"]["stale"] = False
         self.assertTrue(any("step 5: the layout preview is" in problem for problem in expect(fresh, {}, None)))
+        # The stale preview was prepared with the history view open, so it would open that view again.
+        self.assertEqual(self.c.PREVIEW_OPENS, {5: ["history.view"], 6: ["history.view"]})
+        shut = self.good(); shut[5]["d03"]["c_views"]["layout_preview"]["opens"] = []
+        self.assertTrue(any("step 5: the layout preview is" in problem for problem in expect(shut, {}, None)))
+        opening = self.good(); opening[8]["d03"]["c_views"]["layout_preview"]["opens"] = ["history.view"]
+        self.assertTrue(any("step 8: the layout preview is" in problem for problem in expect(opening, {}, None)))
         applied = self.good(); applied[6]["d03"]["c_views"]["pair"] = "stacked"
         self.assertTrue(any("step 6: the pair is 'stacked'" in problem for problem in expect(applied, {}, None)))
         early = self.good(); early[4]["d03"]["c_views"]["layout_steps"] = [3, self.c.PREVIEW_STEP]
@@ -2669,6 +2679,72 @@ class AfterTheReadOfBlock4(unittest.TestCase):
         self.assertIn("frame.TreeExiting += () => RowsA.Forget(frame);", chrome)
         for line in ("RowsC.Views = freeViews;", "RowsC.HistoryView = HistoryViewPanel.Follow(", "RowsC.Presets = _presets = presets;"):
             self.assertIn(line, chrome)
+
+
+class CaptureFindingsOfBlock5(unittest.TestCase):
+    """The capture lane's play of block 5 on a real window (7 December 2026) failed three scenes. The smoke scene
+    never left its start: a session with no core has no preview, the flip row's stage was read from none, so every
+    dump threw and the run stood until the runner's whole-run stop. In d03-c-panels a click on Cancel beside the
+    busy tab stopped nothing: the press let the stop arm go, which made Cancel anew before the release. In
+    d03-c-layout-preview the expectation was wrong: the stale preview would open the history view again."""
+
+    def test_a_dump_that_fails_ends_the_run_with_its_reason(self):
+        driver = text(PROJECT / "D02" / "ShellJumble.cs")
+        # Dump is called in one place; both of the player's dumps go through TryDump, which ends the run on a throw.
+        self.assertEqual(len(re.findall(r"(?<![\w.])Dump\(\);", driver)), 1)
+        self.assertEqual(driver.count("if (!TryDump()) return;"), 2)
+        guard = driver[driver.index("private bool TryDump()"):driver.index("private void Stop(string reason)")]
+        self.assertIn("catch (Exception error)", guard)
+        self.assertIn('Stop("the dump failed: " + error.GetType().Name + ": " + error.Message', guard)
+        stop = driver[driver.index("private void Stop(string reason)"):driver.index("private void Dump()")]
+        self.assertIn('json.WriteString("stopped", reason);', stop)
+        self.assertIn("_next = -1;", stop)
+        self.assertIn("GetTree().Quit();", stop)
+
+    def test_a_step_that_stands_too_long_ends_the_run_with_its_reason(self):
+        driver = text(PROJECT / "D02" / "ShellJumble.cs")
+        self.assertIn("private const double StallSeconds = 60;", driver)
+        play = driver[driver.index("private void Play(double delta)"):driver.index("private bool TryDump()")]
+        # The script's own waits are not counted; a long frame counts for a second; a step's start and its dump reset it.
+        self.assertLess(play.index("_sleep -= delta;"), play.index("if ((_stalled += Math.Min(delta, 1)) > StallSeconds)"))
+        self.assertIn('(ShellMotion.Posted > 0 ? "the answer to a posted key" : "its frames")', play)
+        self.assertIn("var step = _steps[_next++];\n        _stalled = 0;", play)
+        self.assertIn("Dump();\n            _stalled = 0;", driver)
+
+    def test_the_runner_names_where_a_run_stood_last(self):
+        run = imported("d02_run")
+        dumps = [{"step": 0, "do": "start"}, {"step": 1, "do": "chord F1"}]
+        self.assertEqual(run.stall_problems(dumps, [], False), [])
+        self.assertEqual(run.stall_problems(dumps, [], True),
+                         ["the run stood still after step 1 (chord F1); no later dump was written in 240 s"])
+        self.assertEqual(run.stall_problems([], [], True),
+                         ["the run stood still after no step: the start was not dumped; no later dump was written in 240 s"])
+        stop = {"script": "smoke", "step": 0, "do": "start", "stopped": "the dump failed: NullReferenceException: no stage"}
+        self.assertEqual(run.stall_problems([], [stop], False),
+                         ["step 0 (start): the shell stopped the run: the dump failed: NullReferenceException: no stage"])
+        source = text(SHELL / "d02_run.py")
+        # A stop line is no dump: the expectations read the dumps alone, and the stop is the run's last mismatch.
+        self.assertIn("stops = [line for line in written_lines if STOPPED in line]", source)
+        self.assertIn("dumps = [line for line in written_lines if STOPPED not in line]", source)
+        checks = source.index("problems += FOLDER_CHECKS[script](out)")
+        self.assertLess(checks, source.index("problems += stall_problems(dumps, stops, timed_out)"))
+        self.assertLess(source.index("problems += stall_problems(dumps, stops, timed_out)"), source.index('record = {"format": FORMAT, "script": script'))
+
+    def test_the_standing_cancel_stays_the_same_button(self):
+        box = text(LAB / "app" / "Chrome" / "Ui" / "PanelStateBox.cs")
+        show = box[box.index("public static void Show(Button tab, string id, string title, PanelStates states, Func<TokenSet> tokens)"):]
+        self.assertIn("Button? standing = beside?.GetNodeOrNull<Button>(CancelName(id));", show)
+        self.assertIn("if (standing != null) { beside!.RemoveChild(standing); standing.QueueFree(); }", show)
+        self.assertIn("if (standing != null) { standing.TooltipText = stops; return; }", show)
+        # Cancel is removed only when its panel is no longer busy: one removal, under the idle branch.
+        self.assertEqual(show.count("RemoveChild(standing)"), 1)
+        self.assertLess(show.index("if (busy == null)"), show.index("RemoveChild(standing)"))
+        self.assertLess(show.index("RemoveChild(standing)"), show.index("bool armed = states.Armed(id);"))
+        # The press that lets the arm go is the shell's (ShellChrome.SawInput), before the button sees the release.
+        self.assertIn("if (input is InputEventMouseButton { Pressed: true }) { jobs.Disarm(); return; }", text(PROJECT / "ShellChrome.cs"))
+        ui = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn('"arming the stop made Cancel anew"', ui)
+        self.assertIn('"letting the arm go made Cancel anew, or doubled it"', ui)
 
 
 if __name__ == "__main__":

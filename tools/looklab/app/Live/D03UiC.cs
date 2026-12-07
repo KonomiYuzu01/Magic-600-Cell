@@ -562,6 +562,15 @@ internal static class D03UiC
             own.ArmedJob = 7; ring = tab.GetNodeOrNull<Control>(PanelRing.RingName);
             Require(ring != null && (string)ring.GetMeta("slot") == PanelRing.ArmedSlot && tab.GetChildren().Count(child => child.Name == PanelRing.RingName) == 1
                 && tab.TooltipText.Contains("Armed: Esc again stops it", StringComparison.Ordinal), fault, "the armed stop does not close the ring, once, under its own slot");
+            // The Cancel that stands is the same button through the arm and its letting go: a press on Cancel lets
+            // the arm go before the button sees the release, and a button made anew between the two stops nothing.
+            Require(ReferenceEquals(beside.GetNodeOrNull<Button>(PanelTabs.CancelName(id)), cancel), fault, "arming the stop made Cancel anew");
+            own.ArmedJob = null;
+            Require(ReferenceEquals(beside.GetNodeOrNull<Button>(PanelTabs.CancelName(id)), cancel) && beside.GetChildCount() == children + 1, fault, "letting the arm go made Cancel anew, or doubled it");
+            own.SetBusy(id, "another run works here", 8);
+            Require(ReferenceEquals(beside.GetNodeOrNull<Button>(PanelTabs.CancelName(id)), cancel) && cancel!.TooltipText.Contains("another run works here", StringComparison.Ordinal), fault,
+                "the standing Cancel does not say what it stops now");
+            own.SetBusy(id, "a run works here", 7); own.ArmedJob = 7;
             // A layout that is built again keeps the ring and one Cancel.
             frame.Model.SetFocusMode(true); frame.Flush(); frame.Model.SetFocusMode(false); frame.Flush();
             tab = frame.DockTab(id)!; beside = tab.GetParent();
