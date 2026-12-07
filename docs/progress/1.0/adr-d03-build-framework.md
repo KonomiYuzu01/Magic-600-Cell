@@ -1989,6 +1989,26 @@ Block 3: 39 hours, 7 steps.
 - **Failing check first:** after the shell adopts a new revision, the per-piece style words it had sent are sent
   again before the next frame.
 - **Fix:** in the shell's style path (`renderer/shell/project/D02/ShellStyle.cs`, `ShellTint.cs`); no core change.
+- **As built:**
+  - What the path did. The shell sent the outline and fill words for the adopted revision only, at the step after
+    the frame that adopted it. By the host's contract (`HostLibrary.SetPieceStyle`) the core drops both channels at
+    an adoption, so the frame that adopts a revision draws no style word and the words come one frame late: at each
+    committed twist, undo and redo. This is read from the code and the contract; no frame was drawn in this session.
+  - The failing check: console test `D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords` plays the shell's step
+    (plan, send, submit a frame) against a stand-in for the host that follows that contract. On the old rule it
+    failed with "revision 2's first frame drew no style words".
+  - The rule is `Chrome/Model/StyleSends.cs`: a step sends the adopted revision's words when they changed or that
+    revision has none yet, as before, and it also sends ahead to the revision that is handed out but not adopted
+    yet. The host holds those and sets them with the adoption, as it already does for the slice and the status
+    channels.
+  - `D02/ShellStyle.cs`: the words that go ahead are the ones that follow the pieces: the selection's and the
+    hover's outlines and the error overlay, packed as the view styles in force read them. The words of the bound
+    state (the tint, the overlay lines, the focus layer, the History entry's outline) still follow the revision's
+    bind, one frame after its adoption, because its state is not known earlier. `ShellTint.cs` needed no change.
+  - A held send is tried once for each pending revision and each change; a refusal leaves the adopted-only send.
+    The dump gains `style_held` under the views: the revision and the host's answer.
+  - Not built here: the bound state's styles on the adopting frame (they need the new state's digests before its
+    adoption), and the additive step that raises the style slots (core).
 - **Machine:** L, F, S; the tint across a sweep is a window row. 4 hours.
 
 **Carried over from the read of block 3** (the integrator, 7 December 2026), built with block 4's first step that
@@ -2218,6 +2238,8 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 48 | With `--d02 --sample` on the sample state the status map names: move the pointer over the entries of "History (sample)": nothing changes. Click an entry: its row is marked and both main views outline the pieces it moved, where they are now, in the cue a half-turn's flash uses; hover and select a piece and see those outlines on top. Click another entry: the outline moves. Run "Open a view" with `history` from the palette: a History view opens beside the pair, its chip names the position, and its words name the entry and its moves; click entries and see the chip follow, while the pair's chips stay as they were. Click the selected entry: the outline goes and the view names the head. Run "Close a view" with `history`. In a Jumble session both rows read unavailable with the reason | C14 |
 
 | 49 | With `--d02 --sample`: open the History view (row 48) and click an entry; run "Pin free view" with `history`: the chip says "pinned"; click other entries: the outline moves and the view stays, naming its own entry; run it again: the chip loses the word and the next click moves the view. Run "Return view to committed" with `history`: the chip says "committed" and the selection stays; click an entry: the view follows again. Stage a preview, open the preview view, set its side to "After" and hold "Flip": the stage shows "BEFORE" in the same place while it is held; with the side "Both" the control is off and says why. With `--d02` and no `--sample`, stage a preview and hold "Flip": the drawn opening changes and the note says "Flip held". "Compare with A/B wipe" reads unavailable in the palette with the reason that names the core change | C15 |
+
+| 50 | With `--d02`, on the base puzzle and in a Jumble session: select a piece and leave the pointer on another, then commit twists, undo and redo: both outlines stay on their pieces through each one, and a recording stepped frame by frame shows no frame without them. In a dump after a twist, `style_held` names that twist's revision with code 0. With the contact tint on: the tint is drawn again on each head that is a sample state, as the gate's adoption check already requires | C16 |
 
 ### 12.7 The second wave
 

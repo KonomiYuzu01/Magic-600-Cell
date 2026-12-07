@@ -1731,7 +1731,9 @@ class D02Fixtures(unittest.TestCase):
         self.assertIn('read = report.RootElement.GetProperty("head_revision").GetUInt64() == _adoptedRevision;', shell)
         style = text(PROJECT / "D02" / "ShellStyle.cs")
         self.assertIn("bool stateStyle = JumbleStyle.BoundFor(bound, revision);", style)
-        self.assertEqual(re.findall(r"library\.SetPieceStyle\(host, (\w+),", style), ["revision", "revision"])
+        # ADR-D03 C16: the third send goes ahead to a revision handed out but not adopted yet, and it carries no style
+        # of the bound state (tests/test_d03_c.py, C16StylesAfterAnAdoption).
+        self.assertEqual(re.findall(r"library\.SetPieceStyle\(host, (\w+),", style), ["revision", "revision", "pending"])
         self.assertIn("_adoptedRevision = frame.EngineRevision;", shell)
         self.assertEqual(shell.count("StateDigest("), 1)
 

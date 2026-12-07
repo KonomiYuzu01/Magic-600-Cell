@@ -222,6 +222,13 @@ public sealed class RowsC : IShellRows
                     ["pair_binding"] = frame.BindingOf(FrameModel.Pair)?.Words,
                     ["moved"] = ShellStyle.SentMoved,
                 };
+            // C16: the revision the outline words last went ahead to before its adoption (0 for none), and the
+            // host's answer.
+            views["style_held"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["revision"] = ShellStyle.HeldFor,
+                ["code"] = ShellStyle.HeldCode,
+            };
             views["frame_marks"] = frame.PaneMarks().Select(mark => mark.Words).ToArray();
             views["pane_marks"] = frame.FindChildren("PaneMarks", "HBoxContainer", true, false).OfType<HBoxContainer>()
                 .Where(row => !row.IsQueuedForDeletion() && row.IsVisibleInTree())

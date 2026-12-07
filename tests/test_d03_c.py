@@ -1720,5 +1720,60 @@ class C15Compare(unittest.TestCase):
         self.assertIn("static void APinnedViewKeepsItsSourceAndTheFlipIsHeld(", ui)
 
 
+class C16StylesAfterAnAdoption(unittest.TestCase):
+    """C16 (ADR-D03's section 9, item 4; D02-18): the core drops the per-piece style at each adoption. The shell sends
+    the adopted revision's words as before, and the outline words that follow the pieces go ahead to a revision that is
+    handed out but not adopted yet, so its first frame draws them. The rule is the console test's
+    (D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords, which failed on the old rule); these pin the rule, the
+    shell's style path and what the held send may carry."""
+
+    def test_the_rule_sends_ahead_to_a_pending_revision(self):
+        sends = text(LAB / "app" / "Chrome" / "Model" / "StyleSends.cs")
+        self.assertIn("public static (bool Adopted, bool Held) Plan(ulong adopted, ulong pending, ulong sentAdopted, ulong sentHeld, bool changed) =>", sends)
+        self.assertIn("(changed || adopted != sentAdopted, pending != 0 && (changed || pending != sentHeld));", sends)
+        # The host's contract, which the console test's stand-in follows.
+        library = text(PROJECT / "HostLibrary.cs")
+        self.assertIn("one for a revision handed out but not adopted yet is held and set", library)
+        self.assertIn("The core drops it at the next adoption", library)
+
+    def test_the_style_path_follows_the_rule(self):
+        style = text(PROJECT / "D02" / "ShellStyle.cs")
+        apply = style[style.index("public static int Apply(HostLibrary library, IntPtr host, ulong revision, ulong? bound)"):style.index("private static (int? Hovered, int? Selected) PieceMarks(byte[] outline)")]
+        self.assertIn("ulong pending = PendingAfter(revision);", apply)
+        self.assertIn("var (sendAdopted, sendHeld) = StyleSends.Plan(revision, pending, _revision, _heldFor, _dirty || ShellSlice.Restyle);", apply)
+        # The adopted revision's send is as it was: skipped only when nothing changed at the same revision.
+        self.assertLess(apply.index("if (!sendAdopted)"), apply.index("bool stateStyle = JumbleStyle.BoundFor(bound, revision);"))
+        self.assertNotIn("revision == _revision", apply)
+        # The held send follows a sent or an unchanged adopted style, never a refused one: both exits come after it.
+        self.assertEqual(apply.count("if (sendHeld) SendHeld(library, host, pending);"), 2)
+        self.assertLess(apply.index("_dirty = false;"), apply.rindex("if (sendHeld) SendHeld(library, host, pending);"))
+        # Both passes draw the pieces' own outlines by one helper.
+        self.assertEqual(style.count("PieceMarks(outline);"), 2)
+
+    def test_the_held_send_carries_only_what_follows_the_pieces(self):
+        style = text(PROJECT / "D02" / "ShellStyle.cs")
+        held = style[style.index("private static void SendHeld(HostLibrary library, IntPtr host, ulong pending)"):]
+        held = held[:held.index("\n    }\n") + 7]
+        self.assertIn("_heldFor = pending;", held)
+        self.assertIn("HeldCode = library.SetPieceStyle(host, pending, HostLibrary.StyleOutline, outline, false);", held)
+        # Packed as the view styles in force read the outline byte.
+        self.assertIn("outline[piece] = JumbleStyle.Encode(outline[piece], 0, true, OverlayInk.None, false, false).Outline;", held)
+        # Nothing of the bound state goes ahead: its state is not known before the bind.
+        for state in ("_tintOutline", "_tintFill", "_lines", "_cut", "_global", "_local", "MovedNow", "StyleFill", "SetViewStyle", "ShellTurn.Flash"):
+            self.assertNotIn(state, held, state)
+        marks = style[style.index("private static (int? Hovered, int? Selected) PieceMarks(byte[] outline)"):style.index("private static ulong _heldFor;")]
+        for own in ("ShellPick.Hover", "ShellPick.Selection", "ShellError.Pieces"):
+            self.assertIn(own, marks)
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn('views["style_held"] = ', rows)
+        self.assertIn('["revision"] = ShellStyle.HeldFor,', rows)
+
+    def test_the_check_is_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        name = "D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords"
+        self.assertEqual(tests.count(f'("{name}", {name}),'), 1)
+        self.assertIn("private sealed class C16Host", tests)
+
+
 if __name__ == "__main__":
     unittest.main()

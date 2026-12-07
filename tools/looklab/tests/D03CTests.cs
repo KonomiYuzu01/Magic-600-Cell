@@ -42,6 +42,7 @@ internal static partial class Program
         ("D03C14HistoryViewsAreOffInAJumbleSession", D03C14HistoryViewsAreOffInAJumbleSession),
         ("D03C15APinnedViewKeepsItsSource", D03C15APinnedViewKeepsItsSource),
         ("D03C15TheHeldFlipShowsTheOtherState", D03C15TheHeldFlipShowsTheOtherState),
+        ("D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords", D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords),
     };
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
@@ -1055,5 +1056,72 @@ internal static partial class Program
         Equal(PreviewModel.Other(ViewPanes.Comparison(PreviewSide.Both, ViewPanes.MaxPanes - 1)), PreviewSide.Before, "the flip of the fall-back");
         Check(FreeViews.WipeReason.Contains("two states drawn in one pane") && FreeViews.WipeReason.Contains("core change") && FreeViews.WipeReason.Contains("ADR-D03.17") && FreeViews.WipeReason.Contains("Flip"),
             "the wipe's reason does not name the core change");
+    }
+
+    // C16: a stand-in for the host's piece style, by the contract HostLibrary.SetPieceStyle states: the adopted
+    // revision's style is set at once; one for a revision handed out but not adopted yet is held and set with its
+    // adoption; any other is refused; and the adoption drops the style that was set.
+    private sealed class C16Host
+    {
+        public ulong Adopted = 1, Pending;
+        public int Refused;
+        private string? drawn;
+        private (ulong Revision, string Words)? held;
+
+        public bool Set(ulong revision, string words)
+        {
+            if (revision == Adopted) { drawn = words; return true; }
+            if (Pending != 0 && revision == Pending) { held = (revision, words); return true; }
+            Refused++;
+            return false;
+        }
+
+        // One frame: a revision that is handed out is adopted first, which drops the style. Returns the words drawn.
+        public string? Frame()
+        {
+            if (Pending != 0)
+            {
+                Adopted = Pending; Pending = 0;
+                drawn = held is { } kept && kept.Revision == Adopted ? kept.Words : null;
+                held = null;
+            }
+            return drawn;
+        }
+    }
+
+    // C16 (ADR-D03's section 9, item 4; D02-18): after the shell adopts a new revision, the per-piece style words it
+    // had sent are drawn by that revision's first frame, not one frame late. The steps below are the shell's: plan,
+    // send, then submit a frame.
+    private static void D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords()
+    {
+        var host = new C16Host(); ulong sentAdopted = 0, sentHeld = 0; bool changed = true; string words = "selection";
+        string? Step()
+        {
+            (bool adopted, bool held) = StyleSends.Plan(host.Adopted, host.Pending, sentAdopted, sentHeld, changed);
+            if (adopted && host.Set(host.Adopted, words)) { sentAdopted = host.Adopted; }
+            if (held) { host.Set(host.Pending, words); sentHeld = host.Pending; }
+            changed = false;
+            return host.Frame();
+        }
+        Equal(Step(), "selection", "the first frame of the opening revision");
+        // A committed twist hands out revision 2. The step before its adoption sends its words ahead.
+        host.Pending = 2;
+        Equal(Step(), "selection", "revision 2's first frame drew no style words");
+        Equal(host.Adopted, 2UL, "the adoption");
+        // The next step sends the adopted revision's own words (with its bound state's styles), once.
+        Equal(Step(), "selection", "revision 2's second frame");
+        Equal(sentAdopted, 2UL, "the adopted revision's send");
+        (bool again, bool ahead) = StyleSends.Plan(host.Adopted, host.Pending, sentAdopted, sentHeld, false);
+        Check(!again && !ahead, "an unchanged style was sent again at the same revision");
+        // A change while a revision is pending reaches both: the frame now, and the frame that adopts.
+        host.Pending = 3; Step();
+        host.Pending = 4; words = "hover"; changed = true;
+        (bool now, bool next) = StyleSends.Plan(host.Adopted, host.Pending, sentAdopted, sentHeld, changed);
+        Check(now && next, "a change while a revision is pending");
+        Equal(Step(), "hover", "the changed words at the adopting frame");
+        // A held send is tried once for each pending revision: the same pending revision with no change plans none.
+        host.Pending = 5; Step(); host.Pending = 0;
+        Check(!StyleSends.Plan(5, 5, 5, 5, false).Held && !StyleSends.Plan(5, 0, 5, 0, true).Held, "a held send with nothing pending, or twice for one revision");
+        Equal(host.Refused, 0, "a send the host refused");
     }
 }
