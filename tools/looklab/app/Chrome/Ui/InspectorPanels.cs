@@ -51,6 +51,10 @@ public sealed partial class ValueField : HBoxContainer
         TokenSet t = tokens();
         Value.Text = Field.Display;
         if (Field.IsFact) return;
+        // ADR-D03.20 (C13): a field that says something for its value (a class amount: the state the scene draws)
+        // says it beside its label, and its tooltip explains it.
+        Caption.Text = Field.Note is { } note ? Field.Label + " · " + note : Field.Label;
+        Caption.TooltipText = Field.Label + ": click to reset to its default" + (Field.Tip is { } tip ? ". " + tip : "");
         (string icon, string colour, string text) = Marks[Field.Provenance];
         ChromeIcons.Apply(Mark, icon, t.Px("icon.small")); Mark.AddThemeColorOverride("font_color", t.C(colour));
         Mark.TooltipText = "Value " + text; Mark.MouseFilter = MouseFilterEnum.Pass;

@@ -71,9 +71,12 @@ internal sealed class SampleMount
         frame.SetContent(LabDemo.PreviewPane, Demo.PreviewView);
         ViewFields? views = null;
         Func<string, string, double> start = ViewStart();
-        Inspect = new SampleInspect(frame, Demo, SampleCells, inspector => views = new ViewFields(inspector, ViewFields.Product, true, start));
+        // ADR-D03.20 (C13): the View section also holds each element class's amount, bound to the views' own layers.
+        Inspect = new SampleInspect(frame, Demo, SampleCells, inspector => views = new ViewFields(inspector, ViewFields.Product.Concat(ClassOpacities.Fields).ToArray(), true,
+            (view, id) => ClassOpacities.ClassOf(id) is { } layer ? layers[view.ToLowerInvariant()].ClassOpacity(layer) : start(view, id)));
         Views = views!;
         Views.Changed += ViewEdited;
+        ClassOpacities.Bind(Views, view => layers[view.ToLowerInvariant()]);
         // Failures show: the shared error lamp lists them in Problems beside the sample rows (ChromeErrors).
         ChromeErrors.Mount(frame, Inspect.Feedback, ErrorSource);
         Places = LoadPlaces(System.Environment.GetEnvironmentVariable("M600_ASSETS") is { Length: > 0 } assets ? assets : System.IO.Path.Combine(root, "assets"));
@@ -152,6 +155,8 @@ internal sealed class SampleMount
     // A View edit: the host draws it on each view the scope writes; without a host it stays in the section.
     private void ViewEdited(ViewChange change)
     {
+        // A class amount is the view's layers' own (ClassOpacities.Bind); their change redraws the views.
+        if (ClassOpacities.ClassOf(change.Id) != null) return;
         string label = ViewFields.Product.First(f => f.Id == change.Id).Label;
         if (ApplyView == null) frame.Say($"{label} ({ViewFields.Note(change.Scope)}): kept here; the core does not draw it from the inspector yet (sample)", true);
         else

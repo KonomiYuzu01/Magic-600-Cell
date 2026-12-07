@@ -34,6 +34,9 @@ internal static partial class Program
         ("D03C11NoPlanTouchesThePickLayer", D03C11NoPlanTouchesThePickLayer),
         ("D03C12PresetsAreCalledByTheirRows", D03C12PresetsAreCalledByTheirRows),
         ("D03C12NoPresetChangesThePickLayer", D03C12NoPresetChangesThePickLayer),
+        ("D03C13OnlyAFullClassIsPicked", D03C13OnlyAFullClassIsPicked),
+        ("D03C13TheViewSectionSetsEachViewsAmounts", D03C13TheViewSectionSetsEachViewsAmounts),
+        ("D03C13AViewDrawsTheStrongerState", D03C13AViewDrawsTheStrongerState),
     };
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
@@ -776,5 +779,110 @@ internal static partial class Program
         Equal(PickLayer.Slot, "pick.layer", "the mark's slot");
 
         static FocusLayers Picked(string id) { var layers = new FocusLayers(); layers.SetPick(id); return layers; }
+    }
+
+    // C13 (ADR-D03.20; T2-Q7 (3)): an amount is set continuously from 0 to 1, and for the rule that picking follows
+    // visibility a class at 1 is normal, a class at 0 is hidden and a class anywhere between is dimmed. Only a class
+    // at 1 is picked, in every layer, at every amount of the field's grid.
+    private static void D03C13OnlyAFullClassIsPicked()
+    {
+        Equal(ClassOpacities.State(1), InactiveMode.Normal, "an amount of 1"); Equal(ClassOpacities.State(0), InactiveMode.Hidden, "an amount of 0");
+        foreach (var layer in FocusLayers.Layers)
+        {
+            var layers = new FocusLayers(); layers.SetPick(layer.Id);
+            Check(layers.CanPick(layer.Id), layer.Id + " at full opacity is not picked");
+            for (int step = 99; step >= 0; step--)
+            {
+                double amount = step / 100.0;
+                Check(layers.SetOpacity(layer.Id, amount), $"{layer.Id} refused the amount {amount}");
+                Equal(ClassOpacities.State(amount), step == 0 ? InactiveMode.Hidden : InactiveMode.Dimmed, $"the state of {amount}");
+                Check(!layers.CanPick(layer.Id), $"{layer.Id} at {amount} is picked");
+            }
+            Check(layers.SetOpacity(layer.Id, 1) && layers.CanPick(layer.Id), layer.Id + " back at 1 is not picked");
+            // Another class's amount never decides this class's picking, and a class that is not the pick layer is never picked.
+            string other = FocusLayers.Layers.First(l => l.Id != layer.Id).Id;
+            Check(layers.SetOpacity(other, .5) && layers.CanPick(layer.Id) && !layers.CanPick(other), $"{other}'s amount decided {layer.Id}'s picking");
+        }
+        // The amount is not three levels: every amount of the grid is kept as set.
+        var kept = new FocusLayers();
+        foreach (double amount in new[] { .01, .37, .5, .99 }) { kept.SetOpacity("stickers", amount); Equal(kept.ClassOpacity("stickers"), amount, "the kept amount"); }
+        Check(!kept.SetOpacity("stickers", 1.01) && !kept.SetOpacity("stickers", -.01) && !kept.SetOpacity("stickers", double.NaN) && !kept.SetOpacity("edges", .5), "an amount outside 0 to 1, or a class that is none, was taken");
+        // What the control says: nothing at 1; the state the scene draws for the class the core draws; kept for the rest.
+        Check(ClassOpacities.Says("stickers", 1) == null && ClassOpacities.Says("cells", 1) == null, "a full class says something");
+        Equal(ClassOpacities.Says(ClassOpacities.Drawn, .4), "drawn dimmed", "a dimmed drawn class"); Equal(ClassOpacities.Says(ClassOpacities.Drawn, 0), "drawn hidden", "a hidden drawn class");
+        foreach (var layer in FocusLayers.Layers.Where(l => l.Id != ClassOpacities.Drawn))
+            Check(ClassOpacities.Says(layer.Id, .4) == ClassOpacities.NotDrawn && ClassOpacities.Says(layer.Id, 0) == ClassOpacities.NotDrawn, layer.Id + " says it is drawn");
+    }
+
+    // C13: the View section holds one field for each class, and an edit under a scope sets the amount in each view the
+    // scope writes; an amount set elsewhere (a Local plan's) shows in the section; nothing loops.
+    private static void D03C13TheViewSectionSetsEachViewsAmounts()
+    {
+        var layers = new Dictionary<string, FocusLayers>(StringComparer.Ordinal) { ["Global"] = new FocusLayers(), ["Local"] = new FocusLayers() };
+        var inspector = new InspectorModel(); var changes = new List<ViewChange>(); int edits = 0;
+        var views = new ViewFields(inspector, ViewFields.Product.Concat(ClassOpacities.Fields).ToArray(), true,
+            (view, id) => ClassOpacities.ClassOf(id) is { } layer ? layers[view].ClassOpacity(layer) : id == ViewFields.CellShrink || id == ViewFields.StickerShrink ? .8 : 0);
+        views.Changed += changes.Add; inspector.Edited += _ => edits++;
+        ClassOpacities.Bind(views, view => layers[view]);
+        Sequence(ClassOpacities.Fields.Select(f => f.Id).ToArray(), FocusLayers.Layers.Select(layer => "view.opacity." + layer.Id).ToArray(), "the class fields");
+        Sequence(ClassOpacities.Fields.Select(f => f.Label).ToArray(), new[] { "Cells opacity", "Stickers opacity", "Grips opacity", "Axes opacity", "Orbit opacity" }, "the labels");
+        Check(ClassOpacities.Fields.All(f => f.Min == 0 && f.Max == 1 && f.Step == .01 && f.Choices == null), "a class field is not a continuous amount from 0 to 1");
+        Check(ClassOpacities.ClassOf("view.opacity.stickers") == "stickers" && ClassOpacities.ClassOf(ViewFields.CellShrink) == null && ClassOpacities.ClassOf("view.opacity.edges") == null, "the class of a field");
+        string stickers = ClassOpacities.Field("stickers"), cells = ClassOpacities.Field("cells");
+        InspectField field = inspector[stickers];
+        Check(field.Value == 1 && field.Default == 1 && field.Provenance == Provenance.Default && field.Note == null && field.Tip == ClassOpacities.Tip, "a class field does not open at 1 with nothing said");
+        Check(inspector[ViewFields.CellShrink].Note == null && inspector[ViewFields.CellShrink].Tip == null, "a shape field says something");
+
+        // Under Both an edit sets both views' layers, once.
+        Check(inspector.Set(stickers, .4) && layers["Global"].ClassOpacity("stickers") == .4 && layers["Local"].ClassOpacity("stickers") == .4 && changes.Count == 1 && edits == 1, "an edit under Both");
+        Equal(field.Note, "drawn dimmed", "what the field says at .4");
+        // Under Local only Local's layers change, and Global's value shows again under Global.
+        Check(inspector.SetScope(ViewScope.Local) && inspector.Set(stickers, 0) && layers["Local"].ClassOpacity("stickers") == 0 && layers["Global"].ClassOpacity("stickers") == .4, "an edit under Local reached Global");
+        Equal(field.Note, "drawn hidden", "what the field says at 0");
+        Check(inspector.SetScope(ViewScope.Global) && field.Value == .4 && field.Note == "drawn dimmed", "Global's amount is not shown under Global");
+        Check(inspector.Set(cells, .5) && layers["Global"].ClassOpacity("cells") == .5 && layers["Local"].ClassOpacity("cells") == 1 && inspector[cells].Note == ClassOpacities.NotDrawn, "a class the core does not draw");
+        // A reset is an edit like any other: the amount is 1 again and the field says nothing.
+        inspector.Reset(stickers);
+        Check(layers["Global"].ClassOpacity("stickers") == 1 && field.Note == null && field.Provenance == Provenance.Default, "the reset");
+
+        // An amount set elsewhere shows in the section without being an edit: a Local plan's amounts.
+        int before = changes.Count, edited = edits;
+        var plans = new LocalPlans(layers["Local"]);
+        Check(plans.Set(LocalPlans.OrbitStudy("O07")) == null, "the sample plan was refused");
+        Check(inspector.SetScope(ViewScope.Local), "the scope");
+        foreach (var layer in FocusLayers.Layers)
+        {
+            Equal(views.Value("Local", ClassOpacities.Field(layer.Id)), layers["Local"].ClassOpacity(layer.Id), layer.Id + "'s amount in the section");
+            Equal(inspector[ClassOpacities.Field(layer.Id)].Value, layers["Local"].ClassOpacity(layer.Id), layer.Id + "'s shown amount");
+        }
+        Check(layers["Local"].ClassOpacity("cells") != 1, "the sample plan names no amount: the check reads nothing");
+        Check(changes.Count == before && edits == edited, "an amount set elsewhere counted as an edit");
+        Check(layers["Global"].ClassOpacity("cells") == .5, "Local's plan reached Global's layers");
+        // The default plan puts Local's amounts back, and the section follows.
+        Check(plans.Restore() == null && FocusLayers.Layers.All(layer => inspector[ClassOpacities.Field(layer.Id)].Value == 1), "the default plan's amounts are not shown");
+    }
+
+    // C13: the core has one mode for each view. The stronger of the drawn class's state and the focus layer's mode is
+    // drawn; where the class's is at least as strong, every piece takes it.
+    private static void D03C13AViewDrawsTheStrongerState()
+    {
+        var layers = new FocusLayers();
+        foreach (InactiveMode focus in new[] { InactiveMode.Normal, InactiveMode.Dimmed, InactiveMode.Hidden })
+        {
+            layers.SetOpacity(ClassOpacities.Drawn, 1);
+            Check(ClassOpacities.Style(layers, focus) == (focus, false) && !ClassOpacities.Under(layers), $"a full class changed the focus layer's {focus}");
+            layers.SetOpacity(ClassOpacities.Drawn, 0);
+            Check(ClassOpacities.Style(layers, focus) == (InactiveMode.Hidden, true) && ClassOpacities.Under(layers), $"a hidden class under the focus layer's {focus}");
+            layers.SetOpacity(ClassOpacities.Drawn, .5);
+            Check(ClassOpacities.Style(layers, focus) == (focus == InactiveMode.Hidden ? (InactiveMode.Hidden, false) : (InactiveMode.Dimmed, true)), $"a dimmed class under the focus layer's {focus}");
+        }
+        // Only the class the core draws decides a view's style.
+        var others = new FocusLayers();
+        foreach (var layer in FocusLayers.Layers.Where(l => l.Id != ClassOpacities.Drawn)) others.SetOpacity(layer.Id, 0);
+        Check(ClassOpacities.Style(others, InactiveMode.Normal) == (InactiveMode.Normal, false) && !ClassOpacities.Under(others), "a class the core does not draw changed the view's style");
+        Check(ClassOpacities.Style(null, InactiveMode.Dimmed) == (InactiveMode.Dimmed, false) && !ClassOpacities.Under(null), "a view without layers");
+        // Every piece takes the class's state but a protection conflict (StatusPatterns.Outside with no member).
+        bool[] outside = StatusPatterns.Outside(6, _ => false, piece => piece == 4);
+        Sequence(outside, new[] { true, true, true, true, false, true }, "the whole view but the conflict");
     }
 }

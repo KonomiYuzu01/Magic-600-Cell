@@ -16,6 +16,55 @@ internal static class D03UiC
         StateArrowFollowsTheCase(frame, fault);
         LocalPlanIsOneNamedPreset(frame, fault);
         PresetsAndThePickLayer(frame, fault);
+        ClassAmountsInTheViewSection(frame, fault);
+    }
+
+    // C13 (ADR-D03.20): the Inspector's View section holds one amount for each element class. An amount under 1 shows
+    // beside the field's label as the state the scene draws, or as kept for a class the core does not draw, and the
+    // label's tooltip explains it. An edit under Local leaves Global's layers; an amount set elsewhere shows in the
+    // section; a press on the label resets it. The panel is the check's own, on layers of its own, and is taken away.
+    private static void ClassAmountsInTheViewSection(ChromeFrame frame, string fault)
+    {
+        var layers = new Dictionary<string, FocusLayers>(StringComparer.Ordinal) { ["Global"] = new FocusLayers(), ["Local"] = new FocusLayers() };
+        var inspector = new InspectorModel();
+        var views = new ViewFields(inspector, ViewFields.Product.Concat(ClassOpacities.Fields).ToArray(), true,
+            (view, id) => ClassOpacities.ClassOf(id) is { } layer ? layers[view].ClassOpacity(layer) : id == ViewFields.CellShrink || id == ViewFields.StickerShrink ? .8 : 0);
+        ClassOpacities.Bind(views, view => layers[view]);
+        var panel = new InspectorPanel(inspector, () => frame.Tokens, _ => { });
+        frame.AddChild(panel);
+        try
+        {
+            ValueField Of(string layer) => panel.Fields.Single(shown => GodotObject.IsInstanceValid(shown) && shown.Field.Id == ClassOpacities.Field(layer));
+            foreach (var layer in FocusLayers.Layers)
+            {
+                ValueField shown = Of(layer.Id);
+                Require(shown.Caption.Text == layer.Name + " opacity" && shown.Value.Text == "1.00" && shown.Caption.TooltipText.EndsWith(ClassOpacities.Tip, StringComparison.Ordinal), fault,
+                    $"{layer.Id}'s amount does not open at 1 with its tooltip: {shown.Caption.Text}, {shown.Value.Text}");
+            }
+            string stickers = ClassOpacities.Field("stickers");
+            Require(inspector.Set(stickers, .4) && Of("stickers").Caption.Text == "Stickers opacity · drawn dimmed" && Of("stickers").Value.Text == "0.40"
+                && layers["Global"].ClassOpacity("stickers") == .4 && layers["Local"].ClassOpacity("stickers") == .4, fault,
+                "an amount under Both does not reach both views and say what is drawn: " + Of("stickers").Caption.Text);
+            Require(!layers["Global"].CanPick("stickers") && layers["Global"].SetPick("stickers") && !layers["Global"].CanPick("stickers"), fault, "a dimmed class is picked");
+            Require(inspector.SetScope(ViewScope.Local) && inspector.Set(stickers, 0) && Of("stickers").Caption.Text == "Stickers opacity · drawn hidden"
+                && layers["Local"].ClassOpacity("stickers") == 0 && layers["Global"].ClassOpacity("stickers") == .4, fault,
+                "an amount under Local reaches Global, or does not say hidden: " + Of("stickers").Caption.Text);
+            Require(inspector.Set(ClassOpacities.Field("cells"), .5) && Of("cells").Caption.Text == "Cells opacity · " + ClassOpacities.NotDrawn, fault,
+                "a class the core does not draw says it is drawn: " + Of("cells").Caption.Text);
+            // An amount set elsewhere (a Local plan's) shows in the section.
+            layers["Local"].SetOpacity("axes", .25);
+            Require(Of("axes").Value.Text == "0.25" && Of("axes").Caption.Text == "Axes opacity · " + ClassOpacities.NotDrawn, fault,
+                "an amount set on Local's layers does not show in the section: " + Of("axes").Value.Text);
+            // A press on the label resets the amount: full again, picked again, and nothing said.
+            Of("stickers").Caption.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(layers["Local"].ClassOpacity("stickers") == 1 && Of("stickers").Caption.Text == "Stickers opacity" && Of("stickers").Value.Text == "1.00", fault,
+                "the reset does not bring the amount back to 1: " + Of("stickers").Caption.Text);
+            Require(layers["Local"].SetPick("stickers") && layers["Local"].CanPick("stickers"), fault, "a class back at 1 is not picked");
+        }
+        finally
+        {
+            frame.RemoveChild(panel); panel.QueueFree();
+        }
     }
 
     // C11 (ADR-D03.15): the scripts shape Local through one plan. The sample entry sets the working orbit's plan

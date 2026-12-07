@@ -115,6 +115,10 @@ public sealed class RowsC : IShellRows
             ["global_preset"] = Presets?.Of(ViewPresets.Global).Present,
             ["local_preset"] = Presets?.Of(ViewPresets.Local).Present,
             ["pick_layers"] = ShellJumble.Host?.Layers.Select(layers => layers.Pick).ToArray(),
+            // C13: each view's amount for the class the core draws (Global's, then Local's), and the mode each view's
+            // style was last sent with.
+            ["sticker_opacity"] = ShellJumble.Host?.Layers.Select(layers => layers.ClassOpacity(ClassOpacities.Drawn)).ToArray(),
+            ["sent_modes"] = new[] { ShellStyle.SentGlobalMode.ToString().ToLowerInvariant(), ShellStyle.SentLocalMode.ToString().ToLowerInvariant() },
             // C2: the chart Global draws (its anchors are placed by it).
             ["chart"] = ShellHopf.Drawn == ShellHopf.Rings ? "rings" : ShellHopf.Drawn == ShellHopf.Sheet ? "sheet" : "chain",
         };

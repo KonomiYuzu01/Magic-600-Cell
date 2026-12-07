@@ -1446,5 +1446,70 @@ class C12PresetsAndPickLayer(unittest.TestCase):
         self.assertTrue(self.problems(self.good()[:-1]))
 
 
+class C13ClassOpacity(unittest.TestCase):
+    """C13 (ADR-D03.20; T2-Q7 (3); D03-C-10 part): each element class has an amount from 0 to 1, the View section
+    holds one field for each, only a class at 1 is picked, and the scene draws the state of the sticker class's amount.
+    The behaviour is the console tests' (D03C13*) and the d03-ui lane's; these pin the rule, the control, the hosts'
+    wiring and the shell's style path."""
+
+    def test_only_a_full_class_is_picked(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "ClassOpacities.cs")
+        self.assertIn("public static InactiveMode State(double amount) => amount >= 1 ? InactiveMode.Normal : amount <= 0 ? InactiveMode.Hidden : InactiveMode.Dimmed;", model)
+        self.assertIn('public const string Drawn = "stickers";', model)
+        gallery = text(LAB / "app" / "Chrome" / "Model" / "Gallery.cs")
+        self.assertIn("public bool CanPick(string layer) => layer == Pick && ClassOpacities.State(ClassOpacity(layer)) == InactiveMode.Normal;", gallery)
+        # The amount stays continuous: the model keeps what is set, from 0 to 1.
+        self.assertIn("if (Layers.All(l => l.Id != layer) || !(value >= 0 && value <= 1)) return false;", gallery)
+
+    def test_the_view_section_holds_one_amount_for_each_class_and_says_what_is_drawn(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "ClassOpacities.cs")
+        self.assertIn('.Select(layer => new ViewFieldSpec(Field(layer.Id), layer.Name + " opacity", 0, 1, .01) { Says = amount => Says(layer.Id, amount), Tip = Tip }).ToArray();', model)
+        self.assertIn('State(amount) is var state && state == InactiveMode.Normal ? null : layer == Drawn ? "drawn " + state.ToString().ToLowerInvariant() : NotDrawn;', model)
+        self.assertIn("until its style table holds an amount", model)
+        fields = text(LAB / "app" / "Chrome" / "Model" / "ViewFields.cs")
+        self.assertIn("field.Says = f.Says; field.Tip = f.Tip;", fields)
+        self.assertIn("public string? Note => IsFact ? null : Says?.Invoke(Value);", text(LAB / "app" / "Chrome" / "Model" / "Inspect.cs"))
+        panel = text(LAB / "app" / "Chrome" / "Ui" / "InspectorPanels.cs")
+        self.assertIn('Caption.Text = Field.Note is { } note ? Field.Label + " · " + note : Field.Label;', panel)
+        self.assertIn('Caption.TooltipText = Field.Label + ": click to reset to its default" + (Field.Tip is { } tip ? ". " + tip : "");', panel)
+
+    def test_the_sample_binds_the_amounts_to_the_views_own_layers(self):
+        mount = text(LAB / "app" / "Live" / "SampleMount.cs")
+        self.assertIn("(view, id) => ClassOpacities.ClassOf(id) is { } layer ? layers[view.ToLowerInvariant()].ClassOpacity(layer) : start(view, id)));", mount)
+        self.assertEqual(mount.count("ClassOpacities.Bind(Views, view => layers[view.ToLowerInvariant()]);"), 1)
+        edited = mount[mount.index("private void ViewEdited(ViewChange change)"):]
+        self.assertLess(edited.index("if (ClassOpacities.ClassOf(change.Id) != null) return;"), edited.index("ViewFields.Product.First(f => f.Id == change.Id).Label"))
+        # The binding is the model's: an edit sets each written view's layers, and a change elsewhere shows in the section.
+        model = text(LAB / "app" / "Chrome" / "Model" / "ClassOpacities.cs")
+        bind = model[model.index("public static void Bind(ViewFields views, Func<string, FocusLayers?> layersOf)"):]
+        self.assertIn("foreach (string view in ViewFields.Written(change.Scope)) layersOf(view)?.SetOpacity(layer, change.Value);", bind)
+        self.assertIn("if (views.Value(view, Field(layer.Id)) != own.ClassOpacity(layer.Id)) views.Sync(view, Field(layer.Id), own.ClassOpacity(layer.Id));", bind)
+        # Look Lab's own section is its parameters, one set for both views.
+        self.assertNotIn("ClassOpacities", text(LAB / "app" / "Live" / "LabInspect.cs"))
+
+    def test_the_shells_style_draws_the_sticker_class_on_every_piece(self):
+        style = text(PROJECT / "D02" / "ShellStyle.cs")
+        focus = style[style.index("private static (InactiveMode, bool[]?) Focus("):style.index("public static void SetFocusViews(")]
+        self.assertLess(focus.index("var mode = JumbleStyle.FocusMode(layers, member);"), focus.index("var (drawn, whole) = ClassOpacities.Style(layers, mode);"))
+        self.assertLess(focus.index("member = _ => false;"), focus.index("if (mode == InactiveMode.Normal) return (mode, null);"))
+        # A conflict still breaks through: the one loop decides for the focus layer and for the class.
+        self.assertEqual(focus.count("outside[piece] = !member!(piece) && !conflict(piece);"), 1)
+        # Two views share one mask only where neither draws a class under full.
+        self.assertIn("&& !ClassOpacities.Under(global) && !ClassOpacities.Under(local)\n            ? (local.Inactive, _global.Outside)", style)
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        for key in ("sticker_opacity", "sent_modes"):
+            self.assertIn(f'["{key}"] = ', c)
+        # Picking follows what the slot drew: the core's contract (pinned in StatusVisibility), which the shell relies on.
+        self.assertIn("The core's ID pass answers no instance for a dimmed or hidden piece, so only a full class is picked.", focus)
+
+    def test_the_checks_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C13OnlyAFullClassIsPicked", "D03C13TheViewSectionSetsEachViewsAmounts", "D03C13AViewDrawsTheStrongerState"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        ui = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertEqual(ui.count("ClassAmountsInTheViewSection(frame, fault)"), 1)
+        self.assertIn("static void ClassAmountsInTheViewSection(", ui)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -1848,8 +1848,9 @@ Block 3: 39 hours, 7 steps.
     default plan it carries none. Global never carries it.
   - The shell gives the plan its own framing rule (`ShellLocal.Plan`), and the plan's pending overlay is the script
     overlay the preview already has: the row `preview.overlay.script.toggle` runs where the two differ.
-  - Not built here: the scene draws a class's amount only once C13 maps it to the core's three states, and the
-    highlight has no drawing in the core yet. "Per view" (D03-C-05) stays open: there is one plan, and it is Local's.
+  - Not built here: the scene draws the stickers' amount as one of the core's three states (C13) and no other
+    class's, and the highlight has no drawing in the core yet. "Per view" (D03-C-05) stays open: there is one plan,
+    and it is Local's.
 - **Machine:** L, F. 5 hours.
 
 **C12. View presets and the pick layer.** ADR-D03.18, .19; T2-Q4 (1), T2-Q7; D03-C-08, C-10 (part).
@@ -1886,6 +1887,28 @@ Block 3: 39 hours, 7 steps.
 - **Add:** an amount from 0 to 1 per element class (`Chrome/Model/Gallery.cs`), with a control in the view's
   inspector section; the picking rule of ADR-D03.20 as a console test. The scene draws the nearest state the core has
   (full, dimmed, hidden) and the control says so, until the core's style table holds an amount.
+- **As built:**
+  - `Chrome/Model/ClassOpacities.cs` holds the rule: an amount of 1 is normal, 0 is hidden and anything between is
+    dimmed. `FocusLayers.CanPick` now picks only a class at 1 (it picked down to 0.25 before). The amounts are the
+    layers' own, one set for each view, kept as set from 0 to 1.
+  - The Inspector's View section gains five fields, one for each class, after the shape fields; they follow the
+    section's scope (both views, Global, Local). A field under 1 says beside its label what the scene does with it:
+    "drawn dimmed" or "drawn hidden" for stickers, "kept, not drawn" for the other four classes. The label's tooltip
+    says that the core draws three states until its style table holds an amount, and that only a class at 1 is
+    picked.
+  - The binding is the model's (`ClassOpacities.Bind`): an edit sets the amount on each view the scope writes, and an
+    amount set elsewhere, such as a Local plan's (C11), shows in the section without counting as an edit.
+  - The scene: stickers are the one class the core draws as a class. The shell's style path
+    (`D02/ShellStyle.cs`, `Focus`) gives the view the state of its stickers' amount on every piece; a protection
+    conflict still breaks through. The core's ID pass answers no instance for a dimmed or hidden piece, so a view
+    whose stickers are under 1 picks nothing.
+  - The core has one mode for each view, so with a focus layer the stronger of the two is drawn: a hidden class
+    hides everything; a dimmed class under a dimming focus dims everything alike; a dimmed class under a hiding
+    focus leaves the focus layer's members full. Console test `D03C13AViewDrawsTheStrongerState`.
+  - Only the sample mode has the Inspector, so the control is there (`--d02 --sample`); Look Lab's own View section
+    stays its parameters. The dump gains `sticker_opacity` and `sent_modes`.
+  - Not built here: a drawn amount (K2: an amount per class in the core's style table, and a G4 check for each
+    amount that ships), and any drawing for the cells, grips, axes and orbit classes.
 - **Machine:** L, F. 6 hours.
 
 **C14. History views and the moved outline.** ADR-D03.16; T2-Q2 (3), T2-K3; D03-C-03, C-06 (part).
@@ -2128,6 +2151,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 44 | `d03-c-click-rule` and `d03-c-click-rule-base` through `d02_run.py`, about a minute each: both pass. Then by hand on each puzzle: click, Ctrl+click and drag with each button for a minute, and say whether any twist came that was not meant | C10 |
 | 45 | With `--d02 --sample`: run "orbit_plan" from the Scripts dock: Local's frame shows "plan: Orbit study" and its tooltip names each part; select a sticker and see that Local keeps its framing; run "Default Local plan" from the palette: the mark goes and Local re-frames on a selection again; the row then reads unavailable | C11 |
 | 46 | `d03-c-presets` through `d02_run.py`, about half a minute: it passes. Then by hand with `--d02 --sample`: press the switcher on Global's border and choose "Hopf rings", then the one on Local's border; run "View presets" from the palette and choose by digit; press 6 to 0 and see only the aimed view's pick mark and status line change, once per press; with `--d02` alone on the base puzzle the same keys work, and in a Jumble session they do nothing | C12 |
+| 47 | With `--d02 --sample`: open the Inspector, choose "Global" in the View section and drag "Stickers opacity" down: Global's pieces dim as soon as the amount leaves 1 and hide at 0, the label says "drawn dimmed" and then "drawn hidden", a click in Global picks nothing, and Local is as it was; click the label: Global is full and picks again. Drag "Cells opacity": the label says "kept, not drawn" and the scene does not change. Run "orbit_plan" and choose "Local": the plan's amounts show in the fields | C13 |
 
 ### 12.7 The second wave
 
