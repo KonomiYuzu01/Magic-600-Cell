@@ -55,6 +55,21 @@ public sealed class RowsA : IShellRows
     /// <summary>The shell's preview of a repair (D02 on, outside sample mode), once ShellChrome has attached it.</summary>
     internal static ShellPreview? Presented { get; set; }
 
+    /// <summary>A13 (ADR-D03.7; CR-D03-5): the rows the layout keys run with D02 on: the command table's work.layout.set
+    /// for a named layout ("layout:solve"), and two toggle rows for focus mode and the maximised pair. Each is a step of
+    /// the layout history; none is workspace.set, whose undo class is the session's.</summary>
+    public const string LayoutRow = "work.layout.set", FocusRow = "layout.focus.toggle", MaximiseRow = "layout.maximise.toggle";
+
+    /// <summary>The D03 key overlay, an override file applied over the default keymap with D02 on (ADR-D03.7, .50).</summary>
+    public const string KeyOverlay = "keymap-d03.json";
+
+    /// <summary>The shell's frame, whose layout the layout rows change.</summary>
+    internal static ChromeFrame? Frame { get; set; }
+
+    /// <summary>The layout a work.layout.set argument names ("layout:solve" is solve), or null.</summary>
+    public static string? LayoutOf(string? argument) =>
+        argument != null && argument.Length > 7 && argument.StartsWith("layout:", System.StringComparison.Ordinal) ? argument.Substring(7) : null;
+
     /// <summary>The frame of the shell that handed its state over last.</summary>
     internal static object? Owner { get; set; }
 
@@ -66,7 +81,7 @@ public sealed class RowsA : IShellRows
         {
             return;
         }
-        Owner = null; Dock = null; Look = null; Keys = null; Presented = null; KeySetNames = null; ApplyKeySet = null;
+        Owner = null; Dock = null; Look = null; Keys = null; Presented = null; KeySetNames = null; ApplyKeySet = null; Frame = null;
     }
 
     public bool Handles(string command, string? argument) => command switch
@@ -76,6 +91,7 @@ public sealed class RowsA : IShellRows
         ContrastRow => GodotObject.IsInstanceValid(Look),
         KeyDisclosure.Row => GodotObject.IsInstanceValid(Keys),
         KeymapFileRow => ApplyKeySet != null,
+        LayoutRow or FocusRow or MaximiseRow => GodotObject.IsInstanceValid(Frame),
         _ => false,
     };
 
@@ -90,6 +106,8 @@ public sealed class RowsA : IShellRows
         // The shell's own words for a row that needs an argument, and the key sets' for a name they do not hold.
         KeymapFileRow when argument == null => "it needs an argument; choose one of its rows",
         KeymapFileRow => KeySets.Unavailable(KeySetNames?.Invoke(), KeySetOf(argument)),
+        LayoutRow when LayoutOf(argument) == null => "it needs an argument; choose one of its rows",
+        FocusRow or MaximiseRow when argument is not (null or "on" or "off") => "nothing to do for " + argument,
         _ => null,
     };
 
@@ -103,6 +121,12 @@ public sealed class RowsA : IShellRows
             case CommitRow: Presented?.Execute(ShellPreview.CommitRow, argument, asked); break;
             case KeyDisclosure.Row when GodotObject.IsInstanceValid(Keys): Keys!.Disclosure.Set(argument); break;
             case KeymapFileRow when KeySetOf(argument) is { } name: ApplyKeySet?.Invoke(name); break;
+            // A13: the frame's own layout change, which its layout history records; no session step is made.
+            case LayoutRow when LayoutOf(argument) is { } layout && GodotObject.IsInstanceValid(Frame):
+                if (!Frame!.SelectWorkspace(layout)) Frame.Say("No layout is named " + layout, true);
+                break;
+            case FocusRow when GodotObject.IsInstanceValid(Frame): Frame!.Model.SetFocusMode(argument == null ? !Frame.Model.FocusMode : argument == "on"); break;
+            case MaximiseRow when GodotObject.IsInstanceValid(Frame): Frame!.Model.SetPairMaximised(argument == null ? !Frame.Model.PairMaximised : argument == "on"); break;
             // As the Appearance panel's own control and the gallery's ask do: one appearance edit, kept in the layout history.
             case ContrastRow when GodotObject.IsInstanceValid(Look): Look!.Edit(a => a.HighContrast = argument == null ? !a.HighContrast : argument == "on", true, false); break;
         }

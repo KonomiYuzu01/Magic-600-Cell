@@ -24,6 +24,7 @@ internal static partial class Program
         (nameof(D03A9PaletteReadsACall), D03A9PaletteReadsACall),
         (nameof(D03A10AKeyReportsItself), D03A10AKeyReportsItself),
         (nameof(D03A11EscArmsThenStops), D03A11EscArmsThenStops),
+        (nameof(D03A13LayoutKeysLeaveWorkspaceSet), D03A13LayoutKeysLeaveWorkspaceSet),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -43,7 +44,7 @@ internal static partial class Program
         Equal(rows.RootElement.GetProperty("format").GetString(), "magic600-design-command-rows");
         var commands = rows.RootElement.GetProperty("commands").EnumerateArray().ToArray();
         var ids = commands.Select(row => row.GetProperty("id").GetString()).ToArray();
-        Sequence(ids, new[] { "appearance.high_contrast.set", "camera.link", "learn.card.open", "learn.level.try" }, "the D03 draft rows differ");
+        Sequence(ids, new[] { "appearance.high_contrast.set", "camera.link", "learn.card.open", "learn.level.try", "layout.focus.toggle", "layout.maximise.toggle" }, "the D03 draft rows differ");
         Equal(ids.Distinct().Count(), ids.Length, "a D03 draft row is repeated");
         foreach (var row in commands)
         {
@@ -415,5 +416,46 @@ internal static partial class Program
         Check(ReferenceEquals(KeyMapModel.Arm(caps, keymap, contexts, false, false, false, false), caps), "the caps change with no stop armed");
         var armed = KeyMapModel.Arm(caps, keymap, contexts, false, false, false, true);
         Check(armed[0][0].State == KeyCapState.Armed && armed[0][0].Label == "Close" && armed[0][1].State == KeyCapState.Bound, "the stop key's cap does not read armed, or another cap changed");
+    }
+
+    // A13 (ADR-D03.7, .50, .51; T5-Q7, T5-Q8): the D03 key overlay over the default keys. No key and no radial entry runs
+    // workspace.set, whose undo class is the session's: the layout keys run work.layout.set and the two toggle rows, whose
+    // class is the layout's. T and D are let go, so theme and density have no single key, and the finder has one key.
+    private static void D03A13LayoutKeysLeaveWorkspaceSet()
+    {
+        string tableText = File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json"));
+        CommandRegistry registry = CommandRegistry.FromTable(tableText);
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" })
+            registry.AddRows(Read(rows));
+        Keymap defaults = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, defaults);
+        Check(keys.Bindings.All(b => b.Command != "workspace.set") && keys.Radials.Values.SelectMany(r => r.Entries).All(e => e.Command != "workspace.set"),
+            "a key or a radial entry still runs workspace.set");
+        // Each layout key keeps its key; a named layout keeps its argument and label.
+        Binding[] layoutKeys = defaults.Bindings.Where(b => b.Command == "workspace.set").ToArray();
+        Check(layoutKeys.Length == 7, "the default layout keys changed: review the overlay");
+        foreach (Binding was in layoutKeys)
+        {
+            Binding now = keys.Bindings.Single(b => b.Key == was.Key && b.Context == was.Context);
+            if (was.Argument == "layout:focus") Check(now.Command == "layout.focus.toggle" && now.Argument == null, was.Key + " is not the focus toggle");
+            else if (was.Argument == "layout:maximise") Check(now.Command == "layout.maximise.toggle" && now.Argument == null, was.Key + " is not the maximise toggle");
+            else Check(now.Command == "work.layout.set" && now.Argument == was.Argument && now.Label == was.Label, was.Key + " is not work.layout.set with its layout");
+        }
+        Sequence(keys.Radials["radial.workspace"].Entries.Select(e => e.Argument), defaults.Radials["radial.workspace"].Entries.Select(e => e.Argument), "the layout radial's entries changed");
+        // The undo classes, from the frozen table: the layout history for the one, the session for the other.
+        using (JsonDocument table = JsonDocument.Parse(tableText))
+        {
+            string Undo(string id) => table.RootElement.GetProperty("commands").EnumerateArray().Single(row => row.GetProperty("id").GetString() == id).GetProperty("undo").GetString()!;
+            Equal(Undo("work.layout.set"), "layout", "the undo class of work.layout.set"); Equal(Undo("workspace.set"), "workspace", "the undo class of workspace.set");
+        }
+        // T and D are let go; theme and density have no single key; the finder has exactly one.
+        string[] here = { Keymap.Global };
+        Check(keys.Resolve("T", here) == null && keys.Resolve("D", here) == null, "T or D is still bound");
+        Check(keys.Bindings.All(b => b.Command != "density.preset.set") && keys.KeysFor("theme.select", "next").Length == 0, "theme or density still has a single key");
+        Check(keys.Bindings.Count(b => b.Command == "command.find") == 1 && keys.KeysFor("command.find", null) == "Space", "the finder does not have one key, Space");
+        // Every other default binding stands as it was.
+        foreach (Binding was in defaults.Bindings)
+            if (was.Command != "workspace.set" && !(was.Context == Keymap.Global && (was.Key == "T" || was.Key == "D")))
+                Check(keys.Bindings.Contains(was), "the overlay changed " + was.Key + " in " + was.Context);
     }
 }

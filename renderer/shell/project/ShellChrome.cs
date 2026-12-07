@@ -224,6 +224,9 @@ public sealed class ShellChrome
         // and in sample mode reads the synthetic sample.
         ShellResearch.Load(frame, registry, folder, SampleOn, () => Moves.Entries.Count);
         var keymap = Keymap.Load(Path.Combine(folder, "keymap.json"), registry);
+        // ADR-D03 A13 (ADR-D03.7, .50): with D02 on, the D03 key overlay lies over the default keys: T and D are let go,
+        // and the layout keys run layout-history rows, never workspace.set. Key sets and sample mode start from it.
+        if (ShellJumble.On) keymap = Keymap.Load(Path.Combine(folder, RowsA.KeyOverlay), registry, keymap);
         var contextMenus = ShellJumble.On ? ContextMenuSet.Parse(File.ReadAllText(Path.Combine(folder, "context-menus.json")), registry) : null;
         var helpCatalog = HelpCatalog.Load(Path.Combine(folder, "glossary-terms.json"), Path.Combine(folder, "help-figures.json"), registry);
         // ADR-D03 (E2): the Learn ladder, with D02 on only; without --d02 the pane is as it was.
@@ -256,6 +259,8 @@ public sealed class ShellChrome
             "target.current.set" when pickedTarget != null && argument == null => null,
             _ when layoutTracker != null && LayoutTracker.Handles(command) => null,
             _ when command.StartsWith("radial.", StringComparison.Ordinal) => null,
+            // ADR-D03 A13 (ADR-D03.50): theme and density are palette rows with no key; with no argument each steps on.
+            "theme.select" or "density.preset.set" when ShellJumble.On => null,
             "workspace.set" or "theme.select" or "density.preset.set" => argument != null ? null : "it needs an argument; choose one of its rows",
             // B9: the naming and threshold draft rows work; the other draft rows wait for their steps.
             _ when Tuning != null && Tuning.Handles(command) => Tuning.Unavailable(command, argument),
@@ -572,6 +577,7 @@ public sealed class ShellChrome
         // before the press: a row the shell has not registered, or a move-history row that only sample mode's own
         // History carries out (on its sample moves, not on the history this dock shows), is off with its reason.
         RowsA.Owner = frame;
+        RowsA.Frame = frame;
         RowsA.Dock = history;
         RowsA.Look = appearance;
         frame.TreeExiting += () => RowsA.Forget(frame);

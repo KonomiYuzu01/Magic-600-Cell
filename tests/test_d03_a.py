@@ -727,5 +727,72 @@ class A11(unittest.TestCase):
         has(self, "(nameof(D03A11EscArmsThenStops), D03A11EscArmsThenStops)", text(LAB / "tests" / "D03ATests.cs"))
 
 
+class A13(unittest.TestCase):
+    """Part 2, A13 (ADR-D03.7, .50, .51; T5-Q7, T5-Q8): with D02 on the shell lays the D03 key overlay over the default
+    keys. No key runs workspace.set; T and D are let go; the finder has one key."""
+
+    def overlaid(self):
+        """The overlay applied as Keymap.Parse applies an override file: a binding replaces the default on its key and
+        context, and one with the empty command removes it; a radial of the same id replaces the default's."""
+        design = LAB / "data" / "design"
+        base = json.loads(text(design / "keymap.json"))
+        over = json.loads(text(design / "keymap-d03.json"))
+        self.assertEqual(set(over), {"format", "version", "radials", "bindings"})
+        bindings = list(base["bindings"])
+        for b in over["bindings"]:
+            bindings = [x for x in bindings if not (x["key"] == b["key"] and x["context"] == b["context"])]
+            if b["command"] != "":
+                bindings.append(b)
+        radials = {**base["radials"], **over["radials"]}
+        return base, bindings, radials
+
+    def test_no_key_runs_workspace_set(self):
+        base, bindings, radials = self.overlaid()
+        self.assertEqual([b for b in bindings if b["command"] == "workspace.set"], [])
+        self.assertEqual([e for r in radials.values() for e in r["entries"] if e["command"] == "workspace.set"], [])
+        was = [b for b in base["bindings"] if b["command"] == "workspace.set"]
+        self.assertEqual(len(was), 7)
+        now = {(b["key"], b["context"]): b for b in bindings}
+        for b in was:
+            new = now[(b["key"], b["context"])]
+            if b["argument"] == "layout:focus":
+                self.assertEqual((new["command"], new.get("argument")), ("layout.focus.toggle", None))
+            elif b["argument"] == "layout:maximise":
+                self.assertEqual((new["command"], new.get("argument")), ("layout.maximise.toggle", None))
+            else:
+                self.assertEqual((new["command"], new["argument"], new["label"]), ("work.layout.set", b["argument"], b["label"]))
+        table = {r["id"]: r for r in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertEqual((table["work.layout.set"]["undo"], table["workspace.set"]["undo"]), ("layout", "workspace"))
+
+    def test_t_and_d_are_let_go_and_the_finder_has_one_key(self):
+        base, bindings, _ = self.overlaid()
+        taken = {(b["key"], b["context"]) for b in bindings}
+        self.assertNotIn(("T", "global"), taken)
+        self.assertNotIn(("D", "global"), taken)
+        self.assertEqual([b for b in bindings if b["command"] == "density.preset.set"], [])
+        self.assertEqual([b["key"] for b in bindings if b["command"] == "command.find"], ["Space"])
+        # Every other default binding stands.
+        for b in base["bindings"]:
+            if b["command"] != "workspace.set" and (b["key"], b["context"]) not in (("T", "global"), ("D", "global")):
+                self.assertIn(b, bindings)
+
+    def test_the_shell_applies_the_overlay_and_carries_the_rows_out(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        has(self, "if (ShellJumble.On) keymap = Keymap.Load(Path.Combine(folder, RowsA.KeyOverlay), registry, keymap);", chrome)
+        # The overlay is in force before sample mode and the key sets take the keys as their defaults.
+        self.assertLess(chrome.index("RowsA.KeyOverlay"), chrome.index("sample = Sample = new SampleMount("))
+        self.assertLess(chrome.index("RowsA.KeyOverlay"), chrome.index("keySets = KeySets.Load("))
+        has(self, '"theme.select" or "density.preset.set" when ShellJumble.On => null,', chrome)
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        has(self, 'public const string LayoutRow = "work.layout.set", FocusRow = "layout.focus.toggle", MaximiseRow = "layout.maximise.toggle";', rows)
+        has(self, 'public const string KeyOverlay = "keymap-d03.json";', rows)
+        has(self, "if (!Frame!.SelectWorkspace(layout)) Frame.Say(", rows)
+        lacks(self, '"workspace.set"', rows)
+        d03 = {r["id"]: r for r in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
+        for row in ("layout.focus.toggle", "layout.maximise.toggle"):
+            self.assertEqual(d03[row]["request"], "CR-D03-5")
+        has(self, "(nameof(D03A13LayoutKeysLeaveWorkspaceSet), D03A13LayoutKeysLeaveWorkspaceSet)", text(LAB / "tests" / "D03ATests.cs"))
+
+
 if __name__ == "__main__":
     unittest.main()

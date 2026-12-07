@@ -1,7 +1,7 @@
 {
  "format": "magic600-design-command-rows",
  "version": 1,
- "note": "ADR-D03's draft command rows (build framework, part 1, sections 0.4 and 5). Each names its row request or provisional choice. The shell registers them with D02 on (--d02) after D02's rows, and the palette marks each one \"draft row\". No key is bound here, and no default key is proposed. A row is deleted from this file the day the command table gains its id (D03DraftRowsAbsentFromTable). The existing draft rows of CR-D03-3 and CR-D03-4 (history.show, history.entry.toggle, layout.roll, preview.side.*, session.branch.replay) stay in command-rows-draft.json: a repeated id is refused, so they are not copied here.",
+ "note": "ADR-D03's draft command rows (build framework, part 1, sections 0.4 and 5). Each names its row request or provisional choice. The shell registers them with D02 on (--d02) after D02's rows, and the palette marks each one \"draft row\". No key is bound here. The two layout toggles keep the F and M keys of the rows they replace, in the D03 key overlay (keymap-d03.json); no other row has a default key. A row is deleted from this file the day the command table gains its id (D03DraftRowsAbsentFromTable). The existing draft rows of CR-D03-3 and CR-D03-4 (history.show, history.entry.toggle, layout.roll, preview.side.*, session.branch.replay) stay in command-rows-draft.json: a repeated id is refused, so they are not copied here.",
  "commands": [
   {
    "id": "appearance.high_contrast.set",
@@ -42,6 +42,26 @@
    ],
    "note": "Runs session.practice, then opens the level's fixture; it enables nothing. Argument: the level id.",
    "request": "PV-1"
+  },
+  {
+   "id": "layout.focus.toggle",
+   "label": "Focus mode: only the pair",
+   "kind": "workspace",
+   "contexts": [
+    "any"
+   ],
+   "note": "Shows only the pair of views, or the whole layout again. A layout step, never a session step. Argument: on or off; none toggles.",
+   "request": "CR-D03-5"
+  },
+  {
+   "id": "layout.maximise.toggle",
+   "label": "Maximise the pair",
+   "kind": "workspace",
+   "contexts": [
+    "any"
+   ],
+   "note": "Gives the pair of views the other panes' room, or restores the panes. A layout step, never a session step. Argument: on or off; none toggles.",
+   "request": "CR-D03-5"
   }
  ]
 }
