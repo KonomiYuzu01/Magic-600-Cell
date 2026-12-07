@@ -1716,11 +1716,14 @@ def load_j0_record(out: Path) -> dict:
 
 
 def record_names(out: Path, file: str, sha: str, count: int) -> None:
-    """Keeps the drawn names' file name and sha256 in J0's record, once: a reach result attaches only with them."""
+    """Keeps the drawn names' file name and sha256 in J0's record, once: a reach result attaches only with them. The
+    record is settled before it is written, as keep_attempt does, so a record kept before the driver's half was
+    written into it (27 November 2026) gets that half too and its report can be written."""
     record = load_j0_record(out)
     if record.get("reach_names"):
         raise ValueError(f"J0's record already holds drawn names ({record['reach_names']['file']})")
     record["reach_names"] = {"file": file, "sha256": sha, "names": count}
+    settle(record)
     write_j0(out / "j0", record)
 
 
