@@ -29,6 +29,9 @@ DIRECTORY_TIMEOUT = 20
 # within 0.7 s. The import's limit is four times the slowest finished report, inside the run's own GODOT_TIMEOUT.
 IMPORT_DIRECTORY_TIMEOUT = 90
 DIRECTORIES = {"user", "config", "data", "cache"}
+# Where Godot keeps those folders off Windows, and each one's default under the home folder.
+XDG_HOMES = ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME")
+XDG_DEFAULTS = (".local/share", ".config", ".cache")
 
 
 class CheckFailure(Exception):
@@ -74,8 +77,11 @@ def scoped_env(parent=None):
 
 def child_env(temporary):
     env = scoped_env()
+    # Godot keeps its user, config, data and cache folders under AppData on Windows and under the XDG base
+    # directories elsewhere. Both point inside the run's temporary folder, so the directory guard holds on Linux as
+    # on Windows; Windows' environment is as it was.
     for key in ("DOTNET_CLI_HOME", "NUGET_PACKAGES", "NUGET_HTTP_CACHE_PATH",
-                "NUGET_PLUGINS_CACHE_PATH", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP"):
+                "NUGET_PLUGINS_CACHE_PATH", "APPDATA", "LOCALAPPDATA", "TEMP", "TMP") + (() if os.name == "nt" else XDG_HOMES):
         folder = temporary / key.lower()
         folder.mkdir()
         env[key] = str(folder)
@@ -133,15 +139,24 @@ def listing(folder):
 
 
 def real_godot_locations(parent):
-    return [Path(parent[key]) / "Godot" for key in ("APPDATA", "LOCALAPPDATA") if parent.get(key)]
+    """The user's own Godot folders, which no run may touch: under AppData, and off Windows under the XDG base
+    directories or their defaults in the home folder."""
+    folders = [Path(parent[key]) / "Godot" for key in ("APPDATA", "LOCALAPPDATA") if parent.get(key)]
+    if os.name != "nt":
+        for key, default in zip(XDG_HOMES, XDG_DEFAULTS):
+            if parent.get(key):
+                folders.append(Path(parent[key]) / "godot")
+            elif parent.get("HOME"):
+                folders.append(Path(parent["HOME"]) / default / "godot")
+    return folders
 
 
 def verify_real_data(folders, before, project_name):
     for folder, previous in zip(folders, before):
         if (folder / "app_userdata" / project_name).exists():
-            raise CheckFailure("Godot created the run's user directory in real AppData")
+            raise CheckFailure("Godot created the run's user directory in the user's own Godot folder")
         if listing(folder) != previous:
-            raise CheckFailure("real Godot AppData listing changed: " + str(folder))
+            raise CheckFailure("the user's own Godot folder listing changed: " + str(folder))
 
 
 def end_tree(process, env):

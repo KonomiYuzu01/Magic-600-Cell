@@ -14,8 +14,18 @@ namespace Magic600.Chrome;
 // a layout or a commit. The two marks change only after a check (passed) or from the store (transferred), and a check
 // reads what the learner read: it never names a move and never shows what to do next (rule R5, B-7).
 
-/// <summary>A level of the ladder: its heading, its card (the skill line), what it discloses, and its fixture.</summary>
-public sealed record LearnLevel(string Id, string Name, string Card, string Layout, IReadOnlyList<string> Keys, string? Fixture);
+/// <summary>
+/// A level of the ladder: its heading, its card (the skill line), what it discloses, its fixture, the sources of the
+/// sequence's arrows into it, and its reward's surface if it has one. A source is a level of the ladder or a step of
+/// the language path (S1 to S7).
+/// </summary>
+public sealed record LearnLevel(string Id, string Name, string Card, string Layout, IReadOnlyList<string> Keys, string? Fixture, IReadOnlyList<string> After, LearnReward? Reward);
+
+/// <summary>
+/// The surface that shows a level's reward on its card (ADR-D03.35; E8): the slot the learning sequence proposes for
+/// it, and the words that say what the reward is. The slot is a name only; nothing is drawn for it yet.
+/// </summary>
+public sealed record LearnReward(string Slot, string Words);
 
 public enum LearnAnswerKind { Value, Predicate }
 
@@ -39,13 +49,79 @@ public sealed record LearnReading(string? Value, IReadOnlyDictionary<string, str
 /// <summary>A check's result. It carries the level, the fixture and the outcome only: never a move, never a hint.</summary>
 public sealed record LearnCheck(string Level, string Fixture, bool Passed);
 
-/// <summary>The words of a row's two marks, from levels.json.</summary>
-public sealed record LearnMarks(string Open, string Passed, string Transferred);
+/// <summary>
+/// The words of a node's two marks, from levels.json. Each mark has a fixed place (ADR-D03.45): the first reads open
+/// or passed, and the second reads transferred or "not measured".
+/// </summary>
+public sealed record LearnMarks(string Open, string Passed, string Transferred, string NotMeasured);
+
+/// <summary>A node of the ladder's sequence diagram: a level, its column and its row.</summary>
+public sealed record LearnNode(string Level, int Column, int Row);
+
+/// <summary>An arrow of the diagram, from one level to another: the order in which cards are offered.</summary>
+public sealed record LearnArrow(string From, string To);
+
+// ADR-D03.45 (E7; T5-Q1 (2); D03-L-03): the ladder as a sequence diagram, laid out by rank. A level's column is one
+// more than the last column of the levels it comes after, and 0 when it comes after none; its row is its turn in that
+// column, in the file's order. There is no rule against crossings beyond that order. An arrow joins two levels. A
+// source that is no level of the ladder is a step of the language path: it has no node here, and the level's node
+// names it in words. The layout reads the arrows alone, so nothing a learner does moves a node, and an arrow is the
+// order in which cards are offered, never a gate (the sequence's rule R1).
+public sealed class LearnDiagram
+{
+    private readonly Dictionary<string, LearnNode> byLevel = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string[]> outside = new(StringComparer.Ordinal);
+
+    /// <summary>One node for each level, in the file's order.</summary>
+    public IReadOnlyList<LearnNode> Nodes { get; }
+    /// <summary>The arrows between levels, by the level they end at in the file's order, then in its list's order.</summary>
+    public IReadOnlyList<LearnArrow> Arrows { get; }
+    public int Columns { get; }
+    public int Rows { get; }
+
+    public LearnDiagram(IReadOnlyList<LearnLevel> levels)
+    {
+        var known = new Dictionary<string, LearnLevel>(StringComparer.Ordinal);
+        foreach (LearnLevel level in levels) known[level.Id] = level;
+        var column = new Dictionary<string, int>(StringComparer.Ordinal);
+        var walking = new HashSet<string>(StringComparer.Ordinal);
+        int Rank(LearnLevel level)
+        {
+            if (column.TryGetValue(level.Id, out int have)) return have;
+            if (!walking.Add(level.Id)) throw J.Error(level.Id, "the arrows come back to this level");
+            int rank = 0;
+            foreach (string source in level.After)
+                if (known.TryGetValue(source, out LearnLevel? from)) rank = Math.Max(rank, Rank(from) + 1);
+            walking.Remove(level.Id);
+            return column[level.Id] = rank;
+        }
+        var nodes = new List<LearnNode>(); var arrows = new List<LearnArrow>(); var taken = new Dictionary<int, int>();
+        foreach (LearnLevel level in levels)
+        {
+            int at = Rank(level);
+            taken.TryGetValue(at, out int row); taken[at] = row + 1;
+            var node = new LearnNode(level.Id, at, row);
+            nodes.Add(node); byLevel[level.Id] = node;
+            arrows.AddRange(level.After.Where(known.ContainsKey).Select(source => new LearnArrow(source, level.Id)));
+            outside[level.Id] = level.After.Where(source => !known.ContainsKey(source)).ToArray();
+        }
+        Nodes = nodes.AsReadOnly(); Arrows = arrows.AsReadOnly();
+        Columns = taken.Count == 0 ? 0 : taken.Keys.Max() + 1; Rows = taken.Count == 0 ? 0 : taken.Values.Max();
+    }
+
+    public LearnNode? Node(string level) => byLevel.GetValueOrDefault(level);
+
+    /// <summary>The steps of the language path a level comes after: the sources of its arrows that have no node here.</summary>
+    public IReadOnlyList<string> Outside(string level) => outside.TryGetValue(level, out string[]? steps) ? steps : Array.Empty<string>();
+}
 
 public sealed class LearnLadder
 {
     public const string LevelsFile = "levels.json", FixturesFile = "fixtures.json", ProgressFile = "progress.json";
-    public const string LevelsFormat = "magic600-d03-levels/1", FixturesFormat = "magic600-d03-fixtures/1",
+    /// <summary>The reward surfaces the learning sequence proposes (its section 6): two content rewards and one moment.</summary>
+    public static readonly IReadOnlyList<string> RewardSlots = new[] { "reward.unlock.first_insertion", "reward.unlock.first_block", "moment.whole_puzzle" };
+    public const string RewardWord = "Reward: ";
+    public const string LevelsFormat = "magic600-d03-levels/2", FixturesFormat = "magic600-d03-fixtures/1",
         ProgressFormat = "magic600-d03-progress/1";
     public const int CardWords = HelpCatalog.CardWords;
 
@@ -56,6 +132,8 @@ public sealed class LearnLadder
     public IReadOnlyList<LearnLevel> Levels { get; }
     public IReadOnlyDictionary<string, LearnFixture> Fixtures => fixtures;
     public LearnMarks Marks { get; }
+    /// <summary>The ladder as a sequence diagram (E7): the levels by rank, joined by the sequence's arrows.</summary>
+    public LearnDiagram Diagram { get; }
     /// <summary>The level whose card is open, or null. Opening a card is a view; it changes no mark.</summary>
     public LearnLevel? Selected { get; private set; }
     /// <summary>The fixture Try opened last, or null. Opening one is a view of its task; it changes no mark.</summary>
@@ -84,12 +162,12 @@ public sealed class LearnLadder
         {
             JsonElement root = Root(document, LevelsFormat, "note", "marks", "levels");
             JsonElement marks = root.GetProperty("marks");
-            J.Keys(marks, "marks", "open", "passed", "transferred");
-            Marks = new LearnMarks(J.Text(marks, "open"), J.Text(marks, "passed"), J.Text(marks, "transferred"));
+            J.Keys(marks, "marks", "open", "passed", "transferred", "not_measured");
+            Marks = new LearnMarks(J.Text(marks, "open"), J.Text(marks, "passed"), J.Text(marks, "transferred"), J.Text(marks, "not_measured"));
             var levels = new List<LearnLevel>();
             foreach (JsonElement row in Items(root, "levels"))
             {
-                J.Keys(row, "level", "id", "name", "card", "discloses", "fixture");
+                J.Keys(row, "level", "id", "name", "card", "discloses", "fixture", "after", "reward");
                 string id = J.Text(row, "id");
                 JsonElement discloses = row.GetProperty("discloses");
                 J.Keys(discloses, id, "layout", "keys");
@@ -97,12 +175,28 @@ public sealed class LearnLadder
                 if (keys.Distinct(StringComparer.Ordinal).Count() != keys.Length) throw J.Error(id, "a disclosed row repeats");
                 string card = J.Text(row, "card");
                 if (Words(card) > CardWords) throw J.Error(id, $"the card has more than {CardWords} words");
+                string[] after = Items(row, "after", allowEmpty: true).Select(source => J.String(source, id)).ToArray();
+                if (after.Distinct(StringComparer.Ordinal).Count() != after.Length) throw J.Error(id, "an arrow repeats");
+                LearnReward? reward = null;
+                if (row.GetProperty("reward") is { ValueKind: not JsonValueKind.Null } prize)
+                {
+                    J.Keys(prize, id, "slot", "words");
+                    reward = new LearnReward(J.Text(prize, "slot"), J.Text(prize, "words"));
+                    if (!RewardSlots.Contains(reward.Slot)) throw J.Error(id, reward.Slot + " is no reward surface");
+                    if (levels.Any(other => other.Reward?.Slot == reward.Slot)) throw J.Error(id, reward.Slot + " is another level's surface");
+                }
                 var level = new LearnLevel(id, J.Text(row, "name"), card, J.Text(discloses, "layout"), keys,
-                    Optional(row.GetProperty("fixture"), id));
+                    Optional(row.GetProperty("fixture"), id), after, reward);
                 if (!byId.TryAdd(id, level)) throw J.Error(id, "repeated level");
                 levels.Add(level);
             }
             Levels = levels.AsReadOnly();
+            // E7: an arrow comes from a level of this file or from a step of the language path, which has its own file.
+            foreach (LearnLevel level in levels)
+                foreach (string source in level.After)
+                    if (!byId.ContainsKey(source) && !LanguageStep(source))
+                        throw J.Error(level.Id, source + " is no level here and no step of the language path");
+            Diagram = new LearnDiagram(Levels);
         }
         using (JsonDocument document = J.Parse(fixturesText))
         {
@@ -189,15 +283,20 @@ public sealed class LearnLadder
     public bool Passed(string level) => passed.Contains(level);
     public bool Transferred(string level) => transferred.Contains(level);
 
-    /// <summary>The words a row's marks show: passed and transferred where they hold, else open.</summary>
-    public IReadOnlyList<string> MarkWords(string level)
-    {
-        var words = new List<string>();
-        if (Passed(level)) words.Add(Marks.Passed);
-        if (Transferred(level)) words.Add(Marks.Transferred);
-        if (words.Count == 0) words.Add(Marks.Open);
-        return words;
-    }
+    /// <summary>
+    /// The reward's line on a level's card (ADR-D03.35; E8): what the reward is, in place; null for a level with none.
+    /// It is words on a card: reading it earns nothing. [K2: the learning store records the occasion, and the content
+    /// it opens is the theory book's.]
+    /// </summary>
+    public string? RewardLine(string level) => Level(level)?.Reward is { } reward ? RewardWord + reward.Words : null;
+
+    /// <summary>
+    /// The words in a node's two fixed places (ADR-D03.45): open or passed, then transferred or "not measured". The
+    /// sample store measures no transfer, so a level it does not list reads "not measured". [K2: the learning store
+    /// tells "not transferred" from "not measured".]
+    /// </summary>
+    public (string Passed, string Transferred) FixedMarks(string level) =>
+        (Passed(level) ? Marks.Passed : Marks.Open, Transferred(level) ? Marks.Transferred : Marks.NotMeasured);
 
     /// <summary>Opens a level's card; answers false for an unknown level. No mark changes.</summary>
     public bool Select(string id)
@@ -266,6 +365,10 @@ public sealed class LearnLadder
             throw J.Error(id, allowEmpty ? "expected a list" : "expected a nonempty list");
         return list.EnumerateArray().ToArray();
     }
+
+    // A step of the language path: S1 to S7, the steps of learning-path.json, and no other.
+    public const int LanguageSteps = 7;
+    private static bool LanguageStep(string id) => id.Length == 2 && id[0] == 'S' && id[1] >= '1' && id[1] - '0' <= LanguageSteps;
 
     private static string? Optional(JsonElement value, string id) =>
         value.ValueKind == JsonValueKind.Null ? null : J.String(value, id);

@@ -75,7 +75,10 @@ committed, and no network source or installation is used.
 All children receive the parent environment without names containing `KEY`,
 `SECRET` or `TOKEN`, case-insensitively; test-runner children inherit that
 environment and also apply the same filter. `APPDATA`, `LOCALAPPDATA`, `TEMP`
-and `TMP` point inside the run's temporary folder. A unique project name and
+and `TMP` point inside the run's temporary folder; off Windows `XDG_DATA_HOME`,
+`XDG_CONFIG_HOME` and `XDG_CACHE_HOME` do as well, because Godot keeps its
+folders there, and the harness watches the user's own Godot folders under them
+or under their defaults in the home folder. A unique project name and
 directory handshake protect both editor import and scene runs: each reports
 its user, config, data and cache directories and waits for validation before
 proceeding. The harness checks that real Godot AppData top-level names and

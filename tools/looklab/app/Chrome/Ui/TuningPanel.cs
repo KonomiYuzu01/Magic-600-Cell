@@ -39,6 +39,24 @@ public sealed partial class TuningPanel : ScrollContainer
     public bool CoreSimulation { get; set; }
     public SimulationFilter Filter { get; } = new();
     private readonly VBoxContainer roles = new() { Name = "TuningRoles" };
+    // ADR-D03.9 (A19): with the marks on, a knob whose value differs from its default carries the mark beside its value
+    // (an overridden role already carries its own). Off, the panel is as it was.
+    public bool DefaultMarks { get => defaultMarks; set { if (defaultMarks == value) return; defaultMarks = value; Sync(); } }
+    private bool defaultMarks;
+
+    // The control of one of this panel's settings. A role's row is drawn only while Advanced shows it, so Advanced
+    // goes on and the search narrows to the role first.
+    public Control? ControlOf(Setting setting)
+    {
+        if (SettingsList.RoleOf(setting) is { } role)
+        {
+            Model.SetAdvanced(true); search = role;
+            if (column.FindChild("TuningAdvancedSearch", false, false) is LineEdit find) find.Text = role;
+            SyncAdvanced();
+            return roles.FindChild(setting.Control, true, false) is HBoxContainer row ? row.GetChildren().OfType<LineEdit>().FirstOrDefault() : null;
+        }
+        return column.FindChild(setting.Control, true, false) as Control;
+    }
     private string search = "";
 
     // ADR-D01.50's live selector: the line that says a change is pending (Esc reverts it), and the difference file's
@@ -358,6 +376,13 @@ public sealed partial class TuningPanel : ScrollContainer
             {
                 Knob knob = look.Family.Knobs[id];
                 slider.SetValueNoSignal(look.Knob(id)); value.Text = AppearancePanel.KnobText(knob, look.Knob(id));
+                if (DefaultMarks)
+                {
+                    bool differs = AppearancePanel.KnobText(knob, look.Knob(id)) != AppearancePanel.KnobText(knob, knob.Default);
+                    if (differs) value.Text += " " + SettingsList.Mark;
+                    value.TooltipText = differs ? "Changed. Default: " + AppearancePanel.KnobText(knob, knob.Default) : "";
+                    value.MouseFilter = differs ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;
+                }
                 TuningStrip ramp = Model.Strip(id);
                 strip.TooltipText = ramp.Name;
                 for (int step = 0; step < strip.GetChildCount() && step < ramp.Steps.Count; step++)

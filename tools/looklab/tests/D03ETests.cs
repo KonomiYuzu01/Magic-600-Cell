@@ -21,18 +21,21 @@ internal static partial class Program
         ("D03ELadderEnablesNothing", D03ELadderEnablesNothing),
         ("D03EPassedLevelsStartQuiet", D03EPassedLevelsStartQuiet),
         ("D03EFixturesLieBeyondAFivePressWalk", D03EFixturesLieBeyondAFivePressWalk),
+        ("D03EDiagramUsesEveryLevelOnce", D03EDiagramUsesEveryLevelOnce),
+        ("D03EAnArrowEnablesNothing", D03EAnArrowEnablesNothing),
+        ("D03ERewardsReadOnTheirCards", D03ERewardsReadOnTheirCards),
     };
 
     private static string D03ELearnFolder => FileAt("data/learn");
 
     // A small ladder for the rules: two levels, a value fixture, a predicate fixture and a blocked one.
     private const string D03ELevels = """
-        {"format":"magic600-d03-levels/1","note":"","marks":{"open":"open","passed":"passed","transferred":"transferred"},
+        {"format":"magic600-d03-levels/2","note":"","marks":{"open":"open","passed":"passed","transferred":"transferred","not_measured":"not measured"},
          "levels":[
-          {"id":"LV0","name":"Arrive","card":"Find any command.","discloses":{"layout":"solve","keys":["command.find"]},"fixture":null},
-          {"id":"LV3","name":"Read the rail","card":"Read a residual level.","discloses":{"layout":"solve","keys":[]},"fixture":"f-lv3"},
-          {"id":"LV4","name":"Protect","card":"Lock an orbit.","discloses":{"layout":"solve","keys":[]},"fixture":"f-lv4"},
-          {"id":"LV5","name":"Name a target","card":"Name a Target.","discloses":{"layout":"solve","keys":[]},"fixture":"f-lv5"}
+          {"id":"LV0","name":"Arrive","card":"Find any command.","discloses":{"layout":"solve","keys":["command.find"]},"fixture":null,"after":[],"reward":null},
+          {"id":"LV3","name":"Read the rail","card":"Read a residual level.","discloses":{"layout":"solve","keys":[]},"fixture":"f-lv3","after":["LV0"],"reward":null},
+          {"id":"LV4","name":"Protect","card":"Lock an orbit.","discloses":{"layout":"solve","keys":[]},"fixture":"f-lv4","after":["LV3"],"reward":{"slot":"reward.unlock.first_block","words":"a small note"}},
+          {"id":"LV5","name":"Name a target","card":"Name a Target.","discloses":{"layout":"solve","keys":[]},"fixture":"f-lv5","after":["LV3","S1"],"reward":null}
          ]}
         """;
     private const string D03EFixtures = """
@@ -74,14 +77,16 @@ internal static partial class Program
     private static void D03ELadderMarksChangeOnlyAfterACheck()
     {
         var ladder = new LearnLadder(D03ELevels, D03EFixtures, D03EProgress);
-        Sequence(ladder.MarkWords("LV3"), new[] { "open" });
-        Sequence(ladder.MarkWords("LV0"), new[] { "transferred" });
+        // E7: a node's two marks have fixed places. The first reads open or passed; the second reads transferred, or
+        // "not measured" for a level the store does not list.
+        Equal(ladder.FixedMarks("LV3"), ("open", "not measured"));
+        Equal(ladder.FixedMarks("LV0"), ("open", "transferred"));
         Check(ladder.Select("LV3") && ladder.Selected?.Id == "LV3" && !ladder.Passed("LV3"), "opening a card changed a mark");
         Check(!ladder.Select("LV99") && ladder.Selected?.Id == "LV3", "an unknown card opened");
         Equal(ladder.Check("f-lv3", LearnReading.Of("11")), new LearnCheck("LV3", "f-lv3", false));
         Check(!ladder.Passed("LV3"), "a missed check marked the level");
         Equal(ladder.Check("f-lv3", LearnReading.Of(" 12 ")), new LearnCheck("LV3", "f-lv3", true));
-        Sequence(ladder.MarkWords("LV3"), new[] { "passed" });
+        Equal(ladder.FixedMarks("LV3"), ("passed", "not measured"));
         var unlocked = new Dictionary<string, string> { ["digest"] = "d1" };
         Equal(ladder.Check("f-lv4", LearnReading.State(unlocked))?.Passed, false);
         unlocked["locked"] = "orbit 3";
@@ -119,7 +124,105 @@ internal static partial class Program
         Check(ladder.Blocked("LV3") == null && ladder.Blocked("LV0") == null && ladder.Blocked("LV99") == null, "a level that Try can run is blocked");
         Check(ladder.Try("LV5") && ladder.OpenFixture == null, "a blocked fixture opened");
         Check(!ladder.Try("LV99"), "Try ran on an unknown level");
-        Sequence(ladder.Levels.Select(level => ladder.MarkWords(level.Id)[0]), new[] { "transferred", "open", "open", "open" });
+        Sequence(ladder.Levels.Select(level => ladder.FixedMarks(level.Id)), new[] { ("open", "transferred"), ("open", "not measured"), ("open", "not measured"), ("open", "not measured") });
+    }
+
+    // E7 (ADR-D03.45; T5-Q1 (2); D03-L-03): the ladder as a sequence diagram. Each level is one node. A node's column is
+    // its rank by the arrows into it, and its row is its turn in that column, in the file's order.
+    private static void D03EDiagramUsesEveryLevelOnce()
+    {
+        LearnLadder ladder = LearnLadder.Load(D03ELearnFolder); LearnDiagram diagram = ladder.Diagram;
+        Sequence(diagram.Nodes.Select(node => node.Level), ladder.Levels.Select(level => level.Id), "the nodes are not the levels, once each, in the file's order");
+        Equal(diagram.Nodes.Select(node => (node.Column, node.Row)).Distinct().Count(), diagram.Nodes.Count, "two nodes share a place");
+        // The solving levels are one row of sixteen columns. The Jumble levels start beside LV7, because LJ1 comes after LV6.
+        for (int i = 0; i <= 15; i++) Equal(diagram.Node("LV" + i), new LearnNode("LV" + i, i, 0));
+        for (int i = 1; i <= 6; i++) Equal(diagram.Node("LJ" + i), new LearnNode("LJ" + i, 6 + i, 1));
+        Equal((diagram.Columns, diagram.Rows), (16, 2));
+        Equal(diagram.Node("LV99"), (LearnNode?)null);
+        // An arrow joins two levels and runs to a later column: fifteen along the solving levels, LV6 to LJ1, and five
+        // along the Jumble levels. A source outside the ladder is a step of the language path, kept as a word on the node.
+        Equal(diagram.Arrows.Count, 21);
+        Check(diagram.Arrows.All(arrow => diagram.Node(arrow.From)!.Column < diagram.Node(arrow.To)!.Column), "an arrow runs to an earlier column");
+        Check(diagram.Arrows.Contains(new LearnArrow("LV6", "LJ1")) && diagram.Arrows.Contains(new LearnArrow("LV12", "LV13")) && diagram.Arrows.Contains(new LearnArrow("LJ5", "LJ6")), "an arrow of the figure is missing");
+        Sequence(ladder.Level("LJ6")!.After, new[] { "LJ5", "S1" });
+        Sequence(diagram.Outside("LJ6"), new[] { "S1" });
+        Check(ladder.Levels.Where(level => level.Id != "LJ6").All(level => diagram.Outside(level.Id).Count == 0) && diagram.Outside("LV99").Count == 0, "another level names a step outside the ladder");
+        // The small ladder: two levels after LV3 share a column, in the file's order.
+        LearnDiagram small = new LearnLadder(D03ELevels, D03EFixtures, D03EProgress).Diagram;
+        Sequence(small.Nodes, new[] { new LearnNode("LV0", 0, 0), new LearnNode("LV3", 1, 0), new LearnNode("LV4", 2, 0), new LearnNode("LV5", 2, 1) });
+        Sequence(small.Arrows, new[] { new LearnArrow("LV0", "LV3"), new LearnArrow("LV3", "LV4"), new LearnArrow("LV3", "LV5") });
+        Sequence(small.Outside("LV5"), new[] { "S1" });
+        // An arrow names a level of the file or a step of the language path, once, and the arrows never come back.
+        Refuse(() => new LearnLadder(D03ELevels.Replace("\"after\":[\"LV0\"]", "\"after\":[\"LV0\",\"LV0\"]"), D03EFixtures, D03EProgress), "LV3");
+        Refuse(() => new LearnLadder(D03ELevels.Replace("\"after\":[\"LV0\"]", "\"after\":[\"LV9\"]"), D03EFixtures, D03EProgress), "LV3");
+        Refuse(() => new LearnLadder(D03ELevels.Replace("\"after\":[\"LV0\"]", "\"after\":[\"Step\"]"), D03EFixtures, D03EProgress), "LV3");
+        // The language path has the steps S1 to S7 and no other.
+        Equal(LearnLadder.LanguageSteps, 7, "the language path's steps");
+        foreach (string step in new[] { "S1", "S7" })
+            Sequence(new LearnLadder(D03ELevels.Replace("\"after\":[\"LV0\"]", "\"after\":[\"" + step + "\"]"), D03EFixtures, D03EProgress).Diagram.Outside("LV3"), new[] { step });
+        foreach (string none in new[] { "S0", "S8", "S99", "S01", "S", "s1" })
+            Refuse(() => new LearnLadder(D03ELevels.Replace("\"after\":[\"LV0\"]", "\"after\":[\"" + none + "\"]"), D03EFixtures, D03EProgress), "LV3");
+        Refuse(() => new LearnLadder(D03ELevels.Replace("\"fixture\":null,\"after\":[]", "\"fixture\":null,\"after\":[\"LV4\"]"), D03EFixtures, D03EProgress), "LV0");
+        Refuse(() => new LearnLadder(D03ELevels.Replace("\"after\":[\"LV3\"]", "\"after\":[\"LV4\"]"), D03EFixtures, D03EProgress), "LV4");
+        Refuse(() => new LearnLadder(D03ELevels.Replace(",\"after\":[\"LV0\"]", ""), D03EFixtures, D03EProgress), "level");
+    }
+
+    // E7: an arrow is the order in which cards are offered and never a gate (the sequence's rule R1). With no level
+    // passed, every card opens and every Try runs, the last node first; a Try that cannot run names a command row,
+    // never a level. The layout reads the arrows alone: no mark, no store and no fixture.
+    private static void D03EAnArrowEnablesNothing()
+    {
+        LearnLadder ladder = LearnLadder.Load(D03ELearnFolder);
+        Check(ladder.Levels.All(level => !ladder.Passed(level.Id) && !ladder.Transferred(level.Id)), "a level starts with a mark");
+        foreach (LearnLevel level in ladder.Levels.AsEnumerable().Reverse())
+        {
+            Check(ladder.Select(level.Id) && ladder.Selected == level, level.Id + ": its card did not open before the levels it comes after");
+            Check(ladder.Try(level.Id), level.Id + ": Try did not run before the levels it comes after");
+            if (ladder.Blocked(level.Id) is { } blocked)
+                Check(blocked.Blocked != null && ladder.Level(blocked.Blocked) == null && !blocked.Blocked.StartsWith("S", StringComparison.Ordinal), level.Id + ": Try is held by a level");
+        }
+        Check(ladder.Levels.All(level => !ladder.Passed(level.Id)), "opening the cards against the arrows changed a mark");
+        var disclosure = new KeyDisclosure();
+        ladder.Disclose(disclosure, "LV15");
+        Sequence(disclosure.Opened.OrderBy(c => c, StringComparer.Ordinal), ladder.Level("LV15")!.Keys.OrderBy(c => c, StringComparer.Ordinal), "LV15 opened other keys than its own");
+        // Passing a level moves no node and adds no arrow.
+        LearnNode[] before = ladder.Diagram.Nodes.ToArray(); int arrows = ladder.Diagram.Arrows.Count;
+        LearnFixture built = ladder.Fixtures.Values.First(fixture => fixture.Built && fixture.Kind == LearnAnswerKind.Value);
+        Check(ladder.Check(built.Id, LearnReading.Of(built.Value!))?.Passed == true && ladder.Passed(built.Level), "a built fixture's own answer did not pass");
+        Sequence(ladder.Diagram.Nodes, before, "a passed level moved a node");
+        Equal(ladder.Diagram.Arrows.Count, arrows);
+        string model = Read("app/Chrome/Model/Learn.cs");
+        int from = model.IndexOf("public sealed class LearnDiagram", StringComparison.Ordinal), to = model.IndexOf("public sealed class LearnLadder", StringComparison.Ordinal);
+        Check(from > 0 && to > from, "the diagram's class is not before the ladder's");
+        string layout = model.Substring(from, to - from);
+        foreach (string reads in new[] { "Passed", "Transferred", "Fixture", "Blocked", "Marks" })
+            Check(!layout.Contains(reads, StringComparison.Ordinal), "the layout reads " + reads);
+    }
+
+    // E8 (ADR-D03.35; T5-Q3 (1); D03-L-05): what a level's reward is reads on its card, in place. Three levels carry one,
+    // each named by the slot the learning sequence proposes for it; the surface is words only.
+    private static void D03ERewardsReadOnTheirCards()
+    {
+        LearnLadder ladder = LearnLadder.Load(D03ELearnFolder);
+        Sequence(ladder.Levels.Where(level => level.Reward != null).Select(level => (level.Id, level.Reward!.Slot)),
+            new[] { ("LV8", "reward.unlock.first_insertion"), ("LV10", "reward.unlock.first_block"), ("LV15", "moment.whole_puzzle") }, "the levels that carry a reward");
+        Sequence(LearnLadder.RewardSlots, new[] { "reward.unlock.first_insertion", "reward.unlock.first_block", "moment.whole_puzzle" });
+        // The card's line: the word Reward, then what it is. A level with no reward has no line.
+        Equal(ladder.RewardLine("LV8"), "Reward: " + ladder.Level("LV8")!.Reward!.Words);
+        Check(ladder.RewardLine("LV8")!.Contains("a diagram or a theory note", StringComparison.Ordinal), "LV8's card does not say what the reward is");
+        Check(ladder.RewardLine("LV0") == null && ladder.RewardLine("LV14") == null && ladder.RewardLine("LV99") == null, "a level with no reward surface has a reward line");
+        // The card with its disclosed rows and its reward stays within the card's words.
+        Check(ladder.Levels.All(level => LearnLadder.Words(level.Card) + level.Keys.Count + (ladder.RewardLine(level.Id) is { } line ? LearnLadder.Words(line) : 0) <= LearnLadder.CardWords), "a card with its reward is over its words");
+        // A reward is words on a card: opening the card earns nothing and changes no mark.
+        Check(ladder.Select("LV8") && !ladder.Passed("LV8") && !ladder.Transferred("LV8"), "opening a card with a reward changed a mark");
+        // The file names a known surface, once, with its words.
+        var small = new LearnLadder(D03ELevels, D03EFixtures, D03EProgress);
+        Equal(small.Level("LV4")!.Reward, new LearnReward("reward.unlock.first_block", "a small note"));
+        Equal(small.RewardLine("LV4"), "Reward: a small note");
+        Refuse(() => new LearnLadder(D03ELevels.Replace("reward.unlock.first_block", "reward.unlock.other"), D03EFixtures, D03EProgress), "LV4");
+        Refuse(() => new LearnLadder(D03ELevels.Replace("\"after\":[\"LV3\",\"S1\"],\"reward\":null", "\"after\":[\"LV3\",\"S1\"],\"reward\":{\"slot\":\"reward.unlock.first_block\",\"words\":\"another\"}"), D03EFixtures, D03EProgress), "LV5");
+        Refuse(() => new LearnLadder(D03ELevels.Replace(",\"words\":\"a small note\"", ""), D03EFixtures, D03EProgress), "LV4");
+        Refuse(() => new LearnLadder(D03ELevels.Replace("\"after\":[],\"reward\":null", "\"after\":[]"), D03EFixtures, D03EProgress), "level");
     }
 
     // CS M2 (Fable, 6 December 2026): a level opens its commands' keys in the key map's disclosure when its card is

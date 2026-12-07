@@ -102,7 +102,7 @@ class LadderData(unittest.TestCase):
 
     def test_the_levels_are_the_sequences_in_its_order_word_for_word(self):
         doc = load(LEARN / "levels.json")
-        self.assertEqual(doc["format"], "magic600-d03-levels/1")
+        self.assertEqual(doc["format"], "magic600-d03-levels/2")
         self.assertEqual(set(doc), {"format", "note", "marks", "levels"})
         self.assertIn("PV-1", doc["note"])
         self.assertIn("PV-2", doc["note"])
@@ -111,7 +111,7 @@ class LadderData(unittest.TestCase):
         self.assertEqual(len(wanted), 22)
         for level, source in zip(doc["levels"], wanted):
             with self.subTest(level=level["id"]):
-                self.assertEqual(set(level), {"id", "name", "card", "discloses", "fixture"})
+                self.assertEqual(set(level), {"id", "name", "card", "discloses", "fixture", "after", "reward"})
                 self.assertEqual(level["name"], source["title"].split(" (")[0])
                 self.assertEqual(level["card"], source["skill"][0].upper() + source["skill"][1:])
                 self.assertLessEqual(len(level["card"].split()), 50)
@@ -135,7 +135,7 @@ class LadderData(unittest.TestCase):
 
     def test_the_marks_are_the_sequences_words(self):
         marks = load(LEARN / "levels.json")["marks"]
-        self.assertEqual(marks, {"open": "open", "passed": "passed", "transferred": "transferred"})
+        self.assertEqual(marks, {"open": "open", "passed": "passed", "transferred": "transferred", "not_measured": "not measured"})
         # The sequence names the two marks (section 3); "open" is the level's state before either.
         self.assertIn("its two marks, passed and transferred", " ".join(text(SEQUENCE).split()))
 
@@ -159,7 +159,9 @@ class LadderPane(unittest.TestCase):
     def test_the_card_with_its_disclosed_rows_stays_within_fifty_words(self):
         for level in load(LEARN / "levels.json")["levels"]:
             with self.subTest(level=level["id"]):
-                self.assertLessEqual(len(level["card"].split()) + len(level["discloses"]["keys"]), 50)
+                # E8: a card that carries a reward also shows "Reward:" and the reward's words.
+                reward = 1 + len(level["reward"]["words"].split()) if level["reward"] else 0
+                self.assertLessEqual(len(level["card"].split()) + len(level["discloses"]["keys"]) + reward, 50)
 
     def test_the_pane_asks_the_host_for_the_two_draft_rows(self):
         pane = text(LAB / "app" / "Chrome" / "Ui" / "LearnPane.cs")
@@ -246,6 +248,163 @@ class LadderPane(unittest.TestCase):
                     self.assertNotIn(word, source)
 
 
+def figure_arrows() -> list[tuple[str, str]]:
+    """The arrows of the learning sequence's figure (section 1), in the figure's order; a chain is its pairs."""
+    block = re.search(r"```mermaid\nflowchart LR\n(.*?)```", text(SEQUENCE), re.S).group(1)
+    arrows = []
+    for line in block.splitlines():
+        nodes = [node.strip() for node in line.split("-->")]
+        if len(nodes) > 1:
+            arrows += list(zip(nodes, nodes[1:]))
+    return arrows
+
+
+class E7SequenceDiagram(unittest.TestCase):
+    """E7 (ADR-D03.45; T5-Q1 (2); D03-L-03): the ladder as a sequence diagram.
+
+    The layout's behaviour is tested by D03EDiagramUsesEveryLevelOnce and D03EAnArrowEnablesNothing (console), and the
+    pane by the d03-ui lane; both run only in CI's LookLab lane.
+    """
+
+    def test_each_levels_after_list_is_the_figures_arrows_word_for_word(self):
+        levels = load(LEARN / "levels.json")["levels"]
+        ids = [level["id"] for level in levels]
+        arrows = figure_arrows()
+        self.assertEqual(len(arrows), 31)
+        self.assertEqual(len(set(arrows)), 31)
+        for level in levels:
+            with self.subTest(level=level["id"]):
+                self.assertEqual(level["after"], [source for source, target in arrows if target == level["id"]])
+        # The figure's other arrows end at a step of the language path, whose own file holds that step's list.
+        outside = [(source, target) for source, target in arrows if target not in ids]
+        self.assertEqual(len(outside), 9)
+        self.assertEqual(sum(len(level["after"]) for level in levels), 22)
+        steps = {step["id"]: step["after"] for step in load(ROOT / "docs" / "progress" / "1.0" / "glossary" / "learning-path.json")["steps"]}
+        for source, target in outside:
+            self.assertIn(target, steps)
+            if source in steps:
+                self.assertIn(source, steps[target])
+        # One arrow comes from a step of the language path into a level.
+        self.assertEqual([(s, t) for s, t in arrows if s not in ids and t in ids], [("S1", "LJ6")])
+
+    def test_a_layout_by_rank_uses_every_level_once(self):
+        # The model's rule, replayed here: a column is one more than the last column of the levels it comes after,
+        # and a row is the level's turn in its column, in the file's order.
+        levels = load(LEARN / "levels.json")["levels"]
+        ids = {level["id"] for level in levels}
+        column, taken, place = {}, {}, {}
+        for level in levels:
+            sources = [source for source in level["after"] if source in ids]
+            self.assertTrue(all(source in column for source in sources), "an arrow runs against the file's order")
+            column[level["id"]] = 1 + max((column[source] for source in sources), default=-1)
+            place[level["id"]] = (column[level["id"]], taken.get(column[level["id"]], 0))
+            taken[column[level["id"]]] = place[level["id"]][1] + 1
+        self.assertEqual(len(set(place.values())), 22)
+        self.assertEqual([place[f"LV{i}"] for i in range(16)], [(i, 0) for i in range(16)])
+        self.assertEqual([place[f"LJ{i}"] for i in range(1, 7)], [(6 + i, 1) for i in range(1, 7)])
+
+    def test_a_language_step_is_one_of_the_paths_own(self):
+        # After the read of block 3: the model took any S and digits; it takes the path's steps and no other.
+        path = load(ROOT / "docs" / "progress" / "1.0" / "glossary" / "learning-path.json")
+        found = []
+
+        def walk(node):
+            if isinstance(node, dict):
+                if isinstance(node.get("id"), str) and re.fullmatch(r"S\d+", node["id"]):
+                    found.append(node["id"])
+                for value in node.values():
+                    walk(value)
+            elif isinstance(node, list):
+                for value in node:
+                    walk(value)
+
+        walk(path)
+        self.assertEqual(sorted(set(found)), [f"S{n}" for n in range(1, 8)])
+        model = text(LAB / "app" / "Chrome" / "Model" / "Learn.cs")
+        self.assertIn("public const int LanguageSteps = 7;", model)
+        self.assertIn("private static bool LanguageStep(string id) => id.Length == 2 && id[0] == 'S' && id[1] >= '1' && id[1] - '0' <= LanguageSteps;", model)
+        used = {source for level in load(LEARN / "levels.json")["levels"] for source in level["after"] if source.startswith("S")}
+        self.assertTrue(used and used <= set(found), used)
+        self.assertIn('foreach (string none in new[] { "S0", "S8", "S99", "S01", "S", "s1" })', text(LAB / "tests" / "D03ETests.cs"))
+
+    def test_the_model_lays_the_levels_out_and_reads_the_arrows_strictly(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "Learn.cs")
+        self.assertIn('public const string LevelsFormat = "magic600-d03-levels/2"', model)
+        self.assertIn("public sealed record LearnLevel(string Id, string Name, string Card, string Layout, IReadOnlyList<string> Keys, "
+                      "string? Fixture, IReadOnlyList<string> After, LearnReward? Reward);", model)
+        self.assertIn('J.Keys(row, "level", "id", "name", "card", "discloses", "fixture", "after", "reward");', model)
+        self.assertIn('J.Keys(marks, "marks", "open", "passed", "transferred", "not_measured");', model)
+        self.assertIn("public sealed record LearnNode(string Level, int Column, int Row);", model)
+        self.assertIn("public sealed record LearnArrow(string From, string To);", model)
+        self.assertIn("public LearnDiagram Diagram { get; }", model)
+        self.assertIn("public (string Passed, string Transferred) FixedMarks(string level) =>", model)
+        self.assertNotIn("MarkWords", model)
+        tests = text(LAB / "tests" / "D03ETests.cs")
+        for name in ("D03EDiagramUsesEveryLevelOnce", "D03EAnArrowEnablesNothing"):
+            self.assertEqual(tests.count(name), 3)
+
+    def test_the_pane_draws_nodes_and_arrows_and_every_node_takes_the_keyboard(self):
+        pane = text(LAB / "app" / "Chrome" / "Ui" / "LearnPane.cs")
+        # A node is a plain box with the card, Try and the two marks in fixed places; an arrow is a plain line.
+        for needs in ('Name = "LearnNode" + level.Id', 'Name = "LearnLevel" + level.Id', 'Name = "LearnDiagram"',
+                      "new OwnedButton(", "DrawLine(", "ladder.FixedMarks(id)", "diagram.Arrows",
+                      "FollowFocus = true"):
+            self.assertIn(needs, pane)
+        self.assertNotIn("FocusModeEnum.None", pane)
+        # Open card gives the node the keyboard focus, so the keyboard reaches every node from the palette.
+        self.assertIn("public bool OpenCard(string id)", pane)
+        self.assertIn("GrabFocus()", pane)
+        # An arrow is drawn and never gates: no control is turned off here.
+        self.assertNotRegex(pane, r"\bDisabled\s*=")
+        ui = text(LAB / "app" / "Live" / "D03UiE.cs")
+        for needs in ('"LearnNode" + level.Id', "ladder.Diagram.Node(level.Id)", "ladder.Marks.NotMeasured", "HasFocus()"):
+            self.assertIn(needs, ui)
+
+
+class E8UnlockSurfaces(unittest.TestCase):
+    """E8 (ADR-D03.35; T5-Q3 (1); D03-L-05): what a reward is reads on its level's card, in place.
+
+    The behaviour is tested by D03ERewardsReadOnTheirCards (console), which runs only in CI's LookLab lane.
+    """
+
+    SLOTS = {"LV8": "reward.unlock.first_insertion", "LV10": "reward.unlock.first_block", "LV15": "moment.whole_puzzle"}
+
+    def test_the_rewards_are_the_sequences_slots_and_words(self):
+        levels = load(LEARN / "levels.json")["levels"]
+        self.assertEqual({level["id"]: level["reward"]["slot"] for level in levels if level["reward"]}, self.SLOTS)
+        # The sequence proposes these slots (section 6), and each reward's words are words of the level's Reward line.
+        sequence = text(SEQUENCE)
+        self.assertIn("| `reward.unlock.{first_insertion, first_block}` |", sequence)
+        self.assertIn("| `moment.whole_puzzle` |", sequence)
+        for level in levels:
+            if level["reward"]:
+                with self.subTest(level=level["id"]):
+                    self.assertEqual(set(level["reward"]), {"slot", "words"})
+                    body = re.search(rf"^### {level['id']}\. .+?\n(.*?)(?=^### |^## )", sequence, re.S | re.M).group(1)
+                    line = " ".join(re.search(r"- \*\*Reward:\*\* (.*?)(?=\n- \*\*|\n\n)", body, re.S).group(1).split())
+                    self.assertIn(level["reward"]["words"], line)
+
+    def test_the_model_reads_the_reward_and_the_card_shows_it_in_place(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "Learn.cs")
+        self.assertIn("public sealed record LearnReward(string Slot, string Words);", model)
+        self.assertIn('public static readonly IReadOnlyList<string> RewardSlots = new[] { "reward.unlock.first_insertion", '
+                      '"reward.unlock.first_block", "moment.whole_puzzle" };', model)
+        self.assertIn("public string? RewardLine(string level) =>", model)
+        pane = text(LAB / "app" / "Chrome" / "Ui" / "LearnPane.cs")
+        # A named surface on the open card, with no drawing of its own: a container, its slot as meta.
+        for needs in ('Name = "LearnReward"', 'reward.SetMeta("slot", ', "ladder.RewardLine(open.Id)",
+                      "public bool Rewards"):
+            self.assertIn(needs, pane)
+        # With rewards off the surface keeps its place and hides its words.
+        self.assertIn("rewardText.Modulate = rewardText.Modulate with { A = Rewards ? 1 : 0 };", pane)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("learnPane.Rewards = look.Rewards;", chrome)
+        self.assertEqual(text(LAB / "tests" / "D03ETests.cs").count("D03ERewardsReadOnTheirCards"), 3)
+        ui = text(LAB / "app" / "Live" / "D03UiE.cs")
+        for needs in ('"LearnReward"', 'GetMeta("slot")', "pane.Rewards = false;"):
+            self.assertIn(needs, ui)
+
+
 def sample_digest() -> str:
     """The base puzzle fixtures' digest: SHA-256 of the files that define the demo state mid-solve, Unix newlines."""
     import hashlib
@@ -293,10 +452,11 @@ class MidSolve:
 PRESSES = 5
 
 
-def stepped(model: MidSolve, start: int, presses: int = PRESSES) -> list[int]:
+def stepped(model: MidSolve, start: int, presses: int = PRESSES, passed: tuple[int, ...] = ()) -> list[int]:
     """The positions a run of up to `presses` presses of E, A or B walks through from `start`: SolvingDemo.Step, the
-    next unfinished position after a place in position-id order, round and round."""
-    open_, at, walked = sorted(model.held), start, []
+    next unfinished position after a place in position-id order, round and round. The Target's step (E) passes Buffer A
+    and Buffer B (T3-M2-2), which a run of E alone leaves where they are; a buffer's step passes nothing."""
+    open_, at, walked = [p for p in sorted(model.held) if p not in passed], start, []
     for _ in range(presses):
         at = next((p for p in open_ if p > at), open_[0])
         walked.append(at)
@@ -413,7 +573,8 @@ class Fixtures(unittest.TestCase):
         # lv5-buffer's position holds a piece that is not its own.
         mid, tasks = MidSolve(), {row["id"]: row["task"] for row in self.rows}
         reached = {mid.target, mid.a, mid.b}
-        for start in (mid.target, mid.a, mid.b):
+        reached.update(stepped(mid, mid.target, passed=(mid.a, mid.b)))
+        for start in (mid.a, mid.b):
             reached.update(stepped(mid, start))
         wanted, buffer = position(tasks["lv5-wanted"]), position(tasks["lv5-buffer"])
         for named in (wanted, buffer):
@@ -432,7 +593,8 @@ class Fixtures(unittest.TestCase):
         solving = text(LAB / "app" / "Chrome" / "Model" / "Solving.cs")
         self.assertIn("foreach (int p in open) if (from == null || p > from) return p;\n        return open[0];", solving)
         self.assertIn("public IReadOnlyList<int> Unfinished() => Displaced(Orbit).Keys.OrderBy(p => p).ToArray();", solving)
-        self.assertIn("int? to = argument == null ? Step(State.Target) : Number(argument);", solving)
+        self.assertIn("IReadOnlyList<int> open = State.Unfinished().Where(p => !pass.Contains(p)).ToArray();", solving)
+        self.assertIn("int? to = argument == null ? Step(State.Target, State.BufferA, State.BufferB) : Number(argument);", solving)
         self.assertIn("int? to = parts.Length > 1 ? Number(parts[1]) : Step(now);", solving)
         self.assertEqual(PRESSES, 5)
 

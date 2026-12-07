@@ -111,7 +111,7 @@ internal sealed class LabScripts
             if (entry == null) Fail("no entry point here");
             else run(entry.Command, null);
         };
-        Editor.CommitKey += () => run("operation.preview.commit", null);
+        Editor.CommitKey += () => run(KeyRules.Commit, null);
         Editor.Abort += AbortRuns;
         Editor.Rerun += result => run(result.Command, null);
         // D4: the caret's line names the sample state after it, which the host shows.
@@ -530,7 +530,7 @@ internal sealed class LabScripts
     public bool Bind(string key, string command)
     {
         // A run key and the commit key never share a key in one context (ADR-D01.58).
-        if (KeyRules.Runs(command) && Keys.Bindings.Any(b => b.Key == key && b.Command == KeyRules.Commit)) { Say(ConsoleKind.Lock, $"{key} is the commit key. A run never shares it."); return false; }
+        if (KeyRules.Runs(command) && Keys.Bindings.Any(b => b.Key == key && KeyRules.Commits(b.Command))) { Say(ConsoleKind.Lock, $"{key} is the commit key. A run never shares it."); return false; }
         Binding? old = KeyRules.Conflict(Keys, key, Keymap.Global, command);
         Overrides.Bind(key, Keymap.Global, command); Apply();
         frame.Say($"{key} runs {registry.Commands[command].Label}" + (old != null ? $" · it ran {LabelOf(old)}" : ""), old != null);
@@ -545,10 +545,23 @@ internal sealed class LabScripts
         frame.Say(KeyMapModel.Said(preset + (Overrides.Bindings.Count > 0 ? " with your bindings" : ""), KeyMapModel.Changes(before, Keys, registry)));
     }
 
+    // Drops the own bindings and the own radial menu edits, and goes back to the default key set. The line names each.
+    // A host with a layout history runs it as one step (SampleMount), so an undo puts all three back.
     public void Defaults()
     {
-        Keymap before = Keys; Overrides.Clear(); Preset = DefaultPreset; Apply();
-        frame.Say("Own bindings dropped · " + KeyMapModel.Said(DefaultPreset, KeyMapModel.Changes(before, Keys, registry)));
+        Keymap before = Keys; int radials = Overrides.Radials.Count; Overrides.Clear(); Preset = DefaultPreset; Apply();
+        frame.Say("Own bindings dropped · " + (radials > 0 ? SettingsList.Count(radials, "radial menu") + " as shipped · " : "")
+            + KeyMapModel.Said(DefaultPreset, KeyMapModel.Changes(before, Keys, registry)));
+    }
+
+    // ADR-D03.49 (A17): radial.edit on the keys in force. The edited menu joins the own overrides, which the keymap
+    // file (Export, Store) and so the layout state carry. Returns why not, or null with what was done in `said`.
+    public string? RadialEditReason(string? argument) => RadialEdits.Apply(Keys, registry, argument, out _, out _);
+    public string? EditRadial(string? argument, out string said)
+    {
+        string? why = RadialEdits.Apply(Keys, registry, argument, out RadialMenu? edited, out said);
+        if (why == null) { Overrides.SetRadial(edited!); Apply(); }
+        return why;
     }
 
     public void Export()

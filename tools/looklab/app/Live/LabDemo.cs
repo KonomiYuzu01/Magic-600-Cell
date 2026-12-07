@@ -45,7 +45,7 @@ internal sealed class LabDemo
         // sample rule as its own preview before it commits.
         Preview.Head = () => Moves.Revision; Moves.Changed += Preview.Follow;
         Preview.Recheck = (_, moves) => SampleCheck.Check(moves);
-        Bar = new CommitBar(Preview, () => frame.Tokens) { CommitKeys = keymap.KeysFor("operation.preview.commit", null) };
+        Bar = new CommitBar(Preview, () => frame.Tokens) { CommitKeys = keymap.KeysFor(KeyRules.Commit, null) };
         PreviewView = new PreviewPanel(Preview, () => frame.Tokens);
         History = new HistoryPanel(Moves, Layout, () => frame.Tokens);
         Button stage = ChromeWidgets.Tool("Stage", "Stage the next sample preview"); stage.Name = "StageSample";
@@ -196,8 +196,9 @@ internal sealed class LabDemo
                 if (request.Refusal is { } refused) { frame.Say(refused, true); break; }
                 Stage(request.Sample); break;
             case "operation.preview.cancel": Nothing(Preview.Discard(), "There is no preview to discard"); break;
-            // PV-7 (ADR-D03 A1, D03-P-24): the commit bar commits the presented preview through the table's operation.execute;
-            // the keymap's key keeps operation.preview.commit, and both commit the presented preview here.
+            // PV-7 (ADR-D03 A1, D03-P-24): the commit bar and the commit keys commit the presented preview through the
+            // table's operation.execute. The one-press operation.preview.commit has no default key; on sample data it
+            // commits the presented preview as well.
             case "operation.execute":
             case "operation.preview.commit":
             {

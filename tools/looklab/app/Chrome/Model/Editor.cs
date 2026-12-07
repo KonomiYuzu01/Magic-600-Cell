@@ -334,15 +334,18 @@ public sealed class ResultStore
     public void Clear() { results.Clear(); Safe.Raise(Changed); }
 }
 
-// A run and the commit never share a key in one context (ADR-D01.58).
+// A run and the commit never share a key in one context (ADR-D01.58). The commit of a presented preview is the
+// command table's operation.execute, which carries the default commit keys (ADR-D03.32, D03-P-24); the one-press
+// operation.preview.commit has no default key, and a key the solver gives it is a commit key as well.
 public static class KeyRules
 {
-    public const string Commit = "operation.preview.commit";
+    public const string Commit = "operation.execute";
+    public static bool Commits(string command) => command is Commit or "operation.preview.commit";
     public static bool Runs(string command) => command.StartsWith("script.", StringComparison.Ordinal);
 
     public static IReadOnlyList<string> RunCommitClashes(Keymap keymap)
     {
-        Binding[] commits = keymap.Bindings.Where(b => b.Command == Commit).ToArray();
+        Binding[] commits = keymap.Bindings.Where(b => Commits(b.Command)).ToArray();
         return keymap.Bindings.Where(b => Runs(b.Command) && commits.Any(c => c.Key == b.Key && (c.Context == b.Context || c.Context == Keymap.Global || b.Context == Keymap.Global)))
             .Select(b => b.Key + " in " + b.Context).Distinct().ToArray();
     }

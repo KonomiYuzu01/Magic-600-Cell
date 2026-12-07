@@ -1,10 +1,11 @@
 {
-  "format": "magic600-d03-levels/1",
-  "note": "ADR-D03's Learn ladder (build framework, part 1, step E1; provisional choices PV-1, PV-2 and PV-10). One row per level of docs/progress/1.0/level-game-learning-sequence.md, sections 4 and 5, in that record's order. id and name are the level's heading; card is its skill line, word for word; discloses names the layout that holds the level's surface and the command rows its Discloses line names that the table or a draft file carries. A level discloses and never enables (the sequence's rule R1). The mark transferred is read only from the progress store and never set by a check; part 1 derives no transfer, so the ladder shows the sample store's value and the run's report says not measured (PV-10, provisional). fixture names a fixture of fixtures.json, or null.",
+  "format": "magic600-d03-levels/2",
+  "note": "ADR-D03's Learn ladder (build framework, part 1, step E1; provisional choices PV-1, PV-2 and PV-10). One row per level of docs/progress/1.0/level-game-learning-sequence.md, sections 4 and 5, in that record's order. id and name are the level's heading; card is its skill line, word for word; discloses names the layout that holds the level's surface and the command rows its Discloses line names that the table or a draft file carries. A level discloses and never enables (the sequence's rule R1). The mark transferred is read only from the progress store and never set by a check; part 1 derives no transfer, so the ladder shows the sample store's value and the run's report says not measured (PV-10, provisional). fixture names a fixture of fixtures.json, or null. Format 2 (build framework, part 2, step E7; ADR-D03.45): after lists the sources of the arrows into the level in that record's figure (section 1), word for word and in the figure's order; a source is a level of this file or a step of the language path (S1 to S7, docs/progress/1.0/glossary/learning-path.json), and an arrow is the order in which cards are offered, never a gate (rule R1). The figure's arrows that end at a step of the language path are that path's and are not here. marks.not_measured is the word in the transferred mark's place for a level the store does not list. reward (step E8; ADR-D03.35) is null, or the surface that shows the level's reward on its card: slot is the name the record proposes for it in section 6, and words are words of the level's Reward line. The slots are proposed, not accepted, so the surface has no drawing of its own.",
   "marks": {
     "open": "open",
     "passed": "passed",
-    "transferred": "transferred"
+    "transferred": "transferred",
+    "not_measured": "not measured"
   },
   "levels": [
     {
@@ -18,7 +19,9 @@
           "help.open"
         ]
       },
-      "fixture": null
+      "fixture": null,
+      "after": [],
+      "reward": null
     },
     {
       "id": "LV1",
@@ -34,7 +37,11 @@
           "camera.center"
         ]
       },
-      "fixture": "lv1-locate"
+      "fixture": "lv1-locate",
+      "after": [
+        "LV0"
+      ],
+      "reward": null
     },
     {
       "id": "LV2",
@@ -50,7 +57,11 @@
           "session.redo"
         ]
       },
-      "fixture": "lv2-return"
+      "fixture": "lv2-return",
+      "after": [
+        "LV1"
+      ],
+      "reward": null
     },
     {
       "id": "LV3",
@@ -63,7 +74,11 @@
           "view.residuals"
         ]
       },
-      "fixture": "lv3-residual"
+      "fixture": "lv3-residual",
+      "after": [
+        "LV2"
+      ],
+      "reward": null
     },
     {
       "id": "LV4",
@@ -79,7 +94,11 @@
           "protection.policy.set"
         ]
       },
-      "fixture": "lv4-protect"
+      "fixture": "lv4-protect",
+      "after": [
+        "LV3"
+      ],
+      "reward": null
     },
     {
       "id": "LV5",
@@ -96,7 +115,11 @@
           "target.next.clear"
         ]
       },
-      "fixture": "lv5-wanted"
+      "fixture": "lv5-wanted",
+      "after": [
+        "LV4"
+      ],
+      "reward": null
     },
     {
       "id": "LV6",
@@ -114,7 +137,11 @@
           "operation.execute"
         ]
       },
-      "fixture": "lv6-draft"
+      "fixture": "lv6-draft",
+      "after": [
+        "LV5"
+      ],
+      "reward": null
     },
     {
       "id": "LV7",
@@ -129,7 +156,11 @@
           "macro.save"
         ]
       },
-      "fixture": "lv7-macro"
+      "fixture": "lv7-macro",
+      "after": [
+        "LV6"
+      ],
+      "reward": null
     },
     {
       "id": "LV8",
@@ -139,7 +170,14 @@
         "layout": "solve",
         "keys": []
       },
-      "fixture": null
+      "fixture": null,
+      "after": [
+        "LV7"
+      ],
+      "reward": {
+        "slot": "reward.unlock.first_insertion",
+        "words": "a small content unlock in place (a diagram or a theory note)"
+      }
     },
     {
       "id": "LV9",
@@ -156,7 +194,11 @@
           "operation.reuse"
         ]
       },
-      "fixture": "lv9-reuse"
+      "fixture": "lv9-reuse",
+      "after": [
+        "LV8"
+      ],
+      "reward": null
     },
     {
       "id": "LV10",
@@ -172,7 +214,14 @@
           "reference.set"
         ]
       },
-      "fixture": null
+      "fixture": null,
+      "after": [
+        "LV9"
+      ],
+      "reward": {
+        "slot": "reward.unlock.first_block",
+        "words": "a small content unlock in place"
+      }
     },
     {
       "id": "LV11",
@@ -189,7 +238,11 @@
           "set.save"
         ]
       },
-      "fixture": "lv11-sets"
+      "fixture": "lv11-sets",
+      "after": [
+        "LV10"
+      ],
+      "reward": null
     },
     {
       "id": "LV12",
@@ -209,7 +262,11 @@
           "file.keymap.apply"
         ]
       },
-      "fixture": "lv12-keys"
+      "fixture": "lv12-keys",
+      "after": [
+        "LV11"
+      ],
+      "reward": null
     },
     {
       "id": "LV13",
@@ -219,7 +276,11 @@
         "layout": "solve",
         "keys": []
       },
-      "fixture": "lv13-orient"
+      "fixture": "lv13-orient",
+      "after": [
+        "LV12"
+      ],
+      "reward": null
     },
     {
       "id": "LV14",
@@ -233,7 +294,11 @@
           "endgame.check"
         ]
       },
-      "fixture": null
+      "fixture": null,
+      "after": [
+        "LV13"
+      ],
+      "reward": null
     },
     {
       "id": "LV15",
@@ -249,7 +314,14 @@
           "session.report"
         ]
       },
-      "fixture": null
+      "fixture": null,
+      "after": [
+        "LV14"
+      ],
+      "reward": {
+        "slot": "moment.whole_puzzle",
+        "words": "the one quiet whole-puzzle moment"
+      }
     },
     {
       "id": "LJ1",
@@ -263,7 +335,11 @@
           "view.preset.jumble_entry"
         ]
       },
-      "fixture": "lj1-cap"
+      "fixture": "lj1-cap",
+      "after": [
+        "LV6"
+      ],
+      "reward": null
     },
     {
       "id": "LJ2",
@@ -279,7 +355,11 @@
           "view.preset.global.hopf_rings"
         ]
       },
-      "fixture": null
+      "fixture": null,
+      "after": [
+        "LJ1"
+      ],
+      "reward": null
     },
     {
       "id": "LJ3",
@@ -292,7 +372,11 @@
           "jumble.release.check"
         ]
       },
-      "fixture": null
+      "fixture": null,
+      "after": [
+        "LJ2"
+      ],
+      "reward": null
     },
     {
       "id": "LJ4",
@@ -304,7 +388,11 @@
           "jumble.repair.list"
         ]
       },
-      "fixture": null
+      "fixture": null,
+      "after": [
+        "LJ3"
+      ],
+      "reward": null
     },
     {
       "id": "LJ5",
@@ -318,7 +406,11 @@
           "jumble.checkpoint.check"
         ]
       },
-      "fixture": null
+      "fixture": null,
+      "after": [
+        "LJ4"
+      ],
+      "reward": null
     },
     {
       "id": "LJ6",
@@ -333,7 +425,12 @@
           "research.bundle.export"
         ]
       },
-      "fixture": null
+      "fixture": null,
+      "after": [
+        "LJ5",
+        "S1"
+      ],
+      "reward": null
     }
   ]
 }

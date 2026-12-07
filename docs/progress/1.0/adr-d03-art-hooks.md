@@ -108,9 +108,9 @@ No frozen list names them. Each needs the owner's acceptance at K2's card, as D0
 | Proposed slot | Placeholder now | Where |
 |---|---|---|
 | `keymap.key.disclosed` | PV-3: the key draws as bound (`keymap.key.bound`) with the word "new" before its label | `Chrome/Ui/KeyMapPanel.cs:221-223,231,249-250`; `Chrome/Model/KeyMap.cs:383-388`; framework :158, :179 |
-| `learn.level.{open, passed, transferred}` | The words "open", "passed", "transferred", joined by " · " | `Chrome/Ui/LearnPane.cs:98`; `Chrome/Model/Learn.cs:196-203`; `tools/looklab/data/learn/levels.json:4-8` |
-| `reward.unlock.{first_insertion, first_block}` | Nothing built | gap list :204 (D03-L-05); framework :188 |
-| `moment.whole_puzzle` | Nothing built | as above |
+| `learn.level.{open, passed, transferred}` | The words in two fixed places on each node of the ladder's diagram: "open" or "passed", then "transferred" or "not measured". The node is a plain box and an arrow a plain line (part 2, step E7) | `Chrome/Ui/LearnPane.cs` (`LearnNode…`, `LearnMarks…`, `LearnDiagramLayout`); `Chrome/Model/Learn.cs` (`FixedMarks`, `LearnDiagram`); `tools/looklab/data/learn/levels.json` (`marks`, `after`) |
+| `reward.unlock.{first_insertion, first_block}` | The words "Reward:" and what the reward is, on the open card; a container with no drawing, its meta `slot` naming the slot (part 2, step E8) | `Chrome/Ui/LearnPane.cs` (`LearnReward`); `Chrome/Model/Learn.cs` (`LearnReward`, `RewardLine`); `tools/looklab/data/learn/levels.json` (`reward`) |
+| `moment.whole_puzzle` | The same surface on LV15's card | as above |
 
 The motion row `reward.mark` exists (`design/motion.json:77-84`) and has no product surface (section 6).
 

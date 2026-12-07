@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import io
 import json
 import os
@@ -450,6 +451,73 @@ class DispatchTierTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("Deferred to the full tier: ", err)
         self.assertIn(f"tests/test_language_rust.py ({rh.SECONDS['tests/test_language_rust.py']} s)", err)
+
+
+class LookLabCheckEnvironment(unittest.TestCase):
+    """tools/looklab/check.py keeps a Godot run's own folders inside the run's temporary folder, and watches the
+    user's Godot folders, on Linux as on Windows. This tests the script's environment only: no Godot runs here."""
+
+    XDG = ("XDG_DATA_HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME")
+
+    def setUp(self):
+        spec = importlib.util.spec_from_file_location("looklab_check", ROOT / "tools/looklab/check.py")
+        self.check = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.check)
+
+    def test_child_env_keeps_godots_folders_inside_the_temporary_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            temporary = Path(folder)
+            env = self.check.child_env(temporary)
+            # As before, on every platform: the folders Godot and .NET read on Windows.
+            for key in ("APPDATA", "LOCALAPPDATA", "TEMP", "TMP", "DOTNET_CLI_HOME", "NUGET_PACKAGES"):
+                self.assertTrue(Path(env[key]).is_dir() and self.check.inside(env[key], temporary), key)
+            self.assertEqual(env["LOOKLAB_TEMP_ROOT"], str(temporary))
+            if os.name == "nt":
+                # Nothing changes on Windows, where Godot reads AppData: the run's environment gains no key.
+                parent = self.check.scoped_env()
+                for key in self.XDG:
+                    self.assertEqual(env.get(key), parent.get(key), key)
+            else:
+                # Off Windows Godot takes its user, config and cache folders from the XDG base directories.
+                for key in self.XDG:
+                    self.assertTrue(Path(env[key]).is_dir() and self.check.inside(env[key], temporary), key)
+                self.assertEqual(len({env[key] for key in self.XDG}), 3)
+
+    def test_the_guard_refuses_a_folder_outside_the_temporary_folder_on_every_platform(self):
+        with tempfile.TemporaryDirectory() as folder:
+            temporary = Path(folder)
+            guard = self.check.DirectoryGuard(temporary)
+            guard.line("LOOKLAB_DIR user " + json.dumps(str(temporary / "xdg_data_home" / "godot" / "app_userdata" / "x")))
+            with self.assertRaises(self.check.CheckFailure):
+                guard.line("LOOKLAB_DIR config " + json.dumps(str(temporary.parent / "outside-the-run")))
+            with self.assertRaises(self.check.CheckFailure):
+                self.check.DirectoryGuard(temporary).finish()
+
+    def test_the_users_own_godot_folders_are_watched_off_windows_too(self):
+        locations = self.check.real_godot_locations
+        # The AppData folders, wherever the parent environment names them: unchanged.
+        both = locations({"APPDATA": "a", "LOCALAPPDATA": "b"})
+        self.assertEqual(both[:2], [Path("a") / "Godot", Path("b") / "Godot"])
+        if os.name == "nt":
+            self.assertEqual(len(both), 2)
+            self.assertEqual(locations({"HOME": "home", "XDG_DATA_HOME": "d"}), [])
+        else:
+            home = {"HOME": "/home/sample"}
+            self.assertEqual(locations(home), [Path("/home/sample/.local/share/godot"), Path("/home/sample/.config/godot"),
+                                               Path("/home/sample/.cache/godot")])
+            named = {**home, "XDG_DATA_HOME": "/d", "XDG_CONFIG_HOME": "/c", "XDG_CACHE_HOME": "/k"}
+            self.assertEqual(locations(named), [Path("/d/godot"), Path("/c/godot"), Path("/k/godot")])
+            self.assertEqual(locations({}), [])
+
+    def test_a_run_that_writes_the_users_godot_folder_fails_off_windows_too(self):
+        with tempfile.TemporaryDirectory() as folder:
+            real = Path(folder) / "godot"
+            real.mkdir()
+            before = [self.check.listing(real)]
+            self.check.verify_real_data([real], before, "LookLabCheck-x")
+            (real / "app_userdata" / "LookLabCheck-x").mkdir(parents=True)
+            with self.assertRaises(self.check.CheckFailure):
+                self.check.verify_real_data([real], before, "LookLabCheck-x")
 
 
 class LookLabJobTests(unittest.TestCase):

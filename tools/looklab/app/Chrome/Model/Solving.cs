@@ -365,21 +365,25 @@ public sealed class SolvingDemo
     private void Swapped(params string[] slots) { LastChanged = slots; Delta = null; Safe.Raise(Changed); }
 
     private static int? Number(string? text) => text != null && int.TryParse(text.TrimStart('p', 'c', 'O'), NumberStyles.None, CultureInfo.InvariantCulture, out int n) ? n : null;
-    // The next unfinished position after a place, in position-id order, round and round.
-    private int? Step(int? from)
+    // The next unfinished position after a place, in position-id order, round and round. The step passes the places
+    // in `pass`.
+    private int? Step(int? from, params int?[] pass)
     {
-        IReadOnlyList<int> open = State.Unfinished();
+        IReadOnlyList<int> open = State.Unfinished().Where(p => !pass.Contains(p)).ToArray();
         if (open.Count == 0) return null;
         foreach (int p in open) if (from == null || p > from) return p;
         return open[0];
     }
 
-    // Each returns null when done, or why not. An ill-formed result is kept and shown.
+    // Each returns null when done, or why not. An ill-formed result is kept and shown. The Target's own step passes
+    // Buffer A and Buffer B (T3-M2-2), so it makes no ill-formed tuple; a position the solver names is taken as named.
     public string? SetTarget(string? argument)
     {
         Before();
-        int? to = argument == null ? Step(State.Target) : Number(argument);
-        if (to == null) return argument == null ? "no unfinished position is listed in this orbit" : "it needs a position such as p0412";
+        int? to = argument == null ? Step(State.Target, State.BufferA, State.BufferB) : Number(argument);
+        if (to == null)
+            return argument != null ? "it needs a position such as p0412"
+                : State.Unfinished().Count == 0 ? "no unfinished position is listed in this orbit" : "every unfinished position in this orbit is a buffer";
         State.Target = to; Tell("target", "occupant", "wanted"); return null;
     }
 

@@ -173,14 +173,14 @@ class A1(unittest.TestCase):
         lacks(self, '"macro.save"', text(PROJECT / "D03" / "RowsA.cs"))
 
     def test_the_commit_bar_commits_through_operation_execute(self):
-        """PV-7 (D03-P-24 part): the bar's Commit raises the table's operation.execute; the keymap file is unchanged and
-        binds no key to it; the hosts carry the row out as the presented preview's commit."""
+        """PV-7 (D03-P-24): the bar's Commit raises the table's operation.execute; the keymap file binds the commit keys
+        to it and none to the one-press row; the hosts carry the row out as the presented preview's commit."""
         bar = body(text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs"), "public sealed partial class CommitBar", "public sealed partial class PreviewPanel")
         has(self, 'Safe.Raise(Command, "operation.execute", null)', bar)
         lacks(self, '"operation.preview.commit"', bar)
         keymap = text(LAB / "data" / "design" / "keymap.json")
-        lacks(self, '"operation.execute"', keymap)
-        has(self, '"operation.preview.commit"', keymap)
+        has(self, '"operation.execute"', keymap)
+        lacks(self, '"operation.preview.commit"', keymap)
         demo = text(LAB / "app" / "Live" / "LabDemo.cs")
         has(self, '"operation.execute"', demo[demo.index("public static bool Handles"):demo.index("public InputSurface Surface")])
         self.assertRegex(demo, r'case "operation\.execute":\s*case "operation\.preview\.commit":')
@@ -559,13 +559,16 @@ class FixRadialTip(unittest.TestCase):
         has(self, line, text(sheet))
         has(self, "(nameof(D03AFixRadialTipIsTheEntryLabel), D03AFixRadialTipIsTheEntryLabel)", text(LAB / "tests" / "D03ATests.cs"))
 
-    def test_no_other_line_of_the_shortcut_sheet_changes(self):
-        """The integrator granted ShortcutSheet.cs's tooltip line only: the rest of the file is as main had it (62dffc5b)."""
-        lines = (LAB / "app" / "Chrome" / "Ui" / "ShortcutSheet.cs").read_bytes().decode("utf-8").split("\n")
-        rest = "\n".join(l for l in lines if "button.TooltipText = why == null ?" not in l)
-        self.assertEqual(hashlib.sha256(rest.encode("utf-8")).hexdigest(),
-                         "089fe6cd81fb630dba8ba880c2cbe9d2230b49fc9f44fb9acb933c94e0545a27")
-        self.assertEqual(len(lines), 183)
+    def test_the_shortcut_sheet_itself_is_unchanged(self):
+        """Part 1 was granted ShortcutSheet.cs's tooltip line only. Part 2 assigns the file to track A (framework
+        section 12.1), and A15 changes its radial overlay for menus in sectors. The shortcut sheet itself, which is
+        everything above the overlay, is as main had it (62dffc5b)."""
+        sheet = (LAB / "app" / "Chrome" / "Ui" / "ShortcutSheet.cs").read_bytes().decode("utf-8")
+        head = sheet[:sheet.index("public sealed partial class RadialOverlay")]
+        self.assertEqual(hashlib.sha256(head.encode("utf-8")).hexdigest(),
+                         "1097847583fffd616ae4ba752772887be78762a74b41c878ec7bafc30792cbdf")
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        self.assertRegex(framework, r"to A: `Chrome/Model/RadialHold\.cs`, `GripFrame\.cs`, `ContextMenus\.cs`; `Chrome/Ui/ShortcutSheet\.cs`")
 
 
 class FixEscapeDoesOneThing(unittest.TestCase):
@@ -876,6 +879,80 @@ class A12UsedKeysAreKept(unittest.TestCase):
         has(self, "public void Restore(string stored)", model)
 
 
+class A14TargetStep(unittest.TestCase):
+    """E passes Buffer A and Buffer B, as Shift+E does (T3-M2-2)."""
+
+    def test_the_targets_step_passes_both_buffers(self):
+        solving = (LAB / "app/Chrome/Model/Solving.cs").read_text(encoding="utf-8")
+        self.assertIn("Step(State.Target, State.BufferA, State.BufferB)", solving)
+        self.assertIn('"every unfinished position in this orbit is a buffer"', solving)
+        # A buffer's own step is not the Target's: it keeps its rule.
+        self.assertIn("Step(now)", solving)
+
+    def test_the_console_test_runs_it(self):
+        tests = (LAB / "tests/D03ATests.cs").read_text(encoding="utf-8")
+        self.assertEqual(tests.count("D03A14TheTargetStepPassesTheBuffers"), 3)
+        self.assertIn('"E with only buffers left"', tests)
+
+    def test_the_framework_says_so(self):
+        framework = (ROOT / "docs/progress/1.0/adr-d03-build-framework.md").read_text(encoding="utf-8")
+        self.assertIn("E passes Buffer A and Buffer B as well", framework)
+        self.assertNotIn("E's own step in the sample does not pass the buffers", framework)
+
+
+class A14RailLockAndCommitKeys(unittest.TestCase):
+    """X on a hovered rail cell is the orbit's lock (ADR-D03.30), and the commit keys raise operation.execute
+    (ADR-D03.32, D03-P-24)."""
+
+    def test_the_default_keymap_carries_the_commit_keys(self):
+        keymap = json.loads((LAB / "data/design/keymap.json").read_text(encoding="utf-8"))
+        bound = {(b["key"], b["context"]): b["command"] for b in keymap["bindings"]}
+        self.assertEqual(bound[("Ctrl+Enter", "global")], "operation.execute")
+        self.assertEqual(bound[("Ctrl+Enter", "editor")], "operation.preview")
+        self.assertEqual(bound[("Ctrl+Shift+Enter", "editor")], "operation.execute")
+        self.assertNotIn(("Ctrl+Shift+Enter", "global"), bound)
+        self.assertNotIn("operation.preview.commit", bound.values())
+        overlay = json.loads((LAB / "data/design/keymap-d03.json").read_text(encoding="utf-8"))
+        self.assertFalse([b for b in overlay["bindings"] if b["key"] in ("Ctrl+Enter", "Ctrl+Shift+Enter")])
+
+    def test_the_key_rules_name_both_commit_rows(self):
+        editor = (LAB / "app/Chrome/Model/Editor.cs").read_text(encoding="utf-8")
+        self.assertIn('public const string Commit = "operation.execute";', editor)
+        self.assertIn('public static bool Commits(string command) => command is Commit or "operation.preview.commit";', editor)
+
+    def test_the_hosts_hint_and_raise_the_commit_row(self):
+        for name in ("LabDemo.cs", "LabFrame.cs", "SampleMount.cs"):
+            source = (LAB / "app/Live" / name).read_text(encoding="utf-8")
+            self.assertIn("KeysFor(KeyRules.Commit, null)", source, name)
+            self.assertNotIn('KeysFor("operation.preview.commit"', source, name)
+        scripts = (LAB / "app/Live/LabScripts.cs").read_text(encoding="utf-8")
+        self.assertIn("Editor.CommitKey += () => run(KeyRules.Commit, null);", scripts)
+        shell = (PROJECT / "ShellChrome.cs").read_text(encoding="utf-8")
+        self.assertEqual(shell.count("KeysFor(KeyRules.Commit, null)"), 2)
+        self.assertIn("!(ShellPreview.Handles(binding.Command) || binding.Command == RowsA.CommitRow)", shell)
+
+    def test_x_on_a_hovered_rail_cell_is_the_orbits_lock(self):
+        keys = (LAB / "app/Chrome/Model/BlockKeys.cs").read_text(encoding="utf-8")
+        self.assertIn('OrbitSetRow = "protection.orbit.set", OrbitUnlockRow = "protection.orbit.unlock"', keys)
+        self.assertIn("public static (string Command, string Argument)? OnRail(", keys)
+        mount = (LAB / "app/Live/SampleMount.cs").read_text(encoding="utf-8")
+        self.assertIn("BlockKeys.OnRail(command, argument, Solve.Rail.Hovered, Solve.Demo.State)", mount)
+        shell = (PROJECT / "ShellChrome.cs").read_text(encoding="utf-8")
+        self.assertEqual(shell.count("OnRail("), 1)
+        self.assertIn("if (sample?.OnRail(binding.Command, binding.Argument) is { } onRail) RunKey(binding.Key, onRail.Command, onRail.Argument, null, UserEvent.Key(binding.Key));", shell)
+
+    def test_the_console_tests_run_them(self):
+        tests = (LAB / "tests/D03ATests.cs").read_text(encoding="utf-8")
+        for name in ("D03A14XOnAHoveredRailCell", "D03P24TheCommitKeys"):
+            self.assertEqual(tests.count(name), 3, name)
+
+    def test_the_framework_records_both(self):
+        framework = (ROOT / "docs/progress/1.0/adr-d03-build-framework.md").read_text(encoding="utf-8")
+        self.assertIn("X on a hovered rail cell", framework)
+        self.assertIn("built in block 3", framework)
+        self.assertNotIn("Not built\n    yet: the D02 gate scripts and the commit bar's key hint use the old binding", framework)
+
+
 class A14SeatKeysAndTextFocus(unittest.TestCase):
     """A14 beside ADR-D02.42, after the read of block 2: C, X and S are seat keys too.
 
@@ -946,6 +1023,430 @@ class A14SeatKeysAndTextFocus(unittest.TestCase):
         self.assertIn('app.ViewParts["frame.keyuse"]', text(LAB / "app" / "Live" / "LabFrame.cs"))
         self.assertIn("restart=kept parts=16 checks=7", text(LAB / "lane_a5.py"))
         self.assertIn("restart=kept parts=16 checks=7", text(LAB / "README.md"))
+
+
+
+class A15GripFrameRadial(unittest.TestCase):
+    """A15 (ADR-D03.47; T5-Q4 (1); D03-L-10 (part), D03-C-16): the Grip frame radial's two-key paths."""
+
+    def test_the_two_rows_are_one_request_with_no_key(self):
+        design = LAB / "data" / "design"
+        rows = {row["id"]: row for row in json.loads(text(design / "command-rows-d03.json"))["commands"]}
+        for row in ("grip.frame.path", "grip.frame.radial"):
+            self.assertEqual(rows[row]["request"], "CR-D03-14")
+            self.assertEqual(rows[row]["contexts"], ["puzzle", "keyboard"])
+            self.assertNotIn("key", rows[row])
+            for keymap in ("keymap.json", "keymap-d03.json"):
+                self.assertNotIn(f'"{row}"', text(design / keymap))
+        # The radial is a row of its own name: an id under "radial." is the keymap's, and the shell answers for those
+        # before it asks the D03 rows.
+        self.assertFalse(any(row.startswith("radial.") for row in rows))
+        table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertIn("grip.select", table)
+        self.assertFalse({"grip.frame.path", "grip.frame.radial"} & table)
+
+    def test_a_path_resolves_through_the_corners(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "GripFrame.cs")
+        self.assertIn("public sealed record GripPath(int First, int Second, int MarkTwo, int? Frame, bool Present);", model)
+        self.assertIn("orders.FirstOrDefault(order => CornerOf(order, 1) == one.Corner && CornerOf(order, 2) == two.Corner)", model)
+        paths = model[model.index("public IReadOnlyList<GripPath> Paths()"):model.index("private static int? CornerOf")]
+        # No place in a list decides a path's frame.
+        self.assertNotRegex(paths, r"orders\[|AdmissibleFrames|IndexOf|ElementAt")
+        self.assertIn('AlreadySet = "this frame is already set"', model)
+        self.assertIn("!Ready ? NeedsSession : PathOf(argument) is not { } path ? BadPath : path.Present ? AlreadySet : path.Frame == null ? NotTaken : null", model)
+        self.assertIn("new RadialMenu(RadialRow, \"Grip frame\"", model)
+        self.assertIn("new RadialEntry(PathRow,", model)
+
+    def test_a_menu_in_sectors_is_laid_out_and_chosen_by_its_paths(self):
+        commands = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
+        self.assertIn("public sealed record RadialMenu(string Id, string Label, IReadOnlyList<RadialEntry> Entries, IReadOnlyList<int>? Sectors = null)", commands)
+        self.assertIn("public bool InSectors => Sectors is { Count: > 0 } sizes && sizes.All(size => size > 0) && sizes.Sum() == Entries.Count;", commands)
+        hold = text(LAB / "app" / "Chrome" / "Model" / "RadialHold.cs")
+        for function in ("public static (int Sector, int At) Where(int i, IReadOnlyList<int> sectors)",
+                         "public static int Entry(int first, int second, IReadOnlyList<int> sectors)",
+                         "public static string Digits(int i, IReadOnlyList<int>? sectors)",
+                         "public static string PathHint(int first, IReadOnlyList<int> sectors)",
+                         "public static RadialLayout Layout(IReadOnlyList<int> sectors, double width, double height, double dead)",
+                         "public static int Nearest(double dx, double dy, IReadOnlyList<(double X, double Y)> places, double dead)"):
+            self.assertIn(function, hold)
+        overlay = text(LAB / "app" / "Chrome" / "Ui" / "ShortcutSheet.cs")
+        overlay = overlay[overlay.index("public sealed partial class RadialOverlay"):]
+        for needs in ("sectors = menu.InSectors;",
+                      "RadialLayout? layout = sectors ? RadialHold.Layout(menu.Sectors!, size.X, size.Y, dead) : null;",
+                      # The first Godot run of the d03-ui check found two entries of a stack 0.2 px into each other: an
+                      # entry is as tall as its theme makes it, so the layout takes the size an entry really has.
+                      "ring.AddChild(probe); size = size.Max(probe.GetCombinedMinimumSize()); ring.RemoveChild(probe); probe.QueueFree();",
+                      "RadialHold.Digits(i, sectors ? menu.Sectors : null)",
+                      "if (!sectors || Menu is not { } menu) return Choose(digit - 1);",
+                      "return Choose(RadialHold.Entry(First, digit, menu.Sectors!));",
+                      "sectors ? RadialHold.Nearest(at.X, at.Y, places, dead) : RadialHold.Pointed(at.X, at.Y, directions, dead)",
+                      "RadialHold.PathHint(First, Menu.Sectors!)",
+                      "Closed += () => { heldKey = null; Pointed = -1; First = 0; };"):
+            self.assertIn(needs, overlay)
+
+    def test_the_shell_opens_the_radial_and_a_path_runs_the_tables_row(self):
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        self.assertIn("GripFrame.RadialRow or GripFrame.PathRow or GripFrame.TwistRadialRow => OpenRadial != null,", rows)
+        self.assertIn('GripFrame.RadialRow => !ShellGrip.Model.Ready ? GripFrame.NeedsSession : argument == null ? null : "nothing to do for " + argument,', rows)
+        self.assertIn("GripFrame.PathRow => ShellGrip.Model.PathReason(argument),", rows)
+        self.assertIn("case GripFrame.RadialRow when ShellGrip.Model.Radial() is { } menu: OpenRadial?.Invoke(menu); break;", rows)
+        self.assertIn("case GripFrame.PathRow when ShellGrip.Model.Selection(argument) is { } selection: ShellChrome.Run?.Invoke(GripFrame.SelectRow, selection); break;", rows)
+        self.assertRegex(rows, r"ApplyKeySet = null; Frame = null; OpenRadial = null;")
+        # The grip is set only by the table's row: no D03 row reaches the core's grip itself.
+        self.assertNotIn("GripSet", rows)
+        self.assertNotIn("Model.Set(", rows)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertEqual(chrome.count("if (ShellJumble.On) RowsA.OpenRadial = menu => radial.Open(menu, frame.LocalPointer);"), 1)
+        self.assertEqual(text(LAB / "app" / "Chrome" / "Ui" / "JumbleHost.cs").count('"Grip needs a live Jumble session"'), 1)
+        self.assertIn('NeedsSession = "Grip needs a live Jumble session"', text(LAB / "app" / "Chrome" / "Model" / "GripFrame.cs"))
+
+    def test_the_console_tests_and_the_d03_ui_check_run(self):
+        tests = text(LAB / "tests" / "D03ATests.cs")
+        for name in ("D03A15TheGripFramePaths", "D03A15TheRadialInSectors"):
+            self.assertEqual(tests.count(f"(nameof({name}), {name}),"), 1)
+            self.assertEqual(tests.count(f"private static void {name}()"), 1)
+        ui = text(LAB / "app" / "Live" / "D03UiA.cs")
+        self.assertEqual(ui.count("GripFrameRadialTakesTwoKeys(host, frame, fault);"), 1)
+        check = ui[ui.index("private static void GripFrameRadialTakesTwoKeys"):]
+        for needs in ('overlay.Key("3") && overlay.IsOpen && overlay.First == 3 && chosen.Count == 0',
+                      'overlay.Key("2") && !overlay.IsOpen && chosen.Count == 1 && chosen[0].Command == GripFrame.PathRow && chosen[0].Argument == "3 2"',
+                      "RowGate.Prefix + GripFrame.AlreadySet",
+                      "a plain menu no longer takes one digit"):
+            self.assertIn(needs, check)
+
+    def test_the_framework_records_it(self):
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**A15. The Grip frame radial.**"):framework.index("**A16. The twist radial.**")]
+        self.assertIn("- **As built:**", step)
+        self.assertIn("CR-D03-14", step)
+        self.assertRegex(framework, r"\| CR-D03-14 \| `grip\.frame\.radial` and `grip\.frame\.path`[^|]*\| A15 \|")
+
+
+
+class A16TwistRadial(unittest.TestCase):
+    """A16 (ADR-D03.48; T5-Q5 (2)): the twist radial of the gripped cap's 11 twists, offered in Draft only."""
+
+    def test_the_row_is_a_request_with_no_key(self):
+        design = LAB / "data" / "design"
+        rows = {row["id"]: row for row in json.loads(text(design / "command-rows-d03.json"))["commands"]}
+        row = rows["twist.radial"]
+        self.assertEqual((row["request"], row["contexts"], row["kind"]), ("CR-D03-15", ["puzzle", "keyboard"], "view"))
+        for keymap in ("keymap.json", "keymap-d03.json"):
+            self.assertNotIn('"twist.radial"', text(design / keymap))
+
+    def test_an_entry_runs_the_tables_append_row(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "GripFrame.cs")
+        self.assertIn('TwistRadialRow = "twist.radial", AppendRow = "operation.phase.append_twist";', model)
+        self.assertIn("public static readonly IReadOnlyList<int> TwistSectors = new[] { 2, 2, 2, 2, 3 };", model)
+        self.assertIn("new RadialEntry(AppendRow, TwistText(twist),", model)
+        table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertEqual(set(table["operation.phase.append_twist"]["arguments"]), {"cap", "rotation", "phase"})
+        self.assertNotIn("twist.radial", table)
+        # The sample's handler takes the row's argument as the twist that joins the active phase.
+        solve = text(LAB / "app" / "Live" / "LabSolve.cs")
+        self.assertIn('case "operation.phase.append_twist":', solve)
+        self.assertIn("string twist = argument ?? SampleTwists[sample++ % SampleTwists.Length];", solve)
+
+    def test_it_is_offered_in_draft_only(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "GripFrame.cs")
+        self.assertIn('!Ready ? NeedsSession : draft == null ? NeedsDraft : draft == false ? DraftOnly : argument != null ? "nothing to do for " + argument : null;', model)
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        self.assertIn("private static bool? DraftRoute() => RowsC.Sample?.Invoke() is { } mount ? mount.Solve.Draft.Route == InputRoute.Draft : null;", rows)
+        self.assertIn("GripFrame.TwistRadialRow => ShellGrip.Model.TwistRadialReason(DraftRoute(), argument),", rows)
+        self.assertIn("case GripFrame.TwistRadialRow when ShellGrip.Model.TwistRadial() is { } twists: OpenRadial?.Invoke(twists); break;", rows)
+        # The radial appends nothing itself: no row of track A reaches the Draft.
+        self.assertNotIn("Draft.Append", rows)
+
+    def test_the_console_tests_and_the_d03_ui_check_run(self):
+        tests = text(LAB / "tests" / "D03ATests.cs")
+        for name in ("D03A16TheElevenTwists", "D03A16TheTwistRadial"):
+            self.assertEqual(tests.count(f"(nameof({name}), {name}),"), 1)
+            self.assertEqual(tests.count(f"private static void {name}()"), 1)
+        ui = text(LAB / "app" / "Live" / "D03UiA.cs")
+        check = ui[ui.index("private static void GripFrameRadialTakesTwoKeys"):]
+        for needs in ("RadialMenu twists = grip.TwistRadial()!;",
+                      "RadialHold.Digits(i, GripFrame.TwistSectors)",
+                      "chosen[2].Command == GripFrame.AppendRow && chosen[2].Argument == grip.TwistText(grip.Twists()[3])",
+                      'overlay.Key("5") && overlay.Key("3") && chosen.Count == 4'):
+            self.assertIn(needs, check)
+
+    def test_the_framework_records_it(self):
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**A16. The twist radial.**"):framework.index("**A17. Editing a radial from its row.**")]
+        self.assertIn("- **As built:**", step)
+        self.assertIn("CR-D03-15", step)
+        self.assertRegex(framework, r"\| CR-D03-15 \| `twist\.radial`[^|]*\| A16 \|")
+
+
+
+class A17RadialEdit(unittest.TestCase):
+    """A17 (ADR-D03.49, part; T5-Q6): radial.edit from the palette's row menu, as a layout-history step on the sample
+    store; the keymap file carries the user's radials."""
+
+    def test_the_row_is_the_tables_and_no_draft_row_is_added(self):
+        table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertEqual(table["radial.edit"]["undo"], "layout")
+        self.assertEqual(set(table["radial.edit"]["arguments"]), {"radial", "entries"})
+        drafts = {row["id"] for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
+        self.assertFalse(any(row.startswith("radial.") for row in drafts))
+        model = text(LAB / "app" / "Chrome" / "Model" / "RadialEdits.cs")
+        self.assertIn('public const string Row = "radial.edit", Step = "Radial menu";', model)
+        self.assertIn("public const int Least = 2, Most = 8;", model)
+        # The model returns the edited menu and changes no keymap.
+        self.assertIn("edited = menu with { Entries = entries.AsReadOnly() };", model)
+        self.assertNotRegex(model, r"keys\.Radials\[[^\]]*\]\s*=")
+
+    def test_the_keymap_file_carries_the_radials(self):
+        scripts = text(LAB / "app" / "Chrome" / "Model" / "Scripts.cs")
+        own = scripts[scripts.index("public sealed class KeymapOverrides"):scripts.index("public sealed class LineHistory")]
+        self.assertIn("public void SetRadial(RadialMenu menu) => radials[menu.Id] = menu;", own)
+        self.assertIn("public void Clear() { bindings.Clear(); radials.Clear(); }", own)
+        self.assertIn("foreach (RadialMenu menu in radials.Values)", own)
+        self.assertIn("was.Label != menu.Label || !was.Entries.SequenceEqual(menu.Entries)", own)
+        # The sample's layout state holds the scripts' key store, so an edit is a layout step and an undo restores it.
+        mount = text(LAB / "app" / "Live" / "SampleMount.cs")
+        self.assertIn("() => Scripts.Store()", mount)
+        self.assertIn("v => Scripts.Restore(v)", mount)
+        self.assertIn("Demo.Tracker.Run(RadialEdits.Step, () => Scripts.EditRadial(argument, out said));", mount)
+        self.assertIn('public string Store() => Preset + "\\n" + Overrides.ToJson();', text(LAB / "app" / "Live" / "LabScripts.cs"))
+        self.assertIn("if (why == null) { Overrides.SetRadial(edited!); Apply(); }", text(LAB / "app" / "Live" / "LabScripts.cs"))
+
+    def test_a_refused_edit_records_no_step(self):
+        mount = text(LAB / "app" / "Live" / "SampleMount.cs")
+        edit = mount[mount.index("public void EditRadial(string? argument)"):]
+        edit = edit[:edit.index("\n    }\n") + 1]
+        self.assertLess(edit.index("if (Scripts.RadialEditReason(argument) is { } why)"), edit.index("Demo.Tracker.Run("))
+        self.assertIn('{ frame.Say(label + ": " + why, true); return; }', edit)
+
+    def test_the_palettes_row_menu_adds_a_row_and_the_shell_runs_the_edit(self):
+        palette = text(LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs")
+        self.assertIn("public Func<IEnumerable<RadialMenu>>? RadialTargets { get; set; }", palette)
+        self.assertIn("public event Action<PaletteRow, string>? Radial;", palette)
+        self.assertIn("if (RadialTargets?.Invoke() is { } targets)", palette)
+        # The palette raises the ask and edits nothing itself.
+        self.assertNotIn("RadialEdits", palette)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("palette.RadialTargets = () => keymap.Radials.Values;", chrome)
+        # The whole line is A18's pin: a radial's own row opens the editor, and every other row is added.
+        self.assertIn("palette.Radial += (row, menu) => Execute(RadialEdits.Row,", chrome)
+        self.assertIn("RadialEdits.Add(menu, row.Command, row.Argument));", chrome)
+        wiring = chrome[chrome.rindex("if (ShellJumble.On && sample != null)", 0, chrome.index("palette.RadialTargets")):chrome.index("palette.RadialTargets")]
+        self.assertLess(len(wiring), 80)
+        self.assertIn('_ when command.StartsWith("radial.", StringComparison.Ordinal) && !(ShellJumble.On && command == RadialEdits.Row) => null,', chrome)
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        self.assertIn("RadialEdits.Row => OpenRadial != null,", rows)
+        self.assertIn("RadialEdits.Row => RowsC.Sample?.Invoke() is { } keeper ? keeper.RadialEditReason(argument) : RadialEdits.NoStore,", rows)
+        self.assertIn("case RadialEdits.Row: RowsC.Sample?.Invoke()?.EditRadial(argument); break;", rows)
+
+    def test_the_console_tests_and_the_d03_ui_check_run(self):
+        tests = text(LAB / "tests" / "D03ATests.cs")
+        for name in ("D03A17RadialEdits", "D03A17TheKeymapFileCarriesTheRadials"):
+            self.assertEqual(tests.count(f"(nameof({name}), {name}),"), 1)
+            self.assertEqual(tests.count(f"private static void {name}()"), 1)
+        ui = text(LAB / "app" / "Live" / "D03UiA.cs")
+        self.assertEqual(ui.count("PaletteRowMenuAddsToARadial(host, frame, fault);"), 1)
+        check = ui[ui.index("private static void PaletteRowMenuAddsToARadial"):]
+        for needs in ("the row menu is not its three items with no radial to add to",
+                      'asked.Count == 1 && asked[0].Row == row && asked[0].Radial == "radial.view"',
+                      "RadialEdits.Apply(keymap, registry, RadialEdits.Add(asked[0].Radial, row.Command, row.Argument), out RadialMenu? edited, out _)"):
+            self.assertIn(needs, check)
+
+    def test_the_framework_records_it(self):
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**A17. Editing a radial from its row.**"):framework.index("**A18. The radial drag editor.**")]
+        self.assertIn("- **As built:**", step)
+        self.assertIn("`<radial> add <command> [argument]`", step)
+
+
+
+class A18RadialEditor(unittest.TestCase):
+    """A18 (ADR-D03.49; T5-Q6 (2)): the radial drag editor; every drag has a keyboard twin, and each change is one
+    radial.edit step."""
+
+    def test_the_editor_edits_nothing_itself(self):
+        editor = text(LAB / "app" / "Chrome" / "Ui" / "RadialEditor.cs")
+        self.assertIn("public sealed partial class RadialEditor : ChromeOverlay", editor)
+        self.assertIn("public event Action<string>? Edit;", editor)
+        # Every gesture goes through Ask, which raises the argument; the editor holds no keymap of its own.
+        for gesture in ("MoveLeft.Pressed += () => Ask(Model?.Left());", "MoveRight.Pressed += () => Ask(Model?.Right());",
+                        "TakeOut.Pressed += () => Ask(Model?.Out());", "Ask(Model?.In(adding.Command, adding.Argument))",
+                        "Ask(row != null ? Model.DropRow(row.Command, row.Argument, at.X, at.Y, reach) : Model.DropEntry(entry, at.X, at.Y, directions, dead, reach));"):
+            self.assertIn(gesture, editor)
+        self.assertEqual(editor.count("Safe.Raise(Edit, argument);"), 1)
+        for never in ("RadialEdits.Apply", "SetRadial", "KeymapOverrides"):
+            self.assertNotIn(never, editor)
+
+    def test_every_drag_has_a_keyboard_twin(self):
+        editor = text(LAB / "app" / "Chrome" / "Ui" / "RadialEditor.cs")
+        self.assertIn("key.Keycode is Godot.Key.Left or Godot.Key.Right or Godot.Key.Delete", editor)
+        self.assertIn("string? twin = key.Keycode == Godot.Key.Left ? Model?.Left() : key.Keycode == Godot.Key.Right ? Model?.Right() : Model?.Out();", editor)
+        # The entries and the rows take keyboard focus, and keep their keys from the frame.
+        self.assertEqual(editor.count("new OwnedButton("), 5)
+        model = text(LAB / "app" / "Chrome" / "Model" / "RadialEdits.cs")
+        for twin in ("public string? Left() => Selected > 0 ? RadialEdits.Move(Radial, Selected + 1, Selected) : null;",
+                     "public string? Right() => Selected >= 0 && Selected < Count - 1 ? RadialEdits.Move(Radial, Selected + 1, Selected + 2) : null;",
+                     "public string? Out() => Selected >= 0 ? RadialEdits.Remove(Radial, Selected + 1) : null;",
+                     "public string In(string command, string? argument) => RadialEdits.Add(Radial, command, argument);"):
+            self.assertIn(twin, model)
+
+    def test_the_shell_runs_each_gesture_as_the_row(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("var radialEditor = new RadialEditor(registry, commands, () => keymap, () => frame.Tokens);", chrome)
+        self.assertIn("radialEditor.Edit += edit => Execute(RadialEdits.Row, edit);", chrome)
+        self.assertIn("sample.Demo.Tracker.Restored += radialEditor.Refresh;", chrome)
+        self.assertIn("RowsA.OpenRadialEditor = radialEditor.Open;", chrome)
+        self.assertIn("palette.Radial += (row, menu) => Execute(RadialEdits.Row, row.Command == menu ? menu : RadialEdits.Add(menu, row.Command, row.Argument));", chrome)
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        opens = "case RadialEdits.Row when RowsC.Sample?.Invoke() is { } keeper && RadialEdits.Opens(keeper.Scripts.Keys, argument, out _) is { } opened: OpenRadialEditor?.Invoke(opened); break;"
+        self.assertIn(opens, rows)
+        self.assertLess(rows.index(opens), rows.index("case RadialEdits.Row: RowsC.Sample?.Invoke()?.EditRadial(argument); break;"))
+        self.assertIn("Frame = null; OpenRadial = null; OpenRadialEditor = null;", rows)
+        self.assertIn("RadialEdits.Opens(Scripts.Keys, argument, out string? missing) != null ? missing : Scripts.RadialEditReason(argument);", text(LAB / "app" / "Live" / "SampleMount.cs"))
+
+    def test_the_console_test_and_the_d03_ui_check_run(self):
+        tests = text(LAB / "tests" / "D03ATests.cs")
+        self.assertEqual(tests.count("(nameof(D03A18EveryDragHasAKeyboardTwin), D03A18EveryDragHasAKeyboardTwin),"), 1)
+        ui = text(LAB / "app" / "Live" / "D03UiA.cs")
+        self.assertEqual(ui.count("RadialEditorGesturesAreEdits(host, frame, fault);"), 1)
+        check = ui[ui.index("private static void RadialEditorGesturesAreEdits"):]
+        for needs in ("editor.Drop(0, null, editor.PlaceOf(2));", "editor.MoveLeft.EmitSignal(BaseButton.SignalName.Pressed);",
+                      "a drop in the hub edited the menu", "a drop out of the ring did not take the entry out",
+                      "a row dropped into the ring did not join it"):
+            self.assertIn(needs, check)
+
+    def test_the_framework_records_it(self):
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**A18. The radial drag editor.**"):framework.index("**A19. Settings search.**")]
+        self.assertIn("- **As built:**", step)
+        self.assertIn("Left, Right and Delete", step)
+
+
+class A19SettingsSearch(unittest.TestCase):
+    """A19 (ADR-D03.9; T1-Q5 (a); D03-F-16): the palette's "Settings" group finds every setting, each a live control in
+    its panel, and every value that differs from its default carries a mark."""
+
+    def test_one_list_holds_every_setting(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "Settings.cs")
+        self.assertIn("public sealed record Setting(string Id, string Area, string Label, string Panel, string Control, string Value, string Default)", model)
+        self.assertIn("public bool Differs => !string.Equals(Value, Default, StringComparison.Ordinal);", model)
+        self.assertIn('public const string Group = "Settings", Row = "settings.show", Mark = "*", None = "none";', model)
+        for area in ('AppearanceArea = "Appearance"', 'MotionArea = "Motion"', 'KeysArea = "Keys"', 'TuningArea = "Tuning"'):
+            self.assertIn(area, model)
+        for setting in ("appearance.theme", "appearance.density", "appearance.scale", "appearance.contrast", "appearance.character", "appearance.scene",
+                        "appearance.rewards", "motion.reduced", "keys.set", "keys.disclosure", "keys.own", '"tuning.knob." + id', '"tuning.role." + role'):
+            self.assertIn(setting, model)
+        # The list reads; nothing in it changes a value.
+        for never in ("SetTheme(", "SetDensity(", "SetKnob(", "SetOverride(", ".HighContrast =", ".Rewards =", ".ReducedMotion ="):
+            self.assertNotIn(never, model)
+
+    def test_the_palette_lists_the_group_after_the_commands(self):
+        commands = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
+        self.assertIn("public Func<IReadOnlyList<Setting>>? Settings { get; set; }", commands)
+        self.assertIn("if (registry.Commands.ContainsKey(SettingsList.Row) && Settings?.Invoke() is { } settings)", commands)
+        self.assertIn(".ThenBy(x => Settings != null && SettingsList.IsRow(x.row) ? 1 : 0)", commands)
+        self.assertIn("Shipped = setting.Words, Changed = setting.Differs", commands)
+        palette = text(LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs")
+        self.assertIn('heading.Name = "PaletteSettingsHead"', palette)
+        self.assertIn("if (row.Changed) { Label changed = ChromeWidgets.Text(SettingsList.Mark, \"AccentLabel\");", palette)
+        # Without settings the count line reads as it did.
+        self.assertIn('(settingRows == 0 ? $"{Rows.Count} commands" : $"{Rows.Count - settingRows} commands, {settingRows} settings")', palette)
+
+    def test_the_row_is_one_draft_row(self):
+        rows = json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]
+        row = next(r for r in rows if r["id"] == "settings.show")
+        self.assertEqual((row["kind"], row["contexts"], row["request"]), ("workspace", ["any"], "CR-D03-16"))
+        self.assertNotIn("key", row)
+        self.assertIn("Argument:", row["note"])
+        self.assertLessEqual(len(row["note"].split()), 30)
+        table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        self.assertNotIn("settings.show", json.dumps(table))
+
+    def test_each_panel_draws_the_mark_only_when_asked(self):
+        appearance = text(LAB / "app" / "Chrome" / "Ui" / "AppearancePanel.cs")
+        self.assertIn("public bool DefaultMarks { get => marks; set { if (marks == value) return; marks = value; Refresh(); } }", appearance)
+        self.assertIn("if (!marks) { column.AddChild(control); return; }", appearance)
+        self.assertIn("if (!marks) return;", appearance)
+        # Rewards has its control only with the marks on, and the panel's own words come from the one model.
+        self.assertIn("if (marks)\n        {", appearance)
+        self.assertIn("var rewards = new CheckButton { Name = SettingsList.RewardsControl,", appearance)
+        self.assertIn("internal static string Title(string id) => SettingsList.Title(id);", appearance)
+        self.assertIn("internal static string KnobText(Knob knob, double value) => SettingsList.KnobText(knob, value);", appearance)
+        tuning = text(LAB / "app" / "Chrome" / "Ui" / "TuningPanel.cs")
+        self.assertIn("public bool DefaultMarks { get => defaultMarks; set { if (defaultMarks == value) return; defaultMarks = value; Sync(); } }", tuning)
+        self.assertIn("if (DefaultMarks)\n                {", tuning)
+        self.assertIn("public Control? ControlOf(Setting setting)", tuning)
+        keys = text(LAB / "app" / "Chrome" / "Ui" / "KeyMapPanel.cs")
+        self.assertIn("public Func<KeySettings>? Settings { get; set; }", keys)
+        self.assertIn('private readonly HBoxContainer settingsBox = new() { Name = "KeyMapSettings", Visible = false };', keys)
+        self.assertIn("if (Settings?.Invoke() is { } settings && settings != settingsShown) ShowSettings(settings);", keys)
+        # A key control changes nothing itself: it asks for its row.
+        for ask in ('Safe.Raise(Ask, "keymap.preset.set", null);', 'Safe.Raise(Ask, KeyDisclosure.Row, on ? "on" : "off");', 'Safe.Raise(Ask, "keymap.defaults", null);'):
+            self.assertIn(ask, keys)
+
+    def test_a_setting_and_its_panel_name_a_choice_by_one_rule(self):
+        # The first Godot run of the d03-ui check found the scene look's setting naming a control the panel does not
+        # have ("SceneLookChoice" for "ScenelookChoice"). The panel and the list now take the name from one place.
+        model = text(LAB / "app" / "Chrome" / "Model" / "Settings.cs")
+        self.assertIn('public static string ChoiceControl(string label) => label.Replace(" ", "") + "Choice";', model)
+        for label in ("Theme", "Density", "Scene look"):
+            self.assertIn(f'AppearancePanel, ChoiceControl("{label}"), ', model)
+        self.assertNotIn('Choice", ', model)
+        panel = text(LAB / "app" / "Chrome" / "Ui" / "AppearancePanel.cs")
+        self.assertIn("var choice = new OptionButton { Name = SettingsList.ChoiceControl(label), FitToLongestItem = false, ClipText = true };", panel)
+        for label in ("Theme", "Density", "Scene look"):
+            self.assertIn(f'Choice("{label}", ', panel)
+        # The d03-ui check asks the panel for every setting's control, and reads the families as the host does.
+        check = text(LAB / "app" / "Live" / "D03UiA.cs")
+        self.assertIn("foreach (Setting setting in SettingsList.Of(look))\n                Require(panel.FindChild(setting.Control, true, false) is Control, fault,", check)
+        self.assertIn("var look = new Appearance(system, themes);", check)
+
+    def test_dropping_the_own_keys_is_one_layout_step_and_says_what_it_clears(self):
+        # After the read of block 3: one press drops the own bindings and the own radial menus and resets the key set.
+        # On sample data that is one layout-history step, as a key set and a radial edit are, and the control says so.
+        mount = text(LAB / "app" / "Live" / "SampleMount.cs")
+        self.assertIn('case "keymap.defaults": KeySets.AsLayoutStep(Demo.Tracker, Scripts.Defaults); break;', mount)
+        self.assertNotIn('case "keymap.defaults": Scripts.Defaults(); break;', mount)
+        model = text(LAB / "app" / "Chrome" / "Model" / "KeyMap.cs")
+        self.assertIn("if (steps != null) steps.Run(Step, apply);", model)
+        scripts = text(LAB / "app" / "Live" / "LabScripts.cs")
+        self.assertIn("Keymap before = Keys; int radials = Overrides.Radials.Count; Overrides.Clear(); Preset = DefaultPreset; Apply();", scripts)
+        self.assertIn('(radials > 0 ? SettingsList.Count(radials, "radial menu") + " as shipped · " : "")', scripts)
+        keys = text(LAB / "app" / "Chrome" / "Ui" / "KeyMapPanel.cs")
+        self.assertIn("Name = SettingsList.OwnControl, TooltipText = OwnHelp };", keys)
+        help_line = next(line for line in keys.splitlines() if "public const string OwnHelp" in line)
+        for words in ("key bindings", "radial menu edits", "default key set", "one layout step", "undo"):
+            self.assertIn(words, help_line)
+
+    def test_the_shell_turns_it_on_with_d02(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        start = chrome.index("// ADR-D03 A19 (ADR-D03.9)")
+        block = chrome[start:chrome.index("helpCard.Learn +=", start)]
+        self.assertIn("if (ShellJumble.On)\n        {", block)
+        for line in ("appearance.StartTheme = startTheme; appearance.DefaultMarks = true;", "if (Tuning != null) Tuning.DefaultMarks = true;",
+                     "commands.Settings = SettingsNow; RowsA.Settings = SettingsNow;", "keyMap.Ask += (askedRow, askedWith) => Execute(askedRow, askedWith);",
+                     "frame.RevealAndFocus(DockSide.Right, picked.Panel, itsControl);", "keyMap?.Reveal(picked.Control);"):
+            self.assertIn(line, block)
+        # Nothing of it is set outside that block.
+        self.assertEqual(chrome.count("DefaultMarks = true"), 2)
+        self.assertEqual(chrome.count(".Settings = "), 3)
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        self.assertIn("SettingsList.Row => Settings != null,", rows)
+        self.assertIn("SettingsList.Row => SettingsList.Reason(Settings?.Invoke(), argument),", rows)
+        self.assertIn("case SettingsList.Row when SettingsList.Named(Settings?.Invoke(), argument) is { } setting: ShowSetting?.Invoke(setting); break;", rows)
+        self.assertIn("Settings = null; ShowSetting = null;", rows)
+
+    def test_the_checks_and_the_framework(self):
+        tests = text(LAB / "tests" / "D03ATests.cs")
+        for name in ("D03A19EverySetting", "D03A19TheSettingsGroup"):
+            self.assertEqual(tests.count(f"(nameof({name}), {name}),"), 1)
+        ui = text(LAB / "app" / "Live" / "D03UiA.cs")
+        self.assertIn("SettingsGroupAndMarks(host, frame, fault);", ui)
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**A19. Settings search.**"):framework.index("Block 3: 39 hours, 7 steps.")]
+        self.assertIn("- **As built:**", step)
+        self.assertIn("`settings.show` with the setting's id (CR-D03-16)", step)
+        self.assertIn("| CR-D03-16 | `settings.show`", framework)
+        self.assertIn("| 43 | With `--d02`: open the palette and type \"settings\"", framework)
 
 
 if __name__ == "__main__":

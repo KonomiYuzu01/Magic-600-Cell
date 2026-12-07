@@ -30,6 +30,12 @@ public sealed class RowsA : IShellRows
     /// <summary>Applies the key set of that name as one layout-history step; ShellChrome's.</summary>
     internal static System.Action<string>? ApplyKeySet { get; set; }
 
+    /// <summary>A15 (ADR-D03.47): opens a radial menu at the pointer; ShellChrome's, once it has made the overlay.</summary>
+    internal static System.Action<RadialMenu>? OpenRadial { get; set; }
+
+    /// <summary>A18 (ADR-D03.49): opens the radial drag editor on a radial menu of the keymap; ShellChrome's.</summary>
+    internal static System.Action<string>? OpenRadialEditor { get; set; }
+
     /// <summary>The key set a file argument names: its file name without the extension (keymaps/left-hand.json is left-hand).</summary>
     public static string? KeySetOf(string? argument) =>
         argument is { Length: > 0 } file ? System.IO.Path.GetFileNameWithoutExtension(file.Replace('\\', '/').Split('/')[^1]) : null;
@@ -51,6 +57,11 @@ public sealed class RowsA : IShellRows
 
     /// <summary>A8 (D03-L-04): the shell's key map, whose disclosure keyboard.disclosure.set turns on or off.</summary>
     internal static KeyMapPanel? Keys { get; set; }
+
+    /// <summary>A19 (ADR-D03.9; CR-D03-16): the settings the palette's group lists, and what shows one: its panel
+    /// opened at its live control.</summary>
+    internal static System.Func<IReadOnlyList<Setting>>? Settings { get; set; }
+    internal static System.Action<Setting>? ShowSetting { get; set; }
 
     /// <summary>The shell's preview of a repair (D02 on, outside sample mode), once ShellChrome has attached it.</summary>
     internal static ShellPreview? Presented { get; set; }
@@ -81,8 +92,12 @@ public sealed class RowsA : IShellRows
         {
             return;
         }
-        Owner = null; Dock = null; Look = null; Keys = null; Presented = null; KeySetNames = null; ApplyKeySet = null; Frame = null;
+        Owner = null; Dock = null; Look = null; Keys = null; Presented = null; KeySetNames = null; ApplyKeySet = null; Frame = null; OpenRadial = null; OpenRadialEditor = null;
+        Settings = null; ShowSetting = null;
     }
+
+    /// <summary>Whether twists join the Draft's active phase now; null where there is no Draft (no sample data).</summary>
+    private static bool? DraftRoute() => RowsC.Sample?.Invoke() is { } mount ? mount.Solve.Draft.Route == InputRoute.Draft : null;
 
     public bool Handles(string command, string? argument) => command switch
     {
@@ -92,6 +107,12 @@ public sealed class RowsA : IShellRows
         KeyDisclosure.Row => GodotObject.IsInstanceValid(Keys),
         KeymapFileRow => ApplyKeySet != null,
         LayoutRow or FocusRow or MaximiseRow => GodotObject.IsInstanceValid(Frame),
+        // A15, A16 (ADR-D03.47, .48): the Grip frame radial with the row its entries run, and the twist radial.
+        GripFrame.RadialRow or GripFrame.PathRow or GripFrame.TwistRadialRow => OpenRadial != null,
+        // A17 (ADR-D03.49): the table's radial.edit, wherever the shell opens radial menus.
+        RadialEdits.Row => OpenRadial != null,
+        // A19 (ADR-D03.9): a setting's row opens its panel at its control.
+        SettingsList.Row => Settings != null,
         // A14 (ADR-D03.30): the core loop's key rows run on the sample's blocks, in sample mode.
         _ when BlockKeys.Handles(command) => RowsC.Sample?.Invoke() != null,
         _ => false,
@@ -110,6 +131,15 @@ public sealed class RowsA : IShellRows
         KeymapFileRow => KeySets.Unavailable(KeySetNames?.Invoke(), KeySetOf(argument)),
         LayoutRow when LayoutOf(argument) == null => "it needs an argument; choose one of its rows",
         FocusRow or MaximiseRow when argument is not (null or "on" or "off") => "nothing to do for " + argument,
+        // The radial needs the grip, which is the live Jumble session's; a path says why it cannot run, the present
+        // frame's that it is already set.
+        GripFrame.RadialRow => !ShellGrip.Model.Ready ? GripFrame.NeedsSession : argument == null ? null : "nothing to do for " + argument,
+        GripFrame.PathRow => ShellGrip.Model.PathReason(argument),
+        // A16: the twist radial is offered in Draft only, and the Draft is the sample's.
+        GripFrame.TwistRadialRow => ShellGrip.Model.TwistRadialReason(DraftRoute(), argument),
+        SettingsList.Row => SettingsList.Reason(Settings?.Invoke(), argument),
+        // A17: the edit's own refusal, on the keys the sample store keeps; without that store there is nowhere to keep it.
+        RadialEdits.Row => RowsC.Sample?.Invoke() is { } keeper ? keeper.RadialEditReason(argument) : RadialEdits.NoStore,
         _ when BlockKeys.Handles(command) => BlockKeys.ArgumentReason(command, argument),
         _ => null,
     };
@@ -128,6 +158,18 @@ public sealed class RowsA : IShellRows
             case LayoutRow when LayoutOf(argument) is { } layout && GodotObject.IsInstanceValid(Frame):
                 if (!Frame!.SelectWorkspace(layout)) Frame.Say("No layout is named " + layout, true);
                 break;
+            // A15: the radial is made from the present frame each time it opens, so its sectors and digits follow it. A
+            // path runs the table's grip.select with the cap and the frame it stands for now, as the grip's own rows do.
+            case GripFrame.RadialRow when ShellGrip.Model.Radial() is { } menu: OpenRadial?.Invoke(menu); break;
+            case GripFrame.PathRow when ShellGrip.Model.Selection(argument) is { } selection: ShellChrome.Run?.Invoke(GripFrame.SelectRow, selection); break;
+            // A16: each entry runs the table's operation.phase.append_twist with its twist, as a twist key's row does.
+            case GripFrame.TwistRadialRow when ShellGrip.Model.TwistRadial() is { } twists: OpenRadial?.Invoke(twists); break;
+            // A17: one layout-history step on the sample store, which says what the edit did.
+            // A18: with the radial alone the row opens that menu's editor, where each gesture is one such edit.
+            case RadialEdits.Row when RowsC.Sample?.Invoke() is { } keeper && RadialEdits.Opens(keeper.Scripts.Keys, argument, out _) is { } opened: OpenRadialEditor?.Invoke(opened); break;
+            case RadialEdits.Row: RowsC.Sample?.Invoke()?.EditRadial(argument); break;
+            // A19: the setting's panel opens at its live control.
+            case SettingsList.Row when SettingsList.Named(Settings?.Invoke(), argument) is { } setting: ShowSetting?.Invoke(setting); break;
             case FocusRow when GodotObject.IsInstanceValid(Frame): Frame!.Model.SetFocusMode(argument == null ? !Frame.Model.FocusMode : argument == "on"); break;
             case MaximiseRow when GodotObject.IsInstanceValid(Frame): Frame!.Model.SetPairMaximised(argument == null ? !Frame.Model.PairMaximised : argument == "on"); break;
             // A14: the sample's solving surface carries the row out and says what it did, or why not.

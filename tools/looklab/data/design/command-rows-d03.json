@@ -92,6 +92,49 @@
    ],
    "note": "Moves the Target to the place of the active block's next piece, in the order the pieces were added. Argument: none.",
    "request": "CR-D03-10"
+  },
+  {
+   "id": "grip.frame.path",
+   "label": "Grip frame by path",
+   "kind": "workspace",
+   "contexts": [
+    "puzzle",
+    "keyboard"
+   ],
+   "note": "Sets the grip's frame by its radial path. Argument: two digits, the mark whose corner takes mark 1, then which other mark becomes mark 2, counted upward.",
+   "request": "CR-D03-14"
+  },
+  {
+   "id": "grip.frame.radial",
+   "label": "Grip frame menu",
+   "kind": "view",
+   "contexts": [
+    "puzzle",
+    "keyboard"
+   ],
+   "note": "Opens the grip frame's radial menu: four sectors of three frames. Hold the key and release on an entry, or press its two digits. Argument: none.",
+   "request": "CR-D03-14"
+  },
+  {
+   "id": "twist.radial",
+   "label": "Twist menu",
+   "kind": "view",
+   "contexts": [
+    "puzzle",
+    "keyboard"
+   ],
+   "note": "Opens the gripped cap's twist menu while twists join a phase: eight third-turns in inverse pairs, three half-turns apart. An entry appends its twist to the active phase. Argument: none.",
+   "request": "CR-D03-15"
+  },
+  {
+   "id": "settings.show",
+   "label": "Show a setting",
+   "kind": "workspace",
+   "contexts": [
+    "any"
+   ],
+   "note": "Opens the panel that holds a setting and puts the focus on its live control. Argument: the setting, such as appearance.density.",
+   "request": "CR-D03-16"
   }
  ]
 }

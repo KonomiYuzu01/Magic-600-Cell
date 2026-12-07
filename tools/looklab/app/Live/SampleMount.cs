@@ -86,7 +86,7 @@ internal sealed class SampleMount
             ("F12", "Panel states (demo)"), ("6", "Pick layer"), ("7", "Pick layer"), ("8", "Pick layer"), ("9", "Pick layer"), ("0", "Pick layer") }) Keys.Host[key] = label;
         scripts = new LabScripts(frame, Demo, Inspect, registry, keymap, root, run, k =>
         {
-            Demo.Bar.CommitKeys = k.KeysFor("operation.preview.commit", null); keysChanged(k);
+            Demo.Bar.CommitKeys = k.KeysFor(KeyRules.Commit, null); keysChanged(k);
             if (scripts != null) { string set = scripts.Preset + (scripts.Overrides.Bindings.Count > 0 ? " with your bindings" : ""); if (Keys.KeySet != set) { Keys.KeySet = set; frame.Say("Key set: " + set); } }
         });
         palette.Bind += row => Scripts.Capture(row.Command);
@@ -233,6 +233,23 @@ internal sealed class SampleMount
     // ADR-D03.30 (A14): one of the core loop's key rows (BlockKeys), on the sample's solving surface.
     public void BlockKey(string command, string? argument) => Solve.BlockKey(command, argument, registry.Commands[command].Label);
 
+    // ADR-D03.30 (A14): the row a key runs while the pointer is on a rail cell, or null where the key keeps its own:
+    // X there is that orbit's lock. Only a host's key path asks; a row the palette or a menu runs keeps its meaning.
+    public (string Command, string Argument)? OnRail(string command, string? argument) => BlockKeys.OnRail(command, argument, Solve.Rail.Hovered, Solve.Demo.State);
+
+    // ADR-D03.49 (A17): radial.edit on the sample's keys, as one layout-history step (ADR-D01.14). The layout state
+    // holds the scripts' key store, so an undo puts the menu back. A refused edit records no step.
+    public string? RadialEditReason(string? argument) =>
+        RadialEdits.Opens(Scripts.Keys, argument, out string? missing) != null ? missing : Scripts.RadialEditReason(argument);
+    public void EditRadial(string? argument)
+    {
+        string label = registry.Commands[RadialEdits.Row].Label;
+        if (Scripts.RadialEditReason(argument) is { } why) { frame.Say(label + ": " + why, true); return; }
+        string said = "";
+        Demo.Tracker.Run(RadialEdits.Step, () => Scripts.EditRadial(argument, out said));
+        frame.Say(said);
+    }
+
     // Every command the host carries out is echoed in the sample console, as Look Lab does.
     public void Echo(string command, string? argument) => Scripts.Echo(command, argument);
 
@@ -245,7 +262,10 @@ internal sealed class SampleMount
     {
         switch (command)
         {
-            case "keymap.defaults": Scripts.Defaults(); break;
+            // A19: the reset drops the own bindings and the own radial menu edits and goes back to the default key set
+            // in one press, so it is one layout-history step, as a key set and a radial edit are (ADR-D01.14): an
+            // undo puts all three back. With nothing of the solver's own the state is the same, and no step is kept.
+            case "keymap.defaults": KeySets.AsLayoutStep(Demo.Tracker, Scripts.Defaults); break;
             case "file.keymap.export": Scripts.Export(); break;
             case "panel.mount": Scripts.Mount(argument!); break;
             case "panel.unmount": if (!Scripts.Slots.Unmount(argument!)) frame.Say("No script panel is named " + argument, true); break;

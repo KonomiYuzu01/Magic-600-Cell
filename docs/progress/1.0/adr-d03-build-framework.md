@@ -1496,6 +1496,12 @@ Block 1: 42 hours, 10 steps and 5 check commits.
   - With no entry applied nothing is earned. The one exception is the opening, before any History entry exists:
     what is solved then is recorded with no earning step and always stands (the D02 gate script reads those 11
     opening completions).
+  - After the read of 1bc08305 (in block 3): the shell made its check only when the sample state changed, and a
+    step, an undo and a redo change the History alone, so the next step after an undo earned nothing until the
+    state changed. The check is now the model's `CompletionWatch`, which the shell keeps; it looks at the opening
+    and whenever the sample state or the History changes. The console test drives that same watch through its
+    events. No shell scene checks it: the shell's History steps are the core session's answers (a twist, an undo,
+    a redo), so the scene needs the core open, and it is row 36 of the sitting.
 - **Machine:** L, F. 5 hours.
 
 **B10. Blocks.** ADR-D03.21, .22; T2-Q5 (1), T2-Q6 (1); D03-C-14 (model half).
@@ -1532,15 +1538,34 @@ Block 1: 42 hours, 10 steps and 5 check commits.
   `protection.position.release` (the integrator's ruling of 7 December 2026; the step was first built on three draft
   rows). The table has no row that steps the Target through a block, so Shift+E runs the draft row
   `target.block.next` (CR-D03-10). It passes a member that sits on Buffer A or Buffer B, and when every member sits on
-  a buffer it refuses and says so. E's own step in the sample does not pass the buffers: it keeps an ill-formed tuple
-  and shows it, as part 1 built it.
+  a buffer it refuses and says so. E passes Buffer A and Buffer B as well (T3-M2-2; the integrator's ruling of
+  7 December 2026, built in block 3): with every unfinished position a buffer it refuses and says so. A position the
+  solver names outright is taken as named, so an ill-formed tuple is still shown, through that act or a fixture state
+  and never through a step.
 - **As built, the sample's reading of the table's rows:** a block's member stands for one requirement. C adds the
   piece at the Target, and Shift+C removes that piece's requirement. The rows' arguments (positions, a mode and a
   revision; a requirement's name) are the command layer's, in K2, and sample data refuses an argument. X and Shift+X
   act on the Target's position, or on the position given as the argument. The table's confirm gate on release is the
   command layer's; sample data releases at once.
-- **Not built:** X on a hovered rail cell, which toggles `protection.orbit.set` and `protection.orbit.unlock`; S and
-  Shift+S, which wait for `setup.search`'s row (CR-D03-6); the commit keys (section 12.7).
+- **As built in block 3, X on a hovered rail cell:** X pressed while the pointer is on a rail cell runs the table's
+  `protection.orbit.set` where that orbit has no whole lock and `protection.orbit.unlock` where it has one, each with
+  the orbit, and the key's notice names the row that ran. Only the shell's key path asks the rail: the same row run
+  from the palette keeps its own meaning. The whole-orbit kind alone changes, so an orbit's other kinds show again
+  after an unlock, and a position the solver protected keeps its mark through both.
+  - The sample's reading: each orbit row takes one orbit (`O07`). The table's `protection.orbit.set` takes a list;
+    its argument and both rows' confirm gate are the command layer's, in K2, and sample data locks and unlocks at once.
+  - Known limits: X sits in the two view contexts, so on the rail it resolves through the view the pointer was on
+    last, and with no view hovered before it does nothing. LV4's fixture still names `protection.orbit.set` as the
+    row it waits for, because the real row is K2's.
+- **As built in block 3, the commit keys (D03-P-24; ADR-D03.32):** `keymap.json` binds Ctrl+Enter in the global
+  context and Ctrl+Shift+Enter in the editor context to `operation.execute`, and `operation.preview.commit` has no
+  default key. `KeyRules` counts both rows as a commit, so a run never shares a key with either. The commit bar's
+  hint lists the keys of `operation.execute`, and the editor's own commit key raises that row. In the shell the
+  preview's keys take the commit key for RowsA's row, which commits the same preview.
+  - The D02 gate scripts press Ctrl+Enter as a chord, so they follow the key map and need no edit. A script that
+    runs `operation.preview.commit` by its id stays as it is: the row exists, and the Explore menu's one press is
+    that row's own meaning.
+- **Not built:** S and Shift+S, which wait for `setup.search`'s row (CR-D03-6).
 - **Contradiction, open:** C, X and S are three of ADR-D02.42's placeholder seat keys (Z, X, C, S). The current
   behaviour is kept: the seat chords are not routed in this build, and over a view the key map's cap shows the view's
   binding. It is settled with the seat keys (XM1, at G6), which is the owner's call then.
@@ -1578,11 +1603,40 @@ Block 2: 31 hours, 6 steps and 1 check commit.
   node, and "not measured" on the transferred mark. Every node is reached by the keyboard. Console tests: the layout
   uses every level once; an arrow enables nothing.
 - **Art:** the nodes are plain boxes and the arrows plain lines; the plates and the drawing are hooks.
+- **As built:**
+  - `levels.json` is format `magic600-d03-levels/2`. A level's `after` list holds the sources of the figure's arrows
+    into it, in the figure's order: 22 of the figure's 31 arrows. The other 9 end at a step of the language path,
+    whose own file (`learning-path.json`) holds that step's list; they are not copied here. One arrow comes from a
+    step of the language path into a level (S1 to LJ6): it is in LJ6's list, S1 has no node, and LJ6's node names it
+    in words.
+  - The layout is by rank: LV0 to LV15 are one row of sixteen columns, and LJ1 to LJ6 are a second row under LV7 to
+    LV12, because LJ1 comes after LV6. The layout reads the arrows alone; no mark or check moves a node.
+  - A node is a plain box with the card's button, Try and the two marks, each mark in its own half of a line: open
+    or passed, then transferred or "not measured" (`marks.not_measured`). The sample store measures no transfer, so
+    every level it does not list reads "not measured"; telling "not transferred" from "not measured" is the learning
+    store's, in K2.
+  - The keyboard: a node's two controls take the focus. Open card (from the palette) gives the node the focus once
+    the Learn layout shows, and Tab and the arrow keys move between nodes from there. Known limits: no key of its
+    own puts the focus in the diagram, and while a node holds the focus the chrome keeps plain keys from the session,
+    as it does for the Focus layer editor.
+  - The diagram is wider than its column, so it scrolls sideways and follows the focus. The ladder's column now
+    takes two fifths of the pane, and the open card's words sit under the diagram.
 - **Machine:** L, F. 9 hours.
 
 **E8. The unlock surfaces.** ADR-D03.35; T5-Q3 (1); D03-L-05.
 - **Add:** what a reward unlocks reads on the LV8 and LV10 cards, in place; the slots `reward.unlock.*` and
   `moment.whole_puzzle` exist as named surfaces with no drawing of their own.
+- **As built:**
+  - `levels.json` gives a level a `reward`: null, or the proposed slot and the words. Three levels carry one: LV8
+    (`reward.unlock.first_insertion`), LV10 (`reward.unlock.first_block`) and LV15 (`moment.whole_puzzle`). The
+    words are words of the level's Reward line in the learning sequence. LV14's reward is the moment on its History
+    entry (B9), so it has no surface here.
+  - The open card shows "Reward:" and those words on one surface under the card's rows. The surface is a container
+    with no drawing; its meta `slot` names the proposed slot. The three slots are proposed and not accepted, so no
+    role was added to the design system.
+  - With rewards off (`appearance.rewards.set`) the surface keeps its place and its words are hidden.
+  - The card says what the reward is. Whether it has been earned, and the content it opens, are not on sample data:
+    the occasion is recorded by the learning store and the content is the theory book's, both in K2.
 - **Machine:** L, F. 3 hours.
 
 **A15. The Grip frame radial.** ADR-D03.47; T5-Q4 (1); D03-L-10 (part), D03-C-16.
@@ -1590,27 +1644,123 @@ Block 2: 31 hours, 6 steps and 1 check commit.
   the remaining three marks becomes mark 2 in ascending order. Console tests: the 12 paths reach the 12 frames once
   each; a path resolves through the group and not through a list position; the present frame's entry says it is
   already set. The radial's sectors and digits follow the present frame (`Chrome/Model/RadialHold.cs`).
+- **As built:**
+  - `GripFrame.Paths()` gives the 12 paths. A path's first key is the present mark of the corner that takes mark 1;
+    its second key counts the other three present marks upward and names the one whose corner takes mark 2. Its frame
+    is the frame whose marks 1 and 2 sit on those two corners, found by the corners and never by a place in the cap's
+    list. Two corners fix one frame, so the 12 paths reach the 12 frames once each, and the present frame is always
+    the path 1 1.
+  - Two draft rows, one request (CR-D03-14), no key. `grip.frame.radial` opens the menu at the pointer.
+    `grip.frame.path` takes the two digits; it runs the table's `grip.select` with the cap and the frame the path
+    stands for now, so the grip changes only through the table's row. The present frame's path is unavailable with
+    "this frame is already set", and a frame the cap does not take says so.
+  - The menu is made from the present frame each time it opens: four sectors of three entries, such as "Mark 3 to
+    1, 2 to 2", each with its path's two digits. `RadialMenu` gains the sizes of its sectors (none for every keymap
+    radial, which are unchanged). `RadialHold.Layout` stacks each sector's entries at the sector's direction, on the
+    smallest ring at which no entry meets another or the hub, and the overlay draws that. The first digit marks its
+    sector and the hub names the next key; the second chooses. While the opening key is held, the entry nearest the
+    pointer is the one release runs.
+  - The radial's id is not under `radial.`: those ids are the keymap's, and the menu is generated and not editable
+    (A17 and A18 edit keymap radials only).
+  - It needs the grip, which is the live Jumble session's: where the core is not open, both rows read "Grip needs a
+    live Jumble session". The d03-ui check `GripFrameRadialTakesTwoKeys` plays the two keys on the mounted overlay
+    with a sample cap's 12 frames.
+  - From the first Godot run of that check: at a small density an entry's themed height is more than the nominal
+    one, and two entries of a stack met by a fifth of a pixel. The overlay now measures an entry and gives
+    `RadialHold.Layout` the size it really has.
 - **Machine:** L, F. 6 hours.
 
 **A16. The twist radial.** ADR-D03.48; T5-Q5 (2).
 - **Add:** a radial of the gripped cap's 11 twists, offered in Draft only: the eight third-turns in inverse pairs and
   the three half-turns apart; each entry appends to the active phase exactly as its key does.
+- **As built:**
+  - `GripFrame.Twists()` gives the 11 twists as cycles on the present marks, in the notation of the twist keys'
+    meanings. A cap's rotations act on its four corners as the 12 even orders, so the 11 that move something are
+    eight third-turns and three half-turns. The third-turns stand in inverse pairs, by the mark each pair leaves in
+    place; the half-turns stand apart.
+  - One draft row with no key, `twist.radial` (CR-D03-15), opens the menu: five sectors, a pair for each of the four
+    marks and the three half-turns. A path is 1 to 4 and then 1 or 2, or 5 and then 1 to 3.
+  - An entry runs the table's `operation.phase.append_twist`, the row a twist key runs, with its twist as the
+    argument. On sample data the twist is text: the cap, the frame its cycle is read in, and the cycle. The command
+    layer resolves these to the row's cap and exact rotation in K2.
+  - It is offered in Draft only. The row reads unavailable with no grip ("Grip needs a live Jumble session"), with
+    no Draft (the Draft is sample data's until K2 supplies the draft service) and while the route is Direct.
+  - So the menu opens only where the core is open and sample data is mounted. The console tests and the d03-ui
+    check cover the twists, the layout and the two keys; the opened menu in the shell is a sitting row.
 - **Machine:** L, F. 4 hours.
 
 **A17. Editing a radial from its row.** ADR-D03.49 (part); T5-Q6.
 - **Add:** `radial.edit` from the palette's row menu, as a layout-history step on the sample store; the keymap file
   carries the user's radials (`file.keymap.apply`, which A7 built).
+- **As built:**
+  - `radial.edit` is the table's row; no draft row was added. Its argument is the radial and one edit:
+    `<radial> add <command> [argument]`, `<radial> remove <entry>` or `<radial> move <entry> <place>`, with entries
+    counted from 1 (`Chrome/Model/RadialEdits.cs`). A menu keeps two to eight entries. Each refusal is in words: no
+    such radial, no such command, an entry it already holds, a menu that would hold itself, a place it does not have.
+  - The palette's row menu shows one more item for each radial of the keymap, "To" and the radial's label. A press
+    runs `radial.edit` with that row, so the row menu, the typed line and a script all take the same path.
+  - The edit is one layout-history step named "Radial menu" on the sample store. The edited menu joins the user's
+    key overrides, which the layout state holds, so undo and redo put it back and bring it again. A refused edit
+    records no step.
+  - The keymap file carries the user's radials: the override file writes each edited menu whole, reads back the
+    same, and is a key set file that `file.keymap.apply` takes. Dropping the own bindings drops the own radials.
+  - An entry with an argument takes its label from the row's label and the argument. The Grip frame radial and the
+    twist radial are generated and are not in the keymap, so `radial.edit` refuses them by name.
+  - Without sample data nothing keeps the keys, so the row reads unavailable there (the keymap store is K2's).
 - **Machine:** L, F. 4 hours.
 
 **A18. The radial drag editor.** ADR-D03.49; T5-Q6 (2).
 - **Add:** `Chrome/Ui/RadialEditor.cs`: the radial drawn open, entries dragged between sectors and in from the
   palette's rows; every drag has a keyboard twin (move entry left, right, out); each change is one `radial.edit` step.
+- **As built:**
+  - `radial.edit` with the radial alone opens that menu's editor; on a radial's own row the palette's row menu shows
+    "Edit" and the radial's label. No row was added.
+  - The editor draws the ring open, at the size a full menu of eight needs, so an edit moves no place. An entry
+    dragged to another entry's place takes it, and one dragged out of the ring leaves the menu. Beside the ring a
+    filter lists rows as the palette finds them, and a row dragged into the ring joins it. The ring's places are
+    the "sectors" of a keymap radial; the two generated menus in sectors (A15, A16) are not editable.
+  - The keyboard twins: on a focused entry Left, Right and Delete move it and take it out, and three buttons do the
+    same; a press of a row, or Enter on it, adds it. The entries and rows take keyboard focus.
+  - The editor edits nothing itself (`RadialEditorModel` in `Chrome/Model/RadialEdits.cs`): each gesture asks for
+    one `radial.edit`, the shell runs it as one layout step, and the ring is drawn again from the keymap in force,
+    also after `layout.undo` and `layout.redo`. A refused edit says why in the notice and leaves the selection.
+  - A dragged entry shows no ghost under the pointer: the entry stays in its place until the drop. The drawn drag
+    is a sitting row.
 - **Machine:** L, F. 7 hours.
 
 **A19. Settings search.** ADR-D03.9; T1-Q5 (a); D03-F-16.
 - **Add:** a "Settings" group in the palette that lists every setting of Appearance, motion, keys and Tuning, each a
   live control in its panel; a mark on every value that differs from its default (`Chrome/Ui/AppearancePanel.cs`,
   `KeyMapPanel.cs`; Tuning's panel by hook to B).
+- **As built:**
+  - `Chrome/Model/Settings.cs` is the one list: each setting names its area, the panel and the control that hold it,
+    its value and its default, both as the panel writes them. Appearance: theme, density, display scale, high
+    contrast, the comparison character, scene look and rewards. Motion: reduced motion. Keys: the key set, the new-key
+    marks and, where the host keeps them, the solver's own bindings. Tuning: the five seed knobs and, with the tuning
+    panel, the colour of every role of the family in force.
+  - The palette lists the list as the "Settings" group, under a heading, after the commands
+    (`PaletteModel.Settings`). A search finds a setting by its label, its value, its area, the group's name and the
+    word "changed", which lists every value that differs. A pinned setting stays with the pins. A setting's row is one
+    draft row, `settings.show` with the setting's id (CR-D03-16): it opens the setting's panel and puts the focus on
+    its live control. For a key setting it pins the key map open; for a role it switches Advanced on and narrows the
+    panel's search to the role.
+  - The mark is the tuning panel's own, an asterisk, with the default in its tooltip. The Appearance panel draws it
+    beside each control that differs and holds a Rewards control, which until now was a row only. The tuning panel
+    draws it after a knob's value; an overridden role already carried it. The key map's header holds the keys' live
+    controls with the mark: the key set (a press takes the next one), the new-key marks, and the solver's own bindings
+    (a press drops them), each asking for its row.
+  - The theme's default is the family the window started with, because the shell follows the system's scheme. The
+    new-key marks' default follows the levels: on once a level has opened keys.
+  - Not built: a motion preset has no model yet (`motion.preset.set` is a row only), so reduced motion is the one
+    motion setting. The solver's own bindings are listed only on sample data; the keymap store is K2's. The mark's
+    glyph is the art line's to replace.
+  - From the first Godot run of the d03-ui check: the scene look's setting named a control the panel does not have,
+    so `settings.show` could not put the focus there. The panel and the list now take a choice's name from one
+    place (`SettingsList.ChoiceControl`), and the check asks the panel for every setting's control.
+  - After the read of block 3: a press of "Own" runs `keymap.defaults`, which drops the own bindings and the own
+    radial menu edits and goes back to the default key set. On sample data it is now one layout-history step
+    ("Key bindings"), as a key set and a radial edit are, so the layout's undo puts all three back; the control's
+    tooltip says what it clears, and the notice names the radial menus it dropped.
 - **Machine:** L, F. 6 hours.
 
 Block 3: 39 hours, 7 steps.
@@ -1669,7 +1819,14 @@ Block 3: 39 hours, 7 steps.
 - **Fix:** in the shell's style path (`renderer/shell/project/D02/ShellStyle.cs`, `ShellTint.cs`); no core change.
 - **Machine:** L, F, S; the tint across a sweep is a window row. 4 hours.
 
-Block 4: 47 hours, 8 steps and 1 check commit.
+**Carried over from the read of block 3** (the integrator, 7 December 2026), built with block 4's first step that
+touches the shell's keys:
+- X on a hovered rail cell (`SampleMount.OnRail` and the shell's `frame.KeyCommand` path) and the shell's commit-key
+  path are proved by source-text checks only. Each gets one d03-ui check that drives the behaviour.
+- Known limit: X on a rail cell does nothing until a view has been hovered, because the shell's key path asks the
+  hovered view. The fix is to fall back to the view that holds the focus.
+
+Block 4: 47 hours, 8 steps and 1 check commit, with the two carried-over checks.
 
 **Block 5: frame and layouts** (after O-2 merges).
 
@@ -1753,7 +1910,13 @@ Block 5: 31 hours, 5 steps.
   and in the focus-layer editor (by hook to C).
 - **Machine:** L, F. 4 hours.
 
-Block 6: 53 hours, 9 steps.
+**D16. Restore at start.** D03-E-13 (the rest; the integrator's answer of 7 December 2026).
+- **Add:** at a start the documents come back as they were at exit: their contents, with a dirty and an untitled
+  document kept as such; a document whose file changed on disk since then shows the disk-changed mark and offers
+  both versions, the kept one and the file's. D3 of part 1 built the restore call and the mark; this adds the choice.
+- **Machine:** L, F. 4 hours.
+
+Block 6: 57 hours, 10 steps.
 
 **Block 7: the test.**
 
@@ -1803,6 +1966,9 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-11 | "Move pane" | C18 |
 | CR-D03-12 | The Local plan's "restore default" and the preset switcher's rows | C11, C12 |
 | CR-D03-13 | `script.bar`, "Command bar": opens the bar at the routed view's foot; Enter in a view context | D6 |
+| CR-D03-14 | `grip.frame.radial` and `grip.frame.path`: the Grip frame radial and the row its entries run, with a path's two digits | A15 |
+| CR-D03-15 | `twist.radial`: the gripped cap's twist radial, in Draft only | A16 |
+| CR-D03-16 | `settings.show`: opens a setting's panel at its live control; the argument is the setting | A19 |
 
 The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
 
@@ -1835,6 +2001,17 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 30 | The commit bar on one line at the default and comfortable densities, and whether both halves fit at 1280 by 720 with a side panel open | B12 |
 | 31 | The block map: the placeholder outline in Local, the anchor in Global, the outline in Global when the block is selected in the Library, and that the strip's anchors stay readable over it | C8 |
 | 32 | Shift+E, C, Shift+C, X and Shift+X over each view: the notice, the block map's change and the rail's lock words; Shift+E passing a member that sits on a buffer; the key map's caps for C and X over a view and away from one; C and X after `jumble.seat.hold` (no row runs); and a letter typed into a focused text field (no row runs) | A14 |
+| 33 | E from the start tuple: it passes the positions of Buffer A and Buffer B, and with a named Target on a buffer the strip shows the invalid tuple until E leaves it | A14 (block 3) |
+| 34 | X with the pointer on a rail cell: the padlock closes and the notice reads "Set protected orbits"; X again opens it and the orbit's other marks show again; X over a view still protects the position; the same row from the palette does not follow the pointer | A14 (block 3) |
+| 35 | Ctrl+Enter commits a presented preview outside the editor, and the commit bar's hint lists Ctrl+Enter and Ctrl+Shift+Enter; in the editor Ctrl+Enter previews and Ctrl+Shift+Enter commits; the D02 gate scripts `preview` and `nu-band` pass with their Ctrl+Enter chords | D03-P-24 (block 3) |
+| 36 | With `--d02 --sample`: the session cell's count after a twist, after the sample state changes to one with more orbits solved, after undo (the count returns), after another twist (the orbits are earned again, with their History rows on the new entry), and after undo and redo of that twist | B9 (block 3) |
+| 37 | The Learn board's diagram: sixteen columns and two rows of nodes, the arrows (LV6 to LJ1 runs down a row), LJ6's words for S1, each node's two marks in their places with "not measured", the sideways scroll following the focus, Open card from the palette and then Tab and the arrow keys through the nodes, and the open card's words under the diagram at 1280 by 720 | E7 |
+| 38 | The reward line on the LV8, LV10 and LV15 cards; with rewards off the line's place stays and its words are hidden; a card with no reward shows no such line | E8 |
+| 39 | With a grip set on the live Jumble puzzle: "Grip frame menu" from the palette opens four stacks of three at the pointer, none over the hub or another stack at 1280 by 720; the present frame's entry is dimmed and says it is already set; two digits set the frame, and the marks and twist keys on the cap change with it; the same two digits name another frame afterwards | A15 |
+| 40 | With a grip set, `--d02 --sample` and the route on Draft: "Twist menu" opens four pairs and the three half-turns, none over another; two digits append the twist's text to the active phase and the Draft line shows it; with the route on Direct the row is unavailable and says why | A16 |
+| 41 | With `--d02 --sample`: right-click a palette row, press "To View and display", then hold V: the row is the last entry and runs as its palette row does; `layout.undo` takes it out and `layout.redo` brings it back; the keymap export (`file.keymap.export`) writes the edited menu, and the row refuses a ninth entry in words | A17 |
+| 42 | The radial editor (`radial.edit radial.view`, or "Edit View and display" in the palette's row menu on that row) with `--d02 --sample`: drag an entry to another place and out of the ring; drag a row in from the list; Left, Right and Delete on a focused entry and the three buttons; each is one step in the layout history, and undo redraws the ring; the ring and the list fit at 1280 by 720; whether a drag needs a ghost under the pointer | A18 |
+| 43 | With `--d02`: open the palette and type "settings": the group under its heading after the commands; change the density and the display scale in the Appearance panel and see the asterisk beside each, its tooltip naming the default; type "changed" in the palette and see the two rows; run one and see the Appearance tab open with the focus on that control. Hold the key map's key and see "Set", "New-key marks" and (with `--sample`) "Own" in its header; press "Set" and see the mark. Move a knob in the tuning panel and see the asterisk after its value; run a role's settings row and see Advanced open at that role. With `--sample`: bind a key and edit a radial menu, press "Own" and read its notice, then undo the layout and see the binding, the menu and the key set back. | A19 |
 
 ### 12.7 The second wave
 
@@ -1848,8 +2025,8 @@ A3's conclusions for each (7 December 2026; a private record). They fall three w
   - D03-P-07: high contrast stays a palette row with no key (PV-9). Nothing to build.
   - D03-P-24: the commit keys are a build fix, and they settle PV-7. Ctrl+Enter outside the editor raises
     `operation.execute`, and Ctrl+Shift+Enter does so inside it. The lab key map's Ctrl+Enter on
-    `operation.preview.commit` goes, because that row has no default key. These rows may edit `keymap.json`. Not built
-    yet: the D02 gate scripts and the commit bar's key hint use the old binding, so it is one step of its own.
+    `operation.preview.commit` goes, because that row has no default key. These rows may edit `keymap.json`. Built
+    in block 3, with X on a hovered rail cell, as one step (A14's entry).
   - D03-F-04: the refused drop's reason lands with D03-F-03's drop-reason cue, in C18.
   - D03-S-12, the placement of `set.kind.*` only: the set-kind glyphs lead the set rows and the focus editor, and the
     word stays until the 16 px test passes. In D15.
@@ -1869,8 +2046,9 @@ A3's conclusions for each (7 December 2026; a private record). They fall three w
 
 Rows outside those 21 that stay open:
 - **Conflict 8's** (the editor's place): D03-P-06 (the open-source key), F-08, E-05 and E-10 (the LP4 editor into the
-  editor pane), F-09 (the words "workspace" and "reference" in the data); and D03-E-13 (choosing between two
-  versions). The extraction does not cover them.
+  editor pane), F-09 (the words "workspace" and "reference" in the data). The extraction does not cover them, and
+  they stay open: the integrator puts conflict 8 on the owner's card at ADR-D03's exit if no record settles it.
+- D03-E-13 is no longer open: it is a build row (the integrator's answer of 7 December 2026), step D16 in block 6.
 - **Another line's:** D03-P-15 (the transforms' names: the language product), P-38 (the canvas primitive's
   scene-anchored marks: the core), P-41 and F-19 (scale steps, per-monitor DPI and the live Windows theme: the owner's
   machine), F-20 (no screenshot row exists), T-06 (latency and arrows: K2), T-09 (the art probe, after the instruments
@@ -1889,11 +2067,11 @@ At A1's size midpoints the second wave and the commit-key step are about 45 agen
 | 3. Learning and input | 7 | 39 | 0 |
 | 4. The canvas | 8 | 47 | 1 |
 | 5. Frame and layouts | 5 | 31 | 0 |
-| 6. Documents and tools | 9 | 53 | 0 |
+| 6. Documents and tools | 10 | 57 | 0 |
 | 7. The test | 4 | 24 | 0 |
-| **Part 2** | **49** | **267** | **7** |
+| **Part 2** | **50** | **271** | **7** |
 
-- **How large the remaining build is:** about 267 agent hours in 49 steps, so 49 commits plus 7 failing-check
+- **How large the remaining build is:** about 271 agent hours in 50 steps, so 50 commits plus 7 failing-check
   commits and the fixes that the full-tier runs ask for, in 7 pull requests. The second wave adds about 45 hours
   after block 7. The plan's figure for the rest of the build was about 350 agent hours at the size midpoints, an
   upper bound; part 2 is smaller because 8 picks need no build and the core changes are listed and not built.

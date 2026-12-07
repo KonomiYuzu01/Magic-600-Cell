@@ -75,6 +75,10 @@ public sealed partial class RadialOverlay : ChromeOverlay
     private PanelContainer? hub;
     private Label? hint;
     private readonly List<(double X, double Y)> directions = new();
+    // ADR-D03.47 (A15): a menu in sectors. Each entry's place from the hub, and the first key of a path of two (0: none yet).
+    private readonly List<(double X, double Y)> places = new();
+    private bool sectors;
+    public int First { get; private set; }
     private readonly CommandRegistry registry;
     private readonly Func<string, string?, string?> unavailable;
     private readonly List<Button> entries = new();
@@ -84,23 +88,35 @@ public sealed partial class RadialOverlay : ChromeOverlay
     {
         this.registry = registry; this.unavailable = unavailable; Name = "RadialOverlay";
         Panel.Visible = false; AddChild(ring); ring.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        Closed += () => { heldKey = null; Pointed = -1; };
+        Closed += () => { heldKey = null; Pointed = -1; First = 0; };
     }
 
     public string Label(RadialEntry entry) => entry.Label ?? registry.Commands[entry.Command].Label;
 
     public void Open(RadialMenu menu, Vector2 at)
     {
-        base.Open(); Menu = menu; heldKey = null; Pointed = -1; directions.Clear();
+        base.Open(); Menu = menu; heldKey = null; Pointed = -1; First = 0; directions.Clear(); places.Clear();
         foreach (Node child in ring.GetChildren()) { ring.RemoveChild(child); child.QueueFree(); }
         entries.Clear();
         TokenSet tokens = Tokens();
-        var size = new Vector2(tokens.Px("row.height") * 7, tokens.Px("row.height") * 1.4f);
+        // ADR-D03.47, .48 (A15, A16): a menu in sectors stacks each sector's entries at the sector's direction, on the
+        // smallest ring at which no entry meets another or the hub (RadialHold.Layout); a plain menu is the ring it was.
+        sectors = menu.InSectors;
+        float row = tokens.Px("row.height"); dead = row * 1.5f;
+        var size = new Vector2(row * (sectors ? 6.5f : 7), row * 1.4f);
+        if (sectors)
+        {
+            // A stacked entry is as tall as its theme makes it, which at a small density is more than the nominal
+            // height. The layout takes the size an entry really has, so no two entries of a stack meet.
+            var probe = new Button { Text = "0", ThemeTypeVariation = "RadialButton", CustomMinimumSize = size, ClipText = true };
+            ring.AddChild(probe); size = size.Max(probe.GetCombinedMinimumSize()); ring.RemoveChild(probe); probe.QueueFree();
+        }
+        RadialLayout? layout = sectors ? RadialHold.Layout(menu.Sectors!, size.X, size.Y, dead) : null;
         float radius = size.X * .5f + size.Y * (menu.Entries.Count * .55f);
+        var reach = layout == null ? new Vector2(radius + size.X / 2, radius + size.Y) : new Vector2((float)layout.ReachX, (float)layout.ReachY);
         Vector2 area = Size.X > 0 ? Size : GetViewportRect().Size;
-        var centre = new Vector2(Math.Clamp(at.X, radius + size.X / 2, Math.Max(radius + size.X / 2, area.X - radius - size.X / 2)),
-            Math.Clamp(at.Y, radius + size.Y, Math.Max(radius + size.Y, area.Y - radius - size.Y)));
-        this.centre = centre; dead = tokens.Px("row.height") * 1.5f;
+        var centre = new Vector2(Math.Clamp(at.X, reach.X, Math.Max(reach.X, area.X - reach.X)), Math.Clamp(at.Y, reach.Y, Math.Max(reach.Y, area.Y - reach.Y)));
+        this.centre = centre;
         hub = new PanelContainer { ThemeTypeVariation = "Chip", Name = "RadialHub" };
         var lines = new VBoxContainer { MouseFilter = MouseFilterEnum.Ignore }; hub.AddChild(lines);
         lines.AddChild(ChromeWidgets.Text(menu.Label, "HeadingLabel"));
@@ -109,20 +125,31 @@ public sealed partial class RadialOverlay : ChromeOverlay
         for (int i = 0; i < menu.Entries.Count; i++)
         {
             RadialEntry entry = menu.Entries[i]; int index = i;
-            (double dx, double dy) = RadialHold.Direction(i, menu.Entries.Count); directions.Add((dx, dy));
+            Vector2 place;
+            if (layout != null) place = new Vector2((float)layout.Places[i].X, (float)layout.Places[i].Y);
+            else
+            {
+                (double dx, double dy) = RadialHold.Direction(i, menu.Entries.Count); directions.Add((dx, dy));
+                place = new Vector2((float)dx, (float)dy) * radius;
+            }
+            places.Add((place.X, place.Y));
             string? why = unavailable(entry.Command, entry.Argument);
             string icon = ChromeBody.Commands?.Of(entry.Command, entry.Argument) ?? "command.bar";
-            var button = new Button { Text = "       " + Label(entry), Alignment = HorizontalAlignment.Left, ThemeTypeVariation = "RadialButton", Name = "RadialEntry" + (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), CustomMinimumSize = size, ClipText = true, FocusMode = FocusModeEnum.None };
+            // A stacked entry gives its width to its words: the path's two digits stand where the number does, and no icon is drawn.
+            var button = new Button { Text = (sectors ? "" : "       ") + Label(entry), Alignment = HorizontalAlignment.Left, ThemeTypeVariation = "RadialButton", Name = "RadialEntry" + (i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), CustomMinimumSize = size, ClipText = true, FocusMode = FocusModeEnum.None };
             button.TooltipText = why == null ? registry.TipOf(entry) : "Unavailable: " + why;
             if (why != null) button.AddThemeColorOverride("font_color", tokens.C("text.off"));
             button.SetMeta("entry", index); button.Pressed += () => Choose(index);
             ring.AddChild(button); button.Size = size;
-            var mark = new Label { MouseFilter = MouseFilterEnum.Ignore }; ChromeIcons.Apply(mark, icon, tokens.Px("icon.medium")); button.AddChild(mark);
-            mark.Position = new Vector2(tokens.Px("space.2"), (size.Y - mark.GetCombinedMinimumSize().Y) / 2);
-            Label number = ChromeWidgets.Text((i + 1).ToString(System.Globalization.CultureInfo.InvariantCulture), "MicroLabel"); number.MouseFilter = MouseFilterEnum.Ignore; button.AddChild(number);
+            if (!sectors)
+            {
+                var mark = new Label { MouseFilter = MouseFilterEnum.Ignore }; ChromeIcons.Apply(mark, icon, tokens.Px("icon.medium")); button.AddChild(mark);
+                mark.Position = new Vector2(tokens.Px("space.2"), (size.Y - mark.GetCombinedMinimumSize().Y) / 2);
+                if (why != null) mark.Modulate = mark.Modulate with { A = .4f };
+            }
+            Label number = ChromeWidgets.Text(RadialHold.Digits(i, sectors ? menu.Sectors : null), "MicroLabel"); number.Name = "RadialDigits"; number.MouseFilter = MouseFilterEnum.Ignore; button.AddChild(number);
             number.Position = new Vector2(size.X - tokens.Px("space.3") - number.GetCombinedMinimumSize().X, (size.Y - number.GetCombinedMinimumSize().Y) / 2);
-            if (why != null) mark.Modulate = mark.Modulate with { A = .4f };
-            button.Position = centre + new Vector2((float)dx, (float)dy) * radius - size / 2;
+            button.Position = centre + place - size / 2;
             entries.Add(button);
         }
     }
@@ -135,7 +162,21 @@ public sealed partial class RadialOverlay : ChromeOverlay
         return true;
     }
 
-    public override bool Key(string key) => key.Length == 1 && key[0] is >= '1' and <= '8' && Choose(key[0] - '1');
+    // A plain menu takes one digit (ADR-D01.21). A menu in sectors takes a path of two (ADR-D03.47): the first names the
+    // sector and marks it, the second the entry in it. A digit that names nothing is not the menu's, and changes nothing.
+    public override bool Key(string key)
+    {
+        if (key.Length != 1 || key[0] is < '1' or > '8') return false;
+        int digit = key[0] - '0';
+        if (!sectors || Menu is not { } menu) return Choose(digit - 1);
+        if (First == 0)
+        {
+            if (RadialHold.Entry(digit, 1, menu.Sectors!) < 0) return false;
+            First = digit; Point(Pointed);
+            return true;
+        }
+        return Choose(RadialHold.Entry(First, digit, menu.Sectors!));
+    }
 
     // The key that opened the menu is still down (ADR-D01.20): until it comes up the menu follows the pointer. A key
     // with modifiers is held by its last part (Shift+V by V).
@@ -152,7 +193,7 @@ public sealed partial class RadialOverlay : ChromeOverlay
         if (input is InputEventMouseMotion motion)
         {
             Vector2 at = ((InputEventMouseMotion)MakeInputLocal(motion)).Position - centre;
-            Point(RadialHold.Pointed(at.X, at.Y, directions, dead));
+            Point(sectors ? RadialHold.Nearest(at.X, at.Y, places, dead) : RadialHold.Pointed(at.X, at.Y, directions, dead));
             return;
         }
         if (input is not InputEventKey { Pressed: false } key || OS.GetKeycodeString(key.Keycode) != heldKey) return;
@@ -168,13 +209,15 @@ public sealed partial class RadialOverlay : ChromeOverlay
         Pointed = index;
         for (int i = 0; i < entries.Count; i++)
         {
-            if (i == index) entries[i].AddThemeStyleboxOverride("normal", entries[i].GetThemeStylebox("hover"));
+            // The pointed entry, and after a path's first key the entries of its sector.
+            if (i == index || (First > 0 && Menu is { Sectors: { } sizes } && RadialHold.Where(i, sizes).Sector == First - 1)) entries[i].AddThemeStyleboxOverride("normal", entries[i].GetThemeStylebox("hover"));
             else entries[i].RemoveThemeStyleboxOverride("normal");
         }
         if (hint == null || hub == null || Menu == null) return;
         RadialEntry? entry = index < 0 ? null : Menu.Entries[index];
-        hint.Visible = heldKey != null;
-        hint.Text = RadialHold.Hint(entry == null ? null : Label(entry), entry == null ? null : unavailable(entry.Command, entry.Argument));
+        hint.Visible = heldKey != null || First > 0;
+        hint.Text = First > 0 && entry == null ? RadialHold.PathHint(First, Menu.Sectors!)
+            : RadialHold.Hint(entry == null ? null : Label(entry), entry == null ? null : unavailable(entry.Command, entry.Argument));
         Centre(hub);
     }
 

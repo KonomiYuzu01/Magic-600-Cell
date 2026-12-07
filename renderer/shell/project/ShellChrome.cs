@@ -265,7 +265,8 @@ public sealed class ShellChrome
             "menu.context.open" when contextMenus != null => null,
             "target.current.set" when pickedTarget != null && argument == null => null,
             _ when layoutTracker != null && LayoutTracker.Handles(command) => null,
-            _ when command.StartsWith("radial.", StringComparison.Ordinal) => null,
+            // ADR-D03 A17 (ADR-D03.49): with D02 on, radial.edit is a row of the D03 list, which gives its refusals.
+            _ when command.StartsWith("radial.", StringComparison.Ordinal) && !(ShellJumble.On && command == RadialEdits.Row) => null,
             // ADR-D03 A13 (ADR-D03.50): theme and density are palette rows with no key; with no argument each steps on.
             "theme.select" or "density.preset.set" when ShellJumble.On => null,
             "workspace.set" or "theme.select" or "density.preset.set" => argument != null ? null : "it needs an argument; choose one of its rows",
@@ -301,6 +302,8 @@ public sealed class ShellChrome
         frame.Overlays.AddChild(helpCard);
         var radial = new RadialOverlay(registry, gated, () => frame.Tokens);
         frame.Overlays.AddChild(radial);
+        // ADR-D03 A15 (ADR-D03.47): the Grip frame radial opens at the pointer, as a keymap radial does.
+        if (ShellJumble.On) RowsA.OpenRadial = menu => radial.Open(menu, frame.LocalPointer);
         var contextMenu = contextMenus == null ? null : new ContextMenuOverlay(registry, gated, () => frame.Tokens);
         if (contextMenu != null) frame.Overlays.AddChild(contextMenu);
         frame.OverlayCommands.Add("transient.close");
@@ -356,6 +359,8 @@ public sealed class ShellChrome
                 foreach (var overlay in frame.Overlays.GetChildren().OfType<ChromeOverlay>()) overlay.FinishOpening();
             }
             gallery.Motion.Rewards = look.Rewards;
+            // E8: with rewards off, the Learn card's reward surface keeps its place and hides its words.
+            learnPane.Rewards = look.Rewards;
             frame.ApplyTokens(look.Resolve(), rebuild);
             if (history.Rewards != look.Rewards)
             {
@@ -547,6 +552,41 @@ public sealed class ShellChrome
         // The palette never commits a preview: it passes no user event for either commit row (PV-7).
         palette.Run += row => ExecuteAt(row.Command, row.Argument, null,
             row.Command is ShellPreview.CommitRow or RowsA.CommitRow ? null : UserEvent.Click("command palette"));
+        // ADR-D03 A17 (ADR-D03.49): the palette's row menu adds its row to a radial menu, where the sample store keeps the keys.
+        if (ShellJumble.On && sample != null)
+        {
+            palette.RadialTargets = () => keymap.Radials.Values;
+            palette.Radial += (row, menu) => Execute(RadialEdits.Row, row.Command == menu ? menu : RadialEdits.Add(menu, row.Command, row.Argument));
+            // ADR-D03 A18 (ADR-D03.49): the radial drag editor. Each gesture is one radial.edit, so one layout step; the
+            // editor draws the ring again after it, and after a layout undo or redo.
+            var radialEditor = new RadialEditor(registry, commands, () => keymap, () => frame.Tokens);
+            frame.Overlays.AddChild(radialEditor);
+            radialEditor.Edit += edit => Execute(RadialEdits.Row, edit);
+            sample.Demo.Tracker.Restored += radialEditor.Refresh;
+            RowsA.OpenRadialEditor = radialEditor.Open;
+        }
+        // ADR-D03 A19 (ADR-D03.9): the palette's "Settings" group lists every setting of appearance, motion, keys and
+        // tuning; settings.show opens a setting's panel at its live control; each control carries the mark while its
+        // value differs from its default. The family the window started with is the theme's default here, because the
+        // shell follows the system.
+        if (ShellJumble.On)
+        {
+            string startTheme = appearance.Look.Theme;
+            appearance.StartTheme = startTheme; appearance.DefaultMarks = true;
+            if (Tuning != null) Tuning.DefaultMarks = true;
+            KeySettings? KeysNow() => keyMap == null ? null : new KeySettings(sample != null ? sample.Scripts.Preset : keySets?.Name ?? KeySets.Default, keyMap.Disclosure.On, keyMap.Disclosure.Default,
+                sample != null, sample?.Scripts.Overrides.Bindings.Count ?? 0, sample?.Scripts.Overrides.Radials.Count ?? 0);
+            IReadOnlyList<Setting> SettingsNow() => SettingsList.Of(appearance.Look, KeysNow(), Tuning != null, startTheme);
+            commands.Settings = SettingsNow; RowsA.Settings = SettingsNow;
+            if (keyMap != null) { keyMap.Settings = () => KeysNow()!; keyMap.Ask += (askedRow, askedWith) => Execute(askedRow, askedWith); }
+            RowsA.ShowSetting = picked =>
+            {
+                if (picked.Panel == SettingsList.KeysPanel) { keyMap?.Reveal(picked.Control); return; }
+                Control? itsControl = picked.Panel == Magic600.Chrome.Tuning.PanelId ? Tuning?.ControlOf(picked) : appearance.FindChild(picked.Control, true, false) as Control;
+                if (itsControl != null) frame.RevealAndFocus(DockSide.Right, picked.Panel, itsControl);
+                else frame.Say(picked.Line + ": its control is not drawn here");
+            };
+        }
         helpCard.Learn += link => { Execute(link.Command, link.Argument); learnPane.Select(link.TopicId); };
         if (ShellJumble.On) learnPane.Command += Execute;
         radial.Chosen += entry => Execute(entry.Command, entry.Argument);
@@ -570,7 +610,9 @@ public sealed class ShellChrome
         }
         frame.KeyCommand += binding =>
         {
-            RunKey(binding.Key, binding.Command, binding.Argument, binding.Label, UserEvent.Key(binding.Key));
+            // ADR-D03.30 (A14): X on a hovered rail cell is that orbit's lock, and the key's notice names the row that ran.
+            if (sample?.OnRail(binding.Command, binding.Argument) is { } onRail) RunKey(binding.Key, onRail.Command, onRail.Argument, null, UserEvent.Key(binding.Key));
+            else RunKey(binding.Key, binding.Command, binding.Argument, binding.Label, UserEvent.Key(binding.Key));
             if (radial.IsOpen && radial.Menu?.Id == binding.Command) radial.Hold(binding.Key);
         };
         frame.RowCommand += Execute;
@@ -600,9 +642,9 @@ public sealed class ShellChrome
             a.Rewards = gallery.Motion.Rewards;
         }, true, false);
 
-        var bar = new CommitBar(new PreviewModel(), () => frame.Tokens) { CommitKeys = keymap.KeysFor("operation.preview.commit", null) };
+        var bar = new CommitBar(new PreviewModel(), () => frame.Tokens) { CommitKeys = keymap.KeysFor(KeyRules.Commit, null) };
         bar.Command += (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("commit bar"));
-        keysTaken += k => bar.CommitKeys = k.KeysFor("operation.preview.commit", null);
+        keysTaken += k => bar.CommitKeys = k.KeysFor(KeyRules.Commit, null);
         if (sample == null)
         {
             frame.SetStrip(bar);
@@ -950,7 +992,9 @@ public sealed class ShellChrome
         if (_preview is not { Pending: true } || Frame.KeyCapture != null || Frame.OpenOverlay != null
             || Frame.GetViewport()?.GuiGetFocusOwner() is LineEdit or TextEdit) return false;
         var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
-        if (Frame.Keys?.Resolve(name, Frame.KeyContexts()) is not { } binding || !ShellPreview.Handles(binding.Command)) return false;
+        // The commit key raises operation.execute, which commits this preview through RowsA (D03-P-24).
+        if (Frame.Keys?.Resolve(name, Frame.KeyContexts()) is not { } binding
+            || !(ShellPreview.Handles(binding.Command) || binding.Command == RowsA.CommitRow)) return false;
         _previewKeys.Add(key.PhysicalKeycode);
         if (!key.Echo) Frame.Press(name);
         return true;

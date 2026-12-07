@@ -102,6 +102,15 @@ public sealed partial class CommandPalette : ChromeOverlay
         AliasFor = Rows[MenuRow]; MenuRow = -1; Query.Text = "=" + (AliasFor.Alias ?? ""); Query.CaretColumn = Query.Text.Length; Selected = 0; Refresh(); Query.GrabFocus();
     }
     public void MenuBind() { if (MenuRow < 0 || MenuRow >= Rows.Count) return; PaletteRow row = Rows[MenuRow]; MenuRow = -1; Close(); Safe.Raise(Bind, row); }
+    // ADR-D03.49 (A17): where the host edits radial menus, the row menu also adds its row to one of them. The host
+    // gives the menus that take a row; with none given the row menu is as it was. The host runs radial.edit.
+    public Func<IEnumerable<RadialMenu>>? RadialTargets { get; set; }
+    public event Action<PaletteRow, string>? Radial;
+    public void MenuRadial(string radial)
+    {
+        if (MenuRow < 0 || MenuRow >= Rows.Count) return;
+        PaletteRow row = Rows[MenuRow]; MenuRow = -1; Refresh(false); Safe.Raise(Radial, row, radial);
+    }
     private void Leave() { MenuRow = -1; AliasFor = null; Query.Text = ""; Selected = 0; Refresh(); }
     public LineHistory History { get; } = new();
     private readonly VBoxContainer list = new() { Name = "PaletteRows" };
@@ -194,9 +203,13 @@ public sealed partial class CommandPalette : ChromeOverlay
         TokenSet tokens = Tokens();
         // ADR-D03 A6: only the window of Shown rows around the highlighted row is built (LongLists).
         int first = LongLists.PaletteFirst(Selected, Rows.Count, Shown);
+        // ADR-D03.9 (A19): the "Settings" group follows the commands, under its heading.
+        int group = -1;
+        for (int i = 0; i < Rows.Count && group < 0; i++) if (!Rows[i].Pinned && SettingsList.IsRow(Rows[i])) group = i;
         for (int i = first; i < Math.Min(Rows.Count, first + Shown); i++)
         {
             PaletteRow row = Rows[i]; int index = i;
+            if (i == group) { Label heading = ChromeWidgets.Text(SettingsList.Group.ToUpperInvariant(), "MicroLabel"); heading.Name = "PaletteSettingsHead"; list.AddChild(heading); }
             var holder = new PanelContainer { ThemeTypeVariation = i == Selected ? "RowSelected" : "Row", CustomMinimumSize = new Vector2(0, tokens.Px("row.height")) };
             holder.SetMeta("row", row.Id);
             var line = new HBoxContainer(); holder.AddChild(line);
@@ -205,6 +218,7 @@ public sealed partial class CommandPalette : ChromeOverlay
             line.AddChild(pin);
             Label label = ChromeWidgets.Text(row.Label, row.Unavailable == null ? "" : "DimLabel", true); line.AddChild(label);
             if (row.Alias != null) { Label alias = ChromeWidgets.Text("= " + row.Alias, "AccentLabel"); alias.TooltipText = "Your alias for this row"; line.AddChild(alias); }
+            if (row.Changed) { Label changed = ChromeWidgets.Text(SettingsList.Mark, "AccentLabel"); changed.Name = "PaletteChanged"; changed.TooltipText = "Differs from its default"; line.AddChild(changed); }
             if (row.Unavailable != null) { Label tag = ChromeWidgets.Text("unavailable", "MicroLabel"); tag.AddThemeColorOverride("font_color", tokens.C("severity.warning")); line.AddChild(tag); }
             if (DraftRows.Contains(row.Command)) { Label draft = ChromeWidgets.Text("draft row", "MicroLabel"); draft.TooltipText = "Not in the command table yet: a row this build asks for"; line.AddChild(draft); }
             line.AddChild(ChromeWidgets.Text(row.Location, "MicroLabel"));
@@ -226,9 +240,19 @@ public sealed partial class CommandPalette : ChromeOverlay
             Item("RowPin", row.Pinned ? "Unpin (P)" : "Pin (P)", "A pinned row stays at the top", MenuPin);
             Item("RowAlias", "Alias (A)", "Give the row a second name of your own", MenuAlias);
             Item("RowBind", "Bind a key (B)", "The next key you press runs this command", MenuBind);
+            if (RadialTargets?.Invoke() is { } targets)
+                foreach (RadialMenu target in targets)
+                {
+                    string radial = target.Id;
+                    // A18: on a radial's own row the item opens that menu's editor.
+                    bool own = row.Command == radial;
+                    Item("RowRadial" + radial.Substring(radial.LastIndexOf('.') + 1), (own ? "Edit " : "To ") + target.Label,
+                        own ? "Opens the radial menu's editor" : "Adds this row to the radial menu, as one layout step", () => MenuRadial(radial));
+                }
             list.AddChild(menu);
         }
-        count.Text = $"{Rows.Count} commands   \u2191\u2193 choose   Enter run   right-click or Shift+F10: pin, alias, bind   Esc close";
+        int settingRows = Rows.Count(SettingsList.IsRow);
+        count.Text = (settingRows == 0 ? $"{Rows.Count} commands" : $"{Rows.Count - settingRows} commands, {settingRows} settings") + "   \u2191\u2193 choose   Enter run   right-click or Shift+F10: pin, alias, bind   Esc close";
         Describe();
     }
 }

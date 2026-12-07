@@ -18,6 +18,281 @@ internal static class D03UiA
         LongHistoryBuildsTheRowsInView(host, frame, fault);
         PaletteRunsTheHintAsWritten(host, frame, fault);
         SeatAndTextKeysOnTheFramesKeyPath(host, frame, fault);
+        GripFrameRadialTakesTwoKeys(host, frame, fault);
+        PaletteRowMenuAddsToARadial(host, frame, fault);
+        RadialEditorGesturesAreEdits(host, frame, fault);
+        SettingsGroupAndMarks(host, frame, fault);
+    }
+
+    private static string[] Marks(Node under) => under.FindChildren(AppearancePanel.MarkPrefix + "*", "Label", true, false).Select(mark => mark.Name.ToString()).ToArray();
+
+    // A19 (ADR-D03.9), on mounted controls. With the marks on, the Appearance panel holds a control for every one of its
+    // settings, Rewards among them, and draws the mark beside each whose value differs. The palette lists the "Settings"
+    // group under its heading after the commands, marks a changed setting, and runs a setting's row as settings.show
+    // with its id. The key map's header holds the keys' controls once the host gives the settings; each asks for its row.
+    private static void SettingsGroupAndMarks(Node host, ChromeFrame frame, string fault)
+    {
+        string root = OS.GetCmdlineUserArgs()[0];
+        var registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "docs/progress/1.0/command-table.json")));
+        registry.AddRows(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "tools/looklab/data/design/command-rows-d03.json")));
+        Keymap keymap = Keymap.Parse(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "tools/looklab/data/design/keymap.json")), registry);
+        // The theme families are read as the frame's host reads them (LabFrame.Attach): a dock panel that is not shown
+        // is not in the frame's tree, so the frame's own Appearance panel cannot be asked.
+        string design = System.IO.Path.Combine(root, "tools/looklab/data/design");
+        DesignSystem system = DesignSystem.Load(System.IO.Path.Combine(design, "system.json"));
+        ThemeFamily[] themes = System.IO.Directory.GetFiles(System.IO.Path.Combine(design, "themes"), "*.json").OrderBy(p => p, StringComparer.Ordinal).Select(p => ThemeFamily.Load(p, system)).ToArray();
+        var look = new Appearance(system, themes);
+        var panel = new AppearancePanel(look);
+        var model = new PaletteModel(registry, keymap, (command, argument) => command == SettingsList.Row ? SettingsList.Reason(SettingsList.Of(look), argument) : null) { Settings = () => SettingsList.Of(look) };
+        var palette = new CommandPalette(model, () => frame.Tokens);
+        var map = new KeyMapPanel(frame, registry);
+        var ran = new List<PaletteRow>(); var asks = new List<string>();
+        palette.Run += row => ran.Add(row);
+        map.Ask += (command, argument) => asks.Add(command + " " + argument);
+        host.AddChild(panel); host.AddChild(palette); host.AddChild(map);
+        try
+        {
+            // The Appearance panel: as it was with the marks off; with them on, a control for each of its settings.
+            Require(panel.FindChild(SettingsList.RewardsControl, true, false) == null && Marks(panel).Length == 0, fault, "the Appearance panel has a Rewards control or a mark with the marks off");
+            panel.DefaultMarks = true;
+            Require(panel.FindChild(SettingsList.RewardsControl, true, false) is CheckButton { ButtonPressed: true } && Marks(panel).Length == 0, fault,
+                "with the marks on, Rewards is not a pressed control, or a mark is drawn at the defaults: " + string.Join(", ", Marks(panel)));
+            foreach (Setting setting in SettingsList.Of(look))
+                Require(panel.FindChild(setting.Control, true, false) is Control, fault, $"the Appearance panel has no control named {setting.Control} for {setting.Id}");
+            panel.Edit(a => a.HighContrast = true, false, false);
+            Require(Marks(panel).SequenceEqual(new[] { AppearancePanel.MarkPrefix + "HighContrast" }), fault, "after high contrast the marks are: " + string.Join(", ", Marks(panel)));
+            panel.Edit(a => a.SetDisplayScale(1.25), true, false);
+            Require(Marks(panel).SequenceEqual(new[] { AppearancePanel.MarkPrefix + "ScaleSlider", AppearancePanel.MarkPrefix + "HighContrast" }), fault,
+                "after the scale the marks are: " + string.Join(", ", Marks(panel)));
+            Require(panel.FindChild(AppearancePanel.MarkPrefix + "ScaleSlider", true, false) is Label { Text: SettingsList.Mark, TooltipText: "Changed. Default: 1.00x" }, fault, "the scale's mark does not say its default");
+            ((CheckButton)panel.FindChild(SettingsList.RewardsControl, true, false)).ButtonPressed = false;
+            Require(!look.Rewards && Marks(panel).Contains(AppearancePanel.MarkPrefix + SettingsList.RewardsControl), fault, "the Rewards control did not turn rewards off, or carries no mark");
+            panel.Edit(a => a.HighContrast = false, false, false);
+            Require(!Marks(panel).Contains(AppearancePanel.MarkPrefix + "HighContrast") && Marks(panel).Length == 2, fault, "a value back at its default keeps its mark: " + string.Join(", ", Marks(panel)));
+
+            // The palette: the group under its heading, after the commands; a changed setting carries the mark.
+            palette.Open(); palette.Type("settings");
+            int group = palette.Rows.ToList().FindIndex(SettingsList.IsRow);
+            Require(group > 0 && palette.Rows.Count - group == SettingsList.Of(look).Count && palette.Rows.Skip(group).All(SettingsList.IsRow), fault,
+                $"the Settings group is not every setting after the commands: it starts at {group} of {palette.Rows.Count}");
+            Require(palette.FindChild("PaletteSettingsHead", true, false) is Label { Text: "SETTINGS" }, fault, "the Settings group has no heading");
+            palette.Type("changed");
+            Require(palette.Rows.Count(SettingsList.IsRow) == 2 && palette.FindChildren("PaletteChanged", "Label", true, false).Count == 2, fault,
+                $"the search for changed finds {palette.Rows.Count(SettingsList.IsRow)} settings and draws {palette.FindChildren("PaletteChanged", "Label", true, false).Count} marks");
+            palette.Type("display scale");
+            palette.Move(palette.Rows.ToList().FindIndex(SettingsList.IsRow));
+            Require(palette.Accept() && ran.Count == 1 && ran[0].Command == SettingsList.Row && ran[0].Argument == "appearance.scale" && !palette.IsOpen, fault,
+                "a setting's row did not run as settings.show with its id");
+
+            // The key map: no control without the host's settings; with them, each control asks for its row.
+            map.Refresh();
+            Require(map.FindChild("KeyMapSettings", true, false) is Control { Visible: false }, fault, "the key map's header shows the keys' controls with no settings given");
+            var keys = new KeySettings("left-hand", false, true, true, 2, 0);
+            map.Settings = () => keys;
+            map.Refresh();
+            Require(map.FindChild("KeyMapSettings", true, false) is Control { Visible: true } && map.FindChild(SettingsList.KeySetControl, true, false) is Button { Text: "Set: left-hand" }
+                && map.FindChild(SettingsList.OwnControl, true, false) is Button { Text: "Own: 2 keys", Visible: true, Disabled: false }, fault, "the key map's header does not show the keys' settings");
+            Require(Marks(map).SequenceEqual(new[] { SettingsList.KeySetControl, SettingsList.DisclosureControl, SettingsList.OwnControl }.Select(control => AppearancePanel.MarkPrefix + control)), fault,
+                "the key map's marks are: " + string.Join(", ", Marks(map)));
+            ((Button)map.FindChild(SettingsList.KeySetControl, true, false)).EmitSignal(BaseButton.SignalName.Pressed);
+            ((CheckButton)map.FindChild(SettingsList.DisclosureControl, true, false)).ButtonPressed = true;
+            ((Button)map.FindChild(SettingsList.OwnControl, true, false)).EmitSignal(BaseButton.SignalName.Pressed);
+            Require(asks.SequenceEqual(new[] { "keymap.preset.set ", KeyDisclosure.Row + " on", "keymap.defaults " }), fault, "the key map's controls asked for: " + string.Join("; ", asks));
+            keys = new KeySettings(KeySets.Default, true, true);
+            map.Refresh();
+            Require(Marks(map).Length == 0 && map.FindChild(SettingsList.OwnControl, true, false) is Button { Visible: false }, fault,
+                "at the defaults and with no store the key map keeps a mark or the own-bindings control");
+            map.Reveal(SettingsList.KeySetControl);
+            Require(map.Shown.Pinned && map.Visible, fault, "showing a key setting did not pin the key map open");
+            map.Shown.Pin(false);
+        }
+        finally
+        {
+            palette.Close();
+            host.RemoveChild(panel); panel.QueueFree(); host.RemoveChild(palette); palette.QueueFree(); host.RemoveChild(map); map.QueueFree();
+        }
+    }
+
+    // A18 (ADR-D03.49), on a mounted editor. The ring shows the menu's entries, each focusable. A drop of an entry on
+    // another's place, a drop out of the ring, a row dropped in, and the three twins each raise one radial.edit, and
+    // after the host runs it the ring shows the edited menu with the entry still selected.
+    private static void RadialEditorGesturesAreEdits(Node host, ChromeFrame frame, string fault)
+    {
+        string root = OS.GetCmdlineUserArgs()[0];
+        var registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "docs/progress/1.0/command-table.json")));
+        Keymap defaults = Keymap.Parse(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "tools/looklab/data/design/keymap.json")), registry);
+        Keymap keymap = defaults;
+        var own = new KeymapOverrides();
+        var model = new PaletteModel(registry, keymap, (command, argument) => null);
+        var editor = new RadialEditor(registry, model, () => keymap, () => frame.Tokens);
+        var edits = new List<string>();
+        editor.Edit += edit =>
+        {
+            edits.Add(edit);
+            if (RadialEdits.Apply(keymap, registry, edit, out RadialMenu? edited, out _) == null) { own.SetRadial(edited!); keymap = own.Over(defaults, registry); }
+        };
+        host.AddChild(editor);
+        try
+        {
+            if (frame.OpenOverlay is { } standing) standing.Close();
+            editor.Open("radial.view");
+            RadialMenu before = defaults.Radials["radial.view"]; int n = before.Entries.Count;
+            Require(editor.IsOpen && editor.Entries.Count == n && editor.Entries.All(entry => entry.FocusMode == Control.FocusModeEnum.All), fault, "the editor does not show the menu's entries, each focusable");
+            Require(editor.MoveLeft.Disabled && !editor.MoveRight.Disabled && !editor.TakeOut.Disabled, fault, "the first entry's twins are not as its place allows");
+            // A drop of entry 1 on entry 3's place.
+            editor.Drop(0, null, editor.PlaceOf(2));
+            Require(edits.SequenceEqual(new[] { RadialEdits.Move("radial.view", 1, 3) }) && editor.Entries.Count == n && editor.Entries[2].Text == RadialEdits.LabelOf(registry, before.Entries[0])
+                && editor.Model!.Selected == 2 && editor.Entries[2].ButtonPressed, fault, "a drop on another place did not move the entry and keep it selected: " + string.Join("; ", edits));
+            // Its twin, the Move left button, brings it back one place.
+            editor.MoveLeft.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(edits.Count == 2 && edits[1] == RadialEdits.Move("radial.view", 3, 2) && editor.Model!.Selected == 1, fault, "Move left did not ask for its move");
+            // A drop beyond the ring takes the entry out; in the hub it does nothing.
+            editor.Drop(1, null, Vector2.Zero);
+            Require(edits.Count == 2, fault, "a drop in the hub edited the menu");
+            editor.Drop(1, null, new Vector2(editor.Reach * 2, 0));
+            Require(edits.Count == 3 && edits[2] == RadialEdits.Remove("radial.view", 2) && editor.Entries.Count == n - 1, fault, "a drop out of the ring did not take the entry out");
+            // A row dropped into the ring joins it; a press of a row does the same.
+            Require(editor.RowButtons.Count > 0 && editor.RowButtons.Count <= RadialEditor.RowsShown, fault, "the editor lists no rows to add");
+            editor.Filter.Text = "help"; editor.Filter.EmitSignal(LineEdit.SignalName.TextChanged, "help");
+            PaletteRow row = model.Rows("help")[0];
+            editor.Drop(-1, row, new Vector2(0, editor.Reach / 2));
+            Require(edits.Count == 4 && edits[3] == RadialEdits.Add("radial.view", row.Command, row.Argument) && editor.Entries.Count == n
+                && editor.Entries[^1].Text == RadialEdits.LabelOf(registry, keymap.Radials["radial.view"].Entries[^1]), fault, "a row dropped into the ring did not join it");
+            editor.Drop(-1, row, new Vector2(editor.Reach * 3, 0));
+            Require(edits.Count == 4, fault, "a row dropped away from the ring joined it");
+        }
+        finally
+        {
+            editor.Close();
+            host.RemoveChild(editor);
+            editor.QueueFree();
+        }
+    }
+
+    // A17 (ADR-D03.49), on a mounted palette. With no radial targets the row menu is its three items. With the
+    // keymap's radials given it shows one more item for each, a press raises the row and the radial, and the edit
+    // that argument asks for adds the row to that menu, which then opens with one more entry.
+    private static void PaletteRowMenuAddsToARadial(Node host, ChromeFrame frame, string fault)
+    {
+        string root = OS.GetCmdlineUserArgs()[0];
+        var registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "docs/progress/1.0/command-table.json")));
+        Keymap keymap = Keymap.Parse(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "tools/looklab/data/design/keymap.json")), registry);
+        var model = new PaletteModel(registry, keymap, (command, argument) => null);
+        var palette = new CommandPalette(model, () => frame.Tokens);
+        var asked = new List<(PaletteRow Row, string Radial)>();
+        palette.Radial += (row, radial) => asked.Add((row, radial));
+        host.AddChild(palette);
+        try
+        {
+            palette.Open(); palette.Type("help"); palette.OpenMenu(0);
+            Require(palette.MenuRow == 0 && Buttons(palette).Count(button => button.Name.ToString().StartsWith("Row", StringComparison.Ordinal)) == 3, fault,
+                "the row menu is not its three items with no radial to add to");
+            palette.RadialTargets = () => keymap.Radials.Values;
+            palette.OpenMenu(-1); palette.OpenMenu(0);
+            PaletteRow row = palette.Rows[0];
+            Button[] items = Buttons(palette).Where(button => button.Name.ToString().StartsWith("RowRadial", StringComparison.Ordinal)).ToArray();
+            Require(items.Length == keymap.Radials.Count && items.All(item => item.FocusMode == Control.FocusModeEnum.All), fault,
+                $"the row menu shows {items.Length} radial items for {keymap.Radials.Count} radial menus");
+            Button toView = items.Single(item => item.Name.ToString() == "RowRadialview");
+            Require(toView.Text == "To " + keymap.Radials["radial.view"].Label, fault, "the item does not name its radial menu: " + toView.Text);
+            toView.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(asked.Count == 1 && asked[0].Row == row && asked[0].Radial == "radial.view" && palette.MenuRow == -1 && palette.IsOpen, fault, "the item did not raise its row and radial once");
+            string? why = RadialEdits.Apply(keymap, registry, RadialEdits.Add(asked[0].Radial, row.Command, row.Argument), out RadialMenu? edited, out _);
+            Require(why == null && edited!.Entries.Count == keymap.Radials["radial.view"].Entries.Count + 1 && edited.Entries[^1].Command == row.Command, fault,
+                "the raised row did not join the radial: " + why);
+            palette.Close();
+            var overlay = new RadialOverlay(registry, (command, argument) => null, () => frame.Tokens);
+            host.AddChild(overlay);
+            overlay.Open(edited!, new Vector2(640, 360));
+            Require(overlay.Entries.Count == edited!.Entries.Count, fault, "the edited radial does not open with its new entry");
+            overlay.Close(); host.RemoveChild(overlay); overlay.QueueFree();
+        }
+        finally
+        {
+            palette.Close();
+            host.RemoveChild(palette);
+            palette.QueueFree();
+        }
+    }
+
+    // A15 (ADR-D03.47), on the mounted overlay. The Grip frame radial's twelve entries stand in four stacks of three,
+    // no two in one place, each with its path's two digits. The first key marks its sector and chooses nothing; the
+    // second chooses the entry, which carries the path. The present frame's entry reads that it is already set. A
+    // plain menu still takes one digit.
+    private static void GripFrameRadialTakesTwoKeys(Node host, ChromeFrame frame, string fault)
+    {
+        string root = OS.GetCmdlineUserArgs()[0];
+        string design = System.IO.Path.Combine(root, "tools/looklab/data/design");
+        var registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "command-rows-d02.json", "command-rows-draft.json", "command-rows-d03.json" })
+            registry.AddRows(System.IO.File.ReadAllText(System.IO.Path.Combine(design, rows)));
+        // A cap's 12 frames: the even orders of its four corners.
+        int[] corners = { 7, 9, 11, 13 };
+        var orders = new List<GripOrder>();
+        for (int a = 0; a < 4; a++) for (int b = 0; b < 4; b++) for (int c = 0; c < 4; c++) for (int d = 0; d < 4; d++)
+        {
+            int[] order = { a, b, c, d };
+            if (order.Distinct().Count() != 4) continue;
+            int inversions = 0;
+            for (int i = 0; i < 4; i++) for (int j = i + 1; j < 4; j++) if (order[i] > order[j]) inversions++;
+            if (inversions % 2 != 0) continue;
+            orders.Add(new GripOrder(orders.Count, order.Select((corner, i) => new GripMark(i + 1, (i + 1).ToString(), corners[corner], new double[4])).ToArray(), Array.Empty<GripKey>()));
+        }
+        var grip = new GripFrame();
+        grip.Set(150, orders[0].Frame, orders);
+        Require(grip.Ready && grip.Radial() is { InSectors: true, Sectors.Count: 4, Entries.Count: 12 }, fault, "the Grip frame radial is not four sectors of three");
+
+        if (frame.OpenOverlay is { } standing) standing.Close();
+        var overlay = new RadialOverlay(registry, (command, argument) => command == GripFrame.PathRow ? grip.PathReason(argument) : null, () => frame.Tokens);
+        var chosen = new List<RadialEntry>();
+        overlay.Chosen += chosen.Add;
+        host.AddChild(overlay);
+        try
+        {
+            overlay.Open(grip.Radial()!, new Vector2(640, 360));
+            Require(overlay.IsOpen && overlay.Entries.Count == 12 && overlay.First == 0, fault, "the Grip frame radial did not open with its twelve entries");
+            for (int i = 0; i < 12; i++)
+            {
+                Require(overlay.Entries[i].GetNodeOrNull<Label>("RadialDigits")?.Text == RadialHold.Digits(i, new[] { 3, 3, 3, 3 }), fault, $"entry {i + 1} does not show its path's two digits");
+                for (int j = i + 1; j < 12; j++)
+                    Require(!new Rect2(overlay.Entries[i].Position, overlay.Entries[i].Size).Intersects(new Rect2(overlay.Entries[j].Position, overlay.Entries[j].Size)), fault,
+                        $"entries {i + 1} and {j + 1} share a place: {overlay.Entries[i].Position} {overlay.Entries[i].Size} and {overlay.Entries[j].Position} {overlay.Entries[j].Size}");
+            }
+            Require(overlay.Entries[0].TooltipText == RowGate.Prefix + GripFrame.AlreadySet, fault, "the present frame's entry does not say it is already set: " + overlay.Entries[0].TooltipText);
+            Require(overlay.Entries.Skip(1).All(entry => !entry.TooltipText.StartsWith(RowGate.Prefix, StringComparison.Ordinal)), fault, "another frame's entry reads unavailable");
+            Require(overlay.Key("3") && overlay.IsOpen && overlay.First == 3 && chosen.Count == 0, fault, "the path's first key did not mark its sector alone");
+            Require(!overlay.Key("4") && overlay.IsOpen && overlay.First == 3 && chosen.Count == 0, fault, "a second key past the sector's three entries was taken");
+            Require(overlay.Key("2") && !overlay.IsOpen && chosen.Count == 1 && chosen[0].Command == GripFrame.PathRow && chosen[0].Argument == "3 2", fault,
+                "the path 3 2 did not choose its entry");
+            overlay.Open(grip.Radial()!, new Vector2(640, 360));
+            Require(overlay.First == 0 && !overlay.Key("5") && overlay.IsOpen && chosen.Count == 1, fault, "a reopened menu kept a first key, or took a fifth sector");
+            overlay.Close();
+            overlay.Open(new RadialMenu("radial.plain", "Plain", new[] { new RadialEntry(GripFrame.PathRow, "1 2", "One"), new RadialEntry(GripFrame.PathRow, "1 3", "Two") }), new Vector2(640, 360));
+            Require(overlay.Key("2") && !overlay.IsOpen && chosen.Count == 2 && chosen[1].Argument == "1 3", fault, "a plain menu no longer takes one digit");
+            // A16 (ADR-D03.48): the twist radial's eleven entries, in four pairs and the three half-turns; none shares
+            // a place, a pair takes two keys from 1 to 2, and the half-turns are sector 5.
+            RadialMenu twists = grip.TwistRadial()!;
+            overlay.Open(twists, new Vector2(640, 360));
+            Require(overlay.Entries.Count == 11, fault, "the twist radial did not open with its eleven entries");
+            for (int i = 0; i < 11; i++)
+            {
+                Require(overlay.Entries[i].GetNodeOrNull<Label>("RadialDigits")?.Text == RadialHold.Digits(i, GripFrame.TwistSectors), fault, $"twist {i + 1} does not show its path's two digits");
+                for (int j = i + 1; j < 11; j++)
+                    Require(!new Rect2(overlay.Entries[i].Position, overlay.Entries[i].Size).Intersects(new Rect2(overlay.Entries[j].Position, overlay.Entries[j].Size)), fault,
+                        $"twists {i + 1} and {j + 1} share a place: {overlay.Entries[i].Position} {overlay.Entries[i].Size} and {overlay.Entries[j].Position} {overlay.Entries[j].Size}");
+            }
+            Require(overlay.Key("2") && overlay.First == 2 && !overlay.Key("3") && overlay.IsOpen, fault, "a pair took a third entry");
+            Require(overlay.Key("2") && !overlay.IsOpen && chosen.Count == 3 && chosen[2].Command == GripFrame.AppendRow && chosen[2].Argument == grip.TwistText(grip.Twists()[3]), fault,
+                "the path 2 2 did not choose the second pair's inverse");
+            overlay.Open(twists, new Vector2(640, 360));
+            Require(overlay.Key("5") && overlay.Key("3") && chosen.Count == 4 && chosen[3].Argument == grip.TwistText(grip.Twists()[10]), fault, "the path 5 3 did not choose the third half-turn");
+        }
+        finally
+        {
+            overlay.Close();
+            host.RemoveChild(overlay);
+            overlay.QueueFree();
+        }
     }
 
     // A14 beside ADR-D02.42, on the mounted frame's own key path (ChromeFrame.Press and its unhandled-key handler).

@@ -126,6 +126,33 @@ public static class PracticeMark
 
 public sealed record CompletionEntry(int Orbit, string Name, int Revision, string? AfterEntry, bool Moment, bool Sample);
 
+// ADR-D03.35 (B9): the completion check a host keeps on sample data. It looks at the opening and whenever the sample
+// state or the History changes. A step, an undo and a redo change the History and leave the sample state as it is, so
+// a check that followed the state alone would miss them, and an orbit whose step was undone would not be earned by
+// the next step. With the reward rule on (`earned`) a completion is earned by the last entry that is applied in full
+// (the rule of MoveHistory.Applied), and an orbit whose entry does not stand can be earned again by a later entry.
+// With no entry applied nothing is earned, except at the opening, before any entry exists.
+public sealed class CompletionWatch
+{
+    private readonly SolvingDemo demo;
+    private readonly MoveHistory moves;
+    private readonly CompletionLog log;
+    private readonly Func<bool> earned;
+
+    public CompletionWatch(SolvingDemo demo, MoveHistory moves, CompletionLog log, Func<bool> earned)
+    {
+        this.demo = demo; this.moves = moves; this.log = log; this.earned = earned;
+        demo.Changed += Look; moves.Changed += Look; Look();
+    }
+
+    public void Look()
+    {
+        SolvingState state = demo.State; bool rule = earned();
+        string? earnedBy = rule ? moves.LastApplied : moves.Entries.LastOrDefault()?.Id;
+        log.Check(state, state.Revision, earnedBy, sample: true, rule ? moves.Applied : null, opening: moves.Entries.Count == 0);
+    }
+}
+
 public sealed class CompletionLog
 {
     private readonly List<CompletionEntry> entries = new();

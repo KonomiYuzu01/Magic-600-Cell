@@ -643,9 +643,12 @@ class B9EarnedAgain(unittest.TestCase):
 
     def test_the_shell_earns_by_the_last_applied_entry(self):
         session = text(PROJECT / "D02" / "ShellSession.cs")
-        self.assertIn("string? earnedBy = history.EarnedMarks ? moves.LastApplied : moves.Entries.LastOrDefault()?.Id;", session)
-        self.assertIn("log.Check(state, state.Revision, earnedBy, sample: true, history.EarnedMarks ? moves.Applied : null, opening: moves.Entries.Count == 0);", session)
-        self.assertNotIn("(moves.Cursor > 0 ? moves.Entries[moves.Cursor - 1].Id : null)", session)
+        cells = text(LAB / "app" / "Chrome" / "Model" / "SessionCells.cs")
+        # The shell keeps the model's watch, which holds the call.
+        self.assertIn("if (sample?.Solve.Demo is { } demo) _ = new CompletionWatch(demo, moves, log, () => history.EarnedMarks);", session)
+        self.assertNotIn("log.Check(", session)
+        self.assertIn("string? earnedBy = rule ? moves.LastApplied : moves.Entries.LastOrDefault()?.Id;", cells)
+        self.assertIn("log.Check(state, state.Revision, earnedBy, sample: true, rule ? moves.Applied : null, opening: moves.Entries.Count == 0);", cells)
         history = text(LAB / "app" / "Chrome" / "Model" / "Session.cs")
         # The earning entry and Applied share one rule.
         self.assertIn("get { int full = Cursor - (Inner > 0 ? 1 : 0); return full > 0 ? entries[full - 1].Id : null; }", history)
@@ -655,8 +658,17 @@ class B9EarnedAgain(unittest.TestCase):
     def test_the_console_test_drives_the_shells_call_at_one_revision(self):
         tests = text(LAB / "tests" / "D03BTests.cs")
         self.assertEqual(tests.count("D03B9TheShellsCheckAtOneRevision"), 3)
-        self.assertIn("return log.Check(state, state.Revision, moves.LastApplied, sample: true, moves.Applied, opening: moves.Entries.Count == 0);", tests)
+        self.assertIn("var watch = new CompletionWatch(demo, moves, log, () => true);", tests)
         self.assertNotIn("log.Check(solved, 9,", tests)
+
+    def test_the_watch_follows_the_history_as_well_as_the_sample_state(self):
+        # A step, an undo and a redo change the History and leave the sample state as it is (the read of 1bc08305).
+        cells = text(LAB / "app" / "Chrome" / "Model" / "SessionCells.cs")
+        self.assertIn("demo.Changed += Look; moves.Changed += Look; Look();", cells)
+        tests = text(LAB / "tests" / "D03BTests.cs")
+        for needs in ('"the entries that stand after another step"', '"the entries that stand after the second undo"',
+                      '"the entries that stand after redo"'):
+            self.assertIn(needs, tests)
 
     def test_the_frames_two_switches_are_tied_to_the_d03_overlay(self):
         chrome = text(PROJECT / "ShellChrome.cs")

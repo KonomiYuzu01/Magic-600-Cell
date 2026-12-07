@@ -27,6 +27,18 @@ internal static partial class Program
         (nameof(D03A13LayoutKeysLeaveWorkspaceSet), D03A13LayoutKeysLeaveWorkspaceSet),
         (nameof(D03A14TheCoreLoopsKeys), D03A14TheCoreLoopsKeys),
         (nameof(D03A14SeatKeysAndTextKeepTheirKeys), D03A14SeatKeysAndTextKeepTheirKeys),
+        (nameof(D03A14TheTargetStepPassesTheBuffers), D03A14TheTargetStepPassesTheBuffers),
+        (nameof(D03A14XOnAHoveredRailCell), D03A14XOnAHoveredRailCell),
+        (nameof(D03P24TheCommitKeys), D03P24TheCommitKeys),
+        (nameof(D03A15TheGripFramePaths), D03A15TheGripFramePaths),
+        (nameof(D03A15TheRadialInSectors), D03A15TheRadialInSectors),
+        (nameof(D03A16TheElevenTwists), D03A16TheElevenTwists),
+        (nameof(D03A16TheTwistRadial), D03A16TheTwistRadial),
+        (nameof(D03A17RadialEdits), D03A17RadialEdits),
+        (nameof(D03A17TheKeymapFileCarriesTheRadials), D03A17TheKeymapFileCarriesTheRadials),
+        (nameof(D03A18EveryDragHasAKeyboardTwin), D03A18EveryDragHasAKeyboardTwin),
+        (nameof(D03A19EverySetting), D03A19EverySetting),
+        (nameof(D03A19TheSettingsGroup), D03A19TheSettingsGroup),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -47,7 +59,7 @@ internal static partial class Program
         var commands = rows.RootElement.GetProperty("commands").EnumerateArray().ToArray();
         var ids = commands.Select(row => row.GetProperty("id").GetString()).ToArray();
         Sequence(ids, new[] { "appearance.high_contrast.set", "camera.link", "learn.card.open", "learn.level.try", "layout.focus.toggle", "layout.maximise.toggle", "script.bar", "appearance.rewards.set",
-            "target.block.next" }, "the D03 draft rows differ");
+            "target.block.next", "grip.frame.path", "grip.frame.radial", "twist.radial", "settings.show" }, "the D03 draft rows differ");
         Equal(ids.Distinct().Count(), ids.Length, "a D03 draft row is repeated");
         foreach (var row in commands)
         {
@@ -79,7 +91,7 @@ internal static partial class Program
         bar = bar.Substring(0, bar.IndexOf("public sealed partial class PreviewPanel", StringComparison.Ordinal));
         Check(bar.Contains("Safe.Raise(Command, \"operation.execute\", null)", StringComparison.Ordinal) && !bar.Contains("\"operation.preview.commit\"", StringComparison.Ordinal), "the bar does not commit through operation.execute");
         string keymap = Read("data/design/keymap.json");
-        Check(!keymap.Contains("\"operation.execute\"", StringComparison.Ordinal) && keymap.Contains("\"operation.preview.commit\"", StringComparison.Ordinal), "the default keymap changed (PV-7)");
+        Check(keymap.Contains("\"operation.execute\"", StringComparison.Ordinal) && !keymap.Contains("\"operation.preview.commit\"", StringComparison.Ordinal), "the default keymap binds the one-press row (PV-7, D03-P-24)");
         Check(Read("app/Live/LabDemo.cs").Contains("case \"operation.execute\":", StringComparison.Ordinal), "the sample host does not commit through operation.execute");
     }
 
@@ -516,6 +528,152 @@ internal static partial class Program
         Check(ui.Contains("SeatAndTextKeysOnTheFramesKeyPath(host, frame, fault);", StringComparison.Ordinal), "the d03-ui lane does not press the keys");
     }
 
+    // A14 (ADR-D03.30; D03-S-07, part): on a hovered rail cell X is that orbit's lock. It runs the table's
+    // protection.orbit.set where the orbit has no whole lock and protection.orbit.unlock where it has one. Away from
+    // the rail, with an argument, or for another row, the key keeps its own row. A position the solver protected keeps
+    // its mark through the orbit's lock and unlock.
+    private static void D03A14XOnAHoveredRailCell()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string row in new[] { BlockKeys.OrbitSetRow, BlockKeys.OrbitUnlockRow })
+            Check(registry.Commands.ContainsKey(row) && BlockKeys.Handles(row), row + " is not a row of the table that the keys carry");
+        Equal((BlockKeys.OrbitSetRow, BlockKeys.OrbitUnlockRow), ("protection.orbit.set", "protection.orbit.unlock"), "the table's orbit rows");
+
+        var demo = new SolvingDemo(Atlas); SolvingState state = demo.State; int working = state.Orbit;
+        var set = new BlockSet(state.Atlas); var locks = new PositionLocks(); string said = "";
+        string? Do(string command, string? argument = null) => BlockKeys.Run(command, argument, demo, set, locks, null, out said);
+        int open = state.Atlas.StageOrder.First(o => o != working && !state.Residuals[o].Protection.HasFlag(ProtectionKinds.Orbit));
+        ProtectionKinds given = state.Residuals[open].Protection; string name = OrbitAtlas.Name(open);
+
+        // The key's row on the rail: by what the hovered orbit has now.
+        Equal(BlockKeys.OnRail(BlockKeys.ProtectRow, null, open, state), (BlockKeys.OrbitSetRow, name), "X on an unlocked cell");
+        Equal(BlockKeys.OnRail(BlockKeys.ProtectRow, null, null, state), null, "X away from the rail");
+        Equal(BlockKeys.OnRail(BlockKeys.ProtectRow, "p0003", open, state), null, "X with a position");
+        Equal(BlockKeys.OnRail(BlockKeys.ReleaseRow, null, open, state), null, "Shift+X on a cell");
+        Equal(BlockKeys.OnRail(BlockKeys.AddRow, null, open, state), null, "C on a cell");
+        Equal(Do(BlockKeys.OrbitSetRow, name), null, "the lock");
+        Equal(said, $"Locked {name}: whole orbit", "the lock's words");
+        Check(state.Residuals[open].Protection == (given | ProtectionKinds.Orbit) && state.Residuals[open].Lock == OrbitLock.Whole, "the orbit is not locked whole");
+        Equal(Do(BlockKeys.OrbitSetRow, name), name + " is already locked", "the lock twice");
+        Equal(BlockKeys.OnRail(BlockKeys.ProtectRow, null, open, state), (BlockKeys.OrbitUnlockRow, name), "X on a locked cell");
+        Equal(Do(BlockKeys.OrbitUnlockRow, name), null, "the unlock");
+        Equal(said, $"Unlocked {name}: {Protections.Words(given)}", "the unlock's words");
+        Equal(state.Residuals[open].Protection, given, "the orbit's protection after the unlock");
+        Equal(Do(BlockKeys.OrbitUnlockRow, name), name + " is not locked", "the unlock twice");
+
+        // Arguments: an orbit of the atlas, and nothing else.
+        Equal(BlockKeys.ArgumentReason(BlockKeys.OrbitSetRow, null), BlockKeys.BadOrbit, "no orbit");
+        Equal(BlockKeys.ArgumentReason(BlockKeys.OrbitUnlockRow, "p0003"), BlockKeys.BadOrbit, "a position for an orbit");
+        Equal(BlockKeys.ArgumentReason(BlockKeys.OrbitSetRow, "O35"), BlockKeys.BadOrbit, "an orbit outside the atlas");
+        Equal(BlockKeys.ArgumentReason(BlockKeys.OrbitSetRow, "O07"), null, "an orbit");
+
+        // A position the solver protected keeps its mark through the orbit's lock and unlock, and the lock keeps its
+        // own through a release.
+        Equal(demo.SetTarget(OrbitAtlas.Position(state.Unfinished()[0])), null, "the Target");
+        state.Residual.Protection = ProtectionKinds.Block; string home = OrbitAtlas.Name(working);
+        Equal(Do(BlockKeys.ProtectRow), null, "X on the Target");
+        Equal(Do(BlockKeys.OrbitSetRow, home), null, "the working orbit's lock");
+        Equal(state.Residual.Protection, ProtectionKinds.Block | ProtectionKinds.Position | ProtectionKinds.Orbit, "the working orbit's protection, locked");
+        Equal(Do(BlockKeys.OrbitUnlockRow, home), null, "the working orbit's unlock");
+        Equal(state.Residual.Protection, ProtectionKinds.Block | ProtectionKinds.Position, "the protected position after the unlock");
+        Equal(Do(BlockKeys.OrbitSetRow, home), null, "the working orbit's lock again");
+        Equal(Do(BlockKeys.ReleaseRow), null, "Shift+X under the lock");
+        Equal(state.Residual.Protection, ProtectionKinds.Block | ProtectionKinds.Orbit, "the lock after the release");
+        Equal(Do(BlockKeys.OrbitUnlockRow, home), null, "the last unlock");
+        Equal(state.Residual.Protection, ProtectionKinds.Block, "the working orbit's protection at the end");
+
+        // Only a key on a hovered cell is redirected: the sample mount asks the rail, and the shell asks it on its key
+        // path alone, so the key's notice names the row that ran.
+        Check(Read("app/Live/SampleMount.cs").Contains("BlockKeys.OnRail(command, argument, Solve.Rail.Hovered, Solve.Demo.State)", StringComparison.Ordinal), "the sample mount does not ask the rail");
+        string shellKeys = Repo("renderer/shell/project/ShellChrome.cs");
+        Equal(shellKeys.Split("OnRail(").Length - 1, 1, "the shell asks the rail off its key path");
+        Check(shellKeys.Contains("if (sample?.OnRail(binding.Command, binding.Argument) is { } onRail) RunKey(binding.Key, onRail.Command, onRail.Argument, null, UserEvent.Key(binding.Key));", StringComparison.Ordinal), "the shell's key path does not ask the rail");
+    }
+
+    // D03-P-24 (ADR-D03.32; PV-7): the commit keys. Ctrl+Enter outside the editor raises the table's operation.execute,
+    // and inside the editor Ctrl+Shift+Enter does, where Ctrl+Enter previews. operation.preview.commit has no default
+    // key, as its frozen row says. A run never shares a key with either commit row (ADR-D01.58).
+    private static void D03P24TheCommitKeys()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" })
+            registry.AddRows(Read(rows));
+        registry.Add(new ChromeCommand("script.sweep.ring", "sweep.6cs: ring", "query", new[] { "any" }, ""));
+        Keymap defaults = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, defaults);
+        foreach (Keymap map in new[] { defaults, keys })
+        {
+            Equal(map.Resolve("Ctrl+Enter", new[] { Keymap.Global })?.Command, "operation.execute", "Ctrl+Enter outside the editor");
+            Equal(map.Resolve("Ctrl+Enter", new[] { "global-view", Keymap.Global })?.Command, "operation.execute", "Ctrl+Enter over a view");
+            Equal(map.Resolve("Ctrl+Enter", new[] { "editor", Keymap.Global })?.Command, "operation.preview", "Ctrl+Enter in the editor");
+            Equal(map.Resolve("Ctrl+Shift+Enter", new[] { "editor", Keymap.Global })?.Command, "operation.execute", "Ctrl+Shift+Enter in the editor");
+            Check(map.Resolve("Ctrl+Shift+Enter", new[] { Keymap.Global }) == null, "Ctrl+Shift+Enter is bound outside the editor");
+            Check(map.Bindings.All(b => b.Command != "operation.preview.commit"), "operation.preview.commit has a default key");
+            Equal(map.KeysFor(KeyRules.Commit, null), "Ctrl+Enter, Ctrl+Shift+Enter", "the commit bar's key hint");
+            Equal(KeyRules.RunCommitClashes(map).Count, 0, "a shipped key both runs and commits");
+        }
+        Equal(KeyRules.Commit, "operation.execute", "the commit row");
+        Check(KeyRules.Commits("operation.execute") && KeyRules.Commits("operation.preview.commit") && !KeyRules.Commits("operation.preview"), "the commit rows");
+        // A solver's own key on the one-press row is a commit key too, and a run on either commit key is seen.
+        const string head = "{ \"format\": \"magic600-design-keymap\", \"version\": 1, \"radials\": {}, \"bindings\": [";
+        Keymap own = Keymap.Parse(head + "{ \"key\": \"F9\", \"context\": \"global\", \"command\": \"operation.preview.commit\" }, { \"key\": \"F9\", \"context\": \"editor\", \"command\": \"script.sweep.ring\" } ] }", registry, defaults);
+        Sequence(KeyRules.RunCommitClashes(own), new[] { "F9 in editor" }, "a run on the one-press row's key");
+        Keymap clash = Keymap.Parse(head + "{ \"key\": \"Ctrl+Shift+Enter\", \"context\": \"editor\", \"command\": \"script.sweep.ring\" }, { \"key\": \"Ctrl+Shift+Enter\", \"context\": \"global\", \"command\": \"operation.execute\" } ] }", registry, defaults);
+        Sequence(KeyRules.RunCommitClashes(clash), new[] { "Ctrl+Shift+Enter in editor" }, "a run on the commit key");
+
+        // The hosts: the bar's hint, the editor's commit key and the shell's preview keys all name the commit row.
+        foreach (string file in new[] { "app/Live/LabDemo.cs", "app/Live/LabFrame.cs", "app/Live/SampleMount.cs" })
+            Check(Read(file).Contains("KeysFor(KeyRules.Commit, null)", StringComparison.Ordinal) && !Read(file).Contains("KeysFor(\"operation.preview.commit\"", StringComparison.Ordinal), file + " hints the one-press row's keys");
+        Check(Read("app/Live/LabScripts.cs").Contains("Editor.CommitKey += () => run(KeyRules.Commit, null);", StringComparison.Ordinal), "the editor's commit key raises another row");
+        Check(Read("app/Live/LabScripts.cs").Contains("KeyRules.Commits(b.Command)", StringComparison.Ordinal), "a run may be bound on a commit key");
+        string shell = Repo("renderer/shell/project/ShellChrome.cs");
+        Equal(shell.Split("KeysFor(KeyRules.Commit, null)").Length - 1, 2, "the shell's commit bar hints");
+        Check(!shell.Contains("KeysFor(\"operation.preview.commit\"", StringComparison.Ordinal), "the shell hints the one-press row's keys");
+        Check(shell.Contains("!(ShellPreview.Handles(binding.Command) || binding.Command == RowsA.CommitRow)", StringComparison.Ordinal), "the shell's preview keys do not take the commit key");
+    }
+
+    // A14 (ADR-D03.30; T3-M2-2): E steps the Target to the next unfinished position and passes Buffer A and Buffer B,
+    // as Shift+E does, so the step never makes an ill-formed tuple. Naming a buffer's position outright is the
+    // solver's own act: its ill-formed tuple is kept and shown, never corrected.
+    private static void D03A14TheTargetStepPassesTheBuffers()
+    {
+        var demo = new SolvingDemo(Atlas); SolvingState state = demo.State;
+        IReadOnlyList<int> open = state.Unfinished();
+        int[] free = open.Where(p => p != state.BufferA && p != state.BufferB).ToArray();
+        Check(free.Length >= 2 && free.Length == open.Count - 2, "the sample's two buffers are not among its unfinished positions");
+        var seen = new List<int>();
+        for (int i = 0; i < free.Length; i++)
+        {
+            int from = state.Target!.Value;
+            Equal(demo.SetTarget(null), null, "E");
+            Equal(state.Target, free.Where(p => p > from).DefaultIfEmpty(free[0]).First(), "E's step from " + OrbitAtlas.Position(from));
+            Equal(state.Problems().Count, 0, "E left an ill-formed tuple");
+            seen.Add(state.Target!.Value);
+        }
+        Sequence(seen.OrderBy(p => p), free, "one round of E");
+
+        // The solver names a buffer's position: the tuple is ill-formed and stays so until the solver acts. E is such
+        // an act, and it goes on from there to a position that is no buffer.
+        int a = state.BufferA!.Value;
+        Equal(demo.SetTarget(OrbitAtlas.Position(a)), null, "naming Buffer A's position");
+        Equal(state.Problems().Single().Text, "Target and Buffer A are one position", "the named Target's tuple");
+        Equal(demo.SetTarget(null), null, "E from a buffer");
+        Equal(state.Target, free.Where(p => p > a).DefaultIfEmpty(free[0]).First(), "E's step from Buffer A");
+        Equal(state.Problems().Count, 0, "E from a buffer left an ill-formed tuple");
+
+        // With every unfinished position a buffer the step says so, and the Target stays.
+        Check(demo.Show("endgame"), "the endgame state");
+        state = demo.State; open = state.Unfinished();
+        Equal(open.Count, 2, "the endgame's unfinished positions");
+        int home = Enumerable.Range(0, state.Facts.Pieces).First(p => !open.Contains(p));
+        (state.Target, state.BufferA, state.BufferB) = (home, open[0], open[1]);
+        Equal(demo.SetTarget(null), "every unfinished position in this orbit is a buffer", "E with only buffers left");
+        Equal(state.Target, home, "a refused step moved the Target");
+        state.BufferB = null;
+        Equal(demo.SetTarget(null), null, "E with one buffer cleared");
+        Equal(state.Target, open[1], "E's step to the one free position");
+    }
+
     // A14 (ADR-D03.30; T3-Q4 (A); D03-S-01, S-07 (part), S-10): the core loop's remaining keys. The D03 key overlay
     // binds five keys in the two view contexts and nowhere else, and S stays unbound. On sample data, Shift+E steps the
     // Target through the active block's members in the solver's own order, C and Shift+C add the piece at the Target to
@@ -636,5 +794,473 @@ internal static partial class Program
         Equal(state.Target, still[0], "the step with no Target");
         // No key moved a piece.
         Sequence(state.Displaced(orbit).OrderBy(pair => pair.Key).Select(pair => (pair.Key, pair.Value)), before, "a key moved a piece");
+    }
+
+    // The 12 Grip frames of a cap with corners a, b, c, d: the even orders of the four corners, in a list order that
+    // follows no path order (the frame numbers are shuffled on purpose).
+    private static GripOrder[] D03A15Orders(params int[] corners)
+    {
+        var orders = new List<GripOrder>();
+        int[] at = { 0, 1, 2, 3 };
+        foreach (int a in at) foreach (int b in at) foreach (int c in at) foreach (int d in at)
+        {
+            int[] order = { a, b, c, d };
+            if (order.Distinct().Count() != 4) continue;
+            int inversions = 0;
+            for (int i = 0; i < 4; i++) for (int j = i + 1; j < 4; j++) if (order[i] > order[j]) inversions++;
+            if (inversions % 2 != 0) continue;
+            orders.Add(new GripOrder((orders.Count * 7 + 3) % 12,
+                order.Select((corner, i) => new GripMark(i + 1, (i + 1).ToString(), corners[corner], new double[4])).ToArray(), Array.Empty<GripKey>()));
+        }
+        return orders.ToArray();
+    }
+
+    // A15 (ADR-D03.47; T5-Q4 (1); D03-L-10 (part), D03-C-16): the Grip frame radial's two-key paths. The first key is
+    // the present mark of the corner that takes mark 1; the second counts the three other present marks in ascending
+    // order and names the one whose corner takes mark 2. The 12 paths reach the 12 frames once each, a path resolves
+    // through the corners and not through a list position, and the present frame's path says it is already set.
+    private static void D03A15TheGripFramePaths()
+    {
+        var grip = new GripFrame();
+        Equal(grip.Paths().Count, 0, "paths with no grip");
+        Equal(grip.PathReason("1 2"), GripFrame.NeedsSession);
+        Check(grip.Radial() == null && grip.Selection("1 2") == null, "a radial with no grip");
+        GripOrder[] orders = D03A15Orders(7, 9, 11, 13);
+        Equal(orders.Length, 12); Equal(orders.Select(order => order.Frame).Distinct().Count(), 12, "the frames' numbers");
+        foreach (GripOrder present in orders)
+        {
+            Check(grip.Set(150, present.Frame, orders) || grip.Frame == present.Frame, "set frame " + present.Frame);
+            IReadOnlyList<GripPath> paths = grip.Paths();
+            Sequence(paths.Select(path => (path.First, path.Second)), new[] { 1, 2, 3, 4 }.SelectMany(first => new[] { 1, 2, 3 }.Select(second => (first, second))), "the paths' keys");
+            // Once each: the 12 paths name the 12 frames.
+            Sequence(paths.Select(path => path.Frame!.Value).OrderBy(frame => frame), Enumerable.Range(0, 12), "the paths do not reach each frame once, from frame " + present.Frame);
+            foreach (GripPath path in paths)
+            {
+                // The second key counts the other three marks upward.
+                int[] others = new[] { 1, 2, 3, 4 }.Where(mark => mark != path.First).ToArray();
+                Equal(path.MarkTwo, others[path.Second - 1]);
+                // Through the group: the frame's marks 1 and 2 sit on the corners that carry the two named marks now.
+                GripOrder to = orders.Single(order => order.Frame == path.Frame);
+                Equal(to.Marks[0].Corner, present.Marks[path.First - 1].Corner);
+                Equal(to.Marks[1].Corner, present.Marks[path.MarkTwo - 1].Corner);
+                Equal(path.Present, to.Frame == present.Frame);
+                string keys = path.First + " " + path.Second;
+                Equal(grip.Selection(keys), path.Present ? null : "150 " + to.Frame);
+                Equal(grip.PathReason(keys), path.Present ? GripFrame.AlreadySet : null);
+            }
+            // The present frame is the path 1 1: mark 1 stays, and the lowest other mark, 2, stays.
+            Check(paths.Single(path => path.Present) is { First: 1, Second: 1, MarkTwo: 2 }, "the present frame's path");
+        }
+        // The same keys name another frame once the frame changes: the digits follow the present frame.
+        Check(grip.Set(orders[0].Frame) || grip.Frame == orders[0].Frame, "back to the first frame");
+        string before = grip.Selection("3 2")!;
+        Check(grip.Set(int.Parse(before.Split(' ')[1])), "the path 3 2 was set");
+        Check(grip.Selection("3 2") != before, "the path 3 2 names the same frame from another frame");
+        // A frame the cap does not take: its path stays in its place and says why.
+        var some = new GripFrame();
+        Check(some.Set(150, orders[0].Frame, orders.Take(5).ToArray()), "a cap with five frames");
+        Equal(some.Paths().Count, 12); Equal(some.Paths().Count(path => path.Frame != null), 5);
+        GripPath missing = some.Paths().First(path => path.Frame == null);
+        Equal(some.PathReason(missing.First + " " + missing.Second), GripFrame.NotTaken);
+        Equal(some.Selection(missing.First + " " + missing.Second), null);
+        // The argument is two digits.
+        foreach (string bad in new[] { "", "3", "5 1", "1 4", "0 1", "1 0", "12", "1 2 3", "a b" }) Equal(grip.PathReason(bad), GripFrame.BadPath, bad);
+        Equal(grip.PathReason(null), GripFrame.BadPath);
+    }
+
+    // A15: the radial is four sectors of three entries. Each entry runs the path row with its two keys, and a menu in
+    // sectors is laid out in four stacks, chosen by a path of two keys or by the entry nearest the pointer.
+    private static void D03A15TheRadialInSectors()
+    {
+        var grip = new GripFrame();
+        GripOrder[] orders = D03A15Orders(7, 9, 11, 13);
+        Check(grip.Set(150, orders[4].Frame, orders), "set the grip");
+        RadialMenu menu = grip.Radial()!;
+        Equal(menu.Id, GripFrame.RadialRow); Sequence(menu.Sectors!, new[] { 3, 3, 3, 3 }, "the sectors"); Equal(menu.Entries.Count, 12);
+        Check(menu.InSectors, "the menu's sectors do not hold its entries");
+        Check(menu.Entries.All(entry => entry.Command == GripFrame.PathRow && entry.Label != null), "an entry is not the path row with a label");
+        Sequence(menu.Entries.Select(entry => entry.Argument), grip.Paths().Select(path => path.First + " " + path.Second), "the entries' paths");
+        Equal(menu.Entries[0].Label, "Set now: 1 and 2 stay");
+        Equal(menu.Entries[7].Label, "Mark 3 to 1, 2 to 2");
+        // A path's two keys name an entry: the sector, then the entry in it.
+        int[] four = { 3, 3, 3, 3 };
+        Equal(RadialHold.Entry(1, 1, four), 0); Equal(RadialHold.Entry(3, 2, four), 7); Equal(RadialHold.Entry(4, 3, four), 11);
+        foreach ((int first, int second) in new[] { (0, 1), (5, 1), (1, 0), (1, 4) }) Equal(RadialHold.Entry(first, second, four), -1);
+        Equal(RadialHold.Where(7, four), (2, 1)); Equal(RadialHold.Where(12, four), (-1, -1)); Equal(RadialHold.Where(-1, four), (-1, -1));
+        Equal(RadialHold.Digits(7, four), "32"); Equal(RadialHold.Digits(7, null), "8");
+        Equal(RadialHold.PathHint(3, four), "3, then 1 to 3");
+        // The four stacks: up, right, down and left, each of three rows; no entry meets another or the hub.
+        RadialLayout layout = RadialHold.Layout(four, 182, 39.2, 42);
+        Equal(layout.Places.Count, 12);
+        Check(layout.Places.Take(3).All(place => place.X == 0 && place.Y < 0) && layout.Places.Skip(3).Take(3).All(place => place.X > 0)
+            && layout.Places.Skip(6).Take(3).All(place => place.X == 0 && place.Y > 0) && layout.Places.Skip(9).All(place => place.X < 0), "the stacks' directions");
+        for (int s = 0; s < 4; s++) Check(layout.Places[3 * s].Y < layout.Places[3 * s + 1].Y && layout.Places[3 * s + 1].Y < layout.Places[3 * s + 2].Y, "a stack's rows");
+        D03A15NothingMeets(layout, 182, 39.2, 42);
+        // The ring is the smallest of its steps: one step in, something meets.
+        Check(layout.Radius > 42 + 39.2 && layout.ReachX >= layout.Radius + 91 && layout.ReachY > layout.Radius * .8, "the ring's reach");
+        // The pointer names the nearest entry, and none inside the hub.
+        for (int i = 0; i < 12; i++) Equal(RadialHold.Nearest(layout.Places[i].X + 3, layout.Places[i].Y - 2, layout.Places, 42), i);
+        Equal(RadialHold.Nearest(5, 5, layout.Places, 42), -1);
+        Equal(RadialHold.Nearest(50, 50, Array.Empty<(double, double)>(), 30), -1);
+        // A plain menu is as it was.
+        var plain = new RadialMenu("radial.view", "View", Array.Empty<RadialEntry>());
+        Check(plain.Sectors == null && !plain.InSectors, "a plain menu has sectors");
+        Check(!new RadialMenu("x", "X", menu.Entries, new[] { 3, 3 }).InSectors && !new RadialMenu("x", "X", menu.Entries, new[] { 12, 0 }).InSectors, "sectors that do not hold the entries");
+        Equal(RadialHold.Direction(0, 6), (0.0, -0.8));
+    }
+
+    private static void D03A15NothingMeets(RadialLayout layout, double width, double height, double dead)
+    {
+        for (int i = 0; i < layout.Places.Count; i++)
+        {
+            (double x, double y) = layout.Places[i];
+            double nearX = Math.Max(Math.Abs(x) - width / 2, 0), nearY = Math.Max(Math.Abs(y) - height / 2, 0);
+            Check(nearX * nearX + nearY * nearY >= dead * dead, $"entry {i + 1} meets the hub");
+            for (int j = i + 1; j < layout.Places.Count; j++)
+                Check(Math.Abs(x - layout.Places[j].X) >= width || Math.Abs(y - layout.Places[j].Y) >= height, $"entries {i + 1} and {j + 1} meet");
+        }
+    }
+
+    // A16 (ADR-D03.48; T5-Q5 (2)): the 11 twists of the gripped cap. The eight third-turns stand in inverse pairs, by
+    // the mark each pair leaves in place; the three half-turns stand apart. Together with the turn that moves nothing
+    // they are the 12 even orders of the four marks, each once.
+    private static void D03A16TheElevenTwists()
+    {
+        var grip = new GripFrame();
+        Equal(grip.Twists().Count, 0, "twists with no grip");
+        Check(grip.TwistRadial() == null, "a twist radial with no grip");
+        GripOrder[] orders = D03A15Orders(7, 9, 11, 13);
+        Check(grip.Set(150, orders[4].Frame, orders), "set the grip");
+        IReadOnlyList<GripTwist> twists = grip.Twists();
+        Sequence(twists.Select(twist => twist.Cycle), new[] { "(234)", "(243)", "(134)", "(143)", "(124)", "(142)", "(123)", "(132)", "(12)(34)", "(13)(24)", "(14)(23)" }, "the twists");
+        Sequence(twists.Select(twist => twist.Fixed), new[] { 1, 1, 2, 2, 3, 3, 4, 4, 0, 0, 0 }, "the marks that stay");
+        Check(twists.Take(8).All(twist => !twist.Half) && twists.Skip(8).All(twist => twist.Half), "the half-turns are not apart");
+        // Each cycle as a map of the marks: where 1, 2, 3 and 4 go.
+        int[] Map(string cycle)
+        {
+            int[] to = { 1, 2, 3, 4 };
+            foreach (string part in cycle.Trim('(', ')').Split(")(")) for (int i = 0; i < part.Length; i++) to[part[i] - '1'] = part[(i + 1) % part.Length] - '0';
+            return to;
+        }
+        var maps = twists.Select(twist => Map(twist.Cycle)).ToArray();
+        // A pair is a twist and its inverse; a half-turn is its own.
+        for (int pair = 0; pair < 4; pair++) for (int mark = 1; mark <= 4; mark++) Equal(maps[2 * pair + 1][maps[2 * pair][mark - 1] - 1], mark);
+        for (int half = 8; half < 11; half++) for (int mark = 1; mark <= 4; mark++) Equal(maps[half][maps[half][mark - 1] - 1], mark);
+        // The 11 are the even orders that move something, each once: the orders the cap's 12 frames give.
+        var even = orders.Select(order => string.Concat(order.Marks.Select(mark => Array.IndexOf(new[] { 7, 9, 11, 13 }, mark.Corner) + 1))).ToHashSet();
+        Equal(even.Count, 12);
+        Equal(maps.Select(map => string.Concat(map)).Distinct().Count(), 11, "a twist is repeated");
+        Check(maps.All(map => even.Contains(string.Concat(map)) && string.Concat(map) != "1234"), "a twist is not an even order that moves something");
+        // The same cycle names another rotation in another frame, so the Draft's text carries the frame.
+        Equal(grip.TwistText(twists[6]), $"twist(cap 150, frame {orders[4].Frame}, (123))");
+        Check(grip.Set(orders[0].Frame), "another frame");
+        Equal(grip.TwistText(grip.Twists()[6]), $"twist(cap 150, frame {orders[0].Frame}, (123))");
+    }
+
+    // A16: the twist radial is offered in Draft only. Each entry runs the table's append row, as a twist key does, with
+    // its twist; the menu is five sectors, a pair for each mark that stays and the half-turns, and nothing meets.
+    private static void D03A16TheTwistRadial()
+    {
+        var grip = new GripFrame();
+        Equal(grip.TwistRadialReason(true, null), GripFrame.NeedsSession);
+        GripOrder[] orders = D03A15Orders(7, 9, 11, 13);
+        Check(grip.Set(150, orders[0].Frame, orders), "set the grip");
+        Equal(grip.TwistRadialReason(null, null), GripFrame.NeedsDraft);
+        Equal(grip.TwistRadialReason(false, null), GripFrame.DraftOnly);
+        Equal(grip.TwistRadialReason(true, "now"), "nothing to do for now");
+        Equal(grip.TwistRadialReason(true, null), null);
+        RadialMenu menu = grip.TwistRadial()!;
+        Equal(menu.Id, GripFrame.TwistRadialRow); Check(menu.InSectors, "the twist radial's sectors do not hold its entries");
+        Sequence(menu.Sectors!, new[] { 2, 2, 2, 2, 3 }, "the twist radial's sectors");
+        Check(menu.Entries.All(entry => entry.Command == GripFrame.AppendRow), "an entry does not run the table's append row");
+        Check(CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json"))).Commands.ContainsKey(GripFrame.AppendRow), "the append row is not the table's");
+        Sequence(menu.Entries.Select(entry => entry.Argument), grip.Twists().Select(grip.TwistText), "the entries' twists");
+        Equal(menu.Entries[0].Label, "Third-turn (234)"); Equal(menu.Entries[10].Label, "Half-turn (14)(23)");
+        // In the Draft an entry's twist joins the active phase, as the row's argument does from a key; in Direct nothing joins.
+        var draft = new OperationDraft();
+        Check(draft.Append(menu.Entries[6].Argument!) && draft.Count == 1, "the entry's twist did not join the active phase");
+        Check(draft.SetRoute("direct") == null && !draft.Append(menu.Entries[7].Argument!) && draft.Count == 1, "a twist joined the Draft in Direct");
+        // The paths: 1 to 4 then 1 or 2 for the pairs, 5 then 1 to 3 for the half-turns.
+        Equal(RadialHold.Entry(4, 2, menu.Sectors!), 7); Equal(RadialHold.Entry(5, 3, menu.Sectors!), 10); Equal(RadialHold.Entry(4, 3, menu.Sectors!), -1); Equal(RadialHold.Entry(6, 1, menu.Sectors!), -1);
+        Equal(RadialHold.Digits(8, menu.Sectors), "51"); Equal(RadialHold.PathHint(5, menu.Sectors!), "5, then 1 to 3"); Equal(RadialHold.PathHint(2, menu.Sectors!), "2, then 1 to 2");
+        RadialLayout layout = RadialHold.Layout(menu.Sectors!, 182, 39.2, 42);
+        Equal(layout.Places.Count, 11);
+        D03A15NothingMeets(layout, 182, 39.2, 42);
+        for (int i = 0; i < 11; i++) Equal(RadialHold.Nearest(layout.Places[i].X - 2, layout.Places[i].Y + 3, layout.Places, 42), i);
+    }
+
+    // A17 (ADR-D03.49; T5-Q6): radial.edit, the table's row. Its argument names a radial of the keymap and one edit; an
+    // entry is a command with its argument; a menu keeps two to eight entries; nothing changes the keymap it reads.
+    private static void D03A17RadialEdits()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Check(registry.Commands.ContainsKey(RadialEdits.Row), "radial.edit is not the table's row");
+        Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        RadialMenu view = keys.Radials["radial.view"], spaces = keys.Radials["radial.workspace"];
+        string? Edit(string? argument, out RadialMenu? menu, out string said) => RadialEdits.Apply(keys, registry, argument, out menu, out said);
+        // Add: the row joins the menu, last.
+        Equal(Edit(RadialEdits.Add("radial.view", "help.open", null), out RadialMenu? added, out string said), null);
+        Sequence(added!.Entries, view.Entries.Append(new RadialEntry("help.open", null, null)), "the added entry");
+        Equal(said, $"{view.Label}: added {registry.Commands["help.open"].Label} ({view.Entries.Count + 1} entries)");
+        Check(added.Id == view.Id && added.Label == view.Label && added.Sectors == null, "the edit changed more than the entries");
+        Check(keys.Radials["radial.view"].Entries.Count == view.Entries.Count, "the edit changed the keymap it read");
+        // An argument makes the entry's label, as a keymap entry with an argument needs one.
+        Equal(Edit("radial.view add workspace.set layout:solve", out added, out said), null);
+        Equal(added!.Entries[^1], new RadialEntry("workspace.set", "layout:solve", registry.Commands["workspace.set"].Label + ": layout:solve"));
+        // Remove and move count from 1.
+        Equal(Edit(RadialEdits.Remove("radial.view", 2), out RadialMenu? removed, out said), null);
+        Sequence(removed!.Entries, view.Entries.Where((_, i) => i != 1), "the removed entry");
+        Equal(Edit(RadialEdits.Move("radial.view", 1, 3), out RadialMenu? moved, out said), null);
+        Sequence(moved!.Entries, new[] { view.Entries[1], view.Entries[2], view.Entries[0] }.Concat(view.Entries.Skip(3)), "the moved entry");
+        Equal(said, $"{view.Label}: {RadialEdits.LabelOf(registry, view.Entries[0])} moved to place 3");
+        // Refusals, each in words.
+        foreach (string? bad in new[] { null, "", "radial.view", "radial.view add", "radial.view turn 1 2", "radial.view remove x", "radial.view move 1", "radial.view move 1 2 3" })
+            Equal(Edit(bad, out RadialMenu? none, out _), RadialEdits.Usage, bad ?? "no argument");
+        Equal(Edit("radial.gone add help.open", out _, out _), "no radial menu is named radial.gone");
+        Equal(Edit("grip.frame.radial add help.open", out _, out _), "no radial menu is named grip.frame.radial");
+        Equal(Edit("radial.view add no.such.row", out _, out _), "no command is named no.such.row");
+        Equal(Edit("radial.view add radial.view", out _, out _), "a radial menu does not hold itself");
+        Equal(Edit(RadialEdits.Add("radial.view", view.Entries[0].Command, view.Entries[0].Argument), out _, out _), view.Label + " already holds that entry");
+        Equal(Edit("radial.view add workspace.set a|b", out _, out _), "an entry's argument holds no | and no line break");
+        Equal(Edit(RadialEdits.Remove("radial.view", view.Entries.Count + 1), out _, out _), $"{view.Label} has no entry {view.Entries.Count + 1}");
+        Equal(Edit(RadialEdits.Move("radial.view", 1, 9), out _, out _), $"{view.Label} has no place 9");
+        Equal(Edit(RadialEdits.Move("radial.view", 2, 2), out _, out _), "entry 2 is already there");
+        // Two to eight: a full menu takes no more, and a menu of two gives none up.
+        var own = new KeymapOverrides();
+        Keymap grown = keys; int count = spaces.Entries.Count;
+        foreach (string row in new[] { "help.open", "command.find", "view.reset", "workspace.reset" }.Take(RadialEdits.Most - count))
+        {
+            Equal(RadialEdits.Apply(grown, registry, RadialEdits.Add("radial.workspace", row, null), out RadialMenu? more, out _), null);
+            own.SetRadial(more!); grown = own.Over(keys, registry);
+        }
+        Equal(grown.Radials["radial.workspace"].Entries.Count, RadialEdits.Most);
+        Equal(RadialEdits.Apply(grown, registry, RadialEdits.Add("radial.workspace", "transient.close", null), out _, out _), RadialEdits.Bounds);
+        Keymap shrunk = grown;
+        while (shrunk.Radials["radial.workspace"].Entries.Count > RadialEdits.Least)
+        {
+            Equal(RadialEdits.Apply(shrunk, registry, RadialEdits.Remove("radial.workspace", 1), out RadialMenu? less, out _), null);
+            own.SetRadial(less!); shrunk = own.Over(keys, registry);
+        }
+        Equal(RadialEdits.Apply(shrunk, registry, RadialEdits.Remove("radial.workspace", 1), out _, out _), RadialEdits.Bounds);
+    }
+
+    // A17: the keymap file carries the user's radials. The override file holds each edited menu whole, reads back the
+    // same, and applies over the defaults; a menu nobody edited is not in it. An edit is one layout-history step,
+    // because the layout state holds the override file, and an undo puts the menu back.
+    private static void D03A17TheKeymapFileCarriesTheRadials()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Keymap defaults = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        var own = new KeymapOverrides();
+        string empty = own.ToJson();
+        Check(empty.Contains("\"radials\": {},", StringComparison.Ordinal), "an override file with no radial changed its form");
+        Equal(RadialEdits.Apply(defaults, registry, "radial.view add workspace.set layout:solve", out RadialMenu? edited, out _), null);
+        own.SetRadial(edited!); own.Bind("F6", "global", "help.open");
+        string file = own.ToJson();
+        Keymap applied = own.Over(defaults, registry);
+        Sequence(applied.Radials["radial.view"].Entries, edited!.Entries, "the file's radial over the defaults");
+        Sequence(applied.Radials["radial.workspace"].Entries, defaults.Radials["radial.workspace"].Entries, "a radial nobody edited");
+        KeymapOverrides back = KeymapOverrides.Parse(file, registry, defaults);
+        Equal(back.ToJson(), file);
+        Sequence(back.Radials.Keys, new[] { "radial.view" }, "the radials the file carries");
+        Equal(back.Bindings.Count, 1);
+        // The same file is a key set file: file.keymap.apply's form (A7).
+        var sets = new KeySets(defaults, new[] { ("mine", file) }, registry);
+        Sequence(sets.Choose("mine").Radials["radial.view"].Entries, edited.Entries, "the key set's radial");
+        // One layout step, named for the radial, and undo puts the menu back.
+        var room = new Arrangement(); room.Parts[4] = empty;
+        LayoutTracker tracker = room.Tracker();
+        var kept = new KeymapOverrides();
+        tracker.Run(RadialEdits.Step, () => { kept.SetRadial(edited); room.Parts[4] = kept.ToJson(); });
+        Sequence(tracker.Layout.Steps.Select(step => step.Name), new[] { "Opened", RadialEdits.Step }, "a radial edit is not one layout step");
+        Check(tracker.Execute("layout.undo", null) == null && room.Parts[4] == empty, "an undo did not put the radial back");
+        Check(KeymapOverrides.Parse(room.Parts[4], registry, defaults).Radials.Count == 0, "the restored file still carries the radial");
+        Check(tracker.Execute("layout.redo", null) == null && KeymapOverrides.Parse(room.Parts[4], registry, defaults).Radials.ContainsKey("radial.view"), "a redo did not bring the radial back");
+        // Dropping the own bindings drops the own radials with them.
+        own.Clear();
+        Equal(own.ToJson(), empty);
+    }
+
+    // A18 (ADR-D03.49; T5-Q6 (2)): the radial drag editor's gestures. A drag of an entry to another place, out of the
+    // ring, and of a row into it; each has a keyboard twin that asks for the same radial.edit. Each gesture is one
+    // edit, so one layout step, and the selection follows the entry.
+    private static void D03A18EveryDragHasAKeyboardTwin()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Keymap defaults = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        var own = new KeymapOverrides(); Keymap keys = defaults;
+        var editor = new RadialEditorModel("radial.view", () => keys);
+        int edits = 0;
+        void Run(string? argument)
+        {
+            Check(argument != null, "a gesture asked for nothing");
+            Equal(RadialEdits.Apply(keys, registry, argument, out RadialMenu? edited, out _), null);
+            own.SetRadial(edited!); keys = own.Over(defaults, registry); editor.After(argument!); edits++;
+        }
+        RadialMenu at = editor.Menu!; int n = at.Entries.Count;
+        var directions = Enumerable.Range(0, n).Select(i => RadialHold.Direction(i, n)).ToArray();
+        (double X, double Y) Toward(int entry, double far) => (directions[entry].X * far, directions[entry].Y * far);
+        Equal(editor.Selected, 0);
+        Check(editor.Left() == null && editor.Right() == RadialEdits.Move("radial.view", 1, 2), "the first entry's twins");
+        // The drag of entry 1 onto entry 3's place and its twin, two moves right, end the same.
+        (double x, double y) = Toward(2, 100);
+        string? drag = editor.DropEntry(0, x, y, directions, 20, 200);
+        Equal(drag, RadialEdits.Move("radial.view", 1, 3));
+        RadialEdits.Apply(keys, registry, drag, out RadialMenu? dragged, out _);
+        Run(editor.Right()); Run(editor.Right());
+        Sequence(editor.Menu!.Entries, dragged!.Entries, "two moves right and the drag differ");
+        Equal(editor.Selected, 2); Equal(edits, 2);
+        // Left is the same drag back by one place.
+        Equal(editor.Left(), editor.DropEntry(2, Toward(1, 100).X, Toward(1, 100).Y, directions, 20, 200));
+        // Released in the hub or on its own place, an entry stays.
+        Check(editor.DropEntry(2, 3, 3, directions, 20, 200) == null && editor.DropEntry(2, x, y, directions, 20, 200) == null, "an entry moved without a place");
+        Check(editor.DropEntry(9, x, y, directions, 20, 200) == null, "an entry the menu does not have moved");
+        // Out: released beyond the ring's reach, and its twin.
+        Equal(editor.DropEntry(2, 300, 0, directions, 20, 200), RadialEdits.Remove("radial.view", 3));
+        Equal(editor.Out(), RadialEdits.Remove("radial.view", 3));
+        Run(editor.Out());
+        Equal(editor.Menu!.Entries.Count, n - 1); Equal(editor.Selected, 2);
+        // In: a row released within the ring's reach, and its twin from the list.
+        Equal(editor.DropRow("help.open", null, 50, 50, 200), RadialEdits.Add("radial.view", "help.open", null));
+        Check(editor.DropRow("help.open", null, 500, 50, 200) == null, "a row released away from the ring joined it");
+        Equal(editor.In("help.open", null), RadialEdits.Add("radial.view", "help.open", null));
+        Run(editor.In("help.open", null));
+        Equal(editor.Menu!.Entries[^1].Command, "help.open"); Equal(editor.Selected, editor.Menu.Entries.Count - 1);
+        Check(editor.Right() == null, "the last entry moved right");
+        Equal(edits, 4);
+        // The row with the radial alone opens the editor; with an edit it does not.
+        Equal(RadialEdits.Opens(keys, "radial.view", out string? why), "radial.view"); Equal(why, null);
+        Equal(RadialEdits.Opens(keys, "radial.gone", out why), "radial.gone"); Equal(why, "no radial menu is named radial.gone");
+        Check(RadialEdits.Opens(keys, "radial.view remove 1", out _) == null && RadialEdits.Opens(keys, null, out _) == null, "an edit opened the editor");
+        // A menu that is gone leaves nothing selected.
+        var gone = new RadialEditorModel("radial.gone", () => keys);
+        Check(gone.Menu == null && gone.Selected == -1 && gone.Left() == null && gone.Right() == null && gone.Out() == null, "a missing menu's twins");
+    }
+
+    // ADR-D03.9 (A19; T1-Q5 (a); D03-F-16): every setting of appearance, motion, keys and tuning is one list, each with
+    // the panel and the control that hold it, its value and its default.
+    private static void D03A19EverySetting()
+    {
+        Appearance look = TuningLook();
+        IReadOnlyList<Setting> plain = SettingsList.Of(look);
+        Sequence(plain.Select(s => s.Id), new[] { "appearance.theme", "appearance.density", "appearance.scale", "appearance.contrast", "appearance.character", "appearance.scene",
+            "appearance.rewards", "motion.reduced", "tuning.knob.tone", "tuning.knob.contrast", "tuning.knob.blackLevel", "tuning.knob.accentHue", "tuning.knob.gridIntensity" }, "the settings without keys or tuning");
+        Check(plain.All(s => !s.Differs), "a new appearance has a setting that differs: " + string.Join(", ", plain.Where(s => s.Differs).Select(s => s.Id)));
+        Check(plain.All(s => s.Panel == SettingsList.AppearancePanel), "without the tuning panel the Appearance panel holds every control");
+        Equal(plain.First(s => s.Id == "tuning.knob.tone").Control, "toneKnob", "the knob's control in the Appearance panel");
+        // A choice's control is named from its label, as the panel names it: the words run together, with their case.
+        Equal(SettingsList.ChoiceControl("Scene look"), "ScenelookChoice", "the name of the scene look's choice");
+        Sequence(new[] { "appearance.theme", "appearance.density", "appearance.scene" }.Select(id => plain.First(s => s.Id == id).Control), new[] { "ThemeChoice", "DensityChoice", "ScenelookChoice" }, "the choices' controls");
+        Sequence(plain.Select(s => s.Area).Distinct(), new[] { "Appearance", "Motion", "Tuning" }, "the areas without keys");
+        Equal(SettingsList.Title("blackLevel"), "Black level", "an id in words");
+
+        // Each control's change shows as its setting's difference, with the default kept.
+        look.SetDensity(look.System.Densities.First(d => d != look.System.ShippedDensity)); look.SetDisplayScale(1.25); look.HighContrast = true; look.OtherCharacter = true;
+        look.SetSceneLook(ThemeFamily.SceneLooks[1]); look.Rewards = false; look.ReducedMotion = true;
+        Knob tone = look.Family.Knobs["tone"]; look.SetKnob("tone", tone.Default == tone.Max ? tone.Min : tone.Max);
+        if (look.Themes.Count > 1) look.SetTheme(look.Themes[1].Id);
+        IReadOnlyList<Setting> changed = SettingsList.Of(look);
+        Sequence(changed.Where(s => s.Differs).Select(s => s.Id), new[] { "appearance.theme", "appearance.density", "appearance.scale", "appearance.contrast", "appearance.character",
+            "appearance.scene", "appearance.rewards", "motion.reduced" }.Skip(look.Themes.Count > 1 ? 0 : 1), "what differs after the changes");
+        Setting scale = changed.First(s => s.Id == "appearance.scale");
+        Equal(scale.Line, "Display scale: 1.25x", "the scale's line"); Equal(scale.Default, "1.00x", "the scale's default");
+        Equal(scale.DefaultLine, "Changed. Default: 1.00x", "the mark's tooltip"); Equal(changed.First(s => s.Id == "tuning.knob.accentHue").DefaultLine, "At its default", "an unchanged knob");
+        Equal(changed.First(s => s.Id == "appearance.rewards").Value, "off", "rewards off"); Equal(changed.First(s => s.Id == "appearance.rewards").Default, "on", "rewards are on by default");
+        // The knobs belong to a family: the second family's tone is its own, at its default.
+        Check(look.Themes.Count < 2 || !changed.First(s => s.Id == "tuning.knob.tone").Differs, "the other family's tone knob reads changed");
+
+        // Where the host follows the system, the family it started with is the default.
+        if (look.Themes.Count > 1)
+            Check(!SettingsList.Of(look, null, false, look.Themes[1].Id).First(s => s.Id == "appearance.theme").Differs, "the family the window started with reads changed");
+
+        // Keys: the key set, the new-key marks and, where the host keeps them, the solver's own bindings.
+        IReadOnlyList<Setting> keyed = SettingsList.Of(TuningLook(), new KeySettings(KeySets.Default, true, true));
+        Sequence(keyed.Where(s => s.Area == SettingsList.KeysArea).Select(s => s.Id + "=" + s.Value + (s.Differs ? "*" : "")), new[] { "keys.set=default", "keys.disclosure=on" }, "the keys' settings without a store");
+        IReadOnlyList<Setting> own = SettingsList.Of(TuningLook(), new KeySettings("left-hand", false, true, true, 2, 1));
+        Sequence(own.Where(s => s.Area == SettingsList.KeysArea).Select(s => s.Id + "=" + s.Value + (s.Differs ? "*" : "")),
+            new[] { "keys.set=left-hand*", "keys.disclosure=off*", "keys.own=2 keys, 1 radial menu*" }, "the keys' settings with a store");
+        Equal(new KeySettings(KeySets.Default, false, false, true).Own, "none", "no binding of the solver's own");
+        Equal(new KeySettings(KeySets.Default, false, false, true, 0, 2).Own, "2 radial menus", "radial menus alone");
+        Check(own.Where(s => s.Area == SettingsList.KeysArea).All(s => s.Panel == SettingsList.KeysPanel), "the key map holds the keys' controls");
+        // The disclosure's default follows the levels: off before any level opens keys, on after.
+        var disclosure = new KeyDisclosure();
+        Check(!disclosure.Default && !disclosure.On, "disclosure is on before a level opens keys");
+        disclosure.Open(new[] { "view.reset" });
+        Check(disclosure.Default && disclosure.On, "a level's keys do not turn disclosure on");
+        disclosure.Set("off");
+        Check(disclosure.Default && !disclosure.On, "the solver's choice changes the default");
+
+        // Tuning: with the panel, it holds the knobs and every role of the family; an override differs.
+        Appearance tuned = TuningLook(); string role = tuned.Family.Roles.Keys.First();
+        IReadOnlyList<Setting> withPanel = SettingsList.Of(tuned, null, true);
+        Equal(withPanel.Count(s => SettingsList.RoleOf(s) != null), tuned.Family.Roles.Count, "a setting for every role");
+        Equal(withPanel.First(s => s.Id == "tuning.knob.tone").Control, "TuningKnob_tone", "the knob's control in the tuning panel");
+        Equal(withPanel.First(s => s.Id == "tuning.knob.tone").Panel, Tuning.PanelId, "the knob's panel");
+        Check(withPanel.All(s => !s.Differs), "a shipped family has a role that differs");
+        tuned.SetOverride(role, new Oklch(.5, .1, 200));
+        Setting overridden = SettingsList.Of(tuned, null, true).First(s => SettingsList.RoleOf(s) == role);
+        Check(overridden.Differs, "an overridden role does not differ"); Equal(overridden.Value, "0.5 0.1 200", "the override as the panel writes it");
+        Equal(overridden.Control, SettingsList.RoleControl(role), "the role's row"); Equal(overridden.Default, "shipped", "the role's default");
+
+        // settings.show: its argument names a setting.
+        Equal(SettingsList.Reason(plain, null), SettingsList.NeedsSetting, "no argument"); Equal(SettingsList.Reason(plain, " "), SettingsList.NeedsSetting, "a blank argument");
+        Equal(SettingsList.Reason(plain, "appearance.colour"), "no setting is named appearance.colour", "an unknown setting");
+        Equal(SettingsList.Reason(plain, "appearance.density"), null, "a setting"); Equal(SettingsList.Reason(null, "appearance.density"), "no setting is named appearance.density", "no settings here");
+        Equal(SettingsList.Named(plain, "motion.reduced")?.Control, "ReducedMotion", "the setting by its id");
+    }
+
+    // The palette's "Settings" group: every setting is a row after the commands, found by its label, its value, its
+    // area, the group's name and the word "changed"; without the host's settings, or its row, the palette is as it was.
+    private static void D03A19TheSettingsGroup()
+    {
+        var registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        Appearance look = TuningLook();
+        var bare = new PaletteModel(registry, keys, (_, _) => null) { Settings = () => SettingsList.Of(look) };
+        int before = bare.Rows("").Count;
+        Check(bare.Rows("").All(r => !SettingsList.IsRow(r)), "the table has no settings.show row, and the palette lists settings");
+        registry.AddRows(Read("data/design/command-rows-d03.json"));
+        var none = new PaletteModel(registry, keys, (_, _) => null);
+        Check(none.Rows("").All(r => !SettingsList.IsRow(r)), "a host without settings has settings rows");
+
+        var palette = new PaletteModel(registry, keys, (command, argument) => command == SettingsList.Row ? SettingsList.Reason(SettingsList.Of(look), argument) : null) { Settings = () => SettingsList.Of(look) };
+        IReadOnlyList<PaletteRow> all = palette.Rows("");
+        int first = all.ToList().FindIndex(SettingsList.IsRow);
+        Equal(all.Count - first, 13, "the settings of the group"); Check(first > 0 && all.Skip(first).All(SettingsList.IsRow), "the group does not follow the commands whole");
+        Check(all.Take(first).Any(r => r.Command == SettingsList.Row && r.Argument == null && r.Unavailable == SettingsList.NeedsSetting), "the row itself, without a setting, is not listed as unavailable");
+        Sequence(all.Skip(first).Take(3).Select(r => r.Label + " | " + r.Location), new[] { "Theme: " + look.Family.Name + " | Settings: Appearance", "Density: " + SettingsList.Title(look.Density) + " | Settings: Appearance",
+            "Display scale: 1.00x | Settings: Appearance" }, "a settings row's label and location");
+        Check(all.Skip(first).All(r => r.Unavailable == null && !r.Changed), "a settings row is unavailable or marked at the defaults");
+
+        // The search: a label, a value, an area, the group's name and "changed".
+        Sequence(palette.Rows("density").Where(SettingsList.IsRow).Select(r => r.Argument), new[] { "appearance.density" }, "found by its label");
+        Sequence(palette.Rows("motion").Where(SettingsList.IsRow).Select(r => r.Argument), new[] { "motion.reduced" }, "found by its area");
+        Equal(palette.Rows("settings").Count(SettingsList.IsRow), 13, "found by the group's name");
+        Equal(palette.Rows("tuning").Count(SettingsList.IsRow), 5, "the tuning knobs");
+        Equal(palette.Rows("changed").Count(SettingsList.IsRow), 0, "nothing is changed yet");
+        look.SetDisplayScale(1.5); look.ReducedMotion = true;
+        Sequence(palette.Rows("changed").Where(SettingsList.IsRow).Select(r => r.Argument + (r.Changed ? "*" : "")), new[] { "appearance.scale*", "motion.reduced*" }, "every value that differs");
+        Sequence(palette.Rows("1.50x").Where(SettingsList.IsRow).Select(r => r.Label), new[] { "Display scale: 1.50x" }, "found by its value, read when the palette lists");
+        Check(palette.Rows("scale").First(SettingsList.IsRow).Help.Contains("Default: 1.00x"), "the help does not say the default");
+
+        // A pin takes a setting to the pins; use orders the group among itself and never lifts it over a command.
+        PaletteRow motion = palette.Rows("reduced motion").First(SettingsList.IsRow);
+        palette.Used(motion);
+        IReadOnlyList<PaletteRow> used = palette.Rows("");
+        Equal(used.ToList().FindIndex(SettingsList.IsRow), first, "a used setting moved the group");
+        Equal(used[first].Argument, "motion.reduced", "the used setting leads the group");
+        palette.Pin(motion, true);
+        Equal(palette.Rows("")[0].Argument, "motion.reduced", "a pinned setting is with the pins");
+        palette.Pin(palette.Rows("")[0], false);
+
+        // A setting in a radial menu is one row, the setting's own.
+        var overrides = new KeymapOverrides();
+        Equal(RadialEdits.Apply(keys, registry, "radial.view add settings.show appearance.density", out RadialMenu? edited, out _), null, "a setting joins a radial menu");
+        overrides.SetRadial(edited!);
+        palette.Keymap = overrides.Over(keys, registry);
+        Check(palette.Keymap.Radials["radial.view"].Entries.Any(e => e.Command == SettingsList.Row && e.Argument == "appearance.density"), "the radial menu does not hold the setting");
+        Equal(palette.Rows("").Count(r => r.Command == SettingsList.Row && r.Argument == "appearance.density"), 1, "the setting is listed twice");
+        Equal(palette.Rows("density").First(SettingsList.IsRow).Label, "Density: " + SettingsList.Title(look.Density), "the radial entry's label replaced the setting's");
+        Check(before > 0, "the bare palette is empty");
     }
 }
