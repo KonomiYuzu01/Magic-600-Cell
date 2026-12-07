@@ -21,6 +21,7 @@ internal static partial class Program
         ("D03A6LongListsBuildTheRowsInView", D03A6LongListsBuildTheRowsInView),
         (nameof(D03AFixRadialTipIsTheEntryLabel), D03AFixRadialTipIsTheEntryLabel),
         (nameof(D03AFixTypedHintNamesTheCap), D03AFixTypedHintNamesTheCap),
+        (nameof(D03A9PaletteReadsACall), D03A9PaletteReadsACall),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -304,5 +305,39 @@ internal static partial class Program
         }
         Check(model.Rows("workspace.set Learn").Count > 0, "the search no longer matches workspace.set Learn");
         Equal(model.AsTyped("> jumble.cap.name 91"), null, "typed mode is read twice");
+    }
+
+    // A9 (ADR-D03.52; T5-Q9): a line is a call only when it begins with a whole command id. A call's several arguments
+    // are read bare, quoted or in the call form the program itself echoes, and reach the row as one argument joined by
+    // ":", the form the rows already take ("B:p3599"). A label word with an argument stays a search.
+    private static void D03A9PaletteReadsACall()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" })
+            registry.AddRows(Read(rows));
+        registry.Relabel(Read("data/design/command-labels.json"));
+        var model = new PaletteModel(registry, Keymap.Parse(Read("data/design/keymap.json"), registry), (command, argument) => null);
+        // The run's finding: a role and a position were read as one argument, and the echoed call form was refused.
+        foreach (string line in new[] { "> buffer.assign B p3599", "> buffer.assign B:p3599", "buffer.assign B p3599", "buffer.assign(\"B\", \"p3599\")",
+            "buffer.assign(\"B:p3599\");", "> buffer.assign(B, p3599)", "> buffer.assign \"B\" \"p3599\"" })
+        {
+            IReadOnlyList<PaletteRow> found = model.Find(line);
+            Check(found.Count == 1 && found[0].Command == "buffer.assign" && found[0].Argument == "B:p3599", "not one buffer.assign row with B:p3599: " + line);
+        }
+        // The same reader on the sample demo: the row's handler takes what the palette hands it.
+        var demo = new SolvingDemo(Atlas); Equal(demo.AssignBuffer(model.Find("> buffer.assign B p3599")[0].Argument), null, "the handler refuses the read argument");
+        Equal(demo.State.BufferB, (int?)3599, "Buffer B is not p3599");
+        // A call with no argument, as the program echoes it; one free-text argument keeps its spaces and its colon.
+        Check(model.Find("orbit.switch();") is { Count: 1 } bare && bare[0].Command == "orbit.switch" && bare[0].Argument == null, "orbit.switch(); is not the row with no argument");
+        Check(model.Find("> workspace.set layout:analyse") is { Count: 1 } layout && layout[0].Argument == "layout:analyse", "workspace.set layout:analyse changed");
+        Check(model.Find("> jumble.cap.name 91") is { Count: 1 } cap && cap[0].Argument == "91", "jumble.cap.name 91 changed");
+        // A label word with an argument is a search, never a call; so is a partial id.
+        foreach (string search in new[] { "orbit O14", "assign B p3599", "buffer B", "buffer.assign", "buffer.ass B p3599" })
+            Check(model.AsTyped(search) == null && model.Find(search).SequenceEqual(model.Rows(search)), "a search read as a call: " + search);
+        // An unclosed call form or quote is no call.
+        Equal(model.AsTyped("buffer.assign(\"B\", \"p3599\""), null, "an unclosed call form read as a call");
+        // The strip's words find their rows (the run's friction: nothing for "wanted" or "position").
+        foreach ((string word, string row) in new[] { ("wanted", "target.current.set"), ("position", "buffer.assign"), ("role", "buffer.assign"), ("bookmark", "target.next.set") })
+            Check(model.Rows(word).Any(r => r.Command == row), $"\"{word}\" does not find {row}");
     }
 }
