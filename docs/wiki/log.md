@@ -2,6 +2,9 @@
 
 Append-only. Format: `## [YYYY-MM-DD] op | title`, then one or two sentences.
 
+## [2026-12-07] decision | ADR-D03's A4 picks
+The owner answered ADR-D03's A4 with every recommended option except eight picks, gave R4:35 one exception for the Wanted-to-Target arrow, accepted the pan's core-interface change (O-1) and chose narrowing windowed docks (O-2) ([decision](decisions/owner-decisions-2026-12-07-adr-d03-a4.md)). While the Opus quota is short, Fable writes ADR-D03's text, framework and build, and measurement waits until the next week.
+
 ## [2026-12-06] decision | LP6 exited: the language product frozen
 The owner signed LP6's freeze card on every recommended option ([decision](decisions/owner-decisions-2026-12-06-lp6-freeze.md)): the product inventory, policy table version 1 (OV-5) with all fourteen identity-tower rows in the base tier, the path B importer and the packaging freeze as the card's candidate (`8215ffa8`) with the IR renames; Lean's L1 to L3 are built in a cloud session.
 
