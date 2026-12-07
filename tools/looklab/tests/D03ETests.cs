@@ -134,7 +134,7 @@ internal static partial class Program
         Sequence(disclosure.Opened.OrderBy(c => c, StringComparer.Ordinal), ladder.Level("LV3")!.Keys.OrderBy(c => c, StringComparer.Ordinal), "LV3 opened other keys");
         Equal(disclosure.State("orbit.switch", "Tab"), KeyCapState.Disclosed);
         Equal(disclosure.State("view.residuals", "R"), KeyCapState.Disclosed);
-        Equal(disclosure.State("target.current.set", "T"), KeyCapState.Unbound);
+        Equal(disclosure.State("target.current.set", "T"), (KeyCapState?)null);
         ladder.Disclose(disclosure, "LV99");
         Equal(disclosure.Opened.Count, ladder.Level("LV3")!.Keys.Count);
         // A level with no key opens nothing; the user's own choice stays.
@@ -164,18 +164,18 @@ internal static partial class Program
         Check(disclosure.On, "a passed level left disclosure off");
         Equal(disclosure.State("orbit.switch", "Tab"), KeyCapState.Bound);
         Equal(disclosure.State("view.residuals", "R"), KeyCapState.Bound);
-        Equal(disclosure.State("target.current.set", "T"), KeyCapState.Unbound);
-        Equal(disclosure.State("appearance.high_contrast.set", "H"), KeyCapState.Bound);
+        Equal(disclosure.State("target.current.set", "T"), (KeyCapState?)null);
+        Equal(disclosure.State("appearance.high_contrast.set", "H"), (KeyCapState?)null);
         // What the agent opens during the unit is new.
         ladder.Disclose(disclosure, "LV5");
         Equal(disclosure.State("target.current.set", "T"), KeyCapState.Disclosed);
-        // A profile that has passed nothing opens only the rows no level names: they read quiet and bound, and every
-        // level's keys stay unopened (O1, Fable's closure check).
+        // A profile that has passed nothing opens nothing and leaves disclosure off: every key shows its label as it is
+        // (A12, ADR-D03.46; part 1's O1 workaround is gone).
         var none = new KeyDisclosure();
         LearnLadder.Load(D03ELearnFolder).StartDisclosure(none, bindings);
-        Sequence(none.Opened, new[] { "appearance.high_contrast.set" }, "a profile with no passed level opened a level's keys");
-        Equal(none.State("appearance.high_contrast.set", "H"), KeyCapState.Bound);
-        Equal(none.State("orbit.switch", "Tab"), KeyCapState.Unbound);
+        Check(none.Opened.Count == 0 && !none.On, "a profile with no passed level opened keys");
+        Equal(none.State("appearance.high_contrast.set", "H"), (KeyCapState?)null);
+        Equal(none.State("orbit.switch", "Tab"), (KeyCapState?)null);
     }
 
     // Rule R1, by behaviour (CS minor 5): the ladder is handed no command registry and no key binding, so it cannot

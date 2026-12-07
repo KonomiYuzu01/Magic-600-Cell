@@ -21,6 +21,10 @@ internal static partial class Program
         ("D03A6LongListsBuildTheRowsInView", D03A6LongListsBuildTheRowsInView),
         (nameof(D03AFixRadialTipIsTheEntryLabel), D03AFixRadialTipIsTheEntryLabel),
         (nameof(D03AFixTypedHintNamesTheCap), D03AFixTypedHintNamesTheCap),
+        (nameof(D03A9PaletteReadsACall), D03A9PaletteReadsACall),
+        (nameof(D03A10AKeyReportsItself), D03A10AKeyReportsItself),
+        (nameof(D03A11EscArmsThenStops), D03A11EscArmsThenStops),
+        (nameof(D03A13LayoutKeysLeaveWorkspaceSet), D03A13LayoutKeysLeaveWorkspaceSet),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -40,7 +44,7 @@ internal static partial class Program
         Equal(rows.RootElement.GetProperty("format").GetString(), "magic600-design-command-rows");
         var commands = rows.RootElement.GetProperty("commands").EnumerateArray().ToArray();
         var ids = commands.Select(row => row.GetProperty("id").GetString()).ToArray();
-        Sequence(ids, new[] { "appearance.high_contrast.set", "camera.link", "learn.card.open", "learn.level.try" }, "the D03 draft rows differ");
+        Sequence(ids, new[] { "appearance.high_contrast.set", "camera.link", "learn.card.open", "learn.level.try", "layout.focus.toggle", "layout.maximise.toggle", "script.bar" }, "the D03 draft rows differ");
         Equal(ids.Distinct().Count(), ids.Length, "a D03 draft row is repeated");
         foreach (var row in commands)
         {
@@ -138,7 +142,7 @@ internal static partial class Program
     // the key's first use quietens it. To disclose never grants: the keymap and its bindings are untouched.
     private static void D03A8KeyDisclosure()
     {
-        Equal(Enum.GetValues<KeyCapState>().Length, 6);
+        Equal(Enum.GetValues<KeyCapState>().Length, 7);
         CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
         Check(registry.Commands.ContainsKey(KeyDisclosure.Row), "the disclosure row is not in the table");
         Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), registry);
@@ -155,11 +159,14 @@ internal static partial class Program
         Binding other = all.SelectMany(row => row).Where(c => c.State == KeyCapState.Bound && c.Context == Keymap.Global && c.Key != find.Key)
             .Select(c => keys.Resolve(c.Key, here)).First(b => b != null && b.Command != find.Command && !KeyMapModel.IsTwist(b.Command))!;
         int bindings = keys.Bindings.Count;
-        // Rule 1: a level opens a key: it reads disclosed; a key no level opened reads unbound with no label, and still acts.
+        // Rule 1: a level opens a key: it reads disclosed. A12 (ADR-D03.46): a key no level opened shows its label as it is.
         disclosure.Open(new[] { find.Command });
         var shown = KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure);
         Check(disclosure.On && Cap(shown, find.Key).State == KeyCapState.Disclosed && Cap(shown, find.Key).Label == Cap(all, find.Key).Label, "an opened key is not disclosed");
-        Check(Cap(shown, other.Key) is { State: KeyCapState.Unbound, Label: null }, other.Key + " shows although no level opened it");
+        Check(Cap(shown, other.Key) == Cap(all, other.Key) && Cap(shown, other.Key) is { State: KeyCapState.Bound, Label: not null }, other.Key + " acts and does not show its label");
+        // No key that acts is drawn as unbound: under disclosure every cap keeps its state unless it gains the mark.
+        foreach (KeyCap cap in all.SelectMany(row => row))
+            Check(Cap(shown, cap.Key).State == cap.State || (cap.State == KeyCapState.Bound && Cap(shown, cap.Key).State == KeyCapState.Disclosed), cap.Key + " changed state under disclosure");
         Check(keys.Bindings.Count == bindings && keys.Resolve(other.Key, here)?.Command == other.Command, "disclosure changed a binding");
         Check(Cap(KeyMapModel.Disclose(Caps(new[] { find.Key }), keys, here, false, false, false, disclosure), find.Key).State == KeyCapState.Held, "a held key is not held");
         // Rule 2: off shows every key at once; on again, and the solver's choice stands when a level opens more.
@@ -177,6 +184,9 @@ internal static partial class Program
         Check(Cap(KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure), find.Key).State == KeyCapState.Bound, "a used key is still disclosed");
         Check(Cap(KeyMapModel.Disclose(all, keys, here, false, false, false, disclosure), other.Key).State == KeyCapState.Disclosed, "a use quietened another key");
         Equal(KeyDisclosure.Word, "new");
+        // A12: the used keys are kept as text and restored; a restored key is quiet at once.
+        var again = new KeyDisclosure(); again.Open(new[] { find.Command }); again.Restore(disclosure.Store());
+        Check(again.Used.Contains(find.Key) && again.State(find.Command, find.Key) == KeyCapState.Bound && again.Store() == disclosure.Store(), "the used keys are not kept");
     }
 
     // A5 (D03-S-08; R4's ADR-D01.65): the commit bar's check-mode chip names the mode in force with that mode's result,
@@ -304,5 +314,148 @@ internal static partial class Program
         }
         Check(model.Rows("workspace.set Learn").Count > 0, "the search no longer matches workspace.set Learn");
         Equal(model.AsTyped("> jumble.cap.name 91"), null, "typed mode is read twice");
+    }
+
+    // A9 (ADR-D03.52; T5-Q9): a line is a call only when it begins with a whole command id. A call's several arguments
+    // are read bare, quoted or in the call form the program itself echoes, and reach the row as one argument joined by
+    // ":", the form the rows already take ("B:p3599"). A label word with an argument stays a search.
+    private static void D03A9PaletteReadsACall()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" })
+            registry.AddRows(Read(rows));
+        registry.Relabel(Read("data/design/command-labels.json"));
+        var model = new PaletteModel(registry, Keymap.Parse(Read("data/design/keymap.json"), registry), (command, argument) => null);
+        // The run's finding: a role and a position were read as one argument, and the echoed call form was refused.
+        foreach (string line in new[] { "> buffer.assign B p3599", "> buffer.assign B:p3599", "buffer.assign B p3599", "buffer.assign(\"B\", \"p3599\")",
+            "buffer.assign(\"B:p3599\");", "> buffer.assign(B, p3599)", "> buffer.assign \"B\" \"p3599\"" })
+        {
+            IReadOnlyList<PaletteRow> found = model.Find(line);
+            Check(found.Count == 1 && found[0].Command == "buffer.assign" && found[0].Argument == "B:p3599", "not one buffer.assign row with B:p3599: " + line);
+        }
+        // The same reader on the sample demo: the row's handler takes what the palette hands it.
+        var demo = new SolvingDemo(Atlas); Equal(demo.AssignBuffer(model.Find("> buffer.assign B p3599")[0].Argument), null, "the handler refuses the read argument");
+        Equal(demo.State.BufferB, (int?)3599, "Buffer B is not p3599");
+        // A call with no argument, as the program echoes it; one free-text argument keeps its spaces and its colon.
+        Check(model.Find("orbit.switch();") is { Count: 1 } bare && bare[0].Command == "orbit.switch" && bare[0].Argument == null, "orbit.switch(); is not the row with no argument");
+        Check(model.Find("> workspace.set layout:analyse") is { Count: 1 } layout && layout[0].Argument == "layout:analyse", "workspace.set layout:analyse changed");
+        Check(model.Find("> jumble.cap.name 91") is { Count: 1 } cap && cap[0].Argument == "91", "jumble.cap.name 91 changed");
+        // A label word with an argument is a search, never a call; so is a partial id.
+        foreach (string search in new[] { "orbit O14", "assign B p3599", "buffer B", "buffer.assign", "buffer.ass B p3599" })
+            Check(model.AsTyped(search) == null && model.Find(search).SequenceEqual(model.Rows(search)), "a search read as a call: " + search);
+        // An unclosed call form or quote is no call.
+        Equal(model.AsTyped("buffer.assign(\"B\", \"p3599\""), null, "an unclosed call form read as a call");
+        // The strip's words find their rows (the run's friction: nothing for "wanted" or "position").
+        foreach ((string word, string row) in new[] { ("wanted", "target.current.set"), ("position", "buffer.assign"), ("role", "buffer.assign"), ("bookmark", "target.next.set") })
+            Check(model.Rows(word).Any(r => r.Command == row), $"\"{word}\" does not find {row}");
+    }
+
+    // A10 (ADR-D03.43; T4-Q6): a key that runs a command writes one line with the key, the label, the argument and the
+    // result, in labels and in about twelve words.
+    private static void D03A10AKeyReportsItself()
+    {
+        Equal(KeyNotice.Line("P", "Select phase", null, null), "P \u00b7 Select phase", "a key with no result");
+        Equal(KeyNotice.Line("A", "Assign Buffer A or B", "A", "Wanted is c117"), "A \u00b7 Assign Buffer A or B \u00b7 A \u00b7 Wanted is c117", "a key with an argument and a result");
+        // The handler's own "label: why" is not said twice; saying only the label adds nothing.
+        Equal(KeyNotice.Line("E", "Set Target", null, "Set Target: no unfinished position is listed in this orbit"),
+            "E \u00b7 Set Target \u00b7 no unfinished position is listed in this orbit", "the label is repeated");
+        Equal(KeyNotice.Line("N", "Activate Next", null, "Activate Next"), "N \u00b7 Activate Next", "the label alone is a result");
+        // About twelve words: a long result is cut, and at least one word of it stays.
+        string longest = KeyNotice.Line("Ctrl+Alt+Z", "Undo layout change", "layout:analyse", string.Join(" ", Enumerable.Repeat("word", 40)));
+        Check(KeyNotice.Count(longest) <= KeyNotice.Words && longest.EndsWith("\u2026", StringComparison.Ordinal), "a long result is not cut to the budget: " + longest);
+        string tight = KeyNotice.Line("K", string.Join(" ", Enumerable.Repeat("label", KeyNotice.Words)), null, "one two three");
+        Check(tight.EndsWith(" \u00b7 one\u2026", StringComparison.Ordinal), "a full head leaves no word of the result: " + tight);
+        // In labels: every row of the default keymap reports without a call form, with its own label or the binding's.
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" })
+            registry.AddRows(Read(rows));
+        Keymap keymap = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        foreach (Binding binding in keymap.Bindings)
+        {
+            string line = KeyNotice.Line(binding.Key, binding.Label ?? registry.Commands[binding.Command].Label, binding.Label == null ? binding.Argument : null, null);
+            Check(KeyNotice.InLabels(line) && !line.Contains(binding.Command, StringComparison.Ordinal) && KeyNotice.Count(line) <= KeyNotice.Words, "not in labels or too long: " + line);
+        }
+        Check(!KeyNotice.InLabels("buffer.assign(\"B:p3599\");"), "a .6cs line passes as labels");
+    }
+
+    // A11 (ADR-D03.53; T5-Q11 (2), T1-K1, T5-K2): with nothing open and a job running, the first Esc arms the stop and
+    // stops nothing; any other input lets the arm go; the second Esc stops the armed job. The host calls Press only when
+    // its Esc closed nothing, so an Esc that closed something neither arms nor stops.
+    private static void D03A11EscArmsThenStops()
+    {
+        var feedback = new FeedbackModel { ArmsFirst = true };
+        Equal(EscArm.Press(feedback), EscStep.Nothing, "Esc with no job running");
+        TaskItem job = feedback.Start("census.orbits", "script", true);
+        Equal(EscArm.Press(feedback), EscStep.Armed, "the first Esc");
+        Check(feedback.Armed == job.Id && feedback.Running == 1, "the first Esc stopped the job or armed nothing");
+        // Any other input disarms: the next Esc arms again and still stops nothing.
+        feedback.Disarm();
+        Check(feedback.Armed == null && feedback.Running == 1, "other input did not let the arm go");
+        Equal(EscArm.Press(feedback), EscStep.Armed, "Esc after other input");
+        Equal(feedback.Running, 1, "Esc after other input stopped the job");
+        Equal(EscArm.Press(feedback), EscStep.Stopped, "the second Esc");
+        Check(feedback.Running == 0 && feedback.Armed == null && feedback.Tasks[0].State == TaskState.Cancelled, "the second Esc did not stop the armed job");
+        Equal(EscArm.Press(feedback), EscStep.Nothing, "Esc after the stop");
+        // A job that ends by itself lets its arm go; a job started later is the one the next Esc arms.
+        TaskItem second = feedback.Start("sweep.ring", "script", false);
+        Equal(EscArm.Press(feedback), EscStep.Armed, "arming the second job"); feedback.Finish(second.Id, true);
+        Equal(feedback.Armed, (int?)null, "a finished job stays armed");
+        TaskItem third = feedback.Start("census.orbits", "script", true); EscArm.Press(feedback);
+        TaskItem fourth = feedback.Start("sweep.ring", "script", false);
+        Equal(EscArm.Press(feedback), EscStep.Armed, "Esc with a newer job"); Check(feedback.Armed == fourth.Id && feedback.Running == 2, "the newer job was not armed, or a job stopped");
+        Check(third.Id != fourth.Id && EscArm.ArmedWords(fourth).Contains("sweep.ring", StringComparison.Ordinal) && EscArm.StoppedWords(fourth).Contains("sweep.ring", StringComparison.Ordinal), "the notice does not name the job");
+        // The key map's cap of the stop key reads armed while a stop is armed, and nothing else changes.
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Keymap keymap = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        Binding stop = keymap.Bindings.Single(b => b.Command == KeyMapModel.StopRow);
+        IReadOnlyList<IReadOnlyList<KeyCap>> caps = new IReadOnlyList<KeyCap>[] { new[]
+        {
+            new KeyCap(stop.Key, "Esc", 1f, KeyCapState.Bound, false, "Close", stop.Context), new KeyCap("Space", "Space", 1f, KeyCapState.Bound, false, "Find", Keymap.Global),
+        } };
+        var contexts = new[] { Keymap.Global };
+        Check(ReferenceEquals(KeyMapModel.Arm(caps, keymap, contexts, false, false, false, false), caps), "the caps change with no stop armed");
+        var armed = KeyMapModel.Arm(caps, keymap, contexts, false, false, false, true);
+        Check(armed[0][0].State == KeyCapState.Armed && armed[0][0].Label == "Close" && armed[0][1].State == KeyCapState.Bound, "the stop key's cap does not read armed, or another cap changed");
+    }
+
+    // A13 (ADR-D03.7, .50, .51; T5-Q7, T5-Q8): the D03 key overlay over the default keys. No key and no radial entry runs
+    // workspace.set, whose undo class is the session's: the layout keys run work.layout.set and the two toggle rows, whose
+    // class is the layout's. T and D are let go, so theme and density have no single key, and the finder has one key.
+    private static void D03A13LayoutKeysLeaveWorkspaceSet()
+    {
+        string tableText = File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json"));
+        CommandRegistry registry = CommandRegistry.FromTable(tableText);
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" })
+            registry.AddRows(Read(rows));
+        Keymap defaults = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, defaults);
+        Check(keys.Bindings.All(b => b.Command != "workspace.set") && keys.Radials.Values.SelectMany(r => r.Entries).All(e => e.Command != "workspace.set"),
+            "a key or a radial entry still runs workspace.set");
+        // Each layout key keeps its key; a named layout keeps its argument and label.
+        Binding[] layoutKeys = defaults.Bindings.Where(b => b.Command == "workspace.set").ToArray();
+        Check(layoutKeys.Length == 7, "the default layout keys changed: review the overlay");
+        foreach (Binding was in layoutKeys)
+        {
+            Binding now = keys.Bindings.Single(b => b.Key == was.Key && b.Context == was.Context);
+            if (was.Argument == "layout:focus") Check(now.Command == "layout.focus.toggle" && now.Argument == null, was.Key + " is not the focus toggle");
+            else if (was.Argument == "layout:maximise") Check(now.Command == "layout.maximise.toggle" && now.Argument == null, was.Key + " is not the maximise toggle");
+            else Check(now.Command == "work.layout.set" && now.Argument == was.Argument && now.Label == was.Label, was.Key + " is not work.layout.set with its layout");
+        }
+        Sequence(keys.Radials["radial.workspace"].Entries.Select(e => e.Argument), defaults.Radials["radial.workspace"].Entries.Select(e => e.Argument), "the layout radial's entries changed");
+        // The undo classes, from the frozen table: the layout history for the one, the session for the other.
+        using (JsonDocument table = JsonDocument.Parse(tableText))
+        {
+            string Undo(string id) => table.RootElement.GetProperty("commands").EnumerateArray().Single(row => row.GetProperty("id").GetString() == id).GetProperty("undo").GetString()!;
+            Equal(Undo("work.layout.set"), "layout", "the undo class of work.layout.set"); Equal(Undo("workspace.set"), "workspace", "the undo class of workspace.set");
+        }
+        // T and D are let go; theme and density have no single key; the finder has exactly one.
+        string[] here = { Keymap.Global };
+        Check(keys.Resolve("T", here) == null && keys.Resolve("D", here) == null, "T or D is still bound");
+        Check(keys.Bindings.All(b => b.Command != "density.preset.set") && keys.KeysFor("theme.select", "next").Length == 0, "theme or density still has a single key");
+        Check(keys.Bindings.Count(b => b.Command == "command.find") == 1 && keys.KeysFor("command.find", null) == "Space", "the finder does not have one key, Space");
+        // Every other default binding stands as it was.
+        foreach (Binding was in defaults.Bindings)
+            if (was.Command != "workspace.set" && !(was.Context == Keymap.Global && (was.Key == "T" || was.Key == "D")))
+                Check(keys.Bindings.Contains(was), "the overlay changed " + was.Key + " in " + was.Context);
     }
 }

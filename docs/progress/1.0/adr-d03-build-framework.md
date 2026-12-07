@@ -1400,7 +1400,9 @@ Seven blocks, in this order. A block is one pull request. Hours are agent hours 
 **A10. A key reports itself.** ADR-D03.43; T4-Q6 (2).
 - **Add:** `Chrome/Model/KeyNotice.cs`: the line "key · command label · arguments · result" in labels, with a console
   test of its word count (at most about 12) and that it never holds a `.6cs` line. `ShellChrome` writes it for every
-  key that runs a row and for a key with no binding; the routed view's status line shows the same line.
+  key that runs a row; the routed view's status line shows the same line.
+- **As built:** a key with no binding writes no notice. The session's router takes the keys the chrome does not, so
+  "no binding" is the command layer's to return, in K2, as ADR-D03.43 marks.
 - **Hook:** the status line is C's (`Chrome/Ui/ChromeFrame.cs`); A10 calls the setter C5 added.
 - **Machine:** L, F. 5 hours.
 
@@ -1424,6 +1426,9 @@ Seven blocks, in this order. A block is one pull request. Hours are agent hours 
   contrast is); the layout keys 1 to 5 run `work.layout.set`, and focus and maximise run toggle rows whose undo class
   is layout, instead of `workspace.set`. Pins in `tests/test_d03_a.py`: no binding names `workspace.set`; the finder
   has exactly one key.
+- **As built:** the edits are a key overlay, `design/keymap-d03.json`, which the shell lays over the default keys
+  with D02 on. `keymap.json` is unchanged, so Look Lab's frame and every test that parses it with the table's rows
+  alone stand as they were; K2 folds the overlay into the default when the keymap freezes.
 - **Lead:** `ShellChrome` handles `workspace.set` for the digits today; the handler moves with the binding, and a
   console test shows that a digit adds a layout-history step and no step that `session.undo` reaches.
 - **Machine:** L, F. 4 hours.
@@ -1444,6 +1449,8 @@ Seven blocks, in this order. A block is one pull request. Hours are agent hours 
 - **Add:** the bar opens at the bottom of the routed view, in the status line's place, without dimming
   (`Chrome/Ui/ScriptWidgets.cs`); a call echoes with its result there; Enter in a view context opens it and F4 stays
   (`keymap.json`, by A13's owner in the same block).
+- **As built:** Enter is bound in A13's key overlay, and a key binds a row, so the bar has a draft row, `script.bar`
+  (CR-D03-13). F4 stays a host key.
 - **Machine:** L, F. 5 hours.
 
 **D7. Rerun after a stop.** ADR-D03.54; T5-Q10 (1).
@@ -1727,6 +1734,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-10 | The block rows that Shift+E, C and X run, if the table has none | A14 |
 | CR-D03-11 | "Move pane" | C18 |
 | CR-D03-12 | The Local plan's "restore default" and the preset switcher's rows | C11, C12 |
+| CR-D03-13 | `script.bar`, "Command bar": opens the bar at the routed view's foot; Enter in a view context | D6 |
 
 The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
 
@@ -1751,6 +1759,9 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 22 | The glance test's frames, captured from the window; then the owner's two-minute card | E10 |
 | 23 | Cold start: the time the window holds the foreground (33 s on the run's instance) | the re-run's machine findings |
 | 24 | The renderer gate with the full chrome, the preview view and four panes | section 2, GS row 11; ADR-D03, section 9 |
+| 25 | The strip's readings: the Residual's sentence wraps inside the strip's width; a changed cell keeps its edge until the next command, and its tooltip says who changed it | B7, B8 |
+| 26 | The command bar at the routed view's foot: where it sits, that it closes when it loses focus, and that Enter over a view opens it | D6 |
+| 27 | The error lamp's tip and a Problems row after a sample file is taken away: the file's name, and no folder | D8 |
 
 ### 12.7 The second wave
 

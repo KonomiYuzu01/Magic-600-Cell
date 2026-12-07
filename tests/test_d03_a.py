@@ -259,7 +259,7 @@ class A8(unittest.TestCase):
         drawing; the keymap file is unchanged and no slot is invented (console test D03A8KeyDisclosure)."""
         import json
         model = text(LAB / "app" / "Chrome" / "Model" / "KeyMap.cs")
-        has(self, "public enum KeyCapState { Bound, Unbound, Held, OutOfContext, Twist, Disclosed }", model)
+        has(self, "public enum KeyCapState { Bound, Unbound, Held, OutOfContext, Twist, Disclosed, Armed }", model)
         has(self, 'public const string Row = "keyboard.disclosure.set";', model)
         has(self, 'public const string Word = "new";', model)
         table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
@@ -619,6 +619,180 @@ class FixTypedHint(unittest.TestCase):
         lacks(self, "Typed mode", find)
         has(self, "(nameof(D03AFixTypedHintNamesTheCap), D03AFixTypedHintNamesTheCap)", text(LAB / "tests" / "D03ATests.cs"))
         has(self, "PaletteRunsTheHintAsWritten(host, frame, fault);", text(LAB / "app" / "Live" / "D03UiA.cs"))
+
+
+class A9(unittest.TestCase):
+    """Part 2, A9 (ADR-D03.52; T5-Q9): one reader for a typed call. A line is a call only when it begins with a whole
+    command id; its arguments are read bare, quoted or in the echoed call form and joined by ":"."""
+
+    def test_the_palette_reads_a_call_through_one_reader(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
+        has(self, "public static class CallLine", model)
+        has(self, "public static TypedCall? Read(string text, CommandRegistry registry)", model)
+        has(self, "if (!registry.Commands.TryGetValue(head, out ChromeCommand? command)) return null;", model)
+        typed = model.split("public string? AsTyped(string text)")[1].split("\n    }\n")[0]
+        has(self, "CallLine.Read(text, registry) is not { } call", typed)
+        find = model.split("public IReadOnlyList<PaletteRow> Find(string text)")[1].split("\n    }\n")[0]
+        has(self, "if (CallLine.Read(text, registry) is { } call)", find)
+        # The reader runs no row and guesses no command: it holds no handler and no label lookup.
+        reader = model.split("public static class CallLine")[1].split("\n}\n")[0]
+        for word in ("Label", "Execute", "Run(", "Rows("):
+            lacks(self, word, reader)
+        has(self, "(nameof(D03A9PaletteReadsACall), D03A9PaletteReadsACall)", text(LAB / "tests" / "D03ATests.cs"))
+
+    def test_the_table_lists_the_arguments_the_reader_splits_by(self):
+        rows = {r["id"]: r for r in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertEqual(list(rows["buffer.assign"]["arguments"].items()), [("role", "A|B"), ("position", "PositionId")])
+        # An expression keeps its spaces: its first argument is no closed kind.
+        self.assertEqual(next(iter(rows["filter.preview"]["arguments"].values())), "FilterRef")
+
+    def test_the_strips_words_find_their_rows(self):
+        aliases = json.loads(text(LAB / "data" / "design" / "command-labels.json"))["aliases"]
+        self.assertIn("wanted", aliases["target.current.set"])
+        self.assertIn("position", aliases["buffer.assign"])
+        self.assertIn("role", aliases["buffer.assign"])
+
+
+class A10(unittest.TestCase):
+    """Part 2, A10 (ADR-D03.43; T4-Q6): every key that runs a row reports itself, in the notice and in the status line
+    of the view it was routed to. An unbound key's "no binding" is the command layer's (K2)."""
+
+    def test_the_shell_reports_each_key_through_one_path(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        has(self, "void RunKey(string key, string command, string? argument, string? label, UserEvent? asked)", chrome)
+        has(self, "RunKey(binding.Key, binding.Command, binding.Argument, binding.Label, UserEvent.Key(binding.Key));", chrome)
+        has(self, 'frame.HostKeys["E"] = () => RunKey("E", "target.current.set", null, null, null);', chrome)
+        run = chrome.split("void RunKey(")[1].split("\n        }\n")[0]
+        has(self, "if (!ShellJumble.On) return;", run)
+        has(self, "frame.SayKey(KeyNotice.Line(", run)
+        # The key path runs the row exactly once and through the same gate as every other source.
+        self.assertEqual(run.count("ExecuteAt("), 1)
+
+    def test_the_notice_is_also_the_routed_views_status_line(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        has(self, "public void SayKey(string line, bool warning = false)", frame)
+        has(self, "public void SayKey(string line, bool warning = false) => SayIn(HoveredView, line, warning);", frame)
+        has(self, "if (view != null && IsInstanceValid(view)) { noted = view; view.KeyNote = line; }", frame)
+        has(self, "Status.Text = keyNote ?? StatusLine.Compose(head, status.Gestures, status.Values);", frame)
+        has(self, "message = null; ClearKeyNote(); }", frame)
+
+    def test_the_line_is_in_labels_and_about_twelve_words(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "KeyNotice.cs")
+        has(self, "public const int Words = 12;", model)
+        has(self, "public static bool InLabels(string line)", model)
+        lacks(self, "using Godot", model)
+        has(self, "(nameof(D03A10AKeyReportsItself), D03A10AKeyReportsItself)", text(LAB / "tests" / "D03ATests.cs"))
+        # Every binding's label fits the budget before any result (the console test checks the same on the registry).
+        for binding in json.loads(text(LAB / "data" / "design" / "keymap.json"))["bindings"]:
+            self.assertLessEqual(len((binding.get("label") or "").split()), 8, binding)
+
+
+class A11(unittest.TestCase):
+    """Part 2, A11 (ADR-D03.53; T5-Q11 (2), T1-K1, T5-K2): Esc closes the innermost transient; with nothing open and a
+    job running the first Esc arms the stop and the second stops the armed job; any other input disarms."""
+
+    def test_the_escape_chain_arms_before_it_stops(self):
+        shell = text(PROJECT / "ShellChrome.cs")
+        case = shell.split('case "transient.close":')[1].split("break;")[0]
+        has(self, "(sample.Inspect.Feedback.ArmsFirst ? EscStops(sample.Inspect.Feedback) : sample.Inspect.Feedback.CancelLatest())", case)
+        # Everything that closes something stands before it in the else-if chain, so such an Esc never arms or stops.
+        self.assertLess(case.index("Tuning.Escape()"), case.index("EscStops("))
+        stops = shell.split("bool EscStops(FeedbackModel feedback)")[1].split("\n        }\n")[0]
+        has(self, "switch (EscArm.Press(feedback))", stops)
+        lacks(self, "CancelLatest", stops)
+        has(self, "jobs.ArmsFirst = true; _stopArm = jobs;", shell)
+        has(self, "if (ShellJumble.On && sample != null)", shell)
+
+    def test_any_other_input_lets_the_arm_go(self):
+        shell = text(PROJECT / "ShellChrome.cs")
+        has(self, "if (command != KeyMapModel.StopRow) _stopArm?.Disarm();", shell)
+        saw = shell.split("internal void SawInput(InputEvent input)")[1].split("\n    }\n")[0]
+        has(self, "if (input is InputEventMouseButton { Pressed: true }) { jobs.Disarm(); return; }", saw)
+        has(self, "?.Command != KeyMapModel.StopRow) jobs.Disarm();", saw)
+        window = text(PROJECT / "Shell.cs")
+        head = window.split("public override void _Input(InputEvent @event)")[1][:200]
+        has(self, "_chrome?.SawInput(@event);", head)
+
+    def test_the_arm_is_drawn_on_the_job_and_on_the_keycap(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "Inspect.cs")
+        has(self, "public int? Armed { get; private set; }", model)
+        has(self, "if (ended && Armed == id) Armed = null;", model)
+        arm = text(LAB / "app" / "Chrome" / "Model" / "EscArm.cs")
+        has(self, "if (feedback.Armed == latest.Id) return feedback.Cancel(latest.Id) ? EscStep.Stopped : EscStep.Nothing;", arm)
+        has(self, "bool armed = task.State == TaskState.Running && Model.Armed == task.Id;", text(LAB / "app" / "Chrome" / "Ui" / "InspectorPanels.cs"))
+        keys = text(LAB / "app" / "Chrome" / "Model" / "KeyMap.cs")
+        has(self, "public enum KeyCapState { Bound, Unbound, Held, OutOfContext, Twist, Disclosed, Armed }", keys)
+        has(self, 'public const string StopRow = "transient.close";', keys)
+        panel = text(LAB / "app" / "Chrome" / "Ui" / "KeyMapPanel.cs")
+        has(self, "public Func<bool>? StopArmed { get; set; }", panel)
+        has(self, "(nameof(D03A11EscArmsThenStops), D03A11EscArmsThenStops)", text(LAB / "tests" / "D03ATests.cs"))
+
+
+class A13(unittest.TestCase):
+    """Part 2, A13 (ADR-D03.7, .50, .51; T5-Q7, T5-Q8): with D02 on the shell lays the D03 key overlay over the default
+    keys. No key runs workspace.set; T and D are let go; the finder has one key."""
+
+    def overlaid(self):
+        """The overlay applied as Keymap.Parse applies an override file: a binding replaces the default on its key and
+        context, and one with the empty command removes it; a radial of the same id replaces the default's."""
+        design = LAB / "data" / "design"
+        base = json.loads(text(design / "keymap.json"))
+        over = json.loads(text(design / "keymap-d03.json"))
+        self.assertEqual(set(over), {"format", "version", "radials", "bindings"})
+        bindings = list(base["bindings"])
+        for b in over["bindings"]:
+            bindings = [x for x in bindings if not (x["key"] == b["key"] and x["context"] == b["context"])]
+            if b["command"] != "":
+                bindings.append(b)
+        radials = {**base["radials"], **over["radials"]}
+        return base, bindings, radials
+
+    def test_no_key_runs_workspace_set(self):
+        base, bindings, radials = self.overlaid()
+        self.assertEqual([b for b in bindings if b["command"] == "workspace.set"], [])
+        self.assertEqual([e for r in radials.values() for e in r["entries"] if e["command"] == "workspace.set"], [])
+        was = [b for b in base["bindings"] if b["command"] == "workspace.set"]
+        self.assertEqual(len(was), 7)
+        now = {(b["key"], b["context"]): b for b in bindings}
+        for b in was:
+            new = now[(b["key"], b["context"])]
+            if b["argument"] == "layout:focus":
+                self.assertEqual((new["command"], new.get("argument")), ("layout.focus.toggle", None))
+            elif b["argument"] == "layout:maximise":
+                self.assertEqual((new["command"], new.get("argument")), ("layout.maximise.toggle", None))
+            else:
+                self.assertEqual((new["command"], new["argument"], new["label"]), ("work.layout.set", b["argument"], b["label"]))
+        table = {r["id"]: r for r in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertEqual((table["work.layout.set"]["undo"], table["workspace.set"]["undo"]), ("layout", "workspace"))
+
+    def test_t_and_d_are_let_go_and_the_finder_has_one_key(self):
+        base, bindings, _ = self.overlaid()
+        taken = {(b["key"], b["context"]) for b in bindings}
+        self.assertNotIn(("T", "global"), taken)
+        self.assertNotIn(("D", "global"), taken)
+        self.assertEqual([b for b in bindings if b["command"] == "density.preset.set"], [])
+        self.assertEqual([b["key"] for b in bindings if b["command"] == "command.find"], ["Space"])
+        # Every other default binding stands.
+        for b in base["bindings"]:
+            if b["command"] != "workspace.set" and (b["key"], b["context"]) not in (("T", "global"), ("D", "global")):
+                self.assertIn(b, bindings)
+
+    def test_the_shell_applies_the_overlay_and_carries_the_rows_out(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        has(self, "if (ShellJumble.On) keymap = Keymap.Load(Path.Combine(folder, RowsA.KeyOverlay), registry, keymap);", chrome)
+        # The overlay is in force before sample mode and the key sets take the keys as their defaults.
+        self.assertLess(chrome.index("RowsA.KeyOverlay"), chrome.index("sample = Sample = new SampleMount("))
+        self.assertLess(chrome.index("RowsA.KeyOverlay"), chrome.index("keySets = KeySets.Load("))
+        has(self, '"theme.select" or "density.preset.set" when ShellJumble.On => null,', chrome)
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        has(self, 'public const string LayoutRow = "work.layout.set", FocusRow = "layout.focus.toggle", MaximiseRow = "layout.maximise.toggle";', rows)
+        has(self, 'public const string KeyOverlay = "keymap-d03.json";', rows)
+        has(self, "if (!Frame!.SelectWorkspace(layout)) Frame.Say(", rows)
+        lacks(self, '"workspace.set"', rows)
+        d03 = {r["id"]: r for r in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
+        for row in ("layout.focus.toggle", "layout.maximise.toggle"):
+            self.assertEqual(d03[row]["request"], "CR-D03-5")
+        has(self, "(nameof(D03A13LayoutKeysLeaveWorkspaceSet), D03A13LayoutKeysLeaveWorkspaceSet)", text(LAB / "tests" / "D03ATests.cs"))
 
 
 if __name__ == "__main__":

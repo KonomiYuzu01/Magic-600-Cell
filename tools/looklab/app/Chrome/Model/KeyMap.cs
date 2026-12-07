@@ -8,7 +8,8 @@ using System.Text.Json;
 namespace Magic600.Chrome;
 
 // Disclosed (ADR-D03 A8, D03-L-04): a key a level has opened and the solver has not yet used (KeyDisclosure).
-public enum KeyCapState { Bound, Unbound, Held, OutOfContext, Twist, Disclosed }
+// Armed (ADR-D03 A11, ADR-D03.53): the key of transient.close after a first Esc armed a job's stop (EscArm).
+public enum KeyCapState { Bound, Unbound, Held, OutOfContext, Twist, Disclosed, Armed }
 
 // One keycap of the key map: what the key does now, in the contexts and with the modifiers given.
 public sealed record KeyCap(string Key, string Legend, float Width, KeyCapState State, bool Down, string? Label, string? Context)
@@ -167,8 +168,9 @@ public static class KeyMapModel
     }
 
     // ADR-D03 A8 (D03-L-04): soft disclosure over the caps, while it is on. A cap bound here to a command a level opened
-    // reads disclosed until the key's first use, then bound; a cap bound to a command no level opened reads unbound, with
-    // no label, and still acts. Held, twist, host and seat caps are the chrome's own and stay as they are.
+    // reads disclosed until the key's first use, then bound. ADR-D03 A12 (ADR-D03.46; T5-Q2 (2), T5-K1, the owner's
+    // pick): every key that can act shows its label, so a cap bound to a command no level opened stays as it is, and
+    // disclosure adds only the mark. Held, twist, host and seat caps are the chrome's own and stay as they are.
     public static IReadOnlyList<IReadOnlyList<KeyCap>> Disclose(IReadOnlyList<IReadOnlyList<KeyCap>> caps, Keymap keymap, IReadOnlyList<string> contexts,
         bool ctrl, bool alt, bool shift, KeyDisclosure? disclosure)
     {
@@ -178,14 +180,22 @@ public static class KeyMapModel
             if (cap.State is not (KeyCapState.Bound or KeyCapState.OutOfContext) || cap.Context is Host or SeatKeys.Context) return cap;
             string full = Keymap.KeyName(ctrl, alt, shift, cap.Key);
             Binding? binding = cap.State == KeyCapState.Bound ? keymap.Resolve(full, contexts) : keymap.Bindings.FirstOrDefault(b => b.Key == full);
-            return disclosure!.State(binding?.Command, full) switch
-            {
-                KeyCapState.Unbound => cap with { State = KeyCapState.Unbound, Label = null, Context = null },
-                KeyCapState.Disclosed when cap.State == KeyCapState.Bound => cap with { State = KeyCapState.Disclosed },
-                _ => cap,
-            };
+            return disclosure!.State(binding?.Command, full) == KeyCapState.Disclosed && cap.State == KeyCapState.Bound ? cap with { State = KeyCapState.Disclosed } : cap;
         }).ToArray()).ToArray();
     }
+
+    // ADR-D03 A11 (ADR-D03.53): while a job's stop is armed, the cap whose key, under the held modifiers, runs
+    // transient.close here reads armed: the next press of it stops the job. Proposed slot keymap.key.armed; until the
+    // owner accepts it the cap draws as bound with the word "armed".
+    public static IReadOnlyList<IReadOnlyList<KeyCap>> Arm(IReadOnlyList<IReadOnlyList<KeyCap>> caps, Keymap keymap, IReadOnlyList<string> contexts,
+        bool ctrl, bool alt, bool shift, bool armed)
+    {
+        if (!armed) return caps;
+        return caps.Select(row => (IReadOnlyList<KeyCap>)row.Select(cap =>
+            cap.State is (KeyCapState.Bound or KeyCapState.Disclosed) && keymap.Resolve(Keymap.KeyName(ctrl, alt, shift, cap.Key), contexts)?.Command == StopRow
+                ? cap with { State = KeyCapState.Armed } : cap).ToArray()).ToArray();
+    }
+    public const string StopRow = "transient.close";
 
     // The caps a change marks under the held modifiers: each cap whose key, with them, changed meaning in any context.
     public static IReadOnlyList<IReadOnlyList<KeyCap>> Mark(IReadOnlyList<IReadOnlyList<KeyCap>> caps, IReadOnlyList<KeyChange> changes, bool ctrl, bool alt, bool shift)
@@ -378,9 +388,12 @@ public sealed class KeySets
 // ADR-D03 A8 (D03-L-04; the level-game learning sequence, rule R1): soft key disclosure. To disclose never grants: a key
 // acts whether or not it is disclosed, and the palette offers every command. A level opens commands; while disclosure is
 // on, a key bound to an opened command reads disclosed until the solver's first use of that key, which quietens it. The
-// first opening starts disclosure, unless the solver has already chosen; keyboard.disclosure.set turns it off, which
-// shows every key at once, or on again, and the solver's choice stands. Provisional (PV-3): the state draws as bound with
-// the word "new" until the owner accepts a slot.
+// first opening starts disclosure, unless the solver has already chosen; keyboard.disclosure.set turns the marks off or
+// on again, and the solver's choice stands. Provisional (PV-3): the state draws as bound with the word "new" until the
+// owner accepts a slot.
+// ADR-D03 A12 (ADR-D03.46; T5-Q2 (2), T5-K1): "open" in the owner's rule of 2 October 2026 means "marked as newly
+// disclosed". A key that acts is never drawn as unbound: a command no level opened leaves its key as it is. The used
+// keys are kept as text (Store, Restore) for the host's store; the learning store keeps them from K2.
 public sealed class KeyDisclosure
 {
     public const string Row = "keyboard.disclosure.set";
@@ -418,7 +431,16 @@ public sealed class KeyDisclosure
 
     // What disclosure makes of a key bound to this command, or null when it changes nothing.
     public KeyCapState? State(string? command, string key) =>
-        !On || command == null ? null : !opened.Contains(command) ? KeyCapState.Unbound : used.Contains(key) ? KeyCapState.Bound : KeyCapState.Disclosed;
+        !On || command == null || !opened.Contains(command) ? null : used.Contains(key) ? KeyCapState.Bound : KeyCapState.Disclosed;
+
+    // The used keys, one per line in ordinal order, for the host's store; Restore adds a stored set back.
+    public string Store() => string.Join("\n", used.OrderBy(k => k, StringComparer.Ordinal));
+    public void Restore(string stored)
+    {
+        bool added = false;
+        foreach (string key in stored.Split('\n', StringSplitOptions.RemoveEmptyEntries)) added |= used.Add(key.Trim());
+        if (added) Bump();
+    }
 
     private void Bump() { Version++; Safe.Raise(Changed); }
 }

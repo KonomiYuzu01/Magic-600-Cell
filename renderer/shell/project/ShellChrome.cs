@@ -67,6 +67,10 @@ public sealed class ShellChrome
     private readonly ShellPreview? _preview;
     private readonly HashSet<Key> _previewKeys = new();
     private readonly Action<Vector2>? _openContextMenu;
+    // ADR-D03 A11 (ADR-D03.53): the sample jobs whose stop a first Esc arms, with D02 on; null otherwise.
+    private readonly FeedbackModel? _stopArm;
+    // ADR-D03 B8 (ADR-D03.29): the sample strip's commands, whose change record the next command settles; with D02 on.
+    private readonly SolvingDemo? _strip;
     private ulong _shown;
 
     /// <summary>The folders installed font and icon packages are looked for in: tools/node of every folder above the
@@ -135,6 +139,8 @@ public sealed class ShellChrome
         var frame = Frame = new ChromeFrame(look.Resolve(), WorkspaceSet.Load(Path.Combine(folder, "workspaces.json"))) { OpenGround = live, LocalDrawn = live && ShellJumble.On };
         frame.Overlays.ChildEnteredTree += child => { if (child is ChromeOverlay overlay) overlay.Motions = motions; };
         frame.Name = "ShellChrome";
+        // ADR-D03 D8: with D02 on, the lamp and Problems show a failure's file by its name; the log file keeps its path.
+        ChromeErrors.FileNames = ShellJumble.On;
         parent.AddChild(frame);
         // A check's aid: M600_FRAME_PICTURE names a file that gets the window's own picture (the frame without the
         // core's picture, which lies beneath the window) a few seconds after the start.
@@ -222,6 +228,9 @@ public sealed class ShellChrome
         // and in sample mode reads the synthetic sample.
         ShellResearch.Load(frame, registry, folder, SampleOn, () => Moves.Entries.Count);
         var keymap = Keymap.Load(Path.Combine(folder, "keymap.json"), registry);
+        // ADR-D03 A13 (ADR-D03.7, .50): with D02 on, the D03 key overlay lies over the default keys: T and D are let go,
+        // and the layout keys run layout-history rows, never workspace.set. Key sets and sample mode start from it.
+        if (ShellJumble.On) keymap = Keymap.Load(Path.Combine(folder, RowsA.KeyOverlay), registry, keymap);
         var contextMenus = ShellJumble.On ? ContextMenuSet.Parse(File.ReadAllText(Path.Combine(folder, "context-menus.json")), registry) : null;
         var helpCatalog = HelpCatalog.Load(Path.Combine(folder, "glossary-terms.json"), Path.Combine(folder, "help-figures.json"), registry);
         // ADR-D03 (E2): the Learn ladder, with D02 on only; without --d02 the pane is as it was.
@@ -254,6 +263,8 @@ public sealed class ShellChrome
             "target.current.set" when pickedTarget != null && argument == null => null,
             _ when layoutTracker != null && LayoutTracker.Handles(command) => null,
             _ when command.StartsWith("radial.", StringComparison.Ordinal) => null,
+            // ADR-D03 A13 (ADR-D03.50): theme and density are palette rows with no key; with no argument each steps on.
+            "theme.select" or "density.preset.set" when ShellJumble.On => null,
             "workspace.set" or "theme.select" or "density.preset.set" => argument != null ? null : "it needs an argument; choose one of its rows",
             // B9: the naming and threshold draft rows work; the other draft rows wait for their steps.
             _ when Tuning != null && Tuning.Handles(command) => Tuning.Unavailable(command, argument),
@@ -385,6 +396,10 @@ public sealed class ShellChrome
             if (registry.Commands[command].Kind == "commit" || command is "session.resume" or "explore.set" or "operation.phase.append_twist")
                 (parent as Shell)?.FlushMotion();
             if (ShellJumble.On) ShellGrip.CancelGesture();
+            // ADR-D03 A11 (ADR-D03.53): any row other than the stop key's own lets a standing stop arm go.
+            if (command != KeyMapModel.StopRow) _stopArm?.Disarm();
+            // ADR-D03 B8 (ADR-D03.29): a changed strip cell keeps its edge until the next command, whichever row that is.
+            _strip?.Settle();
             if (gated(command, argument) is { } why)
             {
                 frame.Say($"{registry.Commands[command].Label}: {why}", true);
@@ -449,7 +464,8 @@ public sealed class ShellChrome
                     // ADR-D01.50: Esc reverts the tuning panel's live change and is spent on it; the other transients
                     // close only when no change is pending.
                     else if (Tuning != null && Tuning.Escape()) { }
-                    else if (sample != null && sample.Inspect.Feedback.CancelLatest()) { }
+                    // ADR-D03 A11 (ADR-D03.53): with D02 on the first Esc arms the job's stop and the second stops it.
+                    else if (sample != null && (sample.Inspect.Feedback.ArmsFirst ? EscStops(sample.Inspect.Feedback) : sample.Inspect.Feedback.CancelLatest())) { }
                     else if (frame.Model.FocusMode) frame.Model.SetFocusMode(false);
                     else if (frame.Model.PairMaximised) frame.Model.SetPairMaximised(false);
                     break;
@@ -478,6 +494,43 @@ public sealed class ShellChrome
                 case var d03 when ShellRows.Handles(d03, argument): ShellRows.Execute(command, argument, asked); break;
             }
         }
+        // ADR-D03 A11 (ADR-D03.53): Esc with nothing open and a job running. The first press arms the stop of the job
+        // started last and stops nothing; the second stops the armed job. The notice names the job; the key names itself.
+        bool EscStops(FeedbackModel feedback)
+        {
+            TaskItem? job = feedback.Tasks.LastOrDefault(t => t.State == TaskState.Running);
+            switch (EscArm.Press(feedback))
+            {
+                case EscStep.Armed: frame.Say(EscArm.ArmedWords(job!)); return true;
+                case EscStep.Stopped: frame.Say(EscArm.StoppedWords(job!)); return true;
+                default: return false;
+            }
+        }
+        if (ShellJumble.On && sample != null)
+        {
+            FeedbackModel jobs = sample.Inspect.Feedback;
+            jobs.ArmsFirst = true; _stopArm = jobs;
+            if (keyMap != null) keyMap.StopArmed = () => jobs.Armed != null;
+            // ADR-D03 B7, B8 (ADR-D03.28, .29): the strip's cells read their sentences, and a change says who made it.
+            _strip = sample.Solve.Demo; sample.Solve.Strip.Reads = true;
+            // ADR-D03 D8: the rail's screen text names all 35 cells, each by the name a click by text takes.
+            sample.Solve.Rail.NamesAll = true;
+            // ADR-D03 D7 (ADR-D03.54; T5-Q10): a stopped job's Tasks row offers Rerun; each origin's host runs it again.
+            SampleMount mount = sample;
+            jobs.Reruns["script"] = mount.Scripts.Rerun; jobs.Reruns["tasks"] = _ => mount.Inspect.StartTask();
+            // ADR-D03 D6 (ADR-D03.36, .37; T4-Q1, T4-Q7): the command bar opens in the status line of the view it is
+            // routed to, without dimming, and its call is echoed there with what the row's handler said.
+            CommandBar commandBar = sample.Scripts.Bar; ViewFrame? barView = null; int barSaid = 0;
+            commandBar.Place = () => { barView = frame.RoutedView; return barView.FooterRect; };
+            commandBar.Entering += _ => barSaid = frame.Said;
+            commandBar.Ran += typedLine =>
+            {
+                bool spoke = frame.Said != barSaid;
+                TypedCall? typedCall = CallLine.Read(typedLine, registry);
+                frame.SayIn(barView, KeyNotice.Echo(typedCall != null ? CallLine.Echo(typedCall.Command, typedCall.Argument) : typedLine,
+                    typedCall != null ? registry.Commands[typedCall.Command].Label : null, spoke ? frame.Message : null), spoke && frame.MessageWarns);
+            };
+        }
         Run = Execute;
         _openContextMenu = contextMenu == null ? null : at => ExecuteAt("menu.context.open", null, at);
         if (ShellResearch.Pane is { } researchPane)
@@ -494,9 +547,23 @@ public sealed class ShellChrome
         if (contextMenu != null) contextMenu.Chosen += entry => Execute(entry.Command, entry.Argument);
         frame.Keys = keymap;
         // ADR-D01.20: a radial menu opened by its key follows the pointer while that key stays down.
+        // ADR-D03 A10 (ADR-D03.43; T4-Q6): every key reports itself. With D02 on, a key that runs a row writes one notice
+        // with the key, the row's label, its argument and what the row's handler said, in labels.
+        void RunKey(string key, string command, string? argument, string? label, UserEvent? asked)
+        {
+            int said = frame.Said;
+            // ADR-D03 B8: a strip change made by a key names that key in its record.
+            if (_strip != null) _strip.By = key;
+            try { ExecuteAt(command, argument, null, asked); }
+            finally { if (_strip != null) _strip.By = null; }
+            if (!ShellJumble.On) return;
+            bool spoke = frame.Said != said;
+            string row = registry.Commands[command].Label;
+            frame.SayKey(KeyNotice.Line(key, label ?? row, label == null ? argument : null, spoke ? KeyNotice.Result(row, frame.Message) : null), spoke && frame.MessageWarns);
+        }
         frame.KeyCommand += binding =>
         {
-            ExecuteAt(binding.Command, binding.Argument, null, UserEvent.Key(binding.Key));
+            RunKey(binding.Key, binding.Command, binding.Argument, binding.Label, UserEvent.Key(binding.Key));
             if (radial.IsOpen && radial.Menu?.Id == binding.Command) radial.Hold(binding.Key);
         };
         frame.RowCommand += Execute;
@@ -538,6 +605,7 @@ public sealed class ShellChrome
         // before the press: a row the shell has not registered, or a move-history row that only sample mode's own
         // History carries out (on its sample moves, not on the history this dock shows), is off with its reason.
         RowsA.Owner = frame;
+        RowsA.Frame = frame;
         RowsA.Dock = history;
         RowsA.Look = appearance;
         frame.TreeExiting += () => RowsA.Forget(frame);
@@ -594,7 +662,7 @@ public sealed class ShellChrome
             ShellJumble.Attach(parent, frame, palette, () => cards?.ObservePicks());
             // The live Target key and the menu share the shell's existing picked-cell action.
             if (frame.HostKeys.TryGetValue("E", out pickedTarget))
-                frame.HostKeys["E"] = () => Execute("target.current.set", null);
+                frame.HostKeys["E"] = () => RunKey("E", "target.current.set", null, null, null);
             // B6: the Jumble host in Solve, fed at each shown revision; Local shows its sections.
             var (names, empty, nothing) = ShellJumble.Words(folder);
             // B32 findings: in sample mode the key map holds the help key (ADR-D01.74), so Local's hint names the key
@@ -847,6 +915,16 @@ public sealed class ShellChrome
             _taken.Add(key.PhysicalKeycode);
         }
         return takes;
+    }
+
+    /// <summary>ADR-D03 A11 (ADR-D03.53): any input other than the stop key lets a standing stop arm go.</summary>
+    internal void SawInput(InputEvent input)
+    {
+        if (_stopArm is not { Armed: not null } jobs) return;
+        if (input is InputEventMouseButton { Pressed: true }) { jobs.Disarm(); return; }
+        if (input is not InputEventKey { Pressed: true, Echo: false } key || key.Keycode is Key.Shift or Key.Ctrl or Key.Alt or Key.Meta or Key.None) return;
+        var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
+        if (Frame.Keys?.Resolve(name, Frame.KeyContexts())?.Command != KeyMapModel.StopRow) jobs.Disarm();
     }
 
     // Preview bindings take precedence over a focused repair list. Text and transients keep their own keys.

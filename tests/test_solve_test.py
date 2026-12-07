@@ -654,7 +654,7 @@ class Fix(Sandbox):
         # is not an attempt, and the ledger refuses a second one. The script's own answer stays valid.
         unit = "novice/lv3-residual"
         code, played = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("u1"),
-                                           "chrome", player=FakeShell(["Residual", "2058", "O33"]))
+                                           "chrome", player=FakeShell(["Residual", "O33 · 2058 of 7200 not exact"]))
         self.assertEqual((code, played["completed"]), (0, False))
         ledger = self.root / "work"
         code, answered = solve_test.answer_unit(unit, self.answer(unit, 1, 2058), self.out("a1"), ledgers=[ledger])
@@ -844,7 +844,7 @@ class Fix(Sandbox):
         # STARTED facts (E-F7), so it names the run it reports on.
         unit = "novice/lv3-residual"
         solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("p1"), "chrome",
-                            player=FakeShell(["Residual", "2058", "O33"]))
+                            player=FakeShell(["Residual", "O33 · 2058 of 7200 not exact"]))
         ledger = self.root / "work"
         path = self.root / "answer.json.in"
         path.write_text(json.dumps({"format": solve_test.ANSWER_FORMAT, "unit": unit, "attempt": 1, "answer": 2058}))
@@ -901,7 +901,7 @@ class Fix(Sandbox):
             with self.subTest(unit=unit, answer=answer, shell=shell):
                 self.assertIs(played(unit, answer, **shell), done)
         # A fixture that names nothing keeps the answer alone; an answer after play is held to the same dumps.
-        self.assertTrue(played("novice/lv3-residual", 2058, lines=["Residual", "2058", "O33"]))
+        self.assertTrue(played("novice/lv3-residual", 2058, lines=["Residual", "O33 · 2058 of 7200 not exact"]))
         unit, ledger = "novice/lv5-buffer", self.root / "work"
         solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("q1"), "chrome",
                             player=FakeShell())
@@ -921,13 +921,15 @@ class Fix(Sandbox):
         cases = [
             ("novice/lv3-residual", residual, [], False),
             ("novice/lv3-residual", residual, [f"Residual {residual}"], False),
-            ("novice/lv3-residual", residual, ["Residual", str(residual), "O33"], True),
-            ("novice/lv3-residual", residual, ["Residual · derived", str(residual), "O33"], True),
-            ("novice/lv3-residual", residual, ["Residual", str(residual), "O13"], False),
-            ("novice/lv3-residual", residual, ["Residual", "14", "O33"], False),
-            ("novice/lv3-residual", 14, ["Residual", "14", "O33"], False),
-            ("novice/lv3-unknown", "unknown", ["Residual", "unknown", "O14"], True),
-            ("novice/lv3-unknown", "unknown", ["Residual", "unknown", "O27"], False),
+            ("novice/lv3-residual", residual, ["Residual", f"O33 · {residual} of 7200 not exact"], True),
+            ("novice/lv3-residual", residual, ["Residual · derived", f"O33 · {residual} of 7200 not exact"], True),
+            ("novice/lv3-residual", residual, ["Residual", f"O13 · {residual} of 7200 not exact"], False),
+            ("novice/lv3-residual", residual, ["Residual", "O33 · 14 of 7200 not exact"], False),
+            ("novice/lv3-residual", 14, ["Residual", "O33 · 14 of 7200 not exact"], False),
+            # The withdrawn bare form, the cell's value then its orbit, shows nothing any more (ADR-D03.28).
+            ("novice/lv3-residual", residual, ["Residual", str(residual), "O33"], False),
+            ("novice/lv3-unknown", "unknown", ["Residual", "O14 · unknown"], True),
+            ("novice/lv3-unknown", "unknown", ["Residual", "O27 · unknown"], False),
             ("novice/lv3-unknown", "unknown", ["Next", "unknown", "O14"], False),
         ]
         for unit, answer, lines, done in cases:
@@ -994,7 +996,7 @@ class Fix(Sandbox):
         solve_test.run_unit(unseen, self.script(unit_script(unseen, [{"chord": "A"}])), self.out("s2"), "chrome",
                             defects_path=defects, seed=7, player=Silent())
         solve_test.run_unit(clean, self.script(unit_script(clean, [{"chord": "A"}], answer=2058)), self.out("s3"),
-                            "chrome", player=FakeShell(["Residual", "2058", "O33"]))
+                            "chrome", player=FakeShell(["Residual", "O33 · 2058 of 7200 not exact"]))
         doc = solve_test.report(self.root, defects)
         self.assertEqual((doc["defects"]["planted"], doc["defects"]["unseen"]), (["fable-91"], ["fable-92"]))
         self.assertIsNone(doc["defects"]["catch_rate"])
@@ -1025,9 +1027,9 @@ class Fix(Sandbox):
         # says so.
         unit, ledger = "novice/lv3-residual", self.root / "work"
         solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("p1"), "chrome",
-                            player=FakeShell(["Residual", "2058", "O33"]))
+                            player=FakeShell(["Residual", "O33 · 2058 of 7200 not exact"]))
         solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}], attempt=2)), self.out("p2"), "chrome",
-                            player=FakeShell(["Residual", "2058", "O33"]))
+                            player=FakeShell(["Residual", "O33 · 2058 of 7200 not exact"]))
         with self.assertRaisesRegex(ValueError, "attempt 2"):
             solve_test.answer_unit(unit, self.answer(unit, 1, 2058), self.out("x1"), ledgers=[ledger])
         code, answered = solve_test.answer_unit(unit, self.answer(unit, 2, 2058), self.out("x2"), ledgers=[ledger])
@@ -1066,7 +1068,7 @@ class Fix(Sandbox):
         # refused a valid answer. The played record is preferred; only when none played is the answer refused.
         unit, ledger = "novice/lv3-residual", self.root / "work"
         solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("p1"), "chrome",
-                            player=FakeShell(["Residual", "2058", "O33"]))
+                            player=FakeShell(["Residual", "O33 · 2058 of 7200 not exact"]))
         played = json.loads((self.out("p1") / solve_test.RECORD).read_text(encoding="utf-8"))
         for name, status in (("a0", "not_run"), ("a1", "started"), ("zz", "started")):
             (self.root / "work" / "batch-1" / name / "out").mkdir(parents=True)
