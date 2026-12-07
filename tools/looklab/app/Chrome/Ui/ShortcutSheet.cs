@@ -104,6 +104,13 @@ public sealed partial class RadialOverlay : ChromeOverlay
         sectors = menu.InSectors;
         float row = tokens.Px("row.height"); dead = row * 1.5f;
         var size = new Vector2(row * (sectors ? 6.5f : 7), row * 1.4f);
+        if (sectors)
+        {
+            // A stacked entry is as tall as its theme makes it, which at a small density is more than the nominal
+            // height. The layout takes the size an entry really has, so no two entries of a stack meet.
+            var probe = new Button { Text = "0", ThemeTypeVariation = "RadialButton", CustomMinimumSize = size, ClipText = true };
+            ring.AddChild(probe); size = size.Max(probe.GetCombinedMinimumSize()); ring.RemoveChild(probe); probe.QueueFree();
+        }
         RadialLayout? layout = sectors ? RadialHold.Layout(menu.Sectors!, size.X, size.Y, dead) : null;
         float radius = size.X * .5f + size.Y * (menu.Entries.Count * .55f);
         var reach = layout == null ? new Vector2(radius + size.X / 2, radius + size.Y) : new Vector2((float)layout.ReachX, (float)layout.ReachY);

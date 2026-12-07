@@ -47,6 +47,9 @@ public static class SettingsList
     public static string RoleText(Oklch c) => string.Join(" ", new[] { c.L, c.C, c.H }.Select(v => v.ToString("0.###", CultureInfo.InvariantCulture)));
     internal static string Count(int n, string noun) => n == 0 ? "" : n == 1 ? "1 " + noun : $"{n} {noun}s";
 
+    // The name of the Appearance panel's choice for a label: the panel names the control by it, and the list finds it.
+    public static string ChoiceControl(string label) => label.Replace(" ", "") + "Choice";
+
     // The settings in force. `keys` is null where no key map is mounted; `tuning` says whether the tuning panel is,
     // which holds the knobs and the role overrides there (without it the Appearance panel holds the knobs, and the
     // roles have no control); `startTheme` is the family the window started with, where the host follows the system.
@@ -55,12 +58,12 @@ public static class SettingsList
         var all = new List<Setting>();
         ThemeFamily family = look.Family, first = look.Themes.FirstOrDefault(t => t.Id == startTheme) ?? look.Themes[0];
         void Add(string id, string area, string label, string panel, string control, string value, string usual) => all.Add(new Setting(id, area, label, panel, control, value, usual));
-        Add("appearance.theme", AppearanceArea, "Theme", AppearancePanel, "ThemeChoice", family.Name, first.Name);
-        Add("appearance.density", AppearanceArea, "Density", AppearancePanel, "DensityChoice", Title(look.Density), Title(look.System.ShippedDensity));
+        Add("appearance.theme", AppearanceArea, "Theme", AppearancePanel, ChoiceControl("Theme"), family.Name, first.Name);
+        Add("appearance.density", AppearanceArea, "Density", AppearancePanel, ChoiceControl("Density"), Title(look.Density), Title(look.System.ShippedDensity));
         Add("appearance.scale", AppearanceArea, "Display scale", AppearancePanel, "ScaleSlider", Scale(look.DisplayScale), Scale(1));
         Add("appearance.contrast", AppearanceArea, "High contrast", AppearancePanel, "HighContrast", OnOff(look.HighContrast), OnOff(false));
         Add("appearance.character", AppearanceArea, "Comparison character", AppearancePanel, "OtherCharacter", OnOff(look.OtherCharacter), OnOff(false));
-        Add("appearance.scene", AppearanceArea, "Scene look", AppearancePanel, "SceneLookChoice", Title(look.SceneLook), Title(ThemeFamily.SceneLooks[0]));
+        Add("appearance.scene", AppearanceArea, "Scene look", AppearancePanel, ChoiceControl("Scene look"), Title(look.SceneLook), Title(ThemeFamily.SceneLooks[0]));
         Add("appearance.rewards", AppearanceArea, "Rewards", AppearancePanel, RewardsControl, OnOff(look.Rewards), OnOff(true));
         Add("motion.reduced", MotionArea, "Reduced motion", AppearancePanel, "ReducedMotion", OnOff(look.ReducedMotion), OnOff(false));
         if (keys != null) all.AddRange(OfKeys(keys));

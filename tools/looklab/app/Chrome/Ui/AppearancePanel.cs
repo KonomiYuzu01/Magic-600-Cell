@@ -90,7 +90,7 @@ public sealed partial class AppearancePanel : ScrollContainer
 
     private OptionButton Choice(string label, string[] ids, string[] names, string current, Action<string> chosen)
     {
-        var choice = new OptionButton { Name = label.Replace(" ", "") + "Choice", FitToLongestItem = false, ClipText = true };
+        var choice = new OptionButton { Name = SettingsList.ChoiceControl(label), FitToLongestItem = false, ClipText = true };
         foreach (string name in names) choice.AddItem(name);
         choice.Select(Array.IndexOf(ids, current));
         choice.ItemSelected += index => chosen(ids[(int)index]);

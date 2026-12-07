@@ -36,8 +36,12 @@ internal static class D03UiA
         var registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "docs/progress/1.0/command-table.json")));
         registry.AddRows(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "tools/looklab/data/design/command-rows-d03.json")));
         Keymap keymap = Keymap.Parse(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "tools/looklab/data/design/keymap.json")), registry);
-        Require(frame.FindChild("AppearancePanel", true, false) is AppearancePanel, fault, "the frame has no Appearance panel to take the theme families from");
-        var look = new Appearance(frame.Tokens.System, ((AppearancePanel)frame.FindChild("AppearancePanel", true, false)).Look.Themes);
+        // The theme families are read as the frame's host reads them (LabFrame.Attach): a dock panel that is not shown
+        // is not in the frame's tree, so the frame's own Appearance panel cannot be asked.
+        string design = System.IO.Path.Combine(root, "tools/looklab/data/design");
+        DesignSystem system = DesignSystem.Load(System.IO.Path.Combine(design, "system.json"));
+        ThemeFamily[] themes = System.IO.Directory.GetFiles(System.IO.Path.Combine(design, "themes"), "*.json").OrderBy(p => p, StringComparer.Ordinal).Select(p => ThemeFamily.Load(p, system)).ToArray();
+        var look = new Appearance(system, themes);
         var panel = new AppearancePanel(look);
         var model = new PaletteModel(registry, keymap, (command, argument) => command == SettingsList.Row ? SettingsList.Reason(SettingsList.Of(look), argument) : null) { Settings = () => SettingsList.Of(look) };
         var palette = new CommandPalette(model, () => frame.Tokens);
@@ -141,7 +145,7 @@ internal static class D03UiA
                 && editor.Model!.Selected == 2 && editor.Entries[2].ButtonPressed, fault, "a drop on another place did not move the entry and keep it selected: " + string.Join("; ", edits));
             // Its twin, the Move left button, brings it back one place.
             editor.MoveLeft.EmitSignal(BaseButton.SignalName.Pressed);
-            Require(edits.Count == 2 && edits[1] == RadialEdits.Move("radial.view", 3, 2) && editor.Model.Selected == 1, fault, "Move left did not ask for its move");
+            Require(edits.Count == 2 && edits[1] == RadialEdits.Move("radial.view", 3, 2) && editor.Model!.Selected == 1, fault, "Move left did not ask for its move");
             // A drop beyond the ring takes the entry out; in the hub it does nothing.
             editor.Drop(1, null, Vector2.Zero);
             Require(edits.Count == 2, fault, "a drop in the hub edited the menu");
@@ -252,7 +256,7 @@ internal static class D03UiA
                 Require(overlay.Entries[i].GetNodeOrNull<Label>("RadialDigits")?.Text == RadialHold.Digits(i, new[] { 3, 3, 3, 3 }), fault, $"entry {i + 1} does not show its path's two digits");
                 for (int j = i + 1; j < 12; j++)
                     Require(!new Rect2(overlay.Entries[i].Position, overlay.Entries[i].Size).Intersects(new Rect2(overlay.Entries[j].Position, overlay.Entries[j].Size)), fault,
-                        $"entries {i + 1} and {j + 1} share a place");
+                        $"entries {i + 1} and {j + 1} share a place: {overlay.Entries[i].Position} {overlay.Entries[i].Size} and {overlay.Entries[j].Position} {overlay.Entries[j].Size}");
             }
             Require(overlay.Entries[0].TooltipText == RowGate.Prefix + GripFrame.AlreadySet, fault, "the present frame's entry does not say it is already set: " + overlay.Entries[0].TooltipText);
             Require(overlay.Entries.Skip(1).All(entry => !entry.TooltipText.StartsWith(RowGate.Prefix, StringComparison.Ordinal)), fault, "another frame's entry reads unavailable");
@@ -275,7 +279,7 @@ internal static class D03UiA
                 Require(overlay.Entries[i].GetNodeOrNull<Label>("RadialDigits")?.Text == RadialHold.Digits(i, GripFrame.TwistSectors), fault, $"twist {i + 1} does not show its path's two digits");
                 for (int j = i + 1; j < 11; j++)
                     Require(!new Rect2(overlay.Entries[i].Position, overlay.Entries[i].Size).Intersects(new Rect2(overlay.Entries[j].Position, overlay.Entries[j].Size)), fault,
-                        $"twists {i + 1} and {j + 1} share a place");
+                        $"twists {i + 1} and {j + 1} share a place: {overlay.Entries[i].Position} {overlay.Entries[i].Size} and {overlay.Entries[j].Position} {overlay.Entries[j].Size}");
             }
             Require(overlay.Key("2") && overlay.First == 2 && !overlay.Key("3") && overlay.IsOpen, fault, "a pair took a third entry");
             Require(overlay.Key("2") && !overlay.IsOpen && chosen.Count == 3 && chosen[2].Command == GripFrame.AppendRow && chosen[2].Argument == grip.TwistText(grip.Twists()[3]), fault,

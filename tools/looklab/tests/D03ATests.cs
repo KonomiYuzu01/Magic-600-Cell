@@ -1148,6 +1148,9 @@ internal static partial class Program
         Check(plain.All(s => !s.Differs), "a new appearance has a setting that differs: " + string.Join(", ", plain.Where(s => s.Differs).Select(s => s.Id)));
         Check(plain.All(s => s.Panel == SettingsList.AppearancePanel), "without the tuning panel the Appearance panel holds every control");
         Equal(plain.First(s => s.Id == "tuning.knob.tone").Control, "toneKnob", "the knob's control in the Appearance panel");
+        // A choice's control is named from its label, as the panel names it: the words run together, with their case.
+        Equal(SettingsList.ChoiceControl("Scene look"), "ScenelookChoice", "the name of the scene look's choice");
+        Sequence(new[] { "appearance.theme", "appearance.density", "appearance.scene" }.Select(id => plain.First(s => s.Id == id).Control), new[] { "ThemeChoice", "DensityChoice", "ScenelookChoice" }, "the choices' controls");
         Sequence(plain.Select(s => s.Area).Distinct(), new[] { "Appearance", "Motion", "Tuning" }, "the areas without keys");
         Equal(SettingsList.Title("blackLevel"), "Black level", "an id in words");
 
