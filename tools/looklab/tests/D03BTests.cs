@@ -24,6 +24,7 @@ internal static partial class Program
         ("D03B9UndoWithdrawsTheCompletion", D03B9UndoWithdrawsTheCompletion),
         ("D03B10BlocksAreTheSolversLists", D03B10BlocksAreTheSolversLists),
         ("D03B11CardsCapAndRemoveAll", D03B11CardsCapAndRemoveAll),
+        ("D03B12OneCommitBar", D03B12OneCommitBar),
     };
 
     private static readonly IReadOnlyList<OrbitEffect> D03BEffects = new[] { new OrbitEffect("orbit 1", 2, 10), new OrbitEffect("orbit 2", 0, 10) };
@@ -644,5 +645,20 @@ internal static partial class Program
         // The shell's cards take the cap of 4 and ask the panel for its head.
         string shell = Repo("renderer/shell/project/D02/ShellCards.cs");
         Check(shell.Contains("new(PinnedCards.SolveCap)", StringComparison.Ordinal) && shell.Contains("{ CapControls = true }", StringComparison.Ordinal), "the shell's cards");
+    }
+
+    // B12 (ADR-D03.32; T3-Q6 (A)): the commit bar is one line for the Draft line and a presented preview, and folds into
+    // two lines at the compact density; its check-mode chip reads unchecked where no check ran.
+    private static void D03B12OneCommitBar()
+    {
+        DesignSystem system = DesignSystem.Parse(Read("data/design/system.json"));
+        Check(system.Densities.Contains(CommitLines.FoldsAt), "the folding density is no preset");
+        foreach (string density in system.Densities) Equal(CommitLines.Of(density), density == "compact" ? 2 : 1, "the lines at " + density);
+        Check(system.Densities.Any(density => CommitLines.Of(density) == 1), "no density shows the bar on one line");
+        string line = Read("app/Chrome/Ui/DraftLine.cs");
+        Check(line.Contains("public int Lines => OneLine ? CommitLines.Of(tokens().Density) : 2;", StringComparison.Ordinal) && line.Contains("Vertical = Lines == 2;", StringComparison.Ordinal),
+            "the bar does not follow the rule");
+        // Where no check ran, the chip reads unchecked in each mode (A5 of part 1; the host's operation.check is K2's).
+        Equal(CheckChipWords.Text(CheckChipWords.None), "Net \u00b7 unchecked", "the chip with no check");
     }
 }

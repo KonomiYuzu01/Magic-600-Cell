@@ -518,6 +518,8 @@ public sealed class ShellChrome
             _strip = sample.Solve.Demo; sample.Solve.Strip.Reads = true;
             // ADR-D03 D8: the rail's screen text names all 35 cells, each by the name a click by text takes.
             sample.Solve.Rail.NamesAll = true;
+            // ADR-D03 B12 (ADR-D03.32): the Draft line and the commit bar are one line, two at the compact density.
+            if (sample.Solve.Both is { } commitLine) commitLine.OneLine = true;
             // ADR-D03 D7 (ADR-D03.54; T5-Q10): a stopped job's Tasks row offers Rerun; each origin's host runs it again.
             SampleMount mount = sample;
             jobs.Reruns["script"] = mount.Scripts.Rerun; jobs.Reruns["tasks"] = _ => mount.Inspect.StartTask();

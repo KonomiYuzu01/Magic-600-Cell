@@ -587,5 +587,39 @@ class B11(unittest.TestCase):
         self.assertNotIn('"Cap ', head)
 
 
+class B12(unittest.TestCase):
+    """Part 2, B12 (ADR-D03.32; T3-Q6 (A); D03-S-09, D03-S-08): one commit bar."""
+
+    def test_the_bar_is_one_line_and_folds_at_the_compact_density(self):
+        self.assertTrue(registered("D03B12OneCommitBar"))
+        rule = text(CHROME / "Model" / "CommitLines.cs")
+        self.assertIn('public const string FoldsAt = "compact";', rule)
+        self.assertIn("public static int Of(string density) => density == FoldsAt ? 2 : 1;", rule)
+        # The folding density is one of the design system's presets (it is the shipped one).
+        density = json.loads(text(LAB / "data" / "design" / "system.json"))["density"]
+        self.assertIn("compact", density["presets"])
+        line = text(CHROME / "Ui" / "DraftLine.cs")
+        bar = line[line.index("public sealed partial class CommitLine : BoxContainer"):]
+        bar = bar[:bar.index("\n}\n") + 2]
+        self.assertIn("public int Lines => OneLine ? CommitLines.Of(tokens().Density) : 2;", bar)
+        self.assertIn("Vertical = Lines == 2;", bar)
+        self.assertIn('Name = "DraftAndCommit";', bar)
+
+    def test_only_the_shell_asks_for_one_line(self):
+        solve = text(LAB / "app" / "Live" / "LabSolve.cs")
+        self.assertIn("Both = new CommitLine(Line, commitBar, () => frame.Tokens);", solve)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)")
+        self.assertIn("if (sample.Solve.Both is { } commitLine) commitLine.OneLine = true;", chrome[on:on + 1800])
+        self.assertNotIn("OneLine = ", "".join(text(path) for path in (LAB / "app").rglob("*.cs") if path.name != "DraftLine.cs"))
+
+    def test_the_chip_reads_unchecked_where_no_check_ran(self):
+        # A5 of part 1 built it: the frame-mode bar shows the chip, and without a check source it reads unchecked.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("bar.ShowCheck = ShellJumble.On;", chrome)
+        self.assertNotIn("bar.Check = ", chrome)
+        self.assertIn("CheckChipWords.None", text(CHROME / "Ui" / "SessionPanels.cs"))
+
+
 if __name__ == "__main__":
     unittest.main()

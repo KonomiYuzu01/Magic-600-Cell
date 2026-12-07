@@ -109,11 +109,16 @@ internal sealed class LabSolve
         else if (staged && session.Preview.Pending is { Source: "draft" }) { staged = false; session.Preview.Discard(); }
     }
 
-    // The bar under the views: the draft line over the host's commit bar.
+    // The bar under the views: the draft line over the host's commit bar, or beside it where the host asks for the one
+    // commit bar of ADR-D03.32 (CommitLine.OneLine); it follows the density when the tokens change.
+    public CommitLine? Both { get; private set; }
+
     public Control Bars(Control commitBar)
     {
-        var both = new VBoxContainer { Name = "DraftAndCommit" }; both.AddThemeConstantOverride("separation", 0);
-        both.AddChild(Line); both.AddChild(commitBar); return both;
+        Both = new CommitLine(Line, commitBar, () => frame.Tokens);
+        CommitLine both = Both;
+        frame.Rebuilt += both.Arrange; frame.Recoloured += both.Arrange;
+        return both;
     }
 
     private bool Drafting(string command, string? argument, string label)
