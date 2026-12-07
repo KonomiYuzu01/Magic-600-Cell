@@ -153,7 +153,7 @@ class D1Dumps(unittest.TestCase):
         self.assertIs(run.ON_FIXTURE, fixture)
         self.assertIn("d03-d-dump", expect)
         self.assertEqual(sample, {"y", "d03-d-dump", "d03-d-documents", "d03-d-compile-key", "d03-d-import", "d03-d-log-layout",
-                                  "d03-d-log-compare", "d03-d-notebook", "d03-d-log-view"})
+                                  "d03-d-log-compare", "d03-d-notebook", "d03-d-log-view", "d03-d-instruments"})
         for name in (p.stem for p in (SHELL / "d02_scripts").glob("d03-d-*.json")):
             self.assertIn(name, d.EXPECT)
 
@@ -1433,6 +1433,191 @@ class D14LogView(unittest.TestCase):
         lane = text(LAB / "app" / "Live" / "D03UiD.cs")
         self.assertIn("        ACheckedLogsViewScrubsItsHistory(host, frame, fault);\n", lane)
         self.assertIn('GD.Print("LOOKLAB_D03_LOG_VIEW entries=" + view.Count + " lines=" + saved.Length);', lane)
+
+
+class D15Instruments(unittest.TestCase):
+    """D15 (ADR-D03.23; ADR-D01.77; D03-C-15 (part), D03-S-12): the orientation glyphs on the rail's cells and the
+    set-kind glyphs on the Library's set rows and the focus-layer editor's kinds. The behaviour is the console
+    test's (D03D15*), the Look Lab check's and the window script's; these pin that each place draws the placeholder
+    instrument through the one drawing call, that a host turns each on and only the shell's sample mode does, that
+    the rail keeps its layout and its words, that the kind's word stays, and the script's expectation."""
+
+    ROLES = LAB / "app" / "Chrome" / "Model" / "InstrumentPlaceholders.cs"
+    MARK = LAB / "app" / "Chrome" / "Ui" / "InstrumentMark.cs"
+    RAIL = LAB / "app" / "Chrome" / "Ui" / "OrbitRail.cs"
+    LIBRARY = LAB / "app" / "Chrome" / "Ui" / "LibraryPanel.cs"
+    EDITOR = LAB / "app" / "Chrome" / "Ui" / "PieceFilterUi.cs"
+
+    def test_a_value_names_its_role_and_none_resolves_to_a_default(self):
+        roles = text(self.ROLES)
+        self.assertIn('public const string OrientationGroup = "orientation.glyph", SetKindGroup = "set.kind";', roles)
+        self.assertIn('public static string? Orientation(string? group) => string.IsNullOrEmpty(group) ? null : Glyph(OrientationGroup + "." + group.ToLowerInvariant());', roles)
+        self.assertIn('private static string? Glyph(string role) => InstrumentPlaceholders.Resolve(role) is { Form: PlaceholderForm.Glyph } ? role : null;', roles)
+        placed = roles.split("public static class InstrumentRoles")[1]
+        self.assertEqual(placed.count("_ => null,"), 2)
+        for kind, value in (("LibraryKind.QuerySet", "query"), ("LibraryKind.PieceSet", "piece"), ("LibraryKind.PositionSet", "position"),
+                            ("FilterKind.LiveQuery", "query"), ("FilterKind.FixedPieces", "piece"), ("FilterKind.WatchedPositions", "position")):
+            self.assertIn(f'{kind} => Glyph(SetKindGroup + ".{value}")', placed)
+        # The sidecar's groups are the placeholders' five, in their order.
+        d = sidecar()
+        self.assertIn('new[] { ("trivial", "T"), ("c2", "C2"), ("c5", "C5"), ("d5", "D5"), ("a5", "A5") }),', roles)
+        self.assertEqual([group.lower() for group in d.ORIENTATION_GROUPS], ["trivial", "c2", "c5", "d5", "a5"])
+        self.assertEqual(d.orientation_glyph("D5"), "orientation.glyph.d5")
+        self.assertIsNone(d.orientation_glyph("S5"))
+
+    def test_the_rail_draws_the_glyph_in_its_own_glyphs_box(self):
+        rail = text(self.RAIL)
+        self.assertIn("public bool Instruments { get => instruments; set { if (instruments == value) return; instruments = value; Refresh(); } }", rail)
+        self.assertIn("public const int GlyphRadius = 5;", rail)
+        self.assertIn("            if (!(rail.Instruments && InstrumentRoles.Orientation(cell.Group) is { } role && InstrumentGlyphs.Draw(this, new Vector2(mid, line + 6), role, t, GlyphRadius)))\n"
+                      '                Group(cell.Group, new Vector2(mid, line + 7), GlyphRadius, t.C("rail.cell.group"));\n', rail)
+        # The cells' layout and the rail's height do not follow the switch, and the rail's words do not either.
+        self.assertIn('cells.CustomMinimumSize = new Vector2(0, t.Px("rail.height")); cells.QueueRedraw();', rail)
+        self.assertIn("var track = new Rect2(x + 3, line + 15, step - 6, 4);", rail)
+        self.assertIn('public string LockWords => string.Join("\\n", OrbitRailModel.Lines(rail.Cells(), rail.NamesAll));', rail)
+        # One drawing call draws every placeholder; the smaller square is a size of the same call.
+        glyphs = text(LAB / "app" / "Chrome" / "Ui" / "InstrumentGlyphs.cs")
+        self.assertIn("public static bool Draw(CanvasItem on, Vector2 at, string role, TokenSet tokens, int? radius = null) =>", glyphs)
+        self.assertIn("int radius = small ?? GripMarks.Radius(tokens), size = radius + 2;", glyphs)
+        self.assertEqual(glyphs.count("private static bool Square("), 1)
+
+    def test_a_set_row_begins_with_its_glyph_and_keeps_its_word(self):
+        library, mark = text(self.LIBRARY), text(self.MARK)
+        self.assertIn("public bool SetKinds { get => setKinds; set { if (setKinds == value) return; setKinds = value; Refresh(); } }", library)
+        self.assertIn("string? setKind = setKinds ? InstrumentRoles.SetKind(record.Kind) : null;", library)
+        self.assertIn("if (setKind != null) line.AddChild(new InstrumentMark(setKind, LibraryModel.Word(record.Kind), tokens));", library)
+        self.assertIn('if (setKind != null) { Label word = ChromeWidgets.Text(LibraryModel.Word(record.Kind), "DimLabel"); word.Name = SetKindWordName; line.AddChild(word); }', library)
+        # Every other row keeps the kind's icon.
+        self.assertIn('Label kind = ChromeWidgets.Text("", "DimLabel"); ChromeIcons.Apply(kind, LibraryModel.Glyph(record.Kind), t.Px("icon.small"));', library)
+        # The mark draws through the one call, takes no input and says its words in its tooltip.
+        self.assertIn("public override void _Draw() => InstrumentGlyphs.Draw(this, new Vector2(Size.X / 2, GripMarks.Radius(tokens()) + 1), Role, tokens());", mark)
+        self.assertIn("MouseFilter = MouseFilterEnum.Pass;", mark)
+        self.assertIn("TooltipText = InstrumentRoles.Words(role, word);", mark)
+        for word in ("GuiInput", "Pressed", "DrawRect", "DrawString", "DrawLine"):
+            self.assertNotIn(word, mark, word)
+        self.assertIn("InstrumentMark mark => mark.TooltipText,", text(LAB / "app" / "Chrome" / "Ui" / "ScreenText.cs"))
+
+    def test_the_focus_layer_editors_kinds_are_led_by_their_glyphs(self):
+        editor = text(self.EDITOR)
+        self.assertIn("public bool SetKinds { get => setKinds; set { if (setKinds == value) return; setKinds = value; MarkKinds(); } }", editor)
+        marks = editor.split("private void MarkKinds()")[1].split("    public FocusLayerEditor(Func<TokenSet> tokens)")[0]
+        self.assertIn("if (!setKinds) return;", marks)
+        self.assertIn("var mark = new InstrumentMark(role, PieceFilterModel.Word(all[i]), tokens) { Name = KindMarkName(all[i]) };", marks)
+        self.assertIn("kindRow.AddChild(mark); kindRow.MoveChild(mark, kinds[i].GetIndex());", marks)
+        # The buttons, their words and their order are as they were.
+        self.assertIn('var b = new OwnedButton("Kind" + k, char.ToUpperInvariant(word[0]) + word[1..], k switch', editor)
+        self.assertIn("for (int i = 0; i < kinds.Length; i++) kinds[i].SetPressedNoSignal((int)Model.Kind == i);", editor)
+
+    def test_only_the_shells_sample_mode_turns_the_instruments_on(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("            sample.Solve.Rail.Instruments = true; sample.Solve.LibraryView.SetKinds = true;\n", chrome)
+        self.assertIn("            if (sample != null) Jumble.FilterEditor.SetKinds = true;\n", chrome)
+        on, at = chrome.index("if (ShellJumble.On && sample != null)"), chrome.index("sample.Solve.Rail.Instruments = true;")
+        self.assertLess(on, at)
+        self.assertNotIn("\n        }\n", chrome[on:at])
+        # Look Lab's own frame and the shared code never turn one on: each is off until a host asks.
+        for path in list((LAB / "app").rglob("*.cs")):
+            source = text(path)
+            if path.name == "D03UiD.cs":
+                continue
+            for switch in (".Instruments = true", ".SetKinds = true"):
+                self.assertNotIn(switch, source, f"{path.name}: {switch}")
+        # The dump names a cell's instrument only where the rail draws it.
+        self.assertIn("? ScreenWords.Rail(rail.Cells(), rail.Undefined, rail.Instruments) :", text(PROJECT / "D03" / "RowsD.cs"))
+        self.assertIn('if (instruments && InstrumentRoles.Orientation(cell.Group) is { } role) drawn["glyph"] = role;',
+                      text(LAB / "app" / "Chrome" / "Model" / "Editor.cs"))
+
+    @staticmethod
+    def cell(i, group="C5", glyph=True):
+        cell = {"id": f"O{i:02d}", "group": group, "status": "open", "solved": False, "next": False, "working": i == 7, "lock": None, "level": 0.25}
+        if glyph:
+            cell["glyph"] = "orientation.glyph." + group.lower()
+        return cell
+
+    def test_the_rails_dump_takes_an_instrument_on_every_cell_or_on_none(self):
+        d = sidecar()
+        groups = ["trivial", "C2", "C5", "D5", "A5"]
+        rail = [self.cell(i, groups[i % 5]) for i in range(35)]
+        self.assertEqual(d.rail_problems(rail), [])
+        self.assertEqual(d.rail_problems([self.cell(i, groups[i % 5], glyph=False) for i in range(35)]), [])
+        some = [self.cell(i, groups[i % 5], glyph=i != 3) for i in range(35)]
+        self.assertEqual(len(d.rail_problems(some)), 1)
+        other = [dict(cell) for cell in rail]
+        other[4]["glyph"] = "orientation.glyph.c2"                                        # an A5 cell
+        self.assertEqual(len(d.rail_problems(other)), 1)
+        unknown = [dict(cell) for cell in rail]
+        unknown[0]["group"], unknown[0]["glyph"] = "S5", "orientation.glyph.s5"
+        self.assertEqual(len(d.rail_problems(unknown)), 1)
+        extra = [dict(cell) for cell in rail]
+        extra[9]["track"] = "unknown"
+        self.assertEqual(len(d.rail_problems(extra)), 1)
+
+    def test_the_instruments_script_and_its_expectation(self):
+        d = sidecar()
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-instruments.json"))
+        self.assertEqual(script["name"], d.INSTRUMENTS)
+        steps = ["start"] + [f"wait {step['wait_ms']} ms" if "wait_ms" in step
+                             else " ".join(filter(None, ("command", step["command"], step.get("argument")))) for step in script["steps"]]
+        self.assertEqual(steps, d.INSTRUMENTS_STEPS)
+        self.assertIn(d.INSTRUMENTS, d.IN_SAMPLE_MODE)
+        self.assertNotIn(d.INSTRUMENTS, d.ON_FIXTURE)
+        self.assertIs(d.EXPECT[d.INSTRUMENTS], d.expect_instruments)
+        # The expectation's sets, words and letters are the sample Library's and the placeholders'.
+        library, roles = text(LAB / "app" / "Chrome" / "Model" / "Library.cs"), text(self.ROLES)
+        kinds = {"Query set": "QuerySet", "Piece set": "PieceSet", "Position set": "PositionSet"}
+        for name, word, letter in d.INSTRUMENTS_SETS:
+            self.assertIn(f'R("{name}", LibraryKind.{kinds[word]}, ', library)
+            self.assertIn(f'LibraryKind.{kinds[word]} => "{word}"', library)
+        self.assertIn('("set.kind", "set-kind-glyphs", PlaceholderForm.Glyph, new[] { ("query", "Q"), ("piece", "P"), ("position", "O") }),', roles)
+        self.assertIn('InstrumentPlaceholders.Resolve(role) is { } glyph ? word + " (placeholder glyph " + glyph.Letter + ")" : word;', roles)
+        self.assertIn(f'"{d.INSTRUMENTS_BRANCH}", new[] {{ LibraryKind.QuerySet, LibraryKind.PieceSet, LibraryKind.PositionSet }}', library)
+        self.assertIn('{ "Templates", "Sets", "Blocks", "Saved states", "Built-in" };', library)
+        groups = ["trivial", "C2", "C5", "D5", "A5"]
+        rail = [self.cell(i, groups[i % 5]) for i in range(35)]
+        rows = [line for name, word, letter in d.INSTRUMENTS_SETS
+                for line in (["panel:library", d.set_mark(word, letter)], ["panel:library", name], ["panel:library", word])]
+
+        def dumps(change=None):
+            out = [{"do": do, "sample": True, "errors": {"count": 0, "failures": 0}, "d03": {"d": {"rail": [dict(cell) for cell in rail]}},
+                    "library": {"left_dock": "library", "panel": True, "open": ["Macros"] + ([d.INSTRUMENTS_BRANCH] if i == d.INSTRUMENTS_OPEN else [])},
+                    "lines": [["frame", "Ready"], ["panel:library", "Sets 3"]] + ([list(row) for row in rows] if i == d.INSTRUMENTS_OPEN else [])}
+                   for i, do in enumerate(d.INSTRUMENTS_STEPS)]
+            if change:
+                change(out)
+            return out
+
+        self.assertEqual(d.expect_instruments(dumps(), {}, None), [])
+        mark = d.set_mark("Piece set", "P")
+
+        def swap(out):
+            lines = out[3]["lines"]
+            a, b = lines.index(["panel:library", "Corner block pieces"]), lines.index(["panel:library", "Piece set"])
+            lines[a], lines[b] = lines[b], lines[a]
+
+        for name, change in (("no glyph on a cell", lambda out: out[1]["d03"]["d"]["rail"][5].pop("glyph")),
+                             ("no glyph on the rail", lambda out: [cell.pop("glyph") for cell in out[2]["d03"]["d"]["rail"]]),
+                             ("no rail", lambda out: out[0]["d03"]["d"].update(rail=[])),
+                             ("another group's glyph", lambda out: out[4]["d03"]["d"]["rail"][1].update(glyph="orientation.glyph.a5")),
+                             ("a mark while folded", lambda out: out[2]["lines"].append(["panel:library", mark])),
+                             ("a mark before the Library", lambda out: out[1]["lines"].append(["panel:library", mark])),
+                             ("a set without its mark", lambda out: out[3]["lines"].remove(["panel:library", mark])),
+                             ("a fourth mark", lambda out: out[3]["lines"].append(["panel:library", "macro (placeholder glyph M)"])),
+                             ("the word gone", lambda out: out[3]["lines"].remove(["panel:library", "Position set"])),
+                             ("the word before the name", swap),
+                             ("the branch not open", lambda out: out[3]["library"].update(open=["Macros"])),
+                             ("the branch not folded", lambda out: out[4]["library"]["open"].append(d.INSTRUMENTS_BRANCH)),
+                             ("no Library", lambda out: out[2]["library"].update(panel=False)),
+                             ("an error", lambda out: out[3]["errors"].update(count=1)),
+                             ("outside", lambda out: out[0].update(sample=False))):
+            self.assertEqual(len(d.expect_instruments(dumps(change), {}, None)), 1, name)
+        self.assertEqual(len(d.expect_instruments(dumps()[:-1], {}, None)), 1)
+
+    def test_console_and_look_lab_checks_carry_d15(self):
+        name = "D03D15TheRailAndTheSetsNameTheirInstruments"
+        self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
+        lane = text(LAB / "app" / "Live" / "D03UiD.cs")
+        self.assertIn("        InstrumentsLeadTheRailTheSetRowsAndTheKinds(host, frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_INSTRUMENTS rail=" + rail.Glyphs.Count(role => role != null) + " sets=" + sets + " kinds=" + Marks(editor).Count);', lane)
 
 
 if __name__ == "__main__":

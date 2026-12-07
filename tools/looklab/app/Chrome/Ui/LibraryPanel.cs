@@ -20,6 +20,13 @@ public sealed partial class LibraryPanel : VBoxContainer
     public Func<IReadOnlyList<int>?>? RailOrder { get; set; }
     private readonly Func<TokenSet> tokens;
 
+    // ADR-D03 D15 (ADR-D03.23): a host turns this on, and a set's row then begins with its set-kind glyph, the
+    // placeholder instrument, and ends with the kind's word. The word stays beside the glyph until the glyph reads
+    // alone at 16 px (the owner's sitting). Off, the row begins with the kind's icon, as every other row does.
+    public bool SetKinds { get => setKinds; set { if (setKinds == value) return; setKinds = value; Refresh(); } }
+    private bool setKinds;
+    public const string SetKindWordName = "LibrarySetKindWord";
+
     public LibraryPanel(LibraryModel library, Func<TokenSet> tokens)
     {
         Library = library; this.tokens = tokens; Name = "LibraryPanel";
@@ -89,8 +96,14 @@ public sealed partial class LibraryPanel : VBoxContainer
         var holder = new PanelContainer { ThemeTypeVariation = selected ? "RowSelected" : "Row", CustomMinimumSize = new Vector2(0, t.Px("row.height")) };
         holder.SetMeta("library_record", record.Name);
         var line = new HBoxContainer(); holder.AddChild(line);
-        Label kind = ChromeWidgets.Text("", "DimLabel"); ChromeIcons.Apply(kind, LibraryModel.Glyph(record.Kind), t.Px("icon.small"));
-        kind.TooltipText = LibraryModel.Word(record.Kind); kind.MouseFilter = MouseFilterEnum.Pass; line.AddChild(kind);
+        // D15: a set's row begins with its set-kind glyph in the place of the kind's icon.
+        string? setKind = setKinds ? InstrumentRoles.SetKind(record.Kind) : null;
+        if (setKind != null) line.AddChild(new InstrumentMark(setKind, LibraryModel.Word(record.Kind), tokens));
+        else
+        {
+            Label kind = ChromeWidgets.Text("", "DimLabel"); ChromeIcons.Apply(kind, LibraryModel.Glyph(record.Kind), t.Px("icon.small"));
+            kind.TooltipText = LibraryModel.Word(record.Kind); kind.MouseFilter = MouseFilterEnum.Pass; line.AddChild(kind);
+        }
         if ((record.IsMacro || record.IsTemplate) && RailOrder?.Invoke() is { } order)
         {
             EffectSignature signature = record.IsMacro ? LibraryModel.Signature(record.Word, order) : EffectSignature.Unknown(order);
@@ -102,6 +115,7 @@ public sealed partial class LibraryPanel : VBoxContainer
         // reference is made first, so no lambda here calls anything (A5's scan: every action sends a registry row).
         if (record.IsMacro) { string reference = SixCsService.Reference("macro", record.Name); ScriptDrag.Source(name, () => reference); }
         name.Pressed += () => Send("macro.select", record.Name); line.AddChild(name);
+        if (setKind != null) { Label word = ChromeWidgets.Text(LibraryModel.Word(record.Kind), "DimLabel"); word.Name = SetKindWordName; line.AddChild(word); }
         return holder;
     }
 }

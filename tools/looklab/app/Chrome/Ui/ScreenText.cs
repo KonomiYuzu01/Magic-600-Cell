@@ -35,6 +35,8 @@ public static class ScreenText
             SignatureMarks marks => marks.TooltipText,
             // ADR-D01.65: the rail's locks are drawn; their words are the cells' lock lines.
             RailCells cells => cells.LockWords,
+            // ADR-D03 D15: an instrument's glyph is drawn; its words are its tooltip, the value's word and its letter.
+            InstrumentMark mark => mark.TooltipText,
             _ => null,
         };
         if (!string.IsNullOrWhiteSpace(text)) lines.Add((group, text.Trim()));

@@ -48,8 +48,29 @@ public sealed partial class FocusLayerEditor : VBoxContainer
     private readonly OwnedChoice presets, saved;
     private readonly LineEdit name = new() { Name = "FocusLayerSaveName", PlaceholderText = "name", FocusMode = FocusModeEnum.All };
 
+    private readonly Func<TokenSet> tokens; private readonly HBoxContainer kindRow;
+    // ADR-D03 D15 (ADR-D03.23): a host turns this on, and each kind's button is then led by its set-kind glyph, the
+    // placeholder instrument. A focus layer's kind is a set's kind. The button keeps its word.
+    public bool SetKinds { get => setKinds; set { if (setKinds == value) return; setKinds = value; MarkKinds(); } }
+    private bool setKinds;
+    public static string KindMarkName(FilterKind kind) => "FocusLayerKindMark" + kind;
+
+    private void MarkKinds()
+    {
+        foreach (Node child in kindRow.GetChildren()) if (child is InstrumentMark old) { kindRow.RemoveChild(old); old.QueueFree(); }
+        if (!setKinds) return;
+        FilterKind[] all = Enum.GetValues<FilterKind>();
+        for (int i = 0; i < kinds.Length; i++)
+        {
+            if (InstrumentRoles.SetKind(all[i]) is not { } role) continue;
+            var mark = new InstrumentMark(role, PieceFilterModel.Word(all[i]), tokens) { Name = KindMarkName(all[i]) };
+            kindRow.AddChild(mark); kindRow.MoveChild(mark, kinds[i].GetIndex());
+        }
+    }
+
     public FocusLayerEditor(Func<TokenSet> tokens)
     {
+        this.tokens = tokens;
         Name = "FocusLayerEditor";
         AddChild(ChromeWidgets.Text(FilterParser.Fields + " · and, or, not", "MicroLabel", true));
         Expression.TooltipText = "Examples\ninside-a-cap 150 and height >= 2\nclass = 2 or set \"my pieces\"\n"
@@ -69,7 +90,7 @@ public sealed partial class FocusLayerEditor : VBoxContainer
         }).ToArray();
         AddChild(composeRow);
 
-        var kindRow = new HBoxContainer { Name = "FocusLayerKind" };
+        kindRow = new HBoxContainer { Name = "FocusLayerKind" };
         var kindGroup = new ButtonGroup();
         kinds = Enum.GetValues<FilterKind>().Select(k =>
         {

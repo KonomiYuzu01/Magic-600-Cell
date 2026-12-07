@@ -2563,6 +2563,30 @@ Block 5: 31 hours, 5 steps.
 **D15. Instruments on the rail and the Library.** ADR-D03.23; D03-C-15 (part), D03-S-12.
 - **Add:** `orientation.glyph.*` on the rail's cells in place of the rail's own glyph; `set.kind.*` on Library rows
   and in the focus-layer editor (by hook to C).
+- **As built** (`InstrumentRoles` in `Chrome/Model/InstrumentPlaceholders.cs`, `Chrome/Ui/InstrumentMark.cs`):
+  - `InstrumentRoles` names the role of each placed value: an orbit's orientation group, a Library set's kind, and
+    a focus layer's kind, which is a set's kind (a live query, fixed pieces, watched positions). A value with no
+    placeholder has no role, and its place then draws what it drew before.
+  - The rail: each cell draws its orbit's orientation glyph in the box of the rail's own group glyph, through the
+    one drawing call every placeholder uses, at that box's size. The cells' layout, the rail's height and the
+    rail's screen words are as they were. The dump's rail cells name the instrument drawn (`d03.d.rail[].glyph`),
+    on every cell or on none.
+  - The Library: a set's row begins with its set-kind glyph in the place of the kind's icon, and ends with the
+    kind's word. Rows of every other kind are as they were.
+  - The focus-layer editor: each kind's button is led by its set-kind glyph and keeps its word.
+  - A glyph in a row is an `InstrumentMark`: it draws the placeholder, takes no input, and its words where the
+    screen is read are the value's word and the placeholder's letter.
+  - Each place has a switch that is off until a host asks: `OrbitRail.Instruments`, `LibraryPanel.SetKinds` and
+    `FocusLayerEditor.SetKinds`. Only the shell turns them on, with D02 on and sample data. Look Lab's own
+    screens are as they were.
+  - The word stays beside each set-kind glyph until the glyph reads alone at 16 px (the integrator's reading of
+    A3, 7 December 2026); the owner's sitting judges that.
+  - Left for the art line: the drawings (`docs/progress/1.0/adr-d03-art-hooks.md`).
+  - Not placed by any step: `block.mark.*` (attained, protected, selected), which ADR-D03.23 puts in the views
+    and on Library rows. C8 draws the block outlines and anchors only. It is listed for the integrator.
+  - Checks: one console test; one Look Lab check (the three places, on and off); pins; the window script
+    `d03-d-instruments` (the rail and the Library; the focus-layer editor opens only with a bound state, so its
+    kinds are the Look Lab check's). The owner's sitting takes row 66.
 - **Machine:** L, F. 4 hours.
 
 **D16. Restore at start.** D03-E-13 (the rest; the integrator's answer of 7 December 2026).
@@ -2692,6 +2716,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 63 | With `--d02 --sample`: click mid.sample-log's tab. Its pane carries the chip "saved" and, above the log's text, a block: Back, a scrub and Forward, "Saved state · after entry 2 of 2", "2 moves, 00:12:34", the orbits line with "1 unknown", one line for each orbit that is not exactly solved, and a sentence that the state is drawn after K2. Press Back: it reads "Preview · after entry 1 of 2" and "Entry 1: C01 R01", and the chip still reads "saved". Drag the scrub to its left end: "Preview · before entry 1 of 2", and Back is off. Click census.6cs's tab, then mid.sample-log's: the scrub is where it was. Press Forward twice: the saved state again, and Forward is off. Click bad-hash.sample-log's tab: no block. The Global and Local views, the history and the preview are as they were throughout. Say whether the block reads as a view of a state and not as part of the log's text, whether a preview position is told apart from the saved state at a glance, and whether the scrub should start again at the saved state when the log is shown again | D14 |
 | 64 | With `--d02 --sample`: from the palette run "Mount script panel" with tools.cycles. The right dock shows "Cycles" with a title that names Three-cycle A and an orbit, a button for each of O00, O02, O06, O17 and O34, a summary, and three panes side by side: Before, Operation and After. Press O06: "12 pieces in 4 cycles: 4 of length 3", four groups of three slots in each pane, at the same places in the three; Before and After carry a piece number at each slot and Operation carries arrows only. Press O17: "No piece of O17 goes to another slot", and no pane. Select Swap pair B in the Library: the panel shows it on the same orbit. Select a block in the Library: the panel says it needs an operation. The views, the history and the preview are as they were throughout. Say whether the three panes read at the dock's width or need a wider place, whether the piece numbers can be read beside the slots, and whether an arrow's direction is clear from the square at its head | B13 |
 | 65 | With `--d02 --sample`: from the palette run "Mount script panel" with tools.macro-facts. The right dock shows "Macro facts" with "not run", Run, Three-cycle A's effect signature and the tool's declaration. Press Run: the slot reads "8 lines", and the lines give the macro's length, a line for each of O00, O02, O06, O17 and O34, and "Other orbits: unknown". Select Swap pair B in the Library: the slot reads "stale" and the lines are dimmed; select Three-cycle A again: the result shows as before. Unmount it and mount tools.compare-macros. Press Run: it says it takes another macro. Press "Swap pair B", then Run: both macros' facts side by side and one line on their effect signatures, with both signatures drawn. Mount tools.protection-check, tools.residuals and tools.structure in turn and press Run on each. The views, the history, the preview and the Library's selection are as they were throughout. Say whether a tool's result reads in the dock at its width, whether a stale result is told apart from a fresh one at a glance, whether the tools belong in the dock or in the Analyse workspace, and whether Compare macros should take its second macro from buttons or from the Library | B14 |
+| 66 | With `--d02 --sample`: look at the orbit rail. Each cell carries a small square with a letter under its id (T, C2, C5, D5 or A5) and ticks under the square, in the place of the dot, bar and pentagon glyphs; the track, the marks and the rail's height are as before. Open the Library and its Sets branch: each of the three set rows begins with a square (Q, P or O) and ends with "Query set", "Piece set" or "Position set"; the macros' and the tools' rows are as before. With a Jumble sample state bound, run "Open focus layer": each of the three kinds is led by the same square as the set of its kind. Say whether the letters read at the rail's size or the rail needs a taller cell, whether the set-kind squares read alone at 16 px so the word can go, and whether the word belongs at the row's end or beside the glyph | D15 |
 
 ### 12.7 The second wave
 

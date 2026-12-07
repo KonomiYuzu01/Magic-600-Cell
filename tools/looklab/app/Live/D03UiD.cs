@@ -20,6 +20,87 @@ internal static class D03UiD
         TwoLogsCompareInABlockOfTheLogsPane(host, frame, fault);
         ACellRunsByItsKeyAndAnEditRunsNothing(host, frame, fault);
         ACheckedLogsViewScrubsItsHistory(host, frame, fault);
+        InstrumentsLeadTheRailTheSetRowsAndTheKinds(host, frame, fault);
+    }
+
+    // D15 (ADR-D03.23; ADR-D01.77): the placed instruments. Until a host asks, the rail draws its own group glyph,
+    // a set's row begins with its kind's icon and the focus-layer editor's kinds have no mark. Asked, each rail cell
+    // draws its orbit's orientation glyph and the rail is no taller; each set's row begins with its set-kind glyph
+    // and ends with the kind's word, and no other row changes; each kind of the focus-layer editor is led by its
+    // set-kind glyph. The screen reads a mark by its words. Turned off, all three are as they were.
+    private static void InstrumentsLeadTheRailTheSetRowsAndTheKinds(Node host, ChromeFrame frame, string fault)
+    {
+        LabSolve solve = LabFrame.SolveOf(frame);
+        OrbitRail rail = solve.Rail; LibraryPanel library = solve.LibraryView;
+        const string Sets = "Sets";
+        bool folded = !solve.Library.IsOpen(Sets);
+        var editor = new FocusLayerEditor(() => frame.Tokens);
+        host.AddChild(editor);
+        static System.Collections.Generic.List<InstrumentMark> Marks(Node root)
+        {
+            var found = new System.Collections.Generic.List<InstrumentMark>();
+            void Walk(Node node) { if (node is InstrumentMark mark && !mark.IsQueuedForDeletion()) found.Add(mark); foreach (Node child in node.GetChildren()) Walk(child); }
+            Walk(root); return found;
+        }
+        try
+        {
+            if (folded) solve.Library.Fold(Sets);
+            frame.Flush();
+            Control cells = (Control)rail.FindChild("RailCells", true, false);
+            float height = cells.CustomMinimumSize.Y;
+            string said = string.Join("\n", ScreenText.Of(rail).Select(line => line.Text));
+            Require(!rail.Instruments && rail.Glyphs.All(role => role == null) && !library.SetKinds && Marks(library).Count == 0 && !editor.SetKinds && Marks(editor).Count == 0, fault,
+                "an instrument is placed before a host asks for it");
+
+            // The rail: each cell's own orientation glyph, in the cells' order; the rail's height and words are as they were.
+            rail.Instruments = true; frame.Flush();
+            var drawn = rail.Cells();
+            Require(rail.Glyphs.Count == 35 && Enumerable.Range(0, 35).All(i => rail.Glyphs[i] != null && rail.Glyphs[i] == InstrumentRoles.Orientation(drawn[i].Group)), fault,
+                "a rail cell does not draw its orbit's orientation glyph");
+            Require(cells.CustomMinimumSize.Y == height && string.Join("\n", ScreenText.Of(rail).Select(line => line.Text)) == said, fault, "the instruments changed the rail's height or its words");
+
+            // The Library: a set's row begins with its glyph and ends with its kind's word; every other row is as it was.
+            library.SetKinds = true; frame.Flush();
+            int sets = 0;
+            foreach (Node row in library.List.GetChildren())
+            {
+                if (!row.HasMeta("library_record")) continue;
+                LibraryRecord record = solve.Library.Records.First(r => r.Name == row.GetMeta("library_record").AsString());
+                Node line = row.GetChild(0);
+                string? role = InstrumentRoles.SetKind(record.Kind);
+                if (role == null) { Require(Marks(row).Count == 0 && line.FindChild(LibraryPanel.SetKindWordName, true, false) == null, fault, record.Name + " is no set and carries a set-kind glyph"); continue; }
+                sets++;
+                Require(line.GetChild(0) is InstrumentMark mark && mark.Role == role && mark.TooltipText == InstrumentRoles.Words(role, LibraryModel.Word(record.Kind)) && Marks(row).Count == 1, fault,
+                    record.Name + " does not begin with its set-kind glyph");
+                Require(line.GetChild(line.GetChildCount() - 1) is Label word && word.Name == LibraryPanel.SetKindWordName && word.Text == LibraryModel.Word(record.Kind), fault,
+                    record.Name + " does not end with its kind's word");
+            }
+            Require(sets == 3 && Marks(library).Select(mark => mark.Role).Distinct().Count() == 3, fault, "the Library's three sets do not show the three set-kind glyphs: " + sets);
+            Require(ScreenText.Of(library).Any(line => line.Text == "Query set (placeholder glyph Q)"), fault, "the screen does not read a set row's glyph");
+
+            // The focus-layer editor: each kind's button is led by its glyph and keeps its word.
+            editor.SetKinds = true; frame.Flush();
+            Node kinds = editor.FindChild("FocusLayerKind", true, false);
+            FilterKind[] all = Enum.GetValues<FilterKind>();
+            Require(Marks(editor).Count == all.Length && kinds.GetChildCount() == all.Length * 2, fault, "the focus-layer editor does not mark each kind once");
+            for (int i = 0; i < all.Length; i++)
+            {
+                Require(kinds.GetChild(2 * i) is InstrumentMark mark && mark.Role == InstrumentRoles.SetKind(all[i]) && mark.Name == FocusLayerEditor.KindMarkName(all[i])
+                    && kinds.GetChild(2 * i + 1) is Button button && button.Name == "Kind" + all[i] && button.Text.Length > 0, fault, all[i] + " is not led by its set-kind glyph");
+            }
+            GD.Print("LOOKLAB_D03_INSTRUMENTS rail=" + rail.Glyphs.Count(role => role != null) + " sets=" + sets + " kinds=" + Marks(editor).Count);
+
+            // Off again: all three are as they were.
+            rail.Instruments = false; library.SetKinds = false; editor.SetKinds = false; frame.Flush();
+            Require(rail.Glyphs.All(role => role == null) && Marks(library).Count == 0 && Marks(editor).Count == 0 && kinds.GetChildren().Count(child => !child.IsQueuedForDeletion()) == all.Length
+                && string.Join("\n", ScreenText.Of(rail).Select(line => line.Text)) == said, fault, "an instrument stays after its host turned it off");
+        }
+        finally
+        {
+            rail.Instruments = false; library.SetKinds = false;
+            if (folded && solve.Library.IsOpen(Sets)) solve.Library.Fold(Sets);
+            host.RemoveChild(editor); editor.QueueFree(); frame.Flush();
+        }
     }
 
     // D14 (ADR-D01.82; ADR-D01.10): a checked log's view of its saved state, the block a log's pane holds above the

@@ -44,3 +44,33 @@ public static class InstrumentPlaceholders
 
     public static PlaceholderGlyph? Resolve(string role) => byRole.TryGetValue(role, out PlaceholderGlyph? glyph) ? glyph : null;
 }
+
+// ADR-D03 D15 (ADR-D03.23): where the canvas places the orientation glyphs and the set-kind glyphs. Each call names
+// the instrument's role for a value of the model: an orbit's orientation group on the rail's cells, a set's kind on
+// the Library's set rows and on the kinds of the focus-layer editor. A value with no placeholder has no role, and
+// its place then draws what it drew before: nothing resolves to a default.
+public static class InstrumentRoles
+{
+    public const string OrientationGroup = "orientation.glyph", SetKindGroup = "set.kind";
+
+    public static string? Orientation(string? group) => string.IsNullOrEmpty(group) ? null : Glyph(OrientationGroup + "." + group.ToLowerInvariant());
+
+    public static string? SetKind(LibraryKind kind) => kind switch
+    {
+        LibraryKind.QuerySet => Glyph(SetKindGroup + ".query"), LibraryKind.PieceSet => Glyph(SetKindGroup + ".piece"),
+        LibraryKind.PositionSet => Glyph(SetKindGroup + ".position"), _ => null,
+    };
+
+    // A focus layer's kind is a set's kind: a live query, the pieces it holds, or the positions it holds.
+    public static string? SetKind(FilterKind kind) => kind switch
+    {
+        FilterKind.LiveQuery => Glyph(SetKindGroup + ".query"), FilterKind.FixedPieces => Glyph(SetKindGroup + ".piece"),
+        FilterKind.WatchedPositions => Glyph(SetKindGroup + ".position"), _ => null,
+    };
+
+    // What a mark says where the screen is read: the value's word, then the placeholder's letter as it is drawn.
+    public static string Words(string role, string word) =>
+        InstrumentPlaceholders.Resolve(role) is { } glyph ? word + " (placeholder glyph " + glyph.Letter + ")" : word;
+
+    private static string? Glyph(string role) => InstrumentPlaceholders.Resolve(role) is { Form: PlaceholderForm.Glyph } ? role : null;
+}

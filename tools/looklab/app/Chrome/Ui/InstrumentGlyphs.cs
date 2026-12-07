@@ -8,9 +8,10 @@ namespace Magic600.Chrome;
 // them; ADR-D03's canvas places them. Each call returns false and draws nothing for a role of another form or none.
 public static class InstrumentGlyphs
 {
-    // An orientation glyph, a set-kind glyph or a block mark, centred at a point.
-    public static bool Draw(CanvasItem on, Vector2 at, string role, TokenSet tokens) =>
-        InstrumentPlaceholders.Resolve(role) is { Form: PlaceholderForm.Glyph } glyph && Square(on, at, glyph, tokens);
+    // An orientation glyph, a set-kind glyph or a block mark, centred at a point. `radius` is the square's half side
+    // where the place is smaller than a grip mark (a rail cell, D15); without it the square is a grip mark's.
+    public static bool Draw(CanvasItem on, Vector2 at, string role, TokenSet tokens, int? radius = null) =>
+        InstrumentPlaceholders.Resolve(role) is { Form: PlaceholderForm.Glyph } glyph && Square(on, at, glyph, tokens, radius);
 
     // An arrow: its tail is the source and its head the destination; the square sits at the head.
     public static bool Arrow(CanvasItem on, Vector2 source, Vector2 destination, string role, TokenSet tokens)
@@ -72,9 +73,9 @@ public static class InstrumentGlyphs
     public static bool Anchor(CanvasItem on, Vector2 at, string role, TokenSet tokens) =>
         InstrumentPlaceholders.Resolve(role) is { Form: PlaceholderForm.Outline } glyph && Square(on, at, glyph, tokens);
 
-    private static bool Square(CanvasItem on, Vector2 at, PlaceholderGlyph glyph, TokenSet tokens)
+    private static bool Square(CanvasItem on, Vector2 at, PlaceholderGlyph glyph, TokenSet tokens, int? small = null)
     {
-        int radius = GripMarks.Radius(tokens), size = radius + 2;
+        int radius = small ?? GripMarks.Radius(tokens), size = radius + 2;
         Color colour = tokens.C(glyph.Role);
         Font font = ThemeDB.FallbackFont;
         on.DrawRect(new Rect2(at - new Vector2(radius, radius), new Vector2(radius * 2, radius * 2)), colour, false, 1);
@@ -83,7 +84,7 @@ public static class InstrumentGlyphs
             glyph.Letter, HorizontalAlignment.Left, -1, size, colour);
         float step = radius * 2f / (glyph.Ticks + 1);
         for (int k = 1; k <= glyph.Ticks; k++)
-            on.DrawLine(new Vector2(at.X - radius + step * k, at.Y + radius + 1), new Vector2(at.X - radius + step * k, at.Y + radius + 4), colour, 1);
+            on.DrawLine(new Vector2(at.X - radius + step * k, at.Y + radius + 1), new Vector2(at.X - radius + step * k, at.Y + radius + (small == null ? 4 : 3)), colour, 1);
         return true;
     }
 }

@@ -35,7 +35,59 @@ internal static partial class Program
         (nameof(D03D12TwoLogsCompareAtTheLevelNamed), D03D12TwoLogsCompareAtTheLevelNamed),
         (nameof(D03D13ACellIsADeclarationAndItsRegionAndAnEditRunsNothing), D03D13ACellIsADeclarationAndItsRegionAndAnEditRunsNothing),
         (nameof(D03D14ACheckedLogIsAViewOfItsSavedStateAndItsHistoryScrubs), D03D14ACheckedLogIsAViewOfItsSavedStateAndItsHistoryScrubs),
+        (nameof(D03D15TheRailAndTheSetsNameTheirInstruments), D03D15TheRailAndTheSetsNameTheirInstruments),
     };
+
+    // D15 (ADR-D03.23; ADR-D01.77; D03-C-15 (part), D03-S-12): the instruments the canvas places on the rail, on the
+    // Library's set rows and on the kinds of the focus-layer editor. Every orbit's orientation group has its
+    // orientation glyph. The three set kinds have the three set-kind glyphs, and a focus layer's kind is a set's
+    // kind. A value with no placeholder has no role and never a default. The rail's dump names the instrument a
+    // cell draws only where the rail draws the instruments.
+    private static void D03D15TheRailAndTheSetsNameTheirInstruments()
+    {
+        var demo = new SolvingDemo(Atlas);
+        string[] orientation = InstrumentPlaceholders.Values(InstrumentRoles.OrientationGroup).Select(value => InstrumentRoles.OrientationGroup + "." + value).ToArray();
+        string[] sets = InstrumentPlaceholders.Values(InstrumentRoles.SetKindGroup).Select(value => InstrumentRoles.SetKindGroup + "." + value).ToArray();
+        Equal(orientation.Length, 5, "the orientation glyphs"); Equal(sets.Length, 3, "the set-kind glyphs");
+
+        // Every orbit's group has one of the five glyphs, the one named after it, and the atlas uses all five.
+        foreach (OrbitFacts orbit in Atlas.Orbits)
+        {
+            string? role = InstrumentRoles.Orientation(orbit.Orientation);
+            Check(role == InstrumentRoles.OrientationGroup + "." + orbit.Orientation.ToLowerInvariant() && orientation.Contains(role)
+                && InstrumentPlaceholders.Resolve(role!) is { Form: PlaceholderForm.Glyph, Instrument: "orientation-glyphs" }, OrbitAtlas.Name(orbit.Id) + "'s group " + orbit.Orientation + " has no orientation glyph");
+        }
+        Sequence(Atlas.Orbits.Select(orbit => InstrumentRoles.Orientation(orbit.Orientation)!).Distinct().OrderBy(role => Array.IndexOf(orientation, role)), orientation, "the atlas uses the five glyphs");
+        foreach (string? none in new[] { null, "", "S5", "attained", "query" })
+            Check(InstrumentRoles.Orientation(none) == null, "a group with no placeholder has the role " + InstrumentRoles.Orientation(none));
+
+        // The set kinds: the Library's three set kinds and no other kind; a focus layer's three kinds, in the same order.
+        Sequence(new[] { LibraryKind.QuerySet, LibraryKind.PieceSet, LibraryKind.PositionSet }.Select(kind => InstrumentRoles.SetKind(kind)!), sets, "the Library's set kinds");
+        foreach (LibraryKind kind in Enum.GetValues<LibraryKind>().Where(kind => kind is not (LibraryKind.QuerySet or LibraryKind.PieceSet or LibraryKind.PositionSet)))
+            Check(InstrumentRoles.SetKind(kind) == null, kind + " has a set-kind glyph");
+        Sequence(Enum.GetValues<FilterKind>().Select(kind => InstrumentRoles.SetKind(kind)!), sets, "a focus layer's kinds");
+        Check(LibraryModel.Sample.Where(record => InstrumentRoles.SetKind(record.Kind) != null).Select(record => record.Kind)
+            .SequenceEqual(new[] { LibraryKind.QuerySet, LibraryKind.PieceSet, LibraryKind.PositionSet }), "the sample Library has one set of each kind");
+
+        // A mark's words: the value's word, then the letter the placeholder draws.
+        Equal(InstrumentRoles.Words(sets[0], LibraryModel.Word(LibraryKind.QuerySet)), "Query set (placeholder glyph Q)", "a set row's mark");
+        Equal(InstrumentRoles.Words(sets[2], PieceFilterModel.Word(FilterKind.WatchedPositions)), "watched positions (placeholder glyph O)", "a kind's mark");
+        Equal(InstrumentRoles.Words("set.kind.none", "a word"), "a word", "a role with no placeholder says the word alone");
+
+        // The rail's dump: no instrument unless the rail draws them, and then each cell's own.
+        var cells = OrbitRailModel.Cells(demo.State, false);
+        Check(ScreenWords.Rail(cells, false).All(cell => !cell.ContainsKey("glyph")) && ScreenWords.Rail(cells, true).All(cell => !cell.ContainsKey("glyph")), "a rail that draws its own glyphs names an instrument");
+        foreach (bool undefined in new[] { false, true })
+        {
+            var drawn = ScreenWords.Rail(cells, undefined, true);
+            Equal(drawn.Count, 35, "every cell");
+            for (int i = 0; i < cells.Count; i++)
+            {
+                Equal((string?)drawn[i]["glyph"], InstrumentRoles.Orientation(cells[i].Group), "the instrument of " + cells[i].Id);
+                Equal(drawn[i].Count, ScreenWords.Rail(cells, undefined)[i].Count + 1, "the instrument is the one field added to " + cells[i].Id);
+            }
+        }
+    }
 
     // D14 (ADR-D01.82; ADR-D01.42; D03-E-16; D03-C-06): a checked log is a free view of its saved state. Only a log
     // whose check passed on the bytes it has now has the view and the chip "saved". The view opens at the saved

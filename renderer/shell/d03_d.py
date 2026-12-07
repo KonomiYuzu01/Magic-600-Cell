@@ -28,6 +28,15 @@ D_FIELDS = {"workspace": str, "focus_mode": bool, "pair_maximised": bool, "statu
 # D-F1, D-F2: the keys of a drawn rail cell and of a drawn key cap; a cap's states as the key map draws them.
 RAIL_KEYS = {"id", "group", "status", "solved", "next", "working", "lock"}
 CAP_KEYS = {"row", "key", "legend", "state", "changed", "label"}
+# D15 (ADR-D03.23): the key of the instrument a rail cell draws in the place of its group glyph, the five
+# orientation groups and the role of each one's glyph (Chrome/Model/InstrumentPlaceholders.cs).
+RAIL_GLYPH = "glyph"
+ORIENTATION_GROUPS = ("trivial", "C2", "C5", "D5", "A5")
+
+
+def orientation_glyph(group) -> str | None:
+    """The role of an orientation group's glyph; None for a group that has none."""
+    return "orientation.glyph." + group.lower() if group in ORIENTATION_GROUPS else None
 CAP_STATES = {"bound", "unbound", "held", "out_of_context", "twist", "disclosed", "armed"}
 # CS M6 (framework section 0.3): the status patterns' roles and their shape words, as status-patterns.json names them.
 PATTERN_SHAPES = {role: entry["shape"] for role, entry in json.loads(
@@ -100,15 +109,22 @@ def shape(dump: dict) -> list[str]:
 
 def rail_problems(rail: list) -> list[str]:
     """D-F1: each drawn rail cell has its id, group, status, marks and lock, and either a level from 0 to 1 or the
-    track's word; a rail draws 35 cells or none."""
+    track's word; a rail draws 35 cells or none. D15: a cell may also name the instrument drawn in the place of its
+    group glyph, which is then its own group's orientation glyph, and a rail draws the instruments on every cell or
+    on none."""
     problems = []
     if rail and len(rail) != 35:
         problems.append(f"d03.d.rail has {len(rail)} cells, not the rail's 35")
+    with_glyph = [i for i, cell in enumerate(rail) if isinstance(cell, dict) and RAIL_GLYPH in cell]
+    if with_glyph and len(with_glyph) != len(rail):
+        problems.append(f"d03.d.rail names an instrument on {len(with_glyph)} of its {len(rail)} cells")
     for i, cell in enumerate(rail):
-        if not isinstance(cell, dict) or not RAIL_KEYS <= set(cell) or len(set(cell) - RAIL_KEYS) != 1:
+        if not isinstance(cell, dict) or not RAIL_KEYS <= set(cell) or len(set(cell) - RAIL_KEYS - {RAIL_GLYPH}) != 1:
             problems.append(f"d03.d.rail[{i}] is {cell!r}")
             continue
-        extra = (set(cell) - RAIL_KEYS).pop()
+        if RAIL_GLYPH in cell and cell[RAIL_GLYPH] != orientation_glyph(cell["group"]):
+            problems.append(f"d03.d.rail[{i}]: the instrument {cell[RAIL_GLYPH]!r} on a cell of group {cell['group']!r}")
+        extra = (set(cell) - RAIL_KEYS - {RAIL_GLYPH}).pop()
         if extra == "level" and not (isinstance(cell["level"], (int, float)) and 0 <= cell["level"] <= 1):
             problems.append(f"d03.d.rail[{i}]: the level {cell['level']!r}")
         elif extra == "track" and cell["track"] not in ("unknown", "undefined"):
@@ -715,6 +731,77 @@ EXPECT: dict = {"d03-d-dump": expect_dump, "d03-d-documents": expect_documents, 
 IN_SAMPLE_MODE: set = {"d03-d-dump", "d03-d-documents", COMPILE_KEY, IMPORT, LOG_LAYOUT, LOG_COMPARE, NOTEBOOK, LOG_VIEW}
 ON_FIXTURE: set = set()
 
+
+
+# D15 (ADR-D03.23; D03-C-15 (part), D03-S-12): the placed instruments in sample mode. The rail's cells name their
+# orientation glyphs in the dump (d03.d.rail). A set-kind glyph is drawn, so the dump's "lines" carry its words: the
+# kind's word and the placeholder's letter. The kind's word stays at the end of the row.
+INSTRUMENTS = "d03-d-instruments"
+INSTRUMENTS_BRANCH = "Sets"
+INSTRUMENTS_STEPS = ["start", "wait 3000 ms", "command macro.base.open", f"command library.branch.toggle {INSTRUMENTS_BRANCH}",
+                     f"command library.branch.toggle {INSTRUMENTS_BRANCH}"]
+# The step at which the Sets branch is open, and those at which the Library shows with it folded.
+INSTRUMENTS_OPEN, INSTRUMENTS_FOLDED = 3, (2, 4)
+# The sample Library's sets (Chrome/Model/Library.cs): each row's name, its kind's word and its glyph's letter.
+INSTRUMENTS_SETS = [("Not at Home in O07", "Query set", "Q"), ("Corner block pieces", "Piece set", "P"),
+                    ("Home of the corner block", "Position set", "O")]
+INSTRUMENTS_MARK = re.compile(r".+ \(placeholder glyph [A-Z0-9]+\)")
+
+
+def set_mark(word: str, letter: str) -> str:
+    """A set-kind glyph's words on screen."""
+    return f"{word} (placeholder glyph {letter})"
+
+
+def expect_instruments(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """D15 in sample mode (ADR-D03.23): at every step the rail shows and each of its 35 cells names its own group's
+    orientation glyph. With the Sets branch open, each of the sample's three set rows begins with its set-kind
+    glyph, then its name, and ends with its kind's word; no other row carries a glyph. With the branch folded no
+    glyph shows. No step counts an error."""
+    steps = [dump.get("do") for dump in dumps]
+    if steps != INSTRUMENTS_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if dumps[0].get("sample") is not True:
+        problems.append("the instruments script runs outside sample mode")
+    for i, dump in enumerate(dumps):
+        errors = dump.get("errors", {})
+        if errors.get("count") != 0 or errors.get("failures") != 0:
+            problems.append(f"step {i}: the error lamp is {errors!r}")
+        rail = ((dump.get("d03") or {}).get("d") or {}).get("rail")
+        if not isinstance(rail, list) or len(rail) != 35:
+            problems.append(f"step {i}: the rail does not show its 35 cells")
+        else:
+            found = rail_problems(rail)
+            problems += [f"step {i}: {problem}" for problem in found]
+            bare = [cell.get("id") for cell in rail if isinstance(cell, dict) and RAIL_GLYPH not in cell]
+            if bare and not found:
+                problems.append(f"step {i}: the rail's cells {bare[:6]} draw no orientation glyph")
+        said = [line[1] for line in dump.get("lines") or []]
+        marks = [line for line in said if INSTRUMENTS_MARK.fullmatch(line)]
+        library = dump.get("library") or {}
+        if i in INSTRUMENTS_FOLDED or i == INSTRUMENTS_OPEN:
+            if library.get("left_dock") != "library" or library.get("panel") is not True:
+                problems.append(f"step {i}: the left dock shows {library.get('left_dock')!r}, not the Library panel")
+            if (INSTRUMENTS_BRANCH in library.get("open", [])) is not (i == INSTRUMENTS_OPEN):
+                problems.append(f"step {i}: the {INSTRUMENTS_BRANCH} branch is {'folded' if i == INSTRUMENTS_OPEN else 'open'}")
+        if i != INSTRUMENTS_OPEN:
+            if marks:
+                problems.append(f"step {i}: a set-kind glyph shows with no set row: {marks!r}")
+            continue
+        if marks != [set_mark(word, letter) for _, word, letter in INSTRUMENTS_SETS]:
+            problems.append(f"step {i}: the set-kind glyphs read {marks!r}")
+            continue
+        for name, word, letter in INSTRUMENTS_SETS:
+            at = said.index(set_mark(word, letter))
+            row = said[at + 1:at + 4]
+            if name not in row or word not in row or row.index(name) > row.index(word):
+                problems.append(f"step {i}: the row of {name} reads {said[at:at + 4]!r}, not its glyph, its name and then {word!r}")
+    return problems
+
+
+EXPECT[INSTRUMENTS] = expect_instruments
+IN_SAMPLE_MODE.add(INSTRUMENTS)
 
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); adds, never rebinds."""

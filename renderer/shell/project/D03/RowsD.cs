@@ -51,7 +51,7 @@ public sealed class RowsD : IShellRows
             ["pair_maximised"] = frame.Model.PairMaximised,
             // D-F1: the rail's cells as drawn, while the rail shows; D-F2: the key map's caps, while it shows.
             ["rail"] = frame.FindChild("OrbitRail", true, false) is OrbitRail rail && rail.IsVisibleInTree()
-                ? ScreenWords.Rail(rail.Cells(), rail.Undefined) : Array.Empty<IReadOnlyDictionary<string, object?>>(),
+                ? ScreenWords.Rail(rail.Cells(), rail.Undefined, rail.Instruments) : Array.Empty<IReadOnlyDictionary<string, object?>>(),
             ["keymap"] = frame.Overlays.FindChild("KeyMap", false, false) is KeyMapPanel keys && keys.IsVisibleInTree()
                 ? ScreenWords.KeyCaps(keys.Caps) : Array.Empty<IReadOnlyDictionary<string, object?>>(),
         };
