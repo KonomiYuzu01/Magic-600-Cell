@@ -1296,7 +1296,18 @@ class CaptureLane(unittest.TestCase):
         self.assertLess(code.index("RUNNER_ENVIRONMENT -ne"), code.index("Start-Process"))
         # The driver's run folder and logs go to the work folder; -Out gets PNG files and index.json only.
         self.assertIn('$work = "$env:RUNNER_TEMP\\m600-capture-work"', code)
-        self.assertIn('--out $run"', code)
+        self.assertIn('--out $run --state wj-ia-300"', code)
+        # No foreign window in a picture (the runner's console shows its agent's log): everything is minimized
+        # before a scene, and a frame is kept only when the product's window alone is open.
+        self.assertLess(code.index("$ShellApp.MinimizeAll()"), code.index("d02_run.py --script $scene"))
+        self.assertIn("$clear = $windows.Product.Count -gt 0 -and $windows.Foreign.Count -eq 0 -and $new.Count -eq 0", code)
+        self.assertIn("if ($clear -and $frames.Count -lt $MaxFrames) {", code)
+        # A scene's reason is the driver's last line with paths and names replaced, at most 200 characters.
+        reason = code[code.index("function Get-Reason"):code.index("New-Item -ItemType Directory -Force -Path $Out")]
+        for part in ("'<path>'", "$env:USERNAME", "$env:COMPUTERNAME", "$line.Substring(0, 200)"):
+            self.assertIn(part, reason)
+        # The Jumble state's fixture is built before the tour.
+        self.assertLess(code.index("build_d02_fixtures.py --state wj-ia-300"), code.index("foreach ($scene in"))
         self.assertIn('$run = "$work\\$folder"', code)
         writes = [line.strip() for line in code.splitlines() if "WriteAll" in line]
         self.assertEqual(len(writes), 2)
