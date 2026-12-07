@@ -36,11 +36,12 @@
 param(
   [string]$Out = "$env:RUNNER_TEMP\m600-capture",
   # The tour, in order: one start on the core lane, which records whether the runner carries the core; then, on the
-  # chrome lane, the palette; the Learn board; a preview; the two views; the solving surface's setup slot, signature,
+  # chrome lane, the palette; the Learn board; block 3's menus; a preview; block 4's views (the two capture-only
+  # scripts of ADR-D03's milestone 1); the two views; the solving surface's setup slot, signature,
   # rail locks, binding chip and library; documents; research; the key map; the tuning panel; zoom; a windowed size.
   # A scene is a script, or script:core for the core lane (capture_play.py); the default lane is chrome.
   [ValidatePattern('^[a-z0-9-]+(:core)?(,[a-z0-9-]+(:core)?)*$')]
-  [string]$Scenes = 'smoke:core,smoke,d03-e-ladder,d03-b-preview,two-views,setup,signature,rail-locks,binding-chip,library-branch,documents,research-pane,research,key-map,tuning,zoom,fit-1280',
+  [string]$Scenes = 'smoke:core,smoke,d03-e-ladder,d03-a-menus,d03-b-preview,d03-c-views,two-views,setup,signature,rail-locks,binding-chip,library-branch,documents,research-pane,research,key-map,tuning,zoom,fit-1280',
   [ValidateRange(1, 10)][int]$Fps = 5,
   [ValidateRange(1, 2000)][int]$MaxFrames = 120,
   [ValidateRange(1, 30)][int]$SceneMinutes = 8

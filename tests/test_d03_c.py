@@ -65,6 +65,8 @@ def played(script: dict) -> list[str]:
             names.append("text " + step["text"])
         elif "command" in step:
             names.append("command " + step["command"] + (" " + step["argument"] if "argument" in step else ""))
+        elif "click_control" in step or "hover_control" in step:
+            names.append("click " + step["click_control"] if "click_control" in step else "hover " + step["hover_control"])
         else:
             names.append(f"unknown {sorted(step)}")
     return names
@@ -1455,6 +1457,69 @@ class C12PresetsAndPickLayer(unittest.TestCase):
         outside = self.good(); outside[2]["sample"] = False
         self.assertTrue(any("outside sample mode" in problem for problem in self.problems(outside)))
         self.assertTrue(self.problems(self.good()[:-1]))
+
+
+class CaptureViews(unittest.TestCase):
+    """Block 4's capture-only script (the integrator's request, 7 December 2026): d03-c-views is played for its
+    pictures, so its expectation checks the steps and the error lamp alone. These pin the script, the names its clicks
+    find, and the rows it runs."""
+
+    def setUp(self):
+        self.c = imported("d03_c")
+        self.script = json.loads(text(SHELL / "d02_scripts" / "d03-c-views.json"))
+
+    def good(self) -> list[dict]:
+        return [{"step": index, "do": step, "errors": {"lamp": True, "count": 0, "failures": 0, "last": None}}
+                for index, step in enumerate(self.c.VIEWS_STEPS)]
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode_on_the_base_puzzle(self):
+        run = imported("d02_run")
+        self.assertEqual(played(self.script), self.c.VIEWS_STEPS)
+        self.assertEqual((self.script["name"], self.script["puzzle"]), ("d03-c-views", "jumble-off"))
+        self.assertIn("d03-c-views", run.IN_SAMPLE_MODE)
+        self.assertNotIn("d03-c-views", run.ON_FIXTURE)
+        self.assertIn("capture only", self.script["note"])
+
+    def test_the_expectation_checks_the_steps_and_the_lamp_alone(self):
+        expect = imported("d02_run").EXPECT["d03-c-views"]
+        self.assertEqual(expect(self.good(), {}, None), [])
+        missed = self.good(); missed[4]["do"] += " (not found)"
+        self.assertTrue(any("the steps written were" in problem for problem in expect(missed, {}, None)))
+        lit = self.good(); lit[6]["errors"] = {"lamp": True, "count": 1, "failures": 1, "last": "FileNotFoundException"}
+        self.assertTrue(any("step 6: the error lamp" in problem for problem in expect(lit, {}, None)))
+        self.assertTrue(expect(self.good()[:-1], {}, None))
+        # Nothing of the views is judged: a dump with no view words passes.
+        self.assertNotIn("c_views", json.dumps(self.good()))
+
+    def test_each_click_finds_a_control_the_frame_names(self):
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        self.assertIn('public static string EntryName(int index) => "HistoryEntry" + index.ToString(CultureInfo.InvariantCulture);', panels)
+        # Only a dock whose host follows the selection names its entries, and the name is the row's own name label.
+        selects = panels[panels.index("        if (Selects)\n        {\n            row.FocusMode = FocusModeEnum.All;"):]
+        self.assertIn('if (row.FindChild("EntryWords", true, false)?.GetChild(0) is Label named) named.Name = EntryName(index);', selects[:900])
+        self.assertIn('button.Name = "DockRail_" + panel.Id.Replace(\'.\', \'_\');', text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
+        self.assertIn('public const string HistoryPanel = "history.sample";', text(LAB / "app" / "Live" / "SampleMount.cs"))
+        self.assertIn('(DockSide.Right, "inspector", "Inspector", "panel.inspector")', text(PROJECT / "ShellChrome.cs"))
+        self.assertIn('choose.Name = "Scope" + scope;', text(LAB / "app" / "Chrome" / "Ui" / "InspectorPanels.cs"))
+        self.assertIn('ViewName = name; Name = name + "Frame";', text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
+        clicks = [step.get("click_control") or step.get("hover_control") for step in self.script["steps"] if "click_control" in step or "hover_control" in step]
+        self.assertEqual(clicks, ["DockRail_history_sample", "HistoryEntry1", "HistoryEntry3", "GlobalFrame", "DockRail_inspector", "ScopeGlobal"])
+        # The d03-ui lane holds the entry's name on a followed dock.
+        check = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn("history.List.FindChild(HistoryPanel.EntryName(0), true, false) is Label named && named.Text == moves.Entries[0].Name", check)
+
+    def test_each_row_is_one_the_shell_carries(self):
+        rows = [(step["command"], step.get("argument")) for step in self.script["steps"] if "command" in step]
+        self.assertEqual(rows, [("view.open", "history"), ("view.pin", "history"), ("view.preset.radial", None)])
+        self.assertIn('public const string Pane = "history.view"', text(LAB / "app" / "Chrome" / "Model" / "HistoryViews.cs"))
+        self.assertIn('Source = "history"', text(LAB / "app" / "Chrome" / "Model" / "HistoryViews.cs"))
+        self.assertIn('PinRow = "view.pin"', text(LAB / "app" / "Chrome" / "Model" / "FreeViews.cs"))
+        self.assertIn('public const string RadialRow = "view.preset.radial";', text(LAB / "app" / "Chrome" / "Model" / "ViewPresets.cs"))
+
+    def test_the_capture_tour_names_both_capture_scripts(self):
+        tour = re.search(r"\[string\]\$Scenes = '([a-z0-9,:-]+)'", text(ROOT / "tools" / "cloud" / "windows" / "capture.ps1")).group(1).split(",")
+        self.assertIn("d03-a-menus", tour)
+        self.assertIn("d03-c-views", tour)
 
 
 class C13ClassOpacity(unittest.TestCase):

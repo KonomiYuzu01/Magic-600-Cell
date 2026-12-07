@@ -1,0 +1,24 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-c-views",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 block 4, capture only, in sample mode on the base puzzle: the sample History's dock, the history view opened beside the pair, an entry selected by a click on its name (C14); the view pinned, and another entry selected while it stays (C15); the view presets' radial menu for Global (C12); the Inspector's View section with the scope on Global, where the class opacity fields are (C13). The expectation checks the steps and the error lamp and nothing else: the script is played for its pictures.",
+  "steps": [
+    {"wait_ms": 2500},
+    {"click_control": "DockRail_history_sample"},
+    {"command": "view.open", "argument": "history"},
+    {"click_control": "HistoryEntry1"},
+    {"wait_ms": 1500},
+    {"command": "view.pin", "argument": "history"},
+    {"click_control": "HistoryEntry3"},
+    {"wait_ms": 1501},
+    {"hover_control": "GlobalFrame"},
+    {"command": "view.preset.radial"},
+    {"wait_ms": 1502},
+    {"chord": "Escape"},
+    {"click_control": "DockRail_inspector"},
+    {"click_control": "ScopeGlobal"},
+    {"wait_ms": 2501}
+  ]
+}
