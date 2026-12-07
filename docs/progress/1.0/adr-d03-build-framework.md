@@ -1475,6 +1475,9 @@ Block 1: 42 hours, 10 steps and 5 check commits.
 - **Fix and add:** the default is on (`Chrome/Model/SessionCells.cs`); the switch hides only the reward's drawing; the
   mark sits on the History entry that earned it (`Chrome/Ui/SessionPanels.cs`, A's file, by hook); the switch is a
   draft row with no key (CR-D03-7).
+- **As built:** rewards were already on by default. Undoing the step that earned a completion withdraws its entry,
+  the count in the session cell and the moment's mark; on sample data the entry returns only when that same step is
+  applied again, and earning it again by another step is K2's.
 - **Machine:** L, F. 5 hours.
 
 **B10. Blocks.** ADR-D03.21, .22; T2-Q5 (1), T2-Q6 (1); D03-C-14 (model half).
@@ -1482,17 +1485,23 @@ Block 1: 42 hours, 10 steps and 5 check commits.
   block, else the working orbit's Home block), adding and removing the piece at the Target, and for each view the
   set it outlines: Local, every block of the focus set; Global, the active block only, with one anchor per other
   block. Console tests: no block changes state; the active block is never chosen from the residual.
+- **As built:** the model only. C8 draws it and A14's keys change it.
 - **Machine:** L, F. 7 hours.
 
 **B11. Pinned cards.** ADR-D03.34; T3-Q8 (A); D03-P-32 (part).
 - **Add:** the cap defaults to 4 and is set from 1 to 8, with "Remove all" (`Chrome/Model/PinnedCards.cs`,
   `Chrome/Ui/PinnedCardsPanel.cs`); cards also show with Jumble off.
+- **As built:** the cap and "Remove all" are controls in the panel's head, with no new row. The shell already makes
+  its cards in every run with D02 on, so "with Jumble off" needed no change.
 - **Machine:** L, F. 3 hours.
 
 **B12. One commit bar.** ADR-D03.32; T3-Q6 (A); D03-S-09, D03-S-08.
 - **Add:** frame mode and sample mode share one bar: the Draft line and a presented preview on one line, folding to
   two at the compact density (`Chrome/Ui/DraftLine.cs`; `Chrome/Ui/SessionPanels.cs` by hook); the chip reads
   "unchecked" where no check ran.
+- **As built:** sample mode's bar is one line and folds to two at the compact density. Frame mode without sample
+  data has no Draft line: the draft model is sample evaluation, and K2 supplies the draft service. A5 of part 1
+  already built the "unchecked" chip.
 - **Machine:** L, F. 5 hours.
 
 **A14. The core loop's keys.** ADR-D03.30; T3-Q4 (A); D03-S-01, S-07 (part), S-10.
@@ -1500,6 +1509,12 @@ Block 1: 42 hours, 10 steps and 5 check commits.
   Shift+C add the piece at the Target to the active block and remove it; X and Shift+X set and release protection. S
   stays unbound. Handlers on sample data in `Live/SampleMount.cs`. The exact rows are confirmed with the integrator
   before this step (the card names the keys, not the rows).
+- **As built:** the keys are in the key overlay (A13), in the two view contexts. X and Shift+X run the command
+  table's `protection.position.protect` and `protection.position.release`; the table has no row for the three block
+  acts, so they are draft rows (CR-D03-10). The integrator had not confirmed the rows when the step was built. The
+  table's confirm gate on release is the command layer's; sample data releases at once. C and X are also two of
+  ADR-D02.42's placeholder seat keys, and S is a third: the seat chords are not routed in this build, and which
+  meaning wins with Jumble on is open.
 - **Depends:** B10.
 - **Machine:** L, F. 4 hours.
 
@@ -1509,6 +1524,10 @@ Block 1: 42 hours, 10 steps and 5 check commits.
   set, and Global's anchors as chrome glyphs placed by `Chrome/Model/CorePlaces.cs`, as the strip's anchors are. If
   the views have no free cue, the outline shows its unavailable state and the step reports it (ADR-D03's section 9,
   item 4).
+- **As built:** the strip was already a column at the seam by default. The core's outline channel has no free
+  entry, so no sticker is outlined (section 9, item 4 stays a request). The block map is a chrome layer over each
+  view: ADR-D01.77's placeholder rectangle round the members' places, and the same placeholder's square alone as
+  the anchor. `block.anchor` is not a role yet, so the outline's role draws the anchor.
 - **Machine:** L, F; the drawn outline is a window row. 7 hours.
 
 Block 2: 31 hours, 6 steps and 1 check commit.
@@ -1731,7 +1750,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-7 | The reward switch | B9 |
 | CR-D03-8 | `file.layout.export`, `file.layout.check` | C19 |
 | CR-D03-9 | "Use this log's layout" | D11 |
-| CR-D03-10 | The block rows that Shift+E, C and X run, if the table has none | A14 |
+| CR-D03-10 | `target.block.next`, `block.piece.add`, `block.piece.remove`: the rows Shift+E, C and Shift+C run; X and Shift+X run the table's protection rows | A14 |
 | CR-D03-11 | "Move pane" | C18 |
 | CR-D03-12 | The Local plan's "restore default" and the preset switcher's rows | C11, C12 |
 | CR-D03-13 | `script.bar`, "Command bar": opens the bar at the routed view's foot; Enter in a view context | D6 |
@@ -1762,6 +1781,11 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 25 | The strip's readings: the Residual's sentence wraps inside the strip's width; a changed cell keeps its edge until the next command, and its tooltip says who changed it | B7, B8 |
 | 26 | The command bar at the routed view's foot: where it sits, that it closes when it loses focus, and that Enter over a view opens it | D6 |
 | 27 | The error lamp's tip and a Problems row after a sample file is taken away: the file's name, and no folder | D8 |
+| 28 | The moment's mark on the History entry that earned it; its place kept with rewards off; undo withdraws the completion entry and the count | B9 |
+| 29 | The Cards head: the count, fewer, more and "Remove all", and the refusal at the cap | B11 |
+| 30 | The commit bar on one line at the default and comfortable densities, and whether both halves fit at 1280 by 720 with a side panel open | B12 |
+| 31 | The block map: the placeholder outline in Local, the anchor in Global, the outline in Global when the block is selected in the Library, and that the strip's anchors stay readable over it | C8 |
+| 32 | Shift+E, C, Shift+C, X and Shift+X over each view: the notice, the block map's change and the rail's lock words; and the key map's caps for C and X over a view and away from one | A14 |
 
 ### 12.7 The second wave
 
