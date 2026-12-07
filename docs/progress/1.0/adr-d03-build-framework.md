@@ -1892,8 +1892,10 @@ Block 3: 39 hours, 7 steps.
   (full, dimmed, hidden) and the control says so, until the core's style table holds an amount.
 - **As built:**
   - `Chrome/Model/ClassOpacities.cs` holds the rule: an amount of 1 is normal, 0 is hidden and anything between is
-    dimmed. `FocusLayers.CanPick` now picks only a class at 1 (it picked down to 0.25 before). The amounts are the
-    layers' own, one set for each view, kept as set from 0 to 1.
+    dimmed. `FocusLayers.CanPick` now picks only a class at 1 (it picked down to 0.25 before). It is the rule in the
+    model and nothing at run time calls it: only the console tests and the d03-ui check do. The shell's picking is
+    the core's ID pass, which answers no instance for a dimmed or hidden piece. The amounts are the layers' own, one
+    set for each view, kept as set from 0 to 1.
   - The Inspector's View section gains five fields, one for each class, after the shape fields; they follow the
     section's scope (both views, Global, Local). A field under 1 says beside its label what the scene does with it:
     "drawn dimmed" or "drawn hidden" for stickers, "kept, not drawn" for the other four classes. The label's tooltip
@@ -1905,9 +1907,15 @@ Block 3: 39 hours, 7 steps.
     (`D02/ShellStyle.cs`, `Focus`) gives the view the state of its stickers' amount on every piece; a protection
     conflict still breaks through. The core's ID pass answers no instance for a dimmed or hidden piece, so a view
     whose stickers are under 1 picks nothing.
-  - The core has one mode for each view, so with a focus layer the stronger of the two is drawn: a hidden class
-    hides everything; a dimmed class under a dimming focus dims everything alike; a dimmed class under a hiding
-    focus leaves the focus layer's members full. Console test `D03C13AViewDrawsTheStrongerState`.
+  - The core has one mode for each view, so a sticker class under 1 wins over the focus layer: its state is on
+    every piece, the focus layer's members included, and the focus layer is not drawn until the class is back at 1.
+    A hidden class hides everything, and a dimmed class dims everything alike, under a dimming or a hiding focus.
+    Console test `D03C13AClassUnderFullTakesTheWholeView`.
+  - After the read of block 4 (the integrator, 7 December 2026): the first rule drew the stronger of the two, so
+    under a hiding focus layer the members of the focus layer drew full while the class was dimmed, and a full piece
+    is picked. That contradicted ADR-D03.20, and the rule above replaces it. Known limit: under a hiding focus
+    layer, lowering the stickers' amount from 1 shows the hidden pieces again, dimmed, until the core's style table
+    holds an amount.
   - Only the sample mode has the Inspector, so the control is there (`--d02 --sample`); Look Lab's own View section
     stays its parameters. The dump gains `sticker_opacity` and `sent_modes`.
   - Not built here: a drawn amount (K2: an amount per class in the core's style table, and a G4 check for each
@@ -2010,6 +2018,14 @@ Block 3: 39 hours, 7 steps.
     bind, one frame after its adoption, because its state is not known earlier. `ShellTint.cs` needed no change.
   - A held send is tried once for each pending revision and each change; a refusal leaves the adopted-only send.
     The dump gains `style_held` under the views: the revision and the host's answer.
+  - After the read of block 4 (the integrator, 7 December 2026): the held send had no behavioural check. Its bytes
+    and its record are now the model's (`StyleSends.Marks`, `StyleSends.Held`, `HeldSend`), and the shell's
+    `SendHeld` only hands them to the host. Console test `D03C16TheHeldSendCarriesThePieceMarksOnce` holds the
+    words and their order, the height mode's packing against `JumbleStyle.Encode`, and the record: against the
+    stand-in host, a revision's first frame draws the pieces' marks; while the core has not finished a revision the
+    send is made once, and again only at a change; a refusal counts as tried. For the words a held send can carry,
+    the height mode's byte equals the plain byte today, so that part holds the function to `Encode` and cannot tell
+    the two branches apart. A window check needs the core: it stays sitting row 50.
   - Not built here: the bound state's styles on the adopting frame (they need the new state's digests before its
     adoption), and the additive step that raises the style slots (core).
 - **Machine:** L, F, S; the tint across a sweep is a window row. 4 hours.

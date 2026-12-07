@@ -1733,7 +1733,7 @@ class D02Fixtures(unittest.TestCase):
         self.assertIn("bool stateStyle = JumbleStyle.BoundFor(bound, revision);", style)
         # ADR-D03 C16: the third send goes ahead to a revision handed out but not adopted yet, and it carries no style
         # of the bound state (tests/test_d03_c.py, C16StylesAfterAnAdoption).
-        self.assertEqual(re.findall(r"library\.SetPieceStyle\(host, (\w+),", style), ["revision", "revision", "pending"])
+        self.assertEqual(re.findall(r"library\.SetPieceStyle\(host, (\w+),", style), ["revision", "revision", "ahead"])
         self.assertIn("_adoptedRevision = frame.EngineRevision;", shell)
         self.assertEqual(shell.count("StateDigest("), 1)
 

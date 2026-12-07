@@ -1513,9 +1513,23 @@ class C13ClassOpacity(unittest.TestCase):
         # Picking follows what the slot drew: the core's contract (pinned in StatusVisibility), which the shell relies on.
         self.assertIn("The core's ID pass answers no instance for a dimmed or hidden piece, so only a full class is picked.", focus)
 
+    def test_a_class_under_full_wins_over_the_focus_layer(self):
+        # After the read of block 4: under the old rule (the stronger of the two) a hiding focus layer's members drew
+        # full under a dimmed class, so they were picked although the class was under 1 (ADR-D03.20).
+        model = text(LAB / "app" / "Chrome" / "Model" / "ClassOpacities.cs")
+        self.assertIn("return own != InactiveMode.Normal ? (own, true) : (focus, false);", model)
+        self.assertNotIn("own >= focus", model)
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        self.assertIn("Check(ClassOpacities.Style(layers, focus) == (InactiveMode.Dimmed, true), $\"a dimmed class under the focus layer's {focus}\");", tests)
+        self.assertIn("bool[] outside = StatusPatterns.Outside(pieces, whole ? _ => false : inFocus, conflict);", tests)
+        # FocusLayers.CanPick is the rule in the model; nothing at run time calls it. The shell's picking is the core's.
+        callers = [path.name for folder in (LAB / "app", PROJECT) for path in folder.rglob("*.cs")
+                   if "CanPick(" in text(path) and path.name not in ("Gallery.cs", "D03UiC.cs")]
+        self.assertEqual(callers, [])
+
     def test_the_checks_are_registered(self):
         tests = text(LAB / "tests" / "D03CTests.cs")
-        for name in ("D03C13OnlyAFullClassIsPicked", "D03C13TheViewSectionSetsEachViewsAmounts", "D03C13AViewDrawsTheStrongerState"):
+        for name in ("D03C13OnlyAFullClassIsPicked", "D03C13TheViewSectionSetsEachViewsAmounts", "D03C13AClassUnderFullTakesTheWholeView"):
             self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
         ui = text(LAB / "app" / "Live" / "D03UiC.cs")
         self.assertEqual(ui.count("ClassAmountsInTheViewSection(frame, fault)"), 1)
@@ -1750,39 +1764,78 @@ class C16StylesAfterAnAdoption(unittest.TestCase):
         style = text(PROJECT / "D02" / "ShellStyle.cs")
         apply = style[style.index("public static int Apply(HostLibrary library, IntPtr host, ulong revision, ulong? bound)"):style.index("private static (int? Hovered, int? Selected) PieceMarks(byte[] outline)")]
         self.assertIn("ulong pending = PendingAfter(revision);", apply)
-        self.assertIn("var (sendAdopted, sendHeld) = StyleSends.Plan(revision, pending, _revision, _heldFor, _dirty || ShellSlice.Restyle);", apply)
+        self.assertIn("var (sendAdopted, sendHeld) = StyleSends.Plan(revision, pending, _revision, _held.For, _dirty || ShellSlice.Restyle);", apply)
         # The adopted revision's send is as it was: skipped only when nothing changed at the same revision.
         self.assertLess(apply.index("if (!sendAdopted)"), apply.index("bool stateStyle = JumbleStyle.BoundFor(bound, revision);"))
         self.assertNotIn("revision == _revision", apply)
         # The held send follows a sent or an unchanged adopted style, never a refused one: both exits come after it.
         self.assertEqual(apply.count("if (sendHeld) SendHeld(library, host, pending);"), 2)
         self.assertLess(apply.index("_dirty = false;"), apply.rindex("if (sendHeld) SendHeld(library, host, pending);"))
-        # Both passes draw the pieces' own outlines by one helper.
-        self.assertEqual(style.count("PieceMarks(outline);"), 2)
+        # Both passes draw the pieces' own outlines by the model's one rule.
+        self.assertEqual(style.count("StyleSends.Marks(outline, hovered, selected, ShellError.Pieces);"), 1)
+        self.assertEqual(style.count("StyleSends.Held(PieceCount, hovered, selected, ShellError.Pieces, SentHeight)"), 1)
 
     def test_the_held_send_carries_only_what_follows_the_pieces(self):
+        # After the read of block 4: the bytes and the record are the model's, so the console test drives them
+        # (D03C16TheHeldSendCarriesThePieceMarksOnce); the shell's SendHeld only hands them to the host.
         style = text(PROJECT / "D02" / "ShellStyle.cs")
         held = style[style.index("private static void SendHeld(HostLibrary library, IntPtr host, ulong pending)"):]
         held = held[:held.index("\n    }\n") + 7]
-        self.assertIn("_heldFor = pending;", held)
-        self.assertIn("HeldCode = library.SetPieceStyle(host, pending, HostLibrary.StyleOutline, outline, false);", held)
-        # Packed as the view styles in force read the outline byte.
-        self.assertIn("outline[piece] = JumbleStyle.Encode(outline[piece], 0, true, OverlayInk.None, false, false).Outline;", held)
+        self.assertIn("var (hovered, selected) = Picked();", held)
+        self.assertIn("_held.Send(pending, StyleSends.Held(PieceCount, hovered, selected, ShellError.Pieces, SentHeight),", held)
+        self.assertIn("(ahead, outline) => library.SetPieceStyle(host, ahead, HostLibrary.StyleOutline, outline, false));", held)
         # Nothing of the bound state goes ahead: its state is not known before the bind.
         for state in ("_tintOutline", "_tintFill", "_lines", "_cut", "_global", "_local", "MovedNow", "StyleFill", "SetViewStyle", "ShellTurn.Flash"):
             self.assertNotIn(state, held, state)
-        marks = style[style.index("private static (int? Hovered, int? Selected) PieceMarks(byte[] outline)"):style.index("private static ulong _heldFor;")]
-        for own in ("ShellPick.Hover", "ShellPick.Selection", "ShellError.Pieces"):
-            self.assertIn(own, marks)
+        self.assertIn("public static ulong HeldFor => _held.For;", style)
+        self.assertIn("public static int HeldCode => _held.Code;", style)
+        picked = style[style.index("private static (int? Hovered, int? Selected) Picked() =>"):style.index("private static readonly HeldSend _held = new();")]
+        for own in ("ShellPick.Hover", "ShellPick.Selection", "hover.Piece < PieceCount", "selection.Piece < PieceCount"):
+            self.assertIn(own, picked)
+        # The model: the words, their order, the height mode's packing, and a send that counts as tried at once.
+        sends = text(LAB / "app" / "Chrome" / "Model" / "StyleSends.cs")
+        self.assertIn("public const byte Selected = 1, Hovered = 2, Error = 0x10;", sends)
+        self.assertIn("public const byte StyleError = 0x10;", text(PROJECT / "HostLibrary.cs"))
+        self.assertIn("public const byte Selected = StyleSends.Selected, Hovered = StyleSends.Hovered;", style)
+        marks = sends[sends.index("public static void Marks("):sends.index("public static byte[] Held(")]
+        self.assertLess(marks.index("outline[hover] = Hovered;"), marks.index("outline[pick] = Selected;"))
+        self.assertLess(marks.index("outline[pick] = Selected;"), marks.index("outline[piece] |= Error;"))
+        made = sends[sends.index("public static byte[] Held("):sends.index("public sealed class HeldSend")]
+        self.assertIn("outline[piece] = JumbleStyle.Encode(outline[piece], 0, true, OverlayInk.None, false, false).Outline;", made)
+        record = sends[sends.index("public sealed class HeldSend"):]
+        self.assertLess(record.index("For = pending;"), record.index("Code = send(pending, outline);"))
         rows = text(PROJECT / "D03" / "RowsC.cs")
         self.assertIn('views["style_held"] = ', rows)
         self.assertIn('["revision"] = ShellStyle.HeldFor,', rows)
 
     def test_the_check_is_registered(self):
         tests = text(LAB / "tests" / "D03CTests.cs")
-        name = "D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords"
-        self.assertEqual(tests.count(f'("{name}", {name}),'), 1)
+        for name in ("D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords", "D03C16TheHeldSendCarriesThePieceMarksOnce"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
         self.assertIn("private sealed class C16Host", tests)
+
+
+class AfterTheReadOfBlock4(unittest.TestCase):
+    """The minors of the read of 2424184f (the integrator, 7 December 2026)."""
+
+    def test_a_map_with_no_moves_names_no_moved_piece(self):
+        views = text(LAB / "app" / "Chrome" / "Model" / "HistoryViews.cs")
+        self.assertIn("if (map == null || map.Moves.Count == 0 || Span(moves, selected) is not { } span) return null;", views)
+        self.assertIn('"a moved set from a map with no moves"', text(LAB / "tests" / "D03CTests.cs"))
+
+    def test_the_canvas_rows_frame_state_is_dropped_with_the_frame(self):
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        forget = c[c.index("internal static void Forget()"):]
+        self.assertIn("HistoryView = null; Views = null; Presets = null;", forget[:200])
+        a = text(PROJECT / "D03" / "RowsA.cs")
+        forgot = a[a.index("internal static void Forget(object frame)"):]
+        forgot = forgot[:forgot.index("\n    }\n")]
+        # RowsA's owner check comes first, so an older frame leaving the tree leaves a newer shell's state alone.
+        self.assertLess(forgot.index("if (!ReferenceEquals(Owner, frame))"), forgot.index("RowsC.Forget();"))
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("frame.TreeExiting += () => RowsA.Forget(frame);", chrome)
+        for line in ("RowsC.Views = freeViews;", "RowsC.HistoryView = HistoryViewPanel.Follow(", "RowsC.Presets = _presets = presets;"):
+            self.assertIn(line, chrome)
 
 
 if __name__ == "__main__":

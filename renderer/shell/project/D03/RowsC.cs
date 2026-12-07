@@ -49,6 +49,16 @@ public sealed class RowsC : IShellRows
 
     /// <summary>C12 (ADR-D03.18): the views' presets, with D02 on; the radial row opens those of the view keys are routed to.</summary>
     internal static ViewPresets? Presets { get; set; }
+
+    /// <summary>
+    /// Drops what the frame's chrome set here (the history view, the free views and the presets) with the frame that
+    /// set it: RowsA.Forget calls it after its own owner check, so an older frame leaving the tree leaves a newer
+    /// shell's state alone. Sample and Frame are Shell.cs's, which clears them itself.
+    /// </summary>
+    internal static void Forget()
+    {
+        HistoryView = null; Views = null; Presets = null;
+    }
     private static (string Id, string Name) Routed() =>
         Frame?.Invoke() is { } frame && ReferenceEquals(frame.RoutedView, frame.Local) ? (ViewPresets.Local, "Local") : (ViewPresets.Global, "Global");
 

@@ -41,13 +41,14 @@ public static class ClassOpacities
     public static bool Under(FocusLayers? layers) => layers != null && State(layers.ClassOpacity(Drawn)) != InactiveMode.Normal;
 
     // What a view's style takes: the mode, and whether every piece takes it (a protection conflict still breaks
-    // through). The core has one mode for each view, so the stronger of the class's state and the focus layer's mode
-    // is drawn: where the class's is at least as strong it is drawn on every piece, and where the focus layer hides
-    // the rest of a dimmed class, the focus layer's members draw full.
+    // through). The core has one mode for each view, so a class under 1 wins over the focus layer: its state is
+    // drawn on every piece, the focus layer's members included, and the focus layer is not drawn until the class is
+    // back at 1. No piece of a class under 1 draws full, so none is picked (ADR-D03.20). A full class leaves the
+    // focus layer its mode and its members.
     public static (InactiveMode Mode, bool Whole) Style(FocusLayers? layers, InactiveMode focus)
     {
         InactiveMode own = layers == null ? InactiveMode.Normal : State(layers.ClassOpacity(Drawn));
-        return own != InactiveMode.Normal && own >= focus ? (own, true) : (focus, false);
+        return own != InactiveMode.Normal ? (own, true) : (focus, false);
     }
 
     // Binds the View section's amounts to the views' own layers, both ways: an edit under a scope sets the amount in

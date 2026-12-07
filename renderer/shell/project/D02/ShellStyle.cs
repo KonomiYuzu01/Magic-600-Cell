@@ -14,7 +14,7 @@ namespace Magic600.Shell.D02;
 public static class ShellStyle
 {
     /// <summary>The palette entries: 1 the selection's outline, 2 the hover's.</summary>
-    public const byte Selected = 1, Hovered = 2;
+    public const byte Selected = StyleSends.Selected, Hovered = StyleSends.Hovered;
 
     /// <summary>The outline band, in barycentric units of each sticker triangle.</summary>
     public const float OutlineWidth = 0.18f;
@@ -178,7 +178,7 @@ public static class ShellStyle
         // C16 (ADR-D03's section 9, item 4; D02-18): the adopted revision's words when they changed or it has none
         // yet, and the words that go ahead to a revision handed out but not adopted yet.
         ulong pending = PendingAfter(revision);
-        var (sendAdopted, sendHeld) = StyleSends.Plan(revision, pending, _revision, _heldFor, _dirty || ShellSlice.Restyle);
+        var (sendAdopted, sendHeld) = StyleSends.Plan(revision, pending, _revision, _held.For, _dirty || ShellSlice.Restyle);
         if (!sendAdopted)
         {
             if (sendHeld) SendHeld(library, host, pending);
@@ -297,29 +297,21 @@ public static class ShellStyle
     /// </summary>
     private static (int? Hovered, int? Selected) PieceMarks(byte[] outline)
     {
-        int? hovered = null, selected = null;
-        if (ShellPick.Hover is { } hover && hover.Piece < PieceCount)
-        {
-            outline[hover.Piece] = Hovered;
-            hovered = (int)hover.Piece;
-        }
-        if (ShellPick.Selection is { } selection && selection.Piece < PieceCount)
-        {
-            outline[selection.Piece] = Selected;
-            selected = (int)selection.Piece;
-        }
-        foreach (int piece in ShellError.Pieces)
-        {
-            outline[piece] |= HostLibrary.StyleError;
-        }
+        var (hovered, selected) = Picked();
+        StyleSends.Marks(outline, hovered, selected, ShellError.Pieces);
         return (hovered, selected);
     }
 
-    private static ulong _heldFor;
+    /// <summary>The hovered and the selected piece, where each is a piece of this puzzle.</summary>
+    private static (int? Hovered, int? Selected) Picked() =>
+        (ShellPick.Hover is { } hover && hover.Piece < PieceCount ? (int)hover.Piece : null,
+            ShellPick.Selection is { } selection && selection.Piece < PieceCount ? (int)selection.Piece : null);
+
+    private static readonly HeldSend _held = new();
 
     /// <summary>C16: the revision the last held send was made for (0 before any), and the host's answer to it.</summary>
-    public static ulong HeldFor => _heldFor;
-    public static int HeldCode { get; private set; }
+    public static ulong HeldFor => _held.For;
+    public static int HeldCode => _held.Code;
 
     /// <summary>
     /// C16 (ADR-D03's section 9, item 4; D02-18): the core drops the per-piece style at each adoption, so a frame that
@@ -329,19 +321,14 @@ public static class ShellStyle
     /// frame draws them. The words of the bound state (the tint, the overlay lines, the focus layer, the History
     /// entry's outline) follow that revision's bind, as before: its state is not known earlier. The bytes are packed
     /// as the view styles in force read them. It is tried once for each pending revision and each change; a refusal
-    /// leaves the adopted-only send.
+    /// leaves the adopted-only send. The bytes and the record are the model's (StyleSends.Held, HeldSend), which the
+    /// console test drives against a stand-in for the host.
     /// </summary>
     private static void SendHeld(HostLibrary library, IntPtr host, ulong pending)
     {
-        _heldFor = pending;
-        var outline = new byte[PieceCount];
-        PieceMarks(outline);
-        if (SentHeight)
-        {
-            for (var piece = 0; piece < PieceCount; piece++)
-                outline[piece] = JumbleStyle.Encode(outline[piece], 0, true, OverlayInk.None, false, false).Outline;
-        }
-        HeldCode = library.SetPieceStyle(host, pending, HostLibrary.StyleOutline, outline, false);
+        var (hovered, selected) = Picked();
+        _held.Send(pending, StyleSends.Held(PieceCount, hovered, selected, ShellError.Pieces, SentHeight),
+            (ahead, outline) => library.SetPieceStyle(host, ahead, HostLibrary.StyleOutline, outline, false));
     }
 
     /// <summary>The jumbled puzzle's pieces (the core's SA2_PIECES, the length of a pose index).</summary>

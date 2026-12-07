@@ -48,10 +48,11 @@ public static class HistoryViews
         Span(moves, selected) is { } span ? ViewBinding.At(span.First + span.Count, Count(moves)) : Head(moves);
 
     // The pieces the selected entry moved, by the sample status map (move i of the history stands for the map's entry
-    // i modulo their count), or null with no selection or no map. Nothing here reads or changes a state.
+    // i modulo their count), or null with no selection, no map or a map with no moves. Nothing here reads or changes
+    // a state.
     public static bool[]? Moved(MoveHistory moves, string? selected, StatusPatterns.SampleMap? map, int pieceCount)
     {
-        if (map == null || Span(moves, selected) is not { } span) return null;
+        if (map == null || map.Moves.Count == 0 || Span(moves, selected) is not { } span) return null;
         var moved = new bool[pieceCount];
         for (int move = span.First; move < span.First + span.Count; move++)
             foreach (int piece in map.Moves[move % map.Moves.Count]) moved[piece] = true;

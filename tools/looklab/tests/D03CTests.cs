@@ -36,13 +36,14 @@ internal static partial class Program
         ("D03C12NoPresetChangesThePickLayer", D03C12NoPresetChangesThePickLayer),
         ("D03C13OnlyAFullClassIsPicked", D03C13OnlyAFullClassIsPicked),
         ("D03C13TheViewSectionSetsEachViewsAmounts", D03C13TheViewSectionSetsEachViewsAmounts),
-        ("D03C13AViewDrawsTheStrongerState", D03C13AViewDrawsTheStrongerState),
+        ("D03C13AClassUnderFullTakesTheWholeView", D03C13AClassUnderFullTakesTheWholeView),
         ("D03C14ASelectedEntryBindsTheHistoryView", D03C14ASelectedEntryBindsTheHistoryView),
         ("D03C14TheOutlineIsTheSelectedEntrysMovedSet", D03C14TheOutlineIsTheSelectedEntrysMovedSet),
         ("D03C14HistoryViewsAreOffInAJumbleSession", D03C14HistoryViewsAreOffInAJumbleSession),
         ("D03C15APinnedViewKeepsItsSource", D03C15APinnedViewKeepsItsSource),
         ("D03C15TheHeldFlipShowsTheOtherState", D03C15TheHeldFlipShowsTheOtherState),
         ("D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords", D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords),
+        ("D03C16TheHeldSendCarriesThePieceMarksOnce", D03C16TheHeldSendCarriesThePieceMarksOnce),
     };
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
@@ -868,19 +869,33 @@ internal static partial class Program
         Check(plans.Restore() == null && FocusLayers.Layers.All(layer => inspector[ClassOpacities.Field(layer.Id)].Value == 1), "the default plan's amounts are not shown");
     }
 
-    // C13: the core has one mode for each view. The stronger of the drawn class's state and the focus layer's mode is
-    // drawn; where the class's is at least as strong, every piece takes it.
-    private static void D03C13AViewDrawsTheStrongerState()
+    // C13 (ADR-D03.20): the core has one mode for each view, so a drawn class under 1 wins over the focus layer: its
+    // state is on every piece, the focus layer's members included, and no piece of it draws full. The read of block 4
+    // found the old rule, the stronger of the two, drawing a hiding focus layer's members full under a dimmed class.
+    private static void D03C13AClassUnderFullTakesTheWholeView()
     {
         var layers = new FocusLayers();
+        // What the shell's style path makes of a rule's answer (ShellStyle.Focus): the pieces that take the mode.
+        const int pieces = 8; Func<int, bool> inFocus = piece => piece < 3, conflict = piece => piece == 7;
+        int[] Full(InactiveMode focus)
+        {
+            var (mode, whole) = ClassOpacities.Style(layers, focus);
+            if (mode == InactiveMode.Normal) return Enumerable.Range(0, pieces).ToArray();
+            bool[] outside = StatusPatterns.Outside(pieces, whole ? _ => false : inFocus, conflict);
+            return Enumerable.Range(0, pieces).Where(piece => !outside[piece]).ToArray();
+        }
         foreach (InactiveMode focus in new[] { InactiveMode.Normal, InactiveMode.Dimmed, InactiveMode.Hidden })
         {
             layers.SetOpacity(ClassOpacities.Drawn, 1);
             Check(ClassOpacities.Style(layers, focus) == (focus, false) && !ClassOpacities.Under(layers), $"a full class changed the focus layer's {focus}");
+            Sequence(Full(focus), focus == InactiveMode.Normal ? Enumerable.Range(0, pieces).ToArray() : new[] { 0, 1, 2, 7 }, $"the full pieces of a full class under the focus layer's {focus}");
             layers.SetOpacity(ClassOpacities.Drawn, 0);
             Check(ClassOpacities.Style(layers, focus) == (InactiveMode.Hidden, true) && ClassOpacities.Under(layers), $"a hidden class under the focus layer's {focus}");
+            Sequence(Full(focus), new[] { 7 }, $"the full pieces of a hidden class under the focus layer's {focus}");
             layers.SetOpacity(ClassOpacities.Drawn, .5);
-            Check(ClassOpacities.Style(layers, focus) == (focus == InactiveMode.Hidden ? (InactiveMode.Hidden, false) : (InactiveMode.Dimmed, true)), $"a dimmed class under the focus layer's {focus}");
+            Check(ClassOpacities.Style(layers, focus) == (InactiveMode.Dimmed, true), $"a dimmed class under the focus layer's {focus}");
+            // Only a protection conflict breaks through: no member of the focus layer draws full, so none is picked.
+            Sequence(Full(focus), new[] { 7 }, $"the full pieces of a dimmed class under the focus layer's {focus}");
         }
         // Only the class the core draws decides a view's style.
         var others = new FocusLayers();
@@ -949,6 +964,8 @@ internal static partial class Program
         Sequence(Set(HistoryViews.Moved(moves, second, map, 12)), new[] { 1, 2, 4, 7 }, "the second entry's moved pieces");
         Sequence(Set(HistoryViews.Moved(moves, third, map, 12)), new[] { 2, 7 }, "the third entry's moved pieces");
         Check(HistoryViews.Moved(moves, null, map, 12) == null && HistoryViews.Moved(moves, "t-9999", map, 12) == null && HistoryViews.Moved(moves, first, null, 12) == null, "a moved set with no selection or no map");
+        // A map with no moves names no moved piece (it divided by zero before).
+        Check(HistoryViews.Moved(moves, first, new StatusPatterns.SampleMap("empty", Array.Empty<int[]>(), Array.Empty<int>()), 12) == null, "a moved set from a map with no moves");
         // The set is the entry's, wherever the head is: an undo changes no entry's moved pieces.
         moves.Undo(); moves.Undo();
         Sequence(Set(HistoryViews.Moved(moves, third, map, 12)), new[] { 2, 7 }, "an undone entry's moved pieces");
@@ -1064,12 +1081,15 @@ internal static partial class Program
     private sealed class C16Host
     {
         public ulong Adopted = 1, Pending;
-        public int Refused;
+        public int Refused, Sets;
+        // The core has not finished the pending revision: a frame adopts nothing while this is set.
+        public bool Stall;
         private string? drawn;
         private (ulong Revision, string Words)? held;
 
         public bool Set(ulong revision, string words)
         {
+            Sets++;
             if (revision == Adopted) { drawn = words; return true; }
             if (Pending != 0 && revision == Pending) { held = (revision, words); return true; }
             Refused++;
@@ -1079,7 +1099,7 @@ internal static partial class Program
         // One frame: a revision that is handed out is adopted first, which drops the style. Returns the words drawn.
         public string? Frame()
         {
-            if (Pending != 0)
+            if (Pending != 0 && !Stall)
             {
                 Adopted = Pending; Pending = 0;
                 drawn = held is { } kept && kept.Revision == Adopted ? kept.Words : null;
@@ -1123,5 +1143,66 @@ internal static partial class Program
         host.Pending = 5; Step(); host.Pending = 0;
         Check(!StyleSends.Plan(5, 5, 5, 5, false).Held && !StyleSends.Plan(5, 0, 5, 0, true).Held, "a held send with nothing pending, or twice for one revision");
         Equal(host.Refused, 0, "a send the host refused");
+    }
+
+    // C16, after the read of block 4: the held send's bytes and its record are the model's (StyleSends.Held, HeldSend),
+    // and the shell's SendHeld only hands them to the host. The bytes: the hover's, the selection's and the error
+    // overlay's words alone, packed for the view style in force. The record: one send for each pending revision and
+    // each change, counted as tried whatever the host answers.
+    private static void D03C16TheHeldSendCarriesThePieceMarksOnce()
+    {
+        const int pieces = 8; int[] errors = { 5, 7 };
+        static string Words(byte[] outline) => string.Join(",", outline);
+        byte[] plain = StyleSends.Held(pieces, 2, 5, errors, false);
+        Equal(Words(plain), "0,0,2,0,0,17,0,16", "the held send's words");
+        Equal(Words(StyleSends.Held(pieces, 3, 3, Array.Empty<int>(), false)), "0,0,0,1,0,0,0,0", "a piece both hovered and selected");
+        Equal(Words(StyleSends.Held(4, 9, -1, new[] { -1, 4 }, false)), "0,0,0,0", "a piece outside the puzzle");
+        // With a fill height sent, each byte is the height mode's: the stroke, no overlay ink, the error bit kept.
+        byte[] high = StyleSends.Held(pieces, 2, 5, errors, true);
+        for (int piece = 0; piece < pieces; piece++)
+            Equal(high[piece], JumbleStyle.Encode(plain[piece], 0, true, OverlayInk.None, false, false).Outline, $"piece {piece} in the height mode");
+        Check(high.All(word => (word & 0x0c) == 0) && (high[5] & StyleSends.Error) != 0 && (high[5] & 3) == StyleSends.Selected && (high[2] & 3) == StyleSends.Hovered, "the height mode's held bytes");
+        // The adopted send draws the same marks over the bound state's words, which only it carries.
+        var over = new byte[] { JumbleOverlay.Entry, 7, 7, 7 };
+        StyleSends.Marks(over, 1, 2, new[] { 0 });
+        Equal(Words(over), $"{JumbleOverlay.Entry | StyleSends.Error},{StyleSends.Hovered},{StyleSends.Selected},7", "the marks over an earlier outline");
+
+        // The shell's step with the bytes, against the host's contract: plan, the adopted send, the held send, a frame.
+        var host = new C16Host(); var held = new HeldSend(); ulong sentAdopted = 0; bool changed = true; int? hovered = 2, selected = 5;
+        string Adopted() { var outline = new byte[pieces]; outline[0] = JumbleOverlay.Entry; StyleSends.Marks(outline, hovered, selected, errors); return Words(outline); }
+        string Ahead() => Words(StyleSends.Held(pieces, hovered, selected, errors, false));
+        string? Step()
+        {
+            (bool adopted, bool ahead) = StyleSends.Plan(host.Adopted, host.Pending, sentAdopted, held.For, changed);
+            if (adopted && host.Set(host.Adopted, Adopted())) sentAdopted = host.Adopted;
+            if (ahead) held.Send(host.Pending, StyleSends.Held(pieces, hovered, selected, errors, false), (revision, bytes) => host.Set(revision, Words(bytes)) ? 0 : 1);
+            changed = false;
+            return host.Frame();
+        }
+        Equal(Step(), Adopted(), "the opening frame");
+        Check(held.For == 0 && host.Sets == 1, "a held send with nothing pending");
+        // A committed twist hands out revision 2: its first frame draws the pieces' marks, without the old state's word.
+        host.Pending = 2;
+        Equal(Step(), Ahead(), "revision 2's first frame");
+        Check(held.For == 2 && held.Code == 0 && Ahead() != Adopted(), "the held send's record");
+        Equal(Step(), Adopted(), "revision 2's second frame");
+        // While the core has not finished a revision, the held send is made once, and again only at a change.
+        host.Pending = 3; host.Stall = true;
+        int before = host.Sets;
+        Step();
+        Equal(host.Sets - before, 1, "the sends of the first step before an adoption");
+        Step(); Step();
+        Equal(host.Sets - before, 1, "the sends of the steps with nothing changed");
+        hovered = 4; changed = true;
+        Step();
+        Equal(host.Sets - before, 3, "the sends after the hover moved");
+        host.Stall = false;
+        Equal(Step(), Ahead(), "revision 3's first frame, after the hover moved");
+        Check(Ahead().Split(',')[4] == StyleSends.Hovered.ToString(System.Globalization.CultureInfo.InvariantCulture), "the moved hover in the held bytes");
+        Equal(host.Refused, 0, "a send the host refused");
+        // A refusal counts as tried: the record keeps the revision and the code, and no second send is planned.
+        var refused = new HeldSend(); int asked = 0;
+        refused.Send(7, StyleSends.Held(pieces, null, null, Array.Empty<int>(), false), (_, _) => { asked++; return 5; });
+        Check(refused.For == 7 && refused.Code == 5 && asked == 1 && !StyleSends.Plan(6, 7, 6, refused.For, false).Held && StyleSends.Plan(6, 7, 6, refused.For, true).Held, "a refused held send");
     }
 }
