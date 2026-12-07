@@ -150,7 +150,7 @@ class D1Dumps(unittest.TestCase):
         self.assertIs(run.IN_SAMPLE_MODE, sample)
         self.assertIs(run.ON_FIXTURE, fixture)
         self.assertIn("d03-d-dump", expect)
-        self.assertEqual(sample, {"y", "d03-d-dump", "d03-d-documents"})
+        self.assertEqual(sample, {"y", "d03-d-dump", "d03-d-documents", "d03-d-compile-key"})
         for name in (p.stem for p in (SHELL / "d02_scripts").glob("d03-d-*.json")):
             self.assertIn(name, d.EXPECT)
 
@@ -580,6 +580,115 @@ class EchoReadsBack(unittest.TestCase):
         self.assertIn("""'"' => out.push_str("\\\\\\""),""", lexer)
         self.assertIn("""'\\\\' => out.push_str("\\\\\\\\"),""", lexer)
         self.assertIn("the echo does not read back: ", text(LAB / "tests" / "D03DTests.cs"))
+
+
+class D9DocumentRowsAndKeys(unittest.TestCase):
+    """D9 (ADR-D03.39, .44; T4-Q3 (1); D03-E-12): Compile is Ctrl+B, and every document row is offered in every mode
+    and refuses outside sample mode with the reason that names LP4's services and K2's wiring. The behaviour is the
+    console test's (D03D9*) and the two window scripts'; these pin the key, the shell's wiring and the expectations."""
+
+    def test_compile_is_ctrl_b_in_the_d03_overlay_only(self):
+        design = LAB / "data" / "design"
+        over = json.loads(text(design / "keymap-d03.json"))["bindings"]
+        self.assertEqual([b for b in over if b["command"] == "file.document.compile"],
+                         [{"key": "Ctrl+B", "context": "global", "command": "file.document.compile"}])
+        self.assertEqual([b["command"] for b in over if b["key"] == "Ctrl+B"], ["file.document.compile"])
+        # The default keys and the key sets leave the chord and the row alone: the overlay loads only with D02 on.
+        for name in ["keymap.json"] + sorted("keymaps/" + p.name for p in (design / "keymaps").glob("*.json")):
+            for binding in json.loads(text(design / name)).get("bindings", []):
+                self.assertNotEqual(binding["key"], "Ctrl+B", name)
+                self.assertNotEqual(binding["command"], "file.document.compile", name)
+        # The keymap has no context of a document: global reaches the editor and every document tab.
+        self.assertIn('public static readonly IReadOnlyList<string> Contexts = Array.AsReadOnly(new[] { Global, "global-view", "local-view", "editor", "preview" });',
+                      text(LAB / "app" / "Chrome" / "Model" / "Commands.cs"))
+
+    def test_every_document_row_is_offered_in_every_mode(self):
+        table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        rows = sorted(row["id"] for row in table["commands"] if row["id"].startswith("file.document."))
+        d = sidecar()
+        self.assertEqual(rows, sorted(row for row, _argument, _label in d.ROWS))
+        labels = {row["id"]: row["label"] for row in table["commands"]}
+        for row, _argument, label in d.ROWS:
+            self.assertEqual(labels[row], label, row)
+        documents = text(PROJECT / "D02" / "ShellDocuments.cs")
+        # The rows are the table's that the document set handles, whatever the mode; the mode decides only the reason.
+        self.assertIn("if (DocumentSet.Handles(id)) Rows.Add(id);", documents)
+        self.assertIn("sampleOn ? documents?.Unavailable(command, argument) : Waiting;", documents)
+        self.assertIn(f'private const string Waiting = "{d.WAITING}";', documents)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("_ when ShellDocuments.Handles(command) => ShellDocuments.Unavailable(command, argument),", chrome)
+        self.assertIn('frame.Say($"{registry.Commands[command].Label}: {why}", true);', chrome)
+
+    def test_the_compile_keys_script_and_its_expectation(self):
+        d = sidecar()
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-compile-key.json"))
+        self.assertEqual(script["name"], d.COMPILE_KEY)
+        self.assertEqual([step for step in script["steps"] if "chord" in step], [{"chord": "Ctrl+B"}] * 2)
+        self.assertIn(d.COMPILE_KEY, d.IN_SAMPLE_MODE)
+        self.assertIs(d.EXPECT[d.COMPILE_KEY], d.expect_compile_key)
+
+        def dump(do, active, lamp):
+            line = good_dump(do)
+            line["documents"] = {"row": True, "active": active, "list": False, "list_rows": [], "problems": [],
+                                 "tabs": [{"id": i, "diskChanged": i == "sweep.6cs", "lamp": lamp if i == "sweep.6cs" else
+                                           "NotCompiled" if i.endswith(".6cs") else None} for i in d.SAMPLE_DOCUMENTS]}
+            return line
+        active = ["session"] * 4 + ["sweep.6cs"] * 3
+        dumps = [dump(do, active[i], "Problems" if i >= 5 else "NotCompiled") for i, do in enumerate(d.COMPILE_KEY_STEPS)]
+        dumps[5]["lines"].append(["frame", "Ctrl+B \u00b7 Compile document \u00b7 compiled with problems"])
+        self.assertEqual(d.expect_compile_key(dumps, {}, None), [])
+        clean = json.loads(json.dumps(dumps))
+        for line in clean[5:]:
+            line["documents"]["tabs"][5]["lamp"] = "Clean"
+        self.assertTrue(any("notice" in p for p in d.expect_compile_key(clean, {}, None)))      # the word is the lamp's
+        clean[6]["lines"].append(["frame", "Ctrl+B \u00b7 Compile document \u00b7 compiled clean"])
+        self.assertEqual(d.expect_compile_key(clean, {}, None), [])
+        for break_it, word in ((lambda x: x[3]["documents"]["tabs"][4].update(lamp="Clean"), "changed a lamp"),
+                               (lambda x: x[3]["documents"].update(active="census.6cs"), "steps 2 and 3"),
+                               (lambda x: x[4]["documents"]["tabs"][5].update(lamp="Clean"), "step 4"),
+                               (lambda x: x[6]["documents"]["tabs"][5].update(lamp="NotCompiled"), "step 6"),
+                               (lambda x: x[5]["lines"].pop(), "notice"),
+                               (lambda x: x[0].update(sample=False), "outside sample mode"),
+                               (lambda x: x[2]["errors"].update(count=1), "error lamp"),
+                               (lambda x: x.pop(), "steps written")):
+            broken = json.loads(json.dumps(dumps))
+            break_it(broken)
+            self.assertTrue(any(word in p for p in d.expect_compile_key(broken, {}, None)), word)
+
+    def test_the_document_rows_script_and_its_expectation(self):
+        d = sidecar()
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-document-rows.json"))
+        self.assertEqual(script["name"], d.DOCUMENT_ROWS)
+        self.assertEqual([(step["command"], step.get("argument")) for step in script["steps"] if "command" in step],
+                         [(row, argument) for row, argument, _label in d.ROWS])
+        self.assertNotIn(d.DOCUMENT_ROWS, d.IN_SAMPLE_MODE)                                       # it runs live
+        self.assertNotIn(d.DOCUMENT_ROWS, d.ON_FIXTURE)
+        self.assertIs(d.EXPECT[d.DOCUMENT_ROWS], d.expect_document_rows)
+
+        def dump(i, do):
+            line = good_dump(do)
+            line["sample"] = False
+            line["documents"] = {"row": True, "active": "session", "list": False, "list_rows": [], "problems": [],
+                                 "tabs": [{"id": "session", "diskChanged": False, "lamp": None}]}
+            if i >= 2:
+                line["lines"].append(["frame", f"{d.ROWS[i - 2][2]}: {d.WAITING}"])
+            return line
+        dumps = [dump(i, do) for i, do in enumerate(d.DOCUMENT_ROWS_STEPS)]
+        self.assertEqual(len(dumps), 8)
+        self.assertEqual(d.expect_document_rows(dumps, {}, None), [])
+        for break_it, word in ((lambda x: x[4]["lines"].pop(), "step 4: file.document.save does not refuse"),
+                               (lambda x: x[6]["lines"].__setitem__(-1, ["frame", "Compile document: the session records live"]), "step 6"),
+                               (lambda x: x[2]["documents"]["tabs"].append({"id": "untitled:1", "lamp": "NotCompiled"}), "changed the documents"),
+                               (lambda x: x[0].update(sample=True), "in sample mode"),
+                               (lambda x: x[7]["errors"].update(failures=1), "error lamp"),
+                               (lambda x: x.pop(), "steps written")):
+            broken = json.loads(json.dumps(dumps))
+            break_it(broken)
+            self.assertTrue(any(word in p for p in d.expect_document_rows(broken, {}, None)), word)
+
+    def test_console_checks_carry_d9(self):
+        name = "D03D9CompileIsCtrlBAndEveryDocumentRowHasAHandler"
+        self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
 
 
 if __name__ == "__main__":

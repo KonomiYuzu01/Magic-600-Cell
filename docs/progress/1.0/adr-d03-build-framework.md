@@ -2301,6 +2301,22 @@ Block 5: 31 hours, 5 steps.
 **D9. Document rows and keys.** ADR-D03.39, .44; T4-Q3 (1); D03-E-12.
 - **Add:** Compile is Ctrl+B (`keymap.json`, editor and document contexts); every document row is offered in every
   mode and refuses outside sample mode with the reason that names K2's row.
+- **As built:**
+  - Compile is Ctrl+B in the D03 key overlay (`keymap-d03.json`), which loads only with D02 on; the default keys
+    and the key sets are as they were. The keymap has five contexts and none of a document, so the key is bound at
+    global: through the chain it reaches the editor and every document tab. The row decides the rest: on a script
+    or a log it compiles, and on the Session tab it refuses with "the session records live".
+  - A key whose row is refused is not the chrome's (the one router's rule), so with a session open Ctrl+B on the
+    Session tab says nothing; the palette's row shows the key and the reason. A key that compiles says so in its
+    notice: "Ctrl+B · Compile document · compiled clean".
+  - The six `file.document.*` rows of the frozen table were offered in every mode since the documents' port
+    (`ShellDocuments.Rows`), and outside sample mode each refuses with one reason, "waits for LP4's document
+    services and K2's wiring (ADR-D01.84)". D9 changes no code there and pins it. K2's plan names its flows and not
+    yet a row for this one, so the reason names the services and K2's wiring.
+  - No row is added to the command table and no core interface changes.
+  - Checks: one console test (the chord is free in the defaults, the key sets and the seat keys and resolves to the
+    row in every context; every document row of the table has a handler); pins; two window scripts,
+    `d03-d-compile-key` in sample mode and `d03-d-document-rows` outside it. The owner's sitting takes row 58.
 - **Machine:** L, F. 3 hours.
 
 **D10. Confirming an import.** ADR-D03.40; T4-Q4 (1); D03-E-17.
@@ -2464,6 +2480,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 55 | With `--d02 --sample`: open the History view in Solve, so the Solve tab reads rearranged and the bar offers Reset and "Save as". Click Script, then Solve: Solve shows the History view again. Click the Solve tab once more: nothing changes. Click "Save as", type Solve and press Enter: the notice refuses a preset's name. Type Blocks and press Enter: a "Blocks" tab follows the presets and is in use. Click Solve: its edit is still there; click Reset: the preset is back. Click Gallery: its views are wider than the preset's and one notice says the session's layout is loaded; click Reset. Click "Session layout" to turn the switch off. From the palette run "Export layouts" with a file name, then "Check layout file" with that name and with damaged-layouts.json. Say whether the bar reads well with the saved tab, the name field and the toggle, and whether the toggle belongs in the bar | C19 |
 | 56 | With `--d02 --sample`: open the History view, then from the palette run the sample script "stacked" (layout.6cs). Nothing moves; a chip "Layout: Stacked" shows in the top bar and the notice says a layout is prepared. Click the chip: a sheet shows the layout as named boxes, Global over Local, with the History view's box, and says "Closes no pane". Press Escape: the sheet closes and the chip stays. Close the History view: the chip reads stale; open it: Apply is off and the sheet says why. Run the script again, open the chip and press Enter: the pair is stacked, the chip is gone and the History dock's Layout tab has one new step, "Layout preview: Stacked"; Ctrl+Alt+Z takes it back. Prepare it once more and press Delete in the sheet: nothing changes. Say whether the schematic reads as the layout, whether the boxes' names fit, and whether the chip is found | C20 |
 | 57 | With `--d02 --sample`: press 3. The layout changes to Analyse; a line after the layout tabs reads "Layout: Analyse by 3; undo Ctrl+Alt+Z" and each changed cell has a thin edge for about three seconds. Press F twice quickly: the line counts the changes before it ("+2 more"). Press M: the line has no undo key. Click another layout's tab, drag a splitter and drag a pane by its tab: no line is written for these, and the line that stood is gone. Run a layout script from the palette with Enter: its change is named without a key. Press Ctrl+Alt+Z: the line names that key and shows no undo key. Say whether the line is seen where it is, whether its words are right, whether the edge is seen and its three seconds suit, whether the line should clear by itself, whether a click on a palette row should count as the pointer's own step, as it does now, and whether a program's change made while a mouse button is held may go unnamed, as it does now | C21 |
+| 58 | With `--d02 --sample`: open sweep.6cs from the document tabs and press Ctrl+B. The script compiles, its tab takes a lamp and the notice reads "Ctrl+B · Compile document · compiled" with the lamp's word. Open the palette and type "compile": the row shows Ctrl+B. Go to the Session tab: the palette's row is greyed with "the session records live", and Ctrl+B says nothing. Start again without `--sample`: each of the six document rows in the palette is greyed with the reason that names LP4's document services and K2's wiring. Say whether Ctrl+B suits, whether a key whose row is refused should say why, and whether the reason's words are right | D9 |
 
 ### 12.7 The second wave
 

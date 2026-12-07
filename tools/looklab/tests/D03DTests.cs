@@ -29,7 +29,51 @@ internal static partial class Program
         (nameof(D03D6TheBarEchoesItsCall), D03D6TheBarEchoesItsCall),
         (nameof(D03D7AStoppedJobOffersRerun), D03D7AStoppedJobOffersRerun),
         (nameof(D03D8TheDumpNamesEveryCell), D03D8TheDumpNamesEveryCell),
+        (nameof(D03D9CompileIsCtrlBAndEveryDocumentRowHasAHandler), D03D9CompileIsCtrlBAndEveryDocumentRowHasAHandler),
     };
+
+    // D9 (ADR-D03.39, .44; T4-Q3 (1); D03-E-12): Compile is Ctrl+B, in the D03 key overlay. The keymap has no context
+    // of a document, so the key is bound at global: it reaches the editor and every document tab through the chain,
+    // and on the Session tab the row says why nothing compiles. The chord is free in the defaults, the key sets and
+    // the seat keys. Every document row of the frozen table has a handler, so a host offers each in every mode.
+    private static void D03D9CompileIsCtrlBAndEveryDocumentRowHasAHandler()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        string[] table = registry.Commands.Keys.Where(id => id.StartsWith("file.document.", StringComparison.Ordinal)).OrderBy(id => id, StringComparer.Ordinal).ToArray();
+        Sequence(table, new[] { "file.document.close", "file.document.compile", "file.document.new", "file.document.open", "file.document.save", "file.document.save_as" }, "the table's document rows");
+        Check(table.All(DocumentSet.Handles), "a document row of the table has no handler");
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" }) registry.AddRows(Read(rows));
+        Keymap defaults = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, defaults);
+        const string compile = "file.document.compile", chord = "Ctrl+B";
+        foreach (string? view in new string?[] { null, "global-view", "local-view" })
+            foreach (string? mode in new string?[] { null, "editor", "preview" })
+                Equal(keys.Resolve(chord, Keymap.Chain(mode == null ? null : new[] { mode }, view, null))?.Command, compile, chord + " in " + (mode ?? "no mode") + " on " + (view ?? "no view"));
+        Sequence(keys.Bindings.Where(binding => binding.Command == compile).Select(binding => binding.Key + " " + binding.Context).ToArray(), new[] { "Ctrl+B global" }, "the compile row's keys");
+        Equal(keys.KeysFor(compile, null), chord, "the key the palette shows on the row");
+        Check(defaults.Bindings.All(binding => binding.Key != chord && binding.Command != compile), "the default keys bind the chord or the row");
+        foreach (string file in System.IO.Directory.GetFiles(System.IO.Path.Combine(Root, "tools/looklab/data/design/keymaps"), "*.json"))
+            Check(Keymap.Parse(System.IO.File.ReadAllText(file), registry, defaults).Bindings.All(binding => binding.Key != chord), System.IO.Path.GetFileName(file) + " binds the chord");
+        SeatKeys seats = SeatKeys.Read(Read("data/design/keymap.json")) ?? throw new Exception("keymap.json has no seat keys");
+        Check(seats.Retained.All(key => key.Key != chord) && seats.Held.All(seat => seat.Key != chord), "a seat key is the chord");
+        // The row on the documents: the Session tab says why nothing compiles, and a script compiles. The key's notice
+        // carries what the row said.
+        var (store, compiler, _) = D03DSample();
+        DocumentSet set = DocumentSet.Restore(SampleDocuments.ExitInventory(store, compiler, "census.6cs"), store, compiler);
+        string label = registry.Commands[compile].Label;
+        Check(set.Activate("session"), "the Session tab is not activated");
+        Equal(set.Unavailable(compile, null), "the session records live", "the compile row on the Session tab");
+        Equal(KeyNotice.Line(chord, label, null, label + ": the session records live"), "Ctrl+B \u00b7 Compile document \u00b7 the session records live", "the key's notice on the Session tab");
+        Check(set.Activate("census.6cs"), "the script is not activated");
+        Equal(set.Unavailable(compile, null), null, "the compile row on a script");
+        string said = set.Execute(compile, null);
+        Check(set.Active.Lamp != CompileLamp.NotCompiled && said == set.Active.Lamp.Word(), "the compile row did not compile the script: " + said);
+        Equal(KeyNotice.Line(chord, label, null, "compiled clean"), "Ctrl+B \u00b7 Compile document \u00b7 compiled clean", "the key's notice after a compile");
+        // Outside sample mode the shell refuses each row with one reason; the palette shows it, and a key's notice
+        // would cut it to the words it has left.
+        const string waiting = "waits for LP4's document services and K2's wiring (ADR-D01.84)";
+        Check(Read("../../renderer/shell/project/D02/ShellDocuments.cs").Contains("private const string Waiting = \"" + waiting + "\";", StringComparison.Ordinal), "the shell's reason outside sample mode changed");
+    }
 
     // D-F4: the echo rows logged since a reader's last read, its typed lines, results and errors left out; past the
     // console's cap only the lines still kept are given; the count goes on.

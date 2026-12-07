@@ -1,0 +1,28 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-d-compile-key",
+  "resolution": "1280x720",
+  "note": "ADR-D03 D9 in sample mode (ADR-D03.39): Compile is Ctrl+B. On the Session tab the key compiles nothing and no document's lamp changes; on sweep.6cs it compiles the script, the tab takes a lamp and the key's notice says what the compile said. The palette's row showing the key is the attended row's.",
+  "steps": [
+    {
+      "wait_ms": 3000
+    },
+    {
+      "command": "file.document.open",
+      "argument": "session"
+    },
+    {
+      "chord": "Ctrl+B"
+    },
+    {
+      "command": "file.document.open",
+      "argument": "sweep.6cs"
+    },
+    {
+      "chord": "Ctrl+B"
+    },
+    {
+      "wait_ms": 1000
+    }
+  ]
+}

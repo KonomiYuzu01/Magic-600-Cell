@@ -246,10 +246,92 @@ def expect_documents(dumps: list[dict], source: dict, state: str | None) -> list
     return problems
 
 
+# D9 (ADR-D03.39, .44; T4-Q3 (1); D03-E-12): Compile is Ctrl+B, and every document row is offered in every mode.
+COMPILE_KEY = "d03-d-compile-key"
+COMPILE_KEY_STEPS = ["start", "wait 3000 ms", "command file.document.open session", "chord Ctrl+B",
+                     "command file.document.open sweep.6cs", "chord Ctrl+B", "wait 1000 ms"]
+# The key's notice after a compile (KeyNotice.Line): the key, the row's label and the lamp's word.
+COMPILE_NOTICE = "Ctrl+B \u00b7 Compile document \u00b7 compiled "
+LAMP_WORDS = {"Clean": "clean", "Problems": "with problems"}
+DOCUMENT_ROWS = "d03-d-document-rows"
+# The rows in the script's order, each with its argument and its label in the command table.
+ROWS = (("file.document.new", "log", "New document"), ("file.document.open", "census.6cs", "Open document"),
+        ("file.document.save", None, "Save document"), ("file.document.save_as", "copy.6cs", "Save document as"),
+        ("file.document.compile", None, "Compile document"), ("file.document.close", None, "Close document"))
+DOCUMENT_ROWS_STEPS = ["start", "wait 3000 ms"] + [f"command {row} {argument}" if argument else f"command {row}"
+                                                   for row, argument, _label in ROWS]
+# The shell's reason outside sample mode (ShellDocuments.Waiting): it names LP4's services and K2's wiring.
+WAITING = "waits for LP4's document services and K2's wiring (ADR-D01.84)"
+
+
+def frame_lines(dump: dict) -> list[str]:
+    return [text for group, text in map(tuple, dump.get("lines") or []) if group == "frame"]
+
+
+def lamps(dump: dict) -> dict:
+    return {tab.get("id"): tab.get("lamp") for tab in (dump.get("documents") or {}).get("tabs", [])}
+
+
+def lamp_problems(i: int, dump: dict) -> list[str]:
+    errors = dump.get("errors", {})
+    return [] if errors.get("count") == 0 and errors.get("failures") == 0 else [f"step {i}: error lamp is {errors!r}"]
+
+
+def expect_compile_key(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """D9 in sample mode (ADR-D03.39): Ctrl+B is the compile row's key. On the Session tab nothing compiles: the
+    Session tab stays active and no document's lamp changes. On sweep.6cs the key compiles the script: the tab's lamp
+    goes from not compiled to clean or to problems, and the key's notice says the lamp's word. Whether the key's
+    refusal on the Session tab is said is the shell's router's matter (a key whose row is refused is the session's),
+    so it is not judged here."""
+    if [dump.get("do") for dump in dumps] != COMPILE_KEY_STEPS:
+        return [f"the steps written were {[dump.get('do') for dump in dumps]}"]
+    problems = []
+    if dumps[0].get("sample") is not True:
+        problems.append("the compile key's script runs outside sample mode")
+    for i, dump in enumerate(dumps):
+        problems += lamp_problems(i, dump)
+    active = [(dump.get("documents") or {}).get("active") for dump in dumps]
+    if active[2] != "session" or active[3] != "session":
+        problems.append(f"steps 2 and 3: the active document is {active[2]!r}, then {active[3]!r}")
+    if lamps(dumps[3]) != lamps(dumps[2]):
+        problems.append(f"step 3: Ctrl+B on the Session tab changed a lamp: {lamps(dumps[2])!r} to {lamps(dumps[3])!r}")
+    if active[4] != "sweep.6cs" or lamps(dumps[4]).get("sweep.6cs") != "NotCompiled":
+        problems.append(f"step 4: the active document is {active[4]!r} with the lamp {lamps(dumps[4]).get('sweep.6cs')!r}")
+    lamp = lamps(dumps[6]).get("sweep.6cs")
+    if lamp not in LAMP_WORDS:
+        problems.append(f"step 6: sweep.6cs's lamp after Ctrl+B is {lamp!r}")
+    elif not any(COMPILE_NOTICE + LAMP_WORDS[lamp] in line for dump in dumps[5:] for line in frame_lines(dump)):
+        problems.append(f"steps 5 and 6: the key's notice is not said: {[frame_lines(dump) for dump in dumps[5:]]!r}")
+    if active[6] != "sweep.6cs":
+        problems.append(f"step 6: the active document is {active[6]!r}")
+    return problems
+
+
+def expect_document_rows(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """D9 outside sample mode (ADR-D03.44, .2): each of the table's six document rows is offered and refuses with the
+    one reason that names LP4's document services and K2's wiring, said with the row's label; no row opens, closes or
+    compiles a document, so the tabs and their lamps stay as the window opened with them."""
+    if [dump.get("do") for dump in dumps] != DOCUMENT_ROWS_STEPS:
+        return [f"the steps written were {[dump.get('do') for dump in dumps]}"]
+    problems = []
+    if dumps[0].get("sample") is True:
+        problems.append("the document rows' script runs in sample mode")
+    for i, dump in enumerate(dumps):
+        problems += lamp_problems(i, dump)
+    opened = lamps(dumps[1])
+    for i, (row, _argument, label) in enumerate(ROWS, start=2):
+        if not any(f"{label}: {WAITING}" in line for line in frame_lines(dumps[i])):
+            problems.append(f"step {i}: {row} does not refuse with K2's reason: {frame_lines(dumps[i])!r}")
+        if lamps(dumps[i]) != opened:
+            problems.append(f"step {i}: {row} changed the documents: {lamps(dumps[i])!r}")
+    return problems
+
+
 # The track's scripts and their expectations: {script name: expect(dumps, source, state) -> problems}.
-EXPECT: dict = {"d03-d-dump": expect_dump, "d03-d-documents": expect_documents}
+EXPECT: dict = {"d03-d-dump": expect_dump, "d03-d-documents": expect_documents, COMPILE_KEY: expect_compile_key,
+                DOCUMENT_ROWS: expect_document_rows}
 # The scripts that run in sample mode, and those that need a sample state's session fixture.
-IN_SAMPLE_MODE: set = {"d03-d-dump", "d03-d-documents"}
+IN_SAMPLE_MODE: set = {"d03-d-dump", "d03-d-documents", COMPILE_KEY}
 ON_FIXTURE: set = set()
 
 
