@@ -18,6 +18,70 @@ internal static class D03UiA
         LongHistoryBuildsTheRowsInView(host, frame, fault);
         PaletteRunsTheHintAsWritten(host, frame, fault);
         SeatAndTextKeysOnTheFramesKeyPath(host, frame, fault);
+        GripFrameRadialTakesTwoKeys(host, frame, fault);
+    }
+
+    // A15 (ADR-D03.47), on the mounted overlay. The Grip frame radial's twelve entries stand in four stacks of three,
+    // no two in one place, each with its path's two digits. The first key marks its sector and chooses nothing; the
+    // second chooses the entry, which carries the path. The present frame's entry reads that it is already set. A
+    // plain menu still takes one digit.
+    private static void GripFrameRadialTakesTwoKeys(Node host, ChromeFrame frame, string fault)
+    {
+        string root = OS.GetCmdlineUserArgs()[0];
+        string design = System.IO.Path.Combine(root, "tools/looklab/data/design");
+        var registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "command-rows-d02.json", "command-rows-draft.json", "command-rows-d03.json" })
+            registry.AddRows(System.IO.File.ReadAllText(System.IO.Path.Combine(design, rows)));
+        // A cap's 12 frames: the even orders of its four corners.
+        int[] corners = { 7, 9, 11, 13 };
+        var orders = new List<GripOrder>();
+        for (int a = 0; a < 4; a++) for (int b = 0; b < 4; b++) for (int c = 0; c < 4; c++) for (int d = 0; d < 4; d++)
+        {
+            int[] order = { a, b, c, d };
+            if (order.Distinct().Count() != 4) continue;
+            int inversions = 0;
+            for (int i = 0; i < 4; i++) for (int j = i + 1; j < 4; j++) if (order[i] > order[j]) inversions++;
+            if (inversions % 2 != 0) continue;
+            orders.Add(new GripOrder(orders.Count, order.Select((corner, i) => new GripMark(i + 1, (i + 1).ToString(), corners[corner], new double[4])).ToArray(), Array.Empty<GripKey>()));
+        }
+        var grip = new GripFrame();
+        grip.Set(150, orders[0].Frame, orders);
+        Require(grip.Ready && grip.Radial() is { Sector: 3, Entries.Count: 12 }, fault, "the Grip frame radial is not four sectors of three");
+
+        if (frame.OpenOverlay is { } standing) standing.Close();
+        var overlay = new RadialOverlay(registry, (command, argument) => command == GripFrame.PathRow ? grip.PathReason(argument) : null, () => frame.Tokens);
+        var chosen = new List<RadialEntry>();
+        overlay.Chosen += chosen.Add;
+        host.AddChild(overlay);
+        try
+        {
+            overlay.Open(grip.Radial()!, new Vector2(640, 360));
+            Require(overlay.IsOpen && overlay.Entries.Count == 12 && overlay.First == 0, fault, "the Grip frame radial did not open with its twelve entries");
+            for (int i = 0; i < 12; i++)
+            {
+                Require(overlay.Entries[i].GetNodeOrNull<Label>("RadialDigits")?.Text == RadialHold.Digits(i, 3), fault, $"entry {i + 1} does not show its path's two digits");
+                for (int j = i + 1; j < 12; j++)
+                    Require(!new Rect2(overlay.Entries[i].Position, overlay.Entries[i].Size).Intersects(new Rect2(overlay.Entries[j].Position, overlay.Entries[j].Size)), fault,
+                        $"entries {i + 1} and {j + 1} share a place");
+            }
+            Require(overlay.Entries[0].TooltipText == RowGate.Prefix + GripFrame.AlreadySet, fault, "the present frame's entry does not say it is already set: " + overlay.Entries[0].TooltipText);
+            Require(overlay.Entries.Skip(1).All(entry => !entry.TooltipText.StartsWith(RowGate.Prefix, StringComparison.Ordinal)), fault, "another frame's entry reads unavailable");
+            Require(overlay.Key("3") && overlay.IsOpen && overlay.First == 3 && chosen.Count == 0, fault, "the path's first key did not mark its sector alone");
+            Require(!overlay.Key("4") && overlay.IsOpen && overlay.First == 3 && chosen.Count == 0, fault, "a second key past the sector's three entries was taken");
+            Require(overlay.Key("2") && !overlay.IsOpen && chosen.Count == 1 && chosen[0].Command == GripFrame.PathRow && chosen[0].Argument == "3 2", fault,
+                "the path 3 2 did not choose its entry");
+            overlay.Open(grip.Radial()!, new Vector2(640, 360));
+            Require(overlay.First == 0 && !overlay.Key("5") && overlay.IsOpen && chosen.Count == 1, fault, "a reopened menu kept a first key, or took a fifth sector");
+            overlay.Close();
+            overlay.Open(new RadialMenu("radial.plain", "Plain", new[] { new RadialEntry(GripFrame.PathRow, "1 2", "One"), new RadialEntry(GripFrame.PathRow, "1 3", "Two") }), new Vector2(640, 360));
+            Require(overlay.Key("2") && !overlay.IsOpen && chosen.Count == 2 && chosen[1].Argument == "1 3", fault, "a plain menu no longer takes one digit");
+        }
+        finally
+        {
+            overlay.Close();
+            host.RemoveChild(overlay);
+            overlay.QueueFree();
+        }
     }
 
     // A14 beside ADR-D02.42, on the mounted frame's own key path (ChromeFrame.Press and its unhandled-key handler).

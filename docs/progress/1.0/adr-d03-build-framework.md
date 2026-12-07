@@ -1644,6 +1644,26 @@ Block 2: 31 hours, 6 steps and 1 check commit.
   the remaining three marks becomes mark 2 in ascending order. Console tests: the 12 paths reach the 12 frames once
   each; a path resolves through the group and not through a list position; the present frame's entry says it is
   already set. The radial's sectors and digits follow the present frame (`Chrome/Model/RadialHold.cs`).
+- **As built:**
+  - `GripFrame.Paths()` gives the 12 paths. A path's first key is the present mark of the corner that takes mark 1;
+    its second key counts the other three present marks upward and names the one whose corner takes mark 2. Its frame
+    is the frame whose marks 1 and 2 sit on those two corners, found by the corners and never by a place in the cap's
+    list. Two corners fix one frame, so the 12 paths reach the 12 frames once each, and the present frame is always
+    the path 1 1.
+  - Two draft rows, one request (CR-D03-14), no key. `grip.frame.radial` opens the menu at the pointer.
+    `grip.frame.path` takes the two digits; it runs the table's `grip.select` with the cap and the frame the path
+    stands for now, so the grip changes only through the table's row. The present frame's path is unavailable with
+    "this frame is already set", and a frame the cap does not take says so.
+  - The menu is made from the present frame each time it opens: four sectors of three entries, such as "Mark 3 to
+    1, 2 to 2", each with its path's two digits. `RadialMenu` gains a sector size (0 for every keymap radial, which
+    are unchanged). The overlay lays a menu in sectors out as four stacks (up, right, down, left). The first digit
+    marks its sector and the hub names the next key; the second chooses. While the opening key is held, the entry
+    nearest the pointer is the one release runs.
+  - The radial's id is not under `radial.`: those ids are the keymap's, and the menu is generated and not editable
+    (A17 and A18 edit keymap radials only).
+  - It needs the grip, which is the live Jumble session's: where the core is not open, both rows read "Grip needs a
+    live Jumble session". The d03-ui check `GripFrameRadialTakesTwoKeys` plays the two keys on the mounted overlay
+    with a sample cap's 12 frames.
 - **Machine:** L, F. 6 hours.
 
 **A16. The twist radial.** ADR-D03.48; T5-Q5 (2).
@@ -1863,6 +1883,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-11 | "Move pane" | C18 |
 | CR-D03-12 | The Local plan's "restore default" and the preset switcher's rows | C11, C12 |
 | CR-D03-13 | `script.bar`, "Command bar": opens the bar at the routed view's foot; Enter in a view context | D6 |
+| CR-D03-14 | `grip.frame.radial` and `grip.frame.path`: the Grip frame radial and the row its entries run, with a path's two digits | A15 |
 
 The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
 
@@ -1901,6 +1922,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 36 | With `--d02 --sample`: the session cell's count after a twist, after the sample state changes to one with more orbits solved, after undo (the count returns), after another twist (the orbits are earned again, with their History rows on the new entry), and after undo and redo of that twist | B9 (block 3) |
 | 37 | The Learn board's diagram: sixteen columns and two rows of nodes, the arrows (LV6 to LJ1 runs down a row), LJ6's words for S1, each node's two marks in their places with "not measured", the sideways scroll following the focus, Open card from the palette and then Tab and the arrow keys through the nodes, and the open card's words under the diagram at 1280 by 720 | E7 |
 | 38 | The reward line on the LV8, LV10 and LV15 cards; with rewards off the line's place stays and its words are hidden; a card with no reward shows no such line | E8 |
+| 39 | With a grip set on the live Jumble puzzle: "Grip frame menu" from the palette opens four stacks of three at the pointer, none over the hub or another stack at 1280 by 720; the present frame's entry is dimmed and says it is already set; two digits set the frame, and the marks and twist keys on the cap change with it; the same two digits name another frame afterwards | A15 |
 
 ### 12.7 The second wave
 

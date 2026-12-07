@@ -30,6 +30,8 @@ internal static partial class Program
         (nameof(D03A14TheTargetStepPassesTheBuffers), D03A14TheTargetStepPassesTheBuffers),
         (nameof(D03A14XOnAHoveredRailCell), D03A14XOnAHoveredRailCell),
         (nameof(D03P24TheCommitKeys), D03P24TheCommitKeys),
+        (nameof(D03A15TheGripFramePaths), D03A15TheGripFramePaths),
+        (nameof(D03A15TheRadialInSectors), D03A15TheRadialInSectors),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -50,7 +52,7 @@ internal static partial class Program
         var commands = rows.RootElement.GetProperty("commands").EnumerateArray().ToArray();
         var ids = commands.Select(row => row.GetProperty("id").GetString()).ToArray();
         Sequence(ids, new[] { "appearance.high_contrast.set", "camera.link", "learn.card.open", "learn.level.try", "layout.focus.toggle", "layout.maximise.toggle", "script.bar", "appearance.rewards.set",
-            "target.block.next" }, "the D03 draft rows differ");
+            "target.block.next", "grip.frame.path", "grip.frame.radial" }, "the D03 draft rows differ");
         Equal(ids.Distinct().Count(), ids.Length, "a D03 draft row is repeated");
         foreach (var row in commands)
         {
@@ -785,5 +787,112 @@ internal static partial class Program
         Equal(state.Target, still[0], "the step with no Target");
         // No key moved a piece.
         Sequence(state.Displaced(orbit).OrderBy(pair => pair.Key).Select(pair => (pair.Key, pair.Value)), before, "a key moved a piece");
+    }
+
+    // The 12 Grip frames of a cap with corners a, b, c, d: the even orders of the four corners, in a list order that
+    // follows no path order (the frame numbers are shuffled on purpose).
+    private static GripOrder[] D03A15Orders(params int[] corners)
+    {
+        var orders = new List<GripOrder>();
+        int[] at = { 0, 1, 2, 3 };
+        foreach (int a in at) foreach (int b in at) foreach (int c in at) foreach (int d in at)
+        {
+            int[] order = { a, b, c, d };
+            if (order.Distinct().Count() != 4) continue;
+            int inversions = 0;
+            for (int i = 0; i < 4; i++) for (int j = i + 1; j < 4; j++) if (order[i] > order[j]) inversions++;
+            if (inversions % 2 != 0) continue;
+            orders.Add(new GripOrder((orders.Count * 7 + 3) % 12,
+                order.Select((corner, i) => new GripMark(i + 1, (i + 1).ToString(), corners[corner], new double[4])).ToArray(), Array.Empty<GripKey>()));
+        }
+        return orders.ToArray();
+    }
+
+    // A15 (ADR-D03.47; T5-Q4 (1); D03-L-10 (part), D03-C-16): the Grip frame radial's two-key paths. The first key is
+    // the present mark of the corner that takes mark 1; the second counts the three other present marks in ascending
+    // order and names the one whose corner takes mark 2. The 12 paths reach the 12 frames once each, a path resolves
+    // through the corners and not through a list position, and the present frame's path says it is already set.
+    private static void D03A15TheGripFramePaths()
+    {
+        var grip = new GripFrame();
+        Equal(grip.Paths().Count, 0, "paths with no grip");
+        Equal(grip.PathReason("1 2"), GripFrame.NeedsSession);
+        Check(grip.Radial() == null && grip.Selection("1 2") == null, "a radial with no grip");
+        GripOrder[] orders = D03A15Orders(7, 9, 11, 13);
+        Equal(orders.Length, 12); Equal(orders.Select(order => order.Frame).Distinct().Count(), 12, "the frames' numbers");
+        foreach (GripOrder present in orders)
+        {
+            Check(grip.Set(150, present.Frame, orders) || grip.Frame == present.Frame, "set frame " + present.Frame);
+            IReadOnlyList<GripPath> paths = grip.Paths();
+            Sequence(paths.Select(path => (path.First, path.Second)), new[] { 1, 2, 3, 4 }.SelectMany(first => new[] { 1, 2, 3 }.Select(second => (first, second))), "the paths' keys");
+            // Once each: the 12 paths name the 12 frames.
+            Sequence(paths.Select(path => path.Frame!.Value).OrderBy(frame => frame), Enumerable.Range(0, 12), "the paths do not reach each frame once, from frame " + present.Frame);
+            foreach (GripPath path in paths)
+            {
+                // The second key counts the other three marks upward.
+                int[] others = new[] { 1, 2, 3, 4 }.Where(mark => mark != path.First).ToArray();
+                Equal(path.MarkTwo, others[path.Second - 1]);
+                // Through the group: the frame's marks 1 and 2 sit on the corners that carry the two named marks now.
+                GripOrder to = orders.Single(order => order.Frame == path.Frame);
+                Equal(to.Marks[0].Corner, present.Marks[path.First - 1].Corner);
+                Equal(to.Marks[1].Corner, present.Marks[path.MarkTwo - 1].Corner);
+                Equal(path.Present, to.Frame == present.Frame);
+                string keys = path.First + " " + path.Second;
+                Equal(grip.Selection(keys), path.Present ? null : "150 " + to.Frame);
+                Equal(grip.PathReason(keys), path.Present ? GripFrame.AlreadySet : null);
+            }
+            // The present frame is the path 1 1: mark 1 stays, and the lowest other mark, 2, stays.
+            Check(paths.Single(path => path.Present) is { First: 1, Second: 1, MarkTwo: 2 }, "the present frame's path");
+        }
+        // The same keys name another frame once the frame changes: the digits follow the present frame.
+        Check(grip.Set(orders[0].Frame) || grip.Frame == orders[0].Frame, "back to the first frame");
+        string before = grip.Selection("3 2")!;
+        Check(grip.Set(int.Parse(before.Split(' ')[1])), "the path 3 2 was set");
+        Check(grip.Selection("3 2") != before, "the path 3 2 names the same frame from another frame");
+        // A frame the cap does not take: its path stays in its place and says why.
+        var some = new GripFrame();
+        Check(some.Set(150, orders[0].Frame, orders.Take(5).ToArray()), "a cap with five frames");
+        Equal(some.Paths().Count, 12); Equal(some.Paths().Count(path => path.Frame != null), 5);
+        GripPath missing = some.Paths().First(path => path.Frame == null);
+        Equal(some.PathReason(missing.First + " " + missing.Second), GripFrame.NotTaken);
+        Equal(some.Selection(missing.First + " " + missing.Second), null);
+        // The argument is two digits.
+        foreach (string bad in new[] { "", "3", "5 1", "1 4", "0 1", "1 0", "12", "1 2 3", "a b" }) Equal(grip.PathReason(bad), GripFrame.BadPath, bad);
+        Equal(grip.PathReason(null), GripFrame.BadPath);
+    }
+
+    // A15: the radial is four sectors of three entries. Each entry runs the path row with its two keys, and a menu in
+    // sectors is laid out in four stacks, chosen by a path of two keys or by the entry nearest the pointer.
+    private static void D03A15TheRadialInSectors()
+    {
+        var grip = new GripFrame();
+        GripOrder[] orders = D03A15Orders(7, 9, 11, 13);
+        Check(grip.Set(150, orders[4].Frame, orders), "set the grip");
+        RadialMenu menu = grip.Radial()!;
+        Equal(menu.Id, GripFrame.RadialRow); Equal(menu.Sector, 3); Equal(menu.Entries.Count, 12);
+        Check(menu.Entries.All(entry => entry.Command == GripFrame.PathRow && entry.Label != null), "an entry is not the path row with a label");
+        Sequence(menu.Entries.Select(entry => entry.Argument), grip.Paths().Select(path => path.First + " " + path.Second), "the entries' paths");
+        Equal(menu.Entries[0].Label, "Set now: 1 and 2 stay");
+        Equal(menu.Entries[7].Label, "Mark 3 to 1, 2 to 2");
+        // A path's two keys name an entry: the sector, then the entry in it.
+        Equal(RadialHold.Entry(1, 1, 12, 3), 0); Equal(RadialHold.Entry(3, 2, 12, 3), 7); Equal(RadialHold.Entry(4, 3, 12, 3), 11);
+        foreach ((int first, int second) in new[] { (0, 1), (5, 1), (1, 0), (1, 4) }) Equal(RadialHold.Entry(first, second, 12, 3), -1);
+        Equal(RadialHold.Entry(1, 1, 6, 0), -1);
+        Equal(RadialHold.Digits(7, 3), "32"); Equal(RadialHold.Digits(7, 0), "8");
+        Equal(RadialHold.PathHint(3, 3), "3, then 1 to 3");
+        // The four stacks: up, right, down and left, each of three rows, and no two entries in one place.
+        var places = Enumerable.Range(0, 12).Select(i => RadialHold.Stack(i, 12, 3)).ToArray();
+        Sequence(places.Select(place => place.Rows), Enumerable.Range(0, 12).Select(i => (double)(i % 3 - 1)), "the rows of the stacks");
+        Check(places.Take(3).All(place => place.X == 0 && place.Y < 0) && places.Skip(3).Take(3).All(place => place.X > 0 && place.Y == 0)
+            && places.Skip(6).Take(3).All(place => place.X == 0 && place.Y > 0) && places.Skip(9).All(place => place.X < 0 && place.Y == 0), "the stacks' directions");
+        Equal(places.Distinct().Count(), 12, "two entries share a place");
+        // The pointer names the nearest entry, and none inside the hub.
+        var points = places.Select(place => (place.X * 200, place.Y * 200 + place.Rows * 40)).ToArray();
+        for (int i = 0; i < 12; i++) Equal(RadialHold.Nearest(points[i].Item1 + 3, points[i].Item2 - 2, points, 30), i);
+        Equal(RadialHold.Nearest(5, 5, points, 30), -1);
+        Equal(RadialHold.Nearest(50, 50, Array.Empty<(double, double)>(), 30), -1);
+        // A plain menu is as it was.
+        Equal(new RadialMenu("radial.view", "View", Array.Empty<RadialEntry>()).Sector, 0);
+        Equal(RadialHold.Direction(0, 6), (0.0, -0.8));
     }
 }

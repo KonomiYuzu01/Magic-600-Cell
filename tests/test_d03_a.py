@@ -559,13 +559,16 @@ class FixRadialTip(unittest.TestCase):
         has(self, line, text(sheet))
         has(self, "(nameof(D03AFixRadialTipIsTheEntryLabel), D03AFixRadialTipIsTheEntryLabel)", text(LAB / "tests" / "D03ATests.cs"))
 
-    def test_no_other_line_of_the_shortcut_sheet_changes(self):
-        """The integrator granted ShortcutSheet.cs's tooltip line only: the rest of the file is as main had it (62dffc5b)."""
-        lines = (LAB / "app" / "Chrome" / "Ui" / "ShortcutSheet.cs").read_bytes().decode("utf-8").split("\n")
-        rest = "\n".join(l for l in lines if "button.TooltipText = why == null ?" not in l)
-        self.assertEqual(hashlib.sha256(rest.encode("utf-8")).hexdigest(),
-                         "089fe6cd81fb630dba8ba880c2cbe9d2230b49fc9f44fb9acb933c94e0545a27")
-        self.assertEqual(len(lines), 183)
+    def test_the_shortcut_sheet_itself_is_unchanged(self):
+        """Part 1 was granted ShortcutSheet.cs's tooltip line only. Part 2 assigns the file to track A (framework
+        section 12.1), and A15 changes its radial overlay for menus in sectors. The shortcut sheet itself, which is
+        everything above the overlay, is as main had it (62dffc5b)."""
+        sheet = (LAB / "app" / "Chrome" / "Ui" / "ShortcutSheet.cs").read_bytes().decode("utf-8")
+        head = sheet[:sheet.index("public sealed partial class RadialOverlay")]
+        self.assertEqual(hashlib.sha256(head.encode("utf-8")).hexdigest(),
+                         "1097847583fffd616ae4ba752772887be78762a74b41c878ec7bafc30792cbdf")
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        self.assertRegex(framework, r"to A: `Chrome/Model/RadialHold\.cs`, `GripFrame\.cs`, `ContextMenus\.cs`; `Chrome/Ui/ShortcutSheet\.cs`")
 
 
 class FixEscapeDoesOneThing(unittest.TestCase):
@@ -1020,6 +1023,98 @@ class A14SeatKeysAndTextFocus(unittest.TestCase):
         self.assertIn('app.ViewParts["frame.keyuse"]', text(LAB / "app" / "Live" / "LabFrame.cs"))
         self.assertIn("restart=kept parts=16 checks=7", text(LAB / "lane_a5.py"))
         self.assertIn("restart=kept parts=16 checks=7", text(LAB / "README.md"))
+
+
+
+class A15GripFrameRadial(unittest.TestCase):
+    """A15 (ADR-D03.47; T5-Q4 (1); D03-L-10 (part), D03-C-16): the Grip frame radial's two-key paths."""
+
+    def test_the_two_rows_are_one_request_with_no_key(self):
+        design = LAB / "data" / "design"
+        rows = {row["id"]: row for row in json.loads(text(design / "command-rows-d03.json"))["commands"]}
+        for row in ("grip.frame.path", "grip.frame.radial"):
+            self.assertEqual(rows[row]["request"], "CR-D03-14")
+            self.assertEqual(rows[row]["contexts"], ["puzzle", "keyboard"])
+            self.assertNotIn("key", rows[row])
+            for keymap in ("keymap.json", "keymap-d03.json"):
+                self.assertNotIn(f'"{row}"', text(design / keymap))
+        # The radial is a row of its own name: an id under "radial." is the keymap's, and the shell answers for those
+        # before it asks the D03 rows.
+        self.assertFalse(any(row.startswith("radial.") for row in rows))
+        table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertIn("grip.select", table)
+        self.assertFalse({"grip.frame.path", "grip.frame.radial"} & table)
+
+    def test_a_path_resolves_through_the_corners(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "GripFrame.cs")
+        self.assertIn("public sealed record GripPath(int First, int Second, int MarkTwo, int? Frame, bool Present);", model)
+        self.assertIn("orders.FirstOrDefault(order => CornerOf(order, 1) == one.Corner && CornerOf(order, 2) == two.Corner)", model)
+        paths = model[model.index("public IReadOnlyList<GripPath> Paths()"):model.index("private static int? CornerOf")]
+        # No place in a list decides a path's frame.
+        self.assertNotRegex(paths, r"orders\[|AdmissibleFrames|IndexOf|ElementAt")
+        self.assertIn('AlreadySet = "this frame is already set"', model)
+        self.assertIn("!Ready ? NeedsSession : PathOf(argument) is not { } path ? BadPath : path.Present ? AlreadySet : path.Frame == null ? NotTaken : null", model)
+        self.assertIn("new RadialMenu(RadialRow, \"Grip frame\"", model)
+        self.assertIn("new RadialEntry(PathRow,", model)
+
+    def test_a_menu_in_sectors_is_laid_out_and_chosen_by_its_paths(self):
+        commands = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
+        self.assertIn("public sealed record RadialMenu(string Id, string Label, IReadOnlyList<RadialEntry> Entries, int Sector = 0);", commands)
+        hold = text(LAB / "app" / "Chrome" / "Model" / "RadialHold.cs")
+        for function in ("public static (double X, double Y, double Rows) Stack(int i, int n, int sector)",
+                         "public static int Entry(int first, int second, int n, int sector)",
+                         "public static string Digits(int i, int sector)",
+                         "public static string PathHint(int first, int sector)",
+                         "public static int Nearest(double dx, double dy, IReadOnlyList<(double X, double Y)> places, double dead)"):
+            self.assertIn(function, hold)
+        overlay = text(LAB / "app" / "Chrome" / "Ui" / "ShortcutSheet.cs")
+        overlay = overlay[overlay.index("public sealed partial class RadialOverlay"):]
+        for needs in ("sectors = menu.Sector > 0 && menu.Entries.Count % menu.Sector == 0;",
+                      "RadialHold.Stack(i, menu.Entries.Count, menu.Sector)",
+                      "RadialHold.Digits(i, sectors ? menu.Sector : 0)",
+                      "if (!sectors || Menu is not { } menu) return Choose(digit - 1);",
+                      "return Choose(RadialHold.Entry(First, digit, menu.Entries.Count, menu.Sector));",
+                      "sectors ? RadialHold.Nearest(at.X, at.Y, places, dead) : RadialHold.Pointed(at.X, at.Y, directions, dead)",
+                      "RadialHold.PathHint(First, Menu.Sector)",
+                      "Closed += () => { heldKey = null; Pointed = -1; First = 0; };"):
+            self.assertIn(needs, overlay)
+
+    def test_the_shell_opens_the_radial_and_a_path_runs_the_tables_row(self):
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        self.assertIn("GripFrame.RadialRow or GripFrame.PathRow => OpenRadial != null,", rows)
+        self.assertIn('GripFrame.RadialRow => !ShellGrip.Model.Ready ? GripFrame.NeedsSession : argument == null ? null : "nothing to do for " + argument,', rows)
+        self.assertIn("GripFrame.PathRow => ShellGrip.Model.PathReason(argument),", rows)
+        self.assertIn("case GripFrame.RadialRow when ShellGrip.Model.Radial() is { } menu: OpenRadial?.Invoke(menu); break;", rows)
+        self.assertIn("case GripFrame.PathRow when ShellGrip.Model.Selection(argument) is { } selection: ShellChrome.Run?.Invoke(GripFrame.SelectRow, selection); break;", rows)
+        self.assertRegex(rows, r"ApplyKeySet = null; Frame = null; OpenRadial = null;")
+        # The grip is set only by the table's row: no D03 row reaches the core's grip itself.
+        self.assertNotIn("GripSet", rows)
+        self.assertNotIn("Model.Set(", rows)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertEqual(chrome.count("if (ShellJumble.On) RowsA.OpenRadial = menu => radial.Open(menu, frame.LocalPointer);"), 1)
+        self.assertEqual(text(LAB / "app" / "Chrome" / "Ui" / "JumbleHost.cs").count('"Grip needs a live Jumble session"'), 1)
+        self.assertIn('NeedsSession = "Grip needs a live Jumble session"', text(LAB / "app" / "Chrome" / "Model" / "GripFrame.cs"))
+
+    def test_the_console_tests_and_the_d03_ui_check_run(self):
+        tests = text(LAB / "tests" / "D03ATests.cs")
+        for name in ("D03A15TheGripFramePaths", "D03A15TheRadialInSectors"):
+            self.assertEqual(tests.count(f"(nameof({name}), {name}),"), 1)
+            self.assertEqual(tests.count(f"private static void {name}()"), 1)
+        ui = text(LAB / "app" / "Live" / "D03UiA.cs")
+        self.assertEqual(ui.count("GripFrameRadialTakesTwoKeys(host, frame, fault);"), 1)
+        check = ui[ui.index("private static void GripFrameRadialTakesTwoKeys"):]
+        for needs in ('overlay.Key("3") && overlay.IsOpen && overlay.First == 3 && chosen.Count == 0',
+                      'overlay.Key("2") && !overlay.IsOpen && chosen.Count == 1 && chosen[0].Command == GripFrame.PathRow && chosen[0].Argument == "3 2"',
+                      "RowGate.Prefix + GripFrame.AlreadySet",
+                      "a plain menu no longer takes one digit"):
+            self.assertIn(needs, check)
+
+    def test_the_framework_records_it(self):
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**A15. The Grip frame radial.**"):framework.index("**A16. The twist radial.**")]
+        self.assertIn("- **As built:**", step)
+        self.assertIn("CR-D03-14", step)
+        self.assertRegex(framework, r"\| CR-D03-14 \| `grip\.frame\.radial` and `grip\.frame\.path`[^|]*\| A15 \|")
 
 
 if __name__ == "__main__":

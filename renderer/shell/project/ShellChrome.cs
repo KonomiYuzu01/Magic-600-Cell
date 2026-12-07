@@ -301,6 +301,8 @@ public sealed class ShellChrome
         frame.Overlays.AddChild(helpCard);
         var radial = new RadialOverlay(registry, gated, () => frame.Tokens);
         frame.Overlays.AddChild(radial);
+        // ADR-D03 A15 (ADR-D03.47): the Grip frame radial opens at the pointer, as a keymap radial does.
+        if (ShellJumble.On) RowsA.OpenRadial = menu => radial.Open(menu, frame.LocalPointer);
         var contextMenu = contextMenus == null ? null : new ContextMenuOverlay(registry, gated, () => frame.Tokens);
         if (contextMenu != null) frame.Overlays.AddChild(contextMenu);
         frame.OverlayCommands.Add("transient.close");

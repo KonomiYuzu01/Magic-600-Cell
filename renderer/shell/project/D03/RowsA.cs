@@ -30,6 +30,9 @@ public sealed class RowsA : IShellRows
     /// <summary>Applies the key set of that name as one layout-history step; ShellChrome's.</summary>
     internal static System.Action<string>? ApplyKeySet { get; set; }
 
+    /// <summary>A15 (ADR-D03.47): opens a radial menu at the pointer; ShellChrome's, once it has made the overlay.</summary>
+    internal static System.Action<RadialMenu>? OpenRadial { get; set; }
+
     /// <summary>The key set a file argument names: its file name without the extension (keymaps/left-hand.json is left-hand).</summary>
     public static string? KeySetOf(string? argument) =>
         argument is { Length: > 0 } file ? System.IO.Path.GetFileNameWithoutExtension(file.Replace('\\', '/').Split('/')[^1]) : null;
@@ -81,7 +84,7 @@ public sealed class RowsA : IShellRows
         {
             return;
         }
-        Owner = null; Dock = null; Look = null; Keys = null; Presented = null; KeySetNames = null; ApplyKeySet = null; Frame = null;
+        Owner = null; Dock = null; Look = null; Keys = null; Presented = null; KeySetNames = null; ApplyKeySet = null; Frame = null; OpenRadial = null;
     }
 
     public bool Handles(string command, string? argument) => command switch
@@ -92,6 +95,8 @@ public sealed class RowsA : IShellRows
         KeyDisclosure.Row => GodotObject.IsInstanceValid(Keys),
         KeymapFileRow => ApplyKeySet != null,
         LayoutRow or FocusRow or MaximiseRow => GodotObject.IsInstanceValid(Frame),
+        // A15 (ADR-D03.47): the Grip frame radial and the row its entries run.
+        GripFrame.RadialRow or GripFrame.PathRow => OpenRadial != null,
         // A14 (ADR-D03.30): the core loop's key rows run on the sample's blocks, in sample mode.
         _ when BlockKeys.Handles(command) => RowsC.Sample?.Invoke() != null,
         _ => false,
@@ -110,6 +115,10 @@ public sealed class RowsA : IShellRows
         KeymapFileRow => KeySets.Unavailable(KeySetNames?.Invoke(), KeySetOf(argument)),
         LayoutRow when LayoutOf(argument) == null => "it needs an argument; choose one of its rows",
         FocusRow or MaximiseRow when argument is not (null or "on" or "off") => "nothing to do for " + argument,
+        // The radial needs the grip, which is the live Jumble session's; a path says why it cannot run, the present
+        // frame's that it is already set.
+        GripFrame.RadialRow => !ShellGrip.Model.Ready ? GripFrame.NeedsSession : argument == null ? null : "nothing to do for " + argument,
+        GripFrame.PathRow => ShellGrip.Model.PathReason(argument),
         _ when BlockKeys.Handles(command) => BlockKeys.ArgumentReason(command, argument),
         _ => null,
     };
@@ -128,6 +137,10 @@ public sealed class RowsA : IShellRows
             case LayoutRow when LayoutOf(argument) is { } layout && GodotObject.IsInstanceValid(Frame):
                 if (!Frame!.SelectWorkspace(layout)) Frame.Say("No layout is named " + layout, true);
                 break;
+            // A15: the radial is made from the present frame each time it opens, so its sectors and digits follow it. A
+            // path runs the table's grip.select with the cap and the frame it stands for now, as the grip's own rows do.
+            case GripFrame.RadialRow when ShellGrip.Model.Radial() is { } menu: OpenRadial?.Invoke(menu); break;
+            case GripFrame.PathRow when ShellGrip.Model.Selection(argument) is { } selection: ShellChrome.Run?.Invoke(GripFrame.SelectRow, selection); break;
             case FocusRow when GodotObject.IsInstanceValid(Frame): Frame!.Model.SetFocusMode(argument == null ? !Frame.Model.FocusMode : argument == "on"); break;
             case MaximiseRow when GodotObject.IsInstanceValid(Frame): Frame!.Model.SetPairMaximised(argument == null ? !Frame.Model.PairMaximised : argument == "on"); break;
             // A14: the sample's solving surface carries the row out and says what it did, or why not.

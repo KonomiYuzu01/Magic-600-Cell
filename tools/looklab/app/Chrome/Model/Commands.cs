@@ -92,7 +92,8 @@ public sealed class CommandRegistry
 
 public sealed record Binding(string Key, string Context, string Command, string? Argument, string? Label);
 public sealed record RadialEntry(string Command, string? Argument, string? Label);
-public sealed record RadialMenu(string Id, string Label, IReadOnlyList<RadialEntry> Entries);
+// Sector (ADR-D03.47): 0 for a plain ring; otherwise the menu is in sectors of that many entries, chosen by a path of two keys.
+public sealed record RadialMenu(string Id, string Label, IReadOnlyList<RadialEntry> Entries, int Sector = 0);
 
 // The default keymap (ADR-D01.19 to ADR-D01.21): single keys scoped by context, and the radial menus. A key is
 // looked up in the hovered view's context first and then in the global one, so a view key and a command key

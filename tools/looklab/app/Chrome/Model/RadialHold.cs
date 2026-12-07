@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 
 namespace Magic600.Chrome;
 
@@ -34,6 +35,43 @@ public static class RadialHold
     {
         double angle = Math.PI * 2 * i / n;
         return (Math.Sin(angle), -Math.Cos(angle) * .8);
+    }
+
+    // ADR-D03.47 (A15): a menu in sectors, such as the Grip frame radial's four sectors of three. Each sector is a
+    // stack of its entries at the sector's direction from the hub: the first straight up, then clockwise. X and Y are
+    // the stack's direction, in the ring's radius; Rows is the entry's row in its stack, counted from the middle.
+    public static (double X, double Y, double Rows) Stack(int i, int n, int sector)
+    {
+        (double x, double y) = Direction(i / sector, n / sector);
+        return (Math.Abs(x) < 1e-9 ? 0 : x, Math.Abs(y) < 1e-9 ? 0 : y, i % sector - (sector - 1) / 2.0);
+    }
+
+    // The entry a path of two keys names in a menu in sectors: the sector, then the entry in it, each from 1; -1 when
+    // a key is out of range or the menu has no sectors.
+    public static int Entry(int first, int second, int n, int sector) =>
+        sector > 0 && n % sector == 0 && first >= 1 && first <= n / sector && second >= 1 && second <= sector ? (first - 1) * sector + second - 1 : -1;
+
+    // The digits an entry shows: its number in a plain menu, its path's two keys in a menu in sectors.
+    public static string Digits(int i, int sector) => sector > 0
+        ? (i / sector + 1).ToString(CultureInfo.InvariantCulture) + (i % sector + 1).ToString(CultureInfo.InvariantCulture)
+        : (i + 1).ToString(CultureInfo.InvariantCulture);
+
+    // The hub's second line after a path's first key.
+    public static string PathHint(int first, int sector) =>
+        first.ToString(CultureInfo.InvariantCulture) + ", then 1 to " + sector.ToString(CultureInfo.InvariantCulture);
+
+    // The pointer at (dx, dy) from the hub, in a menu in sectors: the entry whose place is nearest, or -1 inside the
+    // hub's dead zone. Stacked entries share a direction, so the nearest place decides and not the nearest direction.
+    public static int Nearest(double dx, double dy, IReadOnlyList<(double X, double Y)> places, double dead)
+    {
+        if (Math.Sqrt(dx * dx + dy * dy) <= dead) return -1;
+        int best = -1; double least = double.MaxValue;
+        for (int i = 0; i < places.Count; i++)
+        {
+            double x = places[i].X - dx, y = places[i].Y - dy, far = x * x + y * y;
+            if (far < least) { least = far; best = i; }
+        }
+        return best;
     }
 
     public static RadialRelease Release(double heldSeconds, int pointed) =>
