@@ -15,10 +15,17 @@ namespace Magic600.Chrome;
 // reads what the learner read: it never names a move and never shows what to do next (rule R5, B-7).
 
 /// <summary>
-/// A level of the ladder: its heading, its card (the skill line), what it discloses, its fixture, and the sources of
-/// the sequence's arrows into it. A source is a level of the ladder or a step of the language path (S1 to S7).
+/// A level of the ladder: its heading, its card (the skill line), what it discloses, its fixture, the sources of the
+/// sequence's arrows into it, and its reward's surface if it has one. A source is a level of the ladder or a step of
+/// the language path (S1 to S7).
 /// </summary>
-public sealed record LearnLevel(string Id, string Name, string Card, string Layout, IReadOnlyList<string> Keys, string? Fixture, IReadOnlyList<string> After);
+public sealed record LearnLevel(string Id, string Name, string Card, string Layout, IReadOnlyList<string> Keys, string? Fixture, IReadOnlyList<string> After, LearnReward? Reward);
+
+/// <summary>
+/// The surface that shows a level's reward on its card (ADR-D03.35; E8): the slot the learning sequence proposes for
+/// it, and the words that say what the reward is. The slot is a name only; nothing is drawn for it yet.
+/// </summary>
+public sealed record LearnReward(string Slot, string Words);
 
 public enum LearnAnswerKind { Value, Predicate }
 
@@ -111,6 +118,9 @@ public sealed class LearnDiagram
 public sealed class LearnLadder
 {
     public const string LevelsFile = "levels.json", FixturesFile = "fixtures.json", ProgressFile = "progress.json";
+    /// <summary>The reward surfaces the learning sequence proposes (its section 6): two content rewards and one moment.</summary>
+    public static readonly IReadOnlyList<string> RewardSlots = new[] { "reward.unlock.first_insertion", "reward.unlock.first_block", "moment.whole_puzzle" };
+    public const string RewardWord = "Reward: ";
     public const string LevelsFormat = "magic600-d03-levels/2", FixturesFormat = "magic600-d03-fixtures/1",
         ProgressFormat = "magic600-d03-progress/1";
     public const int CardWords = HelpCatalog.CardWords;
@@ -157,7 +167,7 @@ public sealed class LearnLadder
             var levels = new List<LearnLevel>();
             foreach (JsonElement row in Items(root, "levels"))
             {
-                J.Keys(row, "level", "id", "name", "card", "discloses", "fixture", "after");
+                J.Keys(row, "level", "id", "name", "card", "discloses", "fixture", "after", "reward");
                 string id = J.Text(row, "id");
                 JsonElement discloses = row.GetProperty("discloses");
                 J.Keys(discloses, id, "layout", "keys");
@@ -167,8 +177,16 @@ public sealed class LearnLadder
                 if (Words(card) > CardWords) throw J.Error(id, $"the card has more than {CardWords} words");
                 string[] after = Items(row, "after", allowEmpty: true).Select(source => J.String(source, id)).ToArray();
                 if (after.Distinct(StringComparer.Ordinal).Count() != after.Length) throw J.Error(id, "an arrow repeats");
+                LearnReward? reward = null;
+                if (row.GetProperty("reward") is { ValueKind: not JsonValueKind.Null } prize)
+                {
+                    J.Keys(prize, id, "slot", "words");
+                    reward = new LearnReward(J.Text(prize, "slot"), J.Text(prize, "words"));
+                    if (!RewardSlots.Contains(reward.Slot)) throw J.Error(id, reward.Slot + " is no reward surface");
+                    if (levels.Any(other => other.Reward?.Slot == reward.Slot)) throw J.Error(id, reward.Slot + " is another level's surface");
+                }
                 var level = new LearnLevel(id, J.Text(row, "name"), card, J.Text(discloses, "layout"), keys,
-                    Optional(row.GetProperty("fixture"), id), after);
+                    Optional(row.GetProperty("fixture"), id), after, reward);
                 if (!byId.TryAdd(id, level)) throw J.Error(id, "repeated level");
                 levels.Add(level);
             }
@@ -264,6 +282,13 @@ public sealed class LearnLadder
 
     public bool Passed(string level) => passed.Contains(level);
     public bool Transferred(string level) => transferred.Contains(level);
+
+    /// <summary>
+    /// The reward's line on a level's card (ADR-D03.35; E8): what the reward is, in place; null for a level with none.
+    /// It is words on a card: reading it earns nothing. [K2: the learning store records the occasion, and the content
+    /// it opens is the theory book's.]
+    /// </summary>
+    public string? RewardLine(string level) => Level(level)?.Reward is { } reward ? RewardWord + reward.Words : null;
 
     /// <summary>
     /// The words in a node's two fixed places (ADR-D03.45): open or passed, then transferred or "not measured". The

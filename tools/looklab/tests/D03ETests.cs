@@ -23,6 +23,7 @@ internal static partial class Program
         ("D03EFixturesLieBeyondAFivePressWalk", D03EFixturesLieBeyondAFivePressWalk),
         ("D03EDiagramUsesEveryLevelOnce", D03EDiagramUsesEveryLevelOnce),
         ("D03EAnArrowEnablesNothing", D03EAnArrowEnablesNothing),
+        ("D03ERewardsReadOnTheirCards", D03ERewardsReadOnTheirCards),
     };
 
     private static string D03ELearnFolder => FileAt("data/learn");
@@ -31,10 +32,10 @@ internal static partial class Program
     private const string D03ELevels = """
         {"format":"magic600-d03-levels/2","note":"","marks":{"open":"open","passed":"passed","transferred":"transferred","not_measured":"not measured"},
          "levels":[
-          {"id":"LV0","name":"Arrive","card":"Find any command.","discloses":{"layout":"solve","keys":["command.find"]},"fixture":null,"after":[]},
-          {"id":"LV3","name":"Read the rail","card":"Read a residual level.","discloses":{"layout":"solve","keys":[]},"fixture":"f-lv3","after":["LV0"]},
-          {"id":"LV4","name":"Protect","card":"Lock an orbit.","discloses":{"layout":"solve","keys":[]},"fixture":"f-lv4","after":["LV3"]},
-          {"id":"LV5","name":"Name a target","card":"Name a Target.","discloses":{"layout":"solve","keys":[]},"fixture":"f-lv5","after":["LV3","S1"]}
+          {"id":"LV0","name":"Arrive","card":"Find any command.","discloses":{"layout":"solve","keys":["command.find"]},"fixture":null,"after":[],"reward":null},
+          {"id":"LV3","name":"Read the rail","card":"Read a residual level.","discloses":{"layout":"solve","keys":[]},"fixture":"f-lv3","after":["LV0"],"reward":null},
+          {"id":"LV4","name":"Protect","card":"Lock an orbit.","discloses":{"layout":"solve","keys":[]},"fixture":"f-lv4","after":["LV3"],"reward":{"slot":"reward.unlock.first_block","words":"a small note"}},
+          {"id":"LV5","name":"Name a target","card":"Name a Target.","discloses":{"layout":"solve","keys":[]},"fixture":"f-lv5","after":["LV3","S1"],"reward":null}
          ]}
         """;
     private const string D03EFixtures = """
@@ -190,6 +191,32 @@ internal static partial class Program
         string layout = model.Substring(from, to - from);
         foreach (string reads in new[] { "Passed", "Transferred", "Fixture", "Blocked", "Marks" })
             Check(!layout.Contains(reads, StringComparison.Ordinal), "the layout reads " + reads);
+    }
+
+    // E8 (ADR-D03.35; T5-Q3 (1); D03-L-05): what a level's reward is reads on its card, in place. Three levels carry one,
+    // each named by the slot the learning sequence proposes for it; the surface is words only.
+    private static void D03ERewardsReadOnTheirCards()
+    {
+        LearnLadder ladder = LearnLadder.Load(D03ELearnFolder);
+        Sequence(ladder.Levels.Where(level => level.Reward != null).Select(level => (level.Id, level.Reward!.Slot)),
+            new[] { ("LV8", "reward.unlock.first_insertion"), ("LV10", "reward.unlock.first_block"), ("LV15", "moment.whole_puzzle") }, "the levels that carry a reward");
+        Sequence(LearnLadder.RewardSlots, new[] { "reward.unlock.first_insertion", "reward.unlock.first_block", "moment.whole_puzzle" });
+        // The card's line: the word Reward, then what it is. A level with no reward has no line.
+        Equal(ladder.RewardLine("LV8"), "Reward: " + ladder.Level("LV8")!.Reward!.Words);
+        Check(ladder.RewardLine("LV8")!.Contains("a diagram or a theory note", StringComparison.Ordinal), "LV8's card does not say what the reward is");
+        Check(ladder.RewardLine("LV0") == null && ladder.RewardLine("LV14") == null && ladder.RewardLine("LV99") == null, "a level with no reward surface has a reward line");
+        // The card with its disclosed rows and its reward stays within the card's words.
+        Check(ladder.Levels.All(level => LearnLadder.Words(level.Card) + level.Keys.Count + (ladder.RewardLine(level.Id) is { } line ? LearnLadder.Words(line) : 0) <= LearnLadder.CardWords), "a card with its reward is over its words");
+        // A reward is words on a card: opening the card earns nothing and changes no mark.
+        Check(ladder.Select("LV8") && !ladder.Passed("LV8") && !ladder.Transferred("LV8"), "opening a card with a reward changed a mark");
+        // The file names a known surface, once, with its words.
+        var small = new LearnLadder(D03ELevels, D03EFixtures, D03EProgress);
+        Equal(small.Level("LV4")!.Reward, new LearnReward("reward.unlock.first_block", "a small note"));
+        Equal(small.RewardLine("LV4"), "Reward: a small note");
+        Refuse(() => new LearnLadder(D03ELevels.Replace("reward.unlock.first_block", "reward.unlock.other"), D03EFixtures, D03EProgress), "LV4");
+        Refuse(() => new LearnLadder(D03ELevels.Replace("\"after\":[\"LV3\",\"S1\"],\"reward\":null", "\"after\":[\"LV3\",\"S1\"],\"reward\":{\"slot\":\"reward.unlock.first_block\",\"words\":\"another\"}"), D03EFixtures, D03EProgress), "LV5");
+        Refuse(() => new LearnLadder(D03ELevels.Replace(",\"words\":\"a small note\"", ""), D03EFixtures, D03EProgress), "LV4");
+        Refuse(() => new LearnLadder(D03ELevels.Replace("\"after\":[],\"reward\":null", "\"after\":[]"), D03EFixtures, D03EProgress), "level");
     }
 
     // CS M2 (Fable, 6 December 2026): a level opens its commands' keys in the key map's disclosure when its card is

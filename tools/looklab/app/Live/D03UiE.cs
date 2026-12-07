@@ -78,6 +78,19 @@ internal static class D03UiE
             Require(asked.SequenceEqual(new (string, string?)[] { (LearnPane.CardRow, "LV5"), (LearnPane.TryRow, "LV5") }),
                 fault, "the controls did not ask for learn.card.open and learn.level.try with the level");
             Require(ladder.Selected == rail, fault, "a control acted past the host");
+            // E8: a level's reward reads on its card, on a named surface; with rewards off the surface keeps its place
+            // and hides its words. A card with no reward shows no surface.
+            Control reward = pane.FindChild("LearnReward", true, false) as Control ?? throw new Exception("d03-ui E: no reward surface");
+            Require(!reward.Visible, fault, "a card with no reward shows the reward surface");
+            pane.OpenCard("LV8");
+            Label rewardWords = reward.GetChildren().OfType<Label>().Single();
+            Require(reward.Visible && rewardWords.Text == ladder.RewardLine("LV8") && reward.GetMeta("slot").AsString() == "reward.unlock.first_insertion",
+                fault, "LV8's card does not show its reward on the surface named for its slot");
+            pane.Rewards = false;
+            Require(reward.Visible && rewardWords.Modulate.A == 0, fault, "with rewards off the surface lost its place or kept its words");
+            pane.Rewards = true;
+            Require(rewardWords.Modulate.A == 1, fault, "with rewards on again the words stayed hidden");
+            pane.OpenCard("LV3");
             // Opening cards and Try change no mark.
             Require(ladder.Levels.All(level => Marks(pane, level.Id) == (ladder.Marks.Open, ladder.Marks.NotMeasured)), fault, "a card or Try changed a mark");
         }

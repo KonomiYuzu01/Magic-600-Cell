@@ -356,6 +356,8 @@ public sealed class ShellChrome
                 foreach (var overlay in frame.Overlays.GetChildren().OfType<ChromeOverlay>()) overlay.FinishOpening();
             }
             gallery.Motion.Rewards = look.Rewards;
+            // E8: with rewards off, the Learn card's reward surface keeps its place and hides its words.
+            learnPane.Rewards = look.Rewards;
             frame.ApplyTokens(look.Resolve(), rebuild);
             if (history.Rewards != look.Rewards)
             {

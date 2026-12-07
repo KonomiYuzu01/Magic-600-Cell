@@ -1626,6 +1626,17 @@ Block 2: 31 hours, 6 steps and 1 check commit.
 **E8. The unlock surfaces.** ADR-D03.35; T5-Q3 (1); D03-L-05.
 - **Add:** what a reward unlocks reads on the LV8 and LV10 cards, in place; the slots `reward.unlock.*` and
   `moment.whole_puzzle` exist as named surfaces with no drawing of their own.
+- **As built:**
+  - `levels.json` gives a level a `reward`: null, or the proposed slot and the words. Three levels carry one: LV8
+    (`reward.unlock.first_insertion`), LV10 (`reward.unlock.first_block`) and LV15 (`moment.whole_puzzle`). The
+    words are words of the level's Reward line in the learning sequence. LV14's reward is the moment on its History
+    entry (B9), so it has no surface here.
+  - The open card shows "Reward:" and those words on one surface under the card's rows. The surface is a container
+    with no drawing; its meta `slot` names the proposed slot. The three slots are proposed and not accepted, so no
+    role was added to the design system.
+  - With rewards off (`appearance.rewards.set`) the surface keeps its place and its words are hidden.
+  - The card says what the reward is. Whether it has been earned, and the content it opens, are not on sample data:
+    the occasion is recorded by the learning store and the content is the theory book's, both in K2.
 - **Machine:** L, F. 3 hours.
 
 **A15. The Grip frame radial.** ADR-D03.47; T5-Q4 (1); D03-L-10 (part), D03-C-16.
@@ -1889,6 +1900,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 35 | Ctrl+Enter commits a presented preview outside the editor, and the commit bar's hint lists Ctrl+Enter and Ctrl+Shift+Enter; in the editor Ctrl+Enter previews and Ctrl+Shift+Enter commits; the D02 gate scripts `preview` and `nu-band` pass with their Ctrl+Enter chords | D03-P-24 (block 3) |
 | 36 | With `--d02 --sample`: the session cell's count after a twist, after the sample state changes to one with more orbits solved, after undo (the count returns), after another twist (the orbits are earned again, with their History rows on the new entry), and after undo and redo of that twist | B9 (block 3) |
 | 37 | The Learn board's diagram: sixteen columns and two rows of nodes, the arrows (LV6 to LJ1 runs down a row), LJ6's words for S1, each node's two marks in their places with "not measured", the sideways scroll following the focus, Open card from the palette and then Tab and the arrow keys through the nodes, and the open card's words under the diagram at 1280 by 720 | E7 |
+| 38 | The reward line on the LV8, LV10 and LV15 cards; with rewards off the line's place stays and its words are hidden; a card with no reward shows no such line | E8 |
 
 ### 12.7 The second wave
 

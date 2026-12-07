@@ -111,7 +111,7 @@ class LadderData(unittest.TestCase):
         self.assertEqual(len(wanted), 22)
         for level, source in zip(doc["levels"], wanted):
             with self.subTest(level=level["id"]):
-                self.assertEqual(set(level), {"id", "name", "card", "discloses", "fixture", "after"})
+                self.assertEqual(set(level), {"id", "name", "card", "discloses", "fixture", "after", "reward"})
                 self.assertEqual(level["name"], source["title"].split(" (")[0])
                 self.assertEqual(level["card"], source["skill"][0].upper() + source["skill"][1:])
                 self.assertLessEqual(len(level["card"].split()), 50)
@@ -159,7 +159,9 @@ class LadderPane(unittest.TestCase):
     def test_the_card_with_its_disclosed_rows_stays_within_fifty_words(self):
         for level in load(LEARN / "levels.json")["levels"]:
             with self.subTest(level=level["id"]):
-                self.assertLessEqual(len(level["card"].split()) + len(level["discloses"]["keys"]), 50)
+                # E8: a card that carries a reward also shows "Reward:" and the reward's words.
+                reward = 1 + len(level["reward"]["words"].split()) if level["reward"] else 0
+                self.assertLessEqual(len(level["card"].split()) + len(level["discloses"]["keys"]) + reward, 50)
 
     def test_the_pane_asks_the_host_for_the_two_draft_rows(self):
         pane = text(LAB / "app" / "Chrome" / "Ui" / "LearnPane.cs")
@@ -305,8 +307,8 @@ class E7SequenceDiagram(unittest.TestCase):
         model = text(LAB / "app" / "Chrome" / "Model" / "Learn.cs")
         self.assertIn('public const string LevelsFormat = "magic600-d03-levels/2"', model)
         self.assertIn("public sealed record LearnLevel(string Id, string Name, string Card, string Layout, IReadOnlyList<string> Keys, "
-                      "string? Fixture, IReadOnlyList<string> After);", model)
-        self.assertIn('J.Keys(row, "level", "id", "name", "card", "discloses", "fixture", "after");', model)
+                      "string? Fixture, IReadOnlyList<string> After, LearnReward? Reward);", model)
+        self.assertIn('J.Keys(row, "level", "id", "name", "card", "discloses", "fixture", "after", "reward");', model)
         self.assertIn('J.Keys(marks, "marks", "open", "passed", "transferred", "not_measured");', model)
         self.assertIn("public sealed record LearnNode(string Level, int Column, int Row);", model)
         self.assertIn("public sealed record LearnArrow(string From, string To);", model)
@@ -332,6 +334,50 @@ class E7SequenceDiagram(unittest.TestCase):
         self.assertNotRegex(pane, r"\bDisabled\s*=")
         ui = text(LAB / "app" / "Live" / "D03UiE.cs")
         for needs in ('"LearnNode" + level.Id', "ladder.Diagram.Node(level.Id)", "ladder.Marks.NotMeasured", "HasFocus()"):
+            self.assertIn(needs, ui)
+
+
+class E8UnlockSurfaces(unittest.TestCase):
+    """E8 (ADR-D03.35; T5-Q3 (1); D03-L-05): what a reward is reads on its level's card, in place.
+
+    The behaviour is tested by D03ERewardsReadOnTheirCards (console), which runs only in CI's LookLab lane.
+    """
+
+    SLOTS = {"LV8": "reward.unlock.first_insertion", "LV10": "reward.unlock.first_block", "LV15": "moment.whole_puzzle"}
+
+    def test_the_rewards_are_the_sequences_slots_and_words(self):
+        levels = load(LEARN / "levels.json")["levels"]
+        self.assertEqual({level["id"]: level["reward"]["slot"] for level in levels if level["reward"]}, self.SLOTS)
+        # The sequence proposes these slots (section 6), and each reward's words are words of the level's Reward line.
+        sequence = text(SEQUENCE)
+        self.assertIn("| `reward.unlock.{first_insertion, first_block}` |", sequence)
+        self.assertIn("| `moment.whole_puzzle` |", sequence)
+        for level in levels:
+            if level["reward"]:
+                with self.subTest(level=level["id"]):
+                    self.assertEqual(set(level["reward"]), {"slot", "words"})
+                    body = re.search(rf"^### {level['id']}\. .+?\n(.*?)(?=^### |^## )", sequence, re.S | re.M).group(1)
+                    line = " ".join(re.search(r"- \*\*Reward:\*\* (.*?)(?=\n- \*\*|\n\n)", body, re.S).group(1).split())
+                    self.assertIn(level["reward"]["words"], line)
+
+    def test_the_model_reads_the_reward_and_the_card_shows_it_in_place(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "Learn.cs")
+        self.assertIn("public sealed record LearnReward(string Slot, string Words);", model)
+        self.assertIn('public static readonly IReadOnlyList<string> RewardSlots = new[] { "reward.unlock.first_insertion", '
+                      '"reward.unlock.first_block", "moment.whole_puzzle" };', model)
+        self.assertIn("public string? RewardLine(string level) =>", model)
+        pane = text(LAB / "app" / "Chrome" / "Ui" / "LearnPane.cs")
+        # A named surface on the open card, with no drawing of its own: a container, its slot as meta.
+        for needs in ('Name = "LearnReward"', 'reward.SetMeta("slot", ', "ladder.RewardLine(open.Id)",
+                      "public bool Rewards"):
+            self.assertIn(needs, pane)
+        # With rewards off the surface keeps its place and hides its words.
+        self.assertIn("rewardText.Modulate = rewardText.Modulate with { A = Rewards ? 1 : 0 };", pane)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("learnPane.Rewards = look.Rewards;", chrome)
+        self.assertEqual(text(LAB / "tests" / "D03ETests.cs").count("D03ERewardsReadOnTheirCards"), 3)
+        ui = text(LAB / "app" / "Live" / "D03UiE.cs")
+        for needs in ('"LearnReward"', 'GetMeta("slot")', "pane.Rewards = false;"):
             self.assertIn(needs, ui)
 
 

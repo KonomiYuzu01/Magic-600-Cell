@@ -35,6 +35,19 @@ public sealed partial class LearnPane : PanelContainer
     private readonly Label cardText = new() { Name = "LearnCard", ThemeTypeVariation = "ContentLabel", AutowrapMode = TextServer.AutowrapMode.WordSmart };
     private readonly Label cardKeys = new() { Name = "LearnCardKeys", ThemeTypeVariation = "MicroLabel", AutowrapMode = TextServer.AutowrapMode.WordSmart };
     private readonly Label fixtureTask = new() { Name = "LearnFixtureTask", ThemeTypeVariation = "ContentLabel", AutowrapMode = TextServer.AutowrapMode.WordSmart };
+    // ADR-D03.35 (E8; T5-Q3 (1); D03-L-05): what the open level's reward is reads on its card, in place. The surface
+    // is a container with no drawing of its own; its meta "slot" names the slot the learning sequence proposes
+    // (reward.unlock.first_insertion, reward.unlock.first_block or moment.whole_puzzle), which the art line paints
+    // once the slot is accepted. With rewards off the surface keeps its place and hides its words (D03-L-05).
+    private readonly MarginContainer reward = new() { Name = "LearnReward" };
+    private readonly Label rewardText = new() { Name = "LearnRewardText", ThemeTypeVariation = "DimLabel", AutowrapMode = TextServer.AutowrapMode.WordSmart };
+    private bool rewards = true;
+    /// <summary>The reward switch (appearance.rewards.set): off hides the reward's words and keeps its place.</summary>
+    public bool Rewards
+    {
+        get => rewards;
+        set { rewards = value; RefreshLadder(); }
+    }
     /// <summary>The ladder this pane shows, or null when the build has none.</summary>
     public LearnLadder? Ladder => model.Ladder;
 
@@ -76,7 +89,8 @@ public sealed partial class LearnPane : PanelContainer
         };
         var diagram = new LearnDiagramLayout(ladder.Diagram, tokens) { Name = "LearnDiagram" };
         across.AddChild(diagram); rows.AddChild(across);
-        rows.AddChild(cardTitle); rows.AddChild(cardText); rows.AddChild(cardKeys); rows.AddChild(fixtureTask);
+        reward.AddChild(rewardText);
+        rows.AddChild(cardTitle); rows.AddChild(cardText); rows.AddChild(cardKeys); rows.AddChild(reward); rows.AddChild(fixtureTask);
         foreach (LearnLevel level in ladder.Levels)
         {
             string id = level.Id;
@@ -142,6 +156,11 @@ public sealed partial class LearnPane : PanelContainer
         cardKeys.Text = open == null ? "" : string.Join(" · ", open.Keys);
         fixtureTask.Text = open != null && ladder.OpenFixture is { } fixture && fixture.Level == open.Id ? fixture.Task ?? "" : "";
         foreach (Label label in new[] { cardTitle, cardText, cardKeys, fixtureTask }) label.Visible = label.Text.Length > 0;
+        string? line = open == null ? null : ladder.RewardLine(open.Id);
+        reward.Visible = line != null;
+        reward.SetMeta("slot", open?.Reward?.Slot ?? "");
+        rewardText.Text = line ?? "";
+        rewardText.Modulate = rewardText.Modulate with { A = Rewards ? 1 : 0 };
     }
 
     private static ScrollContainer Scroll(float ratio) => new()
