@@ -490,8 +490,10 @@ public sealed partial class ChromeFrame : Control
     public const float DockShare = .16f;
     // Below these widths the right dock's panel, then the left's, folds to its rail.
     public const float RightDockBelow = 1600, LeftDockBelow = 1440;
-    // Whether the side dock's panel folds to its rail at this window width.
-    public bool Folds(DockSide side) => side != DockSide.Bottom && Window.X > 0 && Window.X < (side == DockSide.Right ? RightDockBelow : LeftDockBelow);
+    // Whether the side dock's panel folds to its rail at this window size: below its width, or when the window's room
+    // leaves the panel less than its least width (the owner's item of 1 December 2026: FrameFit.SideDockFolds).
+    public bool Folds(DockSide side) => side != DockSide.Bottom && Window.X > 0
+        && FrameFit.SideDockFolds(Tokens.Px("dock.width"), Window.X, Window.Y, side == DockSide.Right ? RightDockBelow : LeftDockBelow);
 
     public void RevealAndFocus(DockSide side, string id, Control target)
     {
@@ -672,11 +674,14 @@ public sealed partial class ChromeFrame : Control
         // open panel stays open in the model and returns when the window is wide enough.
         Vector2 window = Window;
         // B31: an explicit open (a rail press, a row that opens the panel) shows the panel over the fold.
-        bool squeezed = Folds(side) && (state.Revealed == null || state.Revealed != state.Open);
+        bool folds = Folds(side);
+        bool squeezed = folds && (state.Revealed == null || state.Revealed != state.Open);
         if (!squeezed && dockPanels.FirstOrDefault(p => p.Side == side && p.Id == state.Open) is { } open)
         {
-            // A side dock is at most DockShare of the window, so the pair keeps its room in a narrow window.
-            var holder = new PanelContainer { ThemeTypeVariation = side == DockSide.Left ? "DockLeft" : "DockRight", CustomMinimumSize = new Vector2(window.X > 0 ? Math.Min(Tokens.Px("dock.width"), window.X * DockShare) : Tokens.Px("dock.width"), 0) };
+            // A side dock is at most DockShare of the window, so the pair keeps its room in a narrow window, and below the
+            // reference window it gives way first (the owner's item of 1 December 2026: FrameFit.SideDockWidth); a panel
+            // shown over the fold keeps its width.
+            var holder = new PanelContainer { ThemeTypeVariation = side == DockSide.Left ? "DockLeft" : "DockRight", CustomMinimumSize = new Vector2(FrameFit.SideDockWidth(Tokens.Px("dock.width"), window.X, window.Y, DockShare, folds), 0) };
             // A panel wider or taller than the dock scrolls in it; it never pushes the frame past the window.
             var scroll = new ScrollContainer { Name = "DockScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto, VerticalScrollMode = ScrollContainer.ScrollMode.Auto };
             Control panelBody = PanelBody(open); panelBody.SizeFlagsHorizontal = SizeFlags.ExpandFill; scroll.AddChild(panelBody);

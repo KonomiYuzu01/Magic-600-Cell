@@ -1,11 +1,11 @@
 {
   "format": "magic600-d02-script/1",
   "name": "motion",
-  "note": "On the solved Jumble session, frame cap 0, make a short drag and a burst of three turns, then zoom twice. Invert the turns before repeating them with reduced motion.",
+  "note": "On the solved Jumble session, frame cap 0, make a short right-button drag (a 4D turn) and a burst of three turns, then zoom twice. Invert the turns before repeating them with reduced motion.",
   "steps": [
     { "wait_ms": 3000 },
     { "command": "jumble.cap.name", "argument": "0" },
-    { "drag": [4.25, 0] },
+    { "drag": [4.25, 0], "button": "right" },
     { "chord": "K", "quick": true },
     { "chord": "L", "quick": true },
     { "chord": "K", "quick": true },

@@ -23,8 +23,12 @@ public sealed class ShellZoom
     /// <summary>The smallest zoom, as a factor of the view's opening zoom.</summary>
     public const double MinFactor = .5;
 
-    /// <summary>The largest zoom, as a factor of the view's opening zoom.</summary>
-    public const double MaxFactor = 4;
+    /// <summary>
+    /// The largest zoom, as a factor of the view's opening zoom: 16, raised from 4 by the owner's item of 1 December
+    /// 2026 ("Raise the Global/Local zoom-in limit, and add pan"). The zoom sent never passes the core's own limit
+    /// (<see cref="ShellShape.CoreZoomMax"/>).
+    /// </summary>
+    public const double MaxFactor = 16;
 
     private readonly Dictionary<ulong, ViewEase> _views = new();
     private readonly HashSet<ulong> _dirty = new();

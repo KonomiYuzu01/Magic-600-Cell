@@ -1,7 +1,7 @@
 {
   "format": "magic600-d02-script/1",
   "name": "rotate",
-  "note": "The view rotation the owner asked for on 26 November 2026: two left-button drags in the Global opening, one across and one down, each turning the camera as Look Lab's drag does; the foreground stays the owner's.",
+  "note": "The view rotation the owner asked for on 26 November 2026: two right-button drags in the Global opening (right-drag rotates in 4D, the owner's binding of 1 December 2026), one across and one down, each turning the 4D camera as Look Lab's drag does; the foreground stays the owner's.",
   "steps": [
     {
       "wait_ms": 2000
@@ -10,7 +10,8 @@
       "drag": [
         200,
         0
-      ]
+      ],
+      "button": "right"
     },
     {
       "wait_ms": 1000
@@ -19,7 +20,8 @@
       "drag": [
         0,
         120
-      ]
+      ],
+      "button": "right"
     },
     {
       "wait_ms": 1000

@@ -69,6 +69,34 @@ public static class FrameFit
         return heights;
     }
 
+    // The owner's item of 1 December 2026 ("Windowed mode must keep the puzzle views large"): below the reference window
+    // the side docks give way first. A side dock's open panel takes at most its token width times the window's Room, its
+    // width over ReferenceWidth times its height over ReferenceHeight (each at most 1), so a smaller window takes a
+    // larger part of the docks' width than of the views'. A side panel that would be narrower than SideDockLeast of its
+    // token width folds to its rail instead. A panel the person opens over the fold (B31) keeps its width as before.
+    public const int ReferenceWidth = 1920, ReferenceHeight = 1080;
+    public const double SideDockLeast = .5;
+
+    // The window's room against the reference window: 1 at the reference size and above, less below it.
+    public static double Room(float windowWidth, float windowHeight) =>
+        windowWidth > 0 && windowHeight > 0
+            ? Math.Min(1, windowWidth / ReferenceWidth) * Math.Min(1, windowHeight / (double)ReferenceHeight) : 1;
+
+    // Whether a side dock's panel folds to its rail: below its width (`below`, ChromeFrame's RightDockBelow and
+    // LeftDockBelow), or when the room leaves it less than SideDockLeast of its token width.
+    public static bool SideDockFolds(int tokenWidth, float windowWidth, float windowHeight, float below) =>
+        windowWidth > 0 && (windowWidth < below
+            || Math.Floor(tokenWidth * Room(windowWidth, windowHeight)) < Math.Ceiling(tokenWidth * SideDockLeast));
+
+    // A side dock's shown panel, at most `share` of a known window width (ChromeFrame.DockShare): its token width times
+    // the room, or, shown over the fold (B31), its token width as before.
+    public static int SideDockWidth(int tokenWidth, float windowWidth, float windowHeight, double share, bool overFold)
+    {
+        if (windowWidth <= 0) return tokenWidth;
+        double width = overFold ? tokenWidth : Math.Floor(tokenWidth * Room(windowWidth, windowHeight));
+        return (int)Math.Min(width, Math.Floor(windowWidth * share));
+    }
+
     // The bottom dock's open panel: its token height, at most BottomDockShare of a known window height.
     public static int BottomDockBody(int tokenHeight, float windowHeight) =>
         windowHeight > 0 ? (int)Math.Min(tokenHeight, Math.Floor(windowHeight * BottomDockShare)) : tokenHeight;

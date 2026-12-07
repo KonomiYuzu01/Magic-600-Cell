@@ -338,9 +338,10 @@ def near_side(camera: list[float]) -> tuple[float, float]:
 
 
 def expect_rotate(dumps: list[dict], source: dict, state: str | None) -> list[str]:
-    """The rotate script: each drag in the Global opening turns the camera (its drag steps counted), a wait turns
-    nothing, and the near side follows the pointer: right after the rightward drag, down after the downward one."""
-    steps = ["start", "wait 2000 ms", "drag 200 0", "wait 1000 ms", "drag 0 120", "wait 1000 ms"]
+    """The rotate script: each right-button drag in the Global opening turns the 4D camera (its drag steps counted; the
+    owner's binding of 1 December 2026), a wait turns nothing, and the near side follows the pointer: right after the
+    rightward drag, down after the downward one."""
+    steps = ["start", "wait 2000 ms", "drag 200 0 right", "wait 1000 ms", "drag 0 120 right", "wait 1000 ms"]
     if [dump["do"] for dump in dumps] != steps:
         return [f"the steps written were {[dump['do'] for dump in dumps]}"]
     turns = [dump.get("camera_turns", 0) for dump in dumps]
@@ -569,14 +570,14 @@ def expect_fit(dumps: list[dict], source: dict, state: str | None, vertical: boo
 
 
 # The wheel zoom (owner, 26 November 2026: "我现在没法zoom in"): wheel up zooms in, one notch multiplies the zoom by
-# 1.1, and the zoom stays within 0.5 to 4 times the opening's. The core multiplies the projected picture by the zoom
-# (geometry.hlsl), so a larger zoom sent is a larger picture.
-ZOOM_STEP, ZOOM_MIN, ZOOM_MAX = 1.1, 0.5, 4.0
+# 1.1, and the zoom stays within 0.5 to 16 times the opening's (16, raised from 4 by the owner's item of 1 December
+# 2026). The core multiplies the projected picture by the zoom (geometry.hlsl), so a larger zoom sent is a larger picture.
+ZOOM_STEP, ZOOM_MIN, ZOOM_MAX = 1.1, 0.5, 16.0
 ZOOM_STEPS = ["start", "wait 1500 ms", "wheel 3", "wait 800 ms", "wheel -5", "wait 800 ms", "wheel 40", "wait 800 ms"]
 
 
 def expect_zoom(dumps: list[dict], source: dict, state: str | None) -> list[str]:
-    """The zoom script: three notches up zoom in by 1.1 cubed, five down zoom out below that, forty up stop at four
+    """The zoom script: three notches up zoom in by 1.1 cubed, five down zoom out below that, forty up stop at sixteen
     times the opening zoom. The drawn zoom eases to each target and is sent to the core; no wheel turns the camera."""
     if [dump["do"] for dump in dumps] != ZOOM_STEPS:
         return [f"the steps written were {[dump['do'] for dump in dumps]}"]
@@ -1721,9 +1722,11 @@ def expect_sweep(dumps: list[dict], source: dict, state: str | None) -> list[str
 EXPECT["sweep"] = expect_sweep
 
 
-MOTION_STEPS = ["start", "wait 3000 ms", "command jumble.cap.name 0", "drag 4.25 0", "chord K", "chord L", "chord K",
-                "wait 1500 ms", "wheel 1", "wheel 1", "wait 800 ms", "chord Shift+K", "chord Shift+L", "chord Shift+K",
-                "wait 1500 ms", "command motion.reduced.set on", "chord K", "chord L", "chord K", "wait 800 ms",
+# The drag is a right-button drag: right-drag rotates in 4D (the owner's binding of 1 December 2026), and the check
+# reads the 4D camera's x–w angle.
+MOTION_STEPS = ["start", "wait 3000 ms", "command jumble.cap.name 0", "drag 4.25 0 right", "chord K", "chord L",
+                "chord K", "wait 1500 ms", "wheel 1", "wheel 1", "wait 800 ms", "chord Shift+K", "chord Shift+L",
+                "chord Shift+K", "wait 1500 ms", "command motion.reduced.set on", "chord K", "chord L", "chord K", "wait 800 ms",
                 "command motion.reduced.set off"]
 
 

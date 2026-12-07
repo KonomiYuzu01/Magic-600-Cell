@@ -2504,12 +2504,13 @@ class D02Repair(unittest.TestCase):
 
 
 class D02Rotation(unittest.TestCase):
-    """The view rotation the owner asked for on 26 November 2026: with --d02 a left-button drag in the Global opening
-    turns the core's 4D camera as Look Lab's drag does, a click stays a click, and without --d02 nothing changes."""
+    """The view rotation the owner asked for on 26 November 2026: with --d02 a right-button drag in the Global opening
+    (right-drag rotates in 4D, the owner's binding of 1 December 2026) turns the core's 4D camera as Look Lab's drag
+    does, a click stays a click, and without --d02 nothing changes."""
 
     def test_the_drag_turns_the_camera_only_with_d02(self):
         shell = text(PROJECT / "Shell.cs")
-        self.assertIn("var turned = D02.ShellJumble.On && Turn(@event);", shell)
+        self.assertIn("var turned = D02.ShellJumble.On && (Turn(@event) | Pan(@event));", shell)
         self.assertIn("var global = _camera.Follow(input, InOpening);", shell)
         self.assertIn("if (D02.ShellJumble.On && (_camera.Dirty || turning.Dirty))", shell)
         self.assertEqual(shell.count("SetCamera("), 1)
@@ -2528,7 +2529,7 @@ class D02Rotation(unittest.TestCase):
 
     def test_the_rotate_expectation_needs_a_turn_per_drag_and_none_per_wait(self):
         run = shell_module("d02_run")
-        steps = ["start", "wait 2000 ms", "drag 200 0", "wait 1000 ms", "drag 0 120", "wait 1000 ms"]
+        steps = ["start", "wait 2000 ms", "drag 200 0 right", "wait 1000 ms", "drag 0 120 right", "wait 1000 ms"]
 
         # Each step's camera as ShellCamera.Turn builds it: the x–w turn by -ax, then the y–w turn by ay, column-major.
         # The drags are 200 and 120 pixels at 0.004 rad per pixel; `sign` 1 is the fix, -1 the reversed build.
@@ -2562,13 +2563,14 @@ class D02Rotation(unittest.TestCase):
 
 class D02Zoom(unittest.TestCase):
     """The wheel zoom the owner asked for on 26 November 2026 ("我现在没法zoom in"): with --d02 the wheel zooms the view
-    under the pointer, wheel up in, within 0.5 to 4 times the opening zoom, and it takes no focus."""
+    under the pointer, wheel up in, within 0.5 to 16 times the opening zoom (the owner's item of 1 December 2026 raised
+    the 4), and it takes no focus."""
 
     def test_wheel_up_zooms_in_within_the_limits(self):
         zoom = text(PROJECT / "D02" / "ShellZoom.cs")
         self.assertIn("public const double Step = 1.1;", zoom)
         self.assertIn("public const double MinFactor = .5;", zoom)
-        self.assertIn("public const double MaxFactor = 4;", zoom)
+        self.assertIn("public const double MaxFactor = 16;", zoom)
         # The direction: wheel up multiplies the zoom by Step (> 1), and the core draws a larger picture for a larger
         # zoom (clip.xy = p.xy * zoom).
         self.assertIn("Wheel(view, button.ButtonIndex == MouseButton.WheelUp ? notches : -notches);", zoom)
@@ -2587,14 +2589,15 @@ class D02Zoom(unittest.TestCase):
         self.assertIn("D02.ShellShape.ApplyZoom(library, _host, view, D02.ShellJumble.Zoom.Factor(view))", shell)
         shape = text(PROJECT / "D02" / "ShellShape.cs")
         self.assertIn("JumbleViews.OpeningZoom(opening[3], view == HostLibrary.View ? _sheetAspect : null)", shape)
-        self.assertIn("shape[3] = (float)(zoom * factor);", shape)
+        self.assertIn("shape[3] = (float)Math.Min(zoom * factor, CoreZoomMax);", shape)
+        self.assertIn("public const float CoreZoomMax = 64f;", shape)
         # The opening shape goes through Set, so the zoom scales the view's own opening zoom.
         self.assertIn("ShellJumble.On ? Set(library, host, HostLibrary.View, Read(OpeningPath())) : HostLibrary.Ok;", shape)
 
     def test_the_zoom_expectation_pins_the_direction(self):
         run = shell_module("d02_run")
-        factors = [1, 1, 1.1 ** 3, 1.1 ** 3, 1.1 ** -2, 1.1 ** -2, 4.0, 4.0]
-        notches = [0, 0, 3, 3, 8, 8, 25, 25]
+        factors = [1, 1, 1.1 ** 3, 1.1 ** 3, 1.1 ** -2, 1.1 ** -2, 16.0, 16.0]
+        notches = [0, 0, 3, 3, 8, 8, 40, 40]
 
         def dumps(direction=1, factors=factors):
             drawn = [f ** direction for f in factors]
@@ -2609,7 +2612,7 @@ class D02Zoom(unittest.TestCase):
         self.assertTrue(any("wheel up zoomed out" in problem for problem in reversed_wheel), reversed_wheel)
         # A build without the upper limit fails at the forty notches.
         unclamped = run.expect_zoom(dumps(factors=factors[:6] + [1.1 ** 38, 1.1 ** 38]), {}, None)
-        self.assertTrue(any("not 4.0000" in problem for problem in unclamped), unclamped)
+        self.assertTrue(any("not 16.0000" in problem for problem in unclamped), unclamped)
         no_sent = dumps()
         del no_sent[2]["zoom"]["sent"]
         self.assertEqual(run.expect_zoom(no_sent, {}, None), ["a step's dump has no zoom sent to the core"])

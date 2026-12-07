@@ -201,7 +201,9 @@ class HopfRings(unittest.TestCase):
         # The opening's layout, and B22 rest's palette chart rows, which switch Global's layout at a step.
         self.assertEqual(shell.count("SetViewLayout("), 2)
         self.assertIn("D02.ShellHopf.TakeRequest() is uint wanted && wanted != D02.ShellHopf.Drawn", shell)
-        self.assertIn("var camera = _hopf ? SpinOf(_camera) : _camera.ColumnMajor();", shell)
+        # The chain draws the left drag's 3D spin after Q (the owner's bindings of 1 December 2026).
+        self.assertRegex(shell, r"var camera = _hopf \? SpinOf\(_camera\)\s+: D02\.ShellHopf\.Drawn == D02\.ShellHopf\.Chain "
+                                r"\? _camera\.ChainCamera\(\) : _camera\.ColumnMajor\(\);")
         self.assertEqual(json.loads(text(ROOT / "tools" / "looklab" / "data" / "opening.json"))["params"]["projection"],
                          "hopfRings")
         hopf = text(PROJECT / "D02" / "ShellHopf.cs")
