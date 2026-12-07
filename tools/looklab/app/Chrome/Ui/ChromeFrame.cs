@@ -78,6 +78,7 @@ public sealed partial class ViewFrame : PanelContainer
         column.Add(Slot, main: true);
         var line = new PanelContainer { ThemeTypeVariation = "BarBottom", CustomMinimumSize = new Vector2(0, tokens.Px("status.height")) };
         var footer = new FitScroll(line, "FooterScroll", tokens.Px("status.height"));
+        footerBox = footer;
         column.Add(footer, footer.NaturalHeight);
         var lines = new VBoxContainer(); lines.AddThemeConstantOverride("separation", 0); line.AddChild(lines);
         Readouts.AddThemeConstantOverride("separation", 0); lines.AddChild(Readouts);
@@ -115,9 +116,18 @@ public sealed partial class ViewFrame : PanelContainer
     public void RefreshStatus()
     {
         string? head = StatusLine.Hovered(status.Host, Hovered?.Invoke());
-        Status.Text = StatusLine.Compose(head, status.Gestures, status.Values);
-        Status.TooltipText = StatusLine.Compose(head, status.Gestures, status.Values, 4096);
+        Status.Text = keyNote ?? StatusLine.Compose(head, status.Gestures, status.Values);
+        Status.TooltipText = keyNote ?? StatusLine.Compose(head, status.Gestures, status.Values, 4096);
     }
+
+    // ADR-D03 A10 (ADR-D03.43): the notice of the key last routed to this view takes the status line's place until the
+    // frame's notice clears; null shows the status line again.
+    public string? KeyNote { get => keyNote; set { if (keyNote == value) return; keyNote = value; RefreshStatus(); } }
+    private string? keyNote;
+
+    // ADR-D03 D6 (ADR-D03.36): the footer's rectangle on screen: where the command bar opens, in the status line's place.
+    public Rect2 FooterRect => footerBox.GetGlobalRect();
+    private readonly Control footerBox;
 
     // A mark on the view frame: a state role in its colour with its cue as a glyph and a word, never colour alone.
     public Control AddMark(string glyph, string text, string colourToken, string tooltip)
@@ -403,9 +413,38 @@ public sealed partial class ChromeFrame : Control
     // Feedback in place (ADR-D01.24): one line above the views, never a dialog.
     public void Say(string text, bool warning = false)
     {
-        message = text; messageWarns = warning; noticeLeft = 6;
+        message = text; messageWarns = warning; noticeLeft = 6; Said++;
         Notice.Text = text; Notice.TooltipText = text; Notice.Visible = true;
         Notice.AddThemeColorOverride("font_color", Tokens.C(warning ? "severity.warning" : "text.dim"));
+    }
+
+    // ADR-D03 A10 (ADR-D03.43): how often the frame has spoken, and its standing words, so a host can tell what a
+    // row's handler said while a key ran it.
+    public int Said { get; private set; }
+    public string? Message => message;
+    public bool MessageWarns => messageWarns;
+    private ViewFrame? noted;
+
+    // A key's notice: the line above the views, and the same line in the status line of the view the key was routed
+    // to (the hovered view), until the notice clears.
+    public void SayKey(string line, bool warning = false) => SayIn(HoveredView, line, warning);
+
+    // ADR-D03 D6 (ADR-D03.37): the same for a line that was routed to a view by other means (the command bar's echo).
+    public void SayIn(ViewFrame? view, string line, bool warning = false)
+    {
+        Say(line, warning);
+        ClearKeyNote();
+        if (view != null && IsInstanceValid(view)) { noted = view; view.KeyNote = line; }
+    }
+
+    // ADR-D03 D6 (ADR-D03.36): the view a key or the command bar is routed to: the hovered view, else the view hovered
+    // last, else Global.
+    public ViewFrame RoutedView => HoveredView is { } hovered && IsInstanceValid(hovered) ? hovered : focusedContext == "local-view" ? Local : Global;
+
+    private void ClearKeyNote()
+    {
+        if (noted != null && IsInstanceValid(noted)) noted.KeyNote = null;
+        noted = null;
     }
 
     // Keys route to the hovered view first, then to the view that was hovered last, then to the global context
@@ -530,7 +569,7 @@ public sealed partial class ChromeFrame : Control
         if (GetViewportRect().Size != builtFor) { builtFor = GetViewportRect().Size; dirty = true; }
         Flush();
         Hover(pointer is not { } mouse ? null : Global.GetGlobalRect().HasPoint(mouse) ? Global : Local.GetGlobalRect().HasPoint(mouse) ? Local : null);
-        if (noticeLeft > 0 && (noticeLeft -= delta) <= 0) { Notice.Text = ""; Notice.TooltipText = ""; message = null; }
+        if (noticeLeft > 0 && (noticeLeft -= delta) <= 0) { Notice.Text = ""; Notice.TooltipText = ""; message = null; ClearKeyNote(); }
     }
 
     private Container Tight(Container container) { container.AddThemeConstantOverride("separation", 0); return container; }
@@ -680,11 +719,13 @@ public sealed partial class ChromeFrame : Control
         {
             // A side dock is at most DockShare of the window, so the pair keeps its room in a narrow window, and below the
             // reference window it gives way first (the owner's item of 1 December 2026: FrameFit.SideDockWidth); a panel
-            // shown over the fold keeps its width.
+            // opened by hand over the fold scales the same way (O-2), and its contents keep their least width.
             var holder = new PanelContainer { ThemeTypeVariation = side == DockSide.Left ? "DockLeft" : "DockRight", CustomMinimumSize = new Vector2(FrameFit.SideDockWidth(Tokens.Px("dock.width"), window.X, window.Y, DockShare, folds), 0) };
             // A panel wider or taller than the dock scrolls in it; it never pushes the frame past the window.
             var scroll = new ScrollContainer { Name = "DockScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto, VerticalScrollMode = ScrollContainer.ScrollMode.Auto };
             Control panelBody = PanelBody(open); panelBody.SizeFlagsHorizontal = SizeFlags.ExpandFill; scroll.AddChild(panelBody);
+            // O-2: over the fold the panel may be narrower than its contents' least width; they scroll sideways then.
+            if (folds) panelBody.CustomMinimumSize = new Vector2(Math.Max(panelBody.CustomMinimumSize.X, FrameFit.SideDockContentLeast(Tokens.Px("dock.width"))), panelBody.CustomMinimumSize.Y);
             holder.AddChild(scroll); content = holder;
         }
         if (side == DockSide.Left) { row.AddChild(rail); if (content != null) row.AddChild(content); }

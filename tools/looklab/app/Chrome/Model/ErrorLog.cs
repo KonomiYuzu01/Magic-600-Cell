@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Text.RegularExpressions;
 
 namespace Magic600.Chrome;
 
@@ -63,6 +64,24 @@ public sealed class ErrorLog
 
     // A failure as one line, the way the lamp's tip and a Problems row show it.
     public static string Line(string text) => text.Split('\n')[0];
+
+    // ADR-D03 D8: the same line with each absolute path cut to its last name. The lamp and Problems are on screen and
+    // in captures, and a path names the machine's folders; the log file keeps the whole text.
+    public static string Line(string text, bool names) => names ? Paths.Replace(Line(text), path => Leaf(path.Value)) : Line(text);
+
+    // A drive path, a network path, or a rooted path of two names or more. A folder's name may hold spaces; the last
+    // name ends at a space, so a file name with spaces keeps its words. A URL and a relative path are left as written.
+    private const string Folder = @"(?:[^\\/\n""'<>|*?:]*[\\/])", Last = @"[^\s\\/""'<>|*?:,;()]*";
+    private static readonly Regex Paths = new(
+        @"(?<![A-Za-z])[A-Za-z]:[\\/]" + Folder + "*" + Last
+        + @"|\\\\[^\\/\s]+[\\/]" + Folder + "*" + Last
+        + @"|(?<![\w:/.\\])/(?=[^\s/\\])" + Folder + "+" + Last, RegexOptions.CultureInvariant);
+
+    private static string Leaf(string path)
+    {
+        string[] names = path.Split(new[] { '\\', '/' }, StringSplitOptions.RemoveEmptyEntries);
+        return names.Length == 0 ? "" : names[^1];
+    }
 }
 
 public sealed record ErrorsSince(IReadOnlyList<string> Fresh, int Shown, int Cleared, bool Restarted);

@@ -238,13 +238,26 @@ public sealed partial class CommandBar : ChromeOverlay
     public LineEdit Input { get; } = new() { Name = "CommandBarInput", SizeFlagsHorizontal = SizeFlags.ExpandFill };
     public LineHistory History { get; } = new();
     public event Action<string>? Entered;
+    // ADR-D03 D6 (ADR-D03.36, .37): where the bar opens. With a place (the routed view's footer, on screen) it opens
+    // there, in the status line's place, without the dimming ground, and it closes when its field loses the focus. With
+    // none it is ADR-D01's overlay. Entering comes before the line runs and Ran after it, so that a host can show the
+    // call with what its handler said.
+    public Func<Rect2?>? Place { get; set; }
+    public event Action<string>? Entering;
+    public event Action<string>? Ran;
+    public bool Docked { get; private set; }
     private readonly HBoxContainer row = new();
     private readonly HBoxContainer target = new();
 
     public CommandBar(Func<TokenSet> tokens) : base(tokens, .44f, .12f)
     {
         Name = "CommandBar"; Panel.AddChild(row); row.AddChild(target); row.AddChild(Input);
-        Input.TextSubmitted += text => { if (text.Trim().Length > 0) { History.Add(text.Trim()); Close(); Safe.Raise(Entered, text.Trim()); } };
+        Input.TextSubmitted += text =>
+        {
+            string line = text.Trim(); if (line.Length == 0) return;
+            History.Add(line); Close(); Safe.Raise(Entering, line); Safe.Raise(Entered, line); Safe.Raise(Ran, line);
+        };
+        Input.FocusExited += () => { if (Docked) Close(); };
         SymbolKeys.Attach(Input);
         Input.GuiInput += e =>
         {
@@ -261,6 +274,8 @@ public sealed partial class CommandBar : ChromeOverlay
         target.AddChild(SessionWidgets.Chip(about, t.C("state.selected"), "The line is about the selection"));
         Label never = ChromeWidgets.Text("", ""); ChromeIcons.Apply(never, "lock", t.Px("icon.small")); never.AddThemeColorOverride("font_color", t.C("state.protected"));
         never.TooltipText = "Enter runs the line. It never commits."; never.MouseFilter = MouseFilterEnum.Pass; target.AddChild(never);
+        Rect2? place = IsInsideTree() ? Place?.Invoke() : null; Docked = place != null;
+        Dock(place is { } on ? new Rect2(on.Position - GlobalPosition, on.Size) : (Rect2?)null);
         Input.Text = ""; Open(); Input.GrabFocus();
     }
 }

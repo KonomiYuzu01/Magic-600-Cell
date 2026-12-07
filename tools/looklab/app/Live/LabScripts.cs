@@ -322,6 +322,15 @@ internal sealed class LabScripts
         tasks[item.Id] = feedback.Start($"{entry.Program}.{entry.Name}", "script", entry.Kind != ScriptKind.View).Id;
     }
 
+    // ADR-D03 D7 (ADR-D03.54): a stopped run asked again from its Tasks row goes through the host's run, as a key or the
+    // palette would send it, and joins the visible queue as a new run.
+    public void Rerun(TaskItem task)
+    {
+        ScriptEntry? entry = programs.SelectMany(p => p.Entries).FirstOrDefault(e => $"{e.Program}.{e.Name}" == task.Name);
+        if (entry == null) { Fail(task.Name + ": its program no longer exports it"); return; }
+        run(entry.Command, null);
+    }
+
     // Runs what waits to its end at once: the checks use it instead of waiting.
     public void Drain() { for (int i = 0; i < 1000 && Queue.Active.Any(); i++) Queue.Advance(RunQueue.Cost); }
 
@@ -498,6 +507,9 @@ internal sealed class LabScripts
             Match call = Regex.Match(line, @"^(?:preview\s+|run\s+)?([a-z_][a-z0-9_]*)\.([a-z_][a-z0-9_]*)\s*(?:\(.*\))?$");
             string[] parts = line.Split(' ', 2);
             if (call.Success && Find($"script.{call.Groups[1].Value}.{call.Groups[2].Value}") is { } entry) run(entry.Command, null);
+            // ADR-D03 D6 (ADR-D03.52): a typed line reads a call as the palette does: the echoed form with its brackets
+            // and quotes, or bare words; several arguments are joined as the row's handler takes them.
+            else if (CallLine.Read(line, registry) is { } typed) run(typed.Command, typed.Argument);
             else if (registry.Commands.ContainsKey(parts[0])) run(parts[0], parts.Length > 1 ? parts[1].Trim() : null);
             else Fail($"unknown word `{parts[0]}`");
         }

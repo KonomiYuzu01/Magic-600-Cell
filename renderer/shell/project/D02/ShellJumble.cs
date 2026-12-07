@@ -1092,7 +1092,8 @@ internal sealed partial class D02Driver : Node
     }
 
     // ADR-D03 E-F2 (track E): the screen points of the visible controls whose visible text is wanted, for click_text:
-    // a Button's text, a TabBar's tab titles (a TabContainer's own bar included) and an orbit rail's cell ids, each at
+    // a Button's text, a TabBar's tab titles (a TabContainer's own bar included) and an orbit rail's cell ids (or a
+    // cell's whole screen-text line, ADR-D03 D8), each at
     // the centre of its visible part (inside the viewport and every clipping parent).
     private static void VisibleText(Node node, string wanted, List<Vector2> found)
     {
@@ -1114,7 +1115,7 @@ internal sealed partial class D02Driver : Node
                 var all = rail.Cells();
                 float width = cells.Size.X / Math.Max(1, all.Count);
                 for (int i = 0; i < all.Count; i++)
-                    if (all[i].Id == wanted) Add(cells, new Rect2(cells.GlobalPosition + new Vector2(i * width, 0), new Vector2(width, cells.Size.Y)));
+                    if (all[i].Id == wanted || OrbitRailModel.Line(all[i]) == wanted) Add(cells, new Rect2(cells.GlobalPosition + new Vector2(i * width, 0), new Vector2(width, cells.Size.Y)));
                 break;
         }
         foreach (Node child in node.GetChildren(true)) VisibleText(child, wanted, found);

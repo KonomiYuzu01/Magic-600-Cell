@@ -30,6 +30,9 @@
     "structure.filter.compose": "Compose focus layer"
   },
   "aliases": {
+    "target.current.set": "wanted \u00b7 position",
+    "target.next.set": "wanted \u00b7 bookmark",
+    "buffer.assign": "role \u00b7 position",
     "filter.open": "piece filter · Piece Filter · filter",
     "filter.preview": "piece filter · Piece Filter · filter",
     "filter.apply": "piece filter · Piece Filter · filter",

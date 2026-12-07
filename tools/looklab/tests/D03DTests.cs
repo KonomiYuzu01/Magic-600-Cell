@@ -26,6 +26,9 @@ internal static partial class Program
         (nameof(D03DAPickFillsSelectionFactsAndRevealsItsLine), D03DAPickFillsSelectionFactsAndRevealsItsLine),
         (nameof(D03DTheRailAndTheKeyMapAreDumpedAsDrawn), D03DTheRailAndTheKeyMapAreDumpedAsDrawn),
         (nameof(D03DTheEchoSinceTheLastDump), D03DTheEchoSinceTheLastDump),
+        (nameof(D03D6TheBarEchoesItsCall), D03D6TheBarEchoesItsCall),
+        (nameof(D03D7AStoppedJobOffersRerun), D03D7AStoppedJobOffersRerun),
+        (nameof(D03D8TheDumpNamesEveryCell), D03D8TheDumpNamesEveryCell),
     };
 
     // D-F4: the echo rows logged since a reader's last read, its typed lines, results and errors left out; past the
@@ -401,5 +404,142 @@ internal static partial class Program
         Equal(ScreenWords.Step(9, 10, (_, _) => throw new Exception("not asked past the end")), 1, "the last line");
         Equal(ScreenWords.Text(new[] { "", "  let a = 1;  ", "", "show(a);", " " }), "  let a = 1;\n\nshow(a);", "the editor's lines");
         Equal(ScreenWords.Text(new[] { " ", "" }), "", "an empty editor");
+    }
+
+    // D6 (ADR-D03.36, .37; T4-Q1 (1), T4-Q7 (1); run finding: a command run in the command bar echoed nothing): the bar's
+    // call is echoed, with what its handler said, in the form the console writes and the palette and the bar read back.
+    // The bar opens in the routed view's status line without dimming; Enter opens it from a view context and F4 stays.
+    private static void D03D6TheBarEchoesItsCall()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" })
+            registry.AddRows(Read(rows));
+        // The echo is the console's own form, and it reads back to the call it was written from.
+        Equal(CallLine.Echo("buffer.assign", "B:p3599"), "buffer.assign(\"B:p3599\");", "a call with an argument");
+        Equal(CallLine.Echo("orbit.switch", null), "orbit.switch();", "a call with none");
+        foreach ((string command, string? argument) in new (string, string?)[] { ("buffer.assign", "B:p3599"), ("orbit.switch", null), ("target.current.set", "p0412"), ("work.layout.set", "layout:analyse") })
+            Equal(CallLine.Read(CallLine.Echo(command, argument), registry), new TypedCall(command, argument), "the echo of " + command + " does not read back");
+        // What the bar's line reads: the echoed form, separate quoted arguments, and bare words.
+        foreach (string line in new[] { "buffer.assign(\"B:p3599\");", "buffer.assign(\"B\", \"p3599\")", "buffer.assign B p3599", "> buffer.assign B:p3599" })
+            Equal(CallLine.Read(line, registry), new TypedCall("buffer.assign", "B:p3599"), "the bar does not read: " + line);
+        Equal(CallLine.Read("no.such.row 1", registry), null, "an unknown word is read as a call");
+        // The echo's line: the call, then what the handler said without the label it repeats; a silent call shows alone.
+        string label = registry.Commands["buffer.assign"].Label;
+        Equal(KeyNotice.Echo("buffer.assign(\"B:p3599\");", label, "Buffer B p0012 \u2192 p3599; Wanted changed"), "buffer.assign(\"B:p3599\"); \u00b7 Buffer B p0012 \u2192 p3599; Wanted changed", "a call with its result");
+        Equal(KeyNotice.Echo("buffer.assign(\"C\");", label, label + ": it needs the role A or B"), "buffer.assign(\"C\"); \u00b7 it needs the role A or B", "a refusal without its label");
+        Equal(KeyNotice.Echo("orbit.switch();", "Switch orbit", null), "orbit.switch();", "a silent call");
+        Equal(KeyNotice.Echo("orbit.switch();", "Switch orbit", "Switch orbit"), "orbit.switch();", "a call that said only its label");
+        Equal(KeyNotice.Echo("nonsense words", null, "unknown word `nonsense`"), "nonsense words \u00b7 unknown word `nonsense`", "a line the bar could not read");
+        // Enter opens the bar from the two view contexts, in the D03 key overlay; the default keys bind no Enter alone.
+        Keymap defaults = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, defaults);
+        foreach (string context in new[] { "global-view", "local-view" })
+        {
+            Equal(keys.Resolve("Enter", new[] { context, Keymap.Global })?.Command, "script.bar", "Enter in " + context);
+            Equal(defaults.Resolve("Enter", new[] { context, Keymap.Global }), null, "the default keys bind Enter in " + context);
+        }
+        Equal(keys.Resolve("Enter", new[] { Keymap.Global }), null, "Enter opens the bar outside a view");
+        Equal(keys.Bindings.Count(b => b.Command == "script.bar"), 2, "the bar's bindings");
+        Check(Read("app/Live/SampleMount.cs").Contains("frame.HostKeys[\"F4\"] = () => run(\"script.bar\", null);", StringComparison.Ordinal), "F4 no longer opens the bar");
+        // The bar's place and its three moments, and the overlay that can open in a place of the frame.
+        string bar = Read("app/Chrome/Ui/ScriptWidgets.cs"), overlay = Read("app/Chrome/Ui/CommandPalette.cs"), scripts = Read("app/Live/LabScripts.cs");
+        foreach (string needs in new[] { "public Func<Rect2?>? Place { get; set; }", "Safe.Raise(Entering, line); Safe.Raise(Entered, line); Safe.Raise(Ran, line);",
+            "Input.FocusExited += () => { if (Docked) Close(); };", "Dock(place is { } on ? new Rect2(on.Position - GlobalPosition, on.Size) : (Rect2?)null);" })
+            Check(bar.Contains(needs, StringComparison.Ordinal), "the command bar lacks: " + needs);
+        foreach (string needs in new[] { "protected void Dock(Rect2? at)", "ground.Visible = at == null; MouseFilter = at == null ? MouseFilterEnum.Stop : MouseFilterEnum.Ignore;", "Panel.GrowVertical = GrowDirection.Begin;" })
+            Check(overlay.Contains(needs, StringComparison.Ordinal), "the overlay lacks: " + needs);
+        Check(scripts.Contains("else if (CallLine.Read(line, registry) is { } typed) run(typed.Command, typed.Argument);", StringComparison.Ordinal), "a typed line does not read a call");
+    }
+
+    // D7 (ADR-D03.54; T5-Q10 (1); run finding: a stopped job could not be run again): a stopped job whose origin has a
+    // host offers Rerun once. Running it again starts a new job through that host; the stopped one stays as it ended.
+    // A job that finished, failed or still runs offers none, and nothing runs again by itself.
+    private static void D03D7AStoppedJobOffersRerun()
+    {
+        var feedback = new FeedbackModel(); var again = new List<string>();
+        TaskItem census = feedback.Start("orbit census (sample)", "tasks", true), done = feedback.Start("render", "tasks", false), failed = feedback.Start("probe", "tasks", false);
+        TaskItem script = feedback.Start("census.count", "script", true);
+        Check(feedback.Finish(done.Id, true) && feedback.Finish(failed.Id, false) && feedback.Cancel(census.Id) && feedback.Cancel(script.Id), "the jobs did not end");
+        TaskItem Now(TaskItem task) => feedback.Tasks.Single(t => t.Id == task.Id);
+        // No host yet: nothing offers Rerun, and asking changes nothing.
+        Check(feedback.Tasks.All(t => !feedback.CanRerun(t)) && !feedback.Rerun(census.Id), "a job with no host offers Rerun");
+        feedback.Reruns["tasks"] = task => { again.Add(task.Name); feedback.Start(task.Name, task.Origin, task.ReadsState); };
+        Check(feedback.CanRerun(Now(census)), "the stopped job offers no Rerun");
+        Check(!feedback.CanRerun(Now(done)) && !feedback.CanRerun(Now(failed)), "a job that finished or failed offers Rerun");
+        Check(!feedback.CanRerun(Now(script)) && !feedback.Rerun(script.Id), "a stopped job of an origin with no host offers Rerun");
+        Equal(again.Count, 0, "a job ran again by itself");
+        int changes = 0; feedback.Changed += () => changes++;
+        Check(feedback.Rerun(census.Id), "Rerun refused");
+        Sequence(again, new[] { "orbit census (sample)" }, "the host's rerun");
+        Check(changes >= 1, "the list was not told");
+        // The stopped job stays as it ended, and a new one runs.
+        Equal(Now(census).State, TaskState.Cancelled, "the stopped job");
+        TaskItem fresh = feedback.Tasks.Last();
+        Equal((fresh.Name, fresh.State, fresh.Id != census.Id), ("orbit census (sample)", TaskState.Running, true), "the new job");
+        // Once: the same row does not offer it twice; the new job offers it when it is stopped in turn.
+        Check(!feedback.CanRerun(Now(census)) && !feedback.Rerun(census.Id) && again.Count == 1, "Rerun offered twice for one stop");
+        Check(!feedback.CanRerun(fresh), "a running job offers Rerun");
+        Check(feedback.Cancel(fresh.Id) && feedback.CanRerun(Now(fresh)), "the new job, stopped, offers no Rerun");
+        Check(!feedback.Rerun(-1), "an unknown job ran again");
+        // The Tasks row draws the offer from the model, in its word; the shell names the hosts with D02 on.
+        string panel = Read("app/Chrome/Ui/InspectorPanels.cs");
+        Check(panel.Contains("if (Model.CanRerun(task))", StringComparison.Ordinal) && panel.Contains("() => Model.Rerun(task.Id), FeedbackModel.RerunWord);", StringComparison.Ordinal), "the Tasks row does not offer Rerun");
+        Equal(FeedbackModel.RerunWord, "Rerun", "the word");
+        Check(Read("app/Live/LabScripts.cs").Contains("public void Rerun(TaskItem task)", StringComparison.Ordinal), "the scripts host cannot run a stopped run again");
+    }
+
+    // D8 (run findings: the rail's screen text named only the locked cells, so a click by text had no name to take for
+    // an open one; a missing sample file wrote its whole path to the error lamp): the rail's lines name all 35 cells,
+    // each beginning with its id; the lamp's line shows a file by its name, and a line with no path is unchanged.
+    private static void D03D8TheDumpNamesEveryCell()
+    {
+        var demo = new SolvingDemo(Atlas);
+        foreach (string id in new[] { "mid", "endgame", "fresh" })
+        {
+            Check(demo.Show(id), "no demo state " + id);
+            foreach (bool byId in new[] { false, true })
+            {
+                IReadOnlyList<RailCell> cells = OrbitRailModel.Cells(demo.State, byId);
+                string[] every = OrbitRailModel.Lines(cells, true).ToArray(), locks = OrbitRailModel.Lines(cells, false).ToArray();
+                Equal(every.Length, OrbitAtlas.Count, $"{id}: the rail's lines");
+                // Each line begins with the name a click by text takes, in the rail's order, and each name is said once.
+                Sequence(every.Select(line => line.Split(' ')[0]), cells.Select(cell => cell.Id), $"{id}: the names");
+                Equal(every.Distinct().Count(), OrbitAtlas.Count, $"{id}: a line said twice");
+                for (int i = 0; i < cells.Count; i++)
+                    Equal(every[i], cells[i].Id + " lock: " + (cells[i].Protection == ProtectionKinds.None ? "none" : Protections.Words(cells[i].Protection)), $"{id}: cell {cells[i].Id}");
+                // Without the host's word only the locks are spelled, as before.
+                Sequence(locks, every.Where(line => !line.EndsWith(" lock: none", StringComparison.Ordinal)), $"{id}: the locks alone");
+                Equal(locks.Length, cells.Count(cell => cell.Protection != ProtectionKinds.None), $"{id}: the locked cells");
+            }
+        }
+        Check(demo.Show("mid") && OrbitRailModel.Lines(OrbitRailModel.Cells(demo.State, false), false).Any(), "the mid-solve sample locks nothing");
+        Check(Read("app/Chrome/Ui/OrbitRail.cs").Contains("OrbitRailModel.Lines(rail.Cells(), rail.NamesAll)", StringComparison.Ordinal), "the rail's screen text is not the model's lines");
+
+        // The lamp's line: the first line of the failure, with each absolute path cut to its last name.
+        (string Failure, string Shown)[] failures =
+        {
+            ("first\nsecond", "first"),
+            ("InvalidOperationException: a panel could not repaint\n   at X.Y() in C:\\src\\x.cs:line 4", "InvalidOperationException: a panel could not repaint"),
+            ("FileNotFoundException: Could not find file 'C:\\Users\\some one\\work\\sample-root\\session.json'.\n   at System.IO", "FileNotFoundException: Could not find file 'session.json'."),
+            ("Failed to open file 'C:/Users/someone/AppData/Roaming/app/sample root/atlas.json'.", "Failed to open file 'atlas.json'."),
+            ("could not read /home/someone/work/sample-root/session.json: No such file or directory", "could not read session.json: No such file or directory"),
+            ("\\\\server\\share\\some folder\\my file.6cs is missing", "my file.6cs is missing"),
+            ("the folder C:\\Users\\someone\\work\\ has no sample", "the folder work has no sample"),
+            ("at x.cs:line 12 in C:\\src\\app\\x.cs:line 12", "at x.cs:line 12 in x.cs:line 12"),
+            ("file:///C:/Users/someone/x.json", "file:///x.json"),
+        };
+        foreach ((string failure, string shown) in failures)
+        {
+            Equal(ErrorLog.Line(failure, true), shown, "the lamp's line");
+            Equal(ErrorLog.Line(failure, false), ErrorLog.Line(failure), "a host that did not ask");
+            Check(!ErrorLog.Line(failure, true).Contains("someone", StringComparison.Ordinal) && !ErrorLog.Line(failure, true).Contains("some one", StringComparison.Ordinal), "a folder's name shows: " + ErrorLog.Line(failure, true));
+        }
+        // A line with no absolute path is shown as written: a project path, a URL, a ratio, a source place.
+        foreach (string plain in new[] { "res://sample-root/session.json did not load", "see https://example.org/a/b for the passed/failed count", "Net \u00b7 failed: 3 / 5 / 7 cells",
+            "unknown word `swep`; did you mean `sweep`?", "Residual: O13 \u00b7 5 of 60 not exact", "core/io/file_access.cpp:123 - the file did not open", "Ctrl+/ has no binding", "ratio 1/2 and/or 3" })
+            Equal(ErrorLog.Line(plain, true), plain, "a line with no path");
+        // The log keeps the whole text: only the shown line is cut.
+        var log = new ErrorLog(); log.Add(failures[2].Failure);
+        Equal(log.All[0], failures[2].Failure, "the log's text");
     }
 }

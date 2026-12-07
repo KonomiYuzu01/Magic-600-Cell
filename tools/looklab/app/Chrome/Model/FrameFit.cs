@@ -73,9 +73,13 @@ public static class FrameFit
     // the side docks give way first. A side dock's open panel takes at most its token width times the window's Room, its
     // width over ReferenceWidth times its height over ReferenceHeight (each at most 1), so a smaller window takes a
     // larger part of the docks' width than of the views'. A side panel that would be narrower than SideDockLeast of its
-    // token width folds to its rail instead. A panel the person opens over the fold (B31) keeps its width as before.
+    // token width folds to its rail instead.
+    // The owner's pick O-2 (1) at ADR-D03's A4 (7 December 2026): a panel the person opens by hand over the fold (B31)
+    // scales with the window like the automatic ones, down to SideDockHandFloor of its token width; narrower than
+    // SideDockLeast of its token width, its contents keep that least width and scroll sideways inside it.
     public const int ReferenceWidth = 1920, ReferenceHeight = 1080;
     public const double SideDockLeast = .5;
+    public const double SideDockHandFloor = .25;
 
     // The window's room against the reference window: 1 at the reference size and above, less below it.
     public static double Room(float windowWidth, float windowHeight) =>
@@ -89,13 +93,17 @@ public static class FrameFit
             || Math.Floor(tokenWidth * Room(windowWidth, windowHeight)) < Math.Ceiling(tokenWidth * SideDockLeast));
 
     // A side dock's shown panel, at most `share` of a known window width (ChromeFrame.DockShare): its token width times
-    // the room, or, shown over the fold (B31), its token width as before.
+    // the room; shown by hand over the fold (B31, O-2), never less than SideDockHandFloor of its token width.
     public static int SideDockWidth(int tokenWidth, float windowWidth, float windowHeight, double share, bool overFold)
     {
         if (windowWidth <= 0) return tokenWidth;
-        double width = overFold ? tokenWidth : Math.Floor(tokenWidth * Room(windowWidth, windowHeight));
+        double width = Math.Floor(tokenWidth * Room(windowWidth, windowHeight));
+        if (overFold) width = Math.Max(width, Math.Ceiling(tokenWidth * SideDockHandFloor));
         return (int)Math.Min(width, Math.Floor(windowWidth * share));
     }
+
+    // O-2: the least width a side panel's contents keep; in a narrower panel they scroll sideways (DockScroll).
+    public static int SideDockContentLeast(int tokenWidth) => (int)Math.Ceiling(tokenWidth * SideDockLeast);
 
     // The bottom dock's open panel: its token height, at most BottomDockShare of a known window height.
     public static int BottomDockBody(int tokenHeight, float windowHeight) =>

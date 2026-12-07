@@ -425,5 +425,147 @@ class F5Minors(unittest.TestCase):
         self.assertIn("D-F5: raised on every click", text(LAB / "app" / "Chrome" / "Ui" / "OrbitRail.cs"))
 
 
+class D6CommandBar(unittest.TestCase):
+    """Part 2, D6 (ADR-D03.36, .37; T4-Q1 (1), T4-Q7 (1)): the command bar opens in the routed view's status line
+    without dimming, echoes its call there with its result, and Enter opens it from a view context while F4 stays."""
+
+    def test_the_bar_has_a_row_and_enter_in_the_two_view_contexts(self):
+        import json
+        design = LAB / "data" / "design"
+        rows = {row["id"]: row for row in json.loads(text(design / "command-rows-d03.json"))["commands"]}
+        self.assertEqual((rows["script.bar"]["label"], rows["script.bar"]["request"]), ("Command bar", "CR-D03-13"))
+        # The lab registers the same id with the same label, and only where no row has it.
+        scripts = text(LAB / "app" / "Live" / "LabScripts.cs")
+        self.assertIn('("script.bar", "Command bar", ', scripts)
+        self.assertIn("if (!registry.Commands.ContainsKey(id)) registry.Add(", scripts)
+        over = json.loads(text(design / "keymap-d03.json"))["bindings"]
+        self.assertEqual(sorted((b["key"], b["context"]) for b in over if b["command"] == "script.bar"),
+                         [("Enter", "global-view"), ("Enter", "local-view")])
+        base = json.loads(text(design / "keymap.json"))["bindings"]
+        self.assertEqual([b for b in base if b["key"] == "Enter"], [])
+        self.assertNotIn('"script.bar"', text(design / "keymap.json"))
+        self.assertIn('frame.HostKeys["F4"] = () => run("script.bar", null);', text(LAB / "app" / "Live" / "SampleMount.cs"))
+        # The row is registered before the overlay that binds it is read.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertLess(chrome.index("d03Drafts = ShellRows.AddDrafts(registry, folder);"), chrome.index("RowsA.KeyOverlay"))
+
+    def test_the_bar_opens_in_the_routed_views_status_line_and_echoes_there(self):
+        self.assertIn("(nameof(D03D6TheBarEchoesItsCall), D03D6TheBarEchoesItsCall)", text(LAB / "tests" / "D03DTests.cs"))
+        bar = text(LAB / "app" / "Chrome" / "Ui" / "ScriptWidgets.cs")
+        for needs in ("public Func<Rect2?>? Place { get; set; }", "public event Action<string>? Entering;", "public event Action<string>? Ran;",
+                      "Rect2? place = IsInsideTree() ? Place?.Invoke() : null; Docked = place != null;",
+                      "Input.FocusExited += () => { if (Docked) Close(); };"):
+            self.assertIn(needs, bar)
+        overlay = text(LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs")
+        self.assertIn("protected void Dock(Rect2? at)", overlay)
+        self.assertIn("ground.Visible = at == null;", overlay)
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        for needs in ("public Rect2 FooterRect => footerBox.GetGlobalRect();", "public void SayIn(ViewFrame? view, string line, bool warning = false)",
+                      "public ViewFrame RoutedView => "):
+            self.assertIn(needs, frame)
+        # Only the shell gives the bar a place, with D02 on in sample mode; Look Lab's bar stays ADR-D01's overlay.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)")
+        block = chrome[on:on + 1900]
+        for needs in ("commandBar.Place = () => { barView = frame.RoutedView; return barView.FooterRect; };",
+                      "commandBar.Entering += _ => barSaid = frame.Said;", "commandBar.Ran += typedLine =>",
+                      "frame.SayIn(barView, KeyNotice.Echo("):
+            self.assertIn(needs, block)
+        self.assertNotIn(".Place = ", "".join(text(path) for path in (LAB / "app" / "Live").rglob("*.cs")))
+        self.assertIn("public static string Echo(string command, string? argument)", text(LAB / "app" / "Chrome" / "Model" / "Commands.cs"))
+        self.assertIn("public static string Echo(string call, string? label, string? result)", text(LAB / "app" / "Chrome" / "Model" / "KeyNotice.cs"))
+
+
+class D7Rerun(unittest.TestCase):
+    """Part 2, D7 (ADR-D03.54; T5-Q10 (1)): a stopped job's Tasks row offers Rerun; its host runs it again."""
+
+    def test_a_stopped_job_offers_rerun_where_the_shell_names_a_host(self):
+        self.assertIn("(nameof(D03D7AStoppedJobOffersRerun), D03D7AStoppedJobOffersRerun)", text(LAB / "tests" / "D03DTests.cs"))
+        model = text(LAB / "app" / "Chrome" / "Model" / "Inspect.cs")
+        for needs in ("public IDictionary<string, Action<TaskItem>> Reruns { get; }",
+                      "public bool CanRerun(TaskItem task) => task.State == TaskState.Cancelled && Reruns.ContainsKey(task.Origin) && !asked.Contains(task.Id);",
+                      "public bool Rerun(int id)", 'public const string RerunWord = "Rerun"'):
+            self.assertIn(needs, model)
+        panel = text(LAB / "app" / "Chrome" / "Ui" / "InspectorPanels.cs")
+        self.assertIn("if (Model.CanRerun(task))", panel)
+        self.assertIn('again.Name = "TaskRerun";', panel)
+        # The scripts host sends a rerun through the host's run, so it passes the same gate and joins the queue.
+        scripts = text(LAB / "app" / "Live" / "LabScripts.cs")
+        body = scripts[scripts.index("public void Rerun(TaskItem task)"):]
+        self.assertIn("run(entry.Command, null);", body[:600])
+        # Only the shell names hosts, with D02 on in sample mode: without it no row offers Rerun.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)")
+        self.assertIn('jobs.Reruns["script"] = mount.Scripts.Rerun; jobs.Reruns["tasks"] = _ => mount.Inspect.StartTask();', chrome[on:on + 1200])
+        self.assertNotIn("Reruns[", "".join(text(path) for path in (LAB / "app").rglob("*.cs") if path.name != "Inspect.cs"))
+        # The stop's notice names the key and the job (A10, A11).
+        arm = text(LAB / "app" / "Chrome" / "Model" / "EscArm.cs")
+        self.assertIn("StoppedWords", arm)
+        self.assertIn("case EscStep.Stopped: frame.Say(EscArm.StoppedWords(job!)); return true;", chrome)
+
+
+class D8DumpAndLamp(unittest.TestCase):
+    """Part 2, D8 (run findings): the rail's dump lines name all 35 cells, and the lamp shows no raw path."""
+
+    @staticmethod
+    def dumps(rail: str) -> list[dict]:
+        sys.path.insert(0, str(SHELL))
+        try:
+            import importlib
+            run = importlib.import_module("d02_run")
+        finally:
+            sys.path.remove(str(SHELL))
+        chip = ["Net \u00b7 unchecked", "Strict \u00b7 unchecked", "Net \u00b7 unchecked"]
+        frames = {1: chip[0], 3: chip[1], 5: chip[2]}
+        return run, [{"do": do, "lines": [["rail", rail]] + ([["frame", frames[i]]] if i in frames else [])}
+                     for i, do in enumerate(run.RAIL_LOCK_STEPS)]
+
+    def test_the_rail_names_every_cell_by_the_name_a_click_takes(self):
+        self.assertIn("(nameof(D03D8TheDumpNamesEveryCell), D03D8TheDumpNamesEveryCell)", text(LAB / "tests" / "D03DTests.cs"))
+        model = text(LAB / "app" / "Chrome" / "Model" / "Solving.cs")
+        self.assertIn('public static string Line(RailCell cell) => $"{cell.Id} lock: {Protections.Words(cell.Protection)}";', model)
+        self.assertIn("cells.Where(cell => all || cell.Protection != ProtectionKinds.None).Select(Line);", model)
+        rail = text(LAB / "app" / "Chrome" / "Ui" / "OrbitRail.cs")
+        self.assertIn("public bool NamesAll { get; set; }", rail)
+        self.assertIn('public string LockWords => string.Join("\\n", OrbitRailModel.Lines(rail.Cells(), rail.NamesAll));', rail)
+        # Only the shell asks for every cell, with D02 on in sample mode: Look Lab's rail spells its locks as before.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)")
+        self.assertIn("sample.Solve.Rail.NamesAll = true;", chrome[on:on + 1400])
+        self.assertNotIn("NamesAll = ", "".join(text(path) for path in (LAB / "app").rglob("*.cs")))
+        # A click by text takes a cell's id or its whole dump line.
+        self.assertIn("if (all[i].Id == wanted || OrbitRailModel.Line(all[i]) == wanted)", text(PROJECT / "D02" / "ShellJumble.cs"))
+
+    def test_the_rail_locks_row_reads_a_rail_that_names_every_cell(self):
+        locked = ["O01 lock: whole orbit", "O02 lock: positions", "O03 lock: identities", "O04 lock: positions, a block"]
+        every = locked + [f"O{i:02d} lock: none" for i in range(5, 36)]
+        self.assertEqual(len(every), 35)
+        for lines in (locked, every):
+            run, dumps = self.dumps("\n".join(lines))
+            self.assertEqual(run.expect_rail_locks(dumps, {}, None), [])
+        # A rail of open cells only spells no lock, and a line that names no kind is still refused.
+        run, dumps = self.dumps("\n".join(f"O{i:02d} lock: none" for i in range(1, 36)))
+        self.assertIn("step 1: the rail spells no lock", run.expect_rail_locks(dumps, {}, None))
+        run, dumps = self.dumps("\n".join(locked + ["O05 lock: partial", "O06 open"]))
+        problems = run.expect_rail_locks(dumps, {}, None)
+        self.assertTrue(any("O05 lock: partial" in problem and "O06 open" in problem for problem in problems), problems)
+
+    def test_the_lamp_and_problems_show_a_file_by_its_name(self):
+        log = text(LAB / "app" / "Chrome" / "Model" / "ErrorLog.cs")
+        self.assertIn("public static string Line(string text, bool names) => names ? Paths.Replace(Line(text), path => Leaf(path.Value)) : Line(text);", log)
+        # The log file still takes the whole text: only the shown line is cut.
+        self.assertIn('File.AppendAllText(file, DateTime.Now.ToString("HH:mm:ss ", System.Globalization.CultureInfo.InvariantCulture) + text + "\\n");', log)
+        errors = text(LAB / "app" / "Chrome" / "Ui" / "ChromeErrors.cs")
+        self.assertIn("public static bool FileNames { get; set; }", errors)
+        self.assertIn("first = ErrorLog.Line(now.Fresh[0], ChromeErrors.FileNames);", errors)
+        self.assertIn("Problems.Report(Severity.Error, ErrorLog.Line(failure, ChromeErrors.FileNames), Source, 0);", errors)
+        # The shell turns it on with D02 on, before the sample mounts the lamp; nothing in Look Lab does.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("ChromeErrors.FileNames = ShellJumble.On;", chrome)
+        self.assertLess(chrome.index("ChromeErrors.FileNames = ShellJumble.On;"), chrome.index("new SampleMount("))
+        self.assertLess(chrome.index("ChromeErrors.FileNames = ShellJumble.On;"), chrome.index("ChromeErrors.Mount("))
+        self.assertNotIn("FileNames = ", "".join(text(path) for path in (LAB / "app").rglob("*.cs")))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -571,7 +571,7 @@ public static class ScreenWords
             ["row"] = r, ["key"] = cap.Key, ["legend"] = cap.Legend, ["state"] = CapState(cap.State), ["changed"] = cap.Changed,
             ["label"] = cap.Grip != null || cap.Label == null ? null
                 : cap.State == KeyCapState.OutOfContext && cap.Context != null && KeyMapModel.Where.TryGetValue(cap.Context, out string? place) ? cap.Label + " (" + place + ")"
-                : cap.State == KeyCapState.Disclosed ? KeyDisclosure.Word + " · " + cap.Label : cap.Label,
+                : cap.State == KeyCapState.Disclosed ? KeyDisclosure.Word + " · " + cap.Label : cap.State == KeyCapState.Armed ? EscArm.Word + " · " + cap.Label : cap.Label,
         })).ToArray();
 
     private static string CapState(KeyCapState state) => state switch
