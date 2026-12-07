@@ -58,6 +58,9 @@ CPU_CHECKS = {
     "preview poses and panes",
     # ADR-D02 B21: the raw view's focus and the antipode chart's handedness.
     "raw view",
+    # ABI 11: a view's pan: its checks, kept by the other view setters, recorded with each frame and carried by the
+    # ID pass of the frame it picks in (the owner's item of 1 December 2026).
+    "view pan",
 }
 DXC_LIBRARIES = ("dxcompiler.dll", "dxil.dll")
 BUILD_TEXT = {".make", ".cmake", ".d", ".rsp", ".ninja"}

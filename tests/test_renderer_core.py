@@ -158,7 +158,11 @@ class BuildTests(unittest.TestCase):
         self.assertEqual(values["SHADERS"], built)
         self.assertEqual(len(built), 8)
         self.assertTrue({"id_ps.dxil", "lattice_cs.dxil", "product_ps.dxil", "product_vs.dxil"} <= set(built))
-        self.assertEqual(len(values["CPU_CHECKS"]), 42)
+        self.assertEqual(len(values["CPU_CHECKS"]), 43)
+        # The self-test's own check names, so a check added to selftest.cpp without its name here fails on Linux too.
+        selftest = (CORE / "src" / "selftest.cpp").read_text(encoding="utf-8")
+        self.assertEqual(set(re.findall(r'suite\.check\("([^"]+)"', selftest)), values["CPU_CHECKS"])
+        self.assertIn("view pan", values["CPU_CHECKS"])  # the owner's pan of 1 December 2026, ABI 11
         self.assertIn("preview poses and panes", values["CPU_CHECKS"])
         self.assertIn("raw view", values["CPU_CHECKS"])  # ADR-D02 B21, the stereographic projection and the antipode pane
         self.assertIn("pane arguments", values["CPU_CHECKS"])  # ADR-D02 B18a, ABI 8
