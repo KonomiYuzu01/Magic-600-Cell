@@ -1793,6 +1793,24 @@ Block 3: 39 hours, 7 steps.
 - **Add:** each main view draws the case C9 gives, with the placeholder instruments (`arrow.state`, and the new marks
   as plain glyphs); a change of case is a cut. The dump names the case per view. A test of the click rule on both
   puzzles: a plain click picks, Ctrl+click twists, and no drag commits.
+- **As built (the arrow):**
+  - `Chrome/Ui/ArrowLayer.cs` is one view's layer. It lies over the block map and under the strip's anchors, takes
+    no input, and draws what `StateArrow.Of` answers for that view's own two points. It reads the case again each
+    frame and draws again when the case, the mark or an end has changed, so a change of case is a cut.
+  - The placeholders are the art hooks list's (section 11.1), in the colour of `arrow.state`, because the design
+    system has no slot for the new marks yet: the overlap mark is a ring at the Target's anchor, with a dot inside
+    for "toward" and a cross for "away"; the outside mark is a short bar, on the pane's edge with a chevron where it
+    has a direction. A derived Wanted piece has a dashed shaft. The arrow's square stands only at a placed head.
+  - L_min is four times the grip mark's radius at the present density (`ArrowLayer.MinLength`). It, the band and the
+    depth margin are first values for the sitting.
+  - Only the shell turns the arrow on, with D02 on and sample data (`SampleMount.DrawArrows`). Global judges by the
+    chart it draws; Local judges in the opening the core draws it in, and its memory of case (c) is also cleared
+    when it changes between the cap's chart and a raw chart.
+  - The dump (`c_views.arrow`) holds, per view, the case by its letter, the two ends, the mark and its place, and
+    whether the Wanted piece is derived. It holds no length. `arrow_problems` judges it against the strip's anchors
+    in the same dump, at every step where the base-pick and the Hopf-anchor runs check the anchors.
+  - The d03-ui lane drives the layer through cases (b) to (e), the band and a change of chart, and the undefined
+    strip, on points it names itself.
 - **Machine:** L, F; the drawn arrow is a window row. 6 hours.
 
 **C11. Local plans.** ADR-D03.15; T2-Q1 (1); D03-C-01, C-05.
@@ -2000,7 +2018,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 15 | A real click on an open orbit's rail cell | D8; ADR-D03, section 10 |
 | 16 | Esc: close the palette while the sample job runs (no stop); Esc twice with nothing open (stop); Rerun | A11, D7 |
 | 17 | Typing with no field focused: which keys still act, and that each names itself | A10, A13 |
-| 18 | The state arrow in Global and Local while the camera turns: arrow, overlap mark and outside mark, with no flicker at the band | C9, C10 |
+| 18 | The state arrow in Global and Local while the camera turns: arrow, overlap mark and outside mark, with no flicker at the band. With `--d02 --sample`: step the Target with E and see each view cut between the arrow, the ring (with its dot or cross) and the bar at the edge, never sliding between two of them; the arrow lies under the anchors and over the block map; in Local it stays inside the opening; judge whether L_min (four mark radii), the band and the depth margin (0.08) read well, and name new values if not | C9, C10 |
 | 19 | The block map's outlines, the moved outline of a selected History entry and the tint after an adoption | C8, C14, C16 |
 | 20 | Dragging a pane to a refused zone; a layout preview's Apply and Dismiss | C18, C20 |
 | 21 | The radial drag editor and the Grip frame radial's two-key paths, by hand | A15, A18 |

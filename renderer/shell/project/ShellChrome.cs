@@ -542,6 +542,8 @@ public sealed class ShellChrome
             };
             // C8 (ADR-D03.21): each view draws the block map of the solver's blocks.
             sample.Solve.DrawsBlocks = true;
+            // C10 (ADR-D03.24): each main view draws the state arrow, by the case of its own two points.
+            sample.DrawArrows(() => ShellHopf.Drawn == ShellHopf.Rings ? "rings" : ShellHopf.Drawn == ShellHopf.Sheet ? "sheet" : "chain");
         }
         Run = Execute;
         _openContextMenu = contextMenu == null ? null : at => ExecuteAt("menu.context.open", null, at);

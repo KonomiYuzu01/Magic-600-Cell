@@ -139,6 +139,77 @@ def block_problems(step: int, dump: dict) -> list[str]:
     return problems
 
 
+# What the arrow layer draws of the state arrow (Chrome/Ui/ArrowLayer.cs): its case, its two ends and its mark.
+ARROW_DRAWN = {"case", "derived", "head", "mark", "mark_at", "tail"}
+# The marks each case may carry (ADR-D03.25).
+ARROW_MARKS = {
+    "a": {None}, "b": {None}, "c": {"mark.overlap.unsigned", "mark.overlap.toward", "mark.overlap.away"},
+    "d": {None, "mark.outside.directed"}, "e": {None, "mark.outside.undirected"}, "f": {None},
+}
+
+
+def arrow_problems(step: int, dump: dict) -> list[str]:
+    """C10 (ADR-D03.24, .25): the state arrow each main view draws, judged against the strip's anchors in the same
+    dump. The case is the view's own, so Global and Local may differ. An arrow is drawn in (b) and in (d) alone; in (b)
+    its tail is the Wanted piece's anchor and its head the Target's; a case that needs both ends placed is given only
+    where the view draws both anchors; every place is inside the view; nothing but what is drawn is carried, and no
+    length among it (ADR-D03.26)."""
+    shown = views(dump)
+    arrows = shown.get("arrow")
+    if not isinstance(arrows, dict):
+        return [f"step {step}: the dump carries no state arrow"]
+    problems = []
+
+    def point(value):
+        if not isinstance(value, dict) or set(value) != {"x", "y"}:
+            return None
+        x, y = value["x"], value["y"]
+        return (x, y) if all(isinstance(v, (int, float)) and math.isfinite(v) for v in (x, y)) else None
+
+    for view in ("Global", "Local"):
+        drawn = arrows.get(view)
+        if drawn is None:
+            problems.append(f"step {step}: {view} has no arrow layer")
+            continue
+        extra = sorted(set(drawn) - ARROW_DRAWN)
+        if extra:
+            problems.append(f"step {step}: {view}'s arrow carries {extra}, not drawn on screen")
+        case, mark = drawn.get("case"), drawn.get("mark")
+        if case not in ARROW_MARKS:
+            problems.append(f"step {step}: {view}'s arrow is in the case {case!r}, not one of (a) to (f)")
+            continue
+        if mark not in ARROW_MARKS[case]:
+            problems.append(f"step {step}: {view}'s arrow in case ({case}) carries the mark {mark}")
+        tail, head, mark_at = point(drawn.get("tail")), point(drawn.get("head")), point(drawn.get("mark_at"))
+        has_arrow = tail is not None and head is not None
+        if (drawn.get("tail") is None) != (drawn.get("head") is None) or (has_arrow and tail == head):
+            problems.append(f"step {step}: {view} draws an arrow with one end, or with no length")
+        if has_arrow and case not in ("b", "d"):
+            problems.append(f"step {step}: {view} draws an arrow in case ({case})")
+        if case == "b" and not has_arrow:
+            problems.append(f"step {step}: {view} is in case (b) and draws no arrow")
+        if (mark is None) != (drawn.get("mark_at") is None):
+            problems.append(f"step {step}: {view}'s mark and its place do not go together")
+        for name, place in (("tail", tail), ("head", head), ("mark", mark_at)):
+            if place is not None and not all(0 <= v <= 1 for v in place):
+                problems.append(f"step {step}: {view}'s arrow has its {name} at {place}, off the view")
+        anchors = {anchor.get("name"): (anchor.get("x"), anchor.get("y")) for anchor in (shown.get("anchors") or {}).get(view) or []}
+        both = "wanted" in anchors and "target" in anchors
+        if case in ("b", "c") and not both:
+            problems.append(f"step {step}: {view} is in case ({case}) without both the Wanted and the Target anchors")
+        if case in ("d", "e") and both:
+            problems.append(f"step {step}: {view} is in case ({case}) although it draws both anchors")
+
+        def near(a, b):
+            return a is not None and b is not None and all(isinstance(v, (int, float)) for v in b) and math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-6
+
+        if case == "b" and both and has_arrow and not (near(tail, anchors["wanted"]) and near(head, anchors["target"])):
+            problems.append(f"step {step}: {view}'s arrow does not run from the Wanted piece's anchor to the Target's")
+        if case == "c" and both and not near(mark_at, anchors["target"]):
+            problems.append(f"step {step}: {view}'s overlap mark is not at the Target's anchor")
+    return problems
+
+
 def local_anchor_problems(step: int, dump: dict) -> list[str]:
     """Local's anchors, asserted where they must show: Local frames one cell's turning region, so when the strip's
     Target stands for a slot in the framed cell (model_slot of the strip's orbit and Target) and Global draws the
@@ -212,6 +283,7 @@ def expect_base_pick(dumps: list[dict], source: dict, state: str | None, pieces:
     for step in range(1, len(BASE_PICK_STEPS), 2):
         problems += anchor_problems(step, dumps[step])
         problems += block_problems(step, dumps[step])
+        problems += arrow_problems(step, dumps[step])
     for step in SELECTED_AT:
         problems += selection_problems(step, dumps[step], pieces)
         problems += local_anchor_problems(step, dumps[step])
@@ -296,6 +368,7 @@ def expect_hopf_anchors(dumps: list[dict], source: dict, state: str | None) -> l
         if drawn != chart:
             problems.append(f"step {step}: Global draws the {drawn}, not the {chart}")
         problems += anchor_problems(step, dumps[step])
+        problems += arrow_problems(step, dumps[step])
     at = {step: global_anchor(dumps[step], "target") for step in HOPF_CHARTS}
     if any(place is None for place in at.values()):
         problems.append(f"the Target's anchor is missing in Global at a step: {at}")

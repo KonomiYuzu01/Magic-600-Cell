@@ -70,6 +70,10 @@ def imported(name: str):
         sys.path.remove(str(SHELL))
 
 
+# C10: what a view's arrow layer dumps where one end has no projection (case (e)) and no mark is drawn.
+NO_ARROW = {"case": "e", "derived": False, "head": None, "mark": None, "mark_at": None, "tail": None}
+
+
 class BasePick(unittest.TestCase):
     """C1 (D03-C-18, D03-C-02): the d03-c-base-pick script, its expectation on synthetic dumps, and the shell's wiring.
     The dumps themselves need the product window (the gate sitting's row 4)."""
@@ -99,6 +103,7 @@ class BasePick(unittest.TestCase):
                                     "target": target, "orbit": 0, "anchors": anchors,
                                     "blocks": {"Global": [{"block": "Corner block", "outlined": False, "piece": "pc0000",
                                                            "x": .3, "y": .3}], "Local": []},
+                                    "arrow": {"Global": dict(NO_ARROW), "Local": dict(NO_ARROW)},
                                     "status_lines": {"Global": status, "Local": status}}}}
 
     def good(self) -> list[dict]:
@@ -156,6 +161,9 @@ class BasePick(unittest.TestCase):
             "Local has no anchor layer": lambda d: d[3]["d03"]["c_views"]["anchors"].update(Local=None),
             "carries no strip anchors": lambda d: d[3]["d03"]["c_views"].pop("anchors"),
             "carries no block map": lambda d: d[3]["d03"]["c_views"].pop("blocks"),
+            "carries no state arrow": lambda d: d[3]["d03"]["c_views"].pop("arrow"),
+            "Global draws an arrow in case (e)": lambda d: d[5]["d03"]["c_views"]["arrow"]["Global"].update(
+                tail={"x": .2, "y": .2}, head={"x": .4, "y": .6}),
             "Local anchors a block": lambda d: d[5]["d03"]["c_views"]["blocks"].update(
                 Local=[{"block": "Corner block", "outlined": False, "piece": "pc0000", "x": .3, "y": .3}]),
             "outside sample mode": lambda d: d[2].update(sample=False),
@@ -231,7 +239,8 @@ class HopfAnchors(unittest.TestCase):
         anchors = [{"name": "target", "x": target[0], "y": target[1], "on_piece": False}]
         return {"do": step, "sample": True, "lines": [],
                 "d03": {"c_views": {"outline": {"hover": None, "selection": None, "revision": 3}, "chart": chart,
-                                    "target": 4, "orbit": 0, "anchors": {"Global": anchors, "Local": []}}}}
+                                    "target": 4, "orbit": 0, "anchors": {"Global": anchors, "Local": []},
+                                    "arrow": {"Global": dict(NO_ARROW), "Local": dict(NO_ARROW)}}}}
 
     def good(self) -> list[dict]:
         places = [("chain", (.3, .4)), ("chain", (.3, .4)), ("rings", (.3, .4)), ("rings", (.6, .2)),
@@ -262,6 +271,8 @@ class HopfAnchors(unittest.TestCase):
             "Global draws none of the strip's anchors": lambda d: d[3]["d03"]["c_views"]["anchors"].update(Global=[]),
             "did not follow the rings": spoil_anchor(3, (.3, .4)),
             "the drag turned the rings but not": spoil_anchor(5, (.6, .2)),
+            "carries no state arrow": lambda d: d[5]["d03"]["c_views"].pop("arrow"),
+            "Local has no arrow layer": lambda d: d[3]["d03"]["c_views"]["arrow"].update(Local=None),
             "the revision moved": lambda d: d[4]["d03"]["c_views"]["outline"].update(revision=4),
             "outside sample mode": lambda d: d[0].update(sample=False),
         }
@@ -914,6 +925,138 @@ class C9StateArrow(unittest.TestCase):
         for name in ("D03C9TheSixCases", "D03C9TheBandAndItsMemory", "D03C9NoCaseReadsTheResidual", "D03C9NoArrowWhereTheStripShowsUndefined",
                      "D03C9PlacesTellOutsideFromNoProjection"):
             self.assertEqual(tests.count(name), 3, name)
+
+
+class C10StateArrowDrawn(unittest.TestCase):
+    """C10 (ADR-D03.24, .25; T2-K2 (o); D03-C-15, part): each main view draws the case C9 gives. The drawing is the
+    d03-ui lane's and the window's; these pin the layer, its place between the block map and the anchors, that only
+    the shell turns it on, what the dump carries, and the expectation that judges a run's dumps."""
+
+    def test_the_layer_draws_the_models_case_and_takes_no_input(self):
+        layer = text(LAB / "app" / "Chrome" / "Ui" / "ArrowLayer.cs")
+        self.assertIn("public sealed partial class ArrowLayer : Control", layer)
+        self.assertIn("public ArrowLayer(Func<TokenSet> tokens, Func<ArrowDrawing?> drawing, Func<Rect2>? pane = null)", layer)
+        self.assertIn("MouseFilter = MouseFilterEnum.Ignore;", layer)
+        # L_min reads the density and nothing of the state.
+        self.assertIn("public static float MinLength(TokenSet tokens) => GripMarks.Radius(tokens) * 4f;", layer)
+        # A change of case is a cut: nothing is animated between two cases.
+        for word in ("Tween", "Lerp", "Animation", "Residual"):
+            self.assertNotIn(word, layer)
+        # The marks are the art hooks list's placeholders, in the arrow's own role colour.
+        glyphs = text(LAB / "app" / "Chrome" / "Ui" / "InstrumentGlyphs.cs")
+        self.assertIn("public static bool State(CanvasItem on, Vector2 tail, Vector2 head, bool derived, bool square, TokenSet tokens)", glyphs)
+        self.assertIn("public static void Overlap(CanvasItem on, Vector2 at, int sign, TokenSet tokens)", glyphs)
+        self.assertIn("public static void Outside(CanvasItem on, Vector2 at, Vector2? outward, TokenSet tokens)", glyphs)
+        self.assertEqual(glyphs.count("tokens.C(StateArrow.Instrument)"), 2)
+        hooks = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-art-hooks.md")
+        self.assertIn("A ring at the Target's anchor; a dot inside it for \"toward\", a cross for \"away\"", hooks)
+        self.assertIn("A short bar on the pane's edge; with a chevron when the direction is known", hooks)
+        model = text(LAB / "app" / "Chrome" / "Model" / "StateArrow.cs")
+        self.assertIn("public static int? OverlapSign(string? mark) => mark switch { OverlapUnsigned => 0, OverlapToward => 1, OverlapAway => -1, _ => null };", model)
+        self.assertIn("public static bool? OutsideHasDirection(string? mark) => mark switch { OutsideDirected => true, OutsideUndirected => false, _ => null };", model)
+
+    def test_the_arrow_lies_over_the_block_map_and_under_the_anchors(self):
+        solve = text(LAB / "app" / "Live" / "LabSolve.cs")
+        attach = solve[solve.index("private void Attach()"):]
+        attach = attach[:attach.index("Line.Refresh();")]
+        blocks, arrow, anchors = (attach.index(f"frame.Global.Slot.AddChild({name});") for name in ("GlobalBlocks", "GlobalArrow", "GlobalAnchors"))
+        self.assertLess(blocks, arrow)
+        self.assertLess(arrow, anchors)
+        self.assertIn("{ Visible = globalArrow != null }", attach)
+        self.assertIn("{ Visible = localArrow != null }", attach)
+        # The memory of case (c) is for the committed revision, the view's chart and its pane's size, and the strip's
+        # own switch says where no arrow is drawn.
+        self.assertIn('memory.At(state.Revision, view.Chart(), FormattableString.Invariant($"{size.X:0}x{size.Y:0}"));', solve)
+        self.assertIn("return StateArrow.Of(state, Strip.Undefined, End(state.WantedAt), End(state.Target), new ArrowMetrics(size.X, size.Y, ArrowLayer.MinLength(frame.Tokens)), memory);", solve)
+
+    def test_only_the_shell_turns_the_arrow_on_and_each_view_has_its_own_points(self):
+        mount = text(LAB / "app" / "Live" / "SampleMount.cs")
+        draw = mount[mount.index("public void DrawArrows(Func<string> globalChart)"):]
+        draw = draw[:draw.index("\n    }\n") + 1]
+        self.assertIn("if (Places is not { } places) return;", draw)
+        self.assertIn("places.Seer(Global)", draw)
+        self.assertIn("places.Seer(() => LocalView?.Invoke())", draw)
+        # Local's arrow is laid in the opening the core draws Local in, as Local's anchors are.
+        self.assertIn("frame.LocalOpening.Position - frame.Local.Slot.GetGlobalRect().Position, frame.LocalOpening.Size", draw)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)")
+        self.assertIn("sample.DrawArrows(() => ShellHopf.Drawn == ShellHopf.Rings ?", chrome[on:on + 2800])
+        every = "".join(text(path) for path in (LAB / "app").rglob("*.cs"))
+        self.assertNotIn("sample.DrawArrows(", every)
+        # Look Lab's own frame describes no view: besides the mount, only the d03-ui check of the layer does.
+        callers = {path.name for path in (LAB / "app").rglob("*.cs") if ".DrawArrows(" in text(path)}
+        self.assertEqual(callers, {"SampleMount.cs", "D03UiC.cs"})
+
+    def test_the_dump_holds_only_what_the_arrow_layer_draws(self):
+        c = imported("d03_c")
+        self.assertEqual(c.ARROW_DRAWN, {"case", "derived", "head", "mark", "mark_at", "tail"})
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn('views["arrow"] = ', rows)
+        arrow = rows[rows.index("private static object? Arrow(ArrowLayer? layer)"):]
+        arrow = arrow[:arrow.index("};")]
+        self.assertEqual(set(re.findall(r'\["([a-z_]+)"\]\s*=', arrow)), c.ARROW_DRAWN)
+        # No length leaves the model as a value (ADR-D03.26).
+        self.assertNotIn("Length", arrow)
+        # The marks a case may carry are the model's names.
+        model = text(LAB / "app" / "Chrome" / "Model" / "StateArrow.cs")
+        for marks in c.ARROW_MARKS.values():
+            for mark in marks - {None}:
+                self.assertIn(f'"{mark}"', model)
+        self.assertEqual(sorted(c.ARROW_MARKS), ["a", "b", "c", "d", "e", "f"])
+        self.assertIn("public static string Letter(ArrowCase found) => ((char)('a' + (int)found)).ToString();", model)
+
+    def test_the_run_checks_the_arrow_each_view_draws(self):
+        c = imported("d03_c")
+        wanted, target = {"name": "wanted", "x": .25, "y": .5}, {"name": "target", "x": .75, "y": .5}
+        at = lambda anchor: {"x": anchor["x"], "y": anchor["y"]}
+
+        def arrow(case, tail=None, head=None, mark=None, mark_at=None, **more):
+            return dict({"case": case, "derived": False, "head": head, "mark": mark, "mark_at": mark_at, "tail": tail}, **more)
+
+        def dump(Global, Local, global_anchors=(wanted, target), local_anchors=(target,)):
+            return {"d03": {"c_views": {"arrow": {"Global": Global, "Local": Local},
+                                        "anchors": {"Global": list(global_anchors), "Local": list(local_anchors)}}}}
+
+        apart, nothing = arrow("b", at(wanted), at(target)), arrow("e")
+        edge = {"x": 1.0, "y": .5}
+        good = [
+            dump(apart, nothing),
+            dump(arrow("c", mark="mark.overlap.toward", mark_at=at(target)), arrow("e", mark="mark.outside.undirected", mark_at=at(target))),
+            dump(arrow("a"), arrow("f"), global_anchors=(target,), local_anchors=()),
+            dump(arrow("d", at(target), edge, "mark.outside.directed", edge), arrow("d"), global_anchors=(target,)),
+        ]
+        for n, fine in enumerate(good):
+            self.assertEqual(c.arrow_problems(1, fine), [], n)
+        cases = {
+            "carries no state arrow": {"d03": {"c_views": {}}},
+            "Local has no arrow layer": dump(apart, None),
+            "not drawn on screen": dump(dict(apart, length=31.5), nothing),
+            "not one of (a) to (f)": dump(arrow("g"), nothing),
+            "in case (b) carries the mark": dump(dict(apart, mark="mark.overlap.unsigned", mark_at=at(target)), nothing),
+            "with one end, or with no length": dump(arrow("b", None, at(target)), nothing),
+            "draws an arrow in case (c)": dump(arrow("c", at(wanted), at(target), "mark.overlap.away", at(target)), nothing),
+            "is in case (b) and draws no arrow": dump(arrow("b"), nothing),
+            "do not go together": dump(arrow("c", mark="mark.overlap.away"), nothing),
+            "off the view": dump(arrow("d", at(target), {"x": 1.25, "y": .5}), nothing, global_anchors=(target,)),
+            "without both the Wanted and the Target anchors": dump(apart, nothing, global_anchors=(target,)),
+            "although it draws both anchors": dump(arrow("d", at(target), edge), nothing),
+            "does not run from the Wanted piece's anchor": dump(arrow("b", at(target), at(wanted)), nothing),
+            "overlap mark is not at the Target's anchor": dump(arrow("c", mark="mark.overlap.unsigned", mark_at=at(wanted)), nothing),
+        }
+        for words, spoiled in cases.items():
+            with self.subTest(words):
+                found = c.arrow_problems(1, spoiled)
+                self.assertTrue(any(words in problem for problem in found), found)
+        # Both runs that check the strip's anchors check the arrow at the same steps.
+        sidecar = text(SHELL / "d03_c.py")
+        self.assertEqual(sidecar.count("problems += arrow_problems(step, dumps[step])"), 2)
+
+    def test_the_checks_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        self.assertEqual(tests.count("D03C10TheLettersTheMarksAndThePane"), 3)
+        ui = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertEqual(ui.count("StateArrowFollowsTheCase(frame, fault)"), 1)
+        self.assertIn("private static void StateArrowFollowsTheCase(ChromeFrame frame, string fault)", ui)
 
 
 if __name__ == "__main__":

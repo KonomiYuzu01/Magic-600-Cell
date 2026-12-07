@@ -185,6 +185,18 @@ internal sealed class SampleMount
         };
     }
 
+    // ADR-D03.24 (C10): both main views draw the state arrow, each from its own two points as the model's places see
+    // them. Global fills its slot; Local draws in its slot's opening. `globalChart` names the chart Global draws.
+    // Without the model's places nothing is drawn.
+    public void DrawArrows(Func<string> globalChart)
+    {
+        if (Places is not { } places) return;
+        Solve.DrawArrows(new LabSolve.ArrowView(places.Seer(Global), globalChart),
+            new LabSolve.ArrowView(places.Seer(() => LocalView?.Invoke()),
+                () => LocalView?.Invoke() is { } local ? (local.RawSign != 0 ? "raw " + local.RawSign.ToString(System.Globalization.CultureInfo.InvariantCulture) : "cap") : "none",
+                () => new Rect2(frame.LocalOpening.Position - frame.Local.Slot.GetGlobalRect().Position, frame.LocalOpening.Size)));
+    }
+
     // Local's anchor layer covers Local's whole slot, and the core draws Local in the slot's opening (its top): a place
     // in the opening is moved to its place in the slot.
     private Func<int, int, (double X, double Y)?> LocalPlace(CorePlaces places)

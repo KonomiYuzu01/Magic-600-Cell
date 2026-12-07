@@ -28,6 +28,7 @@ internal static partial class Program
         ("D03C9NoCaseReadsTheResidual", D03C9NoCaseReadsTheResidual),
         ("D03C9NoArrowWhereTheStripShowsUndefined", D03C9NoArrowWhereTheStripShowsUndefined),
         ("D03C9PlacesTellOutsideFromNoProjection", D03C9PlacesTellOutsideFromNoProjection),
+        ("D03C10TheLettersTheMarksAndThePane", D03C10TheLettersTheMarksAndThePane),
     };
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
@@ -589,5 +590,30 @@ internal static partial class Program
         Equal(CoreModel.Seer(() => null)(0, 0), SeenPoint.None, "a view that is not drawn");
         Equal(CoreModel.Seer(() => view)(0, -1), SeenPoint.None, "a position the orbit does not have");
         Equal(CoreModel.Seer(() => view)(0, 0), CoreModel.Seen(CoreModel.Slot(0, 0)!.Value, view), "a position's point");
+    }
+
+    // C10 (ADR-D03.23 to .25): what the arrow layer and the dump take from the model: a case's letter, a mark's plain
+    // glyph, and a drawing moved from a pane's own places into the layer that holds the pane.
+    private static void D03C10TheLettersTheMarksAndThePane()
+    {
+        Sequence(Enum.GetValues<ArrowCase>().Select(StateArrow.Letter), new[] { "a", "b", "c", "d", "e", "f" }, "the cases' letters");
+        string[] marks = { StateArrow.OverlapUnsigned, StateArrow.OverlapToward, StateArrow.OverlapAway, StateArrow.OutsideDirected, StateArrow.OutsideUndirected };
+        // Each mark's placeholder: the overlap mark's ring with a dot (toward), a cross (away) or neither; the outside
+        // mark's bar with a chevron where it has a direction.
+        Sequence(marks.Select(StateArrow.OverlapSign), new int?[] { 0, 1, -1, null, null }, "the overlap marks' signs");
+        Sequence(marks.Select(StateArrow.OutsideHasDirection), new bool?[] { null, null, null, true, false }, "the outside marks' directions");
+        Check(StateArrow.OverlapSign("mark.other") == null && StateArrow.OutsideHasDirection(null) == null, "a mark the arrow does not have");
+        // The marks have no slot of their own yet: they draw in the arrow's role, which the design system has.
+        Check(InstrumentPlaceholders.Resolve(StateArrow.Instrument) is { Form: PlaceholderForm.Arrow }, "arrow.state is not a placeholder arrow");
+        Check(marks.All(mark => InstrumentPlaceholders.Resolve(mark) == null), "a mark has a placeholder of its own");
+
+        // Local's layer covers its slot and the view draws in the slot's opening: a quarter in, half the size.
+        var apart = new ArrowDrawing(ArrowCase.Apart, (0, 0), (1, 1), null, null, true);
+        ArrowDrawing moved = StateArrow.In(apart, .25, .125, .5, .25);
+        Check(moved.Case == ArrowCase.Apart && moved.Tail == (.25, .125) && moved.Head == (.75, .375) && moved.Mark == null && moved.MarkAt == null && moved.Derived, "moved: " + moved);
+        var marked = new ArrowDrawing(ArrowCase.Overlapping, null, null, StateArrow.OverlapToward, (.5, .5), false);
+        ArrowDrawing kept = StateArrow.In(marked, .25, .125, .5, .25);
+        Check(kept.Tail == null && kept.Head == null && kept.Mark == StateArrow.OverlapToward && kept.MarkAt == (.5, .25), "a mark moved: " + kept);
+        Equal(StateArrow.In(apart, 0, 0, 1, 1), apart, "a pane that fills its layer");
     }
 }

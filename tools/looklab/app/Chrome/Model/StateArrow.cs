@@ -107,6 +107,24 @@ public static class StateArrow
         return new ArrowDrawing(wanted.Kind == PlaceKind.Outside && target.Kind == PlaceKind.Outside ? ArrowCase.OutsidePane : ArrowCase.NoProjection, null, null, null, null, derived);
     }
 
+    // A case by the ADR's letter, (a) to (f), for a dump.
+    public static string Letter(ArrowCase found) => ((char)('a' + (int)found)).ToString();
+
+    // What a mark's placeholder shows until the art line draws it (the art hooks list, section 11.1). The overlap
+    // mark is a ring: 1 puts a dot inside it (toward), -1 a cross (away), 0 nothing. The outside mark is a short bar,
+    // with a chevron where it has a direction. Null: the name is no mark of the arrow's.
+    public static int? OverlapSign(string? mark) => mark switch { OverlapUnsigned => 0, OverlapToward => 1, OverlapAway => -1, _ => null };
+    public static bool? OutsideHasDirection(string? mark) => mark switch { OutsideDirected => true, OutsideUndirected => false, _ => null };
+
+    // A drawing moved from a pane's own places into a surface that holds the pane: the pane's corner is at (x, y) and
+    // its size is (width, height), each as a share of that surface. Local's layer covers its slot, and the view draws
+    // in the slot's opening.
+    public static ArrowDrawing In(ArrowDrawing drawing, double x, double y, double width, double height)
+    {
+        (double X, double Y)? Move((double X, double Y)? at) => at is { } p ? (x + p.X * width, y + p.Y * height) : null;
+        return drawing with { Tail = Move(drawing.Tail), Head = Move(drawing.Head), MarkAt = Move(drawing.MarkAt) };
+    }
+
     // The separation of two points on screen, in pixels.
     public static double Length(SeenPoint a, SeenPoint b, ArrowMetrics metrics)
     {

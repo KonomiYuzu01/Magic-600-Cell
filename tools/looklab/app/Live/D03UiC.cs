@@ -12,6 +12,78 @@ internal static class D03UiC
     public static void Run(Node host, ChromeFrame frame, string fault)
     {
         PaneMarksRepeatGlobalsFrameWideMarks(frame, fault);
+        StateArrowFollowsTheCase(frame, fault);
+    }
+
+    // C10 (ADR-D03.24, .25): a main view draws the state arrow once its host describes the view, by the case of the
+    // view's own two points; Look Lab describes none and draws none. The check describes Global with two points of its
+    // own, reads what the layer draws for each case, and leaves the frame as it was.
+    private static void StateArrowFollowsTheCase(ChromeFrame frame, string fault)
+    {
+        LabSolve solve = LabFrame.SolveOf(frame);
+        Require(solve.GlobalArrow is { Visible: false } && solve.LocalArrow is { Visible: false }, fault, "Look Lab has no arrow layers, or shows one");
+        ArrowLayer global = solve.GlobalArrow!;
+        Require(global.Shown() == null && global.MouseFilter == Control.MouseFilterEnum.Ignore && global.GetChildCount() == 0, fault, "the arrow layer draws with no view described, takes the mouse or holds a child");
+        Require(solve.GlobalBlocks!.GetIndex() < global.GetIndex() && global.GetIndex() < solve.GlobalAnchors!.GetIndex(), fault, "the arrow layer is not over the block map and under the anchors");
+        SolvingState state = solve.Demo.State;
+        Require(state.Target is int && state.WantedAt is int && state.WantedAt != state.Target && state.Problems().Count == 0 && !solve.Strip.Undefined, fault,
+            "the sample tuple is not a valid tuple with the Wanted piece away from the Target");
+        // The check runs before the frame's first layout, when the layer has no size yet: it is given one for the
+        // check, off its anchors, and put back on them afterwards.
+        bool sized = global.Size.X > 0 && global.Size.Y > 0;
+        if (!sized) { global.SetAnchorsPreset(Control.LayoutPreset.TopLeft); global.Size = new Vector2(800, 600); }
+        float min = ArrowLayer.MinLength(frame.Tokens);
+        Require(min > 0 && min * 4 < global.Size.X, fault, $"L_min is {min} px in a layer {global.Size.X} px wide");
+        SeenPoint wanted = new(PlaceKind.Placed, .25, .5, 5), target = new(PlaceKind.Placed, .75, .5, 5);
+        string chart = "chain";
+        solve.DrawArrows(new LabSolve.ArrowView((orbit, position) => position == state.Target ? target : position == state.WantedAt ? wanted : SeenPoint.None, () => chart), null);
+        try
+        {
+            Require(global.Visible && !solve.LocalArrow!.Visible, fault, "describing Global did not show Global's arrow alone");
+            // (b) Apart: the arrow from the Wanted piece's place to the Target, drawn as derived under Home.
+            Require(global.Shown() is { Case: ArrowCase.Apart, Mark: null } apart && apart.Tail == (.25, .5) && apart.Head == (.75, .5) && apart.Derived == state.WantedDerived, fault,
+                "two ends apart do not draw the arrow: " + global.Shown());
+            // (c) Overlapping: under L_min, the overlap mark at the Target, signed toward where the Target is nearer.
+            target = new SeenPoint(PlaceKind.Placed, .25 + min * .5 / global.Size.X, .5, 4);
+            Require(global.Shown() is { Case: ArrowCase.Overlapping, Mark: StateArrow.OverlapToward, HasArrow: false } over && over.MarkAt == (target.X, target.Y), fault,
+                "two ends under L_min do not draw the overlap mark: " + global.Shown());
+            // The band: a little over L_min the view stays in (c), and a change of chart clears that memory.
+            target = new SeenPoint(PlaceKind.Placed, .25 + min * 1.1 / global.Size.X, .5, 5);
+            Require(global.Shown() is { Case: ArrowCase.Overlapping, Mark: StateArrow.OverlapUnsigned }, fault, "inside the band the view left (c): " + global.Shown());
+            chart = "rings";
+            Require(global.Shown() is { Case: ArrowCase.Apart }, fault, "a change of chart kept the memory of (c): " + global.Shown());
+            // (d) One end outside the pane: the arrow runs to the edge, and the outside end carries the directed mark.
+            target = new SeenPoint(PlaceKind.Outside, 1.5, .5, 5);
+            Require(global.Shown() is { Case: ArrowCase.OutsidePane, Mark: StateArrow.OutsideDirected } off && off.Tail == (.25, .5) && off.Head == (1, .5) && off.MarkAt == off.Head, fault,
+                "an end outside the pane: " + global.Shown());
+            // (e) One end with no projection: the undirected mark at the placed end, and no arrow.
+            target = SeenPoint.None;
+            Require(global.Shown() is { Case: ArrowCase.NoProjection, Mark: StateArrow.OutsideUndirected, HasArrow: false } lost && lost.MarkAt == (.25, .5), fault,
+                "an end with no projection: " + global.Shown());
+            // Where the strip shows numeral.undefined, nothing is drawn.
+            target = new SeenPoint(PlaceKind.Placed, .75, .5, 5);
+            solve.Strip.SetUndefined(true);
+            Require(global.Shown() is { Case: ArrowCase.NoRelation, Mark: null, HasArrow: false }, fault, "the strip shows undefined numerals and the arrow is drawn: " + global.Shown());
+            solve.Strip.SetUndefined(false);
+            Require(global.Shown() is { Case: ArrowCase.Apart }, fault, "the arrow did not come back with the numerals");
+        }
+        finally
+        {
+            solve.Strip.SetUndefined(false); solve.DrawArrows(null, null);
+            if (!sized) global.SetAnchorsAndOffsetsPreset(Control.LayoutPreset.FullRect);
+        }
+        Require(!global.Visible && global.Shown() == null, fault, "the arrow stays after the view's description is taken away");
+
+        // A layer whose view draws in a part of it places the arrow in that part, as Local's does in its opening.
+        var holder = new Control { Size = new Vector2(400, 300) };
+        var layer = new ArrowLayer(() => frame.Tokens, () => new ArrowDrawing(ArrowCase.Apart, (0, 0), (1, 1), null, null, false), () => new Rect2(100, 75, 200, 150));
+        holder.AddChild(layer); frame.AddChild(holder);
+        try
+        {
+            layer.SetAnchorsPreset(Control.LayoutPreset.TopLeft); layer.Size = holder.Size;
+            Require(layer.Shown() is { } inside && inside.Tail == (.25, .25) && inside.Head == (.75, .75), fault, "an arrow in a part of its layer: " + layer.Shown());
+        }
+        finally { frame.RemoveChild(holder); holder.Free(); }
     }
 
     // C4 (D03-F-13, D03-S-16, D03-F-20 part): a free pane's head repeats the frame-wide marks Global shows (Explore, the

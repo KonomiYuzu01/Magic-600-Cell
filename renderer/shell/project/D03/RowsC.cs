@@ -103,6 +103,12 @@ public sealed class RowsC : IShellRows
                 ["Global"] = Blocks(sample.Solve.GlobalBlocks),
                 ["Local"] = Blocks(sample.Solve.LocalBlocks),
             };
+            // C10: the state arrow each view draws: its case by the ADR's letter, its two ends and its mark.
+            views["arrow"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["Global"] = Arrow(sample.Solve.GlobalArrow),
+                ["Local"] = Arrow(sample.Solve.LocalArrow),
+            };
         }
         // C4: the frame-wide marks Global shows, and each shown free pane head's marks, by their words.
         if (Frame?.Invoke() is { } frame && GodotObject.IsInstanceValid(frame))
@@ -202,4 +208,22 @@ public sealed class RowsC : IShellRows
                 ["x"] = mark.X,
                 ["y"] = mark.Y,
             }).ToArray();
+
+    // A view's state arrow as its layer draws it (C10), or null when the view has no arrow layer or the layer is not
+    // shown. The places are shares of the layer, as the anchors' are. The dump carries no length: none is drawn as a
+    // value (ADR-D03.26).
+    private static object? Arrow(ArrowLayer? layer) =>
+        layer is null || !GodotObject.IsInstanceValid(layer) || !layer.Visible || layer.Shown() is not { } drawn ? null
+            : new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["case"] = StateArrow.Letter(drawn.Case),
+                ["derived"] = drawn.Derived,
+                ["head"] = Point(drawn.Head),
+                ["mark"] = drawn.Mark,
+                ["mark_at"] = Point(drawn.MarkAt),
+                ["tail"] = Point(drawn.Tail),
+            };
+
+    private static object? Point((double X, double Y)? at) =>
+        at is { } p ? new SortedDictionary<string, object?>(StringComparer.Ordinal) { ["x"] = p.X, ["y"] = p.Y } : null;
 }
