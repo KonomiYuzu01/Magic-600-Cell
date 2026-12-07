@@ -862,5 +862,16 @@ class A14(unittest.TestCase):
         has(self, "(nameof(D03A14TheCoreLoopsKeys), D03A14TheCoreLoopsKeys)", text(LAB / "tests" / "D03ATests.cs"))
 
 
+class A12UsedKeysAreKept(unittest.TestCase):
+    """Block 1's read, on A12: the used-key set was stored and restored only by tests, so a restart lost it."""
+
+    def test_look_lab_keeps_the_used_keys_with_the_view(self):
+        frame = text(LAB / "app" / "Live" / "LabFrame.cs")
+        has(self, 'app.ViewParts["frame.keyuse"] = (() => keys.Disclosure.Store(), v => keys.Disclosure.Restore(v));', frame)
+        model = text(LAB / "app" / "Chrome" / "Model" / "KeyMap.cs")
+        has(self, "public string Store() => string.Join(", model)
+        has(self, "public void Restore(string stored)", model)
+
+
 if __name__ == "__main__":
     unittest.main()

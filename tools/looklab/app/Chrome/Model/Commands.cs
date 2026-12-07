@@ -348,7 +348,35 @@ public static class CallLine
     }
 
     // ADR-D03 D6 (ADR-D03.37): a call as the console echoes it: row("argument"); or row();
-    public static string Echo(string command, string? argument) => argument == null ? command + "();" : command + "(\"" + argument + "\");";
+    public static string Echo(string command, string? argument) => argument == null ? command + "();" : command + "(\"" + Escape(argument) + "\");";
+
+    // Inside a quoted argument a quote and a backslash are written with a backslash before them, as the language's
+    // strings write them, so that the echo of any argument reads back to it.
+    private static string Escape(string text) => text.Replace("\\", "\\\\").Replace("\"", "\\\"");
+
+    // The closing quote of a quoted word whose text starts at `from`: the first quote with no backslash before it.
+    private static int Closing(string text, int from)
+    {
+        for (int i = from; i < text.Length; i++)
+        {
+            if (text[i] == '\\') { i++; continue; }
+            if (text[i] == '"') return i;
+        }
+        return -1;
+    }
+
+    // A quoted word's text: \" is a quote and \\ a backslash; a backslash before any other character stays.
+    private static string Unescape(string text)
+    {
+        if (text.IndexOf('\\') < 0) return text;
+        var plain = new System.Text.StringBuilder();
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] == '\\' && i + 1 < text.Length && text[i + 1] is '"' or '\\') i++;
+            plain.Append(text[i]);
+        }
+        return plain.ToString();
+    }
 
     // How many bare words a row reads; the last one takes the rest of the line.
     public static int BareWords(ChromeCommand command)
@@ -394,8 +422,8 @@ public static class CallLine
             int start = at; string word;
             if (text[at] == '"')
             {
-                int close = text.IndexOf('"', at + 1); if (close < 0) return null;
-                word = text.Substring(at + 1, close - at - 1); at = close + 1;
+                int close = Closing(text, at + 1); if (close < 0) return null;
+                word = Unescape(text.Substring(at + 1, close - at - 1)); at = close + 1;
                 if (separator != ' ') while (at < text.Length && text[at] == ' ') at++;
                 if (at < text.Length && text[at] != separator) return null;
             }
