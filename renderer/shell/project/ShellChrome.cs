@@ -715,6 +715,9 @@ public sealed class ShellChrome
             if (keyMap != null) keyMap.Seats = SeatKeys.Read(File.ReadAllText(Path.Combine(folder, "keymap.json")));
             // ADR-D03 A14 beside ADR-D02.42: C, X and S are seat keys too. While the Jumble host holds a seat, a plain
             // seat key is the seat's and runs no view row; with no seat held it runs only the view's row.
+            // Both are set only here, with D02 on, because the D03 key overlay (keymap-d03.json) loads only with D02 on
+            // (RowsA.KeyOverlay, where the keymap is read above): without it no letter key runs a view row. If the
+            // overlay ever loads without D02, these two lines move with it.
             frame.KeyHeldBack = seatKey => KeyMapModel.SeatTakes(keyMap?.Seats, ShellJumble.Host?.SeatHeld == true, seatKey);
             // A key that types runs no row while a text field holds the focus.
             frame.TextFocusKeepsKeys = true;
