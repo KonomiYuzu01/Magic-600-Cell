@@ -533,5 +533,25 @@ class B9(unittest.TestCase):
         self.assertIn('RowsA.Look!.Edit(a => a.Rewards = argument == null ? !a.Rewards : argument == "on", true, false);', track)
 
 
+class B10(unittest.TestCase):
+    """Part 2, B10 (ADR-D03.21, .22; T2-Q5 (1), T2-Q6 (1); D03-C-14, the model half): blocks."""
+
+    def test_blocks_are_the_solvers_lists_and_read_no_state(self):
+        self.assertTrue(registered("D03B10BlocksAreTheSolversLists"))
+        model = text(CHROME / "Model" / "Blocks.cs")
+        for needs in ("public Block Active(string? selected, int workingOrbit) =>",
+                      "Find(selected) is { Kind: BlockKind.Named } named ? named : Home(workingOrbit);",
+                      "public string? Add(Block block, int orbit, int piece)", "public string? Remove(Block block, int orbit, int piece)",
+                      "public BlockMap Local(Func<int, int, bool> inFocus) =>", "public BlockMap Global(Block active) =>",
+                      "public static int? After(Block block, int? piece)"):
+            self.assertIn(needs, model)
+        # The active block is never chosen from the residual, and no block changes the state: the model names neither.
+        for word in ("SolvingState", "OrbitResidual", "Residuals", "NotHome", ".Target", "Unfinished", "Displaced"):
+            self.assertNotIn(word, model)
+        # The sample blocks are the Library's block records; the Library's sample is as ADR-D01.69 left it.
+        self.assertIn("library.Where(record => record.Kind == LibraryKind.Block)", model)
+        self.assertEqual(text(CHROME / "Model" / "Library.cs").count("LibraryKind.Block, "), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

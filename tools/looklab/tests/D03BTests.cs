@@ -22,6 +22,7 @@ internal static partial class Program
         ("D03B7ResidualReadsItsUnit", D03B7ResidualReadsItsUnit),
         ("D03B8StripChangeSaysWhoMadeIt", D03B8StripChangeSaysWhoMadeIt),
         ("D03B9UndoWithdrawsTheCompletion", D03B9UndoWithdrawsTheCompletion),
+        ("D03B10BlocksAreTheSolversLists", D03B10BlocksAreTheSolversLists),
     };
 
     private static readonly IReadOnlyList<OrbitEffect> D03BEffects = new[] { new OrbitEffect("orbit 1", 2, 10), new OrbitEffect("orbit 2", 0, 10) };
@@ -525,5 +526,81 @@ internal static partial class Program
         Check(Read("data/design/command-rows-d03.json").Contains("\"id\": \"appearance.rewards.set\"", StringComparison.Ordinal), "the switch has no row");
         foreach (string keys in new[] { "data/design/keymap.json", "data/design/keymap-d03.json" })
             Check(!Read(keys).Contains("appearance.rewards.set", StringComparison.Ordinal), "the switch has a key in " + keys);
+    }
+
+    // B10 (ADR-D03.21, .22; T2-Q5 (1), T2-Q6 (1)): a block is the solver's own list of pieces of one orbit. No block
+    // changes the state; the active block is the Library's selected block, else the working orbit's Home block, and is
+    // never chosen from the residual; Local outlines every block of the focus set, and Global outlines only the active
+    // block and anchors the others.
+    private static void D03B10BlocksAreTheSolversLists()
+    {
+        var demo = new SolvingDemo(Atlas); SolvingState state = demo.State; int orbit = state.Orbit, other = state.Atlas.StageOrder.First(id => id != orbit);
+        var library = new LibraryModel();
+        BlockSet set = BlockSet.Sample(state.Atlas, library.Records, orbit);
+        string[] named = library.Records.Where(record => record.Kind == LibraryKind.Block).Select(record => record.Name).ToArray();
+        Check(named.Length >= 1, "the sample Library has no block record");
+        // The sample blocks are the Library's block records, each with pieces of the one orbit.
+        Sequence(set.Blocks.Select(block => block.Name), named, "the sample blocks");
+        Check(set.Blocks.All(block => block.Kind == BlockKind.Named && block.Orbit == orbit && block.Members.Count == 3 && block.Members.All(piece => piece >= 0 && piece < state.Atlas.Orbits[orbit].Pieces)), "a sample block's pieces");
+        Block corner = set.Find(named[0])!;
+
+        // The active block: the Library's selected block; any other selection, or none, gives the working orbit's Home block.
+        string before = TruthText.Write(state, false);
+        Check(ReferenceEquals(set.Active(named[0], orbit), corner), "the selected block is not active");
+        string macro = library.Records.First(record => record.Kind == LibraryKind.Macro).Name;
+        Block home = set.Active(macro, orbit);
+        Equal((home.Name, home.Kind, home.Orbit, home.Members.Count), (BlockSet.HomeName(orbit), BlockKind.Home, orbit, 0), "the default active block");
+        Check(ReferenceEquals(set.Active(null, orbit), home) && ReferenceEquals(set.Home(orbit), home), "the Home block is made twice");
+        Check(ReferenceEquals(set.Active(BlockSet.HomeName(orbit), other), set.Home(other)), "a Home block's name chose it from another orbit");
+        // Never from the residual: with every residual changed, the same selection and working orbit give the same block.
+        foreach (OrbitResidual residual in state.Residuals.Values) (residual.NotHome, residual.WrongBuffer, residual.Orientation, residual.UnknownFrames) = (null, null, null, null);
+        state.Target = null;
+        Check(ReferenceEquals(set.Active(named[0], orbit), corner) && ReferenceEquals(set.Active(null, orbit), home), "the residual or the Target changed the active block");
+        demo.Reset(); state = demo.State;
+        Equal(TruthText.Write(state, false), before, "the demo state");
+
+        // The block keys: the piece at the Target joins the active block, and leaves it; each says why when nothing changed.
+        int changes = 0; set.Changed += () => changes++;
+        int piece = state.Occupant(state.Target ?? 0);
+        Equal(set.Add(home, orbit, piece), (string?)null, "adding the piece at the Target");
+        Check(home.Holds(piece) && home.Members.Count == 1 && changes == 1, "the piece did not join");
+        Equal(set.Add(home, orbit, piece), OrbitAtlas.Piece(piece) + " is already in " + home.Name, "adding it twice");
+        Equal(set.Add(home, other, piece), $"{home.Name} is a block of {OrbitAtlas.Name(orbit)}, and the Target is in {OrbitAtlas.Name(other)}", "a piece of another orbit");
+        Equal(set.Add(home, orbit, state.Atlas.Orbits[orbit].Pieces), $"{OrbitAtlas.Name(orbit)} has no piece {OrbitAtlas.Piece(state.Atlas.Orbits[orbit].Pieces)}", "a piece the orbit does not have");
+        Equal(changes, 1, "a refused add told the views");
+        Equal(set.Remove(home, orbit, piece), (string?)null, "removing it");
+        Equal(set.Remove(home, orbit, piece), OrbitAtlas.Piece(piece) + " is not in " + home.Name, "removing it twice");
+        Check(!home.Holds(piece) && changes == 2, "the piece did not leave");
+        // No block changes the state: the strip and the rail read the same after every add and remove.
+        Equal(TruthText.Write(state, false), before, "a block changed the state");
+
+        // Stepping through a block's members follows the solver's order and goes around; an empty block has no step.
+        Equal(BlockSet.After(home, null), (int?)null, "a step in an empty block");
+        Sequence(new int?[] { BlockSet.After(corner, null), BlockSet.After(corner, corner.Members[0]), BlockSet.After(corner, corner.Members[2]), BlockSet.After(corner, -5) },
+            new int?[] { corner.Members[0], corner.Members[1], corner.Members[0], corner.Members[0] }, "the steps");
+
+        // The views. Local: every block of the focus set, no anchor. Global: only the active block, one anchor for each other.
+        Block far = set.Define("Far block", other, 0, 1);
+        Equal(set.Add(home, orbit, 9), (string?)null, "a member for the Home block");
+        BlockMap local = set.Local((o, _) => o == orbit);
+        Sequence(local.Outlined, new[] { corner, home }, "Local's outlines");
+        Equal(local.Anchored.Count, 0, "Local anchors a block");
+        Equal(set.Local((_, _) => false).Outlined.Count, 0, "a block outside the focus set is outlined");
+        Sequence(set.Local((o, p) => o == other && p == 1).Outlined, new[] { far }, "a block with one member in focus");
+        BlockMap global = set.Global(corner);
+        Sequence(global.Outlined, new[] { corner }, "Global's outline");
+        Sequence(global.Anchored, new[] { home, far }, "Global's anchors");
+        // An empty block draws nothing, active or not.
+        Block empty = set.Home(state.Atlas.StageOrder.First(id => id != orbit && id != other));
+        Equal(set.Global(empty).Outlined.Count, 0, "an empty active block is outlined");
+        Check(!set.Global(corner).Anchored.Contains(empty) && !set.Local((_, _) => true).Outlined.Contains(empty), "an empty block is drawn");
+        // Two blocks never share a name, and a block holds each of its pieces once, from its own orbit.
+        Refuse(() => set.Define("Far block", orbit, 3), "Far block");
+        Refuse(() => set.Define("Twice", orbit, 3, 3), "Twice");
+        Refuse(() => set.Define("Outside", orbit, state.Atlas.Orbits[orbit].Pieces), "Outside");
+        // The model reads no state: its file names no residual, Target or solving state.
+        string source = Read("app/Chrome/Model/Blocks.cs");
+        foreach (string word in new[] { "SolvingState", "OrbitResidual", "Residuals", "NotHome", ".Target" })
+            Check(!source.Contains(word, StringComparison.Ordinal), "the block model reads " + word);
     }
 }
