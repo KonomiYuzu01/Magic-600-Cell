@@ -116,9 +116,30 @@ public sealed partial class ViewFrame : PanelContainer
     public void RefreshStatus()
     {
         string? head = StatusLine.Hovered(status.Host, Hovered?.Invoke());
-        Status.Text = keyNote ?? StatusLine.Compose(head, status.Gestures, status.Values);
-        Status.TooltipText = keyNote ?? StatusLine.Compose(head, status.Gestures, status.Values, 4096);
+        // ADR-D03.19: the present pick layer is named after the view's gestures.
+        IReadOnlyList<string> gestures = pickLayer == null ? status.Gestures : status.Gestures.Append(pickLayer).ToArray();
+        Status.Text = keyNote ?? StatusLine.Compose(head, gestures, status.Values);
+        Status.TooltipText = keyNote ?? StatusLine.Compose(head, gestures, status.Values, 4096);
     }
+
+    // ADR-D03.19 (C12): the pick layer's mark in the slot pick.layer, and the layer named on the status line. A change
+    // of the layer replaces the slot's mark in place, once; with the same layer shown nothing changes. After the host
+    // cleared the marks, the mark is added again.
+    public void ShowPickLayer(FocusLayers layers)
+    {
+        ViewMark mark = PickLayer.Mark(layers);
+        int at = added.FindIndex(shown => IsInstanceValid(shown.Chip) && shown.Chip.HasMeta("slot") && shown.Chip.GetMeta("slot").AsString() == PickLayer.Slot);
+        if (at < 0) AddMark(mark.Glyph, mark.Words, mark.Colour, mark.Tooltip).SetMeta("slot", PickLayer.Slot);
+        else if (added[at].Mark != mark)
+        {
+            ReplaceMarks(added[at].Mark.Glyph, mark);
+            added.First(shown => shown.Mark == mark).Chip.SetMeta("slot", PickLayer.Slot);
+        }
+        string words = PickLayer.Status(layers);
+        if (pickLayer != words) { pickLayer = words; RefreshStatus(); }
+    }
+    public string? PickLayerWords => pickLayer;
+    private string? pickLayer;
 
     // ADR-D03 A10 (ADR-D03.43): the notice of the key last routed to this view takes the status line's place until the
     // frame's notice clears; null shows the status line again.

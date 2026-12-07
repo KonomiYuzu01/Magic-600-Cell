@@ -376,7 +376,7 @@ internal sealed class LabScripts
                     finally { quiet = false; }
                 });
                 frame.Say("Studio layout · F10 returns"); break;
-            case "script.layout.orbit_plan":
+            case LocalPlans.OrbitStudyRow:
                 // ADR-D03.15 (C11): the sample plan of the working orbit, set through the plan's own model. The .6cs
                 // binding for Local plans is K2's.
                 if (Plans is not { } plans || workingOrbit == null) { frame.Say("orbit_plan: this host shapes no Local plan", true); break; }

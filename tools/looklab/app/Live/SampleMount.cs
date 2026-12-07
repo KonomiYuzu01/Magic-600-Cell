@@ -213,7 +213,7 @@ internal sealed class SampleMount
         };
     }
 
-    private static string LayerKey(string id) => id == "cycle" ? "F10" : ((FocusLayers.Layers.ToList().FindIndex(l => l.Id == id) + 6) % 10).ToString(System.Globalization.CultureInfo.InvariantCulture);
+    private static string LayerKey(string id) => PickLayer.KeyOf(id);
 
     private FocusLayers Aimed() => layers[frame.Local.Focused ? "local" : "global"];
 
@@ -297,8 +297,8 @@ internal sealed class SampleMount
         if (Demo.Preview.Pending != null) view.AddMark("mark.pending", "preview pending (sample)", "state.pending", "A sample preview waits in the preview view; this view still shows the committed state.");
         foreach (var mark in Scripts.ViewMarks()) view.AddMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip);
         if (view == frame.Local) foreach (var mark in Scripts.LocalMarks()) view.AddMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip);
-        FocusLayers own = layers[view == frame.Global ? "global" : "local"]; var picked = FocusLayers.Layers.First(l => l.Id == own.Pick);
-        view.AddMark(picked.Icon, picked.Name.ToLowerInvariant(), "text.dim", $"A click picks {picked.Name.ToLowerInvariant()} in this view.");
+        FocusLayers own = layers[view == frame.Global ? "global" : "local"];
+        view.ShowPickLayer(own);
         if (own.Inactive != InactiveMode.Normal)
             view.AddMark("mark.protected", "shows through", "state.protected", $"The other layers are {own.Inactive.ToString().ToLowerInvariant()} and cannot be picked. A protection conflict still shows through every layer (sample).");
     }

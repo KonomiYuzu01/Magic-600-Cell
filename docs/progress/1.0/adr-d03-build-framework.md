@@ -1857,7 +1857,30 @@ Block 3: 39 hours, 7 steps.
   shows the present preset's name; a preset stores definitions and never the pick layer; the pick-layer keys mount in
   frame mode; the `pick.layer` mark changes once per change and the status line names the layer. Console test: no
   preset changes the pick layer.
-- **Machine:** L, F. 7 hours.
+- **As built:**
+  - `Chrome/Model/ViewPresets.cs`: a view preset is a name and the row that applies it. Global's presets are its
+    three charts, by D02's rows `view.preset.global.*`; Local's are its plans (C11), on sample data. No entry and no
+    plan has a field for the pick layer.
+  - The three ways to call one: the preset's own palette row; the draft row `view.preset.radial` (CR-D03-12), which
+    opens the presets of the view that keys go to as a radial menu whose entries run those rows; and the switcher on
+    the view's border (`Chrome/Ui/PresetSwitcher.cs`), which shows "preset: " and the present name and lists the
+    presets with the present one checked. A row that cannot run now is listed off with its reason. A view that
+    offers no preset carries no switcher.
+  - The radial row has no default key, as the draft radial rows of A15 and A16 have none: ADR-D03.18's "held key"
+    is the key the keymap binds to the row, and the row opens the menu as the Grip frame radial's row does. Which
+    default key it gets, if any, is a keymap choice left open here.
+  - The pick layer (`PickLayer`, same file): the view's frame keeps the layer's mark in the slot `pick.layer` and
+    replaces it in place when the layer changes, never when the same layer is set again; the status line ends with
+    "picks " and the layer. Both sample hosts and the shell show it through `ViewFrame.ShowPickLayer`.
+  - The layer keys (6 to 0, and F10 for how the other layers show) mount in frame mode on the base puzzle only
+    (`JumbleHost.OwnLayers(picks)`): ADR-D02's own views draw no pick layer, and its gate scripts stay as they were.
+  - The shell mounts the presets with D02 on. Look Lab's own host mounts no switcher, because its registry holds no
+    D03 row; the d03-ui check mounts one and stands in for the host.
+  - The dump gains `global_preset`, `local_preset`, `pick_layers`, `preset_switchers` and `pick_words`, and the
+    window script `d03-c-presets` judges them at every wait.
+  - Not built here: what a click names by layer in the scene. The layer is display state until the core picks by
+    layer (K2); the shell's click still picks a sticker.
+- **Machine:** L, F; `d03-c-presets` is a window row. 7 hours.
 
 **C13. Class opacity.** ADR-D03.20; T2-Q7 (3); D03-C-10 (part).
 - **Add:** an amount from 0 to 1 per element class (`Chrome/Model/Gallery.cs`), with a control in the view's
@@ -2104,6 +2127,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 43 | With `--d02`: open the palette and type "settings": the group under its heading after the commands; change the density and the display scale in the Appearance panel and see the asterisk beside each, its tooltip naming the default; type "changed" in the palette and see the two rows; run one and see the Appearance tab open with the focus on that control. Hold the key map's key and see "Set", "New-key marks" and (with `--sample`) "Own" in its header; press "Set" and see the mark. Move a knob in the tuning panel and see the asterisk after its value; run a role's settings row and see Advanced open at that role. With `--sample`: bind a key and edit a radial menu, press "Own" and read its notice, then undo the layout and see the binding, the menu and the key set back. | A19 |
 | 44 | `d03-c-click-rule` and `d03-c-click-rule-base` through `d02_run.py`, about a minute each: both pass. Then by hand on each puzzle: click, Ctrl+click and drag with each button for a minute, and say whether any twist came that was not meant | C10 |
 | 45 | With `--d02 --sample`: run "orbit_plan" from the Scripts dock: Local's frame shows "plan: Orbit study" and its tooltip names each part; select a sticker and see that Local keeps its framing; run "Default Local plan" from the palette: the mark goes and Local re-frames on a selection again; the row then reads unavailable | C11 |
+| 46 | `d03-c-presets` through `d02_run.py`, about half a minute: it passes. Then by hand with `--d02 --sample`: press the switcher on Global's border and choose "Hopf rings", then the one on Local's border; run "View presets" from the palette and choose by digit; press 6 to 0 and see only the aimed view's pick mark and status line change, once per press; with `--d02` alone on the base puzzle the same keys work, and in a Jumble session they do nothing | C12 |
 
 ### 12.7 The second wave
 

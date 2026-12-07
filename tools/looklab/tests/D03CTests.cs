@@ -32,6 +32,8 @@ internal static partial class Program
         ("D03C11APlanSetsItsPartsAndTheDefaultRestoresThem", D03C11APlanSetsItsPartsAndTheDefaultRestoresThem),
         ("D03C11ARefusedPlanChangesNothing", D03C11ARefusedPlanChangesNothing),
         ("D03C11NoPlanTouchesThePickLayer", D03C11NoPlanTouchesThePickLayer),
+        ("D03C12PresetsAreCalledByTheirRows", D03C12PresetsAreCalledByTheirRows),
+        ("D03C12NoPresetChangesThePickLayer", D03C12NoPresetChangesThePickLayer),
     };
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
@@ -700,5 +702,79 @@ internal static partial class Program
         string[] fields = typeof(LocalPreset).GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
             .Select(property => property.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray();
         Sequence(fields, new[] { "AutoFrame", "Focus", "IsDefault", "Name", "Opacities", "Orbit", "Pending" }, "the preset's fields");
+    }
+
+    // C12 (ADR-D03.18; T2-Q4 (1)): a view's presets are a name and the row that applies it. Global's are its charts and
+    // Local's its plans; the switcher's words name the present one; the radial menu lists them by their own rows; a view
+    // the host says nothing of offers none. The radial's row is a draft row with no default key.
+    private static void D03C12PresetsAreCalledByTheirRows()
+    {
+        ViewPresets.Offer charts = ViewPresets.Charts(null);
+        Sequence(charts.Entries.Select(entry => entry.Name + " = " + entry.Command).ToArray(), new[]
+        {
+            "projection chain = view.preset.global.chain", "ring sheet = view.preset.global.ring_sheet", "Hopf rings = view.preset.global.hopf_rings",
+        }, "Global's presets");
+        Equal(charts.Present, "projection chain", "the present chart on the chain");
+        Equal(ViewPresets.Charts(JumbleViews.HopfRings).Present, "Hopf rings", "the present chart on the Hopf rings");
+
+        var layers = new FocusLayers(); var plans = new LocalPlans(layers);
+        var presets = new ViewPresets();
+        Equal(ViewPresets.Words(presets.Of(ViewPresets.Local)), "preset: none", "a view the host says nothing of");
+        Check(presets.Radial(ViewPresets.Local, "Local") == null, "a view with no presets opens a radial menu");
+        Equal(presets.RadialReason(ViewPresets.Local, null), ViewPresets.NoPresets, "the radial row with no presets");
+        presets.Give(ViewPresets.Global, () => ViewPresets.Charts(null));
+        presets.Give(ViewPresets.Local, () => ViewPresets.Plans(plans));
+        Sequence(presets.Of(ViewPresets.Local).Entries.Select(entry => entry.Name + " = " + entry.Command).ToArray(),
+            new[] { "Default = view.local.plan.default", "Orbit study = script.layout.orbit_plan" }, "Local's presets");
+        Equal(ViewPresets.Words(presets.Of(ViewPresets.Local)), "preset: Default", "the switcher's words under the default plan");
+        Check(plans.Set(LocalPlans.OrbitStudy("O07")) == null, "the sample plan was refused");
+        Equal(ViewPresets.Words(presets.Of(ViewPresets.Local)), "preset: Orbit study", "the switcher's words follow the plan");
+        Check(ViewPresets.Tip("Local", presets.Of(ViewPresets.Local)).Contains("Default, Orbit study", StringComparison.Ordinal), "the switcher's tooltip does not list the presets");
+
+        RadialMenu menu = presets.Radial(ViewPresets.Global, "Global")!;
+        Equal(menu.Id, ViewPresets.RadialRow, "the radial's id"); Equal(menu.Label, "Global presets", "the radial's label");
+        Sequence(menu.Entries.Select(entry => entry.Label + " = " + entry.Command).ToArray(), charts.Entries.Select(entry => entry.Name + " = " + entry.Command).ToArray(), "the radial's entries");
+        Check(presets.RadialReason(ViewPresets.Global, null) == null && presets.RadialReason(ViewPresets.Global, "x") == "nothing to do for x", "the radial row's reasons");
+        int raised = 0; presets.Changed += () => raised++; presets.Refresh();
+        Equal(raised, 1, "the switchers are told once");
+
+        // An entry is a name and a row: it has no field for a pick layer.
+        Sequence(typeof(ViewPresetEntry).GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+            .Select(property => property.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray(), new[] { "Argument", "Command", "Name" }, "an entry's fields");
+        // Every preset's row is a row the palette lists: a chart row, the default plan's row or the sample script's entry.
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" }) registry.AddRows(Read(rows));
+        foreach (ViewPresetEntry entry in charts.Entries.Concat(presets.Of(ViewPresets.Local).Entries).Where(entry => entry.Command != LocalPlans.OrbitStudyRow))
+            Check(registry.Commands.ContainsKey(entry.Command), entry.Command + " is no row");
+        Check(Read("data/samples/layout.6cs").Contains("export command orbit_plan()", StringComparison.Ordinal), "the sample plan's script entry is gone");
+        Check(registry.Commands.ContainsKey(ViewPresets.RadialRow), "the radial's row is no row");
+        Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, Keymap.Parse(Read("data/design/keymap.json"), registry));
+        Check(keys.Bindings.All(binding => binding.Command != ViewPresets.RadialRow), "the radial's row has a default key");
+    }
+
+    // C12 (ADR-D03.19; T2-Q7): the pick layer changes only by its own key. No preset moves it or its mark, whichever
+    // layer is picked; each layer has its own mark and its own words for the status line; the layer keys are 6 to 0.
+    private static void D03C12NoPresetChangesThePickLayer()
+    {
+        foreach (var layer in FocusLayers.Layers)
+        {
+            var layers = new FocusLayers(); layers.SetPick(layer.Id);
+            var plans = new LocalPlans(layers);
+            ViewMark mark = PickLayer.Mark(layers); string words = PickLayer.Status(layers);
+            Equal(mark.Glyph, layer.Icon, layer.Id + "'s mark"); Equal(words, "picks " + layer.Name.ToLowerInvariant(), layer.Id + "'s status words");
+            foreach (LocalPreset preset in new[] { LocalPlans.OrbitStudy("O07"), new LocalPreset("Dim", Opacities: new Dictionary<string, double> { [layer.Id] = .1 }), LocalPreset.Default })
+            {
+                Check(plans.Set(preset) == null, preset.Name + " was refused");
+                Check(layers.Pick == layer.Id && PickLayer.Mark(layers) == mark && PickLayer.Status(layers) == words, $"{preset.Name} moved the pick layer from {layer.Id}");
+            }
+            // The layer's own key is the one way: picking the present layer again changes nothing.
+            int changes = 0; layers.Changed += () => changes++;
+            Check(!layers.SetPick(layer.Id) && changes == 0, "picking the present layer raised a change");
+        }
+        Equal(FocusLayers.Layers.Select(layer => PickLayer.Mark(Picked(layer.Id)).Words).Distinct().Count(), FocusLayers.Layers.Count, "the layers' marks differ");
+        Sequence(FocusLayers.Layers.Select(layer => PickLayer.KeyOf(layer.Id)).Append(PickLayer.KeyOf("cycle")).ToArray(), new[] { "6", "7", "8", "9", "0", "F10" }, "the layer keys");
+        Equal(PickLayer.Slot, "pick.layer", "the mark's slot");
+
+        static FocusLayers Picked(string id) { var layers = new FocusLayers(); layers.SetPick(id); return layers; }
     }
 }

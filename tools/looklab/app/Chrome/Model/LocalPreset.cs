@@ -57,6 +57,8 @@ public sealed class LocalPlans
     public const string DefaultRow = "view.local.plan.default";
     public const string Glyph = "mark.autoframe";
     public const string AlreadyDefault = "Local already has the default plan";
+    // The sample plan and the sample script entry that sets it (layout.6cs).
+    public const string OrbitStudyName = "Orbit study", OrbitStudyRow = "script.layout.orbit_plan";
 
     private readonly FocusLayers layers;
     public LocalPlans(FocusLayers layers) { this.layers = layers; }
@@ -96,5 +98,5 @@ public sealed class LocalPlans
     // The sample plan of a working orbit: a study of one orbit that holds its framing, lets the cells and the axes
     // recede and highlights the orbit. Sample data: the product's plans come from scripts (K2's .6cs binding).
     public static LocalPreset OrbitStudy(string orbit) =>
-        new("Orbit study", AutoFrame: false, Opacities: new SortedDictionary<string, double>(StringComparer.Ordinal) { ["axes"] = .2, ["cells"] = .4 }, Orbit: orbit);
+        new(OrbitStudyName, AutoFrame: false, Opacities: new SortedDictionary<string, double>(StringComparer.Ordinal) { ["axes"] = .2, ["cells"] = .4 }, Orbit: orbit);
 }

@@ -677,7 +677,7 @@ class A10(unittest.TestCase):
         has(self, "public void SayKey(string line, bool warning = false)", frame)
         has(self, "public void SayKey(string line, bool warning = false) => SayIn(HoveredView, line, warning);", frame)
         has(self, "if (view != null && IsInstanceValid(view)) { noted = view; view.KeyNote = line; }", frame)
-        has(self, "Status.Text = keyNote ?? StatusLine.Compose(head, status.Gestures, status.Values);", frame)
+        has(self, "Status.Text = keyNote ?? StatusLine.Compose(head, gestures, status.Values);", frame)
         has(self, "message = null; ClearKeyNote(); }", frame)
 
     def test_the_line_is_in_labels_and_about_twelve_words(self):

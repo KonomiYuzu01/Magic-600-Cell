@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using Godot;
 using Magic600.Chrome;
@@ -14,6 +15,7 @@ internal static class D03UiC
         PaneMarksRepeatGlobalsFrameWideMarks(frame, fault);
         StateArrowFollowsTheCase(frame, fault);
         LocalPlanIsOneNamedPreset(frame, fault);
+        PresetsAndThePickLayer(frame, fault);
     }
 
     // C11 (ADR-D03.15): the scripts shape Local through one plan. The sample entry sets the working orbit's plan
@@ -44,6 +46,102 @@ internal static class D03UiC
             Require(plans.Restore() == null && plans.AtDefault && Marked(frame.Local).Length == 0, fault, "the default plan left the plan's mark on Local");
         }
         finally { plans.Restore(); }
+    }
+
+    // C12 (ADR-D03.18, .19): the switcher on Local's border and the pick layer, on Look Lab's frame. The check stands
+    // in for the host that offers the presets, as the shell does: it mounts the switcher and runs the rows it raises.
+    // The switcher shows the present preset's name, lists the presets with the present one checked and a row that
+    // cannot run off with its reason, and a choice runs the preset's row. A layer's own key changes the pick layer of
+    // the view with focus: that view's mark in the slot pick.layer is the one mark that changes, its status line names
+    // the layer, and the other view keeps its marks. No preset moves a pick layer. On a frame of its own, the slot's
+    // mark is replaced in place, once for each change and never for the same layer.
+    private static void PresetsAndThePickLayer(ChromeFrame frame, string fault)
+    {
+        LabScripts scripts = LabFrame.ScriptsOf(frame);
+        LocalPlans plans = scripts.Plans!;
+        Require(plans.AtDefault, fault, "Local is not in the default plan before the presets are called");
+        var presets = new ViewPresets();
+        presets.Give(ViewPresets.Local, () => ViewPresets.Plans(plans));
+        var ran = new List<string>();
+        var switcher = new PresetSwitcher(presets, ViewPresets.Local, "Local") { Unavailable = (command, argument) => command == LocalPlans.DefaultRow ? plans.RestoreReason(argument) : null };
+        switcher.Command += (command, argument) =>
+        {
+            ran.Add(command);
+            if (command == LocalPlans.DefaultRow) plans.Restore(); else { scripts.Start(command); scripts.Drain(); }
+            presets.Refresh();
+        };
+        frame.Local.Tools.AddChild(switcher);
+        static string[] Slot(ViewFrame view) => view.Shown.Where(shown => GodotObject.IsInstanceValid(shown.Chip) && shown.Chip.HasMeta("slot") && shown.Chip.GetMeta("slot").AsString() == PickLayer.Slot)
+            .Select(shown => shown.Mark.Words).ToArray();
+        static string[] Rest(ViewFrame view) => view.Shown.Where(shown => GodotObject.IsInstanceValid(shown.Chip) && !(shown.Chip.HasMeta("slot") && shown.Chip.GetMeta("slot").AsString() == PickLayer.Slot))
+            .Select(shown => shown.Mark.Glyph + " " + shown.Mark.Words).ToArray();
+        ViewFrame aimed = frame.Local.Focused ? frame.Local : frame.Global, other = frame.Local.Focused ? frame.Global : frame.Local;
+        Require(Slot(aimed).Length == 1 && Slot(other).Length == 1, fault, $"the views do not each carry one pick-layer mark: {Slot(aimed).Length} and {Slot(other).Length}");
+        string was = Slot(aimed)[0];
+        var first = FocusLayers.Layers.First(layer => layer.Name.ToLowerInvariant() == was);
+        var next = FocusLayers.Layers.First(layer => layer.Id != first.Id);
+        try
+        {
+            // The switcher: the name, the list, the row that is off, and a choice.
+            Require(switcher.Text == "preset: Default" && !switcher.Disabled, fault, "the switcher does not show the default plan: " + switcher.Text);
+            switcher.Fill();
+            Require(switcher.Menu.ItemCount == 2 && switcher.Menu.IsItemChecked(0) && !switcher.Menu.IsItemChecked(1), fault, "the list does not check the present preset alone");
+            Require(switcher.Menu.IsItemDisabled(0) && switcher.Menu.GetItemTooltip(0) == RowGate.Prefix + LocalPlans.AlreadyDefault && !switcher.Menu.IsItemDisabled(1), fault,
+                "the default plan's row is not off with its reason while Local has the default plan: " + switcher.Menu.GetItemTooltip(0));
+            Require(!switcher.Choose(0) && ran.Count == 0, fault, "a preset whose row is off was raised");
+            switcher.Menu.EmitSignal(PopupMenu.SignalName.IndexPressed, 1);
+            Require(ran.SequenceEqual(new[] { LocalPlans.OrbitStudyRow }) && plans.Current.Name == LocalPlans.OrbitStudyName && switcher.Text == "preset: Orbit study", fault,
+                "a choice did not run the preset's row: " + string.Join(", ", ran) + "; " + switcher.Text);
+            switcher.Fill();
+            Require(switcher.Menu.IsItemChecked(1) && !switcher.Menu.IsItemChecked(0) && !switcher.Menu.IsItemDisabled(0), fault, "the list does not follow the present preset");
+            Require(Slot(aimed).SequenceEqual(new[] { was }) && Slot(other).Length == 1, fault, "a preset moved a pick layer's mark");
+
+            // The radial menu holds the same presets by the same rows.
+            RadialMenu menu = presets.Radial(ViewPresets.Local, "Local")!;
+            Require(menu.Entries.Select(entry => entry.Command).SequenceEqual(new[] { LocalPlans.DefaultRow, LocalPlans.OrbitStudyRow }), fault, "the radial menu does not hold the presets' rows");
+
+            // The layer's own key: one mark changes, in the view with focus, and its status line names the layer.
+            string[] rest = Rest(aimed), otherSlot = Slot(other), otherRest = Rest(other);
+            Require(frame.Press(PickLayer.KeyOf(next.Id)), fault, "the layer's key ran nothing");
+            Require(Slot(aimed).SequenceEqual(new[] { next.Name.ToLowerInvariant() }) && Rest(aimed).SequenceEqual(rest), fault,
+                "the layer's key did not change the one mark: " + string.Join(", ", Slot(aimed)) + " | " + string.Join(", ", Rest(aimed)));
+            Require(Slot(other).SequenceEqual(otherSlot) && Rest(other).SequenceEqual(otherRest), fault, "the layer's key changed the other view's marks");
+            Require(aimed.PickLayerWords == "picks " + next.Name.ToLowerInvariant() && aimed.Status.TooltipText.Contains(aimed.PickLayerWords, StringComparison.Ordinal), fault,
+                "the status line does not name the pick layer: " + aimed.Status.TooltipText);
+            int redraws = 0; void Count() => redraws++;
+            aimed.MarksChanged += Count;
+            frame.Press(PickLayer.KeyOf(next.Id));
+            aimed.MarksChanged -= Count;
+            Require(redraws == 0, fault, "the key of the present layer changed the marks");
+            // The presets again, with another layer picked: neither moves it.
+            Require(switcher.Choose(0) && plans.AtDefault && switcher.Choose(1), fault, "the presets did not run with another layer picked");
+            Require(Slot(aimed).SequenceEqual(new[] { next.Name.ToLowerInvariant() }) && Slot(other).SequenceEqual(otherSlot), fault, "a preset moved a pick layer");
+
+            // On a frame of its own: the slot's mark is replaced in place, once for each change.
+            var own = new ViewFrame("Check", frame.Tokens); var layers = new FocusLayers();
+            frame.AddChild(own);
+            try
+            {
+                own.AddMark("mark.committed", "committed", "state.committed", "This view shows the committed state.");
+                own.ShowPickLayer(layers);
+                own.AddMark("mark.pending", "pending", "state.pending", "A mark after the slot.");
+                int changes = 0; own.MarksChanged += () => changes++;
+                own.ShowPickLayer(layers);
+                Require(changes == 0, fault, "showing the same pick layer again changed the marks");
+                layers.SetPick(next.Id == layers.Pick ? first.Id : next.Id);
+                own.ShowPickLayer(layers);
+                Require(changes == 1 && Slot(own).SequenceEqual(new[] { PickLayer.Mark(layers).Words }), fault, $"a change of the pick layer changed the marks {changes} times: " + string.Join(", ", Slot(own)));
+                Require(own.Shown.Select(shown => shown.Mark.Words).SequenceEqual(new[] { "committed", PickLayer.Mark(layers).Words, "pending" }) && own.Shown[1].Chip.GetIndex() == 1, fault,
+                    "the slot's mark did not keep its place: " + string.Join(", ", own.Shown.Select(shown => shown.Mark.Words)));
+            }
+            finally { frame.RemoveChild(own); own.Free(); }
+        }
+        finally
+        {
+            if (Slot(aimed).FirstOrDefault() != was) frame.Press(PickLayer.KeyOf(first.Id));
+            plans.Restore();
+            frame.Local.Tools.RemoveChild(switcher); switcher.Free();
+        }
     }
 
     // C10 (ADR-D03.24, .25): a main view draws the state arrow once its host describes the view, by the case of the

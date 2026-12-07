@@ -28,7 +28,12 @@ public sealed class RowsC : IShellRows
     /// row, a table row): it opens an orbit's rail cell in place.
     /// </summary>
     public bool Handles(string command, string? argument) =>
-        command == ViewLink.Row || command == LocalPlans.DefaultRow || (command == ResidualsView.Row && Sample?.Invoke() != null);
+        command == ViewLink.Row || command == LocalPlans.DefaultRow || command == ViewPresets.RadialRow || (command == ResidualsView.Row && Sample?.Invoke() != null);
+
+    /// <summary>C12 (ADR-D03.18): the views' presets, with D02 on; the radial row opens those of the view keys are routed to.</summary>
+    internal static ViewPresets? Presets { get; set; }
+    private static (string Id, string Name) Routed() =>
+        Frame?.Invoke() is { } frame && ReferenceEquals(frame.RoutedView, frame.Local) ? (ViewPresets.Local, "Local") : (ViewPresets.Global, "Global");
 
     /// <summary>C11: the plan Local has, with sample data; none without it.</summary>
     private static LocalPlans? Plans => Sample?.Invoke()?.Scripts.Plans;
@@ -39,6 +44,7 @@ public sealed class RowsC : IShellRows
         ViewLink.Row => ViewLink.ArgumentReason(argument),
         ResidualsView.Row => ResidualsView.ArgumentReason(argument),
         LocalPlans.DefaultRow => Plans is { } plans ? plans.RestoreReason(argument) : NoPlans,
+        ViewPresets.RadialRow => Presets is { } presets && RowsA.OpenRadial != null ? presets.RadialReason(Routed().Id, argument) : ViewPresets.NoPresets,
         _ => null,
     };
 
@@ -58,6 +64,13 @@ public sealed class RowsC : IShellRows
                 var rail = sample.Solve.Rail;
                 rail.Expand(orbit);
             }
+            return;
+        }
+        // C12 (ADR-D03.18): the routed view's presets as a radial menu; an entry runs the preset's own row.
+        if (command == ViewPresets.RadialRow)
+        {
+            (string id, string name) = Routed();
+            if (Presets?.Radial(id, name) is { } menu) RowsA.OpenRadial?.Invoke(menu);
             return;
         }
         // C11 (ADR-D03.15): one row restores the default Local plan; the frame says so.
@@ -98,6 +111,10 @@ public sealed class RowsC : IShellRows
             // C11: the Local plan in force by its name (none without sample data), and whether Local re-frames.
             ["local_plan"] = Plans?.Current.Name,
             ["auto_frame"] = ShellLocal.AutoFrame,
+            // C12: the preset each view shows by its name, and the views' pick layers (Global's, then Local's).
+            ["global_preset"] = Presets?.Of(ViewPresets.Global).Present,
+            ["local_preset"] = Presets?.Of(ViewPresets.Local).Present,
+            ["pick_layers"] = ShellJumble.Host?.Layers.Select(layers => layers.Pick).ToArray(),
             // C2: the chart Global draws (its anchors are placed by it).
             ["chart"] = ShellHopf.Drawn == ShellHopf.Rings ? "rings" : ShellHopf.Drawn == ShellHopf.Sheet ? "sheet" : "chain",
         };
@@ -134,6 +151,18 @@ public sealed class RowsC : IShellRows
             {
                 ["Global"] = GodotObject.IsInstanceValid(frame.Global) ? frame.Global.Status.Text : null,
                 ["Local"] = GodotObject.IsInstanceValid(frame.Local) ? frame.Local.Status.Text : null,
+            };
+            // C12: each main view's border switcher by its words (null where the view carries none), and the pick layer
+            // its status line names.
+            views["preset_switchers"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["Global"] = GodotObject.IsInstanceValid(frame.Global) ? PresetSwitcher.Of(frame.Global)?.Text : null,
+                ["Local"] = GodotObject.IsInstanceValid(frame.Local) ? PresetSwitcher.Of(frame.Local)?.Text : null,
+            };
+            views["pick_words"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["Global"] = GodotObject.IsInstanceValid(frame.Global) ? frame.Global.PickLayerWords : null,
+                ["Local"] = GodotObject.IsInstanceValid(frame.Local) ? frame.Local.PickLayerWords : null,
             };
             views["frame_marks"] = frame.PaneMarks().Select(mark => mark.Words).ToArray();
             views["pane_marks"] = frame.FindChildren("PaneMarks", "HBoxContainer", true, false).OfType<HBoxContainer>()

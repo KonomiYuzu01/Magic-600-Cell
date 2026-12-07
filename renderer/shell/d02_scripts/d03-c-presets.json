@@ -1,0 +1,21 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-c-presets",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 C12 (ADR-D03.18, .19; D03-C-08, C-10 part) in sample mode on the base puzzle. Each view's border switcher shows the present preset's name. The key 7 makes Global pick stickers and leaves Local's layer; Global's Hopf rings row and Local's sample plan each change the preset its switcher names and no pick layer; the default plan's row and the chain's row bring the opening's presets back; the key 6 brings the opening's pick layer back. No step changes the revision.",
+  "steps": [
+    {"wait_ms": 2500},
+    {"chord": "7"},
+    {"wait_ms": 800},
+    {"command": "view.preset.global.hopf_rings"},
+    {"wait_ms": 1500},
+    {"command": "script.layout.orbit_plan"},
+    {"wait_ms": 1501},
+    {"command": "view.local.plan.default"},
+    {"command": "view.preset.global.chain"},
+    {"wait_ms": 1502},
+    {"chord": "6"},
+    {"wait_ms": 801}
+  ]
+}

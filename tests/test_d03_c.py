@@ -665,7 +665,7 @@ class CameraLink(unittest.TestCase):
 
     def test_rows_c_carries_it_and_changes_only_the_link_and_its_mark(self):
         rows = text(PROJECT / "D03" / "RowsC.cs")
-        self.assertIn("command == ViewLink.Row || command == LocalPlans.DefaultRow || (command == ResidualsView.Row && Sample?.Invoke() != null);", rows)
+        self.assertIn("command == ViewLink.Row || command == LocalPlans.DefaultRow || command == ViewPresets.RadialRow || (command == ResidualsView.Row && Sample?.Invoke() != null);", rows)
         self.assertIn("ViewLink.Row => ViewLink.ArgumentReason(argument),", rows)
         execute = rows[rows.index("public void Execute("):rows.index("public void Dump(")]
         self.assertIn("ShellLocal.Linked = linked;", execute)
@@ -793,7 +793,7 @@ class ResidualsRow(unittest.TestCase):
         self.assertIn(f'"{c.NO_ORBIT}"', solving)
         self.assertIn(f'public const string NoOrbit = "{c.NO_ORBIT}";', text(LAB / "app" / "Chrome" / "Model" / "Frame.cs"))
         rows = text(PROJECT / "D03" / "RowsC.cs")
-        self.assertIn("command == ViewLink.Row || command == LocalPlans.DefaultRow || (command == ResidualsView.Row && Sample?.Invoke() != null);", rows)
+        self.assertIn("command == ViewLink.Row || command == LocalPlans.DefaultRow || command == ViewPresets.RadialRow || (command == ResidualsView.Row && Sample?.Invoke() != null);", rows)
         self.assertIn('views["rail_expanded"] = sample.Solve.Rail.Expanded;', rows)
         self.assertIn('("D03CResidualsRowOpensTheOrbitsCell", D03CResidualsRowOpensTheOrbitsCell)', text(LAB / "tests" / "D03CTests.cs"))
         run = imported("d02_run")
@@ -1267,7 +1267,7 @@ class C11LocalPlans(unittest.TestCase):
         sample = text(LAB / "data" / "samples" / "layout.6cs")
         self.assertIn("export command orbit_plan() -> View effects [view] {", sample)
         scripts = text(LAB / "app" / "Live" / "LabScripts.cs")
-        entry = scripts[scripts.index('case "script.layout.orbit_plan":'):]
+        entry = scripts[scripts.index("case LocalPlans.OrbitStudyRow:"):]
         entry = entry[:entry.index("break;\n            case ")]
         self.assertIn("LocalPreset study = LocalPlans.OrbitStudy(workingOrbit());", entry)
         self.assertIn("if (plans.Set(study) is { } refused)", entry)
@@ -1310,6 +1310,140 @@ class C11LocalPlans(unittest.TestCase):
         ui = text(LAB / "app" / "Live" / "D03UiC.cs")
         self.assertEqual(ui.count("LocalPlanIsOneNamedPreset(frame, fault)"), 1)
         self.assertIn("private static void LocalPlanIsOneNamedPreset(ChromeFrame frame, string fault)", ui)
+
+
+class C12PresetsAndPickLayer(unittest.TestCase):
+    """C12 (ADR-D03.18, .19; T2-Q4 (1), T2-Q7; D03-C-08, C-10 part): a view preset is called by its own row, by the
+    radial row and by the switcher on the view's border, and the pick layer changes only by its own key. The behaviour
+    is the console tests' (D03C12*) and the d03-ui lane's; these pin the model's shape, the frame's slot, the hosts'
+    wiring, the row, the shell's wiring and the window script."""
+
+    c = imported("d03_c")
+
+    def test_a_preset_is_a_name_and_a_row_and_never_the_pick_layer(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "ViewPresets.cs")
+        self.assertIn("public sealed record ViewPresetEntry(string Name, string Command, string? Argument = null);", model)
+        presets = model[model.index("public sealed class ViewPresets"):model.index("public static class PickLayer")]
+        for call in ("SetPick(", "Cycle(", "FocusLayers", "Inactive"):
+            self.assertNotIn(call, presets)
+        self.assertIn('public const string RadialRow = "view.preset.radial";', presets)
+        # The radial's entries are the presets' own rows; Global's are D02's chart rows and Local's are C11's plans.
+        self.assertIn("new RadialMenu(RadialRow, viewName + \" presets\", offer.Entries.Select(entry => new RadialEntry(entry.Command, entry.Argument, entry.Name)).ToArray());", presets)
+        self.assertIn("new ViewPresetEntry(Chain, JumbleViews.ChainRow), new ViewPresetEntry(JumbleViews.RingSheet, JumbleViews.SheetRow),", presets)
+        self.assertIn("new ViewPresetEntry(LocalPreset.DefaultName, LocalPlans.DefaultRow), new ViewPresetEntry(LocalPlans.OrbitStudyName, LocalPlans.OrbitStudyRow),", presets)
+        pick = model[model.index("public static class PickLayer"):]
+        self.assertIn('public const string Slot = "pick.layer";', pick)
+        self.assertIn('public static string Status(FocusLayers layers) => "picks " + Of(layers).Name.ToLowerInvariant();', pick)
+
+    def test_the_frame_changes_the_slot_in_place_and_names_the_layer(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        show = frame[frame.index("public void ShowPickLayer(FocusLayers layers)"):]
+        show = show[:show.index("public string? PickLayerWords => pickLayer;")]
+        self.assertIn('if (at < 0) AddMark(mark.Glyph, mark.Words, mark.Colour, mark.Tooltip).SetMeta("slot", PickLayer.Slot);', show)
+        self.assertIn("else if (added[at].Mark != mark)", show)
+        self.assertIn("ReplaceMarks(added[at].Mark.Glyph, mark);", show)
+        self.assertIn("if (pickLayer != words) { pickLayer = words; RefreshStatus(); }", show)
+        self.assertIn("IReadOnlyList<string> gestures = pickLayer == null ? status.Gestures : status.Gestures.Append(pickLayer).ToArray();", frame)
+        # Both sample hosts show the mark through the frame, with the layer keys of the one table.
+        for host in ("SampleMount.cs", "LabFrame.cs"):
+            source = text(LAB / "app" / "Live" / host)
+            self.assertEqual(source.count("view.ShowPickLayer(own);"), 1, host)
+            self.assertIn("LayerKey(string id) => PickLayer.KeyOf(id);", source, host)
+
+    def test_the_switcher_takes_the_focus_and_raises_only_rows(self):
+        switcher = text(LAB / "app" / "Chrome" / "Ui" / "PresetSwitcher.cs")
+        self.assertIn("public sealed partial class PresetSwitcher : Button", switcher)
+        self.assertNotIn("FocusMode", switcher)
+        for call in ("SetPick(", "FocusLayers", ".Set(", ".Restore("):
+            self.assertNotIn(call, switcher)
+        self.assertIn("Safe.Raise(Command, entry.Command, entry.Argument);", switcher)
+        self.assertIn("if (RowGate.Why(Unavailable, entry.Command, entry.Argument) is { } why) { Menu.SetItemDisabled(index, true); Menu.SetItemTooltip(index, RowGate.Prefix + why); }", switcher)
+        # A view that offers no preset carries no switcher.
+        self.assertIn("view.Tools.GetNodeOrNull(NodeName) != null || presets.Of(id).Entries.Count == 0) continue;", switcher)
+
+    def test_the_radial_row_is_a_draft_row_with_no_key(self):
+        rows = {row["id"]: row for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
+        row = rows["view.preset.radial"]
+        self.assertEqual((row["label"], row["kind"], row["request"], row["contexts"]), ("View presets", "view", "CR-D03-12", ["puzzle"]))
+        table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertNotIn("view.preset.radial", table)
+        keymap = text(LAB / "data" / "design" / "keymap-d03.json") + text(LAB / "data" / "design" / "keymap.json")
+        self.assertNotIn("view.preset.radial", keymap)
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("ViewPresets.RadialRow => Presets is { } presets && RowsA.OpenRadial != null ? presets.RadialReason(Routed().Id, argument) : ViewPresets.NoPresets,", c)
+        for key in ("global_preset", "local_preset", "pick_layers", "preset_switchers", "pick_words"):
+            self.assertIn(f'["{key}"] = ', c)
+
+    def test_the_shell_mounts_the_pick_keys_on_the_base_puzzle_and_the_presets_with_d02_on(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("bool pickKeys = !ShellLocal.Plan.Jumble;\n                host.OwnLayers(pickKeys);", chrome)
+        self.assertIn("presets.Give(ViewPresets.Global, () => ViewPresets.Charts(ShellHopf.ChartName()));", chrome)
+        self.assertIn("if (sample?.Scripts.Plans is { } localPlans) presets.Give(ViewPresets.Local, () => ViewPresets.Plans(localPlans));", chrome)
+        self.assertIn("void DressPresets() => PresetSwitcher.Dress(frame, presets, Execute, (command, argument) => _unavailable(command, argument));", chrome)
+        self.assertIn("DressPresets(); frame.Rebuilt += DressPresets;", chrome)
+        self.assertLess(chrome.index("if (ShellJumble.On)"), chrome.index("var presets = new ViewPresets();"))
+        # ADR-D02's own views carry no pick layer: the host shows one only where it is asked to.
+        host = text(LAB / "app" / "Chrome" / "Ui" / "JumbleHost.cs")
+        self.assertIn("public void OwnLayers(bool picks = false)", host)
+        self.assertIn("if (!picks) return;\n        pickLayers = own;", host)
+        # Look Lab's own host mounts no switcher: its registry holds no D03 row.
+        every = "".join(text(path) for path in (LAB / "app" / "Live").glob("Lab*.cs")) + text(LAB / "app" / "Live" / "SampleMount.cs")
+        self.assertNotIn("PresetSwitcher", every)
+
+    def test_the_checks_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C12PresetsAreCalledByTheirRows", "D03C12NoPresetChangesThePickLayer"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        ui = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertEqual(ui.count("PresetsAndThePickLayer(frame, fault)"), 1)
+        self.assertIn("static void PresetsAndThePickLayer(", ui)
+
+    def good(self) -> list[dict]:
+        dumps, now = [], (self.c.CHAIN, self.c.DEFAULT_PLAN, ["cells", "cells"])
+        for index, step in enumerate(self.c.PRESETS_STEPS):
+            now = self.c.PRESETS_WANTED.get(index, now)
+            later = min((at for at in self.c.PRESETS_WANTED if at >= index), default=None)
+            shown = self.c.PRESETS_WANTED[later] if later is not None else now
+            dumps.append({"do": step, "sample": True, "d03": {"c_views": {
+                "global_preset": shown[0], "local_preset": shown[1], "pick_layers": list(shown[2]),
+                "preset_switchers": {"Global": "preset: " + shown[0], "Local": "preset: " + shown[1]},
+                "pick_words": {"Global": "picks " + shown[2][0], "Local": "picks " + shown[2][1]},
+                "outline": {"revision": 3}}}})
+        return dumps
+
+    def problems(self, dumps) -> list[str]:
+        with contextlib.redirect_stdout(io.StringIO()):
+            return self.c.expect_presets(dumps, {}, None)
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode(self):
+        run = imported("d02_run")
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-c-presets.json"))
+        self.assertEqual(played(script), self.c.PRESETS_STEPS)
+        self.assertEqual(script["puzzle"], "jumble-off")
+        self.assertEqual(run.EXPECT["d03-c-presets"].__name__, "expect_presets")
+        self.assertIn("d03-c-presets", run.IN_SAMPLE_MODE)
+        # Every wait is judged, and the two chords are layer keys of the one table (6 cells, 7 stickers).
+        waits = [index for index, step in enumerate(self.c.PRESETS_STEPS) if step.startswith("wait ")]
+        self.assertEqual(waits, sorted(self.c.PRESETS_WANTED))
+        model = text(LAB / "app" / "Chrome" / "Model" / "Gallery.cs")
+        layers = model[model.index("public static readonly IReadOnlyList<(string Id, string Key, string Icon, string Name)> Layers"):]
+        self.assertEqual(re.findall(r'\("([a-z]+)", ', layers[:layers.index("});")])[:2], ["cells", "stickers"])
+
+    def test_a_good_run_passes_and_each_fault_is_named(self):
+        self.assertEqual(self.problems(self.good()), [])
+        moved = self.good(); views = moved[5]["d03"]["c_views"]; views["pick_layers"] = ["cells", "cells"]
+        self.assertTrue(any("step 5: the pick layers" in problem for problem in self.problems(moved)))
+        stuck = self.good(); stuck[7]["d03"]["c_views"]["local_preset"] = self.c.DEFAULT_PLAN
+        self.assertTrue(any("step 7: the presets" in problem for problem in self.problems(stuck)))
+        bare = self.good(); bare[3]["d03"]["c_views"]["preset_switchers"] = {"Global": "preset: " + self.c.CHAIN, "Local": None}
+        self.assertTrue(any("step 3: the border switchers" in problem for problem in self.problems(bare)))
+        silent = self.good(); silent[3]["d03"]["c_views"]["pick_words"] = {"Global": "picks cells", "Local": "picks cells"}
+        self.assertTrue(any("step 3: the status lines" in problem for problem in self.problems(silent)))
+        revised = self.good(); revised[12]["d03"]["c_views"]["outline"] = {"revision": 4}
+        self.assertTrue(any("the revision moved" in problem for problem in self.problems(revised)))
+        outside = self.good(); outside[2]["sample"] = False
+        self.assertTrue(any("outside sample mode" in problem for problem in self.problems(outside)))
+        self.assertTrue(self.problems(self.good()[:-1]))
 
 
 if __name__ == "__main__":

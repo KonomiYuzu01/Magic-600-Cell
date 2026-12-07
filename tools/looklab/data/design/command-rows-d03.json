@@ -145,6 +145,16 @@
    ],
    "note": "Restores the default Local plan: Local re-frames on a selection, with no focus, every element class in full, no orbit highlight and no pending overlay. Argument: none.",
    "request": "CR-D03-12"
+  },
+  {
+   "id": "view.preset.radial",
+   "label": "View presets",
+   "kind": "view",
+   "contexts": [
+    "puzzle"
+   ],
+   "note": "Opens the presets of the view that keys go to as a radial menu: Global's charts or Local's plans. An entry runs the preset's own row. Argument: none.",
+   "request": "CR-D03-12"
   }
  ]
 }

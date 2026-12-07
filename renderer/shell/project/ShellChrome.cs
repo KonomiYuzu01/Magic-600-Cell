@@ -64,6 +64,7 @@ public sealed class ShellChrome
     private readonly Readout? _queue;
     private readonly HashSet<Key> _taken = new();
     private readonly Func<string, string?, string?> _unavailable;
+    private ViewPresets? _presets;
     private readonly ShellPreview? _preview;
     private readonly HashSet<Key> _previewKeys = new();
     private readonly Action<Vector2>? _openContextMenu;
@@ -758,10 +759,15 @@ public sealed class ShellChrome
             }
             else
             {
-                host.OwnLayers();
+                // ADR-D03.19 (C12): on the base puzzle the views carry the pick-layer keys in frame mode; a Jumble
+                // session keeps ADR-D02's views, which draw no pick layer.
+                bool pickKeys = !ShellLocal.Plan.Jumble;
+                host.OwnLayers(pickKeys);
                 // ADR-D01.74: the key map names the shell's own keys, as the sample's names its own.
                 if (keyMap != null && frame.HostKeys.ContainsKey("E") && registry.Commands.TryGetValue("target.current.set", out var targetRow)) keyMap.Host["E"] = targetRow.Label;
                 if (keyMap != null && frame.HostKeys.ContainsKey("F10")) keyMap.Host["F10"] = "Inactive cells";
+                if (keyMap != null && pickKeys)
+                    foreach (var layer in FocusLayers.Layers) keyMap.Host[PickLayer.KeyOf(layer.Id)] = "Pick " + layer.Name.ToLowerInvariant();
             }
             // B27: the key map's four held seat entries (ADR-D02.42), from this build's keymap, in either mode.
             if (keyMap != null) keyMap.Seats = SeatKeys.Read(File.ReadAllText(Path.Combine(folder, "keymap.json")));
@@ -804,6 +810,14 @@ public sealed class ShellChrome
             // B22 rest: the palette's Global chart rows switch Global's layout; its border names the chart it draws.
             host.ChartRow = ShellHopf.Request;
             host.Chart = ShellHopf.ChartName;
+            // ADR-D03.18 (C12): the views' presets. Global's are its charts and, on sample data, Local's are its plans.
+            // Each is called by its own palette row, by the radial row and by the switcher on the view's border.
+            var presets = new ViewPresets();
+            presets.Give(ViewPresets.Global, () => ViewPresets.Charts(ShellHopf.ChartName()));
+            if (sample?.Scripts.Plans is { } localPlans) presets.Give(ViewPresets.Local, () => ViewPresets.Plans(localPlans));
+            RowsC.Presets = _presets = presets;
+            void DressPresets() => PresetSwitcher.Dress(frame, presets, Execute, (command, argument) => _unavailable(command, argument));
+            DressPresets(); frame.Rebuilt += DressPresets;
             ShellHopf.Applied += Describe;
             // B21: the palette's raw view rows and Local's raw view marks.
             host.RawRow = ShellRaw.Request;
@@ -883,6 +897,8 @@ public sealed class ShellChrome
         Frame.Local.ClearMarks();
         Frame.Local.SetStatus(Frame.LocalDrawn ? null : "not drawn yet", Array.Empty<string>(), null);
         ViewLink.Mark(Frame, _rotationLink);
+        // C12: the switchers read the present presets' names again.
+        _presets?.Refresh();
         Jumble?.Marks(Frame.Global);
         Jumble?.Marks(Frame.Local);
         Sample?.Marks(Frame.Global);

@@ -730,6 +730,52 @@ def expect_click_rule_base(dumps: list[dict], source: dict, state: str | None) -
 EXPECT[CLICK_RULE_BASE] = expect_click_rule_base
 
 
+# C12 (ADR-D03.18, .19; D03-C-08, C-10 part): the presets by their rows and the pick layer by its own key.
+PRESETS = "d03-c-presets"
+PRESETS_STEPS = ["start", "wait 2500 ms", "chord 7", "wait 800 ms", "command view.preset.global.hopf_rings", "wait 1500 ms",
+                 "command script.layout.orbit_plan", "wait 1501 ms", "command view.local.plan.default",
+                 "command view.preset.global.chain", "wait 1502 ms", "chord 6", "wait 801 ms"]
+CHAIN, RINGS, DEFAULT_PLAN, STUDY_PLAN = "projection chain", "Hopf rings", "Default", "Orbit study"
+# At each wait: Global's preset, Local's preset, and the pick layers of Global and Local.
+PRESETS_WANTED = {1: (CHAIN, DEFAULT_PLAN, ["cells", "cells"]), 3: (CHAIN, DEFAULT_PLAN, ["stickers", "cells"]),
+                  5: (RINGS, DEFAULT_PLAN, ["stickers", "cells"]), 7: (RINGS, STUDY_PLAN, ["stickers", "cells"]),
+                  10: (CHAIN, DEFAULT_PLAN, ["stickers", "cells"]), 12: (CHAIN, DEFAULT_PLAN, ["cells", "cells"])}
+
+
+def expect_presets(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """C12: at each wait the two presets and the two pick layers are the ones the steps so far ask for: a layer's key
+    changes one view's pick layer and no preset, and a preset's row changes one view's preset and no pick layer. Each
+    view's border switcher shows its present preset's name, and each status line names its view's pick layer."""
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(PRESETS_STEPS)] != PRESETS_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    for step, (in_global, in_local, picks) in PRESETS_WANTED.items():
+        shown = views(dumps[step])
+        if (shown.get("global_preset"), shown.get("local_preset")) != (in_global, in_local):
+            problems.append(f"step {step}: the presets are {shown.get('global_preset')!r} and {shown.get('local_preset')!r}, "
+                            f"not {in_global!r} and {in_local!r}")
+        if shown.get("pick_layers") != picks:
+            problems.append(f"step {step}: the pick layers are {shown.get('pick_layers')}, not {picks}")
+        switchers = shown.get("preset_switchers") or {}
+        if (switchers.get("Global"), switchers.get("Local")) != ("preset: " + in_global, "preset: " + in_local):
+            problems.append(f"step {step}: the border switchers show {switchers.get('Global')!r} and {switchers.get('Local')!r}")
+        words = shown.get("pick_words") or {}
+        if (words.get("Global"), words.get("Local")) != ("picks " + picks[0], "picks " + picks[1]):
+            problems.append(f"step {step}: the status lines name {words.get('Global')!r} and {words.get('Local')!r}")
+    revisions = {views(dump).get("outline", {}).get("revision") for dump in dumps[1:]}
+    if len(revisions) != 1:
+        problems.append(f"the revision moved during the run: {sorted(revisions, key=str)}")
+    print(f"{PRESETS}: {len(PRESETS_WANTED)} waits checked; at the end {views(dumps[-1]).get('preset_switchers')}")
+    return problems
+
+
+EXPECT[PRESETS] = expect_presets
+IN_SAMPLE_MODE.add(PRESETS)
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); never rebinds them."""
     global _RUN
