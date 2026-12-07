@@ -89,6 +89,8 @@ internal sealed class SampleMount
             Demo.Bar.CommitKeys = k.KeysFor(KeyRules.Commit, null); keysChanged(k);
             if (scripts != null) { string set = scripts.Preset + (scripts.Overrides.Bindings.Count > 0 ? " with your bindings" : ""); if (Keys.KeySet != set) { Keys.KeySet = set; frame.Say("Key set: " + set); } }
         });
+        // ADR-D03.15 (C11): the scripts shape Local through one plan, over Local's own focus layers.
+        Scripts.ShapeLocal(layers["local"], () => OrbitAtlas.Name(Solve.Demo.State.Orbit), () => Safe.Raise(Changed));
         palette.Bind += row => Scripts.Capture(row.Command);
         palette.TypedLine += Scripts.RunLine;
         frame.HostKeys["F4"] = () => run("script.bar", null);
@@ -294,6 +296,7 @@ internal sealed class SampleMount
     {
         if (Demo.Preview.Pending != null) view.AddMark("mark.pending", "preview pending (sample)", "state.pending", "A sample preview waits in the preview view; this view still shows the committed state.");
         foreach (var mark in Scripts.ViewMarks()) view.AddMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip);
+        if (view == frame.Local) foreach (var mark in Scripts.LocalMarks()) view.AddMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip);
         FocusLayers own = layers[view == frame.Global ? "global" : "local"]; var picked = FocusLayers.Layers.First(l => l.Id == own.Pick);
         view.AddMark(picked.Icon, picked.Name.ToLowerInvariant(), "text.dim", $"A click picks {picked.Name.ToLowerInvariant()} in this view.");
         if (own.Inactive != InactiveMode.Normal)

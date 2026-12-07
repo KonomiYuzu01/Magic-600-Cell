@@ -665,7 +665,7 @@ class CameraLink(unittest.TestCase):
 
     def test_rows_c_carries_it_and_changes_only_the_link_and_its_mark(self):
         rows = text(PROJECT / "D03" / "RowsC.cs")
-        self.assertIn("command == ViewLink.Row || (command == ResidualsView.Row && Sample?.Invoke() != null);", rows)
+        self.assertIn("command == ViewLink.Row || command == LocalPlans.DefaultRow || (command == ResidualsView.Row && Sample?.Invoke() != null);", rows)
         self.assertIn("ViewLink.Row => ViewLink.ArgumentReason(argument),", rows)
         execute = rows[rows.index("public void Execute("):rows.index("public void Dump(")]
         self.assertIn("ShellLocal.Linked = linked;", execute)
@@ -793,7 +793,7 @@ class ResidualsRow(unittest.TestCase):
         self.assertIn(f'"{c.NO_ORBIT}"', solving)
         self.assertIn(f'public const string NoOrbit = "{c.NO_ORBIT}";', text(LAB / "app" / "Chrome" / "Model" / "Frame.cs"))
         rows = text(PROJECT / "D03" / "RowsC.cs")
-        self.assertIn("command == ViewLink.Row || (command == ResidualsView.Row && Sample?.Invoke() != null);", rows)
+        self.assertIn("command == ViewLink.Row || command == LocalPlans.DefaultRow || (command == ResidualsView.Row && Sample?.Invoke() != null);", rows)
         self.assertIn('views["rail_expanded"] = sample.Solve.Rail.Expanded;', rows)
         self.assertIn('("D03CResidualsRowOpensTheOrbitsCell", D03CResidualsRowOpensTheOrbitsCell)', text(LAB / "tests" / "D03CTests.cs"))
         run = imported("d02_run")
@@ -988,7 +988,7 @@ class C10StateArrowDrawn(unittest.TestCase):
         self.assertIn("frame.LocalOpening.Position - frame.Local.Slot.GetGlobalRect().Position, frame.LocalOpening.Size", draw)
         chrome = text(PROJECT / "ShellChrome.cs")
         on = chrome.index("if (ShellJumble.On && sample != null)")
-        self.assertIn("sample.DrawArrows(() => ShellHopf.Drawn == ShellHopf.Rings ?", chrome[on:on + 2800])
+        self.assertIn("sample.DrawArrows(() => ShellHopf.Drawn == ShellHopf.Rings ?", chrome[on:on + 3600])
         every = "".join(text(path) for path in (LAB / "app").rglob("*.cs"))
         self.assertNotIn("sample.DrawArrows(", every)
         # Look Lab's own frame describes no view: besides the mount, only the d03-ui check of the layer does.
@@ -1240,6 +1240,76 @@ class C10ClickRule(unittest.TestCase):
         pan = text(PROJECT / "D02" / "ShellPan.cs")
         self.assertIn("_view = button.CtrlPressed ? viewAt(button.Position) : null;", pan)
         self.assertIn("return dragged;", pan)
+
+
+class C11LocalPlans(unittest.TestCase):
+    """C11 (ADR-D03.15; T2-Q1 (1); D03-C-01, C-05): a Local plan is one named Local preset, the whole of what a script
+    shapes in Local, and one row restores the default plan. The behaviour is the console tests' (D03C11*) and the
+    d03-ui lane's; these pin the model's shape, the route a sample script takes, the row and the shell's wiring."""
+
+    def test_the_preset_is_five_parts_and_never_the_pick_layer(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "LocalPreset.cs")
+        self.assertIn("public sealed record LocalPreset(string Name, bool AutoFrame = true, string? Focus = null, "
+                      "IReadOnlyDictionary<string, double>? Opacities = null,\n    string? Orbit = null, bool Pending = false)", model)
+        # A refused preset changes nothing: the one check runs before the first change.
+        set_plan = model[model.index("public string? Set(LocalPreset preset)"):]
+        set_plan = set_plan[:set_plan.index("return null;")]
+        self.assertLess(set_plan.index("if (preset.Problem(layers) is { } problem) return problem;"), set_plan.index("Framing.AutoFrame = preset.AutoFrame;"))
+        for call in ("SetPick(", "Cycle(", ".Restore(", "Inactive"):
+            self.assertNotIn(call, set_plan)
+        self.assertIn('public const string DefaultRow = "view.local.plan.default";', model)
+        # D02's rule for the framing model stays as it was: its file is read whole by D02LocalPlanDrawsCellZeroOnTheBasePuzzle.
+        plan = text(LAB / "app" / "Chrome" / "Model" / "LocalPlan.cs")
+        self.assertNotIn("LocalPreset", plan)
+        self.assertNotIn("Class", plan)
+
+    def test_a_sample_script_sets_a_plan_through_the_scripts_own_run(self):
+        sample = text(LAB / "data" / "samples" / "layout.6cs")
+        self.assertIn("export command orbit_plan() -> View effects [view] {", sample)
+        scripts = text(LAB / "app" / "Live" / "LabScripts.cs")
+        entry = scripts[scripts.index('case "script.layout.orbit_plan":'):]
+        entry = entry[:entry.index("break;\n            case ")]
+        self.assertIn("LocalPreset study = LocalPlans.OrbitStudy(workingOrbit());", entry)
+        self.assertIn("if (plans.Set(study) is { } refused)", entry)
+        # The run goes through the visible queue, as every script's does, and both hosts give the scripts Local's layers.
+        self.assertIn("public void ShapeLocal(FocusLayers local, Func<string> orbit, Action changed)", scripts)
+        for host in ("SampleMount.cs", "LabFrame.cs"):
+            source = text(LAB / "app" / "Live" / host)
+            self.assertEqual(source.count('.ShapeLocal(layers["local"], () => OrbitAtlas.Name('), 1, host)
+            self.assertEqual(source.count("LocalMarks()) view.AddMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip);"), 1, host)
+            self.assertIn("if (view == frame.Local) foreach (var mark in ", source, host)
+
+    def test_one_row_restores_the_default_plan(self):
+        rows = {row["id"]: row for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
+        row = rows["view.local.plan.default"]
+        self.assertEqual((row["label"], row["kind"], row["request"]), ("Default Local plan", "view", "CR-D03-12"))
+        table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertNotIn("view.local.plan.default", table)
+        keymap = text(LAB / "data" / "design" / "keymap-d03.json") + text(LAB / "data" / "design" / "keymap.json")
+        self.assertNotIn("view.local.plan.default", keymap)
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("LocalPlans.DefaultRow => Plans is { } plans ? plans.RestoreReason(argument) : NoPlans,", c)
+        self.assertIn("if (Plans is { } plans && plans.RestoreReason(argument) == null && plans.Restore() == null)", c)
+        self.assertIn('["local_plan"] = Plans?.Current.Name,', c)
+
+    def test_the_shell_gives_the_plan_its_framing_and_the_script_overlay(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)")
+        block = chrome[on:on + 3600]
+        self.assertIn("plans.Framing = ShellLocal.Plan;", block)
+        self.assertIn("if (_preview is { } shown && shown.ScriptOverlay != plans.Current.Pending) Execute(ShellPreview.OverlayRow, null);", block)
+        self.assertIn("internal bool ScriptOverlay => preview.Overlay;", text(PROJECT / "D02" / "ShellPreview.cs"))
+        # Outside the shell nothing gives a plan a framing rule.
+        every = "".join(text(path) for path in (LAB / "app").rglob("*.cs"))
+        self.assertNotIn(".Framing = ", every)
+
+    def test_the_checks_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C11APlanSetsItsPartsAndTheDefaultRestoresThem", "D03C11ARefusedPlanChangesNothing", "D03C11NoPlanTouchesThePickLayer"):
+            self.assertEqual(tests.count(name), 3, name)
+        ui = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertEqual(ui.count("LocalPlanIsOneNamedPreset(frame, fault)"), 1)
+        self.assertIn("private static void LocalPlanIsOneNamedPreset(ChromeFrame frame, string fault)", ui)
 
 
 if __name__ == "__main__":

@@ -1830,6 +1830,26 @@ Block 3: 39 hours, 7 steps.
 - **Add:** in `Chrome/Model/LocalPlan.cs`, a named preset: the framing, a focus predicate, the class opacities, the
   orbit highlight and the optional pending overlay; one row restores the default plan; a sample script sets a plan
   through the route scripts already have.
+- **As built:**
+  - `Chrome/Model/LocalPreset.cs` holds the preset (`LocalPreset`) and the plan Local has (`LocalPlans`). The file is
+    new: D02's console test reads `LocalPlan.cs` whole to prove the framing rule reads nothing of the state, so the
+    framing model stays as it was.
+  - A preset names five things: whether Local re-frames on a selection; one of the predicate focus layers Local has;
+    an amount from 0 to 1 for each element class it names; an orbit to highlight; the pending overlay's switch. It has
+    no field for the pick layer or for how the inactive layers show, and no plan moves either.
+  - Setting a plan is all or nothing: a preset Local cannot take is refused in words and changes nothing. The plan
+    works on Local's own focus layers, so its focus, amounts and highlight are the ones the layer keys already show.
+  - One draft row with no key, `view.local.plan.default` (CR-D03-12), restores the default plan. With the default
+    plan in force and nothing changed by hand it reads unavailable and says so.
+  - The scripts hold the plan (`LabScripts.Plans`), and both hosts hand them Local's layers. The sample entry
+    `layout.orbit_plan` sets the working orbit's sample plan through the scripts' queue, as every sample entry runs.
+    Its `.6cs` text is sample text; the binding for Local plans stays K2's.
+  - Local's frame carries the plan's mark, "plan: " and the name, with a tooltip that says each part; under the
+    default plan it carries none. Global never carries it.
+  - The shell gives the plan its own framing rule (`ShellLocal.Plan`), and the plan's pending overlay is the script
+    overlay the preview already has: the row `preview.overlay.script.toggle` runs where the two differ.
+  - Not built here: the scene draws a class's amount only once C13 maps it to the core's three states, and the
+    highlight has no drawing in the core yet. "Per view" (D03-C-05) stays open: there is one plan, and it is Local's.
 - **Machine:** L, F. 5 hours.
 
 **C12. View presets and the pick layer.** ADR-D03.18, .19; T2-Q4 (1), T2-Q7; D03-C-08, C-10 (part).
@@ -2058,6 +2078,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 42 | The radial editor (`radial.edit radial.view`, or "Edit View and display" in the palette's row menu on that row) with `--d02 --sample`: drag an entry to another place and out of the ring; drag a row in from the list; Left, Right and Delete on a focused entry and the three buttons; each is one step in the layout history, and undo redraws the ring; the ring and the list fit at 1280 by 720; whether a drag needs a ghost under the pointer | A18 |
 | 43 | With `--d02`: open the palette and type "settings": the group under its heading after the commands; change the density and the display scale in the Appearance panel and see the asterisk beside each, its tooltip naming the default; type "changed" in the palette and see the two rows; run one and see the Appearance tab open with the focus on that control. Hold the key map's key and see "Set", "New-key marks" and (with `--sample`) "Own" in its header; press "Set" and see the mark. Move a knob in the tuning panel and see the asterisk after its value; run a role's settings row and see Advanced open at that role. With `--sample`: bind a key and edit a radial menu, press "Own" and read its notice, then undo the layout and see the binding, the menu and the key set back. | A19 |
 | 44 | `d03-c-click-rule` and `d03-c-click-rule-base` through `d02_run.py`, about a minute each: both pass. Then by hand on each puzzle: click, Ctrl+click and drag with each button for a minute, and say whether any twist came that was not meant | C10 |
+| 45 | With `--d02 --sample`: run "orbit_plan" from the Scripts dock: Local's frame shows "plan: Orbit study" and its tooltip names each part; select a sticker and see that Local keeps its framing; run "Default Local plan" from the palette: the mark goes and Local re-frames on a selection again; the row then reads unavailable | C11 |
 
 ### 12.7 The second wave
 

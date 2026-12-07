@@ -13,6 +13,37 @@ internal static class D03UiC
     {
         PaneMarksRepeatGlobalsFrameWideMarks(frame, fault);
         StateArrowFollowsTheCase(frame, fault);
+        LocalPlanIsOneNamedPreset(frame, fault);
+    }
+
+    // C11 (ADR-D03.15): the scripts shape Local through one plan. The sample entry sets the working orbit's plan
+    // through the scripts' own queue; Local's frame then carries the plan's mark, which says what the plan sets, and
+    // Global's carries none; the default plan takes the mark away. The frame is left as it was.
+    private static void LocalPlanIsOneNamedPreset(ChromeFrame frame, string fault)
+    {
+        LabScripts scripts = LabFrame.ScriptsOf(frame); LabSolve solve = LabFrame.SolveOf(frame);
+        Require(scripts.Plans is { AtDefault: true, Mark: null }, fault, "Look Lab's Local does not open in the default plan");
+        LocalPlans plans = scripts.Plans!;
+        (Control Chip, ViewMark Mark)[] Marked(ViewFrame view) =>
+            view.Shown.Where(shown => shown.Mark.Glyph == LocalPlans.Glyph && shown.Mark.Words.StartsWith("plan: ", StringComparison.Ordinal)).ToArray();
+        Require(Marked(frame.Local).Length == 0 && Marked(frame.Global).Length == 0, fault, "a view carries a plan's mark under the default plan");
+        try
+        {
+            scripts.Start("script.layout.orbit_plan"); scripts.Drain();
+            string orbit = OrbitAtlas.Name(solve.Demo.State.Orbit);
+            Require(plans.Current.Name == "Orbit study" && plans.Current is { AutoFrame: false, Pending: false } && plans.Current.Orbit == orbit && !plans.AtDefault, fault,
+                "the sample entry did not set the working orbit's plan: " + plans.Current.Name + ", " + plans.Current.Orbit);
+            var local = Marked(frame.Local);
+            Require(local.Length == 1 && local[0].Mark.Words == "plan: Orbit study" && Marked(frame.Global).Length == 0, fault,
+                "the plan's mark is not on Local alone: " + local.Length + " on Local, " + Marked(frame.Global).Length + " on Global");
+            Require(local[0].Mark.Tooltip.Contains("cells at 40%; axes at 20%; " + orbit + " highlighted", StringComparison.Ordinal), fault,
+                "the mark's tooltip does not say what the plan sets: " + local[0].Mark.Tooltip);
+            // The entry again keeps the one mark; the default plan takes it away.
+            scripts.Start("script.layout.orbit_plan"); scripts.Drain();
+            Require(Marked(frame.Local).Length == 1, fault, "the plan set again shows " + Marked(frame.Local).Length + " marks");
+            Require(plans.Restore() == null && plans.AtDefault && Marked(frame.Local).Length == 0, fault, "the default plan left the plan's mark on Local");
+        }
+        finally { plans.Restore(); }
     }
 
     // C10 (ADR-D03.24, .25): a main view draws the state arrow once its host describes the view, by the case of the

@@ -28,12 +28,17 @@ public sealed class RowsC : IShellRows
     /// row, a table row): it opens an orbit's rail cell in place.
     /// </summary>
     public bool Handles(string command, string? argument) =>
-        command == ViewLink.Row || (command == ResidualsView.Row && Sample?.Invoke() != null);
+        command == ViewLink.Row || command == LocalPlans.DefaultRow || (command == ResidualsView.Row && Sample?.Invoke() != null);
+
+    /// <summary>C11: the plan Local has, with sample data; none without it.</summary>
+    private static LocalPlans? Plans => Sample?.Invoke()?.Scripts.Plans;
+    public const string NoPlans = "Local plans are set by scripts, on sample data in this build";
 
     public string? Unavailable(string command, string? argument) => command switch
     {
         ViewLink.Row => ViewLink.ArgumentReason(argument),
         ResidualsView.Row => ResidualsView.ArgumentReason(argument),
+        LocalPlans.DefaultRow => Plans is { } plans ? plans.RestoreReason(argument) : NoPlans,
         _ => null,
     };
 
@@ -53,6 +58,12 @@ public sealed class RowsC : IShellRows
                 var rail = sample.Solve.Rail;
                 rail.Expand(orbit);
             }
+            return;
+        }
+        // C11 (ADR-D03.15): one row restores the default Local plan; the frame says so.
+        if (command == LocalPlans.DefaultRow)
+        {
+            if (Plans is { } plans && plans.RestoreReason(argument) == null && plans.Restore() == null) Frame?.Invoke()?.Say("Local plan: the default");
             return;
         }
         if (command != ViewLink.Row || ViewLink.Next(ShellLocal.Linked, argument) is not bool linked) return;
@@ -84,6 +95,9 @@ public sealed class RowsC : IShellRows
             ["linked"] = ShellLocal.Linked,
             // C10: the steps the pan has taken (a Ctrl+left drag), so a run can tell a pan from a turn.
             ["pan_steps"] = ShellJumble.Pan.Steps,
+            // C11: the Local plan in force by its name (none without sample data), and whether Local re-frames.
+            ["local_plan"] = Plans?.Current.Name,
+            ["auto_frame"] = ShellLocal.AutoFrame,
             // C2: the chart Global draws (its anchors are placed by it).
             ["chart"] = ShellHopf.Drawn == ShellHopf.Rings ? "rings" : ShellHopf.Drawn == ShellHopf.Sheet ? "sheet" : "chain",
         };

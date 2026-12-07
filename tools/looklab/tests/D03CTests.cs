@@ -29,6 +29,9 @@ internal static partial class Program
         ("D03C9NoArrowWhereTheStripShowsUndefined", D03C9NoArrowWhereTheStripShowsUndefined),
         ("D03C9PlacesTellOutsideFromNoProjection", D03C9PlacesTellOutsideFromNoProjection),
         ("D03C10TheLettersTheMarksAndThePane", D03C10TheLettersTheMarksAndThePane),
+        ("D03C11APlanSetsItsPartsAndTheDefaultRestoresThem", D03C11APlanSetsItsPartsAndTheDefaultRestoresThem),
+        ("D03C11ARefusedPlanChangesNothing", D03C11ARefusedPlanChangesNothing),
+        ("D03C11NoPlanTouchesThePickLayer", D03C11NoPlanTouchesThePickLayer),
     };
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
@@ -615,5 +618,87 @@ internal static partial class Program
         ArrowDrawing kept = StateArrow.In(marked, .25, .125, .5, .25);
         Check(kept.Tail == null && kept.Head == null && kept.Mark == StateArrow.OverlapToward && kept.MarkAt == (.5, .25), "a mark moved: " + kept);
         Equal(StateArrow.In(apart, 0, 0, 1, 1), apart, "a pane that fills its layer");
+    }
+
+    // C11 (ADR-D03.15; T2-Q1 (1); D03-C-01, C-05): a Local plan is one named preset. Setting it sets the framing, the
+    // focus predicate, the class opacities and the orbit highlight together, and carries the pending overlay's switch;
+    // the default plan puts each back.
+    private static void D03C11APlanSetsItsPartsAndTheDefaultRestoresThem()
+    {
+        var layers = new FocusLayers(); layers.AddPredicate("focus.sample", "Sample focus", Numeral.Of(12));
+        var framing = new LocalPlan(false);
+        var plans = new LocalPlans(layers) { Framing = framing };
+        int changed = 0; plans.Changed += () => changed++;
+        Check(plans.AtDefault && plans.Mark == null && plans.RestoreReason(null) == LocalPlans.AlreadyDefault, "Local does not open in the default plan");
+        var preset = new LocalPreset("Ring study", AutoFrame: false, Focus: "focus.sample",
+            Opacities: new Dictionary<string, double> { ["cells"] = .4, ["axes"] = 0 }, Orbit: "O07", Pending: true);
+        string? refusal = plans.Set(preset);
+        Check(refusal == null, "the plan was refused: " + refusal);
+        Check(!framing.AutoFrame, "the plan did not set the framing");
+        Equal(layers.Focused, "focus.sample", "the plan's focus predicate");
+        Equal(layers.ClassOpacity("cells"), .4, "the cells' amount"); Equal(layers.ClassOpacity("axes"), 0.0, "the axes' amount"); Equal(layers.ClassOpacity("stickers"), 1.0, "a class the plan does not name");
+        Equal(layers.Orbit, "O07", "the orbit highlight");
+        Check(plans.Current.Pending && !plans.AtDefault && plans.RestoreReason(null) == null, "the plan in force is not the one set");
+        Equal(plans.Mark?.Text, "plan: Ring study", "the plan's mark");
+        Equal(preset.Words(layers), "keeps its framing when the selection changes; focus on Sample focus; cells at 40%; axes at 0%; O07 highlighted; the pending overlay on", "the plan's words");
+        Check(plans.Mark!.Tip.Contains(preset.Words(layers), StringComparison.Ordinal) && plans.Mark.Glyph == LocalPlans.Glyph, "the mark's tooltip does not say what the plan sets");
+        // The same plan again is the same state; the default restores every part.
+        Check(plans.Set(preset) == null && layers.Focused == "focus.sample", "setting the plan in force again un-focused its predicate");
+        Check(plans.Restore() == null, "the default plan was refused");
+        Check(framing.AutoFrame && layers.Focused == null && layers.Orbit == null && FocusLayers.Layers.All(layer => layers.ClassOpacity(layer.Id) == 1), "the default plan left a part set");
+        Check(plans.AtDefault && plans.Mark == null && !plans.Current.Pending, "the default plan is not in force after the restore");
+        Equal(changed, 3, "the plan's changes");
+        // A part changed by hand after the default plan: the restore row has something to do again.
+        layers.SetOpacity("grips", .5);
+        Check(!plans.AtDefault && plans.RestoreReason(null) == null && plans.RestoreReason("x") == "nothing to do for x", "the restore row's reason");
+        Check(plans.Restore() == null && plans.AtDefault, "the restore did not put a hand-set amount back");
+        // The default by another name is still no mark; the sample plan names its orbit.
+        Check(new LocalPreset("Plain").IsDefault && !LocalPlans.OrbitStudy("O03").IsDefault, "which presets are the default's state");
+        Equal(LocalPlans.OrbitStudy("O03").Words(), "keeps its framing when the selection changes; cells at 40%; axes at 20%; O03 highlighted", "the sample plan's words");
+        // Without a host that frames by the selection the plan still applies, and keeps the choice itself.
+        var alone = new LocalPlans(new FocusLayers());
+        Check(alone.Set(LocalPlans.OrbitStudy("O00")) == null && !alone.Current.AutoFrame && !alone.AtDefault, "a plan without a framing host");
+    }
+
+    // A preset Local cannot take is refused in words, and nothing of it is applied.
+    private static void D03C11ARefusedPlanChangesNothing()
+    {
+        var layers = new FocusLayers(); layers.AddPredicate("focus.sample", "Sample focus", Numeral.Of(12));
+        var framing = new LocalPlan(false);
+        var plans = new LocalPlans(layers) { Framing = framing };
+        int changed = 0; plans.Changed += () => changed++; layers.Changed += () => changed++;
+        var good = new Dictionary<string, double> { ["cells"] = .4 };
+        (LocalPreset Preset, string Words)[] refused =
+        {
+            (new LocalPreset(" ", AutoFrame: false, Opacities: good), "a Local plan needs a name"),
+            (new LocalPreset("P", AutoFrame: false, Opacities: new Dictionary<string, double> { ["cells"] = .4, ["faces"] = .5 }), "P: no element class is named faces"),
+            (new LocalPreset("P", AutoFrame: false, Opacities: new Dictionary<string, double> { ["cells"] = 1.5 }), "P: the opacity of cells must be from 0 to 1"),
+            (new LocalPreset("P", AutoFrame: false, Opacities: new Dictionary<string, double> { ["cells"] = double.NaN }), "P: the opacity of cells must be from 0 to 1"),
+            (new LocalPreset("P", AutoFrame: false, Focus: "focus.other", Opacities: good), "P: Local has no focus layer focus.other"),
+            (new LocalPreset("P", AutoFrame: false, Opacities: good, Orbit: "O35"), "P: " + BlockKeys.BadOrbit),
+            (new LocalPreset("P", AutoFrame: false, Opacities: good, Orbit: "7"), "P: " + BlockKeys.BadOrbit),
+        };
+        foreach (var (preset, words) in refused)
+        {
+            Equal(plans.Set(preset), words, "the refusal");
+            Check(framing.AutoFrame && layers.ClassOpacity("cells") == 1 && layers.Focused == null && layers.Orbit == null && plans.Current == LocalPreset.Default && changed == 0,
+                "a refused plan changed something: " + words);
+        }
+    }
+
+    // The pick layer and how the inactive layers show are the solver's own: no plan, and not the default, moves them.
+    private static void D03C11NoPlanTouchesThePickLayer()
+    {
+        var layers = new FocusLayers(); layers.SetPick("stickers"); layers.Cycle();
+        var plans = new LocalPlans(layers);
+        foreach (LocalPreset preset in new[] { LocalPlans.OrbitStudy("O07"), new LocalPreset("Dim", Opacities: new Dictionary<string, double> { ["stickers"] = .1 }), LocalPreset.Default })
+        {
+            Check(plans.Set(preset) == null, preset.Name + " was refused");
+            Check(layers.Pick == "stickers" && layers.Inactive == InactiveMode.Dimmed, preset.Name + " moved the pick layer or the inactive mode");
+        }
+        // The record has no field for either.
+        string[] fields = typeof(LocalPreset).GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance)
+            .Select(property => property.Name).OrderBy(name => name, StringComparer.Ordinal).ToArray();
+        Sequence(fields, new[] { "AutoFrame", "Focus", "IsDefault", "Name", "Opacities", "Orbit", "Pending" }, "the preset's fields");
     }
 }

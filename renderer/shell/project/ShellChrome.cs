@@ -542,6 +542,16 @@ public sealed class ShellChrome
             };
             // C8 (ADR-D03.21): each view draws the block map of the solver's blocks.
             sample.Solve.DrawsBlocks = true;
+            // C11 (ADR-D03.15): a Local plan sets the shell's own framing rule, and its pending overlay is the script
+            // overlay the preview already has: the row runs where the two differ and a preview can show one.
+            if (sample.Scripts.Plans is { } plans)
+            {
+                plans.Framing = ShellLocal.Plan;
+                plans.Changed += () =>
+                {
+                    if (_preview is { } shown && shown.ScriptOverlay != plans.Current.Pending) Execute(ShellPreview.OverlayRow, null);
+                };
+            }
             // C10 (ADR-D03.24): each main view draws the state arrow, by the case of its own two points.
             sample.DrawArrows(() => ShellHopf.Drawn == ShellHopf.Rings ? "rings" : ShellHopf.Drawn == ShellHopf.Sheet ? "sheet" : "chain");
         }

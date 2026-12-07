@@ -10,6 +10,12 @@ export command stacked() -> View effects [view] {
     return arrange(pair(stacked, 0.5));
 }
 
+# A Local plan: one named preset of what a script shapes in Local. A Look Lab
+# sample: the run sets the sample plan of the working orbit.
+export command orbit_plan() -> View effects [view] {
+    return local_plan("Orbit study");
+}
+
 # Layout, density and a key in one run: one step of the layout history.
 export command studio() -> View effects [view] {
     return arrange(pair(stacked, 0.6)) |> then(density(next)) |> then(bind(key "F10", side_by_side));

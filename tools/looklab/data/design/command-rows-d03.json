@@ -135,6 +135,16 @@
    ],
    "note": "Opens the panel that holds a setting and puts the focus on its live control. Argument: the setting, such as appearance.density.",
    "request": "CR-D03-16"
+  },
+  {
+   "id": "view.local.plan.default",
+   "label": "Default Local plan",
+   "kind": "view",
+   "contexts": [
+    "puzzle"
+   ],
+   "note": "Restores the default Local plan: Local re-frames on a selection, with no focus, every element class in full, no orbit highlight and no pending overlay. Argument: none.",
+   "request": "CR-D03-12"
   }
  ]
 }

@@ -357,6 +357,7 @@ internal static class LabFrame
                 if (demo.Preview.Pending != null) view.AddMark("mark.pending", "preview pending", "state.pending", "A preview waits in the preview view; this view still shows the committed state.");
                 ViewLink.Mark(view, Linked);
                 foreach (var mark in scripts.ViewMarks()) view.AddMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip);
+                if (view == frame.Local) foreach (var mark in scripts.LocalMarks()) view.AddMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip);
                 FocusLayers own = layers[view == frame.Global ? "global" : "local"]; var picked = FocusLayers.Layers.First(l => l.Id == own.Pick);
                 view.AddMark(picked.Icon, picked.Name.ToLowerInvariant(), "text.dim", $"A click picks {picked.Name.ToLowerInvariant()} in this view.");
                 if (own.Inactive != InactiveMode.Normal)
@@ -423,6 +424,8 @@ internal static class LabFrame
         };
         frame.Rebuilt += Describe; frame.Recoloured += Describe;
         foreach (FocusLayers changed in layers.Values) changed.Changed += () => { if (GodotObject.IsInstanceValid(frame)) Describe(); };
+        // ADR-D03.15 (C11): the scripts shape Local through one plan, over Local's own focus layers.
+        scripts.ShapeLocal(layers["local"], () => OrbitAtlas.Name(solve.Demo.State.Orbit), () => { if (GodotObject.IsInstanceValid(frame)) Describe(); });
         demo.Preview.Changed += () => { if (GodotObject.IsInstanceValid(frame)) Describe(); };
         app.State.Changed += (_, _) => { if (GodotObject.IsInstanceValid(frame)) Describe(); };
         // A kept view from an earlier showing keeps its values but not its arrangement: this build opens on its
