@@ -1555,8 +1555,9 @@ class C14HistoryViews(unittest.TestCase):
 
     def test_the_view_follows_the_selection_and_the_pair_is_never_bound(self):
         panel = text(LAB / "app" / "Chrome" / "Ui" / "HistoryViewPanel.cs")
-        self.assertIn("public static (Action Open, Action Close, Action Stop) Follow(ChromeFrame frame, HistoryPanel history, Action<bool[]?> outline, Func<bool[]?> moved)", panel)
-        self.assertIn("frame.Bind(HistoryViews.Pane, HistoryViews.Binding(history.Moves, history.Selected));", panel)
+        self.assertIn("public static (Action Open, Action Close, Action Stop) Follow(ChromeFrame frame, HistoryPanel history, FreeViews views, Action<bool[]?> outline, Func<bool[]?> moved)", panel)
+        self.assertIn("views.Drive(HistoryViews.Source, HistoryViews.Binding(history.Moves, history.Selected));", panel)
+        self.assertIn("frame.Bind(HistoryViews.Pane, binding);", panel)
         self.assertIn("outline(moved());", panel)
         self.assertIn("history.Selects = true; history.Refresh();", panel)
         self.assertIn("history.Selects = false; history.Refresh();", panel)
@@ -1568,8 +1569,8 @@ class C14HistoryViews(unittest.TestCase):
             self.assertNotIn(hover, panel)
         # No other file of the shared library or of the shell takes a History selection's binding (the lane's check
         # reads it to compare).
-        every = "".join(text(path) for path in list((LAB / "app").rglob("*.cs")) + list(PROJECT.rglob("*.cs")) if path.name != "D03UiC.cs")
-        self.assertEqual(every.count("HistoryViews.Binding("), 2)
+        takes = sorted(path.name for path in list((LAB / "app").rglob("*.cs")) + list(PROJECT.rglob("*.cs")) if "HistoryViews.Binding(" in text(path))
+        self.assertEqual(takes, ["D03UiC.cs", "HistoryViewPanel.cs"])
 
     def test_only_the_shell_turns_it_on_with_d02_on_and_sample_data(self):
         chrome = text(PROJECT / "ShellChrome.cs")
@@ -1577,11 +1578,11 @@ class C14HistoryViews(unittest.TestCase):
         block = chrome[on:chrome.index("\n        }\n", on)]
         self.assertIn("HistoryPanel sampleHistory = sample.Demo.History;", block)
         self.assertIn("ShellStyle.MovedNow = () => HistoryViews.Moved(sampleHistory.Moves, sampleHistory.Selected, StatusDraft.Map(), ShellStyle.PieceCount);", block)
-        self.assertIn("RowsC.HistoryView = HistoryViewPanel.Follow(frame, sampleHistory, _ => ShellStyle.Invalidate(), ShellStyle.MovedNow);", block)
+        self.assertIn("RowsC.HistoryView = HistoryViewPanel.Follow(frame, sampleHistory, freeViews, _ => ShellStyle.Invalidate(), ShellStyle.MovedNow);", block)
         self.assertEqual(chrome.count("HistoryViewPanel.Follow("), 1)
         self.assertEqual(chrome.count("ShellStyle.MovedNow = "), 1)
         rows = text(PROJECT / "D03" / "RowsC.cs")
-        self.assertIn("|| ((command == HistoryViews.OpenRow || command == HistoryViews.CloseRow) && argument == HistoryViews.Source && HistoryView != null);", rows)
+        self.assertIn("|| ((command == HistoryViews.OpenRow || command == HistoryViews.CloseRow) && argument == HistoryViews.Source && HistoryView != null)\n", rows)
         self.assertEqual(rows.count("HistoryViews.Reason(command, ShellLocal.Plan.Jumble, HistoryOpen)"), 2)
         self.assertIn("if (command == HistoryViews.OpenRow) view.Open(); else view.Close();", rows)
         for key in ("selected", "view_binding", "pair_binding", "moved"):
@@ -1617,6 +1618,106 @@ class C14HistoryViews(unittest.TestCase):
         self.assertIn('"d03-ui": (r"LOOKLAB_D03_HISTORY_OUTLINE entries=[1-9]\\d* outlined=[1-9]\\d*",),', lane)
         self.assertIn('("d03-ui", "d03-history-hover"),', lane)
         self.assertIn("if sum(re.fullmatch(also, line) is not None for line in result.stdout.splitlines()) != 1:", lane)
+
+
+class C15Compare(unittest.TestCase):
+    """C15 (ADR-D03.17; T2-Q3 (1), T2-K1; D03-C-07): a free view is pinned and returned to committed; two states
+    compare by a held flip; the split wipe reads unavailable with the reason that names the core change; the shell
+    sets no cap of its own on the views. The behaviour is the console tests' (D03C15*) and the d03-ui lane's; these
+    pin the rule, the controls, the rows and the hosts' wiring."""
+
+    def test_the_pin_is_on_the_binding_and_the_chip_says_it(self):
+        binding = text(LAB / "app" / "Chrome" / "Model" / "ViewBinding.cs")
+        self.assertIn("public bool Pinned { get; init; }", binding)
+        self.assertIn("public string Words => Pinned ? SourceWords + ", binding)
+        self.assertIn('public string Tip => Pinned ? SourceTip + ". " + PinTip : SourceTip;', binding)
+        chip = text(LAB / "app" / "Chrome" / "Ui" / "BindingChip.cs")
+        self.assertIn("TooltipText = binding.Tip;", chip)
+        self.assertIn('AddChild(ChromeWidgets.Text(binding.Words, "MicroLabel"));', chip)
+
+    def test_a_pinned_view_declines_its_driver_and_nothing_caps_the_views(self):
+        views = text(LAB / "app" / "Chrome" / "Model" / "FreeViews.cs")
+        self.assertIn('public const string PinRow = "view.pin", ReturnRow = "view.committed", WipeRow = "view.compare.wipe";', views)
+        self.assertIn("if (Of(view) is not { Pinned: false }) return false;", views)
+        self.assertIn("Set(view, now with { Pinned = on });", views)
+        self.assertIn("Set(view, ViewBinding.Committed);", views)
+        # T2-K1: no cap of the shell's own. The record holds any number of views; the count of drawn panes is the core's.
+        for cap in ("MaxPanes", "Cap", "Count >", "Length >", "at most"):
+            self.assertNotIn(cap, views.split("public sealed class FreeViews")[1], cap)
+        # The pin and the wipe are the frozen table's rows; the return is a draft row with its request.
+        table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertLessEqual({"view.pin", "view.compare.wipe"}, table)
+        self.assertNotIn("view.committed", table)
+        drafts = {row["id"]: row for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
+        row = drafts["view.committed"]
+        self.assertEqual((row["kind"], row["contexts"], row["request"]), ("view", ["any"], "CR-D03-17"))
+        self.assertIn("Argument: ", row["note"])
+        self.assertLessEqual(len(row["note"].split()), 30)
+        self.assertNotIn("view.committed", text(LAB / "data" / "design" / "keymap.json"))
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        self.assertIn("| CR-D03-17 | `view.committed`", framework)
+
+    def test_the_history_view_follows_the_record(self):
+        panel = text(LAB / "app" / "Chrome" / "Ui" / "HistoryViewPanel.cs")
+        for needs in ("if (now.Pinned) views.Set(HistoryViews.Source, HistoryViews.Recount(now, history.Moves));",
+                      "else if (now.Source == BindingSource.History) views.Drive(HistoryViews.Source, HistoryViews.Binding(history.Moves, history.Selected));",
+                      "if (!opening && panel != null && IsInstanceValid(frame) && !frame.Model.IsOpen(HistoryViews.Pane)) Close();",
+                      "foreach (string line in HistoryViews.Lines(history.Moves, binding, history.Selected != null))"):
+            self.assertIn(needs, panel)
+        model = text(LAB / "app" / "Chrome" / "Model" / "HistoryViews.cs")
+        self.assertIn(": ViewBinding.At(Math.Min(binding.Position, Count(moves)), Count(moves)) with { Pinned = binding.Pinned };", model)
+        self.assertIn("if ((selection || binding.Pinned) && EntryEndingAt(moves, binding.Position) is { } entry)", model)
+
+    def test_the_flip_is_held_and_changes_no_side(self):
+        session = text(LAB / "app" / "Chrome" / "Model" / "Session.cs")
+        self.assertIn("public void Flip(bool held) { if (held == Flipped) return; Flipped = held; Safe.Raise(Flipping); }", session)
+        self.assertIn("public PreviewSide Shown => Flipped ? Other(Side) : Side;", session)
+        compare = text(LAB / "app" / "Chrome" / "Ui" / "PreviewCompare.cs")
+        self.assertIn("bool before = model.Shown != PreviewSide.After, after = model.Shown != PreviewSide.Before;", compare)
+        self.assertNotIn("model.Side", compare)
+        self.assertIn("model.Flipping += () => { if (IsInstanceValid(this)) QueueRedraw(); };", compare)
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        view = panels[panels.index("public sealed partial class PreviewPanel : VBoxContainer"):panels.index("public sealed partial class HistoryPanel : VBoxContainer")]
+        self.assertIn("public bool Flips { get; set; }", view)
+        held = view[view.index("if (Flips)"):]
+        for needs in ("flip.Disabled = both;", "flip.ButtonDown += () => Model.Flip(true);", "flip.ButtonUp += () => Model.Flip(false);",
+                      "flip.TreeExiting += () => Model.Flip(false);"):
+            self.assertIn(needs, held)
+        # The control is direct manipulation, as the scrub's click is: it runs no row, and no row is named for it.
+        self.assertNotIn("Safe.Raise(Command", held[:held.index("head.AddChild(flip);")])
+        # Off until a host turns it on: the shell does, with D02 on; Look Lab's own preview view has none.
+        live = "".join(text(path) for path in (LAB / "app" / "Live").rglob("*.cs") if path.name != "D03UiC.cs")
+        self.assertNotIn("Flips", live)
+        preview = text(PROJECT / "D02" / "ShellPreview.cs")
+        self.assertIn("panel = new PreviewPanel(Model, () => frame.Tokens, drawn: true) { Flips = true };", preview)
+        self.assertIn("comparison = Model.Flipped ? PreviewModel.Other(plain) : plain;", preview)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)\n        {\n            FeedbackModel jobs")
+        self.assertIn("sample.Demo.PreviewView.Flips = true; sample.Demo.PreviewView.Refresh();", chrome[on:chrome.index("\n        }\n", on)])
+
+    def test_the_shell_carries_the_rows_and_the_wipe_reads_unavailable(self):
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("|| ((command == FreeViews.PinRow || command == FreeViews.ReturnRow) && Views != null)\n        || command == FreeViews.WipeRow;", rows)
+        for needs in ("FreeViews.PinRow => Views?.PinReason(argument),", "FreeViews.ReturnRow => Views?.ReturnReason(argument),",
+                      "FreeViews.WipeRow => FreeViews.WipeReason,", "if (command == FreeViews.WipeRow) return;",
+                      "string? refused = command == FreeViews.PinRow ? views.Pin(argument, out said) : views.Return(argument, out said);"):
+            self.assertIn(needs, rows)
+        views = text(LAB / "app" / "Chrome" / "Model" / "FreeViews.cs")
+        self.assertIn('public const string WipeReason = "the split wipe needs two states drawn in one pane, a core change (ADR-D03.17); hold Flip in the preview view to compare two states";', views)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)\n        {\n            FeedbackModel jobs")
+        block = chrome[on:chrome.index("\n        }\n", on)]
+        self.assertIn("var freeViews = new FreeViews();", block)
+        self.assertEqual(chrome.count("RowsC.Views = "), 1)
+        self.assertIn("RowsC.Views = freeViews;", block)
+
+    def test_the_checks_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C15APinnedViewKeepsItsSource", "D03C15TheHeldFlipShowsTheOtherState"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        ui = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertEqual(ui.count("APinnedViewKeepsItsSourceAndTheFlipIsHeld(host, frame, fault)"), 1)
+        self.assertIn("static void APinnedViewKeepsItsSourceAndTheFlipIsHeld(", ui)
 
 
 if __name__ == "__main__":

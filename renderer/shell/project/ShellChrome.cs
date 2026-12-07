@@ -560,7 +560,11 @@ public sealed class ShellChrome
             // The style asks for the pieces each time it is sent, so the outline follows the bound state as well.
             HistoryPanel sampleHistory = sample.Demo.History;
             ShellStyle.MovedNow = () => HistoryViews.Moved(sampleHistory.Moves, sampleHistory.Selected, StatusDraft.Map(), ShellStyle.PieceCount);
-            RowsC.HistoryView = HistoryViewPanel.Follow(frame, sampleHistory, _ => ShellStyle.Invalidate(), ShellStyle.MovedNow);
+            // C15 (ADR-D03.17): the free views' sources and pins, and the held flip on the sample's preview view.
+            var freeViews = new FreeViews();
+            RowsC.Views = freeViews;
+            RowsC.HistoryView = HistoryViewPanel.Follow(frame, sampleHistory, freeViews, _ => ShellStyle.Invalidate(), ShellStyle.MovedNow);
+            sample.Demo.PreviewView.Flips = true; sample.Demo.PreviewView.Refresh();
         }
         Run = Execute;
         _openContextMenu = contextMenu == null ? null : at => ExecuteAt("menu.context.open", null, at);

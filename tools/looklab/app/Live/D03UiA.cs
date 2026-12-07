@@ -621,7 +621,8 @@ internal static class D03UiA
         }
     }
 
-    private static void ShowSample(PreviewModel model) =>
+    // The checks' one sample preview (track C's check of the held flip stages it as well).
+    internal static void ShowSample(PreviewModel model) =>
         model.Show(Origin.Solver, "preview my.corner_swap(cell 40)", "sample", new[] { "a", "b" }, PreviewStatus.Ready, null, new[] { new OrbitEffect("ring 1", 2, 20) }, "", 0);
 
     // A5 (D03-S-08, D03-P-21): the frame-mode bar shows the check-mode chip, unchecked with no result and off with its

@@ -1952,6 +1952,37 @@ Block 3: 39 hours, 7 steps.
 - **Add:** a free view can be pinned and returned to committed; two states compare by a held flip
   (`Chrome/Ui/PreviewCompare.cs`); the split wipe is offered and reads unavailable with the reason that names the core
   change. A pin that the shell sets no cap on views of its own.
+- **As built:**
+  - The pin is on the binding (`Chrome/Model/ViewBinding.cs`, `Pinned`), so the chip in the pane's head says it:
+    "history 5 of 8 · pinned", with the sentence in the tooltip.
+  - `Chrome/Model/FreeViews.cs` holds each open free view's source. What drives a view offers it a source, and a
+    pinned view declines it. The table's `view.pin` takes the view, and `on` or `off` after it; the view alone asks
+    for the other of what it has. An unpinned view stays on its source until its driver acts again.
+  - Returned to committed: the table has no row for it, so `view.committed` is a draft row (CR-D03-17) with no key.
+    It unpins the view and puts it on the committed state; the next History selection moves it again. It does not
+    change the selection.
+  - The history view (C14) is the free view on sample data, named `history`. Its source is that record now. A
+    selection offers it the entry's position; a change of the history counts a pinned position's moves again; a
+    pinned view names the entry at its own position, whatever is selected. A view closed by its pane's own button
+    is no free view any more.
+  - The held flip is the preview view's (`Chrome/Model/Session.cs`, `PreviewModel.Flip`; the control in
+    `Chrome/Ui/SessionPanels.cs`, beside the side button). Held by the pointer, or by Space on the focused control,
+    a stage that shows one end shows the other in the same place; let go, it shows the first again. It changes no
+    side and no preview. It is direct manipulation, as the scrub's click is, so it runs no row; a key of its own is
+    a keymap choice left open here. With both ends side by side the control is off and says why.
+  - Sample mode's stage is `Chrome/Ui/PreviewCompare.cs`, which draws what is shown now. The shell's drawn stage
+    (`D02/ShellPreview.cs`) flips the opening it shows, the split's fall-back to one pane included, and its note
+    says "Flip held".
+  - The split wipe: the table's `view.compare.wipe` is carried by the shell with D02 on and always reads
+    unavailable: "the split wipe needs two states drawn in one pane, a core change (ADR-D03.17); hold Flip in the
+    preview view to compare two states".
+  - No cap: the record holds any number of views and pins (console test `D03C15APinnedViewKeepsItsSource` pins
+    twelve). How many panes draw stays the core's count.
+  - Only the shell turns these on: the pin and the return with D02 on and sample data, the flip with D02 on. Look
+    Lab's own preview view and History dock are as they were.
+  - Not built here: a pin on the preview view or on a saved reference (K2: sample data holds one preview and no
+    reference view), the split wipe (core: two states in one pane and its gate row), and the flip's motion, which
+    stays a cut (art hooks, section 11.4).
 - **Machine:** L, F. 5 hours.
 
 **C16. Styles sent again after an adoption.** ADR-D03's section 9, item 4 (D02-18).
@@ -2135,6 +2166,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-14 | `grip.frame.radial` and `grip.frame.path`: the Grip frame radial and the row its entries run, with a path's two digits | A15 |
 | CR-D03-15 | `twist.radial`: the gripped cap's twist radial, in Draft only | A16 |
 | CR-D03-16 | `settings.show`: opens a setting's panel at its live control; the argument is the setting | A19 |
+| CR-D03-17 | `view.committed`: returns a free view to the committed state and unpins it; the argument is the view | C15 |
 
 The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
 
@@ -2184,6 +2216,8 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 47 | With `--d02 --sample`: open the Inspector, choose "Global" in the View section and drag "Stickers opacity" down: Global's pieces dim as soon as the amount leaves 1 and hide at 0, the label says "drawn dimmed" and then "drawn hidden", a click in Global picks nothing, and Local is as it was; click the label: Global is full and picks again. Drag "Cells opacity": the label says "kept, not drawn" and the scene does not change. Run "orbit_plan" and choose "Local": the plan's amounts show in the fields | C13 |
 
 | 48 | With `--d02 --sample` on the sample state the status map names: move the pointer over the entries of "History (sample)": nothing changes. Click an entry: its row is marked and both main views outline the pieces it moved, where they are now, in the cue a half-turn's flash uses; hover and select a piece and see those outlines on top. Click another entry: the outline moves. Run "Open a view" with `history` from the palette: a History view opens beside the pair, its chip names the position, and its words name the entry and its moves; click entries and see the chip follow, while the pair's chips stay as they were. Click the selected entry: the outline goes and the view names the head. Run "Close a view" with `history`. In a Jumble session both rows read unavailable with the reason | C14 |
+
+| 49 | With `--d02 --sample`: open the History view (row 48) and click an entry; run "Pin free view" with `history`: the chip says "pinned"; click other entries: the outline moves and the view stays, naming its own entry; run it again: the chip loses the word and the next click moves the view. Run "Return view to committed" with `history`: the chip says "committed" and the selection stays; click an entry: the view follows again. Stage a preview, open the preview view, set its side to "After" and hold "Flip": the stage shows "BEFORE" in the same place while it is held; with the side "Both" the control is off and says why. With `--d02` and no `--sample`, stage a preview and hold "Flip": the drawn opening changes and the note says "Flip held". "Compare with A/B wipe" reads unavailable in the palette with the reason that names the core change | C15 |
 
 ### 12.7 The second wave
 

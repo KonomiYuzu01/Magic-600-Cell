@@ -69,7 +69,7 @@ namespace Magic600.Shell.D02
             // D02-01: a whole repair commits through the word commit only; without it Commit is off with its reason.
             preview = new RepairPreview(jumble.Stage, jumble.Ledger, bar.Model, Now, Build,
                 protectedPieces: () => ShellStatus.ProtectedPieces, wordCommit: () => wordCommit ? null : WordCommit.Missing);
-            panel = new PreviewPanel(Model, () => frame.Tokens, drawn: true);
+            panel = new PreviewPanel(Model, () => frame.Tokens, drawn: true) { Flips = true };
             panel.Command += execute;
             Model.Changed += Changed;
             frame.Model.Changed += () =>
@@ -242,8 +242,11 @@ namespace Magic600.Shell.D02
 
         internal IEnumerable<PaneSpec> Openings(int mainPanes)
         {
-            comparison = ViewPanes.Comparison(Model.Side, mainPanes);
-            panel.SetComparison(comparison, comparison == Model.Side ? null : "Showing After. The split uses three panes.");
+            // ADR-D03.17 (C15): while the flip is held, a stage that shows one end shows the other in its place.
+            PreviewSide plain = ViewPanes.Comparison(Model.Side, mainPanes);
+            comparison = Model.Flipped ? PreviewModel.Other(plain) : plain;
+            panel.SetComparison(comparison, comparison != plain ? "Flip held: showing " + comparison
+                : plain == Model.Side ? null : "Showing After. The split uses three panes.");
             foreach (var (before, rect) in panel.DrawnOpenings())
             {
                 var pixels = new PaneRect((int)Math.Round(rect.Position.X), (int)Math.Round(rect.Position.Y),

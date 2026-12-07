@@ -155,6 +155,16 @@
    ],
    "note": "Opens the presets of the view that keys go to as a radial menu: Global's charts or Local's plans. An entry runs the preset's own row. Argument: none.",
    "request": "CR-D03-12"
+  },
+  {
+   "id": "view.committed",
+   "label": "Return view to committed",
+   "kind": "view",
+   "contexts": [
+    "any"
+   ],
+   "note": "Returns a free view to the committed state and unpins it; its driver, such as a History selection, moves it again. Argument: the view, such as history.",
+   "request": "CR-D03-17"
   }
  ]
 }

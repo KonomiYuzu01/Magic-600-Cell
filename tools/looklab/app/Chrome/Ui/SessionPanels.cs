@@ -273,6 +273,9 @@ public sealed partial class PreviewPanel : VBoxContainer
     public event Action<string, string?>? Command;
     // ADR-D01.70: the rail order the effect signature is laid out in (the Library's), or null where no rail is shown.
     public Func<IReadOnlyList<int>?>? RailOrder { get; set; }
+    // ADR-D03.17 (C15): whether the view offers the held flip. Off until a host turns it on.
+    public bool Flips { get; set; }
+    public const string FlipName = "PreviewFlip", FlipTip = "Hold to see the other state in the same place; let go to come back";
 
     public PreviewPanel(PreviewModel model, Func<TokenSet> tokens, bool drawn = false)
     {
@@ -364,6 +367,19 @@ public sealed partial class PreviewPanel : VBoxContainer
         {
             Button side = ChromeWidgets.Tool(Model.Side.ToString(), "What the stage compares: both, before or after. Press for the next."); side.Name = "PreviewSide";
             side.Pressed += () => Safe.Raise(Command, "preview.side.next", null); head.AddChild(side);
+            // ADR-D03.17 (C15): the held flip. Held, by the pointer or by Space on the focused control, the stage
+            // shows the other end in the same place; let go, it shows the first again. It is direct manipulation
+            // of the stage, as a click on a move line is of the scrub, and it changes no side and no preview.
+            if (Flips)
+            {
+                bool both = Model.Side == PreviewSide.Both;
+                Button flip = ChromeWidgets.Tool("Flip", both ? "Flip: " + PreviewModel.FlipsNothing + ". Choose before or after first." : FlipTip); flip.Name = FlipName;
+                flip.Disabled = both;
+                flip.ButtonDown += () => Model.Flip(true);
+                flip.ButtonUp += () => Model.Flip(false);
+                flip.TreeExiting += () => Model.Flip(false);
+                head.AddChild(flip);
+            }
         }
         head.AddChild(ChromeWidgets.Text($"{Model.Scrub} of {p.Moves.Count}", "DimLabel"));
         head.AddChild(SessionWidgets.Tool("step.back", "One move back (Left)", t, () => Safe.Raise(Command, "view.preview.scrub", "back")));

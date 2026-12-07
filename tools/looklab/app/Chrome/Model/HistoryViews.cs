@@ -67,20 +67,37 @@ public static class HistoryViews
             if (moved[piece]) outline[piece] = JumbleOverlay.Entry;
     }
 
+    // ADR-D03.17 (C15): a position that is held (a pinned view's) counts the line's moves again when the line changes;
+    // a position past the line's end is its end. Another source is as it was.
+    public static ViewBinding Recount(ViewBinding binding, MoveHistory moves) =>
+        binding.Source != BindingSource.History ? binding
+        : ViewBinding.At(Math.Min(binding.Position, Count(moves)), Count(moves)) with { Pinned = binding.Pinned };
+
+    // The entry whose last move a position stands after, or null (the start, or a position inside an entry).
+    public static HistoryEntry? EntryEndingAt(MoveHistory moves, int position) =>
+        moves.Entries.FirstOrDefault(e => Span(moves, e.Id) is { } span && span.Count > 0 && span.First + span.Count == position);
+
     // What a history view says on sample data: its position, the selected entry and its moves.
     public const int ShownMoves = 12;
-    public static IReadOnlyList<string> Lines(MoveHistory moves, string? selected)
+    public const string SameAsPair = "The main pair shows this state.";
+    public static IReadOnlyList<string> Lines(MoveHistory moves, string? selected) =>
+        Lines(moves, Binding(moves, selected), Span(moves, selected) != null);
+
+    // The same for the source a view has (C15): a pinned view names the entry at its own position, whatever is
+    // selected, and a view returned to committed says that the main pair shows its state.
+    public static IReadOnlyList<string> Lines(MoveHistory moves, ViewBinding binding, bool selection)
     {
-        var lines = new List<string> { Binding(moves, selected).Tip };
-        if (Span(moves, selected) is not { } span) lines.Add(NoSelection);
-        else
+        var lines = new List<string> { binding.Tip };
+        if (binding.Source != BindingSource.History) { lines.Add(SameAsPair); return lines; }
+        if ((selection || binding.Pinned) && EntryEndingAt(moves, binding.Position) is { } entry)
         {
-            HistoryEntry entry = moves.Entries.First(e => e.Id == selected);
+            (int first, int count) = Span(moves, entry.Id)!.Value;
             lines.Add($"{entry.Name} \u00b7 {entry.Origin} \u00b7 {entry.Id} {entry.Time}");
-            lines.Add(span.Count == 1 ? $"Move {span.First + 1}:" : $"Moves {span.First + 1} to {span.First + span.Count}:");
+            lines.Add(count == 1 ? $"Move {first + 1}:" : $"Moves {first + 1} to {first + count}:");
             lines.AddRange(entry.Moves.Take(ShownMoves).Select(move => "    " + move));
             if (entry.Moves.Count > ShownMoves) lines.Add($"    and {entry.Moves.Count - ShownMoves} more");
         }
+        else if (!binding.Pinned) lines.Add(NoSelection);
         lines.Add(NoSnapshot);
         return lines;
     }

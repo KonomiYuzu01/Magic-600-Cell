@@ -18,6 +18,7 @@ internal static class D03UiC
         PresetsAndThePickLayer(frame, fault);
         ClassAmountsInTheViewSection(frame, fault);
         HistoryOutlineFollowsTheSelection(frame, fault);
+        APinnedViewKeepsItsSourceAndTheFlipIsHeld(host, frame, fault);
     }
 
     // The lane's injected fault for the check below: a host that lets hover select a History entry.
@@ -42,7 +43,7 @@ internal static class D03UiC
         // A dock that no host follows is as it was: its rows take no press.
         Press(RowOf(moves.Entries[0].Id));
         Require(!history.Selects && history.Selected == null, fault, "a History dock that no host follows took a press as a selection");
-        (Action open, Action close, Action stop) = HistoryViewPanel.Follow(frame, history, handed.Add, () => HistoryViews.Moved(moves, history.Selected, map, pieces));
+        (Action open, Action close, Action stop) = HistoryViewPanel.Follow(frame, history, new FreeViews(), handed.Add, () => HistoryViews.Moved(moves, history.Selected, map, pieces));
         ViewBinding? pair = frame.BindingOf(FrameModel.Pair);
         int revision = moves.Revision;
         static int[] Set(bool[]? moved) => moved == null ? Array.Empty<int>() : Enumerable.Range(0, moved.Length).Where(piece => moved[piece]).ToArray();
@@ -94,6 +95,73 @@ internal static class D03UiC
         Press(RowOf(first));
         Require(!frame.Model.IsOpen(HistoryViews.Pane) && history.Selected == null && !history.Selects && frame.BindingOf(FrameModel.Pair) == pair, fault,
             "the check left the history view open, an entry selected or the rows taking a press");
+    }
+
+    // C15 (ADR-D03.17): a pinned history view keeps its position while the selection moves on, and its pane's binding
+    // carries the pin for the chip; unpinned, it follows again; returned to committed, it shows the committed state
+    // until the next selection; a view closed by its pane's own button is no free view any more. The preview view's
+    // Flip control, where a host turns it on, shows the other end of the comparison while it is held and changes no
+    // side; a panel that no host turned on has no such control.
+    private static void APinnedViewKeepsItsSourceAndTheFlipIsHeld(Node host, ChromeFrame frame, string fault)
+    {
+        LabDemo demo = LabFrame.DemoOf(frame); HistoryPanel history = demo.History; MoveHistory moves = demo.Moves;
+        var views = new FreeViews();
+        (Action open, Action close, Action stop) = HistoryViewPanel.Follow(frame, history, views, _ => { }, () => null);
+        ViewBinding? pair = frame.BindingOf(FrameModel.Pair);
+        string first = moves.Entries[0].Id, last = moves.Entries[^1].Id;
+        try
+        {
+            history.Select(last); open();
+            ViewBinding at = HistoryViews.Binding(moves, last);
+            Require(views.Of(HistoryViews.Source) == at && frame.BindingOf(HistoryViews.Pane) == at, fault, "the history view did not open on the selected entry");
+            Require(views.Pin(HistoryViews.Source, out string said) == null && said.Contains("pinned to " + at.SourceWords), fault, "the pin was refused or said nothing: " + said);
+            Require(frame.BindingOf(HistoryViews.Pane) == at with { Pinned = true } && frame.BindingOf(HistoryViews.Pane)!.Words.EndsWith(ViewBinding.PinWord, StringComparison.Ordinal), fault,
+                "the pane's binding does not carry the pin: " + frame.BindingOf(HistoryViews.Pane)?.Words);
+            history.Select(first);
+            Require(history.Selected == first && frame.BindingOf(HistoryViews.Pane) == at with { Pinned = true }, fault, "a pinned history view followed the selection");
+            Require(views.Pin(HistoryViews.Source + " off", out _) == null && frame.BindingOf(HistoryViews.Pane) == at, fault, "the unpin did not leave the view on its source, unpinned");
+            history.Select(last); history.Select(first);
+            Require(frame.BindingOf(HistoryViews.Pane) == HistoryViews.Binding(moves, first), fault, "an unpinned history view did not follow the selection");
+            Require(views.Return(HistoryViews.Source, out _) == null && frame.BindingOf(HistoryViews.Pane) == ViewBinding.Committed && history.Selected == first, fault,
+                "the view did not return to committed, or the return changed the selection");
+            history.Select(last);
+            Require(frame.BindingOf(HistoryViews.Pane) == at, fault, "a returned view did not follow the next selection");
+            Require(frame.BindingOf(FrameModel.Pair) == pair, fault, "a pin or a return changed the main pair's binding");
+            // The pane's own close button takes the record with it.
+            frame.Model.Close(HistoryViews.Pane);
+            Require(views.Of(HistoryViews.Source) == null && views.PinReason(HistoryViews.Source) != null, fault, "a closed history view is still a free view");
+        }
+        finally
+        {
+            stop();
+            close();
+        }
+        Require(!frame.Model.IsOpen(HistoryViews.Pane) && history.Selected == null && !history.Selects && views.Open.Count == 0, fault, "the check left the history view open or its record");
+
+        var model = new PreviewModel(); D03UiA.ShowSample(model); model.SetSide(PreviewSide.After);
+        var plain = new PreviewPanel(model, () => frame.Tokens);
+        var flips = new PreviewPanel(model, () => frame.Tokens) { Flips = true };
+        host.AddChild(plain); host.AddChild(flips);
+        try
+        {
+            flips.Refresh();
+            Require(plain.FindChild(PreviewPanel.FlipName, true, false) == null, fault, "a preview view that no host turned on offers the flip");
+            Require(flips.FindChild(PreviewPanel.FlipName, true, false) is Button { Disabled: false }, fault, "the preview view does not offer the flip beside its side");
+            Button held = (Button)flips.FindChild(PreviewPanel.FlipName, true, false);
+            held.EmitSignal(BaseButton.SignalName.ButtonDown);
+            Require(model.Flipped && model.Shown == PreviewSide.Before && model.Side == PreviewSide.After && GodotObject.IsInstanceValid(held) && held.IsInsideTree(), fault,
+                "holding Flip did not show the other state, changed the side, or rebuilt the control under the press");
+            held.EmitSignal(BaseButton.SignalName.ButtonUp);
+            Require(!model.Flipped && model.Shown == PreviewSide.After, fault, "letting Flip go did not show the first state again");
+            // With both ends side by side there is nothing to flip: the control is off and says why.
+            model.SetSide(PreviewSide.Both);
+            Require(flips.FindChild(PreviewPanel.FlipName, true, false) is Button { Disabled: true } off && off.TooltipText.Contains(PreviewModel.FlipsNothing), fault,
+                "with both ends shown the flip is not off with its reason");
+        }
+        finally
+        {
+            host.RemoveChild(plain); plain.Free(); host.RemoveChild(flips); flips.Free();
+        }
     }
 
     // C13 (ADR-D03.20): the Inspector's View section holds one amount for each element class. An amount under 1 shows

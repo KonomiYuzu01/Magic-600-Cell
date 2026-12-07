@@ -40,6 +40,8 @@ internal static partial class Program
         ("D03C14ASelectedEntryBindsTheHistoryView", D03C14ASelectedEntryBindsTheHistoryView),
         ("D03C14TheOutlineIsTheSelectedEntrysMovedSet", D03C14TheOutlineIsTheSelectedEntrysMovedSet),
         ("D03C14HistoryViewsAreOffInAJumbleSession", D03C14HistoryViewsAreOffInAJumbleSession),
+        ("D03C15APinnedViewKeepsItsSource", D03C15APinnedViewKeepsItsSource),
+        ("D03C15TheHeldFlipShowsTheOtherState", D03C15TheHeldFlipShowsTheOtherState),
     };
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
@@ -971,5 +973,87 @@ internal static partial class Program
         Check(HistoryViews.Reason(HistoryViews.CloseRow, false, true) == null && HistoryViews.Reason(HistoryViews.CloseRow, false, false) == HistoryViews.NotOpen, "the close row on the base puzzle");
         CommandRegistry table = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
         Check(table.Commands.ContainsKey(HistoryViews.OpenRow) && table.Commands.ContainsKey(HistoryViews.CloseRow), "view.open or view.close is not a row of the command table");
+    }
+
+    // C15 (ADR-D03.17; T2-Q3 (1), T2-K1): a free view keeps its source while it is pinned, takes its driver's again
+    // when it is unpinned, and returns to the committed state by a row of its own. The shell caps nothing: any number
+    // of views is held and pinned.
+    private static void D03C15APinnedViewKeepsItsSource()
+    {
+        var views = new FreeViews(); var changed = new List<string>(); views.Changed += changed.Add;
+        MoveHistory moves = C14History();
+        string first = moves.Entries[0].Id, second = moves.Entries[1].Id;
+        views.Set("history", HistoryViews.Binding(moves, second));
+        Equal(views.Of("history")!.Words, "history 5 of 6", "the view opens on the selected entry");
+        // The view alone asks for the other of what it has; on and off ask for one.
+        Equal(views.Pin("history", out string said), null, "the pin");
+        Equal(said, "View history: pinned to history 5 of 6", "what the pin said");
+        Check(views.Of("history")!.Pinned && views.Of("history")!.Words == "history 5 of 6 \u00b7 pinned" && views.Of("history")!.Tip.EndsWith(ViewBinding.PinTip, StringComparison.Ordinal),
+            "the chip does not say the pin: " + views.Of("history")!.Words);
+        Equal(views.PinReason("history on"), FreeViews.AlreadyPinned, "a pin on a pinned view");
+        // A driver's source is declined while the view is pinned.
+        Check(!views.Drive("history", HistoryViews.Binding(moves, first)) && views.Of("history")!.Position == 5, "a pinned view took its driver's source");
+        // A held position counts the line's moves again when the line changes, and stays pinned.
+        moves.Commit("hand", "Fourth", "10:03", "commit Fourth", new[] { "d1", "d2" });
+        views.Set("history", HistoryViews.Recount(views.Of("history")!, moves));
+        Equal(views.Of("history")!.Words, "history 5 of 8 \u00b7 pinned", "the held position after the line grew");
+        // A pinned view names the entry at its own position, whatever is selected.
+        IReadOnlyList<string> held = HistoryViews.Lines(moves, views.Of("history")!, false);
+        Check(held.Any(line => line.Contains("Second")) && !held.Contains(HistoryViews.NoSelection), "a pinned view's words: " + string.Join(" | ", held));
+        Equal(views.Pin("history off", out said), null, "the unpin");
+        Equal(said, "View history: unpinned from history 5 of 8", "what the unpin said");
+        Equal(views.PinReason("history off"), FreeViews.NotPinned, "an unpin on a view that is not pinned");
+        Check(views.Drive("history", HistoryViews.Binding(moves, first)) && views.Of("history") == ViewBinding.At(2, 8), "an unpinned view did not take its driver's source");
+        // Returned to committed: unpinned, on the committed state; the next act of the driver moves it again.
+        Equal(views.Pin("history on", out _), null, "the second pin");
+        Equal(views.Return("history", out said), null, "the return");
+        Equal(said, "View history: returned to the committed state", "what the return said");
+        Equal(views.Of("history"), ViewBinding.Committed, "the returned view's source");
+        Equal(views.ReturnReason("history"), FreeViews.AlreadyCommitted, "a return on a view that shows the committed state");
+        Sequence(HistoryViews.Lines(moves, ViewBinding.Committed, true), new[] { "Shows the committed state", HistoryViews.SameAsPair }, "a returned view's words");
+        Check(views.Drive("history", HistoryViews.Binding(moves, second)) && views.Of("history")!.Position == 5, "a returned view did not follow the next selection");
+        // The arguments, in words.
+        Equal(views.PinReason(null), FreeViews.NeedsPin, "a pin with no view");
+        Equal(views.PinReason("history maybe"), FreeViews.NeedsPin, "a pin with another word");
+        Equal(views.PinReason("preview"), "no free view named preview is open", "a pin on a view that is not open");
+        Equal(views.ReturnReason(null), FreeViews.NeedsView, "a return with no view");
+        Equal(views.ReturnReason("reference"), "no free view named reference is open", "a return on a view that is not open");
+        // T2-K1: the shell sets no cap of its own. Twelve more views open and all of them are pinned.
+        for (int i = 0; i < 12; i++)
+        {
+            views.Set("v" + i, ViewBinding.At(i % 7, 8));
+            Equal(views.Pin("v" + i + " on", out _), null, "pin " + i);
+        }
+        Check(views.Open.Count == 13 && views.Open.Count(id => views.Of(id)!.Pinned) == 12, "a cap on the pinned views");
+        views.Close("history");
+        Check(views.Of("history") == null && views.PinReason("history") == "no free view named history is open" && changed.Contains("history"), "a closed view");
+        // The pin and the wipe are the table's rows; the row that returns a view is a draft row (CR-D03-17).
+        CommandRegistry table = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Check(table.Commands.ContainsKey(FreeViews.PinRow) && table.Commands.ContainsKey(FreeViews.WipeRow) && !table.Commands.ContainsKey(FreeViews.ReturnRow), "the rows' places");
+    }
+
+    // C15: the held flip shows the other end of the comparison in the same place and changes no side. It raises its
+    // own event, so the panel that holds the control is not rebuilt under the press. The split wipe's reason names
+    // the core change.
+    private static void D03C15TheHeldFlipShowsTheOtherState()
+    {
+        var model = new PreviewModel(); int changed = 0, flipping = 0;
+        model.Changed += () => changed++; model.Flipping += () => flipping++;
+        model.SetSide(PreviewSide.After); changed = 0;
+        model.Flip(true);
+        Check(model.Flipped && model.Side == PreviewSide.After && model.Shown == PreviewSide.Before && flipping == 1 && changed == 0, "the held flip");
+        model.Flip(true);
+        Equal(flipping, 1, "a flip that is already held");
+        model.Flip(false);
+        Check(!model.Flipped && model.Shown == PreviewSide.After && flipping == 2 && changed == 0, "letting go");
+        model.SetSide(PreviewSide.Before); model.Flip(true);
+        Equal(model.Shown, PreviewSide.After, "the flip from before");
+        model.Flip(false); model.SetSide(PreviewSide.Both); model.Flip(true);
+        Check(model.Shown == PreviewSide.Both && model.Side == PreviewSide.Both, "a stage that shows both ends has nothing to flip");
+        model.Flip(false);
+        // The split's fall-back (ViewPanes.Comparison) flips as well: one pane shows After, and Before while held.
+        Equal(PreviewModel.Other(ViewPanes.Comparison(PreviewSide.Both, ViewPanes.MaxPanes - 1)), PreviewSide.Before, "the flip of the fall-back");
+        Check(FreeViews.WipeReason.Contains("two states drawn in one pane") && FreeViews.WipeReason.Contains("core change") && FreeViews.WipeReason.Contains("ADR-D03.17") && FreeViews.WipeReason.Contains("Flip"),
+            "the wipe's reason does not name the core change");
     }
 }

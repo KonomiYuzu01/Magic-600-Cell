@@ -29,7 +29,9 @@ public sealed class RowsC : IShellRows
     /// </summary>
     public bool Handles(string command, string? argument) =>
         command == ViewLink.Row || command == LocalPlans.DefaultRow || command == ViewPresets.RadialRow || (command == ResidualsView.Row && Sample?.Invoke() != null)
-        || ((command == HistoryViews.OpenRow || command == HistoryViews.CloseRow) && argument == HistoryViews.Source && HistoryView != null);
+        || ((command == HistoryViews.OpenRow || command == HistoryViews.CloseRow) && argument == HistoryViews.Source && HistoryView != null)
+        || ((command == FreeViews.PinRow || command == FreeViews.ReturnRow) && Views != null)
+        || command == FreeViews.WipeRow;
 
     /// <summary>
     /// C14 (ADR-D03.16): opens and closes the history view, a free view bound to the selected History entry's position.
@@ -37,6 +39,13 @@ public sealed class RowsC : IShellRows
     /// </summary>
     internal static (Action Open, Action Close, Action Stop)? HistoryView { get; set; }
     private static bool HistoryOpen => Frame?.Invoke() is { } frame && GodotObject.IsInstanceValid(frame) && frame.Model.IsOpen(HistoryViews.Pane);
+
+    /// <summary>
+    /// C15 (ADR-D03.17): the free views' sources and pins. ShellChrome sets it with D02 on and sample data; without it
+    /// the table's view.pin and the draft row that returns a view to committed are not handled here. The split wipe's
+    /// row is always handled here, and always reads unavailable with the reason that names the core change.
+    /// </summary>
+    internal static FreeViews? Views { get; set; }
 
     /// <summary>C12 (ADR-D03.18): the views' presets, with D02 on; the radial row opens those of the view keys are routed to.</summary>
     internal static ViewPresets? Presets { get; set; }
@@ -54,6 +63,9 @@ public sealed class RowsC : IShellRows
         LocalPlans.DefaultRow => Plans is { } plans ? plans.RestoreReason(argument) : NoPlans,
         ViewPresets.RadialRow => Presets is { } presets && RowsA.OpenRadial != null ? presets.RadialReason(Routed().Id, argument) : ViewPresets.NoPresets,
         HistoryViews.OpenRow or HistoryViews.CloseRow => HistoryViews.Reason(command, ShellLocal.Plan.Jumble, HistoryOpen),
+        FreeViews.PinRow => Views?.PinReason(argument),
+        FreeViews.ReturnRow => Views?.ReturnReason(argument),
+        FreeViews.WipeRow => FreeViews.WipeReason,
         _ => null,
     };
 
@@ -84,6 +96,19 @@ public sealed class RowsC : IShellRows
             }
             return;
         }
+        // C15 (ADR-D03.17): a free view is pinned to its source, unpinned, or returned to the committed state; the
+        // frame says what was done. The split wipe never runs: it reads unavailable.
+        if (command == FreeViews.PinRow || command == FreeViews.ReturnRow)
+        {
+            if (Views is { } views)
+            {
+                string said;
+                string? refused = command == FreeViews.PinRow ? views.Pin(argument, out said) : views.Return(argument, out said);
+                if (refused == null) Frame?.Invoke()?.Say(said);
+            }
+            return;
+        }
+        if (command == FreeViews.WipeRow) return;
         // C12 (ADR-D03.18): the routed view's presets as a radial menu; an entry runs the preset's own row.
         if (command == ViewPresets.RadialRow)
         {
