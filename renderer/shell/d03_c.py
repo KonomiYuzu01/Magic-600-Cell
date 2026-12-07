@@ -886,6 +886,63 @@ EXPECT[PANES] = expect_panes
 IN_SAMPLE_MODE.add(PANES)
 
 
+# C19 (ADR-D03.4, .5; T1-Q2 (a), T1-Q3 (a); CR-D03-8): what a layout keeps. The dump's "layouts" object (RowsC.Dump)
+# gives the layout in use, whether it is rearranged, the layouts the user saved, how often the user's store was
+# written and the session's switch. Each layout keeps its working arrangement; only Save as writes the store; only
+# Reset restores a layout's own arrangement; the sample session's Gallery takes effect once with one notice.
+LAYOUTS = "d03-c-layouts"
+LAYOUTS_STEPS = ["start", "command view.open history", "command work.layout.set layout:script", "command work.layout.set layout:solve",
+                 "command workspace.set save:Solve", "command workspace.set save:Blocks", "command work.layout.set layout:solve",
+                 "command work.layout.reset", "command work.layout.reset", "command work.layout.set layout:gallery",
+                 "command file.layout.export layouts.json", "command file.layout.check layouts.json",
+                 "command file.layout.check damaged-layouts.json", "command workspace.set session:off",
+                 "command work.layout.set layout:user:Blocks"]
+# Each step's layout in use, whether it is rearranged, the saved layouts and the writes of the user's store.
+LAYOUTS_KEPT = [("solve", False, [], 0), ("solve", True, [], 0), ("script", False, [], 0), ("solve", True, [], 0), ("solve", True, [], 0),
+                ("user:Blocks", False, ["Blocks"], 1), ("solve", True, ["Blocks"], 1), ("solve", False, ["Blocks"], 1),
+                ("solve", False, ["Blocks"], 1), ("gallery", True, ["Blocks"], 1), ("gallery", True, ["Blocks"], 1),
+                ("gallery", True, ["Blocks"], 1), ("gallery", True, ["Blocks"], 1), ("gallery", True, ["Blocks"], 1),
+                ("user:Blocks", False, ["Blocks"], 1)]
+LAYOUTS_CENTRES = {0: "pair", 1: "[pair | history.view]", 3: "[pair | history.view]", 5: "[pair | history.view]",
+                   6: "[pair | history.view]", 7: "pair", 14: "[pair | history.view]"}
+LAYOUTS_SAID = {4: "Solve is a preset's name; a saved layout takes another", 5: "Saved as the layout Blocks",
+                8: "Solve is at its preset already", 9: "Gallery: the session's layout is loaded; Reset restores the layout's own",
+                10: "Exported 1 layout to layouts.json", 11: "layouts.json: 1 layout, each a legal arrangement",
+                12: "damaged-layouts.json is refused whole: Editor over views: the stored arrangement tabs a pane over the Global and Local views",
+                13: "Load the session's layout: off; a layout opens at its own arrangement"}
+
+
+def expect_layouts(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(LAYOUTS_STEPS)] != LAYOUTS_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    for step, (in_use, rearranged, saved, writes) in enumerate(LAYOUTS_KEPT):
+        kept = views(dumps[step]).get("layouts") or {}
+        found = (kept.get("in_use"), kept.get("rearranged"), kept.get("saved"), kept.get("writes"))
+        if found != (in_use, rearranged, saved, writes):
+            problems.append(f"step {step}: the layouts are {found!r}, not {(in_use, rearranged, saved, writes)!r}")
+        if kept.get("session") is not (step < 13):
+            problems.append(f"step {step}: the session's switch is {kept.get('session')!r}")
+    for step, centre in LAYOUTS_CENTRES.items():
+        if views(dumps[step]).get("centre") != centre:
+            problems.append(f"step {step}: the centre is {views(dumps[step]).get('centre')!r}, not {centre!r}")
+    for step, said in LAYOUTS_SAID.items():
+        if not any(said in line for line in lines(dumps[step])):
+            problems.append(f"step {step}: the frame does not say {said!r}")
+    for dump in dumps:
+        errors = dump.get("errors") or {}
+        if errors.get("count") != 0 or errors.get("failures") != 0:
+            problems.append(f"step {dump.get('step')}: the error lamp is {errors!r}")
+    return problems
+
+
+EXPECT[LAYOUTS] = expect_layouts
+IN_SAMPLE_MODE.add(LAYOUTS)
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); never rebinds them."""
     global _RUN

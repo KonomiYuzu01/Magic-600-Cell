@@ -2147,6 +2147,154 @@ class C18PaneDrag(unittest.TestCase):
         self.assertIn('GD.Print("LOOKLAB_D03_PANE_DRAG drops=2 refused=1");', lane)
 
 
+class C19LayoutKeeps(unittest.TestCase):
+    """C19 (ADR-D03.4, .5; T1-Q2 (a), T1-Q3 (a); D03-F-11; CR-D03-8): each layout keeps its working arrangement for the
+    session, only "Save as" writes the user's store, only "Reset" restores a layout's own arrangement, and the
+    session's layout takes effect once with one notice. The rules are the console tests' (D03C19...), the bar is the
+    d03-ui lane's; these pin the rows, the shell's wiring, the script and its expectation."""
+
+    def setUp(self):
+        self.c = imported("d03_c")
+        self.script = json.loads(text(SHELL / "d02_scripts" / "d03-c-layouts.json"))
+
+    def good(self) -> list[dict]:
+        rows, centre = [], "pair"
+        for index, step in enumerate(self.c.LAYOUTS_STEPS):
+            in_use, rearranged, saved, writes = self.c.LAYOUTS_KEPT[index]
+            centre = self.c.LAYOUTS_CENTRES.get(index, centre)
+            said = self.c.LAYOUTS_SAID.get(index)
+            rows.append({"step": index, "do": step, "sample": True, "errors": {"lamp": True, "count": 0, "failures": 0, "last": None},
+                         "lines": [["frame", said]] if said else [],
+                         "d03": {"c_views": {"centre": centre, "layouts": {"in_use": in_use, "rearranged": rearranged, "saved": list(saved),
+                                                                         "writes": writes, "session": index < 13}}}})
+        return rows
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode_on_the_base_puzzle(self):
+        run = imported("d02_run")
+        self.assertEqual(played(self.script), self.c.LAYOUTS_STEPS)
+        self.assertEqual(len(self.c.LAYOUTS_KEPT), len(self.c.LAYOUTS_STEPS))
+        self.assertEqual((self.script["name"], self.script["puzzle"]), ("d03-c-layouts", "jumble-off"))
+        self.assertIn("d03-c-layouts", run.IN_SAMPLE_MODE)
+        self.assertNotIn("d03-c-layouts", run.ON_FIXTURE)
+        # The store is written once in the whole script: by the one Save as that is not refused.
+        self.assertEqual([kept[3] for kept in self.c.LAYOUTS_KEPT], [0] * 5 + [1] * 10)
+
+    def test_the_expectation_reads_what_each_layout_keeps_and_what_the_frame_says(self):
+        expect = imported("d02_run").EXPECT["d03-c-layouts"]
+        self.assertEqual(expect(self.good(), {}, None), [])
+        lost = self.good(); lost[3]["d03"]["c_views"]["layouts"]["rearranged"] = False
+        self.assertTrue(any("step 3: the layouts are ('solve', False, [], 0)" in problem for problem in expect(lost, {}, None)))
+        reset = self.good(); reset[3]["d03"]["c_views"]["centre"] = "pair"
+        self.assertTrue(any("step 3: the centre is 'pair'" in problem for problem in expect(reset, {}, None)))
+        saved = self.good(); saved[4]["d03"]["c_views"]["layouts"]["writes"] = 1
+        self.assertTrue(any("step 4: the layouts are" in problem for problem in expect(saved, {}, None)))
+        unsaved = self.good(); unsaved[5]["d03"]["c_views"]["layouts"]["saved"] = []
+        self.assertTrue(any("step 5: the layouts are" in problem for problem in expect(unsaved, {}, None)))
+        kept = self.good(); kept[7]["d03"]["c_views"]["layouts"]["rearranged"] = True
+        self.assertTrue(any("step 7: the layouts are" in problem for problem in expect(kept, {}, None)))
+        silent = self.good(); silent[9]["lines"] = []
+        self.assertTrue(any("step 9: the frame does not say 'Gallery: the session's layout is loaded" in problem.replace('"', "'") for problem in expect(silent, {}, None)))
+        on = self.good(); on[13]["d03"]["c_views"]["layouts"]["session"] = True
+        self.assertTrue(any("step 13: the session's switch is True" in problem for problem in expect(on, {}, None)))
+        none = self.good(); none[2]["d03"]["c_views"]["layouts"] = None
+        self.assertTrue(any("step 2: the layouts are (None, None, None, None)" in problem for problem in expect(none, {}, None)))
+        outside = self.good(); outside[1]["sample"] = False
+        self.assertIn("a step ran outside sample mode", expect(outside, {}, None))
+        missed = self.good(); missed[10]["do"] += " (unavailable)"
+        self.assertTrue(any("the steps written were" in problem for problem in expect(missed, {}, None)))
+        lit = self.good(); lit[12]["errors"] = {"lamp": True, "count": 1, "failures": 1, "last": "JsonException"}
+        self.assertTrue(any("step 12: the error lamp" in problem for problem in expect(lit, {}, None)))
+
+    def test_the_words_the_script_expects_are_the_models(self):
+        keeps = text(LAB / "app" / "Chrome" / "Model" / "LayoutKeeps.cs")
+        self.assertIn('public const string UserPrefix = "user:", Format = "magic600-layouts";', keeps)
+        self.assertIn('public const string SaveRow = "workspace.set", SaveArgument = "save:", SessionArgument = "session:";', keeps)
+        self.assertIn('public const string ExportRow = "file.layout.export", CheckRow = "file.layout.check";', keeps)
+        self.assertIn('public const string Switch = "Load the session\'s layout";', keeps)
+        self.assertIn('public bool LoadSession { get; private set; } = true;', keeps)
+        self.assertIn('return name + " is a preset\'s name; a saved layout takes another";', keeps)
+        self.assertIn('public static string SavedLine(string name, bool over) => (over ? "Saved over the layout " : "Saved as the layout ") + name;', keeps)
+        self.assertIn('if (id == inUse ? !rearranged : Working(id) == null) return name(id) + " is " + (preset(id) ? "at its preset" : "as it was saved") + " already";', keeps)
+        self.assertIn('public static string SessionNotice(string layout) => layout + ": the session\'s layout is loaded; Reset restores the layout\'s own";', keeps)
+        self.assertIn('public string ExportLine(string path) => "Exported " + Count(names.Count) + " to " + path;', keeps)
+        self.assertIn('return reason == null ? path + ": " + Count(layouts.Count) + ", each a legal arrangement" : Refused(path, reason);', keeps)
+        self.assertIn('public static string Refused(string path, string reason) => path + " is refused whole: " + reason;', keeps)
+        self.assertIn('return Switch + ": " + (on ? "on; a layout first opens as the session left it" : "off; a layout opens at its own arrangement");', keeps)
+        self.assertIn('public const string SampleLayout = "gallery", SampleFile = "sample-layouts.json", DamagedFile = "damaged-layouts.json";', keeps)
+        self.assertIn('[DamagedFile] = File(("Wide views", wide), ("Editor over views", tabbed.ToJsonString())),', keeps)
+        self.assertIn('if (pairGroup.Tabs.Count != 1) return Refuse("the stored arrangement tabs a pane over the Global and Local views");', text(LAB / "app" / "Chrome" / "Model" / "Frame.cs"))
+        # The sample session's layout is on a layout that no other sample-mode script measures.
+        gallery = {w["id"]: w for w in json.loads(text(LAB / "data" / "design" / "workspaces.json"))["workspaces"]}["gallery"]
+        self.assertEqual((gallery["name"], gallery["arrangement"]["centre"]["ratio"]), ("Gallery", 0.3))
+
+    def test_one_validator_checks_a_layout_on_every_route(self):
+        keeps = text(LAB / "app" / "Chrome" / "Model" / "LayoutKeeps.cs")
+        self.assertIn("return probe.Apply(arrangement) ? null : probe.Refusal;", keeps)
+        self.assertIn("if (ArrangementReason(arrangement) is { } reason) return reason;", keeps)          # the session's layout
+        self.assertIn("if (ArrangementReason(arrangement) is { } reason) throw J.Error(name, reason);", keeps)  # a file's layout
+        self.assertIn("if (!model.Apply(own)) return false;", keeps)                                       # a layout's own
+
+    def test_the_file_rows_are_draft_rows_and_the_reset_row_is_the_tables(self):
+        drafts = {row["id"]: row for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
+        export, check = drafts["file.layout.export"], drafts["file.layout.check"]
+        self.assertEqual((export["label"], export["kind"], export["request"], export["contexts"]), ("Export layouts", "file", "CR-D03-8", ["any"]))
+        self.assertEqual((check["label"], check["kind"], check["request"], check["contexts"]), ("Check layout file", "query", "CR-D03-8", ["any"]))
+        table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        for row in (export, check):
+            self.assertIn("Argument: ", row["note"])
+            self.assertLessEqual(len(row["note"].split()), 30)
+            self.assertNotIn(row["id"], table)
+        # They mirror the key map's rows, which the table holds.
+        self.assertEqual((table["file.keymap.export"]["kind"], table["file.keymap.check"]["kind"]), ("file", "query"))
+        self.assertEqual((table["work.layout.reset"]["undo"], table["work.layout.set"]["undo"], table["workspace.set"]["label"]), ("layout", "layout", "Write workspace record"))
+        over = json.loads(text(LAB / "data" / "design" / "keymap-d03.json"))["bindings"]
+        self.assertEqual([b for b in over if b["command"] in ("file.layout.export", "file.layout.check", "work.layout.reset")], [])
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        self.assertIn('| CR-D03-8 | `file.layout.export`, "Export layouts" (kind file), and `file.layout.check`, "Check layout file" (kind query)', framework)
+
+    def test_the_shell_gives_the_frame_what_a_layout_keeps_with_d02(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("if (ShellJumble.On) { frame.Keeps = new LayoutKeeps(); frame.ResetRow = RowsC.LayoutResetRow; }", chrome)
+        self.assertIn('case "workspace.reset": frame.ResetWorkspace(); break;', chrome)
+        self.assertIn('"workspace.set" when frame.Keeps != null && LayoutKeeps.SaveName(argument) is { } saveName => LayoutKeeps.NameReason(saveName, frame.PresetNames),', chrome)
+        self.assertIn('case "workspace.set" when frame.Keeps is { } kept && LayoutKeeps.SwitchOf(argument) is { } load: frame.Say(kept.SetLoadSession(load)); break;', chrome)
+        # The two forms come before the row's own arm, which reads every other argument as a layout's name.
+        self.assertLess(chrome.index('case "workspace.set" when frame.Keeps != null && LayoutKeeps.SaveName(argument) is { } saveName:'), chrome.index('                case "workspace.set":\n'))
+        self.assertIn("if (LayoutKeeps.SampleSession(frame.Workspaces) is { } left) layoutKeeps.SetSession(LayoutKeeps.SampleLayout, left);", chrome)
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn('public const string LayoutResetRow = "work.layout.reset";', c)
+        self.assertIn("|| ((command == LayoutResetRow || command == LayoutKeeps.ExportRow || command == LayoutKeeps.CheckRow) && Keeps != null)\n", c)
+        self.assertIn("LayoutResetRow => Frame?.Invoke()?.ResetReason(argument),", c)
+        self.assertIn("Frame?.Invoke()?.ResetWorkspace(LayoutKeeps.ResetLayout(argument));", c)
+        self.assertIn("framed.Say(LayoutKeeps.CheckLine(argument, System.Text.Encoding.UTF8.GetString(bytes), framed.PresetNames, out bool refused), refused);", c)
+        self.assertIn('["in_use"] = kept.Workspace, ["rearranged"] = kept.WorkspaceModified, ["saved"] = keeps.Saved.Select(id => keeps.Name(id)).ToArray(),', c)
+        # Look Lab's own host keeps no layouts: its frame is as it was.
+        for host in ("LabFrame.cs", "SampleMount.cs", "LabDemo.cs"):
+            self.assertNotIn("Keeps", text(LAB / "app" / "Live" / host), host)
+
+    def test_the_frame_keeps_layouts_only_for_a_host_that_asks(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn("private LayoutKeeps? keeps;", frame)
+        self.assertIn("if (entered && id == Workspace) { dirty = true; return true; }", frame)
+        self.assertIn("if (!keeps.Enter(Model, entered ? Workspace : null, baseline, id, WorkspaceName(id), stored, out baseline, out string? said)) return false;", frame)
+        self.assertIn("if (keeps == null) return id == Workspace && SelectWorkspace(id);", frame)
+        self.assertIn('public string ResetRow { get; set; } = "workspace.reset";', frame)
+        self.assertIn("reset.Pressed += () => { if (RowCommand != null) RowCommand(ResetRow, null); else ResetWorkspace(); };", frame)
+        self.assertIn("if (keeps is { } kept)\n", frame)
+        self.assertIn("foreach (string id in keeps?.Saved ?? Array.Empty<string>())", frame)
+        layout = text(LAB / "app" / "Chrome" / "Ui" / "FrameLayout.cs")
+        self.assertIn("new LayoutTracker(frame.WorkspaceName, frame.Flush, layout);", layout)
+        self.assertIn("if (frame.HasWorkspace(parts[1])) frame.SelectWorkspace(parts[1]);", layout)
+
+    def test_the_console_tests_and_the_lane_check_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C19ALayoutKeepsItsWorkingArrangement", "D03C19OnlySaveAsWritesTheUsersStore", "D03C19TheSessionsLayoutLoadsOnceAndSaysSo"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        lane = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn("        ALayoutKeepsItsArrangement(frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_LAYOUT_KEEPS saved=" + keeps.Saved.Count + " writes=" + keeps.Writes + " session=1");', lane)
+
+
 class AfterTheReadOfBlock4(unittest.TestCase):
     """The minors of the read of 2424184f (the integrator, 7 December 2026)."""
 

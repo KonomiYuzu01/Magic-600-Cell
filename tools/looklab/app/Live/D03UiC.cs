@@ -21,6 +21,7 @@ internal static class D03UiC
         APinnedViewKeepsItsSourceAndTheFlipIsHeld(host, frame, fault);
         APanelsPlateStripesAndRing(host, frame, fault);
         APaneDragDrawsItsDropZones(frame, fault);
+        ALayoutKeepsItsArrangement(frame, fault);
     }
 
     // The lane's injected fault for the check below: a host that lets hover select a History entry.
@@ -648,6 +649,95 @@ internal static class D03UiC
             if (frame.FindChild(PaneDragLayer.LayerName, false, false) != null) { frame.PaneDrag.End(false); frame.PaneDrag.RectOf = over => over.GetGlobalRect(); }
             frame.RemovePane("check.a"); frame.RemovePane("check.b"); first.Free(); second.Free();
             frame.Model.Apply(stored); frame.PaneDrags = drags; frame.Flush();
+        }
+    }
+
+    // C19 (ADR-D03.4, .5), the record's Look Lab check of what a layout keeps. Look Lab's own host keeps no layouts:
+    // its bar offers no "Save as" and no switch, and selecting a layout again restores its preset, as it always did.
+    // With a LayoutKeeps on the frame: a press on the tab of the layout in use changes nothing; another layout opens
+    // at its preset and the first shows its edits again; nothing was written; "Save as" opens a name field in place,
+    // refuses a preset's name with the reason and writes a named layout, whose tab follows the presets and is the one
+    // in use; the layout that was left still has its edits, and Reset restores its preset; the session's layout takes
+    // effect when its layout first opens, with one notice, and not a second time; the switch turns it off and says
+    // so; Escape lets go of the name field. The frame is left with its arrangement and without a LayoutKeeps.
+    private static void ALayoutKeepsItsArrangement(ChromeFrame frame, string fault)
+    {
+        string stored = frame.Model.Store(), layout = frame.Workspace; bool rearranged = frame.WorkspaceModified; LayoutKeeps? before = frame.Keeps;
+        Button? Named(string name) => frame.FindChild(name, true, false) as Button;
+        LineEdit? Field() => frame.FindChild(ChromeFrame.SaveNameField, true, false) as LineEdit;
+        void Press(string id)
+        {
+            Button tab = frame.FindChildren("*", "Button", true, false).OfType<Button>().First(button => button.HasMeta("workspace") && (string)button.GetMeta("workspace") == id);
+            tab.EmitSignal(BaseButton.SignalName.Pressed); frame.Flush();
+        }
+        void Push(string name) { Named(name)!.EmitSignal(BaseButton.SignalName.Pressed); frame.Flush(); }
+        try
+        {
+            Require(before == null, fault, "Look Lab's own frame keeps layouts");
+            frame.SelectWorkspace("solve"); frame.Model.SetPairArrangement("stacked", .3); frame.Flush();
+            Require(frame.WorkspaceModified && Named("WorkspaceReset") != null && Named(ChromeFrame.SaveAsButton) == null && Named(ChromeFrame.SessionSwitch) == null, fault,
+                "a frame that keeps no layouts offers Save as or the session's switch");
+            Press("solve");
+            Require(!frame.WorkspaceModified && frame.Model.PairArrangement == "side", fault, "a frame that keeps no layouts does not restore the preset when its layout is selected again");
+
+            var keeps = new LayoutKeeps(); frame.Keeps = keeps;
+            Require(keeps.SetSession(LayoutKeeps.SampleLayout, LayoutKeeps.SampleSession(frame.Workspaces)!) == null, fault, "the sample session's layout is refused");
+            frame.Model.SetPairArrangement("stacked", .3); frame.Flush();
+            string edited = frame.Model.Store();
+            Require(Named("WorkspaceReset") != null && Named(ChromeFrame.SaveAsButton) != null && Named(ChromeFrame.SessionSwitch) is { ButtonPressed: true }, fault,
+                "a rearranged layout does not offer Reset and Save as, or the switch is not shown on");
+            Press("solve");
+            Require(frame.Workspace == "solve" && frame.Model.Store() == edited && frame.WorkspaceModified, fault, "a press on the tab of the layout in use changed its arrangement");
+            Press("script");
+            Require(frame.Workspace == "script" && !frame.WorkspaceModified && frame.Model.PairArrangement == "side" && Named(ChromeFrame.SaveAsButton) == null, fault, "another layout does not open at its preset");
+            Press("solve");
+            Require(frame.Workspace == "solve" && frame.Model.Store() == edited && frame.WorkspaceModified, fault, "the layout that was left lost its arrangement");
+            Require(keeps.Writes == 0 && keeps.Saved.Count == 0, fault, "an edit was saved by itself");
+
+            // Save as: the name is typed in place.
+            Push(ChromeFrame.SaveAsButton);
+            Require(Field() != null && Named(ChromeFrame.SaveAsButton) == null, fault, "Save as does not open its name field in place");
+            Field()!.EmitSignal(LineEdit.SignalName.TextSubmitted, "Solve"); frame.Flush();
+            Require(keeps.Writes == 0 && frame.Workspace == "solve" && frame.MessageWarns && frame.Message == "Solve is a preset's name; a saved layout takes another" && Field() != null, fault,
+                "a preset's name is not refused with its reason: " + frame.Message);
+            Field()!.EmitSignal(LineEdit.SignalName.TextSubmitted, "Blocks"); frame.Flush();
+            Require(frame.Workspace == "user:Blocks" && !frame.WorkspaceModified && keeps.Writes == 1 && frame.Message == "Saved as the layout Blocks" && frame.Model.Store() == edited, fault,
+                "Save as did not write the named layout and show it: " + frame.Message);
+            Require(Named(ChromeFrame.SavedTab("Blocks")) is { ButtonPressed: true, Text: "Blocks" } && Field() == null && Named(ChromeFrame.SaveAsButton) == null && Named("WorkspaceReset") == null, fault,
+                "the saved layout has no tab of its own in use, or the bar still offers Save as");
+            Require(frame.WorkspaceName("user:Blocks") == "Blocks" && frame.HasWorkspace("user:Blocks") && !frame.HasWorkspace("user:none"), fault, "the saved layout is not a layout of the frame");
+            // The layout that was left keeps its edits, and Reset alone restores its preset.
+            Press("solve");
+            Require(frame.Model.Store() == edited && frame.WorkspaceModified && frame.ResetReason(null) == null, fault, "the layout Save as left lost its edits");
+            Push("WorkspaceReset");
+            Require(!frame.WorkspaceModified && frame.Model.PairArrangement == "side" && Named("WorkspaceReset") == null && frame.ResetReason(null) == "Solve is at its preset already", fault,
+                "Reset does not restore the preset");
+            Press("user:Blocks");
+            Require(frame.Workspace == "user:Blocks" && frame.Model.Store() == edited && !frame.WorkspaceModified, fault, "the saved layout does not open as it was saved");
+
+            // The session's layout: once, with one notice.
+            int said = frame.Said;
+            Press(LayoutKeeps.SampleLayout);
+            Require(frame.Workspace == "gallery" && frame.WorkspaceModified && frame.Said == said + 1 && frame.Message == LayoutKeeps.SessionNotice("Gallery") && !frame.MessageWarns, fault,
+                "the session's layout did not take effect with one notice: " + frame.Message);
+            string held = frame.Model.Store();
+            Press("solve"); Press(LayoutKeeps.SampleLayout);
+            Require(frame.Said == said + 1 && frame.Model.Store() == held, fault, "the session's layout was said twice, or its arrangement was lost");
+            Push(ChromeFrame.SessionSwitch);
+            Require(!keeps.LoadSession && Named(ChromeFrame.SessionSwitch) is { ButtonPressed: false } && frame.Message == "Load the session's layout: off; a layout opens at its own arrangement", fault,
+                "the switch does not turn the session's layout off and say so: " + frame.Message);
+            // Escape lets go of the name field, and nothing is written.
+            Push(ChromeFrame.SaveAsButton);
+            Require(Field() != null, fault, "Save as does not open its name field a second time");
+            Field()!.EmitSignal(Control.SignalName.GuiInput, new InputEventKey { Keycode = Godot.Key.Escape, Pressed = true }); frame.Flush();
+            Require(Field() == null && Named(ChromeFrame.SaveAsButton) != null && keeps.Writes == 1, fault, "Escape does not let go of the name field");
+            GD.Print("LOOKLAB_D03_LAYOUT_KEEPS saved=" + keeps.Saved.Count + " writes=" + keeps.Writes + " session=1");
+        }
+        finally
+        {
+            frame.Keeps = before; frame.SelectWorkspace(layout); frame.Model.Apply(stored);
+            if (!rearranged) frame.MarkBaseline();
+            frame.Flush();
         }
     }
 

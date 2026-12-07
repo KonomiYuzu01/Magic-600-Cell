@@ -1,0 +1,23 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-c-layouts",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 C19 (ADR-D03.4, .5), in sample mode on the base puzzle: what a layout keeps. The history view opens in Solve; Script opens at its preset and Solve shows its edit again; Save as under a preset's name is refused; Save as \"Blocks\" writes the user's store once and the frame stands in the saved layout; Solve still has its edit, Reset restores its preset and a second Reset says there is nothing to restore; Gallery first opens as the sample session left it, with one notice; the saved layouts are exported to a file of the sample store and that file passes its check; the damaged sample file is refused whole; the switch turns the session's layout off; the saved layout opens as it was saved.",
+  "steps": [
+    {"command": "view.open", "argument": "history"},
+    {"command": "work.layout.set", "argument": "layout:script"},
+    {"command": "work.layout.set", "argument": "layout:solve"},
+    {"command": "workspace.set", "argument": "save:Solve"},
+    {"command": "workspace.set", "argument": "save:Blocks"},
+    {"command": "work.layout.set", "argument": "layout:solve"},
+    {"command": "work.layout.reset"},
+    {"command": "work.layout.reset"},
+    {"command": "work.layout.set", "argument": "layout:gallery"},
+    {"command": "file.layout.export", "argument": "layouts.json"},
+    {"command": "file.layout.check", "argument": "layouts.json"},
+    {"command": "file.layout.check", "argument": "damaged-layouts.json"},
+    {"command": "workspace.set", "argument": "session:off"},
+    {"command": "work.layout.set", "argument": "layout:user:Blocks"}
+  ]
+}

@@ -52,7 +52,177 @@ internal static partial class Program
         ("D03C18ADropSaysItsReasonBeforeItIsMade", D03C18ADropSaysItsReasonBeforeItIsMade),
         ("D03C18TheDropZonesOfATarget", D03C18TheDropZonesOfATarget),
         ("D03C18MovePaneTakesAPaneToAnEdge", D03C18MovePaneTakesAPaneToAnEdge),
+        ("D03C19ALayoutKeepsItsWorkingArrangement", D03C19ALayoutKeepsItsWorkingArrangement),
+        ("D03C19OnlySaveAsWritesTheUsersStore", D03C19OnlySaveAsWritesTheUsersStore),
+        ("D03C19TheSessionsLayoutLoadsOnceAndSaysSo", D03C19TheSessionsLayoutLoadsOnceAndSaysSo),
     };
+
+    // C19: the frame's part of the layout rules (ChromeFrame.SelectWorkspace, ResetWorkspace, SaveWorkspace), on a
+    // model alone: the layout in use, its own arrangement as the frame stores it, and what the frame said last.
+    private sealed class LayoutDesk
+    {
+        public readonly WorkspaceSet Presets = WorkspaceSet.Parse(Read("data/design/workspaces.json"));
+        public readonly LayoutKeeps Keeps = new();
+        public readonly FrameModel Model = new();
+        public string? Layout; public string Baseline = ""; public string? Said;
+        public IEnumerable<string> PresetNames => Presets.Order.Concat(Presets.Names.Values);
+        public bool Rearranged => Model.Store() != Baseline;
+        private string? Own(string id) => Presets.Stored.TryGetValue(id, out string? stored) ? stored : Keeps.Stored(id);
+        private string Name(string id) => Presets.Names.TryGetValue(id, out string? name) ? name : Keeps.Name(id) ?? id;
+        public bool Select(string id)
+        {
+            Said = null;
+            if (Own(id) is not { } own) return false;
+            if (id == Layout) return true;
+            if (!Keeps.Enter(Model, Layout, Baseline, id, Name(id), own, out Baseline, out Said)) return false;
+            Layout = id;
+            return true;
+        }
+        public bool Reset(string? id = null)
+        {
+            id ??= Layout!;
+            if (!Keeps.Reset(id == Layout ? Model : null, id, Own(id)!)) return false;
+            if (id == Layout) Baseline = Model.Store();
+            return true;
+        }
+        public string? Save(string name)
+        {
+            if (LayoutKeeps.NameReason(name, PresetNames) is { } reason) return reason;
+            Layout = Keeps.SaveAs(Model, Layout!, Baseline, name); Baseline = Model.Store();
+            return null;
+        }
+        public string? ResetReason(string? argument) => Keeps.ResetReason(argument, Layout!, Rearranged, id => Own(id) != null, Name, Presets.Stored.ContainsKey);
+    }
+
+    // C19 (ADR-D03.4): each layout keeps its own working arrangement in the session. An edit is never lost by selecting
+    // another layout and never saved by itself; selecting the layout in use changes nothing; only Reset restores a
+    // layout's own arrangement, for the layout in use or for one that is named.
+    private static void D03C19ALayoutKeepsItsWorkingArrangement()
+    {
+        var desk = new LayoutDesk();
+        Check(desk.Select("solve") && !desk.Rearranged && desk.Said == null, "the first layout does not open at its preset");
+        string solve = desk.Baseline;
+        Equal(desk.ResetReason(null), "Solve is at its preset already", "a reset with nothing to restore");
+        Check(desk.Model.Drop("canvas", FrameModel.Pair, DropZone.Bottom) && desk.Rearranged, "an edit does not rearrange the layout");
+        string edited = desk.Model.Store();
+        Check(desk.Select("solve") && desk.Model.Store() == edited, "selecting the layout in use changed it");
+        Check(desk.Select("script") && !desk.Rearranged && desk.Model.Store() != edited, "another layout does not open at its preset");
+        Equal(desk.Keeps.Working("solve"), edited, "the layout that was left keeps its arrangement");
+        Check(desk.Model.SetFocusMode(true) && desk.Rearranged, "the second layout was not edited");
+        string focused = desk.Model.Store();
+        Check(desk.Select("solve") && desk.Model.Store() == edited && desk.Rearranged && desk.Baseline == solve, "coming back does not show the kept arrangement against the preset");
+        Check(desk.Select("script") && desk.Model.Store() == focused && desk.Rearranged, "the second layout lost its edit");
+        Check(desk.Keeps.Writes == 0 && desk.Keeps.Saved.Count == 0, "an edit was saved by itself");
+        // Reset, for the layout in use and for a named one.
+        Equal(desk.ResetReason("solve"), LayoutKeeps.ResetWords, "a reset's argument without its form"); Equal(desk.ResetReason("layout:none"), "no layout is named none", "a layout that is not there");
+        Equal(desk.ResetReason(null), null, "a rearranged layout in use can be reset"); Equal(desk.ResetReason("layout:solve"), null, "a rearranged layout that is not in use can be reset");
+        Check(desk.Reset() && !desk.Rearranged && !desk.Model.FocusMode, "Reset does not restore the preset of the layout in use");
+        Check(desk.Reset("solve") && desk.Keeps.Working("solve") == null && !desk.Rearranged, "Reset of a named layout touched the one in use or kept the edit");
+        Equal(desk.ResetReason("layout:solve"), "Solve is at its preset already", "a second reset of the named layout");
+        Check(desk.Select("solve") && desk.Model.Store() == solve && !desk.Rearranged, "a reset layout does not open at its preset");
+        // A layout whose own arrangement is refused is not entered, and the one in use stays as it is.
+        var keeps = new LayoutKeeps(); var model = new FrameModel(); model.Drop("editor", FrameModel.Pair, DropZone.Right); string before = model.Store();
+        Check(!keeps.Enter(model, "solve", solve, "bad", "Bad", "{}", out string baseline, out string? said) && model.Store() == before && baseline == solve && said == null && keeps.Working("solve") == null,
+            "a refused layout changed the frame or what it keeps");
+    }
+
+    // C19 (ADR-D03.4; CR-D03-8): only "Save as" writes the user's store. A saved layout has its own name, never a
+    // preset's; the frame then stands in the saved layout and the layout it left keeps its edits; a layout file is the
+    // saved layouts, and a file is checked whole.
+    private static void D03C19OnlySaveAsWritesTheUsersStore()
+    {
+        var desk = new LayoutDesk();
+        foreach (string? none in new[] { null, "", "   " }) Equal(LayoutKeeps.NameReason(none, desk.PresetNames), LayoutKeeps.NoName, "no name");
+        Equal(LayoutKeeps.NameReason(new string('a', LayoutKeeps.NameLength + 1), desk.PresetNames), "a layout's name has at most 24 characters", "a long name");
+        Equal(LayoutKeeps.NameReason("a/b", desk.PresetNames), "a layout's name takes letters, digits, spaces, hyphens and underscores", "a name with a path in it");
+        foreach (string preset in new[] { "Solve", "solve", "LEARN", "reference" }) Equal(LayoutKeeps.NameReason(preset, desk.PresetNames), preset + " is a preset's name; a saved layout takes another", "the preset name " + preset);
+        Equal(LayoutKeeps.NameReason(" Blocks 2 ", desk.PresetNames), null, "a plain name");
+        Equal(LayoutKeeps.SaveName("save: Blocks "), "Blocks", "the name in the row's argument"); Equal(LayoutKeeps.SaveName("layout:solve"), null, "another argument of the row");
+
+        desk.Select("solve"); string solve = desk.Baseline;
+        Equal(desk.Keeps.ExportReason("layouts.json"), LayoutKeeps.NothingSaved, "an export with nothing saved");
+        desk.Model.Drop("editor", FrameModel.Pair, DropZone.Right); string edited = desk.Model.Store();
+        Equal(desk.Save("Solve"), "Solve is a preset's name; a saved layout takes another", "saving over a preset"); Check(desk.Keeps.Writes == 0 && desk.Layout == "solve", "a refused save wrote the store");
+        Equal(desk.Save("Blocks"), null, "Save as");
+        Check(desk.Layout == "user:Blocks" && !desk.Rearranged && desk.Model.Store() == edited, "the frame does not stand in the saved layout as it was saved");
+        Sequence(desk.Keeps.Saved, new[] { "user:Blocks" }, "the saved layouts"); Equal(desk.Keeps.Name("user:Blocks"), "Blocks", "the saved layout's name"); Equal(desk.Keeps.Stored("user:Blocks"), edited, "the saved arrangement");
+        Check(desk.Keeps.Writes == 1 && desk.Keeps.Working("solve") == edited, "the layout that was left lost its edits, or the store was written twice");
+        // The saved layout is a layout like the presets: it keeps a working arrangement, and Reset restores what was saved.
+        desk.Model.SetFocusMode(true);
+        Check(desk.Select("solve") && desk.Model.Store() == edited && desk.Select("user:Blocks") && desk.Model.FocusMode && desk.Rearranged, "the saved layout does not keep its working arrangement");
+        Equal(desk.ResetReason(null), null, "a rearranged saved layout can be reset");
+        Check(desk.Reset() && desk.Model.Store() == edited && !desk.Rearranged && desk.Keeps.Writes == 1, "Reset does not restore the layout as saved");
+        Equal(desk.ResetReason(null), "Blocks is as it was saved already", "a reset of a saved layout with nothing to restore");
+        // Saving under a name that is saved writes over it, whatever its case; the list keeps one entry.
+        desk.Model.SetFocusMode(true); Check(desk.Keeps.IsSaved("BLOCKS"), "a saved name is not found by another case");
+        Equal(desk.Save("blocks"), null, "saving over a saved layout");
+        Check(desk.Layout == "user:blocks" && desk.Keeps.Saved.Count == 1 && desk.Keeps.Name("user:Blocks") == "blocks" && desk.Keeps.Writes == 2 && !desk.Rearranged, "saving over a layout added a second one");
+        Equal(LayoutKeeps.SavedLine("blocks", true), "Saved over the layout blocks", "what a save over a layout says"); Equal(LayoutKeeps.SavedLine("Blocks", false), "Saved as the layout Blocks", "what a save says");
+
+        // The file: the saved layouts, read back whole.
+        desk.Select("solve"); desk.Reset(); desk.Model.SetPairMaximised(true); desk.Save("Wide views");
+        Equal(desk.Keeps.ExportReason(null), LayoutKeeps.NoPath, "an export without a file name"); Equal(desk.Keeps.ExportReason("layouts.json"), null, "an export");
+        string file = desk.Keeps.Export();
+        Equal(desk.Keeps.ExportLine("layouts.json"), "Exported 2 layouts to layouts.json", "what the export says");
+        var (layouts, reason) = LayoutKeeps.Read(file, desk.PresetNames);
+        Equal(reason, null, "the exported file's check"); Sequence(layouts.Select(layout => layout.Name), new[] { "blocks", "Wide views" }, "the layouts of the exported file");
+        foreach (var (name, arrangement) in layouts)
+        {
+            var read = new FrameModel(); var kept = new FrameModel();
+            Check(read.Apply(arrangement) && kept.Apply(desk.Keeps.Stored("user:" + name)!) && read.Store() == kept.Store(), name + " is not the arrangement that was saved");
+        }
+        Equal(LayoutKeeps.CheckLine("layouts.json", file, desk.PresetNames, out bool refused), "layouts.json: 2 layouts, each a legal arrangement", "what a passed check says"); Check(!refused, "a legal file is refused");
+        Equal(LayoutKeeps.CheckReason(null, false), LayoutKeeps.NoPath, "a check without a file name"); Equal(LayoutKeeps.CheckReason("none.json", false), "no file is named none.json", "a check of no file");
+        // A file is refused whole: by its format, a preset's name, a repeated name or one arrangement that is not legal.
+        var files = LayoutKeeps.SampleFiles(desk.Presets);
+        Equal(LayoutKeeps.CheckLine(LayoutKeeps.SampleFile, files[LayoutKeeps.SampleFile], desk.PresetNames, out refused), "sample-layouts.json: 2 layouts, each a legal arrangement", "the sample file");
+        Equal(LayoutKeeps.CheckLine(LayoutKeeps.DamagedFile, files[LayoutKeeps.DamagedFile], desk.PresetNames, out refused),
+            "damaged-layouts.json is refused whole: Editor over views: the stored arrangement tabs a pane over the Global and Local views", "the damaged sample file");
+        Check(refused && LayoutKeeps.Read(files[LayoutKeeps.DamagedFile], desk.PresetNames).Layouts.Count == 0, "a damaged file gave some of its layouts");
+        string one = "{\"name\":\"One\",\"arrangement\":" + solve + "}";
+        string File(string format, params string[] entries) => "{\"format\":\"" + format + "\",\"version\":1,\"layouts\":[" + string.Join(",", entries) + "]}";
+        Check(LayoutKeeps.Read(File(LayoutKeeps.Format, one), desk.PresetNames) is { Reason: null, Layouts.Count: 1 }, "a file of one layout");
+        Check(LayoutKeeps.Read(File(LayoutKeeps.Format), desk.PresetNames) is { Reason: null, Layouts.Count: 0 }, "a file of no layout");
+        foreach (var (text, part) in new[] { (File("magic600-design-workspaces", one), "format"), (File(LayoutKeeps.Format, one, one), "One: repeated layout"),
+            (File(LayoutKeeps.Format, one.Replace("One", "Solve")), "Solve is a preset's name"), (File(LayoutKeeps.Format, one.Replace(solve, "{}")), "One: the stored arrangement cannot be read"), ("not json", "") })
+        {
+            var (none, why) = LayoutKeeps.Read(text, desk.PresetNames);
+            Check(why != null && why.Contains(part, StringComparison.Ordinal) && none.Count == 0, "a file that should be refused: " + (why ?? "it passed") + " (" + part + ")");
+        }
+    }
+
+    // C19 (ADR-D03.5): "Load the session's layout" is on by default. The first time a layout opens, the arrangement the
+    // session holds for it takes effect, once, and one notice says so; Reset restores the layout's own and the session's
+    // does not come back; with the switch off the layout opens at its own arrangement. A session layout that fails the
+    // check is refused whole.
+    private static void D03C19TheSessionsLayoutLoadsOnceAndSaysSo()
+    {
+        var desk = new LayoutDesk();
+        Check(desk.Keeps.LoadSession && !desk.Keeps.HasSession, "the switch is not on by default, or a session layout is there before one is set");
+        string left = LayoutKeeps.SampleSession(desk.Presets)!;
+        Check(left != desk.Presets.Stored[LayoutKeeps.SampleLayout] && LayoutKeeps.ArrangementReason(left) == null, "the sample session's layout is the preset or not legal");
+        Equal(desk.Keeps.SetSession(LayoutKeeps.SampleLayout, left), null, "the sample session's layout");
+        Equal(desk.Keeps.SetSession("solve", "{\"docks\":{}}"), "the stored arrangement cannot be read: pair: missing in arrangement", "a session layout that fails its check");
+        Sequence(desk.Keeps.SessionLayouts, new[] { "gallery" }, "the layouts the session holds");
+        Check(desk.Select("solve") && desk.Said == null && !desk.Rearranged, "a layout the session holds nothing for said something");
+        Check(desk.Select("gallery") && desk.Rearranged, "the session's layout did not take effect");
+        Equal(desk.Said, "Gallery: the session's layout is loaded; Reset restores the layout's own", "the one notice");
+        var shown = new FrameModel(); shown.Apply(left); Equal(desk.Model.Store(), shown.Store(), "the arrangement in force");
+        Check(desk.Model.Centre.Ratio == .4, "the sample session's Gallery does not give the views more room");
+        Check(desk.Select("solve") && desk.Select("gallery") && desk.Said == null && desk.Model.Store() == shown.Store(), "coming back said it again or lost the arrangement");
+        Check(desk.Reset() && !desk.Rearranged && desk.Select("solve") && desk.Select("gallery") && desk.Said == null && !desk.Rearranged, "after Reset the session's layout came back");
+        // The switch.
+        Equal(LayoutKeeps.SwitchOf("session:on"), true, "on"); Equal(LayoutKeeps.SwitchOf("session:off"), false, "off"); Equal(LayoutKeeps.SwitchOf("session:maybe"), null, "neither");
+        var off = new LayoutDesk(); off.Keeps.SetSession(LayoutKeeps.SampleLayout, left);
+        Equal(off.Keeps.SwitchReason("session:on"), "Load the session's layout is on already", "the switch set to what it is"); Equal(off.Keeps.SwitchReason("session:maybe"), LayoutKeeps.SwitchWords, "an argument that is neither");
+        Equal(off.Keeps.SwitchReason("session:off"), null, "turning the switch off");
+        int changes = 0; off.Keeps.Changed += () => changes++;
+        Equal(off.Keeps.SetLoadSession(false), "Load the session's layout: off; a layout opens at its own arrangement", "what turning it off says");
+        Check(changes == 1 && !off.Keeps.LoadSession, "the switch did not change");
+        Check(off.Select("solve") && off.Select("gallery") && off.Said == null && !off.Rearranged, "with the switch off the session's layout took effect");
+        Equal(off.Keeps.SetLoadSession(true), "Load the session's layout: on; a layout first opens as the session left it", "what turning it on says");
+        Check(off.Select("solve") && off.Select("gallery") && off.Said == null && !off.Rearranged, "a layout that was open already took the session's layout later");
+    }
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
     // name order, each with the slot its position stands for; a view that draws nothing, or no projection, lists none;

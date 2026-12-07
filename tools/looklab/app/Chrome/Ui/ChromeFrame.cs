@@ -418,14 +418,75 @@ public sealed partial class ChromeFrame : Control
     }
     public event Action? Recoloured;
 
+    // ADR-D03 C19 (ADR-D03.4, .5): what a layout keeps, for a host that gives the frame a LayoutKeeps (the shell with
+    // D02 on). Each layout then keeps its working arrangement while another is shown, only "Save as" writes the user's
+    // store, only "Reset" restores a layout's own arrangement, and a session's layout takes effect once with one
+    // notice. Without it a layout is its preset each time it is selected, as it always was.
+    private LayoutKeeps? keeps;
+    public LayoutKeeps? Keeps
+    {
+        get => keeps;
+        set { if (keeps != null) keeps.Changed -= KeepsChanged; keeps = value; if (keeps != null) keeps.Changed += KeepsChanged; dirty = true; }
+    }
+    private void KeepsChanged() => dirty = true;
+    // Whether the frame stands in a layout yet (it is made with the first preset's name and no arrangement), and
+    // whether the bar shows the name field of "Save as".
+    private bool entered, naming;
+    // The row the bar's Reset runs through the host's registry.
+    public string ResetRow { get; set; } = "workspace.reset";
+
+    // A layout is a preset or one the user saved; a saved layout never takes a preset's name or id.
+    public bool HasWorkspace(string id) => OwnArrangement(id) != null;
+    public string WorkspaceName(string id) => Workspaces.Names.TryGetValue(id, out string? name) ? name : keeps?.Name(id) ?? id;
+    public IEnumerable<string> PresetNames => Workspaces.Order.Concat(Workspaces.Names.Values);
+    private string? OwnArrangement(string id) => Workspaces.Stored.TryGetValue(id, out string? stored) ? stored : keeps?.Stored(id);
+
     // Applying a workspace is the solver's action; it changes the arrangement and nothing else (ADR-D01.38, ADR-D01.39).
     public bool SelectWorkspace(string id)
     {
-        if (!Workspaces.Stored.TryGetValue(id, out string? stored)) return false;
-        if (!Model.Apply(stored)) return false;
-        Workspace = id; baseline = Model.Store(); dirty = true;
+        if (OwnArrangement(id) is not { } stored) return false;
+        if (keeps != null)
+        {
+            // Selecting the layout in use changes nothing: its edits stay until Reset.
+            if (entered && id == Workspace) { dirty = true; return true; }
+            if (!keeps.Enter(Model, entered ? Workspace : null, baseline, id, WorkspaceName(id), stored, out baseline, out string? said)) return false;
+            if (said != null) Say(said);
+        }
+        else
+        {
+            if (!Model.Apply(stored)) return false;
+            baseline = Model.Store();
+        }
+        Workspace = id; entered = true; naming = false; dirty = true;
         Safe.Raise(WorkspaceSelected, id);
         return true;
+    }
+
+    // "Reset": a layout shows its own arrangement again, the preset or what "Save as" wrote. With no layout named it
+    // is the one in use.
+    public bool ResetWorkspace(string? id = null)
+    {
+        id ??= Workspace;
+        if (keeps == null) return id == Workspace && SelectWorkspace(id);
+        if (OwnArrangement(id) is not { } stored || !keeps.Reset(id == Workspace ? Model : null, id, stored)) return false;
+        if (id == Workspace) baseline = Model.Store();
+        naming = false; dirty = true;
+        return true;
+    }
+
+    public string? ResetReason(string? argument) => keeps?.ResetReason(argument, Workspace, WorkspaceModified, HasWorkspace, WorkspaceName, Workspaces.Stored.ContainsKey);
+
+    // "Save as": the arrangement in force becomes a named layout in the user's store, and the frame shows that layout.
+    // The layout it leaves keeps its edits. Why the name was refused, or null.
+    public string? SaveWorkspace(string? name)
+    {
+        if (keeps == null) return "this window keeps no layouts";
+        if (LayoutKeeps.NameReason(name, PresetNames) is { } reason) return reason;
+        bool over = keeps.IsSaved(name!);
+        Workspace = keeps.SaveAs(Model, Workspace, baseline, name!); baseline = Model.Store(); entered = true; naming = false; dirty = true;
+        Safe.Raise(WorkspaceSelected, Workspace);
+        Say(LayoutKeeps.SavedLine(WorkspaceName(Workspace), over));
+        return null;
     }
 
     // A workspace the solver has rearranged is marked on its tab and can be reset to its preset (ADR-D01.38).
@@ -691,6 +752,15 @@ public sealed partial class ChromeFrame : Control
     }
     public Button? DockTab(string id) => dockTabs.TryGetValue(id, out var found) && IsInstanceValid(found.Tab) ? found.Tab : null;
 
+    public const string SaveAsButton = "WorkspaceSaveAs", SaveNameField = "WorkspaceSaveName", SessionSwitch = "WorkspaceSession";
+    public static string SavedTab(string name) => "WorkspaceSaved_" + name.Replace(' ', '_');
+    // The bar's "Save as": through the host's registry where it listens, so the row's reason and echo apply.
+    public void SaveAs(string name)
+    {
+        if (RowCommand != null) RowCommand(LayoutKeeps.SaveRow, LayoutKeeps.SaveArgument + name);
+        else if (SaveWorkspace(name) is { } reason) Say(reason, true);
+    }
+
     private Control TopBar()
     {
         var bar = new PanelContainer { Name = "TopBar", ThemeTypeVariation = "BarTop", CustomMinimumSize = new Vector2(0, Tokens.Px("bar.height")) };
@@ -710,11 +780,50 @@ public sealed partial class ChromeFrame : Control
             tab.Pressed += () => { if (!SelectWorkspace(id)) dirty = true; };
             row.AddChild(tab);
         }
+        // C19: the layouts the user saved follow the presets, by their names.
+        foreach (string id in keeps?.Saved ?? Array.Empty<string>())
+        {
+            bool modified = id == Workspace && WorkspaceModified; string name = WorkspaceName(id);
+            Button tab = ChromeWidgets.Tool(name + (modified ? " •" : ""), "Saved layout: " + name + (modified ? " (rearranged)" : ""), true, "TabButton");
+            tab.Name = SavedTab(name); tab.SetPressedNoSignal(id == Workspace); tab.SetMeta("workspace", id);
+            tab.Pressed += () => { if (!SelectWorkspace(id)) dirty = true; };
+            row.AddChild(tab);
+        }
         if (WorkspaceModified)
         {
-            Button reset = ChromeWidgets.Tool("", "Reset " + Workspaces.Names[Workspace] + " to its preset"); reset.Name = "WorkspaceReset"; ChromeIcons.Apply(reset, "workspace.reset", Tokens.Px("icon.small"));
-            reset.Pressed += () => { if (RowCommand != null) RowCommand("workspace.reset", null); else SelectWorkspace(Workspace); };
+            Button reset = ChromeWidgets.Tool("", "Reset " + WorkspaceName(Workspace) + (Workspaces.Stored.ContainsKey(Workspace) ? " to its preset" : " to the layout as saved")); reset.Name = "WorkspaceReset"; ChromeIcons.Apply(reset, "workspace.reset", Tokens.Px("icon.small"));
+            reset.Pressed += () => { if (RowCommand != null) RowCommand(ResetRow, null); else ResetWorkspace(); };
             row.AddChild(reset);
+        }
+        if (keeps is { } kept)
+        {
+            // "Save as" is offered on a rearranged layout: the name is typed in place, Enter saves and Escape lets go.
+            if (WorkspaceModified && naming)
+            {
+                var field = new LineEdit { Name = SaveNameField, PlaceholderText = "Layout name", MaxLength = LayoutKeeps.NameLength, CustomMinimumSize = new Vector2(Tokens.Px("control.height") * 5, 0),
+                    TooltipText = "Save this arrangement as a named layout: Enter saves it, Escape lets go" };
+                field.TextSubmitted += text => SaveAs(text);
+                field.GuiInput += e => { if (e is InputEventKey { Pressed: true, Keycode: Key.Escape }) { naming = false; dirty = true; field.AcceptEvent(); } };
+                row.AddChild(field); field.CallDeferred(Control.MethodName.GrabFocus);
+            }
+            else if (WorkspaceModified)
+            {
+                Button save = ChromeWidgets.Tool("Save as", "Save this arrangement as a named layout; no edit is saved by itself"); save.Name = SaveAsButton;
+                save.Pressed += () => { naming = true; dirty = true; };
+                row.AddChild(save);
+            }
+            if (kept.HasSession)
+            {
+                Button session = ChromeWidgets.Tool("Session layout", LayoutKeeps.Switch + ": " + (kept.LoadSession ? "on" : "off") + ". A layout first opens as the session left it", true); session.Name = SessionSwitch;
+                session.SetPressedNoSignal(kept.LoadSession);
+                session.Pressed += () =>
+                {
+                    string argument = LayoutKeeps.SessionArgument + (kept.LoadSession ? "off" : "on");
+                    if (RowCommand != null) RowCommand(LayoutKeeps.SaveRow, argument); else Say(kept.SetLoadSession(!kept.LoadSession));
+                    dirty = true;
+                };
+                row.AddChild(session);
+            }
         }
         row.AddChild(Notice);
         if (alerts > 0)

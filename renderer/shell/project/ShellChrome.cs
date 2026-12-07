@@ -146,6 +146,9 @@ public sealed class ShellChrome
         frame.PanelStates.TwoAxes = ShellJumble.On;
         // C18 (ADR-D03.3): with D02 on a free pane's tab starts a drag, which draws its drop zones.
         frame.PaneDrags = ShellJumble.On;
+        // C19 (ADR-D03.4, .5): with D02 on each layout keeps its working arrangement, "Save as" alone writes the
+        // user's store, and the bar's Reset runs the layout history's reset row.
+        if (ShellJumble.On) { frame.Keeps = new LayoutKeeps(); frame.ResetRow = RowsC.LayoutResetRow; }
         parent.AddChild(frame);
         // A check's aid: M600_FRAME_PICTURE names a file that gets the window's own picture (the frame without the
         // core's picture, which lies beneath the window) a few seconds after the start.
@@ -274,6 +277,9 @@ public sealed class ShellChrome
             _ when command.StartsWith("radial.", StringComparison.Ordinal) && !(ShellJumble.On && command == RadialEdits.Row) => null,
             // ADR-D03 A13 (ADR-D03.50): theme and density are palette rows with no key; with no argument each steps on.
             "theme.select" or "density.preset.set" when ShellJumble.On => null,
+            // ADR-D03 C19 (ADR-D03.4, .5): the record write's two layout forms, "Save as" and the session's switch.
+            "workspace.set" when frame.Keeps != null && LayoutKeeps.SaveName(argument) is { } saveName => LayoutKeeps.NameReason(saveName, frame.PresetNames),
+            "workspace.set" when frame.Keeps is { } kept && argument != null && argument.StartsWith(LayoutKeeps.SessionArgument, StringComparison.Ordinal) => kept.SwitchReason(argument),
             "workspace.set" or "theme.select" or "density.preset.set" => argument != null ? null : "it needs an argument; choose one of its rows",
             // B9: the naming and threshold draft rows work; the other draft rows wait for their steps.
             _ when Tuning != null && Tuning.Handles(command) => Tuning.Unavailable(command, argument),
@@ -488,7 +494,12 @@ public sealed class ShellChrome
                 case "workspace.set" when argument == "layout:focus": frame.Model.SetFocusMode(!frame.Model.FocusMode); break;
                 case "workspace.set" when argument == "layout:maximise": frame.Model.SetPairMaximised(!frame.Model.PairMaximised); break;
                 // The layout reset button and the row are one path (owner's bug list, 26 November 2026).
-                case "workspace.reset": frame.SelectWorkspace(frame.Workspace); break;
+                case "workspace.reset": frame.ResetWorkspace(); break;
+                // C19: "Save as" writes the user's store and the frame shows the saved layout; the switch says its state.
+                case "workspace.set" when frame.Keeps != null && LayoutKeeps.SaveName(argument) is { } saveName:
+                    if (frame.SaveWorkspace(saveName) is { } unsaved) frame.Say(unsaved, true);
+                    break;
+                case "workspace.set" when frame.Keeps is { } kept && LayoutKeeps.SwitchOf(argument) is { } load: frame.Say(kept.SetLoadSession(load)); break;
                 case var layout when layoutTracker != null && LayoutTracker.Handles(layout):
                     if (layoutTracker.Execute(command, argument) is { } still) frame.Say(still, true);
                     break;
@@ -573,6 +584,13 @@ public sealed class ShellChrome
             RowsC.HistoryView = HistoryViewPanel.Follow(frame, sampleHistory, freeViews, _ => ShellStyle.Invalidate(), ShellStyle.MovedNow);
             sample.Demo.PreviewView.Flips = true; sample.Demo.PreviewView.Refresh();
             RowsC.Compared = () => sample.Demo.Preview;
+            // C19 (ADR-D03.5): the sample session holds a layout for Gallery, which takes effect when Gallery first
+            // opens; and the sample store holds two layout files for file.layout.check, one of them damaged.
+            if (frame.Keeps is { } layoutKeeps)
+            {
+                if (LayoutKeeps.SampleSession(frame.Workspaces) is { } left) layoutKeeps.SetSession(LayoutKeeps.SampleLayout, left);
+                foreach (var file in LayoutKeeps.SampleFiles(frame.Workspaces)) RowsC.LayoutFiles.Write(file.Key, System.Text.Encoding.UTF8.GetBytes(file.Value));
+            }
             // C17 (ADR-D03.10, .53): the sample's jobs show on their panels' tabs. Tasks is busy with a running task and
             // Scripts with a running script; the armed stop closes the ring; Cancel beside the tab stops that job.
             var jobPanels = new Dictionary<string, string>(StringComparer.Ordinal) { ["tasks"] = "tasks", ["script"] = "scripts" };

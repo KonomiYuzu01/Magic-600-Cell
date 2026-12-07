@@ -185,6 +185,26 @@
    ],
    "note": "Moves a centre pane to an edge. Argument: left, right, up or down, then a colon and the pane; none steps the pane used last to the next edge.",
    "request": "CR-D03-11"
+  },
+  {
+   "id": "file.layout.export",
+   "label": "Export layouts",
+   "kind": "file",
+   "contexts": [
+    "any"
+   ],
+   "note": "Writes the layouts saved with Save as to one file, as file.keymap.export writes a key set. Argument: the file's name.",
+   "request": "CR-D03-8"
+  },
+  {
+   "id": "file.layout.check",
+   "label": "Check layout file",
+   "kind": "query",
+   "contexts": [
+    "any"
+   ],
+   "note": "Checks a layout file and loads nothing. One layout that is not a legal arrangement refuses the whole file. Argument: the file's name.",
+   "request": "CR-D03-8"
   }
  ]
 }

@@ -2191,6 +2191,40 @@ of its held keys (Backslash, Down) and no pick-layer key (a console test).
 - **Add:** each layout keeps its working arrangement for the session; "Save as" writes a named layout to the sample
   user store, "Reset" restores the preset, and no edit saves itself; "Load the session's layout" defaults to on and
   writes one notice when it takes effect; draft rows for export and check (CR-D03-8).
+- **As built:**
+  - The rules are one model (`Chrome/Model/LayoutKeeps.cs`), which the frame carries out for a host that gives it
+    one (`ChromeFrame.Keeps`; the shell does with D02 on, and Look Lab's own host keeps its frame as it was, where
+    selecting a layout again restores its preset).
+  - Each layout keeps its working arrangement for the session: leaving a layout keeps the arrangement it had, and
+    coming back shows it again against the layout's own, so it still reads "rearranged". Selecting the layout in
+    use changes nothing. A layout whose own arrangement is refused is not entered.
+  - "Save as" is offered in the top bar on a rearranged layout. The name is typed in place (Enter saves, Escape
+    lets go); it has at most 24 characters and is never a preset's name or id. It runs the table's record write,
+    `workspace.set`, with the argument `save:<name>`, so a refused name is said with its reason. The saved layout
+    has a tab of its own after the presets and is the layout in use; the layout that was left keeps its edits.
+    Saving under a name that is saved writes over it. The store's write count moves only here (a console test and
+    the window script).
+  - "Reset" restores a layout's own arrangement: the preset, or the layout as it was saved. With D02 on the bar's
+    button runs the table's `work.layout.reset`, a step of the layout history, for the layout in use or for one
+    named as `layout:<id>`; the row says when there is nothing to restore. `workspace.reset` does the same.
+  - "Load the session's layout" is on by default. The session holds an arrangement per layout; the first time a
+    layout opens, its arrangement takes effect, once, and one notice says so. After Reset it does not come back.
+    The switch is the top bar's "Session layout" toggle and `workspace.set` with `session:on` or `session:off`;
+    it decides at a layout's first opening only. A session layout that fails the check is refused whole.
+  - The sample data: the sample session holds a layout for Gallery (its views wider), a layout that no other
+    sample-mode script measures; the sample store, in memory, holds `sample-layouts.json` and
+    `damaged-layouts.json`.
+  - Two draft rows (CR-D03-8), with no key: `file.layout.export` writes the saved layouts to a file of the sample
+    store (`magic600-layouts`, version 1: each layout's name and its arrangement in the frame's own stored form),
+    and `file.layout.check` checks a file and loads nothing. One layout that is not a legal arrangement, a
+    preset's name or a repeated name refuses the whole file, and the reason names the layout.
+  - One validator on every route here: the frame's own (`FrameModel.Apply`, through
+    `LayoutKeeps.ArrangementReason`) checks a layout's own arrangement, a session's layout and each layout of a
+    file.
+  - Left for K2: the session's per-layout state and the user's store in the session store, real files, and a row
+    that loads a layout file (none is requested).
+  - Checks: three console tests; the Look Lab check `ALayoutKeepsItsArrangement` on the bar; the window script
+    `d03-c-layouts`. How the bar reads with a saved layout, the name field and the toggle is sitting row 55.
 - **Machine:** L, F. 9 hours.
 
 **C20. A layout preview.** ADR-D03.6; T1-Q4 (a); D03-F-12.
@@ -2306,7 +2340,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-5 | The layout toggles for focus and maximise, with undo class layout | A13 |
 | CR-D03-6 | `setup.search` | none: K2 |
 | CR-D03-7 | The reward switch | B9 |
-| CR-D03-8 | `file.layout.export`, `file.layout.check` | C19 |
+| CR-D03-8 | `file.layout.export`, "Export layouts" (kind file), and `file.layout.check`, "Check layout file" (kind query): they mirror `file.keymap.export` and `file.keymap.check`; the argument is the file's name; a file is checked whole | C19 |
 | CR-D03-9 | "Use this log's layout" | D11 |
 | CR-D03-10 | `target.block.next`: the row Shift+E runs. C, Shift+C, X and Shift+X run the table's rows | A14 |
 | CR-D03-11 | `pane.move`, "Move pane": moves a centre pane to an edge; the argument is left, right, up or down, then a colon and the pane ("views" is the pair); none steps the pane used last to the next edge | C18 |
@@ -2371,6 +2405,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 52 | With `--d02 --sample`: stage a preview, open the preview view and set its side to "After"; hold K: the stage shows "BEFORE" in the same place and the key's notice says "Flip held"; let K go: it shows "AFTER" again. With the side "Both", K says why nothing flips. With no preview waiting, K does nothing. Run "Flip preview view" from the palette: it stays flipped until run again. Repeat the hold with `--d02` and no `--sample`. Say whether K is the key you want (the integrator's default) | block 5, the default keys |
 | 53 | With `--d02 --sample`: open Tasks and press "Run task": the Tasks tab carries an open ring and a Cancel button beside it, and the tab's tooltip says what works there. Press Esc: the ring closes with a square in it. Press Cancel beside the tab: the task stops and the ring goes. Press F12 five times: every panel shows empty, loading and error whole on its plate (glyph, word, reason, and Retry on the error), then stale as stripes over content that still works, then stale and busy together, with a ring on each tab. Press Cancel beside Scripts: that panel stays stale and its ring goes. F12 again clears all. Say whether the ring and the stripes read well at a glance, and whether Cancel beside a rail button is in the way | C17 |
 | 54 | With `--d02 --sample`: open the History view (it opens right of the views) and stage a preview, so the preview view opens too. Drag the History view's tab over the views: the edge zones show and the one under the pointer fills, with a hint that says where the pane would go. Hold it over the middle of the views: the zone is crossed and the hint says "Not here" with the reason, before you let go; let go there: nothing moves and the notice says the reason. Drop it on the views' top zone: it lies above them. Drag the History view's tab onto the preview view's middle: the two are tabs; drag the shown tab to the group's right zone: it leaves the group. Press Escape during a drag: it is let go. From the palette run "Move pane" several times: the pane goes round the centre's edges; in the command bar run `pane.move left:views`: the pair moves. Say whether the zones read well, whether 8 pixels starts a drag too easily, and whether one "Move pane" row is enough | C18 |
+| 55 | With `--d02 --sample`: open the History view in Solve, so the Solve tab reads rearranged and the bar offers Reset and "Save as". Click Script, then Solve: Solve shows the History view again. Click the Solve tab once more: nothing changes. Click "Save as", type Solve and press Enter: the notice refuses a preset's name. Type Blocks and press Enter: a "Blocks" tab follows the presets and is in use. Click Solve: its edit is still there; click Reset: the preset is back. Click Gallery: its views are wider than the preset's and one notice says the session's layout is loaded; click Reset. Click "Session layout" to turn the switch off. From the palette run "Export layouts" with a file name, then "Check layout file" with that name and with damaged-layouts.json. Say whether the bar reads well with the saved tab, the name field and the toggle, and whether the toggle belongs in the bar | C19 |
 
 ### 12.7 The second wave
 
