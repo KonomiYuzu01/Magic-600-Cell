@@ -20,9 +20,10 @@ internal static class D03UiE
         CheckLadder(host, frame, root, fault);
     }
 
-    // E2 (rows D03-L-03, D03-L-06; PV-1): the ladder is a third column of the Learn pane, one row per level in the file's
-    // order with its card, Try and its marks; a card opens as visible words; the controls ask the host for the two rows
-    // with the level id; a mark changes only after a check.
+    // E2 (rows D03-L-03, D03-L-06; PV-1): the ladder is a third column of the Learn pane; a card opens as visible words;
+    // the controls ask the host for the two rows with the level id; a mark changes only after a check.
+    // E7 (ADR-D03.45): the column holds a sequence diagram, one node per level in the file's order, each with its card,
+    // Try and its two marks in fixed places; a node's two controls take the keyboard focus.
     private static void CheckLadder(Node host, ChromeFrame frame, string root, string fault)
     {
         var commands = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(root, "docs/progress/1.0/command-table.json")));
@@ -40,16 +41,26 @@ internal static class D03UiE
         try
         {
             Require(pane.FindChild("LearnLadder", true, false) is ScrollContainer, fault, "the ladder column is missing");
-            var rows = ladder.Levels.Select(level => pane.FindChild("LearnLevel" + level.Id, true, false) as HBoxContainer).ToArray();
-            Require(rows.All(row => row != null), fault, "a level has no row");
-            Require(rows.Select(row => row!.GetIndex()).Zip(rows.Skip(1).Select(row => row!.GetIndex())).All(pair => pair.First < pair.Second),
-                fault, "the rows are not in the file's order");
-            foreach (HBoxContainer row in rows.OfType<HBoxContainer>())
+            Require(pane.FindChild("LearnDiagram", true, false) is Container, fault, "the ladder is not a diagram");
+            var boxes = ladder.Levels.Select(level => pane.FindChild("LearnNode" + level.Id, true, false) as PanelContainer).ToArray();
+            Require(boxes.All(box => box != null), fault, "a level has no node");
+            Require(boxes.Select(box => box!.GetIndex()).SequenceEqual(Enumerable.Range(0, boxes.Length)),
+                fault, "the nodes are not the diagram's children in the file's order");
+            Require(ladder.Levels.All(level => ladder.Diagram.Node(level.Id) != null), fault, "a level has no place in the diagram");
+            foreach (LearnLevel level in ladder.Levels)
             {
+                HBoxContainer row = Row(pane, level.Id);
                 Button[] buttons = row.GetChildren().OfType<Button>().ToArray();
                 Require(buttons.Length == 2 && buttons[1].Text == LearnPane.TryLabel, fault, row.Name + " has no Try");
-                Require(row.GetChildren().OfType<Label>().Single().Text == ladder.Marks.Open, fault, row.Name + " starts with a mark");
+                Require(buttons.All(button => button.FocusMode == Control.FocusModeEnum.All), fault, row.Name + " does not take the keyboard focus");
+                Require(Marks(pane, level.Id) == (ladder.Marks.Open, ladder.Marks.NotMeasured), fault, row.Name + " starts with a mark");
             }
+            // The node of LJ6 names the step of the language path it comes after, which has no node here.
+            Require(Words(pane).Any(word => word.Contains("S1", StringComparison.Ordinal)), fault, "LJ6's node does not name S1");
+            // The keyboard reaches a node: Open card gives it the focus while the pane shows.
+            if (pane.IsVisibleInTree())
+                Require(pane.FocusNode("LV7") && Buttons(pane, "LV7")[0].HasFocus(), fault, "LV7's node did not take the keyboard focus");
+            Require(!pane.FocusNode("LV99"), fault, "a level that is not there took the focus");
             LearnLevel rail = ladder.Levels.First(level => level.Id == "LV3");
             Button card = Buttons(pane, "LV3")[0], tryIt = Buttons(pane, "LV3")[1];
             Require(!Words(pane).Contains(rail.Card), fault, "a card is open before one is asked for");
@@ -68,7 +79,7 @@ internal static class D03UiE
                 fault, "the controls did not ask for learn.card.open and learn.level.try with the level");
             Require(ladder.Selected == rail, fault, "a control acted past the host");
             // Opening cards and Try change no mark.
-            Require(ladder.Levels.All(level => Marks(pane, level.Id) == ladder.Marks.Open), fault, "a card or Try changed a mark");
+            Require(ladder.Levels.All(level => Marks(pane, level.Id) == (ladder.Marks.Open, ladder.Marks.NotMeasured)), fault, "a card or Try changed a mark");
         }
         finally
         {
@@ -82,7 +93,14 @@ internal static class D03UiE
 
     private static Button[] Buttons(Control pane, string level) => Row(pane, level).GetChildren().OfType<Button>().ToArray();
 
-    private static string Marks(Control pane, string level) => Row(pane, level).GetChildren().OfType<Label>().Single().Text;
+    // A node's two marks, each in its own place: open or passed, then transferred or "not measured".
+    private static (string Passed, string Transferred) Marks(Control pane, string level)
+    {
+        Label[] marks = (pane.FindChild("LearnMarks" + level, true, false) as HBoxContainer ?? throw new Exception("d03-ui E: no marks for " + level))
+            .GetChildren().OfType<Label>().ToArray();
+        if (marks.Length != 2) throw new Exception("d03-ui E: " + level + " has " + marks.Length + " mark places");
+        return (marks[0].Text, marks[1].Text);
+    }
 
     private static List<string> Words(Control pane) => ScreenText.Of(pane).Select(line => line.Text).ToList();
 

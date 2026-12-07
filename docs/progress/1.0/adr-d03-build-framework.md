@@ -1603,6 +1603,24 @@ Block 2: 31 hours, 6 steps and 1 check commit.
   node, and "not measured" on the transferred mark. Every node is reached by the keyboard. Console tests: the layout
   uses every level once; an arrow enables nothing.
 - **Art:** the nodes are plain boxes and the arrows plain lines; the plates and the drawing are hooks.
+- **As built:**
+  - `levels.json` is format `magic600-d03-levels/2`. A level's `after` list holds the sources of the figure's arrows
+    into it, in the figure's order: 22 of the figure's 31 arrows. The other 9 end at a step of the language path,
+    whose own file (`learning-path.json`) holds that step's list; they are not copied here. One arrow comes from a
+    step of the language path into a level (S1 to LJ6): it is in LJ6's list, S1 has no node, and LJ6's node names it
+    in words.
+  - The layout is by rank: LV0 to LV15 are one row of sixteen columns, and LJ1 to LJ6 are a second row under LV7 to
+    LV12, because LJ1 comes after LV6. The layout reads the arrows alone; no mark or check moves a node.
+  - A node is a plain box with the card's button, Try and the two marks, each mark in its own half of a line: open
+    or passed, then transferred or "not measured" (`marks.not_measured`). The sample store measures no transfer, so
+    every level it does not list reads "not measured"; telling "not transferred" from "not measured" is the learning
+    store's, in K2.
+  - The keyboard: a node's two controls take the focus. Open card (from the palette) gives the node the focus once
+    the Learn layout shows, and Tab and the arrow keys move between nodes from there. Known limits: no key of its
+    own puts the focus in the diagram, and while a node holds the focus the chrome keeps plain keys from the session,
+    as it does for the Focus layer editor.
+  - The diagram is wider than its column, so it scrolls sideways and follows the focus. The ladder's column now
+    takes two fifths of the pane, and the open card's words sit under the diagram.
 - **Machine:** L, F. 9 hours.
 
 **E8. The unlock surfaces.** ADR-D03.35; T5-Q3 (1); D03-L-05.
@@ -1870,6 +1888,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 34 | X with the pointer on a rail cell: the padlock closes and the notice reads "Set protected orbits"; X again opens it and the orbit's other marks show again; X over a view still protects the position; the same row from the palette does not follow the pointer | A14 (block 3) |
 | 35 | Ctrl+Enter commits a presented preview outside the editor, and the commit bar's hint lists Ctrl+Enter and Ctrl+Shift+Enter; in the editor Ctrl+Enter previews and Ctrl+Shift+Enter commits; the D02 gate scripts `preview` and `nu-band` pass with their Ctrl+Enter chords | D03-P-24 (block 3) |
 | 36 | With `--d02 --sample`: the session cell's count after a twist, after the sample state changes to one with more orbits solved, after undo (the count returns), after another twist (the orbits are earned again, with their History rows on the new entry), and after undo and redo of that twist | B9 (block 3) |
+| 37 | The Learn board's diagram: sixteen columns and two rows of nodes, the arrows (LV6 to LJ1 runs down a row), LJ6's words for S1, each node's two marks in their places with "not measured", the sideways scroll following the focus, Open card from the palette and then Tab and the arrow keys through the nodes, and the open card's words under the diagram at 1280 by 720 | E7 |
 
 ### 12.7 The second wave
 

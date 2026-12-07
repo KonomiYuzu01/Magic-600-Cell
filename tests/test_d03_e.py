@@ -102,7 +102,7 @@ class LadderData(unittest.TestCase):
 
     def test_the_levels_are_the_sequences_in_its_order_word_for_word(self):
         doc = load(LEARN / "levels.json")
-        self.assertEqual(doc["format"], "magic600-d03-levels/1")
+        self.assertEqual(doc["format"], "magic600-d03-levels/2")
         self.assertEqual(set(doc), {"format", "note", "marks", "levels"})
         self.assertIn("PV-1", doc["note"])
         self.assertIn("PV-2", doc["note"])
@@ -111,7 +111,7 @@ class LadderData(unittest.TestCase):
         self.assertEqual(len(wanted), 22)
         for level, source in zip(doc["levels"], wanted):
             with self.subTest(level=level["id"]):
-                self.assertEqual(set(level), {"id", "name", "card", "discloses", "fixture"})
+                self.assertEqual(set(level), {"id", "name", "card", "discloses", "fixture", "after"})
                 self.assertEqual(level["name"], source["title"].split(" (")[0])
                 self.assertEqual(level["card"], source["skill"][0].upper() + source["skill"][1:])
                 self.assertLessEqual(len(level["card"].split()), 50)
@@ -135,7 +135,7 @@ class LadderData(unittest.TestCase):
 
     def test_the_marks_are_the_sequences_words(self):
         marks = load(LEARN / "levels.json")["marks"]
-        self.assertEqual(marks, {"open": "open", "passed": "passed", "transferred": "transferred"})
+        self.assertEqual(marks, {"open": "open", "passed": "passed", "transferred": "transferred", "not_measured": "not measured"})
         # The sequence names the two marks (section 3); "open" is the level's state before either.
         self.assertIn("its two marks, passed and transferred", " ".join(text(SEQUENCE).split()))
 
@@ -244,6 +244,95 @@ class LadderPane(unittest.TestCase):
             with self.subTest(file=path.name):
                 for word in ("Enable", "Unlock", "Grant", "Keymap", "AddRows", "Bind("):
                     self.assertNotIn(word, source)
+
+
+def figure_arrows() -> list[tuple[str, str]]:
+    """The arrows of the learning sequence's figure (section 1), in the figure's order; a chain is its pairs."""
+    block = re.search(r"```mermaid\nflowchart LR\n(.*?)```", text(SEQUENCE), re.S).group(1)
+    arrows = []
+    for line in block.splitlines():
+        nodes = [node.strip() for node in line.split("-->")]
+        if len(nodes) > 1:
+            arrows += list(zip(nodes, nodes[1:]))
+    return arrows
+
+
+class E7SequenceDiagram(unittest.TestCase):
+    """E7 (ADR-D03.45; T5-Q1 (2); D03-L-03): the ladder as a sequence diagram.
+
+    The layout's behaviour is tested by D03EDiagramUsesEveryLevelOnce and D03EAnArrowEnablesNothing (console), and the
+    pane by the d03-ui lane; both run only in CI's LookLab lane.
+    """
+
+    def test_each_levels_after_list_is_the_figures_arrows_word_for_word(self):
+        levels = load(LEARN / "levels.json")["levels"]
+        ids = [level["id"] for level in levels]
+        arrows = figure_arrows()
+        self.assertEqual(len(arrows), 31)
+        self.assertEqual(len(set(arrows)), 31)
+        for level in levels:
+            with self.subTest(level=level["id"]):
+                self.assertEqual(level["after"], [source for source, target in arrows if target == level["id"]])
+        # The figure's other arrows end at a step of the language path, whose own file holds that step's list.
+        outside = [(source, target) for source, target in arrows if target not in ids]
+        self.assertEqual(len(outside), 9)
+        self.assertEqual(sum(len(level["after"]) for level in levels), 22)
+        steps = {step["id"]: step["after"] for step in load(ROOT / "docs" / "progress" / "1.0" / "glossary" / "learning-path.json")["steps"]}
+        for source, target in outside:
+            self.assertIn(target, steps)
+            if source in steps:
+                self.assertIn(source, steps[target])
+        # One arrow comes from a step of the language path into a level.
+        self.assertEqual([(s, t) for s, t in arrows if s not in ids and t in ids], [("S1", "LJ6")])
+
+    def test_a_layout_by_rank_uses_every_level_once(self):
+        # The model's rule, replayed here: a column is one more than the last column of the levels it comes after,
+        # and a row is the level's turn in its column, in the file's order.
+        levels = load(LEARN / "levels.json")["levels"]
+        ids = {level["id"] for level in levels}
+        column, taken, place = {}, {}, {}
+        for level in levels:
+            sources = [source for source in level["after"] if source in ids]
+            self.assertTrue(all(source in column for source in sources), "an arrow runs against the file's order")
+            column[level["id"]] = 1 + max((column[source] for source in sources), default=-1)
+            place[level["id"]] = (column[level["id"]], taken.get(column[level["id"]], 0))
+            taken[column[level["id"]]] = place[level["id"]][1] + 1
+        self.assertEqual(len(set(place.values())), 22)
+        self.assertEqual([place[f"LV{i}"] for i in range(16)], [(i, 0) for i in range(16)])
+        self.assertEqual([place[f"LJ{i}"] for i in range(1, 7)], [(6 + i, 1) for i in range(1, 7)])
+
+    def test_the_model_lays_the_levels_out_and_reads_the_arrows_strictly(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "Learn.cs")
+        self.assertIn('public const string LevelsFormat = "magic600-d03-levels/2"', model)
+        self.assertIn("public sealed record LearnLevel(string Id, string Name, string Card, string Layout, IReadOnlyList<string> Keys, "
+                      "string? Fixture, IReadOnlyList<string> After);", model)
+        self.assertIn('J.Keys(row, "level", "id", "name", "card", "discloses", "fixture", "after");', model)
+        self.assertIn('J.Keys(marks, "marks", "open", "passed", "transferred", "not_measured");', model)
+        self.assertIn("public sealed record LearnNode(string Level, int Column, int Row);", model)
+        self.assertIn("public sealed record LearnArrow(string From, string To);", model)
+        self.assertIn("public LearnDiagram Diagram { get; }", model)
+        self.assertIn("public (string Passed, string Transferred) FixedMarks(string level) =>", model)
+        self.assertNotIn("MarkWords", model)
+        tests = text(LAB / "tests" / "D03ETests.cs")
+        for name in ("D03EDiagramUsesEveryLevelOnce", "D03EAnArrowEnablesNothing"):
+            self.assertEqual(tests.count(name), 3)
+
+    def test_the_pane_draws_nodes_and_arrows_and_every_node_takes_the_keyboard(self):
+        pane = text(LAB / "app" / "Chrome" / "Ui" / "LearnPane.cs")
+        # A node is a plain box with the card, Try and the two marks in fixed places; an arrow is a plain line.
+        for needs in ('Name = "LearnNode" + level.Id', 'Name = "LearnLevel" + level.Id', 'Name = "LearnDiagram"',
+                      "new OwnedButton(", "DrawLine(", "ladder.FixedMarks(id)", "diagram.Arrows",
+                      "FollowFocus = true"):
+            self.assertIn(needs, pane)
+        self.assertNotIn("FocusModeEnum.None", pane)
+        # Open card gives the node the keyboard focus, so the keyboard reaches every node from the palette.
+        self.assertIn("public bool OpenCard(string id)", pane)
+        self.assertIn("GrabFocus()", pane)
+        # An arrow is drawn and never gates: no control is turned off here.
+        self.assertNotRegex(pane, r"\bDisabled\s*=")
+        ui = text(LAB / "app" / "Live" / "D03UiE.cs")
+        for needs in ('"LearnNode" + level.Id', "ladder.Diagram.Node(level.Id)", "ladder.Marks.NotMeasured", "HasFocus()"):
+            self.assertIn(needs, ui)
 
 
 def sample_digest() -> str:
