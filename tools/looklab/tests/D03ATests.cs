@@ -29,6 +29,7 @@ internal static partial class Program
         (nameof(D03A14SeatKeysAndTextKeepTheirKeys), D03A14SeatKeysAndTextKeepTheirKeys),
         (nameof(D03A14TheTargetStepPassesTheBuffers), D03A14TheTargetStepPassesTheBuffers),
         (nameof(D03A14XOnAHoveredRailCell), D03A14XOnAHoveredRailCell),
+        (nameof(D03A14AViewKeyOnARailCellBeforeAnyHover), D03A14AViewKeyOnARailCellBeforeAnyHover),
         (nameof(D03P24TheCommitKeys), D03P24TheCommitKeys),
         (nameof(D03A15TheGripFramePaths), D03A15TheGripFramePaths),
         (nameof(D03A15TheRadialInSectors), D03A15TheRadialInSectors),
@@ -528,6 +529,32 @@ internal static partial class Program
         Check(ui.Contains("SeatAndTextKeysOnTheFramesKeyPath(host, frame, fault);", StringComparison.Ordinal), "the d03-ui lane does not press the keys");
     }
 
+    // A14 (ADR-D03.30, ADR-D03.36; the read of block 3): the contexts a key is resolved in. As it was: the host's, the
+    // hovered view's, the view hovered last, the global context. Where the host names the routed view's context and no
+    // view is hovered and none was, that context stands in, so X resolves to its row on a rail cell from the first
+    // press; a hovered view, or the view hovered last, still comes first.
+    private static void D03A14AViewKeyOnARailCellBeforeAnyHover()
+    {
+        static string Chain(IEnumerable<string>? host, string? hovered, string? focused, string? routed = null) => string.Join(" ", Keymap.Chain(host, hovered, focused, routed));
+        Equal(Chain(null, null, null), "global", "the chain with nothing hovered");
+        Equal(Chain(new[] { "editor" }, "local-view", "global-view"), "editor local-view global-view global", "the chain as it was");
+        Equal(Chain(null, "global-view", "global-view"), "global-view global", "a view hovered now and last is named once");
+        Equal(Chain(null, null, null, "global-view"), "global-view global", "the routed view stands in");
+        Equal(Chain(new[] { "editor" }, null, null, "global-view"), "editor global-view global", "the host's contexts still come first");
+        Equal(Chain(null, "local-view", null, "global-view"), "local-view global", "a hovered view comes before the routed one");
+        Equal(Chain(null, null, "local-view", "global-view"), "local-view global", "the view hovered last comes before the routed one");
+
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" })
+            registry.AddRows(Read(rows));
+        Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, Keymap.Parse(Read("data/design/keymap.json"), registry));
+        Check(keys.Resolve("X", Keymap.Chain(null, null, null)) == null, "X runs a row with no view context");
+        Equal(keys.Resolve("X", Keymap.Chain(null, null, null, "global-view"))?.Command, BlockKeys.ProtectRow, "X with the routed view standing in");
+        // No key means one thing in the global context and another over Global, so the stand-in changes no key's row.
+        foreach (Binding binding in keys.Bindings.Where(b => b.Context == "global-view"))
+            Check(keys.Bindings.All(other => other.Key != binding.Key || other.Context != Keymap.Global), binding.Key + " is bound in the global context and over Global");
+    }
+
     // A14 (ADR-D03.30; D03-S-07, part): on a hovered rail cell X is that orbit's lock. It runs the table's
     // protection.orbit.set where the orbit has no whole lock and protection.orbit.unlock where it has one. Away from
     // the rail, with an argument, or for another row, the key keeps its own row. A position the solver protected keeps
@@ -582,12 +609,14 @@ internal static partial class Program
         Equal(Do(BlockKeys.OrbitUnlockRow, home), null, "the last unlock");
         Equal(state.Residual.Protection, ProtectionKinds.Block, "the working orbit's protection at the end");
 
-        // Only a key on a hovered cell is redirected: the sample mount asks the rail, and the shell asks it on its key
-        // path alone, so the key's notice names the row that ran.
-        Check(Read("app/Live/SampleMount.cs").Contains("BlockKeys.OnRail(command, argument, Solve.Rail.Hovered, Solve.Demo.State)", StringComparison.Ordinal), "the sample mount does not ask the rail");
+        // Only a key on a hovered cell is redirected: the solving surface asks the rail (LabSolve.KeyRow, which the
+        // d03-ui lane drives), the sample mount hands that on, and the shell asks it on its key path alone, so the key's
+        // notice names the row that ran.
+        Check(Read("app/Live/LabSolve.cs").Contains("BlockKeys.OnRail(binding.Command, binding.Argument, Rail.Hovered, Demo.State) is { } onRail", StringComparison.Ordinal), "the solving surface does not ask the rail");
+        Check(Read("app/Live/SampleMount.cs").Contains("public Binding KeyRow(Binding binding) => Solve.KeyRow(binding);", StringComparison.Ordinal), "the sample mount does not ask the solving surface");
         string shellKeys = Repo("renderer/shell/project/ShellChrome.cs");
-        Equal(shellKeys.Split("OnRail(").Length - 1, 1, "the shell asks the rail off its key path");
-        Check(shellKeys.Contains("if (sample?.OnRail(binding.Command, binding.Argument) is { } onRail) RunKey(binding.Key, onRail.Command, onRail.Argument, null, UserEvent.Key(binding.Key));", StringComparison.Ordinal), "the shell's key path does not ask the rail");
+        Equal(shellKeys.Split("KeyRow(").Length - 1, 1, "the shell asks the rail off its key path");
+        Check(shellKeys.Contains("Binding row = sample?.KeyRow(binding) ?? binding;\n            RunKey(binding.Key, row.Command, row.Argument, row.Label, UserEvent.Key(binding.Key));", StringComparison.Ordinal), "the shell's key path does not ask the rail");
     }
 
     // D03-P-24 (ADR-D03.32; PV-7): the commit keys. Ctrl+Enter outside the editor raises the table's operation.execute,
@@ -629,7 +658,10 @@ internal static partial class Program
         string shell = Repo("renderer/shell/project/ShellChrome.cs");
         Equal(shell.Split("KeysFor(KeyRules.Commit, null)").Length - 1, 2, "the shell's commit bar hints");
         Check(!shell.Contains("KeysFor(\"operation.preview.commit\"", StringComparison.Ordinal), "the shell hints the one-press row's keys");
-        Check(shell.Contains("!(ShellPreview.Handles(binding.Command) || binding.Command == RowsA.CommitRow)", StringComparison.Ordinal), "the shell's preview keys do not take the commit key");
+        // The frame decides which key a pending preview takes (ChromeFrame.PreviewKey, which the d03-ui lane drives);
+        // the shell names the rows.
+        Check(shell.Contains("internal static bool PreviewRow(string command) => ShellPreview.Handles(command) || command == RowsA.CommitRow;", StringComparison.Ordinal)
+            && shell.Contains("if (Frame.PreviewKey(name, PreviewRow) == null) return false;", StringComparison.Ordinal), "the shell's preview keys do not take the commit key");
     }
 
     // A14 (ADR-D03.30; T3-M2-2): E steps the Target to the next unfinished position and passes Buffer A and Buffer B,

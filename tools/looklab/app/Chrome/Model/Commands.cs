@@ -105,6 +105,21 @@ public sealed record RadialMenu(string Id, string Label, IReadOnlyList<RadialEnt
 public sealed class Keymap
 {
     public const string Global = "global";
+
+    // The contexts a key is resolved in, first to last (ADR-D01.19): the host's, the hovered view's, the view hovered
+    // last, then the global context. `routed` is the context of the view a key goes to where no view is hovered and
+    // none was (ADR-D03.36: Global); null leaves that step out, as it was before ADR-D03.
+    public static IReadOnlyList<string> Chain(IEnumerable<string>? host, string? hovered, string? focused, string? routed = null)
+    {
+        var chain = new List<string>();
+        if (host != null) chain.AddRange(host);
+        if (hovered != null) chain.Add(hovered);
+        if (focused != null && !chain.Contains(focused)) chain.Add(focused);
+        if (hovered == null && focused == null && routed != null && !chain.Contains(routed)) chain.Add(routed);
+        chain.Add(Global);
+        return chain;
+    }
+
     public static readonly IReadOnlyList<string> Contexts = Array.AsReadOnly(new[] { Global, "global-view", "local-view", "editor", "preview" });
     public static readonly IReadOnlyList<string> Modifiers = Array.AsReadOnly(new[] { "Ctrl", "Alt", "Shift" });
     public IReadOnlyList<Binding> Bindings { get; }

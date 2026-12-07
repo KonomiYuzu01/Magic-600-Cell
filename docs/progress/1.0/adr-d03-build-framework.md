@@ -1890,6 +1890,22 @@ touches the shell's keys:
   path are proved by source-text checks only. Each gets one d03-ui check that drives the behaviour.
 - Known limit: X on a rail cell does nothing until a view has been hovered, because the shell's key path asks the
   hovered view. The fix is to fall back to the view that holds the focus.
+- **As built:**
+  - The row a key runs is the solving surface's (`LabSolve.KeyRow`): the binding's own row, or the orbit's lock for X
+    on a hovered rail cell. The sample mount hands it on and the shell's key path asks nothing else. The d03-ui check
+    `XOnARailCellIsTheOrbitsLock` moves the pointer onto a cell, presses X twice through the frame's key path and
+    sees the orbit lock and unlock, no position lock change, and X keep its own row off the rail. Look Lab's own
+    host binds none of these keys, so the check stands in for the host, as the shell does.
+  - The frame decides which key a pending preview takes ahead of a focused control (`ChromeFrame.PreviewKey`), and
+    the shell names the rows. The d03-ui check `CommitKeysOnTheFramesKeyPath` sees Ctrl+Enter taken with a control
+    focused, kept by a text field, an open overlay and a key capture, run `operation.execute` once and commit a
+    sample session's preview as one History entry; in the editor's context Ctrl+Shift+Enter does the same.
+  - The limit is closed for the rail: while the pointer is on a rail cell a view key goes to Global's context
+    although no view was hovered yet (`ChromeFrame.ViewKeysWithoutHover`, which the shell sets with D02 on;
+    `Keymap.Chain`, console-tested). Nothing else changes the chain, so a run driven by keys alone keeps its keys:
+    a wider fallback would have let the chrome claim R, V, L and Enter before any hover.
+  - The shell's own two lines (the key handler and the preview key's bookkeeping) stay pinned by source text; no
+    lane here runs the shell.
 
 **Folded in from the capture lane** (the integrator, 7 December 2026): seven of its scenes stopped at their first
 step with the error lamp lit by a `FileNotFoundException` from the shell's start.
@@ -2076,7 +2092,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 31 | The block map: the placeholder outline in Local, the anchor in Global, the outline in Global when the block is selected in the Library, and that the strip's anchors stay readable over it | C8 |
 | 32 | Shift+E, C, Shift+C, X and Shift+X over each view: the notice, the block map's change and the rail's lock words; Shift+E passing a member that sits on a buffer; the key map's caps for C and X over a view and away from one; C and X after `jumble.seat.hold` (no row runs); and a letter typed into a focused text field (no row runs) | A14 |
 | 33 | E from the start tuple: it passes the positions of Buffer A and Buffer B, and with a named Target on a buffer the strip shows the invalid tuple until E leaves it | A14 (block 3) |
-| 34 | X with the pointer on a rail cell: the padlock closes and the notice reads "Set protected orbits"; X again opens it and the orbit's other marks show again; X over a view still protects the position; the same row from the palette does not follow the pointer | A14 (block 3) |
+| 34 | X with the pointer on a rail cell, the first time before the pointer has been over any view: the padlock closes and the notice reads "Set protected orbits"; X again opens it and the orbit's other marks show again; X over a view still protects the position; the same row from the palette does not follow the pointer | A14 (block 3) |
 | 35 | Ctrl+Enter commits a presented preview outside the editor, and the commit bar's hint lists Ctrl+Enter and Ctrl+Shift+Enter; in the editor Ctrl+Enter previews and Ctrl+Shift+Enter commits; the D02 gate scripts `preview` and `nu-band` pass with their Ctrl+Enter chords | D03-P-24 (block 3) |
 | 36 | With `--d02 --sample`: the session cell's count after a twist, after the sample state changes to one with more orbits solved, after undo (the count returns), after another twist (the orbits are earned again, with their History rows on the new entry), and after undo and redo of that twist | B9 (block 3) |
 | 37 | The Learn board's diagram: sixteen columns and two rows of nodes, the arrows (LV6 to LJ1 runs down a row), LJ6's words for S1, each node's two marks in their places with "not measured", the sideways scroll following the focus, Open card from the palette and then Tab and the arrow keys through the nodes, and the open card's words under the diagram at 1280 by 720 | E7 |

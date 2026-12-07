@@ -247,9 +247,9 @@ internal sealed class SampleMount
     // ADR-D03.30 (A14): one of the core loop's key rows (BlockKeys), on the sample's solving surface.
     public void BlockKey(string command, string? argument) => Solve.BlockKey(command, argument, registry.Commands[command].Label);
 
-    // ADR-D03.30 (A14): the row a key runs while the pointer is on a rail cell, or null where the key keeps its own:
-    // X there is that orbit's lock. Only a host's key path asks; a row the palette or a menu runs keeps its meaning.
-    public (string Command, string Argument)? OnRail(string command, string? argument) => BlockKeys.OnRail(command, argument, Solve.Rail.Hovered, Solve.Demo.State);
+    // ADR-D03.30 (A14): the row a key runs (LabSolve.KeyRow): X while the pointer is on a rail cell is that orbit's
+    // lock. Only a host's key path asks; a row the palette or a menu runs keeps its meaning.
+    public Binding KeyRow(Binding binding) => Solve.KeyRow(binding);
 
     // ADR-D03.49 (A17): radial.edit on the sample's keys, as one layout-history step (ADR-D01.14). The layout state
     // holds the scripts' key store, so an undo puts the menu back. A refused edit records no step.

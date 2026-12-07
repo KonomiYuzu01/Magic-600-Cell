@@ -69,6 +69,14 @@ internal sealed class LabSolve
     // members, the piece at the Target joins or leaves that block, and a position is protected or released. Only a
     // host that binds the keys calls this; Look Lab does not.
     public PositionLocks Locks { get; } = new();
+
+    // ADR-D03.30 (A14): the row a key runs. X while the pointer is on a rail cell is that orbit's lock, and the key's
+    // notice then names the row that ran, so the binding's own label is dropped; every other key keeps its binding.
+    // Only a host's key path asks: a row the palette or a menu runs keeps its meaning.
+    public Binding KeyRow(Binding binding) =>
+        BlockKeys.OnRail(binding.Command, binding.Argument, Rail.Hovered, Demo.State) is { } onRail
+            ? binding with { Command = onRail.Command, Argument = onRail.Argument, Label = null } : binding;
+
     public void BlockKey(string command, string? argument, string label)
     {
         string? key = Demo.By; string? why; string said;

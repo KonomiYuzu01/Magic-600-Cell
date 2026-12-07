@@ -623,8 +623,8 @@ public sealed class ShellChrome
         frame.KeyCommand += binding =>
         {
             // ADR-D03.30 (A14): X on a hovered rail cell is that orbit's lock, and the key's notice names the row that ran.
-            if (sample?.OnRail(binding.Command, binding.Argument) is { } onRail) RunKey(binding.Key, onRail.Command, onRail.Argument, null, UserEvent.Key(binding.Key));
-            else RunKey(binding.Key, binding.Command, binding.Argument, binding.Label, UserEvent.Key(binding.Key));
+            Binding row = sample?.KeyRow(binding) ?? binding;
+            RunKey(binding.Key, row.Command, row.Argument, row.Label, UserEvent.Key(binding.Key));
             if (radial.IsOpen && radial.Menu?.Id == binding.Command) radial.Hold(binding.Key);
         };
         frame.RowCommand += Execute;
@@ -773,6 +773,9 @@ public sealed class ShellChrome
             frame.KeyHeldBack = seatKey => KeyMapModel.SeatTakes(keyMap?.Seats, ShellJumble.Host?.SeatHeld == true, seatKey);
             // A key that types runs no row while a text field holds the focus.
             frame.TextFocusKeepsKeys = true;
+            // ADR-D03.36: on a rail cell a view key goes to Global although no view was hovered yet, so X there is the
+            // orbit's lock from the first press. Nothing else changes the chain: a run driven by keys alone keeps its keys.
+            frame.ViewKeysWithoutHover = () => sample?.Solve.Rail.Hovered != null;
             host.CoversSource = ShellJumble.Covers;
             host.RecordSource = ShellJumble.Record;
             host.RequestSource = ShellJumble.Request;
@@ -996,17 +999,19 @@ public sealed class ShellChrome
         if (Frame.Keys?.Resolve(name, Frame.KeyContexts())?.Command != KeyMapModel.StopRow) jobs.Disarm();
     }
 
+    // The rows a pending preview takes a key for: its own, and the commit row.
+    internal static bool PreviewRow(string command) => ShellPreview.Handles(command) || command == RowsA.CommitRow;
+
     // Preview bindings take precedence over a focused repair list. Text and transients keep their own keys.
     internal bool TakePreviewKey(InputEventKey key)
     {
         if (!key.Pressed) return _previewKeys.Remove(key.PhysicalKeycode);
         if (_previewKeys.Contains(key.PhysicalKeycode)) return true;
-        if (_preview is not { Pending: true } || Frame.KeyCapture != null || Frame.OpenOverlay != null
-            || Frame.GetViewport()?.GuiGetFocusOwner() is LineEdit or TextEdit) return false;
+        if (_preview is not { Pending: true }) return false;
         var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
-        // The commit key raises operation.execute, which commits this preview through RowsA (D03-P-24).
-        if (Frame.Keys?.Resolve(name, Frame.KeyContexts()) is not { } binding
-            || !(ShellPreview.Handles(binding.Command) || binding.Command == RowsA.CommitRow)) return false;
+        // The commit key raises operation.execute, which commits this preview through RowsA (D03-P-24). The frame
+        // decides (ChromeFrame.PreviewKey), so the d03-ui lane drives the same decision.
+        if (Frame.PreviewKey(name, PreviewRow) == null) return false;
         _previewKeys.Add(key.PhysicalKeycode);
         if (!key.Echo) Frame.Press(name);
         return true;

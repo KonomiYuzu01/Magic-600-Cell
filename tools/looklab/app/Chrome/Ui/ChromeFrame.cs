@@ -449,15 +449,22 @@ public sealed partial class ChromeFrame : Control
 
     // Keys route to the hovered view first, then to the view that was hovered last, then to the global context
     // (ADR-D01.19). A key typed into a text field never arrives here.
-    public IReadOnlyList<string> KeyContexts()
-    {
-        var chain = new List<string>();
-        if (Contexts != null && OpenOverlay == null) chain.AddRange(Contexts());
-        if (HoveredView != null) chain.Add(ReferenceEquals(HoveredView, Global) ? "global-view" : "local-view");
-        if (focusedContext != null && !chain.Contains(focusedContext)) chain.Add(focusedContext);
-        chain.Add(Keymap.Global);
-        return chain;
-    }
+    public IReadOnlyList<string> KeyContexts() =>
+        Keymap.Chain(Contexts != null && OpenOverlay == null ? Contexts() : null,
+            HoveredView == null ? null : ReferenceEquals(HoveredView, Global) ? "global-view" : "local-view", focusedContext,
+            ViewKeysWithoutHover?.Invoke() == true ? "global-view" : null);
+
+    // ADR-D03.36 (the read of block 3): while the host says so, a view key goes to the view keys are routed to, Global,
+    // although no view is hovered and none was. The shell says so while the pointer is on a rail cell, so X there works
+    // from the first press. Every other state keeps the chain it had; null, the default, never adds the step.
+    public Func<bool>? ViewKeysWithoutHover { get; set; }
+
+    // ADR-D03.32 (D03-P-24): the binding a pending preview takes for a key ahead of whatever holds the focus, or null.
+    // A key capture, an open overlay and a text field keep their keys, and the key's row must be one of the preview's;
+    // the host says which rows those are.
+    public Binding? PreviewKey(string key, Func<string, bool> previewRow) =>
+        KeyCapture == null && OpenOverlay == null && GetViewport()?.GuiGetFocusOwner() is not (LineEdit or TextEdit)
+        && Keys?.Resolve(key, KeyContexts()) is { } binding && previewRow(binding.Command) ? binding : null;
 
     // While set, the next key goes to it instead of the keymap: the Scripts dock binds a key this way.
     public Action<string>? KeyCapture { get; set; }

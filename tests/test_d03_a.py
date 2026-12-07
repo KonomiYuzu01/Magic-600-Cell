@@ -663,7 +663,8 @@ class A10(unittest.TestCase):
     def test_the_shell_reports_each_key_through_one_path(self):
         chrome = text(PROJECT / "ShellChrome.cs")
         has(self, "void RunKey(string key, string command, string? argument, string? label, UserEvent? asked)", chrome)
-        has(self, "RunKey(binding.Key, binding.Command, binding.Argument, binding.Label, UserEvent.Key(binding.Key));", chrome)
+        # The key's row is its binding's, or the orbit's lock on a rail cell (A14): either way one RunKey.
+        has(self, "RunKey(binding.Key, row.Command, row.Argument, row.Label, UserEvent.Key(binding.Key));", chrome)
         has(self, 'frame.HostKeys["E"] = () => RunKey("E", "target.current.set", null, null, null);', chrome)
         run = chrome.split("void RunKey(")[1].split("\n        }\n")[0]
         has(self, "if (!ShellJumble.On) return;", run)
@@ -929,17 +930,57 @@ class A14RailLockAndCommitKeys(unittest.TestCase):
         self.assertIn("Editor.CommitKey += () => run(KeyRules.Commit, null);", scripts)
         shell = (PROJECT / "ShellChrome.cs").read_text(encoding="utf-8")
         self.assertEqual(shell.count("KeysFor(KeyRules.Commit, null)"), 2)
-        self.assertIn("!(ShellPreview.Handles(binding.Command) || binding.Command == RowsA.CommitRow)", shell)
+        # The frame decides which key a pending preview takes, so the d03-ui lane drives the decision; the shell names the rows.
+        self.assertIn("internal static bool PreviewRow(string command) => ShellPreview.Handles(command) || command == RowsA.CommitRow;", shell)
+        self.assertIn("if (Frame.PreviewKey(name, PreviewRow) == null) return false;", shell)
+        frame = (LAB / "app/Chrome/Ui/ChromeFrame.cs").read_text(encoding="utf-8")
+        self.assertIn("public Binding? PreviewKey(string key, Func<string, bool> previewRow) =>\n"
+                      "        KeyCapture == null && OpenOverlay == null && GetViewport()?.GuiGetFocusOwner() is not (LineEdit or TextEdit)\n"
+                      "        && Keys?.Resolve(key, KeyContexts()) is { } binding && previewRow(binding.Command) ? binding : null;", frame)
+        ui = (LAB / "app/Live/D03UiA.cs").read_text(encoding="utf-8")
+        self.assertEqual(ui.count("CommitKeysOnTheFramesKeyPath(host, frame, fault);"), 1)
+        self.assertIn('Require(frame.Press("Ctrl+Enter") && ran.SequenceEqual(new[] { KeyRules.Commit }), fault,', ui)
+        self.assertIn("Require(own.Preview.Pending == null && own.Moves.Entries.Count == entries + 1, fault,", ui)
 
     def test_x_on_a_hovered_rail_cell_is_the_orbits_lock(self):
         keys = (LAB / "app/Chrome/Model/BlockKeys.cs").read_text(encoding="utf-8")
         self.assertIn('OrbitSetRow = "protection.orbit.set", OrbitUnlockRow = "protection.orbit.unlock"', keys)
         self.assertIn("public static (string Command, string Argument)? OnRail(", keys)
+        # The solving surface asks the rail, the sample mount hands that on, and the shell asks on its key path alone.
+        solve = (LAB / "app/Live/LabSolve.cs").read_text(encoding="utf-8")
+        self.assertIn("public Binding KeyRow(Binding binding) =>\n"
+                      "        BlockKeys.OnRail(binding.Command, binding.Argument, Rail.Hovered, Demo.State) is { } onRail\n"
+                      "            ? binding with { Command = onRail.Command, Argument = onRail.Argument, Label = null } : binding;", solve)
         mount = (LAB / "app/Live/SampleMount.cs").read_text(encoding="utf-8")
-        self.assertIn("BlockKeys.OnRail(command, argument, Solve.Rail.Hovered, Solve.Demo.State)", mount)
+        self.assertIn("public Binding KeyRow(Binding binding) => Solve.KeyRow(binding);", mount)
         shell = (PROJECT / "ShellChrome.cs").read_text(encoding="utf-8")
-        self.assertEqual(shell.count("OnRail("), 1)
-        self.assertIn("if (sample?.OnRail(binding.Command, binding.Argument) is { } onRail) RunKey(binding.Key, onRail.Command, onRail.Argument, null, UserEvent.Key(binding.Key));", shell)
+        self.assertEqual(shell.count("KeyRow("), 1)
+        self.assertNotIn("OnRail(", shell)
+        self.assertIn("Binding row = sample?.KeyRow(binding) ?? binding;\n"
+                      "            RunKey(binding.Key, row.Command, row.Argument, row.Label, UserEvent.Key(binding.Key));", shell)
+
+    def test_x_on_a_rail_cell_works_before_any_view_was_hovered(self):
+        # ADR-D03.36 (the read of block 3): the chain gains Global's context only while the host says so, and the shell
+        # says so only while the pointer is on a rail cell, so a run driven by keys alone keeps its keys.
+        model = (LAB / "app/Chrome/Model/Commands.cs").read_text(encoding="utf-8")
+        self.assertIn("public static IReadOnlyList<string> Chain(IEnumerable<string>? host, string? hovered, string? focused, string? routed = null)", model)
+        self.assertIn("if (hovered == null && focused == null && routed != null && !chain.Contains(routed)) chain.Add(routed);", model)
+        frame = (LAB / "app/Chrome/Ui/ChromeFrame.cs").read_text(encoding="utf-8")
+        self.assertIn('ViewKeysWithoutHover?.Invoke() == true ? "global-view" : null);', frame)
+        self.assertIn("public Func<bool>? ViewKeysWithoutHover { get; set; }", frame)
+        shell = (PROJECT / "ShellChrome.cs").read_text(encoding="utf-8")
+        self.assertEqual(shell.count("ViewKeysWithoutHover"), 1)
+        on = shell[shell.index("frame.TextFocusKeepsKeys = true;"):]
+        self.assertIn("frame.ViewKeysWithoutHover = () => sample?.Solve.Rail.Hovered != null;", on[:600])
+        # Look Lab's own host never turns it on; its d03-ui check does, for the check alone, and puts it back.
+        lab = "".join((LAB / "app/Live" / name).read_text(encoding="utf-8") for name in ("LabFrame.cs", "SampleMount.cs", "LabSolve.cs"))
+        self.assertNotIn("ViewKeysWithoutHover", lab)
+        ui = (LAB / "app/Live/D03UiA.cs").read_text(encoding="utf-8")
+        self.assertEqual(ui.count("XOnARailCellIsTheOrbitsLock(host, frame, fault);"), 1)
+        self.assertIn("frame.ViewKeysWithoutHover = keptRoute;", ui)
+        self.assertIn('Require(frame.Press("X") && ran.SequenceEqual(new[] { BlockKeys.OrbitSetRow + " " + name }), fault,', ui)
+        tests = (LAB / "tests/D03ATests.cs").read_text(encoding="utf-8")
+        self.assertEqual(tests.count("D03A14AViewKeyOnARailCellBeforeAnyHover"), 3)
 
     def test_the_console_tests_run_them(self):
         tests = (LAB / "tests/D03ATests.cs").read_text(encoding="utf-8")
