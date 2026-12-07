@@ -3,8 +3,8 @@
 Status: **Proposed** (draft of 7 December 2026). Not accepted; nothing in it is frozen. Its framework items and slot
 names are proposed for UI/UX freeze round 2, with K2 ([design and art path](../../../../wiki/decisions/owner-decisions-2026-11-22-design-art-path.md)).
 Its acceptance is the learning-curve solve test (section 8), run again on the finished build. The owner's A4 picks of
-7 December 2026 are a private record until their decision page is written (`docs/progress/1.0/adr-d03-plan.md`,
-section 8, item 4); this record states each pick in full.
+7 December 2026 are recorded on their
+[decision page](../../../../wiki/decisions/owner-decisions-2026-12-07-adr-d03-a4.md); this record states each pick in full.
 
 Written by Fable (owner, 7 December 2026, relayed by the integrator: Fable writes the ADR text, the build framework
 and the build; the integrator reads, merges and records).
@@ -19,7 +19,8 @@ Rests on:
   items 2 to 4; the [order to release](../../../../wiki/decisions/owner-decisions-2026-11-26-release-order.md); the
   [ADR-D02 build decision](../../../../wiki/decisions/owner-decisions-2026-11-26-adr-d02-build.md), sections 14 and 15;
   the [log flow](../../../../wiki/decisions/owner-decisions-2026-11-26-log-flow.md); and the
-  [run inside A1 to A4](../../../../wiki/decisions/owner-decisions-2026-12-06-d03-run-and-language.md).
+  [run inside A1 to A4](../../../../wiki/decisions/owner-decisions-2026-12-06-d03-run-and-language.md); and the
+  [A4 decisions of 7 December 2026](../../../../wiki/decisions/owner-decisions-2026-12-07-adr-d03-a4.md).
 - The human-solve boundary (`docs/development-guide/AGENT_BRIEFING.md`, section 2) with its exact form B1 to B8
   ([decision](../../../../wiki/decisions/owner-decisions-2026-12-06-solving-aid-boundary.md)).
 - The rule that ADR-D01 wins over a frozen clause it conflicts with
@@ -144,14 +145,23 @@ arrive without saying which key made them. Each of those findings has an item he
 - **ADR-D03.6** A layout that a program prepares appears as a chip in the layout cell. Opening the chip shows a
   schematic of named boxes that marks the panes the layout would close, with Apply and Dismiss. Applying it is the
   solver's action and one step of the layout history (ADR-D01.38). No layout value is stored before its payload
-  packet exists: until then a script's layout and a preview value live on sample data only. [K2: the payload packet
-  for `c600-layout-draft`; a route that carries a whole layout value from a program to the shell] (default)
+  packet exists: until then a script's layout and a preview value live on sample data only. Three rules hold for
+  every prepared layout. A program re-tiles only with a whole layout value, in the form the frame's own store writes
+  (`FrameModel.Store`), with fractional sizes. One validator (`FrameModel.Apply`) checks a layout on every route: a
+  drag, as the layout the drop would give; a script; a preview; a load; an import; and an undo. A preview holds a
+  value, an id and the revision it was read at: Apply uses that value and never a name, the preview is marked stale
+  after any layout change, and nothing reflows before Apply. [K2: the payload packet for `c600-layout-draft`; a route
+  that carries a whole layout value from a program to the shell] (framework for the three rules; the chip and the
+  schematic default)
 - **ADR-D03.7** A layout is switched, focused and maximised through rows of the layout history (`work.layout.set`
   and toggle rows whose undo class is layout), never through `workspace.set`, so that no layout key adds a step that
   `session.undo` reaches (ADR-D01.14). [K2: this holds in the default keymap before the command layer is wired; focus
   and maximise as toggle rows] (framework)
-- **ADR-D03.8** When a layout changes other than under the solver's own drag, one line in the layout label row says
-  what changed, and each changed cell carries a one-time mark in the slot `layout.change`. (default)
+- **ADR-D03.8** Every layout, focus, maximise, density or labels step that the pointer did not make is named, a
+  step made by typing included. One line in the layout label row says what changed, and each changed cell carries a
+  one-time mark in the slot `layout.change`. A burst of typing gives one line of about 8 words: the kind of change,
+  the last change, a count of the others, the key that caused it, and the key of `layout.undo`. The undo key shows
+  only while its step is the newest. (default)
 - **ADR-D03.9** Settings are live controls. Every value that differs from its default carries a mark, and the
   palette has a "Settings" group that finds every setting: appearance, motion, keys and tuning (ADR-D01.44).
   (default)
@@ -164,7 +174,7 @@ arrive without saying which key made them. Each of those findings has an item he
   plate of ADR-D03.10: a refusal and a spent budget are answers, not faults. (framework)
 - **ADR-D03.12** Below 1920×1080 a side dock narrows with the window and folds under half its width, so that the view
   pair keeps at least its full-screen share. A panel the solver opens narrows in the same proportion, and its
-  content scrolls sideways when it is too narrow (owner, 1 December 2026, and the owner's pick of 7 December).
+  content scrolls sideways when it is too narrow (owner, 1 December 2026, and A4's fix-first item O-2).
   (default)
 
 ### 2. Canvas
@@ -209,6 +219,9 @@ arrive without saying which key made them. Each of those findings has an item he
   Library rows. Their drawings stay the art line's (`docs/progress/1.0/adr-d03-art-hooks.md`). (default)
 
 **The state arrow** (owner's pick at A4; it reopens revision 4's rule that length carries quantity, see ADR-D03.26).
+The owner's pick takes the arrow with the mathematician's correction
+([decision](../../../../wiki/decisions/owner-decisions-2026-12-07-adr-d03-a4.md), section 2): an overlap mark that is
+signed only where the two ends' depth differs by a margin, six cases, and a length that states no quantity.
 
 - **ADR-D03.24** Each view of the main pair draws one state arrow (`arrow.state`) from the position the Wanted piece
   sits on now to the Target position: the tail at `anchor.wanted`, the head at `anchor.target` (ADR-D01.77). It is a
@@ -262,15 +275,26 @@ arrive without saying which key made them. Each of those findings has an item he
   to the other. Each changed cell keeps a static edge, in the slot `strip.change`, until the next command. Facts from
   the log are in the hover readout; no standing text is added, which keeps the 20-word budget. This applies to
   `orbit.switch` with no argument, which today unsets five cells in silence. (default)
-- **ADR-D03.30** The core loop's remaining single keys, in the view contexts: Shift+E steps the Target through the
-  members of the solver's own block; C and Shift+C add the piece at the Target to the active block and remove it; X
-  and Shift+X set and release protection. S is bound when `setup.search` has a command row. [K2: the `setup.search`
-  row] (default)
+- **ADR-D03.30** The core loop's remaining single keys sit in ADR-D01.19's Global-view and Local-view contexts and
+  never in the global one, so a letter typed with the pointer off the views does nothing.
+  - Shift+E steps the Target through the active block's members (ADR-D01.67). Like E, it passes a position that is
+    Buffer A or Buffer B: no step names a buffer as the Target.
+  - C runs `block.add_current` and Shift+C runs `block.remove` (ADR-D01.69).
+  - X runs `protection.position.protect` on the pick, and Shift+X releases it. On a hovered rail cell X toggles
+    `protection.orbit.set` and `protection.orbit.unlock`.
+  - S runs `setup.search` for the Target, and Shift+S runs it for the place the Wanted piece is on now (ADR-D01.68).
+    Both are bound only when `setup.search` has a command row.
+
+  [K2: the `setup.search` row; a row that steps the Target through a block's members, requested as
+  `target.block.next`] (default)
 - **ADR-D03.31** The orbit rail stays horizontal on the body of the pair, as built, with no ticks. Whether a tick
   every five cells helps is the glance test's to compare. (default)
 - **ADR-D03.32** The commit bar is one line, for both the Draft line and a presented preview, and folds into two lines
   at the compact density. Its check-mode chip reads "unchecked" until `operation.check` runs on the host under OV-5.
-  [K2: `operation.check` on the host] (default)
+  The commit keys: Ctrl+Enter outside the editor raises `operation.execute`, and inside the editor Ctrl+Shift+Enter
+  does. `operation.preview.commit` keeps no default key, as its frozen row says; the shared key map's Ctrl+Enter on
+  that row is a build defect, and fixing it settles the build framework's PV-7. [K2: `operation.check` on the host]
+  (default)
 - **ADR-D03.33** Cycles shows three panes, Before, Operation and After, side by side on one layout of fixed
   positions; only the middle pane draws operation arrows. [K2: the kernel's cycles read] [core: arrows anchored in the
   scene, after revision 4's experiment 5 on a 7,200-piece orbit] (default)
@@ -365,6 +389,7 @@ No frozen text is edited. Each line is what the owner settled at A4, or what sta
 | ADR-D01's consequence that a log view stands beside a preview, and ADR-D01.82 | The frozen core draws one revision per frame | The text stays. The interface changes under PHS.52, as a K2 row with a gate run | section 9 |
 | ADR-D01.36, one panel per dock, and the shipped layouts | Tabbed docks (ADR-D02.47) and a fifth "Gallery" layout in the data | Not settled. Revision 4 closed the terms; docks and "Gallery" stay open | section 10 |
 | ADR-D01.19, held keys as quasi-modes | Holding a key to guard a commit | Not proposed. Raised only if the acceptance run, with pointer steps, still shows mistaken commits | section 10 |
+| ADR-D02.42's placeholder seat keys, Z, X, C and S | ADR-D03.30 puts C, X and S on block, protection and setup acts in the view contexts | A contradiction on record, not settled. The build keeps both: the seat chords are not routed yet, and over a view the key map shows the view's binding. It is settled with the seat keys (ADR-D02.42's XM1, at G6), which is the owner's call then | section 10 |
 
 ### 7. Slot names
 
@@ -404,14 +429,37 @@ fixes a name and a number of values, not a drawing.
 - **ADR-D03.61** Language friction is recorded by layer in every run (built-in library, kernel rows, policy table,
   syntax or IR). Library gaps may be closed at any time; the other layers wait for the one revision window after K2's
   full run. The re-run recorded 69 entries, 6 of them kernel rows (section 9). (framework)
-- **ADR-D03.62** Track B, the base puzzle. The Expert's full-solve time is estimated as a sum over the 35 orbits of
-  the operations each orbit needs, each costed as a hand time plus a measured machine time, plus a fixed cost per
-  orbit; it is given as an interval between two aiming strategies. The hand time is a constant of a keystroke model,
-  so the estimate is synthetic and needs no sitting by the owner. It needs one fixture that completes a whole star
-  cycle; with none, ADR-D03 gives only a budget per star, between 28 and 61 seconds, that the owner's bound of 3,000
-  hours allows, with the table of counts. Either way ADR-D03 prints no verdict against the bound: that is made on
-  K2's measured run. [data: a fixture that completes a star cycle] (framework for the estimate being synthetic and for
-  no verdict here; the method default)
+- **ADR-D03.62** Track B, the base puzzle. The Expert's full-solve time is estimated as a sum over the 35 orbits:
+
+  T = Σ over orbits o of [ S_o·(h + m_o) + 2·W_o·(h + m′_o) ] + 35·c
+
+  - S_o is the number of stars orbit o needs, counted from a real scramble under the Expert's declared targeting
+    policy.
+  - W_o is the number of wrong frames in orbit o. Each costs an orientation transfer of two stars. With setups that
+    orient, W_o is 0; otherwise its expected total over the orbits is 14,470, the sum of N_o(1 − 1/|G_o|).
+  - h is the human time for one star: the constant of a keystroke-level model of one whole star cycle (name, read,
+    set up, add, check, commit). The owner does not time it.
+  - m_o is the machine time for one star in orbit o, from the commit key going down to the next accepted input, on
+    that orbit's longest star word; m′_o is the same for the transfer's word. It is measured where the canvas can run
+    the word and is labelled a model, until K2, where it cannot.
+  - c is a fixed overhead per orbit.
+
+  Two targeting policies bound the sum. Following the buffers' occupants costs about 1.00 star per piece. Taking
+  Targets in position-id order (ADR-D01.67's list) costs 1.96 to 1.99, because a Wanted piece that sits in neither
+  buffer costs two stars. The sum is stratified by orbit: a base star runs from 56 primitives in O25 to 12,294 in O34.
+  The result is synthetic and is labelled "estimate on sample data" (the plan's section 7.1); it needs no sitting by
+  the owner.
+
+  The owner's bound of 3,000 hours allows, per star: about 61 seconds following the buffers with oriented setups, 53
+  with transfers, about 31 in id order, about 28 in id order with transfers, and 122 at the three-cycle floor. These
+  counts are the round's (a private record) and were not recomputed for this record.
+
+  The estimate needs one fixture in which a unit completes a whole star cycle. None exists today, and no unit of
+  either run completed one on purpose. The build makes that fixture (the build framework's step E12). If the build
+  cannot deliver it, the estimate falls back to the card's other option: the per-star budget above with the table of
+  counts, and h and m_o measured in K2. Either way ADR-D03 prints no verdict against the bound: that is made on K2's
+  measured run. [data: a fixture that completes a star cycle] (framework for the estimate being synthetic and for no
+  verdict here; the method default)
 - **ADR-D03.63** The glance test of revision 4 (experiment 1; pass bar 90% on one two-minute card) runs on ADR-D03's
   canvas. Subscription subagents first screen local screenshots, at most 300 frames; the owner then answers the one
   card. It settles the strip's arrangement (ADR-D03.27) and the rail's ticks (ADR-D03.31). (framework)
@@ -444,8 +492,9 @@ owner's machine.
 - Focus and maximise are toggle rows whose undo class is layout; layout keys leave `workspace.set` before the command
   layer is wired (ADR-D03.7).
 - `operation.check` runs on the host under OV-5 (ADR-D03.32).
-- New rows: `setup.search` (ADR-D03.30); the ladder's two draft rows `learn.card.open` and `learn.level.try`; the
-  reward switch as a row with no key (ADR-D03.35).
+- New rows: `setup.search` and `target.block.next` (ADR-D03.30); the ladder's two draft rows `learn.card.open` and
+  `learn.level.try`; the reward switch as a row with no key (ADR-D03.35).
+- The commit keys of ADR-D03.32 in the default keymap.
 - The six kernel-row entries of the re-run's friction list: the palette finds nothing for "wanted" or for a position;
   `buffer.assign` with two arguments is refused; a typed cap number answers "no cap named"; and Local's refusal points
   to a cap that has no data.
@@ -477,20 +526,24 @@ at a stride of 32; a PresentMon row with four panes, three cold runs; the gate r
   The ladder's plates, the drawings of every slot in section 7 and the instruments of ADR-D03.23 are listed in
   `docs/progress/1.0/adr-d03-art-hooks.md`. A silhouette outline is a candidate for the art round, not for 1.0.
 - Docks with tabs and the "Gallery" layout (section 6).
-- Whether the core loop's letters move from the global context to the view contexts (ADR-D03.50). The re-run's
+- Whether the core loop's letters that are global today (E, A, B, N, P, J, U and Y) move from the global context to
+  the view contexts, as ADR-D03.30's keys already sit (ADR-D03.50). The re-run's
   evidence leans toward moving them: the smaller change stops none of the 50 layout switches by digit keys and none of
   the 11 phase changes by P. The acceptance run counts stray keys again, with pointer steps.
 - Holding a key to guard a commit (section 6).
+- Which meaning C, X and S take while a seat is held: the seat keys' question (section 6).
 - Who writes the layout payload packet; whether a click on an open orbit's rail cell truly misses in the product; and
   whether each core change of section 9 is built in ADR-D03 or in K2. Each is the owner's or the integrator's.
-- Point 12 of A5's stage 10 (gap-list row D03-G-01): its content is not in the public record.
+- Point 12 of A5's stage 10 (gap-list row D03-G-01) is closed: it has no recorded content, and the owner does not
+  recall it (7 December 2026). Nothing is built, and it reopens if its content is found.
 - The backend wiring, the engine rows, Nexus cards, the promotion line and the language product.
 
 ## Data still owed
 
 Items marked [data] or [K2] wait for these; each is a lead, not a claim:
 - The glance test's frames and card (ADR-D03.63), and the Look Lab check of the history outline (ADR-D03.16).
-- A fixture that completes a star cycle, and the keystroke model's constants (ADR-D03.62).
+- A fixture that completes a star cycle (the build framework's step E12), and the keystroke model's constants
+  (ADR-D03.62).
 - Accidental twists per 100 picks (section 6); mistaken stops under ADR-D03.53, which the re-run did not measure, since
   it ran only the build as it was.
 - A numeric rate for case (c) of ADR-D03.25 on one orbit, over random cameras, for neighbouring and for random pairs.
@@ -504,4 +557,6 @@ Design records from source and documents; the two reduced runs' synthetic result
 sample data; J0's reach run on the owner's machine; and one analytic check by the mathematician subagent. The runs are
 functional evidence only. Nothing here is Windows/DirectX evidence for the renderer gate, or input, performance,
 long-session or human evidence. The round records, the A4 card and the runs' reports are private working files; the
-counts this record uses are stated above in full.
+owner's picks are on the
+[decision page](../../../../wiki/decisions/owner-decisions-2026-12-07-adr-d03-a4.md), and the counts this record uses
+are stated above in full.
