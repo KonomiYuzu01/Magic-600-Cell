@@ -32,6 +32,25 @@ internal static partial class Program
         Check(FrameFit.MinSlotHeight >= 128, "a view's least opening is at least the core's 128 px surface");
     }
 
+    // ADR-D03 A4, the owner's pick O-2 (1): a side panel opened by hand over the fold scales with the window like the
+    // automatic ones, never below its hand floor; its contents keep their least width and scroll sideways under it.
+    private static void D03HandOpenedSideDock()
+    {
+        Equal(FrameFit.SideDockWidth(184, 1920, 1080, .16, false), 184, "at the reference window a panel keeps its token width");
+        Equal(FrameFit.SideDockWidth(184, 1600, 900, .16, false), 127, "an automatic panel scales with the room");
+        Check(FrameFit.SideDockFolds(184, 1280, 720, 1440), "at 1280x720 the panel folds");
+        Equal(FrameFit.SideDockWidth(184, 1280, 720, .16, true), 81, "a hand-opened panel scales with the room too");
+        Equal(FrameFit.SideDockWidth(184, 1500, 1080, .16, true), 143, "below the dock's width a hand-opened panel scales by the room");
+        Equal(FrameFit.SideDockWidth(184, 640, 360, .16, true), 46, "a hand-opened panel keeps its hand floor");
+        Equal(FrameFit.SideDockWidth(184, 200, 360, .16, true), 32, "and never more than the dock's share of the window");
+        Equal(FrameFit.SideDockContentLeast(184), 92, "the contents keep the least width an automatic panel has");
+        Check(FrameFit.SideDockWidth(184, 1280, 720, .16, true) < FrameFit.SideDockContentLeast(184), "so at 1280x720 the contents scroll sideways");
+        string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
+        Check(frame.Contains("if (folds) panelBody.CustomMinimumSize = new Vector2(Math.Max(panelBody.CustomMinimumSize.X, FrameFit.SideDockContentLeast(Tokens.Px(\"dock.width\")))"),
+            "the frame gives a hand-opened panel's contents their least width");
+        Check(frame.Contains("Name = \"DockScroll\", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto"), "the dock scrolls sideways");
+    }
+
     // D02-CU-03 (Astra round 1): a script's mark over a view lands in that view's drawn opening, in the opening's own
     // normalised coordinates, never on the controls under it; a closed opening draws nothing.
     private static void D02FrameFitAnnotationArea()

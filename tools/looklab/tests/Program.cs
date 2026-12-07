@@ -448,7 +448,8 @@ internal static partial class Program
             ("D02InstrumentPlaceholders", D02InstrumentPlaceholders),
             ("D02FrameFitHeights", D02FrameFitHeights),
             ("D02FrameFitAnnotationArea", D02FrameFitAnnotationArea),
-            ("D02FrameFitWired", D02FrameFitWired)
+            ("D02FrameFitWired", D02FrameFitWired),
+            ("D03HandOpenedSideDock", D03HandOpenedSideDock)
         };
         // ADR-D03 (A0): one registration per track; each track adds its tests in its own D03<track>Tests.cs.
         tests.AddRange(D03ATests());

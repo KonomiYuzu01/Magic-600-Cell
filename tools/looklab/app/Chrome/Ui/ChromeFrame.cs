@@ -680,11 +680,13 @@ public sealed partial class ChromeFrame : Control
         {
             // A side dock is at most DockShare of the window, so the pair keeps its room in a narrow window, and below the
             // reference window it gives way first (the owner's item of 1 December 2026: FrameFit.SideDockWidth); a panel
-            // shown over the fold keeps its width.
+            // opened by hand over the fold scales the same way (O-2), and its contents keep their least width.
             var holder = new PanelContainer { ThemeTypeVariation = side == DockSide.Left ? "DockLeft" : "DockRight", CustomMinimumSize = new Vector2(FrameFit.SideDockWidth(Tokens.Px("dock.width"), window.X, window.Y, DockShare, folds), 0) };
             // A panel wider or taller than the dock scrolls in it; it never pushes the frame past the window.
             var scroll = new ScrollContainer { Name = "DockScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto, VerticalScrollMode = ScrollContainer.ScrollMode.Auto };
             Control panelBody = PanelBody(open); panelBody.SizeFlagsHorizontal = SizeFlags.ExpandFill; scroll.AddChild(panelBody);
+            // O-2: over the fold the panel may be narrower than its contents' least width; they scroll sideways then.
+            if (folds) panelBody.CustomMinimumSize = new Vector2(Math.Max(panelBody.CustomMinimumSize.X, FrameFit.SideDockContentLeast(Tokens.Px("dock.width"))), panelBody.CustomMinimumSize.Y);
             holder.AddChild(scroll); content = holder;
         }
         if (side == DockSide.Left) { row.AddChild(rail); if (content != null) row.AddChild(content); }
