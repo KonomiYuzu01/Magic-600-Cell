@@ -29,6 +29,8 @@ STARTUP_PS1 = ROOT / "tools" / "cloud" / "windows" / "startup.ps1"
 RUN_PS1 = ROOT / "tools" / "cloud" / "windows" / "run.ps1"
 REHEARSE_PS1 = ROOT / "tools" / "cloud" / "windows" / "rehearse.ps1"
 REHEARSAL_YML = ROOT / ".github" / "workflows" / "cloud-rehearsal.yml"
+CAPTURE_PS1 = ROOT / "tools" / "cloud" / "windows" / "capture.ps1"
+CAPTURE_YML = ROOT / ".github" / "workflows" / "windows-capture.yml"
 REHEARSAL_D03 = ROOT / "tools" / "cloud" / "windows" / "rehearsal_d03.py"
 GUARD = "if (-not (Test-Path -LiteralPath 'Variable:\\M600Rehearsal')) { Invoke-Main }"  # startup.ps1's last line
 SUBSET = ROOT / "tools" / "cloud" / "requirements_subset.py"
@@ -1246,10 +1248,69 @@ class PowerShellParseTests(unittest.TestCase):
             checker = Path(td) / "parse.ps1"
             checker.write_text(PARSE_PS1, encoding="utf-8")
             r = subprocess.run([POWERSHELL, "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File",
-                                str(checker), str(STARTUP_PS1), str(RUN_PS1), str(REHEARSE_PS1)], capture_output=True,
+                                str(checker), str(STARTUP_PS1), str(RUN_PS1), str(REHEARSE_PS1), str(CAPTURE_PS1)],
+                               capture_output=True,
                                timeout=120)
         out = (r.stdout + r.stderr).decode("utf-8", "replace")
         self.assertEqual(r.returncode, 0, "PowerShell parse errors:\n" + out)
+
+
+class CaptureLane(unittest.TestCase):
+    """The Windows capture lane (owner, 7 December 2026): .github/workflows/windows-capture.yml and
+    tools/cloud/windows/capture.ps1. Static checks only; its pictures are progress pictures, never evidence."""
+
+    def test_the_workflow_runs_on_request_only_with_no_secret(self):
+        text = CAPTURE_YML.read_text(encoding="utf-8")
+        triggers = text[text.index("\non:\n"):text.index("\npermissions:")]
+        self.assertIn("workflow_dispatch:", triggers)
+        for other in ("pull_request", "push:", "schedule:", "workflow_run", "workflow_call"):
+            self.assertNotIn(other, triggers)
+        self.assertIn("permissions:\n  contents: read\n", text)
+        self.assertNotIn("secrets.", text)
+        self.assertNotIn("self-hosted", text)
+        self.assertEqual(set(re.findall(r"runs-on: (\S+)", text)), {"windows-2025"})
+        # Every action is pinned by its commit; the checkout keeps no credential.
+        uses = re.findall(r"uses: (\S+)", text)
+        self.assertEqual(len(uses), 2)
+        for action in uses:
+            self.assertRegex(action, r"^actions/(checkout|upload-artifact)@[0-9a-f]{40}$")
+        self.assertIn("persist-credentials: false", text)
+        # A dispatch input reaches PowerShell only through the environment, checked against the script-name pattern.
+        self.assertNotIn("${{ inputs.", text.split("steps:")[1])
+        self.assertIn("$env:SCENES -notmatch '^[a-z0-9-]+(,[a-z0-9-]+)*$'", text)
+
+    def test_the_build_is_the_rehearsals_and_the_artifact_is_pictures_for_one_day(self):
+        text = CAPTURE_YML.read_text(encoding="utf-8")
+        self.assertLess(text.index("-Phase prepare"), text.index("-Phase setup -AsSystem"))
+        self.assertLess(text.index("-Phase setup -AsSystem"), text.index("'-File', 'tools\\cloud\\windows\\capture.ps1'"))
+        self.assertIn("-Suite probe", text)
+        upload = text[text.index("upload-artifact@"):]
+        self.assertIn("retention-days: 1", upload)
+        for path in ("${{ runner.temp }}/m600-capture/**/*.png", "${{ runner.temp }}/m600-capture/index.json"):
+            self.assertIn(path, upload)
+        self.assertEqual(upload.count("runner.temp"), 2)
+
+    def test_the_script_runs_only_on_a_runner_and_keeps_logs_out_of_its_output(self):
+        code = CAPTURE_PS1.read_text(encoding="utf-8")
+        self.assertIn("$env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted'", code)
+        self.assertLess(code.index("RUNNER_ENVIRONMENT -ne"), code.index("Start-Process"))
+        # The driver's run folder and logs go to the work folder; -Out gets PNG files and index.json only.
+        self.assertIn('$work = "$env:RUNNER_TEMP\\m600-capture-work"', code)
+        self.assertIn('--out $run"', code)
+        self.assertIn('$run = "$work\\$folder"', code)
+        writes = [line.strip() for line in code.splitlines() if "WriteAll" in line]
+        self.assertEqual(len(writes), 2)
+        self.assertTrue(writes[0].startswith("[IO.File]::WriteAllBytes(\"$Out\\") and ".png" in code)
+        self.assertTrue(writes[1].startswith("[IO.File]::WriteAllText(\"$Out\\index.json\""))
+        self.assertIn("CopyFromScreen", code)
+        # Every scene of the default tour is a script of the driver, played through d02_run.py.
+        scenes = re.search(r"\[string\]\$Scenes = '([a-z0-9,-]+)'", code).group(1).split(",")
+        self.assertGreaterEqual(len(scenes), 8)
+        for scene in scenes:
+            self.assertTrue((ROOT / "renderer" / "shell" / "d02_scripts" / f"{scene}.json").is_file(), scene)
+        self.assertIn("renderer\\shell\\d02_run.py --script $scene", code)
+        # The index says what the pictures are not.
+        self.assertIn("not Windows/DirectX or performance evidence", code)
 
 
 @unittest.skipUnless(BASH, "needs bash (Git for Windows on Windows)")
