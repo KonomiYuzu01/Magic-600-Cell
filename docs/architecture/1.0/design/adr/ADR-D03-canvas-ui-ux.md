@@ -174,14 +174,17 @@ arrive without saying which key made them. Each of those findings has an item he
   plate of ADR-D03.10: a refusal and a spent budget are answers, not faults. (framework)
 - **ADR-D03.12** Below 1920×1080 a side dock narrows with the window and folds under half its width, so that the view
   pair keeps at least its full-screen share. A panel the solver opens narrows in the same proportion, and its
-  content scrolls sideways when it is too narrow (owner, 1 December 2026, and A4's fix-first item O-2).
+  content scrolls sideways when it is too narrow (A4's fix-first item O-2). The fold under half its width is the
+  build's answer to the owner's fix-first item of 1 December 2026 on the views in a window ([plan](../../../../progress/1.0/adr-d03-plan.md), section 2).
   (default)
 
 ### 2. Canvas
 
-- **ADR-D03.13** The mouse (owner, 1 December 2026): a right drag turns the 4D rotation, a left drag turns the 3D
-  spin, the wheel zooms, a Ctrl+left drag pans and a Ctrl+right drag is unbound. A plain left click picks, Ctrl+click
-  on a grip commits one direct twist, and no drag commits a twist (section 6). (default)
+- **ADR-D03.13** The mouse (the owner's fix-first items of 1 December 2026, [plan](../../../../progress/1.0/adr-d03-plan.md), section 2): a right drag turns the 4D rotation, a left drag turns the 3D
+  spin, the wheel zooms, a Ctrl+left drag pans and a Ctrl+right drag is unbound. A plain left click picks, and Ctrl+click
+  on a grip commits one direct twist (T3-K1). T3-K1's pick also lets a Ctrl+drag commit, which meets the Ctrl+left
+  drag that pans: until the owner settles it, the build keeps the pan and no drag commits a twist (section 6 and
+  section 10). (default)
 - **ADR-D03.14** The zoom-in limit is 16 times. Each view keeps a pan offset that holds the zoomed puzzle in reach,
   and the strip's anchors move with the picture. The core draws the offset through `sa2_view_pan_set` (core ABI 11),
   which the owner accepted under PHS.52 at A4. (default)
@@ -191,7 +194,7 @@ arrive without saying which key made them. Each of those findings has an item he
 - **ADR-D03.16** Selecting a History entry drives the history views, which are free views bound to a history position
   (ADR-D01.42). Hover drives nothing. The main pair never shows a past state (ADR-D01.40). In addition (owner's pick),
   the main pair draws an outline of where the pieces that the selected entry moved are now, over the committed state.
-  The outline passes a Look Lab check before it ships; it is this record's one Look Lab check. History views are
+  The outline passes a Look Lab check before it ships; it is this record's one Look Lab check (decision page, section 1). History views are
   unavailable in a Jumble session. [K2: `Session::open_snapshot(At)` wired to a reference pose slot, with the
   select-to-frame time measured] [core: a style slot for the outline; reference pose slots] (default; framework for
   the main pair never showing a past state)
@@ -378,18 +381,18 @@ No frozen text is edited. Each line is what the owner settled at A4, or what sta
 | Frozen text | What meets it | Settled as | Item |
 | --- | --- | --- | --- |
 | ADR-D01.26, "Esc cancels" | The note on the frozen row `transient.close`: "Escape never stops a job, cancels a preview or drops a draft" | ADR-D01 wins (owner, 22 November 2026). Esc stops a job, in two presses, only when no transient is open. Recorded as a reading of ADR-D01.26; a change to the row's note goes through the table's change process in K2 | ADR-D03.53 |
-| ADR-D01.4 item 7 in revision 4, "length carries quantity", whose one use at A7 is the rail's residual level | The state arrow in the main pair, whose length is a projected distance | The owner picked the arrow. The rule is read as ADR-D03.26 states it | ADR-D03.24 to .26 |
-| ADR-D01.13, "a click, or the release of a drag on a grip, commits one direct twist" | ADR-D02.19 and the owner's mouse bindings | "Click" is the click that the ghost shows: a plain click picks, and Ctrl+click commits one twist. There is no drag-release commit, because a Ctrl+left drag pans. Check: accidental twists per 100 picks | ADR-D03.13 |
+| ADR-D01.4 item 7 in revision 4, "length carries quantity", whose one use at A7 is the rail's residual level | The state arrow in the main pair, whose length is a projected distance | The owner picked the arrow, and the rule gains one exception for the state arrow (decision page, section 2). ADR-D03.26 states how far the rule reaches | ADR-D03.24 to .26 |
+| ADR-D01.13, "a click, or the release of a drag on a grip, commits one direct twist" | ADR-D02.19 and the owner's mouse bindings | "Click" is the click that the ghost shows: a plain click picks, and Ctrl+click commits one twist (T3-K1). T3-K1's pick also has a Ctrl+drag commit, against the owner's Ctrl+left drag pan of 1 December 2026: a contradiction on record, not settled, and the owner's call. The build keeps the pan, so no drag commits a twist until then. Check: accidental twists per 100 picks | ADR-D03.13 |
 | ADR-D01.19, "keys open by soft disclosure", with the owner's meaning of "open" of 2 October 2026 | Every acting key shows its label | "Open" means "marked as newly disclosed" | ADR-D03.46 |
 | ADR-D01.61's slot states and ADR-D01.6's panel states | A refused or budget-stopped result | Both are ready results, not errors | ADR-D03.11 |
-| ADR-D01.41, the shared history cursor, and ADR-D01.40 | A cursor that would make the main pair show the past | The history cursor reaches free views only | ADR-D03.16 |
+| ADR-D01.41, the shared history cursor, and ADR-D01.40 | A cursor that would make the main pair show the past | The history cursor reaches free views only. T2-K3's pick proposes a note to ADR-D01.41 saying so; the frozen clause is not edited | ADR-D03.16 |
 | ADR-D01.72 and ADR-D01.55 | Rewards off hid the completion entry's slot | The switch hides only the reward's drawing | ADR-D03.35 |
 | ADR-D01.38, layouts as values in the session store | No frozen format carries a layout value | The payload packet first (as the migration format's freeze already requires); sample data until then | ADR-D03.6 |
 | RPI.82, no structural cap on views | `SA2_PANES_MAX = 4` | A contradiction on record. The shell refuses a view only at the measured limit; the core's cap changes only through PHS.52 | section 9 |
 | ADR-D01's consequence that a log view stands beside a preview, and ADR-D01.82 | The frozen core draws one revision per frame | The text stays. The interface changes under PHS.52, as a K2 row with a gate run | section 9 |
 | ADR-D01.36, one panel per dock, and the shipped layouts | Tabbed docks (ADR-D02.47) and a fifth "Gallery" layout in the data | Not settled. Revision 4 closed the terms; docks and "Gallery" stay open | section 10 |
 | ADR-D01.19, held keys as quasi-modes | Holding a key to guard a commit | Not proposed. Raised only if the acceptance run, with pointer steps, still shows mistaken commits | section 10 |
-| ADR-D02.42's placeholder seat keys, Z, X, C and S | ADR-D03.30 puts C, X and S on block, protection and setup acts in the view contexts | A contradiction on record, not settled. The build keeps both: the seat chords are not routed yet, and over a view the key map shows the view's binding. It is settled with the seat keys (ADR-D02.42's XM1, at G6), which is the owner's call then | section 10 |
+| ADR-D02.42's placeholder seat keys, Z, X, C and S | ADR-D03.30 puts C, X and S on block, protection and setup acts in the view contexts | A contradiction on record, not settled. In the current build the seat chords are not routed yet, and over a view the key map shows the view's binding; this describes the build, and the keys' meaning stays open. It is settled with the seat keys (ADR-D02.42's XM1, at G6), which is the owner's call then | section 10 |
 
 ### 7. Slot names
 
@@ -532,6 +535,8 @@ at a stride of 32; a PresentMon row with four panes, three cold runs; the gate r
   the 11 phase changes by P. The acceptance run counts stray keys again, with pointer steps.
 - Holding a key to guard a commit (section 6).
 - Which meaning C, X and S take while a seat is held: the seat keys' question (section 6).
+- Whether a Ctrl+drag on a grip commits a twist, as T3-K1's pick says, while a Ctrl+left drag pans, as the owner's
+  mouse bindings of 1 December 2026 say (section 6, ADR-D03.13). The owner settles it at ADR-D03's exit card.
 - Who writes the layout payload packet; whether a click on an open orbit's rail cell truly misses in the product; and
   whether each core change of section 9 is built in ADR-D03 or in K2. Each is the owner's or the integrator's.
 - Point 12 of A5's stage 10 (gap-list row D03-G-01) is closed: it has no recorded content, and the owner does not
