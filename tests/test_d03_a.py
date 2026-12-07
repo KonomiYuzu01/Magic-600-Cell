@@ -1073,6 +1073,9 @@ class A15GripFrameRadial(unittest.TestCase):
         overlay = overlay[overlay.index("public sealed partial class RadialOverlay"):]
         for needs in ("sectors = menu.InSectors;",
                       "RadialLayout? layout = sectors ? RadialHold.Layout(menu.Sectors!, size.X, size.Y, dead) : null;",
+                      # The first Godot run of the d03-ui check found two entries of a stack 0.2 px into each other: an
+                      # entry is as tall as its theme makes it, so the layout takes the size an entry really has.
+                      "ring.AddChild(probe); size = size.Max(probe.GetCombinedMinimumSize()); ring.RemoveChild(probe); probe.QueueFree();",
                       "RadialHold.Digits(i, sectors ? menu.Sectors : null)",
                       "if (!sectors || Menu is not { } menu) return Choose(digit - 1);",
                       "return Choose(RadialHold.Entry(First, digit, menu.Sectors!));",
@@ -1379,6 +1382,40 @@ class A19SettingsSearch(unittest.TestCase):
         # A key control changes nothing itself: it asks for its row.
         for ask in ('Safe.Raise(Ask, "keymap.preset.set", null);', 'Safe.Raise(Ask, KeyDisclosure.Row, on ? "on" : "off");', 'Safe.Raise(Ask, "keymap.defaults", null);'):
             self.assertIn(ask, keys)
+
+    def test_a_setting_and_its_panel_name_a_choice_by_one_rule(self):
+        # The first Godot run of the d03-ui check found the scene look's setting naming a control the panel does not
+        # have ("SceneLookChoice" for "ScenelookChoice"). The panel and the list now take the name from one place.
+        model = text(LAB / "app" / "Chrome" / "Model" / "Settings.cs")
+        self.assertIn('public static string ChoiceControl(string label) => label.Replace(" ", "") + "Choice";', model)
+        for label in ("Theme", "Density", "Scene look"):
+            self.assertIn(f'AppearancePanel, ChoiceControl("{label}"), ', model)
+        self.assertNotIn('Choice", ', model)
+        panel = text(LAB / "app" / "Chrome" / "Ui" / "AppearancePanel.cs")
+        self.assertIn("var choice = new OptionButton { Name = SettingsList.ChoiceControl(label), FitToLongestItem = false, ClipText = true };", panel)
+        for label in ("Theme", "Density", "Scene look"):
+            self.assertIn(f'Choice("{label}", ', panel)
+        # The d03-ui check asks the panel for every setting's control, and reads the families as the host does.
+        check = text(LAB / "app" / "Live" / "D03UiA.cs")
+        self.assertIn("foreach (Setting setting in SettingsList.Of(look))\n                Require(panel.FindChild(setting.Control, true, false) is Control, fault,", check)
+        self.assertIn("var look = new Appearance(system, themes);", check)
+
+    def test_dropping_the_own_keys_is_one_layout_step_and_says_what_it_clears(self):
+        # After the read of block 3: one press drops the own bindings and the own radial menus and resets the key set.
+        # On sample data that is one layout-history step, as a key set and a radial edit are, and the control says so.
+        mount = text(LAB / "app" / "Live" / "SampleMount.cs")
+        self.assertIn('case "keymap.defaults": KeySets.AsLayoutStep(Demo.Tracker, Scripts.Defaults); break;', mount)
+        self.assertNotIn('case "keymap.defaults": Scripts.Defaults(); break;', mount)
+        model = text(LAB / "app" / "Chrome" / "Model" / "KeyMap.cs")
+        self.assertIn("if (steps != null) steps.Run(Step, apply);", model)
+        scripts = text(LAB / "app" / "Live" / "LabScripts.cs")
+        self.assertIn("Keymap before = Keys; int radials = Overrides.Radials.Count; Overrides.Clear(); Preset = DefaultPreset; Apply();", scripts)
+        self.assertIn('(radials > 0 ? SettingsList.Count(radials, "radial menu") + " as shipped · " : "")', scripts)
+        keys = text(LAB / "app" / "Chrome" / "Ui" / "KeyMapPanel.cs")
+        self.assertIn("Name = SettingsList.OwnControl, TooltipText = OwnHelp };", keys)
+        help_line = next(line for line in keys.splitlines() if "public const string OwnHelp" in line)
+        for words in ("key bindings", "radial menu edits", "default key set", "one layout step", "undo"):
+            self.assertIn(words, help_line)
 
     def test_the_shell_turns_it_on_with_d02(self):
         chrome = text(PROJECT / "ShellChrome.cs")

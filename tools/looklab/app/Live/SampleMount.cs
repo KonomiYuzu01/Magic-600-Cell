@@ -262,7 +262,10 @@ internal sealed class SampleMount
     {
         switch (command)
         {
-            case "keymap.defaults": Scripts.Defaults(); break;
+            // A19: the reset drops the own bindings and the own radial menu edits and goes back to the default key set
+            // in one press, so it is one layout-history step, as a key set and a radial edit are (ADR-D01.14): an
+            // undo puts all three back. With nothing of the solver's own the state is the same, and no step is kept.
+            case "keymap.defaults": KeySets.AsLayoutStep(Demo.Tracker, Scripts.Defaults); break;
             case "file.keymap.export": Scripts.Export(); break;
             case "panel.mount": Scripts.Mount(argument!); break;
             case "panel.unmount": if (!Scripts.Slots.Unmount(argument!)) frame.Say("No script panel is named " + argument, true); break;

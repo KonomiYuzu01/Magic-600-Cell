@@ -1665,6 +1665,9 @@ Block 2: 31 hours, 6 steps and 1 check commit.
   - It needs the grip, which is the live Jumble session's: where the core is not open, both rows read "Grip needs a
     live Jumble session". The d03-ui check `GripFrameRadialTakesTwoKeys` plays the two keys on the mounted overlay
     with a sample cap's 12 frames.
+  - From the first Godot run of that check: at a small density an entry's themed height is more than the nominal
+    one, and two entries of a stack met by a fifth of a pixel. The overlay now measures an entry and gives
+    `RadialHold.Layout` the size it really has.
 - **Machine:** L, F. 6 hours.
 
 **A16. The twist radial.** ADR-D03.48; T5-Q5 (2).
@@ -1751,6 +1754,13 @@ Block 2: 31 hours, 6 steps and 1 check commit.
   - Not built: a motion preset has no model yet (`motion.preset.set` is a row only), so reduced motion is the one
     motion setting. The solver's own bindings are listed only on sample data; the keymap store is K2's. The mark's
     glyph is the art line's to replace.
+  - From the first Godot run of the d03-ui check: the scene look's setting named a control the panel does not have,
+    so `settings.show` could not put the focus there. The panel and the list now take a choice's name from one
+    place (`SettingsList.ChoiceControl`), and the check asks the panel for every setting's control.
+  - After the read of block 3: a press of "Own" runs `keymap.defaults`, which drops the own bindings and the own
+    radial menu edits and goes back to the default key set. On sample data it is now one layout-history step
+    ("Key bindings"), as a key set and a radial edit are, so the layout's undo puts all three back; the control's
+    tooltip says what it clears, and the notice names the radial menus it dropped.
 - **Machine:** L, F. 6 hours.
 
 Block 3: 39 hours, 7 steps.
@@ -1809,7 +1819,14 @@ Block 3: 39 hours, 7 steps.
 - **Fix:** in the shell's style path (`renderer/shell/project/D02/ShellStyle.cs`, `ShellTint.cs`); no core change.
 - **Machine:** L, F, S; the tint across a sweep is a window row. 4 hours.
 
-Block 4: 47 hours, 8 steps and 1 check commit.
+**Carried over from the read of block 3** (the integrator, 7 December 2026), built with block 4's first step that
+touches the shell's keys:
+- X on a hovered rail cell (`SampleMount.OnRail` and the shell's `frame.KeyCommand` path) and the shell's commit-key
+  path are proved by source-text checks only. Each gets one d03-ui check that drives the behaviour.
+- Known limit: X on a rail cell does nothing until a view has been hovered, because the shell's key path asks the
+  hovered view. The fix is to fall back to the view that holds the focus.
+
+Block 4: 47 hours, 8 steps and 1 check commit, with the two carried-over checks.
 
 **Block 5: frame and layouts** (after O-2 merges).
 
@@ -1994,7 +2011,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 40 | With a grip set, `--d02 --sample` and the route on Draft: "Twist menu" opens four pairs and the three half-turns, none over another; two digits append the twist's text to the active phase and the Draft line shows it; with the route on Direct the row is unavailable and says why | A16 |
 | 41 | With `--d02 --sample`: right-click a palette row, press "To View and display", then hold V: the row is the last entry and runs as its palette row does; `layout.undo` takes it out and `layout.redo` brings it back; the keymap export (`file.keymap.export`) writes the edited menu, and the row refuses a ninth entry in words | A17 |
 | 42 | The radial editor (`radial.edit radial.view`, or "Edit View and display" in the palette's row menu on that row) with `--d02 --sample`: drag an entry to another place and out of the ring; drag a row in from the list; Left, Right and Delete on a focused entry and the three buttons; each is one step in the layout history, and undo redraws the ring; the ring and the list fit at 1280 by 720; whether a drag needs a ghost under the pointer | A18 |
-| 43 | With `--d02`: open the palette and type "settings": the group under its heading after the commands; change the density and the display scale in the Appearance panel and see the asterisk beside each, its tooltip naming the default; type "changed" in the palette and see the two rows; run one and see the Appearance tab open with the focus on that control. Hold the key map's key and see "Set", "New-key marks" and (with `--sample`) "Own" in its header; press "Set" and see the mark. Move a knob in the tuning panel and see the asterisk after its value; run a role's settings row and see Advanced open at that role. | A19 |
+| 43 | With `--d02`: open the palette and type "settings": the group under its heading after the commands; change the density and the display scale in the Appearance panel and see the asterisk beside each, its tooltip naming the default; type "changed" in the palette and see the two rows; run one and see the Appearance tab open with the focus on that control. Hold the key map's key and see "Set", "New-key marks" and (with `--sample`) "Own" in its header; press "Set" and see the mark. Move a knob in the tuning panel and see the asterisk after its value; run a role's settings row and see Advanced open at that role. With `--sample`: bind a key and edit a radial menu, press "Own" and read its notice, then undo the layout and see the binding, the menu and the key set back. | A19 |
 
 ### 12.7 The second wave
 

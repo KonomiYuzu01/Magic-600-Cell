@@ -156,6 +156,12 @@ internal static partial class Program
         Refuse(() => new LearnLadder(D03ELevels.Replace("\"after\":[\"LV0\"]", "\"after\":[\"LV0\",\"LV0\"]"), D03EFixtures, D03EProgress), "LV3");
         Refuse(() => new LearnLadder(D03ELevels.Replace("\"after\":[\"LV0\"]", "\"after\":[\"LV9\"]"), D03EFixtures, D03EProgress), "LV3");
         Refuse(() => new LearnLadder(D03ELevels.Replace("\"after\":[\"LV0\"]", "\"after\":[\"Step\"]"), D03EFixtures, D03EProgress), "LV3");
+        // The language path has the steps S1 to S7 and no other.
+        Equal(LearnLadder.LanguageSteps, 7, "the language path's steps");
+        foreach (string step in new[] { "S1", "S7" })
+            Sequence(new LearnLadder(D03ELevels.Replace("\"after\":[\"LV0\"]", "\"after\":[\"" + step + "\"]"), D03EFixtures, D03EProgress).Diagram.Outside("LV3"), new[] { step });
+        foreach (string none in new[] { "S0", "S8", "S99", "S01", "S", "s1" })
+            Refuse(() => new LearnLadder(D03ELevels.Replace("\"after\":[\"LV0\"]", "\"after\":[\"" + none + "\"]"), D03EFixtures, D03EProgress), "LV3");
         Refuse(() => new LearnLadder(D03ELevels.Replace("\"fixture\":null,\"after\":[]", "\"fixture\":null,\"after\":[\"LV4\"]"), D03EFixtures, D03EProgress), "LV0");
         Refuse(() => new LearnLadder(D03ELevels.Replace("\"after\":[\"LV3\"]", "\"after\":[\"LV4\"]"), D03EFixtures, D03EProgress), "LV4");
         Refuse(() => new LearnLadder(D03ELevels.Replace(",\"after\":[\"LV0\"]", ""), D03EFixtures, D03EProgress), "level");

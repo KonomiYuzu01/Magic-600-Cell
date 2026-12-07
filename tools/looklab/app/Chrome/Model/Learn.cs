@@ -132,9 +132,9 @@ public sealed class LearnLadder
     public IReadOnlyList<LearnLevel> Levels { get; }
     public IReadOnlyDictionary<string, LearnFixture> Fixtures => fixtures;
     public LearnMarks Marks { get; }
-    /// <summary>The level whose card is open, or null. Opening a card is a view; it changes no mark.</summary>
     /// <summary>The ladder as a sequence diagram (E7): the levels by rank, joined by the sequence's arrows.</summary>
     public LearnDiagram Diagram { get; }
+    /// <summary>The level whose card is open, or null. Opening a card is a view; it changes no mark.</summary>
     public LearnLevel? Selected { get; private set; }
     /// <summary>The fixture Try opened last, or null. Opening one is a view of its task; it changes no mark.</summary>
     public LearnFixture? OpenFixture { get; private set; }
@@ -366,8 +366,9 @@ public sealed class LearnLadder
         return list.EnumerateArray().ToArray();
     }
 
-    // A step of the language path: S and a number (S1 to S7 in learning-path.json).
-    private static bool LanguageStep(string id) => id.Length > 1 && id[0] == 'S' && id.Skip(1).All(c => c >= '0' && c <= '9');
+    // A step of the language path: S1 to S7, the steps of learning-path.json, and no other.
+    public const int LanguageSteps = 7;
+    private static bool LanguageStep(string id) => id.Length == 2 && id[0] == 'S' && id[1] >= '1' && id[1] - '0' <= LanguageSteps;
 
     private static string? Optional(JsonElement value, string id) =>
         value.ValueKind == JsonValueKind.Null ? null : J.String(value, id);

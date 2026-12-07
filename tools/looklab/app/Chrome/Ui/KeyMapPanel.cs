@@ -133,8 +133,11 @@ public sealed partial class KeyMapPanel : PanelContainer
     private readonly HBoxContainer settingsBox = new() { Name = "KeyMapSettings", Visible = false };
     private readonly Button setButton = new() { ThemeTypeVariation = "ToolButton", Name = SettingsList.KeySetControl, TooltipText = "The key set in force. A press takes the next one." };
     private readonly CheckButton disclosureButton = new() { Text = "New-key marks", Name = SettingsList.DisclosureControl, TooltipText = "Marks the keys a level opened until you use them" };
-    private readonly Button ownButton = new() { ThemeTypeVariation = "ToolButton", Name = SettingsList.OwnControl, TooltipText = "Your own key bindings and radial menu edits. A press drops them." };
+    private readonly Button ownButton = new() { ThemeTypeVariation = "ToolButton", Name = SettingsList.OwnControl, TooltipText = OwnHelp };
     private KeySettings? settingsShown;
+
+    // What a press of "Own" clears, in words: the reset is one layout step, which the layout's undo puts back.
+    public const string OwnHelp = "Your own key bindings and radial menu edits. A press drops both and goes back to the default key set, as one layout step that the layout's undo puts back.";
 
     private void ShowSettings(KeySettings settings)
     {

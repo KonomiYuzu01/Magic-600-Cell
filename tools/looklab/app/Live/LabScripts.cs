@@ -545,10 +545,13 @@ internal sealed class LabScripts
         frame.Say(KeyMapModel.Said(preset + (Overrides.Bindings.Count > 0 ? " with your bindings" : ""), KeyMapModel.Changes(before, Keys, registry)));
     }
 
+    // Drops the own bindings and the own radial menu edits, and goes back to the default key set. The line names each.
+    // A host with a layout history runs it as one step (SampleMount), so an undo puts all three back.
     public void Defaults()
     {
-        Keymap before = Keys; Overrides.Clear(); Preset = DefaultPreset; Apply();
-        frame.Say("Own bindings dropped · " + KeyMapModel.Said(DefaultPreset, KeyMapModel.Changes(before, Keys, registry)));
+        Keymap before = Keys; int radials = Overrides.Radials.Count; Overrides.Clear(); Preset = DefaultPreset; Apply();
+        frame.Say("Own bindings dropped · " + (radials > 0 ? SettingsList.Count(radials, "radial menu") + " as shipped · " : "")
+            + KeyMapModel.Said(DefaultPreset, KeyMapModel.Changes(before, Keys, registry)));
     }
 
     // ADR-D03.49 (A17): radial.edit on the keys in force. The edited menu joins the own overrides, which the keymap

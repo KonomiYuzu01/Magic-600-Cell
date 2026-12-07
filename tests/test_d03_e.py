@@ -303,6 +303,30 @@ class E7SequenceDiagram(unittest.TestCase):
         self.assertEqual([place[f"LV{i}"] for i in range(16)], [(i, 0) for i in range(16)])
         self.assertEqual([place[f"LJ{i}"] for i in range(1, 7)], [(6 + i, 1) for i in range(1, 7)])
 
+    def test_a_language_step_is_one_of_the_paths_own(self):
+        # After the read of block 3: the model took any S and digits; it takes the path's steps and no other.
+        path = load(ROOT / "docs" / "progress" / "1.0" / "glossary" / "learning-path.json")
+        found = []
+
+        def walk(node):
+            if isinstance(node, dict):
+                if isinstance(node.get("id"), str) and re.fullmatch(r"S\d+", node["id"]):
+                    found.append(node["id"])
+                for value in node.values():
+                    walk(value)
+            elif isinstance(node, list):
+                for value in node:
+                    walk(value)
+
+        walk(path)
+        self.assertEqual(sorted(set(found)), [f"S{n}" for n in range(1, 8)])
+        model = text(LAB / "app" / "Chrome" / "Model" / "Learn.cs")
+        self.assertIn("public const int LanguageSteps = 7;", model)
+        self.assertIn("private static bool LanguageStep(string id) => id.Length == 2 && id[0] == 'S' && id[1] >= '1' && id[1] - '0' <= LanguageSteps;", model)
+        used = {source for level in load(LEARN / "levels.json")["levels"] for source in level["after"] if source.startswith("S")}
+        self.assertTrue(used and used <= set(found), used)
+        self.assertIn('foreach (string none in new[] { "S0", "S8", "S99", "S01", "S", "s1" })', text(LAB / "tests" / "D03ETests.cs"))
+
     def test_the_model_lays_the_levels_out_and_reads_the_arrows_strictly(self):
         model = text(LAB / "app" / "Chrome" / "Model" / "Learn.cs")
         self.assertIn('public const string LevelsFormat = "magic600-d03-levels/2"', model)
