@@ -103,7 +103,12 @@ public sealed class OrbitResidual
     public static string Numeral(int? value) => value is { } v ? v.ToString(CultureInfo.InvariantCulture) : "unknown";
 }
 
-public sealed record StripCell(string Slot, string Word, string Value, string Detail, string State);
+public sealed record StripCell(string Slot, string Word, string Value, string Detail, string State)
+{
+    // ADR-D03 B7: what the cell shows in place of its value and detail, where its reading is a sentence of its own (the
+    // Residual). The value stays the exact numeral for whoever reads the cell by its fields.
+    public string? Reading { get; init; }
+}
 public sealed record TupleProblem(IReadOnlyList<string> Slots, string Text);
 public sealed record OrbitTuple(int? Target, int? BufferA, int? BufferB, TargetFrameKind Frame, int? CapturedWanted, int CapturedRevision);
 
@@ -210,10 +215,23 @@ public sealed class SolvingState
         cells.Add(new StripCell("buffer_b", "Buffer B", Place(BufferB), Held(BufferB), Bad("buffer_b") ? "invalid" : BufferB == null ? "unset" : "set"));
         cells.Add(new StripCell("target_frame", "Target frame", Frame == TargetFrameKind.Home ? "Home" : "Captured", Frame == TargetFrameKind.Captured && CapturedWanted != null ? "r " + CapturedRevision.ToString(CultureInfo.InvariantCulture) : "",
             Bad("target_frame") ? "invalid" : "set"));
-        cells.Add(new StripCell("residual", "Residual", OrbitResidual.Numeral(Residual.NotHome), OrbitAtlas.Name(Orbit), Residual.Known ? "set" : "unset"));
+        cells.Add(new StripCell("residual", "Residual", OrbitResidual.Numeral(Residual.NotHome), OrbitAtlas.Name(Orbit), Residual.Known ? "set" : "unset") { Reading = ResidualReading(Orbit) });
         cells.Add(new StripCell("next", "Next", Next is { } n ? OrbitAtlas.Piece(n.Piece) : "unset", Next is { } m && m.Orbit != Orbit ? OrbitAtlas.Name(m.Orbit) : "",
             Next == null ? "unset" : Next.Value.Orbit != Orbit ? "other_orbit" : "set"));
         return cells;
+    }
+
+    // ADR-D03 B7 (ADR-D03.28; T3-Q2 (i)): how the strip's Residual reads: "<orbit> · <n> of <N> not exact". n is the count
+    // the cell's value and the rail's length both state (OrbitResidual.NotHome and Level), N the orbit's positions, and
+    // zero means exactly solved. Where every position is at Home and another class is not zero or not known, the words
+    // say so, because the orbit is not exact then. Unknown is said and is never zero. The bare "Residual 14" is
+    // withdrawn: it has no unit and reads as an orbit id.
+    public string ResidualReading(int orbit)
+    {
+        OrbitResidual r = Residuals[orbit]; string name = OrbitAtlas.Name(orbit);
+        if (r.NotHome is not { } n) return name + " \u00b7 unknown";
+        string count = n.ToString(CultureInfo.InvariantCulture) + " of " + Atlas.Orbits[orbit].Pieces.ToString(CultureInfo.InvariantCulture);
+        return name + " \u00b7 " + count + (n == 0 && !r.ExactlySolved ? " not at Home, not exact" : " not exact");
     }
 
     // The exact residual classes of an orbit, in a fixed order, with exact numerals.

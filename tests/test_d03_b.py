@@ -401,5 +401,31 @@ class TruthAndScriptWidgets(unittest.TestCase):
         self.assertIn('ChromeWidgets.Empty("panel.scripts", "Program missing, slot kept")', text(CHROME / "Ui" / "ScriptPanels.cs"))
 
 
+class B7(unittest.TestCase):
+    def test_b7_the_residual_reads_its_orbit_its_count_and_its_unit(self):
+        """B7 (ADR-D03.28; T3-Q2 (i)): the strip's Residual reads "<orbit> · <n> of <N> not exact"; n is the count the
+        rail's length is drawn from; unknown is said; the solve test reads the same sentence on the screen."""
+        self.assertTrue(registered("D03B7ResidualReadsItsUnit"))
+        solving = text(CHROME / "Model" / "Solving.cs")
+        for needs in ("public string? Reading { get; init; }", "public string ResidualReading(int orbit)",
+                      '{ Reading = ResidualReading(Orbit) });', 'return name + " \\u00b7 unknown";',
+                      '" not at Home, not exact" : " not exact"'):
+            self.assertIn(needs, solving)
+        view = text(CHROME / "Ui" / "SolvingSurface.cs")
+        self.assertIn("value.Text = undefined ? Numeral.Undefined.Word : cell.Reading ?? cell.Value;", view)
+        self.assertIn("detail.Visible = !reads;", view)
+        # The truth text carries the reading, so its round trip holds the whole cell.
+        truth = text(CHROME / "Model" / "TruthText.cs")
+        self.assertIn("RailFields = 11, StripFields = 7;", truth)
+        self.assertIn('c.Reading ?? ""', truth)
+        # The solve test's reader takes the sentence and no bare numeral.
+        solve = imported("solve_test")
+        for line, reads in (("O33 · 2058 of 7200 not exact", ("O33", None, "2058")), ("O14 · unknown", ("O14", "unknown", None)),
+                            ("O07 · 0 of 600 not at Home, not exact", ("O07", None, "0")), ("2058", None), ("O33", None),
+                            ("O33 · 2058", None), ("O33 · 2058 of 7200", None), ("Residual 14", None)):
+            read = solve.RESIDUAL_READING.match(line)
+            self.assertEqual(read.groups() if read else None, reads, line)
+
+
 if __name__ == "__main__":
     unittest.main()

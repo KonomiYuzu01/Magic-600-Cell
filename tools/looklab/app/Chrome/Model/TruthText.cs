@@ -11,7 +11,8 @@ namespace Magic600.Chrome;
 public static class TruthText
 {
     private const string Rail = "rail", Strip = "strip";
-    private const int RailFields = 11, StripFields = 6;
+    // ADR-D03 B7: a strip cell's seventh field is its reading (the Residual's sentence), empty where the cell has none.
+    private const int RailFields = 11, StripFields = 7;
 
     public static string Write(SolvingState state, bool byId)
     {
@@ -19,7 +20,7 @@ public static class TruthText
         foreach (RailCell c in OrbitRailModel.Cells(state, byId))
             lines.Add(Line(Rail, c.Orbit.ToString(CultureInfo.InvariantCulture), c.Id, c.Group, c.Level?.ToString("R", CultureInfo.InvariantCulture) ?? "",
                 Flag(c.Solved), c.Lock.ToString(), Flag(c.Working), Flag(c.Next), c.Status, c.Protection.ToString()));
-        foreach (StripCell c in state.Cells()) lines.Add(Line(Strip, c.Slot, c.Word, c.Value, c.Detail, c.State));
+        foreach (StripCell c in state.Cells()) lines.Add(Line(Strip, c.Slot, c.Word, c.Value, c.Detail, c.State, c.Reading ?? ""));
         return string.Join("\n", lines);
     }
 
@@ -33,7 +34,7 @@ public static class TruthText
             if (f[0] == Rail && f.Length == RailFields)
                 rail.Add(new RailCell(Int(f[1]), f[2], f[3], f[4].Length == 0 ? null : double.Parse(f[4], NumberStyles.Float, CultureInfo.InvariantCulture),
                     Bool(f[5]), Named<OrbitLock>(f[6]), Bool(f[7]), Bool(f[8]), f[9], Named<ProtectionKinds>(f[10])));
-            else if (f[0] == Strip && f.Length == StripFields) strip.Add(new StripCell(f[1], f[2], f[3], f[4], f[5]));
+            else if (f[0] == Strip && f.Length == StripFields) strip.Add(new StripCell(f[1], f[2], f[3], f[4], f[5]) { Reading = f[6].Length == 0 ? null : f[6] });
             else throw J.Error("truth", "not a rail or strip cell: " + line);
         }
         return (rail, strip);

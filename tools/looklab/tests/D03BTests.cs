@@ -19,6 +19,7 @@ internal static partial class Program
         ("D03SessionCellShowsSampleStateHash", D03SessionCellShowsSampleStateHash),
         ("D03TuningOverrideShownWhenAdvancedOff", D03TuningOverrideShownWhenAdvancedOff),
         ("D03TruthRoundTripOnModelText", D03TruthRoundTripOnModelText),
+        ("D03B7ResidualReadsItsUnit", D03B7ResidualReadsItsUnit),
     };
 
     private static readonly IReadOnlyList<OrbitEffect> D03BEffects = new[] { new OrbitEffect("orbit 1", 2, 10), new OrbitEffect("orbit 2", 0, 10) };
@@ -354,7 +355,49 @@ internal static partial class Program
         RoundTrip("mid-solve, Next on another orbit");
         Check(texts.Count >= 6, $"only {texts.Count} distinct texts: the text does not follow the state");
         Refuse(() => TruthText.Read("rail\t1\tO01"), "truth");
-        Refuse(() => TruthText.Read("strip\ttarget\tTarget\tp0001\t\tmaybe\textra"), "truth");
+        Refuse(() => TruthText.Read("strip\ttarget\tTarget\tp0001\t\tmaybe\t\textra"), "truth");
+        Refuse(() => TruthText.Read("strip\ttarget\tTarget\tp0001\t\tset"), "truth");
         Refuse(() => TruthText.Read(TruthText.Write(demo.State, false).Replace("\tWhole\t", "\tAll\t").Replace("\tNone\t", "\tNo\t")), "truth");
+    }
+
+    // B7 (ADR-D03.28; T3-Q2 (i); run finding: "Residual 14" read as an orbit id): the strip's Residual reads
+    // "<orbit> · <n> of <N> not exact". n is the cell's own numeral and the count the rail's length is drawn from, N the
+    // orbit's positions; zero reads exactly solved only where the orbit is; unknown is said and is never zero.
+    private static void D03B7ResidualReadsItsUnit()
+    {
+        var demo = new SolvingDemo(Atlas);
+        foreach (string id in new[] { "mid", "endgame", "fresh" })
+        {
+            Check(demo.Show(id), "no demo state " + id);
+            SolvingState state = demo.State;
+            foreach (int orbit in state.Atlas.StageOrder)
+            {
+                OrbitResidual r = state.Residuals[orbit]; int pieces = state.Atlas.Orbits[orbit].Pieces; string name = OrbitAtlas.Name(orbit);
+                string reading = state.ResidualReading(orbit);
+                Check(reading.StartsWith(name + " \u00b7 ", StringComparison.Ordinal), $"{id} {name}: the reading does not start with the orbit: {reading}");
+                if (r.NotHome is not { } n) { Equal(reading, name + " \u00b7 unknown", $"{id} {name}: an unknown residual"); Equal(r.Level(pieces), null, $"{id} {name}: an unknown level"); continue; }
+                Check(reading.Contains($" {n} of {pieces} not ", StringComparison.Ordinal), $"{id} {name}: the reading does not hold {n} of {pieces}: {reading}");
+                // The rail's length and the strip's numeral are one quantity.
+                Equal(r.Level(pieces), Math.Clamp(n / (double)pieces, 0, 1), $"{id} {name}: the rail's level");
+                Equal(reading.EndsWith(" not exact", StringComparison.Ordinal) && !reading.Contains("at Home", StringComparison.Ordinal), n > 0 || r.ExactlySolved, $"{id} {name}: zero reads exactly solved only where the orbit is: {reading}");
+                Check(!reading.Contains("unknown", StringComparison.Ordinal), $"{id} {name}: a known residual reads unknown");
+            }
+            StripCell cell = state.Cells().Single(c => c.Slot == "residual");
+            Equal(cell.Reading, state.ResidualReading(state.Orbit), id + ": the strip's cell carries the working orbit's reading");
+            Equal(cell.Value, OrbitResidual.Numeral(state.Residual.NotHome), id + ": the cell's value stays the exact numeral");
+            Check(state.Cells().Where(c => c.Slot != "residual").All(c => c.Reading == null), id + ": another cell has a reading");
+        }
+        // A zero that is exact, and a zero that is not: every position at Home with an orientation residual left.
+        Check(demo.Show("endgame"), "the endgame");
+        int solved = demo.State.Atlas.StageOrder.First(o => demo.State.Residuals[o].ExactlySolved);
+        int all = demo.State.Atlas.Orbits[solved].Pieces;
+        Equal(demo.State.ResidualReading(solved), $"{OrbitAtlas.Name(solved)} \u00b7 0 of {all} not exact", "an exactly solved orbit");
+        demo.State.Residuals[solved].Orientation = 2;
+        Equal(demo.State.ResidualReading(solved), $"{OrbitAtlas.Name(solved)} \u00b7 0 of {all} not at Home, not exact", "every position at Home, not exact");
+        demo.State.Residuals[solved].NotHome = null;
+        Equal(demo.State.ResidualReading(solved), OrbitAtlas.Name(solved) + " \u00b7 unknown", "unknown is never zero");
+        // The screen shows the reading in the value's place (the view), and the bare numeral form is gone from it.
+        string view = Read("app/Chrome/Ui/SolvingSurface.cs");
+        Check(view.Contains("value.Text = undefined ? Numeral.Undefined.Word : cell.Reading ?? cell.Value;", StringComparison.Ordinal), "the strip's view does not show the reading");
     }
 }

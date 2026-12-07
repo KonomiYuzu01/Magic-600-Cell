@@ -90,9 +90,15 @@ internal sealed partial class StripCellView : PanelContainer
         string mark = cell.State switch { "derived" => "derived", "match" => "is Wanted", "mismatch" => "not Wanted", "invalid" => "invalid", "other_orbit" => "other orbit", _ => "" };
         word.Text = cell.Word + (mark.Length > 0 ? " · " + mark : "");
         word.AddThemeColorOverride("font_color", t.C(cell.State == "invalid" ? "state.invalid" : "text.dim"));
-        value.Text = undefined ? Numeral.Undefined.Word : cell.Value;
+        // ADR-D03 B7 (ADR-D03.28): a cell with a reading of its own (the Residual) shows that sentence, wrapped inside the
+        // strip's width, in place of its value and detail.
+        bool reads = !undefined && cell.Reading != null;
+        value.Text = undefined ? Numeral.Undefined.Word : cell.Reading ?? cell.Value;
+        value.AutowrapMode = reads ? TextServer.AutowrapMode.WordSmart : TextServer.AutowrapMode.Off;
+        value.SizeFlagsHorizontal = reads ? SizeFlags.ExpandFill : SizeFlags.Fill;
+        value.CustomMinimumSize = reads ? new Vector2(t.Px("strip.width") * .6f, 0) : Vector2.Zero;
         value.AddThemeColorOverride("font_color", t.C(undefined ? Numeral.Undefined.Role : cell.State == "unset" ? "text.dim" : "text.primary"));
-        detail.Text = undefined ? "" : cell.Detail;
+        detail.Text = undefined || reads ? "" : cell.Detail; detail.Visible = !reads;
         glyph.QueueRedraw(); QueueRedraw();
     }
 
@@ -142,7 +148,7 @@ public sealed partial class RelationStrip : PanelContainer, IPairSeam
     public event Action<string, string?>? Command;
     public event Action? DemoNext;
     public IReadOnlyList<string> Slots => cells.Keys.ToArray();
-    public string Said(string slot) => cells[slot].Cell.Word + " " + cells[slot].Cell.Value + " " + cells[slot].Cell.Detail + " " + cells[slot].Cell.State;
+    public string Said(string slot) => cells[slot].Cell.Word + " " + (cells[slot].Cell.Reading ?? cells[slot].Cell.Value + " " + cells[slot].Cell.Detail) + " " + cells[slot].Cell.State;
     public bool Expanded => expanded;
     // ADR-D02.6: with Jumble on and pieces off the lattice the strip shows numeral.undefined as a whole; the host
     // switches it on the exact lattice flag (JumbleNumerals), never on N.

@@ -601,6 +601,8 @@ def same(read, answer) -> bool:
 # E-F11, E-F12: the fixtures whose task names an item, and where a dump must show it named. A slot is the strip
 # cell's word (the cell reads its word, its value, then its detail: SolvingSurface's StripCellView); "cap" is the
 # dump's named cap. Every value fixture is here, so an answer alone completes none.
+# ADR-D03 B7 (ADR-D03.28): the strip's Residual cell reads "<orbit> · <n> of <N> not exact", or "<orbit> · unknown".
+RESIDUAL_READING = re.compile(r"^(O\d\d) · (?:(unknown)|(\d+) of \d+ not (?:exact|at Home, not exact))$")
 SHOWN = {"lv3-residual": "Residual", "lv3-unknown": "Residual", "lv5-wanted": "Target", "lv5-buffer": "Buffer B",
          "lj1-cap": "cap"}
 
@@ -619,10 +621,14 @@ def shown(fixture: dict, dumps: list[dict]) -> bool:
         return any(dump.get("named") == cap and any(line.match(text) for text in screen_lines(dump)) for dump in dumps)
     def cell(word: str) -> bool:
         return word == slot or word.startswith(slot + " · ")
-    if slot == "Residual":  # the working orbit's Residual: the cell's value is the truth and its detail the orbit
+    if slot == "Residual":  # the working orbit's Residual, as the cell reads (ADR-D03.28): "<orbit> · <n> of <N> not exact"
         orbit, truth = re.search(r"\bO\d\d\b", task).group(0), fixture["answer"]["value"]
-        return any(cell(word) and same(value, truth) and detail == orbit
-                   for dump in dumps for word, value, detail in zip(*(screen_lines(dump)[i:] for i in range(3))))
+
+        def reads(text: str) -> bool:
+            read = RESIDUAL_READING.match(text)
+            return bool(read) and read.group(1) == orbit and same(read.group(2) or read.group(3), truth)
+        return any(cell(word) and reads(reading)
+                   for dump in dumps for word, reading in zip(*(screen_lines(dump)[i:] for i in range(2))))
     position = re.search(r"\bp\d{4}\b", task).group(0)
     return any(cell(word) and value == position
                for dump in dumps for word, value in zip(*(screen_lines(dump)[i:] for i in range(2))))
