@@ -801,7 +801,7 @@ class A14(unittest.TestCase):
     at the Target to the active block and remove it, X and Shift+X protect and release the position at the Target. S
     stays unbound until setup.search has a command row."""
 
-    KEYS = {"Shift+E": "target.block.next", "C": "block.piece.add", "Shift+C": "block.piece.remove",
+    KEYS = {"Shift+E": "target.block.next", "C": "block.add_current", "Shift+C": "block.remove",
             "X": "protection.position.protect", "Shift+X": "protection.position.release"}
 
     def test_the_overlay_binds_the_five_keys_in_the_view_contexts_and_s_stays_unbound(self):
@@ -821,22 +821,25 @@ class A14(unittest.TestCase):
         table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
         self.assertNotIn("setup.search", table, "setup.search has a row now: bind S (ADR-D03.30)")
 
-    def test_the_block_rows_are_requests_and_the_protection_rows_are_the_tables(self):
+    def test_the_step_is_the_one_request_and_the_other_rows_are_the_tables(self):
         design = LAB / "data" / "design"
         d03 = {row["id"]: row for row in json.loads(text(design / "command-rows-d03.json"))["commands"]}
         table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
-        for row in ("target.block.next", "block.piece.add", "block.piece.remove"):
-            self.assertEqual(d03[row]["request"], "CR-D03-10")
-            self.assertNotIn(row, table)
-        for row in ("protection.position.protect", "protection.position.release"):
+        self.assertEqual(d03["target.block.next"]["request"], "CR-D03-10")
+        self.assertNotIn("target.block.next", table)
+        for row in ("block.add_current", "block.remove", "protection.position.protect", "protection.position.release"):
             self.assertIn(row, table)
             self.assertNotIn(row, d03)
+        for gone in ("block.piece.add", "block.piece.remove"):
+            self.assertNotIn(gone, d03)
         note = json.loads(text(design / "command-rows-d03.json"))["note"]
-        has(self, "Shift+E, C and Shift+C", note)
+        has(self, "the block step has Shift+E there", note)
 
     def test_the_rows_run_on_the_samples_blocks_and_only_in_the_shell(self):
         keys = text(LAB / "app" / "Chrome" / "Model" / "BlockKeys.cs")
-        for needs in ('public const string NextRow = "target.block.next", AddRow = "block.piece.add", RemoveRow = "block.piece.remove";',
+        for needs in ('public const string NextRow = "target.block.next", AddRow = "block.add_current", RemoveRow = "block.remove";',
+                      # The step passes a member on a buffer, so it never makes an ill-formed tuple.
+                      "!OnBuffer(state, BlockPlaces.Where(state, orbit, member))",
                       'public const string ProtectRow = "protection.position.protect", ReleaseRow = "protection.position.release";',
                       "public sealed class PositionLocks",
                       # The step follows the solver's own order: no list of unfinished positions, no residual, no rank.

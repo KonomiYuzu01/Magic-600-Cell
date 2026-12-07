@@ -38,10 +38,12 @@ public sealed class PositionLocks
 // steps through the members of the active block in the order the solver added them (ADR-D01.67); the piece at the
 // Target joins the active block or leaves it (ADR-D03.22); the position at the Target is protected or released. Each
 // is the solver's own act on the solver's own lists: nothing is searched, ranked or chosen for the solver, and no
-// piece moves. The three block rows are requests (CR-D03-10); the two protection rows are the command table's.
+// piece moves. C and Shift+C run the command table's block.add_current and block.remove, and X and Shift+X its two
+// position protection rows; the table has no row that steps the Target through a block, so that one is a request
+// (CR-D03-10).
 public static class BlockKeys
 {
-    public const string NextRow = "target.block.next", AddRow = "block.piece.add", RemoveRow = "block.piece.remove";
+    public const string NextRow = "target.block.next", AddRow = "block.add_current", RemoveRow = "block.remove";
     public const string ProtectRow = "protection.position.protect", ReleaseRow = "protection.position.release";
     public const string NoTarget = "no Target is named", BadPosition = "it needs a position such as p0412";
 
@@ -76,11 +78,19 @@ public static class BlockKeys
         if (command == NextRow)
         {
             if (active.Orbit != orbit) return $"{active.Name} is a block of {OrbitAtlas.Name(active.Orbit)}, and the working orbit is {OrbitAtlas.Name(orbit)}";
-            int? held = state.Target is { } target ? state.Occupant(target) : (int?)null;
-            if (BlockSet.After(active, held) is not int next) return $"{active.Name} has no piece yet";
-            int place = BlockPlaces.Where(state, orbit, next);
+            if (active.Members.Count == 0) return $"{active.Name} has no piece yet";
+            // A Target on a buffer is no Target (the strip's tuple), so the step passes a member that sits on Buffer A
+            // or Buffer B.
+            int? from = state.Target is { } target ? state.Occupant(target) : (int?)null; int? next = null;
+            for (int tried = 0; tried < active.Members.Count && next == null; tried++)
+            {
+                from = BlockSet.After(active, from);
+                if (from is int member && !OnBuffer(state, BlockPlaces.Where(state, orbit, member))) next = member;
+            }
+            if (next == null) return $"every piece of {active.Name} sits on a buffer";
+            int place = BlockPlaces.Where(state, orbit, next.Value);
             if (demo.SetTarget(OrbitAtlas.Position(place)) is { } refused) return refused;
-            said = $"Target: {OrbitAtlas.Position(place)}, which holds {OrbitAtlas.Piece(next)} of {active.Name}";
+            said = $"Target: {OrbitAtlas.Position(place)}, which holds {OrbitAtlas.Piece(next.Value)} of {active.Name}";
             return null;
         }
         if (state.Target is not int named) return NoTarget;
@@ -89,6 +99,8 @@ public static class BlockKeys
         if (refusal == null) said = $"{OrbitAtlas.Piece(piece)} {(command == AddRow ? "added to" : "removed from")} {active.Name}: {Count(active.Members.Count, "piece")}";
         return refusal;
     }
+
+    private static bool OnBuffer(SolvingState state, int position) => state.BufferA == position || state.BufferB == position;
 
     private static string Count(int n, string noun) => n == 1 ? "1 " + noun : $"{n} {noun}s";
 }

@@ -46,7 +46,7 @@ internal static partial class Program
         var commands = rows.RootElement.GetProperty("commands").EnumerateArray().ToArray();
         var ids = commands.Select(row => row.GetProperty("id").GetString()).ToArray();
         Sequence(ids, new[] { "appearance.high_contrast.set", "camera.link", "learn.card.open", "learn.level.try", "layout.focus.toggle", "layout.maximise.toggle", "script.bar", "appearance.rewards.set",
-            "target.block.next", "block.piece.add", "block.piece.remove" }, "the D03 draft rows differ");
+            "target.block.next" }, "the D03 draft rows differ");
         Equal(ids.Distinct().Count(), ids.Length, "a D03 draft row is repeated");
         foreach (var row in commands)
         {
@@ -492,6 +492,8 @@ internal static partial class Program
         int[] still = Enumerable.Range(0, state.Facts.Pieces).Where(piece => !displaced.ContainsKey(piece) && !displaced.Values.Contains(piece)).Take(3).ToArray();
         Equal(still.Length, 3, "the sample orbit's pieces at home");
         var set = new BlockSet(state.Atlas); var locks = new PositionLocks(); string said = "";
+        // The sample's buffers are set aside until the step that passes them.
+        state.BufferA = null; state.BufferB = null;
         string? Do(string command, string? selected = null, string? argument = null) => BlockKeys.Run(command, argument, demo, set, locks, selected, out said);
         void Aim(int position) => Equal(demo.SetTarget(OrbitAtlas.Position(position)), null, "the Target");
         Block home = set.Home(orbit);
@@ -519,6 +521,16 @@ internal static partial class Program
         Aim(still[1]);
         Equal(Do(BlockKeys.NextRow), null, "Shift+E from a piece outside the block");
         Equal(state.Target, still[0], "the step from outside the block");
+        // A member on Buffer A or Buffer B is passed: a Target there would be no Target. With every member on a
+        // buffer the step says so and the Target stays.
+        state.BufferA = still[0]; Aim(still[1]);
+        Equal(Do(BlockKeys.NextRow), null, "Shift+E past Buffer A");
+        Equal(state.Target, at, "the step past a member on Buffer A");
+        Equal(state.Problems().Count, 0, "the step left an ill-formed tuple");
+        state.BufferB = at; Aim(still[1]);
+        Equal(Do(BlockKeys.NextRow), $"every piece of {home.Name} sits on a buffer", "Shift+E with every member on a buffer");
+        Equal(state.Target, still[1], "a refused step moved the Target");
+        state.BufferA = null; state.BufferB = null;
 
         // The Library's selected block is the active one: C and Shift+C change it, and the Home block stays.
         Block corner = set.Define("Corner block", orbit, still[2]);
@@ -553,6 +565,9 @@ internal static partial class Program
         Equal(state.Residual.Protection, given, "the orbit's protection after the last release");
         Equal(locks.Held(state, orbit).Count, 0, "the protected positions after the last release");
 
+        // The rows: the table's own for C, Shift+C, X and Shift+X; the step is the one request.
+        Equal((BlockKeys.AddRow, BlockKeys.RemoveRow, BlockKeys.ProtectRow, BlockKeys.ReleaseRow),
+            ("block.add_current", "block.remove", "protection.position.protect", "protection.position.release"), "the table's rows");
         // Arguments: the block rows take none; a protection row takes a position of the working orbit.
         Equal(BlockKeys.ArgumentReason(BlockKeys.AddRow, "pc0001"), "nothing to do for pc0001", "an argument to C");
         Equal(BlockKeys.ArgumentReason(BlockKeys.ProtectRow, "seven"), BlockKeys.BadPosition, "a bad position");

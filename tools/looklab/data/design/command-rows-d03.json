@@ -1,7 +1,7 @@
 {
  "format": "magic600-design-command-rows",
  "version": 1,
- "note": "ADR-D03's draft command rows (build framework, part 1, sections 0.4 and 5). Each names its row request or provisional choice. The shell registers them with D02 on (--d02) after D02's rows, and the palette marks each one \"draft row\". No key is bound here. The two layout toggles keep the F and M keys of the rows they replace, the command bar has Enter in the two view contexts, and the three block rows have Shift+E, C and Shift+C there, in the D03 key overlay (keymap-d03.json); no other row has a default key. A row is deleted from this file the day the command table gains its id (D03DraftRowsAbsentFromTable). The existing draft rows of CR-D03-3 and CR-D03-4 (history.show, history.entry.toggle, layout.roll, preview.side.*, session.branch.replay) stay in command-rows-draft.json: a repeated id is refused, so they are not copied here.",
+ "note": "ADR-D03's draft command rows (build framework, part 1, sections 0.4 and 5). Each names its row request or provisional choice. The shell registers them with D02 on (--d02) after D02's rows, and the palette marks each one \"draft row\". No key is bound here. The two layout toggles keep the F and M keys of the rows they replace, the command bar has Enter in the two view contexts, and the block step has Shift+E there, in the D03 key overlay (keymap-d03.json); no other row has a default key. A row is deleted from this file the day the command table gains its id (D03DraftRowsAbsentFromTable). The existing draft rows of CR-D03-3 and CR-D03-4 (history.show, history.entry.toggle, layout.roll, preview.side.*, session.branch.replay) stay in command-rows-draft.json: a repeated id is refused, so they are not copied here.",
  "commands": [
   {
    "id": "appearance.high_contrast.set",
@@ -91,26 +91,6 @@
     "any"
    ],
    "note": "Moves the Target to the place of the active block's next piece, in the order the pieces were added. Argument: none.",
-   "request": "CR-D03-10"
-  },
-  {
-   "id": "block.piece.add",
-   "label": "Add piece to block",
-   "kind": "workspace",
-   "contexts": [
-    "any"
-   ],
-   "note": "Adds the piece at the Target to the active block: the Library's selected block, else the working orbit's Home block. Argument: none.",
-   "request": "CR-D03-10"
-  },
-  {
-   "id": "block.piece.remove",
-   "label": "Remove piece from block",
-   "kind": "workspace",
-   "contexts": [
-    "any"
-   ],
-   "note": "Removes the piece at the Target from the active block. Argument: none.",
    "request": "CR-D03-10"
   }
  ]
