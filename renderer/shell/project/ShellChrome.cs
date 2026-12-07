@@ -555,6 +555,12 @@ public sealed class ShellChrome
             }
             // C10 (ADR-D03.24): each main view draws the state arrow, by the case of its own two points.
             sample.DrawArrows(() => ShellHopf.Drawn == ShellHopf.Rings ? "rings" : ShellHopf.Drawn == ShellHopf.Sheet ? "sheet" : "chain");
+            // C14 (ADR-D03.16): a selected entry of the sample's History drives the history view and the main pair's
+            // outline of the pieces it moved, where they are now. Hover drives nothing, and the pair stays committed.
+            // The style asks for the pieces each time it is sent, so the outline follows the bound state as well.
+            HistoryPanel sampleHistory = sample.Demo.History;
+            ShellStyle.MovedNow = () => HistoryViews.Moved(sampleHistory.Moves, sampleHistory.Selected, StatusDraft.Map(), ShellStyle.PieceCount);
+            RowsC.HistoryView = HistoryViewPanel.Follow(frame, sampleHistory, _ => ShellStyle.Invalidate(), ShellStyle.MovedNow);
         }
         Run = Execute;
         _openContextMenu = contextMenu == null ? null : at => ExecuteAt("menu.context.open", null, at);

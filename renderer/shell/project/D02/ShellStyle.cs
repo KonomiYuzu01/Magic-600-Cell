@@ -137,6 +137,17 @@ public static class ShellStyle
     /// <summary>Marks the style for sending again (the selection or hover changed).</summary>
     public static void Invalidate() => _dirty = true;
 
+    /// <summary>
+    /// ADR-D03.16 (C14): the pieces the selected History entry moved, or null for none. The main pair outlines them
+    /// where they are now, over the committed state, with the cue a moved set already has (palette entry 15, the
+    /// half-turn flash's), under the hover's and the selection's outlines. It is asked each time the style is sent,
+    /// so the outline is true of the state bound then; another length is dropped.
+    /// </summary>
+    public static Func<bool[]?>? MovedNow { get; set; }
+
+    /// <summary>C14: how many pieces the last sent outline marked as moved by the selected History entry.</summary>
+    public static int SentMoved { get; private set; }
+
     /// <summary>B20: whether the slice's inside layer was sent, so Local's slots may draw the slice.</summary>
     private static bool _sliceSent;
     public static bool SliceSent => _sliceSent;
@@ -172,6 +183,10 @@ public static class ShellStyle
         bool stateStyle = JumbleStyle.BoundFor(bound, revision);
         byte[]? tint = stateStyle ? _tintOutline : null;
         var outline = tint is null ? new byte[PieceCount] : (byte[])tint.Clone();
+        // ADR-D03.16 (C14): the selected History entry's moved pieces, where they are now, in the moved set's cue.
+        bool[]? entryMoved = MovedNow?.Invoke();
+        if (entryMoved?.Length != PieceCount) entryMoved = null;
+        HistoryViews.Outline(outline, entryMoved);
         // B18 rest: a half-turn's flash outlines the moved set in palette entry 15 (B16's overlay line) for
         // jumble.half_turn's fixed time, under the selection's and the hover's outlines.
         if (ShellTurn.Flash is { } flash)
@@ -264,6 +279,7 @@ public static class ShellStyle
         SentCutCap = stateStyle ? _cutCap : null;
         SentGlobalMode = global.Mode;
         SentLocalMode = local.Mode;
+        SentMoved = entryMoved is null ? 0 : System.Linq.Enumerable.Count(entryMoved, piece => piece);
         SentHover = hovered;
         SentSelection = selected;
         SentPalette = _tintPalette;

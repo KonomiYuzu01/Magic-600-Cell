@@ -17,6 +17,83 @@ internal static class D03UiC
         LocalPlanIsOneNamedPreset(frame, fault);
         PresetsAndThePickLayer(frame, fault);
         ClassAmountsInTheViewSection(frame, fault);
+        HistoryOutlineFollowsTheSelection(frame, fault);
+    }
+
+    // The lane's injected fault for the check below: a host that lets hover select a History entry.
+    public const string HoverFault = "d03-history-hover";
+
+    // C14 (ADR-D03.16), the record's Look Lab check of the history outline. On Look Lab's own History dock: hover over
+    // an entry's row selects nothing and outlines nothing; a press on the row selects the entry, marks its row and
+    // hands the host the pieces that entry moved, which the outline's rule draws in the moved set's cue under the
+    // hover's and the selection's outlines; another entry's press moves the outline to that entry's pieces; a press on
+    // the selected row clears it. An open history view follows the selection by its binding, and the main pair's
+    // binding never changes. Before a host follows the dock, and after it stops, a row takes no press. The check prints
+    // its result line, and leaves the dock and the frame as they were.
+    private static void HistoryOutlineFollowsTheSelection(ChromeFrame frame, string fault)
+    {
+        LabDemo demo = LabFrame.DemoOf(frame); HistoryPanel history = demo.History; MoveHistory moves = demo.Moves;
+        Require(history.Selected == null && !history.ShowLayout && moves.Entries.Count >= 2, fault, "Look Lab's History does not open on its moves with entries and nothing selected");
+        var map = new StatusPatterns.SampleMap("check", new[] { new[] { 3, 5 }, new[] { 8 }, new[] { 5, 13 } }, new[] { 1 });
+        const int pieces = 16;
+        var handed = new List<bool[]?>();
+        Control RowOf(string id) => history.List.GetChildren().OfType<Control>().Single(row => row.HasMeta("entry") && row.GetMeta("entry").AsString() == id);
+        static void Press(Control row) => row.EmitSignal(Control.SignalName.GuiInput, new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = true, Position = new Vector2(4, 4) });
+        // A dock that no host follows is as it was: its rows take no press.
+        Press(RowOf(moves.Entries[0].Id));
+        Require(!history.Selects && history.Selected == null, fault, "a History dock that no host follows took a press as a selection");
+        (Action open, Action close, Action stop) = HistoryViewPanel.Follow(frame, history, handed.Add, () => HistoryViews.Moved(moves, history.Selected, map, pieces));
+        ViewBinding? pair = frame.BindingOf(FrameModel.Pair);
+        int revision = moves.Revision;
+        static int[] Set(bool[]? moved) => moved == null ? Array.Empty<int>() : Enumerable.Range(0, moved.Length).Where(piece => moved[piece]).ToArray();
+        int[] Wanted(string id) => Set(HistoryViews.Moved(moves, id, map, pieces));
+        string first = moves.Entries[0].Id, last = moves.Entries[^1].Id;
+        try
+        {
+            // The injected fault wires hover to the selection, as a host must not.
+            if (fault == HoverFault)
+                foreach (HistoryEntry entry in moves.Entries) { string id = entry.Id; RowOf(id).MouseEntered += () => history.Select(id); }
+            Control hovered = RowOf(last);
+            hovered.EmitSignal(Control.SignalName.MouseEntered);
+            hovered.EmitSignal(Control.SignalName.GuiInput, new InputEventMouseMotion { Position = new Vector2(4, 4) });
+            Require(history.Selected == null && handed.Count == 0, fault, "hover over a History entry selected it or drew the outline");
+
+            Press(RowOf(last));
+            Require(history.Selected == last && handed.Count == 1 && Wanted(last).Length > 0 && Set(handed[^1]).SequenceEqual(Wanted(last)), fault,
+                $"a press on a History entry did not hand the host the pieces it moved: {string.Join(",", Set(handed.LastOrDefault()))}");
+            Require(RowOf(last) is PanelContainer marked && marked.ThemeTypeVariation.ToString() == "RowSelected"
+                && RowOf(first) is PanelContainer plain && plain.ThemeTypeVariation.ToString() == "Row", fault, "the selected entry's row is not the one marked");
+            // The outline's rule: the moved pieces in the moved set's cue, the rest as they were, later outlines on top.
+            var outline = new byte[pieces]; outline[0] = 2;
+            HistoryViews.Outline(outline, handed[^1]);
+            int[] cued = Enumerable.Range(0, pieces).Where(piece => outline[piece] == JumbleOverlay.Entry).ToArray();
+            Require(cued.SequenceEqual(Wanted(last)) && outline[0] == 2, fault, "the outline is not the selected entry's moved set in the moved set's cue");
+            int outlined = cued.Length;
+
+            // An open history view follows the selection by its binding; the main pair keeps its own.
+            open();
+            Require(frame.Model.IsOpen(HistoryViews.Pane) && frame.BindingOf(HistoryViews.Pane) == HistoryViews.Binding(moves, last), fault,
+                "the history view does not open bound to the selected entry: " + frame.BindingOf(HistoryViews.Pane)?.Words);
+            Press(RowOf(first));
+            Require(history.Selected == first && Set(handed[^1]).SequenceEqual(Wanted(first)) && frame.BindingOf(HistoryViews.Pane) == HistoryViews.Binding(moves, first)
+                && frame.BindingOf(HistoryViews.Pane)!.Source == BindingSource.History, fault,
+                "another entry's press did not move the outline and the view's binding to that entry");
+            Require(frame.BindingOf(FrameModel.Pair) == pair, fault, "a History selection changed the main pair's binding");
+            // A press on the selected row clears the selection: no outline, and the view shows the head.
+            Press(RowOf(first));
+            Require(history.Selected == null && handed[^1] == null && frame.BindingOf(HistoryViews.Pane) == HistoryViews.Head(moves), fault,
+                "a press on the selected entry did not clear the outline");
+            Require(moves.Revision == revision, fault, "selecting a History entry recorded an action");
+            GD.Print($"LOOKLAB_D03_HISTORY_OUTLINE entries={moves.Entries.Count} outlined={outlined}");
+        }
+        finally
+        {
+            stop();
+            close();
+        }
+        Press(RowOf(first));
+        Require(!frame.Model.IsOpen(HistoryViews.Pane) && history.Selected == null && !history.Selects && frame.BindingOf(FrameModel.Pair) == pair, fault,
+            "the check left the history view open, an entry selected or the rows taking a press");
     }
 
     // C13 (ADR-D03.20): the Inspector's View section holds one amount for each element class. An amount under 1 shows

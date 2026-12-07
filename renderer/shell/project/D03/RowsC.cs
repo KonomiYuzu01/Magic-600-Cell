@@ -28,7 +28,15 @@ public sealed class RowsC : IShellRows
     /// row, a table row): it opens an orbit's rail cell in place.
     /// </summary>
     public bool Handles(string command, string? argument) =>
-        command == ViewLink.Row || command == LocalPlans.DefaultRow || command == ViewPresets.RadialRow || (command == ResidualsView.Row && Sample?.Invoke() != null);
+        command == ViewLink.Row || command == LocalPlans.DefaultRow || command == ViewPresets.RadialRow || (command == ResidualsView.Row && Sample?.Invoke() != null)
+        || ((command == HistoryViews.OpenRow || command == HistoryViews.CloseRow) && argument == HistoryViews.Source && HistoryView != null);
+
+    /// <summary>
+    /// C14 (ADR-D03.16): opens and closes the history view, a free view bound to the selected History entry's position.
+    /// ShellChrome sets it with D02 on and sample data; without it the table's view.open and view.close are not handled here.
+    /// </summary>
+    internal static (Action Open, Action Close, Action Stop)? HistoryView { get; set; }
+    private static bool HistoryOpen => Frame?.Invoke() is { } frame && GodotObject.IsInstanceValid(frame) && frame.Model.IsOpen(HistoryViews.Pane);
 
     /// <summary>C12 (ADR-D03.18): the views' presets, with D02 on; the radial row opens those of the view keys are routed to.</summary>
     internal static ViewPresets? Presets { get; set; }
@@ -45,6 +53,7 @@ public sealed class RowsC : IShellRows
         ResidualsView.Row => ResidualsView.ArgumentReason(argument),
         LocalPlans.DefaultRow => Plans is { } plans ? plans.RestoreReason(argument) : NoPlans,
         ViewPresets.RadialRow => Presets is { } presets && RowsA.OpenRadial != null ? presets.RadialReason(Routed().Id, argument) : ViewPresets.NoPresets,
+        HistoryViews.OpenRow or HistoryViews.CloseRow => HistoryViews.Reason(command, ShellLocal.Plan.Jumble, HistoryOpen),
         _ => null,
     };
 
@@ -63,6 +72,15 @@ public sealed class RowsC : IShellRows
             {
                 var rail = sample.Solve.Rail;
                 rail.Expand(orbit);
+            }
+            return;
+        }
+        // C14 (ADR-D03.16): the history view opens beside the pair and closes again. Unavailable in a Jumble session.
+        if (command == HistoryViews.OpenRow || command == HistoryViews.CloseRow)
+        {
+            if (HistoryView is { } view && HistoryViews.Reason(command, ShellLocal.Plan.Jumble, HistoryOpen) == null)
+            {
+                if (command == HistoryViews.OpenRow) view.Open(); else view.Close();
             }
             return;
         }
@@ -168,6 +186,17 @@ public sealed class RowsC : IShellRows
                 ["Global"] = GodotObject.IsInstanceValid(frame.Global) ? frame.Global.PickLayerWords : null,
                 ["Local"] = GodotObject.IsInstanceValid(frame.Local) ? frame.Local.PickLayerWords : null,
             };
+            // C14: the History dock's selection, the history view's binding (null while it is closed), the main
+            // pair's binding (it carries none: the pair shows the committed state) and how many pieces the last sent
+            // outline marks as moved by the selected entry.
+            if (Sample?.Invoke() is { } withHistory)
+                views["history"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["selected"] = withHistory.Demo.History.Selected,
+                    ["view_binding"] = frame.Model.IsOpen(HistoryViews.Pane) ? frame.BindingOf(HistoryViews.Pane)?.Words : null,
+                    ["pair_binding"] = frame.BindingOf(FrameModel.Pair)?.Words,
+                    ["moved"] = ShellStyle.SentMoved,
+                };
             views["frame_marks"] = frame.PaneMarks().Select(mark => mark.Words).ToArray();
             views["pane_marks"] = frame.FindChildren("PaneMarks", "HBoxContainer", true, false).OfType<HBoxContainer>()
                 .Where(row => !row.IsQueuedForDeletion() && row.IsVisibleInTree())

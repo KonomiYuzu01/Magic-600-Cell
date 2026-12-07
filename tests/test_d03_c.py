@@ -433,7 +433,8 @@ class SampleStatus(unittest.TestCase):
         self.assertIn('Path.Combine(Path.GetDirectoryName(ShellJumble.JumbleFolder()) ?? "", "d03", MapFile);', draft)
         feed = draft[draft.index("public static StatusPatterns.PreviewFeed? Feed()"):draft.index("public static string Source(")]
         self.assertIn("if (!ShellChrome.SampleOn", feed)
-        self.assertIn("map.State != ShellJumble.Bound", feed)
+        self.assertIn("if (Map() is not { } map) return null;", feed)
+        self.assertIn("return _map is { } map && map.State == ShellJumble.Bound ? map : null;", feed)
         self.assertIn("StatusPatterns.SampleFeed(map, model.Pending, model.Scrub, CorePlaces.Pieces)", feed)
         self.assertIn("catch (Exception error) when (error is IOException", feed)
         self.assertIn("fromSample && fed && pattern != StatusPatterns.Protected - 1 ? SampleSource : \"fed\"", draft)
@@ -665,7 +666,7 @@ class CameraLink(unittest.TestCase):
 
     def test_rows_c_carries_it_and_changes_only_the_link_and_its_mark(self):
         rows = text(PROJECT / "D03" / "RowsC.cs")
-        self.assertIn("command == ViewLink.Row || command == LocalPlans.DefaultRow || command == ViewPresets.RadialRow || (command == ResidualsView.Row && Sample?.Invoke() != null);", rows)
+        self.assertIn("command == ViewLink.Row || command == LocalPlans.DefaultRow || command == ViewPresets.RadialRow || (command == ResidualsView.Row && Sample?.Invoke() != null)\n", rows)
         self.assertIn("ViewLink.Row => ViewLink.ArgumentReason(argument),", rows)
         execute = rows[rows.index("public void Execute("):rows.index("public void Dump(")]
         self.assertIn("ShellLocal.Linked = linked;", execute)
@@ -793,7 +794,7 @@ class ResidualsRow(unittest.TestCase):
         self.assertIn(f'"{c.NO_ORBIT}"', solving)
         self.assertIn(f'public const string NoOrbit = "{c.NO_ORBIT}";', text(LAB / "app" / "Chrome" / "Model" / "Frame.cs"))
         rows = text(PROJECT / "D03" / "RowsC.cs")
-        self.assertIn("command == ViewLink.Row || command == LocalPlans.DefaultRow || command == ViewPresets.RadialRow || (command == ResidualsView.Row && Sample?.Invoke() != null);", rows)
+        self.assertIn("command == ViewLink.Row || command == LocalPlans.DefaultRow || command == ViewPresets.RadialRow || (command == ResidualsView.Row && Sample?.Invoke() != null)\n", rows)
         self.assertIn('views["rail_expanded"] = sample.Solve.Rail.Expanded;', rows)
         self.assertIn('("D03CResidualsRowOpensTheOrbitsCell", D03CResidualsRowOpensTheOrbitsCell)', text(LAB / "tests" / "D03CTests.cs"))
         run = imported("d02_run")
@@ -1509,6 +1510,113 @@ class C13ClassOpacity(unittest.TestCase):
         ui = text(LAB / "app" / "Live" / "D03UiC.cs")
         self.assertEqual(ui.count("ClassAmountsInTheViewSection(frame, fault)"), 1)
         self.assertIn("static void ClassAmountsInTheViewSection(", ui)
+
+
+class C14HistoryViews(unittest.TestCase):
+    """C14 (ADR-D03.16; T2-Q2 (3), T2-K3; D03-C-03, C-06 part): selecting a History entry binds the history view to
+    that position and outlines, on the main pair, the pieces the entry moved; hover binds nothing; the pair's own
+    binding is never set; a Jumble session has no history view. The behaviour is the console tests' (D03C14*) and the
+    d03-ui lane's check with its injected fault; these pin the rule, the dock's selection, the hosts' wiring and the
+    shell's style path."""
+
+    def test_the_model_binds_by_the_entry_and_keeps_the_rows_words(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "HistoryViews.cs")
+        for needs in ('public const string OpenRow = "view.open", CloseRow = "view.close", Source = "history";',
+                      'public const string InJumble = "history views are not available in a Jumble session";',
+                      "jumble ? InJumble : command == OpenRow ? (open ? AlreadyOpen : null) : open ? null : NotOpen;",
+                      "Span(moves, selected) is { } span ? ViewBinding.At(span.First + span.Count, Count(moves)) : Head(moves);",
+                      "foreach (int piece in map.Moves[move % map.Moves.Count]) moved[piece] = true;",
+                      "if (moved[piece]) outline[piece] = JumbleOverlay.Entry;",
+                      'public const string OutlineSlot = "outline.history.moved";'):
+            self.assertIn(needs, model)
+        # The rows are the frozen table's own: nothing is added to it and no draft row stands in.
+        table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        ids = {row["id"] for row in table["commands"]}
+        self.assertLessEqual({"view.open", "view.close"}, ids)
+        self.assertNotIn("history.view", text(LAB / "data" / "design" / "command-rows-draft.json"))
+
+    def test_the_dock_selects_by_a_press_and_never_by_hover(self):
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        dock = panels[panels.index("public sealed partial class HistoryPanel : VBoxContainer"):]
+        self.assertIn("public bool Selects { get; set; }", dock)
+        self.assertIn("public string? Selected { get; private set; }", dock)
+        self.assertIn("if (entry != null && Moves.Entries.All(e => e.Id != entry)) entry = null;", dock)
+        row = dock[dock.index("HistoryEntry entry = Moves.Entries[index];"):dock.index("// ADR-D03.35: the first-completed-orbit moment")]
+        self.assertIn("Control row = Row(t, Selected == entry.Id, undone,", row)
+        # A row takes a press only where a host follows the selection, so a dock nobody follows is as it was.
+        self.assertLess(row.index("if (Selects)"), row.index("row.GuiInput += input =>"))
+        self.assertIn("Select(Selected == entry.Id ? null : entry.Id);", row)
+        self.assertIn("public void Select(string? entry)", dock)
+        self.assertEqual(len(re.findall(r"(?<![.\w])Select\(", dock)), 2)
+        for hover in ("MouseEntered", "MouseExited", "InputEventMouseMotion"):
+            self.assertNotIn(hover, row)
+        # A commit after an undo moves the entry off the line: it is no selection then.
+        self.assertEqual(dock.count("DropStaleSelection();"), 2)
+
+    def test_the_view_follows_the_selection_and_the_pair_is_never_bound(self):
+        panel = text(LAB / "app" / "Chrome" / "Ui" / "HistoryViewPanel.cs")
+        self.assertIn("public static (Action Open, Action Close, Action Stop) Follow(ChromeFrame frame, HistoryPanel history, Action<bool[]?> outline, Func<bool[]?> moved)", panel)
+        self.assertIn("frame.Bind(HistoryViews.Pane, HistoryViews.Binding(history.Moves, history.Selected));", panel)
+        self.assertIn("outline(moved());", panel)
+        self.assertIn("history.Selects = true; history.Refresh();", panel)
+        self.assertIn("history.Selects = false; history.Refresh();", panel)
+        # Only the history view's pane is bound or added: the main pair keeps the binding it has.
+        self.assertEqual(panel.count("frame.Bind("), 1)
+        self.assertEqual(panel.count("frame.AddPane(HistoryViews.Pane,"), 1)
+        self.assertNotIn("FrameModel.Pair,", panel.replace("frame.Model.Drop(HistoryViews.Pane, FrameModel.Pair, DropZone.Right);", ""))
+        for hover in ("MouseEntered", "Hover"):
+            self.assertNotIn(hover, panel)
+        # No other file of the shared library or of the shell takes a History selection's binding (the lane's check
+        # reads it to compare).
+        every = "".join(text(path) for path in list((LAB / "app").rglob("*.cs")) + list(PROJECT.rglob("*.cs")) if path.name != "D03UiC.cs")
+        self.assertEqual(every.count("HistoryViews.Binding("), 2)
+
+    def test_only_the_shell_turns_it_on_with_d02_on_and_sample_data(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)\n        {\n            FeedbackModel jobs")
+        block = chrome[on:chrome.index("\n        }\n", on)]
+        self.assertIn("HistoryPanel sampleHistory = sample.Demo.History;", block)
+        self.assertIn("ShellStyle.MovedNow = () => HistoryViews.Moved(sampleHistory.Moves, sampleHistory.Selected, StatusDraft.Map(), ShellStyle.PieceCount);", block)
+        self.assertIn("RowsC.HistoryView = HistoryViewPanel.Follow(frame, sampleHistory, _ => ShellStyle.Invalidate(), ShellStyle.MovedNow);", block)
+        self.assertEqual(chrome.count("HistoryViewPanel.Follow("), 1)
+        self.assertEqual(chrome.count("ShellStyle.MovedNow = "), 1)
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("|| ((command == HistoryViews.OpenRow || command == HistoryViews.CloseRow) && argument == HistoryViews.Source && HistoryView != null);", rows)
+        self.assertEqual(rows.count("HistoryViews.Reason(command, ShellLocal.Plan.Jumble, HistoryOpen)"), 2)
+        self.assertIn("if (command == HistoryViews.OpenRow) view.Open(); else view.Close();", rows)
+        for key in ("selected", "view_binding", "pair_binding", "moved"):
+            self.assertIn(f'["{key}"] = ', rows)
+        # Look Lab's own host follows nothing: its History dock takes no press.
+        live = "".join(text(path) for path in (LAB / "app" / "Live").rglob("*.cs") if path.name != "D03UiC.cs")
+        self.assertNotIn("HistoryViewPanel", live)
+        self.assertNotIn(".Selects", live)
+
+    def test_the_style_draws_the_moved_set_under_the_later_outlines(self):
+        style = text(PROJECT / "D02" / "ShellStyle.cs")
+        self.assertIn("public static Func<bool[]?>? MovedNow { get; set; }", style)
+        apply = style[style.index("public static int Apply(HostLibrary library, IntPtr host, ulong revision, ulong? bound)"):]
+        # Asked each time the style is sent, so the outline is true of the state bound then.
+        self.assertLess(apply.index("bool[]? entryMoved = MovedNow?.Invoke();"), apply.index("HistoryViews.Outline(outline, entryMoved);"))
+        self.assertIn("if (entryMoved?.Length != PieceCount) entryMoved = null;", apply)
+        self.assertLess(apply.index("HistoryViews.Outline(outline, entryMoved);"), apply.index("if (ShellTurn.Flash is { } flash)"))
+        self.assertEqual(style.count("HistoryViews."), 1)
+        # The pieces come from the sample status map on the bound sample state it names, and from nowhere else.
+        draft = text(PROJECT / "D03" / "StatusDraft.cs")
+        self.assertIn("public static StatusPatterns.SampleMap? Map()", draft)
+        self.assertIn("return _map is { } map && map.State == ShellJumble.Bound ? map : null;", draft)
+
+    def test_the_checks_are_registered_and_the_lane_reads_the_result(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C14ASelectedEntryBindsTheHistoryView", "D03C14TheOutlineIsTheSelectedEntrysMovedSet", "D03C14HistoryViewsAreOffInAJumbleSession"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        ui = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertEqual(ui.count("HistoryOutlineFollowsTheSelection(frame, fault)"), 1)
+        self.assertIn('public const string HoverFault = "d03-history-hover";', ui)
+        self.assertIn('GD.Print($"LOOKLAB_D03_HISTORY_OUTLINE entries={moves.Entries.Count} outlined={outlined}");', ui)
+        lane = text(LAB / "lane_d03.py")
+        self.assertIn('"d03-ui": (r"LOOKLAB_D03_HISTORY_OUTLINE entries=[1-9]\\d* outlined=[1-9]\\d*",),', lane)
+        self.assertIn('("d03-ui", "d03-history-hover"),', lane)
+        self.assertIn("if sum(re.fullmatch(also, line) is not None for line in result.stdout.splitlines()) != 1:", lane)
 
 
 if __name__ == "__main__":

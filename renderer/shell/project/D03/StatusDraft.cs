@@ -36,6 +36,20 @@ public static class StatusDraft
     public static StatusPatterns.PreviewFeed? Feed()
     {
         if (!ShellChrome.SampleOn || RowsC.Sample?.Invoke() is not { } mount) return null;
+        if (Map() is not { } map) return null;
+        var model = mount.Demo.Preview;
+        if (!ReferenceEquals(_last.Preview, model.Pending) || _last.Scrub != model.Scrub)
+            _last = (model.Pending, model.Scrub, StatusPatterns.SampleFeed(map, model.Pending, model.Scrub, CorePlaces.Pieces));
+        return _last.Feed;
+    }
+
+    /// <summary>
+    /// The sample status map on the bound sample state it names, else none. C14 reads the pieces a History entry's
+    /// moves stand for from it, as the draft's preview does.
+    /// </summary>
+    public static StatusPatterns.SampleMap? Map()
+    {
+        if (!ShellChrome.SampleOn) return null;
         if (!_read)
         {
             _read = true;
@@ -46,11 +60,7 @@ public static class StatusDraft
                 Safe.Report(error);
             }
         }
-        if (_map is not { } map || map.State != ShellJumble.Bound) return null;
-        var model = mount.Demo.Preview;
-        if (!ReferenceEquals(_last.Preview, model.Pending) || _last.Scrub != model.Scrub)
-            _last = (model.Pending, model.Scrub, StatusPatterns.SampleFeed(map, model.Pending, model.Scrub, CorePlaces.Pieces));
-        return _last.Feed;
+        return _map is { } map && map.State == ShellJumble.Bound ? map : null;
     }
 
     /// <summary>A pattern's source in the dump: "sample" for a pattern the sample draft fed (never Protected), else "fed".</summary>

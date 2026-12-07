@@ -37,6 +37,9 @@ internal static partial class Program
         ("D03C13OnlyAFullClassIsPicked", D03C13OnlyAFullClassIsPicked),
         ("D03C13TheViewSectionSetsEachViewsAmounts", D03C13TheViewSectionSetsEachViewsAmounts),
         ("D03C13AViewDrawsTheStrongerState", D03C13AViewDrawsTheStrongerState),
+        ("D03C14ASelectedEntryBindsTheHistoryView", D03C14ASelectedEntryBindsTheHistoryView),
+        ("D03C14TheOutlineIsTheSelectedEntrysMovedSet", D03C14TheOutlineIsTheSelectedEntrysMovedSet),
+        ("D03C14HistoryViewsAreOffInAJumbleSession", D03C14HistoryViewsAreOffInAJumbleSession),
     };
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
@@ -884,5 +887,89 @@ internal static partial class Program
         // Every piece takes the class's state but a protection conflict (StatusPatterns.Outside with no member).
         bool[] outside = StatusPatterns.Outside(6, _ => false, piece => piece == 4);
         Sequence(outside, new[] { true, true, true, true, false, true }, "the whole view but the conflict");
+    }
+
+    private static MoveHistory C14History()
+    {
+        var moves = new MoveHistory();
+        moves.Commit("hand", "First", "10:00", "commit First", new[] { "a1", "a2" });
+        moves.Commit("macro", "Second", "10:01", "commit Second", new[] { "b1", "b2", "b3" });
+        moves.Commit("script", "Third", "10:02", "commit Third", new[] { "c1" });
+        return moves;
+    }
+
+    // C14 (ADR-D03.16; T2-Q2 (3)): a history view is bound to the position after the selected entry's last move, in
+    // moves; with no selection it is bound to the head. An undo moves the head and no selected entry's position.
+    private static void D03C14ASelectedEntryBindsTheHistoryView()
+    {
+        MoveHistory moves = C14History();
+        string first = moves.Entries[0].Id, second = moves.Entries[1].Id, third = moves.Entries[2].Id;
+        Equal(HistoryViews.Count(moves), 6, "the moves of the line");
+        Check(HistoryViews.Span(moves, first) == (0, 2) && HistoryViews.Span(moves, second) == (2, 3) && HistoryViews.Span(moves, third) == (5, 1) && HistoryViews.Span(moves, "t-9999") == null && HistoryViews.Span(moves, null) == null, "an entry's moves");
+        Equal(HistoryViews.Binding(moves, second).Words, "history 5 of 6", "the second entry's binding");
+        Equal(HistoryViews.Binding(moves, first).Words, "history 2 of 6", "the first entry's binding");
+        Equal(HistoryViews.Binding(moves, third), ViewBinding.At(6, 6), "the last entry's binding");
+        Check(HistoryViews.Binding(moves, second).Source == BindingSource.History, "a history view's source is not a history position");
+        // With no selection, or an entry that is not in the line, the view is bound to the head.
+        Equal(HistoryViews.Binding(moves, null), ViewBinding.At(6, 6), "the head with nothing selected");
+        Equal(HistoryViews.Binding(moves, "t-9999"), HistoryViews.Head(moves), "an entry that is not in the line");
+        Check(moves.Undo(), "the undo");
+        Equal(HistoryViews.Head(moves), ViewBinding.At(5, 6), "the head after an undo");
+        Equal(HistoryViews.Binding(moves, second), ViewBinding.At(5, 6), "the selected entry's position after an undo");
+        Equal(HistoryViews.Binding(moves, third), ViewBinding.At(6, 6), "an undone entry's position");
+        Check(moves.StepBack(), "the step back");
+        Equal(HistoryViews.Head(moves), ViewBinding.At(4, 6), "the head inside an entry");
+        Equal(HistoryViews.Binding(moves, second), ViewBinding.At(5, 6), "the selected entry's position with the head inside it");
+        // No call here gives the main pair a binding: every binding made is a history position, and only for the view.
+        Check(new[] { first, second, third, null }.All(id => HistoryViews.Binding(moves, id).Source == BindingSource.History), "a binding that is not a history position");
+        // What the view says on sample data: its position, the entry and its moves, and that no snapshot is drawn.
+        IReadOnlyList<string> lines = HistoryViews.Lines(moves, second);
+        Equal(lines[0], "Shows the state after move 5 of 6", "the view's first line");
+        Check(lines.Any(line => line.Contains("Second") && line.Contains("macro") && line.Contains(second)) && lines.Contains("Moves 3 to 5:") && lines.Contains("    b1") && lines.Contains("    b3") && lines[^1] == HistoryViews.NoSnapshot,
+            "the view's words: " + string.Join(" | ", lines));
+        Check(HistoryViews.Lines(moves, third).Contains("Move 6:"), "an entry of one move");
+        Check(HistoryViews.Lines(moves, null).Contains(HistoryViews.NoSelection) && HistoryViews.Lines(moves, null)[^1] == HistoryViews.NoSnapshot, "the view's words with nothing selected");
+        var longer = new MoveHistory(); longer.Commit("hand", "Long", "10:00", "commit Long", Enumerable.Range(1, HistoryViews.ShownMoves + 3).Select(i => "m" + i).ToArray());
+        Check(HistoryViews.Lines(longer, longer.Entries[0].Id).Contains("    and 3 more"), "a long entry's moves are not cut with their count");
+    }
+
+    // C14: the main pair's outline is the set of pieces the selected entry moved, by the sample status map, in the
+    // cue a moved set already has; the hover's and the selection's outlines, drawn after it, stay on top.
+    private static void D03C14TheOutlineIsTheSelectedEntrysMovedSet()
+    {
+        MoveHistory moves = C14History();
+        string first = moves.Entries[0].Id, second = moves.Entries[1].Id, third = moves.Entries[2].Id;
+        var map = new StatusPatterns.SampleMap("check", new[] { new[] { 1, 2 }, new[] { 4 }, new[] { 2, 7 } }, new[] { 9 });
+        static int[] Set(bool[]? moved) => moved == null ? Array.Empty<int>() : Enumerable.Range(0, moved.Length).Where(piece => moved[piece]).ToArray();
+        // The first entry holds moves 0 and 1; the second 2, 3 and 4 (the map's entries 2, 0 and 1); the third move 5 (entry 2).
+        Sequence(Set(HistoryViews.Moved(moves, first, map, 12)), new[] { 1, 2, 4 }, "the first entry's moved pieces");
+        Sequence(Set(HistoryViews.Moved(moves, second, map, 12)), new[] { 1, 2, 4, 7 }, "the second entry's moved pieces");
+        Sequence(Set(HistoryViews.Moved(moves, third, map, 12)), new[] { 2, 7 }, "the third entry's moved pieces");
+        Check(HistoryViews.Moved(moves, null, map, 12) == null && HistoryViews.Moved(moves, "t-9999", map, 12) == null && HistoryViews.Moved(moves, first, null, 12) == null, "a moved set with no selection or no map");
+        // The set is the entry's, wherever the head is: an undo changes no entry's moved pieces.
+        moves.Undo(); moves.Undo();
+        Sequence(Set(HistoryViews.Moved(moves, third, map, 12)), new[] { 2, 7 }, "an undone entry's moved pieces");
+        // The cue is D02's for a moved set; a piece that is not moved keeps its outline; later outlines stay on top.
+        var outline = new byte[12]; outline[0] = 3; outline[2] = 5;
+        HistoryViews.Outline(outline, HistoryViews.Moved(moves, third, map, 12));
+        Check(outline[2] == JumbleOverlay.Entry && outline[7] == JumbleOverlay.Entry && outline[0] == 3 && outline.Count(value => value == JumbleOverlay.Entry) == 2, "the outline is not the moved set in the moved set's cue");
+        outline[7] = 1;
+        Check(outline[7] == 1 && outline[2] == JumbleOverlay.Entry, "an outline drawn after the moved set does not stay on top");
+        var untouched = new byte[12]; HistoryViews.Outline(untouched, null);
+        Check(untouched.All(value => value == 0), "no moved set drew an outline");
+        Equal(HistoryViews.OutlineSlot, "outline.history.moved", "the art hooks list's slot");
+    }
+
+    // C14: history views are unavailable in a Jumble session, whatever is open; on the base puzzle the view opens once
+    // and closes only while it is open. The rows are the table's own.
+    private static void D03C14HistoryViewsAreOffInAJumbleSession()
+    {
+        foreach (string row in new[] { HistoryViews.OpenRow, HistoryViews.CloseRow })
+            foreach (bool open in new[] { false, true })
+                Equal(HistoryViews.Reason(row, true, open), HistoryViews.InJumble, $"{row} in a Jumble session");
+        Check(HistoryViews.Reason(HistoryViews.OpenRow, false, false) == null && HistoryViews.Reason(HistoryViews.OpenRow, false, true) == HistoryViews.AlreadyOpen, "the open row on the base puzzle");
+        Check(HistoryViews.Reason(HistoryViews.CloseRow, false, true) == null && HistoryViews.Reason(HistoryViews.CloseRow, false, false) == HistoryViews.NotOpen, "the close row on the base puzzle");
+        CommandRegistry table = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Check(table.Commands.ContainsKey(HistoryViews.OpenRow) && table.Commands.ContainsKey(HistoryViews.CloseRow), "view.open or view.close is not a row of the command table");
     }
 }

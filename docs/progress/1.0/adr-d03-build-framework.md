@@ -1916,6 +1916,36 @@ Block 3: 39 hours, 7 steps.
   history; hover binds nothing; the main pair's binding stays committed (a test). The main pair outlines the present
   places of the pieces the selected entry moved, with the cue D02 already uses for a moved set. In a Jumble session
   the history view reads unavailable. A Look Lab check script for the outline (the record's one Look Lab check).
+- **As built:**
+  - The selection is the History dock's own (`Chrome/Ui/SessionPanels.cs`, `HistoryPanel.Selected`): a press on an
+    entry's row selects it and marks the row, a press on the selected row clears it, and Enter or Space does the same
+    on a focused row. Hover selects nothing. A commit after an undo takes the entry off the line, and then it is no
+    selection. Rows take a press only where a host follows the selection, so Look Lab's own dock and the shell's
+    own History dock are as they were.
+  - One history view, a free pane beside the pair. The table's `view.open` and `view.close`, each with the argument
+    `history`, open and close it; no row is added. Its binding is `ViewBinding.At` after the selected entry's last
+    move, counted in moves of the sample History, and the head's position with nothing selected. The pane's head
+    carries the binding chip, as every free view does.
+  - On sample data the view says its position, the entry and its moves in words, and says that the past state is
+    drawn there once the core opens a snapshot. No scene is drawn in it.
+  - The main pair's binding is never set by a selection (`Chrome/Ui/HistoryViewPanel.cs` binds its own pane only;
+    console test `D03C14ASelectedEntryBindsTheHistoryView` and the lane's check both hold the pair's binding fixed).
+  - The outline: the pieces an entry moved are the sample status map's, as the draft's preview reads them, so the
+    outline draws on the bound sample state that map names and on no other. The style path
+    (`D02/ShellStyle.cs`, `MovedNow`) asks for them each time the style is sent and draws them in the moved set's
+    cue (palette entry 15, the half-turn flash's), under the hover's and the selection's outlines. The art hooks
+    list's slot is `outline.history.moved`.
+  - In a Jumble session both rows read "history views are not available in a Jumble session".
+  - Only the shell turns it on, with D02 on and sample data. The dump gains `history` under the views: `selected`,
+    `view_binding`, `pair_binding` and `moved`.
+  - The Look Lab check is a check of the `d03-ui` mode (`Live/D03UiC.cs`, `HistoryOutlineFollowsTheSelection`), on
+    Look Lab's own History dock with a handler of its own in the host's place. It prints
+    `LOOKLAB_D03_HISTORY_OUTLINE entries=<n> outlined=<m>`, which `lane_d03.py` requires once with both counts above
+    zero, and the lane's second injected fault, `d03-history-hover`, wires hover to the selection and must fail. It
+    checks the rule and the wiring; how the outline looks on the pieces is the sitting's row 48.
+  - Not built here: a past state drawn in the history view (K2: the core opens a snapshot at a position), more than
+    one history view at a time, a style slot of the outline's own, and the moved pieces of a history that is not
+    the sample's (K2: the engine's own record of what a transaction moved).
 - **Machine:** L, F; the Look Lab check runs in the full tier's Godot lane. 8 hours.
 
 **C15. Compare.** ADR-D03.17; T2-Q3 (1), T2-K1; D03-C-07.
@@ -2152,6 +2182,8 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 45 | With `--d02 --sample`: run "orbit_plan" from the Scripts dock: Local's frame shows "plan: Orbit study" and its tooltip names each part; select a sticker and see that Local keeps its framing; run "Default Local plan" from the palette: the mark goes and Local re-frames on a selection again; the row then reads unavailable | C11 |
 | 46 | `d03-c-presets` through `d02_run.py`, about half a minute: it passes. Then by hand with `--d02 --sample`: press the switcher on Global's border and choose "Hopf rings", then the one on Local's border; run "View presets" from the palette and choose by digit; press 6 to 0 and see only the aimed view's pick mark and status line change, once per press; with `--d02` alone on the base puzzle the same keys work, and in a Jumble session they do nothing | C12 |
 | 47 | With `--d02 --sample`: open the Inspector, choose "Global" in the View section and drag "Stickers opacity" down: Global's pieces dim as soon as the amount leaves 1 and hide at 0, the label says "drawn dimmed" and then "drawn hidden", a click in Global picks nothing, and Local is as it was; click the label: Global is full and picks again. Drag "Cells opacity": the label says "kept, not drawn" and the scene does not change. Run "orbit_plan" and choose "Local": the plan's amounts show in the fields | C13 |
+
+| 48 | With `--d02 --sample` on the sample state the status map names: move the pointer over the entries of "History (sample)": nothing changes. Click an entry: its row is marked and both main views outline the pieces it moved, where they are now, in the cue a half-turn's flash uses; hover and select a piece and see those outlines on top. Click another entry: the outline moves. Run "Open a view" with `history` from the palette: a History view opens beside the pair, its chip names the position, and its words name the entry and its moves; click entries and see the chip follow, while the pair's chips stay as they were. Click the selected entry: the outline goes and the view names the head. Run "Close a view" with `history`. In a Jumble session both rows read unavailable with the reason | C14 |
 
 ### 12.7 The second wave
 
