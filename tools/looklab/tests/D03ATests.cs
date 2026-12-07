@@ -26,6 +26,7 @@ internal static partial class Program
         (nameof(D03A11EscArmsThenStops), D03A11EscArmsThenStops),
         (nameof(D03A13LayoutKeysLeaveWorkspaceSet), D03A13LayoutKeysLeaveWorkspaceSet),
         (nameof(D03A14TheCoreLoopsKeys), D03A14TheCoreLoopsKeys),
+        (nameof(D03A14SeatKeysAndTextKeepTheirKeys), D03A14SeatKeysAndTextKeepTheirKeys),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -459,6 +460,60 @@ internal static partial class Program
         foreach (Binding was in defaults.Bindings)
             if (was.Command != "workspace.set" && !(was.Context == Keymap.Global && (was.Key == "T" || was.Key == "D")))
                 Check(keys.Bindings.Contains(was), "the overlay changed " + was.Key + " in " + was.Context);
+    }
+
+    // A14 beside ADR-D02.42 (after the read of block 2). C, X and S are seat keys too. While a seat is held, a plain
+    // seat key is the seat's and runs no keymap row; with a modifier, or with no seat held, the view's row runs. A key
+    // that types runs no row while a text field holds the focus. The frame's key path asks both before a binding.
+    private static void D03A14SeatKeysAndTextKeepTheirKeys()
+    {
+        string tableText = File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json"));
+        CommandRegistry registry = CommandRegistry.FromTable(tableText);
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" })
+            registry.AddRows(Read(rows));
+        string defaultsText = Read("data/design/keymap.json");
+        Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, Keymap.Parse(defaultsText, registry));
+        SeatKeys seats = SeatKeys.Read(defaultsText) ?? throw new InvalidOperationException("the default keymap has no seat keys");
+        string[] seatKeys = seats.Held.Select(seat => seat.Key).ToArray();
+        Sequence(seatKeys, new[] { "Z", "X", "C", "S" }, "the placeholder seat keys changed: review A14's keys");
+        // The overlap: over a view, C and X carry the block and protection rows.
+        foreach (string view in new[] { "global-view", "local-view" })
+        {
+            Equal(keys.Resolve("C", new[] { view, Keymap.Global })?.Command, BlockKeys.AddRow, "C over " + view);
+            Equal(keys.Resolve("X", new[] { view, Keymap.Global })?.Command, BlockKeys.ProtectRow, "X over " + view);
+        }
+        // Off the views the letters run nothing.
+        foreach (string key in new[] { "C", "X", "Shift+C", "Shift+X", "Shift+E" })
+            Equal(keys.Resolve(key, new[] { Keymap.Global })?.Command, (string?)null, key + " off the views");
+        // A held seat takes its four plain keys; a modifier makes another key; no held seat takes none.
+        foreach (string key in seatKeys)
+        {
+            Check(KeyMapModel.SeatTakes(seats, true, key), "a held seat does not take " + key);
+            Check(!KeyMapModel.SeatTakes(seats, false, key), "a seat key is taken with no seat held: " + key);
+            Check(!KeyMapModel.SeatTakes(seats, true, "Shift+" + key), "a held seat takes Shift+" + key);
+        }
+        Check(!KeyMapModel.SeatTakes(seats, true, "E") && !KeyMapModel.SeatTakes(null, true, "X"), "a key that is no seat key is taken");
+        // A key that types: a printing character with no Ctrl, Alt or Meta. Function keys, Escape and chords still act.
+        Check(KeyMapModel.TypesText(false, false, false, 'x') && KeyMapModel.TypesText(false, false, false, 'X') && KeyMapModel.TypesText(false, false, false, ' '), "a typed key");
+        Check(!KeyMapModel.TypesText(true, false, false, 'z') && !KeyMapModel.TypesText(false, true, false, 'x') && !KeyMapModel.TypesText(false, false, true, 'x'), "a chord types");
+        Check(!KeyMapModel.TypesText(false, false, false, 0) && !KeyMapModel.TypesText(false, false, false, 27), "a key with no printing character types");
+        // The frame's key path: a held-back key is neither claimed nor run, and a typed key is left to a text field.
+        string frame = Read("app/Chrome/Ui/ChromeFrame.cs");
+        Check(frame.Contains("public Func<string, bool>? KeyHeldBack { get; set; }", StringComparison.Ordinal)
+            && frame.Contains("return KeyHeldBack?.Invoke(key) != true && Keys?.Resolve(key, KeyContexts()) is { } binding && (can == null || can(binding));", StringComparison.Ordinal)
+            && frame.Contains("if (KeyHeldBack?.Invoke(key) == true) return false;", StringComparison.Ordinal), "the frame does not hold a key back");
+        Check(frame.Contains("public bool TextFocusKeepsKeys { get; set; }", StringComparison.Ordinal)
+            && frame.Contains("if (TextFocusKeepsKeys && KeyMapModel.TypesText(key.CtrlPressed, key.AltPressed, key.MetaPressed, key.Unicode)", StringComparison.Ordinal),
+            "the frame does not leave a typed key to a text field");
+        // The shell holds the seat keys back while the Jumble host holds a seat, and turns the text rule on.
+        string shell = Repo("renderer/shell/project/ShellChrome.cs");
+        Check(shell.Contains("frame.KeyHeldBack = seatKey => KeyMapModel.SeatTakes(keyMap?.Seats, ShellJumble.Host?.SeatHeld == true, seatKey);", StringComparison.Ordinal),
+            "the shell does not hold the seat keys back");
+        Check(shell.Contains("frame.TextFocusKeepsKeys = true;", StringComparison.Ordinal), "the shell does not turn the text rule on");
+        Check(Read("app/Chrome/Ui/JumbleHost.cs").Contains("public bool SeatHeld => seat.Held;", StringComparison.Ordinal), "the Jumble host does not say a seat is held");
+        // The mounted frame's own check presses the keys (the d03-ui lane).
+        string ui = Read("app/Live/D03UiA.cs");
+        Check(ui.Contains("SeatAndTextKeysOnTheFramesKeyPath(host, frame, fault);", StringComparison.Ordinal), "the d03-ui lane does not press the keys");
     }
 
     // A14 (ADR-D03.30; T3-Q4 (A); D03-S-01, S-07 (part), S-10): the core loop's remaining keys. The D03 key overlay

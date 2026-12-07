@@ -372,6 +372,7 @@ public static class CallLine
         var plain = new System.Text.StringBuilder();
         for (int i = 0; i < text.Length; i++)
         {
+            // One pattern, `'"' or '\\'` (C# 9): the next character is a quote or a backslash. It is not `(x is '"') || '\\'`.
             if (text[i] == '\\' && i + 1 < text.Length && text[i + 1] is '"' or '\\') i++;
             plain.Append(text[i]);
         }

@@ -711,6 +711,11 @@ public sealed class ShellChrome
             }
             // B27: the key map's four held seat entries (ADR-D02.42), from this build's keymap, in either mode.
             if (keyMap != null) keyMap.Seats = SeatKeys.Read(File.ReadAllText(Path.Combine(folder, "keymap.json")));
+            // ADR-D03 A14 beside ADR-D02.42: C, X and S are seat keys too. While the Jumble host holds a seat, a plain
+            // seat key is the seat's and runs no view row; with no seat held it runs only the view's row.
+            frame.KeyHeldBack = seatKey => KeyMapModel.SeatTakes(keyMap?.Seats, ShellJumble.Host?.SeatHeld == true, seatKey);
+            // A key that types runs no row while a text field holds the focus.
+            frame.TextFocusKeepsKeys = true;
             host.CoversSource = ShellJumble.Covers;
             host.RecordSource = ShellJumble.Record;
             host.RequestSource = ShellJumble.Request;

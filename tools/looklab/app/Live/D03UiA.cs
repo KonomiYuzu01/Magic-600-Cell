@@ -17,6 +17,102 @@ internal static class D03UiA
         SampleDockUndoActsOnTheSampleHistory(host, frame, fault);
         LongHistoryBuildsTheRowsInView(host, frame, fault);
         PaletteRunsTheHintAsWritten(host, frame, fault);
+        SeatAndTextKeysOnTheFramesKeyPath(host, frame, fault);
+    }
+
+    // A14 beside ADR-D02.42, on the mounted frame's own key path (ChromeFrame.Press and its unhandled-key handler).
+    // With no seat held, a plain C or X over a view runs only the view's row. While a seat is held, a plain seat key
+    // runs no row, and Shift+X, which is no seat key, still runs its row. With the palette or the shortcut sheet open
+    // the view keys run nothing. A typed x goes into an editing text field, and a focused field that is not editing
+    // lets no row run either.
+    private static void SeatAndTextKeysOnTheFramesKeyPath(Node host, ChromeFrame frame, string fault)
+    {
+        string root = OS.GetCmdlineUserArgs()[0];
+        string design = System.IO.Path.Combine(root, "tools/looklab/data/design");
+        var registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "command-rows-d02.json", "command-rows-draft.json", "command-rows-d03.json" })
+            registry.AddRows(System.IO.File.ReadAllText(System.IO.Path.Combine(design, rows)));
+        string defaultsText = System.IO.File.ReadAllText(System.IO.Path.Combine(design, "keymap.json"));
+        Keymap overlaid = Keymap.Parse(System.IO.File.ReadAllText(System.IO.Path.Combine(design, "keymap-d03.json")), registry, Keymap.Parse(defaultsText, registry));
+        SeatKeys? seats = SeatKeys.Read(defaultsText);
+        Require(seats != null, fault, "the default keymap has no seat keys");
+
+        Keymap? keptKeys = frame.Keys;
+        Func<IEnumerable<string>>? keptContexts = frame.Contexts;
+        Func<string, bool>? keptHeldBack = frame.KeyHeldBack;
+        bool keptTextRule = frame.TextFocusKeepsKeys;
+        var ran = new List<string>();
+        void Saw(Binding binding) => ran.Add(binding.Command);
+        bool seatHeld = false;
+        Viewport port = frame.GetViewport();
+        void TypeX()
+        {
+            foreach (bool down in new[] { true, false })
+                port.PushInput(new InputEventKey { Keycode = Godot.Key.X, Pressed = down, Unicode = down ? 'x' : 0 });
+        }
+        frame.KeyCommand += Saw;
+        try
+        {
+            if (frame.OpenOverlay is { } standing) standing.Close();
+            frame.Keys = overlaid;
+            frame.Contexts = () => new[] { "global-view" };
+            frame.KeyHeldBack = pressed => KeyMapModel.SeatTakes(seats, seatHeld, pressed);
+            frame.TextFocusKeepsKeys = true;
+
+            // No seat held: a plain C or X over a view runs only the view's row.
+            Require(frame.Press("X") && ran.Count == 1 && ran[0] == BlockKeys.ProtectRow, fault, "X over a view did not run its one row: " + string.Join(", ", ran));
+            ran.Clear();
+            Require(frame.Press("C") && ran.Count == 1 && ran[0] == BlockKeys.AddRow, fault, "C over a view did not run its one row: " + string.Join(", ", ran));
+            ran.Clear();
+
+            // A seat is held: its plain keys run no row; Shift+X is no seat key and still runs its row.
+            seatHeld = true;
+            Require(!frame.Press("X") && !frame.Press("C") && ran.Count == 0, fault, "a held seat's key also ran a view row: " + string.Join(", ", ran));
+            Require(frame.Press("Shift+X") && ran.Count == 1 && ran[0] == BlockKeys.ReleaseRow, fault, "Shift+X did not run its row while a seat is held");
+            seatHeld = false; ran.Clear();
+
+            // The palette, then the shortcut sheet: the view keys run nothing while either is open.
+            Require(frame.Press("Space") && frame.OpenOverlay != null, fault, "Space did not open the palette");
+            ran.Clear();
+            frame.Press("X"); frame.Press("C"); frame.Press("Shift+E");
+            Require(ran.Count == 0, fault, "a view key ran a row over the palette: " + string.Join(", ", ran));
+            Require(frame.Press("Escape") && frame.OpenOverlay == null, fault, "Esc did not close the palette");
+            Require(frame.Press("Shift+Slash") && frame.OpenOverlay != null, fault, "Shift+/ did not open the shortcut sheet");
+            ran.Clear();
+            frame.Press("X"); frame.Press("C"); frame.Press("Shift+E");
+            Require(ran.Count == 0, fault, "a view key ran a row over the shortcut sheet: " + string.Join(", ", ran));
+            Require(frame.Press("Escape") && frame.OpenOverlay == null, fault, "Esc did not close the shortcut sheet");
+            ran.Clear();
+
+            // A real key event with nothing focused reaches the frame and runs the row.
+            port.GuiReleaseFocus();
+            TypeX();
+            Require(ran.Count == 1 && ran[0] == BlockKeys.ProtectRow, fault, "a typed x over a view did not run its row: " + string.Join(", ", ran));
+            ran.Clear();
+            // A text field: focused and not editing, then editing. No row runs, and the editing field takes the x.
+            var field = new LineEdit();
+            host.AddChild(field);
+            field.GrabFocus();
+            // Leave edit mode where this engine has the call, so the field holds the focus without editing.
+            field.Call("unedit");
+            TypeX();
+            Require(ran.Count == 0, fault, "a typed x ran a row while a text field held the focus: " + string.Join(", ", ran));
+            field.Edit();
+            field.Text = "";
+            TypeX();
+            Require(ran.Count == 0 && field.Text == "x", fault, "an editing text field did not take the typed x: " + field.Text + " " + string.Join(", ", ran));
+            field.ReleaseFocus();
+            host.RemoveChild(field);
+            field.QueueFree();
+        }
+        finally
+        {
+            frame.KeyCommand -= Saw;
+            frame.Keys = keptKeys;
+            frame.Contexts = keptContexts;
+            frame.KeyHeldBack = keptHeldBack;
+            frame.TextFocusKeepsKeys = keptTextRule;
+        }
     }
 
     // Fix 5: in the palette, the hint's phrase "jumble.cap.name 91" without ">" shows typed mode's one row before Enter,

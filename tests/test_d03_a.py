@@ -876,5 +876,77 @@ class A12UsedKeysAreKept(unittest.TestCase):
         has(self, "public void Restore(string stored)", model)
 
 
+class A14SeatKeysAndTextFocus(unittest.TestCase):
+    """A14 beside ADR-D02.42, after the read of block 2: C, X and S are seat keys too.
+
+    The C# behaviour is tested by D03A14SeatKeysAndTextKeepTheirKeys (console) and by the d03-ui lane's
+    SeatAndTextKeysOnTheFramesKeyPath on the mounted frame; both run only in CI's LookLab lane. These pins hold the
+    lines in place.
+    """
+
+    def test_the_frame_holds_a_key_back_and_leaves_a_typed_key_to_a_text_field(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        claims = frame[frame.index("public bool Claims(string key"):frame.index("public bool Press(string key)")]
+        self.assertIn("return KeyHeldBack?.Invoke(key) != true && Keys?.Resolve(key, KeyContexts()) is { } binding", claims)
+        press = frame[frame.index("public bool Press(string key)"):frame.index("public override void _UnhandledKeyInput")]
+        # A held-back key is asked after the capture, the host keys and an open overlay, and before the keymap.
+        self.assertLess(press.index("if (overlay != null && overlay.Key(key)) return true;"),
+                        press.index("if (KeyHeldBack?.Invoke(key) == true) return false;"))
+        self.assertLess(press.index("if (KeyHeldBack?.Invoke(key) == true) return false;"),
+                        press.index("if (Keys?.Resolve(key, KeyContexts()) is not { } binding) return false;"))
+        unhandled = frame[frame.index("public override void _UnhandledKeyInput"):]
+        unhandled = unhandled[:unhandled.index("\n    }") + 6]
+        self.assertIn("if (TextFocusKeepsKeys && KeyMapModel.TypesText(key.CtrlPressed, key.AltPressed, key.MetaPressed, key.Unicode)\n"
+                      "            && GetViewport().GuiGetFocusOwner() is LineEdit or TextEdit) return;", unhandled)
+        self.assertLess(unhandled.index("TextFocusKeepsKeys"), unhandled.index("if (Press("))
+        # Both are off unless a host turns them on, so Look Lab is unchanged.
+        self.assertIn("public Func<string, bool>? KeyHeldBack { get; set; }", frame)
+        self.assertIn("public bool TextFocusKeepsKeys { get; set; }", frame)
+        lab = text(LAB / "app" / "Live" / "LabFrame.cs")
+        self.assertNotIn("KeyHeldBack", lab)
+        self.assertNotIn("TextFocusKeepsKeys", lab)
+
+    def test_the_model_says_which_keys_a_held_seat_takes(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "KeyMap.cs")
+        self.assertIn("public static bool SeatTakes(SeatKeys? seats, bool held, string key) => held && seats?.OfKey(key) != null;", model)
+        self.assertIn("public static bool TypesText(bool ctrl, bool alt, bool meta, long unicode) => !ctrl && !alt && !meta && unicode >= 32;", model)
+        self.assertIn("public bool SeatHeld => seat.Held;", text(LAB / "app" / "Chrome" / "Ui" / "JumbleHost.cs"))
+
+    def test_the_shell_turns_both_on_with_d02(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        seats = chrome.index('if (keyMap != null) keyMap.Seats = SeatKeys.Read(File.ReadAllText(Path.Combine(folder, "keymap.json")));')
+        after = chrome[seats:seats + 900]
+        self.assertIn("frame.KeyHeldBack = seatKey => KeyMapModel.SeatTakes(keyMap?.Seats, ShellJumble.Host?.SeatHeld == true, seatKey);", after)
+        self.assertIn("frame.TextFocusKeepsKeys = true;", after)
+        # Both sit in the D02 block that attaches the Jumble host.
+        attach = chrome.index("ShellJumble.Attach(parent, frame, palette")
+        self.assertLess(chrome.rindex("if (ShellJumble.On)", 0, attach), attach)
+        self.assertLess(attach, seats)
+
+    def test_the_mounted_frame_presses_the_keys_in_the_d03_ui_lane(self):
+        ui = text(LAB / "app" / "Live" / "D03UiA.cs")
+        self.assertEqual(ui.count("SeatAndTextKeysOnTheFramesKeyPath(host, frame, fault);"), 1)
+        check = ui[ui.index("private static void SeatAndTextKeysOnTheFramesKeyPath"):]
+        for needs in ('frame.Press("X") && ran.Count == 1 && ran[0] == BlockKeys.ProtectRow',
+                      'frame.Press("C") && ran.Count == 1 && ran[0] == BlockKeys.AddRow',
+                      '!frame.Press("X") && !frame.Press("C") && ran.Count == 0',
+                      'frame.Press("Shift+X") && ran.Count == 1 && ran[0] == BlockKeys.ReleaseRow',
+                      "a view key ran a row over the palette",
+                      "a view key ran a row over the shortcut sheet",
+                      "port.PushInput(new InputEventKey { Keycode = Godot.Key.X, Pressed = down, Unicode = down ? 'x' : 0 });",
+                      'ran.Count == 0 && field.Text == "x"'):
+            self.assertIn(needs, check)
+        # The check restores what it changed on the mounted frame.
+        for restored in ("frame.KeyCommand -= Saw;", "frame.Keys = keptKeys;", "frame.Contexts = keptContexts;",
+                         "frame.KeyHeldBack = keptHeldBack;", "frame.TextFocusKeepsKeys = keptTextRule;"):
+            self.assertIn(restored, check)
+
+    def test_the_a5_lane_counts_the_used_keys_part(self):
+        # Block 1's follow-up keeps the set of used keys as a view part ("frame.keyuse"), the sixteenth.
+        self.assertIn('app.ViewParts["frame.keyuse"]', text(LAB / "app" / "Live" / "LabFrame.cs"))
+        self.assertIn("restart=kept parts=16 checks=7", text(LAB / "lane_a5.py"))
+        self.assertIn("restart=kept parts=16 checks=7", text(LAB / "README.md"))
+
+
 if __name__ == "__main__":
     unittest.main()

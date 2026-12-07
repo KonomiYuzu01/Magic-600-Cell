@@ -573,6 +573,8 @@ public sealed partial class JumbleHost
 
     // The solver releases one twist of the held seat: one release, one requested check. Answers whether it was made.
     public bool ReleaseSeatTwist(int item) => seat.Release(item, Checks, jobs) != null;
+    // Whether a seat is held now. While it is, the seat keys are the seat's (KeyMapModel.SeatTakes).
+    public bool SeatHeld => seat.Held;
 
     // The sample jobs' clock, and each tick after its due checks completed (a test driver times its releases on it).
     public long Now => jobs.Now;

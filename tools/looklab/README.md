@@ -986,7 +986,7 @@ wired by hand in `app/Live/LabScripts.cs`, their values are sample values,
 and an edited program is checked but not saved.
 
 `python tools/looklab/check.py --godot` adds one result line,
-`LOOKLAB_A5_LIVE_PASS reloads=1 refusals=1 restart=kept parts=15 checks=7`, and
+`LOOKLAB_A5_LIVE_PASS reloads=1 refusals=1 restart=kept parts=16 checks=7`, and
 three faults that must fail their own check.
 
 The sweep (`app/Live/Sweep.cs`, mode `a5-sweep`) uses the whole frame the way
