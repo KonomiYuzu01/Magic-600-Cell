@@ -197,6 +197,8 @@ public sealed record PaletteRow(string Command, string? Argument, string Label, 
     public string? Alias { get; init; }
     // The host's shipped search words for the row (command-labels.json's aliases); a query matches them too.
     public string? Shipped { get; init; }
+    // ADR-D03.9 (A19): the row is a setting whose value differs from its default; the palette marks it.
+    public bool Changed { get; init; }
 }
 
 // The palette's rows (ADR-D01.18). A query only filters; the order comes from the solver's own pins, recency
@@ -225,6 +227,18 @@ public sealed class PaletteModel
         return new PaletteRow(command, argument, label ?? c.Label, CommandRegistry.Location(command), keymap.KeysFor(command, argument), unavailable(command, argument), c.Help, pins.Contains(id)) { Alias = aliases.TryGetValue(id, out string? alias) ? alias : null, Shipped = registry.ShippedAlias(command) };
     }
 
+    // ADR-D03.9 (A19): where the host gives its settings, each is a row of the "Settings" group: settings.show with the
+    // setting's id, under the setting's label and value. The group follows the commands; a pinned setting stays with
+    // the pins. With none given, or where the host has no settings.show row, the list is as it was.
+    public Func<IReadOnlyList<Setting>>? Settings { get; set; }
+
+    private PaletteRow SettingRow(Setting setting)
+    {
+        string id = SettingsList.Row + "|" + setting.Id;
+        return new PaletteRow(SettingsList.Row, setting.Id, setting.Line, SettingsList.Group + ": " + setting.Area, keymap.KeysFor(SettingsList.Row, setting.Id), unavailable(SettingsList.Row, setting.Id),
+            setting.Help, pins.Contains(id)) { Alias = aliases.TryGetValue(id, out string? alias) ? alias : null, Shipped = setting.Words, Changed = setting.Differs };
+    }
+
     public IReadOnlyList<PaletteRow> Rows(string query)
     {
         var rows = new List<PaletteRow>(); var seen = new HashSet<string>(StringComparer.Ordinal);
@@ -232,11 +246,19 @@ public sealed class PaletteModel
         // A command bound with an argument is a row of its own, under the binding's label.
         foreach (RadialEntry e in keymap.Bindings.Select(b => new RadialEntry(b.Command, b.Argument, b.Label)).Concat(keymap.Radials.Values.SelectMany(r => r.Entries)))
             if (e.Argument != null && seen.Add(e.Command + "|" + e.Argument)) rows.Add(Row(e.Command, e.Argument, e.Label));
+        // A setting already bound or in a radial menu is the same row; it takes the setting's label and value.
+        if (registry.Commands.ContainsKey(SettingsList.Row) && Settings?.Invoke() is { } settings)
+            foreach (Setting setting in settings)
+            {
+                int at = seen.Add(SettingsList.Row + "|" + setting.Id) ? -1 : rows.FindIndex(r => r.Command == SettingsList.Row && r.Argument == setting.Id);
+                if (at < 0) rows.Add(SettingRow(setting)); else rows[at] = SettingRow(setting);
+            }
         string[] terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         bool Matches(PaletteRow r) => terms.All(t => r.Label.Contains(t, StringComparison.OrdinalIgnoreCase) || r.Command.Contains(t, StringComparison.OrdinalIgnoreCase) || (r.Alias?.Contains(t, StringComparison.OrdinalIgnoreCase) ?? false)
             || (r.Shipped?.Contains(t, StringComparison.OrdinalIgnoreCase) ?? false));
         return rows.Where(Matches).Select((row, index) => (row, index))
             .OrderByDescending(x => x.row.Pinned)
+            .ThenBy(x => Settings != null && SettingsList.IsRow(x.row) ? 1 : 0)
             .ThenByDescending(x => uses.TryGetValue(x.row.Id, out var u) ? u.Last : 0)
             .ThenByDescending(x => uses.TryGetValue(x.row.Id, out var u) ? u.Count : 0)
             .ThenBy(x => x.index).Select(x => x.row).ToArray();

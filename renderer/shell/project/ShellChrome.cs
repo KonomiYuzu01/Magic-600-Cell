@@ -565,6 +565,28 @@ public sealed class ShellChrome
             sample.Demo.Tracker.Restored += radialEditor.Refresh;
             RowsA.OpenRadialEditor = radialEditor.Open;
         }
+        // ADR-D03 A19 (ADR-D03.9): the palette's "Settings" group lists every setting of appearance, motion, keys and
+        // tuning; settings.show opens a setting's panel at its live control; each control carries the mark while its
+        // value differs from its default. The family the window started with is the theme's default here, because the
+        // shell follows the system.
+        if (ShellJumble.On)
+        {
+            string startTheme = appearance.Look.Theme;
+            appearance.StartTheme = startTheme; appearance.DefaultMarks = true;
+            if (Tuning != null) Tuning.DefaultMarks = true;
+            KeySettings? KeysNow() => keyMap == null ? null : new KeySettings(sample != null ? sample.Scripts.Preset : keySets?.Name ?? KeySets.Default, keyMap.Disclosure.On, keyMap.Disclosure.Default,
+                sample != null, sample?.Scripts.Overrides.Bindings.Count ?? 0, sample?.Scripts.Overrides.Radials.Count ?? 0);
+            IReadOnlyList<Setting> SettingsNow() => SettingsList.Of(appearance.Look, KeysNow(), Tuning != null, startTheme);
+            commands.Settings = SettingsNow; RowsA.Settings = SettingsNow;
+            if (keyMap != null) { keyMap.Settings = () => KeysNow()!; keyMap.Ask += (askedRow, askedWith) => Execute(askedRow, askedWith); }
+            RowsA.ShowSetting = picked =>
+            {
+                if (picked.Panel == SettingsList.KeysPanel) { keyMap?.Reveal(picked.Control); return; }
+                Control? itsControl = picked.Panel == Magic600.Chrome.Tuning.PanelId ? Tuning?.ControlOf(picked) : appearance.FindChild(picked.Control, true, false) as Control;
+                if (itsControl != null) frame.RevealAndFocus(DockSide.Right, picked.Panel, itsControl);
+                else frame.Say(picked.Line + ": its control is not drawn here");
+            };
+        }
         helpCard.Learn += link => { Execute(link.Command, link.Argument); learnPane.Select(link.TopicId); };
         if (ShellJumble.On) learnPane.Command += Execute;
         radial.Chosen += entry => Execute(entry.Command, entry.Argument);

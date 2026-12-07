@@ -1729,6 +1729,28 @@ Block 2: 31 hours, 6 steps and 1 check commit.
 - **Add:** a "Settings" group in the palette that lists every setting of Appearance, motion, keys and Tuning, each a
   live control in its panel; a mark on every value that differs from its default (`Chrome/Ui/AppearancePanel.cs`,
   `KeyMapPanel.cs`; Tuning's panel by hook to B).
+- **As built:**
+  - `Chrome/Model/Settings.cs` is the one list: each setting names its area, the panel and the control that hold it,
+    its value and its default, both as the panel writes them. Appearance: theme, density, display scale, high
+    contrast, the comparison character, scene look and rewards. Motion: reduced motion. Keys: the key set, the new-key
+    marks and, where the host keeps them, the solver's own bindings. Tuning: the five seed knobs and, with the tuning
+    panel, the colour of every role of the family in force.
+  - The palette lists the list as the "Settings" group, under a heading, after the commands
+    (`PaletteModel.Settings`). A search finds a setting by its label, its value, its area, the group's name and the
+    word "changed", which lists every value that differs. A pinned setting stays with the pins. A setting's row is one
+    draft row, `settings.show` with the setting's id (CR-D03-16): it opens the setting's panel and puts the focus on
+    its live control. For a key setting it pins the key map open; for a role it switches Advanced on and narrows the
+    panel's search to the role.
+  - The mark is the tuning panel's own, an asterisk, with the default in its tooltip. The Appearance panel draws it
+    beside each control that differs and holds a Rewards control, which until now was a row only. The tuning panel
+    draws it after a knob's value; an overridden role already carried it. The key map's header holds the keys' live
+    controls with the mark: the key set (a press takes the next one), the new-key marks, and the solver's own bindings
+    (a press drops them), each asking for its row.
+  - The theme's default is the family the window started with, because the shell follows the system's scheme. The
+    new-key marks' default follows the levels: on once a level has opened keys.
+  - Not built: a motion preset has no model yet (`motion.preset.set` is a row only), so reduced motion is the one
+    motion setting. The solver's own bindings are listed only on sample data; the keymap store is K2's. The mark's
+    glyph is the art line's to replace.
 - **Machine:** L, F. 6 hours.
 
 Block 3: 39 hours, 7 steps.
@@ -1929,6 +1951,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-13 | `script.bar`, "Command bar": opens the bar at the routed view's foot; Enter in a view context | D6 |
 | CR-D03-14 | `grip.frame.radial` and `grip.frame.path`: the Grip frame radial and the row its entries run, with a path's two digits | A15 |
 | CR-D03-15 | `twist.radial`: the gripped cap's twist radial, in Draft only | A16 |
+| CR-D03-16 | `settings.show`: opens a setting's panel at its live control; the argument is the setting | A19 |
 
 The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
 
@@ -1971,6 +1994,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 40 | With a grip set, `--d02 --sample` and the route on Draft: "Twist menu" opens four pairs and the three half-turns, none over another; two digits append the twist's text to the active phase and the Draft line shows it; with the route on Direct the row is unavailable and says why | A16 |
 | 41 | With `--d02 --sample`: right-click a palette row, press "To View and display", then hold V: the row is the last entry and runs as its palette row does; `layout.undo` takes it out and `layout.redo` brings it back; the keymap export (`file.keymap.export`) writes the edited menu, and the row refuses a ninth entry in words | A17 |
 | 42 | The radial editor (`radial.edit radial.view`, or "Edit View and display" in the palette's row menu on that row) with `--d02 --sample`: drag an entry to another place and out of the ring; drag a row in from the list; Left, Right and Delete on a focused entry and the three buttons; each is one step in the layout history, and undo redraws the ring; the ring and the list fit at 1280 by 720; whether a drag needs a ghost under the pointer | A18 |
+| 43 | With `--d02`: open the palette and type "settings": the group under its heading after the commands; change the density and the display scale in the Appearance panel and see the asterisk beside each, its tooltip naming the default; type "changed" in the palette and see the two rows; run one and see the Appearance tab open with the focus on that control. Hold the key map's key and see "Set", "New-key marks" and (with `--sample`) "Own" in its header; press "Set" and see the mark. Move a knob in the tuning panel and see the asterisk after its value; run a role's settings row and see Advanced open at that role. | A19 |
 
 ### 12.7 The second wave
 

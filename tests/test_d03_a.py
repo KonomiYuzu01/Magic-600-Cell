@@ -1318,5 +1318,99 @@ class A18RadialEditor(unittest.TestCase):
         self.assertIn("Left, Right and Delete", step)
 
 
+class A19SettingsSearch(unittest.TestCase):
+    """A19 (ADR-D03.9; T1-Q5 (a); D03-F-16): the palette's "Settings" group finds every setting, each a live control in
+    its panel, and every value that differs from its default carries a mark."""
+
+    def test_one_list_holds_every_setting(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "Settings.cs")
+        self.assertIn("public sealed record Setting(string Id, string Area, string Label, string Panel, string Control, string Value, string Default)", model)
+        self.assertIn("public bool Differs => !string.Equals(Value, Default, StringComparison.Ordinal);", model)
+        self.assertIn('public const string Group = "Settings", Row = "settings.show", Mark = "*", None = "none";', model)
+        for area in ('AppearanceArea = "Appearance"', 'MotionArea = "Motion"', 'KeysArea = "Keys"', 'TuningArea = "Tuning"'):
+            self.assertIn(area, model)
+        for setting in ("appearance.theme", "appearance.density", "appearance.scale", "appearance.contrast", "appearance.character", "appearance.scene",
+                        "appearance.rewards", "motion.reduced", "keys.set", "keys.disclosure", "keys.own", '"tuning.knob." + id', '"tuning.role." + role'):
+            self.assertIn(setting, model)
+        # The list reads; nothing in it changes a value.
+        for never in ("SetTheme(", "SetDensity(", "SetKnob(", "SetOverride(", ".HighContrast =", ".Rewards =", ".ReducedMotion ="):
+            self.assertNotIn(never, model)
+
+    def test_the_palette_lists_the_group_after_the_commands(self):
+        commands = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
+        self.assertIn("public Func<IReadOnlyList<Setting>>? Settings { get; set; }", commands)
+        self.assertIn("if (registry.Commands.ContainsKey(SettingsList.Row) && Settings?.Invoke() is { } settings)", commands)
+        self.assertIn(".ThenBy(x => Settings != null && SettingsList.IsRow(x.row) ? 1 : 0)", commands)
+        self.assertIn("Shipped = setting.Words, Changed = setting.Differs", commands)
+        palette = text(LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs")
+        self.assertIn('heading.Name = "PaletteSettingsHead"', palette)
+        self.assertIn("if (row.Changed) { Label changed = ChromeWidgets.Text(SettingsList.Mark, \"AccentLabel\");", palette)
+        # Without settings the count line reads as it did.
+        self.assertIn('(settingRows == 0 ? $"{Rows.Count} commands" : $"{Rows.Count - settingRows} commands, {settingRows} settings")', palette)
+
+    def test_the_row_is_one_draft_row(self):
+        rows = json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]
+        row = next(r for r in rows if r["id"] == "settings.show")
+        self.assertEqual((row["kind"], row["contexts"], row["request"]), ("workspace", ["any"], "CR-D03-16"))
+        self.assertNotIn("key", row)
+        self.assertIn("Argument:", row["note"])
+        self.assertLessEqual(len(row["note"].split()), 30)
+        table = json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        self.assertNotIn("settings.show", json.dumps(table))
+
+    def test_each_panel_draws_the_mark_only_when_asked(self):
+        appearance = text(LAB / "app" / "Chrome" / "Ui" / "AppearancePanel.cs")
+        self.assertIn("public bool DefaultMarks { get => marks; set { if (marks == value) return; marks = value; Refresh(); } }", appearance)
+        self.assertIn("if (!marks) { column.AddChild(control); return; }", appearance)
+        self.assertIn("if (!marks) return;", appearance)
+        # Rewards has its control only with the marks on, and the panel's own words come from the one model.
+        self.assertIn("if (marks)\n        {", appearance)
+        self.assertIn("var rewards = new CheckButton { Name = SettingsList.RewardsControl,", appearance)
+        self.assertIn("internal static string Title(string id) => SettingsList.Title(id);", appearance)
+        self.assertIn("internal static string KnobText(Knob knob, double value) => SettingsList.KnobText(knob, value);", appearance)
+        tuning = text(LAB / "app" / "Chrome" / "Ui" / "TuningPanel.cs")
+        self.assertIn("public bool DefaultMarks { get => defaultMarks; set { if (defaultMarks == value) return; defaultMarks = value; Sync(); } }", tuning)
+        self.assertIn("if (DefaultMarks)\n                {", tuning)
+        self.assertIn("public Control? ControlOf(Setting setting)", tuning)
+        keys = text(LAB / "app" / "Chrome" / "Ui" / "KeyMapPanel.cs")
+        self.assertIn("public Func<KeySettings>? Settings { get; set; }", keys)
+        self.assertIn('private readonly HBoxContainer settingsBox = new() { Name = "KeyMapSettings", Visible = false };', keys)
+        self.assertIn("if (Settings?.Invoke() is { } settings && settings != settingsShown) ShowSettings(settings);", keys)
+        # A key control changes nothing itself: it asks for its row.
+        for ask in ('Safe.Raise(Ask, "keymap.preset.set", null);', 'Safe.Raise(Ask, KeyDisclosure.Row, on ? "on" : "off");', 'Safe.Raise(Ask, "keymap.defaults", null);'):
+            self.assertIn(ask, keys)
+
+    def test_the_shell_turns_it_on_with_d02(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        start = chrome.index("// ADR-D03 A19 (ADR-D03.9)")
+        block = chrome[start:chrome.index("helpCard.Learn +=", start)]
+        self.assertIn("if (ShellJumble.On)\n        {", block)
+        for line in ("appearance.StartTheme = startTheme; appearance.DefaultMarks = true;", "if (Tuning != null) Tuning.DefaultMarks = true;",
+                     "commands.Settings = SettingsNow; RowsA.Settings = SettingsNow;", "keyMap.Ask += (askedRow, askedWith) => Execute(askedRow, askedWith);",
+                     "frame.RevealAndFocus(DockSide.Right, picked.Panel, itsControl);", "keyMap?.Reveal(picked.Control);"):
+            self.assertIn(line, block)
+        # Nothing of it is set outside that block.
+        self.assertEqual(chrome.count("DefaultMarks = true"), 2)
+        self.assertEqual(chrome.count(".Settings = "), 3)
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        self.assertIn("SettingsList.Row => Settings != null,", rows)
+        self.assertIn("SettingsList.Row => SettingsList.Reason(Settings?.Invoke(), argument),", rows)
+        self.assertIn("case SettingsList.Row when SettingsList.Named(Settings?.Invoke(), argument) is { } setting: ShowSetting?.Invoke(setting); break;", rows)
+        self.assertIn("Settings = null; ShowSetting = null;", rows)
+
+    def test_the_checks_and_the_framework(self):
+        tests = text(LAB / "tests" / "D03ATests.cs")
+        for name in ("D03A19EverySetting", "D03A19TheSettingsGroup"):
+            self.assertEqual(tests.count(f"(nameof({name}), {name}),"), 1)
+        ui = text(LAB / "app" / "Live" / "D03UiA.cs")
+        self.assertIn("SettingsGroupAndMarks(host, frame, fault);", ui)
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**A19. Settings search.**"):framework.index("Block 3: 39 hours, 7 steps.")]
+        self.assertIn("- **As built:**", step)
+        self.assertIn("`settings.show` with the setting's id (CR-D03-16)", step)
+        self.assertIn("| CR-D03-16 | `settings.show`", framework)
+        self.assertIn("| 43 | With `--d02`: open the palette and type \"settings\"", framework)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -15,6 +15,13 @@ public sealed partial class AppearancePanel : ScrollContainer
     public event Action<bool, bool>? Changed;
     public Label Issues { get; } = new() { ThemeTypeVariation = "MicroLabel", AutowrapMode = TextServer.AutowrapMode.WordSmart };
     private readonly VBoxContainer column = new() { SizeFlagsHorizontal = SizeFlags.ExpandFill };
+    // ADR-D03.9 (A19): with the marks on, each control whose value differs from its default carries the mark, the
+    // controls that had a row to themselves share it with their mark, and Rewards has its control here. The host gives
+    // the family the window started with, where it follows the system. Off, the panel is as it was.
+    public bool DefaultMarks { get => marks; set { if (marks == value) return; marks = value; Refresh(); } }
+    public string? StartTheme { get; set; }
+    private bool marks;
+    public const string MarkPrefix = "Changed_";
 
     public AppearancePanel(Appearance look)
     {
@@ -32,7 +39,7 @@ public sealed partial class AppearancePanel : ScrollContainer
     {
         try { change(Look); }
         catch (FormatException ex) { Issues.Text = ex.Message; return false; }
-        if (rebuild) Refresh(); else Report();
+        if (rebuild) Refresh(); else { Report(); Mark(); }
         Safe.Raise(Changed, rebuild, scene);
         return true;
     }
@@ -43,7 +50,34 @@ public sealed partial class AppearancePanel : ScrollContainer
         Issues.Text = issues.Count == 0 ? (Look.Tuned ? "Tuned. Every contrast pair passes." : "Shipped values. Every contrast pair passes.") : "Low contrast: " + string.Join("; ", issues);
     }
 
-    internal static string Title(string id) => char.ToUpperInvariant(id[0]) + string.Concat(id.Skip(1).Select(c => char.IsUpper(c) ? " " + char.ToLowerInvariant(c) : c.ToString()));
+    internal static string Title(string id) => SettingsList.Title(id);
+
+    // A control that has a row to itself; with the marks on it shares the row with its mark.
+    private void Place(Control control)
+    {
+        if (!marks) { column.AddChild(control); return; }
+        var row = new HBoxContainer(); control.SizeFlagsHorizontal = SizeFlags.ExpandFill; row.AddChild(control); column.AddChild(row);
+    }
+
+    // The mark beside a control whose value differs from its default; the tooltip says the default.
+    internal static Label MarkOf(Setting setting, TokenSet tokens)
+    {
+        Label mark = ChromeWidgets.Text(SettingsList.Mark, "MicroLabel"); mark.Name = MarkPrefix + setting.Control;
+        mark.TooltipText = setting.DefaultLine; mark.MouseFilter = MouseFilterEnum.Stop;
+        mark.AddThemeColorOverride("font_color", tokens.C("accent.strong"));
+        return mark;
+    }
+
+    // Draws the marks again: one beside each of this panel's controls whose setting differs.
+    private void Mark()
+    {
+        if (!marks) return;
+        foreach (Node old in column.FindChildren(MarkPrefix + "*", "Label", true, false)) { old.GetParent().RemoveChild(old); old.QueueFree(); }
+        TokenSet tokens = Look.Resolve();
+        foreach (Setting setting in SettingsList.Of(Look, null, false, StartTheme))
+            if (setting.Differs && setting.Panel == SettingsList.AppearancePanel && column.FindChild(setting.Control, true, false) is Control control && control.GetParent() is HBoxContainer row)
+                row.AddChild(MarkOf(setting, tokens));
+    }
 
     private Control Row(string label, Control control)
     {
@@ -79,14 +113,21 @@ public sealed partial class AppearancePanel : ScrollContainer
         Row("Display scale", scale); scale.GetParent().AddChild(scaleValue);
         var contrast = new CheckButton { Name = "HighContrast", Text = "High contrast", ButtonPressed = Look.HighContrast };
         contrast.Toggled += on => Edit(a => a.HighContrast = on, false, false);
-        column.AddChild(contrast);
+        Place(contrast);
         var character = new CheckButton { Name = "OtherCharacter", Text = Look.Family.Character == "lines" ? "Draw with tone steps" : "Draw with lines", ButtonPressed = Look.OtherCharacter,
             TooltipText = "The comparison character: this family drawn the other family's way" };
         character.Toggled += on => Edit(a => a.OtherCharacter = on, true, false);
-        column.AddChild(character);
+        Place(character);
         var reduced = new CheckButton { Name = "ReducedMotion", Text = "Reduced motion", ButtonPressed = Look.ReducedMotion, TooltipText = "Every motion shows its static equivalent at once" };
         reduced.Toggled += on => Edit(a => a.ReducedMotion = on, false, false);
-        column.AddChild(reduced);
+        Place(reduced);
+        if (marks)
+        {
+            // The table has no row for rewards yet; the control runs what the draft row appearance.rewards.set runs.
+            var rewards = new CheckButton { Name = SettingsList.RewardsControl, Text = "Rewards", ButtonPressed = Look.Rewards, TooltipText = "A completion's moment is drawn; off, its place stays" };
+            rewards.Toggled += on => Edit(a => a.Rewards = on, true, false);
+            Place(rewards);
+        }
         string[] looks = ThemeFamily.SceneLooks.ToArray();
         Choice("Scene look", looks, looks.Select(Title).ToArray(), Look.SceneLook, id => Edit(a => a.SetSceneLook(id), false, true));
         column.AddChild(new HSeparator());
@@ -105,10 +146,11 @@ public sealed partial class AppearancePanel : ScrollContainer
         }
         column.AddChild(Issues);
         Report();
+        Mark();
     }
 
     // One seed knob's slider and its value, shared with the tuning panel (ADR-D01.50, ADR-D02.47).
-    internal static string KnobText(Knob knob, double value) => value.ToString(knob.Max - knob.Min > 10 ? "0" : "0.000", CultureInfo.InvariantCulture);
+    internal static string KnobText(Knob knob, double value) => SettingsList.KnobText(knob, value);
 
     internal static HSlider KnobSlider(string id, Knob knob, double value) => new()
     {

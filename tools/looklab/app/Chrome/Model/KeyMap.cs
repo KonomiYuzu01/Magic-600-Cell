@@ -411,6 +411,8 @@ public sealed class KeyDisclosure
     private readonly HashSet<string> used = new(StringComparer.Ordinal);
     private bool chosen;
     public bool On { get; private set; }
+    // ADR-D03.9 (A19): what disclosure is while the solver has not chosen: on once a level has opened keys.
+    public bool Default => opened.Count > 0;
     public IReadOnlyCollection<string> Opened => opened;
     public IReadOnlyCollection<string> Used => used;
     public int Version { get; private set; }

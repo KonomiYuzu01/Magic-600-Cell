@@ -21,6 +21,92 @@ internal static class D03UiA
         GripFrameRadialTakesTwoKeys(host, frame, fault);
         PaletteRowMenuAddsToARadial(host, frame, fault);
         RadialEditorGesturesAreEdits(host, frame, fault);
+        SettingsGroupAndMarks(host, frame, fault);
+    }
+
+    private static string[] Marks(Node under) => under.FindChildren(AppearancePanel.MarkPrefix + "*", "Label", true, false).Select(mark => mark.Name.ToString()).ToArray();
+
+    // A19 (ADR-D03.9), on mounted controls. With the marks on, the Appearance panel holds a control for every one of its
+    // settings, Rewards among them, and draws the mark beside each whose value differs. The palette lists the "Settings"
+    // group under its heading after the commands, marks a changed setting, and runs a setting's row as settings.show
+    // with its id. The key map's header holds the keys' controls once the host gives the settings; each asks for its row.
+    private static void SettingsGroupAndMarks(Node host, ChromeFrame frame, string fault)
+    {
+        string root = OS.GetCmdlineUserArgs()[0];
+        var registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "docs/progress/1.0/command-table.json")));
+        registry.AddRows(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "tools/looklab/data/design/command-rows-d03.json")));
+        Keymap keymap = Keymap.Parse(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "tools/looklab/data/design/keymap.json")), registry);
+        Require(frame.FindChild("AppearancePanel", true, false) is AppearancePanel, fault, "the frame has no Appearance panel to take the theme families from");
+        var look = new Appearance(frame.Tokens.System, ((AppearancePanel)frame.FindChild("AppearancePanel", true, false)).Look.Themes);
+        var panel = new AppearancePanel(look);
+        var model = new PaletteModel(registry, keymap, (command, argument) => command == SettingsList.Row ? SettingsList.Reason(SettingsList.Of(look), argument) : null) { Settings = () => SettingsList.Of(look) };
+        var palette = new CommandPalette(model, () => frame.Tokens);
+        var map = new KeyMapPanel(frame, registry);
+        var ran = new List<PaletteRow>(); var asks = new List<string>();
+        palette.Run += row => ran.Add(row);
+        map.Ask += (command, argument) => asks.Add(command + " " + argument);
+        host.AddChild(panel); host.AddChild(palette); host.AddChild(map);
+        try
+        {
+            // The Appearance panel: as it was with the marks off; with them on, a control for each of its settings.
+            Require(panel.FindChild(SettingsList.RewardsControl, true, false) == null && Marks(panel).Length == 0, fault, "the Appearance panel has a Rewards control or a mark with the marks off");
+            panel.DefaultMarks = true;
+            Require(panel.FindChild(SettingsList.RewardsControl, true, false) is CheckButton { ButtonPressed: true } && Marks(panel).Length == 0, fault,
+                "with the marks on, Rewards is not a pressed control, or a mark is drawn at the defaults: " + string.Join(", ", Marks(panel)));
+            foreach (Setting setting in SettingsList.Of(look))
+                Require(panel.FindChild(setting.Control, true, false) is Control, fault, $"the Appearance panel has no control named {setting.Control} for {setting.Id}");
+            panel.Edit(a => a.HighContrast = true, false, false);
+            Require(Marks(panel).SequenceEqual(new[] { AppearancePanel.MarkPrefix + "HighContrast" }), fault, "after high contrast the marks are: " + string.Join(", ", Marks(panel)));
+            panel.Edit(a => a.SetDisplayScale(1.25), true, false);
+            Require(Marks(panel).SequenceEqual(new[] { AppearancePanel.MarkPrefix + "ScaleSlider", AppearancePanel.MarkPrefix + "HighContrast" }), fault,
+                "after the scale the marks are: " + string.Join(", ", Marks(panel)));
+            Require(panel.FindChild(AppearancePanel.MarkPrefix + "ScaleSlider", true, false) is Label { Text: SettingsList.Mark, TooltipText: "Changed. Default: 1.00x" }, fault, "the scale's mark does not say its default");
+            ((CheckButton)panel.FindChild(SettingsList.RewardsControl, true, false)).ButtonPressed = false;
+            Require(!look.Rewards && Marks(panel).Contains(AppearancePanel.MarkPrefix + SettingsList.RewardsControl), fault, "the Rewards control did not turn rewards off, or carries no mark");
+            panel.Edit(a => a.HighContrast = false, false, false);
+            Require(!Marks(panel).Contains(AppearancePanel.MarkPrefix + "HighContrast") && Marks(panel).Length == 2, fault, "a value back at its default keeps its mark: " + string.Join(", ", Marks(panel)));
+
+            // The palette: the group under its heading, after the commands; a changed setting carries the mark.
+            palette.Open(); palette.Type("settings");
+            int group = palette.Rows.ToList().FindIndex(SettingsList.IsRow);
+            Require(group > 0 && palette.Rows.Count - group == SettingsList.Of(look).Count && palette.Rows.Skip(group).All(SettingsList.IsRow), fault,
+                $"the Settings group is not every setting after the commands: it starts at {group} of {palette.Rows.Count}");
+            Require(palette.FindChild("PaletteSettingsHead", true, false) is Label { Text: "SETTINGS" }, fault, "the Settings group has no heading");
+            palette.Type("changed");
+            Require(palette.Rows.Count(SettingsList.IsRow) == 2 && palette.FindChildren("PaletteChanged", "Label", true, false).Count == 2, fault,
+                $"the search for changed finds {palette.Rows.Count(SettingsList.IsRow)} settings and draws {palette.FindChildren("PaletteChanged", "Label", true, false).Count} marks");
+            palette.Type("display scale");
+            palette.Move(palette.Rows.ToList().FindIndex(SettingsList.IsRow));
+            Require(palette.Accept() && ran.Count == 1 && ran[0].Command == SettingsList.Row && ran[0].Argument == "appearance.scale" && !palette.IsOpen, fault,
+                "a setting's row did not run as settings.show with its id");
+
+            // The key map: no control without the host's settings; with them, each control asks for its row.
+            map.Refresh();
+            Require(map.FindChild("KeyMapSettings", true, false) is Control { Visible: false }, fault, "the key map's header shows the keys' controls with no settings given");
+            var keys = new KeySettings("left-hand", false, true, true, 2, 0);
+            map.Settings = () => keys;
+            map.Refresh();
+            Require(map.FindChild("KeyMapSettings", true, false) is Control { Visible: true } && map.FindChild(SettingsList.KeySetControl, true, false) is Button { Text: "Set: left-hand" }
+                && map.FindChild(SettingsList.OwnControl, true, false) is Button { Text: "Own: 2 keys", Visible: true, Disabled: false }, fault, "the key map's header does not show the keys' settings");
+            Require(Marks(map).SequenceEqual(new[] { SettingsList.KeySetControl, SettingsList.DisclosureControl, SettingsList.OwnControl }.Select(control => AppearancePanel.MarkPrefix + control)), fault,
+                "the key map's marks are: " + string.Join(", ", Marks(map)));
+            ((Button)map.FindChild(SettingsList.KeySetControl, true, false)).EmitSignal(BaseButton.SignalName.Pressed);
+            ((CheckButton)map.FindChild(SettingsList.DisclosureControl, true, false)).ButtonPressed = true;
+            ((Button)map.FindChild(SettingsList.OwnControl, true, false)).EmitSignal(BaseButton.SignalName.Pressed);
+            Require(asks.SequenceEqual(new[] { "keymap.preset.set ", KeyDisclosure.Row + " on", "keymap.defaults " }), fault, "the key map's controls asked for: " + string.Join("; ", asks));
+            keys = new KeySettings(KeySets.Default, true, true);
+            map.Refresh();
+            Require(Marks(map).Length == 0 && map.FindChild(SettingsList.OwnControl, true, false) is Button { Visible: false }, fault,
+                "at the defaults and with no store the key map keeps a mark or the own-bindings control");
+            map.Reveal(SettingsList.KeySetControl);
+            Require(map.Shown.Pinned && map.Visible, fault, "showing a key setting did not pin the key map open");
+            map.Shown.Pin(false);
+        }
+        finally
+        {
+            palette.Close();
+            host.RemoveChild(panel); panel.QueueFree(); host.RemoveChild(palette); palette.QueueFree(); host.RemoveChild(map); map.QueueFree();
+        }
     }
 
     // A18 (ADR-D03.49), on a mounted editor. The ring shows the menu's entries, each focusable. A drop of an entry on

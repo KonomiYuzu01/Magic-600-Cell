@@ -124,6 +124,40 @@ public sealed partial class KeyMapPanel : PanelContainer
     // outside sample mode gives the key list's topic, so F1 keeps ADR-D02.12's help route.
     public string? ShowArgument { get; set; }
 
+    // ADR-D03.9 (A19): where the host gives the keys' settings, the header holds their live controls: the key set (a
+    // press takes the next one), the new-key marks and, where the host keeps them, the solver's own bindings (a press
+    // drops them). Each carries the mark while its value differs from its default. A control asks for a row and the
+    // host runs it. With no settings given the header is as it was.
+    public Func<KeySettings>? Settings { get; set; }
+    public event Action<string, string?>? Ask;
+    private readonly HBoxContainer settingsBox = new() { Name = "KeyMapSettings", Visible = false };
+    private readonly Button setButton = new() { ThemeTypeVariation = "ToolButton", Name = SettingsList.KeySetControl, TooltipText = "The key set in force. A press takes the next one." };
+    private readonly CheckButton disclosureButton = new() { Text = "New-key marks", Name = SettingsList.DisclosureControl, TooltipText = "Marks the keys a level opened until you use them" };
+    private readonly Button ownButton = new() { ThemeTypeVariation = "ToolButton", Name = SettingsList.OwnControl, TooltipText = "Your own key bindings and radial menu edits. A press drops them." };
+    private KeySettings? settingsShown;
+
+    private void ShowSettings(KeySettings settings)
+    {
+        settingsShown = settings; settingsBox.Visible = true;
+        setButton.Text = "Set: " + settings.KeySet; disclosureButton.SetPressedNoSignal(settings.Disclosure);
+        ownButton.Visible = settings.Store; ownButton.Text = "Own: " + settings.Own; ownButton.Disabled = settings.Own == SettingsList.None;
+        foreach (Node old in settingsBox.FindChildren(AppearancePanel.MarkPrefix + "*", "Label", false, false)) { settingsBox.RemoveChild(old); old.QueueFree(); }
+        foreach (Setting setting in SettingsList.OfKeys(settings))
+            if (setting.Differs && settingsBox.FindChild(setting.Control, false, false) is Control control)
+            {
+                Label mark = AppearancePanel.MarkOf(setting, frame.Tokens);
+                settingsBox.AddChild(mark); settingsBox.MoveChild(mark, control.GetIndex() + 1);
+            }
+    }
+
+    // settings.show for one of the keys' settings: the map is pinned open and the setting's control takes the focus.
+    public void Reveal(string control)
+    {
+        Shown.Pin(true); Refresh();
+        if (settingsBox.FindChild(control, false, false) is not Control target || !target.Visible) return;
+        Callable.From(() => { if (IsInstanceValid(target) && target.IsVisibleInTree()) target.GrabFocus(); }).CallDeferred();
+    }
+
     public KeyMapPanel(ChromeFrame frame, CommandRegistry registry)
     {
         this.frame = frame; this.registry = registry; Name = "KeyMap"; ThemeTypeVariation = "KeyMapBody"; Visible = false;
@@ -134,6 +168,12 @@ public sealed partial class KeyMapPanel : PanelContainer
         var top = new HBoxContainer(); column.AddChild(top);
         top.AddChild(ChromeWidgets.Text("Key map", "HeadingLabel"));
         head = ChromeWidgets.Text("", "DimLabel", true); head.SizeFlagsHorizontal = SizeFlags.ExpandFill; top.AddChild(head);
+        // A19: the keys' settings, shown once the host gives them.
+        top.AddChild(settingsBox);
+        setButton.Pressed += () => Safe.Raise(Ask, "keymap.preset.set", null);
+        disclosureButton.Toggled += on => Safe.Raise(Ask, KeyDisclosure.Row, on ? "on" : "off");
+        ownButton.Pressed += () => Safe.Raise(Ask, "keymap.defaults", null);
+        settingsBox.AddChild(setButton); settingsBox.AddChild(disclosureButton); settingsBox.AddChild(ownButton);
         // ADR-D03 A3 (D03-P-07): List and Pin take keyboard focus.
         var list = new Button { Text = "List", ThemeTypeVariation = "ToolButton", TooltipText = "Every binding as a list", Name = "KeyMapList" };
         list.Pressed += () => Safe.Raise(List); top.AddChild(list);
@@ -185,6 +225,7 @@ public sealed partial class KeyMapPanel : PanelContainer
     public void Refresh()
     {
         Watch();
+        if (Settings?.Invoke() is { } settings && settings != settingsShown) ShowSettings(settings);
         if (frame.Keys is not { } keys) return;
         IReadOnlyList<string> contexts = ContextsOverride ?? frame.KeyContexts();
         (bool ctrl, bool alt, bool shift) = ModifiersOverride ?? (Input.IsKeyPressed(Key.Ctrl), Input.IsKeyPressed(Key.Alt), Input.IsKeyPressed(Key.Shift) && !Shown.Held);

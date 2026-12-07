@@ -37,6 +37,8 @@ internal static partial class Program
         (nameof(D03A17RadialEdits), D03A17RadialEdits),
         (nameof(D03A17TheKeymapFileCarriesTheRadials), D03A17TheKeymapFileCarriesTheRadials),
         (nameof(D03A18EveryDragHasAKeyboardTwin), D03A18EveryDragHasAKeyboardTwin),
+        (nameof(D03A19EverySetting), D03A19EverySetting),
+        (nameof(D03A19TheSettingsGroup), D03A19TheSettingsGroup),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -57,7 +59,7 @@ internal static partial class Program
         var commands = rows.RootElement.GetProperty("commands").EnumerateArray().ToArray();
         var ids = commands.Select(row => row.GetProperty("id").GetString()).ToArray();
         Sequence(ids, new[] { "appearance.high_contrast.set", "camera.link", "learn.card.open", "learn.level.try", "layout.focus.toggle", "layout.maximise.toggle", "script.bar", "appearance.rewards.set",
-            "target.block.next", "grip.frame.path", "grip.frame.radial", "twist.radial" }, "the D03 draft rows differ");
+            "target.block.next", "grip.frame.path", "grip.frame.radial", "twist.radial", "settings.show" }, "the D03 draft rows differ");
         Equal(ids.Distinct().Count(), ids.Length, "a D03 draft row is repeated");
         foreach (var row in commands)
         {
@@ -1133,5 +1135,129 @@ internal static partial class Program
         // A menu that is gone leaves nothing selected.
         var gone = new RadialEditorModel("radial.gone", () => keys);
         Check(gone.Menu == null && gone.Selected == -1 && gone.Left() == null && gone.Right() == null && gone.Out() == null, "a missing menu's twins");
+    }
+
+    // ADR-D03.9 (A19; T1-Q5 (a); D03-F-16): every setting of appearance, motion, keys and tuning is one list, each with
+    // the panel and the control that hold it, its value and its default.
+    private static void D03A19EverySetting()
+    {
+        Appearance look = TuningLook();
+        IReadOnlyList<Setting> plain = SettingsList.Of(look);
+        Sequence(plain.Select(s => s.Id), new[] { "appearance.theme", "appearance.density", "appearance.scale", "appearance.contrast", "appearance.character", "appearance.scene",
+            "appearance.rewards", "motion.reduced", "tuning.knob.tone", "tuning.knob.contrast", "tuning.knob.blackLevel", "tuning.knob.accentHue", "tuning.knob.gridIntensity" }, "the settings without keys or tuning");
+        Check(plain.All(s => !s.Differs), "a new appearance has a setting that differs: " + string.Join(", ", plain.Where(s => s.Differs).Select(s => s.Id)));
+        Check(plain.All(s => s.Panel == SettingsList.AppearancePanel), "without the tuning panel the Appearance panel holds every control");
+        Equal(plain.First(s => s.Id == "tuning.knob.tone").Control, "toneKnob", "the knob's control in the Appearance panel");
+        Sequence(plain.Select(s => s.Area).Distinct(), new[] { "Appearance", "Motion", "Tuning" }, "the areas without keys");
+        Equal(SettingsList.Title("blackLevel"), "Black level", "an id in words");
+
+        // Each control's change shows as its setting's difference, with the default kept.
+        look.SetDensity(look.System.Densities.First(d => d != look.System.ShippedDensity)); look.SetDisplayScale(1.25); look.HighContrast = true; look.OtherCharacter = true;
+        look.SetSceneLook(ThemeFamily.SceneLooks[1]); look.Rewards = false; look.ReducedMotion = true;
+        Knob tone = look.Family.Knobs["tone"]; look.SetKnob("tone", tone.Default == tone.Max ? tone.Min : tone.Max);
+        if (look.Themes.Count > 1) look.SetTheme(look.Themes[1].Id);
+        IReadOnlyList<Setting> changed = SettingsList.Of(look);
+        Sequence(changed.Where(s => s.Differs).Select(s => s.Id), new[] { "appearance.theme", "appearance.density", "appearance.scale", "appearance.contrast", "appearance.character",
+            "appearance.scene", "appearance.rewards", "motion.reduced" }.Skip(look.Themes.Count > 1 ? 0 : 1), "what differs after the changes");
+        Setting scale = changed.First(s => s.Id == "appearance.scale");
+        Equal(scale.Line, "Display scale: 1.25x", "the scale's line"); Equal(scale.Default, "1.00x", "the scale's default");
+        Equal(scale.DefaultLine, "Changed. Default: 1.00x", "the mark's tooltip"); Equal(changed.First(s => s.Id == "tuning.knob.accentHue").DefaultLine, "At its default", "an unchanged knob");
+        Equal(changed.First(s => s.Id == "appearance.rewards").Value, "off", "rewards off"); Equal(changed.First(s => s.Id == "appearance.rewards").Default, "on", "rewards are on by default");
+        // The knobs belong to a family: the second family's tone is its own, at its default.
+        Check(look.Themes.Count < 2 || !changed.First(s => s.Id == "tuning.knob.tone").Differs, "the other family's tone knob reads changed");
+
+        // Where the host follows the system, the family it started with is the default.
+        if (look.Themes.Count > 1)
+            Check(!SettingsList.Of(look, null, false, look.Themes[1].Id).First(s => s.Id == "appearance.theme").Differs, "the family the window started with reads changed");
+
+        // Keys: the key set, the new-key marks and, where the host keeps them, the solver's own bindings.
+        IReadOnlyList<Setting> keyed = SettingsList.Of(TuningLook(), new KeySettings(KeySets.Default, true, true));
+        Sequence(keyed.Where(s => s.Area == SettingsList.KeysArea).Select(s => s.Id + "=" + s.Value + (s.Differs ? "*" : "")), new[] { "keys.set=default", "keys.disclosure=on" }, "the keys' settings without a store");
+        IReadOnlyList<Setting> own = SettingsList.Of(TuningLook(), new KeySettings("left-hand", false, true, true, 2, 1));
+        Sequence(own.Where(s => s.Area == SettingsList.KeysArea).Select(s => s.Id + "=" + s.Value + (s.Differs ? "*" : "")),
+            new[] { "keys.set=left-hand*", "keys.disclosure=off*", "keys.own=2 keys, 1 radial menu*" }, "the keys' settings with a store");
+        Equal(new KeySettings(KeySets.Default, false, false, true).Own, "none", "no binding of the solver's own");
+        Equal(new KeySettings(KeySets.Default, false, false, true, 0, 2).Own, "2 radial menus", "radial menus alone");
+        Check(own.Where(s => s.Area == SettingsList.KeysArea).All(s => s.Panel == SettingsList.KeysPanel), "the key map holds the keys' controls");
+        // The disclosure's default follows the levels: off before any level opens keys, on after.
+        var disclosure = new KeyDisclosure();
+        Check(!disclosure.Default && !disclosure.On, "disclosure is on before a level opens keys");
+        disclosure.Open(new[] { "view.reset" });
+        Check(disclosure.Default && disclosure.On, "a level's keys do not turn disclosure on");
+        disclosure.Set("off");
+        Check(disclosure.Default && !disclosure.On, "the solver's choice changes the default");
+
+        // Tuning: with the panel, it holds the knobs and every role of the family; an override differs.
+        Appearance tuned = TuningLook(); string role = tuned.Family.Roles.Keys.First();
+        IReadOnlyList<Setting> withPanel = SettingsList.Of(tuned, null, true);
+        Equal(withPanel.Count(s => SettingsList.RoleOf(s) != null), tuned.Family.Roles.Count, "a setting for every role");
+        Equal(withPanel.First(s => s.Id == "tuning.knob.tone").Control, "TuningKnob_tone", "the knob's control in the tuning panel");
+        Equal(withPanel.First(s => s.Id == "tuning.knob.tone").Panel, Tuning.PanelId, "the knob's panel");
+        Check(withPanel.All(s => !s.Differs), "a shipped family has a role that differs");
+        tuned.SetOverride(role, new Oklch(.5, .1, 200));
+        Setting overridden = SettingsList.Of(tuned, null, true).First(s => SettingsList.RoleOf(s) == role);
+        Check(overridden.Differs, "an overridden role does not differ"); Equal(overridden.Value, "0.5 0.1 200", "the override as the panel writes it");
+        Equal(overridden.Control, SettingsList.RoleControl(role), "the role's row"); Equal(overridden.Default, "shipped", "the role's default");
+
+        // settings.show: its argument names a setting.
+        Equal(SettingsList.Reason(plain, null), SettingsList.NeedsSetting, "no argument"); Equal(SettingsList.Reason(plain, " "), SettingsList.NeedsSetting, "a blank argument");
+        Equal(SettingsList.Reason(plain, "appearance.colour"), "no setting is named appearance.colour", "an unknown setting");
+        Equal(SettingsList.Reason(plain, "appearance.density"), null, "a setting"); Equal(SettingsList.Reason(null, "appearance.density"), "no setting is named appearance.density", "no settings here");
+        Equal(SettingsList.Named(plain, "motion.reduced")?.Control, "ReducedMotion", "the setting by its id");
+    }
+
+    // The palette's "Settings" group: every setting is a row after the commands, found by its label, its value, its
+    // area, the group's name and the word "changed"; without the host's settings, or its row, the palette is as it was.
+    private static void D03A19TheSettingsGroup()
+    {
+        var registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        Appearance look = TuningLook();
+        var bare = new PaletteModel(registry, keys, (_, _) => null) { Settings = () => SettingsList.Of(look) };
+        int before = bare.Rows("").Count;
+        Check(bare.Rows("").All(r => !SettingsList.IsRow(r)), "the table has no settings.show row, and the palette lists settings");
+        registry.AddRows(Read("data/design/command-rows-d03.json"));
+        var none = new PaletteModel(registry, keys, (_, _) => null);
+        Check(none.Rows("").All(r => !SettingsList.IsRow(r)), "a host without settings has settings rows");
+
+        var palette = new PaletteModel(registry, keys, (command, argument) => command == SettingsList.Row ? SettingsList.Reason(SettingsList.Of(look), argument) : null) { Settings = () => SettingsList.Of(look) };
+        IReadOnlyList<PaletteRow> all = palette.Rows("");
+        int first = all.ToList().FindIndex(SettingsList.IsRow);
+        Equal(all.Count - first, 13, "the settings of the group"); Check(first > 0 && all.Skip(first).All(SettingsList.IsRow), "the group does not follow the commands whole");
+        Check(all.Take(first).Any(r => r.Command == SettingsList.Row && r.Argument == null && r.Unavailable == SettingsList.NeedsSetting), "the row itself, without a setting, is not listed as unavailable");
+        Sequence(all.Skip(first).Take(3).Select(r => r.Label + " | " + r.Location), new[] { "Theme: " + look.Family.Name + " | Settings: Appearance", "Density: " + SettingsList.Title(look.Density) + " | Settings: Appearance",
+            "Display scale: 1.00x | Settings: Appearance" }, "a settings row's label and location");
+        Check(all.Skip(first).All(r => r.Unavailable == null && !r.Changed), "a settings row is unavailable or marked at the defaults");
+
+        // The search: a label, a value, an area, the group's name and "changed".
+        Sequence(palette.Rows("density").Where(SettingsList.IsRow).Select(r => r.Argument), new[] { "appearance.density" }, "found by its label");
+        Sequence(palette.Rows("motion").Where(SettingsList.IsRow).Select(r => r.Argument), new[] { "motion.reduced" }, "found by its area");
+        Equal(palette.Rows("settings").Count(SettingsList.IsRow), 13, "found by the group's name");
+        Equal(palette.Rows("tuning").Count(SettingsList.IsRow), 5, "the tuning knobs");
+        Equal(palette.Rows("changed").Count(SettingsList.IsRow), 0, "nothing is changed yet");
+        look.SetDisplayScale(1.5); look.ReducedMotion = true;
+        Sequence(palette.Rows("changed").Where(SettingsList.IsRow).Select(r => r.Argument + (r.Changed ? "*" : "")), new[] { "appearance.scale*", "motion.reduced*" }, "every value that differs");
+        Sequence(palette.Rows("1.50x").Where(SettingsList.IsRow).Select(r => r.Label), new[] { "Display scale: 1.50x" }, "found by its value, read when the palette lists");
+        Check(palette.Rows("scale").First(SettingsList.IsRow).Help.Contains("Default: 1.00x"), "the help does not say the default");
+
+        // A pin takes a setting to the pins; use orders the group among itself and never lifts it over a command.
+        PaletteRow motion = palette.Rows("reduced motion").First(SettingsList.IsRow);
+        palette.Used(motion);
+        IReadOnlyList<PaletteRow> used = palette.Rows("");
+        Equal(used.ToList().FindIndex(SettingsList.IsRow), first, "a used setting moved the group");
+        Equal(used[first].Argument, "motion.reduced", "the used setting leads the group");
+        palette.Pin(motion, true);
+        Equal(palette.Rows("")[0].Argument, "motion.reduced", "a pinned setting is with the pins");
+        palette.Pin(palette.Rows("")[0], false);
+
+        // A setting in a radial menu is one row, the setting's own.
+        var overrides = new KeymapOverrides();
+        Equal(RadialEdits.Apply(keys, registry, "radial.view add settings.show appearance.density", out RadialMenu? edited, out _), null, "a setting joins a radial menu");
+        overrides.SetRadial(edited!);
+        palette.Keymap = overrides.Over(keys, registry);
+        Check(palette.Keymap.Radials["radial.view"].Entries.Any(e => e.Command == SettingsList.Row && e.Argument == "appearance.density"), "the radial menu does not hold the setting");
+        Equal(palette.Rows("").Count(r => r.Command == SettingsList.Row && r.Argument == "appearance.density"), 1, "the setting is listed twice");
+        Equal(palette.Rows("density").First(SettingsList.IsRow).Label, "Density: " + SettingsList.Title(look.Density), "the radial entry's label replaced the setting's");
+        Check(before > 0, "the bare palette is empty");
     }
 }
