@@ -293,10 +293,11 @@ class MidSolve:
 PRESSES = 5
 
 
-def stepped(model: MidSolve, start: int, presses: int = PRESSES) -> list[int]:
+def stepped(model: MidSolve, start: int, presses: int = PRESSES, passed: tuple[int, ...] = ()) -> list[int]:
     """The positions a run of up to `presses` presses of E, A or B walks through from `start`: SolvingDemo.Step, the
-    next unfinished position after a place in position-id order, round and round."""
-    open_, at, walked = sorted(model.held), start, []
+    next unfinished position after a place in position-id order, round and round. The Target's step (E) passes Buffer A
+    and Buffer B (T3-M2-2), which a run of E alone leaves where they are; a buffer's step passes nothing."""
+    open_, at, walked = [p for p in sorted(model.held) if p not in passed], start, []
     for _ in range(presses):
         at = next((p for p in open_ if p > at), open_[0])
         walked.append(at)
@@ -413,7 +414,8 @@ class Fixtures(unittest.TestCase):
         # lv5-buffer's position holds a piece that is not its own.
         mid, tasks = MidSolve(), {row["id"]: row["task"] for row in self.rows}
         reached = {mid.target, mid.a, mid.b}
-        for start in (mid.target, mid.a, mid.b):
+        reached.update(stepped(mid, mid.target, passed=(mid.a, mid.b)))
+        for start in (mid.a, mid.b):
             reached.update(stepped(mid, start))
         wanted, buffer = position(tasks["lv5-wanted"]), position(tasks["lv5-buffer"])
         for named in (wanted, buffer):
@@ -432,7 +434,8 @@ class Fixtures(unittest.TestCase):
         solving = text(LAB / "app" / "Chrome" / "Model" / "Solving.cs")
         self.assertIn("foreach (int p in open) if (from == null || p > from) return p;\n        return open[0];", solving)
         self.assertIn("public IReadOnlyList<int> Unfinished() => Displaced(Orbit).Keys.OrderBy(p => p).ToArray();", solving)
-        self.assertIn("int? to = argument == null ? Step(State.Target) : Number(argument);", solving)
+        self.assertIn("IReadOnlyList<int> open = State.Unfinished().Where(p => !pass.Contains(p)).ToArray();", solving)
+        self.assertIn("int? to = argument == null ? Step(State.Target, State.BufferA, State.BufferB) : Number(argument);", solving)
         self.assertIn("int? to = parts.Length > 1 ? Number(parts[1]) : Step(now);", solving)
         self.assertEqual(PRESSES, 5)
 
