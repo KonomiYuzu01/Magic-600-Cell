@@ -87,6 +87,8 @@ public sealed partial class PaneDragLayer : Control
     {
         string? pane = Pane, target = Target; DropZone? zone = Zone;
         Pane = null; Target = null; Zone = null; Reason = null; Visible = false; plate.Visible = false;
+        // C21: the drop is the pointer's own step. This layer hears the release before the frame does.
+        if (drop) frame.PointerActs();
         return drop && pane != null && target != null && zone is { } to && frame.Model.Drop(pane, target, to);
     }
 

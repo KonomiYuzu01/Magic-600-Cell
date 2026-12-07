@@ -662,8 +662,10 @@ public sealed class ShellChrome
             int said = frame.Said;
             // ADR-D03 B8: a strip change made by a key names that key in its record.
             if (_strip != null) _strip.By = key;
+            // ADR-D03 C21: a layout change made by a key names that key in its line.
+            if (frame.Changes is { } keyed) keyed.By = key;
             try { ExecuteAt(command, argument, null, asked); }
-            finally { if (_strip != null) _strip.By = null; }
+            finally { if (_strip != null) _strip.By = null; if (frame.Changes is { } ran) ran.By = null; }
             if (!ShellJumble.On) return;
             bool spoke = frame.Said != said;
             string row = registry.Commands[command].Label;
@@ -715,6 +717,14 @@ public sealed class ShellChrome
         // button raises its row, and the row runs through ExecuteAt as the dock's press. The dock reads each row's state
         // before the press: a row the shell has not registered, or a move-history row that only sample mode's own
         // History carries out (on its sample moves, not on the history this dock shows), is off with its reason.
+        // C21 (ADR-D03.8): with D02 on a layout change that the pointer did not make says what changed, in the layout
+        // row and on each changed cell. It starts once the window's first arrangement stands, so opening the window
+        // names nothing. The line's undo key shows while its step is the newest of the layout history in force.
+        if (ShellJumble.On)
+        {
+            frame.LayoutStepNewest = () => (sample != null ? sample.Demo.Tracker : layoutTracker) is { Layout: { Cursor: > 0 } stepped } && stepped.Cursor == stepped.Steps.Count - 1;
+            Callable.From(() => { if (GodotObject.IsInstanceValid(frame)) frame.Changes = new LayoutChanges(); }).CallDeferred();
+        }
         RowsA.Owner = frame;
         RowsA.Frame = frame;
         RowsA.Dock = history;

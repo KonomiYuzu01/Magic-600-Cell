@@ -131,7 +131,9 @@ public sealed class LayoutPreviews
         if (left > 0) boxes.Add(new LayoutBox(DockKind, new[] { shown.Docks[DockSide.Left].Open! }, 0, 0, left, 1));
         if (right > 0) boxes.Add(new LayoutBox(DockKind, new[] { shown.Docks[DockSide.Right].Open! }, 1 - right, 0, right, 1));
         if (bottom > 0) boxes.Add(new LayoutBox(DockKind, new[] { shown.Docks[DockSide.Bottom].Open! }, left, 1 - bottom, 1 - left - right, bottom));
-        Walk(shown, shown.Centre, left, 0, 1 - left - right, 1 - bottom, boxes);
+        // The maximised pair takes the centre (C21); a stored layout never holds it, so a preview's boxes never do.
+        if (shown.PairMaximised) Views(shown, left, 0, 1 - left - right, 1 - bottom, boxes);
+        else Walk(shown, shown.Centre, left, 0, 1 - left - right, 1 - bottom, boxes);
         return boxes;
     }
 

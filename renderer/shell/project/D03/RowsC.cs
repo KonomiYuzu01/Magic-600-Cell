@@ -260,6 +260,14 @@ public sealed class RowsC : IShellRows
                 ["sheet"] = previewing.PreviewSheet is { IsOpen: true },
             } : null,
             ["layout_steps"] = LayoutSteps?.Invoke() is { } stepped ? new object?[] { stepped.Count, stepped.Newest } : null,
+            // C21: the line of the last layout change that the pointer did not make, as the bar shows it, with its
+            // parts, and the cells that carry the one-time mark: by the model, and as the layer draws them (none
+            // where the frame names no change).
+            ["layout_change"] = Frame?.Invoke() is { Changes: { } changes } changing && GodotObject.IsInstanceValid(changing) ? new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["line"] = changing.LayoutLine, ["kind"] = changes.Line?.Kind, ["what"] = changes.Line?.What, ["others"] = changes.Line?.Others, ["key"] = changes.Line?.Key,
+                ["marked"] = changes.Marked.ToArray(), ["drawn"] = changing.ChangeMarks is { Visible: true } layer ? layer.Cells.ToArray() : System.Array.Empty<string>(),
+            } : null,
             // C17: each panel that is not ready and idle, by its content and "+busy" or "+armed" (none without a frame).
             ["panels"] = Frame?.Invoke() is { } framed && GodotObject.IsInstanceValid(framed) ? Panels(framed.PanelStates) : null,
             // C10: the steps the pan has taken (a Ctrl+left drag), so a run can tell a pan from a turn.

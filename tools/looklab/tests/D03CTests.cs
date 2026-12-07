@@ -57,6 +57,8 @@ internal static partial class Program
         ("D03C19TheSessionsLayoutLoadsOnceAndSaysSo", D03C19TheSessionsLayoutLoadsOnceAndSaysSo),
         ("D03C20APreparedLayoutAppliesOnlyByApply", D03C20APreparedLayoutAppliesOnlyByApply),
         ("D03C20TheSchematicNamesItsBoxesAndWhatCloses", D03C20TheSchematicNamesItsBoxesAndWhatCloses),
+        ("D03C21AChangeThePointerDidNotMakeIsNamed", D03C21AChangeThePointerDidNotMakeIsNamed),
+        ("D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest", D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest),
     };
 
     // C20: a frame's model with the docks' panels, in the Solve preset with an editor beside the pair and a canvas
@@ -161,6 +163,129 @@ internal static partial class Program
         // A value the validator refuses has no schematic; the frame is as it was.
         string before = model.Store();
         Check(previews.Boxes("{}").Count == 0 && previews.Closes("{}").Count == 0 && previews.Opens("{}").Count == 0 && model.Store() == before && model.Refusal == null, "a refused value has boxes, or the schematic touched the frame");
+    }
+
+    // C21: the frame's part of naming a layout change (ChromeFrame notes each change at the change and sees it when it
+    // is laid out again), on a model alone.
+    private sealed class ChangeDesk
+    {
+        public readonly FrameModel Model = PreviewDesk();
+        public readonly LayoutChanges Changes = new() { Title = id => char.ToUpperInvariant(id[0]) + id.Substring(1) };
+        public readonly WorkspaceSet Presets = WorkspaceSet.Parse(Read("data/design/workspaces.json"));
+        public string Layout = "solve", Density = "compact"; public bool Labels, Held; public int Raised;
+        public ChangeDesk() { Model.Changed += () => Changes.Note(Held); Changes.Changed += () => Raised++; Changes.See(Facts()); }
+        public LayoutFacts Facts() => new(Layout, Presets.Names[Layout], Model.Store(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Density, Labels);
+        // One step and the frame laid out again: by a key, by the pointer, or by neither (a script, a palette row).
+        public bool Step(Action change, string? key = null, bool pointer = false)
+        {
+            Changes.By = key; Changes.Pointer = pointer;
+            try { change(); } finally { Changes.By = null; Changes.Pointer = false; }
+            return Changes.See(Facts());
+        }
+        // The pause that ends a burst; the marks of the change before it still show.
+        public void Pause() => Changes.Tick(LayoutChanges.BurstSeconds + .1);
+    }
+
+    // C21 (ADR-D03.8): every layout, focus, maximise, density or labels step that the pointer did not make is named:
+    // the kind of change, what changed and the key that made it; each cell whose place changed carries the mark, once.
+    // The solver's own pointer step is not named and clears the line and the marks. Density and labels change every
+    // cell alike and mark none; maximise is not a step of the layout history, so its line never shows the undo key.
+    private static void D03C21AChangeThePointerDidNotMakeIsNamed()
+    {
+        const string Undo = "Ctrl+Alt+Z";
+        var desk = new ChangeDesk(); LayoutChanges changes = desk.Changes; FrameModel model = desk.Model;
+        Check(changes.Line == null && changes.Marked.Count == 0 && changes.Text(Undo, true) == null, "a line stands before any change");
+        // A key's step names the key; the pair's two views are the cells that changed.
+        Check(desk.Step(() => model.SetPairArrangement("stacked", .5), "S") && desk.Raised == 1, "a key's change was not seen");
+        Equal(changes.Text(Undo, true), "Layout: views stacked by S; undo Ctrl+Alt+Z", "a key's change of the pair");
+        Sequence(changes.Marked, new[] { "view:Global", "view:Local" }, "the cells a stacked pair changes");
+        // A step with no key and no pointer (a script, a palette row) is named without a key. A closed pane is named by
+        // its title, and the pane that takes its room is the changed cell.
+        desk.Pause();
+        Check(desk.Step(() => model.Close("canvas")), "a script's change was not seen");
+        Equal(changes.Text(Undo, true), "Layout: closed Canvas; undo Ctrl+Alt+Z", "a change with no key"); Sequence(changes.Marked, new[] { "pane:editor" }, "the cell that grew");
+        desk.Pause();
+        Check(desk.Step(() => model.ShowDock(DockSide.Bottom, "problems"), "P"), "an opened panel was not seen");
+        Equal(changes.Text(Undo, true), "Layout: opened Problems by P; undo Ctrl+Alt+Z", "an opened panel");
+        Sequence(changes.Marked, new[] { "dock:problems", "view:Global", "view:Local", "pane:editor" }, "the new cell and the cells it moved");
+        // The pointer's own step is not named: the line and the marks clear. A button held down counts as the pointer.
+        int raised = desk.Raised;
+        Check(desk.Step(() => model.SetPairArrangement("side", .5), pointer: true) && changes.Line == null && changes.Marked.Count == 0 && desk.Raised == raised + 1, "the pointer's step was named, or the line stayed");
+        Check(!desk.Step(() => model.SetPairArrangement("side", .4), pointer: true) && changes.Line == null && desk.Raised == raised + 1, "a second pointer step changed something");
+        desk.Held = true;
+        Check(!desk.Step(() => model.SetPairArrangement("side", .45)) && changes.Line == null, "a change while a button is down was named");
+        desk.Held = false;
+        // A key that runs a row while the pointer acts is the key's step.
+        Check(desk.Step(() => model.SetFocusMode(true), "F", pointer: true), "a key's step under the pointer was not named");
+        Equal(changes.Text(Undo, true), "Focus: on by F; undo Ctrl+Alt+Z", "focus mode by its key"); Sequence(changes.Marked, new[] { "view:Global", "view:Local" }, "focus mode's cells");
+        desk.Pause();
+        Check(desk.Step(() => model.SetFocusMode(false), "F"), "leaving focus mode was not seen");
+        Equal(changes.Line!.What, "off", "leaving focus mode");
+        Sequence(changes.Marked, new[] { "dock:library", "dock:history", "dock:problems", "view:Global", "view:Local", "pane:editor" }, "the cells that come back");
+        // Maximise is no step of the layout history: its line never carries the undo key.
+        desk.Pause();
+        Check(desk.Step(() => model.SetPairMaximised(true), "M"), "maximise was not seen");
+        Equal(changes.Text(Undo, true), "Maximise: on by M", "maximise by its key"); Sequence(changes.Marked, new[] { "view:Global", "view:Local" }, "maximise's cells");
+        desk.Pause();
+        Check(desk.Step(() => model.SetPairMaximised(false), "M") && changes.Line!.What == "off" && !changes.Line.Undoable, "restoring the panes was not named");
+        // Density and labels: the line, and no cell marked.
+        desk.Pause();
+        Check(desk.Step(() => { desk.Density = "comfortable"; changes.Note(); }), "a density step was not seen");
+        Equal(changes.Text(Undo, true), "Density: comfortable; undo Ctrl+Alt+Z", "a density step"); Check(changes.Marked.Count == 0, "a density step marked a cell");
+        desk.Pause();
+        Check(desk.Step(() => { desk.Labels = true; changes.Note(); }, "L"), "a labels step was not seen");
+        Equal(changes.Text(Undo, true), "Labels: on by L; undo Ctrl+Alt+Z", "a labels step"); Check(changes.Marked.Count == 0, "a labels step marked a cell");
+        // The pointer's own density and labels steps are not named either.
+        Check(desk.Step(() => { desk.Labels = false; changes.Note(); }, pointer: true) && changes.Line == null, "the pointer's labels step was named");
+        // Another layout is named by its name; every cell that is new or lies elsewhere is marked.
+        Check(desk.Step(() => { desk.Layout = "analyse"; Check(model.Apply(desk.Presets.Stored["analyse"]), "the Analyse preset was refused"); }, "3"), "a layout switch was not seen");
+        Equal(changes.Text(Undo, true), "Layout: Analyse by 3; undo Ctrl+Alt+Z", "a layout switch");
+        Sequence(changes.Marked, LayoutPreviews.Boxes(model).Select(LayoutChanges.CellId).Where(cell => cell != "dock:library").ToArray(), "the cells of another layout");
+        // A change the model refuses changes nothing and names nothing.
+        LayoutChange stands = changes.Line!;
+        Check(!desk.Step(() => Check(!model.SetPairArrangement("side", .05) && model.Refusal != null, "a view of a twentieth was accepted"), "X") && ReferenceEquals(changes.Line, stands), "a refused change was named");
+        // The mark shows once: it clears by itself after its time, and the line stays.
+        raised = desk.Raised;
+        changes.Tick(LayoutChanges.MarkSeconds - .25);
+        Check(changes.Marked.Count > 0 && desk.Raised == raised, "the marks cleared before their time");
+        changes.Tick(.5);
+        Check(changes.Marked.Count == 0 && desk.Raised == raised + 1 && ReferenceEquals(changes.Line, stands), "the marks did not clear by themselves, or the line went with them");
+        changes.Tick(60);
+        Check(desk.Raised == raised + 1 && changes.Line != null, "the cleared marks cleared again");
+        Equal(LayoutChanges.Slot, "layout.change", "the slot's name");
+    }
+
+    // C21 (ADR-D03.8): a burst of typing gives one line of about eight words: the kind of change, the last change, a
+    // count of the others, the key that caused it and the key of layout.undo. The undo key shows only while the
+    // line's step is the newest of the layout history. A pause or the pointer's own step ends the burst.
+    private static void D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest()
+    {
+        const string Undo = "Ctrl+Alt+Z";
+        var desk = new ChangeDesk(); LayoutChanges changes = desk.Changes; FrameModel model = desk.Model;
+        void Switch(string layout, string key) => Check(desk.Step(() => { desk.Layout = layout; Check(model.Apply(desk.Presets.Stored[layout]), layout + " was refused"); }, key), "the switch to " + layout + " was not seen");
+        Switch("script", "2"); changes.Tick(.5);
+        Check(desk.Step(() => model.SetFocusMode(true), "F"), "focus was not seen"); changes.Tick(.5);
+        Check(desk.Step(() => model.SetFocusMode(false), "F"), "focus off was not seen"); changes.Tick(LayoutChanges.BurstSeconds);
+        Switch("analyse", "3");
+        string line = changes.Text(Undo, true)!;
+        Equal(line, "Layout: Analyse (+3 more) by 3; undo Ctrl+Alt+Z", "a burst's line"); Equal(line.Split(' ').Length, 8, "the words of a burst's line");
+        Check(changes.Line is { Kind: LayoutChanges.LayoutKind, What: "Analyse", Others: 3, Key: "3", Undoable: true }, "the parts of a burst's line");
+        // The undo key shows only while the step is the newest, and only where the keymap binds layout.undo.
+        Equal(changes.Text(Undo, false), "Layout: Analyse (+3 more) by 3", "the line when its step is not the newest");
+        Equal(changes.Text(null, true), "Layout: Analyse (+3 more) by 3", "the line where layout.undo has no key"); Equal(changes.Text("", true), "Layout: Analyse (+3 more) by 3", "the line where layout.undo's keys are empty");
+        // A pause ends the burst: the next change counts no others.
+        desk.Pause();
+        Switch("solve", "1");
+        Equal(changes.Text(Undo, true), "Layout: Solve by 1; undo Ctrl+Alt+Z", "the first change after a pause");
+        // The pointer's own step ends it too.
+        changes.Tick(.5); Switch("script", "2");
+        Check(changes.Line!.Others == 1, "two changes in a burst do not count one other");
+        Check(desk.Step(() => model.SetPairArrangement("stacked", .5), pointer: true) && changes.Line == null, "the pointer's step did not clear the line");
+        Switch("analyse", "3");
+        Check(changes.Line is { Others: 0, Key: "3" }, "a burst went on over the pointer's step");
+        // The words, part by part.
+        Equal(LayoutChanges.Words(new LayoutChange(LayoutChanges.DensityKind, "compact", 0, null, true), null), "Density: compact", "the least line");
+        Equal(LayoutChanges.Words(new LayoutChange(LayoutChanges.LabelsKind, "off", 2, "L", true), Undo), "Labels: off (+2 more) by L; undo Ctrl+Alt+Z", "the fullest line");
     }
 
     // C19: the frame's part of the layout rules (ChromeFrame.SelectWorkspace, ResetWorkspace, SaveWorkspace), on a

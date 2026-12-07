@@ -23,6 +23,7 @@ internal static class D03UiC
         APaneDragDrawsItsDropZones(frame, fault);
         ALayoutKeepsItsArrangement(frame, fault);
         APreparedLayoutIsAChipWithItsSchematic(frame, fault);
+        ALayoutChangeSaysWhatChanged(frame, fault);
     }
 
     // The lane's injected fault for the check below: a host that lets hover select a History entry.
@@ -815,6 +816,94 @@ internal static class D03UiC
             frame.PreviewSheet?.Close(); frame.Previews = before;
             frame.RemovePane("check.p"); content.Free();
             frame.Model.Apply(stored); frame.Flush();
+        }
+    }
+
+    // C21 (ADR-D03.8), the record's Look Lab check of the line of a layout change. Look Lab's own host names no
+    // layout change: its bar has no line and its frame no mark layer. With a LayoutChanges on the frame: a change that
+    // no pointer made writes one line in the top bar's layout row and edges each changed cell once, in the slot
+    // layout.change; the undo key shows only while the host says the step is the newest; a key's change names its key
+    // and a burst counts the others; the marks clear by themselves and the line stays; the pointer's own step, by a
+    // button of the window's input, by one of the frame's own controls and by the drop that ends a pane drag, is not
+    // named and clears the line. The frame is left with its layout and without the model.
+    private static void ALayoutChangeSaysWhatChanged(ChromeFrame frame, string fault)
+    {
+        string stored = frame.Model.Store(), layout = frame.Workspace; bool rearranged = frame.WorkspaceModified, labels = frame.Labels;
+        LayoutChanges? before = frame.Changes; Func<bool>? newestBefore = frame.LayoutStepNewest;
+        Label? Line() => frame.FindChild(ChromeFrame.LayoutLineName, true, false) as Label;
+        string[] Drawn() => frame.ChangeMarks is { Visible: true } layer ? layer.Cells.ToArray() : Array.Empty<string>();
+        void Click() => frame.GetViewport().PushInput(new InputEventMouseButton { ButtonIndex = MouseButton.Left, Pressed = false, Position = Vector2.One, GlobalPosition = Vector2.One });
+        try
+        {
+            Require(before == null && Line() == null && frame.ChangeMarks == null && frame.LayoutLine == null, fault, "Look Lab's own frame names its layout changes");
+            frame.Model.SetPairArrangement(frame.Model.PairArrangement == "side" ? "stacked" : "side", .5); frame.Flush();
+            Require(Line() == null && frame.ChangeMarks == null, fault, "a frame without the model wrote a line for a layout change");
+
+            var changes = new LayoutChanges(); bool newest = true; frame.LayoutStepNewest = () => newest; frame.Changes = changes; frame.Flush();
+            Require(Line() == null && changes.Line == null && Drawn().Length == 0, fault, "a line stands before any change");
+            string undo = frame.Keys?.KeysFor(LayoutChanges.UndoRow, null) ?? "";
+            Require(undo.Length > 0, fault, "the lane's keymap does not bind layout.undo");
+
+            // A change that no pointer and no key made: the line, and the two views edged once.
+            string other = frame.Model.PairArrangement == "side" ? "stacked" : "side", what = other == "side" ? LayoutChanges.SideBySide : LayoutChanges.Stacked;
+            frame.Model.SetPairArrangement(other, .5); frame.Flush();
+            Require(Line() is { } line && line.Text == "Layout: " + what + "; undo " + undo && line.TooltipText == line.Text, fault, "a layout change that no pointer made has no line in the top bar: " + Line()?.Text);
+            Require(Drawn().SequenceEqual(new[] { "view:Global", "view:Local" }) && frame.ChangeMarks is { } made && (string)made.GetMeta("slot") == LayoutChanges.Slot, fault, "the changed cells do not carry the mark of the slot: " + string.Join(", ", Drawn()));
+            LayoutChangeLayer marks = frame.ChangeMarks!;
+            Require(marks.GetIndex() < frame.Overlays.GetIndex() && marks.MouseFilter == Control.MouseFilterEnum.Ignore, fault, "the mark layer lies over the overlays, or takes the pointer");
+            // The undo key shows only while the step is the newest: the bar follows at the frame's next step.
+            newest = false; frame._Process(0);
+            Require(Line()!.Text == "Layout: " + what, fault, "the undo key shows for a step that is not the newest: " + Line()!.Text);
+            newest = true; frame._Process(0);
+            Require(Line()!.Text == "Layout: " + what + "; undo " + undo, fault, "the undo key does not come back with the newest step");
+
+            // A key's change in the same burst: its key, and one other.
+            string next = frame.Workspaces.Order.First(id => id != frame.Workspace);
+            changes.By = "9"; try { Require(frame.SelectWorkspace(next), fault, "the layout was not switched"); } finally { changes.By = null; }
+            frame.Flush();
+            Require(Line()!.Text == "Layout: " + frame.Workspaces.Names[next] + " (+1 more) by 9; undo " + undo && Line()!.Text.Split(' ').Length == 8, fault, "a burst's line is not its eight words: " + Line()!.Text);
+            Require(Drawn().Length > 0 && Drawn().All(cell => changes.Marked.Contains(cell)), fault, "another layout's changed cells are not edged");
+
+            // The marks clear by themselves; the line stays.
+            changes.Tick(LayoutChanges.MarkSeconds); frame._Process(0);
+            Require(Drawn().Length == 0 && !marks.Visible && Line() != null, fault, "the marks did not clear by themselves, or the line went with them");
+
+            // Labels by no pointer: the line, and no cell edged.
+            frame.Labels = !labels; frame.Flush();
+            Require(Line()!.Text == "Labels: " + LayoutChanges.OnOff(!labels) + "; undo " + undo && Drawn().Length == 0, fault, "a labels step is not named, or it edged a cell: " + Line()!.Text);
+
+            // The pointer's own step: a button of the window's input, then the change. Nothing is named, the line clears.
+            Click();
+            Require(changes.Pointer, fault, "a button of the window's input is not the pointer acting");
+            frame.Model.SetPairArrangement(frame.Model.PairArrangement, frame.Model.PairRatio > .5 ? .4 : .6); frame.Flush();
+            Require(Line() == null && changes.Line == null && Drawn().Length == 0, fault, "the pointer's own step was named, or the line stayed");
+            frame._Process(0);
+            Require(!changes.Pointer, fault, "the pointer still acts after the frame's next step");
+            // One of the frame's own controls, pressed by the pointer: a layout's tab.
+            changes.Tick(LayoutChanges.BurstSeconds + 1);
+            frame.Model.SetPairArrangement(frame.Model.PairArrangement == "side" ? "stacked" : "side", .5); frame.Flush();
+            Require(Line() != null, fault, "the line did not come back for a change no pointer made");
+            Click();
+            Button tab = frame.FindChildren("*", "Button", true, false).OfType<Button>().First(button => button.HasMeta("workspace") && (string)button.GetMeta("workspace") == layout);
+            tab.EmitSignal(BaseButton.SignalName.Pressed); frame.Flush();
+            Require(frame.Workspace == layout && Line() == null && Drawn().Length == 0, fault, "a tab pressed by the pointer was named");
+            frame._Process(0);
+            // A key lets the pointer go, so a row a key runs after a click is named.
+            Click(); frame.GetViewport().PushInput(new InputEventKey { Keycode = Godot.Key.F35, Pressed = true });
+            Require(!changes.Pointer, fault, "a key does not end the pointer's act");
+            // The drop that ends a pane drag is the pointer's own; letting the drag go is not.
+            frame.PaneDrag.Begin("check.none"); frame.PaneDrag.End(false);
+            Require(!changes.Pointer, fault, "a drag that was let go counts as the pointer's step");
+            frame.PaneDrag.Begin("check.none"); frame.PaneDrag.End(true);
+            Require(changes.Pointer, fault, "the drop that ends a pane drag is not the pointer's step");
+            GD.Print("LOOKLAB_D03_LAYOUT_CHANGE named=4 pointer=3 marks=2");
+        }
+        finally
+        {
+            frame.Changes = before; frame.LayoutStepNewest = newestBefore; frame.Labels = labels;
+            frame.SelectWorkspace(layout); frame.Model.Apply(stored);
+            if (!rearranged) frame.MarkBaseline();
+            frame.Flush();
         }
     }
 

@@ -2440,6 +2440,194 @@ class C20LayoutPreview(unittest.TestCase):
         self.assertIn('GD.Print("LOOKLAB_D03_LAYOUT_PREVIEW applied=2 dismissed=1 stale=1");', lane)
 
 
+class C21LayoutChange(unittest.TestCase):
+    """C21 (ADR-D03.8; T1-Q7 (a); D03-F-11): a layout, focus, maximise, density or labels step that the pointer did
+    not make is named in one line of the layout row, and each changed cell carries a one-time mark in the slot
+    layout.change; a burst is one line; the undo key shows only while the step is the newest. The rules are the
+    console tests' (D03C21...), the line and the mark layer are the d03-ui lane's; these pin the frame's and the
+    shell's wiring, the script and its expectation."""
+
+    def setUp(self):
+        self.c = imported("d03_c")
+        self.script = json.loads(text(SHELL / "d02_scripts" / "d03-c-layout-change.json"))
+
+    def good(self) -> list[dict]:
+        rows = []
+        cells = {1: ["dock:inspector", "dock:problems", "view:Global", "view:Local", "pane:preview+canvas", "pane:research"],
+                 2: ["view:Global", "view:Local"], 3: ["dock:library", "view:Global", "view:Local", "pane:research"],
+                 5: ["view:Global", "view:Local"], 6: ["view:Global", "view:Local", "pane:research"], 7: ["view:Global", "view:Local", "pane:research"],
+                 8: ["dock:scripts", "view:Global", "view:Local", "pane:editor"]}
+        for index, step in enumerate(self.c.CHANGE_STEPS):
+            line = self.c.CHANGE_LINES.get(index)
+            kind, rest = (line.split(": ", 1) + [None])[:2] if line else (None, None)
+            parts = self.c.CHANGE_PARTS.get(index, (kind, None, None, None))
+            marked = cells.get(index, [])
+            rows.append({"step": index, "do": step, "sample": True, "errors": {"lamp": True, "count": 0, "failures": 0, "last": None}, "lines": [],
+                         "d03": {"c_views": {"layout_change": {"line": line, "kind": parts[0], "what": parts[1], "others": parts[2], "key": parts[3],
+                                                              "marked": list(marked), "drawn": list(marked)}}}})
+        return rows
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode_on_the_base_puzzle(self):
+        run = imported("d02_run")
+        self.assertEqual(played(self.script), self.c.CHANGE_STEPS)
+        self.assertEqual((self.script["name"], self.script["puzzle"]), ("d03-c-layout-change", "jumble-off"))
+        self.assertIn("d03-c-layout-change", run.IN_SAMPLE_MODE)
+        self.assertNotIn("d03-c-layout-change", run.ON_FIXTURE)
+        # The keys the script presses are the D03 overlay's layout keys and the default keymap's one layout.undo key.
+        overlay = json.loads(text(LAB / "data" / "design" / "keymap-d03.json"))["bindings"]
+        bound = {(b["key"], b["context"]): (b["command"], b.get("argument")) for b in overlay}
+        self.assertEqual(bound[("3", "global")], ("work.layout.set", "layout:analyse"))
+        self.assertEqual(bound[("F", "global")], ("layout.focus.toggle", None))
+        self.assertEqual(bound[("M", "global")], ("layout.maximise.toggle", None))
+        default = json.loads(text(LAB / "data" / "design" / "keymap.json"))["bindings"]
+        self.assertEqual([b["key"] for b in default if b["command"] == "layout.undo"], [self.c.CHANGE_UNDO])
+        self.assertFalse([b for b in overlay if b["command"] == "layout.undo" or b["key"] == self.c.CHANGE_UNDO])
+        # The longer wait outlasts a mark and both waits outlast a burst; the steps of a burst have no wait between.
+        previews = text(LAB / "app" / "Chrome" / "Model" / "LayoutChanges.cs")
+        self.assertIn("public const double BurstSeconds = 2, MarkSeconds = 3;", previews)
+        waits = [step["wait_ms"] for step in self.script["steps"] if "wait_ms" in step]
+        self.assertEqual(waits, [3500, 2500])
+        # The click is on the bar's labels toggle, by the name the frame gives it.
+        self.assertIn({"click_control": "LabelsToggle"}, self.script["steps"])
+        self.assertIn('words.Name = "LabelsToggle";', text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
+
+    def test_the_expectation_reads_the_line_its_parts_and_the_marks(self):
+        expect = imported("d02_run").EXPECT["d03-c-layout-change"]
+        self.assertEqual(expect(self.good(), {}, None), [])
+        absent = self.good()
+        for row in absent:
+            row["d03"]["c_views"]["layout_change"] = None
+        self.assertTrue(any("the frame names no layout change" in problem for problem in expect(absent, {}, None)))
+        early = self.good(); early[0]["d03"]["c_views"]["layout_change"]["line"] = "Layout: Solve"
+        self.assertTrue(any("step 0: a line or a mark stands before any change" in problem for problem in expect(early, {}, None)))
+        nokey = self.good(); nokey[1]["d03"]["c_views"]["layout_change"]["line"] = "Layout: Analyse; undo Ctrl+Alt+Z"
+        self.assertTrue(any("step 1: the line is 'Layout: Analyse; undo Ctrl+Alt+Z'" in problem for problem in expect(nokey, {}, None)))
+        noburst = self.good(); noburst[3]["d03"]["c_views"]["layout_change"]["others"] = 0
+        self.assertTrue(any("step 3: the line's parts are ('Focus', 'off', 0, 'F')" in problem for problem in expect(noburst, {}, None)))
+        undo = self.good(); undo[5]["d03"]["c_views"]["layout_change"]["line"] = "Maximise: on by M; undo Ctrl+Alt+Z"
+        self.assertTrue(any("step 5: the line is" in problem for problem in expect(undo, {}, None)))
+        named = self.good(); named[9]["d03"]["c_views"]["layout_change"]["line"] = "Labels: on"
+        self.assertTrue(any("step 9: the line is 'Labels: on', not None" in problem for problem in expect(named, {}, None)))
+        stale = self.good(); stale[10]["d03"]["c_views"]["layout_change"]["line"] = "Labels: off by Ctrl+Alt+Z; undo Ctrl+Alt+Z"
+        self.assertTrue(any("step 10: the line is" in problem for problem in expect(stale, {}, None)))
+        unmarked = self.good(); unmarked[2]["d03"]["c_views"]["layout_change"]["marked"] = []
+        self.assertTrue(any("step 2: the two views do not carry the mark" in problem for problem in expect(unmarked, {}, None)))
+        undrawn = self.good(); undrawn[6]["d03"]["c_views"]["layout_change"]["drawn"] = ["view:Global"]
+        self.assertTrue(any("step 6: the marks drawn are ['view:Global']" in problem for problem in expect(undrawn, {}, None)))
+        stray = self.good(); stray[8]["d03"]["c_views"]["layout_change"]["drawn"].append("pane:other")
+        self.assertTrue(any("step 8: the marks drawn are" in problem for problem in expect(stray, {}, None)))
+        kept = self.good(); kept[4]["d03"]["c_views"]["layout_change"]["marked"] = ["view:Global"]
+        self.assertTrue(any("step 4: a cell carries the mark" in problem for problem in expect(kept, {}, None)))
+        labels = self.good(); labels[10]["d03"]["c_views"]["layout_change"]["drawn"] = ["view:Local"]
+        self.assertTrue(any("step 10: a cell carries the mark" in problem for problem in expect(labels, {}, None)))
+        few = self.good(); few[1]["d03"]["c_views"]["layout_change"]["marked"] = ["view:Global", "view:Local"]; few[1]["d03"]["c_views"]["layout_change"]["drawn"] = ["view:Global", "view:Local"]
+        self.assertTrue(any("step 1: another layout marks only" in problem for problem in expect(few, {}, None)))
+        # After the shorter wait the marks may or may not have cleared: either reads as good.
+        cleared = self.good(); cleared[7]["d03"]["c_views"]["layout_change"].update(marked=[], drawn=[])
+        self.assertEqual(expect(cleared, {}, None), [])
+        outside = self.good(); outside[1]["sample"] = False
+        self.assertIn("a step ran outside sample mode", expect(outside, {}, None))
+        missed = self.good(); missed[9]["do"] += " (not found)"
+        self.assertTrue(any("the steps written were" in problem for problem in expect(missed, {}, None)))
+        lamp = self.good(); lamp[3]["errors"]["count"] = 1
+        self.assertTrue(any("step 3: the error lamp is" in problem for problem in expect(lamp, {}, None)))
+
+    def test_the_words_the_script_expects_are_the_models(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "LayoutChanges.cs")
+        self.assertIn('public const string Slot = "layout.change", UndoRow = "layout.undo";', model)
+        self.assertIn('public const string LayoutKind = "Layout", FocusKind = "Focus", MaximiseKind = "Maximise", DensityKind = "Density", LabelsKind = "Labels";', model)
+        self.assertIn('line.Kind + ": " + line.What + (line.Others > 0 ? " (+" + line.Others + " more)" : "") + (line.Key != null ? " by " + line.Key : "") + (undoKey is { Length: > 0 } ? "; undo " + undoKey : "");', model)
+        self.assertIn("public string? Text(string? undoKey, bool newest) => Line is not { } line ? null : Words(line, line.Undoable && newest ? undoKey : null);", model)
+        self.assertIn('public static string OnOff(bool on) => on ? "on" : "off";', model)
+        self.assertIn('public static string CellId(LayoutBox box) => box.Kind + ":" + string.Join("+", box.Panes);', model)
+        # The order of the facts: another layout, focus, maximise, the arrangement, density, labels. Maximise is the
+        # one change layout.undo does not take back; density and labels mark no cell.
+        order = ["if (now.Layout != before.Layout) return new Found(LayoutKind, now.Name, cells, true);",
+                 "if (now.Focus != before.Focus) return new Found(FocusKind, OnOff(now.Focus), cells, true);",
+                 "if (now.Maximised != before.Maximised) return new Found(MaximiseKind, OnOff(now.Maximised), cells, false);",
+                 "if (now.Arrangement != before.Arrangement) return new Found(LayoutKind, Arranged(before, now), cells, true);",
+                 "if (now.Density != before.Density) return new Found(DensityKind, now.Density, Array.Empty<string>(), true);",
+                 "if (now.Labels != before.Labels) return new Found(LabelsKind, OnOff(now.Labels), Array.Empty<string>(), true);"]
+        places = [model.index(line) for line in order]
+        self.assertEqual(places, sorted(places))
+        # Who made a change is read at the change: a key's row is the key's, and only a change with no key under
+        # the pointer is the pointer's. The pointer's own step is not named and clears the line.
+        self.assertIn("if (By != null) { named++; notedKey = By; }\n        else if (!Pointer && !held) named++;", model)
+        self.assertIn("bool pointer = notes > 0 && named == 0; string? key = notedKey;", model)
+        self.assertIn("if (pointer) return Clear();", model)
+        self.assertIn("bool burst = Line != null && sinceChange <= BurstSeconds;", model)
+        # The maximised pair takes the centre in the cells; a stored layout never holds it.
+        boxes = text(LAB / "app" / "Chrome" / "Model" / "LayoutPreviews.cs")
+        self.assertIn("if (shown.PairMaximised) Views(shown, left, 0, 1 - left - right, 1 - bottom, boxes);\n        else Walk(shown, shown.Centre, left, 0, 1 - left - right, 1 - bottom, boxes);", boxes)
+
+    def test_the_frame_names_a_change_only_for_a_host_that_gives_it_the_model(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn("private LayoutChanges? changes;", frame)
+        # Each route of a change notes it at the change: the model, the labels, and a density of the tokens.
+        self.assertIn("Model.Changed += () => { dirty = true; NoteLayoutChange(); };", frame)
+        self.assertIn("set { if (labels != value) { labels = value; dirty = true; NoteLayoutChange(); Safe.Raise(LabelsChanged); } } }", frame)
+        self.assertIn("if (tokens.Density != Tokens.Density) NoteLayoutChange();\n        Tokens = tokens;", frame)
+        self.assertIn("private void NoteLayoutChange() => changes?.Note(IsInsideTree() && Input.GetMouseButtonMask() != 0);", frame)
+        # The change is seen before the bar that says it is made, and the marks are shown once the cells are.
+        build = frame[frame.index("    private void Build()"):frame.index("    private void ShowActivity()")]
+        self.assertLess(build.index("changes?.See(LayoutFacts());"), build.index("column.AddChild(TopBar());"))
+        self.assertLess(build.index("Safe.Raise(Rebuilt);"), build.index("ShowLayoutMarks();"))
+        self.assertIn("if (LayoutLine is { } changed)\n", frame)
+        self.assertIn('layoutLine = ChromeWidgets.Text(changed, "DimLabel", true); layoutLine.Name = LayoutLineName;', frame)
+        self.assertIn("public string? LayoutLine => changes?.Text(keys?.KeysFor(LayoutChanges.UndoRow, null), LayoutStepNewest?.Invoke() ?? false);", frame)
+        # The pointer acts at a button and at a drag, until the frame's next process step; a key ends it.
+        self.assertIn("if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left or MouseButton.Right or MouseButton.Middle } || input is InputEventMouseMotion { ButtonMask: not 0 }) changes.Pointer = true;", frame)
+        self.assertIn("else if (input is InputEventKey { Pressed: true }) changes.Pointer = false;", frame)
+        self.assertIn("changes.Pointer = false; changes.Tick(delta);", frame)
+        self.assertEqual(frame.count("if (changes == null) return;"), 3)   # the input, the process step and the marks
+        # The cells are the views, each open dock panel and each group of panes, by the schematic's ids.
+        for cell in ('layoutCells[LayoutPreviews.ViewKind + ":" + LayoutPreviews.Global] = Global; layoutCells[LayoutPreviews.ViewKind + ":" + LayoutPreviews.Local] = Local;',
+                     'layoutCells[LayoutPreviews.PaneKind + ":" + string.Join("+", node.Tabs)] = group;'):
+            self.assertIn(cell, frame)
+        self.assertEqual(frame.count('layoutCells[LayoutPreviews.DockKind + ":" + open.Id] = holder;'), 2)
+        # The drop that ends a pane drag is the pointer's own step: its layer hears the release before the frame.
+        drag = text(LAB / "app" / "Chrome" / "Ui" / "PaneDrag.cs")
+        self.assertIn("if (drop) frame.PointerActs();\n        return drop && pane != null && target != null && zone is { } to && frame.Model.Drop(pane, target, to);", drag)
+        # The mark is one layer over the frame, under the overlays: it draws an edge and takes no pointer.
+        layer = text(LAB / "app" / "Chrome" / "Ui" / "LayoutChangeMarks.cs")
+        self.assertIn('SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); SetMeta("slot", LayoutChanges.Slot);', layer)
+        self.assertIn('Color ink = frame.Tokens.C("state.preview");', layer)
+        self.assertIn("MouseFilter = MouseFilterEnum.Ignore; Visible = false;", layer)
+        self.assertIn("AddChild(changeMarks); MoveChild(changeMarks, Overlays.GetIndex());", frame)
+        self.assertNotIn("Tween", layer)   # it appears and clears with no curve
+        # Look Lab's own hosts give the frame no model.
+        for host in ("LabFrame.cs", "SampleMount.cs", "LabDemo.cs"):
+            self.assertNotIn("Changes =", text(LAB / "app" / "Live" / host), host)
+
+    def test_the_shell_names_the_key_and_says_when_the_step_is_the_newest(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("if (frame.Changes is { } keyed) keyed.By = key;", chrome)
+        self.assertIn("finally { if (_strip != null) _strip.By = null; if (frame.Changes is { } ran) ran.By = null; }", chrome)
+        self.assertIn("frame.LayoutStepNewest = () => (sample != null ? sample.Demo.Tracker : layoutTracker) is { Layout: { Cursor: > 0 } stepped } && stepped.Cursor == stepped.Steps.Count - 1;", chrome)
+        # On with D02 only, and once the window's first arrangement stands.
+        self.assertIn("Callable.From(() => { if (GodotObject.IsInstanceValid(frame)) frame.Changes = new LayoutChanges(); }).CallDeferred();", chrome)
+        block = chrome[chrome.index("        // C21 (ADR-D03.8): with D02 on a layout change"):chrome.index("        RowsA.Owner = frame;")]
+        self.assertIn("if (ShellJumble.On)\n        {", block)
+        self.assertEqual(chrome.count("new LayoutChanges()"), 1)
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn('["layout_change"] = Frame?.Invoke() is { Changes: { } changes } changing && GodotObject.IsInstanceValid(changing) ? new SortedDictionary<string, object?>(StringComparer.Ordinal)', c)
+        self.assertIn('["line"] = changing.LayoutLine, ["kind"] = changes.Line?.Kind, ["what"] = changes.Line?.What, ["others"] = changes.Line?.Others, ["key"] = changes.Line?.Key,', c)
+        self.assertIn('["marked"] = changes.Marked.ToArray(), ["drawn"] = changing.ChangeMarks is { Visible: true } layer ? layer.Cells.ToArray() : System.Array.Empty<string>(),', c)
+
+    def test_the_console_tests_and_the_lane_check_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C21AChangeThePointerDidNotMakeIsNamed", "D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        lane = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn("        ALayoutChangeSaysWhatChanged(frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_LAYOUT_CHANGE named=4 pointer=3 marks=2");', lane)
+        # The slot is the ADR's and the art hooks': the edge state.preview gives, with no curve.
+        adr = text(ROOT / "docs" / "architecture" / "1.0" / "design" / "adr" / "ADR-D03-canvas-ui-ux.md")
+        self.assertIn("- `layout.change` (ADR-D03.8); `strip.change` (ADR-D03.29); `pick.layer` (ADR-D03.19).", adr)
+        hooks = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-art-hooks.md")
+        self.assertIn("| `layout.change` | The one-time edge `state.preview` gives, on each changed layout cell | C21 | .8 |", hooks)
+
+
 class AfterTheReadOfBlock4(unittest.TestCase):
     """The minors of the read of 2424184f (the integrator, 7 December 2026)."""
 

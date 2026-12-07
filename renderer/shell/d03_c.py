@@ -1004,6 +1004,69 @@ EXPECT[PREVIEW] = expect_layout_preview
 IN_SAMPLE_MODE.add(PREVIEW)
 
 
+CHANGE = "d03-c-layout-change"
+CHANGE_STEPS = ["start", "chord 3", "chord F", "chord F", "wait 3500 ms", "chord M", "chord M", "wait 2500 ms",
+                "command work.layout.set layout:script", "click LabelsToggle", "chord Ctrl+Alt+Z"]
+CHANGE_UNDO = "Ctrl+Alt+Z"
+# The line the bar shows after each step (none where no line stands), and its parts: kind, what, others, key.
+CHANGE_LINES = {
+    1: "Layout: Analyse by 3; undo Ctrl+Alt+Z", 2: "Focus: on (+1 more) by F; undo Ctrl+Alt+Z",
+    3: "Focus: off (+2 more) by F; undo Ctrl+Alt+Z", 4: "Focus: off (+2 more) by F; undo Ctrl+Alt+Z",
+    5: "Maximise: on by M", 6: "Maximise: off (+1 more) by M", 7: "Maximise: off (+1 more) by M",
+    8: "Layout: Script; undo Ctrl+Alt+Z", 9: None, 10: "Labels: off by Ctrl+Alt+Z",
+}
+CHANGE_PARTS = {1: ("Layout", "Analyse", 0, "3"), 3: ("Focus", "off", 2, "F"), 5: ("Maximise", "on", 0, "M"),
+                8: ("Layout", "Script", 0, None), 10: ("Labels", "off", 0, "Ctrl+Alt+Z")}
+# The steps whose change marks the two main views, and the steps where no cell carries a mark: before any change,
+# after the long wait, after the pointer's own step and after a labels step. (After the shorter wait the marks of
+# the step before may or may not have cleared, so that step is not read.)
+CHANGE_MARKS_VIEWS = (1, 2, 3, 5, 6, 8)
+CHANGE_MARKS_NONE = (0, 4, 9, 10)
+CHANGE_VIEWS = ["view:Global", "view:Local"]
+
+
+def expect_layout_change(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(CHANGE_STEPS)] != CHANGE_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    told = [views(dump).get("layout_change") for dump in dumps]
+    if any(change is None for change in told):
+        return problems + ["the frame names no layout change (the dump has no layout_change)"]
+    if told[0].get("line") is not None or told[0].get("marked"):
+        problems.append(f"step 0: a line or a mark stands before any change: {told[0]!r}")
+    for step, line in CHANGE_LINES.items():
+        if told[step].get("line") != line:
+            problems.append(f"step {step}: the line is {told[step].get('line')!r}, not {line!r}")
+    for step, parts in CHANGE_PARTS.items():
+        found = (told[step].get("kind"), told[step].get("what"), told[step].get("others"), told[step].get("key"))
+        if found != parts:
+            problems.append(f"step {step}: the line's parts are {found!r}, not {parts!r}")
+    for step in CHANGE_MARKS_VIEWS:
+        marked, drawn = told[step].get("marked") or [], told[step].get("drawn") or []
+        if any(cell not in marked for cell in CHANGE_VIEWS):
+            problems.append(f"step {step}: the two views do not carry the mark: {marked!r}")
+        if any(cell not in drawn for cell in CHANGE_VIEWS) or any(cell not in marked for cell in drawn):
+            problems.append(f"step {step}: the marks drawn are {drawn!r}, of {marked!r}")
+    for step in CHANGE_MARKS_NONE:
+        if told[step].get("marked") or told[step].get("drawn"):
+            problems.append(f"step {step}: a cell carries the mark: {told[step].get('marked')!r}, drawn {told[step].get('drawn')!r}")
+    # A layout switch marks more than the views: the cells of the other layout.
+    if len(told[1].get("marked") or []) <= len(CHANGE_VIEWS):
+        problems.append(f"step 1: another layout marks only {told[1].get('marked')!r}")
+    for dump in dumps:
+        errors = dump.get("errors") or {}
+        if errors.get("count") != 0 or errors.get("failures") != 0:
+            problems.append(f"step {dump.get('step')}: the error lamp is {errors!r}")
+    return problems
+
+
+EXPECT[CHANGE] = expect_layout_change
+IN_SAMPLE_MODE.add(CHANGE)
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); never rebinds them."""
     global _RUN

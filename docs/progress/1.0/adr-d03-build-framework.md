@@ -2262,6 +2262,34 @@ of its held keys (Backslash, Down) and no pick-layer key (a console test).
 **C21. A layout change says what changed.** ADR-D03.8; T1-Q7 (a).
 - **Add:** one line in the layout label row and a one-time `layout.change` mark on each changed cell, for every
   change that is not the solver's own drag.
+- **As built:**
+  - One model names a change (`Chrome/Model/LayoutChanges.cs`), for a host that gives the frame one
+    (`ChromeFrame.Changes`; the shell does with D02 on, once the window's first arrangement stands, and Look Lab's
+    own host keeps its frame as it was). The frame notes each change at the change and names it when it is laid
+    out again, before the bar is made.
+  - The kinds are Layout, Focus, Maximise, Density and Labels. A layout step says the layout's name, or within one
+    layout "opened" or "closed" with the pane's title, "views stacked", "views side by side" or "panes rearranged".
+  - The line is in the top bar, after the layouts' tabs and the preview chip; it shares the bar's free room with the
+    notice and is shortened where it does not fit. Its words are the kind, the last change, "(+N more)" for the
+    others of a burst, "by" and the key, and "undo" with the key of `layout.undo`: "Layout: Analyse (+2 more) by 3;
+    undo Ctrl+Alt+Z". Changes within two seconds of each other are one burst. The line stays until the next change.
+  - Who made a change: a row that a key runs is the key's, and the shell names the key. A change with no key is the
+    pointer's own while the pointer acts: from a button's press or release or a drag in the window's input until
+    the frame's next process step, while a button is down, and at the drop that ends a pane drag. Everything else
+    (a palette row, a script, an applied preview, an undo) is named without a key. The pointer's own step is not
+    named and clears the line and the marks.
+  - The undo key shows only while the layout history's newest step is the one in force (the host says so), so an
+    undone step's line has none. Maximise is not a step of the layout history (a stored layout does not hold it),
+    so its line never shows the undo key.
+  - The mark is one layer over the frame, under the overlays (`Chrome/Ui/LayoutChangeMarks.cs`): an edge in
+    `state.preview` on each cell that is new or lies elsewhere, drawn for three seconds and cleared with no curve.
+    The cells are the schematic's boxes of C20: each main view, each open dock panel and each group of panes.
+    Density and labels change every cell alike and mark none.
+  - In focus mode the bar is not drawn, so the line is not seen while focus is on; the two views carry the mark,
+    and the line of leaving focus shows when the bar is back.
+  - Checks: two console tests (what is named and what is not; a burst and the undo key); the Look Lab check
+    `ALayoutChangeSaysWhatChanged`; the window script `d03-c-layout-change`. How the line and the edge read, and
+    how long they stay, is sitting row 57.
 - **Machine:** L, F. 3 hours.
 
 Block 5: 31 hours, 5 steps.
@@ -2433,6 +2461,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 54 | With `--d02 --sample`: open the History view (it opens right of the views) and stage a preview, so the preview view opens too. Drag the History view's tab over the views: the edge zones show and the one under the pointer fills, with a hint that says where the pane would go. Hold it over the middle of the views: the zone is crossed and the hint says "Not here" with the reason, before you let go; let go there: nothing moves and the notice says the reason. Drop it on the views' top zone: it lies above them. Drag the History view's tab onto the preview view's middle: the two are tabs; drag the shown tab to the group's right zone: it leaves the group. Press Escape during a drag: it is let go. From the palette run "Move pane" several times: the pane goes round the centre's edges; in the command bar run `pane.move left:views`: the pair moves. Say whether the zones read well, whether 8 pixels starts a drag too easily, and whether one "Move pane" row is enough | C18 |
 | 55 | With `--d02 --sample`: open the History view in Solve, so the Solve tab reads rearranged and the bar offers Reset and "Save as". Click Script, then Solve: Solve shows the History view again. Click the Solve tab once more: nothing changes. Click "Save as", type Solve and press Enter: the notice refuses a preset's name. Type Blocks and press Enter: a "Blocks" tab follows the presets and is in use. Click Solve: its edit is still there; click Reset: the preset is back. Click Gallery: its views are wider than the preset's and one notice says the session's layout is loaded; click Reset. Click "Session layout" to turn the switch off. From the palette run "Export layouts" with a file name, then "Check layout file" with that name and with damaged-layouts.json. Say whether the bar reads well with the saved tab, the name field and the toggle, and whether the toggle belongs in the bar | C19 |
 | 56 | With `--d02 --sample`: open the History view, then from the palette run the sample script "stacked" (layout.6cs). Nothing moves; a chip "Layout: Stacked" shows in the top bar and the notice says a layout is prepared. Click the chip: a sheet shows the layout as named boxes, Global over Local, with the History view's box, and says "Closes no pane". Press Escape: the sheet closes and the chip stays. Close the History view: the chip reads stale; open it: Apply is off and the sheet says why. Run the script again, open the chip and press Enter: the pair is stacked, the chip is gone and the History dock's Layout tab has one new step, "Layout preview: Stacked"; Ctrl+Alt+Z takes it back. Prepare it once more and press Delete in the sheet: nothing changes. Say whether the schematic reads as the layout, whether the boxes' names fit, and whether the chip is found | C20 |
+| 57 | With `--d02 --sample`: press 3. The layout changes to Analyse; a line after the layout tabs reads "Layout: Analyse by 3; undo Ctrl+Alt+Z" and each changed cell has a thin edge for about three seconds. Press F twice quickly: the line counts the changes before it ("+2 more"). Press M: the line has no undo key. Click another layout's tab, drag a splitter and drag a pane by its tab: no line is written for these, and the line that stood is gone. Run a layout script from the palette with Enter: its change is named without a key. Press Ctrl+Alt+Z: the line names that key and shows no undo key. Say whether the line is seen where it is, whether its words are right, whether the edge is seen and its three seconds suit, whether the line should clear by itself, and whether a click on a palette row should count as the pointer's own step, as it does now | C21 |
 
 ### 12.7 The second wave
 

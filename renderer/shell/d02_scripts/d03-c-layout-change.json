@@ -1,0 +1,19 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-c-layout-change",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 C21 (ADR-D03.8), in sample mode on the base puzzle: a layout change that the pointer did not make says what changed. The key 3 switches to Analyse: the line names the layout, the key and the key of layout.undo, and the changed cells carry the one-time mark. F twice is a burst: the line counts the others. After a wait the marks are gone and the line stays. M maximises the pair: the line has no undo key, since maximise is no step of the layout history. A row with no key (the Script layout) is named without a key. A click on the labels toggle is the pointer's own step: the line clears. Ctrl+Alt+Z takes the labels step back: the line names the key and shows no undo key, since its step is not the newest. How the line and the edge read is a window row of the sitting.",
+  "steps": [
+    {"chord": "3"},
+    {"chord": "F"},
+    {"chord": "F"},
+    {"wait_ms": 3500},
+    {"chord": "M"},
+    {"chord": "M"},
+    {"wait_ms": 2500},
+    {"command": "work.layout.set", "argument": "layout:script"},
+    {"click_control": "LabelsToggle"},
+    {"chord": "Ctrl+Alt+Z"}
+  ]
+}
