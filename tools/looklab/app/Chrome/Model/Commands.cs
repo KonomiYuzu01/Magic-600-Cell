@@ -92,8 +92,12 @@ public sealed class CommandRegistry
 
 public sealed record Binding(string Key, string Context, string Command, string? Argument, string? Label);
 public sealed record RadialEntry(string Command, string? Argument, string? Label);
-// Sector (ADR-D03.47): 0 for a plain ring; otherwise the menu is in sectors of that many entries, chosen by a path of two keys.
-public sealed record RadialMenu(string Id, string Label, IReadOnlyList<RadialEntry> Entries, int Sector = 0);
+// Sectors (ADR-D03.47, .48): null for a plain ring; otherwise the size of each sector in turn, which together hold every
+// entry. A menu in sectors is chosen by a path of two keys: the sector, then the entry in it.
+public sealed record RadialMenu(string Id, string Label, IReadOnlyList<RadialEntry> Entries, IReadOnlyList<int>? Sectors = null)
+{
+    public bool InSectors => Sectors is { Count: > 0 } sizes && sizes.All(size => size > 0) && sizes.Sum() == Entries.Count;
+}
 
 // The default keymap (ADR-D01.19 to ADR-D01.21): single keys scoped by context, and the radial menus. A key is
 // looked up in the hovered view's context first and then in the global one, so a view key and a command key

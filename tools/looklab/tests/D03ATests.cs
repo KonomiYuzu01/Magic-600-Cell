@@ -32,6 +32,8 @@ internal static partial class Program
         (nameof(D03P24TheCommitKeys), D03P24TheCommitKeys),
         (nameof(D03A15TheGripFramePaths), D03A15TheGripFramePaths),
         (nameof(D03A15TheRadialInSectors), D03A15TheRadialInSectors),
+        (nameof(D03A16TheElevenTwists), D03A16TheElevenTwists),
+        (nameof(D03A16TheTwistRadial), D03A16TheTwistRadial),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -52,7 +54,7 @@ internal static partial class Program
         var commands = rows.RootElement.GetProperty("commands").EnumerateArray().ToArray();
         var ids = commands.Select(row => row.GetProperty("id").GetString()).ToArray();
         Sequence(ids, new[] { "appearance.high_contrast.set", "camera.link", "learn.card.open", "learn.level.try", "layout.focus.toggle", "layout.maximise.toggle", "script.bar", "appearance.rewards.set",
-            "target.block.next", "grip.frame.path", "grip.frame.radial" }, "the D03 draft rows differ");
+            "target.block.next", "grip.frame.path", "grip.frame.radial", "twist.radial" }, "the D03 draft rows differ");
         Equal(ids.Distinct().Count(), ids.Length, "a D03 draft row is repeated");
         foreach (var row in commands)
         {
@@ -869,30 +871,116 @@ internal static partial class Program
         GripOrder[] orders = D03A15Orders(7, 9, 11, 13);
         Check(grip.Set(150, orders[4].Frame, orders), "set the grip");
         RadialMenu menu = grip.Radial()!;
-        Equal(menu.Id, GripFrame.RadialRow); Equal(menu.Sector, 3); Equal(menu.Entries.Count, 12);
+        Equal(menu.Id, GripFrame.RadialRow); Sequence(menu.Sectors!, new[] { 3, 3, 3, 3 }, "the sectors"); Equal(menu.Entries.Count, 12);
+        Check(menu.InSectors, "the menu's sectors do not hold its entries");
         Check(menu.Entries.All(entry => entry.Command == GripFrame.PathRow && entry.Label != null), "an entry is not the path row with a label");
         Sequence(menu.Entries.Select(entry => entry.Argument), grip.Paths().Select(path => path.First + " " + path.Second), "the entries' paths");
         Equal(menu.Entries[0].Label, "Set now: 1 and 2 stay");
         Equal(menu.Entries[7].Label, "Mark 3 to 1, 2 to 2");
         // A path's two keys name an entry: the sector, then the entry in it.
-        Equal(RadialHold.Entry(1, 1, 12, 3), 0); Equal(RadialHold.Entry(3, 2, 12, 3), 7); Equal(RadialHold.Entry(4, 3, 12, 3), 11);
-        foreach ((int first, int second) in new[] { (0, 1), (5, 1), (1, 0), (1, 4) }) Equal(RadialHold.Entry(first, second, 12, 3), -1);
-        Equal(RadialHold.Entry(1, 1, 6, 0), -1);
-        Equal(RadialHold.Digits(7, 3), "32"); Equal(RadialHold.Digits(7, 0), "8");
-        Equal(RadialHold.PathHint(3, 3), "3, then 1 to 3");
-        // The four stacks: up, right, down and left, each of three rows, and no two entries in one place.
-        var places = Enumerable.Range(0, 12).Select(i => RadialHold.Stack(i, 12, 3)).ToArray();
-        Sequence(places.Select(place => place.Rows), Enumerable.Range(0, 12).Select(i => (double)(i % 3 - 1)), "the rows of the stacks");
-        Check(places.Take(3).All(place => place.X == 0 && place.Y < 0) && places.Skip(3).Take(3).All(place => place.X > 0 && place.Y == 0)
-            && places.Skip(6).Take(3).All(place => place.X == 0 && place.Y > 0) && places.Skip(9).All(place => place.X < 0 && place.Y == 0), "the stacks' directions");
-        Equal(places.Distinct().Count(), 12, "two entries share a place");
+        int[] four = { 3, 3, 3, 3 };
+        Equal(RadialHold.Entry(1, 1, four), 0); Equal(RadialHold.Entry(3, 2, four), 7); Equal(RadialHold.Entry(4, 3, four), 11);
+        foreach ((int first, int second) in new[] { (0, 1), (5, 1), (1, 0), (1, 4) }) Equal(RadialHold.Entry(first, second, four), -1);
+        Equal(RadialHold.Where(7, four), (2, 1)); Equal(RadialHold.Where(12, four), (-1, -1)); Equal(RadialHold.Where(-1, four), (-1, -1));
+        Equal(RadialHold.Digits(7, four), "32"); Equal(RadialHold.Digits(7, null), "8");
+        Equal(RadialHold.PathHint(3, four), "3, then 1 to 3");
+        // The four stacks: up, right, down and left, each of three rows; no entry meets another or the hub.
+        RadialLayout layout = RadialHold.Layout(four, 182, 39.2, 42);
+        Equal(layout.Places.Count, 12);
+        Check(layout.Places.Take(3).All(place => place.X == 0 && place.Y < 0) && layout.Places.Skip(3).Take(3).All(place => place.X > 0)
+            && layout.Places.Skip(6).Take(3).All(place => place.X == 0 && place.Y > 0) && layout.Places.Skip(9).All(place => place.X < 0), "the stacks' directions");
+        for (int s = 0; s < 4; s++) Check(layout.Places[3 * s].Y < layout.Places[3 * s + 1].Y && layout.Places[3 * s + 1].Y < layout.Places[3 * s + 2].Y, "a stack's rows");
+        D03A15NothingMeets(layout, 182, 39.2, 42);
+        // The ring is the smallest of its steps: one step in, something meets.
+        Check(layout.Radius > 42 + 39.2 && layout.ReachX >= layout.Radius + 91 && layout.ReachY > layout.Radius * .8, "the ring's reach");
         // The pointer names the nearest entry, and none inside the hub.
-        var points = places.Select(place => (place.X * 200, place.Y * 200 + place.Rows * 40)).ToArray();
-        for (int i = 0; i < 12; i++) Equal(RadialHold.Nearest(points[i].Item1 + 3, points[i].Item2 - 2, points, 30), i);
-        Equal(RadialHold.Nearest(5, 5, points, 30), -1);
+        for (int i = 0; i < 12; i++) Equal(RadialHold.Nearest(layout.Places[i].X + 3, layout.Places[i].Y - 2, layout.Places, 42), i);
+        Equal(RadialHold.Nearest(5, 5, layout.Places, 42), -1);
         Equal(RadialHold.Nearest(50, 50, Array.Empty<(double, double)>(), 30), -1);
         // A plain menu is as it was.
-        Equal(new RadialMenu("radial.view", "View", Array.Empty<RadialEntry>()).Sector, 0);
+        var plain = new RadialMenu("radial.view", "View", Array.Empty<RadialEntry>());
+        Check(plain.Sectors == null && !plain.InSectors, "a plain menu has sectors");
+        Check(!new RadialMenu("x", "X", menu.Entries, new[] { 3, 3 }).InSectors && !new RadialMenu("x", "X", menu.Entries, new[] { 12, 0 }).InSectors, "sectors that do not hold the entries");
         Equal(RadialHold.Direction(0, 6), (0.0, -0.8));
+    }
+
+    private static void D03A15NothingMeets(RadialLayout layout, double width, double height, double dead)
+    {
+        for (int i = 0; i < layout.Places.Count; i++)
+        {
+            (double x, double y) = layout.Places[i];
+            double nearX = Math.Max(Math.Abs(x) - width / 2, 0), nearY = Math.Max(Math.Abs(y) - height / 2, 0);
+            Check(nearX * nearX + nearY * nearY >= dead * dead, $"entry {i + 1} meets the hub");
+            for (int j = i + 1; j < layout.Places.Count; j++)
+                Check(Math.Abs(x - layout.Places[j].X) >= width || Math.Abs(y - layout.Places[j].Y) >= height, $"entries {i + 1} and {j + 1} meet");
+        }
+    }
+
+    // A16 (ADR-D03.48; T5-Q5 (2)): the 11 twists of the gripped cap. The eight third-turns stand in inverse pairs, by
+    // the mark each pair leaves in place; the three half-turns stand apart. Together with the turn that moves nothing
+    // they are the 12 even orders of the four marks, each once.
+    private static void D03A16TheElevenTwists()
+    {
+        var grip = new GripFrame();
+        Equal(grip.Twists().Count, 0, "twists with no grip");
+        Check(grip.TwistRadial() == null, "a twist radial with no grip");
+        GripOrder[] orders = D03A15Orders(7, 9, 11, 13);
+        Check(grip.Set(150, orders[4].Frame, orders), "set the grip");
+        IReadOnlyList<GripTwist> twists = grip.Twists();
+        Sequence(twists.Select(twist => twist.Cycle), new[] { "(234)", "(243)", "(134)", "(143)", "(124)", "(142)", "(123)", "(132)", "(12)(34)", "(13)(24)", "(14)(23)" }, "the twists");
+        Sequence(twists.Select(twist => twist.Fixed), new[] { 1, 1, 2, 2, 3, 3, 4, 4, 0, 0, 0 }, "the marks that stay");
+        Check(twists.Take(8).All(twist => !twist.Half) && twists.Skip(8).All(twist => twist.Half), "the half-turns are not apart");
+        // Each cycle as a map of the marks: where 1, 2, 3 and 4 go.
+        int[] Map(string cycle)
+        {
+            int[] to = { 1, 2, 3, 4 };
+            foreach (string part in cycle.Trim('(', ')').Split(")(")) for (int i = 0; i < part.Length; i++) to[part[i] - '1'] = part[(i + 1) % part.Length] - '0';
+            return to;
+        }
+        var maps = twists.Select(twist => Map(twist.Cycle)).ToArray();
+        // A pair is a twist and its inverse; a half-turn is its own.
+        for (int pair = 0; pair < 4; pair++) for (int mark = 1; mark <= 4; mark++) Equal(maps[2 * pair + 1][maps[2 * pair][mark - 1] - 1], mark);
+        for (int half = 8; half < 11; half++) for (int mark = 1; mark <= 4; mark++) Equal(maps[half][maps[half][mark - 1] - 1], mark);
+        // The 11 are the even orders that move something, each once: the orders the cap's 12 frames give.
+        var even = orders.Select(order => string.Concat(order.Marks.Select(mark => Array.IndexOf(new[] { 7, 9, 11, 13 }, mark.Corner) + 1))).ToHashSet();
+        Equal(even.Count, 12);
+        Equal(maps.Select(map => string.Concat(map)).Distinct().Count(), 11, "a twist is repeated");
+        Check(maps.All(map => even.Contains(string.Concat(map)) && string.Concat(map) != "1234"), "a twist is not an even order that moves something");
+        // The same cycle names another rotation in another frame, so the Draft's text carries the frame.
+        Equal(grip.TwistText(twists[6]), $"twist(cap 150, frame {orders[4].Frame}, (123))");
+        Check(grip.Set(orders[0].Frame), "another frame");
+        Equal(grip.TwistText(grip.Twists()[6]), $"twist(cap 150, frame {orders[0].Frame}, (123))");
+    }
+
+    // A16: the twist radial is offered in Draft only. Each entry runs the table's append row, as a twist key does, with
+    // its twist; the menu is five sectors, a pair for each mark that stays and the half-turns, and nothing meets.
+    private static void D03A16TheTwistRadial()
+    {
+        var grip = new GripFrame();
+        Equal(grip.TwistRadialReason(true, null), GripFrame.NeedsSession);
+        GripOrder[] orders = D03A15Orders(7, 9, 11, 13);
+        Check(grip.Set(150, orders[0].Frame, orders), "set the grip");
+        Equal(grip.TwistRadialReason(null, null), GripFrame.NeedsDraft);
+        Equal(grip.TwistRadialReason(false, null), GripFrame.DraftOnly);
+        Equal(grip.TwistRadialReason(true, "now"), "nothing to do for now");
+        Equal(grip.TwistRadialReason(true, null), null);
+        RadialMenu menu = grip.TwistRadial()!;
+        Equal(menu.Id, GripFrame.TwistRadialRow); Check(menu.InSectors, "the twist radial's sectors do not hold its entries");
+        Sequence(menu.Sectors!, new[] { 2, 2, 2, 2, 3 }, "the twist radial's sectors");
+        Check(menu.Entries.All(entry => entry.Command == GripFrame.AppendRow), "an entry does not run the table's append row");
+        Check(CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json"))).Commands.ContainsKey(GripFrame.AppendRow), "the append row is not the table's");
+        Sequence(menu.Entries.Select(entry => entry.Argument), grip.Twists().Select(grip.TwistText), "the entries' twists");
+        Equal(menu.Entries[0].Label, "Third-turn (234)"); Equal(menu.Entries[10].Label, "Half-turn (14)(23)");
+        // In the Draft an entry's twist joins the active phase, as the row's argument does from a key; in Direct nothing joins.
+        var draft = new OperationDraft();
+        Check(draft.Append(menu.Entries[6].Argument!) && draft.Count == 1, "the entry's twist did not join the active phase");
+        Check(draft.SetRoute("direct") == null && !draft.Append(menu.Entries[7].Argument!) && draft.Count == 1, "a twist joined the Draft in Direct");
+        // The paths: 1 to 4 then 1 or 2 for the pairs, 5 then 1 to 3 for the half-turns.
+        Equal(RadialHold.Entry(4, 2, menu.Sectors!), 7); Equal(RadialHold.Entry(5, 3, menu.Sectors!), 10); Equal(RadialHold.Entry(4, 3, menu.Sectors!), -1); Equal(RadialHold.Entry(6, 1, menu.Sectors!), -1);
+        Equal(RadialHold.Digits(8, menu.Sectors), "51"); Equal(RadialHold.PathHint(5, menu.Sectors!), "5, then 1 to 3"); Equal(RadialHold.PathHint(2, menu.Sectors!), "2, then 1 to 2");
+        RadialLayout layout = RadialHold.Layout(menu.Sectors!, 182, 39.2, 42);
+        Equal(layout.Places.Count, 11);
+        D03A15NothingMeets(layout, 182, 39.2, 42);
+        for (int i = 0; i < 11; i++) Equal(RadialHold.Nearest(layout.Places[i].X - 2, layout.Places[i].Y + 3, layout.Places, 42), i);
     }
 }

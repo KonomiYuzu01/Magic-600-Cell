@@ -87,6 +87,9 @@ public sealed class RowsA : IShellRows
         Owner = null; Dock = null; Look = null; Keys = null; Presented = null; KeySetNames = null; ApplyKeySet = null; Frame = null; OpenRadial = null;
     }
 
+    /// <summary>Whether twists join the Draft's active phase now; null where there is no Draft (no sample data).</summary>
+    private static bool? DraftRoute() => RowsC.Sample?.Invoke() is { } mount ? mount.Solve.Draft.Route == InputRoute.Draft : null;
+
     public bool Handles(string command, string? argument) => command switch
     {
         "history.show" or "history.entry.toggle" => GodotObject.IsInstanceValid(Dock),
@@ -95,8 +98,8 @@ public sealed class RowsA : IShellRows
         KeyDisclosure.Row => GodotObject.IsInstanceValid(Keys),
         KeymapFileRow => ApplyKeySet != null,
         LayoutRow or FocusRow or MaximiseRow => GodotObject.IsInstanceValid(Frame),
-        // A15 (ADR-D03.47): the Grip frame radial and the row its entries run.
-        GripFrame.RadialRow or GripFrame.PathRow => OpenRadial != null,
+        // A15, A16 (ADR-D03.47, .48): the Grip frame radial with the row its entries run, and the twist radial.
+        GripFrame.RadialRow or GripFrame.PathRow or GripFrame.TwistRadialRow => OpenRadial != null,
         // A14 (ADR-D03.30): the core loop's key rows run on the sample's blocks, in sample mode.
         _ when BlockKeys.Handles(command) => RowsC.Sample?.Invoke() != null,
         _ => false,
@@ -119,6 +122,8 @@ public sealed class RowsA : IShellRows
         // frame's that it is already set.
         GripFrame.RadialRow => !ShellGrip.Model.Ready ? GripFrame.NeedsSession : argument == null ? null : "nothing to do for " + argument,
         GripFrame.PathRow => ShellGrip.Model.PathReason(argument),
+        // A16: the twist radial is offered in Draft only, and the Draft is the sample's.
+        GripFrame.TwistRadialRow => ShellGrip.Model.TwistRadialReason(DraftRoute(), argument),
         _ when BlockKeys.Handles(command) => BlockKeys.ArgumentReason(command, argument),
         _ => null,
     };
@@ -141,6 +146,8 @@ public sealed class RowsA : IShellRows
             // path runs the table's grip.select with the cap and the frame it stands for now, as the grip's own rows do.
             case GripFrame.RadialRow when ShellGrip.Model.Radial() is { } menu: OpenRadial?.Invoke(menu); break;
             case GripFrame.PathRow when ShellGrip.Model.Selection(argument) is { } selection: ShellChrome.Run?.Invoke(GripFrame.SelectRow, selection); break;
+            // A16: each entry runs the table's operation.phase.append_twist with its twist, as a twist key's row does.
+            case GripFrame.TwistRadialRow when ShellGrip.Model.TwistRadial() is { } twists: OpenRadial?.Invoke(twists); break;
             case FocusRow when GodotObject.IsInstanceValid(Frame): Frame!.Model.SetFocusMode(argument == null ? !Frame.Model.FocusMode : argument == "on"); break;
             case MaximiseRow when GodotObject.IsInstanceValid(Frame): Frame!.Model.SetPairMaximised(argument == null ? !Frame.Model.PairMaximised : argument == "on"); break;
             // A14: the sample's solving surface carries the row out and says what it did, or why not.

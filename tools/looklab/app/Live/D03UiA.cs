@@ -46,7 +46,7 @@ internal static class D03UiA
         }
         var grip = new GripFrame();
         grip.Set(150, orders[0].Frame, orders);
-        Require(grip.Ready && grip.Radial() is { Sector: 3, Entries.Count: 12 }, fault, "the Grip frame radial is not four sectors of three");
+        Require(grip.Ready && grip.Radial() is { InSectors: true, Sectors.Count: 4, Entries.Count: 12 }, fault, "the Grip frame radial is not four sectors of three");
 
         if (frame.OpenOverlay is { } standing) standing.Close();
         var overlay = new RadialOverlay(registry, (command, argument) => command == GripFrame.PathRow ? grip.PathReason(argument) : null, () => frame.Tokens);
@@ -59,7 +59,7 @@ internal static class D03UiA
             Require(overlay.IsOpen && overlay.Entries.Count == 12 && overlay.First == 0, fault, "the Grip frame radial did not open with its twelve entries");
             for (int i = 0; i < 12; i++)
             {
-                Require(overlay.Entries[i].GetNodeOrNull<Label>("RadialDigits")?.Text == RadialHold.Digits(i, 3), fault, $"entry {i + 1} does not show its path's two digits");
+                Require(overlay.Entries[i].GetNodeOrNull<Label>("RadialDigits")?.Text == RadialHold.Digits(i, new[] { 3, 3, 3, 3 }), fault, $"entry {i + 1} does not show its path's two digits");
                 for (int j = i + 1; j < 12; j++)
                     Require(!new Rect2(overlay.Entries[i].Position, overlay.Entries[i].Size).Intersects(new Rect2(overlay.Entries[j].Position, overlay.Entries[j].Size)), fault,
                         $"entries {i + 1} and {j + 1} share a place");
@@ -75,6 +75,23 @@ internal static class D03UiA
             overlay.Close();
             overlay.Open(new RadialMenu("radial.plain", "Plain", new[] { new RadialEntry(GripFrame.PathRow, "1 2", "One"), new RadialEntry(GripFrame.PathRow, "1 3", "Two") }), new Vector2(640, 360));
             Require(overlay.Key("2") && !overlay.IsOpen && chosen.Count == 2 && chosen[1].Argument == "1 3", fault, "a plain menu no longer takes one digit");
+            // A16 (ADR-D03.48): the twist radial's eleven entries, in four pairs and the three half-turns; none shares
+            // a place, a pair takes two keys from 1 to 2, and the half-turns are sector 5.
+            RadialMenu twists = grip.TwistRadial()!;
+            overlay.Open(twists, new Vector2(640, 360));
+            Require(overlay.Entries.Count == 11, fault, "the twist radial did not open with its eleven entries");
+            for (int i = 0; i < 11; i++)
+            {
+                Require(overlay.Entries[i].GetNodeOrNull<Label>("RadialDigits")?.Text == RadialHold.Digits(i, GripFrame.TwistSectors), fault, $"twist {i + 1} does not show its path's two digits");
+                for (int j = i + 1; j < 11; j++)
+                    Require(!new Rect2(overlay.Entries[i].Position, overlay.Entries[i].Size).Intersects(new Rect2(overlay.Entries[j].Position, overlay.Entries[j].Size)), fault,
+                        $"twists {i + 1} and {j + 1} share a place");
+            }
+            Require(overlay.Key("2") && overlay.First == 2 && !overlay.Key("3") && overlay.IsOpen, fault, "a pair took a third entry");
+            Require(overlay.Key("2") && !overlay.IsOpen && chosen.Count == 3 && chosen[2].Command == GripFrame.AppendRow && chosen[2].Argument == grip.TwistText(grip.Twists()[3]), fault,
+                "the path 2 2 did not choose the second pair's inverse");
+            overlay.Open(twists, new Vector2(640, 360));
+            Require(overlay.Key("5") && overlay.Key("3") && chosen.Count == 4 && chosen[3].Argument == grip.TwistText(grip.Twists()[10]), fault, "the path 5 3 did not choose the third half-turn");
         }
         finally
         {

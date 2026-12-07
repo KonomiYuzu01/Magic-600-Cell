@@ -1059,29 +1059,31 @@ class A15GripFrameRadial(unittest.TestCase):
 
     def test_a_menu_in_sectors_is_laid_out_and_chosen_by_its_paths(self):
         commands = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
-        self.assertIn("public sealed record RadialMenu(string Id, string Label, IReadOnlyList<RadialEntry> Entries, int Sector = 0);", commands)
+        self.assertIn("public sealed record RadialMenu(string Id, string Label, IReadOnlyList<RadialEntry> Entries, IReadOnlyList<int>? Sectors = null)", commands)
+        self.assertIn("public bool InSectors => Sectors is { Count: > 0 } sizes && sizes.All(size => size > 0) && sizes.Sum() == Entries.Count;", commands)
         hold = text(LAB / "app" / "Chrome" / "Model" / "RadialHold.cs")
-        for function in ("public static (double X, double Y, double Rows) Stack(int i, int n, int sector)",
-                         "public static int Entry(int first, int second, int n, int sector)",
-                         "public static string Digits(int i, int sector)",
-                         "public static string PathHint(int first, int sector)",
+        for function in ("public static (int Sector, int At) Where(int i, IReadOnlyList<int> sectors)",
+                         "public static int Entry(int first, int second, IReadOnlyList<int> sectors)",
+                         "public static string Digits(int i, IReadOnlyList<int>? sectors)",
+                         "public static string PathHint(int first, IReadOnlyList<int> sectors)",
+                         "public static RadialLayout Layout(IReadOnlyList<int> sectors, double width, double height, double dead)",
                          "public static int Nearest(double dx, double dy, IReadOnlyList<(double X, double Y)> places, double dead)"):
             self.assertIn(function, hold)
         overlay = text(LAB / "app" / "Chrome" / "Ui" / "ShortcutSheet.cs")
         overlay = overlay[overlay.index("public sealed partial class RadialOverlay"):]
-        for needs in ("sectors = menu.Sector > 0 && menu.Entries.Count % menu.Sector == 0;",
-                      "RadialHold.Stack(i, menu.Entries.Count, menu.Sector)",
-                      "RadialHold.Digits(i, sectors ? menu.Sector : 0)",
+        for needs in ("sectors = menu.InSectors;",
+                      "RadialLayout? layout = sectors ? RadialHold.Layout(menu.Sectors!, size.X, size.Y, dead) : null;",
+                      "RadialHold.Digits(i, sectors ? menu.Sectors : null)",
                       "if (!sectors || Menu is not { } menu) return Choose(digit - 1);",
-                      "return Choose(RadialHold.Entry(First, digit, menu.Entries.Count, menu.Sector));",
+                      "return Choose(RadialHold.Entry(First, digit, menu.Sectors!));",
                       "sectors ? RadialHold.Nearest(at.X, at.Y, places, dead) : RadialHold.Pointed(at.X, at.Y, directions, dead)",
-                      "RadialHold.PathHint(First, Menu.Sector)",
+                      "RadialHold.PathHint(First, Menu.Sectors!)",
                       "Closed += () => { heldKey = null; Pointed = -1; First = 0; };"):
             self.assertIn(needs, overlay)
 
     def test_the_shell_opens_the_radial_and_a_path_runs_the_tables_row(self):
         rows = text(PROJECT / "D03" / "RowsA.cs")
-        self.assertIn("GripFrame.RadialRow or GripFrame.PathRow => OpenRadial != null,", rows)
+        self.assertIn("GripFrame.RadialRow or GripFrame.PathRow or GripFrame.TwistRadialRow => OpenRadial != null,", rows)
         self.assertIn('GripFrame.RadialRow => !ShellGrip.Model.Ready ? GripFrame.NeedsSession : argument == null ? null : "nothing to do for " + argument,', rows)
         self.assertIn("GripFrame.PathRow => ShellGrip.Model.PathReason(argument),", rows)
         self.assertIn("case GripFrame.RadialRow when ShellGrip.Model.Radial() is { } menu: OpenRadial?.Invoke(menu); break;", rows)
@@ -1115,6 +1117,62 @@ class A15GripFrameRadial(unittest.TestCase):
         self.assertIn("- **As built:**", step)
         self.assertIn("CR-D03-14", step)
         self.assertRegex(framework, r"\| CR-D03-14 \| `grip\.frame\.radial` and `grip\.frame\.path`[^|]*\| A15 \|")
+
+
+
+class A16TwistRadial(unittest.TestCase):
+    """A16 (ADR-D03.48; T5-Q5 (2)): the twist radial of the gripped cap's 11 twists, offered in Draft only."""
+
+    def test_the_row_is_a_request_with_no_key(self):
+        design = LAB / "data" / "design"
+        rows = {row["id"]: row for row in json.loads(text(design / "command-rows-d03.json"))["commands"]}
+        row = rows["twist.radial"]
+        self.assertEqual((row["request"], row["contexts"], row["kind"]), ("CR-D03-15", ["puzzle", "keyboard"], "view"))
+        for keymap in ("keymap.json", "keymap-d03.json"):
+            self.assertNotIn('"twist.radial"', text(design / keymap))
+
+    def test_an_entry_runs_the_tables_append_row(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "GripFrame.cs")
+        self.assertIn('TwistRadialRow = "twist.radial", AppendRow = "operation.phase.append_twist";', model)
+        self.assertIn("public static readonly IReadOnlyList<int> TwistSectors = new[] { 2, 2, 2, 2, 3 };", model)
+        self.assertIn("new RadialEntry(AppendRow, TwistText(twist),", model)
+        table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertEqual(set(table["operation.phase.append_twist"]["arguments"]), {"cap", "rotation", "phase"})
+        self.assertNotIn("twist.radial", table)
+        # The sample's handler takes the row's argument as the twist that joins the active phase.
+        solve = text(LAB / "app" / "Live" / "LabSolve.cs")
+        self.assertIn('case "operation.phase.append_twist":', solve)
+        self.assertIn("string twist = argument ?? SampleTwists[sample++ % SampleTwists.Length];", solve)
+
+    def test_it_is_offered_in_draft_only(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "GripFrame.cs")
+        self.assertIn('!Ready ? NeedsSession : draft == null ? NeedsDraft : draft == false ? DraftOnly : argument != null ? "nothing to do for " + argument : null;', model)
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        self.assertIn("private static bool? DraftRoute() => RowsC.Sample?.Invoke() is { } mount ? mount.Solve.Draft.Route == InputRoute.Draft : null;", rows)
+        self.assertIn("GripFrame.TwistRadialRow => ShellGrip.Model.TwistRadialReason(DraftRoute(), argument),", rows)
+        self.assertIn("case GripFrame.TwistRadialRow when ShellGrip.Model.TwistRadial() is { } twists: OpenRadial?.Invoke(twists); break;", rows)
+        # The radial appends nothing itself: no row of track A reaches the Draft.
+        self.assertNotIn("Draft.Append", rows)
+
+    def test_the_console_tests_and_the_d03_ui_check_run(self):
+        tests = text(LAB / "tests" / "D03ATests.cs")
+        for name in ("D03A16TheElevenTwists", "D03A16TheTwistRadial"):
+            self.assertEqual(tests.count(f"(nameof({name}), {name}),"), 1)
+            self.assertEqual(tests.count(f"private static void {name}()"), 1)
+        ui = text(LAB / "app" / "Live" / "D03UiA.cs")
+        check = ui[ui.index("private static void GripFrameRadialTakesTwoKeys"):]
+        for needs in ("RadialMenu twists = grip.TwistRadial()!;",
+                      "RadialHold.Digits(i, GripFrame.TwistSectors)",
+                      "chosen[2].Command == GripFrame.AppendRow && chosen[2].Argument == grip.TwistText(grip.Twists()[3])",
+                      'overlay.Key("5") && overlay.Key("3") && chosen.Count == 4'):
+            self.assertIn(needs, check)
+
+    def test_the_framework_records_it(self):
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**A16. The twist radial.**"):framework.index("**A17. Editing a radial from its row.**")]
+        self.assertIn("- **As built:**", step)
+        self.assertIn("CR-D03-15", step)
+        self.assertRegex(framework, r"\| CR-D03-15 \| `twist\.radial`[^|]*\| A16 \|")
 
 
 if __name__ == "__main__":

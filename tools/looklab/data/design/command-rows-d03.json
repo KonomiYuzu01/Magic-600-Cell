@@ -114,6 +114,17 @@
    ],
    "note": "Opens the grip frame's radial menu: four sectors of three frames. Hold the key and release on an entry, or press its two digits. Argument: none.",
    "request": "CR-D03-14"
+  },
+  {
+   "id": "twist.radial",
+   "label": "Twist menu",
+   "kind": "view",
+   "contexts": [
+    "puzzle",
+    "keyboard"
+   ],
+   "note": "Opens the gripped cap's twist menu while twists join a phase: eight third-turns in inverse pairs, three half-turns apart. An entry appends its twist to the active phase. Argument: none.",
+   "request": "CR-D03-15"
   }
  ]
 }

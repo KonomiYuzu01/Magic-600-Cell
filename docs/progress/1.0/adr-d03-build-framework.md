@@ -1655,10 +1655,11 @@ Block 2: 31 hours, 6 steps and 1 check commit.
     stands for now, so the grip changes only through the table's row. The present frame's path is unavailable with
     "this frame is already set", and a frame the cap does not take says so.
   - The menu is made from the present frame each time it opens: four sectors of three entries, such as "Mark 3 to
-    1, 2 to 2", each with its path's two digits. `RadialMenu` gains a sector size (0 for every keymap radial, which
-    are unchanged). The overlay lays a menu in sectors out as four stacks (up, right, down, left). The first digit
-    marks its sector and the hub names the next key; the second chooses. While the opening key is held, the entry
-    nearest the pointer is the one release runs.
+    1, 2 to 2", each with its path's two digits. `RadialMenu` gains the sizes of its sectors (none for every keymap
+    radial, which are unchanged). `RadialHold.Layout` stacks each sector's entries at the sector's direction, on the
+    smallest ring at which no entry meets another or the hub, and the overlay draws that. The first digit marks its
+    sector and the hub names the next key; the second chooses. While the opening key is held, the entry nearest the
+    pointer is the one release runs.
   - The radial's id is not under `radial.`: those ids are the keymap's, and the menu is generated and not editable
     (A17 and A18 edit keymap radials only).
   - It needs the grip, which is the live Jumble session's: where the core is not open, both rows read "Grip needs a
@@ -1669,6 +1670,20 @@ Block 2: 31 hours, 6 steps and 1 check commit.
 **A16. The twist radial.** ADR-D03.48; T5-Q5 (2).
 - **Add:** a radial of the gripped cap's 11 twists, offered in Draft only: the eight third-turns in inverse pairs and
   the three half-turns apart; each entry appends to the active phase exactly as its key does.
+- **As built:**
+  - `GripFrame.Twists()` gives the 11 twists as cycles on the present marks, in the notation of the twist keys'
+    meanings. A cap's rotations act on its four corners as the 12 even orders, so the 11 that move something are
+    eight third-turns and three half-turns. The third-turns stand in inverse pairs, by the mark each pair leaves in
+    place; the half-turns stand apart.
+  - One draft row with no key, `twist.radial` (CR-D03-15), opens the menu: five sectors, a pair for each of the four
+    marks and the three half-turns. A path is 1 to 4 and then 1 or 2, or 5 and then 1 to 3.
+  - An entry runs the table's `operation.phase.append_twist`, the row a twist key runs, with its twist as the
+    argument. On sample data the twist is text: the cap, the frame its cycle is read in, and the cycle. The command
+    layer resolves these to the row's cap and exact rotation in K2.
+  - It is offered in Draft only. The row reads unavailable with no grip ("Grip needs a live Jumble session"), with
+    no Draft (the Draft is sample data's until K2 supplies the draft service) and while the route is Direct.
+  - So the menu opens only where the core is open and sample data is mounted. The console tests and the d03-ui
+    check cover the twists, the layout and the two keys; the opened menu in the shell is a sitting row.
 - **Machine:** L, F. 4 hours.
 
 **A17. Editing a radial from its row.** ADR-D03.49 (part); T5-Q6.
@@ -1884,6 +1899,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-12 | The Local plan's "restore default" and the preset switcher's rows | C11, C12 |
 | CR-D03-13 | `script.bar`, "Command bar": opens the bar at the routed view's foot; Enter in a view context | D6 |
 | CR-D03-14 | `grip.frame.radial` and `grip.frame.path`: the Grip frame radial and the row its entries run, with a path's two digits | A15 |
+| CR-D03-15 | `twist.radial`: the gripped cap's twist radial, in Draft only | A16 |
 
 The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
 
@@ -1923,6 +1939,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 37 | The Learn board's diagram: sixteen columns and two rows of nodes, the arrows (LV6 to LJ1 runs down a row), LJ6's words for S1, each node's two marks in their places with "not measured", the sideways scroll following the focus, Open card from the palette and then Tab and the arrow keys through the nodes, and the open card's words under the diagram at 1280 by 720 | E7 |
 | 38 | The reward line on the LV8, LV10 and LV15 cards; with rewards off the line's place stays and its words are hidden; a card with no reward shows no such line | E8 |
 | 39 | With a grip set on the live Jumble puzzle: "Grip frame menu" from the palette opens four stacks of three at the pointer, none over the hub or another stack at 1280 by 720; the present frame's entry is dimmed and says it is already set; two digits set the frame, and the marks and twist keys on the cap change with it; the same two digits name another frame afterwards | A15 |
+| 40 | With a grip set, `--d02 --sample` and the route on Draft: "Twist menu" opens four pairs and the three half-turns, none over another; two digits append the twist's text to the active phase and the Draft line shows it; with the route on Direct the row is unavailable and says why | A16 |
 
 ### 12.7 The second wave
 
