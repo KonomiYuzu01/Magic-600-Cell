@@ -300,8 +300,9 @@ internal static class D03UiC
             Require(Slot(aimed).SequenceEqual(new[] { next.Name.ToLowerInvariant() }) && Rest(aimed).SequenceEqual(rest), fault,
                 "the layer's key did not change the one mark: " + string.Join(", ", Slot(aimed)) + " | " + string.Join(", ", Rest(aimed)));
             Require(Slot(other).SequenceEqual(otherSlot) && Rest(other).SequenceEqual(otherRest), fault, "the layer's key changed the other view's marks");
-            Require(aimed.PickLayerWords == "picks " + next.Name.ToLowerInvariant() && aimed.Status.TooltipText.Contains(aimed.PickLayerWords, StringComparison.Ordinal), fault,
-                "the status line does not name the pick layer: " + aimed.Status.TooltipText);
+            // Look Lab's own host shows the mark alone: its status lines keep their words (the A5 sweep's word limits).
+            Require(aimed.PickLayerWords == null && other.PickLayerWords == null && !aimed.Status.TooltipText.Contains("picks ", StringComparison.Ordinal), fault,
+                "Look Lab's own status line names the pick layer: " + aimed.Status.TooltipText);
             int redraws = 0; void Count() => redraws++;
             aimed.MarksChanged += Count;
             frame.Press(PickLayer.KeyOf(next.Id));
@@ -327,6 +328,11 @@ internal static class D03UiC
                 Require(changes == 1 && Slot(own).SequenceEqual(new[] { PickLayer.Mark(layers).Words }), fault, $"a change of the pick layer changed the marks {changes} times: " + string.Join(", ", Slot(own)));
                 Require(own.Shown.Select(shown => shown.Mark.Words).SequenceEqual(new[] { "committed", PickLayer.Mark(layers).Words, "pending" }) && own.Shown[1].Chip.GetIndex() == 1, fault,
                     "the slot's mark did not keep its place: " + string.Join(", ", own.Shown.Select(shown => shown.Mark.Words)));
+                // Where the host asks, as the shell does, the status line names the layer, and the marks stay as they are.
+                Require(own.PickLayerWords == null, fault, "a frame whose host did not ask names the pick layer: " + own.PickLayerWords);
+                own.ShowPickLayer(layers, named: true);
+                Require(changes == 1 && own.PickLayerWords == "picks " + PickLayer.Mark(layers).Words && own.Status.Text.Contains(own.PickLayerWords, StringComparison.Ordinal)
+                    && own.Status.TooltipText.Contains(own.PickLayerWords, StringComparison.Ordinal), fault, "the status line does not name the pick layer where the host asks: " + own.Status.TooltipText);
             }
             finally { frame.RemoveChild(own); own.Free(); }
         }

@@ -1871,8 +1871,11 @@ Block 3: 39 hours, 7 steps.
     is the key the keymap binds to the row, and the row opens the menu as the Grip frame radial's row does. Which
     default key it gets, if any, is a keymap choice left open here.
   - The pick layer (`PickLayer`, same file): the view's frame keeps the layer's mark in the slot `pick.layer` and
-    replaces it in place when the layer changes, never when the same layer is set again; the status line ends with
-    "picks " and the layer. Both sample hosts and the shell show it through `ViewFrame.ShowPickLayer`.
+    replaces it in place when the layer changes, never when the same layer is set again. Both sample hosts and the
+    shell show the mark through `ViewFrame.ShowPickLayer`. The status line ends with "picks " and the layer where the
+    host asks for it: the shell does, in both its modes. Look Lab's own host keeps the mark alone, as it had it, so
+    its screens keep their words: the four words (two for each view) put two of Look Lab's workspaces over the A5
+    sweep's word limits, which the first local sweep of the finished block showed.
   - The layer keys (6 to 0, and F10 for how the other layers show) mount in frame mode on the base puzzle only
     (`JumbleHost.OwnLayers(picks)`): ADR-D02's own views draw no pick layer, and its gate scripts stay as they were.
   - The shell mounts the presets with D02 on. Look Lab's own host mounts no switcher, because its registry holds no

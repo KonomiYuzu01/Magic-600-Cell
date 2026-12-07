@@ -1338,18 +1338,28 @@ class C12PresetsAndPickLayer(unittest.TestCase):
 
     def test_the_frame_changes_the_slot_in_place_and_names_the_layer(self):
         frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
-        show = frame[frame.index("public void ShowPickLayer(FocusLayers layers)"):]
+        show = frame[frame.index("public void ShowPickLayer(FocusLayers layers, bool named = false)"):]
         show = show[:show.index("public string? PickLayerWords => pickLayer;")]
         self.assertIn('if (at < 0) AddMark(mark.Glyph, mark.Words, mark.Colour, mark.Tooltip).SetMeta("slot", PickLayer.Slot);', show)
         self.assertIn("else if (added[at].Mark != mark)", show)
         self.assertIn("ReplaceMarks(added[at].Mark.Glyph, mark);", show)
-        self.assertIn("if (pickLayer != words) { pickLayer = words; RefreshStatus(); }", show)
+        # The status line names the layer only where the host asks for it.
+        self.assertIn("string? words = named ? PickLayer.Status(layers) : null;\n        if (pickLayer != words) { pickLayer = words; RefreshStatus(); }", show)
         self.assertIn("IReadOnlyList<string> gestures = pickLayer == null ? status.Gestures : status.Gestures.Append(pickLayer).ToArray();", frame)
-        # Both sample hosts show the mark through the frame, with the layer keys of the one table.
-        for host in ("SampleMount.cs", "LabFrame.cs"):
+        # Both sample hosts show the mark through the frame, with the layer keys of the one table. The shell's hosts ask
+        # for the words on the status line; Look Lab's own host does not, so its screens keep their words (the A5
+        # sweep's word limits: two views, two words each).
+        for host, call in (("SampleMount.cs", "view.ShowPickLayer(own, named: true);"), ("LabFrame.cs", "view.ShowPickLayer(own);")):
             source = text(LAB / "app" / "Live" / host)
-            self.assertEqual(source.count("view.ShowPickLayer(own);"), 1, host)
+            self.assertEqual(source.count("ShowPickLayer("), 1, host)
+            self.assertEqual(source.count(call), 1, host)
             self.assertIn("LayerKey(string id) => PickLayer.KeyOf(id);", source, host)
+        jumble = text(LAB / "app" / "Chrome" / "Ui" / "JumbleHost.cs")
+        self.assertEqual(jumble.count("ShowPickLayer("), 2)
+        self.assertEqual(jumble.count(", named: true);"), 2)
+        check = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn('Require(aimed.PickLayerWords == null && other.PickLayerWords == null && !aimed.Status.TooltipText.Contains("picks ", StringComparison.Ordinal), fault,', check)
+        self.assertIn("own.ShowPickLayer(layers, named: true);", check)
 
     def test_the_switcher_takes_the_focus_and_raises_only_rows(self):
         switcher = text(LAB / "app" / "Chrome" / "Ui" / "PresetSwitcher.cs")

@@ -303,7 +303,7 @@ internal sealed class SampleMount
         foreach (var mark in Scripts.ViewMarks()) view.AddMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip);
         if (view == frame.Local) foreach (var mark in Scripts.LocalMarks()) view.AddMark(mark.Glyph, mark.Text, mark.Colour, mark.Tip);
         FocusLayers own = layers[view == frame.Global ? "global" : "local"];
-        view.ShowPickLayer(own);
+        view.ShowPickLayer(own, named: true);
         if (own.Inactive != InactiveMode.Normal)
             view.AddMark("mark.protected", "shows through", "state.protected", $"The other layers are {own.Inactive.ToString().ToLowerInvariant()} and cannot be picked. A protection conflict still shows through every layer (sample).");
     }

@@ -328,7 +328,7 @@ public sealed partial class JumbleHost
             {
                 if (!GodotObject.IsInstanceValid(frame)) return;
                 ViewFrame? view = id == "local" ? frame.Local : frame.Global;
-                if (view != null && GodotObject.IsInstanceValid(view)) view.ShowPickLayer(layers);
+                if (view != null && GodotObject.IsInstanceValid(view)) view.ShowPickLayer(layers, named: true);
             };
     }
     // The views' own layers where the host shows the pick layers (OwnLayers), else null.
@@ -796,7 +796,7 @@ public sealed partial class JumbleHost
         // view, Jumble's mode on or off (the raw view's Home acts at any cap Local draws).
         if (view.ViewName == "Local" && Raw != null && Raw() is { } raw)
             foreach (ViewMark mark in raw.Marks()) view.AddMark(mark.Glyph, mark.Words, mark.Colour, mark.Tooltip);
-        // ADR-D03.19 (C12): the pick layer's mark, where this host shows the pick layers.
-        if (pickLayers != null) view.ShowPickLayer(pickLayers[view.ViewName == "Local" ? "local" : "global"]);
+        // ADR-D03.19 (C12): the pick layer's mark and its words on the status line, where this host shows the pick layers.
+        if (pickLayers != null) view.ShowPickLayer(pickLayers[view.ViewName == "Local" ? "local" : "global"], named: true);
     }
 }

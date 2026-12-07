@@ -124,8 +124,10 @@ public sealed partial class ViewFrame : PanelContainer
 
     // ADR-D03.19 (C12): the pick layer's mark in the slot pick.layer, and the layer named on the status line. A change
     // of the layer replaces the slot's mark in place, once; with the same layer shown nothing changes. After the host
-    // cleared the marks, the mark is added again.
-    public void ShowPickLayer(FocusLayers layers)
+    // cleared the marks, the mark is added again. The status line names the layer where the host asks for it: the
+    // shell does. Look Lab's own host shows the mark alone, as it did, so its screens keep their words (the A5
+    // sweep's word limits).
+    public void ShowPickLayer(FocusLayers layers, bool named = false)
     {
         ViewMark mark = PickLayer.Mark(layers);
         int at = added.FindIndex(shown => IsInstanceValid(shown.Chip) && shown.Chip.HasMeta("slot") && shown.Chip.GetMeta("slot").AsString() == PickLayer.Slot);
@@ -135,7 +137,7 @@ public sealed partial class ViewFrame : PanelContainer
             ReplaceMarks(added[at].Mark.Glyph, mark);
             added.First(shown => shown.Mark == mark).Chip.SetMeta("slot", PickLayer.Slot);
         }
-        string words = PickLayer.Status(layers);
+        string? words = named ? PickLayer.Status(layers) : null;
         if (pickLayer != words) { pickLayer = words; RefreshStatus(); }
     }
     public string? PickLayerWords => pickLayer;
