@@ -390,9 +390,10 @@ class Review(Sandbox):
         self.assertEqual({profile: solve_test.playable(profile) for profile in solve_test.PROFILES}, {
             "newcomer": [],
             "novice": ["lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted"],
-            "practitioner": ["lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted"],
-            "solver": ["lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted"],
-            "expert": ["lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted"],
+            # E12: the star cycle is LV8's, the practitioner's own level and a passed level of the two after it.
+            "practitioner": ["lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted", "lv8-star"],
+            "solver": ["lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted", "lv8-star"],
+            "expert": ["lv3-residual", "lv3-unknown", "lv5-buffer", "lv5-wanted", "lv8-star"],
             "researcher": ["lj1-cap"]})
         shell = FakeShell()
         unit = "practitioner/lv3-residual"
@@ -1103,6 +1104,79 @@ class Fix(Sandbox):
         named = {key["row"] for card in doc["cards"] for key in card["keys"]}
         self.assertEqual(named, {row for card in doc["cards"] for row in card["rows"]})
         self.assertEqual(solve_test.brief("newcomer", solve_test.unit_fixture("newcomer", "lv1-locate"))["cards"], [])
+
+
+class StarCycle(Sandbox):
+    """E12 (ADR-D03.62): the star cycle's fixture completes only when the attempt's dumps show the whole cycle, part
+    by part, and the record names the parts that no dump shows."""
+
+    UNIT = "practitioner/lv8-star"
+    P = "p2561"
+
+    def screens(self) -> list[list[str]]:
+        strip = ["Target", self.P, "Wanted", "at p3415"]
+        rows = [f"for {self.P}, the Target", "1  len 2  c517.3+ c292.1+"]
+        return [["Target", "p0334"], strip, strip + rows,
+                strip + rows + [f"Core: Three-cycle on roles(Target {self.P}, A p1707, B p0518) added (4 twists in the draft)"],
+                strip + rows + ["Setup row 1: Prepare and Cleanup set around Core (8 twists in the draft)", "Net \u00b7 passed"],
+                strip + ["Committed t-0006: operation (8 twists) (8 moves)"]]
+
+    def play(self, screens: list[list[str]], name: str, **more) -> dict:
+        # One dumped step for each screen after the start's.
+        steps = [{"chord": "Space", "dump": True} for _ in screens[1:]]
+
+        def shell(name_, script, out, build, state, lane, data, sample):
+            return [{"do": "step", "lines": [["frame", line] for line in lines]} for lines in screens], []
+        # Each play is a first attempt in a ledger of its own.
+        return solve_test.run_unit(self.UNIT, self.script(unit_script(self.UNIT, steps, **more)),
+                                   self.root / name / "work" / "batch-1" / "u" / "out", "chrome", player=shell)[1]
+
+    def test_a_whole_cycle_completes_and_a_part_of_one_does_not(self):
+        whole = self.play(self.screens(), "c1")
+        self.assertEqual((whole["status"], whole["completed"], whole["cycle_missing"]), ("played", True, []))
+        parts = ["named", "set up", "added", "filled", "checked", "committed"]
+        for upto, missing in ((2, parts[1:]), (3, parts[2:]), (4, parts[3:]), (5, parts[5:])):
+            with self.subTest(screens=upto):
+                record = self.play(self.screens()[:upto], f"c{upto + 1}")
+                self.assertEqual((record["completed"], record["cycle_missing"]), (False, missing))
+        # An answer written into the script completes nothing: the fixture reads screens.
+        self.assertFalse(self.play(self.screens()[:2], "c7", answer=self.P)["completed"])
+        # The predicate still reads the last screen: a commit seen without the strip is not complete.
+        screens = self.screens()
+        screens[-1] = [line for line in screens[-1] if line != self.P]
+        blind = self.play(screens, "c8")
+        self.assertEqual((blind["completed"], blind["cycle_missing"]), (False, []))
+
+    def test_only_the_star_cycles_fixture_reads_a_cycle(self):
+        fixture = solve_test.unit_fixture("practitioner", "lv5-wanted")
+        self.assertIsNone(solve_test.cycle_parts(fixture, []))
+        self.assertTrue(solve_test.cycled(fixture, []))
+        unit = "practitioner/lv5-wanted"
+        record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("c9"), "chrome",
+                                     player=FakeShell())[1]
+        self.assertNotIn("cycle_missing", record)
+        star = solve_test.unit_fixture("practitioner", "lv8-star")
+        self.assertEqual(solve_test.cycle_parts(star, []), ["named", "set up", "added", "filled", "checked", "committed"])
+        self.assertFalse(solve_test.cycled(star, []))
+        # The newcomer and the novice have not reached LV8; the three profiles at or past it play it.
+        for profile, takes in (("newcomer", False), ("novice", False), ("practitioner", True), ("solver", True), ("expert", True)):
+            with self.subTest(profile=profile):
+                if takes:
+                    self.assertEqual(solve_test.unit_fixture(profile, "lv8-star")["id"], "lv8-star")
+                else:
+                    with self.assertRaises(ValueError):
+                        solve_test.unit_fixture(profile, "lv8-star")
+        # The brief gives the task and names no file.
+        brief = solve_test.brief("practitioner", star)
+        self.assertEqual(brief["task"], star["task"])
+        self.assertIn("LV8", [card["level"] for card in brief["cards"]])
+
+    def test_the_reference_unit_is_a_unit_script_within_the_caps(self):
+        path = solve_test.HERE / "d03_reference" / "scripts" / "ref18.json"
+        script, _ = solve_test.load_script(path, self.UNIT)
+        self.assertEqual(solve_test.dump_count(script["steps"]), 6)
+        self.assertLessEqual(len(script["steps"]), solve_test.CAPS["steps"])
+        self.assertEqual(solve_test.fixture_lane(solve_test.unit_fixture("practitioner", "lv8-star")), "chrome")
 
 
 class Runner(unittest.TestCase):

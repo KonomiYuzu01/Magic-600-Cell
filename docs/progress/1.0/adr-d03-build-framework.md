@@ -2641,6 +2641,45 @@ Block 6: 57 hours, 10 steps.
   runs the word where it can; the time is labelled a model until K2 measures it.
 - **If the build cannot deliver it:** E9 falls back to the per-star budget with the count table (the card's option
   B), and the human and machine times per star are measured in K2. The ADR says so.
+- **As built** (`cycle_missing` in `renderer/shell/d03_e.py`, `cycled` in `renderer/shell/solve_test.py`):
+  - The fixture is `lv8-star`, on the sample's mid-solve state: complete one star cycle for p2561 in the working
+    orbit. p2561 is not reached by five presses of the Target key from the state's own Target, so naming it is
+    part of the task. LV8 in `levels.json` still names no fixture, and its Try opens its card as before.
+  - A unit completes the fixture only when its screens show six parts in order. Each is read from a line the
+    window draws, never from a field the driver could fill:
+    - named: the strip's Target cell reads the position;
+    - set up: the setup slot's line reads "for p2561, the Target";
+    - added: the Core line names the star's word bound to that Target and the two Buffers;
+    - filled: the setup row's line says Prepare and Cleanup are set around Core, with the draft's twist count;
+    - checked: the draft line's chip reads "Net · passed" or "Strict · passed";
+    - committed: the last screen reads "Committed", with the same twist count.
+  - Set up and added may come in either order after the naming. The fill comes after both, the check is read on
+    any screen from the fill on, and the commit is on a later screen, the last one. The finder's own lines are not
+    read: a line typed there is a request, not a result.
+  - The driver's record of the unit lists the parts that are missing (`cycle_missing`), so a failed attempt says
+    where the cycle stopped.
+  - The public reference batch has an 18th unit, `ref18` (practitioner, `lv8-star`). It goes through the finder's
+    typed mode for each of the five rows, because `setup.search`, `macro.add` and `setup.row.use` have no key.
+  - The window script `d03-e-star` runs the same cycle by row in sample mode; its expectation is the same rule.
+  - Two defects found on the way, both fixed:
+    - A typed call split a macro's name at its spaces, so `macro.add Three-cycle on roles` named no macro. An
+      argument whose kind is a union of references (`macro.add`, `operation.check`, `operation.preview`) now takes
+      the rest of the line. A choice between listed words and an id stay one word.
+    - `macro.add`'s line gave the Template's name, not its binding, so the screen did not say which Target the
+      word was for. It now gives the bound macro's name.
+  - A commit within the settle interval of the preview's last change (0.4 s) is refused, as before. The scripts
+    wait before they commit, and E9 counts the interval as system response time.
+  - Known limits, for E9, E11 and the sitting:
+    - The canvas does not run the word in sample mode: the commit changes the sample's state at once. The machine
+      time per star is therefore a model until K2.
+    - LV8's card discloses no rows, and three of the cycle's five rows have no key. A unit that reads only its
+      card cannot find them except through the finder. E11 records this as a finding of the learning curve; no row
+      or key is added here.
+    - No script here plays the commit key (Ctrl+Enter) on the sample's preview in the shell.
+  - Checks: one console test (the fixture, the typed calls, the cycle on the models); one Look Lab check, which
+    also checks that the commit inside the settle interval is refused (`LOOKLAB_D03_STAR_CYCLE`); the rule on
+    synthetic screens, in order and with each part missing or out of place; the driver on synthetic plays; pins;
+    the reference batch's own check. The owner's sitting takes row 68.
 - **Machine:** L, F. 6 hours.
 
 **E9. Track B's estimate.** ADR-D03.62; T3-Q10 (A); D03-T-04.
@@ -2755,6 +2794,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 65 | With `--d02 --sample`: from the palette run "Mount script panel" with tools.macro-facts. The right dock shows "Macro facts" with "not run", Run, Three-cycle A's effect signature and the tool's declaration. Press Run: the slot reads "8 lines", and the lines give the macro's length, a line for each of O00, O02, O06, O17 and O34, and "Other orbits: unknown". Select Swap pair B in the Library: the slot reads "stale" and the lines are dimmed; select Three-cycle A again: the result shows as before. Unmount it and mount tools.compare-macros. Press Run: it says it takes another macro. Press "Swap pair B", then Run: both macros' facts side by side and one line on their effect signatures, with both signatures drawn. Mount tools.protection-check, tools.residuals and tools.structure in turn and press Run on each. The views, the history, the preview and the Library's selection are as they were throughout. Say whether a tool's result reads in the dock at its width, whether a stale result is told apart from a fresh one at a glance, whether the tools belong in the dock or in the Analyse workspace, and whether Compare macros should take its second macro from buttons or from the Library | B14 |
 | 66 | With `--d02 --sample`: look at the orbit rail. Each cell carries a small square with a letter under its id (T, C2, C5, D5 or A5) and ticks under the square, in the place of the dot, bar and pentagon glyphs; the track, the marks and the rail's height are as before. Open the Library and its Sets branch: each of the three set rows begins with a square (Q, P or O) and ends with "Query set", "Piece set" or "Position set"; the macros' and the tools' rows are as before. With a Jumble sample state bound, run "Open focus layer": each of the three kinds is led by the same square as the set of its kind. Say whether the letters read at the rail's size or the rail needs a taller cell, whether the set-kind squares read alone at 16 px so the word can go, and whether the word belongs at the row's end or beside the glyph | D15 |
 | 67 | With `--d02 --sample`: look at the document row. sweep.6cs's tab carries the warning mark. Click the tab. Above the script's text the pane holds a bar: "Changed on disk since the last exit · showing the contents at exit", and under it "Show file on disk", "Keep exit contents" and "Use file on disk". From the palette run "Save document": it is refused, and the reason says to choose a version first. Press "Show file on disk": the text is the file's (one more line break at its end), the line says so, and the button reads "Show exit contents"; press it and the text is the exit's again. Click census.6cs's tab: its pane has no bar. Click sweep.6cs's tab again and press "Keep exit contents": the bar and the tab's warning mark go, and the tab shows the unsaved dot. Run "Save document": the dot goes. Say whether the bar's words say plainly what each button does, whether "Use file on disk" needs a second confirmation because it drops the contents at exit, and whether the two versions should be shown side by side | D16 |
+| 68 | With `--d02 --sample`: complete one star cycle by hand. Open the finder (Space) and run "Set current piece and destination" with p2561: the strip's Target cell reads p2561, and the Wanted cell says where its piece is. Run "Setup search": the setup slot reads "for p2561, the Target" and lists rows. Select Three-cycle on roles in the Library and add it to the draft (the Library's Enter, or "Add selected macro to Macro phase" from the finder): the line names the word with Target p2561 and the two Buffers. Run "Use setup row" with 1: the draft reads Prepare, Core and Cleanup, the preview shows the result, and the draft line's chip reads "Net · passed". Press Ctrl+Enter at once: the commit is refused because the preview has just changed. Wait a moment and press Ctrl+Enter again: the line reads "Committed", the history has one more entry, and the strip moves on. Say whether the five steps can be found from LV8's card without the finder, which of "Setup search", "Add selected macro to Macro phase" and "Use setup row" should have a key, whether the refusal after a fast commit reads as a guard or as a fault, and how long one cycle took you by the clock (the estimate uses a model's constant, not your time) | E12 |
 
 ### 12.7 The second wave
 

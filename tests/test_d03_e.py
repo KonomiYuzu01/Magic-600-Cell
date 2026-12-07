@@ -541,6 +541,8 @@ class Fixtures(unittest.TestCase):
             "lv5-wanted": mid.wanted_place(position(tasks["lv5-wanted"])),
             "lv5-buffer": f"pc{mid.held[position(tasks['lv5-buffer'])]:04d}",
             "lj1-cap": rim[91]["N_c"],
+            # E12: the star cycle's predicate reads the named Target on the last screen.
+            "lv8-star": {"screen": f"p{position(tasks['lv8-star']):04d}"},
         }
         built = {row["id"]: row["answer"]["value"] for row in self.rows if row["state"] is not None}
         self.assertEqual(built, wanted)
@@ -644,10 +646,194 @@ class Fixtures(unittest.TestCase):
         levels = load(LEARN / "levels.json")["levels"]
         built = {row["level"] for row in self.rows if row["state"] is not None}
         blocked = {row["level"] for row in self.rows if row["state"] is None}
-        self.assertEqual(sorted(built), ["LJ1", "LV3", "LV5"])
+        self.assertEqual(sorted(built), ["LJ1", "LV3", "LV5", "LV8"])  # LV8 owns the star cycle (E12) and names none
         self.assertEqual(sorted(blocked), sorted(["LV1", "LV2", "LV4", "LV6", "LV7", "LV9", "LV11", "LV12", "LV13"]))
         self.assertEqual({level["id"] for level in levels if level["fixture"] is None},
                          {"LV0", "LV8", "LV10", "LV14", "LV15", "LJ2", "LJ3", "LJ4", "LJ5", "LJ6"})
+
+
+class E12StarCycle(unittest.TestCase):
+    """E12 (ADR-D03.62; T3-Q10): one fixture in which a unit completes a whole star cycle. The behaviour is the
+    console test's (D03E12AStarCycleOnTheSample) and the Look Lab check's; these pin the fixture's row, the rule that
+    reads a cycle's parts from an attempt's dumps, the window script and its expectation on synthetic dumps, the
+    reference unit, and the two lines of the library the fixture stands on."""
+
+    POSITION = "p2561"
+    LAMP = {"lamp": True, "count": 0, "failures": 0}
+
+    def sidecar(self):
+        sys.path.insert(0, str(SHELL))
+        try:
+            import d03_e
+        finally:
+            sys.path.remove(str(SHELL))
+        return d03_e
+
+    def screens(self, position=None, twists=8, check="Net \u00b7 passed", committed=None):
+        """The window script's nine screens: start, a wait, the four rows, a wait, the commit and a wait."""
+        position = position or self.POSITION
+        strip = ["Target", position, "Wanted", "at p3415"]
+        rows = [f"for {position}, the Target", "1  len 2  c517.3+ c292.1+", "2  len 3  c142.4- c517.3+ c292.1+"]
+        core = f"Core: Three-cycle on roles(Target {position}, A p1707, B p0518) added (4 twists in the draft)"
+        filled = f"Setup row 1: Prepare and Cleanup set around Core ({twists} twists in the draft)"
+        done = committed or f"Committed t-0006: operation ({twists} twists) ({twists} moves)"
+        return [["Target", "p0334", "Net \u00b7 unchecked"], ["Target", "p0334", "Net \u00b7 unchecked"],
+                strip + [f"Target {position}", "Net \u00b7 unchecked"],
+                strip + rows + [f"Setup search: 6 rows for {position} (demo data)", "Net \u00b7 unchecked"],
+                strip + rows + [core, "Net \u00b7 passed"],
+                strip + rows + [filled, check],
+                strip + rows + [filled, check],
+                strip + [done, "Net \u00b7 unchecked"],
+                strip + [done, "Net \u00b7 unchecked"]]
+
+    def dumps(self, screens=None, **changes):
+        d03_e = self.sidecar()
+        screens = screens or self.screens(**changes)
+        steps = d03_e.star_steps(self.POSITION)
+        return d03_e, [{"do": do, "lines": [["frame", text_] for text_ in lines], "errors": dict(self.LAMP)}
+                       for do, lines in zip(steps, screens)]
+
+    def test_the_fixture_is_lv8s_and_reads_no_word(self):
+        rows = {row["id"]: row for row in load(LEARN / "fixtures.json")["fixtures"]}
+        star = rows["lv8-star"]
+        self.assertEqual((star["level"], star["state"], star["digest"]), ("LV8", "mid-solve", sample_digest()))
+        self.assertEqual(star["answer"], {"kind": "predicate", "value": {"screen": self.POSITION}})
+        self.assertEqual(re.findall(r"\bp\d{4}\b", star["task"]), [self.POSITION])
+        for part in ("name it as the Target", "read from the strip", "set up for it", "add the star's word", "read the check", "commit"):
+            self.assertIn(part, star["task"])
+        self.assertIsNone(MOVE_WORDS.search(star["task"]))
+        # The level's own check stays transfer only: it names no fixture, so Try opens its card.
+        level = next(row for row in load(LEARN / "levels.json")["levels"] if row["id"] == "LV8")
+        self.assertIsNone(level["fixture"])
+        # The position is none that another fixture names, and none of the start's strip.
+        others = " ".join(row["task"] for name, row in rows.items() if name != "lv8-star" and row["task"])
+        self.assertNotIn(self.POSITION, others)
+        mid = MidSolve()
+        self.assertNotIn(position(star["task"]), (mid.target, mid.a, mid.b))
+
+    def test_a_whole_cycle_is_read_from_the_dumps_in_order(self):
+        d03_e, good = self.dumps()
+        parts = list(d03_e.CYCLE_PARTS)
+        self.assertEqual(parts, ["named", "set up", "added", "filled", "checked", "committed"])
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, good), [])
+        # Each prefix of the run lacks the parts that come after it.
+        for upto, missing in ((2, parts), (3, parts[1:]), (4, parts[2:]), (5, parts[3:]), (6, parts[5:]), (7, parts[5:]), (8, [])):
+            with self.subTest(dumps=upto):
+                self.assertEqual(d03_e.cycle_missing(self.POSITION, good[:upto]), missing)
+        # The setup search may come after the add.
+        screens = self.screens()
+        screens[3], screens[4] = [line for line in screens[4] if not line.startswith(("for ", "1  len", "2  len"))], screens[3]
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, self.dumps(screens)[1]), [])
+
+    def test_a_part_that_is_not_shown_or_not_in_its_place_is_missing(self):
+        d03_e, _ = self.dumps()
+        missing = lambda screens: d03_e.cycle_missing(self.POSITION, self.dumps(screens)[1])
+        parts = list(d03_e.CYCLE_PARTS)
+
+        def without(index, drop):
+            screens = self.screens()
+            screens[index] = [line for line in screens[index] if not drop(line)]
+            return screens
+        # Another Target named: nothing of the cycle is this fixture's.
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, self.dumps(position="p0669")[1]), parts)
+        # The set-up for another place, and a word bound to another Target.
+        other = [[line.replace(f"for {self.POSITION}, the Target", "for p3415, Wanted's present place") for line in screen] for screen in self.screens()]
+        self.assertEqual(missing(other), ["set up"] + parts[3:])
+        bound = [[line.replace(f"(Target {self.POSITION}, A", "(Target p0669, A") for line in screen] for screen in self.screens()]
+        self.assertEqual(missing(bound), ["added"] + parts[3:])
+        # A plain macro, bound to no Target, is not the star's word.
+        plain = [[re.sub(r"^Core: .*added", "Core: Three-cycle A added", line) for line in screen] for screen in self.screens()]
+        self.assertEqual(missing(plain), ["added"] + parts[3:])
+        # No fill: the commit of the star's word alone is not the cycle.
+        unfilled = [[line for line in screen if not line.startswith("Setup row")] for screen in self.screens()]
+        self.assertEqual(missing(unfilled), parts[3:])
+        # The check never read as passed, and a check read only on the last dump, where no commit comes after it.
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, self.dumps(check="Net \u00b7 failed")[1]), parts[4:])
+        late = self.screens(check="Net \u00b7 unchecked")
+        late[8] = late[8] + ["Net \u00b7 passed"]
+        self.assertEqual(missing(late), ["committed"])
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, self.dumps(check="Strict \u00b7 passed")[1]), [])
+        # A commit of another count of twists, a refused commit, and a commit that is not the last screen's.
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, self.dumps(committed="Committed t-0006: operation (4 twists) (4 moves)")[1]), ["committed"])
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, self.dumps(committed="Not committed: the preview has just changed")[1]), ["committed"])
+        self.assertEqual(missing(without(8, lambda line: line.startswith("Committed"))), ["committed"])
+        # The finder's own lines are not the state's screen: a Target read only there is not named.
+        d03_e, typed = self.dumps()
+        for dump in typed:
+            dump["lines"] = [[d03_e.FINDER if text_ == self.POSITION else group, text_] for group, text_ in dump["lines"]]
+        self.assertEqual(d03_e.cycle_missing(self.POSITION, typed), parts)
+        self.assertEqual(d03_e.FINDER, "overlay:CommandPalette")
+
+    def test_the_window_script_and_its_expectation(self):
+        d03_e, good = self.dumps()
+        script = load(SHELL / "d02_scripts" / "d03-e-star.json")
+        self.assertEqual((script["format"], script["name"], script["puzzle"]), ("magic600-d02-script/1", "d03-e-star", "jumble-off"))
+        said = ["start"] + [f"wait {step['wait_ms']} ms" if "wait_ms" in step
+                            else " ".join(["command", step["command"]] + ([step["argument"]] if "argument" in step else []))
+                            for step in script["steps"]]
+        self.assertEqual(said, d03_e.star_steps(d03_e.star_position()))
+        self.assertEqual(d03_e.star_position(), self.POSITION)
+        self.assertIs(d03_e.EXPECT["d03-e-star"], d03_e.expect_star)
+        self.assertIn("d03-e-star", d03_e.IN_SAMPLE_MODE)
+        # The wait before the commit is longer than the preview's settle interval (PreviewModel.Settle).
+        settle = float(re.search(r"public const double Settle = ([0-9.]+);", text(LAB / "app" / "Chrome" / "Model" / "Session.cs")).group(1))
+        self.assertGreater(script["steps"][5]["wait_ms"], 1000 * settle)
+        self.assertEqual(d03_e.expect_star(good, {}, None), [])
+        for change, word in (({"committed": "Not committed: the preview has just changed"}, "['committed']"),
+                             ({"check": "Net \u00b7 failed"}, "['checked', 'committed']"),
+                             ({"twists": 10}, "row 1, the star's four twists and row 1 undone")):
+            with self.subTest(change=change):
+                problems = d03_e.expect_star(self.dumps(**change)[1], {}, None)
+                self.assertTrue(any(word in problem for problem in problems), problems)
+        d03_e, lamp = self.dumps()
+        lamp[4]["errors"] = {"lamp": True, "count": 1, "failures": 0}
+        self.assertEqual(d03_e.expect_star(lamp, {}, None), ["step 4: the error lamp is {'lamp': True, 'count': 1, 'failures': 0}"])
+        self.assertEqual(d03_e.expect_star(good[:-1], {}, None)[0][:23], "the steps written were ")
+
+    def test_the_reference_unit_types_each_row_of_the_cycle(self):
+        manifest = load(SHELL / "d03_reference" / "manifest.json")
+        unit = next(row for row in manifest["units"] if row["id"] == "ref18")
+        self.assertEqual(unit, {"id": "ref18", "kind": "solve", "profile": "practitioner", "fixture": "lv8-star",
+                                "script": "scripts/ref18.json", "seed": 0, "lane": "chrome", "sealed": False})
+        self.assertEqual([row["id"] for row in manifest["units"]], [f"ref{n:02d}" for n in range(1, 19)])
+        script = load(SHELL / "d03_reference" / "scripts" / "ref18.json")
+        self.assertEqual((script["format"], script["unit"], script["attempt"]), ("magic600-d03-unit-script/1", "practitioner/lv8-star", 1))
+        self.assertNotIn("answer", script)
+        typed = [step["text"] for step in script["steps"] if "text" in step]
+        self.assertEqual(typed, [f"> target.current.set {self.POSITION}", "> setup.search", "> macro.add Three-cycle on roles",
+                                 "> setup.row.use 1", "> operation.execute"])
+        # The finder's key and Enter are its only keys; each row but the last is dumped at its own moment.
+        self.assertEqual({step["chord"] for step in script["steps"] if "chord" in step}, {"Space", "Enter"})
+        self.assertEqual(sum(1 for step in script["steps"] if step.get("dump")), 4)
+        waits = [step["wait_ms"] for step in script["steps"] if "wait_ms" in step]
+        settle = float(re.search(r"public const double Settle = ([0-9.]+);", text(LAB / "app" / "Chrome" / "Model" / "Session.cs")).group(1))
+        self.assertGreater(waits[-4], 1000 * settle, "the commit comes within the settle interval of the fill")
+
+    def test_the_library_lines_the_fixture_stands_on(self):
+        solve = text(LAB / "app" / "Live" / "LabSolve.cs")
+        self.assertIn("                string? adding = Library.Macro(argument, Demo.State).Macro?.Name ?? argument ?? Library.Current?.Name; "
+                      "why = Library.Insert(Draft, argument, Demo.State);\n", solve)
+        self.assertIn('                said = $"{OperationDraft.Phases[Draft.Active]}: {adding} added ({Draft.Count} twists in the draft)"; break;\n', solve)
+        self.assertIn('                said = $"Setup row {argument}: Prepare and Cleanup set around Core ({Draft.Count} twists in the draft)"; break;\n', solve)
+        self.assertIn('        session.Named = preview => preview.Source == "draft" ? ("hand", $"operation ({preview.Moves.Count} twists)") : null;\n', solve)
+        self.assertIn('frame.Say($"Committed {entry.Id}: {entry.Name} ({entry.Moves.Count} moves{(prefix ? ", a prefix rechecked as its own preview" : "")})");',
+                      text(LAB / "app" / "Live" / "LabDemo.cs"))
+        self.assertIn('Text = $"{mode} \\u00b7 {said}",', text(LAB / "app" / "Chrome" / "Ui" / "DraftLine.cs"))
+        self.assertIn('        ? "for " + OrbitAtlas.Position(r.Place) + (r.Naming == SetupNaming.Target ? ", the Target" : ", Wanted\'s present place") : null;\n',
+                      text(LAB / "app" / "Chrome" / "Model" / "SetupSearch.cs"))
+        # A macro's name takes the rest of a typed line: a union of references is no choice between listed values.
+        commands = text(LAB / "app" / "Chrome" / "Model" / "Commands.cs")
+        self.assertIn("        kind.Contains('|') ? !kind.Split('|').All(part => part.Trim().EndsWith(\"Ref\", StringComparison.Ordinal)) "
+                      ": kind.TrimEnd('?').EndsWith(\"Id\", StringComparison.Ordinal);\n", commands)
+        table = load(ROOT / "docs" / "progress" / "1.0" / "command-table.json")
+        rows = {row["id"]: row for row in (table["commands"] if isinstance(table, dict) else table)}
+        self.assertEqual(rows["macro.add"]["arguments"]["macro"], "MacroRevisionRef|WordRef|CorrectionRef")
+        # The checks: the console test, and the Look Lab check with its printed line.
+        self.assertIn('("D03E12AStarCycleOnTheSample", D03E12AStarCycleOnTheSample),', text(LAB / "tests" / "D03ETests.cs"))
+        lane = text(LAB / "app" / "Live" / "D03UiE.cs")
+        self.assertIn("        CheckStarCycle(frame, root, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_STAR_CYCLE parts=6 twists=" + twists);', lane)
+        self.assertIn('Require(frame.Message == "Not committed: " + PreviewModel.JustChanged && demo.Moves.Entries.Count == entries, fault,', lane)
 
 
 class LadderScript(unittest.TestCase):
@@ -682,9 +868,9 @@ class LadderScript(unittest.TestCase):
         self.assertEqual((script["format"], script["name"], script["puzzle"]),
                          ("magic600-d02-script/1", "d03-e-ladder", "jumble-off"))
         sidecar = text(SHELL / "d03_e.py")
-        self.assertIn('EXPECT: dict = {"d03-e-ladder": expect_ladder}', sidecar)
+        self.assertIn('EXPECT: dict = {"d03-e-ladder": expect_ladder, STAR: expect_star}', sidecar)
         self.assertIn("run.IN_SAMPLE_MODE.update(IN_SAMPLE_MODE)", sidecar)
-        self.assertIn('IN_SAMPLE_MODE = {"d03-e-ladder"}', sidecar)
+        self.assertIn('IN_SAMPLE_MODE = {"d03-e-ladder", STAR}', sidecar)
         self.assertNotRegex(sidecar, r"run\.(EXPECT|ON_FIXTURE|IN_SAMPLE_MODE)\s*=")
 
     def test_the_expectation_passes_a_good_run_and_names_each_fault(self):

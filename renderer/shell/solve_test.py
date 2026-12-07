@@ -40,6 +40,12 @@ then the orbit), lv5-wanted's position in the strip's Target cell,
 lv5-buffer's in its Buffer B cell, and lj1-cap's cap named with the cap map's line reading its N_c. No command run
 without its argument and no run of up to five presses of one key reaches a named item (tests/test_d03_e.py).
 
+The star cycle (E12; ADR-D03.62). The fixture lv8-star asks for one whole star cycle for a Target it names: name it,
+read the strip, set up, add the star's word, read the check and commit. Its answer is a predicate on the last screen,
+and it completes only when the attempt's dumps also show each part of the cycle in order (`cycled`; the rule is
+d03_e's `cycle_missing`, which the window script d03-e-star shares). The record names the parts that no dump shows
+(`cycle_missing`), so a unit that stopped half way says where.
+
 The leak rules of D02's J0: the planted folder's name, the unit's dumps and its record never hold the words `plant`,
 `defect`, `fable-` or `clean-` (`leaks`). The build never sees the sealed list: this file is tested with synthetic
 defects written in the tests, and the driver reads the list only at run time, from the path the runner gives.
@@ -199,6 +205,7 @@ import hashlib  # noqa: E402
 import re  # noqa: E402
 
 import d02_run  # noqa: E402
+import d03_e  # noqa: E402
 import launch  # noqa: E402
 
 LEARN = ROOT / "tools" / "looklab" / "data" / "learn"
@@ -634,10 +641,25 @@ def shown(fixture: dict, dumps: list[dict]) -> bool:
                for dump in dumps for word, value in zip(*(screen_lines(dump)[i:] for i in range(2))))
 
 
+def cycle_parts(fixture: dict, dumps: list[dict]) -> list[str] | None:
+    """E12: the parts of the star cycle that the attempt's dumps do not show, for the fixture that asks for one whole
+    cycle for the Target its task names; None for any other fixture."""
+    if fixture.get("id") != d03_e.CYCLE_FIXTURE:
+        return None
+    position = re.search(r"\bp\d{4}\b", fixture.get("task") or "").group(0)
+    return d03_e.cycle_missing(position, dumps)
+
+
+def cycled(fixture: dict, dumps: list[dict]) -> bool:
+    """Whether the dumps show the whole cycle a fixture asks for; a fixture that asks for none needs none."""
+    return not cycle_parts(fixture, dumps)
+
+
 def completed(fixture: dict, script: dict, dumps: list[dict]) -> bool | None:
     """Whether the unit met its fixture's answer: a value the agent read (the script's answer), or a predicate on the
     last screen (each field a dotted path into the dump, or "screen" for a line the screen shows); a fixture that names
-    an item also needs a dump that shows it named (shown, E-F11)."""
+    an item also needs a dump that shows it named (shown, E-F11), and the star cycle's fixture needs a dump for each
+    part of the cycle (cycled, E12)."""
     answer = fixture.get("answer")
     if answer is None:
         return None
@@ -656,7 +678,7 @@ def completed(fixture: dict, script: dict, dumps: list[dict]) -> bool | None:
             node = node.get(part) if isinstance(node, dict) else None
         if node is None or not same(node, wanted):
             return False
-    return True
+    return cycled(fixture, dumps)
 
 
 def layer(entry: dict) -> str:
@@ -792,6 +814,8 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
     record.update(status="played" if not problems else "failed", completed=completed(fixture, script, dumps),
                   boundary=boundary(dumps), friction=friction(script, unit), findings=len(script.get("findings", [])),
                   problems=problems, **score(script, dumps))
+    if cycle_parts(fixture, dumps) is not None:  # E12: the cycle's parts that no dump of the attempt shows
+        record["cycle_missing"] = cycle_parts(fixture, dumps)
     write_record(out, record)
     return (0 if not problems else 1), record
 

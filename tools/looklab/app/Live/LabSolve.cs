@@ -206,7 +206,8 @@ internal sealed class LabSolve
             case "operation.phase.edit": why = Draft.Edit(argument); said = $"{Draft.Count} twists in the draft"; break;
             case "intent.set": Draft.SetGoal(argument); said = Draft.Goal == null ? "Goal: unset" : $"Goal: {Draft.Goal} ({SolvingDemo.Mark})"; break;
             case "macro.add":
-                string? adding = argument ?? Library.Current?.Name; why = Library.Insert(Draft, argument, Demo.State);
+                // The macro by its own name: a Template's is its binding, so the screen says which Target the word is for.
+                string? adding = Library.Macro(argument, Demo.State).Macro?.Name ?? argument ?? Library.Current?.Name; why = Library.Insert(Draft, argument, Demo.State);
                 said = $"{OperationDraft.Phases[Draft.Active]}: {adding} added ({Draft.Count} twists in the draft)"; break;
             case "macro.select": why = Library.Select(argument); said = "Library: " + Library.Selected; break;
             case "macro.filter": Library.SetFilter(argument ?? ""); OpenLibrary(); said = Library.Filtering ? $"Library: {Library.Shown.Count} records match" : "Library: no filter"; break;

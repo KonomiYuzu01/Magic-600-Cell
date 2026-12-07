@@ -1,0 +1,17 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-e-star",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 E12 in sample mode (ADR-D03.62): one whole star cycle for the Target that the fixture lv8-star names. The Target is named and the strip reads it; the setup search answers for it; the star's word, the Template bound to the strip's roles, joins Core; row 1 fills Prepare and Cleanup around it and the draft line reads the check as passed; after the settle interval the commit row commits the operation as one entry. Each part is read from the dump of its own moment.",
+  "steps": [
+    {"wait_ms": 2000},
+    {"command": "target.current.set", "argument": "p2561"},
+    {"command": "setup.search"},
+    {"command": "macro.add", "argument": "Three-cycle on roles"},
+    {"command": "setup.row.use", "argument": "1"},
+    {"wait_ms": 1000},
+    {"command": "operation.execute"},
+    {"wait_ms": 1500}
+  ]
+}
