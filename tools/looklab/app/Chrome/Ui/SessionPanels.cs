@@ -446,6 +446,11 @@ public sealed partial class HistoryPanel : VBoxContainer
     // ADR-D01.70: the rail order of the entries' effect signatures (the Library's), or null where no rail is shown.
     public Func<IReadOnlyList<int>?>? RailOrder { get; set; }
     public bool Rewards { get; set; } = true;
+    // ADR-D03.35 (B9): a host turns the reward rule on. A completion entry then shows only while the step that earned it
+    // is applied, the moment's mark sits on that step's History entry, and with rewards off the mark's slot keeps its
+    // room and draws nothing. Off, the list is as ADR-D01.72 built it.
+    public bool EarnedMarks { get; set; }
+    private string? earner;
     // ADR-D03 A1 (D03-P-27; ADR-D01.15, ADR-D01.17): the host's answer for a row the dock raises, read before the press.
     // A row the host cannot carry out on the history this dock shows is off on its control, with the host's reason.
     public Func<string, string?, string?>? Unavailable { get; set; }
@@ -544,12 +549,15 @@ public sealed partial class HistoryPanel : VBoxContainer
         head.AddChild(Gate(SessionWidgets.Tool("history.partial", "Step back one move inside the last entry", t, () => Send("session.undo.partial")), "session.undo.partial"));
         head.AddChild(Gate(SessionWidgets.Tool("history.undo", "Undo the last entry (Ctrl+Z)", t, () => Send("session.undo")), "session.undo"));
         head.AddChild(Gate(SessionWidgets.Tool("history.redo", "Redo (Ctrl+Y)", t, () => Send("session.redo")), "session.redo"));
-        ILookup<string?, CompletionEntry>? completedAfter = null;
+        ILookup<string?, CompletionEntry>? completedAfter = null; earner = null;
         if (Completions is { Entries.Count: > 0 } log)
         {
             var moveIds = Moves.Entries.Select(entry => entry.Id).ToHashSet(StringComparer.Ordinal);
+            // ADR-D03.35: with the reward rule on, only the entries whose step is applied stand.
+            IReadOnlyList<CompletionEntry> standing = EarnedMarks ? log.Standing(Moves.Applied) : log.Entries;
+            if (EarnedMarks) earner = CompletionLog.Earner(standing);
             // Keep entries whose anchor is on a kept branch visible at the bottom of the move list.
-            completedAfter = log.Entries.Reverse().ToLookup(e => e.AfterEntry is { } id && moveIds.Contains(id) ? id : null);
+            completedAfter = standing.Reverse().ToLookup(e => e.AfterEntry is { } id && moveIds.Contains(id) ? id : null);
         }
         IReadOnlyList<int>? order = RailOrder?.Invoke();
         // ADR-D03 A6: a long history builds only the entries in view; spacers stand in for the others' height.
@@ -622,6 +630,12 @@ public sealed partial class HistoryPanel : VBoxContainer
             order == null ? null : SessionWidgets.Signature(t, LibraryModel.Signature(entry.Moves, order), entry.Id),
             ("history.entry.toggle", entry.Id), ("session.rollback", rollTo));
         row.SetMeta("entry", entry.Id);
+        // ADR-D03.35: the first-completed-orbit moment is a mark on the History entry that earned it, before its roll button.
+        if (earner == entry.Id && row.GetChild(0) is HBoxContainer line)
+        {
+            Control mark = MomentMark(t, MotionSettings.Shows(MotionUses.OrbitComplete, Rewards));
+            line.AddChild(mark); line.MoveChild(mark, line.GetChildCount() - 2);
+        }
         return row;
     }
 
@@ -679,22 +693,33 @@ public sealed partial class HistoryPanel : VBoxContainer
         read.SizeFlagsHorizontal = SizeFlags.ExpandFill;
         read.Pressed += () => Send("session.completion", entry.Name);
         line.AddChild(Gate(read, "session.completion", entry.Name));
-        if (entry.Moment && MotionSettings.Shows(MotionUses.OrbitComplete, Rewards))
+        // ADR-D03.35: with the reward rule on, the mark is on the History entry that earned it (EntryRow); a moment earned
+        // before any entry keeps its slot here, drawn or not.
+        if (EarnedMarks)
         {
-            var moment = new Label
-            {
-                Name = "MomentSlot",
-                CustomMinimumSize = new Vector2(t.Px("icon.small"), 0),
-                TooltipText = "The first-completed-orbit moment",
-                MouseFilter = MouseFilterEnum.Pass,
-            };
-            ChromeIcons.Apply(moment, "task.ok", t.Px("icon.small"));
-            moment.AddThemeColorOverride("font_color", t.C("rail.cell.solved"));
-            moment.SetMeta("moment", MotionUses.OrbitComplete);
-            moment.SetMeta("cue", "cue.orbit");
-            line.AddChild(moment);
+            if (entry.Moment && entry.AfterEntry == null) line.AddChild(MomentMark(t, MotionSettings.Shows(MotionUses.OrbitComplete, Rewards)));
         }
+        else if (entry.Moment && MotionSettings.Shows(MotionUses.OrbitComplete, Rewards)) line.AddChild(MomentMark(t, true));
         return row;
+    }
+
+    // The first-completed-orbit moment's slot (ADR-D01.72). Not drawn (ADR-D03.35: rewards off), it keeps its room and
+    // shows nothing: the switch hides the reward's drawing, never the slot.
+    private Control MomentMark(TokenSet t, bool drawn)
+    {
+        var moment = new Label
+        {
+            Name = "MomentSlot",
+            CustomMinimumSize = new Vector2(t.Px("icon.small"), 0),
+            MouseFilter = MouseFilterEnum.Pass,
+        };
+        if (!drawn) return moment;
+        moment.TooltipText = "The first-completed-orbit moment";
+        ChromeIcons.Apply(moment, "task.ok", t.Px("icon.small"));
+        moment.AddThemeColorOverride("font_color", t.C("rail.cell.solved"));
+        moment.SetMeta("moment", MotionUses.OrbitComplete);
+        moment.SetMeta("cue", "cue.orbit");
+        return moment;
     }
 
     private static Control CursorLine(TokenSet t)

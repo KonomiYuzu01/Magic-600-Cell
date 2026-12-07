@@ -21,6 +21,7 @@ internal static partial class Program
         ("D03TruthRoundTripOnModelText", D03TruthRoundTripOnModelText),
         ("D03B7ResidualReadsItsUnit", D03B7ResidualReadsItsUnit),
         ("D03B8StripChangeSaysWhoMadeIt", D03B8StripChangeSaysWhoMadeIt),
+        ("D03B9UndoWithdrawsTheCompletion", D03B9UndoWithdrawsTheCompletion),
     };
 
     private static readonly IReadOnlyList<OrbitEffect> D03BEffects = new[] { new OrbitEffect("orbit 1", 2, 10), new OrbitEffect("orbit 2", 0, 10) };
@@ -476,5 +477,53 @@ internal static partial class Program
             Check(view.Contains(needs, StringComparison.Ordinal), "the strip's view lacks: " + needs);
         foreach (string needs in new[] { "Demo.By = key == null ? label : key + KeyNotice.Separator + label;", "finally { Demo.By = key; }", "delta.Words() : StripDelta.Nothing" })
             Check(host.Contains(needs, StringComparison.Ordinal), "the live host lacks: " + needs);
+    }
+
+    // B9 (ADR-D03.35; T3-Q9 (A), T3-K2; the owner's reward rule of 2 October 2026): a completion entry and its moment
+    // stand only while the step that earned them is applied in full. Undoing that step withdraws both, and applying it
+    // again returns both: the log keeps the record. The reward switch is no part of this rule; it hides a drawing.
+    private static void D03B9UndoWithdrawsTheCompletion()
+    {
+        var demo = new SolvingDemo(Atlas); var log = new CompletionLog(); var moves = new MoveHistory();
+        HistoryEntry before = moves.Commit("hand", "a", "10:00", "commit a", new[] { "a" })!;
+        HistoryEntry earned = moves.Commit("macro", "b", "10:01", "commit b", new[] { "b1", "b2" })!;
+        IReadOnlyList<CompletionEntry> first = log.Check(demo.States[0], 7, earned.Id, sample: true);
+        Check(first.Count > 1 && first[0].Moment && first.Skip(1).All(entry => !entry.Moment), "the first check");
+        // Applied: every entry stands, and the mark sits on the History entry that earned it.
+        Sequence(log.Standing(moves.Applied), first, "the entries that stand");
+        Equal(CompletionLog.Earner(log.Standing(moves.Applied)), earned.Id, "the mark's entry");
+        Check(moves.Applied(before.Id) && moves.Applied(earned.Id) && !moves.Applied("t-9999"), "which entries are applied");
+        // One move back inside the completing step: it is no longer applied in full, so the entries and the moment go.
+        Check(moves.StepBack() && !moves.Applied(earned.Id) && moves.Applied(before.Id), "a partial undo");
+        Equal(log.Standing(moves.Applied).Count, 0, "after a partial undo");
+        Equal(CompletionLog.Earner(log.Standing(moves.Applied)), (string?)null, "the mark after a partial undo");
+        Check(moves.Redo() && moves.Applied(earned.Id), "the redo of a partial undo");
+        Sequence(log.Standing(moves.Applied), first, "after that redo");
+        // Undo of the completing step withdraws; the log keeps the record, so Redo returns it with its moment.
+        Check(moves.Undo() && !moves.Applied(earned.Id), "undo");
+        Equal(log.Standing(moves.Applied).Count, 0, "after undo");
+        Equal(log.Entries.Count, first.Count, "the log's record");
+        Check(moves.Redo(), "redo");
+        Sequence(log.Standing(moves.Applied), first, "after redo");
+        Equal(CompletionLog.Earner(log.Standing(moves.Applied)), earned.Id, "the mark after redo");
+        // Another step after the undo puts the completing step on a kept branch: it is not applied, and its entries stay withdrawn.
+        Check(moves.Undo(), "undo again");
+        HistoryEntry other = moves.Commit("hand", "c", "10:02", "commit c", new[] { "c" })!;
+        Check(!moves.Applied(earned.Id) && moves.Applied(other.Id), "the kept branch");
+        Equal(log.Standing(moves.Applied).Count, 0, "on the other line");
+        // An entry earned before any History entry always stands, and its mark stays on its own row.
+        var early = new CompletionLog(); IReadOnlyList<CompletionEntry> opening = early.Check(demo.States[0], 1, null, sample: true);
+        Sequence(early.Standing(_ => false), opening, "earned before any entry");
+        Equal(CompletionLog.Earner(opening), (string?)null, "no History entry earned it");
+        // Rewards are on by default, and the switch decides only whether the moment is drawn.
+        Check(new MotionSettings().Rewards && Read("app/Chrome/Model/Appearance.cs").Contains("public bool Rewards { get; set; } = true;", StringComparison.Ordinal), "rewards are off by default");
+        Check(MotionSettings.Shows(MotionUses.OrbitComplete, true) && !MotionSettings.Shows(MotionUses.OrbitComplete, false), "the switch");
+        string panel = Read("app/Chrome/Ui/SessionPanels.cs");
+        Check(panel.Contains("if (!drawn) return moment;", StringComparison.Ordinal) && panel.Contains("IReadOnlyList<CompletionEntry> standing = EarnedMarks ? log.Standing(Moves.Applied) : log.Entries;", StringComparison.Ordinal),
+            "History does not keep the slot or read the entries that stand");
+        // The switch is a draft row with no key (CR-D03-7).
+        Check(Read("data/design/command-rows-d03.json").Contains("\"id\": \"appearance.rewards.set\"", StringComparison.Ordinal), "the switch has no row");
+        foreach (string keys in new[] { "data/design/keymap.json", "data/design/keymap-d03.json" })
+            Check(!Read(keys).Contains("appearance.rewards.set", StringComparison.Ordinal), "the switch has a key in " + keys);
     }
 }

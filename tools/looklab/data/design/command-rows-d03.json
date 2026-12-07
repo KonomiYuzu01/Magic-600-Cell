@@ -72,6 +72,16 @@
    ],
    "note": "Opens the command bar in the status line of the view the key is routed to. Enter runs the line and never commits. Argument: none.",
    "request": "CR-D03-13"
+  },
+  {
+   "id": "appearance.rewards.set",
+   "label": "Milestone marks",
+   "kind": "workspace",
+   "contexts": [
+    "any"
+   ],
+   "note": "Shows or hides the milestone mark's drawing. A completion entry and the mark's place stay either way. Argument: on or off; none toggles.",
+   "request": "CR-D03-7"
   }
  ]
 }

@@ -117,7 +117,9 @@ class SamplePreview(unittest.TestCase):
         shell_session = text(PROJECT / "D02" / "ShellSession.cs")
         self.assertIn("SamplePreview = sample?.Demo.Preview;", shell_session)
         self.assertIn("internal static bool SamplePreviewShown => frame?.Model.IsOpen(LabDemo.PreviewPane) == true;", shell_session)
-        self.assertIn("public bool Handles(string command, string? argument) => false;", text(PROJECT / "D03" / "RowsB.cs"))
+        # Part 1's track B handled no row; part 2's B9 adds the reward switch, its only row.
+        self.assertIn("public bool Handles(string command, string? argument) => command == RewardsRow && Godot.GodotObject.IsInstanceValid(RowsA.Look);",
+                      text(PROJECT / "D03" / "RowsB.cs"))
         self.assertIn("script.ThemeTypeVariation = Model.Pending?.Frame ?? ScriptMarks.Frame(AuthorClass.Own);",
                       text(PROJECT / "D02" / "ShellPreview.cs"))
 
@@ -477,6 +479,58 @@ class B8(unittest.TestCase):
         self.assertLess(key.index("if (_strip != null) _strip.By = key;"), key.index("try { ExecuteAt(command, argument, null, asked); }"))
         self.assertIn("finally { if (_strip != null) _strip.By = null; }", key[:900])
         self.assertIn("_strip = sample.Solve.Demo;", chrome)
+
+
+class B9(unittest.TestCase):
+    """Part 2, B9 (ADR-D03.35; T3-Q9 (A), T3-K2, T5-Q3 (1); D03-S-18): rewards."""
+
+    ROW = "appearance.rewards.set"
+
+    def test_a_completion_stands_only_while_its_step_is_applied(self):
+        self.assertTrue(registered("D03B9UndoWithdrawsTheCompletion"))
+        cells = text(CHROME / "Model" / "SessionCells.cs")
+        self.assertIn("public IReadOnlyList<CompletionEntry> Standing(Func<string, bool> applied) =>", cells)
+        self.assertIn("public static string? Earner(IEnumerable<CompletionEntry> standing) =>", cells)
+        self.assertIn("public bool Applied(string id)", text(CHROME / "Model" / "Session.cs"))
+        # The shell's session reads the entries that stand: the cell's count, the row that reads one, and the dump.
+        session = text(PROJECT / "D02" / "ShellSession.cs")
+        self.assertIn("history is { EarnedMarks: true } panel ? completions.Standing(panel.Moves.Applied) : completions.Entries;", session)
+        self.assertEqual(session.count("Standing()"), 4)  # its definition and three reads
+        self.assertNotIn("completions.Find(", session)
+
+    def test_rewards_off_hides_only_the_drawing(self):
+        panel = text(CHROME / "Ui" / "SessionPanels.cs")
+        self.assertIn("public bool EarnedMarks { get; set; }", panel)
+        self.assertIn("IReadOnlyList<CompletionEntry> standing = EarnedMarks ? log.Standing(Moves.Applied) : log.Entries;", panel)
+        # The mark sits on the History entry that earned it; its slot stays, and only the drawing follows the switch.
+        self.assertIn("if (earner == entry.Id && row.GetChild(0) is HBoxContainer line)", panel)
+        self.assertEqual(panel.count("MomentMark(t, MotionSettings.Shows(MotionUses.OrbitComplete, Rewards))"), 2)
+        mark = panel[panel.index("private Control MomentMark(TokenSet t, bool drawn)"):]
+        mark = mark[:mark.index("\n    }\n") + 1]
+        self.assertIn('Name = "MomentSlot"', mark)
+        self.assertIn('CustomMinimumSize = new Vector2(t.Px("icon.small"), 0)', mark)
+        self.assertLess(mark.index("if (!drawn) return moment;"), mark.index("ChromeIcons.Apply(moment,"))
+        # Rewards are on by default wherever the setting is held.
+        for path in ("Model/Appearance.cs", "Model/Gallery.cs", "Ui/SessionPanels.cs"):
+            self.assertIn("public bool Rewards { get; set; } = true;", text(CHROME / path))
+        # Only the shell turns the rule on, with D02 on, before the session loads.
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("history.EarnedMarks = ShellJumble.On;", chrome)
+        self.assertLess(chrome.index("history.EarnedMarks = ShellJumble.On;"), chrome.index("ShellSession.Load("))
+        self.assertNotIn("EarnedMarks = ", "".join(text(path) for path in (LAB / "app").rglob("*.cs")))
+
+    def test_the_switch_is_a_draft_row_with_no_key(self):
+        design = LAB / "data" / "design"
+        rows = {row["id"]: row for row in json.loads(text(design / "command-rows-d03.json"))["commands"]}
+        self.assertEqual(rows[self.ROW]["request"], "CR-D03-7")
+        self.assertIn("Argument: on or off; none toggles.", rows[self.ROW]["note"])
+        for keys in ("keymap.json", "keymap-d03.json"):
+            self.assertNotIn(self.ROW, text(design / keys))
+        self.assertNotIn(self.ROW, text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        track = text(PROJECT / "D03" / "RowsB.cs")
+        self.assertIn(f'public const string RewardsRow = "{self.ROW}";', track)
+        # As the gallery's own switch does: one appearance edit, kept in the layout history.
+        self.assertIn('RowsA.Look!.Edit(a => a.Rewards = argument == null ? !a.Rewards : argument == "on", true, false);', track)
 
 
 if __name__ == "__main__":

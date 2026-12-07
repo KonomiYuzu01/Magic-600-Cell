@@ -150,6 +150,17 @@ public sealed class CompletionLog
 
     public CompletionEntry? Find(string name) => entries.Find(entry => entry.Name == name);
 
+    // ADR-D03.35 (B9; the owner's reward rule of 2 October 2026): the entries that stand. An entry stands while the
+    // step that earned it is applied (`applied` says so for a History entry's id); undoing that step withdraws the
+    // entry and, with the first one, the moment. The log keeps the record, so applying the step again returns both.
+    // An entry earned before any History entry always stands.
+    public IReadOnlyList<CompletionEntry> Standing(Func<string, bool> applied) =>
+        entries.Where(entry => entry.AfterEntry == null || applied(entry.AfterEntry)).ToArray();
+
+    // The History entry that earned the moment among the entries that stand: the mark sits on its row. Null when the
+    // moment does not stand, or was earned before any History entry (then it stays on the completion entry's own row).
+    public static string? Earner(IEnumerable<CompletionEntry> standing) => standing.FirstOrDefault(entry => entry.Moment)?.AfterEntry;
+
     public static string Line(CompletionEntry entry) =>
         FormattableString.Invariant($"{entry.Name} complete · exact check of every label · revision {entry.Revision}");
 }

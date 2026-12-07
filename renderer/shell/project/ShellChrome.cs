@@ -153,6 +153,9 @@ public sealed class ShellChrome
         // ADR-D01.14: the layout history, shared by History's dock and the layout rows.
         var layouts = new LayoutHistory();
         var history = new HistoryPanel(Moves, layouts, () => frame.Tokens);
+        // ADR-D03 B9 (ADR-D03.35): with D02 on, a completion stands only while its step is applied, its mark sits on the
+        // History entry that earned it, and rewards off hides only the mark's drawing.
+        history.EarnedMarks = ShellJumble.On;
         frame.AddDockPanel(DockSide.Right, "history", "History", "panel.history", history);
         foreach (var panel in Panels)
         {

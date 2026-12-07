@@ -69,13 +69,20 @@ internal static class ShellSession
             void CheckCompletion()
             {
                 SolvingState state = demo.State;
-                log.Check(state, state.Revision, moves.Entries.LastOrDefault()?.Id, sample: true);
+                // ADR-D03.35: with the reward rule on, a completion is earned by the last applied entry, not by an undone one.
+                string? earnedBy = history.EarnedMarks ? (moves.Cursor > 0 ? moves.Entries[moves.Cursor - 1].Id : null) : moves.Entries.LastOrDefault()?.Id;
+                log.Check(state, state.Revision, earnedBy, sample: true);
             }
             demo.Changed += CheckCompletion;
             CheckCompletion();
         }
         Refresh();
     }
+
+    /// <summary>ADR-D03.35 (B9): the completion entries that stand. With the reward rule on, an entry whose step is
+    /// undone is withdrawn until the step is applied again; else every entry of the log.</summary>
+    private static IReadOnlyList<CompletionEntry> Standing() =>
+        history is { EarnedMarks: true } panel ? completions.Standing(panel.Moves.Applied) : completions.Entries;
 
     public static bool Handles(string command) => Rows.Contains(command);
 
@@ -108,7 +115,7 @@ internal static class ShellSession
                 frame.Say("Practice copy (sample): every view border carries the practice mark");
                 break;
             case "session.completion":
-                if (argument == null || completions.Find(argument) is not { } entry)
+                if (argument == null || Standing().FirstOrDefault(found => found.Name == argument) is not { } entry)
                 {
                     frame.Say($"{argument ?? "That orbit"} has no completion entry", true);
                     break;
@@ -140,7 +147,7 @@ internal static class ShellSession
         MoveHistory moves = history.Moves;
         string head = moves.Cursor == 0 ? "none" : moves.Entries[moves.Cursor - 1].Id;
         var facts = new SessionFacts(moves.Entries.Count, moves.Entries.Sum(entry => entry.Moves.Count),
-            completions.Entries.Count, head, revision, SessionCellModel.SampleStateHash(sampleOn, BasePuzzle, ShellJumble.StateDigest),
+            Standing().Count, head, revision, SessionCellModel.SampleStateHash(sampleOn, BasePuzzle, ShellJumble.StateDigest),
             sampleOn ? "sample session" : null,
             sampleOn ? "600-cell-Full sample" : "600-cell-Full", build);
         cell.Update(facts, ShellDocuments.Recording, practice);
@@ -188,7 +195,7 @@ internal static class ShellSession
         json.WriteEndObject();
 
         json.WriteStartArray("completions");
-        foreach (CompletionEntry entry in completions.Entries)
+        foreach (CompletionEntry entry in Standing())
         {
             json.WriteStartObject();
             json.WriteString("name", entry.Name);

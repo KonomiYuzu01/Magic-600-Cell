@@ -309,6 +309,14 @@ public sealed class MoveHistory
         return true;
     }
 
+    // ADR-D03.35 (B9): whether the entry is applied in full now: before the cursor, and not the entry a partial undo
+    // has stepped into. An entry on a kept branch is not applied.
+    public bool Applied(string id)
+    {
+        int at = entries.FindIndex(entry => entry.Id == id);
+        return at >= 0 && at < Cursor - (Inner > 0 ? 1 : 0);
+    }
+
     // One move back inside the last applied entry; the action names the entry and the move (ADR-D01.15).
     public bool StepBack()
     {
