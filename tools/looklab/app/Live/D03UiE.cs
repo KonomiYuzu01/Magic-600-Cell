@@ -36,6 +36,24 @@ internal static class D03UiE
         bool bare = plain.FindChild("LearnLadder", true, false) == null && plain.Ladder == null;
         host.RemoveChild(plain); plain.QueueFree();
         Require(bare, fault, "the Learn pane shows a ladder column with no ladder");
+        // A pane outside the shown layout is out of the scene tree; the frame still answers it by its id, which is
+        // how the shell's Learn rows find the Learn pane from any layout.
+        var apart = new LearnPane(new LearnModel(catalog, ladder), () => frame.Tokens);
+        const string apartId = "d03.e.apart";
+        frame.AddPane(apartId, "Apart", apart);
+        try
+        {
+            frame.Flush();
+            Require(!apart.IsInsideTree() && ReferenceEquals(frame.PaneContent(apartId), apart), fault, "the frame does not answer a pane outside the shown layout");
+            Require(frame.PaneContent("d03.e.none") == null, fault, "the frame answers a pane it does not have");
+            Require(apart.OpenCard(ladder.Levels[0].Id) && apart.Ladder?.Selected?.Id == ladder.Levels[0].Id, fault, "a card does not open in a pane outside the shown layout");
+        }
+        finally
+        {
+            frame.RemovePane(apartId); apart.QueueFree(); frame.Flush();
+        }
+        Require(frame.PaneContent(apartId) == null, fault, "a removed pane is still answered");
+        ladder = LearnLadder.Load(Path.Combine(root, "tools/looklab/data/learn"));
         var pane = new LearnPane(new LearnModel(catalog, ladder), () => frame.Tokens);
         host.AddChild(pane);
         try

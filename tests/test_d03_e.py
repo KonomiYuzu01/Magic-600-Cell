@@ -186,6 +186,17 @@ class LadderPane(unittest.TestCase):
         self.assertIn('private const string Practice = "session.practice"', rows)
         self.assertIn("ShellChrome.Run?.Invoke(Practice, null);", rows)
         self.assertIn("PracticeMark.Slot", rows)
+        # The pane is asked of the frame by its id: a pane outside the shown layout is out of the scene tree, so a
+        # search of the tree made both rows unavailable from every layout but Learn's (the capture lane's first play).
+        self.assertIn("private static LearnPane? FindPane() => Find<ChromeFrame>()?.PaneContent(Learn) as LearnPane;", rows)
+        self.assertNotIn("Find<LearnPane>()", rows)
+        self.assertIn('frame.AddPane("reference", "Learn", learnPane);', text(PROJECT / "ShellChrome.cs"))
+        self.assertIn('private const string Practice = "session.practice", Learn = "reference";', rows)
+        self.assertIn("public Control? PaneContent(string id) => panes.TryGetValue(id, out Pane? pane) ? pane.Content : null;",
+                      text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
+        card = rows.split("case LearnPane.CardRow:", 1)[1].split("break;", 1)[0]
+        self.assertLess(card.index("frame?.SelectWorkspace(Learn);"), card.index("frame?.Flush();"))
+        self.assertLess(card.index("frame?.Flush();"), card.index("pane.OpenCard(id);"))
         # No field: the class keeps no state, and it reads no file (LearnModel catches the ladder file's failures).
         self.assertNotRegex(rows, r"\n    private (?!const|static)[^(]*;")
         self.assertNotRegex(rows, r"\b(File|Directory)\.")

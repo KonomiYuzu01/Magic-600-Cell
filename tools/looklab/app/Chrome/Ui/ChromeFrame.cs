@@ -392,6 +392,9 @@ public sealed partial class ChromeFrame : Control
     }
 
     public ViewBinding? BindingOf(string id) => panes.TryGetValue(id, out Pane? pane) ? pane.Binding : null;
+    // A pane's content by the pane's id, whether or not the shown layout holds it. A pane outside the layout is out of
+    // the scene tree, so a host that needs one asks here and does not search the tree (ADR-D03 E2: the Learn rows).
+    public Control? PaneContent(string id) => panes.TryGetValue(id, out Pane? pane) ? pane.Content : null;
 
     // A free view's source changes (a preview becomes a history position, a log verifies): its chip follows.
     public void Bind(string id, ViewBinding? binding)

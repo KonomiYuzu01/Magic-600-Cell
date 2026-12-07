@@ -2080,6 +2080,19 @@ blocks 3 and 4 added to the window.
     press an entry; the d03-ui lane checks the name and that a press on it reaches the row.
   - No lane here plays a window script, so the capture lane's run is their first play. The capture lane's tour
     names them on the capture branch only; that file is the capture lane's.
+  - The capture lane's first run with them (the integrator, 7 December 2026): both played through. The same run
+    showed the `smoke` script's expectation stale since A19: typing `tuning.` lists the nine draft rows and then the
+    first rows of the Settings group, and each of those is the draft row `settings.show`, so it carries the mark as
+    well (twelve marks for nine rows). The marks are right. The expectation now counts a mark for each row of the
+    Settings group the dump shows, for as long as `settings.show` is a draft row, and no more than the palette's
+    twelve rows (`tests/test_renderer_shell.py`). The cloud probe plays `smoke`, so it would have failed there too.
+  - The same run's first play of `d03-e-ladder` found a defect of E2: from a layout that does not show Learn, the
+    two Learn rows read "not in this build yet". The rows searched the scene tree for the Learn pane, and a pane
+    outside the shown layout is out of the tree, so they ran only where Learn already showed. The rows now ask the
+    frame for the pane by its id (`ChromeFrame.PaneContent`), and Open card lays the layout out before the card's
+    node asks for the focus. The d03-ui lane checks that the frame answers a pane outside the layout and that a card
+    opens in it; the rows' own lines are pinned by source text, and the capture lane's next run is the proof.
+    The learning card in `d03-a-menus` was not shown for the same reason.
 - **After the read of block 4** (the integrator, 7 December 2026): the comment on the shell's focus step says the
   rule as it is now (a class under 1 wins over the focus layer), and the held send's console test pins the height
   mode's bytes as fixed words.

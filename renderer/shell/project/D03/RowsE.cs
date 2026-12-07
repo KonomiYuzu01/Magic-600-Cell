@@ -15,9 +15,12 @@ namespace Magic600.Shell.D03;
 /// availability.
 /// </summary>
 /// <remarks>
-/// The class keeps no state: it finds the Learn pane and the frame in the scene tree each time, so Handles, Unavailable
-/// and Dump read and never write, and the constructor does nothing. It reads no file: the ladder is read by LearnModel
-/// (Help.cs), which catches that file's named failures and then shows no ladder.
+/// The class keeps no state: it finds the frame in the scene tree each time and asks it for the Learn pane, so Handles,
+/// Unavailable and Dump read and never write, and the constructor does nothing. The pane is asked of the frame by its
+/// id because a pane outside the shown layout is out of the scene tree: a search of the tree found it only while Learn
+/// showed, so both rows read unavailable from every other layout (the capture lane's first play of d03-e-ladder).
+/// It reads no file: the ladder is read by LearnModel (Help.cs), which catches that file's named failures and then
+/// shows no ladder.
 /// </remarks>
 public sealed class RowsE : IShellRows
 {
@@ -68,7 +71,9 @@ public sealed class RowsE : IShellRows
         switch (command)
         {
             case LearnPane.CardRow:
+                // The layout is laid out now, so the pane shows before the card's node asks for the focus.
                 frame?.SelectWorkspace(Learn);
+                frame?.Flush();
                 pane.OpenCard(id);
                 Disclose(ladder, id);
                 break;
@@ -122,7 +127,7 @@ public sealed class RowsE : IShellRows
         GodotObject.IsInstanceValid(view) && view.Marks.GetChildren().Any(mark =>
             mark.HasMeta("slot") && mark.GetMeta("slot").AsString() == PracticeMark.Slot));
 
-    private static LearnPane? FindPane() => Find<LearnPane>();
+    private static LearnPane? FindPane() => Find<ChromeFrame>()?.PaneContent(Learn) as LearnPane;
 
     private static T? Find<T>() where T : Node
     {
