@@ -16,8 +16,12 @@
 # and from then on a frame is kept only if no other window is open on the desktop. Any that is gets minimized and
 # that frame is dropped. No frame is kept before the product's window is up. The display is first set to its
 # largest mode, best effort, since the runner's default desktop is smaller than the product's window.
+# The runner has no GPU, and its software D3D12 device does not carry the core: the shell exits after about 30 s and
+# plays no script. So a scene plays on the chrome lane unless it says :core: capture_play.py beside this file starts
+# the same launch with Godot's OpenGL renderer, the shell opens the chrome alone in a real window, and the script
+# plays there. A chrome-lane picture has no 4D picture in it.
 # Scenes on the Jumble sample state need its session fixture, which the probe's setup does not build: it is built
-# here first (build_d02_fixtures.py --state wj-ia-300), and every scene is played with --state wj-ia-300, which a
+# here first (build_d02_fixtures.py --state wj-ia-300), and every scene is played with the state wj-ia-300, which a
 # base-puzzle script ignores.
 #
 # What it leaves in -Out, and nothing else: scene folders of PNG files and index.json
@@ -31,11 +35,12 @@
 
 param(
   [string]$Out = "$env:RUNNER_TEMP\m600-capture",
-  # The tour, in order: the views and the palette; the Learn board; a preview and its twist on the base puzzle and
-  # on a Jumble state; the panels (tuning in the right dock, documents, the key map, pinned cards, research);
-  # the view's zoom and rotation; windowed sizes.
-  [ValidatePattern('^[a-z0-9-]+(,[a-z0-9-]+)*$')]
-  [string]$Scenes = 'smoke,d03-e-ladder,d03-b-preview,preview,twist-row,tuning,documents,key-map,pinned-cards,research-pane,zoom,rotate,fit-1280,layout-1280',
+  # The tour, in order: one start on the core lane, which records whether the runner carries the core; then, on the
+  # chrome lane, the palette; the Learn board; a preview; the two views; the solving surface's setup slot, signature,
+  # rail locks, binding chip and library; documents; research; the key map; the tuning panel; zoom; a windowed size.
+  # A scene is a script, or script:core for the core lane (capture_play.py); the default lane is chrome.
+  [ValidatePattern('^[a-z0-9-]+(:core)?(,[a-z0-9-]+(:core)?)*$')]
+  [string]$Scenes = 'smoke:core,smoke,d03-e-ladder,d03-b-preview,two-views,setup,signature,rail-locks,binding-chip,library-branch,documents,research-pane,research,key-map,tuning,zoom,fit-1280',
   [ValidateRange(1, 10)][int]$Fps = 5,
   [ValidateRange(1, 2000)][int]$MaxFrames = 240,
   [ValidateRange(1, 30)][int]$SceneMinutes = 8
@@ -77,6 +82,7 @@ public static class M600Capture {
   [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint process);
   [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int count);
   [DllImport("user32.dll")] public static extern bool ShowWindowAsync(IntPtr window, int command);
+  [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
   [StructLayout(LayoutKind.Sequential)] public struct RECT { public int Left, Top, Right, Bottom; }
   // The top-level windows open on the desktop: visible, not minimized, with an area, and not the desktop's or the
   // taskbar's own. Each as { handle, process id }.
@@ -86,6 +92,8 @@ public static class M600Capture {
       RECT rect;
       if (!IsWindowVisible(window) || IsIconic(window) || !GetWindowRect(window, out rect)) return true;
       if (rect.Right <= rect.Left || rect.Bottom <= rect.Top) return true;
+      int cloaked = 0;   // DWMWA_CLOAKED: a window the shell keeps but does not show
+      if (DwmGetWindowAttribute(window, 14, out cloaked, 4) == 0 && cloaked != 0) return true;
       var name = new StringBuilder(256); GetClassName(window, name, 256);
       string cls = name.ToString();
       if (cls == "Progman" || cls == "WorkerW" || cls == "Shell_TrayWnd" || cls == "Shell_SecondaryTrayWnd") return true;
@@ -139,26 +147,25 @@ $ShellApp = New-Object -ComObject Shell.Application
 
 # The product's windows are a Godot process's; every other open window is foreign.
 function Get-Windows {
-  $product = @(); $foreign = @()
+  $product = @(); $foreign = @(); $names = @()
   foreach ($entry in [M600Capture]::Open()) {
     $process = Get-Process -Id $entry[1] -ErrorAction SilentlyContinue
     # A Godot console executable's console window is not the product's window.
     $console = [M600Capture]::Class($entry[0]) -match 'Console|CASCADIA'
-    if ($null -ne $process -and $process.ProcessName -like 'Godot*' -and -not $console) { $product += $entry[0] } else { $foreign += $entry[0] }
+    $mine = $null -ne $process -and $process.ProcessName -like 'Godot*' -and -not $console
+    if ($mine) { $product += $entry[0] } else { $foreign += $entry[0] }
+    # For index.json's "seen": which windows were open, by process and window class (no title, no path).
+    $who = 'gone'; if ($null -ne $process) { $who = $process.ProcessName }
+    $kind = 'foreign'; if ($mine) { $kind = 'product' }
+    $names += "$kind $who/$([M600Capture]::Class($entry[0]))"
   }
-  return @{ Product = $product; Foreign = $foreign }
+  return @{ Product = $product; Foreign = $foreign; Names = $names }
 }
 
-# The driver's last output line, safe to publish: paths and the names of the user, the run user and the machine
-# become <path>; at most 200 characters.
-function Get-Reason([string[]]$Files) {
-  $line = ''
-  foreach ($file in $Files) {
-    if (-not (Test-Path -LiteralPath $file)) { continue }
-    $lines = @(Get-Content -LiteralPath $file -ErrorAction SilentlyContinue | Where-Object { "$_".Trim() })
-    if ($lines.Count -gt 0) { $line = "$($lines[-1])".Trim(); break }
-  }
-  $line = [regex]::Replace($line, '[A-Za-z]:[\\/][^\s"'']*', '<path>')
+# A line made safe to publish: paths and the names of the user, the run user and the machine become <path>; at most
+# 200 characters.
+function Get-Safe([string]$Line) {
+  $line = [regex]::Replace($Line.Trim(), '[A-Za-z]:[\\/][^\s"'']*', '<path>')
   $line = [regex]::Replace($line, '\\\\[^\s"'']+', '<path>')
   foreach ($name in @($env:USERNAME, $env:COMPUTERNAME, 'm600run', 'runneradmin')) {
     if ($name) { $line = [regex]::Replace($line, [regex]::Escape($name), '<path>', 'IgnoreCase') }
@@ -166,19 +173,16 @@ function Get-Reason([string[]]$Files) {
   if ($line.Length -gt 200) { $line = $line.Substring(0, 200) }
   return $line
 }
-$Sha256 = [System.Security.Cryptography.SHA256]::Create()
 
-# The desktop now, as PNG bytes.
-function Get-Frame {
-  $bitmap = New-Object System.Drawing.Bitmap $Screen.Width, $Screen.Height
-  try {
-    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
-    try { $graphics.CopyFromScreen($Screen.Left, $Screen.Top, 0, 0, $bitmap.Size) } finally { $graphics.Dispose() }
-    $stream = New-Object System.IO.MemoryStream
-    try { $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png); return , $stream.ToArray() } finally { $stream.Dispose() }
-  } finally { $bitmap.Dispose() }
+# The driver's last output line, made safe.
+function Get-Reason([string[]]$Files) {
+  foreach ($file in $Files) {
+    if (-not (Test-Path -LiteralPath $file)) { continue }
+    $lines = @(Get-Content -LiteralPath $file -ErrorAction SilentlyContinue | Where-Object { "$_".Trim() })
+    if ($lines.Count -gt 0) { return (Get-Safe "$($lines[-1])") }
+  }
+  return ''
 }
-
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $work = "$env:RUNNER_TEMP\m600-capture-work"
 Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
@@ -200,28 +204,31 @@ $index = [ordered]@{
   desktop = "$($Screen.Width)x$($Screen.Height)"
   fps     = $Fps
   fixture = [ordered]@{ state = 'wj-ia-300'; exit = $fixtureExit; reason = $fixtureReason }
-  note    = 'A runner without a GPU: pictures of the product on sample data, not Windows/DirectX or performance evidence. The product window is maximized to the desktop, which a script that names a window size may count as a mismatch.'
+  note    = 'A runner without a GPU: the core does not run there, so a chrome-lane scene shows the chrome with no 4D picture. Pictures of the product on sample data, not Windows/DirectX or performance evidence. The product window is maximized to the desktop, which a script that names a window size may count as a mismatch.'
   scenes  = @()
 }
 $interval = [int](1000 / $Fps)
 $number = 0
-foreach ($scene in $Scenes.Split(',')) {
+$Player = "$PSScriptRoot\capture_play.py"
+foreach ($entry in $Scenes.Split(',')) {
   $number++
-  $folder = '{0:d2}-{1}' -f $number, $scene
+  $scene = $entry.Split(':')[0]
+  $lane = 'chrome'; if ($entry.EndsWith(':core')) { $lane = 'core' }
+  $folder = '{0:d2}-{1}-{2}' -f $number, $scene, $lane
   if (-not (Test-Path -LiteralPath "$Repo\renderer\shell\d02_scripts\$scene.json")) {
-    $index.scenes += [ordered]@{ name = $folder; script = $scene; exit = 'no such script'; reason = ''; seconds = 0; chrome_only = $null; window = ''; frames = @() }
+    $index.scenes += [ordered]@{ name = $folder; script = $scene; lane = $lane; exit = 'no such script'; reason = ''; seconds = 0; chrome_only = $null; window = ''; seen = @(); frames = @() }
     Write-Host "scene $folder`: no such script"
     continue
   }
   New-Item -ItemType Directory -Force -Path "$Out\$folder" | Out-Null
   $run = "$work\$folder"
   $ShellApp.MinimizeAll(); Start-Sleep -Milliseconds 800
-  $proc = Start-Process -FilePath $Py -ArgumentList "-B renderer\shell\d02_run.py --script $scene --out $run --state wj-ia-300" `
+  $proc = Start-Process -FilePath $Py -ArgumentList "-B `"$Player`" renderer\shell $scene `"$run`" wj-ia-300 $lane" `
     -WorkingDirectory $Repo -RedirectStandardOutput "$work\$folder.log" -RedirectStandardError "$work\$folder.log.err" `
     -NoNewWindow -PassThru
   $null = $proc.Handle   # keeps the exit code readable after the process ends
   $watch = [Diagnostics.Stopwatch]::StartNew()
-  $frames = @(); $last = ''; $exit = $null; $arranged = @(); $window = ''
+  $frames = @(); $last = ''; $exit = $null; $arranged = @(); $window = ''; $seen = @()
   while ($true) {
     $at = $watch.ElapsedMilliseconds
     # Only the product's window may be open: maximize each new one, minimize anything else and drop that frame.
@@ -233,7 +240,8 @@ foreach ($scene in $Scenes.Split(',')) {
       foreach ($handle in $new) { [void][M600Capture]::ShowWindowAsync([IntPtr]$handle, 3); $arranged += $handle }   # SW_MAXIMIZE
       $clear = $windows.Product.Count -gt 0 -and $windows.Foreign.Count -eq 0 -and $new.Count -eq 0
       if ($clear) { $window = [M600Capture]::Rect($windows.Product[0]) }
-    } catch { }
+      foreach ($name in $windows.Names) { if ($seen -notcontains $name -and $seen.Count -lt 24) { $seen += $name } }
+    } catch { $note = 'error: ' + (Get-Safe "$($_.Exception.Message)"); if ($seen -notcontains $note -and $seen.Count -lt 24) { $seen += $note } }
     if ($clear -and $frames.Count -lt $MaxFrames) {
       try {
         $bytes = Get-Frame
@@ -260,7 +268,7 @@ foreach ($scene in $Scenes.Split(',')) {
   }
   $seconds = [int][Math]::Ceiling($watch.Elapsed.TotalSeconds)
   $reason = ''; if ("$exit" -ne '0') { $reason = Get-Reason @("$work\$folder.log", "$work\$folder.log.err") }
-  $index.scenes += [ordered]@{ name = $folder; script = $scene; exit = "$exit"; reason = $reason; seconds = $seconds; chrome_only = $chrome; window = $window; frames = $frames }
+  $index.scenes += [ordered]@{ name = $folder; script = $scene; lane = $lane; exit = "$exit"; reason = $reason; seconds = $seconds; chrome_only = $chrome; window = $window; seen = $seen; frames = $frames }
   Write-Host "scene $folder`: exit $exit after $seconds s, $($frames.Count) frames, chrome only: $chrome, window $window. $reason"
 }
 
