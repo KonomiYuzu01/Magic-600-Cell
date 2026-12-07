@@ -34,7 +34,81 @@ internal static partial class Program
         (nameof(D03D11ALogsLayoutIsUsedOnAModelMatchAsOneLayoutStep), D03D11ALogsLayoutIsUsedOnAModelMatchAsOneLayoutStep),
         (nameof(D03D12TwoLogsCompareAtTheLevelNamed), D03D12TwoLogsCompareAtTheLevelNamed),
         (nameof(D03D13ACellIsADeclarationAndItsRegionAndAnEditRunsNothing), D03D13ACellIsADeclarationAndItsRegionAndAnEditRunsNothing),
+        (nameof(D03D14ACheckedLogIsAViewOfItsSavedStateAndItsHistoryScrubs), D03D14ACheckedLogIsAViewOfItsSavedStateAndItsHistoryScrubs),
     };
+
+    // D14 (ADR-D01.82; ADR-D01.42; D03-E-16; D03-C-06): a checked log is a free view of its saved state. Only a log
+    // whose check passed on the bytes it has now has the view and the chip "saved". The view opens at the saved
+    // state and says it in words, with an unknown orbit never counted as solved. Its history scrubs as a preview,
+    // entry by entry, between the log's start and the saved state. The view reads the log and changes nothing.
+    private static void D03D14ACheckedLogIsAViewOfItsSavedStateAndItsHistoryScrubs()
+    {
+        var (store, compiler, demo) = D03DSample();
+        SolvingState mid = demo.States[0], end = demo.States[1];
+        void Put(string name, SolvingState state, params string[] moves) =>
+            store.Write(name + SampleDocuments.LogExtension, Encoding.UTF8.GetBytes(SampleDocuments.LogText(DocumentTestModel, state, moves, "00:10:00")));
+        Put("three", end, "C01 R01", "C02 R02", "C03 R03");
+        Put("none", mid);
+        Put("midway", mid, "C01 R01", "C02 R02");
+        var set = new DocumentSet(store, compiler);
+        Document Open(string path) => set.Open(path) ?? throw new Exception(path + " did not open");
+        Document Log(string name) => Open(name + SampleDocuments.LogExtension);
+        Document three = Log("three"), none = Log("none"), midway = Log("midway"), bad = Open(SampleDocuments.BadLogPath), script = Open("census.6cs"), session = set.Documents[0];
+        string active = set.Active.Id, texts = string.Join("|", set.Documents.Select(d => d.Id + ":" + d.Digest));
+        int revision = end.Revision;
+
+        // Who has a view: a checked log, and nothing else. The chip is the binding's, and it reads "saved".
+        Check(LogView.Of(session) == null && LogView.Of(script) == null, "the session or a script has a log's view");
+        Check(bad.Facts == null && LogView.Of(bad) == null && ViewBinding.Of(bad.Binding) == null, "a log whose check failed opens bound to a saved state");
+        LogView view = LogView.Of(three) ?? throw new Exception("a checked log has no view");
+        Check(ViewBinding.Of(three.Binding) == ViewBinding.Saved && ViewBinding.Saved.Words == "saved", "a checked log's chip is not saved");
+
+        // It opens at the saved state, which is the last position of the log's own entries.
+        Check(view.Entries.SequenceEqual(new[] { "C01 R01", "C02 R02", "C03 R03" }) && view.Count == 3 && view.Position == 3 && view.AtSaved, "the view does not open at the saved state");
+        Equal(view.PositionWords, "Saved state \u00b7 after entry 3 of 3", "the saved state's position");
+        IReadOnlyList<string> saved = view.Lines;
+        Equal(saved[0], view.PositionWords, "the first line");
+        Equal(saved[1], "3 moves, 00:10:00", "the log's facts");
+        int exact = end.Atlas.Orbits.Count(o => end.Residuals[o.Id].ExactlySolved), unknown = end.Atlas.Orbits.Count(o => !end.Residuals[o.Id].Known);
+        Equal(saved[2], $"Orbits: {exact} of {end.Atlas.Orbits.Count} exactly solved" + (unknown > 0 ? $", {unknown} unknown" : ""), "the orbits' line");
+        Equal(saved[^1], LogView.NotDrawn, "the last line at the saved state");
+        Equal(saved.Count, 4 + end.Atlas.Orbits.Count - exact, "one line for each orbit that is not exactly solved");
+        // Each other orbit is named in orbit-id order with its residual classes.
+        string[] orbits = saved.Skip(3).Take(saved.Count - 4).ToArray();
+        Check(orbits.SequenceEqual(end.Atlas.Orbits.Where(o => !end.Residuals[o.Id].ExactlySolved).Select(o => LogView.OrbitWords(o, end.Residuals[o.Id])!)), "the orbits' lines are not in orbit-id order");
+        Check(orbits.All(line => line.StartsWith("O", StringComparison.Ordinal) && line.Contains(": ", StringComparison.Ordinal) && !line.EndsWith(": ", StringComparison.Ordinal)), "an orbit's line says nothing: " + string.Join(" | ", orbits));
+
+        // Unknown is never solved: the mid state's unknown orbit is counted and named as unknown.
+        LogView other = LogView.Of(midway)!;
+        OrbitFacts lost = mid.Atlas.Orbits.First(o => !mid.Residuals[o.Id].Known);
+        Check(other.Lines.Contains(OrbitAtlas.Name(lost.Id) + ": unknown") && other.Lines[2].EndsWith(", 1 unknown", StringComparison.Ordinal), "an unknown orbit is not said: " + other.Lines[2]);
+        Equal(LogView.OrbitWords(lost, new OrbitResidual { NotHome = 0, WrongBuffer = 0, Orientation = 0, UnknownFrames = 0 }), null, "an exactly solved orbit has a line");
+        Equal(LogView.OrbitWords(lost, new OrbitResidual { NotHome = 8, WrongBuffer = 0, Orientation = 2, UnknownFrames = 0 }), OrbitAtlas.Name(lost.Id) + ": 8 not home, 2 misoriented", "an orbit's residual classes");
+        Equal(LogView.OrbitWords(lost, new OrbitResidual { NotHome = 0, WrongBuffer = 0, Orientation = 0 }), OrbitAtlas.Name(lost.Id) + ": unknown", "an orbit with one unknown class");
+
+        // The scrub: entry by entry, from the saved state back to the log's start, as a preview.
+        int changes = 0; view.Changed += () => changes++;
+        Check(view.Step(-1) && view.Position == 2 && !view.AtSaved && changes == 1, "Back did not step one entry");
+        Equal(view.PositionWords, "Preview \u00b7 after entry 2 of 3", "a preview's position");
+        Check(view.Lines.SequenceEqual(new[] { view.PositionWords, "Entry 2: C02 R02", LogView.NoReplay }), "a preview's lines: " + string.Join(" | ", view.Lines));
+        Check(view.Set(0) && view.Position == 0 && changes == 2, "the scrub did not go to the start");
+        Check(view.Lines.SequenceEqual(new[] { "Preview \u00b7 before entry 1 of 3", "The log's start, before C01 R01", LogView.NoReplay }), "the start's lines: " + string.Join(" | ", view.Lines));
+        Check(!view.Step(-1) && view.Position == 0 && changes == 2, "the scrub left the log's history at its start");
+        Check(view.Set(99) && view.Position == 3 && view.AtSaved && changes == 3 && !view.Step(1) && changes == 3, "the scrub left the log's history at its end");
+        Check(view.Lines.SequenceEqual(saved), "the saved state reads differently after a scrub");
+        // A log with no entries has the saved state alone.
+        LogView empty = LogView.Of(none)!;
+        Check(empty.Count == 0 && empty.AtSaved && !empty.Step(-1) && !empty.Step(1), "a log with no entries scrubs");
+        Equal(empty.PositionWords, "Saved state \u00b7 the log has no entries", "the position of a log with no entries");
+
+        // The view reads the log: the documents, the active document and the sample states are as they were.
+        Check(set.Active.Id == active && texts == string.Join("|", set.Documents.Select(d => d.Id + ":" + d.Digest)) && end.Revision == revision, "the view changed a document or a state");
+        // The view is of the log at the bytes it has: other bytes are another log, and a failed check has no view.
+        Check(view.Shows(three) && !view.Shows(midway) && !view.Shows(script), "the view is of another document");
+        Equal(set.Edit(three.Id, three.Text + " "), null, "editing the checked log");
+        Document edited = set.Documents.Single(d => d.Id == three.Id);
+        Check(!view.Shows(edited), "the view still shows a log whose bytes changed");
+    }
 
     // D13 (ADR-D03.38; ADR-D01.59; T4-Q2 (1); D03-E-08): the notebook column's cells. A cell is a declaration and a
     // region of one module, in the module's order; only an entry point's cell runs. An edit replaces the cell's

@@ -153,7 +153,7 @@ class D1Dumps(unittest.TestCase):
         self.assertIs(run.ON_FIXTURE, fixture)
         self.assertIn("d03-d-dump", expect)
         self.assertEqual(sample, {"y", "d03-d-dump", "d03-d-documents", "d03-d-compile-key", "d03-d-import", "d03-d-log-layout",
-                                  "d03-d-log-compare", "d03-d-notebook"})
+                                  "d03-d-log-compare", "d03-d-notebook", "d03-d-log-view"})
         for name in (p.stem for p in (SHELL / "d02_scripts").glob("d03-d-*.json")):
             self.assertIn(name, d.EXPECT)
 
@@ -1283,6 +1283,156 @@ class D13NotebookCells(unittest.TestCase):
         lane = text(LAB / "app" / "Live" / "D03UiD.cs")
         self.assertIn("        ACellRunsByItsKeyAndAnEditRunsNothing(host, frame, fault);\n", lane)
         self.assertIn('GD.Print("LOOKLAB_D03_NOTEBOOK cells=" + ((NotebookColumn)built).Cells.Count + " words=" + words.Count);', lane)
+
+
+class D14LogView(unittest.TestCase):
+    """D14 (ADR-D01.82; ADR-D01.10; D03-E-16; D03-C-06 (part)): a checked log as the view of its saved state, on
+    sample data. The behaviour is the console test's (D03D14*), the Look Lab check's and the window script's; these
+    pin that only a checked log has a view, that it opens at the saved state, that it reads and changes nothing,
+    that unknown is never solved, where the block sits, and the script's expectation."""
+
+    MODEL = LAB / "app" / "Chrome" / "Model" / "LogView.cs"
+    BOX = LAB / "app" / "Chrome" / "Ui" / "LogViewBox.cs"
+    BODY = LAB / "app" / "Chrome" / "Ui" / "DocumentTabs.cs"
+    HOST = SHELL / "project" / "D02" / "ShellDocuments.cs"
+
+    @staticmethod
+    def code(source: str) -> str:
+        return "\n".join(line for line in source.splitlines() if not line.lstrip().startswith("//"))
+
+    def test_only_a_checked_log_has_a_view_and_it_opens_at_the_saved_state(self):
+        model = text(self.MODEL)
+        self.assertIn("public static LogView? Of(Document log) => log.Kind == DocumentKind.Log && log.Facts is { } facts ? new LogView(log, facts) : null;", model)
+        self.assertIn("Entries = LogCompare.Entries(log); Position = Entries.Count;", model)
+        self.assertIn("public bool AtSaved => Position == Count;", model)
+        # The view is of the log at the bytes it has now: other bytes are another view.
+        self.assertIn("public bool Shows(Document log) => log.Kind == DocumentKind.Log && log.Name == Log && log.Digest == Digest && log.Facts != null;", model)
+        self.assertIn("int to = Math.Clamp(position, 0, Count);", model)
+
+    def test_a_position_before_the_last_entry_is_a_preview_in_words(self):
+        model = text(self.MODEL)
+        self.assertIn('public const string SavedWord = "Saved state", PreviewWord = "Preview";', model)
+        for words in (': AtSaved ? SavedWord + " \u00b7 after entry " + N(Count) + " of " + N(Count)',
+                      ': Position == 0 ? PreviewWord + " \u00b7 before entry 1 of " + N(Count)',
+                      ': PreviewWord + " \u00b7 after entry " + N(Position) + " of " + N(Count);',
+                      "if (AtSaved) { lines.AddRange(SavedLines); lines.Add(NotDrawn); }"):
+            self.assertIn(words, model)
+        # No state is drawn on sample data: both sentences say what waits for K2.
+        self.assertEqual(len(re.findall(r'public const string (?:NotDrawn|NoReplay) = "Sample data: [^"]*\(K2\)\.";', model)), 2)
+
+    def test_the_view_reads_a_log_and_changes_nothing(self):
+        model = self.code(text(self.MODEL))
+        for word in ("using Godot", "Commit", "Import", "Undo", "DocumentSet", "FrameModel", ".Edit(", "Revision"):
+            self.assertNotIn(word, model, word)
+        self.assertNotIn(" set; }", model.replace("private set; }", ""))
+        # The pane's chip is the document's binding, which the view never writes.
+        self.assertIn("frame.AddPane(pane, document.Name, body, ViewBinding.Of(document.Binding));", text(self.HOST))
+
+    def test_unknown_is_never_solved(self):
+        model = text(self.MODEL)
+        self.assertIn("if (residual.ExactlySolved) return null;", model)
+        self.assertIn('if (!residual.Known) return OrbitAtlas.Name(orbit.Id) + ": unknown";', model)
+        self.assertIn("int solved = orbits.Count(o => o.Residual.ExactlySolved), unknown = orbits.Count(o => !o.Residual.Known);", model)
+        self.assertIn('(unknown > 0 ? ", " + N(unknown) + " unknown" : "")', model)
+
+    def test_the_block_is_a_row_of_the_logs_pane_and_its_scrub_runs_no_row(self):
+        box, body = text(self.BOX), text(self.BODY)
+        self.assertIn('BoxName = "LogView", ScrubName = "LogViewScrub", BackName = "LogViewBack", ForwardName = "LogViewForward";', box)
+        self.assertIn("Name = BoxName; Visible = false;", box)
+        self.assertIn("back.Pressed += () => View?.Step(-1);", box)
+        self.assertIn("scrub.ValueChanged += value => View?.Set((int)value);", box)
+        self.assertIn("forward.Pressed += () => View?.Step(1);", box)
+        self.assertIn("back.Disabled = view.Position == 0; forward.Disabled = view.AtSaved;", box)
+        # The block follows the view without raising the scrub's own change again.
+        self.assertIn("scrub.SetValueNoSignal(view.Position);", box)
+        for word in ("CommandTable", "Invoke(", "Rows", "TopLevel", "Popup", "ZIndex"):
+            self.assertNotIn(word, self.code(box), word)
+        self.assertIn("AddChild(view); MoveChild(view, details.GetIndex());", body)
+        self.assertIn("if (view != null) { view.Show(null); view.QueueFree(); view = null; }", body)
+
+    def test_the_shell_shows_the_view_in_sample_mode_and_keeps_its_scrub(self):
+        host = text(self.HOST)
+        self.assertIn("LogView? view = !sampleOn ? null : Views.TryGetValue(pane, out LogView? kept) && kept.Shows(document) ? kept : LogView.Of(document);", host)
+        self.assertIn("if (view != null) Views[pane] = view; else Views.Remove(pane);", host)
+        self.assertEqual(host.count("        ShowView(pane, body, "), 2)
+        self.assertIn("        Views.Clear();\n", host)
+        self.assertIn('if (viewed == null) json.WriteNull("view");', host)
+
+    def test_the_log_views_script_and_its_expectation(self):
+        d = sidecar()
+        script = json.loads(text(SHELL / "d02_scripts" / "d03-d-log-view.json"))
+        self.assertEqual(script["name"], d.LOG_VIEW)
+        self.assertEqual(len(script["steps"]) + 1, len(d.LOG_VIEW_STEPS))
+        self.assertIn(d.LOG_VIEW, d.IN_SAMPLE_MODE)
+        self.assertIs(d.EXPECT[d.LOG_VIEW], d.expect_log_view)
+        # The script's names and the expectation's words are the block's, the model's and the sample's.
+        model, box, sample = text(self.MODEL), text(self.BOX), text(LAB / "app" / "Chrome" / "Model" / "Documents.cs")
+        for name in {step["click_control"] for step in script["steps"] if "click_control" in step}:
+            self.assertIn(f'"{name}"', box)
+        self.assertIn(f'public const string NotDrawn = "{d.VIEW_NOT_DRAWN}";', model)
+        self.assertIn(f'public const string NoReplay = "{d.VIEW_NO_REPLAY}";', model)
+        self.assertIn('string[] moves = { "C01 R01", "C02 R02" };', sample)
+        self.assertIn('Put(MidLogPath, LogText(modelIdentity, states[0], moves, "00:12:34"));', sample)
+        self.assertEqual(d.VIEW_LOG, "mid.sample-log")
+        saved = d.VIEW_SAVED + ["Orbits: 17 of 20 exactly solved, 1 unknown", "O03: 8 not home, 2 misoriented", "O07: 1 not home",
+                                "O20: unknown", d.VIEW_NOT_DRAWN]
+        chip = [f"binding:document:{d.VIEW_LOG}", "saved"]
+        active = {6: "census.6cs", 11: d.VIEW_BAD}
+
+        def dump(i, do):
+            line = good_dump(do)
+            at = d.LOG_VIEW_AT.get(i)
+            lines = [] if at is None else saved if at == d.VIEW_COUNT else d.VIEW_PREVIEWS[at]
+            line["research"] = {"history_entries": 4}
+            line["documents"] = {"row": True, "active": active.get(i, "session" if at is None else d.VIEW_LOG), "import": None,
+                                 "import_bar": False, "imported": None,
+                                 "view": None if at is None else {"log": d.VIEW_LOG, "position": at, "count": d.VIEW_COUNT,
+                                                                  "saved": at == d.VIEW_COUNT, "lines": list(lines)}}
+            line["lines"] += [["pane", text_] for text_ in lines] + ([chip] if at is not None else [])
+            return line
+        dumps = [dump(i, do) for i, do in enumerate(d.LOG_VIEW_STEPS)]
+        self.assertEqual(d.expect_log_view(dumps, {}, None), [])
+        view = lambda x, i: x[i]["documents"]["view"]
+
+        def swap_orbits(x):
+            lines = view(x, 2)["lines"]
+            lines[3], lines[4] = lines[4], lines[3]
+        for break_it, word in ((lambda x: x[1]["documents"].update(view=dict(view(x, 2))), "step 1: 'session' has a view"),
+                               (lambda x: x[2]["documents"].update(view=None), "step 2: the view is None"),
+                               (lambda x: view(x, 2).update(position=1), "step 2: the view is"),
+                               (lambda x: view(x, 2).update(saved=False), "step 2: the view is"),
+                               (lambda x: view(x, 2)["lines"].__setitem__(0, "Preview \u00b7 after entry 2 of 2"), "step 2: the saved state reads"),
+                               (lambda x: view(x, 2)["lines"].pop(), "step 2: the saved state reads"),
+                               (lambda x: view(x, 2)["lines"].__setitem__(2, "Orbits: 18 of 20 exactly solved"), "step 2: the saved state's orbits read"),
+                               (lambda x: view(x, 2)["lines"].__setitem__(2, "Orbits: 18 of 20 exactly solved, 1 unknown"), "step 2: the orbits listed"),
+                               (lambda x: view(x, 2)["lines"].__setitem__(5, "O20: 0 not home"), "step 2: the unknown orbit"),
+                               (swap_orbits, "step 2: the orbits listed"),
+                               (lambda x: x[2].update(lines=[l for l in x[2]["lines"] if l[0] != "pane"]), "step 2: the view's words are not on screen"),
+                               (lambda x: x[2]["lines"].remove(chip), "step 2: the log's pane does not carry the chip"),
+                               (lambda x: view(x, 3).update(saved=True), "step 3: the view is"),
+                               (lambda x: view(x, 3)["lines"].__setitem__(0, d.VIEW_SAVED[0]), "step 3: the preview reads"),
+                               (lambda x: x[3]["lines"].remove(chip), "step 3: the log's pane does not carry the chip"),
+                               (lambda x: view(x, 5).update(position=1), "step 5: the view is"),
+                               (lambda x: x[6]["documents"].update(view=dict(view(x, 5))), "step 6: 'census.6cs' has a view"),
+                               (lambda x: x[7]["documents"].update(view=dict(view(x, 2))), "step 7: the view is"),
+                               (lambda x: x[10]["documents"].update(view=dict(view(x, 8))), "step 10: the view is"),
+                               (lambda x: x[11]["documents"].update(view=dict(view(x, 2))), f"step 11: '{d.VIEW_BAD}' has a view"),
+                               (lambda x: x[12]["documents"].update(view=dict(view(x, 2))), "step 12: 'session' has a view"),
+                               (lambda x: x[4]["documents"].update(imported=d.VIEW_LOG), "step 4: an import"),
+                               (lambda x: x[9]["research"].update(history_entries=5), "step 9: the session's history moved"),
+                               (lambda x: x[9]["errors"].update(count=1), "step 9: error lamp"),
+                               (lambda x: x[0].update(sample=False), "outside sample mode"),
+                               (lambda x: x.pop(), "steps written")):
+            broken = json.loads(json.dumps(dumps))
+            break_it(broken)
+            self.assertTrue(any(word in p for p in d.expect_log_view(broken, {}, None)), word)
+
+    def test_console_and_look_lab_checks_carry_d14(self):
+        name = "D03D14ACheckedLogIsAViewOfItsSavedStateAndItsHistoryScrubs"
+        self.assertIn(f"(nameof({name}), {name})", text(LAB / "tests" / "D03DTests.cs"))
+        lane = text(LAB / "app" / "Live" / "D03UiD.cs")
+        self.assertIn("        ACheckedLogsViewScrubsItsHistory(host, frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_LOG_VIEW entries=" + view.Count + " lines=" + saved.Length);', lane)
 
 
 if __name__ == "__main__":

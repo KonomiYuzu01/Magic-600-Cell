@@ -15,6 +15,9 @@ internal static class ShellDocuments
     private const string SampleModel = "600-cell-Full sample";
     private static readonly HashSet<string> Rows = new(StringComparer.Ordinal);
     private static readonly Dictionary<string, DocumentBody> Bodies = new(StringComparer.Ordinal);
+    // ADR-D03 D14: each log pane's view of its saved state. A pane keeps its view while it shows the same log at the
+    // same bytes, so the scrub stays where it was put.
+    private static readonly Dictionary<string, LogView> Views = new(StringComparer.Ordinal);
     private static DocumentSet? documents;
     private static DocumentRow? row;
     private static bool sampleOn;
@@ -43,6 +46,7 @@ internal static class ShellDocuments
         foreach (string id in registry.Order)
             if (DocumentSet.Handles(id)) Rows.Add(id);
         Bodies.Clear();
+        Views.Clear();
         shownPane = null;
         sampleOn = sample != null;
         owner = frame;
@@ -157,6 +161,16 @@ internal static class ShellDocuments
 
     private static string? PaneOf(Document document) => document.Kind == DocumentKind.Session ? null : "document:" + document.Id;
 
+    // ADR-D03 D14 (ADR-D01.82; D03-E-16): in sample mode the pane of a checked log is the view of its saved state,
+    // with the scrub over its history. A log whose check did not pass, a script and the session have no view, and
+    // outside sample mode a log's pane is its text, as it was. The view reads the log: the session is not touched.
+    private static void ShowView(string pane, DocumentBody body, Document document)
+    {
+        LogView? view = !sampleOn ? null : Views.TryGetValue(pane, out LogView? kept) && kept.Shows(document) ? kept : LogView.Of(document);
+        if (view != null) Views[pane] = view; else Views.Remove(pane);
+        body.View(view);
+    }
+
     /// <summary>ADR-D03 D11: why "Use this log's layout" cannot run now, or null. Outside sample mode it waits for K2.</summary>
     internal static string? LayoutReason(string? argument) =>
         !sampleOn ? LayoutWaiting
@@ -195,6 +209,7 @@ internal static class ShellDocuments
         }
         DocumentBody body = BodyOf(pane);
         body.Show(document, set.Problems());
+        ShowView(pane, body, document);
         ShowImport();
         // A verified log opens as a free view bound to its saved state (ADR-D01.42, rev5); a log whose compile fails
         // carries no chip (rev6), and a script is an editor pane, no view of a state.
@@ -257,6 +272,7 @@ internal static class ShellDocuments
         if (PaneOf(shown) is not { } beside || PaneOf(other) is not { } pane) return;
         DocumentBody body = BodyOf(pane);
         body.Show(other, set.Problems());
+        ShowView(pane, body, other);
         frame.AddPane(pane, other.Name, body, ViewBinding.Of(other.Binding));
         string? before = compared is { } old && old != other.Id ? "document:" + old : null;
         bool dropped = false;
@@ -364,6 +380,23 @@ internal static class ShellDocuments
             json.WriteStartArray("compare");
             foreach (string line in comparing && comparison is { } result ? result.Lines : Array.Empty<string>()) json.WriteStringValue(line);
             json.WriteEndArray();
+            // ADR-D03 D14: the view of the log shown, where its block shows: the scrub's position in the log's
+            // history, whether that is the saved state, and the view's words.
+            LogView? viewed = PaneOf(set.Active) is { } pane && Bodies.TryGetValue(pane, out DocumentBody? shown) && GodotObject.IsInstanceValid(shown) && shown.IsVisibleInTree()
+                ? shown.Viewing : null;
+            if (viewed == null) json.WriteNull("view");
+            else
+            {
+                json.WriteStartObject("view");
+                json.WriteString("log", viewed.Log);
+                json.WriteNumber("position", viewed.Position);
+                json.WriteNumber("count", viewed.Count);
+                json.WriteBoolean("saved", viewed.AtSaved);
+                json.WriteStartArray("lines");
+                foreach (string line in viewed.Lines) json.WriteStringValue(line);
+                json.WriteEndArray();
+                json.WriteEndObject();
+            }
         }
         json.WriteEndObject();
     }

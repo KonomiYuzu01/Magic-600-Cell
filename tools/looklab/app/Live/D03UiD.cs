@@ -19,6 +19,64 @@ internal static class D03UiD
         TheImportIsAskedOnABarAcrossTheLogsPane(host, fault);
         TwoLogsCompareInABlockOfTheLogsPane(host, frame, fault);
         ACellRunsByItsKeyAndAnEditRunsNothing(host, frame, fault);
+        ACheckedLogsViewScrubsItsHistory(host, frame, fault);
+    }
+
+    // D14 (ADR-D01.82; ADR-D01.10): a checked log's view of its saved state, the block a log's pane holds above the
+    // log's text. It is hidden until its host gives it a view. It opens at the saved state and says it in words.
+    // Back, the scrub and Forward move through the log's entries, and a position before the last is a preview. The
+    // block follows its view, whoever moves it, and it is a row of the pane and no overlay.
+    private static void ACheckedLogsViewScrubsItsHistory(Node host, ChromeFrame frame, string fault)
+    {
+        const string Model = "d03-ui sample";
+        SolvingDemo demo = LabFrame.SolveOf(frame).Demo;
+        var set = new DocumentSet(SampleDocuments.Store(Model, demo.States, new System.Collections.Generic.Dictionary<string, string>()), new SampleDocumentCompiler(Model, demo.States));
+        Document log = set.Open(SampleDocuments.EndgameLogPath) ?? throw new Exception("d03-ui D: the sample's endgame log did not open");
+        LogView view = LogView.Of(log) ?? throw new Exception("d03-ui D: the sample's endgame log has no view");
+        var pane = new VBoxContainer { Size = new Vector2(480, 360) };
+        var box = new LogViewBox();
+        pane.AddChild(box);
+        pane.AddChild(new TextEdit { Text = log.Text, SizeFlagsVertical = Control.SizeFlags.ExpandFill });
+        host.AddChild(pane);
+        try
+        {
+            bool Reads(string words) => ScreenText.Of(pane).Any(line => line.Text == words);
+            Require(box.Name == LogViewBox.BoxName && !box.Visible && box.View == null && !Reads(view.PositionWords), fault, "the view's block shows before its host gives it a view");
+            box.Show(view);
+            Button back = (Button)box.FindChild(LogViewBox.BackName, true, false), forward = (Button)box.FindChild(LogViewBox.ForwardName, true, false);
+            HSlider scrub = (HSlider)box.FindChild(LogViewBox.ScrubName, true, false);
+            Label position = (Label)box.FindChild(LogViewBox.PositionName, true, false);
+            Require(box.Visible && box.View == view && box.GetParent() == pane && box.GetIndex() == 0 && box.Modulate.A >= 1 && pane.GetChild(1) is TextEdit { Visible: true }, fault,
+                "the view's block is not a row of the pane above the log's text");
+            Require(view.Count == 3 && view.AtSaved && position.Text == view.PositionWords && position.Text.StartsWith(LogView.SavedWord, StringComparison.Ordinal)
+                && scrub.MinValue == 0 && scrub.MaxValue == view.Count && scrub.Step == 1 && scrub.Value == view.Count && scrub.Editable && !back.Disabled && forward.Disabled, fault,
+                "the view does not open at the saved state, at the end of its scrub");
+            Require(back.Text == "Back" && forward.Text == "Forward" && back.TooltipText == LogView.BackTip && forward.TooltipText == LogView.ForwardTip && scrub.TooltipText == LogView.ScrubTip
+                && back.GetIndex() < scrub.GetIndex() && scrub.GetIndex() < forward.GetIndex(), fault, "the scrub's row is not Back, the scrub and Forward");
+            string[] saved = view.Lines.ToArray();
+            Require(saved.All(Reads) && Reads(LogView.NotDrawn) && !Reads(LogView.NoReplay), fault, "the saved state's words are not read from the screen");
+            // Back: one entry back, a preview of the log's own past.
+            back.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(view.Position == 2 && position.Text == view.PositionWords && position.Text.StartsWith(LogView.PreviewWord, StringComparison.Ordinal) && scrub.Value == 2 && !forward.Disabled
+                && view.Lines.All(Reads) && Reads(LogView.NoReplay) && !Reads(LogView.NotDrawn) && !Reads(saved[1]), fault, "Back did not show the entry before as a preview");
+            // The scrub taken to the start, then Forward to the saved state again.
+            scrub.Value = 0;
+            Require(view.Position == 0 && back.Disabled && !forward.Disabled && position.Text == view.PositionWords && view.Lines.All(Reads), fault, "the scrub did not go to the log's start");
+            for (int i = 0; i < view.Count; i++) forward.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(view.AtSaved && forward.Disabled && scrub.Value == view.Count && saved.All(Reads) && !Reads(LogView.NoReplay), fault, "Forward did not come back to the saved state");
+            // The block follows its view, whoever moves it; hidden, it follows nothing.
+            view.Set(1);
+            Require(scrub.Value == 1 && position.Text == view.PositionWords, fault, "the block does not follow its view");
+            box.Show(null);
+            string was = position.Text; view.Set(2);
+            Require(!box.Visible && box.View == null && position.Text == was && !Reads(view.PositionWords), fault, "a hidden block still follows the view");
+            GD.Print("LOOKLAB_D03_LOG_VIEW entries=" + view.Count + " lines=" + saved.Length);
+        }
+        finally
+        {
+            host.RemoveChild(pane);
+            pane.QueueFree();
+        }
     }
 
     // D13 (ADR-D03.38; ADR-D01.59): the notebook column, in the sample panel census.notebook and alone.

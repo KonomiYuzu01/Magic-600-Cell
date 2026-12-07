@@ -255,12 +255,17 @@ public sealed partial class DocumentBody : VBoxContainer
     // body's second row. The host gives the result (Compare) and hears its Close (CompareClosed). A pane that is not
     // compared holds no block.
     private LogCompareBox? compare;
+    // ADR-D03 D14 (ADR-D01.82): a checked log's view of its saved state, with the scrub over its history
+    // (LogViewBox), a row above the log's details. The host gives the view (View). A pane whose log has no view
+    // holds no block.
+    private LogViewBox? view;
     private readonly VBoxContainer details = new();
     private readonly TextEdit text = new() { Editable = false, SizeFlagsVertical = SizeFlags.ExpandFill };
     public event Action<string>? ImportAnswered;
     public bool ImportAsked => gate.Asked;
     public event Action? CompareClosed;
     public bool Compared => compare != null;
+    public LogView? Viewing => view?.View;
 
     public DocumentBody()
     {
@@ -286,6 +291,21 @@ public sealed partial class DocumentBody : VBoxContainer
             AddChild(compare); MoveChild(compare, gate.GetIndex() + 1);
         }
         compare.Show(result);
+    }
+
+    public void View(LogView? shown)
+    {
+        if (shown == null)
+        {
+            if (view != null) { view.Show(null); view.QueueFree(); view = null; }
+            return;
+        }
+        if (view == null)
+        {
+            view = new LogViewBox();
+            AddChild(view); MoveChild(view, details.GetIndex());
+        }
+        if (view.View != shown) view.Show(shown);
     }
 
     public void Show(Document document, IReadOnlyList<DocumentProblem> problems)

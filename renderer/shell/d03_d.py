@@ -624,12 +624,95 @@ def expect_notebook(dumps: list[dict], source: dict, state: str | None) -> list[
     return problems
 
 
+# D14 (ADR-D01.82; ADR-D01.10; D03-E-16): a checked log as the view of its saved state, in sample mode. The dump's
+# "documents.view" is the view of the log shown where its block shows: the scrub's position in the log's history,
+# whether that is the saved state, and the view's words. A position before the last entry is a preview.
+LOG_VIEW = "d03-d-log-view"
+VIEW_LOG = "mid.sample-log"
+VIEW_BAD = "bad-hash.sample-log"
+LOG_VIEW_STEPS = ["start", "wait 3000 ms", f"command file.document.open {VIEW_LOG}", "click LogViewBack", "click LogViewBack",
+                  "click LogViewBack", "command file.document.open census.6cs", f"command file.document.open {VIEW_LOG}",
+                  "click LogViewForward", "click LogViewForward", "click LogViewForward",
+                  f"command file.document.open {VIEW_BAD}", "command file.document.open session"]
+VIEW_COUNT = 2
+# The scrub's position after a step, where the view shows: Back stops at the log's start; the scrub stays where it
+# was while another document is shown; Forward stops at the saved state. At every other step there is no view.
+LOG_VIEW_AT = {2: 2, 3: 1, 4: 0, 5: 0, 7: 0, 8: 1, 9: 2, 10: 2}
+VIEW_NOT_DRAWN = "Sample data: the saved state is drawn here once the core draws a second state (K2)."
+VIEW_NO_REPLAY = "Sample data: the state at this entry is drawn here once the core replays a log (K2)."
+VIEW_PREVIEWS = {1: ["Preview \u00b7 after entry 1 of 2", "Entry 1: C01 R01", VIEW_NO_REPLAY],
+                 0: ["Preview \u00b7 before entry 1 of 2", "The log's start, before C01 R01", VIEW_NO_REPLAY]}
+VIEW_SAVED = ["Saved state \u00b7 after entry 2 of 2", "2 moves, 00:12:34"]
+_VIEW_ORBITS = re.compile(r"\AOrbits: (\d+) of (\d+) exactly solved, 1 unknown\Z")
+_VIEW_PART = r"\d+ (?:not home|in the wrong buffer|misoriented|with an unknown frame)"
+_VIEW_ORBIT = re.compile(rf"\AO(\d\d): (?:unknown|{_VIEW_PART}(?:, {_VIEW_PART})*)\Z")
+
+
+def saved_line_problems(i: int, lines: list) -> list[str]:
+    """The saved state's words: the position, what the log says of it, how many orbits are exactly solved with the
+    one unknown orbit counted apart, each other orbit once in orbit-id order, and the sample's sentence last."""
+    if lines[:2] != VIEW_SAVED or len(lines) < 4 or lines[-1] != VIEW_NOT_DRAWN:
+        return [f"step {i}: the saved state reads {lines!r}"]
+    counted, orbits = _VIEW_ORBITS.match(lines[2]), [_VIEW_ORBIT.match(line) for line in lines[3:-1]]
+    if not counted or not all(orbits):
+        return [f"step {i}: the saved state's orbits read {lines[2:-1]!r}"]
+    problems = []
+    ids = [int(orbit.group(1)) for orbit in orbits]
+    if ids != sorted(set(ids)) or len(ids) != int(counted.group(2)) - int(counted.group(1)):
+        problems.append(f"step {i}: the orbits listed are {ids!r} with {lines[2]!r}")
+    if sum(line.endswith(": unknown") for line in lines[3:-1]) != 1:
+        problems.append(f"step {i}: the unknown orbit is not listed once as unknown: {lines[3:-1]!r}")
+    return problems
+
+
+def expect_log_view(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    """D14 in sample mode (ADR-D01.82): the checked log's pane is the view of its saved state, with the chip "saved".
+    Back steps through the log's entries as a preview and stops at the log's start; the scrub stays where it was
+    while another document is shown; Forward comes back to the saved state and stops there. A script, a log whose
+    check failed and the session have no view. The view's words are on screen. No import is asked or made and the
+    session's history is as it was."""
+    if [dump.get("do") for dump in dumps] != LOG_VIEW_STEPS:
+        return [f"the steps written were {[dump.get('do') for dump in dumps]}"]
+    problems = []
+    if dumps[0].get("sample") is not True:
+        problems.append("the log view's script runs outside sample mode")
+    history = (dumps[0].get("research") or {}).get("history_entries")
+    for i, dump in enumerate(dumps):
+        problems += lamp_problems(i, dump)
+        docs = dump.get("documents") or {}
+        if docs.get("imported") is not None or docs.get("import") is not None:
+            problems.append(f"step {i}: an import is asked or made: {docs.get('import')!r}, {docs.get('imported')!r}")
+        if (dump.get("research") or {}).get("history_entries") != history:
+            problems.append(f"step {i}: the session's history moved: {(dump.get('research') or {}).get('history_entries')!r}, not {history!r}")
+        view, at = docs.get("view"), LOG_VIEW_AT.get(i)
+        if at is None:
+            if view is not None:
+                problems.append(f"step {i}: {docs.get('active')!r} has a view: {view!r}")
+            continue
+        if not isinstance(view, dict) or view.get("log") != VIEW_LOG or view.get("count") != VIEW_COUNT \
+                or view.get("position") != at or view.get("saved") is not (at == VIEW_COUNT):
+            problems.append(f"step {i}: the view is {view!r}, expected {VIEW_LOG} at {at} of {VIEW_COUNT}")
+            continue
+        lines = list(view.get("lines") or [])
+        if at == VIEW_COUNT:
+            problems += saved_line_problems(i, lines)
+        elif lines != VIEW_PREVIEWS[at]:
+            problems.append(f"step {i}: the preview reads {lines!r}, expected {VIEW_PREVIEWS[at]!r}")
+        screen = [tuple(line) for line in dump.get("lines") or []]
+        missing = [line for line in lines if line not in [text for _group, text in screen]]
+        if missing:
+            problems.append(f"step {i}: the view's words are not on screen: {missing!r}")
+        if (f"binding:document:{VIEW_LOG}", "saved") not in screen:
+            problems.append(f"step {i}: the log's pane does not carry the chip \"saved\"")
+    return problems
+
+
 # The track's scripts and their expectations: {script name: expect(dumps, source, state) -> problems}.
 EXPECT: dict = {"d03-d-dump": expect_dump, "d03-d-documents": expect_documents, COMPILE_KEY: expect_compile_key,
                 DOCUMENT_ROWS: expect_document_rows, IMPORT: expect_import, LOG_LAYOUT: expect_log_layout,
-                LOG_COMPARE: expect_log_compare, NOTEBOOK: expect_notebook}
+                LOG_COMPARE: expect_log_compare, NOTEBOOK: expect_notebook, LOG_VIEW: expect_log_view}
 # The scripts that run in sample mode, and those that need a sample state's session fixture.
-IN_SAMPLE_MODE: set = {"d03-d-dump", "d03-d-documents", COMPILE_KEY, IMPORT, LOG_LAYOUT, LOG_COMPARE, NOTEBOOK}
+IN_SAMPLE_MODE: set = {"d03-d-dump", "d03-d-documents", COMPILE_KEY, IMPORT, LOG_LAYOUT, LOG_COMPARE, NOTEBOOK, LOG_VIEW}
 ON_FIXTURE: set = set()
 
 

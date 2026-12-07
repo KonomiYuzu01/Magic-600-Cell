@@ -2460,6 +2460,30 @@ Block 5: 31 hours, 5 steps.
 
 **D14. A log as a free view.** D03-E-16, D03-C-06 (part); ADR-D01.82.
 - **Add:** a verified sample log opens a free view bound "saved", with its history scrub as a preview.
+- **As built:**
+  - The model is `Chrome/Model/LogView.cs`. Only a log whose check passed on the bytes it has now has a view
+    (ADR-D01.82, rev6). A log whose check failed, a script and the session have none.
+  - The view opens at the log's saved state. It says the state in words: what the log says of it (its moves and
+    its time), how many orbits are exactly solved, and each other orbit's residuals in orbit-id order. An orbit
+    that is unknown in the saved state is listed as unknown and is never counted as solved.
+  - The log's history scrubs from before its first entry to its saved state, one entry at a time. A position
+    before the last entry is a preview (ADR-D01.10): the view reads "Preview" with the entry it stands after. It
+    shows in this view and nowhere else, and the pane's chip stays "saved": the source is still the log.
+  - The view reads a log. Nothing is committed and no state changes: the session, its history, its preview and the
+    main pair's binding are as they were. Making a log the session is the import's (D10).
+  - The block is `Chrome/Ui/LogViewBox.cs`, a row of the log's pane above the log's details and its text
+    (`DocumentBody.View`): Back, the scrub and Forward, the position, then the view's words. The scrub is direct
+    manipulation, as the preview view's is, so it runs no row. Back is off at the log's start and Forward at the
+    saved state.
+  - The shell shows it in sample mode only (`ShellDocuments.ShowView`). Outside sample mode a log's pane is its
+    text, as it was. The scrub stays where it was while another document is shown and comes back with the log;
+    other bytes of the log are another view, at its saved state. The compared log's pane (D12) has its own view.
+  - On sample data no state is drawn: the saved state and a past entry are said in words, and the view says that
+    the drawing waits for K2. Drawing a second state is a core interface change (T4-K1), which is K2's and is not
+    built here.
+  - Left for K2: the log's states drawn in the view, by a replay of the log; D03-C-06's remaining part.
+  - Checks: one console test; one Look Lab check (the block alone); pins; the window script `d03-d-log-view`. The
+    owner's sitting takes row 63.
 - **Machine:** L, F. 6 hours.
 
 **B13. Cycles.** ADR-D03.33; T3-Q7 (A); D03-S-17 (part).
@@ -2603,6 +2627,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 60 | With `--d02 --sample`: run "Open document" from the palette with with-layout.sample-log, then "Use this log's layout". The two main views stack, the log's pane stays at the right of them, and the notice reads "Using the layout of with-layout.sample-log; the view and the preferences are as they were". Open the History panel's layout list: the newest step reads "Layout of with-layout.sample-log". Press Ctrl+Alt+Z: the views are side by side again. Show mid.sample-log: the palette's row is greyed with "this log carries no layout". Open other-model.sample-log: the row is greyed with "the log does not pass model_match: model identity does not match". Say whether the row's name and its reasons are right, whether the log's pane should stay open as it does or close with the panes the layout does not hold, whether the row should show what it would change before it runs, as a prepared layout does, and whether a log that fails only its final hash should lend its layout, as it does now | D11 |
 | 61 | With `--d02 --sample`: click mid.sample-log's tab, then drag endgame.sample-log's tab from the document row over the log's pane. The edge zones show; the middle and the other panes are crossed, with "Not here:" and the reason. Drop at the right edge: the two logs lie side by side, and the right pane's block reads "mid.sample-log and endgame.sample-log", "Saved state: differ in ... orbits, ... slots; 1 orbit unknown", "History: differ; the last shared entry is 2, C02 R02", the two lengths, and a line for each orbit with its slots. Drag bad-hash.sample-log's tab over the pane: every zone is crossed with "a comparison needs two checked logs". Press Close on the block: the right pane closes and the tab stays. From the palette run "Compare with log" with left:endgame.sample-log, then Ctrl+Alt+Z. Say whether the two levels and their words are right, whether six slots a line is the right number, whether "unknown, not compared" reads well, whether the block belongs on the compared pane or across both, and whether the compared pane should stay open when the comparison is closed | D12 |
 | 62 | With `--d02 --sample`: from the palette run "Mount script panel" with census.notebook. The right dock shows "Census notebook" with two cells, orbits and fibres, each with Run. Press Run on fibres: "= 12" shows under it, and the canvas pane opens. Click in the fibres cell and type: the result dims and reads "= 12 · edited since this run", and nothing runs. Press Ctrl+Enter in the cell: it runs, and the result reads "= 12" again. Press Enter at the cell's end, then delete its closing brace and type it again: the text stays in the cell and the caret stays where it is. Open census.6cs in the code editor: it has the cell's edit. Say whether a cell reads well in the narrow dock, whether the cell should wrap its long lines, and whether a cell should keep the focus after its first run opens the canvas | D13 |
+| 63 | With `--d02 --sample`: click mid.sample-log's tab. Its pane carries the chip "saved" and, above the log's text, a block: Back, a scrub and Forward, "Saved state · after entry 2 of 2", "2 moves, 00:12:34", the orbits line with "1 unknown", one line for each orbit that is not exactly solved, and a sentence that the state is drawn after K2. Press Back: it reads "Preview · after entry 1 of 2" and "Entry 1: C01 R01", and the chip still reads "saved". Drag the scrub to its left end: "Preview · before entry 1 of 2", and Back is off. Click census.6cs's tab, then mid.sample-log's: the scrub is where it was. Press Forward twice: the saved state again, and Forward is off. Click bad-hash.sample-log's tab: no block. The Global and Local views, the history and the preview are as they were throughout. Say whether the block reads as a view of a state and not as part of the log's text, whether a preview position is told apart from the saved state at a glance, and whether the scrub should start again at the saved state when the log is shown again | D14 |
 
 ### 12.7 The second wave
 
