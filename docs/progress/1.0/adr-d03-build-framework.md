@@ -1245,7 +1245,7 @@ Revision 3 of 7 December 2026, written by Fable after A4. It takes the room that
 to 11 that it changes are named here; the rest stands.
 
 **What changed.**
-- A4 is done (owner, 7 December 2026; a private record until its decision page is written). The record's draft text is
+- A4 is done (owner, 7 December 2026: `docs/wiki/decisions/owner-decisions-2026-12-07-adr-d03-a4.md`). The record's draft text is
   `docs/architecture/1.0/design/adr/ADR-D03-canvas-ui-ux.md`; this part cites its items as ADR-D03.n.
 - **Who builds** (owner, 7 December 2026, relayed by the integrator): Fable writes the ADR text, this framework and the
   build; the integrator reads each pull request once with a fresh smaller Claude subagent, merges and records. This
@@ -1254,6 +1254,7 @@ to 11 that it changes are named here; the rest stands.
 - **Priority** (the same message): most of the build now. Measurement waits for next week: frame rate, PresentMon and
   the owner's sitting. For now it is enough that the product opens and works on a Windows machine.
 - Another session builds the windowed side panels (A4 item O-2) and a Windows capture lane. Part 2 touches neither.
+  O-2 merged on 7 December (pull request 500), so `Chrome/Ui/ChromeFrame.cs` is open to part 2's steps again.
 
 Evidence kind: as part 1. Source reading in a Linux cloud session with no .NET SDK, no Godot and no Windows. Every
 statement about the code is a lead until a test confirms it.
@@ -1321,7 +1322,7 @@ reason. Art is listed in `adr-d03-art-hooks.md`, section 11.
 | T3-Q7 | A | .33 | D03-S-17 | B13 | The kernel's cycles read; arrows anchored in the scene (core, after revision 4's experiment 5) |
 | T3-Q8 | A | .34 | D03-P-32 | B11 | The piece-position read in frame mode |
 | T3-Q9 | A | .35 | D03-S-18 | B9 | none |
-| T3-Q10 | A | .62 | D03-T-04 | E9 | The verdict against 3,000 hours, on K2's measured run |
+| T3-Q10 | A | .62 | D03-T-04 | E12, E9 | The verdict against 3,000 hours, on K2's measured run |
 | T3-Q11 | A | .63 | D03-T-05 | E10: the kit | The frames come from a Windows window; the owner answers the card |
 | T4-Q1 | 1 | .36 | D03-E-08, F-06 | D6 | none |
 | T4-Q2 | 1 | .38 | D03-E-08 | D13 | Running a cell is the language runtime's |
@@ -1412,6 +1413,8 @@ Seven blocks, in this order. A block is one pull request. Hours are agent hours 
 - **Add:** `Chrome/Model/EscArm.cs`, the state; `ShellChrome` routes Escape through it before `transient.close`'s
   fall-through; the armed state shows on the job's ring (C17 draws the ring; until then on the Tasks row and the quiet
   status slot) and on the Esc keycap, as a seventh key state `armed` in `Chrome/Model/KeyMap.cs`.
+- **As built, a known limit:** an Esc that closes a text field or an overlay while a job is armed leaves the arm
+  standing, so the next Esc with nothing open stops the job. The closing Esc does not count as "any other input" yet.
 - **Machine:** L, F. 7 hours.
 
 **A12. Every acting key shows its label.** ADR-D03.46; T5-Q2 (2), T5-K1; D03-L-04.
@@ -1436,6 +1439,8 @@ Seven blocks, in this order. A block is one pull request. Hours are agent hours 
 **B7. The Residual's words.** ADR-D03.28; T3-Q2 (i).
 - **Fix:** the strip's Residual cell reads `<orbit> · <n> of <N> not exact` (`Chrome/Model/Solving.cs`), from the same
   number that sets the rail's length; a console test ties the two and checks that zero reads as exactly solved.
+- **As built:** zero reads as exactly solved only when the orbit is exactly solved. With every position at Home and
+  another class not zero or not known, the cell reads `<orbit> · 0 of <N> not at Home, not exact`.
 - **Machine:** L, F. 2 hours.
 
 **B8. A strip change says who made it.** ADR-D03.29; T3-Q3 (A).
@@ -1456,6 +1461,9 @@ Seven blocks, in this order. A block is one pull request. Hours are agent hours 
 **D7. Rerun after a stop.** ADR-D03.54; T5-Q10 (1).
 - **Add:** a stopped job's row in the Tasks tab offers Rerun (`Chrome/Model/Inspect.cs`,
   `Chrome/Ui/InspectorPanels.cs`); the stop's notice names the key and the job.
+- **As built, known limits:** Rerun starts the stopped job's origin again without the original call's arguments. A
+  row offers Rerun once and is marked as asked before the host runs it, so a rerun that fails to start cannot be
+  tried again from that row.
 - **Machine:** L, F. 3 hours.
 
 **D8. What the dump and the lamp say.** Run findings.
@@ -1509,12 +1517,23 @@ Block 1: 42 hours, 10 steps and 5 check commits.
   Shift+C add the piece at the Target to the active block and remove it; X and Shift+X set and release protection. S
   stays unbound. Handlers on sample data in `Live/SampleMount.cs`. The exact rows are confirmed with the integrator
   before this step (the card names the keys, not the rows).
-- **As built:** the keys are in the key overlay (A13), in the two view contexts. X and Shift+X run the command
-  table's `protection.position.protect` and `protection.position.release`; the table has no row for the three block
-  acts, so they are draft rows (CR-D03-10). The integrator had not confirmed the rows when the step was built. The
-  table's confirm gate on release is the command layer's; sample data releases at once. C and X are also two of
-  ADR-D02.42's placeholder seat keys, and S is a third: the seat chords are not routed in this build, and which
-  meaning wins with Jumble on is open.
+- **As built:** the keys are in the key overlay (A13), in the two view contexts. C and Shift+C run the command
+  table's `block.add_current` and `block.remove`, and X and Shift+X its `protection.position.protect` and
+  `protection.position.release` (the integrator's ruling of 7 December 2026; the step was first built on three draft
+  rows). The table has no row that steps the Target through a block, so Shift+E runs the draft row
+  `target.block.next` (CR-D03-10). It passes a member that sits on Buffer A or Buffer B, and when every member sits on
+  a buffer it refuses and says so. E's own step in the sample does not pass the buffers: it keeps an ill-formed tuple
+  and shows it, as part 1 built it.
+- **As built, the sample's reading of the table's rows:** a block's member stands for one requirement. C adds the
+  piece at the Target, and Shift+C removes that piece's requirement. The rows' arguments (positions, a mode and a
+  revision; a requirement's name) are the command layer's, in K2, and sample data refuses an argument. X and Shift+X
+  act on the Target's position, or on the position given as the argument. The table's confirm gate on release is the
+  command layer's; sample data releases at once.
+- **Not built:** X on a hovered rail cell, which toggles `protection.orbit.set` and `protection.orbit.unlock`; S and
+  Shift+S, which wait for `setup.search`'s row (CR-D03-6); the commit keys (section 12.7).
+- **Contradiction, open:** C, X and S are three of ADR-D02.42's placeholder seat keys (Z, X, C, S). The current
+  behaviour is kept: the seat chords are not routed in this build, and over a view the key map's cap shows the view's
+  binding. It is settled with the seat keys (XM1, at G6), which is the owner's call then.
 - **Depends:** B10.
 - **Machine:** L, F. 4 hours.
 
@@ -1720,10 +1739,22 @@ Block 6: 53 hours, 9 steps.
 
 **Block 7: the test.**
 
+**E12. One fixture where a unit completes a star cycle.** ADR-D03.62; T3-Q10 (A). Built before E9.
+- **Add:** one fixture on sample data in which a unit names the Target, reads the strip, sets up, adds the star's
+  word, checks and commits, so that the driver can time one whole cycle. No such fixture exists today. The canvas
+  runs the word where it can; the time is labelled a model until K2 measures it.
+- **If the build cannot deliver it:** E9 falls back to the per-star budget with the count table (the card's option
+  B), and the human and machine times per star are measured in K2. The ADR says so.
+- **Machine:** L, F. 6 hours.
+
 **E9. Track B's estimate.** ADR-D03.62; T3-Q10 (A); D03-T-04.
-- **Add:** in `renderer/shell/solve_test.py`'s report, the layered sum from the run's measured costs and the
-  keystroke model's constants, as an interval between the two aiming strategies; with no fixture that completes a
-  star cycle, only the per-star budget and the table of counts. It prints no verdict.
+- **Add:** in `renderer/shell/solve_test.py`'s report, the layered sum over the 35 orbits: each orbit's stars at the
+  human time per star plus that orbit's machine time per star, twice that for each wrong frame's two transfer stars,
+  and a fixed overhead per orbit. The human time is the keystroke model's constant for one whole star cycle; the
+  owner does not time it, so the result is labelled an estimate on sample data. The star counts come from a real
+  scramble under each of the two targeting policies (follow the buffers' occupants, or take Targets in position-id
+  order), stratified by orbit, and the sum is given as the interval between them. With no fixture from E12, only the
+  per-star budget and the table of counts. It prints no verdict.
 - **Machine:** L. 6 hours.
 
 **E10. The glance test's kit.** ADR-D03.63; T3-Q11 (A); D03-T-05.
@@ -1737,7 +1768,7 @@ Block 6: 53 hours, 9 steps.
   The acceptance run's sealed list is written after the build, and the binding rule of section 0.5 holds.
 - **Machine:** L, F. 8 hours.
 
-Block 7: 18 hours, 3 steps.
+Block 7: 24 hours, 4 steps.
 
 ### 12.5 Row requests
 
@@ -1750,7 +1781,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-7 | The reward switch | B9 |
 | CR-D03-8 | `file.layout.export`, `file.layout.check` | C19 |
 | CR-D03-9 | "Use this log's layout" | D11 |
-| CR-D03-10 | `target.block.next`, `block.piece.add`, `block.piece.remove`: the rows Shift+E, C and Shift+C run; X and Shift+X run the table's protection rows | A14 |
+| CR-D03-10 | `target.block.next`: the row Shift+E runs. C, Shift+C, X and Shift+X run the table's rows | A14 |
 | CR-D03-11 | "Move pane" | C18 |
 | CR-D03-12 | The Local plan's "restore default" and the preset switcher's rows | C11, C12 |
 | CR-D03-13 | `script.bar`, "Command bar": opens the bar at the routed view's foot; Enter in a view context | D6 |
@@ -1785,7 +1816,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 29 | The Cards head: the count, fewer, more and "Remove all", and the refusal at the cap | B11 |
 | 30 | The commit bar on one line at the default and comfortable densities, and whether both halves fit at 1280 by 720 with a side panel open | B12 |
 | 31 | The block map: the placeholder outline in Local, the anchor in Global, the outline in Global when the block is selected in the Library, and that the strip's anchors stay readable over it | C8 |
-| 32 | Shift+E, C, Shift+C, X and Shift+X over each view: the notice, the block map's change and the rail's lock words; and the key map's caps for C and X over a view and away from one | A14 |
+| 32 | Shift+E, C, Shift+C, X and Shift+X over each view: the notice, the block map's change and the rail's lock words; Shift+E passing a member that sits on a buffer; and the key map's caps for C and X over a view and away from one | A14 |
 
 ### 12.7 The second wave
 
@@ -1793,20 +1824,43 @@ Part 1 left 29 rows out and took 23 in part (section 4). Part 2's steps close th
 F-12, F-16, P-12, P-34 (part), C-01, C-03, C-05, C-06, C-07, C-08, C-10, C-14, C-15, C-16, S-01, S-03, S-05, S-08,
 S-09, S-10, S-12, S-17, S-18, P-32 (part), E-08, E-12, E-16, E-17, E-21, L-03, L-04, L-05, L-10 and T-04.
 
-These rows stay open after the card. Each waits for a line of A3's conclusions or for another line's work; none is
-ordered yet:
-- **Needs A3's line** (asked of the integrator): D03-P-06 (the open-source key), P-13 (full text on hover), P-21
-  (Promote's name field), P-24 (the commit key), P-27 (copy as .6cs, save as macro, replay), F-02 (gesture icons, set
-  and effective values), F-08 and E-05, E-10 (the LP4 editor into the editor pane), F-09 (the words "workspace" and
-  "reference" in the data), C-04 (a key for the camera link), C-17 (camera keys), S-07 (locks set on the rail), S-14
-  (the Timer's key), E-07 (drags out of a view), E-13 (choosing between two versions), L-08 (the selection filter),
-  L-09 (the orbit-jump key).
+Section 4 left 21 rows to A3's topics (20 name a topic, and D03-P-24 stays with A3 under PV-7). The integrator read
+A3's conclusions for each (7 December 2026; a private record). They fall three ways:
+- **Settled, no option** (4):
+  - D03-P-07: high contrast stays a palette row with no key (PV-9). Nothing to build.
+  - D03-P-24: the commit keys are a build fix, and they settle PV-7. Ctrl+Enter outside the editor raises
+    `operation.execute`, and Ctrl+Shift+Enter does so inside it. The lab key map's Ctrl+Enter on
+    `operation.preview.commit` goes, because that row has no default key. These rows may edit `keymap.json`. Not built
+    yet: the D02 gate scripts and the commit bar's key hint use the old binding, so it is one step of its own.
+  - D03-F-04: the refused drop's reason lands with D03-F-03's drop-reason cue, in C18.
+  - D03-S-12, the placement of `set.kind.*` only: the set-kind glyphs lead the set rows and the focus editor, and the
+    word stays until the 16 px test passes. In D15.
+- **Picked in part** (6), each built by the step of its pick, with the rest still open:
+  - D03-C-16 by A15 (T5-Q4).
+  - D03-S-07 by A14 (T3-Q4); how the scene's protection maps to the sample rail was not addressed.
+  - D03-S-10 by A14 (T3-Q4).
+  - D03-S-11 by T3-Q4: S and Shift+S, unbound until `setup.search` has a row (CR-D03-6).
+  - D03-C-05 by C11 (T2-Q1); the row's words and "per view" with one plan were not addressed.
+  - D03-P-34 by C17 (T1-Q6); the health slot's words with no runtime were not addressed.
+- **Not addressed by A3** (11): D03-P-02 (rows that load a theme or a layout file), P-13 (full text on hover), P-21
+  (Promote's name field), P-27 (copy as .6cs, save as macro, replay), F-02 (gesture icons, set and effective values),
+  C-04 (a key for the camera link, and a click on the mark), C-17 (camera keys, keyboard zoom, locate), S-14 (the
+  Timer's key), E-07 (drags out of a view), L-08 (the selection filter), L-09 (the orbit-jump key). These are the
+  second wave: each is built at the frozen form ADR-D01 gives it, after block 7, and a key or a word that ADR-D01 does
+  not fix stays a draft row with no key.
+
+Rows outside those 21 that stay open:
+- **Conflict 8's** (the editor's place): D03-P-06 (the open-source key), F-08, E-05 and E-10 (the LP4 editor into the
+  editor pane), F-09 (the words "workspace" and "reference" in the data); and D03-E-13 (choosing between two
+  versions). The extraction does not cover them.
 - **Another line's:** D03-P-15 (the transforms' names: the language product), P-38 (the canvas primitive's
   scene-anchored marks: the core), P-41 and F-19 (scale steps, per-monitor DPI and the live Windows theme: the owner's
   machine), F-20 (no screenshot row exists), T-06 (latency and arrows: K2), T-09 (the art probe, after the instruments
-  are placed), G-01 (point 12: the owner).
+  are placed).
+- **Closed:** D03-G-01 (point 12) has no recorded content, and the owner does not recall it (7 December 2026).
+  Nothing is built, and it reopens if its content is found.
 
-At A1's size midpoints the first list is about 60 agent hours.
+At A1's size midpoints the second wave and the commit-key step are about 45 agent hours.
 
 ### 12.8 Estimate
 
@@ -1818,12 +1872,12 @@ At A1's size midpoints the first list is about 60 agent hours.
 | 4. The canvas | 8 | 47 | 1 |
 | 5. Frame and layouts | 5 | 31 | 0 |
 | 6. Documents and tools | 9 | 53 | 0 |
-| 7. The test | 3 | 18 | 0 |
-| **Part 2** | **48** | **261** | **7** |
+| 7. The test | 4 | 24 | 0 |
+| **Part 2** | **49** | **267** | **7** |
 
-- **How large the remaining build is:** about 261 agent hours in 48 steps, so 48 commits plus 7 failing-check
-  commits and the fixes that the full-tier runs ask for, in 7 pull requests. The second wave adds about 60 hours when
-  its lines arrive. The plan's figure for the rest of the build was about 350 agent hours at the size midpoints, an
+- **How large the remaining build is:** about 267 agent hours in 49 steps, so 49 commits plus 7 failing-check
+  commits and the fixes that the full-tier runs ask for, in 7 pull requests. The second wave adds about 45 hours
+  after block 7. The plan's figure for the rest of the build was about 350 agent hours at the size midpoints, an
   upper bound; part 2 is smaller because 8 picks need no build and the core changes are listed and not built.
 - **At the measured pace.** D02's build was estimated at about 210 agent hours in 36 steps and ran in about five
   calendar days on parallel tracks: about 42 estimated hours a day. D03's part 1 was estimated at about 161 agent
