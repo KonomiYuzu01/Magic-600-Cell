@@ -1,0 +1,115 @@
+# K2: the plan
+
+Status: the owner's K2 order of 27 November 2026 (recorded in `adr-d02-build-framework.md`, "K2's order"), with the
+owner's additions of 7 December 2026. This page is the basis of K2's opening card in step 2, which names K2's lines
+and puts the open items below to the owner once. It replaces the K2 part of the order of 26 November 2026
+(`docs/wiki/decisions/owner-decisions-2026-11-26-release-order.md`, decision 5): the wiring comes before the art, and
+two solver-agent runs replace the one full run. No Codex plan check under the sprint rules. The wiki records both
+owner decisions at ADR-D03's exit.
+
+## What the owner set on 7 December 2026
+
+- Run 2, at full volume, must pass the first time. It confirms and does not discover: every task it measures has been
+  shown to pass before it starts. The measures are under "Run 2 passes the first time" and go on K2's opening card.
+- A rehearsal runs before run 2.
+- Both formal solver-agent runs, run 1 and run 2, run locally on the owner's machine.
+- A second wiring round follows the art and refinement round.
+- The art and refinement round is K2's largest step and gets the most depth.
+
+## The steps, in order
+
+0. **Entry.** K2 starts when ADR-D03 and LP6 are both done. LP6 froze on 6 December 2026. Before step 3, a backend
+   inventory lists each part as built, partly built or not built, with its measured cost.
+1. **Reduced Taste Lab** (the owner): about 250 class A and 250 class B images in the rating window. It gives the
+   private picks and the brief that K2's art script may read (`taste-lab-reduced-plan.md`).
+2. **A1 to A4 for each K2 line**, ending in K2's opening card.
+   - It writes the art script and the list of data still to wire, from the picks and the art hooks of ADR-D02
+     (`adr-d02-art-hooks.md`) and ADR-D03.
+   - It fixes the benchmark. Run 1 and run 2 use the same benchmark.
+   - It writes a reference script for each benchmark task.
+   - It asks the API questions for both runs once.
+   - The front-end designer and the interaction artist return.
+3. **Wiring round 1** (the greybox): the product shell on the real backend, solve flow first.
+   - The six usable flows run end to end, each control a command-table row. What the flows do not use stays on
+     sample data.
+   - Hand-offs: ADR-D02's build framework and Astra round 1 (`adr-d02-astra-round-1.md`), LP6's exit packet
+     (`language-lp6-exit-packet.md`), the IR freeze packet (`language-ir-freeze-packet.md`), and ADR-D03 (the gap
+     list rows marked K2 in `adr-d03-a1-gap-list.md`, and ADR-D03 itself once the owner's A4 picks are in).
+   - The friction and issues of ADR-D03's runs (private record) are fixed here as product defects, each with a test,
+     never by coaching the agents.
+   - Done when the six flows and every reference script pass.
+4. **Run 1** (formal, on the owner's machine). Smaller, but an acceptance of the complete program on its backend: the
+   six flows, Jumble on and off, research and the tool walk-through. It reports where the benchmark falls short and
+   proposes refinements. It is run 2's dress rehearsal at small scale, with the same benchmark and driver. Every
+   shortfall becomes a row with a test that reproduces it.
+5. **Art and refinement** (the largest step).
+   - First the delta wiring and its six-flow checks, then the art and refinement landing, then one full frame-rate
+     gate. Each art candidate carries its measured look cost.
+   - It holds the former freeze rounds 3 and 4: two theme families with three scene looks each, the icon ADR, the
+     H-03 motion table, the sound table after the G5 audition, signature moments, rewards, learning content and the
+     text review (fewer words per screen).
+   - The art line uses no API until the owner says so.
+6. **Wiring round 2.**
+   - It wires what step 5 added: new data, slots and refinement behaviour.
+   - It wires the parts that run 2's benchmark touches and that still run on sample data.
+   - It wires the second batch of script customisation, if that batch stays in 1.0.
+   - It closes every row from run 1, each with its test green.
+7. **Run 2's entry gate.** All of these hold on the build that run 2 uses:
+   - every reference script passes;
+   - the six flows pass end to end;
+   - the full frame-rate gate passes on the owner's machine;
+   - every row from run 1 is closed;
+   - the driver and the prompts are frozen, built only from tested modules, checked by Fable and dry-run on a free
+     runner.
+8. **Rehearsal** on GCP with subscription agents and no API: run 2's benchmark, prompts and driver at reduced scale.
+   It must pass; otherwise the work returns to step 6. Its results are functional evidence only, and a cloud GPU
+   never replaces the local gate.
+9. **Run 2** (formal, on the owner's machine): full volume and constructive, until the whole benchmark passes. At
+   most two fix-and-rerun loops follow, then the owner decides. Steps 6 to 8 aim to need none.
+10. **Language revision window:** one owner card on the kernel-row, OV-5 and syntax or IR friction; whether `6cs-2`
+    can sit beside `6cs-1`; renaming the identifiers that still end in `-draft`
+    (`docs/wiki/decisions/owner-decisions-2026-12-06-d03-run-and-language.md`).
+11. **Promotion scripts and tool installs.** Blender and Audacity are pinned and approved in one batch.
+12. **Freeze 2.5 and stage 2.** UI/UX round 2 freezes ADR-D02's and ADR-D03's framework items and slot names. The
+    owner signs off the twist menu.
+
+## Run 2 passes the first time
+
+ADR-D03's runs showed that a run without a reference gate, or with an untested prompt, measures the harness instead
+of the program. So:
+
+1. One benchmark, fixed in step 2, serves both runs. Run 1 is run 2 at small scale.
+2. Every benchmark task has a reference script that passes on the current build. The reference scripts and the
+   six-flow checks run again after every merge of steps 3, 5 and 6 that changes the product, and an art landing may
+   not turn one red.
+3. Run 2 starts only through its entry gate (step 7).
+4. The rehearsal (step 8) runs run 2's exact inputs before run 2 and must pass.
+5. The driver and the prompts are frozen before the rehearsal, built only from tested modules, checked by Fable and
+   dry-run on a free runner. The same holds for run 1.
+6. Defects that the runs find are fixed in the product, each with a test, never by coaching the agents.
+
+## The formal runs on the owner's machine
+
+- Run 1 and run 2 run locally on the owner's machine (Windows, RTX 4070 Laptop GPU). Their results are actual
+  Windows/DirectX evidence for that build. Performance claims still need the PresentMon gate.
+- The owner starts each run from commands the integrator gives, after a read-only preflight. The integrator does not
+  attach to the owner's computer.
+- A run's inputs and outputs never take in `work/loop-memory/`, personal databases, private Taste Lab images or keys.
+- GCP takes the rehearsal and the heavy headless suites only.
+
+## Open for K2's opening card
+
+The card asks these once, with the recommended option first.
+
+- **K2's lines and step 5's split.** Recommended: prepare the art work that does not depend on run 1 on sample data,
+  in parallel with step 3 and with no API: the themes and scene looks, the icon ADR, the motion table, the sound table
+  and the learning text. Step 5 then keeps the landing, the refinement and the gate.
+- **Funding of the formal runs.** The order of 27 November names the API on Opus at effort max. The sprint rules put
+  solver-agent runs in Gemini's pool, and ADR-D03's runs used the subscription. The budget reservation is confirmed
+  before run 1, and the USD 300 ceiling step is not set.
+- **Nexus cards.** The order of 26 November has them enter the product in K2. On 1 December the owner ruled them out
+  of the program (`taste-lab-reduced-plan.md`), with no decision page yet.
+- **Items no step holds yet:** Track J's J2 to J4 (after K2's greybox, about 110 runner hours), the reduced M5
+  review, gate batch 2 and the five-day living test.
+- **Owner items from earlier lines:** the new slots and ADR-D02's draft command rows, the scene-materials route
+  (`art-capacity-probe.md`, section 6), the rewards default and the grip-click conflict (`adr-d03-a1-gap-list.md`).
