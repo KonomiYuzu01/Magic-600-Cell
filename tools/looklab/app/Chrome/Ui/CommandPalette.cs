@@ -102,6 +102,15 @@ public sealed partial class CommandPalette : ChromeOverlay
         AliasFor = Rows[MenuRow]; MenuRow = -1; Query.Text = "=" + (AliasFor.Alias ?? ""); Query.CaretColumn = Query.Text.Length; Selected = 0; Refresh(); Query.GrabFocus();
     }
     public void MenuBind() { if (MenuRow < 0 || MenuRow >= Rows.Count) return; PaletteRow row = Rows[MenuRow]; MenuRow = -1; Close(); Safe.Raise(Bind, row); }
+    // ADR-D03.49 (A17): where the host edits radial menus, the row menu also adds its row to one of them. The host
+    // gives the menus that take a row; with none given the row menu is as it was. The host runs radial.edit.
+    public Func<IEnumerable<RadialMenu>>? RadialTargets { get; set; }
+    public event Action<PaletteRow, string>? Radial;
+    public void MenuRadial(string radial)
+    {
+        if (MenuRow < 0 || MenuRow >= Rows.Count) return;
+        PaletteRow row = Rows[MenuRow]; MenuRow = -1; Refresh(false); Safe.Raise(Radial, row, radial);
+    }
     private void Leave() { MenuRow = -1; AliasFor = null; Query.Text = ""; Selected = 0; Refresh(); }
     public LineHistory History { get; } = new();
     private readonly VBoxContainer list = new() { Name = "PaletteRows" };
@@ -226,6 +235,12 @@ public sealed partial class CommandPalette : ChromeOverlay
             Item("RowPin", row.Pinned ? "Unpin (P)" : "Pin (P)", "A pinned row stays at the top", MenuPin);
             Item("RowAlias", "Alias (A)", "Give the row a second name of your own", MenuAlias);
             Item("RowBind", "Bind a key (B)", "The next key you press runs this command", MenuBind);
+            if (RadialTargets?.Invoke() is { } targets)
+                foreach (RadialMenu target in targets)
+                {
+                    string radial = target.Id;
+                    Item("RowRadial" + radial.Substring(radial.LastIndexOf('.') + 1), "To " + target.Label, "Adds this row to the radial menu, as one layout step", () => MenuRadial(radial));
+                }
             list.AddChild(menu);
         }
         count.Text = $"{Rows.Count} commands   \u2191\u2193 choose   Enter run   right-click or Shift+F10: pin, alias, bind   Esc close";

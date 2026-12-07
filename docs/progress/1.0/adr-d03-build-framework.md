@@ -1689,6 +1689,21 @@ Block 2: 31 hours, 6 steps and 1 check commit.
 **A17. Editing a radial from its row.** ADR-D03.49 (part); T5-Q6.
 - **Add:** `radial.edit` from the palette's row menu, as a layout-history step on the sample store; the keymap file
   carries the user's radials (`file.keymap.apply`, which A7 built).
+- **As built:**
+  - `radial.edit` is the table's row; no draft row was added. Its argument is the radial and one edit:
+    `<radial> add <command> [argument]`, `<radial> remove <entry>` or `<radial> move <entry> <place>`, with entries
+    counted from 1 (`Chrome/Model/RadialEdits.cs`). A menu keeps two to eight entries. Each refusal is in words: no
+    such radial, no such command, an entry it already holds, a menu that would hold itself, a place it does not have.
+  - The palette's row menu shows one more item for each radial of the keymap, "To" and the radial's label. A press
+    runs `radial.edit` with that row, so the row menu, the typed line and a script all take the same path.
+  - The edit is one layout-history step named "Radial menu" on the sample store. The edited menu joins the user's
+    key overrides, which the layout state holds, so undo and redo put it back and bring it again. A refused edit
+    records no step.
+  - The keymap file carries the user's radials: the override file writes each edited menu whole, reads back the
+    same, and is a key set file that `file.keymap.apply` takes. Dropping the own bindings drops the own radials.
+  - An entry with an argument takes its label from the row's label and the argument. The Grip frame radial and the
+    twist radial are generated and are not in the keymap, so `radial.edit` refuses them by name.
+  - Without sample data nothing keeps the keys, so the row reads unavailable there (the keymap store is K2's).
 - **Machine:** L, F. 4 hours.
 
 **A18. The radial drag editor.** ADR-D03.49; T5-Q6 (2).
@@ -1940,6 +1955,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 38 | The reward line on the LV8, LV10 and LV15 cards; with rewards off the line's place stays and its words are hidden; a card with no reward shows no such line | E8 |
 | 39 | With a grip set on the live Jumble puzzle: "Grip frame menu" from the palette opens four stacks of three at the pointer, none over the hub or another stack at 1280 by 720; the present frame's entry is dimmed and says it is already set; two digits set the frame, and the marks and twist keys on the cap change with it; the same two digits name another frame afterwards | A15 |
 | 40 | With a grip set, `--d02 --sample` and the route on Draft: "Twist menu" opens four pairs and the three half-turns, none over another; two digits append the twist's text to the active phase and the Draft line shows it; with the route on Direct the row is unavailable and says why | A16 |
+| 41 | With `--d02 --sample`: right-click a palette row, press "To View and display", then hold V: the row is the last entry and runs as its palette row does; `layout.undo` takes it out and `layout.redo` brings it back; the keymap export (`file.keymap.export`) writes the edited menu, and the row refuses a ninth entry in words | A17 |
 
 ### 12.7 The second wave
 

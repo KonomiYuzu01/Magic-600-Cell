@@ -101,6 +101,10 @@ public sealed class KeymapOverrides
 {
     private readonly List<Binding> bindings = new();
     public IReadOnlyList<Binding> Bindings => bindings;
+    // ADR-D03.49 (A17): the radial menus the user edited, by id. Each replaces the default menu of that id.
+    private readonly SortedDictionary<string, RadialMenu> radials = new(StringComparer.Ordinal);
+    public IReadOnlyDictionary<string, RadialMenu> Radials => radials;
+    public void SetRadial(RadialMenu menu) => radials[menu.Id] = menu;
 
     public void Bind(string key, string context, string command, string? argument = null, string? label = null)
     {
@@ -109,14 +113,29 @@ public sealed class KeymapOverrides
     }
 
     public bool Unbind(string key, string context) => bindings.RemoveAll(b => b.Key == key && b.Context == context) > 0;
-    public void Clear() => bindings.Clear();
+    public void Clear() { bindings.Clear(); radials.Clear(); }
 
     private static string Quote(string text) => "\"" + text.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
 
     // The override file: the same form as the default keymap, applied over it.
     public string ToJson()
     {
-        var text = new StringBuilder("{\n  \"format\": \"magic600-design-keymap\",\n  \"version\": 1,\n  \"radials\": {},\n  \"bindings\": [");
+        var text = new StringBuilder("{\n  \"format\": \"magic600-design-keymap\",\n  \"version\": 1,\n  \"radials\": {");
+        int menus = 0;
+        foreach (RadialMenu menu in radials.Values)
+        {
+            text.Append(menus++ == 0 ? "\n" : ",\n").Append($"    {Quote(menu.Id)}: {{\"label\": {Quote(menu.Label)}, \"entries\": [");
+            for (int i = 0; i < menu.Entries.Count; i++)
+            {
+                RadialEntry e = menu.Entries[i];
+                text.Append(i == 0 ? "" : ", ").Append($"{{\"command\": {Quote(e.Command)}");
+                if (e.Argument != null) text.Append($", \"argument\": {Quote(e.Argument)}");
+                if (e.Label != null) text.Append($", \"label\": {Quote(e.Label)}");
+                text.Append('}');
+            }
+            text.Append("]}");
+        }
+        text.Append(menus == 0 ? "},\n  \"bindings\": [" : "\n  },\n  \"bindings\": [");
         for (int i = 0; i < bindings.Count; i++)
         {
             Binding b = bindings[i];
@@ -133,6 +152,9 @@ public sealed class KeymapOverrides
         var own = new KeymapOverrides();
         Keymap all = Keymap.Parse(text, registry, defaults);
         foreach (Binding b in all.Bindings.Where(b => !defaults.Bindings.Contains(b))) own.bindings.Add(b);
+        // A menu the file changed, or one the defaults do not have, is the user's.
+        foreach (RadialMenu menu in all.Radials.Values)
+            if (!defaults.Radials.TryGetValue(menu.Id, out RadialMenu? was) || was.Label != menu.Label || !was.Entries.SequenceEqual(menu.Entries)) own.radials[menu.Id] = menu;
         return own;
     }
 

@@ -34,6 +34,8 @@ internal static partial class Program
         (nameof(D03A15TheRadialInSectors), D03A15TheRadialInSectors),
         (nameof(D03A16TheElevenTwists), D03A16TheElevenTwists),
         (nameof(D03A16TheTwistRadial), D03A16TheTwistRadial),
+        (nameof(D03A17RadialEdits), D03A17RadialEdits),
+        (nameof(D03A17TheKeymapFileCarriesTheRadials), D03A17TheKeymapFileCarriesTheRadials),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -982,5 +984,97 @@ internal static partial class Program
         Equal(layout.Places.Count, 11);
         D03A15NothingMeets(layout, 182, 39.2, 42);
         for (int i = 0; i < 11; i++) Equal(RadialHold.Nearest(layout.Places[i].X - 2, layout.Places[i].Y + 3, layout.Places, 42), i);
+    }
+
+    // A17 (ADR-D03.49; T5-Q6): radial.edit, the table's row. Its argument names a radial of the keymap and one edit; an
+    // entry is a command with its argument; a menu keeps two to eight entries; nothing changes the keymap it reads.
+    private static void D03A17RadialEdits()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Check(registry.Commands.ContainsKey(RadialEdits.Row), "radial.edit is not the table's row");
+        Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        RadialMenu view = keys.Radials["radial.view"], spaces = keys.Radials["radial.workspace"];
+        string? Edit(string? argument, out RadialMenu? menu, out string said) => RadialEdits.Apply(keys, registry, argument, out menu, out said);
+        // Add: the row joins the menu, last.
+        Equal(Edit(RadialEdits.Add("radial.view", "help.open", null), out RadialMenu? added, out string said), null);
+        Sequence(added!.Entries, view.Entries.Append(new RadialEntry("help.open", null, null)), "the added entry");
+        Equal(said, $"{view.Label}: added {registry.Commands["help.open"].Label} ({view.Entries.Count + 1} entries)");
+        Check(added.Id == view.Id && added.Label == view.Label && added.Sectors == null, "the edit changed more than the entries");
+        Check(keys.Radials["radial.view"].Entries.Count == view.Entries.Count, "the edit changed the keymap it read");
+        // An argument makes the entry's label, as a keymap entry with an argument needs one.
+        Equal(Edit("radial.view add workspace.set layout:solve", out added, out said), null);
+        Equal(added!.Entries[^1], new RadialEntry("workspace.set", "layout:solve", registry.Commands["workspace.set"].Label + ": layout:solve"));
+        // Remove and move count from 1.
+        Equal(Edit(RadialEdits.Remove("radial.view", 2), out RadialMenu? removed, out said), null);
+        Sequence(removed!.Entries, view.Entries.Where((_, i) => i != 1), "the removed entry");
+        Equal(Edit(RadialEdits.Move("radial.view", 1, 3), out RadialMenu? moved, out said), null);
+        Sequence(moved!.Entries, new[] { view.Entries[1], view.Entries[2], view.Entries[0] }.Concat(view.Entries.Skip(3)), "the moved entry");
+        Equal(said, $"{view.Label}: {RadialEdits.LabelOf(registry, view.Entries[0])} moved to place 3");
+        // Refusals, each in words.
+        foreach (string? bad in new[] { null, "", "radial.view", "radial.view add", "radial.view turn 1 2", "radial.view remove x", "radial.view move 1", "radial.view move 1 2 3" })
+            Equal(Edit(bad, out RadialMenu? none, out _), RadialEdits.Usage, bad ?? "no argument");
+        Equal(Edit("radial.gone add help.open", out _, out _), "no radial menu is named radial.gone");
+        Equal(Edit("grip.frame.radial add help.open", out _, out _), "no radial menu is named grip.frame.radial");
+        Equal(Edit("radial.view add no.such.row", out _, out _), "no command is named no.such.row");
+        Equal(Edit("radial.view add radial.view", out _, out _), "a radial menu does not hold itself");
+        Equal(Edit(RadialEdits.Add("radial.view", view.Entries[0].Command, view.Entries[0].Argument), out _, out _), view.Label + " already holds that entry");
+        Equal(Edit("radial.view add workspace.set a|b", out _, out _), "an entry's argument holds no | and no line break");
+        Equal(Edit(RadialEdits.Remove("radial.view", view.Entries.Count + 1), out _, out _), $"{view.Label} has no entry {view.Entries.Count + 1}");
+        Equal(Edit(RadialEdits.Move("radial.view", 1, 9), out _, out _), $"{view.Label} has no place 9");
+        Equal(Edit(RadialEdits.Move("radial.view", 2, 2), out _, out _), "entry 2 is already there");
+        // Two to eight: a full menu takes no more, and a menu of two gives none up.
+        var own = new KeymapOverrides();
+        Keymap grown = keys; int count = spaces.Entries.Count;
+        foreach (string row in new[] { "help.open", "command.find", "view.reset", "workspace.reset" }.Take(RadialEdits.Most - count))
+        {
+            Equal(RadialEdits.Apply(grown, registry, RadialEdits.Add("radial.workspace", row, null), out RadialMenu? more, out _), null);
+            own.SetRadial(more!); grown = own.Over(keys, registry);
+        }
+        Equal(grown.Radials["radial.workspace"].Entries.Count, RadialEdits.Most);
+        Equal(RadialEdits.Apply(grown, registry, RadialEdits.Add("radial.workspace", "transient.close", null), out _, out _), RadialEdits.Bounds);
+        Keymap shrunk = grown;
+        while (shrunk.Radials["radial.workspace"].Entries.Count > RadialEdits.Least)
+        {
+            Equal(RadialEdits.Apply(shrunk, registry, RadialEdits.Remove("radial.workspace", 1), out RadialMenu? less, out _), null);
+            own.SetRadial(less!); shrunk = own.Over(keys, registry);
+        }
+        Equal(RadialEdits.Apply(shrunk, registry, RadialEdits.Remove("radial.workspace", 1), out _, out _), RadialEdits.Bounds);
+    }
+
+    // A17: the keymap file carries the user's radials. The override file holds each edited menu whole, reads back the
+    // same, and applies over the defaults; a menu nobody edited is not in it. An edit is one layout-history step,
+    // because the layout state holds the override file, and an undo puts the menu back.
+    private static void D03A17TheKeymapFileCarriesTheRadials()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Keymap defaults = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        var own = new KeymapOverrides();
+        string empty = own.ToJson();
+        Check(empty.Contains("\"radials\": {},", StringComparison.Ordinal), "an override file with no radial changed its form");
+        Equal(RadialEdits.Apply(defaults, registry, "radial.view add workspace.set layout:solve", out RadialMenu? edited, out _), null);
+        own.SetRadial(edited!); own.Bind("F6", "global", "help.open");
+        string file = own.ToJson();
+        Keymap applied = own.Over(defaults, registry);
+        Sequence(applied.Radials["radial.view"].Entries, edited!.Entries, "the file's radial over the defaults");
+        Sequence(applied.Radials["radial.workspace"].Entries, defaults.Radials["radial.workspace"].Entries, "a radial nobody edited");
+        KeymapOverrides back = KeymapOverrides.Parse(file, registry, defaults);
+        Equal(back.ToJson(), file);
+        Sequence(back.Radials.Keys, new[] { "radial.view" }, "the radials the file carries");
+        Equal(back.Bindings.Count, 1);
+        // The same file is a key set file: file.keymap.apply's form (A7).
+        var sets = new KeySets(defaults, new[] { ("mine", file) }, registry);
+        Sequence(sets.Choose("mine").Radials["radial.view"].Entries, edited.Entries, "the key set's radial");
+        // One layout step, named for the radial, and undo puts the menu back.
+        var room = new Arrangement(); room.Parts[4] = empty;
+        LayoutTracker tracker = room.Tracker();
+        var kept = new KeymapOverrides();
+        tracker.Run(RadialEdits.Step, () => { kept.SetRadial(edited); room.Parts[4] = kept.ToJson(); });
+        Sequence(tracker.Layout.Steps.Select(step => step.Name), new[] { "Opened", RadialEdits.Step }, "a radial edit is not one layout step");
+        Check(tracker.Execute("layout.undo", null) == null && room.Parts[4] == empty, "an undo did not put the radial back");
+        Check(KeymapOverrides.Parse(room.Parts[4], registry, defaults).Radials.Count == 0, "the restored file still carries the radial");
+        Check(tracker.Execute("layout.redo", null) == null && KeymapOverrides.Parse(room.Parts[4], registry, defaults).Radials.ContainsKey("radial.view"), "a redo did not bring the radial back");
+        // Dropping the own bindings drops the own radials with them.
+        own.Clear();
+        Equal(own.ToJson(), empty);
     }
 }

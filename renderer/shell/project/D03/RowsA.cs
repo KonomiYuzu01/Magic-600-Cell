@@ -100,6 +100,8 @@ public sealed class RowsA : IShellRows
         LayoutRow or FocusRow or MaximiseRow => GodotObject.IsInstanceValid(Frame),
         // A15, A16 (ADR-D03.47, .48): the Grip frame radial with the row its entries run, and the twist radial.
         GripFrame.RadialRow or GripFrame.PathRow or GripFrame.TwistRadialRow => OpenRadial != null,
+        // A17 (ADR-D03.49): the table's radial.edit, wherever the shell opens radial menus.
+        RadialEdits.Row => OpenRadial != null,
         // A14 (ADR-D03.30): the core loop's key rows run on the sample's blocks, in sample mode.
         _ when BlockKeys.Handles(command) => RowsC.Sample?.Invoke() != null,
         _ => false,
@@ -124,6 +126,8 @@ public sealed class RowsA : IShellRows
         GripFrame.PathRow => ShellGrip.Model.PathReason(argument),
         // A16: the twist radial is offered in Draft only, and the Draft is the sample's.
         GripFrame.TwistRadialRow => ShellGrip.Model.TwistRadialReason(DraftRoute(), argument),
+        // A17: the edit's own refusal, on the keys the sample store keeps; without that store there is nowhere to keep it.
+        RadialEdits.Row => RowsC.Sample?.Invoke() is { } keeper ? keeper.RadialEditReason(argument) : RadialEdits.NoStore,
         _ when BlockKeys.Handles(command) => BlockKeys.ArgumentReason(command, argument),
         _ => null,
     };
@@ -148,6 +152,8 @@ public sealed class RowsA : IShellRows
             case GripFrame.PathRow when ShellGrip.Model.Selection(argument) is { } selection: ShellChrome.Run?.Invoke(GripFrame.SelectRow, selection); break;
             // A16: each entry runs the table's operation.phase.append_twist with its twist, as a twist key's row does.
             case GripFrame.TwistRadialRow when ShellGrip.Model.TwistRadial() is { } twists: OpenRadial?.Invoke(twists); break;
+            // A17: one layout-history step on the sample store, which says what the edit did.
+            case RadialEdits.Row: RowsC.Sample?.Invoke()?.EditRadial(argument); break;
             case FocusRow when GodotObject.IsInstanceValid(Frame): Frame!.Model.SetFocusMode(argument == null ? !Frame.Model.FocusMode : argument == "on"); break;
             case MaximiseRow when GodotObject.IsInstanceValid(Frame): Frame!.Model.SetPairMaximised(argument == null ? !Frame.Model.PairMaximised : argument == "on"); break;
             // A14: the sample's solving surface carries the row out and says what it did, or why not.

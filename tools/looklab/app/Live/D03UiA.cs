@@ -19,6 +19,53 @@ internal static class D03UiA
         PaletteRunsTheHintAsWritten(host, frame, fault);
         SeatAndTextKeysOnTheFramesKeyPath(host, frame, fault);
         GripFrameRadialTakesTwoKeys(host, frame, fault);
+        PaletteRowMenuAddsToARadial(host, frame, fault);
+    }
+
+    // A17 (ADR-D03.49), on a mounted palette. With no radial targets the row menu is its three items. With the
+    // keymap's radials given it shows one more item for each, a press raises the row and the radial, and the edit
+    // that argument asks for adds the row to that menu, which then opens with one more entry.
+    private static void PaletteRowMenuAddsToARadial(Node host, ChromeFrame frame, string fault)
+    {
+        string root = OS.GetCmdlineUserArgs()[0];
+        var registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "docs/progress/1.0/command-table.json")));
+        Keymap keymap = Keymap.Parse(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "tools/looklab/data/design/keymap.json")), registry);
+        var model = new PaletteModel(registry, keymap, (command, argument) => null);
+        var palette = new CommandPalette(model, () => frame.Tokens);
+        var asked = new List<(PaletteRow Row, string Radial)>();
+        palette.Radial += (row, radial) => asked.Add((row, radial));
+        host.AddChild(palette);
+        try
+        {
+            palette.Open(); palette.Type("help"); palette.OpenMenu(0);
+            Require(palette.MenuRow == 0 && Buttons(palette).Count(button => button.Name.ToString().StartsWith("Row", StringComparison.Ordinal)) == 3, fault,
+                "the row menu is not its three items with no radial to add to");
+            palette.RadialTargets = () => keymap.Radials.Values;
+            palette.OpenMenu(-1); palette.OpenMenu(0);
+            PaletteRow row = palette.Rows[0];
+            Button[] items = Buttons(palette).Where(button => button.Name.ToString().StartsWith("RowRadial", StringComparison.Ordinal)).ToArray();
+            Require(items.Length == keymap.Radials.Count && items.All(item => item.FocusMode == Control.FocusModeEnum.All), fault,
+                $"the row menu shows {items.Length} radial items for {keymap.Radials.Count} radial menus");
+            Button toView = items.Single(item => item.Name.ToString() == "RowRadialview");
+            Require(toView.Text == "To " + keymap.Radials["radial.view"].Label, fault, "the item does not name its radial menu: " + toView.Text);
+            toView.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(asked.Count == 1 && asked[0].Row == row && asked[0].Radial == "radial.view" && palette.MenuRow == -1 && palette.IsOpen, fault, "the item did not raise its row and radial once");
+            string? why = RadialEdits.Apply(keymap, registry, RadialEdits.Add(asked[0].Radial, row.Command, row.Argument), out RadialMenu? edited, out _);
+            Require(why == null && edited!.Entries.Count == keymap.Radials["radial.view"].Entries.Count + 1 && edited.Entries[^1].Command == row.Command, fault,
+                "the raised row did not join the radial: " + why);
+            palette.Close();
+            var overlay = new RadialOverlay(registry, (command, argument) => null, () => frame.Tokens);
+            host.AddChild(overlay);
+            overlay.Open(edited!, new Vector2(640, 360));
+            Require(overlay.Entries.Count == edited!.Entries.Count, fault, "the edited radial does not open with its new entry");
+            overlay.Close(); host.RemoveChild(overlay); overlay.QueueFree();
+        }
+        finally
+        {
+            palette.Close();
+            host.RemoveChild(palette);
+            palette.QueueFree();
+        }
     }
 
     // A15 (ADR-D03.47), on the mounted overlay. The Grip frame radial's twelve entries stand in four stacks of three,

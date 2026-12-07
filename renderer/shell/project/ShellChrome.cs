@@ -265,7 +265,8 @@ public sealed class ShellChrome
             "menu.context.open" when contextMenus != null => null,
             "target.current.set" when pickedTarget != null && argument == null => null,
             _ when layoutTracker != null && LayoutTracker.Handles(command) => null,
-            _ when command.StartsWith("radial.", StringComparison.Ordinal) => null,
+            // ADR-D03 A17 (ADR-D03.49): with D02 on, radial.edit is a row of the D03 list, which gives its refusals.
+            _ when command.StartsWith("radial.", StringComparison.Ordinal) && !(ShellJumble.On && command == RadialEdits.Row) => null,
             // ADR-D03 A13 (ADR-D03.50): theme and density are palette rows with no key; with no argument each steps on.
             "theme.select" or "density.preset.set" when ShellJumble.On => null,
             "workspace.set" or "theme.select" or "density.preset.set" => argument != null ? null : "it needs an argument; choose one of its rows",
@@ -551,6 +552,12 @@ public sealed class ShellChrome
         // The palette never commits a preview: it passes no user event for either commit row (PV-7).
         palette.Run += row => ExecuteAt(row.Command, row.Argument, null,
             row.Command is ShellPreview.CommitRow or RowsA.CommitRow ? null : UserEvent.Click("command palette"));
+        // ADR-D03 A17 (ADR-D03.49): the palette's row menu adds its row to a radial menu, where the sample store keeps the keys.
+        if (ShellJumble.On && sample != null)
+        {
+            palette.RadialTargets = () => keymap.Radials.Values;
+            palette.Radial += (row, menu) => Execute(RadialEdits.Row, RadialEdits.Add(menu, row.Command, row.Argument));
+        }
         helpCard.Learn += link => { Execute(link.Command, link.Argument); learnPane.Select(link.TopicId); };
         if (ShellJumble.On) learnPane.Command += Execute;
         radial.Chosen += entry => Execute(entry.Command, entry.Argument);

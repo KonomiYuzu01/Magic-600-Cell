@@ -551,6 +551,16 @@ internal sealed class LabScripts
         frame.Say("Own bindings dropped · " + KeyMapModel.Said(DefaultPreset, KeyMapModel.Changes(before, Keys, registry)));
     }
 
+    // ADR-D03.49 (A17): radial.edit on the keys in force. The edited menu joins the own overrides, which the keymap
+    // file (Export, Store) and so the layout state carry. Returns why not, or null with what was done in `said`.
+    public string? RadialEditReason(string? argument) => RadialEdits.Apply(Keys, registry, argument, out _, out _);
+    public string? EditRadial(string? argument, out string said)
+    {
+        string? why = RadialEdits.Apply(Keys, registry, argument, out RadialMenu? edited, out said);
+        if (why == null) { Overrides.SetRadial(edited!); Apply(); }
+        return why;
+    }
+
     public void Export()
     {
         Directory.CreateDirectory(Path.GetDirectoryName(exportPath)!); File.WriteAllText(exportPath, Overrides.ToJson());

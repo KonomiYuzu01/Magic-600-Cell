@@ -1175,5 +1175,83 @@ class A16TwistRadial(unittest.TestCase):
         self.assertRegex(framework, r"\| CR-D03-15 \| `twist\.radial`[^|]*\| A16 \|")
 
 
+
+class A17RadialEdit(unittest.TestCase):
+    """A17 (ADR-D03.49, part; T5-Q6): radial.edit from the palette's row menu, as a layout-history step on the sample
+    store; the keymap file carries the user's radials."""
+
+    def test_the_row_is_the_tables_and_no_draft_row_is_added(self):
+        table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertEqual(table["radial.edit"]["undo"], "layout")
+        self.assertEqual(set(table["radial.edit"]["arguments"]), {"radial", "entries"})
+        drafts = {row["id"] for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
+        self.assertFalse(any(row.startswith("radial.") for row in drafts))
+        model = text(LAB / "app" / "Chrome" / "Model" / "RadialEdits.cs")
+        self.assertIn('public const string Row = "radial.edit", Step = "Radial menu";', model)
+        self.assertIn("public const int Least = 2, Most = 8;", model)
+        # The model returns the edited menu and changes no keymap.
+        self.assertIn("edited = menu with { Entries = entries.AsReadOnly() };", model)
+        self.assertNotRegex(model, r"keys\.Radials\[[^\]]*\]\s*=")
+
+    def test_the_keymap_file_carries_the_radials(self):
+        scripts = text(LAB / "app" / "Chrome" / "Model" / "Scripts.cs")
+        own = scripts[scripts.index("public sealed class KeymapOverrides"):scripts.index("public sealed class LineHistory")]
+        self.assertIn("public void SetRadial(RadialMenu menu) => radials[menu.Id] = menu;", own)
+        self.assertIn("public void Clear() { bindings.Clear(); radials.Clear(); }", own)
+        self.assertIn("foreach (RadialMenu menu in radials.Values)", own)
+        self.assertIn("was.Label != menu.Label || !was.Entries.SequenceEqual(menu.Entries)", own)
+        # The sample's layout state holds the scripts' key store, so an edit is a layout step and an undo restores it.
+        mount = text(LAB / "app" / "Live" / "SampleMount.cs")
+        self.assertIn("() => Scripts.Store()", mount)
+        self.assertIn("v => Scripts.Restore(v)", mount)
+        self.assertIn("Demo.Tracker.Run(RadialEdits.Step, () => Scripts.EditRadial(argument, out said));", mount)
+        self.assertIn('public string Store() => Preset + "\\n" + Overrides.ToJson();', text(LAB / "app" / "Live" / "LabScripts.cs"))
+        self.assertIn("if (why == null) { Overrides.SetRadial(edited!); Apply(); }", text(LAB / "app" / "Live" / "LabScripts.cs"))
+
+    def test_a_refused_edit_records_no_step(self):
+        mount = text(LAB / "app" / "Live" / "SampleMount.cs")
+        edit = mount[mount.index("public void EditRadial(string? argument)"):]
+        edit = edit[:edit.index("\n    }\n") + 1]
+        self.assertLess(edit.index("if (Scripts.RadialEditReason(argument) is { } why)"), edit.index("Demo.Tracker.Run("))
+        self.assertIn('{ frame.Say(label + ": " + why, true); return; }', edit)
+
+    def test_the_palettes_row_menu_adds_a_row_and_the_shell_runs_the_edit(self):
+        palette = text(LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs")
+        self.assertIn("public Func<IEnumerable<RadialMenu>>? RadialTargets { get; set; }", palette)
+        self.assertIn("public event Action<PaletteRow, string>? Radial;", palette)
+        self.assertIn("if (RadialTargets?.Invoke() is { } targets)", palette)
+        # The palette raises the ask and edits nothing itself.
+        self.assertNotIn("RadialEdits", palette)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("palette.RadialTargets = () => keymap.Radials.Values;", chrome)
+        self.assertIn("palette.Radial += (row, menu) => Execute(RadialEdits.Row, RadialEdits.Add(menu, row.Command, row.Argument));", chrome)
+        wiring = chrome[chrome.rindex("if (ShellJumble.On && sample != null)", 0, chrome.index("palette.RadialTargets")):chrome.index("palette.RadialTargets")]
+        self.assertLess(len(wiring), 80)
+        self.assertIn('_ when command.StartsWith("radial.", StringComparison.Ordinal) && !(ShellJumble.On && command == RadialEdits.Row) => null,', chrome)
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        self.assertIn("RadialEdits.Row => OpenRadial != null,", rows)
+        self.assertIn("RadialEdits.Row => RowsC.Sample?.Invoke() is { } keeper ? keeper.RadialEditReason(argument) : RadialEdits.NoStore,", rows)
+        self.assertIn("case RadialEdits.Row: RowsC.Sample?.Invoke()?.EditRadial(argument); break;", rows)
+
+    def test_the_console_tests_and_the_d03_ui_check_run(self):
+        tests = text(LAB / "tests" / "D03ATests.cs")
+        for name in ("D03A17RadialEdits", "D03A17TheKeymapFileCarriesTheRadials"):
+            self.assertEqual(tests.count(f"(nameof({name}), {name}),"), 1)
+            self.assertEqual(tests.count(f"private static void {name}()"), 1)
+        ui = text(LAB / "app" / "Live" / "D03UiA.cs")
+        self.assertEqual(ui.count("PaletteRowMenuAddsToARadial(host, frame, fault);"), 1)
+        check = ui[ui.index("private static void PaletteRowMenuAddsToARadial"):]
+        for needs in ("the row menu is not its three items with no radial to add to",
+                      'asked.Count == 1 && asked[0].Row == row && asked[0].Radial == "radial.view"',
+                      "RadialEdits.Apply(keymap, registry, RadialEdits.Add(asked[0].Radial, row.Command, row.Argument), out RadialMenu? edited, out _)"):
+            self.assertIn(needs, check)
+
+    def test_the_framework_records_it(self):
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**A17. Editing a radial from its row.**"):framework.index("**A18. The radial drag editor.**")]
+        self.assertIn("- **As built:**", step)
+        self.assertIn("`<radial> add <command> [argument]`", step)
+
+
 if __name__ == "__main__":
     unittest.main()

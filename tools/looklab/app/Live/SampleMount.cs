@@ -237,6 +237,18 @@ internal sealed class SampleMount
     // X there is that orbit's lock. Only a host's key path asks; a row the palette or a menu runs keeps its meaning.
     public (string Command, string Argument)? OnRail(string command, string? argument) => BlockKeys.OnRail(command, argument, Solve.Rail.Hovered, Solve.Demo.State);
 
+    // ADR-D03.49 (A17): radial.edit on the sample's keys, as one layout-history step (ADR-D01.14). The layout state
+    // holds the scripts' key store, so an undo puts the menu back. A refused edit records no step.
+    public string? RadialEditReason(string? argument) => Scripts.RadialEditReason(argument);
+    public void EditRadial(string? argument)
+    {
+        string label = registry.Commands[RadialEdits.Row].Label;
+        if (Scripts.RadialEditReason(argument) is { } why) { frame.Say(label + ": " + why, true); return; }
+        string said = "";
+        Demo.Tracker.Run(RadialEdits.Step, () => Scripts.EditRadial(argument, out said));
+        frame.Say(said);
+    }
+
     // Every command the host carries out is echoed in the sample console, as Look Lab does.
     public void Echo(string command, string? argument) => Scripts.Echo(command, argument);
 
