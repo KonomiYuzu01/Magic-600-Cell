@@ -205,7 +205,12 @@
     {
       "key": "Ctrl+Enter",
       "context": "global",
-      "command": "operation.preview.commit"
+      "command": "operation.execute"
+    },
+    {
+      "key": "Ctrl+Shift+Enter",
+      "context": "editor",
+      "command": "operation.execute"
     },
     {
       "key": "Escape",

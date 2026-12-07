@@ -279,7 +279,7 @@ internal static class LabFrame
         {
             keymap = k; frame.Keys = k; commands.Keymap = k; sheet.Keymap = k;
             if (scripts != null) { string set = scripts.Preset + (scripts.Overrides.Bindings.Count > 0 ? " with your bindings" : ""); if (keys.KeySet != set) { keys.KeySet = set; frame.Say("Key set: " + set); } }
- demo.Bar.CommitKeys = k.KeysFor("operation.preview.commit", null);
+ demo.Bar.CommitKeys = k.KeysFor(KeyRules.Commit, null);
         });
         AllScripts.Add(frame, scripts);
         Kits.Add(frame, new LabKit(Execute, commands, appearance, themes.Select(t => t.Id).ToArray(), design.Densities.ToArray()));

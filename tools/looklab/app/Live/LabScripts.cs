@@ -111,7 +111,7 @@ internal sealed class LabScripts
             if (entry == null) Fail("no entry point here");
             else run(entry.Command, null);
         };
-        Editor.CommitKey += () => run("operation.preview.commit", null);
+        Editor.CommitKey += () => run(KeyRules.Commit, null);
         Editor.Abort += AbortRuns;
         Editor.Rerun += result => run(result.Command, null);
         // D4: the caret's line names the sample state after it, which the host shows.
@@ -530,7 +530,7 @@ internal sealed class LabScripts
     public bool Bind(string key, string command)
     {
         // A run key and the commit key never share a key in one context (ADR-D01.58).
-        if (KeyRules.Runs(command) && Keys.Bindings.Any(b => b.Key == key && b.Command == KeyRules.Commit)) { Say(ConsoleKind.Lock, $"{key} is the commit key. A run never shares it."); return false; }
+        if (KeyRules.Runs(command) && Keys.Bindings.Any(b => b.Key == key && KeyRules.Commits(b.Command))) { Say(ConsoleKind.Lock, $"{key} is the commit key. A run never shares it."); return false; }
         Binding? old = KeyRules.Conflict(Keys, key, Keymap.Global, command);
         Overrides.Bind(key, Keymap.Global, command); Apply();
         frame.Say($"{key} runs {registry.Commands[command].Label}" + (old != null ? $" · it ran {LabelOf(old)}" : ""), old != null);

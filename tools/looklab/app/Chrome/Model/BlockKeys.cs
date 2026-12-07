@@ -5,11 +5,11 @@ using System.Globalization;
 namespace Magic600.Chrome;
 
 // ADR-D03.30 (A14; T3-Q4 (A); D03-S-07, part): sample data's record of the positions the solver protected, by state
-// and orbit. An orbit keeps the protection kinds its sample state gave it, and gains the position kind while the
-// solver holds a position there. Nothing here moves a piece.
+// and orbit. An orbit keeps the protection kinds it has, and gains the position kind while the solver holds a position
+// there; where its sample state gave it that kind, the kind stays after the last release. Nothing here moves a piece.
 public sealed class PositionLocks
 {
-    private readonly Dictionary<(SolvingState State, int Orbit), (SortedSet<int> Held, ProtectionKinds Given)> locks = new();
+    private readonly Dictionary<(SolvingState State, int Orbit), (SortedSet<int> Held, bool Given)> locks = new();
 
     // The positions the solver protected in an orbit of a state, in position-id order.
     public IReadOnlyCollection<int> Held(SolvingState state, int orbit) =>
@@ -19,9 +19,9 @@ public sealed class PositionLocks
     public string? Protect(SolvingState state, int position)
     {
         var key = (state, state.Orbit);
-        if (!locks.TryGetValue(key, out var have)) locks[key] = have = (new SortedSet<int>(), state.Residual.Protection);
+        if (!locks.TryGetValue(key, out var have)) locks[key] = have = (new SortedSet<int>(), state.Residual.Protection.HasFlag(ProtectionKinds.Position));
         if (!have.Held.Add(position)) return $"{OrbitAtlas.Position(position)} is already protected";
-        state.Residual.Protection = have.Given | ProtectionKinds.Position;
+        state.Residual.Protection |= ProtectionKinds.Position;
         return null;
     }
 
@@ -29,7 +29,7 @@ public sealed class PositionLocks
     {
         if (!locks.TryGetValue((state, state.Orbit), out var have) || !have.Held.Remove(position))
             return $"{OrbitAtlas.Position(position)} is not a position you protected";
-        state.Residual.Protection = have.Held.Count > 0 ? have.Given | ProtectionKinds.Position : have.Given;
+        if (have.Held.Count == 0 && !have.Given) state.Residual.Protection &= ~ProtectionKinds.Position;
         return null;
     }
 }
@@ -40,24 +40,38 @@ public sealed class PositionLocks
 // is the solver's own act on the solver's own lists: nothing is searched, ranked or chosen for the solver, and no
 // piece moves. C and Shift+C run the command table's block.add_current and block.remove, and X and Shift+X its two
 // position protection rows; the table has no row that steps the Target through a block, so that one is a request
-// (CR-D03-10).
+// (CR-D03-10). On a hovered rail cell X is that orbit's lock instead: the table's protection.orbit.set and
+// protection.orbit.unlock, each with the orbit.
 public static class BlockKeys
 {
     public const string NextRow = "target.block.next", AddRow = "block.add_current", RemoveRow = "block.remove";
     public const string ProtectRow = "protection.position.protect", ReleaseRow = "protection.position.release";
-    public const string NoTarget = "no Target is named", BadPosition = "it needs a position such as p0412";
+    public const string OrbitSetRow = "protection.orbit.set", OrbitUnlockRow = "protection.orbit.unlock";
+    public const string NoTarget = "no Target is named", BadPosition = "it needs a position such as p0412", BadOrbit = "it needs an orbit from O00 to O34";
 
-    public static bool Handles(string command) => command is NextRow or AddRow or RemoveRow or ProtectRow or ReleaseRow;
+    public static bool Handles(string command) => command is NextRow or AddRow or RemoveRow or ProtectRow or ReleaseRow or OrbitSetRow or OrbitUnlockRow;
 
-    // Why a row cannot take this argument, or null. The block rows take none; a protection row takes a position, and
-    // with none it takes the Target.
+    // Why a row cannot take this argument, or null. The block rows take none; a position row takes a position, and
+    // with none it takes the Target; an orbit row needs its orbit.
     public static string? ArgumentReason(string command, string? argument) =>
-        argument == null ? null
+        command is OrbitSetRow or OrbitUnlockRow ? (Orbit(argument) == null ? BadOrbit : null)
+        : argument == null ? null
         : command is ProtectRow or ReleaseRow ? (Position(argument) == null ? BadPosition : null)
         : "nothing to do for " + argument;
 
     private static int? Position(string? text) =>
         text != null && text.Length > 1 && text[0] == 'p' && int.TryParse(text.Substring(1), NumberStyles.None, CultureInfo.InvariantCulture, out int n) ? n : null;
+
+    private static int? Orbit(string? text) =>
+        text != null && text.Length > 1 && text[0] == 'O' && int.TryParse(text.Substring(1), NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n < OrbitAtlas.Count ? n : null;
+
+    // The row X runs on a hovered rail cell, with its orbit: the lock where the orbit has no whole lock, the unlock
+    // where it has one. Null leaves the key its own row: no cell is hovered, an argument names a position, or the row
+    // is not X's.
+    public static (string Command, string Argument)? OnRail(string command, string? argument, int? hovered, SolvingState state) =>
+        command == ProtectRow && argument == null && hovered is int orbit && orbit >= 0 && orbit < OrbitAtlas.Count
+            ? (state.Residuals[orbit].Protection.HasFlag(ProtectionKinds.Orbit) ? OrbitUnlockRow : OrbitSetRow, OrbitAtlas.Name(orbit))
+            : null;
 
     // Carries out one row. Returns null when done, with what it did in `said`, or why it did not. `selected` is the
     // Library's selected record, which names the active block when it is a block.
@@ -65,6 +79,15 @@ public static class BlockKeys
     {
         SolvingState state = demo.State; int orbit = state.Orbit; said = "";
         if (ArgumentReason(command, argument) is { } bad) return bad;
+        if (command is OrbitSetRow or OrbitUnlockRow)
+        {
+            // The whole-orbit kind alone changes: the kinds the orbit has besides stay, and show again after an unlock.
+            int locked = Orbit(argument)!.Value; OrbitResidual residual = state.Residuals[locked]; bool whole = residual.Protection.HasFlag(ProtectionKinds.Orbit);
+            if (whole == (command == OrbitSetRow)) return $"{OrbitAtlas.Name(locked)} is {(whole ? "already locked" : "not locked")}";
+            residual.Protection = command == OrbitSetRow ? residual.Protection | ProtectionKinds.Orbit : residual.Protection & ~ProtectionKinds.Orbit;
+            said = $"{(command == OrbitSetRow ? "Locked" : "Unlocked")} {OrbitAtlas.Name(locked)}: {Protections.Words(residual.Protection)}";
+            return null;
+        }
         if (command is ProtectRow or ReleaseRow)
         {
             if ((Position(argument) ?? state.Target) is not int position) return NoTarget;

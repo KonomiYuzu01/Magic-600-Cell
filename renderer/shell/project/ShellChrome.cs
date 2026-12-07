@@ -570,7 +570,9 @@ public sealed class ShellChrome
         }
         frame.KeyCommand += binding =>
         {
-            RunKey(binding.Key, binding.Command, binding.Argument, binding.Label, UserEvent.Key(binding.Key));
+            // ADR-D03.30 (A14): X on a hovered rail cell is that orbit's lock, and the key's notice names the row that ran.
+            if (sample?.OnRail(binding.Command, binding.Argument) is { } onRail) RunKey(binding.Key, onRail.Command, onRail.Argument, null, UserEvent.Key(binding.Key));
+            else RunKey(binding.Key, binding.Command, binding.Argument, binding.Label, UserEvent.Key(binding.Key));
             if (radial.IsOpen && radial.Menu?.Id == binding.Command) radial.Hold(binding.Key);
         };
         frame.RowCommand += Execute;
@@ -600,9 +602,9 @@ public sealed class ShellChrome
             a.Rewards = gallery.Motion.Rewards;
         }, true, false);
 
-        var bar = new CommitBar(new PreviewModel(), () => frame.Tokens) { CommitKeys = keymap.KeysFor("operation.preview.commit", null) };
+        var bar = new CommitBar(new PreviewModel(), () => frame.Tokens) { CommitKeys = keymap.KeysFor(KeyRules.Commit, null) };
         bar.Command += (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("commit bar"));
-        keysTaken += k => bar.CommitKeys = k.KeysFor("operation.preview.commit", null);
+        keysTaken += k => bar.CommitKeys = k.KeysFor(KeyRules.Commit, null);
         if (sample == null)
         {
             frame.SetStrip(bar);
@@ -947,7 +949,9 @@ public sealed class ShellChrome
         if (_preview is not { Pending: true } || Frame.KeyCapture != null || Frame.OpenOverlay != null
             || Frame.GetViewport()?.GuiGetFocusOwner() is LineEdit or TextEdit) return false;
         var name = Keymap.KeyName(key.CtrlPressed, key.AltPressed, key.ShiftPressed, OS.GetKeycodeString(key.Keycode));
-        if (Frame.Keys?.Resolve(name, Frame.KeyContexts()) is not { } binding || !ShellPreview.Handles(binding.Command)) return false;
+        // The commit key raises operation.execute, which commits this preview through RowsA (D03-P-24).
+        if (Frame.Keys?.Resolve(name, Frame.KeyContexts()) is not { } binding
+            || !(ShellPreview.Handles(binding.Command) || binding.Command == RowsA.CommitRow)) return false;
         _previewKeys.Add(key.PhysicalKeycode);
         if (!key.Echo) Frame.Press(name);
         return true;

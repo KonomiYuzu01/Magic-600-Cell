@@ -173,14 +173,14 @@ class A1(unittest.TestCase):
         lacks(self, '"macro.save"', text(PROJECT / "D03" / "RowsA.cs"))
 
     def test_the_commit_bar_commits_through_operation_execute(self):
-        """PV-7 (D03-P-24 part): the bar's Commit raises the table's operation.execute; the keymap file is unchanged and
-        binds no key to it; the hosts carry the row out as the presented preview's commit."""
+        """PV-7 (D03-P-24): the bar's Commit raises the table's operation.execute; the keymap file binds the commit keys
+        to it and none to the one-press row; the hosts carry the row out as the presented preview's commit."""
         bar = body(text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs"), "public sealed partial class CommitBar", "public sealed partial class PreviewPanel")
         has(self, 'Safe.Raise(Command, "operation.execute", null)', bar)
         lacks(self, '"operation.preview.commit"', bar)
         keymap = text(LAB / "data" / "design" / "keymap.json")
-        lacks(self, '"operation.execute"', keymap)
-        has(self, '"operation.preview.commit"', keymap)
+        has(self, '"operation.execute"', keymap)
+        lacks(self, '"operation.preview.commit"', keymap)
         demo = text(LAB / "app" / "Live" / "LabDemo.cs")
         has(self, '"operation.execute"', demo[demo.index("public static bool Handles"):demo.index("public InputSurface Surface")])
         self.assertRegex(demo, r'case "operation\.execute":\s*case "operation\.preview\.commit":')
@@ -895,6 +895,59 @@ class A14TargetStep(unittest.TestCase):
         framework = (ROOT / "docs/progress/1.0/adr-d03-build-framework.md").read_text(encoding="utf-8")
         self.assertIn("E passes Buffer A and Buffer B as well", framework)
         self.assertNotIn("E's own step in the sample does not pass the buffers", framework)
+
+
+class A14RailLockAndCommitKeys(unittest.TestCase):
+    """X on a hovered rail cell is the orbit's lock (ADR-D03.30), and the commit keys raise operation.execute
+    (ADR-D03.32, D03-P-24)."""
+
+    def test_the_default_keymap_carries_the_commit_keys(self):
+        keymap = json.loads((LAB / "data/design/keymap.json").read_text(encoding="utf-8"))
+        bound = {(b["key"], b["context"]): b["command"] for b in keymap["bindings"]}
+        self.assertEqual(bound[("Ctrl+Enter", "global")], "operation.execute")
+        self.assertEqual(bound[("Ctrl+Enter", "editor")], "operation.preview")
+        self.assertEqual(bound[("Ctrl+Shift+Enter", "editor")], "operation.execute")
+        self.assertNotIn(("Ctrl+Shift+Enter", "global"), bound)
+        self.assertNotIn("operation.preview.commit", bound.values())
+        overlay = json.loads((LAB / "data/design/keymap-d03.json").read_text(encoding="utf-8"))
+        self.assertFalse([b for b in overlay["bindings"] if b["key"] in ("Ctrl+Enter", "Ctrl+Shift+Enter")])
+
+    def test_the_key_rules_name_both_commit_rows(self):
+        editor = (LAB / "app/Chrome/Model/Editor.cs").read_text(encoding="utf-8")
+        self.assertIn('public const string Commit = "operation.execute";', editor)
+        self.assertIn('public static bool Commits(string command) => command is Commit or "operation.preview.commit";', editor)
+
+    def test_the_hosts_hint_and_raise_the_commit_row(self):
+        for name in ("LabDemo.cs", "LabFrame.cs", "SampleMount.cs"):
+            source = (LAB / "app/Live" / name).read_text(encoding="utf-8")
+            self.assertIn("KeysFor(KeyRules.Commit, null)", source, name)
+            self.assertNotIn('KeysFor("operation.preview.commit"', source, name)
+        scripts = (LAB / "app/Live/LabScripts.cs").read_text(encoding="utf-8")
+        self.assertIn("Editor.CommitKey += () => run(KeyRules.Commit, null);", scripts)
+        shell = (PROJECT / "ShellChrome.cs").read_text(encoding="utf-8")
+        self.assertEqual(shell.count("KeysFor(KeyRules.Commit, null)"), 2)
+        self.assertIn("!(ShellPreview.Handles(binding.Command) || binding.Command == RowsA.CommitRow)", shell)
+
+    def test_x_on_a_hovered_rail_cell_is_the_orbits_lock(self):
+        keys = (LAB / "app/Chrome/Model/BlockKeys.cs").read_text(encoding="utf-8")
+        self.assertIn('OrbitSetRow = "protection.orbit.set", OrbitUnlockRow = "protection.orbit.unlock"', keys)
+        self.assertIn("public static (string Command, string Argument)? OnRail(", keys)
+        mount = (LAB / "app/Live/SampleMount.cs").read_text(encoding="utf-8")
+        self.assertIn("BlockKeys.OnRail(command, argument, Solve.Rail.Hovered, Solve.Demo.State)", mount)
+        shell = (PROJECT / "ShellChrome.cs").read_text(encoding="utf-8")
+        self.assertEqual(shell.count("OnRail("), 1)
+        self.assertIn("if (sample?.OnRail(binding.Command, binding.Argument) is { } onRail) RunKey(binding.Key, onRail.Command, onRail.Argument, null, UserEvent.Key(binding.Key));", shell)
+
+    def test_the_console_tests_run_them(self):
+        tests = (LAB / "tests/D03ATests.cs").read_text(encoding="utf-8")
+        for name in ("D03A14XOnAHoveredRailCell", "D03P24TheCommitKeys"):
+            self.assertEqual(tests.count(name), 3, name)
+
+    def test_the_framework_records_both(self):
+        framework = (ROOT / "docs/progress/1.0/adr-d03-build-framework.md").read_text(encoding="utf-8")
+        self.assertIn("X on a hovered rail cell", framework)
+        self.assertIn("built in block 3", framework)
+        self.assertNotIn("Not built\n    yet: the D02 gate scripts and the commit bar's key hint use the old binding", framework)
 
 
 class A14SeatKeysAndTextFocus(unittest.TestCase):

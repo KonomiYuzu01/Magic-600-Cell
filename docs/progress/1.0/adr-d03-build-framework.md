@@ -1536,8 +1536,25 @@ Block 1: 42 hours, 10 steps and 5 check commits.
   revision; a requirement's name) are the command layer's, in K2, and sample data refuses an argument. X and Shift+X
   act on the Target's position, or on the position given as the argument. The table's confirm gate on release is the
   command layer's; sample data releases at once.
-- **Not built:** X on a hovered rail cell, which toggles `protection.orbit.set` and `protection.orbit.unlock`; S and
-  Shift+S, which wait for `setup.search`'s row (CR-D03-6); the commit keys (section 12.7).
+- **As built in block 3, X on a hovered rail cell:** X pressed while the pointer is on a rail cell runs the table's
+  `protection.orbit.set` where that orbit has no whole lock and `protection.orbit.unlock` where it has one, each with
+  the orbit, and the key's notice names the row that ran. Only the shell's key path asks the rail: the same row run
+  from the palette keeps its own meaning. The whole-orbit kind alone changes, so an orbit's other kinds show again
+  after an unlock, and a position the solver protected keeps its mark through both.
+  - The sample's reading: each orbit row takes one orbit (`O07`). The table's `protection.orbit.set` takes a list;
+    its argument and both rows' confirm gate are the command layer's, in K2, and sample data locks and unlocks at once.
+  - Known limits: X sits in the two view contexts, so on the rail it resolves through the view the pointer was on
+    last, and with no view hovered before it does nothing. LV4's fixture still names `protection.orbit.set` as the
+    row it waits for, because the real row is K2's.
+- **As built in block 3, the commit keys (D03-P-24; ADR-D03.32):** `keymap.json` binds Ctrl+Enter in the global
+  context and Ctrl+Shift+Enter in the editor context to `operation.execute`, and `operation.preview.commit` has no
+  default key. `KeyRules` counts both rows as a commit, so a run never shares a key with either. The commit bar's
+  hint lists the keys of `operation.execute`, and the editor's own commit key raises that row. In the shell the
+  preview's keys take the commit key for RowsA's row, which commits the same preview.
+  - The D02 gate scripts press Ctrl+Enter as a chord, so they follow the key map and need no edit. A script that
+    runs `operation.preview.commit` by its id stays as it is: the row exists, and the Explore menu's one press is
+    that row's own meaning.
+- **Not built:** S and Shift+S, which wait for `setup.search`'s row (CR-D03-6).
 - **Contradiction, open:** C, X and S are three of ADR-D02.42's placeholder seat keys (Z, X, C, S). The current
   behaviour is kept: the seat chords are not routed in this build, and over a view the key map's cap shows the view's
   binding. It is settled with the seat keys (XM1, at G6), which is the owner's call then.
@@ -1750,7 +1767,13 @@ Block 5: 31 hours, 5 steps.
   and in the focus-layer editor (by hook to C).
 - **Machine:** L, F. 4 hours.
 
-Block 6: 53 hours, 9 steps.
+**D16. Restore at start.** D03-E-13 (the rest; the integrator's answer of 7 December 2026).
+- **Add:** at a start the documents come back as they were at exit: their contents, with a dirty and an untitled
+  document kept as such; a document whose file changed on disk since then shows the disk-changed mark and offers
+  both versions, the kept one and the file's. D3 of part 1 built the restore call and the mark; this adds the choice.
+- **Machine:** L, F. 4 hours.
+
+Block 6: 57 hours, 10 steps.
 
 **Block 7: the test.**
 
@@ -1832,6 +1855,9 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 30 | The commit bar on one line at the default and comfortable densities, and whether both halves fit at 1280 by 720 with a side panel open | B12 |
 | 31 | The block map: the placeholder outline in Local, the anchor in Global, the outline in Global when the block is selected in the Library, and that the strip's anchors stay readable over it | C8 |
 | 32 | Shift+E, C, Shift+C, X and Shift+X over each view: the notice, the block map's change and the rail's lock words; Shift+E passing a member that sits on a buffer; the key map's caps for C and X over a view and away from one; C and X after `jumble.seat.hold` (no row runs); and a letter typed into a focused text field (no row runs) | A14 |
+| 33 | E from the start tuple: it passes the positions of Buffer A and Buffer B, and with a named Target on a buffer the strip shows the invalid tuple until E leaves it | A14 (block 3) |
+| 34 | X with the pointer on a rail cell: the padlock closes and the notice reads "Set protected orbits"; X again opens it and the orbit's other marks show again; X over a view still protects the position; the same row from the palette does not follow the pointer | A14 (block 3) |
+| 35 | Ctrl+Enter commits a presented preview outside the editor, and the commit bar's hint lists Ctrl+Enter and Ctrl+Shift+Enter; in the editor Ctrl+Enter previews and Ctrl+Shift+Enter commits; the D02 gate scripts `preview` and `nu-band` pass with their Ctrl+Enter chords | D03-P-24 (block 3) |
 
 ### 12.7 The second wave
 
@@ -1845,8 +1871,8 @@ A3's conclusions for each (7 December 2026; a private record). They fall three w
   - D03-P-07: high contrast stays a palette row with no key (PV-9). Nothing to build.
   - D03-P-24: the commit keys are a build fix, and they settle PV-7. Ctrl+Enter outside the editor raises
     `operation.execute`, and Ctrl+Shift+Enter does so inside it. The lab key map's Ctrl+Enter on
-    `operation.preview.commit` goes, because that row has no default key. These rows may edit `keymap.json`. Not built
-    yet: the D02 gate scripts and the commit bar's key hint use the old binding, so it is one step of its own.
+    `operation.preview.commit` goes, because that row has no default key. These rows may edit `keymap.json`. Built
+    in block 3, with X on a hovered rail cell, as one step (A14's entry).
   - D03-F-04: the refused drop's reason lands with D03-F-03's drop-reason cue, in C18.
   - D03-S-12, the placement of `set.kind.*` only: the set-kind glyphs lead the set rows and the focus editor, and the
     word stays until the 16 px test passes. In D15.
@@ -1866,8 +1892,9 @@ A3's conclusions for each (7 December 2026; a private record). They fall three w
 
 Rows outside those 21 that stay open:
 - **Conflict 8's** (the editor's place): D03-P-06 (the open-source key), F-08, E-05 and E-10 (the LP4 editor into the
-  editor pane), F-09 (the words "workspace" and "reference" in the data); and D03-E-13 (choosing between two
-  versions). The extraction does not cover them.
+  editor pane), F-09 (the words "workspace" and "reference" in the data). The extraction does not cover them, and
+  they stay open: the integrator puts conflict 8 on the owner's card at ADR-D03's exit if no record settles it.
+- D03-E-13 is no longer open: it is a build row (the integrator's answer of 7 December 2026), step D16 in block 6.
 - **Another line's:** D03-P-15 (the transforms' names: the language product), P-38 (the canvas primitive's
   scene-anchored marks: the core), P-41 and F-19 (scale steps, per-monitor DPI and the live Windows theme: the owner's
   machine), F-20 (no screenshot row exists), T-06 (latency and arrows: K2), T-09 (the art probe, after the instruments
@@ -1886,11 +1913,11 @@ At A1's size midpoints the second wave and the commit-key step are about 45 agen
 | 3. Learning and input | 7 | 39 | 0 |
 | 4. The canvas | 8 | 47 | 1 |
 | 5. Frame and layouts | 5 | 31 | 0 |
-| 6. Documents and tools | 9 | 53 | 0 |
+| 6. Documents and tools | 10 | 57 | 0 |
 | 7. The test | 4 | 24 | 0 |
-| **Part 2** | **49** | **267** | **7** |
+| **Part 2** | **50** | **271** | **7** |
 
-- **How large the remaining build is:** about 267 agent hours in 49 steps, so 49 commits plus 7 failing-check
+- **How large the remaining build is:** about 271 agent hours in 50 steps, so 50 commits plus 7 failing-check
   commits and the fixes that the full-tier runs ask for, in 7 pull requests. The second wave adds about 45 hours
   after block 7. The plan's figure for the rest of the build was about 350 agent hours at the size midpoints, an
   upper bound; part 2 is smaller because 8 picks need no build and the core changes are listed and not built.

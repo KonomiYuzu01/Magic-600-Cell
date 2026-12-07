@@ -28,6 +28,8 @@ internal static partial class Program
         (nameof(D03A14TheCoreLoopsKeys), D03A14TheCoreLoopsKeys),
         (nameof(D03A14SeatKeysAndTextKeepTheirKeys), D03A14SeatKeysAndTextKeepTheirKeys),
         (nameof(D03A14TheTargetStepPassesTheBuffers), D03A14TheTargetStepPassesTheBuffers),
+        (nameof(D03A14XOnAHoveredRailCell), D03A14XOnAHoveredRailCell),
+        (nameof(D03P24TheCommitKeys), D03P24TheCommitKeys),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -80,7 +82,7 @@ internal static partial class Program
         bar = bar.Substring(0, bar.IndexOf("public sealed partial class PreviewPanel", StringComparison.Ordinal));
         Check(bar.Contains("Safe.Raise(Command, \"operation.execute\", null)", StringComparison.Ordinal) && !bar.Contains("\"operation.preview.commit\"", StringComparison.Ordinal), "the bar does not commit through operation.execute");
         string keymap = Read("data/design/keymap.json");
-        Check(!keymap.Contains("\"operation.execute\"", StringComparison.Ordinal) && keymap.Contains("\"operation.preview.commit\"", StringComparison.Ordinal), "the default keymap changed (PV-7)");
+        Check(keymap.Contains("\"operation.execute\"", StringComparison.Ordinal) && !keymap.Contains("\"operation.preview.commit\"", StringComparison.Ordinal), "the default keymap binds the one-press row (PV-7, D03-P-24)");
         Check(Read("app/Live/LabDemo.cs").Contains("case \"operation.execute\":", StringComparison.Ordinal), "the sample host does not commit through operation.execute");
     }
 
@@ -515,6 +517,110 @@ internal static partial class Program
         // The mounted frame's own check presses the keys (the d03-ui lane).
         string ui = Read("app/Live/D03UiA.cs");
         Check(ui.Contains("SeatAndTextKeysOnTheFramesKeyPath(host, frame, fault);", StringComparison.Ordinal), "the d03-ui lane does not press the keys");
+    }
+
+    // A14 (ADR-D03.30; D03-S-07, part): on a hovered rail cell X is that orbit's lock. It runs the table's
+    // protection.orbit.set where the orbit has no whole lock and protection.orbit.unlock where it has one. Away from
+    // the rail, with an argument, or for another row, the key keeps its own row. A position the solver protected keeps
+    // its mark through the orbit's lock and unlock.
+    private static void D03A14XOnAHoveredRailCell()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string row in new[] { BlockKeys.OrbitSetRow, BlockKeys.OrbitUnlockRow })
+            Check(registry.Commands.ContainsKey(row) && BlockKeys.Handles(row), row + " is not a row of the table that the keys carry");
+        Equal((BlockKeys.OrbitSetRow, BlockKeys.OrbitUnlockRow), ("protection.orbit.set", "protection.orbit.unlock"), "the table's orbit rows");
+
+        var demo = new SolvingDemo(Atlas); SolvingState state = demo.State; int working = state.Orbit;
+        var set = new BlockSet(state.Atlas); var locks = new PositionLocks(); string said = "";
+        string? Do(string command, string? argument = null) => BlockKeys.Run(command, argument, demo, set, locks, null, out said);
+        int open = state.Atlas.StageOrder.First(o => o != working && !state.Residuals[o].Protection.HasFlag(ProtectionKinds.Orbit));
+        ProtectionKinds given = state.Residuals[open].Protection; string name = OrbitAtlas.Name(open);
+
+        // The key's row on the rail: by what the hovered orbit has now.
+        Equal(BlockKeys.OnRail(BlockKeys.ProtectRow, null, open, state), (BlockKeys.OrbitSetRow, name), "X on an unlocked cell");
+        Equal(BlockKeys.OnRail(BlockKeys.ProtectRow, null, null, state), null, "X away from the rail");
+        Equal(BlockKeys.OnRail(BlockKeys.ProtectRow, "p0003", open, state), null, "X with a position");
+        Equal(BlockKeys.OnRail(BlockKeys.ReleaseRow, null, open, state), null, "Shift+X on a cell");
+        Equal(BlockKeys.OnRail(BlockKeys.AddRow, null, open, state), null, "C on a cell");
+        Equal(Do(BlockKeys.OrbitSetRow, name), null, "the lock");
+        Equal(said, $"Locked {name}: whole orbit", "the lock's words");
+        Check(state.Residuals[open].Protection == (given | ProtectionKinds.Orbit) && state.Residuals[open].Lock == OrbitLock.Whole, "the orbit is not locked whole");
+        Equal(Do(BlockKeys.OrbitSetRow, name), name + " is already locked", "the lock twice");
+        Equal(BlockKeys.OnRail(BlockKeys.ProtectRow, null, open, state), (BlockKeys.OrbitUnlockRow, name), "X on a locked cell");
+        Equal(Do(BlockKeys.OrbitUnlockRow, name), null, "the unlock");
+        Equal(said, $"Unlocked {name}: {Protections.Words(given)}", "the unlock's words");
+        Equal(state.Residuals[open].Protection, given, "the orbit's protection after the unlock");
+        Equal(Do(BlockKeys.OrbitUnlockRow, name), name + " is not locked", "the unlock twice");
+
+        // Arguments: an orbit of the atlas, and nothing else.
+        Equal(BlockKeys.ArgumentReason(BlockKeys.OrbitSetRow, null), BlockKeys.BadOrbit, "no orbit");
+        Equal(BlockKeys.ArgumentReason(BlockKeys.OrbitUnlockRow, "p0003"), BlockKeys.BadOrbit, "a position for an orbit");
+        Equal(BlockKeys.ArgumentReason(BlockKeys.OrbitSetRow, "O35"), BlockKeys.BadOrbit, "an orbit outside the atlas");
+        Equal(BlockKeys.ArgumentReason(BlockKeys.OrbitSetRow, "O07"), null, "an orbit");
+
+        // A position the solver protected keeps its mark through the orbit's lock and unlock, and the lock keeps its
+        // own through a release.
+        Equal(demo.SetTarget(OrbitAtlas.Position(state.Unfinished()[0])), null, "the Target");
+        state.Residual.Protection = ProtectionKinds.Block; string home = OrbitAtlas.Name(working);
+        Equal(Do(BlockKeys.ProtectRow), null, "X on the Target");
+        Equal(Do(BlockKeys.OrbitSetRow, home), null, "the working orbit's lock");
+        Equal(state.Residual.Protection, ProtectionKinds.Block | ProtectionKinds.Position | ProtectionKinds.Orbit, "the working orbit's protection, locked");
+        Equal(Do(BlockKeys.OrbitUnlockRow, home), null, "the working orbit's unlock");
+        Equal(state.Residual.Protection, ProtectionKinds.Block | ProtectionKinds.Position, "the protected position after the unlock");
+        Equal(Do(BlockKeys.OrbitSetRow, home), null, "the working orbit's lock again");
+        Equal(Do(BlockKeys.ReleaseRow), null, "Shift+X under the lock");
+        Equal(state.Residual.Protection, ProtectionKinds.Block | ProtectionKinds.Orbit, "the lock after the release");
+        Equal(Do(BlockKeys.OrbitUnlockRow, home), null, "the last unlock");
+        Equal(state.Residual.Protection, ProtectionKinds.Block, "the working orbit's protection at the end");
+
+        // Only a key on a hovered cell is redirected: the sample mount asks the rail, and the shell asks it on its key
+        // path alone, so the key's notice names the row that ran.
+        Check(Read("app/Live/SampleMount.cs").Contains("BlockKeys.OnRail(command, argument, Solve.Rail.Hovered, Solve.Demo.State)", StringComparison.Ordinal), "the sample mount does not ask the rail");
+        string shellKeys = Repo("renderer/shell/project/ShellChrome.cs");
+        Equal(shellKeys.Split("OnRail(").Length - 1, 1, "the shell asks the rail off its key path");
+        Check(shellKeys.Contains("if (sample?.OnRail(binding.Command, binding.Argument) is { } onRail) RunKey(binding.Key, onRail.Command, onRail.Argument, null, UserEvent.Key(binding.Key));", StringComparison.Ordinal), "the shell's key path does not ask the rail");
+    }
+
+    // D03-P-24 (ADR-D03.32; PV-7): the commit keys. Ctrl+Enter outside the editor raises the table's operation.execute,
+    // and inside the editor Ctrl+Shift+Enter does, where Ctrl+Enter previews. operation.preview.commit has no default
+    // key, as its frozen row says. A run never shares a key with either commit row (ADR-D01.58).
+    private static void D03P24TheCommitKeys()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" })
+            registry.AddRows(Read(rows));
+        registry.Add(new ChromeCommand("script.sweep.ring", "sweep.6cs: ring", "query", new[] { "any" }, ""));
+        Keymap defaults = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, defaults);
+        foreach (Keymap map in new[] { defaults, keys })
+        {
+            Equal(map.Resolve("Ctrl+Enter", new[] { Keymap.Global })?.Command, "operation.execute", "Ctrl+Enter outside the editor");
+            Equal(map.Resolve("Ctrl+Enter", new[] { "global-view", Keymap.Global })?.Command, "operation.execute", "Ctrl+Enter over a view");
+            Equal(map.Resolve("Ctrl+Enter", new[] { "editor", Keymap.Global })?.Command, "operation.preview", "Ctrl+Enter in the editor");
+            Equal(map.Resolve("Ctrl+Shift+Enter", new[] { "editor", Keymap.Global })?.Command, "operation.execute", "Ctrl+Shift+Enter in the editor");
+            Check(map.Resolve("Ctrl+Shift+Enter", new[] { Keymap.Global }) == null, "Ctrl+Shift+Enter is bound outside the editor");
+            Check(map.Bindings.All(b => b.Command != "operation.preview.commit"), "operation.preview.commit has a default key");
+            Equal(map.KeysFor(KeyRules.Commit, null), "Ctrl+Enter, Ctrl+Shift+Enter", "the commit bar's key hint");
+            Equal(KeyRules.RunCommitClashes(map).Count, 0, "a shipped key both runs and commits");
+        }
+        Equal(KeyRules.Commit, "operation.execute", "the commit row");
+        Check(KeyRules.Commits("operation.execute") && KeyRules.Commits("operation.preview.commit") && !KeyRules.Commits("operation.preview"), "the commit rows");
+        // A solver's own key on the one-press row is a commit key too, and a run on either commit key is seen.
+        const string head = "{ \"format\": \"magic600-design-keymap\", \"version\": 1, \"radials\": {}, \"bindings\": [";
+        Keymap own = Keymap.Parse(head + "{ \"key\": \"F9\", \"context\": \"global\", \"command\": \"operation.preview.commit\" }, { \"key\": \"F9\", \"context\": \"editor\", \"command\": \"script.sweep.ring\" } ] }", registry, defaults);
+        Sequence(KeyRules.RunCommitClashes(own), new[] { "F9 in editor" }, "a run on the one-press row's key");
+        Keymap clash = Keymap.Parse(head + "{ \"key\": \"Ctrl+Shift+Enter\", \"context\": \"editor\", \"command\": \"script.sweep.ring\" }, { \"key\": \"Ctrl+Shift+Enter\", \"context\": \"global\", \"command\": \"operation.execute\" } ] }", registry, defaults);
+        Sequence(KeyRules.RunCommitClashes(clash), new[] { "Ctrl+Shift+Enter in editor" }, "a run on the commit key");
+
+        // The hosts: the bar's hint, the editor's commit key and the shell's preview keys all name the commit row.
+        foreach (string file in new[] { "app/Live/LabDemo.cs", "app/Live/LabFrame.cs", "app/Live/SampleMount.cs" })
+            Check(Read(file).Contains("KeysFor(KeyRules.Commit, null)", StringComparison.Ordinal) && !Read(file).Contains("KeysFor(\"operation.preview.commit\"", StringComparison.Ordinal), file + " hints the one-press row's keys");
+        Check(Read("app/Live/LabScripts.cs").Contains("Editor.CommitKey += () => run(KeyRules.Commit, null);", StringComparison.Ordinal), "the editor's commit key raises another row");
+        Check(Read("app/Live/LabScripts.cs").Contains("KeyRules.Commits(b.Command)", StringComparison.Ordinal), "a run may be bound on a commit key");
+        string shell = Repo("renderer/shell/project/ShellChrome.cs");
+        Equal(shell.Split("KeysFor(KeyRules.Commit, null)").Length - 1, 2, "the shell's commit bar hints");
+        Check(!shell.Contains("KeysFor(\"operation.preview.commit\"", StringComparison.Ordinal), "the shell hints the one-press row's keys");
+        Check(shell.Contains("!(ShellPreview.Handles(binding.Command) || binding.Command == RowsA.CommitRow)", StringComparison.Ordinal), "the shell's preview keys do not take the commit key");
     }
 
     // A14 (ADR-D03.30; T3-M2-2): E steps the Target to the next unfinished position and passes Buffer A and Buffer B,
