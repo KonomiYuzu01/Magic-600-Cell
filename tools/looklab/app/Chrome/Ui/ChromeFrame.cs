@@ -259,7 +259,7 @@ public sealed partial class ChromeFrame : Control
     private Control? strip, topStrip;
     // Labels are off by default (ADR-D01.44): tabs and marks show icons, and every word stays in a tooltip.
     private bool labels;
-    public bool Labels { get => labels; set { if (labels != value) { labels = value; dirty = true; Safe.Raise(LabelsChanged); } } }
+    public bool Labels { get => labels; set { if (labels != value) { labels = value; dirty = true; NoteLayoutChange(); Safe.Raise(LabelsChanged); } } }
     public event Action? LabelsChanged;
     private readonly Dictionary<string, (string Text, string Colour, string Tip)> badges = new(StringComparer.Ordinal);
     // A count on a dock panel's button, shown while the panel is collapsed too (ADR-D01.27).
@@ -338,7 +338,10 @@ public sealed partial class ChromeFrame : Control
         Tokens = tokens; Workspaces = workspaces; Workspace = workspaces.Order[0];
         Name = "ChromeFrame";
         SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
-        Model.Changed += () => dirty = true;
+        Model.Changed += () => { dirty = true; NoteLayoutChange(); };
+        // ADR-D03.10: with two axes a change of a panel's activity shows on its tab at once; a frame that waits to be
+        // laid out shows it then.
+        PanelStates.Changed += () => { if (PanelStates.TwoAxes && !dirty && IsInstanceValid(this)) ShowActivity(); };
         Build();
         AddChild(Overlays); Overlays.SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect);
     }
@@ -392,6 +395,9 @@ public sealed partial class ChromeFrame : Control
     }
 
     public ViewBinding? BindingOf(string id) => panes.TryGetValue(id, out Pane? pane) ? pane.Binding : null;
+    // A pane's content by the pane's id, whether or not the shown layout holds it. A pane outside the layout is out of
+    // the scene tree, so a host that needs one asks here and does not search the tree (ADR-D03 E2: the Learn rows).
+    public Control? PaneContent(string id) => panes.TryGetValue(id, out Pane? pane) ? pane.Content : null;
 
     // A free view's source changes (a preview becomes a history position, a log verifies): its chip follows.
     public void Bind(string id, ViewBinding? binding)
@@ -405,6 +411,7 @@ public sealed partial class ChromeFrame : Control
     // can be dragged without the control under the pointer being replaced.
     public void ApplyTokens(TokenSet tokens, bool rebuild = true)
     {
+        if (tokens.Density != Tokens.Density) NoteLayoutChange();
         Tokens = tokens;
         if (rebuild) { Build(); return; }
         Theme = ChromeTheme.Build(tokens); Notice.AddThemeColorOverride("font_color", tokens.C("severity.warning"));
@@ -412,14 +419,171 @@ public sealed partial class ChromeFrame : Control
     }
     public event Action? Recoloured;
 
+    // ADR-D03 C19 (ADR-D03.4, .5): what a layout keeps, for a host that gives the frame a LayoutKeeps (the shell with
+    // D02 on). Each layout then keeps its working arrangement while another is shown, only "Save as" writes the user's
+    // store, only "Reset" restores a layout's own arrangement, and a session's layout takes effect once with one
+    // notice. Without it a layout is its preset each time it is selected, as it always was.
+    private LayoutKeeps? keeps;
+    public LayoutKeeps? Keeps
+    {
+        get => keeps;
+        set { if (keeps != null) keeps.Changed -= KeepsChanged; keeps = value; if (keeps != null) keeps.Changed += KeepsChanged; dirty = true; }
+    }
+    private void KeepsChanged() => dirty = true;
+    // Whether the frame stands in a layout yet (it is made with the first preset's name and no arrangement), and
+    // whether the bar shows the name field of "Save as".
+    private bool entered, naming;
+    // The row the bar's Reset runs through the host's registry.
+    public string ResetRow { get; set; } = "workspace.reset";
+
+    // A layout is a preset or one the user saved; a saved layout never takes a preset's name or id.
+    public bool HasWorkspace(string id) => OwnArrangement(id) != null;
+    public string WorkspaceName(string id) => Workspaces.Names.TryGetValue(id, out string? name) ? name : keeps?.Name(id) ?? id;
+    public IEnumerable<string> PresetNames => Workspaces.Order.Concat(Workspaces.Names.Values);
+    private string? OwnArrangement(string id) => Workspaces.Stored.TryGetValue(id, out string? stored) ? stored : keeps?.Stored(id);
+
+    // ADR-D03 C20 (ADR-D03.6): a layout that a program prepared, for a host that holds layout previews (the shell with
+    // D02 on). It shows as a chip in the layout row; the chip opens the schematic with Apply and Dismiss; nothing of
+    // the frame moves before Apply. Without it the bar has no chip.
+    private LayoutPreviews? previews;
+    public LayoutPreviews? Previews
+    {
+        get => previews;
+        set { if (previews != null) previews.Changed -= KeepsChanged; previews = value; if (previews != null) previews.Changed += KeepsChanged; dirty = true; }
+    }
+
+    // ADR-D03 C21 (ADR-D03.8): a layout change the pointer did not make says what changed, for a host that gives the
+    // frame a LayoutChanges (the shell with D02 on): one line in the layout row, and a one-time mark on each changed
+    // cell (LayoutChangeLayer). The solver's own pointer step is not named. Without it the frame says nothing here.
+    private LayoutChanges? changes;
+    public LayoutChanges? Changes
+    {
+        get => changes;
+        set
+        {
+            changes = value; dirty = true;
+            if (changes == null) { changeMarks?.Show(Array.Empty<(string, Control)>()); return; }
+            changes.Title = id => dockPanels.FirstOrDefault(panel => panel.Id == id) is { } panel ? panel.Title : PaneTitle(id);
+            changes.See(LayoutFacts());
+        }
+    }
+    // Whether the layout history's newest step is the one in force: the line's undo key shows only then. The host
+    // that tracks the layout gives it.
+    public Func<bool>? LayoutStepNewest { get; set; }
+    public const string LayoutLineName = "LayoutChangeLine";
+    private Label? layoutLine;
+    private LayoutChangeLayer? changeMarks;
+    private IReadOnlyList<string>? marksShown;
+    // The cells as the frame last made them, by the ids the layout's schematic gives them (LayoutChanges.CellId).
+    private readonly Dictionary<string, Control> layoutCells = new(StringComparer.Ordinal);
+    public LayoutChangeLayer? ChangeMarks => changeMarks;
+
+    private LayoutFacts LayoutFacts() =>
+        new(Workspace, WorkspaceName(Workspace), Model.Store(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Tokens.Density, Labels);
+
+    // Who changes the layout is read at the change: a button that is down counts as the pointer acting.
+    private void NoteLayoutChange() => changes?.Note(IsInsideTree() && Input.GetMouseButtonMask() != 0);
+
+    // The pointer makes the step that follows (a drop that ends a drag): it is not named.
+    public void PointerActs() { if (changes != null) changes.Pointer = true; }
+
+    public string? LayoutLine => changes?.Text(keys?.KeysFor(LayoutChanges.UndoRow, null), LayoutStepNewest?.Invoke() ?? false);
+
+    private void ShowLayoutMarks()
+    {
+        if (changes == null) return;
+        marksShown = changes.Marked;
+        if (marksShown.Count == 0 && changeMarks == null) return;
+        if (changeMarks == null) { changeMarks = new LayoutChangeLayer(this); AddChild(changeMarks); MoveChild(changeMarks, Overlays.GetIndex()); }
+        changeMarks.Show(marksShown.Where(layoutCells.ContainsKey).Select(cell => (cell, layoutCells[cell])).ToArray());
+    }
+    public LayoutPreviewSheet? PreviewSheet { get; private set; }
+    public const string PreviewChip = "LayoutPreviewChip";
+    // A pane's or a dock panel's shown name.
+    public string LayoutTitle(string id) => dockPanels.FirstOrDefault(panel => panel.Id == id) is { } docked ? docked.Title : PaneTitle(id);
+
+    // The chip's press: the schematic of the prepared layout, with what it would close and open.
+    public bool OpenLayoutPreview()
+    {
+        if (previews?.Current is not { } preview) return false;
+        if (PreviewSheet == null)
+        {
+            PreviewSheet = new LayoutPreviewSheet(() => Tokens); Overlays.AddChild(PreviewSheet);
+            // Apply goes through the host's registry where it listens, so the row's reason and the layout history apply.
+            PreviewSheet.Applied += shown =>
+            {
+                if (RowCommand != null) RowCommand(LayoutPreviews.ApplyRow, LayoutPreviews.Argument + shown.Id);
+                else if (ApplyLayoutPreview(shown.Id) is { } reason) Say(reason, true);
+            };
+            PreviewSheet.Dismissed += _ => DismissLayoutPreview();
+        }
+        PreviewSheet.Show(preview, previews.Boxes(preview.Value), previews.Closes(preview.Value), previews.Opens(preview.Value), previews.Stale ? LayoutPreviews.StaleReason(preview) : null, LayoutTitle);
+        return true;
+    }
+
+    // Apply, the solver's action: the held value becomes the frame's arrangement. Why it did not, or null.
+    public string? ApplyLayoutPreview(string? id = null)
+    {
+        if (previews == null) return LayoutPreviews.NoPreview;
+        LayoutPreview? preview = previews.Current;
+        if (previews.Apply(id) is { } reason) return reason;
+        PreviewSheet?.Close(); Say(LayoutPreviews.AppliedLine(preview!));
+        return null;
+    }
+
+    public bool DismissLayoutPreview()
+    {
+        if (previews?.Current is not { } preview || !previews.Dismiss()) return false;
+        PreviewSheet?.Close(); Say(LayoutPreviews.DismissedLine(preview));
+        return true;
+    }
+
     // Applying a workspace is the solver's action; it changes the arrangement and nothing else (ADR-D01.38, ADR-D01.39).
     public bool SelectWorkspace(string id)
     {
-        if (!Workspaces.Stored.TryGetValue(id, out string? stored)) return false;
-        if (!Model.Apply(stored)) return false;
-        Workspace = id; baseline = Model.Store(); dirty = true;
+        if (OwnArrangement(id) is not { } stored) return false;
+        if (keeps != null)
+        {
+            // Selecting the layout in use changes nothing: its edits stay until Reset.
+            if (entered && id == Workspace) { dirty = true; return true; }
+            if (!keeps.Enter(Model, entered ? Workspace : null, baseline, id, WorkspaceName(id), stored, out baseline, out string? said)) return false;
+            if (said != null) Say(said);
+        }
+        else
+        {
+            if (!Model.Apply(stored)) return false;
+            baseline = Model.Store();
+        }
+        Workspace = id; entered = true; naming = false; dirty = true;
         Safe.Raise(WorkspaceSelected, id);
         return true;
+    }
+
+    // "Reset": a layout shows its own arrangement again, the preset or what "Save as" wrote. With no layout named it
+    // is the one in use.
+    public bool ResetWorkspace(string? id = null)
+    {
+        id ??= Workspace;
+        if (keeps == null) return id == Workspace && SelectWorkspace(id);
+        if (OwnArrangement(id) is not { } stored || !keeps.Reset(id == Workspace ? Model : null, id, stored)) return false;
+        if (id == Workspace) baseline = Model.Store();
+        naming = false; dirty = true;
+        return true;
+    }
+
+    public string? ResetReason(string? argument) => keeps?.ResetReason(argument, Workspace, WorkspaceModified, HasWorkspace, WorkspaceName, Workspaces.Stored.ContainsKey);
+
+    // "Save as": the arrangement in force becomes a named layout in the user's store, and the frame shows that layout.
+    // The layout it leaves keeps its edits. Why the name was refused, or null.
+    public string? SaveWorkspace(string? name)
+    {
+        if (keeps == null) return "this window keeps no layouts";
+        if (LayoutKeeps.NameReason(name, PresetNames) is { } reason) return reason;
+        bool over = keeps.IsSaved(name!);
+        Workspace = keeps.SaveAs(Model, Workspace, baseline, name!); baseline = Model.Store(); entered = true; naming = false; dirty = true;
+        Safe.Raise(WorkspaceSelected, Workspace);
+        Say(LayoutKeeps.SavedLine(WorkspaceName(Workspace), over));
+        return null;
     }
 
     // A workspace the solver has rearranged is marked on its tab and can be reset to its preset (ADR-D01.38).
@@ -596,6 +760,11 @@ public sealed partial class ChromeFrame : Control
     public override void _Input(InputEvent input)
     {
         if (input is InputEventMouse mouse) pointer = GetCanvasTransform().AffineInverse() * mouse.Position;
+        if (changes == null) return;
+        // C21: a button's press or release and a drag are the pointer acting, until the frame's next process step; a
+        // key ends it. A control's own signal (a tab's press, a splitter's drag) comes after this, in the same event.
+        if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left or MouseButton.Right or MouseButton.Middle } || input is InputEventMouseMotion { ButtonMask: not 0 }) changes.Pointer = true;
+        else if (input is InputEventKey { Pressed: true }) changes.Pointer = false;
     }
 
     public override void _Notification(int what)
@@ -610,6 +779,12 @@ public sealed partial class ChromeFrame : Control
         Flush();
         Hover(pointer is not { } mouse ? null : Global.GetGlobalRect().HasPoint(mouse) ? Global : Local.GetGlobalRect().HasPoint(mouse) ? Local : null);
         if (noticeLeft > 0 && (noticeLeft -= delta) <= 0) { Notice.Text = ""; Notice.TooltipText = ""; message = null; ClearKeyNote(); }
+        if (changes == null) return;
+        // C21: the pointer's act ends with the frame it came in; a mark clears by itself; the line's undo key shows
+        // only while its step is the layout history's newest, which the history says after the frame is laid out.
+        changes.Pointer = false; changes.Tick(delta);
+        if (!ReferenceEquals(marksShown, changes.Marked)) ShowLayoutMarks();
+        if (layoutLine != null && IsInstanceValid(layoutLine) && LayoutLine is { } words && layoutLine.Text != words) { layoutLine.Text = words; layoutLine.TooltipText = words; }
     }
 
     private Container Tight(Container container) { container.AddThemeConstantOverride("separation", 0); return container; }
@@ -622,7 +797,9 @@ public sealed partial class ChromeFrame : Control
     {
         var focusOwner = IsInsideTree() ? GetViewport().GuiGetFocusOwner() : null;
         if (focusOwner != null && !dockPanels.Any(panel => panel.Content.IsAncestorOf(focusOwner))) focusOwner = null;
-        dirty = false; HoveredView = null; builtFor = Window; badgeLabels.Clear();
+        dirty = false; HoveredView = null; builtFor = Window; badgeLabels.Clear(); dockTabs.Clear(); paneGroups.Clear(); layoutCells.Clear();
+        // C21: what changed since the frame was last laid out, before the bar that says it is made.
+        changes?.See(LayoutFacts());
         foreach (DockPanel panel in dockPanels) ChromeWidgets.Detach(panel.Content);
         foreach (Pane pane in panes.Values) ChromeWidgets.Detach(pane.Content);
         ChromeWidgets.Detach(globalContent); ChromeWidgets.Detach(localContent); ChromeWidgets.Detach(BarTools); ChromeWidgets.Detach(Health); ChromeWidgets.Detach(strip); ChromeWidgets.Detach(topStrip); ChromeWidgets.Detach(seam); ChromeWidgets.Detach(pairHead);
@@ -653,6 +830,7 @@ public sealed partial class ChromeFrame : Control
         bool localDrawn = OpenGround && LocalDrawn;
         Global = View("Global", globalContent); Local = View("Local", localDrawn ? LocalWrap(localContent) : localContent);
         Global.MarksChanged += QueuePaneMarks;
+        layoutCells[LayoutPreviews.ViewKind + ":" + LayoutPreviews.Global] = Global; layoutCells[LayoutPreviews.ViewKind + ":" + LayoutPreviews.Local] = Local;
         Global.Hovered = Local.Hovered = () => HoverName?.Invoke();
         if (OpenGround) { Global.Open = true; Global.SetFocused(false); }
         if (localDrawn) { Local.Open = true; Local.SetFocused(false); }
@@ -669,9 +847,30 @@ public sealed partial class ChromeFrame : Control
         }
         if (strip != null) { var part = new FitScroll(strip, "StripScroll", line); centre.Add(part, part.NaturalHeight); }
         if (!focus) { var (dock, natural) = BottomDock(); centre.Add(dock, natural); middle.AddChild(SideDock(DockSide.Right)); }
+        if (PanelStates.TwoAxes) ShowActivity();
         Safe.Raise(Rebuilt);
+        ShowLayoutMarks();
         if (focusOwner != null && IsInstanceValid(focusOwner) && focusOwner.IsVisibleInTree() && GetViewport().GuiGetFocusOwner() == null)
             focusOwner.GrabFocus();
+    }
+
+    // ADR-D03.10: each dock panel's tab as the frame last made it (a rail button or a bottom tab), with its title. A
+    // busy panel's tab carries the ring and Cancel (PanelTabs); with one axis the tabs are as they were.
+    private readonly Dictionary<string, (Button Tab, string Title)> dockTabs = new(StringComparer.Ordinal);
+    private void ShowActivity()
+    {
+        foreach ((string id, (Button tab, string title)) in dockTabs)
+            if (IsInstanceValid(tab)) PanelTabs.Show(tab, id, title, PanelStates, () => Tokens);
+    }
+    public Button? DockTab(string id) => dockTabs.TryGetValue(id, out var found) && IsInstanceValid(found.Tab) ? found.Tab : null;
+
+    public const string SaveAsButton = "WorkspaceSaveAs", SaveNameField = "WorkspaceSaveName", SessionSwitch = "WorkspaceSession";
+    public static string SavedTab(string name) => "WorkspaceSaved_" + name.Replace(' ', '_');
+    // The bar's "Save as": through the host's registry where it listens, so the row's reason and echo apply.
+    public void SaveAs(string name)
+    {
+        if (RowCommand != null) RowCommand(LayoutKeeps.SaveRow, LayoutKeeps.SaveArgument + name);
+        else if (SaveWorkspace(name) is { } reason) Say(reason, true);
     }
 
     private Control TopBar()
@@ -693,11 +892,68 @@ public sealed partial class ChromeFrame : Control
             tab.Pressed += () => { if (!SelectWorkspace(id)) dirty = true; };
             row.AddChild(tab);
         }
+        // C19: the layouts the user saved follow the presets, by their names.
+        foreach (string id in keeps?.Saved ?? Array.Empty<string>())
+        {
+            bool modified = id == Workspace && WorkspaceModified; string name = WorkspaceName(id);
+            Button tab = ChromeWidgets.Tool(name + (modified ? " •" : ""), "Saved layout: " + name + (modified ? " (rearranged)" : ""), true, "TabButton");
+            tab.Name = SavedTab(name); tab.SetPressedNoSignal(id == Workspace); tab.SetMeta("workspace", id);
+            tab.Pressed += () => { if (!SelectWorkspace(id)) dirty = true; };
+            row.AddChild(tab);
+        }
         if (WorkspaceModified)
         {
-            Button reset = ChromeWidgets.Tool("", "Reset " + Workspaces.Names[Workspace] + " to its preset"); reset.Name = "WorkspaceReset"; ChromeIcons.Apply(reset, "workspace.reset", Tokens.Px("icon.small"));
-            reset.Pressed += () => { if (RowCommand != null) RowCommand("workspace.reset", null); else SelectWorkspace(Workspace); };
+            Button reset = ChromeWidgets.Tool("", "Reset " + WorkspaceName(Workspace) + (Workspaces.Stored.ContainsKey(Workspace) ? " to its preset" : " to the layout as saved")); reset.Name = "WorkspaceReset"; ChromeIcons.Apply(reset, "workspace.reset", Tokens.Px("icon.small"));
+            reset.Pressed += () => { if (RowCommand != null) RowCommand(ResetRow, null); else ResetWorkspace(); };
             row.AddChild(reset);
+        }
+        if (keeps is { } kept)
+        {
+            // "Save as" is offered on a rearranged layout: the name is typed in place, Enter saves and Escape lets go.
+            if (WorkspaceModified && naming)
+            {
+                var field = new LineEdit { Name = SaveNameField, PlaceholderText = "Layout name", MaxLength = LayoutKeeps.NameLength, CustomMinimumSize = new Vector2(Tokens.Px("control.height") * 5, 0),
+                    TooltipText = "Save this arrangement as a named layout: Enter saves it, Escape lets go" };
+                field.TextSubmitted += text => SaveAs(text);
+                field.GuiInput += e => { if (e is InputEventKey { Pressed: true, Keycode: Key.Escape }) { naming = false; dirty = true; field.AcceptEvent(); } };
+                row.AddChild(field); field.CallDeferred(Control.MethodName.GrabFocus);
+            }
+            else if (WorkspaceModified)
+            {
+                Button save = ChromeWidgets.Tool("Save as", "Save this arrangement as a named layout; no edit is saved by itself"); save.Name = SaveAsButton;
+                save.Pressed += () => { naming = true; dirty = true; };
+                row.AddChild(save);
+            }
+            if (kept.HasSession)
+            {
+                Button session = ChromeWidgets.Tool("Session layout", LayoutKeeps.Switch + ": " + (kept.LoadSession ? "on" : "off") + ". A layout first opens as the session left it", true); session.Name = SessionSwitch;
+                session.SetPressedNoSignal(kept.LoadSession);
+                session.Pressed += () =>
+                {
+                    string argument = LayoutKeeps.SessionArgument + (kept.LoadSession ? "off" : "on");
+                    if (RowCommand != null) RowCommand(LayoutKeeps.SaveRow, argument); else Say(kept.SetLoadSession(!kept.LoadSession));
+                    dirty = true;
+                };
+                row.AddChild(session);
+            }
+        }
+        // C20: a layout a program prepared is a chip here; the chip opens its schematic.
+        if (previews?.Current is { } prepared)
+        {
+            bool stale = previews.Stale;
+            Button chip = ChromeWidgets.Tool(LayoutPreviews.ChipText(prepared, stale), LayoutPreviews.ChipTip(prepared, stale)); chip.Name = PreviewChip;
+            chip.AddThemeColorOverride("font_color", Tokens.C(stale ? "state.stale" : "state.preview"));
+            chip.SetMeta("stale", stale);
+            chip.Pressed += () => OpenLayoutPreview();
+            row.AddChild(chip);
+        }
+        // C21: the line of a layout change that the pointer did not make. It shares the bar's free room with the
+        // notice and is shortened where it does not fit.
+        layoutLine = null;
+        if (LayoutLine is { } changed)
+        {
+            layoutLine = ChromeWidgets.Text(changed, "DimLabel", true); layoutLine.Name = LayoutLineName;
+            row.AddChild(layoutLine);
         }
         row.AddChild(Notice);
         if (alerts > 0)
@@ -745,7 +1001,7 @@ public sealed partial class ChromeFrame : Control
             button.SetPressedNoSignal(state.Open == panel.Id); button.SetMeta("dock_panel", panel.Id);
             button.Name = "DockRail_" + panel.Id.Replace('.', '_'); // a script's click_control finds the rail button by name
             button.Pressed += () => Model.PressRail(side, panel.Id, Folds(side));
-            buttons.AddChild(button);
+            buttons.AddChild(button); dockTabs[panel.Id] = (button, panel.Title);
             if (badges.ContainsKey(panel.Id)) { Label badge = BadgeLabel(panel.Id); badge.MouseFilter = MouseFilterEnum.Ignore; badge.Position = new Vector2(Tokens.Px("rail.width") * .55f, 0); button.AddChild(badge); }
         }
         Control? content = null;
@@ -767,6 +1023,7 @@ public sealed partial class ChromeFrame : Control
             // O-2: over the fold the panel may be narrower than its contents' least width; they scroll sideways then.
             if (folds) panelBody.CustomMinimumSize = new Vector2(Math.Max(panelBody.CustomMinimumSize.X, FrameFit.SideDockContentLeast(Tokens.Px("dock.width"))), panelBody.CustomMinimumSize.Y);
             holder.AddChild(scroll); content = holder;
+            layoutCells[LayoutPreviews.DockKind + ":" + open.Id] = holder;
         }
         if (side == DockSide.Left) { row.AddChild(rail); if (content != null) row.AddChild(content); }
         else { if (content != null) row.AddChild(content); row.AddChild(rail); }
@@ -786,9 +1043,10 @@ public sealed partial class ChromeFrame : Control
         {
             Button tab = ChromeWidgets.Tool(panel.Title, panel.Title, true, "TabButton");
             tab.SetPressedNoSignal(state.Open == panel.Id); tab.SetMeta("dock_panel", panel.Id);
+            tab.Name = "DockTab_" + panel.Id.Replace('.', '_'); // a script's click_control finds the tab by name
             tab.Pressed += () => Model.ToggleDock(DockSide.Bottom, panel.Id);
             if (!Labels) ChromeIcons.Apply(tab, panel.Glyph, Tokens.Px("icon.small"));
-            tabs.AddChild(tab);
+            tabs.AddChild(tab); dockTabs[panel.Id] = (tab, panel.Title);
             if (badges.ContainsKey(panel.Id)) { Label badge = BadgeLabel(panel.Id); badge.MouseFilter = MouseFilterEnum.Pass; tabs.AddChild(badge); }
         }
         if (dockPanels.FirstOrDefault(p => p.Side == DockSide.Bottom && p.Id == state.Open) is { } open)
@@ -800,6 +1058,7 @@ public sealed partial class ChromeFrame : Control
             var scroll = new ScrollContainer { Name = "DockScroll", HorizontalScrollMode = ScrollContainer.ScrollMode.Auto, VerticalScrollMode = ScrollContainer.ScrollMode.Auto };
             open.Content.SizeFlagsHorizontal = SizeFlags.ExpandFill; open.Content.SizeFlagsVertical = SizeFlags.ExpandFill; scroll.AddChild(open.Content);
             body.AddChild(scroll); column.AddChild(new HSeparator()); column.AddChild(body);
+            layoutCells[LayoutPreviews.DockKind + ":" + open.Id] = holder;
         }
         return (holder, () => (int)Math.Ceiling(holder.GetCombinedMinimumSize().Y) + bodyHeight - bodyFloor);
     }
@@ -882,7 +1141,7 @@ public sealed partial class ChromeFrame : Control
             split.DragEnded += () => Model.Resize(node, Ratio(split));
             return split;
         }
-        if (node.Tabs.Contains(FrameModel.Pair)) return PairControl();
+        if (node.Tabs.Contains(FrameModel.Pair)) { Control pair = PairControl(); paneGroups.Add((pair, node)); return pair; }
         // D02-CU-05/06: a free pane beside the pair (a peer pane, a preview) has a least width and scrolls its contents
         // inside it, so its contents never widen the frame past the window; its tab row clips.
         var group = (VBoxContainer)Tight(new VBoxContainer { SizeFlagsVertical = SizeFlags.ExpandFill, SizeFlagsHorizontal = SizeFlags.ExpandFill, CustomMinimumSize = new Vector2(FrameFit.FreePaneMinWidth, 0) });
@@ -897,8 +1156,13 @@ public sealed partial class ChromeFrame : Control
             tab.SetPressedNoSignal(id == active); tab.SetMeta("pane", id);
             tab.Pressed += () => Model.Activate(id);
             tabs.AddChild(tab);
+            if (PaneDrags) PaneDrag.Follow(tab, id);
         }
-        tabs.AddChild(new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill });
+        var rest = new Control { SizeFlagsHorizontal = SizeFlags.ExpandFill }; tabs.AddChild(rest);
+        // ADR-D03.3: a tab, and the empty part of the head for the shown pane, start a pane drag.
+        paneGroups.Add((group, node));
+        layoutCells[LayoutPreviews.PaneKind + ":" + string.Join("+", node.Tabs)] = group;
+        if (PaneDrags) PaneDrag.Follow(rest, active);
         // ADR-D03 C4 (ADR-D01.39, .51; D03-F-13, D03-S-16, D03-F-20): the pane's head is its only frame, so it carries
         // the frame-wide marks beside its binding chip.
         if (PaneMarksShown)
@@ -920,6 +1184,35 @@ public sealed partial class ChromeFrame : Control
         if (pane != null) paneScrolls[active] = scroll;
         return group;
     }
+
+    // ADR-D03.3: a pane or tab drag draws its drop zones (PaneDragLayer). Off by default: a host turns it on (the
+    // product shell with --d02 only) and the frame is built again; with it off a tab only shows its pane, as before.
+    public bool PaneDrags
+    {
+        get => paneDrags;
+        set { if (value != paneDrags) { paneDrags = value; dirty = true; } }
+    }
+    private bool paneDrags;
+    private PaneDragLayer? paneDrag;
+    public PaneDragLayer PaneDrag
+    {
+        get { if (paneDrag == null) { paneDrag = new PaneDragLayer(this); AddChild(paneDrag); } return paneDrag; }
+    }
+    // The centre's groups as the frame last made them: the pair, and each group of free panes.
+    private readonly List<(Control Area, PaneNode Group)> paneGroups = new();
+    // Where a dragged pane can drop: each group on screen, by the pane a drop there is made on. That is the group's
+    // shown pane, or another of its tabs where the shown one is the pane dragged, so a tab can leave its own group.
+    public IEnumerable<(Control Area, string Target)> PaneTargets(string dragged)
+    {
+        foreach ((Control over, PaneNode group) in paneGroups)
+        {
+            if (!IsInstanceValid(over) || !over.IsVisibleInTree() || group.Tabs.Count == 0) continue;
+            string shown = group.Tabs[Math.Clamp(group.Active, 0, group.Tabs.Count - 1)];
+            yield return (over, shown != dragged ? shown : group.Tabs.FirstOrDefault(tab => tab != dragged) ?? shown);
+        }
+    }
+    // A pane's name as the frame's lines say it.
+    public string PaneTitle(string id) => id == FrameModel.Pair ? "the views" : panes.TryGetValue(id, out Pane? pane) ? pane.Title : id;
 
     // ADR-D03 C5: the name of the element under the pointer in either main view (the host's pick), or null.
     public Func<string?>? HoverName { get; set; }

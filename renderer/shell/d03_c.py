@@ -776,6 +776,300 @@ EXPECT[PRESETS] = expect_presets
 IN_SAMPLE_MODE.add(PRESETS)
 
 
+def capture_only(steps: list[str]):
+    """A capture-only script's expectation: the steps played are the script's, and the frame's error lamp counts no
+    failure. It judges nothing else: the script is played for its pictures (tools/cloud/windows/capture.ps1)."""
+    def expect(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+        played = [dump.get("do") for dump in dumps]
+        problems = [] if played == steps else [f"the steps written were {played}"]
+        for dump in dumps:
+            errors = dump.get("errors") or {}
+            if errors.get("lamp") is not True or errors.get("count") != 0 or errors.get("failures") != 0:
+                problems.append(f"step {dump.get('step')}: the error lamp is {errors!r}")
+        return problems
+    return expect
+
+
+# Block 4's capture script (the integrator's request, 7 December 2026): the history view and a selected entry (C14),
+# the pin (C15), the view presets' radial menu (C12) and the Inspector's View section, where the class opacity
+# fields are (C13). What the core draws for them (the arrow, the dimming, the outlines) is not in a chrome-lane
+# picture.
+VIEWS = "d03-c-views"
+VIEWS_STEPS = ["start", "wait 2500 ms", "click DockRail_history_sample", "command view.open history", "click HistoryEntry1",
+               "wait 1500 ms", "command view.pin history", "click HistoryEntry3", "wait 1501 ms", "hover GlobalFrame",
+               "command view.preset.radial", "wait 1502 ms", "chord Escape", "click DockRail_inspector", "click ScopeGlobal",
+               "wait 2501 ms"]
+EXPECT[VIEWS] = capture_only(VIEWS_STEPS)
+IN_SAMPLE_MODE.add(VIEWS)
+
+
+# C17 (ADR-D03.10, .53; T1-Q6 (a)): a panel's content and its activity are two axes. A sample task makes the Tasks
+# panel busy, Escape arms its stop, and Cancel beside the tab stops it. The demo states (F12) then go over every
+# panel: empty, loading, error, stale, and stale with busy together; Cancel beside the Scripts tab lets that panel's
+# busy state go and leaves it stale; the last F12 clears both axes. The dump names each panel that is not ready and
+# idle by its content, with "+busy" or "+armed" (RowsC.Dump, "panels").
+PANELS = "d03-c-panels"
+PANELS_STEPS = ["start", "click DockTab_tasks", "click RunSampleTask", "chord Escape", "click PanelCancel_tasks", "wait 600 ms",
+                "chord F12", "chord F12", "chord F12", "chord F12", "wait 601 ms", "chord F12", "wait 602 ms",
+                "click PanelCancel_scripts", "wait 603 ms", "chord F12"]
+PANELS_DEMO = ((6, "empty"), (7, "loading"), (8, "error"), (9, "stale"), (11, "stale+busy"))
+
+
+def panels(dump: dict) -> dict:
+    return views(dump).get("panels") or {}
+
+
+def expect_panels(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(PANELS_STEPS)] != PANELS_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    for step, word in ((2, "ready+busy"), (3, "ready+armed"), (4, None)):
+        if panels(dumps[step]).get("tasks") != word:
+            problems.append(f"step {step}: the Tasks panel reads {panels(dumps[step]).get('tasks')!r}, not {word!r}")
+    for step, word in PANELS_DEMO:
+        shown = panels(dumps[step])
+        if len(shown) < 2 or set(shown.values()) != {word}:
+            problems.append(f"step {step}: the panels read {shown!r}, not {word!r} on each")
+    after = panels(dumps[13])
+    if after.get("scripts") != "stale" or {word for name, word in after.items() if name != "scripts"} != {"stale+busy"}:
+        problems.append(f"step 13: Cancel beside Scripts left {after!r}")
+    if panels(dumps[15]):
+        problems.append(f"step 15: the last F12 left {panels(dumps[15])!r}")
+    for dump in dumps:
+        errors = dump.get("errors") or {}
+        if errors.get("count") != 0 or errors.get("failures") != 0:
+            problems.append(f"step {dump.get('step')}: the error lamp is {errors!r}")
+    return problems
+
+
+EXPECT[PANELS] = expect_panels
+IN_SAMPLE_MODE.add(PANELS)
+
+
+# C18 (ADR-D03.3; T1-Q1 (a)): "Move pane", the keyboard's move of a centre pane to an edge (the draft row pane.move).
+# The dump gives the centre's arrangement in one line (RowsC.Dump, "centre"): a split side by side is "[a | b]",
+# stacked "[a / b]". The pane drag is a window row of the sitting.
+PANES = "d03-c-panes"
+PANES_STEPS = ["start", "command view.open history", "command pane.move", "command pane.move left", "command pane.move up:views",
+               "command pane.move tab", "command pane.move down:views", "command view.close history", "command pane.move"]
+PANES_CENTRES = ["pair", "[pair | history.view]", "[pair / history.view]", "[history.view | pair]", "[pair / history.view]",
+                 "[pair / history.view]", "[history.view / pair]", "pair", "pair"]
+PANES_SAID = {2: "History view: moved to the bottom edge", 3: "History view: moved to the left edge", 4: "the views: moved to the top edge",
+              5: "Move pane: it takes left, right, up or down, and a pane's name after a colon", 6: "the views: moved to the bottom edge",
+              8: "Move pane: no other pane is open: the views fill the centre"}
+
+
+def expect_panes(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(PANES_STEPS)] != PANES_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    for step, centre in enumerate(PANES_CENTRES):
+        if views(dumps[step]).get("centre") != centre:
+            problems.append(f"step {step}: the centre is {views(dumps[step]).get('centre')!r}, not {centre!r}")
+    for step, said in PANES_SAID.items():
+        if not any(said in line for line in lines(dumps[step])):
+            problems.append(f"step {step}: the frame does not say {said!r}")
+    for dump in dumps:
+        errors = dump.get("errors") or {}
+        if errors.get("count") != 0 or errors.get("failures") != 0:
+            problems.append(f"step {dump.get('step')}: the error lamp is {errors!r}")
+    return problems
+
+
+EXPECT[PANES] = expect_panes
+IN_SAMPLE_MODE.add(PANES)
+
+
+# C19 (ADR-D03.4, .5; T1-Q2 (a), T1-Q3 (a); CR-D03-8): what a layout keeps. The dump's "layouts" object (RowsC.Dump)
+# gives the layout in use, whether it is rearranged, the layouts the user saved, how often the user's store was
+# written and the session's switch. Each layout keeps its working arrangement; only Save as writes the store; only
+# Reset restores a layout's own arrangement; the sample session's Gallery takes effect once with one notice.
+LAYOUTS = "d03-c-layouts"
+LAYOUTS_STEPS = ["start", "command view.open history", "command work.layout.set layout:script", "command work.layout.set layout:solve",
+                 "command workspace.set save:Solve", "command workspace.set save:Blocks", "command work.layout.set layout:solve",
+                 "command work.layout.reset", "command work.layout.reset", "command work.layout.set layout:gallery",
+                 "command file.layout.export layouts.json", "command file.layout.check layouts.json",
+                 "command file.layout.check damaged-layouts.json", "command workspace.set session:off",
+                 "command work.layout.set layout:user:Blocks"]
+# Each step's layout in use, whether it is rearranged, the saved layouts and the writes of the user's store.
+LAYOUTS_KEPT = [("solve", False, [], 0), ("solve", True, [], 0), ("script", False, [], 0), ("solve", True, [], 0), ("solve", True, [], 0),
+                ("user:Blocks", False, ["Blocks"], 1), ("solve", True, ["Blocks"], 1), ("solve", False, ["Blocks"], 1),
+                ("solve", False, ["Blocks"], 1), ("gallery", True, ["Blocks"], 1), ("gallery", True, ["Blocks"], 1),
+                ("gallery", True, ["Blocks"], 1), ("gallery", True, ["Blocks"], 1), ("gallery", True, ["Blocks"], 1),
+                ("user:Blocks", False, ["Blocks"], 1)]
+LAYOUTS_CENTRES = {0: "pair", 1: "[pair | history.view]", 3: "[pair | history.view]", 5: "[pair | history.view]",
+                   6: "[pair | history.view]", 7: "pair", 14: "[pair | history.view]"}
+LAYOUTS_SAID = {4: "Solve is a preset's name; a saved layout takes another", 5: "Saved as the layout Blocks",
+                8: "Solve is at its preset already", 9: "Gallery: the session's layout is loaded; Reset restores the layout's own",
+                10: "Exported 1 layout to layouts.json", 11: "layouts.json: 1 layout, each a legal arrangement",
+                12: "damaged-layouts.json is refused whole: Editor over views: the stored arrangement tabs a pane over the Global and Local views",
+                13: "Load the session's layout: off; a layout opens at its own arrangement"}
+
+
+def expect_layouts(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(LAYOUTS_STEPS)] != LAYOUTS_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    for step, (in_use, rearranged, saved, writes) in enumerate(LAYOUTS_KEPT):
+        kept = views(dumps[step]).get("layouts") or {}
+        found = (kept.get("in_use"), kept.get("rearranged"), kept.get("saved"), kept.get("writes"))
+        if found != (in_use, rearranged, saved, writes):
+            problems.append(f"step {step}: the layouts are {found!r}, not {(in_use, rearranged, saved, writes)!r}")
+        if kept.get("session") is not (step < 13):
+            problems.append(f"step {step}: the session's switch is {kept.get('session')!r}")
+    for step, centre in LAYOUTS_CENTRES.items():
+        if views(dumps[step]).get("centre") != centre:
+            problems.append(f"step {step}: the centre is {views(dumps[step]).get('centre')!r}, not {centre!r}")
+    for step, said in LAYOUTS_SAID.items():
+        if not any(said in line for line in lines(dumps[step])):
+            problems.append(f"step {step}: the frame does not say {said!r}")
+    for dump in dumps:
+        errors = dump.get("errors") or {}
+        if errors.get("count") != 0 or errors.get("failures") != 0:
+            problems.append(f"step {dump.get('step')}: the error lamp is {errors!r}")
+    return problems
+
+
+EXPECT[LAYOUTS] = expect_layouts
+IN_SAMPLE_MODE.add(LAYOUTS)
+
+
+# C20 (ADR-D03.6; T1-Q4 (a); D03-F-12): a layout that a program prepares. The dump's "layout_preview" object
+# (RowsC.Dump) gives the held preview's id, its name, whether it is stale, the panes it would close and open and
+# whether its sheet is open; "pair" is the pair's arrangement and "layout_steps" the layout history's step count with
+# the newest step's name. Preparing changes nothing; Apply, by the preview's id, is one named step.
+PREVIEW = "d03-c-layout-preview"
+PREVIEW_STEPS = ["start", "command view.open history", "command script.layout.stacked", "wait 1500 ms",
+                 "command work.layout.set preview:layout.other", "command view.close history",
+                 "command work.layout.set preview:layout.stacked", "command script.layout.stacked", "wait 1501 ms",
+                 "command work.layout.set preview:layout.stacked", "command layout.undo"]
+# Each step from the first wait on: whether a preview is held and whether it is stale; the pair's arrangement. The
+# first preview holds the layout it was prepared in, with the history view open: once that view is closed the preview
+# is stale, and its value would open the view again (the capture lane's first play, 7 December 2026).
+PREVIEW_HELD = {3: False, 4: False, 5: True, 6: True, 8: False}
+PREVIEW_OPENS = {5: ["history.view"], 6: ["history.view"]}
+PREVIEW_PAIRS = {1: "side", 3: "side", 6: "side", 8: "side", 9: "stacked", 10: "side"}
+PREVIEW_SAID = {3: "Stacked: a layout is prepared; its chip in the top bar opens it", 4: "no layout preview is named layout.other",
+                6: "the layout changed after Stacked was prepared; run layout.stacked again", 9: "Applied the layout Stacked"}
+PREVIEW_STEP = "Layout preview: Stacked"
+
+
+def expect_layout_preview(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(PREVIEW_STEPS)] != PREVIEW_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    for step in (0, 1, 9, 10):
+        if views(dumps[step]).get("layout_preview") is not None:
+            problems.append(f"step {step}: a layout preview is held: {views(dumps[step]).get('layout_preview')!r}")
+    for step, stale in PREVIEW_HELD.items():
+        held = views(dumps[step]).get("layout_preview") or {}
+        found = (held.get("id"), held.get("name"), held.get("stale"), held.get("closes"), held.get("opens"), held.get("sheet"))
+        if found != ("layout.stacked", "Stacked", stale, [], PREVIEW_OPENS.get(step, []), False):
+            problems.append(f"step {step}: the layout preview is {found!r}")
+    for step, pair in PREVIEW_PAIRS.items():
+        if views(dumps[step]).get("pair") != pair:
+            problems.append(f"step {step}: the pair is {views(dumps[step]).get('pair')!r}, not {pair!r}")
+    for step, said in PREVIEW_SAID.items():
+        if not any(said in line for line in lines(dumps[step])):
+            problems.append(f"step {step}: the frame does not say {said!r}")
+    counts = [list(views(dump).get("layout_steps") or [None, None]) for dump in dumps]
+    # Preparing a layout and a refused Apply make no step: the history is the same after the first wait and after
+    # the refused Apply, and no step is named after the preview before Apply. (The history view's own open and
+    # close are steps of the frame's, recorded when it is laid out.)
+    if counts[3][0] is None or counts[4] != counts[3]:
+        problems.append(f"steps 3 and 4: the layout history moved: {counts[3]!r} then {counts[4]!r}")
+    if any(counts[step][1] == PREVIEW_STEP for step in range(0, 9)):
+        problems.append(f"a step is named {PREVIEW_STEP!r} before Apply: {counts[:9]!r}")
+    if counts[8][0] is None or counts[9] != [counts[8][0] + 1, PREVIEW_STEP]:
+        problems.append(f"step 9: Apply is not one step named {PREVIEW_STEP!r}: {counts[8]!r} then {counts[9]!r}")
+    if counts[10][0] != counts[9][0] or counts[10][1] == PREVIEW_STEP:
+        problems.append(f"step 10: layout.undo did not step back from the applied layout: {counts[10]!r}")
+    for dump in dumps:
+        errors = dump.get("errors") or {}
+        if errors.get("count") != 0 or errors.get("failures") != 0:
+            problems.append(f"step {dump.get('step')}: the error lamp is {errors!r}")
+    return problems
+
+
+EXPECT[PREVIEW] = expect_layout_preview
+IN_SAMPLE_MODE.add(PREVIEW)
+
+
+CHANGE = "d03-c-layout-change"
+CHANGE_STEPS = ["start", "chord 3", "chord F", "chord F", "wait 3500 ms", "chord M", "chord M", "wait 2500 ms",
+                "command work.layout.set layout:script", "click LabelsToggle", "chord Ctrl+Alt+Z"]
+CHANGE_UNDO = "Ctrl+Alt+Z"
+# The line the bar shows after each step (none where no line stands), and its parts: kind, what, others, key.
+CHANGE_LINES = {
+    1: "Layout: Analyse by 3; undo Ctrl+Alt+Z", 2: "Focus: on (+1 more) by F; undo Ctrl+Alt+Z",
+    3: "Focus: off (+2 more) by F; undo Ctrl+Alt+Z", 4: "Focus: off (+2 more) by F; undo Ctrl+Alt+Z",
+    5: "Maximise: on by M", 6: "Maximise: off (+1 more) by M", 7: "Maximise: off (+1 more) by M",
+    8: "Layout: Script; undo Ctrl+Alt+Z", 9: None, 10: "Labels: off by Ctrl+Alt+Z",
+}
+CHANGE_PARTS = {1: ("Layout", "Analyse", 0, "3"), 3: ("Focus", "off", 2, "F"), 5: ("Maximise", "on", 0, "M"),
+                8: ("Layout", "Script", 0, None), 10: ("Labels", "off", 0, "Ctrl+Alt+Z")}
+# The steps whose change marks the two main views, and the steps where no cell carries a mark: before any change,
+# after the long wait, after the pointer's own step and after a labels step. (After the shorter wait the marks of
+# the step before may or may not have cleared, so that step is not read.)
+CHANGE_MARKS_VIEWS = (1, 2, 3, 5, 6, 8)
+CHANGE_MARKS_NONE = (0, 4, 9, 10)
+CHANGE_VIEWS = ["view:Global", "view:Local"]
+
+
+def expect_layout_change(dumps: list[dict], source: dict, state: str | None) -> list[str]:
+    steps = [dump.get("do") for dump in dumps]
+    if steps[:len(CHANGE_STEPS)] != CHANGE_STEPS:
+        return [f"the steps written were {steps}"]
+    problems = []
+    if any(dump.get("sample") is not True for dump in dumps):
+        problems.append("a step ran outside sample mode")
+    told = [views(dump).get("layout_change") for dump in dumps]
+    if any(change is None for change in told):
+        return problems + ["the frame names no layout change (the dump has no layout_change)"]
+    if told[0].get("line") is not None or told[0].get("marked"):
+        problems.append(f"step 0: a line or a mark stands before any change: {told[0]!r}")
+    for step, line in CHANGE_LINES.items():
+        if told[step].get("line") != line:
+            problems.append(f"step {step}: the line is {told[step].get('line')!r}, not {line!r}")
+    for step, parts in CHANGE_PARTS.items():
+        found = (told[step].get("kind"), told[step].get("what"), told[step].get("others"), told[step].get("key"))
+        if found != parts:
+            problems.append(f"step {step}: the line's parts are {found!r}, not {parts!r}")
+    for step in CHANGE_MARKS_VIEWS:
+        marked, drawn = told[step].get("marked") or [], told[step].get("drawn") or []
+        if any(cell not in marked for cell in CHANGE_VIEWS):
+            problems.append(f"step {step}: the two views do not carry the mark: {marked!r}")
+        if any(cell not in drawn for cell in CHANGE_VIEWS) or any(cell not in marked for cell in drawn):
+            problems.append(f"step {step}: the marks drawn are {drawn!r}, of {marked!r}")
+    for step in CHANGE_MARKS_NONE:
+        if told[step].get("marked") or told[step].get("drawn"):
+            problems.append(f"step {step}: a cell carries the mark: {told[step].get('marked')!r}, drawn {told[step].get('drawn')!r}")
+    # A layout switch marks more than the views: the cells of the other layout.
+    if len(told[1].get("marked") or []) <= len(CHANGE_VIEWS):
+        problems.append(f"step 1: another layout marks only {told[1].get('marked')!r}")
+    for dump in dumps:
+        errors = dump.get("errors") or {}
+        if errors.get("count") != 0 or errors.get("failures") != 0:
+            problems.append(f"step {dump.get('step')}: the error lamp is {errors!r}")
+    return problems
+
+
+EXPECT[CHANGE] = expect_layout_change
+IN_SAMPLE_MODE.add(CHANGE)
+
+
 def register(run) -> None:
     """Registers the track's expectations in d02_run's tables (run is the d02_run module); never rebinds them."""
     global _RUN

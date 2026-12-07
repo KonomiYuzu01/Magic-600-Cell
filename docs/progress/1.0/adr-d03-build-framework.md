@@ -1867,9 +1867,9 @@ Block 3: 39 hours, 7 steps.
     the view's border (`Chrome/Ui/PresetSwitcher.cs`), which shows "preset: " and the present name and lists the
     presets with the present one checked. A row that cannot run now is listed off with its reason. A view that
     offers no preset carries no switcher.
-  - The radial row has no default key, as the draft radial rows of A15 and A16 have none: ADR-D03.18's "held key"
-    is the key the keymap binds to the row, and the row opens the menu as the Grip frame radial's row does. Which
-    default key it gets, if any, is a keymap choice left open here.
+  - ADR-D03.18's "held key" is the key the keymap binds to the radial row, and the row opens the menu as the Grip
+    frame radial's row does. Its default key is Shift+V in the two view contexts (block 5's first step, below); the
+    draft radial rows of A15 and A16 have none.
   - The pick layer (`PickLayer`, same file): the view's frame keeps the layer's mark in the slot `pick.layer` and
     replaces it in place when the layer changes, never when the same layer is set again. Both sample hosts and the
     shell show the mark through `ViewFrame.ShowPickLayer`. The status line ends with "picks " and the layer where the
@@ -1979,8 +1979,8 @@ Block 3: 39 hours, 7 steps.
   - The held flip is the preview view's (`Chrome/Model/Session.cs`, `PreviewModel.Flip`; the control in
     `Chrome/Ui/SessionPanels.cs`, beside the side button). Held by the pointer, or by Space on the focused control,
     a stage that shows one end shows the other in the same place; let go, it shows the first again. It changes no
-    side and no preview. It is direct manipulation, as the scrub's click is, so it runs no row; a key of its own is
-    a keymap choice left open here. With both ends side by side the control is off and says why.
+    side and no preview. It is direct manipulation, as the scrub's click is, so the control runs no row. Its key
+    is K, by a draft row (block 5's first step, below). With both ends side by side the control is off and says why.
   - Sample mode's stage is `Chrome/Ui/PreviewCompare.cs`, which draws what is shown now. The shell's drawn stage
     (`D02/ShellPreview.cs`) flips the opening it shows, the split's fall-back to one pane included, and its note
     says "Flip held".
@@ -2066,32 +2066,240 @@ Block 4: 47 hours, 8 steps and 1 check commit, with the two carried-over checks.
 
 **Block 5: frame and layouts** (after O-2 merges).
 
+**Two capture-only scripts for milestone 1** (the integrator, 7 December 2026), so the capture lane can show what
+blocks 3 and 4 added to the window.
+- **As built:**
+  - `d03-a-menus` (block 3): the radial editor on the view radial (`radial.edit`), Settings on one setting
+    (`settings.show`), the command palette with a search, and the learning card LV8 (`learn.card.open`).
+  - `d03-c-views` (block 4): the History view opened from the dock and following an entry (`view.open`), pinned
+    (`view.pin`) with another entry selected, the presets' radial on Global (`view.preset.radial`), and the
+    Inspector's View section on Global's scope.
+  - Each runs in sample mode and expects only that every step found its control and that the error lamp is on with
+    no error and no failure. Each is registered by its track's sidecar (`d03_a.py`, `d03_c.py`).
+  - A History entry's label carries a name (`HistoryPanel.EntryName`) where the dock is followed, so a script can
+    press an entry; the d03-ui lane checks the name and that a press on it reaches the row.
+  - No lane here plays a window script, so the capture lane's run is their first play. The capture lane's tour
+    names them on the capture branch only; that file is the capture lane's.
+  - The capture lane's first run with them (the integrator, 7 December 2026): both played through. The same run
+    showed the `smoke` script's expectation stale since A19: typing `tuning.` lists the nine draft rows and then the
+    first rows of the Settings group, and each of those is the draft row `settings.show`, so it carries the mark as
+    well (twelve marks for nine rows). The marks are right. The expectation now counts a mark for each row of the
+    Settings group the dump shows, for as long as `settings.show` is a draft row, and no more than the palette's
+    twelve rows (`tests/test_renderer_shell.py`). The cloud probe plays `smoke`, so it would have failed there too.
+  - The same run's first play of `d03-e-ladder` found a defect of E2: from a layout that does not show Learn, the
+    two Learn rows read "not in this build yet". The rows searched the scene tree for the Learn pane, and a pane
+    outside the shown layout is out of the tree, so they ran only where Learn already showed. The rows now ask the
+    frame for the pane by its id (`ChromeFrame.PaneContent`), and Open card lays the layout out before the card's
+    node asks for the focus. The d03-ui lane checks that the frame answers a pane outside the layout and that a card
+    opens in it; the rows' own lines are pinned by source text, and the capture lane's next run is the proof.
+    The learning card in `d03-a-menus` was not shown for the same reason.
+- **After the read of block 4** (the integrator, 7 December 2026): the comment on the shell's focus step says the
+  rule as it is now (a class under 1 wins over the focus layer), and the held send's console test pins the height
+  mode's bytes as fixed words.
+
+**Two default keys** (the integrator's defaults, 7 December 2026; the sitting checks them, rows 51 and 52). C12 and
+C15 left two keys open. Each key here is bound by no default binding, no other key set, no seat key of ADR-D02, none
+of its held keys (Backslash, Down) and no pick-layer key (a console test).
+- **As built:**
+  - Shift+V opens the view presets' radial (`view.preset.radial`) in the two view contexts. V alone stays the view
+    radial there. The menu is held by V, as every keymap radial is held by the last part of its key: release on an
+    entry runs it, a tap leaves the menu open.
+  - K holds the preview view's flip while a preview waits (the `preview` context). A key needs a row, so the flip
+    has a draft row, `view.compare.flip` (CR-D03-18; `Chrome/Model/PreviewFlips.cs`). Run by a key, the flip lasts
+    until that key comes up (`Chrome/Ui/KeyHold.cs`, which the shell mounts): the window losing the focus ends it
+    too. Run from the palette, it stays until the row runs again; `on` and `off` say which.
+  - The row follows the control: it needs a ready preview and a stage that shows one end, and reads unavailable with
+    the control's own reason otherwise. The frame says "Flip held: showing before", and the key's notice carries it.
+  - K was the last letter no binding had. Shift+V keeps both view radials on one key.
+  - Known limit: a change of the preview while K is down (a scrub step) rebuilds the preview view, which lets the
+    flip go, as it does for the control held by the pointer; press K again.
+  - The d03-ui lane drives the key hold with key events; the shell's own lines are pinned by source text, and no
+    lane here runs the shell.
+
 **C17. Panel states.** ADR-D03.10, .11; T1-Q6 (a), T1-K2; D03-P-12, P-34.
 - **Add:** `Chrome/Model/PanelStates.cs` holds two axes: content (empty, loading, error, ready, stale) and activity
   (idle, busy), so stale and busy can be set together; the plate, the stripes and the tab's ring with Cancel
   (`Chrome/Ui/PanelStateBox.cs`); a refused or budget-stopped slot never sets the error plate (a console test).
+- **As built:**
+  - The model keeps the two axes apart where a host turns them on (`PanelStates.TwoAxes`): the content is what it
+    was, and the activity is what works in the panel, with the job where one runs (`PanelBusy`). Busy leaves the
+    content alone, so a stale panel can be busy. The shell turns the axes on with D02; Look Lab's own host keeps the
+    one state of ADR-D01.33, and its panels draw as they did.
+  - The content draws in the panel. Empty, loading and error draw whole on the ground plate: the glyph, the word,
+    the reason and the action (Retry on an error), under the slots `panel.plate.{empty, loading, error}`. Stale
+    keeps its line with Refresh and draws stripes over the content (`panel.stale`); the content is not dimmed and
+    stays in use under them.
+  - The activity draws on the panel's tab, a rail button or a bottom tab (`PanelTabs`, called by the frame): an
+    open ring (`panel.ring.busy`), what works there in the tab's tooltip, and Cancel beside the tab. While Esc has
+    armed the stop of the panel's job (ADR-D03.53) the ring closes and holds a square (`panel.ring.armed`), so the
+    two are told apart by shape. Nothing moves. Cancel takes the keyboard focus, as the plate's action does.
+  - ADR-D03.11 is `PanelStates.OfSlot` and `SetSlot`: only a slot in error is the error plate. A refused and a
+    budget-stopped slot read ready and idle, and a pending slot is busy over what the panel shows. Console test
+    `D03C17ARefusedOrBudgetStoppedSlotIsNeverTheErrorPlate` goes over every slot state. No panel of the sample
+    calls `SetSlot` yet: the tool panels of block 6 do.
+  - In sample mode the sample's jobs show on their panels (`PanelJobs`): Tasks is busy with a running task and
+    Scripts with a running script, by each origin's job that started last. Cancel beside the tab stops that job,
+    and the jobs' own line says so. A busy state that names no job (the demo's) is let go by Cancel and says
+    "cancelled" with its sentence.
+  - The demo states (F12 in sample mode) now step empty, loading, error, stale, and stale with busy together,
+    because busy no longer replaces the content. The demo leaves a panel's Cancel to the host.
+  - The dump names each panel that is not ready and idle under the views (`panels`), by its content with "+busy"
+    or "+armed". The script `d03-c-panels` plays the job, the arm, both Cancels and the demo states, and its
+    expectation reads that dump. A bottom tab has a name (`DockTab_<id>`), so a script can press it.
+  - The drawings are the defaults: the slots fix the names, and the art line paints them.
+  - Not built here: the read revision per panel that lets real data say "Stale" ([K2] in ADR-D03.10). The health
+    slot's words with no runtime (the rest of D03-P-34) are not addressed.
+  - The d03-ui lane checks the plate, the stripes, the ring, Cancel and a frame laid out again on Look Lab's frame
+    with the axes turned on for the check; the shell's own lines are pinned by source text, and no lane here runs
+    the shell. Sitting row 53.
+  - A finding of the capture lane's first play on a window (7 December 2026): a click on Cancel beside the tab,
+    with the stop armed, stopped nothing. The press let the arm go, the tab was shown again, and Cancel was made
+    anew before it saw the release. The Cancel that stands now stays the same button while its panel is busy.
 - **Machine:** L, F. 6 hours.
 
 **C18. Dragging a pane.** ADR-D03.3; T1-Q1 (a); D03-F-03, F-04.
 - **Add:** a pane or tab drag draws its drop zones; a refused zone shows the invalid hint and `Frame.Drop`'s reason
   before the release; "Move pane" rows for the keyboard. No link-symbol drag for the pair.
+- **As built:**
+  - The frame's model says why a drop would be refused without making it (`FrameModel.DropReason`), and the drop
+    itself refuses by the same line, so the reason before the release is the reason after it (a console test over
+    every pane, target and zone).
+  - The drag (`Chrome/Ui/PaneDrag.cs`; the shell turns it on with D02, and Look Lab's own host keeps its tabs as
+    they were). A press on a free pane's tab, or on the empty part of its head, that moves 8 pixels starts a drag
+    of that pane. The layer draws the edge zones of the pane under the pointer and fills the zone a release would
+    take: an edge's outer quarter is that edge's zone and the middle is the tab zone (`PaneDrops.ZoneAt`), drawn
+    where the dropped pane would lie. A hint in the zone says where the pane would go ("Editor: left of the views").
+  - A zone the model would refuse is crossed and drawn in the invalid colour, and its hint says "Not here:" with
+    the model's reason, before the release (D03-F-04's reason is now reachable). The release goes through the
+    model: a refused one changes nothing and the frame says the reason in its notice, as it always did. Escape
+    lets the drag go.
+  - A group's shown tab can leave its own group: over that group its drop is made on another of the group's tabs.
+  - The pair has no tab, so no drag starts on it, and no link-symbol drag was added.
+  - "Move pane" is one draft row, `pane.move` (CR-D03-11; `PaneMoves`), with no default key: the palette and the
+    command bar run it. A call takes one pane to an edge of the centre, alone and across its whole side
+    (`FrameModel.MoveToEdge`). The argument names the edge (left, right, up, down), the pane after a colon, both or
+    neither. With no pane it moves the free pane opened, shown or moved last; with no edge it steps that pane to the
+    next edge, so the row alone, run again from the palette, takes a pane round the centre. The pair is "views": it
+    moves the same way and keeps the larger share. A move is one layout-history step, as every layout change is.
+  - This is one row with an argument and not four rows, so the owner accepts one id. The sitting says whether the
+    palette's one row is enough or the four directions want rows or keys of their own.
+  - The dump gives the centre's arrangement in one line under the views (`centre`); the script `d03-c-panes` plays
+    the row and reads it.
+  - The d03-ui lane drives the drag with pointer events on Look Lab's frame, with the drag turned on for the check
+    and the targets' rectangles given by the check, because that lane runs before the frame is laid out. Where the
+    zones lie on a real window, and the drag by a real pointer, are sitting row 54.
 - **Machine:** L, F; the drag itself is a window row. 7 hours.
 
 **C19. What a layout keeps.** ADR-D03.4, .5; T1-Q2 (a), T1-Q3 (a); D03-F-11.
 - **Add:** each layout keeps its working arrangement for the session; "Save as" writes a named layout to the sample
   user store, "Reset" restores the preset, and no edit saves itself; "Load the session's layout" defaults to on and
   writes one notice when it takes effect; draft rows for export and check (CR-D03-8).
+- **As built:**
+  - The rules are one model (`Chrome/Model/LayoutKeeps.cs`), which the frame carries out for a host that gives it
+    one (`ChromeFrame.Keeps`; the shell does with D02 on, and Look Lab's own host keeps its frame as it was, where
+    selecting a layout again restores its preset).
+  - Each layout keeps its working arrangement for the session: leaving a layout keeps the arrangement it had, and
+    coming back shows it again against the layout's own, so it still reads "rearranged". Selecting the layout in
+    use changes nothing. A layout whose own arrangement is refused is not entered.
+  - "Save as" is offered in the top bar on a rearranged layout. The name is typed in place (Enter saves, Escape
+    lets go); it has at most 24 characters and is never a preset's name or id. It runs the table's record write,
+    `workspace.set`, with the argument `save:<name>`, so a refused name is said with its reason. The saved layout
+    has a tab of its own after the presets and is the layout in use; the layout that was left keeps its edits.
+    Saving under a name that is saved writes over it. The store's write count moves only here (a console test and
+    the window script).
+  - "Reset" restores a layout's own arrangement: the preset, or the layout as it was saved. With D02 on the bar's
+    button runs the table's `work.layout.reset`, a step of the layout history, for the layout in use or for one
+    named as `layout:<id>`; the row says when there is nothing to restore. `workspace.reset` does the same.
+  - "Load the session's layout" is on by default. The session holds an arrangement per layout; the first time a
+    layout opens, its arrangement takes effect, once, and one notice says so. After Reset it does not come back.
+    The switch is the top bar's "Session layout" toggle and `workspace.set` with `session:on` or `session:off`;
+    it decides at a layout's first opening only. A session layout that fails the check is refused whole.
+  - The sample data: the sample session holds a layout for Gallery (its views wider), a layout that no other
+    sample-mode script measures; the sample store, in memory, holds `sample-layouts.json` and
+    `damaged-layouts.json`.
+  - Two draft rows (CR-D03-8), with no key: `file.layout.export` writes the saved layouts to a file of the sample
+    store (`magic600-layouts`, version 1: each layout's name and its arrangement in the frame's own stored form),
+    and `file.layout.check` checks a file and loads nothing. One layout that is not a legal arrangement, a
+    preset's name or a repeated name refuses the whole file, and the reason names the layout.
+  - One validator on every route here: the frame's own (`FrameModel.Apply`, through
+    `LayoutKeeps.ArrangementReason`) checks a layout's own arrangement, a session's layout and each layout of a
+    file.
+  - Left for K2: the session's per-layout state and the user's store in the session store, real files, and a row
+    that loads a layout file (none is requested).
+  - Checks: three console tests; the Look Lab check `ALayoutKeepsItsArrangement` on the bar; the window script
+    `d03-c-layouts`. How the bar reads with a saved layout, the name field and the toggle is sitting row 55.
 - **Machine:** L, F. 9 hours.
 
 **C20. A layout preview.** ADR-D03.6; T1-Q4 (a); D03-F-12.
 - **Add:** a sample script prepares a layout; a chip appears in the layout cell; the chip opens a schematic of named
   boxes that marks the panes the layout would close, with Apply and Dismiss; Apply is one layout-history step and
   nothing applies without it (a console test).
+- **As built:**
+  - A prepared layout is one model (`Chrome/Model/LayoutPreviews.cs`), for a host that gives the frame one
+    (`ChromeFrame.Previews`; the shell does with D02 on, and Look Lab's own host keeps its frame as it was). A
+    preview holds a whole layout value in the frame's own stored form, an id, a name, its source and the layout
+    revision it was read at. Preparing it changes neither the frame nor the layout history.
+  - A program prepares a layout by its change to a copy of the arrangement in force, or by a whole value; the
+    frame's own validator (`FrameModel.Apply`) checks it on a copy, and a value it refuses is refused whole. A
+    layout that would change nothing is said and not held. A new preview takes the held one's place.
+  - The sample scripts: on a frame that holds previews the entries of the sample program `layout.6cs`
+    (`side_by_side`, `stacked`, `studio`) prepare their layout and arrange nothing; `studio`'s density and key
+    steps are not part of a layout preview and do not run there. On Look Lab's own frame they arrange it as before.
+  - The chip is in the top bar, after the layouts' tabs: "Layout: Stacked". It opens a sheet in the window
+    (`Chrome/Ui/LayoutPreviewSheet.cs`): the schematic's boxes are each open dock panel, the two main views by
+    the pair's arrangement and ratio, and each group of panes with its tabs, in fractions of the frame; a box whose
+    pane is not shown now is outlined in the preview's colour; one line under it names the panes the layout would
+    close, with a cross. Enter is Apply and Delete is Dismiss; Escape closes the sheet and the chip stays.
+  - Apply uses the held value and never a name: it runs the table's `work.layout.set` with the argument
+    `preview:<id>` and is one step of the layout history, named "Layout preview: <name>", which `layout.undo`
+    takes back. Dismiss lets the preview go and changes nothing.
+  - A preview is stale after any change of the stored arrangement: the chip and the sheet say so, Apply is off with
+    the reason, and the program runs again for a fresh one.
+  - Left for K2: the payload packet for `c600-layout-draft` and a route that carries a whole layout value from a
+    program to the shell; until then a prepared layout lives in memory, on sample data.
+  - Checks: two console tests (nothing applies without Apply; the schematic's boxes and what closes); the Look Lab
+    check `APreparedLayoutIsAChipWithItsSchematic`; the window script `d03-c-layout-preview`. How the chip and the
+    schematic read is sitting row 56.
+  - Two findings of the capture lane's first play on a window (7 December 2026). The script's expectation was
+    wrong: the stale preview was prepared with the history view open, so it would open that view again, and the
+    dump says so. And the smoke scene, which runs with no core, never left its start: the flip row's stage was
+    read from a preview that a session with no core does not have, so every dump threw. The stage is now set only
+    where there is a preview. The script player ends a run whose dump fails, or whose step stands 60 seconds
+    without its dump, with the reason in a "stopped" line, and the runner reports it last and names the step a
+    stopped run reached.
 - **Machine:** L, F. 6 hours.
 
 **C21. A layout change says what changed.** ADR-D03.8; T1-Q7 (a).
 - **Add:** one line in the layout label row and a one-time `layout.change` mark on each changed cell, for every
   change that is not the solver's own drag.
+- **As built:**
+  - One model names a change (`Chrome/Model/LayoutChanges.cs`), for a host that gives the frame one
+    (`ChromeFrame.Changes`; the shell does with D02 on, once the window's first arrangement stands, and Look Lab's
+    own host keeps its frame as it was). The frame notes each change at the change and names it when it is laid
+    out again, before the bar is made.
+  - The kinds are Layout, Focus, Maximise, Density and Labels. A layout step says the layout's name, or within one
+    layout "opened" or "closed" with the pane's title, "views stacked", "views side by side" or "panes rearranged".
+  - The line is in the top bar, after the layouts' tabs and the preview chip; it shares the bar's free room with the
+    notice and is shortened where it does not fit. Its words are the kind, the last change, "(+N more)" for the
+    others of a burst, "by" and the key, and "undo" with the key of `layout.undo`: "Layout: Analyse (+2 more) by 3;
+    undo Ctrl+Alt+Z". Changes within two seconds of each other are one burst. The line stays until the next change.
+  - Who made a change: a row that a key runs is the key's, and the shell names the key. A change with no key is the
+    pointer's own while the pointer acts: from a button's press or release or a drag in the window's input until
+    the frame's next process step, while a button is down, and at the drop that ends a pane drag. Everything else
+    (a palette row, a script, an applied preview, an undo) is named without a key. The pointer's own step is not
+    named and clears the line and the marks.
+  - The undo key shows only while the layout history's newest step is the one in force (the host says so), so an
+    undone step's line has none. Maximise is not a step of the layout history (a stored layout does not hold it),
+    so its line never shows the undo key.
+  - The mark is one layer over the frame, under the overlays (`Chrome/Ui/LayoutChangeMarks.cs`): an edge in
+    `state.preview` on each cell that is new or lies elsewhere, drawn for three seconds and cleared with no curve.
+    The cells are the schematic's boxes of C20: each main view, each open dock panel and each group of panes.
+    Density and labels change every cell alike and mark none.
+  - In focus mode the bar is not drawn, so the line is not seen while focus is on; the two views carry the mark,
+    and the line of leaving focus shows when the bar is back.
+  - Checks: two console tests (what is named and what is not; a burst and the undo key); the Look Lab check
+    `ALayoutChangeSaysWhatChanged`; the window script `d03-c-layout-change`. How the line and the edge read, and
+    how long they stay, is sitting row 57.
 - **Machine:** L, F. 3 hours.
 
 Block 5: 31 hours, 5 steps.
@@ -2196,16 +2404,17 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-5 | The layout toggles for focus and maximise, with undo class layout | A13 |
 | CR-D03-6 | `setup.search` | none: K2 |
 | CR-D03-7 | The reward switch | B9 |
-| CR-D03-8 | `file.layout.export`, `file.layout.check` | C19 |
+| CR-D03-8 | `file.layout.export`, "Export layouts" (kind file), and `file.layout.check`, "Check layout file" (kind query): they mirror `file.keymap.export` and `file.keymap.check`; the argument is the file's name; a file is checked whole | C19 |
 | CR-D03-9 | "Use this log's layout" | D11 |
 | CR-D03-10 | `target.block.next`: the row Shift+E runs. C, Shift+C, X and Shift+X run the table's rows | A14 |
-| CR-D03-11 | "Move pane" | C18 |
+| CR-D03-11 | `pane.move`, "Move pane": moves a centre pane to an edge; the argument is left, right, up or down, then a colon and the pane ("views" is the pair); none steps the pane used last to the next edge | C18 |
 | CR-D03-12 | The Local plan's "restore default" and the preset switcher's rows | C11, C12 |
 | CR-D03-13 | `script.bar`, "Command bar": opens the bar at the routed view's foot; Enter in a view context | D6 |
 | CR-D03-14 | `grip.frame.radial` and `grip.frame.path`: the Grip frame radial and the row its entries run, with a path's two digits | A15 |
 | CR-D03-15 | `twist.radial`: the gripped cap's twist radial, in Draft only | A16 |
 | CR-D03-16 | `settings.show`: opens a setting's panel at its live control; the argument is the setting | A19 |
 | CR-D03-17 | `view.committed`: returns a free view to the committed state and unpins it; the argument is the view | C15 |
+| CR-D03-18 | `view.compare.flip`: shows the preview view's other state in the same place, held by its key or until run again; the argument is on, off or none | block 5, the default keys |
 
 The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
 
@@ -2256,6 +2465,13 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 48 | With `--d02 --sample` on the sample state the status map names: move the pointer over the entries of "History (sample)": nothing changes. Click an entry: its row is marked and both main views outline the pieces it moved, where they are now, in the cue a half-turn's flash uses; hover and select a piece and see those outlines on top. Click another entry: the outline moves. Run "Open a view" with `history` from the palette: a History view opens beside the pair, its chip names the position, and its words name the entry and its moves; click entries and see the chip follow, while the pair's chips stay as they were. Click the selected entry: the outline goes and the view names the head. Run "Close a view" with `history`. In a Jumble session both rows read unavailable with the reason | C14 |
 | 49 | With `--d02 --sample`: open the History view (row 48) and click an entry; run "Pin free view" with `history`: the chip says "pinned"; click other entries: the outline moves and the view stays, naming its own entry; run it again: the chip loses the word and the next click moves the view. Run "Return view to committed" with `history`: the chip says "committed" and the selection stays; click an entry: the view follows again. Stage a preview, open the preview view, set its side to "After" and hold "Flip": the stage shows "BEFORE" in the same place while it is held; with the side "Both" the control is off and says why. With `--d02` and no `--sample`, stage a preview and hold "Flip": the drawn opening changes and the note says "Flip held". "Compare with A/B wipe" reads unavailable in the palette with the reason that names the core change | C15 |
 | 50 | With `--d02`, on the base puzzle and in a Jumble session: select a piece and leave the pointer on another, then commit twists, undo and redo: both outlines stay on their pieces through each one, and a recording stepped frame by frame shows no frame without them. In a dump after a twist, `style_held` names that twist's revision with code 0. With the contact tint on: the tint is drawn again on each head that is a sample state, as the gate's adoption check already requires | C16 |
+| 51 | With `--d02`, the pointer on Global: hold Shift+V: the view presets' radial opens at the pointer; move to an entry and let V go: that preset is set and the border's switcher names it. Tap Shift+V: the menu stays open; Escape closes it. Do the same on Local with `--sample`. Check that V alone still opens the view radial, and say whether Shift+V is the key you want (the integrator's default) | block 5, the default keys |
+| 52 | With `--d02 --sample`: stage a preview, open the preview view and set its side to "After"; hold K: the stage shows "BEFORE" in the same place and the key's notice says "Flip held"; let K go: it shows "AFTER" again. With the side "Both", K says why nothing flips. With no preview waiting, K does nothing. Run "Flip preview view" from the palette: it stays flipped until run again. Repeat the hold with `--d02` and no `--sample`. Say whether K is the key you want (the integrator's default) | block 5, the default keys |
+| 53 | With `--d02 --sample`: open Tasks and press "Run task": the Tasks tab carries an open ring and a Cancel button beside it, and the tab's tooltip says what works there. Press Esc: the ring closes with a square in it. Press Cancel beside the tab: the task stops and the ring goes. Press F12 five times: every panel shows empty, loading and error whole on its plate (glyph, word, reason, and Retry on the error), then stale as stripes over content that still works, then stale and busy together, with a ring on each tab. Press Cancel beside Scripts: that panel stays stale and its ring goes. F12 again clears all. Say whether the ring and the stripes read well at a glance, and whether Cancel beside a rail button is in the way | C17 |
+| 54 | With `--d02 --sample`: open the History view (it opens right of the views) and stage a preview, so the preview view opens too. Drag the History view's tab over the views: the edge zones show and the one under the pointer fills, with a hint that says where the pane would go. Hold it over the middle of the views: the zone is crossed and the hint says "Not here" with the reason, before you let go; let go there: nothing moves and the notice says the reason. Drop it on the views' top zone: it lies above them. Drag the History view's tab onto the preview view's middle: the two are tabs; drag the shown tab to the group's right zone: it leaves the group. Press Escape during a drag: it is let go. From the palette run "Move pane" several times: the pane goes round the centre's edges; in the command bar run `pane.move left:views`: the pair moves. Say whether the zones read well, whether 8 pixels starts a drag too easily, and whether one "Move pane" row is enough | C18 |
+| 55 | With `--d02 --sample`: open the History view in Solve, so the Solve tab reads rearranged and the bar offers Reset and "Save as". Click Script, then Solve: Solve shows the History view again. Click the Solve tab once more: nothing changes. Click "Save as", type Solve and press Enter: the notice refuses a preset's name. Type Blocks and press Enter: a "Blocks" tab follows the presets and is in use. Click Solve: its edit is still there; click Reset: the preset is back. Click Gallery: its views are wider than the preset's and one notice says the session's layout is loaded; click Reset. Click "Session layout" to turn the switch off. From the palette run "Export layouts" with a file name, then "Check layout file" with that name and with damaged-layouts.json. Say whether the bar reads well with the saved tab, the name field and the toggle, and whether the toggle belongs in the bar | C19 |
+| 56 | With `--d02 --sample`: open the History view, then from the palette run the sample script "stacked" (layout.6cs). Nothing moves; a chip "Layout: Stacked" shows in the top bar and the notice says a layout is prepared. Click the chip: a sheet shows the layout as named boxes, Global over Local, with the History view's box, and says "Closes no pane". Press Escape: the sheet closes and the chip stays. Close the History view: the chip reads stale; open it: Apply is off and the sheet says why. Run the script again, open the chip and press Enter: the pair is stacked, the chip is gone and the History dock's Layout tab has one new step, "Layout preview: Stacked"; Ctrl+Alt+Z takes it back. Prepare it once more and press Delete in the sheet: nothing changes. Say whether the schematic reads as the layout, whether the boxes' names fit, and whether the chip is found | C20 |
+| 57 | With `--d02 --sample`: press 3. The layout changes to Analyse; a line after the layout tabs reads "Layout: Analyse by 3; undo Ctrl+Alt+Z" and each changed cell has a thin edge for about three seconds. Press F twice quickly: the line counts the changes before it ("+2 more"). Press M: the line has no undo key. Click another layout's tab, drag a splitter and drag a pane by its tab: no line is written for these, and the line that stood is gone. Run a layout script from the palette with Enter: its change is named without a key. Press Ctrl+Alt+Z: the line names that key and shows no undo key. Say whether the line is seen where it is, whether its words are right, whether the edge is seen and its three seconds suit, whether the line should clear by itself, and whether a click on a palette row should count as the pointer's own step, as it does now | C21 |
 
 ### 12.7 The second wave
 

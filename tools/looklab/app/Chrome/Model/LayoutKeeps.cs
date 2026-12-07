@@ -1,0 +1,272 @@
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Text;
+using System.Text.Encodings.Web;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+
+namespace Magic600.Chrome;
+
+// ADR-D03 C19 (ADR-D03.4, .5; D03-F-11): what a layout keeps.
+// - Each layout keeps its own working arrangement for the session: leaving a layout keeps the arrangement it had, and
+//   coming back shows it again. Nothing here is written anywhere by an edit.
+// - Only "Save as" writes the user's store: a named layout, which the frame then shows as a layout of its own.
+// - Only "Reset" lets a working arrangement go, so the layout shows its own arrangement again.
+// - "Load the session's layout" is on by default: the first time a layout opens, the arrangement the session holds
+//   for it takes effect, once, and the frame says so in one notice.
+// The frame carries these rules out (ChromeFrame.SelectWorkspace, ResetWorkspace, SaveWorkspace) for a host that
+// gives it a LayoutKeeps; without one a layout is its preset each time it is selected, as it always was. The session's
+// per-layout state and the user's store are the session store's in the product (K2); here they live in memory.
+public sealed class LayoutKeeps
+{
+    public const string UserPrefix = "user:", Format = "magic600-layouts";
+    public const int NameLength = 24;
+    // The record write's arguments (workspace.set): "save:<name>" is Save as, "session:on" or "session:off" the switch.
+    public const string SaveRow = "workspace.set", SaveArgument = "save:", SessionArgument = "session:";
+    public const string ExportRow = "file.layout.export", CheckRow = "file.layout.check";
+    public const string Switch = "Load the session's layout";
+    public const string NoName = "give the layout a name", NoPath = "give a file name", NothingSaved = "no layout is saved; Save as writes one";
+    public const string SwitchWords = "it takes session:on or session:off";
+
+    private readonly Dictionary<string, string> working = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, string> session = new(StringComparer.Ordinal);
+    private readonly HashSet<string> opened = new(StringComparer.Ordinal);
+    private readonly List<string> names = new();
+    private readonly Dictionary<string, string> saved = new(StringComparer.OrdinalIgnoreCase);
+
+    // The switch, the user's store or the session's layouts changed: the frame draws its bar again.
+    public event Action? Changed;
+    public bool LoadSession { get; private set; } = true;
+    // How often the user's store was written: only Save as counts here.
+    public int Writes { get; private set; }
+
+    // ----- the session: one working arrangement per layout -----
+
+    public string? Working(string id) => working.TryGetValue(id, out string? kept) ? kept : null;
+
+    // Leaving a layout: the arrangement it had is kept when it is not the layout's own.
+    public void Keep(string id, string arrangement, string own)
+    {
+        opened.Add(id);
+        if (arrangement == own) working.Remove(id); else working[id] = arrangement;
+    }
+
+    // Reset: the working arrangement goes, and the session's layout does not come back in its place.
+    public void Forget(string id) { working.Remove(id); opened.Add(id); }
+
+    // Selecting a layout: the frame leaves `from` (null while it stands in none) with its arrangement kept, and shows
+    // `to`: the layout's own arrangement, then the one it kept, or the session's the first time. `baseline` is the
+    // layout's own arrangement as this frame stores it, which "rearranged" is measured against; `said` is the one
+    // notice of a session's layout. A layout whose own arrangement is refused is not entered, and nothing changes.
+    public bool Enter(FrameModel model, string? from, string fromOwn, string to, string name, string own, out string baseline, out string? said)
+    {
+        baseline = fromOwn; said = null;
+        string before = model.Store();
+        if (!model.Apply(own)) return false;
+        if (from != null) Keep(from, before, fromOwn);
+        baseline = model.Store();
+        if (Working(to) is { } kept) model.Apply(kept);
+        else if (TakeSession(to) is { } held)
+        {
+            if (model.Apply(held)) said = SessionNotice(name);
+            else { said = Refused(name + ": the session's layout", model.Refusal ?? "it cannot be read"); model.Apply(own); }
+        }
+        return true;
+    }
+
+    // Reset: the layout shows its own arrangement again; `model` is the frame's when the layout is the one in use.
+    public bool Reset(FrameModel? model, string id, string own) { Forget(id); return model == null || model.Apply(own); }
+
+    // Save as: the arrangement in force is written under the name, and the layout the frame leaves keeps its edits.
+    public string SaveAs(FrameModel model, string from, string fromOwn, string name)
+    {
+        string arrangement = model.Store();
+        Keep(from, arrangement, fromOwn);
+        return Save(name, arrangement);
+    }
+
+    // ----- the session's layout (ADR-D03.5) -----
+
+    public bool HasSession => session.Count > 0;
+    public IEnumerable<string> SessionLayouts => session.Keys;
+
+    // The arrangement the session holds for a layout. One that fails the check is refused whole: nothing is held.
+    public string? SetSession(string id, string arrangement)
+    {
+        if (ArrangementReason(arrangement) is { } reason) return reason;
+        session[id] = arrangement; opened.Remove(id);
+        Safe.Raise(Changed);
+        return null;
+    }
+
+    // The first time a layout opens: the session's arrangement for it, with the switch on. It is given once.
+    public string? TakeSession(string id)
+    {
+        if (!opened.Add(id) || !LoadSession) return null;
+        return session.TryGetValue(id, out string? held) ? held : null;
+    }
+
+    public string? SwitchReason(string? argument) => SwitchOf(argument) switch
+    {
+        null => SwitchWords,
+        { } on when on == LoadSession => Switch + " is " + (on ? "on" : "off") + " already",
+        _ => null,
+    };
+
+    public static bool? SwitchOf(string? argument) => argument switch { SessionArgument + "on" => true, SessionArgument + "off" => false, _ => null };
+
+    public string SetLoadSession(bool on)
+    {
+        LoadSession = on;
+        Safe.Raise(Changed);
+        return Switch + ": " + (on ? "on; a layout first opens as the session left it" : "off; a layout opens at its own arrangement");
+    }
+
+    public static string SessionNotice(string layout) => layout + ": the session's layout is loaded; Reset restores the layout's own";
+
+    // ----- the user's store: only Save as writes it (ADR-D03.4) -----
+
+    public IReadOnlyList<string> Saved => names.Select(name => UserPrefix + name).ToArray();
+    public string? Stored(string id) => NameOf(id) is { } name && saved.TryGetValue(name, out string? stored) ? stored : null;
+    public string? Name(string id) => NameOf(id) is { } name && saved.ContainsKey(name) ? names.First(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase)) : null;
+    private static string? NameOf(string id) => id.StartsWith(UserPrefix, StringComparison.Ordinal) ? id.Substring(UserPrefix.Length) : null;
+
+    public static string? SaveName(string? argument) =>
+        argument != null && argument.StartsWith(SaveArgument, StringComparison.Ordinal) ? argument.Substring(SaveArgument.Length).Trim() : null;
+
+    // Why a name cannot be saved under, or null. A preset keeps its name: a saved layout never stands in for one.
+    public static string? NameReason(string? name, IEnumerable<string> presets)
+    {
+        name = name?.Trim();
+        if (string.IsNullOrEmpty(name)) return NoName;
+        if (name.Length > NameLength) return "a layout's name has at most " + NameLength + " characters";
+        if (!name.All(c => char.IsLetterOrDigit(c) || c is ' ' or '-' or '_')) return "a layout's name takes letters, digits, spaces, hyphens and underscores";
+        if (presets.Any(preset => string.Equals(preset, name, StringComparison.OrdinalIgnoreCase))) return name + " is a preset's name; a saved layout takes another";
+        return null;
+    }
+
+    // Save as: writes the named layout and gives its id. A name that is saved already is written over.
+    public string Save(string name, string arrangement)
+    {
+        name = name.Trim();
+        int at = names.FindIndex(n => string.Equals(n, name, StringComparison.OrdinalIgnoreCase));
+        if (at >= 0) names[at] = name; else names.Add(name);
+        saved[name] = arrangement; Writes++;
+        string id = UserPrefix + name;
+        working.Remove(id); opened.Add(id);
+        Safe.Raise(Changed);
+        return id;
+    }
+
+    public static string SavedLine(string name, bool over) => (over ? "Saved over the layout " : "Saved as the layout ") + name;
+    public bool IsSaved(string name) => saved.ContainsKey(name.Trim());
+
+    // ----- the user's layouts as a file (CR-D03-8: file.layout.export and file.layout.check, as file.keymap.*) -----
+
+    public string Export()
+    {
+        using var memory = new MemoryStream();
+        using (var w = new Utf8JsonWriter(memory, new JsonWriterOptions { Indented = true, Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping }))
+        {
+            w.WriteStartObject(); w.WriteString("format", Format); w.WriteNumber("version", 1);
+            w.WriteStartArray("layouts");
+            foreach (string name in names)
+            {
+                w.WriteStartObject(); w.WriteString("name", name);
+                w.WritePropertyName("arrangement"); using (JsonDocument d = JsonDocument.Parse(saved[name])) d.RootElement.WriteTo(w);
+                w.WriteEndObject();
+            }
+            w.WriteEndArray(); w.WriteEndObject();
+        }
+        return Encoding.UTF8.GetString(memory.ToArray()) + "\n";
+    }
+
+    public static string Count(int layouts) => layouts == 1 ? "1 layout" : layouts + " layouts";
+    public string ExportLine(string path) => "Exported " + Count(names.Count) + " to " + path;
+
+    // A layout file is checked whole: one layout that fails refuses the file, and the reason names it.
+    public static (IReadOnlyList<(string Name, string Arrangement)> Layouts, string? Reason) Read(string text, IEnumerable<string> presets)
+    {
+        var layouts = new List<(string, string)>();
+        try
+        {
+            using JsonDocument d = J.Parse(text);
+            JsonElement root = J.Root(d, Format, "layouts");
+            if (root.GetProperty("layouts").ValueKind != JsonValueKind.Array) throw J.Error("layouts", "expected a list");
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (JsonElement layout in root.GetProperty("layouts").EnumerateArray())
+            {
+                J.Keys(layout, "layout", "name", "arrangement");
+                string name = J.Text(layout, "name");
+                if (NameReason(name, presets) is { } named) throw J.Error(name, named);
+                if (!seen.Add(name)) throw J.Error(name, "repeated layout");
+                string arrangement = layout.GetProperty("arrangement").GetRawText();
+                if (ArrangementReason(arrangement) is { } reason) throw J.Error(name, reason);
+                layouts.Add((name, arrangement));
+            }
+        }
+        catch (Exception ex) when (ex is FormatException or JsonException or KeyNotFoundException) { return (Array.Empty<(string, string)>(), ex.Message); }
+        return (layouts, null);
+    }
+
+    public static string CheckLine(string path, string text, IEnumerable<string> presets, out bool refused)
+    {
+        var (layouts, reason) = Read(text, presets);
+        refused = reason != null;
+        return reason == null ? path + ": " + Count(layouts.Count) + ", each a legal arrangement" : Refused(path, reason);
+    }
+
+    public string? ExportReason(string? path) => names.Count == 0 ? NothingSaved : string.IsNullOrWhiteSpace(path) ? NoPath : null;
+    public static string? CheckReason(string? path, bool exists) => string.IsNullOrWhiteSpace(path) ? NoPath : exists ? null : "no file is named " + path;
+
+    // The reset row's argument ("layout:solve", or none for the layout in use) and why it would do nothing.
+    public const string ResetWords = "it takes a layout, as layout:solve, or none for the layout in use";
+    public string? ResetReason(string? argument, string inUse, bool rearranged, Func<string, bool> known, Func<string, string> name, Func<string, bool> preset)
+    {
+        string? id = argument == null ? inUse : argument.StartsWith("layout:", StringComparison.Ordinal) && argument.Length > 7 ? argument.Substring(7) : null;
+        if (id == null) return ResetWords;
+        if (!known(id)) return "no layout is named " + id;
+        if (id == inUse ? !rearranged : Working(id) == null) return name(id) + " is " + (preset(id) ? "at its preset" : "as it was saved") + " already";
+        return null;
+    }
+    public static string? ResetLayout(string? argument) => argument != null && argument.StartsWith("layout:", StringComparison.Ordinal) ? argument.Substring(7) : null;
+
+    // ----- sample data (ADR-D03 runs on sample data only) -----
+
+    // The sample session left the Gallery layout with its views wider; and two layout files, one of them damaged.
+    public const string SampleLayout = "gallery", SampleFile = "sample-layouts.json", DamagedFile = "damaged-layouts.json";
+
+    public static string? SampleSession(WorkspaceSet presets)
+    {
+        if (!presets.Stored.TryGetValue(SampleLayout, out string? own) || JsonNode.Parse(own) is not JsonObject root || root["centre"] is not JsonObject centre || !centre.ContainsKey("ratio")) return null;
+        centre["ratio"] = .4;
+        return root.ToJsonString();
+    }
+
+    public static IReadOnlyDictionary<string, string> SampleFiles(WorkspaceSet presets)
+    {
+        string first = presets.Stored[presets.Order[0]];
+        string File(params (string Name, string Arrangement)[] layouts) =>
+            "{\"format\":\"" + Format + "\",\"version\":1,\"layouts\":[" + string.Join(",", layouts.Select(l => "{\"name\":\"" + l.Name + "\",\"arrangement\":" + l.Arrangement + "}")) + "]}\n";
+        JsonObject tabbed = (JsonObject)JsonNode.Parse(first)!;
+        tabbed["centre"] = new JsonObject { ["tabs"] = new JsonArray("pair", "editor"), ["active"] = 0 };
+        string wide = SampleSession(presets) ?? first;
+        return new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [SampleFile] = File(("Wide views", wide), ("Plain", first)),
+            [DamagedFile] = File(("Wide views", wide), ("Editor over views", tabbed.ToJsonString())),
+        };
+    }
+
+    public static string Refused(string path, string reason) => path + " is refused whole: " + reason;
+
+    // One validator on every route (ADR-D03.6): the frame's own, on a frame with a panel in each dock.
+    public static string? ArrangementReason(string arrangement)
+    {
+        var probe = new FrameModel();
+        foreach (DockSide side in probe.Docks.Keys) probe.AddDockPanel(side, "probe." + side);
+        return probe.Apply(arrangement) ? null : probe.Refusal;
+    }
+}

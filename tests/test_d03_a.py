@@ -1490,5 +1490,60 @@ class A19SettingsSearch(unittest.TestCase):
         self.assertIn("| 43 | With `--d02`: open the palette and type \"settings\"", framework)
 
 
+class CaptureMenus(unittest.TestCase):
+    """Block 3's capture-only script (the integrator's request, 7 December 2026): d03-a-menus is played for its
+    pictures, so its expectation checks the steps and the error lamp alone."""
+
+    def setUp(self):
+        sys.path.insert(0, str(SHELL))
+        try:
+            self.a, self.run = __import__("d03_a"), __import__("d02_run")
+        finally:
+            sys.path.remove(str(SHELL))
+        self.script = json.loads(text(SHELL / "d02_scripts" / "d03-a-menus.json"))
+
+    def played(self) -> list[str]:
+        names = ["start"]
+        for step in self.script["steps"]:
+            if "wait_ms" in step:
+                names.append(f"wait {step['wait_ms']} ms")
+            elif "chord" in step or "text" in step:
+                names.append("chord " + step["chord"] if "chord" in step else "text " + step["text"])
+            elif "command" in step:
+                names.append("command " + step["command"] + (" " + step["argument"] if "argument" in step else ""))
+            else:
+                names.append(f"unknown {sorted(step)}")
+        return names
+
+    def good(self) -> list[dict]:
+        return [{"step": index, "do": step, "errors": {"lamp": True, "count": 0, "failures": 0, "last": None}}
+                for index, step in enumerate(self.a.MENUS_STEPS)]
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode_on_the_base_puzzle(self):
+        self.assertEqual(self.played(), self.a.MENUS_STEPS)
+        self.assertEqual((self.script["name"], self.script["puzzle"]), ("d03-a-menus", "jumble-off"))
+        self.assertIn("d03-a-menus", self.run.IN_SAMPLE_MODE)
+        self.assertIn("capture only", self.script["note"])
+
+    def test_the_expectation_checks_the_steps_and_the_lamp_alone(self):
+        expect = self.run.EXPECT["d03-a-menus"]
+        self.assertEqual(expect(self.good(), {}, None), [])
+        missed = self.good(); missed[7]["do"] += " (not pressed: no key)"
+        self.assertTrue(any("the steps written were" in problem for problem in expect(missed, {}, None)))
+        lit = self.good(); lit[2]["errors"] = {"lamp": True, "count": 1, "failures": 1, "last": "InvalidOperationException"}
+        self.assertTrue(any("step 2: the error lamp" in problem for problem in expect(lit, {}, None)))
+        bare = self.good(); bare[0]["errors"] = {}
+        self.assertTrue(any("step 0: the error lamp" in problem for problem in expect(bare, {}, None)))
+
+    def test_each_row_and_argument_is_one_the_shell_carries(self):
+        rows = [(step["command"], step.get("argument")) for step in self.script["steps"] if "command" in step]
+        self.assertEqual(rows, [("radial.edit", "radial.view"), ("settings.show", "appearance.density"), ("learn.card.open", "LV8")])
+        keymap = json.loads(text(LAB / "data" / "design" / "keymap.json"))
+        self.assertIn("radial.view", json.dumps(keymap))
+        self.assertIn('Add("appearance.density", AppearanceArea, "Density", AppearancePanel, ChoiceControl("Density"),', text(LAB / "app" / "Chrome" / "Model" / "Settings.cs"))
+        levels = {level["id"]: level for level in json.loads(text(LAB / "data" / "learn" / "levels.json"))["levels"]}
+        self.assertIsNotNone(levels["LV8"]["reward"])  # the card the script opens carries a reward line (E8)
+
+
 if __name__ == "__main__":
     unittest.main()

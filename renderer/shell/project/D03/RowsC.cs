@@ -23,6 +23,29 @@ public sealed class RowsC : IShellRows
     /// <summary>C4: the frame whose free panes' heads carry the frame-wide marks (Shell.cs sets it; wiring only).</summary>
     internal static Func<ChromeFrame?>? Frame { get; set; }
 
+    /// <summary>C19 (ADR-D03.4; CR-D03-8): the command table's reset row of the layout history, which the bar's Reset
+    /// runs with D02 on; and the layout files of the sample store, which lives in memory.</summary>
+    public const string LayoutResetRow = "work.layout.reset";
+    internal static MemoryDocumentStore LayoutFiles { get; private set; } = new();
+    private static LayoutKeeps? Keeps => Frame?.Invoke() is { } framed && GodotObject.IsInstanceValid(framed) ? framed.Keeps : null;
+
+    /// <summary>C20 (ADR-D03.6): the layout history's named step, and its step count with the newest step's name
+    /// (ShellChrome sets both in sample mode; wiring only).</summary>
+    internal static Action<string, Action>? LayoutStep { get; set; }
+    internal static Func<(int Count, string? Newest)>? LayoutSteps { get; set; }
+
+    /// <summary>C20: Apply, the solver's action, by the preview's id: the held value becomes the frame's arrangement as
+    /// one named step of the layout history. A refusal is said and no step is made.</summary>
+    internal static void ApplyPreview(ChromeFrame frame, string id)
+    {
+        if (frame.Previews?.Current is not { } preview) return;
+        if (frame.Previews.ApplyReason(id) is { } reason) { frame.Say(reason, true); return; }
+        string? refused = null;
+        void Apply() => refused = frame.ApplyLayoutPreview(id);
+        if (LayoutStep != null) LayoutStep(LayoutPreviews.StepName(preview), Apply); else Apply();
+        if (refused != null) frame.Say(refused, true);
+    }
+
     /// <summary>
     /// C7 (D03-C-04 part): the draft row camera.link, with no key; and, in sample mode, view.residuals (the LV3 card's
     /// row, a table row): it opens an orbit's rail cell in place.
@@ -30,6 +53,9 @@ public sealed class RowsC : IShellRows
     public bool Handles(string command, string? argument) =>
         command == ViewLink.Row || command == LocalPlans.DefaultRow || command == ViewPresets.RadialRow || (command == ResidualsView.Row && Sample?.Invoke() != null)
         || ((command == HistoryViews.OpenRow || command == HistoryViews.CloseRow) && argument == HistoryViews.Source && HistoryView != null)
+        || (command == PaneMoves.Row && Frame?.Invoke() != null)
+        || ((command == LayoutResetRow || command == LayoutKeeps.ExportRow || command == LayoutKeeps.CheckRow) && Keeps != null)
+        || (command == PreviewFlips.Row && Compared != null)
         || ((command == FreeViews.PinRow || command == FreeViews.ReturnRow) && Views != null)
         || command == FreeViews.WipeRow;
 
@@ -51,13 +77,20 @@ public sealed class RowsC : IShellRows
     internal static ViewPresets? Presets { get; set; }
 
     /// <summary>
+    /// ADR-D03.17 by a key: the preview view's model whose stage the flip row flips, with D02 on (the sample's preview
+    /// in sample mode, the session's otherwise). Without it the draft row view.compare.flip is not handled here.
+    /// </summary>
+    internal static Func<PreviewModel?>? Compared { get; set; }
+
+    /// <summary>
     /// Drops what the frame's chrome set here (the history view, the free views and the presets) with the frame that
     /// set it: RowsA.Forget calls it after its own owner check, so an older frame leaving the tree leaves a newer
     /// shell's state alone. Sample and Frame are Shell.cs's, which clears them itself.
     /// </summary>
     internal static void Forget()
     {
-        HistoryView = null; Views = null; Presets = null;
+        HistoryView = null; Views = null; Presets = null; Compared = null;
+        LayoutFiles = new MemoryDocumentStore(); LayoutStep = null; LayoutSteps = null;
     }
     private static (string Id, string Name) Routed() =>
         Frame?.Invoke() is { } frame && ReferenceEquals(frame.RoutedView, frame.Local) ? (ViewPresets.Local, "Local") : (ViewPresets.Global, "Global");
@@ -76,6 +109,11 @@ public sealed class RowsC : IShellRows
         FreeViews.PinRow => Views?.PinReason(argument),
         FreeViews.ReturnRow => Views?.ReturnReason(argument),
         FreeViews.WipeRow => FreeViews.WipeReason,
+        PreviewFlips.Row => PreviewFlips.Reason(Compared?.Invoke(), argument),
+        PaneMoves.Row => Frame?.Invoke() is { } framed ? PaneMoves.Reason(framed.Model, argument) : PaneMoves.NoPane,
+        LayoutResetRow => Frame?.Invoke()?.ResetReason(argument),
+        LayoutKeeps.ExportRow => Keeps?.ExportReason(argument),
+        LayoutKeeps.CheckRow => LayoutKeeps.CheckReason(argument, argument != null && LayoutFiles.Read(argument) != null),
         _ => null,
     };
 
@@ -119,6 +157,40 @@ public sealed class RowsC : IShellRows
             return;
         }
         if (command == FreeViews.WipeRow) return;
+        // C18 (ADR-D03.3): "Move pane", the keyboard's move of a centre pane to an edge; the frame says where it went.
+        if (command == PaneMoves.Row)
+        {
+            if (Frame?.Invoke() is { } framed && PaneMoves.Run(framed.Model, argument, framed.PaneTitle) is { } moved) framed.Say(moved);
+            return;
+        }
+        // C19 (ADR-D03.4): Reset is the one way back to a layout's own arrangement; the layout history records it.
+        if (command == LayoutResetRow)
+        {
+            Frame?.Invoke()?.ResetWorkspace(LayoutKeeps.ResetLayout(argument));
+            return;
+        }
+        // C19 (CR-D03-8): the user's layouts as a file of the sample store, and a file's check, which refuses it whole.
+        if (command == LayoutKeeps.ExportRow || command == LayoutKeeps.CheckRow)
+        {
+            if (Frame?.Invoke() is not { Keeps: { } keeps } framed || argument == null) return;
+            if (command == LayoutKeeps.ExportRow)
+            {
+                LayoutFiles.Write(argument, System.Text.Encoding.UTF8.GetBytes(keeps.Export()));
+                framed.Say(keeps.ExportLine(argument));
+            }
+            else if (LayoutFiles.Read(argument) is { } bytes)
+            {
+                framed.Say(LayoutKeeps.CheckLine(argument, System.Text.Encoding.UTF8.GetString(bytes), framed.PresetNames, out bool refused), refused);
+            }
+            return;
+        }
+        // ADR-D03.17 by a key: the preview view's stage shows its other state. A key holds it (the frame's key hold
+        // ends it with the key's release); without a key it stays until the row runs again.
+        if (command == PreviewFlips.Row)
+        {
+            if (PreviewFlips.Run(Compared?.Invoke(), argument, asked?.Kind == "key") is { } flipped) Frame?.Invoke()?.Say(flipped);
+            return;
+        }
         // C12 (ADR-D03.18): the routed view's presets as a radial menu; an entry runs the preset's own row.
         if (command == ViewPresets.RadialRow)
         {
@@ -147,6 +219,13 @@ public sealed class RowsC : IShellRows
     /// drawn by every view's style: Global and Local), and, in sample mode, the strip's Target position and its anchors
     /// in each view as that view's anchor layer places them. Reads only.
     /// </summary>
+    private static SortedDictionary<string, object?> Panels(PanelStates states)
+    {
+        var said = new SortedDictionary<string, object?>(StringComparer.Ordinal);
+        foreach (string id in states.Known) if (states.Says(id) is var says && says != PanelStates.Id(PanelCondition.Ready)) said[id] = says;
+        return said;
+    }
+
     public void Dump(IDictionary<string, object?> line)
     {
         var views = new SortedDictionary<string, object?>(StringComparer.Ordinal)
@@ -159,6 +238,38 @@ public sealed class RowsC : IShellRows
             },
             // C7: whether Global's and Local's rotation is linked.
             ["linked"] = ShellLocal.Linked,
+            // ADR-D03.17 by a key: whether the preview view's stage is flipped (none where no row flips it).
+            ["flipped"] = Compared?.Invoke()?.Flipped,
+            // C18: the centre's arrangement in one line (none without a frame).
+            ["centre"] = Frame?.Invoke() is { } arranged && GodotObject.IsInstanceValid(arranged) ? PaneMoves.Describe(arranged.Model.Centre) : null,
+            // C20: how the pair is arranged, side by side or stacked (none without a frame).
+            ["pair"] = Frame?.Invoke() is { } paired && GodotObject.IsInstanceValid(paired) ? paired.Model.PairArrangement : null,
+            // C19: the layout in use, whether it is rearranged, the layouts the user saved, how often the user's store
+            // was written and the session's switch (none where the frame keeps no layouts).
+            ["layouts"] = Frame?.Invoke() is { Keeps: { } keeps } kept && GodotObject.IsInstanceValid(kept) ? new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["in_use"] = kept.Workspace, ["rearranged"] = kept.WorkspaceModified, ["saved"] = keeps.Saved.Select(id => keeps.Name(id)).ToArray(),
+                ["writes"] = keeps.Writes, ["session"] = keeps.LoadSession,
+            } : null,
+            // C20: the layout a program prepared (none where none is held): its id and name, whether it is stale,
+            // the panes it would close and open, and whether its sheet is open; and the layout history's step count
+            // with the newest step's name (none outside sample mode).
+            ["layout_preview"] = Frame?.Invoke() is { Previews: { Current: { } preview } previews } previewing && GodotObject.IsInstanceValid(previewing) ? new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["id"] = preview.Id, ["name"] = preview.Name, ["stale"] = previews.Stale, ["closes"] = previews.Closes(preview.Value).ToArray(), ["opens"] = previews.Opens(preview.Value).ToArray(),
+                ["sheet"] = previewing.PreviewSheet is { IsOpen: true },
+            } : null,
+            ["layout_steps"] = LayoutSteps?.Invoke() is { } stepped ? new object?[] { stepped.Count, stepped.Newest } : null,
+            // C21: the line of the last layout change that the pointer did not make, as the bar shows it, with its
+            // parts, and the cells that carry the one-time mark: by the model, and as the layer draws them (none
+            // where the frame names no change).
+            ["layout_change"] = Frame?.Invoke() is { Changes: { } changes } changing && GodotObject.IsInstanceValid(changing) ? new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["line"] = changing.LayoutLine, ["kind"] = changes.Line?.Kind, ["what"] = changes.Line?.What, ["others"] = changes.Line?.Others, ["key"] = changes.Line?.Key,
+                ["marked"] = changes.Marked.ToArray(), ["drawn"] = changing.ChangeMarks is { Visible: true } layer ? layer.Cells.ToArray() : System.Array.Empty<string>(),
+            } : null,
+            // C17: each panel that is not ready and idle, by its content and "+busy" or "+armed" (none without a frame).
+            ["panels"] = Frame?.Invoke() is { } framed && GodotObject.IsInstanceValid(framed) ? Panels(framed.PanelStates) : null,
             // C10: the steps the pan has taken (a Ctrl+left drag), so a run can tell a pan from a turn.
             ["pan_steps"] = ShellJumble.Pan.Steps,
             // C11: the Local plan in force by its name (none without sample data), and whether Local re-frames.

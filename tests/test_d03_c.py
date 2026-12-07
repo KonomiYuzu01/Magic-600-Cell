@@ -65,6 +65,8 @@ def played(script: dict) -> list[str]:
             names.append("text " + step["text"])
         elif "command" in step:
             names.append("command " + step["command"] + (" " + step["argument"] if "argument" in step else ""))
+        elif "click_control" in step or "hover_control" in step:
+            names.append("click " + step["click_control"] if "click_control" in step else "hover " + step["hover_control"])
         else:
             names.append(f"unknown {sorted(step)}")
     return names
@@ -1372,14 +1374,17 @@ class C12PresetsAndPickLayer(unittest.TestCase):
         # A view that offers no preset carries no switcher.
         self.assertIn("view.Tools.GetNodeOrNull(NodeName) != null || presets.Of(id).Entries.Count == 0) continue;", switcher)
 
-    def test_the_radial_row_is_a_draft_row_with_no_key(self):
+    def test_the_radial_row_is_a_draft_row_with_shift_v_in_the_view_contexts(self):
         rows = {row["id"]: row for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
         row = rows["view.preset.radial"]
         self.assertEqual((row["label"], row["kind"], row["request"], row["contexts"]), ("View presets", "view", "CR-D03-12", ["puzzle"]))
         table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
         self.assertNotIn("view.preset.radial", table)
-        keymap = text(LAB / "data" / "design" / "keymap-d03.json") + text(LAB / "data" / "design" / "keymap.json")
-        self.assertNotIn("view.preset.radial", keymap)
+        # Its default key is the integrator's (7 December 2026): Shift+V, in the two view contexts of the D03 overlay.
+        self.assertNotIn("view.preset.radial", text(LAB / "data" / "design" / "keymap.json"))
+        over = json.loads(text(LAB / "data" / "design" / "keymap-d03.json"))["bindings"]
+        self.assertEqual([b for b in over if b["command"] == "view.preset.radial"],
+                         [{"key": "Shift+V", "context": context, "command": "view.preset.radial"} for context in ("global-view", "local-view")])
         c = text(PROJECT / "D03" / "RowsC.cs")
         self.assertIn("ViewPresets.RadialRow => Presets is { } presets && RowsA.OpenRadial != null ? presets.RadialReason(Routed().Id, argument) : ViewPresets.NoPresets,", c)
         for key in ("global_preset", "local_preset", "pick_layers", "preset_switchers", "pick_words"):
@@ -1455,6 +1460,128 @@ class C12PresetsAndPickLayer(unittest.TestCase):
         outside = self.good(); outside[2]["sample"] = False
         self.assertTrue(any("outside sample mode" in problem for problem in self.problems(outside)))
         self.assertTrue(self.problems(self.good()[:-1]))
+
+
+class CaptureViews(unittest.TestCase):
+    """Block 4's capture-only script (the integrator's request, 7 December 2026): d03-c-views is played for its
+    pictures, so its expectation checks the steps and the error lamp alone. These pin the script, the names its clicks
+    find, and the rows it runs."""
+
+    def setUp(self):
+        self.c = imported("d03_c")
+        self.script = json.loads(text(SHELL / "d02_scripts" / "d03-c-views.json"))
+
+    def good(self) -> list[dict]:
+        return [{"step": index, "do": step, "errors": {"lamp": True, "count": 0, "failures": 0, "last": None}}
+                for index, step in enumerate(self.c.VIEWS_STEPS)]
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode_on_the_base_puzzle(self):
+        run = imported("d02_run")
+        self.assertEqual(played(self.script), self.c.VIEWS_STEPS)
+        self.assertEqual((self.script["name"], self.script["puzzle"]), ("d03-c-views", "jumble-off"))
+        self.assertIn("d03-c-views", run.IN_SAMPLE_MODE)
+        self.assertNotIn("d03-c-views", run.ON_FIXTURE)
+        self.assertIn("capture only", self.script["note"])
+
+    def test_the_expectation_checks_the_steps_and_the_lamp_alone(self):
+        expect = imported("d02_run").EXPECT["d03-c-views"]
+        self.assertEqual(expect(self.good(), {}, None), [])
+        missed = self.good(); missed[4]["do"] += " (not found)"
+        self.assertTrue(any("the steps written were" in problem for problem in expect(missed, {}, None)))
+        lit = self.good(); lit[6]["errors"] = {"lamp": True, "count": 1, "failures": 1, "last": "FileNotFoundException"}
+        self.assertTrue(any("step 6: the error lamp" in problem for problem in expect(lit, {}, None)))
+        self.assertTrue(expect(self.good()[:-1], {}, None))
+        # Nothing of the views is judged: a dump with no view words passes.
+        self.assertNotIn("c_views", json.dumps(self.good()))
+
+    def test_each_click_finds_a_control_the_frame_names(self):
+        panels = text(LAB / "app" / "Chrome" / "Ui" / "SessionPanels.cs")
+        self.assertIn('public static string EntryName(int index) => "HistoryEntry" + index.ToString(CultureInfo.InvariantCulture);', panels)
+        # Only a dock whose host follows the selection names its entries, and the name is the row's own name label.
+        selects = panels[panels.index("        if (Selects)\n        {\n            row.FocusMode = FocusModeEnum.All;"):]
+        self.assertIn('if (row.FindChild("EntryWords", true, false)?.GetChild(0) is Label named) named.Name = EntryName(index);', selects[:900])
+        self.assertIn('button.Name = "DockRail_" + panel.Id.Replace(\'.\', \'_\');', text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
+        self.assertIn('public const string HistoryPanel = "history.sample";', text(LAB / "app" / "Live" / "SampleMount.cs"))
+        self.assertIn('(DockSide.Right, "inspector", "Inspector", "panel.inspector")', text(PROJECT / "ShellChrome.cs"))
+        self.assertIn('choose.Name = "Scope" + scope;', text(LAB / "app" / "Chrome" / "Ui" / "InspectorPanels.cs"))
+        self.assertIn('ViewName = name; Name = name + "Frame";', text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
+        clicks = [step.get("click_control") or step.get("hover_control") for step in self.script["steps"] if "click_control" in step or "hover_control" in step]
+        self.assertEqual(clicks, ["DockRail_history_sample", "HistoryEntry1", "HistoryEntry3", "GlobalFrame", "DockRail_inspector", "ScopeGlobal"])
+        # The d03-ui lane holds the entry's name on a followed dock.
+        check = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn("history.List.FindChild(HistoryPanel.EntryName(0), true, false) is Label named && named.Text == moves.Entries[0].Name", check)
+
+    def test_each_row_is_one_the_shell_carries(self):
+        rows = [(step["command"], step.get("argument")) for step in self.script["steps"] if "command" in step]
+        self.assertEqual(rows, [("view.open", "history"), ("view.pin", "history"), ("view.preset.radial", None)])
+        self.assertIn('public const string Pane = "history.view"', text(LAB / "app" / "Chrome" / "Model" / "HistoryViews.cs"))
+        self.assertIn('Source = "history"', text(LAB / "app" / "Chrome" / "Model" / "HistoryViews.cs"))
+        self.assertIn('PinRow = "view.pin"', text(LAB / "app" / "Chrome" / "Model" / "FreeViews.cs"))
+        self.assertIn('public const string RadialRow = "view.preset.radial";', text(LAB / "app" / "Chrome" / "Model" / "ViewPresets.cs"))
+
+
+class TwoDefaultKeys(unittest.TestCase):
+    """Block 5's first step (the integrator's defaults, 7 December 2026; checked at the sitting): Shift+V opens the
+    view presets' radial in the two view contexts (ADR-D03.18's held key), and K holds the preview view's flip while a
+    preview waits (ADR-D03.17), by the draft row view.compare.flip (CR-D03-18). The behaviour is the console tests'
+    (D03C15TheFlipRowByAKeyAndWithout, D03TheTwoDefaultKeysCollideWithNothing) and the d03-ui lane's; these pin the
+    data, the shell's wiring and the record."""
+
+    def test_the_two_keys_are_bound_in_the_overlay_and_nowhere_else(self):
+        design = LAB / "data" / "design"
+        base = json.loads(text(design / "keymap.json"))
+        over = json.loads(text(design / "keymap-d03.json"))["bindings"]
+        self.assertEqual([b for b in over if b["key"].split("+")[-1] == "K"], [{"key": "K", "context": "preview", "command": "view.compare.flip"}])
+        self.assertEqual([(b["context"], b["command"]) for b in over if b["key"] == "Shift+V"],
+                         [("global-view", "view.preset.radial"), ("local-view", "view.preset.radial")])
+        self.assertEqual([b for b in base["bindings"] if b["key"] == "Shift+V" or b["key"].split("+")[-1] == "K"], [])
+        seats = [key["key"] for key in base["seats"]["retained"]] + [seat["key"] for seat in base["seats"]["held"]]
+        self.assertFalse({"K", "V"} & set(seats))
+        for other in sorted((design / "keymaps").glob("*.json")):
+            self.assertEqual([b for b in json.loads(text(other))["bindings"] if b["key"] == "Shift+V" or b["key"].split("+")[-1] == "K"], [], other.name)
+        self.assertIn('public const string SplitKey = "Backslash", PreviewKey = "Down";', text(LAB / "app" / "Chrome" / "Model" / "JumbleViews.cs"))
+
+    def test_the_flip_has_a_draft_row(self):
+        drafts = json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))
+        row = {row["id"]: row for row in drafts["commands"]}["view.compare.flip"]
+        self.assertEqual((row["label"], row["kind"], row["request"], row["contexts"]), ("Flip preview view", "view", "CR-D03-18", ["any"]))
+        self.assertIn("the view presets' radial has Shift+V there and the preview view's flip has K in the preview context", drafts["note"])
+        table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertNotIn("view.compare.flip", table)
+        flips = text(LAB / "app" / "Chrome" / "Model" / "PreviewFlips.cs")
+        self.assertIn('public const string Row = "view.compare.flip";', flips)
+        self.assertIn(": stage.Side == PreviewSide.Both ? PreviewModel.FlipsNothing : null;", flips)
+        self.assertIn("byKey || (argument == null ? !flipped : argument is \"on\" or \"true\");", flips)
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        self.assertIn("| CR-D03-18 | `view.compare.flip`", framework)
+
+    def test_the_shell_carries_the_row_and_holds_its_key(self):
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("|| (command == PreviewFlips.Row && Compared != null)\n", c)
+        self.assertIn("PreviewFlips.Row => PreviewFlips.Reason(Compared?.Invoke(), argument),", c)
+        self.assertIn('if (PreviewFlips.Run(Compared?.Invoke(), argument, asked?.Kind == "key") is { } flipped) Frame?.Invoke()?.Say(flipped);', c)
+        self.assertIn("HistoryView = null; Views = null; Presets = null; Compared = null;", c)
+        self.assertIn('["flipped"] = Compared?.Invoke()?.Flipped,', c)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn('var keyHold = new KeyHold { Name = "KeyHold" };', chrome)
+        self.assertIn("frame.AddChild(keyHold);", chrome)
+        # The key's row runs first, then the hold takes the key: the same binding the radial's hold reads.
+        ran = chrome.index("RunKey(binding.Key, row.Command, row.Argument, row.Label, UserEvent.Key(binding.Key));")
+        held = chrome.index("keyHold.HoldFlip(row, RowsC.Compared?.Invoke());")
+        self.assertLess(ran, held)
+        self.assertLess(chrome.index("if (radial.IsOpen && radial.Menu?.Id == binding.Command) radial.Hold(binding.Key);"), held)
+        # The stage is the sample's preview in sample mode and the session's otherwise, each set with D02 on.
+        sample = chrome.index("RowsC.Compared = () => sample.Demo.Preview;")
+        self.assertLess(chrome.index("sample.Demo.PreviewView.Flips = true; sample.Demo.PreviewView.Refresh();"), sample)
+        # A session with no core has no preview: the stage is set only where there is one, so no dump reads a stage
+        # of nothing.
+        self.assertIn("if (preview is { } flips) RowsC.Compared = () => flips.Stage;", chrome)
+        self.assertNotIn("ShellPreview flips = preview;", chrome)
+        self.assertIn("internal PreviewModel Stage => Model;", text(PROJECT / "D02" / "ShellPreview.cs"))
+        hold = text(LAB / "app" / "Chrome" / "Ui" / "KeyHold.cs")
+        self.assertIn("if (binding.Command == PreviewFlips.Row && stage is { Flipped: true }) Hold(binding.Key, () => stage.Flip(false));", hold)
+        self.assertIn("if (what == NotificationWMWindowFocusOut || what == NotificationApplicationFocusOut) Release();", hold)
+        self.assertIn("public override void _ExitTree() => Release();", hold)
 
 
 class C13ClassOpacity(unittest.TestCase):
@@ -1815,6 +1942,702 @@ class C16StylesAfterAnAdoption(unittest.TestCase):
         self.assertIn("private sealed class C16Host", tests)
 
 
+class C17PanelStates(unittest.TestCase):
+    """C17 (ADR-D03.10, .11; T1-Q6 (a), T1-K2; D03-P-12, P-34): a panel's content and its activity are two axes where
+    the shell turns them on with D02. The model is the console tests' (D03C17...), the plate, the stripes and the
+    tab's ring are the d03-ui lane's; these pin the shell's wiring, the script and its expectation."""
+
+    def setUp(self):
+        self.c = imported("d03_c")
+        self.script = json.loads(text(SHELL / "d02_scripts" / "d03-c-panels.json"))
+
+    def good(self) -> list[dict]:
+        names = ("console", "history.sample", "inspector", "scripts", "tasks")
+        said = {2: {"tasks": "ready+busy"}, 3: {"tasks": "ready+armed"}}
+        for step, word in self.c.PANELS_DEMO:
+            said[step] = {name: word for name in names}
+        said[10] = said[9]; said[12] = said[11]
+        said[13] = said[14] = {name: "stale" if name == "scripts" else "stale+busy" for name in names}
+        return [{"step": index, "do": step, "sample": True, "errors": {"lamp": True, "count": 0, "failures": 0, "last": None},
+                 "d03": {"c_views": {"panels": dict(said.get(index, {}))}}} for index, step in enumerate(self.c.PANELS_STEPS)]
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode_on_the_base_puzzle(self):
+        run = imported("d02_run")
+        self.assertEqual(played(self.script), self.c.PANELS_STEPS)
+        self.assertEqual((self.script["name"], self.script["puzzle"]), ("d03-c-panels", "jumble-off"))
+        self.assertIn("d03-c-panels", run.IN_SAMPLE_MODE)
+        self.assertNotIn("d03-c-panels", run.ON_FIXTURE)
+
+    def test_the_expectation_reads_the_two_axes(self):
+        expect = imported("d02_run").EXPECT["d03-c-panels"]
+        self.assertEqual(expect(self.good(), {}, None), [])
+        # One axis: the fifth demo state replaces stale, so no panel is stale and busy together.
+        one = self.good()
+        for step in (11, 12):
+            one[step]["d03"]["c_views"]["panels"] = {name: "busy" for name in one[step]["d03"]["c_views"]["panels"]}
+        self.assertTrue(any("step 11: the panels read" in problem for problem in expect(one, {}, None)))
+        unarmed = self.good(); unarmed[3]["d03"]["c_views"]["panels"]["tasks"] = "ready+busy"
+        self.assertTrue(any("step 3: the Tasks panel reads 'ready+busy'" in problem for problem in expect(unarmed, {}, None)))
+        running = self.good(); running[4]["d03"]["c_views"]["panels"]["tasks"] = "ready+busy"
+        self.assertTrue(any("step 4: the Tasks panel reads" in problem for problem in expect(running, {}, None)))
+        cleared = self.good(); cleared[13]["d03"]["c_views"]["panels"]["scripts"] = "ready"
+        self.assertTrue(any("step 13: Cancel beside Scripts left" in problem for problem in expect(cleared, {}, None)))
+        kept = self.good(); kept[15]["d03"]["c_views"]["panels"] = {"tasks": "stale"}
+        self.assertTrue(any("step 15: the last F12 left" in problem for problem in expect(kept, {}, None)))
+        outside = self.good(); outside[5]["sample"] = False
+        self.assertIn("a step ran outside sample mode", expect(outside, {}, None))
+        missed = self.good(); missed[4]["do"] += " (not found)"
+        self.assertTrue(any("the steps written were" in problem for problem in expect(missed, {}, None)))
+        lit = self.good(); lit[6]["errors"] = {"lamp": True, "count": 1, "failures": 1, "last": "FileNotFoundException"}
+        self.assertTrue(any("step 6: the error lamp" in problem for problem in expect(lit, {}, None)))
+
+    def test_each_click_finds_a_control_the_frame_names(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn("tab.Name = \"DockTab_\" + panel.Id.Replace('.', '_');", frame)
+        self.assertIn('run.Name = "RunSampleTask";', text(LAB / "app" / "Live" / "SampleInspect.cs"))
+        box = text(LAB / "app" / "Chrome" / "Ui" / "PanelStateBox.cs")
+        self.assertIn("public static string CancelName(string id) => \"PanelCancel_\" + id.Replace('.', '_');", box)
+        self.assertIn("cancel.Name = CancelName(id); cancel.FocusMode = Control.FocusModeEnum.All;", box)
+        self.assertIn('frame.HostKeys["F12"] = () => ShowPanelState(panelState + 1);', text(LAB / "app" / "Live" / "SampleMount.cs"))
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn('(DockSide.Left, "scripts", "Scripts", "panel.scripts")', chrome)
+        self.assertIn('(DockSide.Bottom, "tasks", "Tasks", "panel.tasks")', chrome)
+
+    def test_the_shell_turns_the_axes_on_with_d02_and_shows_the_sample_jobs(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("frame.PanelStates.TwoAxes = ShellJumble.On;", chrome)
+        sample = chrome[chrome.index("FeedbackModel jobs = sample.Inspect.Feedback;"):]
+        sample = sample[:sample.index("        Run = Execute;")]
+        for line in ('var jobPanels = new Dictionary<string, string>(StringComparer.Ordinal) { ["tasks"] = "tasks", ["script"] = "scripts" };',
+                     "jobs.Changed += () => PanelJobs.Show(panelStates, jobs, jobPanels);",
+                     "panelStates.Asked += (id, action) => { if (action == PanelStates.Cancel && PanelJobs.Cancel(panelStates, jobs, id) is { } cancelled) frame.Say(cancelled); };",
+                     "PanelJobs.Show(panelStates, jobs, jobPanels);\n        }"):
+            self.assertIn(line, sample)
+        mount = text(LAB / "app" / "Live" / "SampleMount.cs")
+        self.assertIn("if (action == PanelStates.Cancel) return; frame.PanelStates.Set(id, PanelCondition.Ready);", mount)
+        # Look Lab's own host keeps one axis, and the frame shows the tabs' activity only with two.
+        self.assertNotIn("TwoAxes", text(LAB / "app" / "Live" / "LabFrame.cs"))
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn("PanelStates.Changed += () => { if (PanelStates.TwoAxes && !dirty && IsInstanceValid(this)) ShowActivity(); };", frame)
+        self.assertIn("if (PanelStates.TwoAxes) ShowActivity();", frame)
+        self.assertEqual(frame.count("ShowActivity()"), 3)
+
+    def test_the_dump_names_each_panel_that_is_not_ready_and_idle(self):
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn('["panels"] = Frame?.Invoke() is { } framed && GodotObject.IsInstanceValid(framed) ? Panels(framed.PanelStates) : null,', c)
+        self.assertIn("if (states.Says(id) is var says && says != PanelStates.Id(PanelCondition.Ready)) said[id] = says;", c)
+        model = text(LAB / "app" / "Chrome" / "Model" / "PanelStates.cs")
+        self.assertIn('public string Says(string id) => Id(Of(id).Condition) + (BusyOf(id) == null ? "" : Armed(id) ? "+" + EscArm.Word : "+busy");', model)
+        self.assertIn('public const string Word = "armed";', text(LAB / "app" / "Chrome" / "Model" / "EscArm.cs"))
+
+    def test_a_refused_or_budget_stopped_slot_is_never_the_error_plate(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "PanelStates.cs")
+        slot = model[model.index("public static (PanelCondition? Content, bool Busy) OfSlot(SlotState slot)"):]
+        slot = slot[:slot.index("};")]
+        self.assertEqual(slot.count("PanelCondition.Error"), 1)
+        self.assertIn("SlotState.Error => (PanelCondition.Error, false),", slot)
+        self.assertNotIn("SlotState.Refused", slot)
+        self.assertNotIn("SlotState.BudgetStopped", slot)
+        self.assertIn("_ => (PanelCondition.Ready, false),", slot)
+        self.assertIn("public enum SlotState { Empty, Pending, Ready, Stale, Refused, BudgetStopped, Error }", text(LAB / "app" / "Chrome" / "Model" / "ToolSlots.cs"))
+
+    def test_the_console_tests_and_the_lane_check_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C17APanelsContentAndActivityAreTwoAxes", "D03C17ARefusedOrBudgetStoppedSlotIsNeverTheErrorPlate", "D03C17TheJobsShowOnTheirPanels"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        lane = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn("        APanelsPlateStripesAndRing(host, frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_PANEL_AXES plates=3 tab=" + id);', lane)
+
+
+class C18PaneDrag(unittest.TestCase):
+    """C18 (ADR-D03.3; T1-Q1 (a); D03-F-03, F-04): a pane or tab drag draws its drop zones and says a refused zone's
+    reason before the release, and "Move pane" is the keyboard's move (the draft row pane.move, CR-D03-11). The model
+    is the console tests' (D03C18...), the drag layer is the d03-ui lane's; these pin the row, the shell's wiring, the
+    script and its expectation."""
+
+    def setUp(self):
+        self.c = imported("d03_c")
+        self.script = json.loads(text(SHELL / "d02_scripts" / "d03-c-panes.json"))
+
+    def good(self) -> list[dict]:
+        rows = []
+        for index, step in enumerate(self.c.PANES_STEPS):
+            said = self.c.PANES_SAID.get(index)
+            rows.append({"step": index, "do": step, "sample": True, "errors": {"lamp": True, "count": 0, "failures": 0, "last": None},
+                         "lines": [["frame", said]] if said else [], "d03": {"c_views": {"centre": self.c.PANES_CENTRES[index]}}})
+        return rows
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode_on_the_base_puzzle(self):
+        run = imported("d02_run")
+        self.assertEqual(played(self.script), self.c.PANES_STEPS)
+        self.assertEqual(len(self.c.PANES_CENTRES), len(self.c.PANES_STEPS))
+        self.assertEqual((self.script["name"], self.script["puzzle"]), ("d03-c-panes", "jumble-off"))
+        self.assertIn("d03-c-panes", run.IN_SAMPLE_MODE)
+        self.assertNotIn("d03-c-panes", run.ON_FIXTURE)
+
+    def test_the_expectation_reads_the_centre_and_what_the_frame_says(self):
+        expect = imported("d02_run").EXPECT["d03-c-panes"]
+        self.assertEqual(expect(self.good(), {}, None), [])
+        stuck = self.good(); stuck[2]["d03"]["c_views"]["centre"] = "[pair | history.view]"
+        self.assertTrue(any("step 2: the centre is '[pair | history.view]'" in problem for problem in expect(stuck, {}, None)))
+        moved = self.good(); moved[5]["d03"]["c_views"]["centre"] = "[history.view+pair]"
+        self.assertTrue(any("step 5: the centre is" in problem for problem in expect(moved, {}, None)))
+        silent = self.good(); silent[5]["lines"] = []
+        self.assertTrue(any("step 5: the frame does not say" in problem for problem in expect(silent, {}, None)))
+        outside = self.good(); outside[1]["sample"] = False
+        self.assertIn("a step ran outside sample mode", expect(outside, {}, None))
+        missed = self.good(); missed[3]["do"] += " (unavailable)"
+        self.assertTrue(any("the steps written were" in problem for problem in expect(missed, {}, None)))
+        lit = self.good(); lit[6]["errors"] = {"lamp": True, "count": 1, "failures": 1, "last": "InvalidOperationException"}
+        self.assertTrue(any("step 6: the error lamp" in problem for problem in expect(lit, {}, None)))
+
+    def test_the_words_the_script_expects_are_the_models(self):
+        moves = text(LAB / "app" / "Chrome" / "Model" / "PaneDrops.cs")
+        self.assertIn('public const string Row = "pane.move", PairName = "views";', moves)
+        self.assertIn('public const string ArgumentWords = "it takes left, right, up or down, and a pane\'s name after a colon";', moves)
+        self.assertIn('public const string NoPane = "no other pane is open: the views fill the centre";', moves)
+        self.assertIn('("left", DropZone.Left, "the left edge"), ("up", DropZone.Top, "the top edge"), ("right", DropZone.Right, "the right edge"), ("down", DropZone.Bottom, "the bottom edge"),', moves)
+        self.assertIn('return model.MoveToEdge(pane, edge) ? title(pane) + ": moved to " + Edges.First(e => e.Zone == edge).Says : null;', moves)
+        self.assertIn('node.IsSplit ? "[" + Describe(node.A!) + (node.Horizontal ? " | " : " / ") + Describe(node.B!) + "]" : string.Join("+", node.Tabs);', moves)
+        self.assertIn('public const string Pane = "history.view", Title = "History view";', text(LAB / "app" / "Chrome" / "Model" / "HistoryViews.cs"))
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn('public string PaneTitle(string id) => id == FrameModel.Pair ? "the views" : panes.TryGetValue(id, out Pane? pane) ? pane.Title : id;', frame)
+
+    def test_the_row_is_a_draft_row_with_no_key(self):
+        drafts = json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))
+        row = {row["id"]: row for row in drafts["commands"]}["pane.move"]
+        self.assertEqual((row["label"], row["kind"], row["request"], row["contexts"]), ("Move pane", "workspace", "CR-D03-11", ["any"]))
+        self.assertIn("Argument: ", row["note"])
+        table = {row["id"] for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertNotIn("pane.move", table)
+        over = json.loads(text(LAB / "data" / "design" / "keymap-d03.json"))["bindings"]
+        self.assertEqual([binding for binding in over if binding["command"] == "pane.move"], [])
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        self.assertIn("| CR-D03-11 | `pane.move`", framework)
+
+    def test_the_shell_carries_the_row_and_turns_the_drag_on_with_d02(self):
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("|| (command == PaneMoves.Row && Frame?.Invoke() != null)\n", c)
+        self.assertIn("PaneMoves.Row => Frame?.Invoke() is { } framed ? PaneMoves.Reason(framed.Model, argument) : PaneMoves.NoPane,", c)
+        self.assertIn("if (Frame?.Invoke() is { } framed && PaneMoves.Run(framed.Model, argument, framed.PaneTitle) is { } moved) framed.Say(moved);", c)
+        self.assertIn('["centre"] = Frame?.Invoke() is { } arranged && GodotObject.IsInstanceValid(arranged) ? PaneMoves.Describe(arranged.Model.Centre) : null,', c)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("frame.PaneDrags = ShellJumble.On;", chrome)
+        self.assertNotIn("PaneDrags", text(LAB / "app" / "Live" / "LabFrame.cs"))
+
+    def test_the_frame_starts_a_drag_only_where_its_host_turned_it_on(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertEqual(frame.count("if (PaneDrags) PaneDrag.Follow("), 2)
+        self.assertIn("if (PaneDrags) PaneDrag.Follow(tab, id);", frame)
+        self.assertIn("if (PaneDrags) PaneDrag.Follow(rest, active);", frame)
+        self.assertIn("set { if (value != paneDrags) { paneDrags = value; dirty = true; } }", frame)
+        # The pair is a target and never a handle: it has no tab, so no drag starts on it.
+        self.assertIn("if (node.Tabs.Contains(FrameModel.Pair)) { Control pair = PairControl(); paneGroups.Add((pair, node)); return pair; }", frame)
+        layer = text(LAB / "app" / "Chrome" / "Ui" / "PaneDrag.cs")
+        self.assertIn("Reason = frame.Model.DropReason(pane, target, zone);", layer)
+        self.assertIn("return drop && pane != null && target != null && zone is { } to && frame.Model.Drop(pane, target, to);", layer)
+        self.assertIn("case InputEventKey { Pressed: true, Keycode: Key.Escape }: End(false); GetViewport()?.SetInputAsHandled(); break;", layer)
+        model = text(LAB / "app" / "Chrome" / "Model" / "Frame.cs")
+        self.assertIn("if (DropReason(pane, target, zone) is { } reason) return Refuse(reason);", model)
+
+    def test_the_console_tests_and_the_lane_check_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C18ADropSaysItsReasonBeforeItIsMade", "D03C18TheDropZonesOfATarget", "D03C18MovePaneTakesAPaneToAnEdge"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        lane = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn("        APaneDragDrawsItsDropZones(frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_PANE_DRAG drops=2 refused=1");', lane)
+
+
+class C19LayoutKeeps(unittest.TestCase):
+    """C19 (ADR-D03.4, .5; T1-Q2 (a), T1-Q3 (a); D03-F-11; CR-D03-8): each layout keeps its working arrangement for the
+    session, only "Save as" writes the user's store, only "Reset" restores a layout's own arrangement, and the
+    session's layout takes effect once with one notice. The rules are the console tests' (D03C19...), the bar is the
+    d03-ui lane's; these pin the rows, the shell's wiring, the script and its expectation."""
+
+    def setUp(self):
+        self.c = imported("d03_c")
+        self.script = json.loads(text(SHELL / "d02_scripts" / "d03-c-layouts.json"))
+
+    def good(self) -> list[dict]:
+        rows, centre = [], "pair"
+        for index, step in enumerate(self.c.LAYOUTS_STEPS):
+            in_use, rearranged, saved, writes = self.c.LAYOUTS_KEPT[index]
+            centre = self.c.LAYOUTS_CENTRES.get(index, centre)
+            said = self.c.LAYOUTS_SAID.get(index)
+            rows.append({"step": index, "do": step, "sample": True, "errors": {"lamp": True, "count": 0, "failures": 0, "last": None},
+                         "lines": [["frame", said]] if said else [],
+                         "d03": {"c_views": {"centre": centre, "layouts": {"in_use": in_use, "rearranged": rearranged, "saved": list(saved),
+                                                                         "writes": writes, "session": index < 13}}}})
+        return rows
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode_on_the_base_puzzle(self):
+        run = imported("d02_run")
+        self.assertEqual(played(self.script), self.c.LAYOUTS_STEPS)
+        self.assertEqual(len(self.c.LAYOUTS_KEPT), len(self.c.LAYOUTS_STEPS))
+        self.assertEqual((self.script["name"], self.script["puzzle"]), ("d03-c-layouts", "jumble-off"))
+        self.assertIn("d03-c-layouts", run.IN_SAMPLE_MODE)
+        self.assertNotIn("d03-c-layouts", run.ON_FIXTURE)
+        # The store is written once in the whole script: by the one Save as that is not refused.
+        self.assertEqual([kept[3] for kept in self.c.LAYOUTS_KEPT], [0] * 5 + [1] * 10)
+
+    def test_the_expectation_reads_what_each_layout_keeps_and_what_the_frame_says(self):
+        expect = imported("d02_run").EXPECT["d03-c-layouts"]
+        self.assertEqual(expect(self.good(), {}, None), [])
+        lost = self.good(); lost[3]["d03"]["c_views"]["layouts"]["rearranged"] = False
+        self.assertTrue(any("step 3: the layouts are ('solve', False, [], 0)" in problem for problem in expect(lost, {}, None)))
+        reset = self.good(); reset[3]["d03"]["c_views"]["centre"] = "pair"
+        self.assertTrue(any("step 3: the centre is 'pair'" in problem for problem in expect(reset, {}, None)))
+        saved = self.good(); saved[4]["d03"]["c_views"]["layouts"]["writes"] = 1
+        self.assertTrue(any("step 4: the layouts are" in problem for problem in expect(saved, {}, None)))
+        unsaved = self.good(); unsaved[5]["d03"]["c_views"]["layouts"]["saved"] = []
+        self.assertTrue(any("step 5: the layouts are" in problem for problem in expect(unsaved, {}, None)))
+        kept = self.good(); kept[7]["d03"]["c_views"]["layouts"]["rearranged"] = True
+        self.assertTrue(any("step 7: the layouts are" in problem for problem in expect(kept, {}, None)))
+        silent = self.good(); silent[9]["lines"] = []
+        self.assertTrue(any("step 9: the frame does not say 'Gallery: the session's layout is loaded" in problem.replace('"', "'") for problem in expect(silent, {}, None)))
+        on = self.good(); on[13]["d03"]["c_views"]["layouts"]["session"] = True
+        self.assertTrue(any("step 13: the session's switch is True" in problem for problem in expect(on, {}, None)))
+        none = self.good(); none[2]["d03"]["c_views"]["layouts"] = None
+        self.assertTrue(any("step 2: the layouts are (None, None, None, None)" in problem for problem in expect(none, {}, None)))
+        outside = self.good(); outside[1]["sample"] = False
+        self.assertIn("a step ran outside sample mode", expect(outside, {}, None))
+        missed = self.good(); missed[10]["do"] += " (unavailable)"
+        self.assertTrue(any("the steps written were" in problem for problem in expect(missed, {}, None)))
+        lit = self.good(); lit[12]["errors"] = {"lamp": True, "count": 1, "failures": 1, "last": "JsonException"}
+        self.assertTrue(any("step 12: the error lamp" in problem for problem in expect(lit, {}, None)))
+
+    def test_the_words_the_script_expects_are_the_models(self):
+        keeps = text(LAB / "app" / "Chrome" / "Model" / "LayoutKeeps.cs")
+        self.assertIn('public const string UserPrefix = "user:", Format = "magic600-layouts";', keeps)
+        self.assertIn('public const string SaveRow = "workspace.set", SaveArgument = "save:", SessionArgument = "session:";', keeps)
+        self.assertIn('public const string ExportRow = "file.layout.export", CheckRow = "file.layout.check";', keeps)
+        self.assertIn('public const string Switch = "Load the session\'s layout";', keeps)
+        self.assertIn('public bool LoadSession { get; private set; } = true;', keeps)
+        self.assertIn('return name + " is a preset\'s name; a saved layout takes another";', keeps)
+        self.assertIn('public static string SavedLine(string name, bool over) => (over ? "Saved over the layout " : "Saved as the layout ") + name;', keeps)
+        self.assertIn('if (id == inUse ? !rearranged : Working(id) == null) return name(id) + " is " + (preset(id) ? "at its preset" : "as it was saved") + " already";', keeps)
+        self.assertIn('public static string SessionNotice(string layout) => layout + ": the session\'s layout is loaded; Reset restores the layout\'s own";', keeps)
+        self.assertIn('public string ExportLine(string path) => "Exported " + Count(names.Count) + " to " + path;', keeps)
+        self.assertIn('return reason == null ? path + ": " + Count(layouts.Count) + ", each a legal arrangement" : Refused(path, reason);', keeps)
+        self.assertIn('public static string Refused(string path, string reason) => path + " is refused whole: " + reason;', keeps)
+        self.assertIn('return Switch + ": " + (on ? "on; a layout first opens as the session left it" : "off; a layout opens at its own arrangement");', keeps)
+        self.assertIn('public const string SampleLayout = "gallery", SampleFile = "sample-layouts.json", DamagedFile = "damaged-layouts.json";', keeps)
+        self.assertIn('[DamagedFile] = File(("Wide views", wide), ("Editor over views", tabbed.ToJsonString())),', keeps)
+        self.assertIn('if (pairGroup.Tabs.Count != 1) return Refuse("the stored arrangement tabs a pane over the Global and Local views");', text(LAB / "app" / "Chrome" / "Model" / "Frame.cs"))
+        # The sample session's layout is on a layout that no other sample-mode script measures.
+        gallery = {w["id"]: w for w in json.loads(text(LAB / "data" / "design" / "workspaces.json"))["workspaces"]}["gallery"]
+        self.assertEqual((gallery["name"], gallery["arrangement"]["centre"]["ratio"]), ("Gallery", 0.3))
+
+    def test_one_validator_checks_a_layout_on_every_route(self):
+        keeps = text(LAB / "app" / "Chrome" / "Model" / "LayoutKeeps.cs")
+        self.assertIn("return probe.Apply(arrangement) ? null : probe.Refusal;", keeps)
+        self.assertIn("if (ArrangementReason(arrangement) is { } reason) return reason;", keeps)          # the session's layout
+        self.assertIn("if (ArrangementReason(arrangement) is { } reason) throw J.Error(name, reason);", keeps)  # a file's layout
+        self.assertIn("if (!model.Apply(own)) return false;", keeps)                                       # a layout's own
+
+    def test_the_file_rows_are_draft_rows_and_the_reset_row_is_the_tables(self):
+        drafts = {row["id"]: row for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
+        export, check = drafts["file.layout.export"], drafts["file.layout.check"]
+        self.assertEqual((export["label"], export["kind"], export["request"], export["contexts"]), ("Export layouts", "file", "CR-D03-8", ["any"]))
+        self.assertEqual((check["label"], check["kind"], check["request"], check["contexts"]), ("Check layout file", "query", "CR-D03-8", ["any"]))
+        table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        for row in (export, check):
+            self.assertIn("Argument: ", row["note"])
+            self.assertLessEqual(len(row["note"].split()), 30)
+            self.assertNotIn(row["id"], table)
+        # They mirror the key map's rows, which the table holds.
+        self.assertEqual((table["file.keymap.export"]["kind"], table["file.keymap.check"]["kind"]), ("file", "query"))
+        self.assertEqual((table["work.layout.reset"]["undo"], table["work.layout.set"]["undo"], table["workspace.set"]["label"]), ("layout", "layout", "Write workspace record"))
+        over = json.loads(text(LAB / "data" / "design" / "keymap-d03.json"))["bindings"]
+        self.assertEqual([b for b in over if b["command"] in ("file.layout.export", "file.layout.check", "work.layout.reset")], [])
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        self.assertIn('| CR-D03-8 | `file.layout.export`, "Export layouts" (kind file), and `file.layout.check`, "Check layout file" (kind query)', framework)
+
+    def test_the_shell_gives_the_frame_what_a_layout_keeps_with_d02(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("if (ShellJumble.On) { frame.Keeps = new LayoutKeeps(); frame.ResetRow = RowsC.LayoutResetRow; }", chrome)
+        self.assertIn('case "workspace.reset": frame.ResetWorkspace(); break;', chrome)
+        self.assertIn('"workspace.set" when frame.Keeps != null && LayoutKeeps.SaveName(argument) is { } saveName => LayoutKeeps.NameReason(saveName, frame.PresetNames),', chrome)
+        self.assertIn('case "workspace.set" when frame.Keeps is { } kept && LayoutKeeps.SwitchOf(argument) is { } load: frame.Say(kept.SetLoadSession(load)); break;', chrome)
+        # The two forms come before the row's own arm, which reads every other argument as a layout's name.
+        self.assertLess(chrome.index('case "workspace.set" when frame.Keeps != null && LayoutKeeps.SaveName(argument) is { } saveName:'), chrome.index('                case "workspace.set":\n'))
+        self.assertIn("if (LayoutKeeps.SampleSession(frame.Workspaces) is { } left) layoutKeeps.SetSession(LayoutKeeps.SampleLayout, left);", chrome)
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn('public const string LayoutResetRow = "work.layout.reset";', c)
+        self.assertIn("|| ((command == LayoutResetRow || command == LayoutKeeps.ExportRow || command == LayoutKeeps.CheckRow) && Keeps != null)\n", c)
+        self.assertIn("LayoutResetRow => Frame?.Invoke()?.ResetReason(argument),", c)
+        self.assertIn("Frame?.Invoke()?.ResetWorkspace(LayoutKeeps.ResetLayout(argument));", c)
+        self.assertIn("framed.Say(LayoutKeeps.CheckLine(argument, System.Text.Encoding.UTF8.GetString(bytes), framed.PresetNames, out bool refused), refused);", c)
+        self.assertIn('["in_use"] = kept.Workspace, ["rearranged"] = kept.WorkspaceModified, ["saved"] = keeps.Saved.Select(id => keeps.Name(id)).ToArray(),', c)
+        # Look Lab's own host keeps no layouts: its frame is as it was.
+        for host in ("LabFrame.cs", "SampleMount.cs", "LabDemo.cs"):
+            self.assertNotIn("Keeps", text(LAB / "app" / "Live" / host), host)
+
+    def test_the_frame_keeps_layouts_only_for_a_host_that_asks(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn("private LayoutKeeps? keeps;", frame)
+        self.assertIn("if (entered && id == Workspace) { dirty = true; return true; }", frame)
+        self.assertIn("if (!keeps.Enter(Model, entered ? Workspace : null, baseline, id, WorkspaceName(id), stored, out baseline, out string? said)) return false;", frame)
+        self.assertIn("if (keeps == null) return id == Workspace && SelectWorkspace(id);", frame)
+        self.assertIn('public string ResetRow { get; set; } = "workspace.reset";', frame)
+        self.assertIn("reset.Pressed += () => { if (RowCommand != null) RowCommand(ResetRow, null); else ResetWorkspace(); };", frame)
+        self.assertIn("if (keeps is { } kept)\n", frame)
+        self.assertIn("foreach (string id in keeps?.Saved ?? Array.Empty<string>())", frame)
+        layout = text(LAB / "app" / "Chrome" / "Ui" / "FrameLayout.cs")
+        self.assertIn("new LayoutTracker(frame.WorkspaceName, frame.Flush, layout);", layout)
+        self.assertIn("if (frame.HasWorkspace(parts[1])) frame.SelectWorkspace(parts[1]);", layout)
+
+    def test_the_console_tests_and_the_lane_check_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C19ALayoutKeepsItsWorkingArrangement", "D03C19OnlySaveAsWritesTheUsersStore", "D03C19TheSessionsLayoutLoadsOnceAndSaysSo"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        lane = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn("        ALayoutKeepsItsArrangement(frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_LAYOUT_KEEPS saved=" + keeps.Saved.Count + " writes=" + keeps.Writes + " session=1");', lane)
+
+
+class C20LayoutPreview(unittest.TestCase):
+    """C20 (ADR-D03.6; T1-Q4 (a); D03-F-12): a layout that a program prepares is held as a preview, a chip in the top
+    bar whose sheet is a schematic of named boxes with Apply and Dismiss; nothing applies without Apply, which is one
+    named step of the layout history. The rules are the console tests' (D03C20...), the chip and the sheet are the
+    d03-ui lane's; these pin the shell's wiring, the script and its expectation."""
+
+    def setUp(self):
+        self.c = imported("d03_c")
+        self.script = json.loads(text(SHELL / "d02_scripts" / "d03-c-layout-preview.json"))
+
+    def good(self) -> list[dict]:
+        rows = []
+        steps = {0: [1, "Opened"], 1: [2, "Arrange panes"], 2: [2, "Arrange panes"], 3: [2, "Arrange panes"], 4: [2, "Arrange panes"],
+                 5: [3, "Arrange panes"], 6: [3, "Arrange panes"], 7: [3, "Arrange panes"], 8: [3, "Arrange panes"],
+                 9: [4, self.c.PREVIEW_STEP], 10: [4, "Arrange panes"]}
+        for index, step in enumerate(self.c.PREVIEW_STEPS):
+            held = None
+            if index in self.c.PREVIEW_HELD or index == 7:
+                held = {"id": "layout.stacked", "name": "Stacked", "stale": self.c.PREVIEW_HELD.get(index, True), "closes": [],
+                        "opens": self.c.PREVIEW_OPENS.get(index, []), "sheet": False}
+            said = self.c.PREVIEW_SAID.get(index)
+            rows.append({"step": index, "do": step, "sample": True, "errors": {"lamp": True, "count": 0, "failures": 0, "last": None},
+                         "lines": [["frame", said]] if said else [],
+                         "d03": {"c_views": {"layout_preview": held, "pair": "stacked" if index == 9 else "side", "layout_steps": steps[index]}}})
+        return rows
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode_on_the_base_puzzle(self):
+        run = imported("d02_run")
+        self.assertEqual(played(self.script), self.c.PREVIEW_STEPS)
+        self.assertEqual((self.script["name"], self.script["puzzle"]), ("d03-c-layout-preview", "jumble-off"))
+        self.assertIn("d03-c-layout-preview", run.IN_SAMPLE_MODE)
+        self.assertNotIn("d03-c-layout-preview", run.ON_FIXTURE)
+        # The program is the sample's own layout program, whose entry arranges the pair.
+        program = text(LAB / "data" / "samples" / "layout.6cs")
+        self.assertIn("export command stacked() -> View effects [view] {\n    return arrange(pair(stacked, 0.5));", program)
+
+    def test_the_expectation_reads_the_preview_the_pair_and_the_layout_history(self):
+        expect = imported("d02_run").EXPECT["d03-c-layout-preview"]
+        self.assertEqual(expect(self.good(), {}, None), [])
+        moved = self.good(); moved[3]["d03"]["c_views"]["pair"] = "stacked"
+        self.assertTrue(any("step 3: the pair is 'stacked', not 'side'" in problem for problem in expect(moved, {}, None)))
+        none = self.good(); none[3]["d03"]["c_views"]["layout_preview"] = None
+        self.assertTrue(any("step 3: the layout preview is (None," in problem for problem in expect(none, {}, None)))
+        fresh = self.good(); fresh[5]["d03"]["c_views"]["layout_preview"]["stale"] = False
+        self.assertTrue(any("step 5: the layout preview is" in problem for problem in expect(fresh, {}, None)))
+        # The stale preview was prepared with the history view open, so it would open that view again.
+        self.assertEqual(self.c.PREVIEW_OPENS, {5: ["history.view"], 6: ["history.view"]})
+        shut = self.good(); shut[5]["d03"]["c_views"]["layout_preview"]["opens"] = []
+        self.assertTrue(any("step 5: the layout preview is" in problem for problem in expect(shut, {}, None)))
+        opening = self.good(); opening[8]["d03"]["c_views"]["layout_preview"]["opens"] = ["history.view"]
+        self.assertTrue(any("step 8: the layout preview is" in problem for problem in expect(opening, {}, None)))
+        applied = self.good(); applied[6]["d03"]["c_views"]["pair"] = "stacked"
+        self.assertTrue(any("step 6: the pair is 'stacked'" in problem for problem in expect(applied, {}, None)))
+        early = self.good(); early[4]["d03"]["c_views"]["layout_steps"] = [3, self.c.PREVIEW_STEP]
+        problems = expect(early, {}, None)
+        self.assertTrue(any("steps 3 and 4: the layout history moved" in problem for problem in problems))
+        self.assertTrue(any("before Apply" in problem for problem in problems))
+        nostep = self.good(); nostep[9]["d03"]["c_views"]["layout_steps"] = [3, "Arrange panes"]
+        self.assertTrue(any("step 9: Apply is not one step named 'Layout preview: Stacked'" in problem for problem in expect(nostep, {}, None)))
+        two = self.good(); two[9]["d03"]["c_views"]["layout_steps"] = [5, self.c.PREVIEW_STEP]
+        self.assertTrue(any("step 9: Apply is not one step" in problem for problem in expect(two, {}, None)))
+        kept = self.good(); kept[9]["d03"]["c_views"]["layout_preview"] = kept[8]["d03"]["c_views"]["layout_preview"]
+        self.assertTrue(any("step 9: a layout preview is held" in problem for problem in expect(kept, {}, None)))
+        stuck = self.good(); stuck[10]["d03"]["c_views"]["layout_steps"] = [4, self.c.PREVIEW_STEP]
+        self.assertTrue(any("step 10: layout.undo did not step back" in problem for problem in expect(stuck, {}, None)))
+        untracked = self.good()
+        for row in untracked:
+            row["d03"]["c_views"]["layout_steps"] = None
+        self.assertTrue(any("step 9: Apply is not one step" in problem for problem in expect(untracked, {}, None)))
+        silent = self.good(); silent[6]["lines"] = []
+        self.assertTrue(any("step 6: the frame does not say" in problem for problem in expect(silent, {}, None)))
+        outside = self.good(); outside[1]["sample"] = False
+        self.assertIn("a step ran outside sample mode", expect(outside, {}, None))
+        missed = self.good(); missed[9]["do"] += " (unavailable)"
+        self.assertTrue(any("the steps written were" in problem for problem in expect(missed, {}, None)))
+
+    def test_the_words_the_script_expects_are_the_models(self):
+        previews = text(LAB / "app" / "Chrome" / "Model" / "LayoutPreviews.cs")
+        self.assertIn('public const string ApplyRow = "work.layout.set", Argument = "preview:";', previews)
+        self.assertIn('public const string NoPreview = "no layout is prepared", Same = "the layout is arranged so already";', previews)
+        self.assertIn('public static string StaleReason(LayoutPreview preview) => "the layout changed after " + preview.Name + " was prepared; run " + preview.Id + " again";', previews)
+        self.assertIn('Current == null ? NoPreview : id != null && id != Current.Id ? "no layout preview is named " + id : Stale ? StaleReason(Current) : null;', previews)
+        self.assertIn('public static string PreparedLine(LayoutPreview preview) => preview.Name + ": a layout is prepared; its chip in the top bar opens it";', previews)
+        self.assertIn('public static string AppliedLine(LayoutPreview preview) => "Applied the layout " + preview.Name;', previews)
+        self.assertIn('public static string StepName(LayoutPreview preview) => "Layout preview: " + preview.Name;', previews)
+        scripts = text(LAB / "app" / "Live" / "LabScripts.cs")
+        self.assertIn('if (Prepared(command, entry, "Stacked", model => model.SetPairArrangement("stacked", .5))) break;', scripts)
+        self.assertIn('string id = entry.Program + "." + entry.Name;', scripts)
+
+    def test_a_preview_holds_a_value_and_the_frames_validator_checks_it(self):
+        previews = text(LAB / "app" / "Chrome" / "Model" / "LayoutPreviews.cs")
+        self.assertIn("public sealed record LayoutPreview(string Id, string Name, string Source, string Value, int Revision);", previews)
+        self.assertIn("if (!probe.Apply(value)) return probe.Refusal;", previews)             # a prepared value, on a copy
+        self.assertIn("if (!model.Apply(Current!.Value)) return model.Refusal;", previews)    # Apply: the held value
+        self.assertIn("public bool Stale => Current != null && Current.Revision != Revision;", previews)
+        self.assertIn("model.Changed += () => { string now = model.Store(); if (now != seen) { seen = now; Revision++; } };", previews)
+        # Nothing but Apply reaches the frame's model: Prepare, the schematic and Dismiss work on a copy or on nothing.
+        self.assertEqual(previews.count("model.Apply("), 1)
+        self.assertIn("copy.Apply(model.Store());", previews)
+
+    def test_a_program_prepares_a_layout_only_where_the_frame_holds_previews(self):
+        scripts = text(LAB / "app" / "Live" / "LabScripts.cs")
+        self.assertIn("if (frame.Previews is not { } previews) return false;", scripts)
+        self.assertEqual(scripts.count("if (Prepared(command, entry, "), 3)
+        # Look Lab's own runs arrange the frame as they did.
+        self.assertIn('demo.LayoutRun("Script: stacked", () => frame.Model.SetPairArrangement("stacked", .5)); frame.Say("Stacked"); break;', scripts)
+        for host in ("LabFrame.cs", "SampleMount.cs", "LabDemo.cs"):
+            self.assertNotIn("Previews =", text(LAB / "app" / "Live" / host), host)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("if (ShellJumble.On) frame.Previews = new LayoutPreviews(frame.Model);", chrome)
+        self.assertIn("RowsC.LayoutStep = (name, change) => sample.Demo.Tracker.Run(name, change);", chrome)
+
+    def test_apply_is_the_layout_rows_and_one_named_step(self):
+        a = text(PROJECT / "D03" / "RowsA.cs")
+        self.assertIn("LayoutRow when LayoutPreviews.IdOf(argument) is { } previewed => GodotObject.IsInstanceValid(Frame) && Frame!.Previews is { } held ? held.ApplyReason(previewed) : LayoutPreviews.NoPreview,", a)
+        self.assertIn("case LayoutRow when LayoutPreviews.IdOf(argument) is { } previewed && GodotObject.IsInstanceValid(Frame): RowsC.ApplyPreview(Frame!, previewed); break;", a)
+        # The preview's arm comes before the arm that reads the argument as a layout's name.
+        self.assertLess(a.index("case LayoutRow when LayoutPreviews.IdOf(argument)"), a.index("case LayoutRow when LayoutOf(argument) is { } layout"))
+        self.assertLess(a.index("LayoutRow when LayoutPreviews.IdOf(argument) is { } previewed =>"), a.index("LayoutRow when LayoutOf(argument) == null =>"))
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn("if (frame.Previews.ApplyReason(id) is { } reason) { frame.Say(reason, true); return; }", c)
+        self.assertIn("if (LayoutStep != null) LayoutStep(LayoutPreviews.StepName(preview), Apply); else Apply();", c)
+        self.assertIn('["layout_steps"] = LayoutSteps?.Invoke() is { } stepped ? new object?[] { stepped.Count, stepped.Newest } : null,', c)
+        self.assertIn('["pair"] = Frame?.Invoke() is { } paired && GodotObject.IsInstanceValid(paired) ? paired.Model.PairArrangement : null,', c)
+        self.assertIn("LayoutFiles = new MemoryDocumentStore(); LayoutStep = null; LayoutSteps = null;", c)
+        table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertIn("a program may only prepare one as a layout preview", table["work.layout.set"]["note"])
+
+    def test_the_frame_shows_the_chip_only_for_a_host_that_holds_previews(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn("private LayoutPreviews? previews;", frame)
+        self.assertIn("if (previews?.Current is { } prepared)\n", frame)
+        self.assertIn("chip.Pressed += () => OpenLayoutPreview();", frame)
+        self.assertIn("if (RowCommand != null) RowCommand(LayoutPreviews.ApplyRow, LayoutPreviews.Argument + shown.Id);", frame)
+        sheet = text(LAB / "app" / "Chrome" / "Ui" / "LayoutPreviewSheet.cs")
+        self.assertIn("public sealed partial class LayoutPreviewSheet : ChromeOverlay", sheet)
+        self.assertIn("ApplyButton.Disabled = stale != null;", sheet)
+        self.assertIn('case "Enter" or "Kp Enter": Apply(); return true;', sheet)
+        self.assertIn('case "Delete": Dismiss(); return true;', sheet)
+        self.assertIn("public void Apply() { if (Preview is { } preview && !ApplyButton.Disabled) Safe.Raise(Applied, preview); }", sheet)
+        # The sheet draws and asks; it never arranges the frame.
+        self.assertNotIn("Model.", sheet)
+
+    def test_the_console_tests_and_the_lane_check_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C20APreparedLayoutAppliesOnlyByApply", "D03C20TheSchematicNamesItsBoxesAndWhatCloses"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        lane = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn("        APreparedLayoutIsAChipWithItsSchematic(frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_LAYOUT_PREVIEW applied=2 dismissed=1 stale=1");', lane)
+
+
+class C21LayoutChange(unittest.TestCase):
+    """C21 (ADR-D03.8; T1-Q7 (a); D03-F-11): a layout, focus, maximise, density or labels step that the pointer did
+    not make is named in one line of the layout row, and each changed cell carries a one-time mark in the slot
+    layout.change; a burst is one line; the undo key shows only while the step is the newest. The rules are the
+    console tests' (D03C21...), the line and the mark layer are the d03-ui lane's; these pin the frame's and the
+    shell's wiring, the script and its expectation."""
+
+    def setUp(self):
+        self.c = imported("d03_c")
+        self.script = json.loads(text(SHELL / "d02_scripts" / "d03-c-layout-change.json"))
+
+    def good(self) -> list[dict]:
+        rows = []
+        cells = {1: ["dock:inspector", "dock:problems", "view:Global", "view:Local", "pane:preview+canvas", "pane:research"],
+                 2: ["view:Global", "view:Local"], 3: ["dock:library", "view:Global", "view:Local", "pane:research"],
+                 5: ["view:Global", "view:Local"], 6: ["view:Global", "view:Local", "pane:research"], 7: ["view:Global", "view:Local", "pane:research"],
+                 8: ["dock:scripts", "view:Global", "view:Local", "pane:editor"]}
+        for index, step in enumerate(self.c.CHANGE_STEPS):
+            line = self.c.CHANGE_LINES.get(index)
+            kind, rest = (line.split(": ", 1) + [None])[:2] if line else (None, None)
+            parts = self.c.CHANGE_PARTS.get(index, (kind, None, None, None))
+            marked = cells.get(index, [])
+            rows.append({"step": index, "do": step, "sample": True, "errors": {"lamp": True, "count": 0, "failures": 0, "last": None}, "lines": [],
+                         "d03": {"c_views": {"layout_change": {"line": line, "kind": parts[0], "what": parts[1], "others": parts[2], "key": parts[3],
+                                                              "marked": list(marked), "drawn": list(marked)}}}})
+        return rows
+
+    def test_the_script_plays_the_expected_steps_in_sample_mode_on_the_base_puzzle(self):
+        run = imported("d02_run")
+        self.assertEqual(played(self.script), self.c.CHANGE_STEPS)
+        self.assertEqual((self.script["name"], self.script["puzzle"]), ("d03-c-layout-change", "jumble-off"))
+        self.assertIn("d03-c-layout-change", run.IN_SAMPLE_MODE)
+        self.assertNotIn("d03-c-layout-change", run.ON_FIXTURE)
+        # The keys the script presses are the D03 overlay's layout keys and the default keymap's one layout.undo key.
+        overlay = json.loads(text(LAB / "data" / "design" / "keymap-d03.json"))["bindings"]
+        bound = {(b["key"], b["context"]): (b["command"], b.get("argument")) for b in overlay}
+        self.assertEqual(bound[("3", "global")], ("work.layout.set", "layout:analyse"))
+        self.assertEqual(bound[("F", "global")], ("layout.focus.toggle", None))
+        self.assertEqual(bound[("M", "global")], ("layout.maximise.toggle", None))
+        default = json.loads(text(LAB / "data" / "design" / "keymap.json"))["bindings"]
+        self.assertEqual([b["key"] for b in default if b["command"] == "layout.undo"], [self.c.CHANGE_UNDO])
+        self.assertFalse([b for b in overlay if b["command"] == "layout.undo" or b["key"] == self.c.CHANGE_UNDO])
+        # The longer wait outlasts a mark and both waits outlast a burst; the steps of a burst have no wait between.
+        previews = text(LAB / "app" / "Chrome" / "Model" / "LayoutChanges.cs")
+        self.assertIn("public const double BurstSeconds = 2, MarkSeconds = 3;", previews)
+        waits = [step["wait_ms"] for step in self.script["steps"] if "wait_ms" in step]
+        self.assertEqual(waits, [3500, 2500])
+        # The click is on the bar's labels toggle, by the name the frame gives it.
+        self.assertIn({"click_control": "LabelsToggle"}, self.script["steps"])
+        self.assertIn('words.Name = "LabelsToggle";', text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
+
+    def test_the_expectation_reads_the_line_its_parts_and_the_marks(self):
+        expect = imported("d02_run").EXPECT["d03-c-layout-change"]
+        self.assertEqual(expect(self.good(), {}, None), [])
+        absent = self.good()
+        for row in absent:
+            row["d03"]["c_views"]["layout_change"] = None
+        self.assertTrue(any("the frame names no layout change" in problem for problem in expect(absent, {}, None)))
+        early = self.good(); early[0]["d03"]["c_views"]["layout_change"]["line"] = "Layout: Solve"
+        self.assertTrue(any("step 0: a line or a mark stands before any change" in problem for problem in expect(early, {}, None)))
+        nokey = self.good(); nokey[1]["d03"]["c_views"]["layout_change"]["line"] = "Layout: Analyse; undo Ctrl+Alt+Z"
+        self.assertTrue(any("step 1: the line is 'Layout: Analyse; undo Ctrl+Alt+Z'" in problem for problem in expect(nokey, {}, None)))
+        noburst = self.good(); noburst[3]["d03"]["c_views"]["layout_change"]["others"] = 0
+        self.assertTrue(any("step 3: the line's parts are ('Focus', 'off', 0, 'F')" in problem for problem in expect(noburst, {}, None)))
+        undo = self.good(); undo[5]["d03"]["c_views"]["layout_change"]["line"] = "Maximise: on by M; undo Ctrl+Alt+Z"
+        self.assertTrue(any("step 5: the line is" in problem for problem in expect(undo, {}, None)))
+        named = self.good(); named[9]["d03"]["c_views"]["layout_change"]["line"] = "Labels: on"
+        self.assertTrue(any("step 9: the line is 'Labels: on', not None" in problem for problem in expect(named, {}, None)))
+        stale = self.good(); stale[10]["d03"]["c_views"]["layout_change"]["line"] = "Labels: off by Ctrl+Alt+Z; undo Ctrl+Alt+Z"
+        self.assertTrue(any("step 10: the line is" in problem for problem in expect(stale, {}, None)))
+        unmarked = self.good(); unmarked[2]["d03"]["c_views"]["layout_change"]["marked"] = []
+        self.assertTrue(any("step 2: the two views do not carry the mark" in problem for problem in expect(unmarked, {}, None)))
+        undrawn = self.good(); undrawn[6]["d03"]["c_views"]["layout_change"]["drawn"] = ["view:Global"]
+        self.assertTrue(any("step 6: the marks drawn are ['view:Global']" in problem for problem in expect(undrawn, {}, None)))
+        stray = self.good(); stray[8]["d03"]["c_views"]["layout_change"]["drawn"].append("pane:other")
+        self.assertTrue(any("step 8: the marks drawn are" in problem for problem in expect(stray, {}, None)))
+        kept = self.good(); kept[4]["d03"]["c_views"]["layout_change"]["marked"] = ["view:Global"]
+        self.assertTrue(any("step 4: a cell carries the mark" in problem for problem in expect(kept, {}, None)))
+        labels = self.good(); labels[10]["d03"]["c_views"]["layout_change"]["drawn"] = ["view:Local"]
+        self.assertTrue(any("step 10: a cell carries the mark" in problem for problem in expect(labels, {}, None)))
+        few = self.good(); few[1]["d03"]["c_views"]["layout_change"]["marked"] = ["view:Global", "view:Local"]; few[1]["d03"]["c_views"]["layout_change"]["drawn"] = ["view:Global", "view:Local"]
+        self.assertTrue(any("step 1: another layout marks only" in problem for problem in expect(few, {}, None)))
+        # After the shorter wait the marks may or may not have cleared: either reads as good.
+        cleared = self.good(); cleared[7]["d03"]["c_views"]["layout_change"].update(marked=[], drawn=[])
+        self.assertEqual(expect(cleared, {}, None), [])
+        outside = self.good(); outside[1]["sample"] = False
+        self.assertIn("a step ran outside sample mode", expect(outside, {}, None))
+        missed = self.good(); missed[9]["do"] += " (not found)"
+        self.assertTrue(any("the steps written were" in problem for problem in expect(missed, {}, None)))
+        lamp = self.good(); lamp[3]["errors"]["count"] = 1
+        self.assertTrue(any("step 3: the error lamp is" in problem for problem in expect(lamp, {}, None)))
+
+    def test_the_words_the_script_expects_are_the_models(self):
+        model = text(LAB / "app" / "Chrome" / "Model" / "LayoutChanges.cs")
+        self.assertIn('public const string Slot = "layout.change", UndoRow = "layout.undo";', model)
+        self.assertIn('public const string LayoutKind = "Layout", FocusKind = "Focus", MaximiseKind = "Maximise", DensityKind = "Density", LabelsKind = "Labels";', model)
+        self.assertIn('line.Kind + ": " + line.What + (line.Others > 0 ? " (+" + line.Others + " more)" : "") + (line.Key != null ? " by " + line.Key : "") + (undoKey is { Length: > 0 } ? "; undo " + undoKey : "");', model)
+        self.assertIn("public string? Text(string? undoKey, bool newest) => Line is not { } line ? null : Words(line, line.Undoable && newest ? undoKey : null);", model)
+        self.assertIn('public static string OnOff(bool on) => on ? "on" : "off";', model)
+        self.assertIn('public static string CellId(LayoutBox box) => box.Kind + ":" + string.Join("+", box.Panes);', model)
+        # The order of the facts: another layout, focus, maximise, the arrangement, density, labels. Maximise is the
+        # one change layout.undo does not take back; density and labels mark no cell.
+        order = ["if (now.Layout != before.Layout) return new Found(LayoutKind, now.Name, cells, true);",
+                 "if (now.Focus != before.Focus) return new Found(FocusKind, OnOff(now.Focus), cells, true);",
+                 "if (now.Maximised != before.Maximised) return new Found(MaximiseKind, OnOff(now.Maximised), cells, false);",
+                 "if (now.Arrangement != before.Arrangement) return new Found(LayoutKind, Arranged(before, now), cells, true);",
+                 "if (now.Density != before.Density) return new Found(DensityKind, now.Density, Array.Empty<string>(), true);",
+                 "if (now.Labels != before.Labels) return new Found(LabelsKind, OnOff(now.Labels), Array.Empty<string>(), true);"]
+        places = [model.index(line) for line in order]
+        self.assertEqual(places, sorted(places))
+        # Who made a change is read at the change: a key's row is the key's, and only a change with no key under
+        # the pointer is the pointer's. The pointer's own step is not named and clears the line.
+        self.assertIn("if (By != null) { named++; notedKey = By; }\n        else if (!Pointer && !held) named++;", model)
+        self.assertIn("bool pointer = notes > 0 && named == 0; string? key = notedKey;", model)
+        self.assertIn("if (pointer) return Clear();", model)
+        self.assertIn("bool burst = Line != null && sinceChange <= BurstSeconds;", model)
+        # The maximised pair takes the centre in the cells; a stored layout never holds it.
+        boxes = text(LAB / "app" / "Chrome" / "Model" / "LayoutPreviews.cs")
+        self.assertIn("if (shown.PairMaximised) Views(shown, left, 0, 1 - left - right, 1 - bottom, boxes);\n        else Walk(shown, shown.Centre, left, 0, 1 - left - right, 1 - bottom, boxes);", boxes)
+
+    def test_the_frame_names_a_change_only_for_a_host_that_gives_it_the_model(self):
+        frame = text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs")
+        self.assertIn("private LayoutChanges? changes;", frame)
+        # Each route of a change notes it at the change: the model, the labels, and a density of the tokens.
+        self.assertIn("Model.Changed += () => { dirty = true; NoteLayoutChange(); };", frame)
+        self.assertIn("set { if (labels != value) { labels = value; dirty = true; NoteLayoutChange(); Safe.Raise(LabelsChanged); } } }", frame)
+        self.assertIn("if (tokens.Density != Tokens.Density) NoteLayoutChange();\n        Tokens = tokens;", frame)
+        self.assertIn("private void NoteLayoutChange() => changes?.Note(IsInsideTree() && Input.GetMouseButtonMask() != 0);", frame)
+        # The change is seen before the bar that says it is made, and the marks are shown once the cells are.
+        build = frame[frame.index("    private void Build()"):frame.index("    private void ShowActivity()")]
+        self.assertLess(build.index("changes?.See(LayoutFacts());"), build.index("column.AddChild(TopBar());"))
+        self.assertLess(build.index("Safe.Raise(Rebuilt);"), build.index("ShowLayoutMarks();"))
+        self.assertIn("if (LayoutLine is { } changed)\n", frame)
+        self.assertIn('layoutLine = ChromeWidgets.Text(changed, "DimLabel", true); layoutLine.Name = LayoutLineName;', frame)
+        self.assertIn("public string? LayoutLine => changes?.Text(keys?.KeysFor(LayoutChanges.UndoRow, null), LayoutStepNewest?.Invoke() ?? false);", frame)
+        # The pointer acts at a button and at a drag, until the frame's next process step; a key ends it.
+        self.assertIn("if (input is InputEventMouseButton { ButtonIndex: MouseButton.Left or MouseButton.Right or MouseButton.Middle } || input is InputEventMouseMotion { ButtonMask: not 0 }) changes.Pointer = true;", frame)
+        self.assertIn("else if (input is InputEventKey { Pressed: true }) changes.Pointer = false;", frame)
+        self.assertIn("changes.Pointer = false; changes.Tick(delta);", frame)
+        self.assertEqual(frame.count("if (changes == null) return;"), 3)   # the input, the process step and the marks
+        # The cells are the views, each open dock panel and each group of panes, by the schematic's ids.
+        for cell in ('layoutCells[LayoutPreviews.ViewKind + ":" + LayoutPreviews.Global] = Global; layoutCells[LayoutPreviews.ViewKind + ":" + LayoutPreviews.Local] = Local;',
+                     'layoutCells[LayoutPreviews.PaneKind + ":" + string.Join("+", node.Tabs)] = group;'):
+            self.assertIn(cell, frame)
+        self.assertEqual(frame.count('layoutCells[LayoutPreviews.DockKind + ":" + open.Id] = holder;'), 2)
+        # The drop that ends a pane drag is the pointer's own step: its layer hears the release before the frame.
+        drag = text(LAB / "app" / "Chrome" / "Ui" / "PaneDrag.cs")
+        self.assertIn("if (drop) frame.PointerActs();\n        return drop && pane != null && target != null && zone is { } to && frame.Model.Drop(pane, target, to);", drag)
+        # The mark is one layer over the frame, under the overlays: it draws an edge and takes no pointer.
+        layer = text(LAB / "app" / "Chrome" / "Ui" / "LayoutChangeMarks.cs")
+        self.assertIn('SetAnchorsAndOffsetsPreset(LayoutPreset.FullRect); SetMeta("slot", LayoutChanges.Slot);', layer)
+        self.assertIn('Color ink = frame.Tokens.C("state.preview");', layer)
+        self.assertIn("MouseFilter = MouseFilterEnum.Ignore; Visible = false;", layer)
+        self.assertIn("AddChild(changeMarks); MoveChild(changeMarks, Overlays.GetIndex());", frame)
+        self.assertNotIn("Tween", layer)   # it appears and clears with no curve
+        # Look Lab's own hosts give the frame no model.
+        for host in ("LabFrame.cs", "SampleMount.cs", "LabDemo.cs"):
+            self.assertNotIn("Changes =", text(LAB / "app" / "Live" / host), host)
+
+    def test_the_shell_names_the_key_and_says_when_the_step_is_the_newest(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("if (frame.Changes is { } keyed) keyed.By = key;", chrome)
+        self.assertIn("finally { if (_strip != null) _strip.By = null; if (frame.Changes is { } ran) ran.By = null; }", chrome)
+        self.assertIn("frame.LayoutStepNewest = () => (sample != null ? sample.Demo.Tracker : layoutTracker) is { Layout: { Cursor: > 0 } stepped } && stepped.Cursor == stepped.Steps.Count - 1;", chrome)
+        # On with D02 only, and once the window's first arrangement stands.
+        self.assertIn("Callable.From(() => { if (GodotObject.IsInstanceValid(frame)) frame.Changes = new LayoutChanges(); }).CallDeferred();", chrome)
+        block = chrome[chrome.index("        // C21 (ADR-D03.8): with D02 on a layout change"):chrome.index("        RowsA.Owner = frame;")]
+        self.assertIn("if (ShellJumble.On)\n        {", block)
+        self.assertEqual(chrome.count("new LayoutChanges()"), 1)
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn('["layout_change"] = Frame?.Invoke() is { Changes: { } changes } changing && GodotObject.IsInstanceValid(changing) ? new SortedDictionary<string, object?>(StringComparer.Ordinal)', c)
+        self.assertIn('["line"] = changing.LayoutLine, ["kind"] = changes.Line?.Kind, ["what"] = changes.Line?.What, ["others"] = changes.Line?.Others, ["key"] = changes.Line?.Key,', c)
+        self.assertIn('["marked"] = changes.Marked.ToArray(), ["drawn"] = changing.ChangeMarks is { Visible: true } layer ? layer.Cells.ToArray() : System.Array.Empty<string>(),', c)
+
+    def test_the_console_tests_and_the_lane_check_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C21AChangeThePointerDidNotMakeIsNamed", "D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        lane = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn("        ALayoutChangeSaysWhatChanged(frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_LAYOUT_CHANGE named=4 pointer=3 marks=2");', lane)
+        # The slot is the ADR's and the art hooks': the edge state.preview gives, with no curve.
+        adr = text(ROOT / "docs" / "architecture" / "1.0" / "design" / "adr" / "ADR-D03-canvas-ui-ux.md")
+        self.assertIn("- `layout.change` (ADR-D03.8); `strip.change` (ADR-D03.29); `pick.layer` (ADR-D03.19).", adr)
+        hooks = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-art-hooks.md")
+        self.assertIn("| `layout.change` | The one-time edge `state.preview` gives, on each changed layout cell | C21 | .8 |", hooks)
+
+
 class AfterTheReadOfBlock4(unittest.TestCase):
     """The minors of the read of 2424184f (the integrator, 7 December 2026)."""
 
@@ -1836,6 +2659,72 @@ class AfterTheReadOfBlock4(unittest.TestCase):
         self.assertIn("frame.TreeExiting += () => RowsA.Forget(frame);", chrome)
         for line in ("RowsC.Views = freeViews;", "RowsC.HistoryView = HistoryViewPanel.Follow(", "RowsC.Presets = _presets = presets;"):
             self.assertIn(line, chrome)
+
+
+class CaptureFindingsOfBlock5(unittest.TestCase):
+    """The capture lane's play of block 5 on a real window (7 December 2026) failed three scenes. The smoke scene
+    never left its start: a session with no core has no preview, the flip row's stage was read from none, so every
+    dump threw and the run stood until the runner's whole-run stop. In d03-c-panels a click on Cancel beside the
+    busy tab stopped nothing: the press let the stop arm go, which made Cancel anew before the release. In
+    d03-c-layout-preview the expectation was wrong: the stale preview would open the history view again."""
+
+    def test_a_dump_that_fails_ends_the_run_with_its_reason(self):
+        driver = text(PROJECT / "D02" / "ShellJumble.cs")
+        # Dump is called in one place; both of the player's dumps go through TryDump, which ends the run on a throw.
+        self.assertEqual(len(re.findall(r"(?<![\w.])Dump\(\);", driver)), 1)
+        self.assertEqual(driver.count("if (!TryDump()) return;"), 2)
+        guard = driver[driver.index("private bool TryDump()"):driver.index("private void Stop(string reason)")]
+        self.assertIn("catch (Exception error)", guard)
+        self.assertIn('Stop("the dump failed: " + error.GetType().Name + ": " + error.Message', guard)
+        stop = driver[driver.index("private void Stop(string reason)"):driver.index("private void Dump()")]
+        self.assertIn('json.WriteString("stopped", reason);', stop)
+        self.assertIn("_next = -1;", stop)
+        self.assertIn("GetTree().Quit();", stop)
+
+    def test_a_step_that_stands_too_long_ends_the_run_with_its_reason(self):
+        driver = text(PROJECT / "D02" / "ShellJumble.cs")
+        self.assertIn("private const double StallSeconds = 60;", driver)
+        play = driver[driver.index("private void Play(double delta)"):driver.index("private bool TryDump()")]
+        # The script's own waits are not counted; a long frame counts for a second; a step's start and its dump reset it.
+        self.assertLess(play.index("_sleep -= delta;"), play.index("if ((_stalled += Math.Min(delta, 1)) > StallSeconds)"))
+        self.assertIn('(ShellMotion.Posted > 0 ? "the answer to a posted key" : "its frames")', play)
+        self.assertIn("var step = _steps[_next++];\n        _stalled = 0;", play)
+        self.assertIn("Dump();\n            _stalled = 0;", driver)
+
+    def test_the_runner_names_where_a_run_stood_last(self):
+        run = imported("d02_run")
+        dumps = [{"step": 0, "do": "start"}, {"step": 1, "do": "chord F1"}]
+        self.assertEqual(run.stall_problems(dumps, [], False), [])
+        self.assertEqual(run.stall_problems(dumps, [], True),
+                         ["the run stood still after step 1 (chord F1); no later dump was written in 240 s"])
+        self.assertEqual(run.stall_problems([], [], True),
+                         ["the run stood still after no step: the start was not dumped; no later dump was written in 240 s"])
+        stop = {"script": "smoke", "step": 0, "do": "start", "stopped": "the dump failed: NullReferenceException: no stage"}
+        self.assertEqual(run.stall_problems([], [stop], False),
+                         ["step 0 (start): the shell stopped the run: the dump failed: NullReferenceException: no stage"])
+        source = text(SHELL / "d02_run.py")
+        # A stop line is no dump: the expectations read the dumps alone, and the stop is the run's last mismatch.
+        self.assertIn("stops = [line for line in written_lines if STOPPED in line]", source)
+        self.assertIn("dumps = [line for line in written_lines if STOPPED not in line]", source)
+        checks = source.index("problems += FOLDER_CHECKS[script](out)")
+        self.assertLess(checks, source.index("problems += stall_problems(dumps, stops, timed_out)"))
+        self.assertLess(source.index("problems += stall_problems(dumps, stops, timed_out)"), source.index('record = {"format": FORMAT, "script": script'))
+
+    def test_the_standing_cancel_stays_the_same_button(self):
+        box = text(LAB / "app" / "Chrome" / "Ui" / "PanelStateBox.cs")
+        show = box[box.index("public static void Show(Button tab, string id, string title, PanelStates states, Func<TokenSet> tokens)"):]
+        self.assertIn("Button? standing = beside?.GetNodeOrNull<Button>(CancelName(id));", show)
+        self.assertIn("if (standing != null) { beside!.RemoveChild(standing); standing.QueueFree(); }", show)
+        self.assertIn("if (standing != null) { standing.TooltipText = stops; return; }", show)
+        # Cancel is removed only when its panel is no longer busy: one removal, under the idle branch.
+        self.assertEqual(show.count("RemoveChild(standing)"), 1)
+        self.assertLess(show.index("if (busy == null)"), show.index("RemoveChild(standing)"))
+        self.assertLess(show.index("RemoveChild(standing)"), show.index("bool armed = states.Armed(id);"))
+        # The press that lets the arm go is the shell's (ShellChrome.SawInput), before the button sees the release.
+        self.assertIn("if (input is InputEventMouseButton { Pressed: true }) { jobs.Disarm(); return; }", text(PROJECT / "ShellChrome.cs"))
+        ui = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn('"arming the stop made Cancel anew"', ui)
+        self.assertIn('"letting the arm go made Cancel anew, or doubled it"', ui)
 
 
 if __name__ == "__main__":

@@ -1279,7 +1279,25 @@ class D02Launch(unittest.TestCase):
         self.assertEqual(len(d02_run.palette_matches("tuning.", source["rows"], source["table"])), 9)
         self.assertEqual(d02_run.expect_smoke(dumps, source, None), [])
         self.assertEqual(d02_run.window_problems(dumps), [])
-        dumps[2]["lines"] = [line for line in dumps[2]["lines"] if line[1] != "Tuning: swap compare slots"]
+        # ADR-D03.9 (A19): the Settings group's rows follow, each marked while settings.show is a draft row (the
+        # capture lane's first run of the scene read twelve marks for nine draft rows).
+        self.assertTrue(source["settings_draft"])
+        self.assertEqual(d02_run.PALETTE_ROWS, 12)
+        self.assertIn("public const int Shown = 12;", (ROOT / "tools/looklab/app/Chrome/Ui/CommandPalette.cs").read_text(encoding="utf-8"))
+        commands = list(dumps[2]["lines"])
+        setting = [["overlay:CommandPalette", "Black level: 0.020"], ["overlay:CommandPalette", "draft row"],
+                   ["overlay:CommandPalette", "Settings: Tuning"]]
+        dumps[2]["lines"] = commands + [["overlay:CommandPalette", "SETTINGS"]] + setting * 3
+        self.assertEqual(d02_run.expect_smoke(dumps, source, None), [])
+        dumps[2]["lines"] = commands + setting * 2 + setting[::2]
+        self.assertEqual(d02_run.expect_smoke(dumps, source, None),
+                         ["step 2: 11 draft-row marks for 9 draft rows and 3 rows of the Settings group"])
+        dumps[2]["lines"] = commands + setting * 4
+        self.assertEqual(d02_run.expect_smoke(dumps, source, None), ["step 2: the palette shows 13 rows, more than its 12"])
+        # Once the table has settings.show, the group's rows carry no mark.
+        dumps[2]["lines"] = commands + setting[::2] * 3
+        self.assertEqual(d02_run.expect_smoke(dumps, {**source, "settings_draft": False}, None), [])
+        dumps[2]["lines"] = [line for line in commands if line[1] != "Tuning: swap compare slots"]
         self.assertTrue(d02_run.expect_smoke(dumps, source, None))
         dumps[4]["window"] = {"foreground": False, "topmost": True, "gave_back": 1}
         self.assertEqual(d02_run.window_problems(dumps), ["step 4: the shell's window is topmost"])

@@ -10,6 +10,10 @@ public enum PanelCondition { Ready, Empty, Loading, Error, Stale, Busy }
 
 public sealed record PanelState(PanelCondition Condition, string Text);
 
+// ADR-D03.10: what a busy panel says: what works there, and the job where one runs, so that the panel's ring shows
+// the job's armed stop and its Cancel stops that job.
+public sealed record PanelBusy(string Text, int? Job = null);
+
 public sealed class PanelStates
 {
     public static readonly IReadOnlyList<PanelCondition> Five = Array.AsReadOnly(new[] { PanelCondition.Empty, PanelCondition.Loading, PanelCondition.Error, PanelCondition.Stale, PanelCondition.Busy });
@@ -23,6 +27,52 @@ public sealed class PanelStates
 
     public void Register(string id) => known.Add(id);
     public PanelState Of(string id) => states.TryGetValue(id, out PanelState? state) ? state : ReadyState;
+
+    // ADR-D03.10: with two axes a panel's content (empty, loading, error, ready or stale) and its activity (idle or
+    // busy) are kept apart, so a stale panel can be busy. A host turns this on. Off, the default, a panel has the one
+    // state of ADR-D01.33 and Busy is one of its five, as it was.
+    public bool TwoAxes { get; set; }
+    // What a busy panel's Cancel asks of the host (Asked).
+    public const string Cancel = "cancel";
+    private readonly Dictionary<string, PanelBusy> busy = new(StringComparer.Ordinal);
+    public PanelBusy? BusyOf(string id) => busy.TryGetValue(id, out PanelBusy? working) ? working : null;
+
+    // The activity axis: what works in the panel, or null for idle. It leaves the content as it is.
+    public void SetBusy(string id, string? text, int? job = null)
+    {
+        if (text == null) { if (busy.Remove(id)) Safe.Raise(Changed); return; }
+        if (string.IsNullOrWhiteSpace(text)) throw J.Error(id, "a panel state says why");
+        var next = new PanelBusy(text.Trim(), job);
+        if (busy.TryGetValue(id, out PanelBusy? was) && was == next) return;
+        busy[id] = next; Safe.Raise(Changed);
+    }
+
+    // The job whose stop Esc has armed (ADR-D03.53), or none: the ring of the panel that is busy with it draws armed.
+    private int? armedJob;
+    public int? ArmedJob { get => armedJob; set { if (armedJob == value) return; armedJob = value; Safe.Raise(Changed); } }
+    public bool Armed(string id) => BusyOf(id) is { Job: int job } && job == armedJob;
+    // What a dump or a check reads of a panel: its content, with "+busy" or "+armed" where something works there.
+    public string Says(string id) => Id(Of(id).Condition) + (BusyOf(id) == null ? "" : Armed(id) ? "+" + EscArm.Word : "+busy");
+
+    // ADR-D03.11: a tool slot's state on a panel's two axes. A refused or budget-stopped slot holds a ready result:
+    // a refusal and a spent budget are answers, not faults, so neither is the error plate. A pending slot is the
+    // activity's: busy, over whatever the content is (null: the content stays).
+    public static (PanelCondition? Content, bool Busy) OfSlot(SlotState slot) => slot switch
+    {
+        SlotState.Pending => (null, true),
+        SlotState.Empty => (PanelCondition.Empty, false),
+        SlotState.Stale => (PanelCondition.Stale, false),
+        SlotState.Error => (PanelCondition.Error, false),
+        _ => (PanelCondition.Ready, false),
+    };
+
+    // Shows a tool slot's state on its panel. `says` is the slot's own sentence: a state that shows says why.
+    public void SetSlot(string id, SlotState slot, string? says, int? job = null)
+    {
+        (PanelCondition? content, bool working) = OfSlot(slot);
+        if (content is { } shown) Set(id, shown, shown == PanelCondition.Ready ? "" : says ?? "");
+        SetBusy(id, working ? says ?? "" : null, job);
+    }
 
     // Empty, loading and error take the content's place; stale and busy keep it in view under a banner.
     public static bool HidesContent(PanelCondition condition) => condition is PanelCondition.Empty or PanelCondition.Loading or PanelCondition.Error;
@@ -40,14 +90,41 @@ public sealed class PanelStates
 
     public void Set(string id, PanelCondition condition, string text = "")
     {
+        // ADR-D03.10: with two axes busy is the activity's, and the content stays what it was.
+        if (TwoAxes && condition == PanelCondition.Busy) { SetBusy(id, text); return; }
         if (condition == PanelCondition.Ready) { if (states.Remove(id)) Safe.Raise(Changed); return; }
         // A state always says what it is about: an error its reason, a stale panel what it is older than.
         if (string.IsNullOrWhiteSpace(text)) throw J.Error(id, "a panel state says why");
         states[id] = new PanelState(condition, text.Trim()); Safe.Raise(Changed);
     }
 
-    public void Clear() { if (states.Count == 0) return; states.Clear(); Safe.Raise(Changed); }
+    public void Clear() { if (states.Count == 0 && busy.Count == 0) return; states.Clear(); busy.Clear(); Safe.Raise(Changed); }
     public void Ask(string id, string action) => Safe.Raise(Asked, id, action);
+}
+
+// ADR-D03.10: a host's jobs on the panels' activity axis. A panel is busy with the job of its origin that started
+// last and still runs. When none runs, a busy state that named a job is let go; one that names no job (a tool
+// slot's, a specimen's) stays. The armed stop is the jobs' own (ADR-D03.53).
+public static class PanelJobs
+{
+    public static void Show(PanelStates states, FeedbackModel jobs, IReadOnlyDictionary<string, string> panels)
+    {
+        foreach ((string origin, string panel) in panels)
+        {
+            if (jobs.Tasks.LastOrDefault(t => t.Origin == origin && t.State == TaskState.Running) is { } running) states.SetBusy(panel, running.Name, running.Id);
+            else if (states.BusyOf(panel) is { Job: not null }) states.SetBusy(panel, null);
+        }
+        states.ArmedJob = jobs.Armed;
+    }
+
+    // Cancel on a busy panel's tab. The panel's job stops, and the jobs say so themselves. A busy state that names no
+    // running job is let go, and its sentence comes back. Null where there is nothing more to say.
+    public static string? Cancel(PanelStates states, FeedbackModel jobs, string panel)
+    {
+        if (states.BusyOf(panel) is not { } busy) return null;
+        if (busy.Job is int job && jobs.Cancel(job)) return null;
+        states.SetBusy(panel, null); return "cancelled " + busy.Text;
+    }
 }
 
 public enum LampState { Idle, Active, Attention }

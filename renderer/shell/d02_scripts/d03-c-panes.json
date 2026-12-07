@@ -1,0 +1,17 @@
+{
+  "format": "magic600-d02-script/1",
+  "name": "d03-c-panes",
+  "puzzle": "jumble-off",
+  "resolution": "2000x1200",
+  "note": "ADR-D03 C18 (ADR-D03.3), in sample mode on the base puzzle: \"Move pane\" by the keyboard's row. The history view opens right of the views; the row alone steps it to the bottom edge; \"left\" takes it to the left edge; \"up:views\" moves the locked pair to the top; an argument that names no edge is refused with the row's words and nothing moves; \"down:views\" moves the pair below; with the view closed the row says no other pane is open. The pane drag itself is a window row of the sitting.",
+  "steps": [
+    {"command": "view.open", "argument": "history"},
+    {"command": "pane.move"},
+    {"command": "pane.move", "argument": "left"},
+    {"command": "pane.move", "argument": "up:views"},
+    {"command": "pane.move", "argument": "tab"},
+    {"command": "pane.move", "argument": "down:views"},
+    {"command": "view.close", "argument": "history"},
+    {"command": "pane.move"}
+  ]
+}

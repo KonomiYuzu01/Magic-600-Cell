@@ -72,7 +72,10 @@ def data() -> dict:
     (commands by ShellJumble.AddRows, grip by GripFrame.AddDraftRows, preview by ShellPreview.AddRows; Astra D02-19)."""
     drafts = load(DESIGN / "command-rows-d02.json")
     rows = [row for section in drafts.values() if isinstance(section, list) for row in section]
-    return {"rows": rows, "table": load(TABLE)["commands"],
+    # ADR-D03.9 (A19): a row of the palette's Settings group is settings.show with a setting, so it carries the
+    # draft-row mark for as long as settings.show is a draft row.
+    settings = any(row["id"] == "settings.show" for row in load(DESIGN / "command-rows-d03.json")["commands"])
+    return {"rows": rows, "table": load(TABLE)["commands"], "settings_draft": settings,
             "states": [state["state"] for state in load(SAMPLES / "states.json")["states"]]}
 
 
@@ -91,12 +94,19 @@ def palette_matches(query: str, rows: list[dict], table: list[dict]) -> list[str
     return found
 
 
+# The rows the palette shows at once (CommandPalette.Shown).
+PALETTE_ROWS = 12
+
+
 def overlay(dump: dict) -> list[str]:
     return [text for group, text in dump["lines"] if group.startswith("overlay:")]
 
 
 def expect_smoke(dumps: list[dict], source: dict, state: str | None) -> list[str]:
-    """B4's smoke script: D02 is on; the palette lists the CR-16 draft rows (B30 added tuning.open), each marked; Escape closes it."""
+    """B4's smoke script: D02 is on; the palette lists the CR-16 draft rows (B30 added tuning.open), each marked; Escape
+    closes it. ADR-D03.9 (A19) added the Settings group after the commands: its rows that match fill the palette's
+    twelve rows, and each is marked too while settings.show is a draft row. A dump names such a row by its place,
+    "Settings: " and the setting's area."""
     problems = []
     if [dump["do"] for dump in dumps] != ["start", "chord F1", "text tuning.", "chord Escape", "wait 6000 ms"]:
         return [f"the steps written were {[dump['do'] for dump in dumps]}"]
@@ -115,8 +125,13 @@ def expect_smoke(dumps: list[dict], source: dict, state: str | None) -> list[str
     labels = [text for text in shown if text in drafts]
     if labels != wanted:
         problems.append(f"step 2: the palette lists {labels}, expected {wanted}")
-    if shown.count("draft row") != len(wanted):
-        problems.append(f"step 2: {shown.count('draft row')} draft-row marks for {len(wanted)} draft rows")
+    group = [text for text in shown if text.startswith("Settings: ")]
+    if len(wanted) + len(group) > PALETTE_ROWS:
+        problems.append(f"step 2: the palette shows {len(wanted) + len(group)} rows, more than its {PALETTE_ROWS}")
+    marks = len(wanted) + (len(group) if source.get("settings_draft") else 0)
+    if shown.count("draft row") != marks:
+        problems.append(f"step 2: {shown.count('draft row')} draft-row marks for {len(wanted)} draft rows"
+                        f" and {len(group)} rows of the Settings group")
     if "tuning." not in shown:
         problems.append("step 2: the query field does not show tuning.")
     for step in (3, 4):
@@ -3609,6 +3624,24 @@ def watch_topmost(desktop, pid: int, thread: threading.Thread) -> dict:
     return {"period_s": period, "samples": samples, "topmost_samples": topmost}
 
 
+STOPPED = "stopped"
+
+
+def stall_problems(dumps: list[dict], stops: list[dict], timed_out: bool) -> list[str]:
+    """Where a run that did not reach its end stood, as the run's last mismatches, so a reader of the last line sees
+    the step. The shell ends a run itself, with a "stopped" line, when a dump fails or a step stands too long without
+    its dump (D02Driver.Stop); a shell that hangs is stopped here after RUN_TIMEOUT_S, and the last dump it wrote
+    names the step it reached."""
+    problems = []
+    if timed_out:
+        last = dumps[-1] if dumps else None
+        reached = f"step {last.get('step')} ({last.get('do')})" if last else "no step: the start was not dumped"
+        problems.append(f"the run stood still after {reached}; no later dump was written in {RUN_TIMEOUT_S:.0f} s")
+    for stop in stops:
+        problems.append(f"step {stop.get('step')} ({stop.get('do')}): the shell stopped the run: {stop.get(STOPPED)}")
+    return problems
+
+
 def run(script: str, out: Path, build: Path | None, state: str | None, desktop=None, launcher=launch.main,
         clock=time.monotonic, sleep=time.sleep, path: Path | None = None, foreground=None) -> tuple[int, dict]:
     """Launches the run, watches the foreground, and compares the screens. Returns the exit code and the record.
@@ -3681,7 +3714,8 @@ def run(script: str, out: Path, build: Path | None, state: str | None, desktop=N
         watch = watch_topmost(desktop, pid, thread)
     thread.join(RUN_TIMEOUT_S if watch is None else 0)
     problems = []
-    if thread.is_alive():
+    timed_out = thread.is_alive()
+    if timed_out:
         subprocess.run(["taskkill", "/T", "/F", "/PID", str(started["process"].pid)], capture_output=True)
         problems.append(f"the shell ran longer than {RUN_TIMEOUT_S:.0f} s and was stopped")
         thread.join(30)
@@ -3699,10 +3733,13 @@ def run(script: str, out: Path, build: Path | None, state: str | None, desktop=N
     if watch and watch["topmost_samples"]:
         problems.append(f"the shell's window carried WS_EX_TOPMOST at {watch['topmost_samples']} of "
                         f"{watch['samples']} samples during the run")
-    dumps = []
+    dumps, stops = [], []
     screen = out / SCREEN
     if screen.is_file():
-        dumps = [json.loads(line) for line in screen.read_text(encoding="utf-8").splitlines() if line.strip()]
+        written_lines = [json.loads(line) for line in screen.read_text(encoding="utf-8").splitlines() if line.strip()]
+        # A line with "stopped" is the shell's own end of a run that could not go on (D02Driver.Stop); it is no dump.
+        stops = [line for line in written_lines if STOPPED in line]
+        dumps = [line for line in written_lines if STOPPED not in line]
     else:
         problems.append("the shell wrote no d02-screen.jsonl")
     if dumps:
@@ -3712,6 +3749,7 @@ def run(script: str, out: Path, build: Path | None, state: str | None, desktop=N
         problems += EVENT_CHECKS[script](out / "events.jsonl")
     if script in FOLDER_CHECKS:
         problems += FOLDER_CHECKS[script](out)
+    problems += stall_problems(dumps, stops, timed_out)
     record = {"format": FORMAT, "script": script, "state": state, "steps": len(dumps), "mismatches": problems,
               "foreground_kept": after is not None and after == before,
               "topmost": bool(topmost) or bool(watch and watch["topmost_samples"]), "topmost_watch": watch, "windows": seen,

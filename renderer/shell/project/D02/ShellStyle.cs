@@ -57,9 +57,9 @@ public static class ShellStyle
     private static (InactiveMode, bool[]?) Focus(FocusLayers? layers, Func<int, bool>? member, Func<int, bool> conflict)
     {
         var mode = JumbleStyle.FocusMode(layers, member);
-        // ADR-D03.20 (C13): the sticker class's amount draws as the state the core has. Where that state is at least
-        // as strong as the focus layer's mode, every piece of the view takes it; a protection conflict still breaks
-        // through. The core's ID pass answers no instance for a dimmed or hidden piece, so only a full class is picked.
+        // ADR-D03.20 (C13): the sticker class's amount draws as the state the core has. A class under 1 wins over the
+        // focus layer: every piece of the view takes the class's state, and a protection conflict still breaks through.
+        // The core's ID pass answers no instance for a dimmed or hidden piece, so only a full class is picked.
         var (drawn, whole) = ClassOpacities.Style(layers, mode);
         if (whole)
         {

@@ -564,6 +564,10 @@ internal sealed partial class D02Driver : Node
 {
     private const double SettleSeconds = 6, PollSeconds = 1, StartSeconds = 1.5;
     private const int StepFrames = 8;
+    // The longest a step may stand between its start and its dump, the script's own waits left out. A run that stands
+    // longer ends with the reason (Stop), so a stall names its step instead of waiting for the runner's whole-run stop.
+    private const double StallSeconds = 60;
+    private double _stalled;
     private readonly ChromeFrame _frame;
     private readonly string? _folder;
     private readonly List<JsonElement> _steps = new();
@@ -707,6 +711,13 @@ internal sealed partial class D02Driver : Node
             _sleep -= delta;
             return;
         }
+        // One long frame is not a stall: a frame counts for a second at most.
+        if ((_stalled += Math.Min(delta, 1)) > StallSeconds)
+        {
+            Stop(string.Create(CultureInfo.InvariantCulture, $"the step stood {StallSeconds:0} s without its dump, waiting for ")
+                + (ShellMotion.Posted > 0 ? "the answer to a posted key" : "its frames"));
+            return;
+        }
         if (_wait > 0)
         {
             _wait--;
@@ -716,7 +727,7 @@ internal sealed partial class D02Driver : Node
         {
             // Brief SF2: a dump records committed state, so it waits for the answers of the keys posted before it.
             if (ShellMotion.Posted > 0) return;
-            Dump();
+            if (!TryDump()) return;
             _wait = -1;
             if (_screenBefore != null)
             {
@@ -730,7 +741,7 @@ internal sealed partial class D02Driver : Node
         }
         if (_next == 0 && _doing == "start")
         {
-            Dump();
+            if (!TryDump()) return;
             _doing = "";
             // A run never inherits the real pointer: it starts with the pointer parked outside the window, so F1's
             // help topic (ADR-D01.73's interim route) and the hover pick read only the script's own pointer steps.
@@ -744,6 +755,7 @@ internal sealed partial class D02Driver : Node
             return;
         }
         var step = _steps[_next++];
+        _stalled = 0;
         if (step.TryGetProperty("chord", out var chord))
         {
             _doing = "chord " + chord.GetString();
@@ -1182,6 +1194,62 @@ internal sealed partial class D02Driver : Node
         Input.ParseInputEvent(down);
         var up = new InputEventKey { Keycode = key, PhysicalKeycode = key, Pressed = false, CtrlPressed = ctrl, AltPressed = alt, ShiftPressed = shift };
         Input.ParseInputEvent(up);
+    }
+
+    /// <summary>
+    /// Writes the step's dump. A dump that throws would throw again at every frame, since the step stays undumped, and
+    /// the run would never end: the failure ends the run with its reason instead (the capture lane's smoke scene,
+    /// 7 December 2026).
+    /// </summary>
+    private bool TryDump()
+    {
+        try
+        {
+            Dump();
+            _stalled = 0;
+            return true;
+        }
+        catch (Exception error)
+        {
+            Stop("the dump failed: " + error.GetType().Name + ": " + error.Message
+                + (error.TargetSite is { } site ? " (in " + (site.DeclaringType?.Name ?? "?") + "." + site.Name + ")" : ""));
+            return false;
+        }
+    }
+
+    /// <summary>
+    /// Ends the run where it stands: one line of d02-screen.jsonl names the step and the reason under "stopped"
+    /// (d02_run.py reports it as the run's mismatch), and the shell quits.
+    /// </summary>
+    private void Stop(string reason)
+    {
+        var step = _next;
+        _next = -1;
+        _wait = -1;
+        try
+        {
+            if (RunFile("d02-screen.jsonl") is { } path)
+            {
+                using var buffer = new MemoryStream();
+                using (var json = new Utf8JsonWriter(buffer))
+                {
+                    json.WriteStartObject();
+                    json.WriteString("script", _scriptName);
+                    json.WriteNumber("step", step);
+                    json.WriteString("do", _doing);
+                    json.WriteString("stopped", reason);
+                    json.WriteEndObject();
+                }
+                using var stream = new FileStream(path, FileMode.Append, System.IO.FileAccess.Write);
+                stream.Write(buffer.ToArray());
+                stream.WriteByte((byte)'\n');
+            }
+        }
+        catch (IOException)
+        {
+            // The reason could not be written; the run still ends, and the runner says no later dump was written.
+        }
+        GetTree().Quit();
     }
 
     /// <summary>One line of d02-screen.jsonl: the step, the window's state and the screen's text, pane by pane.</summary>

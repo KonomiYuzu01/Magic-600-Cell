@@ -11,7 +11,7 @@ public static class FrameLayout
     // restored step at once.
     public static LayoutTracker Tracker(ChromeFrame frame, LayoutHistory? layout = null)
     {
-        var tracker = new LayoutTracker(id => frame.Workspaces.Names.TryGetValue(id, out string? name) ? name : id, frame.Flush, layout);
+        var tracker = new LayoutTracker(frame.WorkspaceName, frame.Flush, layout);
         Attach(frame, tracker);
         return tracker;
     }
@@ -24,7 +24,7 @@ public static class FrameLayout
     public static Action<IReadOnlyList<string>> Apply(ChromeFrame frame, Action<string> appearance, Action<string> keys) => parts =>
     {
         appearance(parts[0]);
-        if (frame.Workspaces.Stored.ContainsKey(parts[1])) frame.SelectWorkspace(parts[1]);
+        if (frame.HasWorkspace(parts[1])) frame.SelectWorkspace(parts[1]);
         frame.Model.Apply(parts[2]);
         frame.Labels = parts[3] == "on";
         if (parts.Count > 4) keys(parts[4]);

@@ -34,6 +34,9 @@
     {"key": "X", "context": "global-view", "command": "protection.position.protect"},
     {"key": "X", "context": "local-view", "command": "protection.position.protect"},
     {"key": "Shift+X", "context": "global-view", "command": "protection.position.release"},
-    {"key": "Shift+X", "context": "local-view", "command": "protection.position.release"}
+    {"key": "Shift+X", "context": "local-view", "command": "protection.position.release"},
+    {"key": "Shift+V", "context": "global-view", "command": "view.preset.radial"},
+    {"key": "Shift+V", "context": "local-view", "command": "view.preset.radial"},
+    {"key": "K", "context": "preview", "command": "view.compare.flip"}
   ]
 }

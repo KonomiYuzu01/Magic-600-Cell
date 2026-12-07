@@ -477,7 +477,8 @@ class B8(unittest.TestCase):
         self.assertLess(run.index("_strip?.Settle();"), run.index("if (gated(command, argument) is { } why)"))
         key = chrome[chrome.index("void RunKey(string key, string command, string? argument, string? label, UserEvent? asked)"):]
         self.assertLess(key.index("if (_strip != null) _strip.By = key;"), key.index("try { ExecuteAt(command, argument, null, asked); }"))
-        self.assertIn("finally { if (_strip != null) _strip.By = null; }", key[:900])
+        # C21 names the key of a layout change the same way, and lets it go in the same finally.
+        self.assertIn("finally { if (_strip != null) _strip.By = null; if (frame.Changes is { } ran) ran.By = null; }", key[:1100])
         self.assertIn("_strip = sample.Solve.Demo;", chrome)
 
 

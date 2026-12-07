@@ -142,6 +142,15 @@ public sealed class ShellChrome
         frame.Name = "ShellChrome";
         // ADR-D03 D8: with D02 on, the lamp and Problems show a failure's file by its name; the log file keeps its path.
         ChromeErrors.FileNames = ShellJumble.On;
+        // C17 (ADR-D03.10): with D02 on a panel's content and its activity are two axes, so a stale panel can be busy.
+        frame.PanelStates.TwoAxes = ShellJumble.On;
+        // C18 (ADR-D03.3): with D02 on a free pane's tab starts a drag, which draws its drop zones.
+        frame.PaneDrags = ShellJumble.On;
+        // C19 (ADR-D03.4, .5): with D02 on each layout keeps its working arrangement, "Save as" alone writes the
+        // user's store, and the bar's Reset runs the layout history's reset row.
+        if (ShellJumble.On) { frame.Keeps = new LayoutKeeps(); frame.ResetRow = RowsC.LayoutResetRow; }
+        // C20 (ADR-D03.6): with D02 on a program's layout is held as a preview, a chip in the layout row.
+        if (ShellJumble.On) frame.Previews = new LayoutPreviews(frame.Model);
         parent.AddChild(frame);
         // A check's aid: M600_FRAME_PICTURE names a file that gets the window's own picture (the frame without the
         // core's picture, which lies beneath the window) a few seconds after the start.
@@ -270,6 +279,9 @@ public sealed class ShellChrome
             _ when command.StartsWith("radial.", StringComparison.Ordinal) && !(ShellJumble.On && command == RadialEdits.Row) => null,
             // ADR-D03 A13 (ADR-D03.50): theme and density are palette rows with no key; with no argument each steps on.
             "theme.select" or "density.preset.set" when ShellJumble.On => null,
+            // ADR-D03 C19 (ADR-D03.4, .5): the record write's two layout forms, "Save as" and the session's switch.
+            "workspace.set" when frame.Keeps != null && LayoutKeeps.SaveName(argument) is { } saveName => LayoutKeeps.NameReason(saveName, frame.PresetNames),
+            "workspace.set" when frame.Keeps is { } kept && argument != null && argument.StartsWith(LayoutKeeps.SessionArgument, StringComparison.Ordinal) => kept.SwitchReason(argument),
             "workspace.set" or "theme.select" or "density.preset.set" => argument != null ? null : "it needs an argument; choose one of its rows",
             // B9: the naming and threshold draft rows work; the other draft rows wait for their steps.
             _ when Tuning != null && Tuning.Handles(command) => Tuning.Unavailable(command, argument),
@@ -305,6 +317,9 @@ public sealed class ShellChrome
         frame.Overlays.AddChild(radial);
         // ADR-D03 A15 (ADR-D03.47): the Grip frame radial opens at the pointer, as a keymap radial does.
         if (ShellJumble.On) RowsA.OpenRadial = menu => radial.Open(menu, frame.LocalPointer);
+        // ADR-D03.17 by a key: the flip lasts while the key that ran its row stays down.
+        var keyHold = new KeyHold { Name = "KeyHold" };
+        frame.AddChild(keyHold);
         var contextMenu = contextMenus == null ? null : new ContextMenuOverlay(registry, gated, () => frame.Tokens);
         if (contextMenu != null) frame.Overlays.AddChild(contextMenu);
         frame.OverlayCommands.Add("transient.close");
@@ -481,7 +496,12 @@ public sealed class ShellChrome
                 case "workspace.set" when argument == "layout:focus": frame.Model.SetFocusMode(!frame.Model.FocusMode); break;
                 case "workspace.set" when argument == "layout:maximise": frame.Model.SetPairMaximised(!frame.Model.PairMaximised); break;
                 // The layout reset button and the row are one path (owner's bug list, 26 November 2026).
-                case "workspace.reset": frame.SelectWorkspace(frame.Workspace); break;
+                case "workspace.reset": frame.ResetWorkspace(); break;
+                // C19: "Save as" writes the user's store and the frame shows the saved layout; the switch says its state.
+                case "workspace.set" when frame.Keeps != null && LayoutKeeps.SaveName(argument) is { } saveName:
+                    if (frame.SaveWorkspace(saveName) is { } unsaved) frame.Say(unsaved, true);
+                    break;
+                case "workspace.set" when frame.Keeps is { } kept && LayoutKeeps.SwitchOf(argument) is { } load: frame.Say(kept.SetLoadSession(load)); break;
                 case var layout when layoutTracker != null && LayoutTracker.Handles(layout):
                     if (layoutTracker.Execute(command, argument) is { } still) frame.Say(still, true);
                     break;
@@ -565,6 +585,24 @@ public sealed class ShellChrome
             RowsC.Views = freeViews;
             RowsC.HistoryView = HistoryViewPanel.Follow(frame, sampleHistory, freeViews, _ => ShellStyle.Invalidate(), ShellStyle.MovedNow);
             sample.Demo.PreviewView.Flips = true; sample.Demo.PreviewView.Refresh();
+            RowsC.Compared = () => sample.Demo.Preview;
+            // C20 (ADR-D03.6): applying a prepared layout is one named step of the sample's layout history.
+            RowsC.LayoutStep = (name, change) => sample.Demo.Tracker.Run(name, change);
+            RowsC.LayoutSteps = () => (sample.Demo.Layout.Steps.Count, sample.Demo.Layout.Cursor >= 0 ? sample.Demo.Layout.Steps[sample.Demo.Layout.Cursor].Name : null);
+            // C19 (ADR-D03.5): the sample session holds a layout for Gallery, which takes effect when Gallery first
+            // opens; and the sample store holds two layout files for file.layout.check, one of them damaged.
+            if (frame.Keeps is { } layoutKeeps)
+            {
+                if (LayoutKeeps.SampleSession(frame.Workspaces) is { } left) layoutKeeps.SetSession(LayoutKeeps.SampleLayout, left);
+                foreach (var file in LayoutKeeps.SampleFiles(frame.Workspaces)) RowsC.LayoutFiles.Write(file.Key, System.Text.Encoding.UTF8.GetBytes(file.Value));
+            }
+            // C17 (ADR-D03.10, .53): the sample's jobs show on their panels' tabs. Tasks is busy with a running task and
+            // Scripts with a running script; the armed stop closes the ring; Cancel beside the tab stops that job.
+            var jobPanels = new Dictionary<string, string>(StringComparer.Ordinal) { ["tasks"] = "tasks", ["script"] = "scripts" };
+            PanelStates panelStates = frame.PanelStates;
+            jobs.Changed += () => PanelJobs.Show(panelStates, jobs, jobPanels);
+            panelStates.Asked += (id, action) => { if (action == PanelStates.Cancel && PanelJobs.Cancel(panelStates, jobs, id) is { } cancelled) frame.Say(cancelled); };
+            PanelJobs.Show(panelStates, jobs, jobPanels);
         }
         Run = Execute;
         _openContextMenu = contextMenu == null ? null : at => ExecuteAt("menu.context.open", null, at);
@@ -624,8 +662,10 @@ public sealed class ShellChrome
             int said = frame.Said;
             // ADR-D03 B8: a strip change made by a key names that key in its record.
             if (_strip != null) _strip.By = key;
+            // ADR-D03 C21: a layout change made by a key names that key in its line.
+            if (frame.Changes is { } keyed) keyed.By = key;
             try { ExecuteAt(command, argument, null, asked); }
-            finally { if (_strip != null) _strip.By = null; }
+            finally { if (_strip != null) _strip.By = null; if (frame.Changes is { } ran) ran.By = null; }
             if (!ShellJumble.On) return;
             bool spoke = frame.Said != said;
             string row = registry.Commands[command].Label;
@@ -637,6 +677,7 @@ public sealed class ShellChrome
             Binding row = sample?.KeyRow(binding) ?? binding;
             RunKey(binding.Key, row.Command, row.Argument, row.Label, UserEvent.Key(binding.Key));
             if (radial.IsOpen && radial.Menu?.Id == binding.Command) radial.Hold(binding.Key);
+            keyHold.HoldFlip(row, RowsC.Compared?.Invoke());
         };
         frame.RowCommand += Execute;
         // Without the sample mount the shell tracks the layout itself (with it, SampleMount does).
@@ -676,6 +717,14 @@ public sealed class ShellChrome
         // button raises its row, and the row runs through ExecuteAt as the dock's press. The dock reads each row's state
         // before the press: a row the shell has not registered, or a move-history row that only sample mode's own
         // History carries out (on its sample moves, not on the history this dock shows), is off with its reason.
+        // C21 (ADR-D03.8): with D02 on a layout change that the pointer did not make says what changed, in the layout
+        // row and on each changed cell. It starts once the window's first arrangement stands, so opening the window
+        // names nothing. The line's undo key shows while its step is the newest of the layout history in force.
+        if (ShellJumble.On)
+        {
+            frame.LayoutStepNewest = () => (sample != null ? sample.Demo.Tracker : layoutTracker) is { Layout: { Cursor: > 0 } stepped } && stepped.Cursor == stepped.Steps.Count - 1;
+            Callable.From(() => { if (GodotObject.IsInstanceValid(frame)) frame.Changes = new LayoutChanges(); }).CallDeferred();
+        }
         RowsA.Owner = frame;
         RowsA.Frame = frame;
         RowsA.Dock = history;
@@ -760,6 +809,10 @@ public sealed class ShellChrome
                     CommitPreviewLetter, (row, argument) => ExecuteAt(row, argument, null, UserEvent.Click("preview")));
                 // PV-7: the bar's operation.execute commits this preview (RowsA).
                 RowsA.Presented = preview;
+                // ADR-D03.17 by a key: the flip row flips this preview's stage. A session with no core has no preview
+                // (AttachPreview gives none), and the flip row then has no stage: it is not handled here. A stage
+                // read from no preview threw in every dump, so a scripted run without a core never left its start.
+                if (preview is { } flips) RowsC.Compared = () => flips.Stage;
             }
             var layout = ShellJumble.Layout();
             // B11: the focus layers of Global and Local take the three predicates; the pose rows count them.

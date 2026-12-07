@@ -42,6 +42,8 @@ namespace Magic600.Shell.D02
         private bool wordCommit;
 
         private PreviewModel Model => preview.Model;
+        // ADR-D03.17 by a key: the model whose stage the flip row flips (RowsC.Compared).
+        internal PreviewModel Stage => Model;
         internal bool Pending => Model.Pending != null;
         // ADR-D03 C11: whether the script's pending overlay is switched on (preview.overlay.script.toggle flips it).
         internal bool ScriptOverlay => preview.Overlay;

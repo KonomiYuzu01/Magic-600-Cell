@@ -1,0 +1,182 @@
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+namespace Magic600.Chrome;
+
+// ADR-D03 C20 (ADR-D03.6; D03-F-12): a layout that a program prepares.
+// - A program re-tiles only with a whole layout value, in the form the frame's own store writes (FrameModel.Store).
+//   Preparing it changes nothing: the value is held as a preview, with an id and the layout revision it was read at.
+// - One validator checks it, the frame's own (FrameModel.Apply), on a copy of the frame; a value it refuses is
+//   refused whole and nothing is held.
+// - The preview shows as a chip in the frame's layout row; the chip opens a schematic of named boxes that marks the
+//   panes the layout would close, with Apply and Dismiss.
+// - Apply is the solver's action. It uses the held value and never a name; the host makes it one step of the layout
+//   history. A preview is stale after any layout change, and a stale preview is not applied: the program runs again.
+// No layout value is stored before its payload packet exists (K2): previews live on sample data, in memory.
+public sealed record LayoutPreview(string Id, string Name, string Source, string Value, int Revision);
+
+// One box of a layout's schematic, in fractions of the frame: an open dock panel, one of the two main views, or a
+// group of panes with its tabs.
+public sealed record LayoutBox(string Kind, IReadOnlyList<string> Panes, double X, double Y, double W, double H);
+
+public sealed class LayoutPreviews
+{
+    // The layout row's argument that applies a preview (work.layout.set): "preview:<id>".
+    public const string ApplyRow = "work.layout.set", Argument = "preview:";
+    public const string DockKind = "dock", ViewKind = "view", PaneKind = "pane";
+    public const string Global = "Global", Local = "Local";
+    // A dock's share of the schematic: a side dock's width and the bottom dock's height.
+    public const double SideShare = .18, BottomShare = .24;
+    public const string NoPreview = "no layout is prepared", Same = "the layout is arranged so already";
+
+    private readonly FrameModel model;
+    private string seen;
+
+    public LayoutPreview? Current { get; private set; }
+    // The layout revision: it moves with every change of the frame's stored arrangement.
+    public int Revision { get; private set; }
+    public bool Stale => Current != null && Current.Revision != Revision;
+    // A preview was prepared, applied or dismissed: the frame draws its bar again.
+    public event Action? Changed;
+
+    public LayoutPreviews(FrameModel model)
+    {
+        this.model = model; seen = model.Store();
+        model.Changed += () => { string now = model.Store(); if (now != seen) { seen = now; Revision++; } };
+    }
+
+    // The frame's arrangement on a model of its own, with the frame's dock panels: what a program changes and what
+    // the validator runs on, so nothing of the frame moves.
+    private FrameModel Copy()
+    {
+        var copy = new FrameModel();
+        foreach (var dock in model.Docks) foreach (string panel in dock.Value.Panels) copy.AddDockPanel(dock.Key, panel);
+        copy.Apply(model.Store());
+        return copy;
+    }
+
+    // A program prepares a layout by its change to the arrangement in force: the change is made on a copy, and the
+    // whole value that results is held.
+    public string? Prepare(string id, string name, string source, Func<FrameModel, bool> change)
+    {
+        FrameModel copy = Copy();
+        if (!change(copy)) return copy.Refusal ?? "the layout cannot be arranged so";
+        return Prepare(id, name, source, copy.Store());
+    }
+
+    // A program prepares a layout by its whole value. Why it is not held, or null. A new preview takes the place of
+    // the one that was held.
+    public string? Prepare(string id, string name, string source, string value)
+    {
+        FrameModel probe = Copy();
+        if (!probe.Apply(value)) return probe.Refusal;
+        if (probe.Store() == model.Store()) return Same;
+        Current = new LayoutPreview(id, name, source, value, Revision);
+        Safe.Raise(Changed);
+        return null;
+    }
+
+    public static string? IdOf(string? argument) =>
+        argument != null && argument.StartsWith(Argument, StringComparison.Ordinal) && argument.Length > Argument.Length ? argument.Substring(Argument.Length) : null;
+
+    public static string StaleReason(LayoutPreview preview) => "the layout changed after " + preview.Name + " was prepared; run " + preview.Id + " again";
+
+    public string? ApplyReason(string? id = null) =>
+        Current == null ? NoPreview : id != null && id != Current.Id ? "no layout preview is named " + id : Stale ? StaleReason(Current) : null;
+
+    // Apply, the solver's action: the held value goes to the frame through the frame's own validator, and the preview
+    // is spent. Why nothing was applied, or null.
+    public string? Apply(string? id = null)
+    {
+        if (ApplyReason(id) is { } reason) return reason;
+        if (!model.Apply(Current!.Value)) return model.Refusal;
+        Current = null;
+        Safe.Raise(Changed);
+        return null;
+    }
+
+    public bool Dismiss()
+    {
+        if (Current == null) return false;
+        Current = null;
+        Safe.Raise(Changed);
+        return true;
+    }
+
+    public static string ChipText(LayoutPreview preview, bool stale) => "Layout: " + preview.Name + (stale ? " (stale)" : "");
+    public static string ChipTip(LayoutPreview preview, bool stale) =>
+        "A layout prepared by " + preview.Id + " (" + preview.Source + "). " + (stale ? "Stale: " + StaleReason(preview) : "Open it to see what it would change; nothing moves before Apply");
+    public static string PreparedLine(LayoutPreview preview) => preview.Name + ": a layout is prepared; its chip in the top bar opens it";
+    public static string AppliedLine(LayoutPreview preview) => "Applied the layout " + preview.Name;
+    public static string DismissedLine(LayoutPreview preview) => "Dismissed the layout " + preview.Name;
+    public static string StepName(LayoutPreview preview) => "Layout preview: " + preview.Name;
+    public static string ClosesLine(IReadOnlyList<string> titles) => titles.Count == 0 ? "Closes no pane" : "Closes: " + string.Join(", ", titles);
+
+    // ----- the schematic -----
+
+    // The boxes of the prepared layout, as this frame would show it.
+    public IReadOnlyList<LayoutBox> Boxes(string value)
+    {
+        FrameModel probe = Copy();
+        return probe.Apply(value) ? Boxes(probe) : Array.Empty<LayoutBox>();
+    }
+
+    public static IReadOnlyList<LayoutBox> Boxes(FrameModel shown)
+    {
+        var boxes = new List<LayoutBox>();
+        if (shown.FocusMode) { Views(shown, 0, 0, 1, 1, boxes); return boxes; }
+        double left = shown.Docks[DockSide.Left].Open != null ? SideShare : 0, right = shown.Docks[DockSide.Right].Open != null ? SideShare : 0;
+        double bottom = shown.Docks[DockSide.Bottom].Open != null ? BottomShare : 0;
+        if (left > 0) boxes.Add(new LayoutBox(DockKind, new[] { shown.Docks[DockSide.Left].Open! }, 0, 0, left, 1));
+        if (right > 0) boxes.Add(new LayoutBox(DockKind, new[] { shown.Docks[DockSide.Right].Open! }, 1 - right, 0, right, 1));
+        if (bottom > 0) boxes.Add(new LayoutBox(DockKind, new[] { shown.Docks[DockSide.Bottom].Open! }, left, 1 - bottom, 1 - left - right, bottom));
+        // The maximised pair takes the centre (C21); a stored layout never holds it, so a preview's boxes never do.
+        if (shown.PairMaximised) Views(shown, left, 0, 1 - left - right, 1 - bottom, boxes);
+        else Walk(shown, shown.Centre, left, 0, 1 - left - right, 1 - bottom, boxes);
+        return boxes;
+    }
+
+    private static void Walk(FrameModel shown, PaneNode node, double x, double y, double w, double h, List<LayoutBox> boxes)
+    {
+        if (!node.IsSplit)
+        {
+            if (node.Tabs.Contains(FrameModel.Pair)) Views(shown, x, y, w, h, boxes);
+            else boxes.Add(new LayoutBox(PaneKind, node.Tabs.ToArray(), x, y, w, h));
+        }
+        else if (node.Horizontal) { Walk(shown, node.A!, x, y, w * node.Ratio, h, boxes); Walk(shown, node.B!, x + w * node.Ratio, y, w * (1 - node.Ratio), h, boxes); }
+        else { Walk(shown, node.A!, x, y, w, h * node.Ratio, boxes); Walk(shown, node.B!, x, y + h * node.Ratio, w, h * (1 - node.Ratio), boxes); }
+    }
+
+    // The locked pair: Global first, side by side or stacked, by the pair's ratio.
+    private static void Views(FrameModel shown, double x, double y, double w, double h, List<LayoutBox> boxes)
+    {
+        double share = shown.PairRatio;
+        if (shown.PairArrangement == "side")
+        {
+            boxes.Add(new LayoutBox(ViewKind, new[] { Global }, x, y, w * share, h)); boxes.Add(new LayoutBox(ViewKind, new[] { Local }, x + w * share, y, w * (1 - share), h));
+        }
+        else
+        {
+            boxes.Add(new LayoutBox(ViewKind, new[] { Global }, x, y, w, h * share)); boxes.Add(new LayoutBox(ViewKind, new[] { Local }, x, y + h * share, w, h * (1 - share)));
+        }
+    }
+
+    // What a layout shows besides the pair: each dock's open panel and every pane of the centre, tabs included.
+    private static IEnumerable<string> Shown(FrameModel shown) =>
+        shown.FocusMode ? Array.Empty<string>() : shown.Docks.Values.Where(dock => dock.Open != null).Select(dock => dock.Open!).Concat(shown.Centre.Panes().Where(pane => pane != FrameModel.Pair));
+
+    // The panes the prepared layout would close: shown now, and not by it.
+    public IReadOnlyList<string> Closes(string value)
+    {
+        FrameModel probe = Copy();
+        return probe.Apply(value) ? Shown(model).Except(Shown(probe)).ToArray() : Array.Empty<string>();
+    }
+
+    // The panes it would open: shown by it, and not now.
+    public IReadOnlyList<string> Opens(string value)
+    {
+        FrameModel probe = Copy();
+        return probe.Apply(value) ? Shown(probe).Except(Shown(model)).ToArray() : Array.Empty<string>();
+    }
+}

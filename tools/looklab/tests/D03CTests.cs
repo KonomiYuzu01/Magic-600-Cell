@@ -44,7 +44,416 @@ internal static partial class Program
         ("D03C15TheHeldFlipShowsTheOtherState", D03C15TheHeldFlipShowsTheOtherState),
         ("D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords", D03C16AnAdoptedRevisionsFirstFrameDrawsTheStyleWords),
         ("D03C16TheHeldSendCarriesThePieceMarksOnce", D03C16TheHeldSendCarriesThePieceMarksOnce),
+        ("D03C15TheFlipRowByAKeyAndWithout", D03C15TheFlipRowByAKeyAndWithout),
+        ("D03TheTwoDefaultKeysCollideWithNothing", D03TheTwoDefaultKeysCollideWithNothing),
+        ("D03C17APanelsContentAndActivityAreTwoAxes", D03C17APanelsContentAndActivityAreTwoAxes),
+        ("D03C17ARefusedOrBudgetStoppedSlotIsNeverTheErrorPlate", D03C17ARefusedOrBudgetStoppedSlotIsNeverTheErrorPlate),
+        ("D03C17TheJobsShowOnTheirPanels", D03C17TheJobsShowOnTheirPanels),
+        ("D03C18ADropSaysItsReasonBeforeItIsMade", D03C18ADropSaysItsReasonBeforeItIsMade),
+        ("D03C18TheDropZonesOfATarget", D03C18TheDropZonesOfATarget),
+        ("D03C18MovePaneTakesAPaneToAnEdge", D03C18MovePaneTakesAPaneToAnEdge),
+        ("D03C19ALayoutKeepsItsWorkingArrangement", D03C19ALayoutKeepsItsWorkingArrangement),
+        ("D03C19OnlySaveAsWritesTheUsersStore", D03C19OnlySaveAsWritesTheUsersStore),
+        ("D03C19TheSessionsLayoutLoadsOnceAndSaysSo", D03C19TheSessionsLayoutLoadsOnceAndSaysSo),
+        ("D03C20APreparedLayoutAppliesOnlyByApply", D03C20APreparedLayoutAppliesOnlyByApply),
+        ("D03C20TheSchematicNamesItsBoxesAndWhatCloses", D03C20TheSchematicNamesItsBoxesAndWhatCloses),
+        ("D03C21AChangeThePointerDidNotMakeIsNamed", D03C21AChangeThePointerDidNotMakeIsNamed),
+        ("D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest", D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest),
     };
+
+    // C20: a frame's model with the docks' panels, in the Solve preset with an editor beside the pair and a canvas
+    // under the editor.
+    private static FrameModel PreviewDesk()
+    {
+        var model = new FrameModel();
+        foreach (string panel in new[] { "library", "scripts" }) model.AddDockPanel(DockSide.Left, panel);
+        model.AddDockPanel(DockSide.Right, "history"); model.AddDockPanel(DockSide.Bottom, "problems");
+        WorkspaceSet presets = WorkspaceSet.Parse(Read("data/design/workspaces.json"));
+        Check(model.Apply(presets.Stored["solve"]) && model.Drop("editor", FrameModel.Pair, DropZone.Right) && model.Drop("canvas", "editor", DropZone.Bottom), "the desk was not arranged");
+        return model;
+    }
+
+    // C20 (ADR-D03.6): a program prepares a layout and nothing applies without Apply. Preparing it holds a whole value,
+    // an id and the layout revision it was read at, and changes neither the frame nor the layout history; a value the
+    // frame's validator refuses is refused whole; Dismiss applies nothing; Apply uses the held value and is one named
+    // step of the layout history, which layout.undo takes back; after any layout change the preview is stale and is
+    // not applied.
+    private static void D03C20APreparedLayoutAppliesOnlyByApply()
+    {
+        FrameModel model = PreviewDesk();
+        var layout = new LayoutHistory(); var tracker = new LayoutTracker(id => id, () => { }, layout);
+        tracker.Track(() => new[] { "look", "solve", model.Store(), "off", "keys" }, parts => model.Apply(parts[2]));
+        var previews = new LayoutPreviews(model);
+        string before = model.Store(); int steps = layout.Steps.Count, changes = 0; previews.Changed += () => changes++;
+        Equal(previews.Apply(), LayoutPreviews.NoPreview, "Apply with nothing prepared"); Check(!previews.Dismiss(), "Dismiss with nothing prepared");
+
+        Equal(previews.Prepare("layout.stacked", "Stacked", "layout.6cs", arranged => arranged.SetPairArrangement("stacked", .5)), null, "a program prepares a layout");
+        Check(model.Store() == before && layout.Steps.Count == steps && previews.Revision == 0 && changes == 1, "preparing a layout changed the frame, its revision or its history");
+        LayoutPreview held = previews.Current!;
+        Check(held.Id == "layout.stacked" && held.Name == "Stacked" && held.Source == "layout.6cs" && held.Revision == 0 && !previews.Stale, "the preview does not hold its id, its name and the revision it was read at");
+        // The value is whole, in the store's own form: it is the frame's arrangement with the one change.
+        var whole = new FrameModel(); foreach (var dock in model.Docks) foreach (string panel in dock.Value.Panels) whole.AddDockPanel(dock.Key, panel);
+        Check(whole.Apply(held.Value) && whole.PairArrangement == "stacked" && PaneMoves.Describe(whole.Centre) == PaneMoves.Describe(model.Centre) && whole.Docks[DockSide.Left].Open == "library", "the held value is not the whole layout");
+        // What is not held: a layout that changes nothing, a change the model refuses, a value the validator refuses.
+        Equal(previews.Prepare("layout.side_by_side", "Side by side", "layout.6cs", arranged => arranged.SetPairArrangement("side", .5)), LayoutPreviews.Same, "a layout that is in force already");
+        Equal(previews.Prepare("layout.thin", "Thin", "layout.6cs", arranged => arranged.SetPairArrangement("stacked", .1)), "each main view keeps at least a fifth of the pair", "a change the model refuses");
+        Equal(previews.Prepare("layout.tabbed", "Tabbed", "layout.6cs", "{\"docks\":{\"left\":null,\"right\":null,\"bottom\":null},\"pair\":{\"arrangement\":\"side\",\"ratio\":0.5},\"focus\":false,\"centre\":{\"tabs\":[\"pair\",\"editor\"],\"active\":0}}"),
+            "the stored arrangement tabs a pane over the Global and Local views", "a value the validator refuses");
+        Check(ReferenceEquals(previews.Current, held) && changes == 1 && model.Store() == before && model.Refusal == null, "a refused layout took the held one's place or touched the frame");
+
+        // Dismiss applies nothing.
+        Check(previews.Dismiss() && previews.Current == null && changes == 2 && model.Store() == before && layout.Steps.Count == steps, "Dismiss changed the frame or its history");
+
+        // Apply: by the preview's id, with the held value, as one named step.
+        previews.Prepare("layout.stacked", "Stacked", "layout.6cs", arranged => arranged.SetPairArrangement("stacked", .5)); held = previews.Current!;
+        Equal(previews.ApplyReason("layout.studio"), "no layout preview is named layout.studio", "Apply of another id"); Equal(previews.ApplyReason("layout.stacked"), null, "Apply of the held id"); Equal(previews.ApplyReason(), null, "Apply of what is held");
+        Equal(LayoutPreviews.IdOf("preview:layout.stacked"), "layout.stacked", "the row's argument"); Equal(LayoutPreviews.IdOf("layout:solve"), null, "a layout's name is not a preview"); Equal(LayoutPreviews.IdOf("preview:"), null, "no id");
+        string? refused = "unset";
+        tracker.Run(LayoutPreviews.StepName(held), () => refused = previews.Apply("layout.stacked"));
+        Check(refused == null && model.PairArrangement == "stacked" && previews.Current == null && previews.Revision == 1, "Apply did not arrange the frame by the held value");
+        Check(layout.Steps.Count == steps + 1 && layout.Steps[^1].Name == "Layout preview: Stacked", "Apply is not one named step of the layout history");
+        Equal(tracker.Execute("layout.undo", null), null, "the layout history's undo"); Check(model.Store() == before, "layout.undo did not take the applied layout back");
+
+        // Stale after any layout change: it is said and not applied, and a refused Apply makes no step.
+        previews.Prepare("layout.stacked", "Stacked", "layout.6cs", arranged => arranged.SetPairArrangement("stacked", .5)); held = previews.Current!;
+        Check(held.Revision == previews.Revision && !previews.Stale, "a fresh preview is stale");
+        Check(model.SetPairMaximised(true) && !previews.Stale, "a change that is not of the stored arrangement made the preview stale");
+        Check(model.Drop("log", "editor", DropZone.Tab) && previews.Stale, "a layout change did not make the preview stale");
+        // The frame records the solver's own change after it is laid out, as its tracker does on a rebuild.
+        tracker.Record();
+        string changed = model.Store(); int now = layout.Steps.Count;
+        Equal(previews.ApplyReason(), "the layout changed after Stacked was prepared; run layout.stacked again", "why a stale preview is not applied");
+        tracker.Run(LayoutPreviews.StepName(held), () => refused = previews.Apply());
+        Check(refused == LayoutPreviews.StaleReason(held) && model.Store() == changed && ReferenceEquals(previews.Current, held) && layout.Steps.Count == now, "a stale preview was applied or made a step");
+        // The program runs again: the new preview is read at the new revision.
+        Equal(previews.Prepare("layout.stacked", "Stacked", "layout.6cs", arranged => arranged.SetPairArrangement("stacked", .5)), null, "the program runs again");
+        Check(!previews.Stale && previews.Current!.Revision == previews.Revision && previews.Apply() == null && model.PairArrangement == "stacked" && model.IsOpen("log"), "the new preview does not apply on the changed layout");
+        // The words.
+        Equal(LayoutPreviews.ChipText(held, false), "Layout: Stacked", "the chip"); Equal(LayoutPreviews.ChipText(held, true), "Layout: Stacked (stale)", "a stale chip");
+        Equal(LayoutPreviews.ChipTip(held, false), "A layout prepared by layout.stacked (layout.6cs). Open it to see what it would change; nothing moves before Apply", "the chip's tooltip");
+        Equal(LayoutPreviews.PreparedLine(held), "Stacked: a layout is prepared; its chip in the top bar opens it", "what preparing says");
+        Equal(LayoutPreviews.AppliedLine(held), "Applied the layout Stacked", "what Apply says"); Equal(LayoutPreviews.DismissedLine(held), "Dismissed the layout Stacked", "what Dismiss says");
+    }
+
+    // C20 (ADR-D03.6): the schematic of a prepared layout, as the frame would show it. Its boxes are each open dock
+    // panel, the two main views by the pair's arrangement and ratio, and each group of panes with its tabs, in
+    // fractions of the frame; and it marks the panes the layout would close, which are shown now and not by it.
+    private static void D03C20TheSchematicNamesItsBoxesAndWhatCloses()
+    {
+        FrameModel model = PreviewDesk();
+        var previews = new LayoutPreviews(model);
+        string Lines(IEnumerable<LayoutBox> boxes) => string.Join("; ", boxes.Select(box =>
+            FormattableString.Invariant($"{box.Kind} {string.Join("+", box.Panes)} {box.X:0.###},{box.Y:0.###} {box.W:0.###}x{box.H:0.###}")));
+        // The arrangement in force: both side docks, the pair left of the editor over the canvas.
+        Equal(Lines(LayoutPreviews.Boxes(model)), "dock library 0,0 0.18x1; dock history 0.82,0 0.18x1; view Global 0.18,0 0.192x1; view Local 0.372,0 0.192x1; pane editor 0.564,0 0.256x0.6; pane canvas 0.564,0.6 0.256x0.4", "the boxes of the layout in force");
+        // The Script preset on this frame: the Scripts dock, no right dock, the pair at six tenths, the editor.
+        string script = WorkspaceSet.Parse(Read("data/design/workspaces.json")).Stored["script"];
+        Equal(Lines(previews.Boxes(script)), "dock scripts 0,0 0.18x1; view Global 0.18,0 0.246x1; view Local 0.426,0 0.246x1; pane editor 0.672,0 0.328x1", "the boxes of the prepared layout");
+        Sequence(previews.Closes(script), new[] { "library", "history", "canvas" }, "what the prepared layout would close"); Sequence(previews.Opens(script), new[] { "scripts" }, "what it would open");
+        Equal(LayoutPreviews.ClosesLine(new[] { "Library", "History", "Canvas" }), "Closes: Library, History, Canvas", "the line of what closes"); Equal(LayoutPreviews.ClosesLine(Array.Empty<string>()), "Closes no pane", "the line when nothing closes");
+        // A stacked pair, a bottom dock and a group with two tabs.
+        var other = new FrameModel(); foreach (var dock in model.Docks) foreach (string panel in dock.Value.Panels) other.AddDockPanel(dock.Key, panel);
+        other.Apply(model.Store()); other.ShowDock(DockSide.Right, null); other.ShowDock(DockSide.Bottom, "problems"); other.SetPairArrangement("stacked", .75); other.Drop("canvas", "editor", DropZone.Tab);
+        Equal(Lines(previews.Boxes(other.Store())), "dock library 0,0 0.18x1; dock problems 0.18,0.76 0.82x0.24; view Global 0.18,0 0.492x0.57; view Local 0.18,0.57 0.492x0.19; pane editor+canvas 0.672,0 0.328x0.76", "a stacked pair, a bottom dock and tabs");
+        Sequence(previews.Closes(other.Store()), new[] { "history" }, "a layout that hides one dock"); Sequence(previews.Opens(other.Store()), new[] { "problems" }, "and opens another");
+        // Focus mode shows the pair alone, so every pane and panel closes.
+        other.SetFocusMode(true);
+        Equal(Lines(previews.Boxes(other.Store())), "view Global 0,0 1x0.75; view Local 0,0.75 1x0.25", "focus mode");
+        Sequence(previews.Closes(other.Store()), new[] { "library", "history", "editor", "canvas" }, "what focus mode closes");
+        // A value the validator refuses has no schematic; the frame is as it was.
+        string before = model.Store();
+        Check(previews.Boxes("{}").Count == 0 && previews.Closes("{}").Count == 0 && previews.Opens("{}").Count == 0 && model.Store() == before && model.Refusal == null, "a refused value has boxes, or the schematic touched the frame");
+    }
+
+    // C21: the frame's part of naming a layout change (ChromeFrame notes each change at the change and sees it when it
+    // is laid out again), on a model alone.
+    private sealed class ChangeDesk
+    {
+        public readonly FrameModel Model = PreviewDesk();
+        public readonly LayoutChanges Changes = new() { Title = id => char.ToUpperInvariant(id[0]) + id.Substring(1) };
+        public readonly WorkspaceSet Presets = WorkspaceSet.Parse(Read("data/design/workspaces.json"));
+        public string Layout = "solve", Density = "compact"; public bool Labels, Held; public int Raised;
+        public ChangeDesk() { Model.Changed += () => Changes.Note(Held); Changes.Changed += () => Raised++; Changes.See(Facts()); }
+        public LayoutFacts Facts() => new(Layout, Presets.Names[Layout], Model.Store(), Model.PairArrangement, LayoutPreviews.Boxes(Model), Model.FocusMode, Model.PairMaximised, Density, Labels);
+        // One step and the frame laid out again: by a key, by the pointer, or by neither (a script, a palette row).
+        public bool Step(Action change, string? key = null, bool pointer = false)
+        {
+            Changes.By = key; Changes.Pointer = pointer;
+            try { change(); } finally { Changes.By = null; Changes.Pointer = false; }
+            return Changes.See(Facts());
+        }
+        // The pause that ends a burst; the marks of the change before it still show.
+        public void Pause() => Changes.Tick(LayoutChanges.BurstSeconds + .1);
+    }
+
+    // C21 (ADR-D03.8): every layout, focus, maximise, density or labels step that the pointer did not make is named:
+    // the kind of change, what changed and the key that made it; each cell whose place changed carries the mark, once.
+    // The solver's own pointer step is not named and clears the line and the marks. Density and labels change every
+    // cell alike and mark none; maximise is not a step of the layout history, so its line never shows the undo key.
+    private static void D03C21AChangeThePointerDidNotMakeIsNamed()
+    {
+        const string Undo = "Ctrl+Alt+Z";
+        var desk = new ChangeDesk(); LayoutChanges changes = desk.Changes; FrameModel model = desk.Model;
+        Check(changes.Line == null && changes.Marked.Count == 0 && changes.Text(Undo, true) == null, "a line stands before any change");
+        // A key's step names the key; the pair's two views are the cells that changed.
+        Check(desk.Step(() => model.SetPairArrangement("stacked", .5), "S") && desk.Raised == 1, "a key's change was not seen");
+        Equal(changes.Text(Undo, true), "Layout: views stacked by S; undo Ctrl+Alt+Z", "a key's change of the pair");
+        Sequence(changes.Marked, new[] { "view:Global", "view:Local" }, "the cells a stacked pair changes");
+        // A step with no key and no pointer (a script, a palette row) is named without a key. A closed pane is named by
+        // its title, and the pane that takes its room is the changed cell.
+        desk.Pause();
+        Check(desk.Step(() => model.Close("canvas")), "a script's change was not seen");
+        Equal(changes.Text(Undo, true), "Layout: closed Canvas; undo Ctrl+Alt+Z", "a change with no key"); Sequence(changes.Marked, new[] { "pane:editor" }, "the cell that grew");
+        desk.Pause();
+        Check(desk.Step(() => model.ShowDock(DockSide.Bottom, "problems"), "P"), "an opened panel was not seen");
+        Equal(changes.Text(Undo, true), "Layout: opened Problems by P; undo Ctrl+Alt+Z", "an opened panel");
+        Sequence(changes.Marked, new[] { "dock:problems", "view:Global", "view:Local", "pane:editor" }, "the new cell and the cells it moved");
+        // The pointer's own step is not named: the line and the marks clear. A button held down counts as the pointer.
+        int raised = desk.Raised;
+        Check(desk.Step(() => model.SetPairArrangement("side", .5), pointer: true) && changes.Line == null && changes.Marked.Count == 0 && desk.Raised == raised + 1, "the pointer's step was named, or the line stayed");
+        Check(!desk.Step(() => model.SetPairArrangement("side", .4), pointer: true) && changes.Line == null && desk.Raised == raised + 1, "a second pointer step changed something");
+        desk.Held = true;
+        Check(!desk.Step(() => model.SetPairArrangement("side", .45)) && changes.Line == null, "a change while a button is down was named");
+        desk.Held = false;
+        // A key that runs a row while the pointer acts is the key's step.
+        Check(desk.Step(() => model.SetFocusMode(true), "F", pointer: true), "a key's step under the pointer was not named");
+        Equal(changes.Text(Undo, true), "Focus: on by F; undo Ctrl+Alt+Z", "focus mode by its key"); Sequence(changes.Marked, new[] { "view:Global", "view:Local" }, "focus mode's cells");
+        desk.Pause();
+        Check(desk.Step(() => model.SetFocusMode(false), "F"), "leaving focus mode was not seen");
+        Equal(changes.Line!.What, "off", "leaving focus mode");
+        Sequence(changes.Marked, new[] { "dock:library", "dock:history", "dock:problems", "view:Global", "view:Local", "pane:editor" }, "the cells that come back");
+        // Maximise is no step of the layout history: its line never carries the undo key.
+        desk.Pause();
+        Check(desk.Step(() => model.SetPairMaximised(true), "M"), "maximise was not seen");
+        Equal(changes.Text(Undo, true), "Maximise: on by M", "maximise by its key"); Sequence(changes.Marked, new[] { "view:Global", "view:Local" }, "maximise's cells");
+        desk.Pause();
+        Check(desk.Step(() => model.SetPairMaximised(false), "M") && changes.Line!.What == "off" && !changes.Line.Undoable, "restoring the panes was not named");
+        // Density and labels: the line, and no cell marked.
+        desk.Pause();
+        Check(desk.Step(() => { desk.Density = "comfortable"; changes.Note(); }), "a density step was not seen");
+        Equal(changes.Text(Undo, true), "Density: comfortable; undo Ctrl+Alt+Z", "a density step"); Check(changes.Marked.Count == 0, "a density step marked a cell");
+        desk.Pause();
+        Check(desk.Step(() => { desk.Labels = true; changes.Note(); }, "L"), "a labels step was not seen");
+        Equal(changes.Text(Undo, true), "Labels: on by L; undo Ctrl+Alt+Z", "a labels step"); Check(changes.Marked.Count == 0, "a labels step marked a cell");
+        // The pointer's own density and labels steps are not named either.
+        Check(desk.Step(() => { desk.Labels = false; changes.Note(); }, pointer: true) && changes.Line == null, "the pointer's labels step was named");
+        // Another layout is named by its name; every cell that is new or lies elsewhere is marked.
+        Check(desk.Step(() => { desk.Layout = "analyse"; Check(model.Apply(desk.Presets.Stored["analyse"]), "the Analyse preset was refused"); }, "3"), "a layout switch was not seen");
+        Equal(changes.Text(Undo, true), "Layout: Analyse by 3; undo Ctrl+Alt+Z", "a layout switch");
+        Sequence(changes.Marked, LayoutPreviews.Boxes(model).Select(LayoutChanges.CellId).Where(cell => cell != "dock:library").ToArray(), "the cells of another layout");
+        // A change the model refuses changes nothing and names nothing.
+        LayoutChange stands = changes.Line!;
+        Check(!desk.Step(() => Check(!model.SetPairArrangement("side", .05) && model.Refusal != null, "a view of a twentieth was accepted"), "X") && ReferenceEquals(changes.Line, stands), "a refused change was named");
+        // The mark shows once: it clears by itself after its time, and the line stays.
+        raised = desk.Raised;
+        changes.Tick(LayoutChanges.MarkSeconds - .25);
+        Check(changes.Marked.Count > 0 && desk.Raised == raised, "the marks cleared before their time");
+        changes.Tick(.5);
+        Check(changes.Marked.Count == 0 && desk.Raised == raised + 1 && ReferenceEquals(changes.Line, stands), "the marks did not clear by themselves, or the line went with them");
+        changes.Tick(60);
+        Check(desk.Raised == raised + 1 && changes.Line != null, "the cleared marks cleared again");
+        Equal(LayoutChanges.Slot, "layout.change", "the slot's name");
+    }
+
+    // C21 (ADR-D03.8): a burst of typing gives one line of about eight words: the kind of change, the last change, a
+    // count of the others, the key that caused it and the key of layout.undo. The undo key shows only while the
+    // line's step is the newest of the layout history. A pause or the pointer's own step ends the burst.
+    private static void D03C21ABurstIsOneLineAndTheUndoKeyShowsWhileNewest()
+    {
+        const string Undo = "Ctrl+Alt+Z";
+        var desk = new ChangeDesk(); LayoutChanges changes = desk.Changes; FrameModel model = desk.Model;
+        void Switch(string layout, string key) => Check(desk.Step(() => { desk.Layout = layout; Check(model.Apply(desk.Presets.Stored[layout]), layout + " was refused"); }, key), "the switch to " + layout + " was not seen");
+        Switch("script", "2"); changes.Tick(.5);
+        Check(desk.Step(() => model.SetFocusMode(true), "F"), "focus was not seen"); changes.Tick(.5);
+        Check(desk.Step(() => model.SetFocusMode(false), "F"), "focus off was not seen"); changes.Tick(LayoutChanges.BurstSeconds);
+        Switch("analyse", "3");
+        string line = changes.Text(Undo, true)!;
+        Equal(line, "Layout: Analyse (+3 more) by 3; undo Ctrl+Alt+Z", "a burst's line"); Equal(line.Split(' ').Length, 8, "the words of a burst's line");
+        Check(changes.Line is { Kind: LayoutChanges.LayoutKind, What: "Analyse", Others: 3, Key: "3", Undoable: true }, "the parts of a burst's line");
+        // The undo key shows only while the step is the newest, and only where the keymap binds layout.undo.
+        Equal(changes.Text(Undo, false), "Layout: Analyse (+3 more) by 3", "the line when its step is not the newest");
+        Equal(changes.Text(null, true), "Layout: Analyse (+3 more) by 3", "the line where layout.undo has no key"); Equal(changes.Text("", true), "Layout: Analyse (+3 more) by 3", "the line where layout.undo's keys are empty");
+        // A pause ends the burst: the next change counts no others.
+        desk.Pause();
+        Switch("solve", "1");
+        Equal(changes.Text(Undo, true), "Layout: Solve by 1; undo Ctrl+Alt+Z", "the first change after a pause");
+        // The pointer's own step ends it too.
+        changes.Tick(.5); Switch("script", "2");
+        Check(changes.Line!.Others == 1, "two changes in a burst do not count one other");
+        Check(desk.Step(() => model.SetPairArrangement("stacked", .5), pointer: true) && changes.Line == null, "the pointer's step did not clear the line");
+        Switch("analyse", "3");
+        Check(changes.Line is { Others: 0, Key: "3" }, "a burst went on over the pointer's step");
+        // The words, part by part.
+        Equal(LayoutChanges.Words(new LayoutChange(LayoutChanges.DensityKind, "compact", 0, null, true), null), "Density: compact", "the least line");
+        Equal(LayoutChanges.Words(new LayoutChange(LayoutChanges.LabelsKind, "off", 2, "L", true), Undo), "Labels: off (+2 more) by L; undo Ctrl+Alt+Z", "the fullest line");
+    }
+
+    // C19: the frame's part of the layout rules (ChromeFrame.SelectWorkspace, ResetWorkspace, SaveWorkspace), on a
+    // model alone: the layout in use, its own arrangement as the frame stores it, and what the frame said last.
+    private sealed class LayoutDesk
+    {
+        public readonly WorkspaceSet Presets = WorkspaceSet.Parse(Read("data/design/workspaces.json"));
+        public readonly LayoutKeeps Keeps = new();
+        public readonly FrameModel Model = new();
+        public string? Layout; public string Baseline = ""; public string? Said;
+        public IEnumerable<string> PresetNames => Presets.Order.Concat(Presets.Names.Values);
+        public bool Rearranged => Model.Store() != Baseline;
+        private string? Own(string id) => Presets.Stored.TryGetValue(id, out string? stored) ? stored : Keeps.Stored(id);
+        private string Name(string id) => Presets.Names.TryGetValue(id, out string? name) ? name : Keeps.Name(id) ?? id;
+        public bool Select(string id)
+        {
+            Said = null;
+            if (Own(id) is not { } own) return false;
+            if (id == Layout) return true;
+            if (!Keeps.Enter(Model, Layout, Baseline, id, Name(id), own, out Baseline, out Said)) return false;
+            Layout = id;
+            return true;
+        }
+        public bool Reset(string? id = null)
+        {
+            id ??= Layout!;
+            if (!Keeps.Reset(id == Layout ? Model : null, id, Own(id)!)) return false;
+            if (id == Layout) Baseline = Model.Store();
+            return true;
+        }
+        public string? Save(string name)
+        {
+            if (LayoutKeeps.NameReason(name, PresetNames) is { } reason) return reason;
+            Layout = Keeps.SaveAs(Model, Layout!, Baseline, name); Baseline = Model.Store();
+            return null;
+        }
+        public string? ResetReason(string? argument) => Keeps.ResetReason(argument, Layout!, Rearranged, id => Own(id) != null, Name, Presets.Stored.ContainsKey);
+    }
+
+    // C19 (ADR-D03.4): each layout keeps its own working arrangement in the session. An edit is never lost by selecting
+    // another layout and never saved by itself; selecting the layout in use changes nothing; only Reset restores a
+    // layout's own arrangement, for the layout in use or for one that is named.
+    private static void D03C19ALayoutKeepsItsWorkingArrangement()
+    {
+        var desk = new LayoutDesk();
+        Check(desk.Select("solve") && !desk.Rearranged && desk.Said == null, "the first layout does not open at its preset");
+        string solve = desk.Baseline;
+        Equal(desk.ResetReason(null), "Solve is at its preset already", "a reset with nothing to restore");
+        Check(desk.Model.Drop("canvas", FrameModel.Pair, DropZone.Bottom) && desk.Rearranged, "an edit does not rearrange the layout");
+        string edited = desk.Model.Store();
+        Check(desk.Select("solve") && desk.Model.Store() == edited, "selecting the layout in use changed it");
+        Check(desk.Select("script") && !desk.Rearranged && desk.Model.Store() != edited, "another layout does not open at its preset");
+        Equal(desk.Keeps.Working("solve"), edited, "the layout that was left keeps its arrangement");
+        Check(desk.Model.SetFocusMode(true) && desk.Rearranged, "the second layout was not edited");
+        string focused = desk.Model.Store();
+        Check(desk.Select("solve") && desk.Model.Store() == edited && desk.Rearranged && desk.Baseline == solve, "coming back does not show the kept arrangement against the preset");
+        Check(desk.Select("script") && desk.Model.Store() == focused && desk.Rearranged, "the second layout lost its edit");
+        Check(desk.Keeps.Writes == 0 && desk.Keeps.Saved.Count == 0, "an edit was saved by itself");
+        // Reset, for the layout in use and for a named one.
+        Equal(desk.ResetReason("solve"), LayoutKeeps.ResetWords, "a reset's argument without its form"); Equal(desk.ResetReason("layout:none"), "no layout is named none", "a layout that is not there");
+        Equal(desk.ResetReason(null), null, "a rearranged layout in use can be reset"); Equal(desk.ResetReason("layout:solve"), null, "a rearranged layout that is not in use can be reset");
+        Check(desk.Reset() && !desk.Rearranged && !desk.Model.FocusMode, "Reset does not restore the preset of the layout in use");
+        Check(desk.Reset("solve") && desk.Keeps.Working("solve") == null && !desk.Rearranged, "Reset of a named layout touched the one in use or kept the edit");
+        Equal(desk.ResetReason("layout:solve"), "Solve is at its preset already", "a second reset of the named layout");
+        Check(desk.Select("solve") && desk.Model.Store() == solve && !desk.Rearranged, "a reset layout does not open at its preset");
+        // A layout whose own arrangement is refused is not entered, and the one in use stays as it is.
+        var keeps = new LayoutKeeps(); var model = new FrameModel(); model.Drop("editor", FrameModel.Pair, DropZone.Right); string before = model.Store();
+        Check(!keeps.Enter(model, "solve", solve, "bad", "Bad", "{}", out string baseline, out string? said) && model.Store() == before && baseline == solve && said == null && keeps.Working("solve") == null,
+            "a refused layout changed the frame or what it keeps");
+    }
+
+    // C19 (ADR-D03.4; CR-D03-8): only "Save as" writes the user's store. A saved layout has its own name, never a
+    // preset's; the frame then stands in the saved layout and the layout it left keeps its edits; a layout file is the
+    // saved layouts, and a file is checked whole.
+    private static void D03C19OnlySaveAsWritesTheUsersStore()
+    {
+        var desk = new LayoutDesk();
+        foreach (string? none in new[] { null, "", "   " }) Equal(LayoutKeeps.NameReason(none, desk.PresetNames), LayoutKeeps.NoName, "no name");
+        Equal(LayoutKeeps.NameReason(new string('a', LayoutKeeps.NameLength + 1), desk.PresetNames), "a layout's name has at most 24 characters", "a long name");
+        Equal(LayoutKeeps.NameReason("a/b", desk.PresetNames), "a layout's name takes letters, digits, spaces, hyphens and underscores", "a name with a path in it");
+        foreach (string preset in new[] { "Solve", "solve", "LEARN", "reference" }) Equal(LayoutKeeps.NameReason(preset, desk.PresetNames), preset + " is a preset's name; a saved layout takes another", "the preset name " + preset);
+        Equal(LayoutKeeps.NameReason(" Blocks 2 ", desk.PresetNames), null, "a plain name");
+        Equal(LayoutKeeps.SaveName("save: Blocks "), "Blocks", "the name in the row's argument"); Equal(LayoutKeeps.SaveName("layout:solve"), null, "another argument of the row");
+
+        desk.Select("solve"); string solve = desk.Baseline;
+        Equal(desk.Keeps.ExportReason("layouts.json"), LayoutKeeps.NothingSaved, "an export with nothing saved");
+        desk.Model.Drop("editor", FrameModel.Pair, DropZone.Right); string edited = desk.Model.Store();
+        Equal(desk.Save("Solve"), "Solve is a preset's name; a saved layout takes another", "saving over a preset"); Check(desk.Keeps.Writes == 0 && desk.Layout == "solve", "a refused save wrote the store");
+        Equal(desk.Save("Blocks"), null, "Save as");
+        Check(desk.Layout == "user:Blocks" && !desk.Rearranged && desk.Model.Store() == edited, "the frame does not stand in the saved layout as it was saved");
+        Sequence(desk.Keeps.Saved, new[] { "user:Blocks" }, "the saved layouts"); Equal(desk.Keeps.Name("user:Blocks"), "Blocks", "the saved layout's name"); Equal(desk.Keeps.Stored("user:Blocks"), edited, "the saved arrangement");
+        Check(desk.Keeps.Writes == 1 && desk.Keeps.Working("solve") == edited, "the layout that was left lost its edits, or the store was written twice");
+        // The saved layout is a layout like the presets: it keeps a working arrangement, and Reset restores what was saved.
+        desk.Model.SetFocusMode(true);
+        Check(desk.Select("solve") && desk.Model.Store() == edited && desk.Select("user:Blocks") && desk.Model.FocusMode && desk.Rearranged, "the saved layout does not keep its working arrangement");
+        Equal(desk.ResetReason(null), null, "a rearranged saved layout can be reset");
+        Check(desk.Reset() && desk.Model.Store() == edited && !desk.Rearranged && desk.Keeps.Writes == 1, "Reset does not restore the layout as saved");
+        Equal(desk.ResetReason(null), "Blocks is as it was saved already", "a reset of a saved layout with nothing to restore");
+        // Saving under a name that is saved writes over it, whatever its case; the list keeps one entry.
+        desk.Model.SetFocusMode(true); Check(desk.Keeps.IsSaved("BLOCKS"), "a saved name is not found by another case");
+        Equal(desk.Save("blocks"), null, "saving over a saved layout");
+        Check(desk.Layout == "user:blocks" && desk.Keeps.Saved.Count == 1 && desk.Keeps.Name("user:Blocks") == "blocks" && desk.Keeps.Writes == 2 && !desk.Rearranged, "saving over a layout added a second one");
+        Equal(LayoutKeeps.SavedLine("blocks", true), "Saved over the layout blocks", "what a save over a layout says"); Equal(LayoutKeeps.SavedLine("Blocks", false), "Saved as the layout Blocks", "what a save says");
+
+        // The file: the saved layouts, read back whole.
+        desk.Select("solve"); desk.Reset(); desk.Model.SetPairMaximised(true); desk.Save("Wide views");
+        Equal(desk.Keeps.ExportReason(null), LayoutKeeps.NoPath, "an export without a file name"); Equal(desk.Keeps.ExportReason("layouts.json"), null, "an export");
+        string file = desk.Keeps.Export();
+        Equal(desk.Keeps.ExportLine("layouts.json"), "Exported 2 layouts to layouts.json", "what the export says");
+        var (layouts, reason) = LayoutKeeps.Read(file, desk.PresetNames);
+        Equal(reason, null, "the exported file's check"); Sequence(layouts.Select(layout => layout.Name), new[] { "blocks", "Wide views" }, "the layouts of the exported file");
+        foreach (var (name, arrangement) in layouts)
+        {
+            var read = new FrameModel(); var kept = new FrameModel();
+            Check(read.Apply(arrangement) && kept.Apply(desk.Keeps.Stored("user:" + name)!) && read.Store() == kept.Store(), name + " is not the arrangement that was saved");
+        }
+        Equal(LayoutKeeps.CheckLine("layouts.json", file, desk.PresetNames, out bool refused), "layouts.json: 2 layouts, each a legal arrangement", "what a passed check says"); Check(!refused, "a legal file is refused");
+        Equal(LayoutKeeps.CheckReason(null, false), LayoutKeeps.NoPath, "a check without a file name"); Equal(LayoutKeeps.CheckReason("none.json", false), "no file is named none.json", "a check of no file");
+        // A file is refused whole: by its format, a preset's name, a repeated name or one arrangement that is not legal.
+        var files = LayoutKeeps.SampleFiles(desk.Presets);
+        Equal(LayoutKeeps.CheckLine(LayoutKeeps.SampleFile, files[LayoutKeeps.SampleFile], desk.PresetNames, out refused), "sample-layouts.json: 2 layouts, each a legal arrangement", "the sample file");
+        Equal(LayoutKeeps.CheckLine(LayoutKeeps.DamagedFile, files[LayoutKeeps.DamagedFile], desk.PresetNames, out refused),
+            "damaged-layouts.json is refused whole: Editor over views: the stored arrangement tabs a pane over the Global and Local views", "the damaged sample file");
+        Check(refused && LayoutKeeps.Read(files[LayoutKeeps.DamagedFile], desk.PresetNames).Layouts.Count == 0, "a damaged file gave some of its layouts");
+        string one = "{\"name\":\"One\",\"arrangement\":" + solve + "}";
+        string File(string format, params string[] entries) => "{\"format\":\"" + format + "\",\"version\":1,\"layouts\":[" + string.Join(",", entries) + "]}";
+        Check(LayoutKeeps.Read(File(LayoutKeeps.Format, one), desk.PresetNames) is { Reason: null, Layouts.Count: 1 }, "a file of one layout");
+        Check(LayoutKeeps.Read(File(LayoutKeeps.Format), desk.PresetNames) is { Reason: null, Layouts.Count: 0 }, "a file of no layout");
+        foreach (var (text, part) in new[] { (File("magic600-design-workspaces", one), "format"), (File(LayoutKeeps.Format, one, one), "One: repeated layout"),
+            (File(LayoutKeeps.Format, one.Replace("One", "Solve")), "Solve is a preset's name"), (File(LayoutKeeps.Format, one.Replace(solve, "{}")), "One: the stored arrangement cannot be read"), ("not json", "") })
+        {
+            var (none, why) = LayoutKeeps.Read(text, desk.PresetNames);
+            Check(why != null && why.Contains(part, StringComparison.Ordinal) && none.Count == 0, "a file that should be refused: " + (why ?? "it passed") + " (" + part + ")");
+        }
+    }
+
+    // C19 (ADR-D03.5): "Load the session's layout" is on by default. The first time a layout opens, the arrangement the
+    // session holds for it takes effect, once, and one notice says so; Reset restores the layout's own and the session's
+    // does not come back; with the switch off the layout opens at its own arrangement. A session layout that fails the
+    // check is refused whole.
+    private static void D03C19TheSessionsLayoutLoadsOnceAndSaysSo()
+    {
+        var desk = new LayoutDesk();
+        Check(desk.Keeps.LoadSession && !desk.Keeps.HasSession, "the switch is not on by default, or a session layout is there before one is set");
+        string left = LayoutKeeps.SampleSession(desk.Presets)!;
+        Check(left != desk.Presets.Stored[LayoutKeeps.SampleLayout] && LayoutKeeps.ArrangementReason(left) == null, "the sample session's layout is the preset or not legal");
+        Equal(desk.Keeps.SetSession(LayoutKeeps.SampleLayout, left), null, "the sample session's layout");
+        Equal(desk.Keeps.SetSession("solve", "{\"docks\":{}}"), "the stored arrangement cannot be read: pair: missing in arrangement", "a session layout that fails its check");
+        Sequence(desk.Keeps.SessionLayouts, new[] { "gallery" }, "the layouts the session holds");
+        Check(desk.Select("solve") && desk.Said == null && !desk.Rearranged, "a layout the session holds nothing for said something");
+        Check(desk.Select("gallery") && desk.Rearranged, "the session's layout did not take effect");
+        Equal(desk.Said, "Gallery: the session's layout is loaded; Reset restores the layout's own", "the one notice");
+        var shown = new FrameModel(); shown.Apply(left); Equal(desk.Model.Store(), shown.Store(), "the arrangement in force");
+        Check(desk.Model.Centre.Ratio == .4, "the sample session's Gallery does not give the views more room");
+        Check(desk.Select("solve") && desk.Select("gallery") && desk.Said == null && desk.Model.Store() == shown.Store(), "coming back said it again or lost the arrangement");
+        Check(desk.Reset() && !desk.Rearranged && desk.Select("solve") && desk.Select("gallery") && desk.Said == null && !desk.Rearranged, "after Reset the session's layout came back");
+        // The switch.
+        Equal(LayoutKeeps.SwitchOf("session:on"), true, "on"); Equal(LayoutKeeps.SwitchOf("session:off"), false, "off"); Equal(LayoutKeeps.SwitchOf("session:maybe"), null, "neither");
+        var off = new LayoutDesk(); off.Keeps.SetSession(LayoutKeeps.SampleLayout, left);
+        Equal(off.Keeps.SwitchReason("session:on"), "Load the session's layout is on already", "the switch set to what it is"); Equal(off.Keeps.SwitchReason("session:maybe"), LayoutKeeps.SwitchWords, "an argument that is neither");
+        Equal(off.Keeps.SwitchReason("session:off"), null, "turning the switch off");
+        int changes = 0; off.Keeps.Changed += () => changes++;
+        Equal(off.Keeps.SetLoadSession(false), "Load the session's layout: off; a layout opens at its own arrangement", "what turning it off says");
+        Check(changes == 1 && !off.Keeps.LoadSession, "the switch did not change");
+        Check(off.Select("solve") && off.Select("gallery") && off.Said == null && !off.Rearranged, "with the switch off the session's layout took effect");
+        Equal(off.Keeps.SetLoadSession(true), "Load the session's layout: on; a layout first opens as the session left it", "what turning it on says");
+        Check(off.Select("solve") && off.Select("gallery") && off.Said == null && !off.Rearranged, "a layout that was open already took the session's layout later");
+    }
 
     // C1 (D03-C-18, D03-C-02): the dump's anchors are the strip's anchors as the view's own projection places them, in
     // name order, each with the slot its position stands for; a view that draws nothing, or no projection, lists none;
@@ -759,7 +1168,81 @@ internal static partial class Program
         Check(Read("data/samples/layout.6cs").Contains("export command orbit_plan()", StringComparison.Ordinal), "the sample plan's script entry is gone");
         Check(registry.Commands.ContainsKey(ViewPresets.RadialRow), "the radial's row is no row");
         Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, Keymap.Parse(Read("data/design/keymap.json"), registry));
-        Check(keys.Bindings.All(binding => binding.Command != ViewPresets.RadialRow), "the radial's row has a default key");
+        // Its default key is Shift+V in the two view contexts (the integrator's default; D03TheTwoDefaultKeysCollideWithNothing).
+        Sequence(keys.Bindings.Where(binding => binding.Command == ViewPresets.RadialRow).Select(binding => binding.Key + " " + binding.Context).ToArray(),
+            new[] { "Shift+V global-view", "Shift+V local-view" }, "the radial row's keys");
+    }
+
+    // ADR-D03.17 by a key (the integrator's default key, 7 December 2026): the flip's row. It needs a ready preview
+    // and a stage that shows one end, as the control in the preview view does. A key always holds the flip on; without
+    // a key the argument says on or off, and none asks for the other of what it is.
+    private static void D03C15TheFlipRowByAKeyAndWithout()
+    {
+        var stage = new PreviewModel();
+        Equal(PreviewFlips.Reason(null, null), PreviewFlips.NoPreview, "no stage");
+        Equal(PreviewFlips.Reason(stage, null), PreviewFlips.NoPreview, "no preview");
+        Check(PreviewFlips.Run(stage, null, true) == null && PreviewFlips.Run(null, null, true) == null && !stage.Flipped, "a flip with no preview");
+        stage.Show(Origin.Solver, "preview refused", "test", new[] { "a" }, PreviewStatus.Refused, "refused", new[] { new OrbitEffect("orbit 1", 2, 10) }, "Protected orbits untouched.", 0);
+        Equal(PreviewFlips.Reason(stage, null), PreviewFlips.NoPreview, "a preview that is not ready");
+        stage.Show(Origin.Solver, "preview a", "test", new[] { "a" }, PreviewStatus.Ready, null, new[] { new OrbitEffect("orbit 1", 2, 10) }, "Protected orbits untouched.", 10);
+        stage.SetSide(PreviewSide.Both);
+        Equal(PreviewFlips.Reason(stage, null), PreviewModel.FlipsNothing, "a stage that shows both ends");
+        Check(PreviewFlips.Run(stage, null, true) == null && !stage.Flipped, "a flip of a stage that shows both ends");
+        stage.SetSide(PreviewSide.After);
+        Equal(PreviewFlips.Reason(stage, null), null, "a ready preview that shows one end");
+        Equal(PreviewFlips.Reason(stage, "sideways"), ExploreState.ArgumentReason("sideways"), "an argument that is neither on nor off");
+        Check(PreviewFlips.Run(stage, "sideways", false) == null && !stage.Flipped, "a refused argument flipped the stage");
+        // By a key: on, and on again at the next press, whatever the argument; the key's release is the host's.
+        Equal(PreviewFlips.Run(stage, null, true), "Flip held: showing before", "the key's first press");
+        Check(stage.Flipped && stage.Side == PreviewSide.After && stage.Shown == PreviewSide.Before, "the key did not flip the stage, or changed the side");
+        Equal(PreviewFlips.Run(stage, "off", true), "Flip held: showing before", "a key press while the flip is on");
+        Check(stage.Flipped, "a second key press let the flip go");
+        stage.Flip(false);
+        // Without a key: none asks for the other of what it is, on and off say which.
+        Equal(PreviewFlips.Run(stage, null, false), "Flip on: showing before", "the row without a key");
+        Equal(PreviewFlips.Run(stage, null, false), "Flip off: showing after", "the row again");
+        Check(PreviewFlips.Run(stage, "on", false) != null && PreviewFlips.Run(stage, "true", false) != null && stage.Flipped, "on, twice");
+        Check(PreviewFlips.Run(stage, "off", false) == "Flip off: showing after" && PreviewFlips.Run(stage, "false", false) != null && !stage.Flipped, "off, twice");
+        Check(PreviewFlips.Next(false, null, false) && !PreviewFlips.Next(true, null, false) && PreviewFlips.Next(true, "off", true), "what the row leaves the flip at");
+        // A key with modifiers is held by its last part, as a radial menu's key is.
+        Check(PreviewFlips.HeldBy("K") == "K" && PreviewFlips.HeldBy("Shift+V") == "V" && PreviewFlips.HeldBy("Ctrl+Shift+Enter") == "Enter", "the key that holds");
+        CommandRegistry table = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Check(!table.Commands.ContainsKey(PreviewFlips.Row), "the table has the flip's row now: delete the draft row (CR-D03-18)");
+    }
+
+    // The integrator's two default keys (7 December 2026; checked at the sitting): Shift+V opens the view presets'
+    // radial in the two view contexts, and K holds the preview view's flip while a preview waits. Each is free: no
+    // default binding, no other key set, no seat key and no held key of ADR-D02 has it.
+    private static void D03TheTwoDefaultKeysCollideWithNothing()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        foreach (string rows in new[] { "data/design/command-rows-d02.json", "data/design/command-rows-draft.json", "data/design/command-rows-d03.json" }) registry.AddRows(Read(rows));
+        Keymap defaults = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        Keymap keys = Keymap.Parse(Read("data/design/keymap-d03.json"), registry, defaults);
+        foreach (string view in new[] { "global-view", "local-view" })
+        {
+            Equal(keys.Resolve("Shift+V", Keymap.Chain(null, view, null))?.Command, ViewPresets.RadialRow, "Shift+V on " + view);
+            Equal(keys.Resolve("V", Keymap.Chain(null, view, null))?.Command, "radial.view", "V on " + view);
+            Equal(keys.Resolve("K", Keymap.Chain(new[] { "preview" }, view, null))?.Command, PreviewFlips.Row, "K on " + view + " while a preview waits");
+            Check(keys.Resolve("K", Keymap.Chain(null, view, null)) == null, "K runs a row on " + view + " with no preview waiting");
+        }
+        Check(keys.Resolve("Shift+V", Keymap.Chain(null, null, null)) == null, "Shift+V runs a row outside the views");
+        Equal(keys.Resolve("K", Keymap.Chain(new[] { "preview" }, null, null))?.Command, PreviewFlips.Row, "K while a preview waits, outside the views");
+        Equal(keys.Bindings.Count(binding => binding.Command == PreviewFlips.Row), 1, "the flip's keys");
+        // Free among the defaults: no binding on the chord, and none on the same key with other modifiers for K.
+        Check(defaults.Bindings.All(binding => binding.Key != "Shift+V" && PreviewFlips.HeldBy(binding.Key) != "K"), "a default binding has one of the two keys");
+        Check(keys.Bindings.Count(binding => PreviewFlips.HeldBy(binding.Key) == "K") == 1 && keys.Bindings.Count(binding => binding.Key == "Shift+V") == 2, "the overlay binds one of the two keys twice");
+        foreach (string file in Directory.GetFiles(Path.Combine(Root, "tools/looklab/data/design/keymaps"), "*.json"))
+        {
+            Keymap set = Keymap.Parse(File.ReadAllText(file), registry, defaults);
+            Check(set.Bindings.Where(binding => !defaults.Bindings.Contains(binding)).All(binding => binding.Key != "Shift+V" && PreviewFlips.HeldBy(binding.Key) != "K"),
+                Path.GetFileName(file) + " binds one of the two keys");
+        }
+        SeatKeys seats = SeatKeys.Read(Read("data/design/keymap.json")) ?? throw new Exception("keymap.json has no seat keys");
+        var seatKeys = seats.Retained.Select(key => key.Key).Concat(seats.Held.Select(seat => seat.Key)).ToHashSet(StringComparer.Ordinal);
+        Check(!seatKeys.Contains("K") && !seatKeys.Contains("V"), "one of the two keys is a seat key");
+        Check(CutSlice.SplitKey != "K" && CutSlice.PreviewKey != "K" && CutSlice.SplitKey != "V" && CutSlice.PreviewKey != "V", "one of the two keys is a held key of ADR-D02");
+        Check(FocusLayers.Layers.All(layer => PickLayer.KeyOf(layer.Id) is not ("K" or "V")), "one of the two keys is a pick-layer key");
     }
 
     // C12 (ADR-D03.19; T2-Q7): the pick layer changes only by its own key. No preset moves it or its mark, whichever
@@ -1159,6 +1642,9 @@ internal static partial class Program
         Equal(Words(StyleSends.Held(4, 9, -1, new[] { -1, 4 }, false)), "0,0,0,0", "a piece outside the puzzle");
         // With a fill height sent, each byte is the height mode's: the stroke, no overlay ink, the error bit kept.
         byte[] high = StyleSends.Held(pieces, 2, 5, errors, true);
+        // A fixed byte for the selected piece that is also an error: stroke 1, no ink in bits 2 and 3, the error bit.
+        Equal(high[5], (byte)0x11, "the selected error piece's byte in the height mode");
+        Equal(Words(high), "0,0,2,0,0,17,0,16", "the height mode's held words");
         for (int piece = 0; piece < pieces; piece++)
             Equal(high[piece], JumbleStyle.Encode(plain[piece], 0, true, OverlayInk.None, false, false).Outline, $"piece {piece} in the height mode");
         Check(high.All(word => (word & 0x0c) == 0) && (high[5] & StyleSends.Error) != 0 && (high[5] & 3) == StyleSends.Selected && (high[2] & 3) == StyleSends.Hovered, "the height mode's held bytes");
@@ -1204,5 +1690,210 @@ internal static partial class Program
         var refused = new HeldSend(); int asked = 0;
         refused.Send(7, StyleSends.Held(pieces, null, null, Array.Empty<int>(), false), (_, _) => { asked++; return 5; });
         Check(refused.For == 7 && refused.Code == 5 && asked == 1 && !StyleSends.Plan(6, 7, 6, refused.For, false).Held && StyleSends.Plan(6, 7, 6, refused.For, true).Held, "a refused held send");
+    }
+
+    // C17 (ADR-D03.10): where the host turns two axes on, a panel's content (empty, loading, error, ready, stale) and
+    // its activity (idle, busy) are kept apart, so stale and busy are set together. Off, the one state is as it was.
+    private static void D03C17APanelsContentAndActivityAreTwoAxes()
+    {
+        var one = new PanelStates(); one.Register("tasks");
+        one.Set("tasks", PanelCondition.Stale, "older than r 12"); one.Set("tasks", PanelCondition.Busy, "a run works here");
+        Check(!one.TwoAxes && one.Of("tasks") == new PanelState(PanelCondition.Busy, "a run works here") && one.BusyOf("tasks") == null, "one axis: busy did not take the state");
+        Equal(one.Says("tasks"), "busy", "one axis, as a dump reads it");
+
+        var states = new PanelStates { TwoAxes = true }; int changes = 0; states.Changed += () => changes++;
+        states.Register("tasks"); states.Register("scripts");
+        states.Set("tasks", PanelCondition.Stale, "older than r 12"); states.Set("tasks", PanelCondition.Busy, " a run works here ");
+        Check(states.Of("tasks") == new PanelState(PanelCondition.Stale, "older than r 12") && states.BusyOf("tasks") == new PanelBusy("a run works here") && changes == 2,
+            "busy replaced the stale content, or was not kept");
+        Equal(states.Says("tasks"), "stale+busy", "stale and busy together");
+        states.SetBusy("tasks", "a run works here"); Equal(changes, 2, "an unchanged activity raised a change");
+        Refuse(() => states.SetBusy("tasks", " "), "says why");
+        // The content changes under the activity, and the activity ends under the content.
+        states.Set("tasks", PanelCondition.Ready); Equal(states.Says("tasks"), "ready+busy", "the content went ready under a busy panel");
+        states.Set("tasks", PanelCondition.Error, "the file could not be read"); Equal(states.Says("tasks"), "error+busy", "an error under a busy panel");
+        states.SetBusy("tasks", null); states.SetBusy("tasks", null);
+        Check(states.Says("tasks") == "error" && states.BusyOf("tasks") == null && changes == 5, "idle let the content go, or raised a change twice");
+        // The armed stop is of the panel that is busy with that job, and of no other.
+        states.SetBusy("tasks", "Sample task", 7); states.SetBusy("scripts", "sweep.6cs"); changes = 0;
+        states.ArmedJob = 7; states.ArmedJob = 7;
+        Check(states.Armed("tasks") && !states.Armed("scripts") && changes == 1, "the armed job's panel");
+        Equal(states.Says("tasks"), "error+" + EscArm.Word, "an armed panel, as a dump reads it"); Equal(states.Says("scripts"), "ready+busy", "a busy panel with no job");
+        states.ArmedJob = null; Check(!states.Armed("tasks"), "the arm stayed");
+        states.Clear(); states.Clear();
+        Check(states.Says("tasks") == "ready" && states.Says("scripts") == "ready" && changes == 3, "Clear left an axis, or raised a change twice");
+        // The source's own lines: the box draws stripes and the plate only with two axes, and the tab's ring by its slot.
+        string box = Repo("tools/looklab/app/Chrome/Ui/PanelStateBox.cs");
+        foreach (string line in new[] { "banner.Visible = two ? stale : !ready;", "if (two) Layers(state, hides, stale);", "public const string Slot = \"panel.stale\";",
+            "BusySlot = \"panel.ring.busy\", ArmedSlot = \"panel.ring.armed\"", "public const string PlateSlot = \"panel.plate.\";", "() => states.Ask(id, PanelStates.Cancel)" })
+            Check(box.Contains(line, StringComparison.Ordinal), "PanelStateBox.cs lost: " + line);
+    }
+
+    // C17 (ADR-D03.11): a tool slot on its panel's two axes. Only a slot in error is the error plate: a refusal and a
+    // spent budget are answers, so the panel reads ready and idle; a pending slot is busy over what the panel shows.
+    private static void D03C17ARefusedOrBudgetStoppedSlotIsNeverTheErrorPlate()
+    {
+        foreach (SlotState slot in Enum.GetValues<SlotState>())
+        {
+            (PanelCondition? content, bool busy) = PanelStates.OfSlot(slot);
+            Check((content == PanelCondition.Error) == (slot == SlotState.Error), slot + ": the error plate");
+            Check(busy == (slot == SlotState.Pending) && (content == null) == busy, slot + ": the activity");
+            var panel = new PanelStates { TwoAxes = true }; panel.SetSlot("tool", slot, "the slot's own sentence");
+            Check((panel.Of("tool").Condition == PanelCondition.Error) == (slot == SlotState.Error), slot + ": the panel's content");
+            Check(panel.Of("tool").Condition == PanelCondition.Ready || panel.Of("tool").Text == "the slot's own sentence", slot + ": a state that shows says why");
+        }
+        var states = new PanelStates { TwoAxes = true };
+        foreach (SlotState answer in new[] { SlotState.Refused, SlotState.BudgetStopped, SlotState.Ready })
+        {
+            states.Set("tool", PanelCondition.Error, "an earlier fault"); states.SetBusy("tool", "an earlier run");
+            states.SetSlot("tool", answer, "refused: the cap is 4");
+            Equal(states.Says("tool"), "ready", answer + " on a panel");
+        }
+        states.SetSlot("tool", SlotState.Stale, "older than r 12"); states.SetSlot("tool", SlotState.Pending, "searching", 3);
+        Check(states.Of("tool") == new PanelState(PanelCondition.Stale, "older than r 12") && states.BusyOf("tool") == new PanelBusy("searching", 3), "a pending slot replaced what the panel shows");
+        states.SetSlot("tool", SlotState.Empty, "nothing asked yet"); Equal(states.Says("tool"), "empty", "an empty slot");
+        Refuse(() => states.SetSlot("tool", SlotState.Error, null), "says why");
+    }
+
+    // C17 (ADR-D03.10, .53): a host's jobs on the panels. A panel is busy with its origin's running job that started
+    // last; the armed stop is that panel's; Cancel on the panel stops its job, and a busy state with no job is let go.
+    private static void D03C17TheJobsShowOnTheirPanels()
+    {
+        var states = new PanelStates { TwoAxes = true }; var jobs = new FeedbackModel();
+        var panels = new Dictionary<string, string>(StringComparer.Ordinal) { ["tasks"] = "tasks", ["script"] = "scripts" };
+        jobs.Changed += () => PanelJobs.Show(states, jobs, panels);
+        TaskItem first = jobs.Start("Sample task", "tasks", true), script = jobs.Start("sweep.6cs", "script", false), second = jobs.Start("Second task", "tasks", true);
+        Check(states.BusyOf("tasks") == new PanelBusy("Second task", second.Id) && states.BusyOf("scripts") == new PanelBusy("sweep.6cs", script.Id), "each origin's last running job");
+        Check(EscArm.Press(jobs) == EscStep.Armed && states.Armed("tasks") && !states.Armed("scripts"), "the armed stop is not on the job's panel");
+        Check(PanelJobs.Cancel(states, jobs, "scripts") == null && jobs.Tasks.Single(t => t.Id == script.Id).State == TaskState.Cancelled && states.BusyOf("scripts") == null,
+            "Cancel on Scripts did not stop its job");
+        Check(states.Armed("tasks"), "another panel's Cancel let the arm go");
+        Check(PanelJobs.Cancel(states, jobs, "tasks") == null && states.BusyOf("tasks") == new PanelBusy("Sample task", first.Id) && states.ArmedJob == null,
+            "Cancel on Tasks did not stop the armed job and show the one before it");
+        jobs.Finish(first.Id, true); Equal(states.Says("tasks"), "ready", "a finished job left its panel busy");
+        Equal(PanelJobs.Cancel(states, jobs, "tasks"), null, "Cancel on an idle panel");
+        // A busy state that names no job is not the jobs' to end, and Cancel lets it go with its sentence.
+        states.SetBusy("tasks", "a specimen works here"); jobs.Log("a change of the jobs");
+        PanelJobs.Show(states, jobs, panels);
+        Equal(states.Says("tasks"), "ready+busy", "the jobs ended a busy state that was not theirs");
+        Equal(PanelJobs.Cancel(states, jobs, "tasks"), "cancelled a specimen works here", "Cancel on a busy state with no job");
+        Equal(states.Says("tasks"), "ready", "the cancelled state stayed");
+        // A busy state whose job has ended elsewhere is let go the same way.
+        states.SetBusy("scripts", "an old run", script.Id);
+        Equal(PanelJobs.Cancel(states, jobs, "scripts"), "cancelled an old run", "Cancel on a job that had ended");
+        // The shell turns the axes on with D02, shows the sample's jobs and answers Cancel; the demo leaves Cancel alone.
+        string shell = Repo("renderer/shell/project/ShellChrome.cs");
+        foreach (string line in new[] { "frame.PanelStates.TwoAxes = ShellJumble.On;", "{ [\"tasks\"] = \"tasks\", [\"script\"] = \"scripts\" }",
+            "jobs.Changed += () => PanelJobs.Show(panelStates, jobs, jobPanels);", "if (action == PanelStates.Cancel && PanelJobs.Cancel(panelStates, jobs, id) is { } cancelled) frame.Say(cancelled);" })
+            Check(shell.Contains(line, StringComparison.Ordinal), "ShellChrome.cs lost: " + line);
+        Check(Repo("tools/looklab/app/Live/SampleMount.cs").Contains("if (action == PanelStates.Cancel) return; frame.PanelStates.Set(id, PanelCondition.Ready);", StringComparison.Ordinal),
+            "the demo answers a panel's Cancel");
+        Check(Repo("tools/looklab/app/Live/LabFrame.cs").IndexOf("TwoAxes", StringComparison.Ordinal) < 0, "Look Lab's own host turns two axes on");
+    }
+
+    // C18 (ADR-D03.3): the model says why a drop would be refused without making it, and that reason is the one the
+    // drop itself gives, for every pane, target and zone; a drop it has no reason against is made.
+    private static void D03C18ADropSaysItsReasonBeforeItIsMade()
+    {
+        var model = new FrameModel(); int changes = 0;
+        Check(model.Drop("editor", FrameModel.Pair, DropZone.Right) && model.Drop("log", "editor", DropZone.Tab), "the arrangement could not be made");
+        model.Changed += () => changes++;
+        string before = model.Store();
+        foreach (string pane in new[] { FrameModel.Pair, "editor", "log", "canvas" })
+            foreach (string target in new[] { FrameModel.Pair, "editor", "log", "closed" })
+                foreach (DropZone zone in PaneDrops.Zones)
+                {
+                    string? reason = model.DropReason(pane, target, zone);
+                    Check(changes == 0 && model.Store() == before && model.Refusal == null, $"asking about {pane} on {target} changed the frame");
+                    var copy = new FrameModel(); Check(copy.Apply(before), "the stored arrangement was refused");
+                    bool made = copy.Drop(pane, target, zone);
+                    Check(made == (reason == null) && copy.Refusal == reason, $"{pane} on {target} at {zone}: the reason before ({reason}) is not the drop's ({copy.Refusal})");
+                    if (!made) Equal(copy.Store(), before, "a refused drop changed the frame");
+                }
+        Equal(model.DropReason(FrameModel.Pair, "editor", DropZone.Left), "the main pair stays where the workspace puts it; arrange other panes around it", "the pair by a drag");
+        Equal(model.DropReason("editor", FrameModel.Pair, DropZone.Tab), "a tab here would hide the Global and Local views; drop beside the pair instead", "a tab on the pair");
+        Equal(model.DropReason("editor", "editor", DropZone.Left), "a pane cannot be dropped on itself", "a pane on itself");
+        Equal(model.DropReason("canvas", "closed", DropZone.Left), "closed is not open", "a target that is not open");
+        Equal(model.DropReason("canvas", FrameModel.Pair, DropZone.Bottom), null, "a pane that opens below the pair");
+    }
+
+    // C18 (ADR-D03.3): the zones a drag draws over the pane under the pointer. Each edge's outer quarter is that
+    // edge's zone, by the nearest edge; the middle is the tab zone; a zone draws where the dropped pane would lie.
+    private static void D03C18TheDropZonesOfATarget()
+    {
+        Sequence(PaneDrops.Zones, new[] { DropZone.Left, DropZone.Right, DropZone.Top, DropZone.Bottom, DropZone.Tab });
+        const double w = 400, h = 200;
+        foreach ((double x, double y, DropZone zone) in new[] { (10.0, 100.0, DropZone.Left), (99, 100, DropZone.Left), (390, 100, DropZone.Right), (301, 100, DropZone.Right), (200, 5, DropZone.Top),
+            (200, 49, DropZone.Top), (200, 195, DropZone.Bottom), (200, 151, DropZone.Bottom), (200, 100, DropZone.Tab), (101, 51, DropZone.Tab), (299, 149, DropZone.Tab),
+            // A corner is the nearer edge's, by its share of the side.
+            (20, 5, DropZone.Top), (5, 20, DropZone.Left), (395, 180, DropZone.Right), (380, 199, DropZone.Bottom), (0, 0, DropZone.Left), (400, 200, DropZone.Right) })
+            Equal(PaneDrops.ZoneAt(w, h, x, y), zone, $"the zone at {x}, {y}");
+        foreach ((double x, double y) in new[] { (-1.0, 100.0), (401, 100), (200, -1), (200, 201), (double.NaN, 100) })
+            Equal(PaneDrops.ZoneAt(w, h, x, y), null, $"a point outside the target, {x}, {y}");
+        Check(PaneDrops.ZoneAt(0, h, 0, 10) == null && PaneDrops.ZoneAt(w, 0, 10, 0) == null, "a target with no size has a zone");
+        // Each zone draws the part a dropped pane takes: the model's split gives it two fifths of the target.
+        Equal(PaneDrops.Rect(DropZone.Left, w, h), (0, 0, 160, 200), "left"); Equal(PaneDrops.Rect(DropZone.Right, w, h), (240, 0, 160, 200), "right");
+        Equal(PaneDrops.Rect(DropZone.Top, w, h), (0, 0, 400, 80), "top"); Equal(PaneDrops.Rect(DropZone.Bottom, w, h), (0, 120, 400, 80), "bottom");
+        Equal(PaneDrops.Rect(DropZone.Tab, w, h), (0, 0, 400, 200), "tab");
+        var model = new FrameModel(); model.Drop("editor", FrameModel.Pair, DropZone.Left);
+        Check(model.Centre.IsSplit && model.Centre.Ratio == PaneDrops.Share && model.Centre.A!.Tabs.Contains("editor"), "the zone's share is not the split's");
+        // The hint: where the pane would go, or "Not here" with the model's reason.
+        Equal(PaneDrops.Hint("Editor", DropZone.Left, "the views", null), "Editor: left of the views", "left"); Equal(PaneDrops.Hint("Editor", DropZone.Right, "Log", null), "Editor: right of Log", "right");
+        Equal(PaneDrops.Hint("Editor", DropZone.Top, "Log", null), "Editor: above Log", "top"); Equal(PaneDrops.Hint("Editor", DropZone.Bottom, "Log", null), "Editor: below Log", "bottom");
+        Equal(PaneDrops.Hint("Editor", DropZone.Tab, "Log", null), "Editor: a tab with Log", "tab");
+        Equal(PaneDrops.Hint("Editor", DropZone.Tab, "the views", "a tab here would hide the views"), "Not here: a tab here would hide the views", "a refused zone");
+    }
+
+    // C18 (ADR-D03.3): "Move pane" (the draft row pane.move, CR-D03-11). A call takes one pane to an edge of the
+    // centre; with no edge it steps the pane to the next one; with no pane it moves the free pane used last; the locked
+    // pair moves this way, as "views", and keeps the larger share. The pair is never closed, tabbed or doubled by it.
+    private static void D03C18MovePaneTakesAPaneToAnEdge()
+    {
+        string Title(string pane) => pane == FrameModel.Pair ? "the views" : char.ToUpperInvariant(pane[0]) + pane.Substring(1);
+        var model = new FrameModel();
+        Equal(PaneMoves.Describe(model.Centre), "pair", "the centre with the pair alone");
+        Equal(PaneMoves.Reason(model, null), PaneMoves.NoPane, "no free pane"); Equal(PaneMoves.Reason(model, ":views"), "no other pane is open: the views fill the centre", "the pair alone");
+        Check(PaneMoves.Run(model, null, Title) == null && PaneMoves.Run(model, "left:views", Title) == null && PaneMoves.Describe(model.Centre) == "pair", "a refused call moved a pane");
+        foreach (string bad in new[] { "sideways", "left:", "left:editor:more", "tab", "Left" }) Equal(PaneMoves.Reason(model, bad), PaneMoves.ArgumentWords, "the argument " + bad);
+        model.Drop("editor", FrameModel.Pair, DropZone.Right);
+        Equal(PaneMoves.Describe(model.Centre), "[pair | editor]", "a pane opened beside the pair"); Equal(PaneMoves.EdgeOf(model, "editor"), DropZone.Right, "the edge it lies along");
+        Equal(PaneMoves.Reason(model, "left:canvas"), "canvas is not open", "a pane that is not open"); Equal(PaneMoves.Reason(model, "right"), PaneMoves.There, "the edge it lies along already");
+        Check(PaneMoves.Run(model, "right", Title) == null && PaneMoves.Describe(model.Centre) == "[pair | editor]", "a move to its own edge changed the frame");
+        // The row alone, run again, takes the pane round the centre: after the right come the bottom, the left and the top.
+        var said = new List<string?>(); var shown = new List<string>();
+        for (int i = 0; i < 4; i++) { said.Add(PaneMoves.Run(model, null, Title)); shown.Add(PaneMoves.Describe(model.Centre)); }
+        Sequence(said, new[] { "Editor: moved to the bottom edge", "Editor: moved to the left edge", "Editor: moved to the top edge", "Editor: moved to the right edge" }, "what the steps said");
+        Sequence(shown, new[] { "[pair / editor]", "[editor | pair]", "[editor / pair]", "[pair | editor]" }, "where the steps took the pane");
+        Check(model.Centre.Ratio == 1 - FrameModel.MovedShare, "a moved free pane does not take the smaller share");
+        // The pair moves the same way, by its name, and keeps the larger share.
+        Equal(PaneMoves.Run(model, "down:views", Title), "the views: moved to the bottom edge", "the pair by the keyboard");
+        Check(PaneMoves.Describe(model.Centre) == "[editor / pair]" && model.Centre.Ratio == FrameModel.MovedShare, "the pair did not move below with the larger share");
+        Equal(PaneMoves.Run(model, ":views", Title), "the views: moved to the left edge", "the pair stepped to its next edge");
+        Check(PaneMoves.Describe(model.Centre) == "[pair | editor]" && model.Centre.Ratio == 1 - FrameModel.MovedShare, "the pair did not move left with the larger share");
+        // With more panes: the one used last moves where none is named; a named one moves across the whole side.
+        model.Drop("log", "editor", DropZone.Tab); model.Drop("canvas", "editor", DropZone.Bottom);
+        Equal(PaneMoves.Describe(model.Centre), "[pair | [editor+log / canvas]]", "three free panes"); Equal(model.LastFree, "canvas", "the pane used last");
+        Equal(PaneMoves.EdgeOf(model, "canvas"), null, "a pane inside the arrangement lies along no edge");
+        Equal(PaneMoves.Run(model, null, Title), "Canvas: moved to the right edge", "a pane at no edge goes to the right");
+        Equal(PaneMoves.Describe(model.Centre), "[[pair | editor+log] | canvas]", "the pane used last, moved");
+        Equal(PaneMoves.Run(model, "up:log", Title), "Log: moved to the top edge", "a tab by its name");
+        Equal(PaneMoves.Describe(model.Centre), "[log / [[pair | editor] | canvas]]", "a tab left its group"); Equal(model.LastFree, "log", "the moved pane is the one used last");
+        model.Activate("editor"); Equal(PaneMoves.Pane(model, null), "editor", "an activated pane is the one used last");
+        model.Close("editor"); Check(model.LastFree == null && PaneMoves.Pane(model, null) == "canvas", "a closed pane stayed the one used last");
+        Equal(PaneMoves.Run(model, "down:views", Title), "the views: moved to the bottom edge", "the pair past two panes");
+        Equal(PaneMoves.Describe(model.Centre), "[[log / canvas] / pair]", "the pair below the rest");
+        Check(model.Centre.Panes().Count(pane => pane == FrameModel.Pair) == 1 && new FrameModel().Apply(model.Store()), "the moves left an arrangement the frame does not take");
+        Check(!model.MoveToEdge("log", DropZone.Tab) && model.Refusal == "a pane moves to an edge: left, right, up or down", "a move to the tab zone");
+        // The shell carries the row, turns the drag on with D02 and dumps the arrangement; Look Lab's own host does not.
+        string rows = Repo("renderer/shell/project/D03/RowsC.cs"), shell = Repo("renderer/shell/project/ShellChrome.cs");
+        foreach (string line in new[] { "|| (command == PaneMoves.Row && Frame?.Invoke() != null)", "PaneMoves.Row => Frame?.Invoke() is { } framed ? PaneMoves.Reason(framed.Model, argument) : PaneMoves.NoPane,",
+            "if (Frame?.Invoke() is { } framed && PaneMoves.Run(framed.Model, argument, framed.PaneTitle) is { } moved) framed.Say(moved);", "PaneMoves.Describe(arranged.Model.Centre)" })
+            Check(rows.Contains(line, StringComparison.Ordinal), "RowsC.cs lost: " + line);
+        Check(shell.Contains("frame.PaneDrags = ShellJumble.On;", StringComparison.Ordinal), "the shell does not turn the pane drag on with D02");
+        Check(Repo("tools/looklab/app/Live/LabFrame.cs").IndexOf("PaneDrags", StringComparison.Ordinal) < 0, "Look Lab's own host turns the pane drag on");
+        string layer = Repo("tools/looklab/app/Chrome/Ui/PaneDrag.cs");
+        foreach (string line in new[] { "Reason = frame.Model.DropReason(pane, target, zone);", "return drop && pane != null && target != null && zone is { } to && frame.Model.Drop(pane, target, to);",
+            "hint.Text = PaneDrops.Hint(frame.PaneTitle(pane), shown, frame.PaneTitle(Target!), Reason);" })
+            Check(layer.Contains(line, StringComparison.Ordinal), "PaneDrag.cs lost: " + line);
     }
 }
