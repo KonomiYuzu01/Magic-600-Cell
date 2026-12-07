@@ -26,6 +26,7 @@ Current phase: stage 2; the engineering line develops the project's own language
   - December's API budget may be used. The cumulative ceiling's USD 300 step is still the owner's to set.
   - The research line's G0 stays an open question.
 - **30 November 2026, the sprint** (owner): 1.0 is released before 20 December 2026. The rules for the sprint, Codex, Gemini and GCP are in `AGENTS.md` "Sprint rules".
+- **7 December 2026, K2's plan** (owner): `docs/progress/1.0/k2-plan.md`. It replaces the K2 part of the 26 November order: wiring round 1, solver-agent run 1, art and refinement (the largest step), wiring round 2, an entry gate and a rehearsal, then run 2, which must pass the first time. Both formal runs run on the owner's machine.
 - Stage 2.4 candidates and the renderer selection gate: `docs/wiki/decisions/renderer-candidates.md`. A renderer is selected only if it renders all 259,800 sticker slots at full detail with the most complex animation at an average of at least 30 fps and a 99th-percentile frame time of at most 33.3 ms (PresentMon, native resolution, no frame generation) on the owner's RTX 4070 Laptop GPU (8 GB, peak VRAM at most about 7 GB). NVIDIA-specific features are optional, off by default and never on the correctness path or the day-7 critical path.
 
 ## 2. Owner decisions in force (2026-09-29)
