@@ -3417,7 +3417,7 @@ class D02TrackJ0Reach(unittest.TestCase):
                 unittest.mock.patch.object(track, "reach_fixture", lambda names: None), \
                 unittest.mock.patch.object(track, "play_reach", self.fake_shell(track, rows_for)):
             out = Path(temp)
-            for name in ("j", "k"):
+            for name in ("j", "k", "old"):
                 track.j0(session, defects, out / name, None,
                          player=lambda *a: ([{"do": "start"}, {"do": "wait 10 ms"}], []),
                          replayer=lambda root, writer: {"bound": 9, "words": 9, "start": "s", "rows": [],
@@ -3451,6 +3451,15 @@ class D02TrackJ0Reach(unittest.TestCase):
             track.record_names(out / "j", names.name, sha, 1)
             with self.assertRaises(ValueError):
                 track.record_names(out / "j", names.name, sha, 1)
+            # A J0 record kept before the driver's half was written into it (27 November 2026) takes drawn names too.
+            kept = out / "old" / "j0" / track.J0_RECORD
+            older = json.loads(kept.read_text(encoding="utf-8"))
+            del older["driver"]
+            kept.write_text(json.dumps(older), encoding="utf-8")
+            track.record_names(out / "old", names.name, sha, 1)
+            record = track.load_j0_record(out / "old")
+            self.assertEqual((record["reach_names"]["sha256"], "driver" in record), (sha, True))
+            self.assertIn(" reach=not_run ", (out / "old" / "j0" / track.J0_REPORT).read_text(encoding="utf-8"))
             self.assertEqual(reach(None, "first"), 1)
             record = track.load_j0_record(out / "j")
             self.assertEqual((record["reach"]["passed"], record["reach"]["attempt"], record["reach"]["missed"],
