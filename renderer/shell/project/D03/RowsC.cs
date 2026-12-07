@@ -97,6 +97,12 @@ public sealed class RowsC : IShellRows
                 ["Global"] = Anchors(places, state, sample.Solve.GlobalAnchors),
                 ["Local"] = Anchors(places, state, sample.Solve.LocalAnchors),
             };
+            // C8: the block map each view draws.
+            views["blocks"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["Global"] = Blocks(sample.Solve.GlobalBlocks),
+                ["Local"] = Blocks(sample.Solve.LocalBlocks),
+            };
         }
         // C4: the frame-wide marks Global shows, and each shown free pane head's marks, by their words.
         if (Frame?.Invoke() is { } frame && GodotObject.IsInstanceValid(frame))
@@ -181,5 +187,19 @@ public sealed class RowsC : IShellRows
                 ["x"] = anchor.X,
                 ["y"] = anchor.Y,
                 ["on_piece"] = anchor.OnPiece,
+            }).ToArray();
+
+    // A view's block map as its layer draws it (C8), or null when the view has no block layer or the layer is not
+    // shown. A mark is a member of an outlined block or a block's one anchor: the block's name is its role's square,
+    // the piece is where the mark sits, and nothing else is drawn.
+    private static object?[]? Blocks(BlockLayer? layer) =>
+        layer is null || !GodotObject.IsInstanceValid(layer) || !layer.Visible ? null
+            : layer.Marks().Select(mark => (object?)new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["block"] = mark.Block,
+                ["outlined"] = mark.Outlined,
+                ["piece"] = OrbitAtlas.Piece(mark.Piece),
+                ["x"] = mark.X,
+                ["y"] = mark.Y,
             }).ToArray();
 }

@@ -28,6 +28,11 @@ public static class InstrumentGlyphs
         return Square(on, region.Position, glyph, tokens);
     }
 
+    // A block's anchor in a view that does not outline it (ADR-D03.21): the outline's square alone, at a point. The
+    // slot `block.anchor` that ADR-D03 proposes is not accepted, so the block's outline role draws it.
+    public static bool Anchor(CanvasItem on, Vector2 at, string role, TokenSet tokens) =>
+        InstrumentPlaceholders.Resolve(role) is { Form: PlaceholderForm.Outline } glyph && Square(on, at, glyph, tokens);
+
     private static bool Square(CanvasItem on, Vector2 at, PlaceholderGlyph glyph, TokenSet tokens)
     {
         int radius = GripMarks.Radius(tokens), size = radius + 2;

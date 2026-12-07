@@ -535,6 +535,8 @@ public sealed class ShellChrome
                 frame.SayIn(barView, KeyNotice.Echo(typedCall != null ? CallLine.Echo(typedCall.Command, typedCall.Argument) : typedLine,
                     typedCall != null ? registry.Commands[typedCall.Command].Label : null, spoke ? frame.Message : null), spoke && frame.MessageWarns);
             };
+            // C8 (ADR-D03.21): each view draws the block map of the solver's blocks.
+            sample.Solve.DrawsBlocks = true;
         }
         Run = Execute;
         _openContextMenu = contextMenu == null ? null : at => ExecuteAt("menu.context.open", null, at);

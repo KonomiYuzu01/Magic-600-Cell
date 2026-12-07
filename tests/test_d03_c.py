@@ -97,6 +97,8 @@ class BasePick(unittest.TestCase):
                                "words": ""},
                 "d03": {"c_views": {"outline": {"hover": hover, "selection": selection, "revision": revision},
                                     "target": target, "orbit": 0, "anchors": anchors,
+                                    "blocks": {"Global": [{"block": "Corner block", "outlined": False, "piece": "pc0000",
+                                                           "x": .3, "y": .3}], "Local": []},
                                     "status_lines": {"Global": status, "Local": status}}}}
 
     def good(self) -> list[dict]:
@@ -153,6 +155,9 @@ class BasePick(unittest.TestCase):
             "off the view": lambda d: d[3]["d03"]["c_views"]["anchors"]["Global"][0].update(x=1.5),
             "Local has no anchor layer": lambda d: d[3]["d03"]["c_views"]["anchors"].update(Local=None),
             "carries no strip anchors": lambda d: d[3]["d03"]["c_views"].pop("anchors"),
+            "carries no block map": lambda d: d[3]["d03"]["c_views"].pop("blocks"),
+            "Local anchors a block": lambda d: d[5]["d03"]["c_views"]["blocks"].update(
+                Local=[{"block": "Corner block", "outlined": False, "piece": "pc0000", "x": .3, "y": .3}]),
             "outside sample mode": lambda d: d[2].update(sample=False),
             "Jumble on or missing": lambda d: d[2]["local_plan"].update(jumble=True),
             "stale and": lambda d: d[-1]["pick"].update(stale=1),
@@ -774,6 +779,92 @@ class ResidualsRow(unittest.TestCase):
         self.assertIn('("D03CResidualsRowOpensTheOrbitsCell", D03CResidualsRowOpensTheOrbitsCell)', text(LAB / "tests" / "D03CTests.cs"))
         run = imported("d02_run")
         self.assertIn("d03-c-residuals", run.IN_SAMPLE_MODE)
+
+
+class C8BlockMap(unittest.TestCase):
+    """Part 2, C8 (ADR-D03.21, .27; T3-Q1 (A), T2-Q5 (1); D03-C-14, the view half): the strip is a column at the seam
+    by default, and each view draws the block map of B10's sets as a chrome layer of ADR-D01.77's placeholders. The
+    core's outline channel has no free entry, so no sticker is outlined (ADR-D03 section 9, item 4; PHS.52)."""
+
+    def test_the_strip_is_a_column_at_the_seam_by_default(self):
+        self.assertIn('public string PairArrangement { get; private set; } = "side";', text(LAB / "app" / "Chrome" / "Model" / "Frame.cs"))
+        surface = text(LAB / "app" / "Chrome" / "Ui" / "SolvingSurface.cs")
+        self.assertIn("private bool vertical = true;", surface)
+        self.assertIn("(seam as IPairSeam)?.Arrange(side);", text(LAB / "app" / "Chrome" / "Ui" / "ChromeFrame.cs"))
+        shipped = json.loads(text(LAB / "data" / "design" / "workspaces.json"))["workspaces"]
+        self.assertEqual(shipped[0]["arrangement"]["pair"]["arrangement"], "side")
+
+    def test_the_block_map_is_a_model_of_marks_and_a_layer_that_draws_them(self):
+        self.assertIn('("D03C8TheBlockMapInTheViews", D03C8TheBlockMapInTheViews)', text(LAB / "tests" / "D03CTests.cs"))
+        places = text(LAB / "app" / "Chrome" / "Model" / "BlockPlaces.cs")
+        for needs in ("public sealed record BlockMark(string Block, BlockKind Kind, bool Outlined, int Piece, double X, double Y);",
+                      "public static IReadOnlyList<BlockMark> Of(BlockMap map, SolvingState state, Func<int, int, (double X, double Y)?>? project)",
+                      "public static int Where(SolvingState state, int orbit, int piece)",
+                      'kind == BlockKind.Home ? "block.outline.home" : "block.outline.referenced"'):
+            self.assertIn(needs, places)
+        # The model of the blocks still reads no state (B10): the places are a file of their own.
+        self.assertNotIn("SolvingState", text(LAB / "app" / "Chrome" / "Model" / "Blocks.cs"))
+        layer = text(LAB / "app" / "Chrome" / "Ui" / "BlockLayer.cs")
+        self.assertIn("public sealed partial class BlockLayer : Control", layer)
+        self.assertIn("InstrumentGlyphs.Outline(this, ", layer)
+        self.assertIn("InstrumentGlyphs.Anchor(this, ", layer)
+        self.assertIn("MouseFilter = MouseFilterEnum.Ignore;", layer)
+        # The anchor glyph is the outline's own placeholder square: no role is added to the frozen design system.
+        glyphs = text(LAB / "app" / "Chrome" / "Ui" / "InstrumentGlyphs.cs")
+        self.assertIn("public static bool Anchor(CanvasItem on, Vector2 at, string role, TokenSet tokens)", glyphs)
+        self.assertNotIn("block.anchor", text(LAB / "data" / "design" / "system.json"))
+
+    def test_only_the_shell_turns_the_block_map_on(self):
+        solve = text(LAB / "app" / "Live" / "LabSolve.cs")
+        self.assertIn("public BlockSet Blocks { get; }", solve)
+        self.assertIn("public bool DrawsBlocks", solve)
+        self.assertIn("Blocks.Global(Blocks.Active(Library.Selected, Demo.State.Orbit))", solve)
+        attach = solve[solve.index("private void Attach()"):]
+        attach = attach[:attach.index("Line.Refresh();")]
+        # The block layers lie under the strip's anchors, so an anchor stays readable on a block.
+        self.assertLess(attach.index("frame.Global.Slot.AddChild(GlobalBlocks);"), attach.index("frame.Global.Slot.AddChild(GlobalAnchors);"))
+        self.assertIn("Visible = DrawsBlocks", attach)
+        chrome = text(PROJECT / "ShellChrome.cs")
+        on = chrome.index("if (ShellJumble.On && sample != null)")
+        self.assertIn("sample.Solve.DrawsBlocks = true;", chrome[on:on + 2400])
+        every = "".join(text(path) for path in (LAB / "app").rglob("*.cs"))
+        self.assertNotIn("DrawsBlocks = true", every)
+
+    def test_the_dump_holds_only_what_the_block_layer_draws(self):
+        c = imported("d03_c")
+        self.assertEqual(c.BLOCK_DRAWN, {"block", "outlined", "piece", "x", "y"})
+        rows = text(PROJECT / "D03" / "RowsC.cs")
+        self.assertIn('views["blocks"] = ', rows)
+        blocks = rows[rows.index("private static object?[]? Blocks("):]
+        blocks = blocks[:blocks.index("}).ToArray();")]
+        self.assertEqual(set(re.findall(r'\["([a-z_]+)"\]\s*=', blocks)), c.BLOCK_DRAWN)
+
+    def test_the_run_checks_the_block_map_each_view_draws(self):
+        c = imported("d03_c")
+
+        def dump(**views):
+            return {"d03": {"c_views": {"blocks": views}}}
+
+        corner = {"block": "Corner block", "outlined": False, "piece": "pc0000", "x": .4, "y": .6}
+        good = dump(Global=[corner], Local=[dict(corner, outlined=True), dict(corner, outlined=True, piece="pc0001", x=.5)])
+        self.assertEqual(c.block_problems(1, good), [])
+        self.assertEqual(c.block_problems(1, dump(Global=[], Local=[])), [])
+        cases = {
+            "carries no block map": {"d03": {"c_views": {}}},
+            "Local has no block layer": dump(Global=[], Local=None),
+            "Local anchors a block": dump(Global=[], Local=[corner]),
+            "Global outlines more than the active block": dump(Global=[dict(corner, outlined=True), dict(corner, outlined=True, block="Edge block")], Local=[]),
+            "marks a block twice": dump(Global=[corner, dict(corner, piece="pc0001")], Local=[]),
+            "off the view": dump(Global=[dict(corner, x=1.5)], Local=[]),
+            "not drawn on screen": dump(Global=[dict(corner, slot=7)], Local=[]),
+        }
+        for words, spoiled in cases.items():
+            with self.subTest(words):
+                found = c.block_problems(1, spoiled)
+                self.assertTrue(any(words in problem for problem in found), found)
+        # The base-pick run checks it at every step it checks the strip's anchors.
+        sidecar = text(SHELL / "d03_c.py")
+        self.assertEqual(sidecar.count("problems += block_problems(step, dumps[step])"), 1)
 
 
 if __name__ == "__main__":
