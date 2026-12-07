@@ -33,6 +33,9 @@ public sealed class RowsA : IShellRows
     /// <summary>A15 (ADR-D03.47): opens a radial menu at the pointer; ShellChrome's, once it has made the overlay.</summary>
     internal static System.Action<RadialMenu>? OpenRadial { get; set; }
 
+    /// <summary>A18 (ADR-D03.49): opens the radial drag editor on a radial menu of the keymap; ShellChrome's.</summary>
+    internal static System.Action<string>? OpenRadialEditor { get; set; }
+
     /// <summary>The key set a file argument names: its file name without the extension (keymaps/left-hand.json is left-hand).</summary>
     public static string? KeySetOf(string? argument) =>
         argument is { Length: > 0 } file ? System.IO.Path.GetFileNameWithoutExtension(file.Replace('\\', '/').Split('/')[^1]) : null;
@@ -84,7 +87,7 @@ public sealed class RowsA : IShellRows
         {
             return;
         }
-        Owner = null; Dock = null; Look = null; Keys = null; Presented = null; KeySetNames = null; ApplyKeySet = null; Frame = null; OpenRadial = null;
+        Owner = null; Dock = null; Look = null; Keys = null; Presented = null; KeySetNames = null; ApplyKeySet = null; Frame = null; OpenRadial = null; OpenRadialEditor = null;
     }
 
     /// <summary>Whether twists join the Draft's active phase now; null where there is no Draft (no sample data).</summary>
@@ -153,6 +156,8 @@ public sealed class RowsA : IShellRows
             // A16: each entry runs the table's operation.phase.append_twist with its twist, as a twist key's row does.
             case GripFrame.TwistRadialRow when ShellGrip.Model.TwistRadial() is { } twists: OpenRadial?.Invoke(twists); break;
             // A17: one layout-history step on the sample store, which says what the edit did.
+            // A18: with the radial alone the row opens that menu's editor, where each gesture is one such edit.
+            case RadialEdits.Row when RowsC.Sample?.Invoke() is { } keeper && RadialEdits.Opens(keeper.Scripts.Keys, argument, out _) is { } opened: OpenRadialEditor?.Invoke(opened); break;
             case RadialEdits.Row: RowsC.Sample?.Invoke()?.EditRadial(argument); break;
             case FocusRow when GodotObject.IsInstanceValid(Frame): Frame!.Model.SetFocusMode(argument == null ? !Frame.Model.FocusMode : argument == "on"); break;
             case MaximiseRow when GodotObject.IsInstanceValid(Frame): Frame!.Model.SetPairMaximised(argument == null ? !Frame.Model.PairMaximised : argument == "on"); break;

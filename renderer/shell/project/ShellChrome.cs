@@ -556,7 +556,14 @@ public sealed class ShellChrome
         if (ShellJumble.On && sample != null)
         {
             palette.RadialTargets = () => keymap.Radials.Values;
-            palette.Radial += (row, menu) => Execute(RadialEdits.Row, RadialEdits.Add(menu, row.Command, row.Argument));
+            palette.Radial += (row, menu) => Execute(RadialEdits.Row, row.Command == menu ? menu : RadialEdits.Add(menu, row.Command, row.Argument));
+            // ADR-D03 A18 (ADR-D03.49): the radial drag editor. Each gesture is one radial.edit, so one layout step; the
+            // editor draws the ring again after it, and after a layout undo or redo.
+            var radialEditor = new RadialEditor(registry, commands, () => keymap, () => frame.Tokens);
+            frame.Overlays.AddChild(radialEditor);
+            radialEditor.Edit += edit => Execute(RadialEdits.Row, edit);
+            sample.Demo.Tracker.Restored += radialEditor.Refresh;
+            RowsA.OpenRadialEditor = radialEditor.Open;
         }
         helpCard.Learn += link => { Execute(link.Command, link.Argument); learnPane.Select(link.TopicId); };
         if (ShellJumble.On) learnPane.Command += Execute;

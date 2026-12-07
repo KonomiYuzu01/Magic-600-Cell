@@ -1224,7 +1224,9 @@ class A17RadialEdit(unittest.TestCase):
         self.assertNotIn("RadialEdits", palette)
         chrome = text(PROJECT / "ShellChrome.cs")
         self.assertIn("palette.RadialTargets = () => keymap.Radials.Values;", chrome)
-        self.assertIn("palette.Radial += (row, menu) => Execute(RadialEdits.Row, RadialEdits.Add(menu, row.Command, row.Argument));", chrome)
+        # The whole line is A18's pin: a radial's own row opens the editor, and every other row is added.
+        self.assertIn("palette.Radial += (row, menu) => Execute(RadialEdits.Row,", chrome)
+        self.assertIn("RadialEdits.Add(menu, row.Command, row.Argument));", chrome)
         wiring = chrome[chrome.rindex("if (ShellJumble.On && sample != null)", 0, chrome.index("palette.RadialTargets")):chrome.index("palette.RadialTargets")]
         self.assertLess(len(wiring), 80)
         self.assertIn('_ when command.StartsWith("radial.", StringComparison.Ordinal) && !(ShellJumble.On && command == RadialEdits.Row) => null,', chrome)
@@ -1251,6 +1253,69 @@ class A17RadialEdit(unittest.TestCase):
         step = framework[framework.index("**A17. Editing a radial from its row.**"):framework.index("**A18. The radial drag editor.**")]
         self.assertIn("- **As built:**", step)
         self.assertIn("`<radial> add <command> [argument]`", step)
+
+
+
+class A18RadialEditor(unittest.TestCase):
+    """A18 (ADR-D03.49; T5-Q6 (2)): the radial drag editor; every drag has a keyboard twin, and each change is one
+    radial.edit step."""
+
+    def test_the_editor_edits_nothing_itself(self):
+        editor = text(LAB / "app" / "Chrome" / "Ui" / "RadialEditor.cs")
+        self.assertIn("public sealed partial class RadialEditor : ChromeOverlay", editor)
+        self.assertIn("public event Action<string>? Edit;", editor)
+        # Every gesture goes through Ask, which raises the argument; the editor holds no keymap of its own.
+        for gesture in ("MoveLeft.Pressed += () => Ask(Model?.Left());", "MoveRight.Pressed += () => Ask(Model?.Right());",
+                        "TakeOut.Pressed += () => Ask(Model?.Out());", "Ask(Model?.In(adding.Command, adding.Argument))",
+                        "Ask(row != null ? Model.DropRow(row.Command, row.Argument, at.X, at.Y, reach) : Model.DropEntry(entry, at.X, at.Y, directions, dead, reach));"):
+            self.assertIn(gesture, editor)
+        self.assertEqual(editor.count("Safe.Raise(Edit, argument);"), 1)
+        for never in ("RadialEdits.Apply", "SetRadial", "KeymapOverrides"):
+            self.assertNotIn(never, editor)
+
+    def test_every_drag_has_a_keyboard_twin(self):
+        editor = text(LAB / "app" / "Chrome" / "Ui" / "RadialEditor.cs")
+        self.assertIn("key.Keycode is Godot.Key.Left or Godot.Key.Right or Godot.Key.Delete", editor)
+        self.assertIn("string? twin = key.Keycode == Godot.Key.Left ? Model?.Left() : key.Keycode == Godot.Key.Right ? Model?.Right() : Model?.Out();", editor)
+        # The entries and the rows take keyboard focus, and keep their keys from the frame.
+        self.assertEqual(editor.count("new OwnedButton("), 5)
+        model = text(LAB / "app" / "Chrome" / "Model" / "RadialEdits.cs")
+        for twin in ("public string? Left() => Selected > 0 ? RadialEdits.Move(Radial, Selected + 1, Selected) : null;",
+                     "public string? Right() => Selected >= 0 && Selected < Count - 1 ? RadialEdits.Move(Radial, Selected + 1, Selected + 2) : null;",
+                     "public string? Out() => Selected >= 0 ? RadialEdits.Remove(Radial, Selected + 1) : null;",
+                     "public string In(string command, string? argument) => RadialEdits.Add(Radial, command, argument);"):
+            self.assertIn(twin, model)
+
+    def test_the_shell_runs_each_gesture_as_the_row(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("var radialEditor = new RadialEditor(registry, commands, () => keymap, () => frame.Tokens);", chrome)
+        self.assertIn("radialEditor.Edit += edit => Execute(RadialEdits.Row, edit);", chrome)
+        self.assertIn("sample.Demo.Tracker.Restored += radialEditor.Refresh;", chrome)
+        self.assertIn("RowsA.OpenRadialEditor = radialEditor.Open;", chrome)
+        self.assertIn("palette.Radial += (row, menu) => Execute(RadialEdits.Row, row.Command == menu ? menu : RadialEdits.Add(menu, row.Command, row.Argument));", chrome)
+        rows = text(PROJECT / "D03" / "RowsA.cs")
+        opens = "case RadialEdits.Row when RowsC.Sample?.Invoke() is { } keeper && RadialEdits.Opens(keeper.Scripts.Keys, argument, out _) is { } opened: OpenRadialEditor?.Invoke(opened); break;"
+        self.assertIn(opens, rows)
+        self.assertLess(rows.index(opens), rows.index("case RadialEdits.Row: RowsC.Sample?.Invoke()?.EditRadial(argument); break;"))
+        self.assertIn("Frame = null; OpenRadial = null; OpenRadialEditor = null;", rows)
+        self.assertIn("RadialEdits.Opens(Scripts.Keys, argument, out string? missing) != null ? missing : Scripts.RadialEditReason(argument);", text(LAB / "app" / "Live" / "SampleMount.cs"))
+
+    def test_the_console_test_and_the_d03_ui_check_run(self):
+        tests = text(LAB / "tests" / "D03ATests.cs")
+        self.assertEqual(tests.count("(nameof(D03A18EveryDragHasAKeyboardTwin), D03A18EveryDragHasAKeyboardTwin),"), 1)
+        ui = text(LAB / "app" / "Live" / "D03UiA.cs")
+        self.assertEqual(ui.count("RadialEditorGesturesAreEdits(host, frame, fault);"), 1)
+        check = ui[ui.index("private static void RadialEditorGesturesAreEdits"):]
+        for needs in ("editor.Drop(0, null, editor.PlaceOf(2));", "editor.MoveLeft.EmitSignal(BaseButton.SignalName.Pressed);",
+                      "a drop in the hub edited the menu", "a drop out of the ring did not take the entry out",
+                      "a row dropped into the ring did not join it"):
+            self.assertIn(needs, check)
+
+    def test_the_framework_records_it(self):
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**A18. The radial drag editor.**"):framework.index("**A19. Settings search.**")]
+        self.assertIn("- **As built:**", step)
+        self.assertIn("Left, Right and Delete", step)
 
 
 if __name__ == "__main__":

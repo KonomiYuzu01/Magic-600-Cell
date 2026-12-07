@@ -1709,6 +1709,20 @@ Block 2: 31 hours, 6 steps and 1 check commit.
 **A18. The radial drag editor.** ADR-D03.49; T5-Q6 (2).
 - **Add:** `Chrome/Ui/RadialEditor.cs`: the radial drawn open, entries dragged between sectors and in from the
   palette's rows; every drag has a keyboard twin (move entry left, right, out); each change is one `radial.edit` step.
+- **As built:**
+  - `radial.edit` with the radial alone opens that menu's editor; on a radial's own row the palette's row menu shows
+    "Edit" and the radial's label. No row was added.
+  - The editor draws the ring open, at the size a full menu of eight needs, so an edit moves no place. An entry
+    dragged to another entry's place takes it, and one dragged out of the ring leaves the menu. Beside the ring a
+    filter lists rows as the palette finds them, and a row dragged into the ring joins it. The ring's places are
+    the "sectors" of a keymap radial; the two generated menus in sectors (A15, A16) are not editable.
+  - The keyboard twins: on a focused entry Left, Right and Delete move it and take it out, and three buttons do the
+    same; a press of a row, or Enter on it, adds it. The entries and rows take keyboard focus.
+  - The editor edits nothing itself (`RadialEditorModel` in `Chrome/Model/RadialEdits.cs`): each gesture asks for
+    one `radial.edit`, the shell runs it as one layout step, and the ring is drawn again from the keymap in force,
+    also after `layout.undo` and `layout.redo`. A refused edit says why in the notice and leaves the selection.
+  - A dragged entry shows no ghost under the pointer: the entry stays in its place until the drop. The drawn drag
+    is a sitting row.
 - **Machine:** L, F. 7 hours.
 
 **A19. Settings search.** ADR-D03.9; T1-Q5 (a); D03-F-16.
@@ -1956,6 +1970,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 39 | With a grip set on the live Jumble puzzle: "Grip frame menu" from the palette opens four stacks of three at the pointer, none over the hub or another stack at 1280 by 720; the present frame's entry is dimmed and says it is already set; two digits set the frame, and the marks and twist keys on the cap change with it; the same two digits name another frame afterwards | A15 |
 | 40 | With a grip set, `--d02 --sample` and the route on Draft: "Twist menu" opens four pairs and the three half-turns, none over another; two digits append the twist's text to the active phase and the Draft line shows it; with the route on Direct the row is unavailable and says why | A16 |
 | 41 | With `--d02 --sample`: right-click a palette row, press "To View and display", then hold V: the row is the last entry and runs as its palette row does; `layout.undo` takes it out and `layout.redo` brings it back; the keymap export (`file.keymap.export`) writes the edited menu, and the row refuses a ninth entry in words | A17 |
+| 42 | The radial editor (`radial.edit radial.view`, or "Edit View and display" in the palette's row menu on that row) with `--d02 --sample`: drag an entry to another place and out of the ring; drag a row in from the list; Left, Right and Delete on a focused entry and the three buttons; each is one step in the layout history, and undo redraws the ring; the ring and the list fit at 1280 by 720; whether a drag needs a ghost under the pointer | A18 |
 
 ### 12.7 The second wave
 

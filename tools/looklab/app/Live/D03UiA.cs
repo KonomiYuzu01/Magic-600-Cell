@@ -20,6 +20,63 @@ internal static class D03UiA
         SeatAndTextKeysOnTheFramesKeyPath(host, frame, fault);
         GripFrameRadialTakesTwoKeys(host, frame, fault);
         PaletteRowMenuAddsToARadial(host, frame, fault);
+        RadialEditorGesturesAreEdits(host, frame, fault);
+    }
+
+    // A18 (ADR-D03.49), on a mounted editor. The ring shows the menu's entries, each focusable. A drop of an entry on
+    // another's place, a drop out of the ring, a row dropped in, and the three twins each raise one radial.edit, and
+    // after the host runs it the ring shows the edited menu with the entry still selected.
+    private static void RadialEditorGesturesAreEdits(Node host, ChromeFrame frame, string fault)
+    {
+        string root = OS.GetCmdlineUserArgs()[0];
+        var registry = CommandRegistry.FromTable(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "docs/progress/1.0/command-table.json")));
+        Keymap defaults = Keymap.Parse(System.IO.File.ReadAllText(System.IO.Path.Combine(root, "tools/looklab/data/design/keymap.json")), registry);
+        Keymap keymap = defaults;
+        var own = new KeymapOverrides();
+        var model = new PaletteModel(registry, keymap, (command, argument) => null);
+        var editor = new RadialEditor(registry, model, () => keymap, () => frame.Tokens);
+        var edits = new List<string>();
+        editor.Edit += edit =>
+        {
+            edits.Add(edit);
+            if (RadialEdits.Apply(keymap, registry, edit, out RadialMenu? edited, out _) == null) { own.SetRadial(edited!); keymap = own.Over(defaults, registry); }
+        };
+        host.AddChild(editor);
+        try
+        {
+            if (frame.OpenOverlay is { } standing) standing.Close();
+            editor.Open("radial.view");
+            RadialMenu before = defaults.Radials["radial.view"]; int n = before.Entries.Count;
+            Require(editor.IsOpen && editor.Entries.Count == n && editor.Entries.All(entry => entry.FocusMode == Control.FocusModeEnum.All), fault, "the editor does not show the menu's entries, each focusable");
+            Require(editor.MoveLeft.Disabled && !editor.MoveRight.Disabled && !editor.TakeOut.Disabled, fault, "the first entry's twins are not as its place allows");
+            // A drop of entry 1 on entry 3's place.
+            editor.Drop(0, null, editor.PlaceOf(2));
+            Require(edits.SequenceEqual(new[] { RadialEdits.Move("radial.view", 1, 3) }) && editor.Entries.Count == n && editor.Entries[2].Text == RadialEdits.LabelOf(registry, before.Entries[0])
+                && editor.Model!.Selected == 2 && editor.Entries[2].ButtonPressed, fault, "a drop on another place did not move the entry and keep it selected: " + string.Join("; ", edits));
+            // Its twin, the Move left button, brings it back one place.
+            editor.MoveLeft.EmitSignal(BaseButton.SignalName.Pressed);
+            Require(edits.Count == 2 && edits[1] == RadialEdits.Move("radial.view", 3, 2) && editor.Model.Selected == 1, fault, "Move left did not ask for its move");
+            // A drop beyond the ring takes the entry out; in the hub it does nothing.
+            editor.Drop(1, null, Vector2.Zero);
+            Require(edits.Count == 2, fault, "a drop in the hub edited the menu");
+            editor.Drop(1, null, new Vector2(editor.Reach * 2, 0));
+            Require(edits.Count == 3 && edits[2] == RadialEdits.Remove("radial.view", 2) && editor.Entries.Count == n - 1, fault, "a drop out of the ring did not take the entry out");
+            // A row dropped into the ring joins it; a press of a row does the same.
+            Require(editor.RowButtons.Count > 0 && editor.RowButtons.Count <= RadialEditor.RowsShown, fault, "the editor lists no rows to add");
+            editor.Filter.Text = "help"; editor.Filter.EmitSignal(LineEdit.SignalName.TextChanged, "help");
+            PaletteRow row = model.Rows("help")[0];
+            editor.Drop(-1, row, new Vector2(0, editor.Reach / 2));
+            Require(edits.Count == 4 && edits[3] == RadialEdits.Add("radial.view", row.Command, row.Argument) && editor.Entries.Count == n
+                && editor.Entries[^1].Text == RadialEdits.LabelOf(registry, keymap.Radials["radial.view"].Entries[^1]), fault, "a row dropped into the ring did not join it");
+            editor.Drop(-1, row, new Vector2(editor.Reach * 3, 0));
+            Require(edits.Count == 4, fault, "a row dropped away from the ring joined it");
+        }
+        finally
+        {
+            editor.Close();
+            host.RemoveChild(editor);
+            editor.QueueFree();
+        }
     }
 
     // A17 (ADR-D03.49), on a mounted palette. With no radial targets the row menu is its three items. With the

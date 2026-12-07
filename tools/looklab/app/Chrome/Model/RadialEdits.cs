@@ -82,4 +82,64 @@ public static class RadialEdits
     }
 
     private static bool Place(string text, out int place) => int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out place);
+
+    // A18: the row with the radial alone opens that menu's editor. The radial it names, or null when the argument is
+    // not one word; `why` says when that word names no radial of the keymap.
+    public static string? Opens(Keymap keys, string? argument, out string? why)
+    {
+        why = null;
+        string[] words = (argument ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length != 1) return null;
+        if (!keys.Radials.ContainsKey(words[0])) why = "no radial menu is named " + words[0];
+        return words[0];
+    }
+}
+
+// ADR-D03.49 (A18; T5-Q6 (2)): the radial drag editor's model. The radial is drawn open; an entry is dragged to
+// another entry's place or out of the ring, and a row is dragged in. Every drag has a keyboard twin on the selected
+// entry: move left, move right, take out; a row is added from the list. Each gesture is one radial.edit argument, which
+// the host runs as one layout-history step; nothing here edits a menu.
+public sealed class RadialEditorModel
+{
+    private readonly Func<Keymap> keys;
+    public string Radial { get; }
+    // The selected entry, from 0; -1 when the menu is gone.
+    public int Selected { get; private set; }
+
+    public RadialEditorModel(string radial, Func<Keymap> keys) { Radial = radial; this.keys = keys; Select(0); }
+
+    public RadialMenu? Menu => keys().Radials.TryGetValue(Radial, out RadialMenu? menu) ? menu : null;
+    private int Count => Menu?.Entries.Count ?? 0;
+
+    public void Select(int entry) => Selected = Count == 0 ? -1 : Math.Clamp(entry, 0, Count - 1);
+
+    // The keyboard twins. Each is the argument to run, or null where there is nothing to do.
+    public string? Left() => Selected > 0 ? RadialEdits.Move(Radial, Selected + 1, Selected) : null;
+    public string? Right() => Selected >= 0 && Selected < Count - 1 ? RadialEdits.Move(Radial, Selected + 1, Selected + 2) : null;
+    public string? Out() => Selected >= 0 ? RadialEdits.Remove(Radial, Selected + 1) : null;
+    public string In(string command, string? argument) => RadialEdits.Add(Radial, command, argument);
+
+    // An entry released at (dx, dy) from the hub: beyond the ring's reach it leaves the menu; on another entry's
+    // direction it takes that place; in the hub, or on its own place, nothing.
+    public string? DropEntry(int entry, double dx, double dy, IReadOnlyList<(double X, double Y)> directions, double dead, double reach)
+    {
+        if (entry < 0 || entry >= Count) return null;
+        if (Math.Sqrt(dx * dx + dy * dy) > reach) return RadialEdits.Remove(Radial, entry + 1);
+        int at = RadialHold.Pointed(dx, dy, directions, dead);
+        return at < 0 || at == entry ? null : RadialEdits.Move(Radial, entry + 1, at + 1);
+    }
+
+    // A row released at (dx, dy) from the hub: within the ring's reach it joins the menu.
+    public string? DropRow(string command, string? argument, double dx, double dy, double reach) =>
+        Math.Sqrt(dx * dx + dy * dy) <= reach ? In(command, argument) : null;
+
+    // After the host ran an edit: the selection follows the entry that moved, goes to the one that was added, and
+    // stays in the menu after one left.
+    public void After(string argument)
+    {
+        string[] words = argument.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (words.Length >= 4 && words[1] == "move" && int.TryParse(words[3], NumberStyles.None, CultureInfo.InvariantCulture, out int place)) Select(place - 1);
+        else if (words.Length >= 3 && words[1] == "add") Select(Count - 1);
+        else Select(Selected);
+    }
 }

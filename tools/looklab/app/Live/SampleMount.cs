@@ -239,7 +239,8 @@ internal sealed class SampleMount
 
     // ADR-D03.49 (A17): radial.edit on the sample's keys, as one layout-history step (ADR-D01.14). The layout state
     // holds the scripts' key store, so an undo puts the menu back. A refused edit records no step.
-    public string? RadialEditReason(string? argument) => Scripts.RadialEditReason(argument);
+    public string? RadialEditReason(string? argument) =>
+        RadialEdits.Opens(Scripts.Keys, argument, out string? missing) != null ? missing : Scripts.RadialEditReason(argument);
     public void EditRadial(string? argument)
     {
         string label = registry.Commands[RadialEdits.Row].Label;

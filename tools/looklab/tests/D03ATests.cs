@@ -36,6 +36,7 @@ internal static partial class Program
         (nameof(D03A16TheTwistRadial), D03A16TheTwistRadial),
         (nameof(D03A17RadialEdits), D03A17RadialEdits),
         (nameof(D03A17TheKeymapFileCarriesTheRadials), D03A17TheKeymapFileCarriesTheRadials),
+        (nameof(D03A18EveryDragHasAKeyboardTwin), D03A18EveryDragHasAKeyboardTwin),
     };
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
@@ -1076,5 +1077,61 @@ internal static partial class Program
         // Dropping the own bindings drops the own radials with them.
         own.Clear();
         Equal(own.ToJson(), empty);
+    }
+
+    // A18 (ADR-D03.49; T5-Q6 (2)): the radial drag editor's gestures. A drag of an entry to another place, out of the
+    // ring, and of a row into it; each has a keyboard twin that asks for the same radial.edit. Each gesture is one
+    // edit, so one layout step, and the selection follows the entry.
+    private static void D03A18EveryDragHasAKeyboardTwin()
+    {
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(System.IO.Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Keymap defaults = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        var own = new KeymapOverrides(); Keymap keys = defaults;
+        var editor = new RadialEditorModel("radial.view", () => keys);
+        int edits = 0;
+        void Run(string? argument)
+        {
+            Check(argument != null, "a gesture asked for nothing");
+            Equal(RadialEdits.Apply(keys, registry, argument, out RadialMenu? edited, out _), null);
+            own.SetRadial(edited!); keys = own.Over(defaults, registry); editor.After(argument!); edits++;
+        }
+        RadialMenu at = editor.Menu!; int n = at.Entries.Count;
+        var directions = Enumerable.Range(0, n).Select(i => RadialHold.Direction(i, n)).ToArray();
+        (double X, double Y) Toward(int entry, double far) => (directions[entry].X * far, directions[entry].Y * far);
+        Equal(editor.Selected, 0);
+        Check(editor.Left() == null && editor.Right() == RadialEdits.Move("radial.view", 1, 2), "the first entry's twins");
+        // The drag of entry 1 onto entry 3's place and its twin, two moves right, end the same.
+        (double x, double y) = Toward(2, 100);
+        string? drag = editor.DropEntry(0, x, y, directions, 20, 200);
+        Equal(drag, RadialEdits.Move("radial.view", 1, 3));
+        RadialEdits.Apply(keys, registry, drag, out RadialMenu? dragged, out _);
+        Run(editor.Right()); Run(editor.Right());
+        Sequence(editor.Menu!.Entries, dragged!.Entries, "two moves right and the drag differ");
+        Equal(editor.Selected, 2); Equal(edits, 2);
+        // Left is the same drag back by one place.
+        Equal(editor.Left(), editor.DropEntry(2, Toward(1, 100).X, Toward(1, 100).Y, directions, 20, 200));
+        // Released in the hub or on its own place, an entry stays.
+        Check(editor.DropEntry(2, 3, 3, directions, 20, 200) == null && editor.DropEntry(2, x, y, directions, 20, 200) == null, "an entry moved without a place");
+        Check(editor.DropEntry(9, x, y, directions, 20, 200) == null, "an entry the menu does not have moved");
+        // Out: released beyond the ring's reach, and its twin.
+        Equal(editor.DropEntry(2, 300, 0, directions, 20, 200), RadialEdits.Remove("radial.view", 3));
+        Equal(editor.Out(), RadialEdits.Remove("radial.view", 3));
+        Run(editor.Out());
+        Equal(editor.Menu!.Entries.Count, n - 1); Equal(editor.Selected, 2);
+        // In: a row released within the ring's reach, and its twin from the list.
+        Equal(editor.DropRow("help.open", null, 50, 50, 200), RadialEdits.Add("radial.view", "help.open", null));
+        Check(editor.DropRow("help.open", null, 500, 50, 200) == null, "a row released away from the ring joined it");
+        Equal(editor.In("help.open", null), RadialEdits.Add("radial.view", "help.open", null));
+        Run(editor.In("help.open", null));
+        Equal(editor.Menu!.Entries[^1].Command, "help.open"); Equal(editor.Selected, editor.Menu.Entries.Count - 1);
+        Check(editor.Right() == null, "the last entry moved right");
+        Equal(edits, 4);
+        // The row with the radial alone opens the editor; with an edit it does not.
+        Equal(RadialEdits.Opens(keys, "radial.view", out string? why), "radial.view"); Equal(why, null);
+        Equal(RadialEdits.Opens(keys, "radial.gone", out why), "radial.gone"); Equal(why, "no radial menu is named radial.gone");
+        Check(RadialEdits.Opens(keys, "radial.view remove 1", out _) == null && RadialEdits.Opens(keys, null, out _) == null, "an edit opened the editor");
+        // A menu that is gone leaves nothing selected.
+        var gone = new RadialEditorModel("radial.gone", () => keys);
+        Check(gone.Menu == null && gone.Selected == -1 && gone.Left() == null && gone.Right() == null && gone.Out() == null, "a missing menu's twins");
     }
 }

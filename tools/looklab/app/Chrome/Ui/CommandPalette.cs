@@ -239,7 +239,10 @@ public sealed partial class CommandPalette : ChromeOverlay
                 foreach (RadialMenu target in targets)
                 {
                     string radial = target.Id;
-                    Item("RowRadial" + radial.Substring(radial.LastIndexOf('.') + 1), "To " + target.Label, "Adds this row to the radial menu, as one layout step", () => MenuRadial(radial));
+                    // A18: on a radial's own row the item opens that menu's editor.
+                    bool own = row.Command == radial;
+                    Item("RowRadial" + radial.Substring(radial.LastIndexOf('.') + 1), (own ? "Edit " : "To ") + target.Label,
+                        own ? "Opens the radial menu's editor" : "Adds this row to the radial menu, as one layout step", () => MenuRadial(radial));
                 }
             list.AddChild(menu);
         }
