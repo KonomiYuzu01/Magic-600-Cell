@@ -42,7 +42,7 @@ param(
   [ValidatePattern('^[a-z0-9-]+(:core)?(,[a-z0-9-]+(:core)?)*$')]
   [string]$Scenes = 'smoke:core,smoke,d03-e-ladder,d03-b-preview,two-views,setup,signature,rail-locks,binding-chip,library-branch,documents,research-pane,research,key-map,tuning,zoom,fit-1280',
   [ValidateRange(1, 10)][int]$Fps = 5,
-  [ValidateRange(1, 2000)][int]$MaxFrames = 240,
+  [ValidateRange(1, 2000)][int]$MaxFrames = 120,
   [ValidateRange(1, 30)][int]$SceneMinutes = 8
 )
 
@@ -183,6 +183,19 @@ function Get-Reason([string[]]$Files) {
   }
   return ''
 }
+$Sha256 = [System.Security.Cryptography.SHA256]::Create()
+
+# The desktop now, as PNG bytes.
+function Get-Frame {
+  $bitmap = New-Object System.Drawing.Bitmap $Screen.Width, $Screen.Height
+  try {
+    $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+    try { $graphics.CopyFromScreen($Screen.Left, $Screen.Top, 0, 0, $bitmap.Size) } finally { $graphics.Dispose() }
+    $stream = New-Object System.IO.MemoryStream
+    try { $bitmap.Save($stream, [System.Drawing.Imaging.ImageFormat]::Png); return , $stream.ToArray() } finally { $stream.Dispose() }
+  } finally { $bitmap.Dispose() }
+}
+
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $work = "$env:RUNNER_TEMP\m600-capture-work"
 Remove-Item -LiteralPath $work -Recurse -Force -ErrorAction SilentlyContinue
@@ -252,7 +265,10 @@ foreach ($entry in $Scenes.Split(',')) {
           $frames += [ordered]@{ file = $file; ms = [int]$at }
           $last = $digest
         }
-      } catch { Write-Host "scene $folder`: a frame was not taken at $at ms" }
+      } catch {
+        $note = 'frame error: ' + (Get-Safe "$($_.Exception.Message)")
+        if ($seen -notcontains $note -and $seen.Count -lt 24) { $seen += $note; Write-Host "scene $folder`: $note" }
+      }
     }
     if ($proc.HasExited) { break }
     if ($at -gt $SceneMinutes * 60000) { & taskkill.exe /T /F /PID $proc.Id | Out-Null; $exit = 'timeout'; break }

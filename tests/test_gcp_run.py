@@ -1314,6 +1314,13 @@ class CaptureLane(unittest.TestCase):
         self.assertTrue(writes[0].startswith("[IO.File]::WriteAllBytes(\"$Out\\") and ".png" in code)
         self.assertTrue(writes[1].startswith("[IO.File]::WriteAllText(\"$Out\\index.json\""))
         self.assertIn("CopyFromScreen", code)
+        # Every function the script calls is defined in it (run 47778886437 lost Get-Frame and took no frame).
+        defined = set(re.findall(r"^function ([A-Za-z-]+)", code, flags=re.M))
+        called = set(re.findall(r"(?<![\w.:$-])(Get-(?:Frame|Windows|Safe|Reason))\b", code))
+        self.assertEqual(called, {"Get-Frame", "Get-Windows", "Get-Safe", "Get-Reason"})
+        self.assertLessEqual(called, defined)
+        for name in set(re.findall(r"\$(Sha256|Screen|ShellApp|Player|Py|Repo)\b", code)):
+            self.assertRegex(code, rf"(?m)^\${name} = ", name)
         # Every scene of the default tour is a script of the driver, played through d02_run.py.
         scenes = re.search(r"\[string\]\$Scenes = '([a-z0-9,:-]+)'", code).group(1).split(",")
         self.assertGreaterEqual(len(scenes), 8)
