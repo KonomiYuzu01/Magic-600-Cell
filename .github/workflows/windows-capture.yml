@@ -14,7 +14,7 @@ on:
   workflow_dispatch:
     inputs:
       scenes:
-        description: "d02 scripts to play, comma-separated (empty: capture.ps1's tour)"
+        description: "d02 scripts to play, comma-separated; name:core plays on the core lane (empty: capture.ps1 tour)"
         type: string
         default: ""
 
@@ -50,7 +50,7 @@ jobs:
       - name: Play the tour and copy the desktop
         shell: powershell
         run: |
-          if ($env:SCENES -and $env:SCENES -notmatch '^[a-z0-9-]+(,[a-z0-9-]+)*$') { Write-Host 'scenes: names of d02 scripts, comma-separated'; exit 2 }
+          if ($env:SCENES -and $env:SCENES -notmatch '^[a-z0-9-]+(:core)?(,[a-z0-9-]+(:core)?)*$') { Write-Host 'scenes: names of d02 scripts, comma-separated'; exit 2 }
           $arguments = @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'tools\cloud\windows\capture.ps1', '-Out', "$env:RUNNER_TEMP\m600-capture")
           if ($env:SCENES) { $arguments += @('-Scenes', $env:SCENES) }
           & powershell.exe @arguments
