@@ -630,8 +630,13 @@ class B9EarnedAgain(unittest.TestCase):
     def test_the_log_ignores_entries_that_do_not_stand(self):
         cells = text(LAB / "app" / "Chrome" / "Model" / "SessionCells.cs")
         self.assertIn("public IReadOnlyList<CompletionEntry> Check(SolvingState state, int revision, string? afterEntry, bool sample, "
-                      "Func<string, bool>? applied = null)", cells)
-        self.assertIn("if (entries.Any(kept => kept.Orbit == orbit && (Stands(kept) || kept.AfterEntry == afterEntry || kept.Revision == revision))) continue;", cells)
+                      "Func<string, bool>? applied = null, bool opening = false)", cells)
+        # A step that does not stand never blocks a later step, and the revision tells no completions apart: the
+        # sample's never changes with a step.
+        self.assertIn("if (applied != null && afterEntry == null && !opening) return Array.Empty<CompletionEntry>();", cells)
+        self.assertIn("bool Bars(CompletionEntry kept) => Stands(kept) || (afterEntry != null && kept.AfterEntry != null && !MoveHistory.MadeAfter(afterEntry, kept.AfterEntry));", cells)
+        self.assertIn("if (entries.Any(kept => kept.Orbit == orbit && Bars(kept))) continue;", cells)
+        self.assertNotIn("kept.Revision == revision", cells)
         self.assertIn("!entries.Any(kept => kept.Moment && Stands(kept))", cells)
         # One orbit, one standing entry.
         self.assertIn(".GroupBy(entry => entry.Orbit).Select(orbit => orbit.First()).ToArray();", cells)
@@ -639,12 +644,23 @@ class B9EarnedAgain(unittest.TestCase):
     def test_the_shell_earns_by_the_last_applied_entry(self):
         session = text(PROJECT / "D02" / "ShellSession.cs")
         self.assertIn("string? earnedBy = history.EarnedMarks ? moves.LastApplied : moves.Entries.LastOrDefault()?.Id;", session)
-        self.assertIn("log.Check(state, state.Revision, earnedBy, sample: true, history.EarnedMarks ? moves.Applied : null);", session)
+        self.assertIn("log.Check(state, state.Revision, earnedBy, sample: true, history.EarnedMarks ? moves.Applied : null, opening: moves.Entries.Count == 0);", session)
         self.assertNotIn("(moves.Cursor > 0 ? moves.Entries[moves.Cursor - 1].Id : null)", session)
         history = text(LAB / "app" / "Chrome" / "Model" / "Session.cs")
         # The earning entry and Applied share one rule.
         self.assertIn("get { int full = Cursor - (Inner > 0 ? 1 : 0); return full > 0 ? entries[full - 1].Id : null; }", history)
         self.assertIn("return at >= 0 && at < Cursor - (Inner > 0 ? 1 : 0);", history)
+        self.assertIn("public static bool MadeAfter(string a, string b) => a.Length != b.Length ? a.Length > b.Length : string.CompareOrdinal(a, b) > 0;", history)
+
+    def test_the_console_test_drives_the_shells_call_at_one_revision(self):
+        tests = text(LAB / "tests" / "D03BTests.cs")
+        self.assertEqual(tests.count("D03B9TheShellsCheckAtOneRevision"), 3)
+        self.assertIn("return log.Check(state, state.Revision, moves.LastApplied, sample: true, moves.Applied, opening: moves.Entries.Count == 0);", tests)
+        self.assertNotIn("log.Check(solved, 9,", tests)
+
+    def test_the_frames_two_switches_are_tied_to_the_d03_overlay(self):
+        chrome = text(PROJECT / "ShellChrome.cs")
+        self.assertIn("// Both are set only here, with D02 on, because the D03 key overlay (keymap-d03.json) loads only with D02 on", chrome)
 
 
 if __name__ == "__main__":

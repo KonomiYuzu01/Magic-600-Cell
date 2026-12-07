@@ -317,6 +317,10 @@ public sealed class MoveHistory
         return at >= 0 && at < Cursor - (Inner > 0 ? 1 : 0);
     }
 
+    // Entry ids are this history's serials in the order the entries were made (t-0001, t-0002, and on): whether
+    // entry `a` was made after entry `b`.
+    public static bool MadeAfter(string a, string b) => a.Length != b.Length ? a.Length > b.Length : string.CompareOrdinal(a, b) > 0;
+
     // The last entry that is applied in full, by the same rule: the entry a completion is earned by. Null with none.
     public string? LastApplied
     {

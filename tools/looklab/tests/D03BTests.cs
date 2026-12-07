@@ -23,6 +23,7 @@ internal static partial class Program
         ("D03B8StripChangeSaysWhoMadeIt", D03B8StripChangeSaysWhoMadeIt),
         ("D03B9UndoWithdrawsTheCompletion", D03B9UndoWithdrawsTheCompletion),
         ("D03B9AnotherStepEarnsItAgain", D03B9AnotherStepEarnsItAgain),
+        ("D03B9TheShellsCheckAtOneRevision", D03B9TheShellsCheckAtOneRevision),
         ("D03B10BlocksAreTheSolversLists", D03B10BlocksAreTheSolversLists),
         ("D03B11CardsCapAndRemoveAll", D03B11CardsCapAndRemoveAll),
         ("D03B12OneCommitBar", D03B12OneCommitBar),
@@ -486,6 +487,62 @@ internal static partial class Program
     // ADR-D03.35 (B9, after the read of block 2): a completion whose step was undone is earned again when another step
     // solves the orbit, with the moment. Applying the old step again returns the old entries and adds none. One orbit
     // never has two standing entries, and sample data's unchanged state is not a second completion.
+    private static void D03B9TheShellsCheckAtOneRevision()
+    {
+        var demo = new SolvingDemo(Atlas); var moves = new MoveHistory(); var log = new CompletionLog();
+        // The call ShellSession.CheckCompletion makes with the reward rule on. The sample state's revision never
+        // changes with a step, so it tells nothing about which step earned a completion.
+        IReadOnlyList<CompletionEntry> Look()
+        {
+            SolvingState state = demo.State;
+            return log.Check(state, state.Revision, moves.LastApplied, sample: true, moves.Applied, opening: moves.Entries.Count == 0);
+        }
+        // The opening: what is solved before any step has no earning step and always stands.
+        IReadOnlyList<CompletionEntry> opened = Look();
+        Check(opened.Count > 1 && opened[0].Moment && opened.All(entry => entry.AfterEntry == null), "the opening's completions");
+        Equal(Look().Count, 0, "the opening twice");
+        HistoryEntry first = moves.Commit("hand", "a", "10:00", "commit a", new[] { "a" })!;
+        Equal(Look().Count, 0, "a step that solves nothing new");
+        // The sample's other state shows more orbits solved: the applied step earns them.
+        Check(demo.Show("endgame"), "the endgame state");
+        int revision = demo.State.Revision;
+        IReadOnlyList<CompletionEntry> earned = Look();
+        Check(earned.Count > 0 && earned.All(entry => entry.AfterEntry == first.Id && !entry.Moment && entry.Revision == revision), "the step's completions");
+        // Undo: they are withdrawn. With no step applied the unchanged state earns nothing, at this revision or another.
+        Check(moves.Undo(), "undo");
+        Equal(Look().Count, 0, "everything undone");
+        Sequence(log.Standing(moves.Applied), opened, "the opening stands alone");
+        demo.State.Revision = revision + 1;
+        Equal(Look().Count, 0, "everything undone at another revision");
+        demo.State.Revision = revision;
+        Equal(log.Entries.Count(entry => entry.AfterEntry == null), opened.Count, "a completion with no earning step after the opening");
+        // Another step at the same revision earns the orbits again: a step that does not stand never blocks it.
+        HistoryEntry second = moves.Commit("hand", "b", "10:01", "commit b", new[] { "b" })!;
+        IReadOnlyList<CompletionEntry> again = Look();
+        Equal(demo.State.Revision, revision, "the sample's revision moved");
+        Equal(again.Count, earned.Count, "the orbits earned again at the same revision");
+        Check(again.All(entry => entry.AfterEntry == second.Id && entry.Revision == revision), "the entries earned again");
+        Equal(Look().Count, 0, "the second step twice");
+        Check(moves.Undo(), "undo the second step");
+        Equal(Look().Count, 0, "after the second undo");
+        Check(moves.Redo(), "redo");
+        Equal(Look().Count, 0, "after redo");
+        Sequence(log.Standing(moves.Applied), opened.Concat(again), "the entries that stand after redo");
+        Equal(log.Entries.Count, opened.Count + earned.Count + again.Count, "a duplicate");
+        // A step made before the one that earned an orbit never earns it afterwards, looked at before or not.
+        var line = new MoveHistory(); var other = new CompletionLog(); SolvingState solved = demo.State;
+        HistoryEntry older = line.Commit("hand", "a", "10:00", "commit a", new[] { "a" })!;
+        HistoryEntry earner = line.Commit("hand", "b", "10:01", "commit b", new[] { "b" })!;
+        int count = other.Check(solved, solved.Revision, line.LastApplied, sample: true, line.Applied).Count;
+        Check(count > 0 && line.Undo() && line.LastApplied == older.Id, "the earning step undone");
+        Equal(other.Check(solved, solved.Revision, line.LastApplied, sample: true, line.Applied).Count, 0, "an older step earned a withdrawn completion");
+        Check(MoveHistory.MadeAfter(earner.Id, older.Id) && !MoveHistory.MadeAfter(older.Id, earner.Id) && !MoveHistory.MadeAfter(older.Id, older.Id), "the order of two entries");
+        Check(MoveHistory.MadeAfter("t-10000", "t-9999") && !MoveHistory.MadeAfter("t-9999", "t-10000"), "the order past four digits");
+        // The shell makes this call, and the log no longer reads the revision to tell completions apart.
+        Check(Repo("renderer/shell/project/D02/ShellSession.cs").Contains("log.Check(state, state.Revision, earnedBy, sample: true, history.EarnedMarks ? moves.Applied : null, opening: moves.Entries.Count == 0);", StringComparison.Ordinal), "the shell's call changed");
+        Check(!Read("app/Chrome/Model/SessionCells.cs").Contains("kept.Revision == revision", StringComparison.Ordinal), "the log tells completions apart by the revision");
+    }
+
     private static void D03B9AnotherStepEarnsItAgain()
     {
         var demo = new SolvingDemo(Atlas); var moves = new MoveHistory();
@@ -515,14 +572,14 @@ internal static partial class Program
         Check(moves.Undo(), "undo again");
         HistoryEntry second = moves.Commit("hand", "c", "10:02", "commit c", new[] { "c" })!;
         Check(!moves.Applied(first.Id) && moves.Applied(second.Id), "the kept branch");
-        IReadOnlyList<CompletionEntry> again = log.Check(solved, 9, moves.LastApplied, sample: true, moves.Applied);
+        IReadOnlyList<CompletionEntry> again = log.Check(solved, 7, moves.LastApplied, sample: true, moves.Applied);
         Equal(again.Count, earned.Count, "the orbits earned again");
-        Check(again[0].Moment && again.Skip(1).All(entry => !entry.Moment) && again.All(entry => entry.AfterEntry == second.Id && entry.Revision == 9), "the entries earned again");
+        Check(again[0].Moment && again.Skip(1).All(entry => !entry.Moment) && again.All(entry => entry.AfterEntry == second.Id && entry.Revision == 7), "the entries earned again");
         Sequence(log.Standing(moves.Applied), again, "the entries that stand on the other line");
         Equal(CompletionLog.Earner(log.Standing(moves.Applied)), second.Id, "the moment's entry on the other line");
-        Equal(log.Check(solved, 9, moves.LastApplied, sample: true, moves.Applied).Count, 0, "the second step's check twice");
+        Equal(log.Check(solved, 7, moves.LastApplied, sample: true, moves.Applied).Count, 0, "the second step's check twice");
         bool rule = again.Count > 0;
-        Equal(log.Check(solved, 9, moves.LastApplied, sample: true, rule ? moves.Applied : null).Count, 0, "the rule passed as the shell passes it");
+        Equal(log.Check(solved, 7, moves.LastApplied, sample: true, rule ? moves.Applied : null).Count, 0, "the rule passed as the shell passes it");
         // One orbit has one standing entry, whatever the log holds.
         IReadOnlyList<CompletionEntry> all = log.Standing(_ => true);
         Equal(all.Count, earned.Count, "two standing entries for one orbit");
@@ -534,7 +591,7 @@ internal static partial class Program
         // The shell earns by the last applied entry and passes the rule.
         string shell = Repo("renderer/shell/project/D02/ShellSession.cs");
         Check(shell.Contains("string? earnedBy = history.EarnedMarks ? moves.LastApplied : moves.Entries.LastOrDefault()?.Id;", StringComparison.Ordinal)
-            && shell.Contains("log.Check(state, state.Revision, earnedBy, sample: true, history.EarnedMarks ? moves.Applied : null);", StringComparison.Ordinal),
+            && shell.Contains("log.Check(state, state.Revision, earnedBy, sample: true, history.EarnedMarks ? moves.Applied : null, opening: moves.Entries.Count == 0);", StringComparison.Ordinal),
             "the shell does not earn by the last applied entry, or does not pass the rule");
     }
 

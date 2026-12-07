@@ -70,9 +70,10 @@ internal static class ShellSession
             {
                 SolvingState state = demo.State;
                 // ADR-D03.35: with the reward rule on, a completion is earned by the last entry that is applied in full
-                // (the rule of MoveHistory.Applied), and an orbit whose entry does not stand can be earned again.
+                // (the rule of MoveHistory.Applied), and an orbit whose entry does not stand can be earned again by a
+                // later entry. With no entry applied nothing is earned, except at the opening, before any entry exists.
                 string? earnedBy = history.EarnedMarks ? moves.LastApplied : moves.Entries.LastOrDefault()?.Id;
-                log.Check(state, state.Revision, earnedBy, sample: true, history.EarnedMarks ? moves.Applied : null);
+                log.Check(state, state.Revision, earnedBy, sample: true, history.EarnedMarks ? moves.Applied : null, opening: moves.Entries.Count == 0);
             }
             demo.Changed += CheckCompletion;
             CheckCompletion();

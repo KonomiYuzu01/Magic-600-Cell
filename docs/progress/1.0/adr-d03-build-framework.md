@@ -1488,9 +1488,14 @@ Block 1: 42 hours, 10 steps and 5 check commits.
 - **As built, earned again** (after the read of block 2): an orbit whose entry does not stand is earned again when
   another step solves it, with the moment if no standing entry holds it; applying the old step again returns the old
   entry, and one orbit never has two standing entries. A completion is earned by the last entry that is applied in
-  full, the rule History uses. On sample data the state keeps its revision when a step is undone, and the same state
-  at the same revision is not a second completion, so there an orbit is earned again only after the sample state is
-  switched.
+  full, the rule History uses.
+  - After the re-read: the log no longer reads the revision to tell completions apart, because sample data keeps its
+    state and its revision when a step is undone. A step that does not stand never blocks a step made after it, so
+    another step earns the orbit again at the same revision. A step made before the earning one never earns the
+    orbit afterwards, so an undo still withdraws the completion on sample data.
+  - With no entry applied nothing is earned. The one exception is the opening, before any History entry exists:
+    what is solved then is recorded with no earning step and always stands (the D02 gate script reads those 11
+    opening completions).
 - **Machine:** L, F. 5 hours.
 
 **B10. Blocks.** ADR-D03.21, .22; T2-Q5 (1), T2-Q6 (1); D03-C-14 (model half).

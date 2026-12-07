@@ -134,19 +134,28 @@ public sealed class CompletionLog
 
     public CompletionLog() => Entries = entries.AsReadOnly();
 
-    // Records each orbit that is exactly solved and has no entry yet. With `applied` given (ADR-D03.35's rule), an
-    // orbit has an entry only while one stands: a completion whose step was undone is earned again by another step,
-    // with the moment if no standing entry holds it. Applying the old step again returns the old entry, so nothing is
-    // added twice for one orbit and one step; and the same state at the same revision is the same completion, which
-    // only its own step returns (sample data keeps its state when a step is undone).
-    public IReadOnlyList<CompletionEntry> Check(SolvingState state, int revision, string? afterEntry, bool sample, Func<string, bool>? applied = null)
+    // Records each orbit that is exactly solved and has no entry yet. With `applied` given (ADR-D03.35's rule) a
+    // completion is earned by a step:
+    // - An orbit has an entry only while one stands. A completion whose step was undone is earned again by a step
+    //   made after that one, with the moment if no standing entry holds it: a step that does not stand never blocks
+    //   a later step.
+    // - Applying the old step again returns its entry, so nothing is added twice for one orbit and one step. A step
+    //   made before the one that earned an orbit never earns it afterwards, so undoing the earning step withdraws
+    //   the completion whatever the state shows. The revision tells nothing here: sample data keeps its state, at an
+    //   unchanged revision, when a step is undone.
+    // - With no step applied nothing is earned, except at the opening (`opening`: the history holds no entry): what
+    //   is solved before any step is recorded with no earning step and always stands.
+    public IReadOnlyList<CompletionEntry> Check(SolvingState state, int revision, string? afterEntry, bool sample, Func<string, bool>? applied = null, bool opening = false)
     {
+        if (applied != null && afterEntry == null && !opening) return Array.Empty<CompletionEntry>();
         bool Stands(CompletionEntry kept) => applied == null || kept.AfterEntry == null || applied(kept.AfterEntry);
+        // An entry bars this step from its orbit while it stands, or when its own step is this one or a later one.
+        bool Bars(CompletionEntry kept) => Stands(kept) || (afterEntry != null && kept.AfterEntry != null && !MoveHistory.MadeAfter(afterEntry, kept.AfterEntry));
         var added = new List<CompletionEntry>();
         foreach (int orbit in state.Atlas.StageOrder)
         {
             if (!state.Residuals[orbit].ExactlySolved) continue;
-            if (entries.Any(kept => kept.Orbit == orbit && (Stands(kept) || kept.AfterEntry == afterEntry || kept.Revision == revision))) continue;
+            if (entries.Any(kept => kept.Orbit == orbit && Bars(kept))) continue;
             var entry = new CompletionEntry(orbit, OrbitAtlas.Name(orbit), revision, afterEntry, !entries.Any(kept => kept.Moment && Stands(kept)), sample);
             entries.Add(entry);
             added.Add(entry);
