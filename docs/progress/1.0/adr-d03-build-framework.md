@@ -1484,8 +1484,13 @@ Block 1: 42 hours, 10 steps and 5 check commits.
   mark sits on the History entry that earned it (`Chrome/Ui/SessionPanels.cs`, A's file, by hook); the switch is a
   draft row with no key (CR-D03-7).
 - **As built:** rewards were already on by default. Undoing the step that earned a completion withdraws its entry,
-  the count in the session cell and the moment's mark; on sample data the entry returns only when that same step is
-  applied again, and earning it again by another step is K2's.
+  the count in the session cell and the moment's mark, and applying that step again returns them.
+- **As built, earned again** (after the read of block 2): an orbit whose entry does not stand is earned again when
+  another step solves it, with the moment if no standing entry holds it; applying the old step again returns the old
+  entry, and one orbit never has two standing entries. A completion is earned by the last entry that is applied in
+  full, the rule History uses. On sample data the state keeps its revision when a step is undone, and the same state
+  at the same revision is not a second completion, so there an orbit is earned again only after the sample state is
+  switched.
 - **Machine:** L, F. 5 hours.
 
 **B10. Blocks.** ADR-D03.21, .22; T2-Q5 (1), T2-Q6 (1); D03-C-14 (model half).
@@ -1534,6 +1539,14 @@ Block 1: 42 hours, 10 steps and 5 check commits.
 - **Contradiction, open:** C, X and S are three of ADR-D02.42's placeholder seat keys (Z, X, C, S). The current
   behaviour is kept: the seat chords are not routed in this build, and over a view the key map's cap shows the view's
   binding. It is settled with the seat keys (XM1, at G6), which is the owner's call then.
+- **As built, the order until then** (after the read of block 2): while the Jumble host holds a seat, a plain seat key
+  is the seat's: the frame neither claims it nor runs a row on it (`ChromeFrame.KeyHeldBack`,
+  `KeyMapModel.SeatTakes`). With no seat held, a plain C or X runs only the view's row. Shift+C and Shift+X are no
+  seat keys and always run their rows. A known limit: the hold is the stand-in `jumble.seat.hold`, so a physical
+  press with no seat held runs the view's row at key-down, because the chords are not routed (CR-19).
+- **As built, text focus:** a key that types runs no row while a text field holds the focus, whether or not the field
+  is editing (`ChromeFrame.TextFocusKeepsKeys`, which the shell turns on with D02). A field that is focused and not
+  editing leaves a typed key unhandled, and the keymap used to take it.
 - **Depends:** B10.
 - **Machine:** L, F. 4 hours.
 
@@ -1816,7 +1829,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 29 | The Cards head: the count, fewer, more and "Remove all", and the refusal at the cap | B11 |
 | 30 | The commit bar on one line at the default and comfortable densities, and whether both halves fit at 1280 by 720 with a side panel open | B12 |
 | 31 | The block map: the placeholder outline in Local, the anchor in Global, the outline in Global when the block is selected in the Library, and that the strip's anchors stay readable over it | C8 |
-| 32 | Shift+E, C, Shift+C, X and Shift+X over each view: the notice, the block map's change and the rail's lock words; Shift+E passing a member that sits on a buffer; and the key map's caps for C and X over a view and away from one | A14 |
+| 32 | Shift+E, C, Shift+C, X and Shift+X over each view: the notice, the block map's change and the rail's lock words; Shift+E passing a member that sits on a buffer; the key map's caps for C and X over a view and away from one; C and X after `jumble.seat.hold` (no row runs); and a letter typed into a focused text field (no row runs) | A14 |
 
 ### 12.7 The second wave
 
