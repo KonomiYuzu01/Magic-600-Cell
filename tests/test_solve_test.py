@@ -1870,7 +1870,9 @@ class OutsideReview(Sandbox):
                     return dumps, problems
                 code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), out,
                                                    "chrome", player=raw, ledgers=[])
-                self.assertEqual((code, record["status"], record["problems"]), (1, "failed", [solve_test.ROOTED_DUMP]))
+                # The record says where the path is, never what it is.
+                self.assertEqual((code, record["status"], record["problems"]),
+                                 (1, "failed", [f"{solve_test.ROOTED_DUMP} (in documents.tabs.id)"]))
                 self.assertEqual((out / "unit" / "dumps.jsonl").read_text(encoding="utf-8"), "")
                 self.assertFalse((out / solve_test.RUN / solve_test.d02_run.SCREEN).exists(), "the raw screens went back")
                 self.assertNotIn("someone", json.dumps(record))
@@ -1879,11 +1881,58 @@ class OutsideReview(Sandbox):
         for text in ("https://example.org/a/b", "notes/plan.6cs", "user://logs/a.txt", "2058/7200 not exact", "Global / Local", "and/or",
                      "plan.6cs~1a2b3c4d", "c517.3+ c292.1-", "Target: p3415", "ratio 1:/2", "08/12/2026", "+/-"):
             self.assertFalse(solve_test.rooted({"lines": [["frame", text]]}), text)
-        for text in ("C:\\x.6cs", "at C:/x", "//server/share/x".replace("/", "\\"), "/etc/passwd", "(/var/tmp/x)"):
+        for text in ("C:\\x.6cs", "at C:/x", "//server/share/x".replace("/", "\\"), "/etc/passwd", "(/var/tmp/x)",
+                     "/tmp/m600/out", "/root/.cache/x", "/private/var/folders/x", "/Volumes/disk/solves", "/mnt/c/x"):
             self.assertTrue(solve_test.rooted([{"d03": {text: 1}}]) and solve_test.rooted({"a": [text]}), text)
+        # The place a record names: the keys down to the text, a list's items unnumbered; a key that is a path is
+        # named by the place it is in, and the top of a dump by no key.
+        for dumps, place in (([{"a": 1}, {"d03": {"documents": [{"n": 1}, {"id": "C:\\x.6cs"}]}}], "d03.documents.id"),
+                             ([{"d03": {"C:\\x.6cs": 1}}], "d03"), ([{"/home/someone/x": 1}], ""), (["D:/x"], ""),
+                             ([{"lines": [["frame", "saved to /Users/someone/x.6cs"]]}], "lines"),
+                             ([{"a": {"b": "c"}}], None)):
+            self.assertEqual(solve_test.rooted_at(dumps), place, dumps)
         code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), self.out("ok"), "chrome",
                                            player=FakeShell(["notes/plan.6cs", "https://example.org/a/b"]))
         self.assertEqual((code, record["problems"]), (0, []))
+
+    def test_b5_a_json_pointer_of_the_sample_references_names_no_folder(self):
+        # The cloud rehearsal of 8 December 2026: all 21 reference units failed with exit 1. The rule read any rooted
+        # name of two names or more as a path. The sample references name a place in a document by its JSON pointer,
+        # the Research panel shows them, and so every dump of the product held one: the dumps were withheld and the
+        # unit failed. These are the texts of a dump that a Windows runner wrote (research.lines and
+        # error_overlay.diagnostics), and the lines the panel builds from the same sample data.
+        said = "composed-s18c.json #/steps/0,/steps/1,/steps/2"
+        ref = "research.claim/18/composed:sample/stage-18/composed-s18c.json#/steps/0,/steps/1,/steps/2"
+        gate = "historical_gate: sample/stage-18/composed-s18c.json /steps/1"
+        for text in ("\u25b8 " + said, said, ref, gate, "/steps/1", "missing: /steps/1, sample/stage-18/d1-tail.json",
+                     "#/steps/0", "a.json#/claims/3/steps/0", "(/steps/1)"):
+            self.assertFalse(solve_test.rooted({"research": {"lines": [{"text": text, "ref": text}]}}), text)
+        # The sample data and the panel still write them so.
+        samples = ROOT / "tools" / "looklab" / "data" / "samples"
+        panel = (samples / "research" / "panel.json").read_text(encoding="utf-8")
+        self.assertIn('"group": "18/composed:sample/stage-18/composed-s18c.json#/steps/0,/steps/1,/steps/2"', panel)
+        self.assertIn('"pointer": "/steps/1"', panel)
+        research = (ROOT / "tools" / "looklab" / "app" / "Chrome" / "Model" / "Research.cs").read_text(encoding="utf-8")
+        self.assertIn('return claim.Pointer.Length > 0 ? name + " #" + claim.Pointer : name;', research)
+        self.assertIn('"historical_gate" => "historical_gate: " + J.Text(d, "source") + " " + J.Text(d, "pointer"),',
+                      research)
+        # A unit whose every dump holds them plays and keeps its dumps and its raw screens.
+        unit = "novice/lv5-wanted"
+        shell = FakeShell(["Target", "p3415", "\u25b8 " + said, gate], extra={
+            "research": {"lines": [{"text": "\u25b8 " + said, "ref": ref}]},
+            "error_overlay": {"diagnostics": [{"source": ref, "label": said}]}})
+        out = self.out("pointers")
+
+        def raw(*args, shell=shell):
+            dumps, problems = shell(*args)
+            (args[2] / solve_test.d02_run.SCREEN).parent.mkdir(parents=True, exist_ok=True)
+            (args[2] / solve_test.d02_run.SCREEN).write_text(json.dumps(dumps[-1]) + "\n", encoding="utf-8")
+            return dumps, problems
+        code, record = solve_test.run_unit(unit, self.script(unit_script(unit, [{"chord": "A"}])), out, "chrome",
+                                           player=raw, ledgers=[])
+        self.assertEqual((code, record["status"], record["problems"]), (0, "played", []))
+        self.assertEqual(len((out / "unit" / "dumps.jsonl").read_text(encoding="utf-8").splitlines()), 2)
+        self.assertTrue((out / solve_test.RUN / solve_test.d02_run.SCREEN).is_file(), "the raw screens were taken away")
 
     def test_b18_the_played_script_keeps_its_name(self):
         # The review's case: a second global PLAYED, the machine timing's label, renamed the script every unit plays.
@@ -1961,6 +2010,57 @@ class Runner(unittest.TestCase):
         self.assertIn("--ledger <private clone>\\adr-d03\\<tree>", runner)
         self.assertIn("check units only", runner)
         self.assertIn("passes its own ledger root", runner)
+
+    def test_a_failed_reference_unit_names_its_reason_in_the_gates_line(self):
+        """The cloud rehearsal of 8 December 2026: REFERENCE read "fail: exit 1" for 21 units, and no uploaded log said
+        why. The gate's line carries the driver's first reason: the first problem of a unit that played and failed, or
+        else the driver's last line; a drive path is not in it, and the verdict reads the line as before."""
+        runner = (ROOT / "tools" / "cloud" / "windows" / "run.ps1").read_text(encoding="utf-8")
+        gate = runner[runner.index("function Invoke-ReferenceGate"):runner.index("function Push-Stopped")]
+        exit_code = 'if ($code -ne 0) { $why = "exit $code" } else { $why = Test-ReferenceRun $out }'
+        named = "if ($first) { $why = '{0}: {1}' -f $why, $first }"
+        self.assertLess(gate.index(exit_code), gate.index(named))
+        self.assertIn("if ($code -ne 0 -and $code -ne 4) {", gate)  # a unit not run (exit 4) keeps its own line
+        self.assertIn('$first = Get-ReferenceReason $out "$RefRoot\\$($u.id)\\unit.log"', gate)
+        reason = runner[runner.index("function Get-ReferenceReason"):runner.index("function Invoke-ReferenceGate")]
+        self.assertIn('Get-Content -Raw -LiteralPath "$Out\\solve-test.json" -Encoding UTF8 | ConvertFrom-Json', reason)
+        self.assertIn("if ($record.status -eq 'failed' -and $problems.Count -gt 0) { $line = \"$($problems[0])\" }",
+                      reason)
+        self.assertIn('if ($said.Count -gt 0) { $line = "$($said[$said.Count - 1])" }', reason)
+        self.assertLess(reason.index("$record.status -eq 'failed'"), reason.index("Get-Content -LiteralPath $UnitLog"))
+        self.assertIn("$line = ($line -replace '\\s+', ' ').Trim()", reason)  # one line: REFERENCE is read by lines
+        self.assertIn("'<path>'", reason)
+        self.assertIn("if ($line.Length -gt 200) { $line = $line.Substring(0, 200) }", reason)
+        # What the gate reads is there on a failure: the record of a unit that played and failed holds its problems,
+        # first the play's; a refusal and a stop print one fixed line last.
+        sandbox = Path(tempfile.mkdtemp())
+        self.addCleanup(lambda: shutil.rmtree(sandbox))
+        unit = "novice/lv5-wanted"
+        script = sandbox / "s.json"
+        script.write_text(json.dumps(unit_script(unit, [{"chord": "A"}])), encoding="utf-8")
+        out = sandbox / "work" / "batch-1" / "u" / "out"
+        said = "step 1: the frame does not say 'x'"
+        code, _ = solve_test.run_unit(unit, script, out, "chrome", ledgers=[],
+                                      player=FakeShell(["Target", "p3415"], problems=[said]))
+        record = json.loads((out / solve_test.RECORD).read_text(encoding="utf-8"))
+        self.assertEqual((code, record["status"], record["problems"][0]), (1, "failed", said))
+        # The verdict's reader takes the longer line: the unit's line still parses, and its reason is the whole of it.
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("rehearsal_d03",
+                                                      ROOT / "tools" / "cloud" / "windows" / "rehearsal_d03.py")
+        rehearsal = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(rehearsal)
+        units = rehearsal.reference_units()
+        failed = next(u for u in units if u["lane"] == "chrome")
+        why = "fail: exit 1: a dump holds a rooted path: the dumps are withheld (in research.lines.text)"
+        lines = [f"reference: {len(units)} units, {len(units) - 1} passed, 0 not run"]
+        lines += [f"{u['id']} {u['profile']}/{u['fixture']} {u['lane']} 8 s: {why if u is failed else 'pass'}"
+                  for u in units]
+        run = sandbox / "adr-d03" / "run" / "r1"
+        run.mkdir(parents=True)
+        (run / rehearsal.GATE).write_text("\n".join(lines) + "\n", encoding="utf-8", newline="\n")
+        self.assertEqual(rehearsal.gate_problems(run, units, False),
+                         [f"REFERENCE: {failed['id']} (chrome lane) did not pass: {why}"])
 
     def test_the_report_runs_after_end_never_from_a_batch_and_on_the_runs_own_folder(self):
         """The integrator's ruling on --report (6 December 2026): run.ps1 itself writes the report once, after END,

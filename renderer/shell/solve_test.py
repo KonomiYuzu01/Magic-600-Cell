@@ -1017,20 +1017,40 @@ def friction(script: dict, unit: str) -> list[dict]:
     return entries
 
 
-# The outside review's B-5: a drive path, a network path, or a rooted path of two names or more, as the product's
-# error log reads one (ErrorLog.cs). A dump that holds one names a folder of the machine that played, which is on no
-# screen; a URL, a relative path and a fraction are left as written.
-ROOTED = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/]|(?<![\w:/.\\])/(?=[^\s/\\])[^\\/\n\"'<>|*?:]*[\\/]")
+# The outside review's B-5: a drive path or a network path, as the product's error log reads one (ErrorLog.cs), or a
+# path under one of a POSIX machine's own first folders. A dump that holds one names a folder of the machine that
+# played, which is on no screen; a URL, a relative path and a fraction are left as written.
+# Any rooted name of two names or more was the rule until the cloud rehearsal of 8 December 2026, where it failed every
+# unit: the sample references name a place in a document by its JSON pointer ("composed-s18c.json #/steps/0,/steps/1",
+# "/steps/1"), the Research panel shows them, and so every dump of the product holds one. A pointer names no folder.
+POSIX_ROOTS = ("home", "Users", "root", "tmp", "var", "etc", "usr", "opt", "mnt", "srv", "Volumes", "private")
+ROOTED = re.compile(r"(?<![A-Za-z])[A-Za-z]:[\\/]|\\\\[^\\/\s]+[\\/]"
+                    r"|(?<![\w:/.\\])/(?:" + "|".join(POSIX_ROOTS) + r")[\\/]")
 ROOTED_DUMP = "a dump holds a rooted path: the dumps are withheld"
+
+
+def rooted_at(node, place: str = "") -> str | None:
+    """Where a dump holds a rooted path: the keys from the dump's top to the first text that holds one (a list's items
+    are not numbered; a key that is itself a path is named by the place it is in), or None. The place is what a
+    record may say of it: the text itself is withheld with the dumps."""
+    if isinstance(node, str):
+        return place if ROOTED.search(node) else None
+    if isinstance(node, dict):
+        for key, value in node.items():
+            found = place if ROOTED.search(str(key)) else rooted_at(value, f"{place}.{key}" if place else str(key))
+            if found is not None:
+                return found
+    elif isinstance(node, list):
+        for item in node:
+            found = rooted_at(item, place)
+            if found is not None:
+                return found
+    return None
 
 
 def rooted(node) -> bool:
     """Whether any text of a dump (a value or a key, at any depth) holds a rooted path."""
-    if isinstance(node, str):
-        return ROOTED.search(node) is not None
-    if isinstance(node, dict):
-        return any(rooted(key) or rooted(value) for key, value in node.items())
-    return isinstance(node, list) and any(rooted(item) for item in node)
+    return rooted_at(node) is not None
 
 
 def withhold(folder: Path) -> list[str]:
@@ -1136,7 +1156,8 @@ def run_unit(unit: str, script_path: Path, out: Path, lane: str, build: Path | N
         problems.append("a dump holds a leak word: the dumps are withheld")
         dumps = []
     elif rooted(dumps):  # B-5: the unit's folder and the run's results name no folder of the machine that played
-        problems.append(ROOTED_DUMP)
+        # The record says where, never what: a later failure of this rule names the field to look at.
+        problems.append(f"{ROOTED_DUMP} (in {rooted_at(dumps) or 'a dump'})")
         dumps = []
         (out / RUN / d02_run.SCREEN).unlink(missing_ok=True)
     # The shell's raw files go back whole: each one that holds a leak word is withheld too (CS minor 7).

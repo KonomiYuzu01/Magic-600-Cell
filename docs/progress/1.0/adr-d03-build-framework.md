@@ -3652,7 +3652,7 @@ now say, by step:
 | B-2 | D16 | Closing a document that has a version on disk and one from the exit asks for the choice first, as saving does | Console test |
 | B-3 | D9 | A new document takes an id that no open document has | Console test |
 | B-4 | D12 | A dragged log tab compares its own log, not the first open document of its name | Source pin (the shell is not run here) |
-| B-5 | D9, D16 and the driver | A dump names a document by its file name and a short digest, never its folder; the driver withholds every dump of a unit when one holds a rooted path | Console test; driver test |
+| B-5 | D9, D16 and the driver | A dump names a document by its file name and a short digest, never its folder; the driver withholds every dump of a unit when one holds a drive path, a network path or a path under a POSIX machine's own first folders, and its record names the field | Console test; driver test |
 | B-6, B-7 | D18 | The reference drag's press is taken only from a pick of the revision and the view under the pointer, and never while an overlay is open | Source pins |
 | read of #516, minor 1 | D18 | Four more view sends void the hover pick for the press: Global's view fields, Local's cap and focus, Local's shape and zoom, the raw clip | Source pin |
 | B-8 | C20 | The dump gives the schematic's `closes` and `opens` only while the sheet is open (a dump holds only what is on screen) | The window script's expectation |
@@ -3683,6 +3683,19 @@ Not built, with the reason:
 - B-9: a write or a rename that raises takes its part file away again. Withholding every raw file of a run that
   holds a rooted path is not built: `godot.log` and the run's session folder were not checked on a green Windows
   unit, and a path there would withhold a file in every unit.
+- B-5 failed every reference unit of this branch's first cloud rehearsal (8 December 2026) with exit 1. Its rule
+  read any rooted name of two names or more as a path. The sample references name a place in a document by its JSON
+  pointer (`composed-s18c.json #/steps/0,/steps/1`), the Research panel shows them, and so every dump of the product
+  held one. The cause was read from the dumps that main's green rehearsal printed, replayed through the driver. The
+  rule now reads a drive path, a network path, or a path under one of a POSIX machine's own first folders (`/home`,
+  `/Users`, `/tmp` and nine more); a POSIX path under any other folder is not seen, and the product plays on Windows
+  in 1.0. The record names the field that held the path, never the path. The product's error log
+  (`ErrorLog.cs`) keeps the wider rule, so it would shorten a JSON pointer in an error's line; that is not changed
+  and not checked on a screen.
+- The reference gate's line for a failed unit now carries the driver's first reason (`Get-ReferenceReason` in
+  `run.ps1`): the first problem of a unit that played and failed, or else the driver's last line, with a drive path
+  written as `<path>`. PowerShell does not run here, so only the script's text is pinned; the Windows fast tier
+  parses it and the cloud rehearsal runs it.
 - B-15, B-16 and B-17 are minors and are deferred.
 - A-1, A-3, A-5, A-6 and A-10 are answered in ADR-D03's words, with a K2 hook where the canvas cannot do more.
 - A-11, A-12, A-15 and A-21 are the owner's: ADR-D03's section 6 and section 10 record each with a proposed reading.
