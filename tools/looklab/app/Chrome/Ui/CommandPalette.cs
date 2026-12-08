@@ -116,11 +116,39 @@ public sealed partial class CommandPalette : ChromeOverlay
     private readonly VBoxContainer list = new() { Name = "PaletteRows" };
     private readonly Label count = new() { ThemeTypeVariation = "MicroLabel" };
 
+    // ADR-D03 A22 (ADR-D01.18; D03-L-08): opened over a selection, the palette lists the rows valid for it. A line
+    // under the query names the selection and carries the "Show all" switch, which lists every row again. The host
+    // gives what the palette is opened over (Over), read at each opening; with none the palette is as it was. The
+    // switch raises its row (PaletteSelection.ShowAllRow) where a host takes it, and the host calls SetShowAll: a
+    // key the solver binds to the row is the "one key" ADR-D01.18 asks for and does not name.
+    public Func<PaletteSelection?>? Over { get; set; }
+    public event Action<string, string?>? Command;
+    public const string OverName = "PaletteOver", OverLabel = "PaletteOverName", ShowAllName = "PaletteShowAll";
+    private readonly HBoxContainer over = new() { Name = OverName, Visible = false };
+    private readonly Label overLabel = ChromeWidgets.Text("", "DimLabel", true);
+    private readonly Button showAll = ChromeWidgets.Tool("Show all", "", true);
+    public static string OverLine(PaletteSelection selection) => "For " + selection.Name;
+    public void OpenOver(PaletteSelection? selection) { Model.Over(selection); Opened(); }
+    public void SetShowAll(bool all) { Model.SetShowAll(all); Selected = 0; Refresh(); if (Visible) Query.GrabFocus(); }
+    private void ShowOver()
+    {
+        over.Visible = Model.Selection != null && AliasFor == null;
+        if (Model.Selection is not { } selection) return;
+        overLabel.Text = OverLine(selection); showAll.SetPressedNoSignal(Model.ShowAll);
+        showAll.TooltipText = Model.ShowAll ? $"Every command is listed. Press for the commands of {selection.Name}" : $"Lists every command, not only those of {selection.Name}";
+    }
+
     public CommandPalette(PaletteModel model, Func<TokenSet> tokens) : base(tokens, .5f, .08f)
     {
         Model = model; Name = "CommandPalette";
         var column = new VBoxContainer(); Panel.AddChild(column);
-        column.AddChild(Query); column.AddChild(list); column.AddChild(new HSeparator()); column.AddChild(Help); column.AddChild(count);
+        column.AddChild(Query); column.AddChild(over); column.AddChild(list); column.AddChild(new HSeparator()); column.AddChild(Help); column.AddChild(count);
+        overLabel.Name = OverLabel; overLabel.SizeFlagsHorizontal = SizeFlags.ExpandFill; showAll.Name = ShowAllName; showAll.FocusMode = FocusModeEnum.All;
+        over.AddChild(overLabel); over.AddChild(showAll);
+        // The switch is the row's press: a host that takes rows runs it, and with none the switch turns by itself.
+        showAll.Pressed += () => { if (Command != null) Safe.Raise(Command, PaletteSelection.ShowAllRow, null); else SetShowAll(!Model.ShowAll); };
+        // The selection is the opening's: it goes when the palette closes.
+        Closed += () => Model.Over(null);
         list.AddThemeConstantOverride("separation", 0);
         Query.TextChanged += _ => { Selected = 0; Refresh(); };
         Query.GuiInput += Typed;
@@ -128,7 +156,10 @@ public sealed partial class CommandPalette : ChromeOverlay
         SymbolKeys.Attach(Query);
     }
 
-    public override void Open() { base.Open(); MenuRow = -1; AliasFor = null; Query.Text = ""; Selected = 0; Refresh(); Query.GrabFocus(); }
+    // An opening reads what it is over from the host. A second press while the palette is open keeps its selection:
+    // the pointer is then on the palette, and nothing new is under it.
+    public override void Open() { if (!IsOpen) Model.Over(Over?.Invoke()); Opened(); }
+    private void Opened() { base.Open(); MenuRow = -1; AliasFor = null; Query.Text = ""; Selected = 0; Refresh(); Query.GrabFocus(); }
 
     public void Type(string text) { Query.Text = text; Selected = 0; Refresh(); }
 
@@ -198,6 +229,7 @@ public sealed partial class CommandPalette : ChromeOverlay
     private void Refresh(bool search = true)
     {
         if (search) Rows = Find();
+        ShowOver();
         Selected = Rows.Count == 0 ? 0 : Math.Clamp(Selected, 0, Rows.Count - 1);
         foreach (Node child in list.GetChildren()) { list.RemoveChild(child); child.QueueFree(); }
         TokenSet tokens = Tokens();

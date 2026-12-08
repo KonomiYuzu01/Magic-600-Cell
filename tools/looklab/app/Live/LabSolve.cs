@@ -98,6 +98,19 @@ internal sealed class LabSolve
         "macro.add" or "macro.select" or "macro.filter" or "macro.base.open" or "library.branch.toggle" or "protection.policy.set" or
         LibraryModel.SaveRow or SetupSearch.Search or SetupSearch.Use;
 
+    // ADR-D03 A22 (ADR-D01.18; D03-L-08): what the palette is opened over. The rail's cell under the pointer is its
+    // orbit. Otherwise the Library's selected record is, while the pointer is on its row or the keyboard is in the
+    // Library (LibraryPanel.OnSelected): a macro or a block (SampleSelections). No view keeps a piece yet, so a piece
+    // is no selection here.
+    public PaletteSelection? PaletteOver()
+    {
+        if (Rail.Hovered is int orbit && orbit >= 0 && orbit < OrbitAtlas.Count) return SampleSelections.Orbit(orbit);
+        return Library.Current is { } record && LibraryView.OnSelected() ? SampleSelections.Record(record) : null;
+    }
+    // The finder's argument names a selection ("> command.find O12"): the palette then opens over it.
+    public PaletteSelection? SelectionOf(string? reference) => SampleSelections.Of(reference, Library);
+    public string? SelectionReason(string? reference) => SelectionOf(reference) == null ? SampleSelections.NoSelection : null;
+
     // ADR-D03 B15 (ADR-D01.11; D03-P-21): why macro.save cannot run now, or null. It saves the pending preview's word,
     // so it needs a ready preview with twists that is not a whole repair, and a name the Library can take. A preview
     // that is impossible, stale or refused is not saved: a macro is a word the check has passed (a finite legal

@@ -175,6 +175,7 @@
     "orbit.switch",
     "palette.alias",
     "palette.pin",
+    "palette.show_all",
     "preview.side.after",
     "preview.side.before",
     "preview.side.both",

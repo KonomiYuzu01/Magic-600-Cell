@@ -24,6 +24,110 @@ internal static class D03UiA
         PaletteRowMenuAddsToARadial(host, frame, fault);
         RadialEditorGesturesAreEdits(host, frame, fault);
         SettingsGroupAndMarks(host, frame, fault);
+        PaletteOpensOverASelection(host, frame, fault);
+    }
+
+    // A22 (ADR-D01.18; D03-L-08), on the lab's own palette. With nothing selected the palette is as it was, and the
+    // "Show all" row is refused. The finder with an orbit's name opens over that orbit: a line under the query names
+    // it, the list holds its rows only, the switch lists every row and back (by its press and by its row), and the
+    // orbit switch's row runs on that orbit. The pointer on a rail cell is the same selection, and a second press of
+    // the finder keeps it. The Library's selected macro is the selection while the Library has the keyboard: its
+    // preview row previews that macro. A built-in tool is none.
+    private static void PaletteOpensOverASelection(Node host, ChromeFrame frame, string fault)
+    {
+        LabKit kit = LabFrame.KitOf(frame); LabSolve solve = LabFrame.SolveOf(frame); LabDemo demo = LabFrame.DemoOf(frame);
+        CommandPalette palette = frame.Overlays.GetChildren().OfType<CommandPalette>().Single();
+        PaletteModel model = kit.Commands;
+        string layout = frame.Model.Store(); string? selected = solve.Library.Selected; int home = solve.Demo.State.Orbit;
+        var cells = solve.Rail.FindChild("RailCells", true, false) as RailCells;
+        var line = palette.FindChild(CommandPalette.OverName, true, false) as HBoxContainer;
+        var named = palette.FindChild(CommandPalette.OverLabel, true, false) as Label;
+        var all = palette.FindChild(CommandPalette.ShowAllName, true, false) as Button;
+        const string label = "Show all commands";
+        try
+        {
+            Require(cells != null && line != null && named != null && all != null, fault, "the palette has no selection line, or the rail no cells");
+            if (frame.OpenOverlay is { } standing) standing.Close();
+            cells!.EmitSignal(Control.SignalName.MouseExited); frame.GetViewport().GuiReleaseFocus();
+            Require(demo.Preview.Pending == null, fault, "the fixture: a preview is pending");
+            Require(solve.PaletteOver() == null, fault, $"the fixture: something is selected: rail {solve.Rail.Hovered}, focus {frame.GetViewport().GuiGetFocusOwner()?.Name}");
+
+            // Nothing selected: every row, no line, and the switch's row is refused.
+            kit.Run("command.find", null); frame.Flush();
+            int every = palette.Rows.Count;
+            Require(palette.IsOpen && model.Selection == null && !line!.Visible && every == model.All("").Count && every > 100, fault, "with nothing selected the palette is not as it was");
+            kit.Run(PaletteSelection.ShowAllRow, null); frame.Flush();
+            Require(!model.ShowAll && frame.Message == label + ": " + PaletteSelection.NotOver, fault, "Show all ran with no selection: " + frame.Message);
+            palette.Close();
+            kit.Run(PaletteSelection.ShowAllRow, null); frame.Flush();
+            Require(!palette.IsOpen && frame.Message == label + ": " + PaletteSelection.NotOver, fault, "Show all ran with the palette closed: " + frame.Message);
+
+            // The finder with an orbit's name opens over it.
+            int orbit = (home + 5) % OrbitAtlas.Count; string name = OrbitAtlas.Name(orbit);
+            kit.Run("command.find", "O99"); frame.Flush();
+            Require(!palette.IsOpen && frame.Message?.EndsWith(SampleSelections.NoSelection, StringComparison.Ordinal) == true, fault, "the finder opened over an orbit the puzzle has not: " + frame.Message);
+            kit.Run("command.find", name); frame.Flush();
+            int rows = palette.Rows.Count;
+            Require(palette.IsOpen && model.Selection is { Kind: PaletteSelection.Orbit } over && over.Reference == name && model.Filtering, fault, "the finder did not open over " + name);
+            Require(line!.Visible && named!.Text == "For orbit " + name && all!.Text == "Show all" && !all.ButtonPressed, fault, $"the line does not name the selection: \"{named!.Text}\"");
+            Require(rows > 5 && rows < 30 && rows == model.Rows("").Count && palette.Rows.Any(r => r.Id == "orbit.switch|" + name && r.Unavailable == null)
+                && palette.Rows.All(r => r.Argument == null || r.Argument == name), fault, "the list over an orbit is not its rows: " + rows);
+            // The switch, by its press and by its row.
+            all!.EmitSignal(BaseButton.SignalName.Pressed); frame.Flush();
+            Require(palette.IsOpen && model.ShowAll && palette.Rows.Count == every && line.Visible && all.ButtonPressed && model.Selection?.Reference == name, fault, "the switch did not list every row");
+            kit.Run(PaletteSelection.ShowAllRow, null); frame.Flush();
+            Require(palette.IsOpen && !model.ShowAll && palette.Rows.Count == rows && !all.ButtonPressed, fault, "the switch's row did not list the selection's rows again");
+            // A row runs on the selection, and the selection goes with the opening.
+            palette.Type("orbit.switch");
+            Require(palette.Rows.Count == 1 && palette.Accept() && !palette.IsOpen && model.Selection == null && solve.Demo.State.Orbit == orbit, fault,
+                $"the orbit switch's row did not run on {name}: orbit {solve.Demo.State.Orbit}");
+            kit.Run("orbit.switch", OrbitAtlas.Name(home)); frame.Flush();
+
+            // The pointer on a rail cell is the same selection; a second press of the finder keeps it.
+            IReadOnlyList<RailCell> placed = solve.Rail.Cells();
+            int place = Enumerable.Range(0, placed.Count).First(i => placed[i].Orbit == orbit);
+            float step = Math.Max(1, cells.Size.X / OrbitAtlas.Count);
+            cells._GuiInput(new InputEventMouseMotion { Position = new Vector2((place + .5f) * step, cells.Size.Y / 2) });
+            Require(solve.Rail.Hovered == orbit && solve.PaletteOver() is { Kind: PaletteSelection.Orbit } hovered && hovered.Reference == name, fault, "the pointer on a rail cell is not its orbit's selection");
+            kit.Run("command.find", null); frame.Flush();
+            cells.EmitSignal(Control.SignalName.MouseExited);
+            kit.Run("command.find", null); frame.Flush();
+            Require(palette.IsOpen && solve.Rail.Hovered == null && model.Selection?.Reference == name && palette.Rows.Count == rows, fault, "a second press of the finder lost the selection");
+            palette.Close();
+            Require(model.Selection == null, fault, "the selection outlived the palette");
+
+            // The Library's selected macro, while the Library has the keyboard.
+            LibraryRecord macro = solve.Library.Records.First(r => r.IsMacro), tool = solve.Library.Records.First(r => r.Kind == LibraryKind.BuiltInTool);
+            kit.Run("macro.base.open", null); frame.Flush();
+            Require(solve.Library.Select(macro.Name) == null, fault, "the Library did not select " + macro.Name);
+            solve.LibraryView.Focus();
+            Require(solve.PaletteOver() is { Kind: PaletteSelection.Macro } held && held.Name == "macro " + macro.Name, fault, "the Library's macro is not the selection while the Library has the keyboard");
+            kit.Run("command.find", null); frame.Flush();
+            Require(palette.IsOpen && named.Text == "For macro " + macro.Name && palette.Rows.Any(r => r.Command == "macro.select" && r.Argument == macro.Name && r.Unavailable == null)
+                && palette.Rows.Count < every, fault, "the palette did not open over the Library's macro");
+            int macroRows = palette.Rows.Count;
+            palette.Type("operation.preview");
+            Require(palette.Rows.Count == 1 && palette.Rows[0].Argument == LibraryModel.PreviewRequest(macro.Name) && palette.Accept(), fault, "the preview row does not take the macro");
+            frame.Flush();
+            Require(demo.Preview.Pending is { } shown && shown.Moves.SequenceEqual(macro.Word) && solve.Library.Selected == macro.Name, fault, "the preview row did not preview the selected macro");
+            kit.Run("operation.preview.cancel", null); frame.Flush();
+            // A built-in tool is no selection, and nor is the macro once the keyboard has left the Library.
+            frame.GetViewport().GuiReleaseFocus();
+            Require(solve.PaletteOver() == null, fault, "the macro is the selection with the keyboard elsewhere and the pointer off its row");
+            Require(solve.Library.Select(tool.Name) == null, fault, "the Library did not select " + tool.Name);
+            solve.LibraryView.Focus();
+            Require(solve.PaletteOver() == null, fault, "a built-in tool is a selection");
+            GD.Print("LOOKLAB_D03_PALETTE_OVER all=" + every + " orbit=" + rows + " macro=" + macroRows);
+        }
+        finally
+        {
+            if (palette.IsOpen) palette.Close();
+            if (demo.Preview.Pending != null) kit.Run("operation.preview.cancel", null);
+            if (solve.Demo.State.Orbit != home) kit.Run("orbit.switch", OrbitAtlas.Name(home));
+            if (selected != null) solve.Library.Select(selected);
+            cells?.EmitSignal(Control.SignalName.MouseExited); frame.GetViewport().GuiReleaseFocus();
+            frame.Model.Apply(layout); frame.Flush();
+        }
     }
 
     private static string[] Marks(Node under) => under.FindChildren(AppearancePanel.MarkPrefix + "*", "Label", true, false).Select(mark => mark.Name.ToString()).ToArray();

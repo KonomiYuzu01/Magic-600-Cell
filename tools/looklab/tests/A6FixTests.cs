@@ -15,6 +15,8 @@ internal static partial class Program
         registry.AddRows(Read("data/design/command-rows-draft.json"));
         // ADR-D03 B16: the lab takes the History dock's copy row from ADR-D03's draft file.
         HistoryRows.AddDrafts(registry, Read("data/design/command-rows-d03.json"));
+        // ADR-D03 A22: and the palette's "Show all" row.
+        PaletteRows.AddDrafts(registry, Read("data/design/command-rows-d03.json"));
         registry.Relabel(Read("data/design/command-labels.json"));
         return registry;
     }

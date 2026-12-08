@@ -1126,7 +1126,10 @@ class B16HistoryTools(unittest.TestCase):
         self.assertEqual(json.loads(text(LAB / "data" / "design" / "command-icons.json"))["icons"]["history.copy"], "history.copy")
         # The lab's registry takes the one row from ADR-D03's file; the shell registers the file whole with D02 on.
         self.assertIn('        HistoryRows.AddDrafts(registry, File.ReadAllText(Path.Combine(folder, "command-rows-d03.json")));\n', text(LAB / "app" / "Live" / "LabFrame.cs"))
-        self.assertIn("Where(r => J.Text(r, \"id\") == HistoryWord.CopyRow)", text(LAB / "app" / "Chrome" / "Model" / "SetupSearch.cs"))
+        # The lab takes the one row from the file by its id (A22 takes the palette's row the same way).
+        search = text(LAB / "app" / "Chrome" / "Model" / "SetupSearch.cs")
+        self.assertIn("    public static void AddDrafts(CommandRegistry registry, string d03Rows) => Take(registry, d03Rows, HistoryWord.CopyRow);\n", search)
+        self.assertIn("Where(r => J.Text(r, \"id\") == id)", search)
 
     def test_a_reference_names_entries_of_the_line_in_their_order(self):
         model = text(LAB / "app" / "Chrome" / "Model" / "Session.cs")

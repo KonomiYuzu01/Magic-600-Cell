@@ -53,7 +53,9 @@ internal static class Sweep
         async Task Frames(int count = 1) { for (int i = 0; i < count; i++) await host.ToSignal(tree, SceneTree.SignalName.ProcessFrame); }
         void Clean(string step)
         {
-            Trace("step " + step);
+            // The trace names the notice that stands after the step. A notice lasts six seconds of the frames' own time,
+            // so the count that follows a press has the notice's words or not by the machine's speed.
+            Trace("step " + step + (session.Frame.Message is { Length: > 0 } says ? " | says: " + says : ""));
             if (ChromeErrors.Count > 0) throw new Exception((fault.Length > 0 ? fault : Mode) + $": {ChromeErrors.Count} error(s) after {step}; the first: {ChromeErrors.All[0].Split('\n')[0]}");
         }
         tree.Root.Size = LiveChecks.Desktop; await Frames(3);

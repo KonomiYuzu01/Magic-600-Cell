@@ -41,6 +41,18 @@ public sealed partial class LibraryPanel : VBoxContainer
 
     private void Send(string command, string? argument) => Safe.Raise(Command, command, argument);
 
+    // ADR-D03 A22 (ADR-D01.18): whether the selected record is under the pointer or the keyboard: the pointer is on
+    // its row, or the keyboard is in the panel, where Enter acts on that record. The pointer's place is the
+    // viewport's own hovered control, so a panel that is not laid out, or a window with no pointer, has none.
+    public bool OnSelected()
+    {
+        if (Library.Selected is not { } name || !IsVisibleInTree()) return false;
+        if (GetViewport()?.GuiGetFocusOwner() is { } owner && (owner == this || IsAncestorOf(owner))) return true;
+        for (Node? at = GetViewport()?.GuiGetHoveredControl(); at != null && at != this; at = at.GetParent())
+            if (at.HasMeta("library_record")) return at.GetMeta("library_record").AsString() == name && IsAncestorOf(at);
+        return false;
+    }
+
     // The filter takes the keyboard: focused and in edit mode, so typing filters at once.
     public void Focus()
     {

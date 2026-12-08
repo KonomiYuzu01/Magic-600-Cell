@@ -2870,6 +2870,7 @@ Draft rows in `command-rows-d03.json`, with no key unless a step above names one
 | CR-D03-19 | `file.log.compare`, "Compare with log" (kind workspace): opens another checked log beside the log shown and compares the two; the argument is the other log's name, or an edge (left, right, up, down), a colon and the name; none closes the comparison | D12 |
 | CR-D03-20 | `file.document.disk`, "Choose document version" (kind app): chooses between the two versions of a document whose file changed on disk since the last exit; the argument is show (the other version in the pane), keep (the contents at exit) or file (the file on disk); it writes no file | D16 |
 | CR-D03-21 | `history.copy`, "Copy history entries as script" (kind app): copies entries of the move history to the clipboard as .6cs text, a comment that names each entry and one statement for each move; it reads the history and changes nothing; the argument is `history:` and the entries' ids with commas between them, and none takes the History dock's selected entry | B16 |
+| CR-D03-22 | `palette.show_all`, "Show all commands" (kind app): in a palette opened over a selection, lists every command, or only the selection's commands again; it changes nothing else and takes no argument; ADR-D01.18 asks for one key and names none, so the row has no key | A22 |
 
 The ladder's two draft rows of part 1 (`learn.card.open`, `learn.level.try`) are requests too.
 
@@ -2942,6 +2943,7 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 70 | With `--d02 --sample`: from the finder run "Locate named object", "Twist", "Check full effect", "Reuse steps", "Save frozen set" and "Change key". Each answers "not in this build yet" on the status line, and nothing else changes. These are the rows that still block a level's fixture | E11, B15 |
 | 71 | With `--d02 --sample`: select Three-cycle A in the Library and press Shift+Enter, so that it is the preview. Press Promote on the commit bar: a field "Macro name" takes its place. Type Swap pair B and press Enter: the status line says the Library already has a macro of that name, and the field stays. Type First cycle and press Enter: the status line says it is saved, the Library's Macros branch shows First cycle, the selection is where it was, and the preview is still pending. Press Promote and then Esc: the field goes, and the preview stays. Run "Save as macro" from the finder: the same field opens. Say whether the name field's place in the bar reads well, and whether a saved macro should be selected | B15 |
 | 72 | With `--d02 --sample`: open the sample's History dock and click an entry's header so that it opens. Three tools show under the header. Press Copy and paste into any text editor: the text is a comment that names the entry and one statement for each of its moves. Press Replay: the entry's moves are the preview, and the history has no new entry. Press Save: a field "Macro name" takes the tool's place; type a name and press Enter: the Library's Macros branch shows it. Say whether the tools read well inside the open entry, whether a gesture that selects several entries is wanted, and which key, if any, Copy should have | B16 |
+| 73 | With `--d02 --sample`: put the pointer on a cell of the orbit rail and press the finder's key. A line under the query reads "For orbit" and the orbit's name, and the list holds only that orbit's commands. Run the row that switches the working orbit: the working orbit is that orbit. Open it again on a cell and press "Show all": every command is listed; press it again: the orbit's commands. Click a macro in the Library, keep the pointer on its row and press the finder's key: the line names the macro, and the "Preview" row previews it. Say which key "Show all" should have, whether the pointer or the keyboard being on a thing reads as "over a selection", and whether the rows that say they do not take the selection in this build should be listed | A22 |
 
 ### 12.7 The second wave
 
@@ -3118,6 +3120,44 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
   selected (a piece, an orbit of the rail, a Library record). The switch is a control of the palette and a draft
   row with no key: ADR-D01 says "one key" and names none.
 - **Machine:** L, F. 6 hours.
+- **As built:**
+  - What is valid is read from the command table's typed arguments, and no list of rows is kept: a row is valid
+    for a selection when the table gives it a required argument of a kind that takes the selection's kind. A piece
+    takes `PieceId` and `CanonicalObjectRef`; an orbit takes `OrbitId`, `OrbitIds` and `CanonicalObjectRef`; a macro
+    takes `MacroRevisionRef`, `MacroRevisionRefs`, `WordRef` and `ResolvedDraftRef|WordRef`; a block takes
+    `BlockRef`. The palette's own row takes the object as an option, so it is not in its own list. A draft row has
+    no typed arguments, so it is in no selection's list.
+  - Each listed row carries the selection as its argument, as the host spells it, so a run acts on the selection.
+    The sample's rows take one string each. An orbit of the rail is spelled `O12` for the orbit switch and the two
+    orbit locks; a Library macro is spelled `macro:<name>` for its preview and by its bare name for its selection.
+    A valid row that the sample cannot give the selection is listed with no argument and the reason "it does not
+    take the selection in this build", unless it is unavailable for a reason of its own. A block is a selection
+    that no sample row takes yet.
+  - The list's order is the palette's own (pins, recency, frequency): the selection ranks nothing. A search is over
+    the selection's rows. Typed mode names a row exactly and is never filtered.
+  - A line under the query reads "For orbit O12" and carries the "Show all" switch, a toggle. Different from the
+    step's text: the selection is named on its own line and not in the query's placeholder, which goes at the
+    first typed letter.
+  - `palette.show_all` is a draft row with no key, "Show all commands" (CR-D03-22). The switch raises the row and
+    the host turns the list, so a key the solver binds to the row is the "one key"; the frame lets that key
+    through while the palette is open. With the palette closed, or open over nothing, the row is refused.
+  - The selection is read when the palette opens: the rail's cell under the pointer first, then the Library's
+    selected record while the pointer is on its row or the keyboard is in the Library. It goes when the palette
+    closes, and a second press of the finder while it is open keeps it. A built-in tool is no selection.
+  - `command.find` with an argument opens the palette over the selection the argument names (`O12`, or `macro:`
+    and a record's name), which is the table's own form of the row. It is the route with no pointer, for a typed
+    line and for a window script.
+  - Outside sample mode the shell has no selection, so its palette is as it was and `command.find` with an
+    argument answers "not in this build yet".
+  - Not built: a piece as a selection. No view of the sample keeps a picked piece; the kind and its argument kinds
+    are in the model, and C25's `object.locate` gives the sample its first selected piece.
+  - Checks: the console test `D03A22ThePaletteListsTheRowsOfItsSelection`, the Look Lab check's line
+    `LOOKLAB_D03_PALETTE_OVER`, and the pins in `tests/test_d03_a.py`. The shell's routes have no Windows evidence
+    until a capture plays `command.find` with an argument.
+  - The A5 sweep on Linux counts 136, 235, 220, 194 and 277 words in 779 clicks, as before the step. Analyse counts
+    226 in a faster run (limit 230): the six words of a notice that a press in the Script layout left stand for six
+    seconds of the frames' own time, and they are counted when the count comes before they go. The step adds no
+    word to a layout. The sweep's trace now names the notice that stands after each step.
 
 **C25. LV1's camera rows.** The learning sequence's LV1 (its rows and its check); D03-C-17.
 - **Add:** in the shell, `camera.zoom` with in, out or a factor, through the wheel's own zoom steps, and

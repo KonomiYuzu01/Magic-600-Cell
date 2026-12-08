@@ -245,6 +245,16 @@
    ],
    "note": "Copies entries of the move history as .6cs text and changes nothing. Argument: history: and entry ids with commas between; none takes the selected entry.",
    "request": "CR-D03-21"
+  },
+  {
+   "id": "palette.show_all",
+   "label": "Show all commands",
+   "kind": "app",
+   "contexts": [
+    "any"
+   ],
+   "note": "In a palette opened over a selection, lists every command, or only the selection's commands again. It changes nothing else. Argument: none.",
+   "request": "CR-D03-22"
   }
  ]
 }

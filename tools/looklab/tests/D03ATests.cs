@@ -40,7 +40,110 @@ internal static partial class Program
         (nameof(D03A18EveryDragHasAKeyboardTwin), D03A18EveryDragHasAKeyboardTwin),
         (nameof(D03A19EverySetting), D03A19EverySetting),
         (nameof(D03A19TheSettingsGroup), D03A19TheSettingsGroup),
+        (nameof(D03A22ThePaletteListsTheRowsOfItsSelection), D03A22ThePaletteListsTheRowsOfItsSelection),
     };
+
+    // A22 (ADR-D01.18; D03-L-08): opened over a selection, the palette lists the rows the command table types for it,
+    // each with the selection as the host spells it; "Show all" lists every row again; typed mode is never filtered;
+    // and the order is the list's own. The sample's selections are an orbit of the rail and a Library macro or block.
+    private static void D03A22ThePaletteListsTheRowsOfItsSelection()
+    {
+        CommandRegistry registry = LabRegistry();
+        Keymap keys = Keymap.Parse(Read("data/design/keymap.json"), registry);
+        string? Gate(string command, string? argument) => command is "orbit.switch" or "macro.select" or "operation.preview" or "macro.save" ? null : "not in this sample";
+        var palette = new PaletteModel(registry, keys, Gate);
+        int all = palette.Rows("").Count;
+        Check(palette.Selection == null && !palette.ShowAll && !palette.Filtering && all > 100, "a palette with no selection");
+        palette.SetShowAll(true);
+        Check(!palette.ShowAll && palette.Rows("").Count == all, "Show all turned on with no selection");
+
+        // What each kind takes is read from the table's typed arguments, the required ones only.
+        var orbit = SampleSelections.Orbit(12);
+        Check(orbit is { Kind: PaletteSelection.Orbit, Reference: "O12", Name: "orbit O12" }, "the orbit selection");
+        foreach ((string kind, string[] valid, string[] invalid) in new[]
+        {
+            (PaletteSelection.Orbit, new[] { "orbit.switch", "protection.orbit.set", "protection.orbit.unlock", "view.residuals", "object.inspect", "object.locate" }, new[] { "command.find", "macro.select", "session.undo", "history.copy", "palette.show_all" }),
+            (PaletteSelection.Macro, new[] { "macro.select", "operation.preview", "operation.check", "macro.compare", "macro.save", "reference.set" }, new[] { "orbit.switch", "object.inspect", "command.find", "macro.filter" }),
+            (PaletteSelection.Block, new[] { "view.recommendations", "block.reference.set" }, new[] { "macro.select", "object.inspect", "block.add_current" }),
+            (PaletteSelection.Piece, new[] { "object.inspect", "object.locate", "target.current.set", "grip.anchor.set" }, new[] { "orbit.switch", "macro.select", "command.find" }),
+        })
+        {
+            var selection = new PaletteSelection(kind, "x", kind + " x");
+            Check(valid.All(id => selection.ValidFor(registry.Commands[id])), "a row the table types for a " + kind + " is not valid for it");
+            Check(invalid.All(id => !selection.ValidFor(registry.Commands[id])), "a row the table does not type for a " + kind + " is valid for it");
+        }
+        Check(!new PaletteSelection("cell", "c5", "cell c5").ValidFor(registry.Commands["object.inspect"]), "a kind the palette does not know takes a row");
+        Check(registry.Commands["command.find"].Arguments.Any(a => a.Kind == "CanonicalObjectRef?"), "the fixture: the finder no longer takes an object as an option");
+
+        // Over an orbit: the valid rows only, each once, in the list's own order. A row the sample carries out with the
+        // orbit takes it; another says so, unless it is unavailable for a reason of its own.
+        palette.Over(orbit);
+        IReadOnlyList<PaletteRow> over = palette.Rows("");
+        Check(palette.Filtering && over.Count > 5 && over.Count < 30 && over.Select(r => r.Command).Distinct().Count() == over.Count
+            && over.All(r => orbit.ValidFor(registry.Commands[r.Command])), "the list over an orbit is not its valid rows");
+        Check(over.Select(r => r.Command).SequenceEqual(registry.Order.Where(id => orbit.ValidFor(registry.Commands[id]))), "the list over an orbit is not in the list's own order");
+        PaletteRow go = over.Single(r => r.Command == "orbit.switch"), lockIt = over.Single(r => r.Command == "protection.orbit.set"), inspect = over.Single(r => r.Command == "object.inspect");
+        Check(go is { Argument: "O12", Unavailable: null } && go.Label == registry.Commands["orbit.switch"].Label && go.Id == "orbit.switch|O12", "the orbit switch does not take the orbit");
+        Check(lockIt is { Argument: "O12", Unavailable: "not in this sample" }, "a row the host does not carry out lost its own reason");
+        Check(inspect is { Argument: null, Unavailable: "not in this sample" }, "a row the sample does not give the selection");
+        // A search is over the filtered list, and typed mode is never filtered.
+        Check(palette.Find("switch").Select(r => r.Command).SequenceEqual(new[] { "orbit.switch" }) && palette.Find("undo").Count == 0, "a search over a selection is not of its rows");
+        Check(palette.Find("> session.undo").Single().Command == "session.undo" && palette.Find("> session.un").Any(r => r.Command == "session.undo")
+            && palette.Find("> orbit.switch O05").Single() is { Command: "orbit.switch", Argument: "O05" }, "typed mode is filtered by the selection");
+        // The solver's own use ranks the filtered list as it ranks every list.
+        palette.Used(lockIt);
+        Check(palette.Rows("")[0].Id == lockIt.Id, "recency does not rank the filtered list");
+        palette.Pin(inspect, true);
+        Check(palette.Rows("")[0].Command == "object.inspect" && palette.Rows("")[1].Id == lockIt.Id, "a pin does not lead the filtered list");
+        palette.Pin(inspect, false);
+
+        // Show all: every row again, as with no selection, and back.
+        palette.SetShowAll(true);
+        Check(palette.ShowAll && !palette.Filtering && palette.Selection == orbit && palette.Rows("").Count == all && palette.Rows("").All(r => r.Unavailable != PaletteSelection.NotTaken), "Show all does not list every row");
+        palette.SetShowAll(false);
+        Check(palette.Filtering && palette.Rows("").Count == over.Count, "Show all did not turn off");
+        // A new selection starts filtered, and none ends it.
+        palette.SetShowAll(true); palette.Over(orbit);
+        Check(palette.Filtering, "a selection opened with Show all on");
+        palette.Over(null);
+        Check(!palette.Filtering && palette.Selection == null && palette.Rows("").Count == all, "the list outlived its selection");
+
+        // Over a Library macro: its preview takes "macro:<name>", its selection the bare name. A row with no reason of
+        // its own that the sample cannot give the macro says so. A block is a selection that no sample row takes.
+        var library = new LibraryModel();
+        LibraryRecord macro = library.Records.First(r => r.IsMacro), block = library.Records.First(r => r.Kind == LibraryKind.Block), tool = library.Records.First(r => r.Kind == LibraryKind.BuiltInTool);
+        PaletteSelection named = SampleSelections.Record(macro)!;
+        Check(named.Kind == PaletteSelection.Macro && named.Reference == "macro:" + macro.Name && named.Name == "macro " + macro.Name, "the macro selection");
+        palette.Over(named);
+        IReadOnlyList<PaletteRow> forMacro = palette.Rows("");
+        Check(forMacro.Single(r => r.Command == "macro.select") is { Unavailable: null } select && select.Argument == macro.Name, "macro.select does not take the macro's name");
+        Check(forMacro.Single(r => r.Command == "operation.preview") is { Unavailable: null } preview && preview.Argument == LibraryModel.PreviewRequest(macro.Name), "operation.preview does not take macro:<name>");
+        Check(forMacro.Single(r => r.Command == "macro.save") is { Argument: null, Unavailable: PaletteSelection.NotTaken }, "a row the sample cannot give the macro does not say so");
+        Check(forMacro.Single(r => r.Command == "operation.check") is { Argument: null, Unavailable: "not in this sample" }, "a row with its own reason lost it");
+        PaletteSelection blocked = SampleSelections.Record(block)!;
+        palette.Over(blocked);
+        Check(blocked.Kind == PaletteSelection.Block && palette.Rows("").Count == 2 && palette.Rows("").All(r => r.Argument == null && r.Unavailable != null), "a block's rows");
+        Check(SampleSelections.Record(tool) == null && SampleSelections.Record(null) == null, "a built-in tool is a selection");
+        palette.Over(null);
+
+        // The finder's argument names a selection: an orbit as the rail spells it, a record as its preview spells it.
+        Check(SampleSelections.Of("O12", library) is { Kind: PaletteSelection.Orbit, Reference: "O12" } && SampleSelections.Of(" O00 ", library)?.Reference == "O00"
+            && SampleSelections.Of("O34", library) != null && SampleSelections.Of("O35", library) == null && SampleSelections.Of("O", library) == null && SampleSelections.Of("O-1", library) == null,
+            "an orbit's name does not read as its selection");
+        Check(SampleSelections.Of("macro:" + macro.Name, library)?.Reference == named.Reference && SampleSelections.Of("macro:" + macro.Name.ToUpperInvariant(), library)?.Kind == PaletteSelection.Macro
+            && SampleSelections.Of("macro:" + block.Name, library)?.Kind == PaletteSelection.Block && SampleSelections.Of("macro:" + tool.Name, library) == null
+            && SampleSelections.Of("macro:No such record", library) == null && SampleSelections.Of(macro.Name, library) == null && SampleSelections.Of(null, library) == null && SampleSelections.Of("", library) == null,
+            "a record's reference does not read as its selection");
+        Check(SampleSelections.Of(orbit.Reference, library)?.Name == orbit.Name && SampleSelections.Of(named.Reference, library)?.Name == named.Name, "a selection's own reference does not name it again");
+
+        // The switch's row: a draft row of ADR-D03's file with no key, taken by the lab's registry, label-only.
+        ChromeCommand row = registry.Commands[PaletteSelection.ShowAllRow];
+        Check(row.Label == "Show all commands" && row.Kind == "app" && row.Arguments.Count == 0 && keys.KeysFor(PaletteSelection.ShowAllRow, null) == "", "the Show all row");
+        PaletteRows.AddDrafts(registry, Read("data/design/command-rows-d03.json"));
+        Check(registry.Order.Count(id => id == PaletteSelection.ShowAllRow) == 1, "the Show all row was added twice");
+        Check(CommandIcons.Parse(Read("data/design/command-icons.json")).Missing(new[] { PaletteSelection.ShowAllRow }).Count == 0, "the Show all row has neither an icon nor the label-only mark");
+        Refuse(() => PaletteRows.AddDrafts(LabRegistry(), Read("data/design/command-rows-d03.json").Replace("\"palette.show_all\"", "\"palette.show_none\"")), "palette.show_all");
+    }
 
     // A0 (build framework, part 1, section 5): every ADR-D03 draft row is absent from the command table, carries no key,
     // names its request and repeats no id of the other draft files (the registry refuses a repeated id). A row is deleted
@@ -61,7 +164,7 @@ internal static partial class Program
         var ids = commands.Select(row => row.GetProperty("id").GetString()).ToArray();
         Sequence(ids, new[] { "appearance.high_contrast.set", "camera.link", "learn.card.open", "learn.level.try", "layout.focus.toggle", "layout.maximise.toggle", "script.bar", "appearance.rewards.set",
             "target.block.next", "grip.frame.path", "grip.frame.radial", "twist.radial", "settings.show", "view.local.plan.default", "view.preset.radial", "view.committed", "view.compare.flip", "pane.move",
-            "file.layout.export", "file.layout.check", "file.log.layout", "file.log.compare", "file.document.disk", "history.copy" }, "the D03 draft rows differ");
+            "file.layout.export", "file.layout.check", "file.log.layout", "file.log.compare", "file.document.disk", "history.copy", "palette.show_all" }, "the D03 draft rows differ");
         Equal(ids.Distinct().Count(), ids.Length, "a D03 draft row is repeated");
         foreach (var row in commands)
         {

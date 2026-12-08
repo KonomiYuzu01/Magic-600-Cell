@@ -315,7 +315,7 @@ internal sealed class LabScripts
     // The .6cs line a command-layer action is echoed as in the console log (ADR-D01.57).
     public void Echo(string command, string? argument)
     {
-        if (quiet || command is "command.find" or "help.open" or "transient.close" || command.StartsWith("radial.", StringComparison.Ordinal)) return;
+        if (quiet || command is "command.find" or "help.open" or "transient.close" or PaletteSelection.ShowAllRow || command.StartsWith("radial.", StringComparison.Ordinal)) return;
         string word = Find(command) is { } entry ? entry.Program + "." + entry.Name : command;
         feedback.Log(argument == null ? word + "();" : $"{word}(\"{argument}\");");
     }

@@ -99,6 +99,10 @@ internal sealed class SampleMount
         Solve.MountTools(Scripts);
         palette.Bind += row => Scripts.Capture(row.Command);
         palette.TypedLine += Scripts.RunLine;
+        // ADR-D03 A22 (ADR-D01.18; D03-L-08): the palette opens over the sample's selection, and its "Show all" switch
+        // raises its row to the host.
+        palette.Over = () => Solve.PaletteOver();
+        palette.Command += run;
         frame.HostKeys["F4"] = () => run("script.bar", null);
         // The five panel states, on every dock panel at once: demo states, said so in their words.
         frame.HostKeys["F12"] = () => ShowPanelState(panelState + 1);

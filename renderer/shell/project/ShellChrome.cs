@@ -260,6 +260,8 @@ public sealed class ShellChrome
         Action? pickedTarget = null;
         var gallery = new ComponentGallery(() => frame.Tokens, motions, palettes, iconSet, commandIcons, registry.Order.ToArray());
         frame.AddPane("gallery", "Gallery", gallery);
+        // ADR-D03 A22 (ADR-D01.18; D03-L-08): the palette's list, for the "Show all" row's gate (made below).
+        PaletteModel? listed = null;
         string? Unavailable(string command, string? argument) => command switch
         {
             // B28: a research row naming a research object (or a tab row) is the research pane's. B29: the pane says
@@ -271,6 +273,10 @@ public sealed class ShellChrome
             _ when ShellScene.Handles(command) => null,
             _ when preview != null && ShellPreview.Handles(command) => preview.Unavailable(command),
             _ when ShellStatus.Handles(command) => null,
+            // ADR-D03 A22: the finder with an argument opens over the selection it names, which only the sample has;
+            // the "Show all" switch is a row of a palette that is open over a selection.
+            "command.find" when argument != null => sample != null ? sample.Solve.SelectionReason(argument) : NotHere,
+            PaletteSelection.ShowAllRow => listed?.Selection != null ? null : PaletteSelection.NotOver,
             "command.find" or "transient.close" or "help.open" or "motion.reduced.set" or "workspace.reset" => null,
             "menu.context.open" when contextMenus != null => null,
             "target.current.set" when pickedTarget != null && argument == null => null,
@@ -303,6 +309,7 @@ public sealed class ShellChrome
         _unavailable = Unavailable;
         var gated = ShellExplore.State.Compose(Unavailable, registry);
         var commands = new PaletteModel(registry, keymap, gated);
+        listed = commands;
         var palette = new CommandPalette(commands, () => frame.Tokens);
         palette.DraftRows.UnionWith(sampleDrafts);
         palette.DraftRows.UnionWith(previewDrafts);
@@ -325,6 +332,7 @@ public sealed class ShellChrome
         frame.OverlayCommands.Add("transient.close");
         frame.OverlayCommands.Add("help.open");
         frame.OverlayCommands.Add("command.find");
+        frame.OverlayCommands.Add(PaletteSelection.ShowAllRow);
         // Every keymap change reaches each reader of the keys; keysTaken adds the readers made later.
         void TakeKeys(Keymap k) { keymap = k; frame.Keys = k; commands.Keymap = k; sheet.Keymap = k; keysTaken?.Invoke(k); }
         if (SampleOn)
@@ -456,7 +464,9 @@ public sealed class ShellChrome
                 case var explore when ShellExplore.Handles(explore): ShellExplore.Execute(frame, argument); break;
                 case var scene when ShellScene.Handles(scene): ShellScene.Execute(frame, command, argument); break;
                 case var status when ShellStatus.Handles(status): ShellStatus.Execute(command, argument); break;
+                case "command.find" when argument != null && sample != null: palette.OpenOver(sample.Solve.SelectionOf(argument)); break;
                 case "command.find": palette.Open(); break;
+                case PaletteSelection.ShowAllRow: palette.SetShowAll(!commands.ShowAll); break;
                 case ViewPanes.LocalRow: frame.LocalHide.Toggle(); frame.Say(frame.LocalHide.Hidden ? "Local hidden" : "Local shown"); break;
                 case "keymap.preset.set": UseKeySet(argument); break;
                 case "menu.context.open" when contextMenu != null && contextMenus != null:

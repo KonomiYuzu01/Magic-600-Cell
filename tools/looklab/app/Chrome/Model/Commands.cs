@@ -222,6 +222,73 @@ public sealed record PaletteRow(string Command, string? Argument, string Label, 
 
 // The palette's rows (ADR-D01.18). A query only filters; the order comes from the solver's own pins, recency
 // and frequency and from nothing else, and rows never used keep the registry's order.
+// ADR-D03 A22 (ADR-D01.18; D03-L-08): what the palette is opened over: its kind, its reference, and the words that
+// name it on the palette's selection line. A row is valid for a selection when the command table gives the row a
+// required argument of a kind that takes the selection's kind (Takes). The table's own typed arguments decide it: no
+// list of rows is kept here. The palette's own row (command.find) takes the object as an option, so it is not in its
+// own list, and a draft row has no typed arguments, so it is in none; "Show all" lists both.
+public sealed record PaletteSelection(string Kind, string Reference, string Name)
+{
+    public const string Piece = "piece", Orbit = "orbit", Macro = "macro", Block = "block";
+    // The draft row of the palette's "Show all" switch (CR-D03-22): no key, since ADR-D01.18 names none.
+    public const string ShowAllRow = "palette.show_all";
+    public const string NotOver = "the palette is not open over a selection";
+    public const string NotTaken = "it does not take the selection in this build";
+    public static readonly IReadOnlyDictionary<string, IReadOnlyList<string>> Takes = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal)
+    {
+        [Piece] = new[] { "PieceId", "CanonicalObjectRef" },
+        [Orbit] = new[] { "OrbitId", "OrbitIds", "CanonicalObjectRef" },
+        [Macro] = new[] { "MacroRevisionRef", "MacroRevisionRefs", "WordRef", "ResolvedDraftRef|WordRef" },
+        [Block] = new[] { "BlockRef" },
+    };
+    public bool ValidFor(ChromeCommand row) =>
+        Takes.TryGetValue(Kind, out IReadOnlyList<string>? kinds) && row.Arguments.Any(argument => kinds.Contains(argument.Kind, StringComparer.Ordinal));
+    // How the host spells the selection as one row's argument, or null where the host's row cannot take it: the
+    // sample's rows take one string each, and a Library macro is "macro:<name>" to operation.preview and its bare name
+    // to macro.select. With no Spell the reference is every row's argument.
+    public Func<string, string?>? Spell { get; init; }
+    public string? Argument(string command) => Spell == null ? Reference : Spell(command);
+}
+
+// ADR-D03 A22: the sample's selections. An orbit of the rail is spelled as the rail spells it ("O12"), and a Library
+// macro or block as operation.preview spells a record ("macro:<name>"). Each spells itself for the rows the sample
+// carries out with it: the orbit for the orbit switch and the two orbit locks, the macro for its preview and its
+// selection. A block is a selection that no sample row takes yet, and a built-in tool is none.
+public static class SampleSelections
+{
+    public const string NoSelection = "it needs an orbit such as O12, or macro: and the name of a macro or a block of the Library";
+
+    public static PaletteSelection Orbit(int orbit)
+    {
+        string name = OrbitAtlas.Name(orbit);
+        return new PaletteSelection(PaletteSelection.Orbit, name, "orbit " + name)
+        {
+            Spell = command => command is "orbit.switch" or BlockKeys.OrbitSetRow or BlockKeys.OrbitUnlockRow ? name : null,
+        };
+    }
+
+    public static PaletteSelection? Record(LibraryRecord? record) => record switch
+    {
+        { IsMacro: true } => new PaletteSelection(PaletteSelection.Macro, LibraryModel.PreviewRequest(record.Name), "macro " + record.Name)
+        {
+            Spell = command => command switch { "macro.select" => record.Name, "operation.preview" => LibraryModel.PreviewRequest(record.Name), _ => null },
+        },
+        { Kind: LibraryKind.Block } => new PaletteSelection(PaletteSelection.Block, LibraryModel.PreviewRequest(record.Name), "block " + record.Name) { Spell = _ => null },
+        _ => null,
+    };
+
+    // The selection a reference names, or null: the finder's argument (command.find takes an object).
+    public static PaletteSelection? Of(string? reference, LibraryModel library)
+    {
+        string text = (reference ?? "").Trim();
+        if (text.Length > 1 && text[0] == 'O' && int.TryParse(text.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out int orbit))
+            return orbit < OrbitAtlas.Count ? Orbit(orbit) : null;
+        if (!text.StartsWith(LibraryModel.PreviewArgument, StringComparison.Ordinal)) return null;
+        string name = text[LibraryModel.PreviewArgument.Length..].Trim();
+        return Record(library.Records.FirstOrDefault(r => string.Equals(r.Name, name, StringComparison.OrdinalIgnoreCase)));
+    }
+}
+
 public sealed class PaletteModel
 {
     private readonly CommandRegistry registry;
@@ -258,7 +325,30 @@ public sealed class PaletteModel
             setting.Help, pins.Contains(id)) { Alias = aliases.TryGetValue(id, out string? alias) ? alias : null, Shipped = setting.Words, Changed = setting.Differs };
     }
 
-    public IReadOnlyList<PaletteRow> Rows(string query)
+    // ADR-D03 A22 (ADR-D01.18; D03-L-08): opened over a selection, the palette lists the rows valid for it, each with
+    // the selection as its argument, so that a run acts on it. "Show all" lists every row again, as with no
+    // selection. Typed mode names a row exactly and is never filtered. The order is the list's own (pins, recency,
+    // frequency): the selection ranks nothing.
+    public PaletteSelection? Selection { get; private set; }
+    public bool ShowAll { get; private set; }
+    public bool Filtering => Selection != null && !ShowAll;
+    public void Over(PaletteSelection? selection) { Selection = selection; ShowAll = false; }
+    public void SetShowAll(bool all) { ShowAll = Selection != null && all; }
+
+    public IReadOnlyList<PaletteRow> Rows(string query) =>
+        Selection is { } over && !ShowAll ? Ranked(registry.Order.Where(id => over.ValidFor(registry.Commands[id])).Select(id => RowOver(over, id)).ToList(), query) : All(query);
+
+    // One row of the list for a selection: with the selection as its argument, or, where the host's row cannot take
+    // it, with no argument and that reason, unless the row is unavailable for a reason of its own.
+    private PaletteRow RowOver(PaletteSelection over, string command)
+    {
+        string? argument = over.Argument(command);
+        PaletteRow row = Row(command, argument, null);
+        return argument != null || row.Unavailable != null ? row : row with { Unavailable = PaletteSelection.NotTaken };
+    }
+
+    // Every row, whatever the palette is opened over.
+    public IReadOnlyList<PaletteRow> All(string query)
     {
         var rows = new List<PaletteRow>(); var seen = new HashSet<string>(StringComparer.Ordinal);
         foreach (string id in registry.Order) { rows.Add(Row(id, null, null)); seen.Add(id + "|"); }
@@ -272,6 +362,11 @@ public sealed class PaletteModel
                 int at = seen.Add(SettingsList.Row + "|" + setting.Id) ? -1 : rows.FindIndex(r => r.Command == SettingsList.Row && r.Argument == setting.Id);
                 if (at < 0) rows.Add(SettingRow(setting)); else rows[at] = SettingRow(setting);
             }
+        return Ranked(rows, query);
+    }
+
+    private IReadOnlyList<PaletteRow> Ranked(List<PaletteRow> rows, string query)
+    {
         string[] terms = query.Split(' ', StringSplitOptions.RemoveEmptyEntries);
         bool Matches(PaletteRow r) => terms.All(t => r.Label.Contains(t, StringComparison.OrdinalIgnoreCase) || r.Command.Contains(t, StringComparison.OrdinalIgnoreCase) || (r.Alias?.Contains(t, StringComparison.OrdinalIgnoreCase) ?? false)
             || (r.Shipped?.Contains(t, StringComparison.OrdinalIgnoreCase) ?? false));
@@ -319,7 +414,7 @@ public sealed class PaletteModel
         // Typed mode: "> command.id argument" names one row exactly. A call's several arguments reach the row joined.
         if (CallLine.Read(text, registry) is { } call)
         {
-            PaletteRow[] exact = Rows("").Where(r => r.Command == call.Command && r.Argument == call.Argument).ToArray();
+            PaletteRow[] exact = All("").Where(r => r.Command == call.Command && r.Argument == call.Argument).ToArray();
             if (exact.Length > 0) return exact;
             // A command with an argument of the solver's own is a row too: "> orbit.switch O05".
             if (call.Argument != null && Typed(call.Command, call.Argument) is { } own) return new[] { own };
@@ -327,7 +422,7 @@ public sealed class PaletteModel
         // No whole id: typed mode lists the rows whose id begins with the typed word.
         string[] parts = text.Substring(1).Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length == 0) return Array.Empty<PaletteRow>();
-        return Rows("").Where(r => r.Command.StartsWith(parts[0], StringComparison.Ordinal) && r.Argument == null).ToArray();
+        return All("").Where(r => r.Command.StartsWith(parts[0], StringComparison.Ordinal) && r.Argument == null).ToArray();
     }
 
     public string Store() => string.Join("\n", pins.Select(p => "pin|" + p).Concat(aliases.OrderBy(a => a.Key, StringComparer.Ordinal).Select(a => "alias|" + a.Key + "|" + a.Value))

@@ -1494,6 +1494,110 @@ class A19SettingsSearch(unittest.TestCase):
         self.assertIn("| 43 | With `--d02`: open the palette and type \"settings\"", framework)
 
 
+class A22PaletteSelection(unittest.TestCase):
+    """ADR-D01.18; D03-L-08: opened over a selection, the palette lists the rows the table types for it."""
+
+    MODEL = LAB / "app" / "Chrome" / "Model" / "Commands.cs"
+    PALETTE = LAB / "app" / "Chrome" / "Ui" / "CommandPalette.cs"
+
+    def test_the_tables_typed_arguments_decide_what_is_valid(self):
+        model = text(self.MODEL)
+        self.assertIn("public sealed record PaletteSelection(string Kind, string Reference, string Name)\n", model)
+        for line in ('        [Piece] = new[] { "PieceId", "CanonicalObjectRef" },\n', '        [Orbit] = new[] { "OrbitId", "OrbitIds", "CanonicalObjectRef" },\n',
+                     '        [Macro] = new[] { "MacroRevisionRef", "MacroRevisionRefs", "WordRef", "ResolvedDraftRef|WordRef" },\n', '        [Block] = new[] { "BlockRef" },\n'):
+            self.assertIn(line, model)
+        # A required argument only: the palette's own row takes the object as an option and is not in its own list.
+        self.assertIn("row.Arguments.Any(argument => kinds.Contains(argument.Kind, StringComparer.Ordinal));\n", model)
+        self.assertNotIn("argument.Kind.TrimEnd('?')", model)
+        table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertEqual(table["command.find"]["arguments"], {"query": "Text", "object": "CanonicalObjectRef?"})
+        # Every kind the palette reads is a kind the table still uses.
+        used = {kind for row in table.values() for kind in row.get("arguments", {}).values()}
+        for kind in ("PieceId", "OrbitId", "OrbitIds", "CanonicalObjectRef", "MacroRevisionRef", "MacroRevisionRefs", "WordRef", "ResolvedDraftRef|WordRef", "BlockRef"):
+            self.assertIn(kind, used)
+
+    def test_the_list_is_filtered_and_typed_mode_is_not(self):
+        model = text(self.MODEL)
+        self.assertIn("    public void Over(PaletteSelection? selection) { Selection = selection; ShowAll = false; }\n", model)
+        self.assertIn("    public void SetShowAll(bool all) { ShowAll = Selection != null && all; }\n", model)
+        self.assertIn("        Selection is { } over && !ShowAll ? Ranked(registry.Order.Where(id => over.ValidFor(registry.Commands[id])).Select(id => RowOver(over, id)).ToList(), query) : All(query);\n", model)
+        self.assertIn("        return argument != null || row.Unavailable != null ? row : row with { Unavailable = PaletteSelection.NotTaken };\n", model)
+        # Typed mode reads every row, whatever the palette is over.
+        find = model[model.index("    public IReadOnlyList<PaletteRow> Find(string text)"):model.index("    public string Store()")]
+        self.assertEqual(find.count('All("")'), 2)
+        self.assertEqual(find.count('Rows("")'), 0)
+        # One ranking for both lists: the selection ranks nothing.
+        self.assertEqual(model.count("Ranked(rows, query)"), 1)
+        self.assertEqual(model.count("    private IReadOnlyList<PaletteRow> Ranked(List<PaletteRow> rows, string query)\n"), 1)
+
+    def test_the_palette_names_the_selection_and_the_switch_raises_its_row(self):
+        palette = text(self.PALETTE)
+        self.assertIn('    public const string OverName = "PaletteOver", OverLabel = "PaletteOverName", ShowAllName = "PaletteShowAll";\n', palette)
+        self.assertIn('    private readonly Button showAll = ChromeWidgets.Tool("Show all", "", true);\n', palette)
+        self.assertIn('    public static string OverLine(PaletteSelection selection) => "For " + selection.Name;\n', palette)
+        self.assertIn("        column.AddChild(Query); column.AddChild(over); column.AddChild(list);", palette)
+        self.assertIn("        showAll.Pressed += () => { if (Command != null) Safe.Raise(Command, PaletteSelection.ShowAllRow, null); else SetShowAll(!Model.ShowAll); };\n", palette)
+        # The selection is read at an opening and goes when the palette closes; a second press keeps it.
+        self.assertIn("    public override void Open() { if (!IsOpen) Model.Over(Over?.Invoke()); Opened(); }\n", palette)
+        self.assertIn("        Closed += () => Model.Over(null);\n", palette)
+        self.assertIn("    public void OpenOver(PaletteSelection? selection) { Model.Over(selection); Opened(); }\n", palette)
+
+    def test_the_switch_is_a_draft_row_with_no_key(self):
+        rows = {row["id"]: row for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
+        row = rows["palette.show_all"]
+        self.assertEqual((row["label"], row["kind"], row["contexts"], row["request"]), ("Show all commands", "app", ["any"], "CR-D03-22"))
+        self.assertIn("Argument: none.", row["note"])
+        self.assertNotIn("palette.show_all", text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))
+        for name in ("keymap.json", "command-rows-draft.json", "command-rows-d02.json"):
+            self.assertNotIn("palette.show_all", text(LAB / "data" / "design" / name), name)
+        self.assertIn("palette.show_all", json.loads(text(LAB / "data" / "design" / "command-icons.json"))["labelOnly"])
+        self.assertIn('    public const string ShowAllRow = "palette.show_all";\n', text(self.MODEL))
+        self.assertIn('        PaletteRows.AddDrafts(registry, File.ReadAllText(Path.Combine(folder, "command-rows-d03.json")));\n', text(LAB / "app" / "Live" / "LabFrame.cs"))
+
+    def test_both_hosts_open_over_the_samples_selection(self):
+        lab, mount, shell = text(LAB / "app" / "Live" / "LabFrame.cs"), text(LAB / "app" / "Live" / "SampleMount.cs"), text(ROOT / "renderer" / "shell" / "project" / "ShellChrome.cs")
+        solve, model = text(LAB / "app" / "Live" / "LabSolve.cs"), text(self.MODEL)
+        self.assertIn("        palette.Over = () => Solves.TryGetValue(frame, out LabSolve? over) ? over.PaletteOver() : null;\n", lab)
+        self.assertIn("        palette.Over = () => Solve.PaletteOver();\n", mount)
+        self.assertIn("        palette.Command += run;\n", mount)
+        self.assertIn("        palette.Command += Execute;\n", lab)
+        for host in (lab, shell):
+            self.assertIn("frame.OverlayCommands.Add(PaletteSelection.ShowAllRow);\n", host)
+            self.assertIn("                case PaletteSelection.ShowAllRow: palette.SetShowAll(!commands.ShowAll); break;\n", host)
+        self.assertIn("            PaletteSelection.ShowAllRow => commands.Selection != null ? null : PaletteSelection.NotOver,\n", lab)
+        self.assertIn("            PaletteSelection.ShowAllRow => listed?.Selection != null ? null : PaletteSelection.NotOver,\n", shell)
+        # The finder with an argument opens over the selection it names; outside sample mode the shell has none.
+        self.assertIn('            "command.find" when argument != null => sample != null ? sample.Solve.SelectionReason(argument) : NotHere,\n', shell)
+        self.assertIn('                case "command.find" when argument != null && sample != null: palette.OpenOver(sample.Solve.SelectionOf(argument)); break;\n', shell)
+        self.assertLess(shell.index('"command.find" when argument != null =>'), shell.index('"command.find" or "transient.close" or "help.open"'))
+        self.assertLess(shell.index("PaletteSelection.ShowAllRow => listed?.Selection"), shell.index("_ when ShellRows.Answers(command, argument)"))
+        # The rail's hovered cell first, then the Library's record while the Library has the pointer or the keyboard.
+        over = solve[solve.index("    public PaletteSelection? PaletteOver()"):solve.index("    public PaletteSelection? SelectionOf(")]
+        self.assertLess(over.index("Rail.Hovered is int orbit"), over.index("Library.Current is { } record"))
+        self.assertIn("        return Library.Current is { } record && LibraryView.OnSelected() ? SampleSelections.Record(record) : null;\n", over)
+        panel = text(LAB / "app" / "Chrome" / "Ui" / "LibraryPanel.cs")
+        on = panel[panel.index("    public bool OnSelected()"):panel.index("    // The filter takes the keyboard")]
+        self.assertIn("        if (GetViewport()?.GuiGetFocusOwner() is { } owner && (owner == this || IsAncestorOf(owner))) return true;\n", on)
+        # The pointer's place is the viewport's hovered control: no rectangle is compared, so an unlaid panel has none.
+        self.assertIn("        for (Node? at = GetViewport()?.GuiGetHoveredControl(); at != null && at != this; at = at.GetParent())\n", on)
+        self.assertIn('            if (at.HasMeta("library_record")) return at.GetMeta("library_record").AsString() == name && IsAncestorOf(at);\n', on)
+        self.assertNotIn("GetGlobalMousePosition", on)
+        # The sample's spelling: the orbit for the switch and the two locks, the macro for its preview and selection.
+        self.assertIn('            Spell = command => command is "orbit.switch" or BlockKeys.OrbitSetRow or BlockKeys.OrbitUnlockRow ? name : null,\n', model)
+        self.assertIn('            Spell = command => command switch { "macro.select" => record.Name, "operation.preview" => LibraryModel.PreviewRequest(record.Name), _ => null },\n', model)
+
+    def test_the_checks_and_the_record(self):
+        self.assertIn("        (nameof(D03A22ThePaletteListsTheRowsOfItsSelection), D03A22ThePaletteListsTheRowsOfItsSelection),\n", text(LAB / "tests" / "D03ATests.cs"))
+        lane = text(LAB / "app" / "Live" / "D03UiA.cs")
+        self.assertIn("        PaletteOpensOverASelection(host, frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_PALETTE_OVER all=" + every + " orbit=" + rows + " macro=" + macroRows);', lane)
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        step = framework[framework.index("**A22. The palette's selection filter.**"):framework.index("**C25. LV1's camera rows.**")]
+        for words in ("ADR-D01.18; D03-L-08", "- **As built:**", "`palette.show_all`", "CR-D03-22", "`command.find` with an argument", "Not built"):
+            self.assertIn(words, step)
+        self.assertIn('| CR-D03-22 | `palette.show_all`, "Show all commands" (kind app)', framework)
+
+
 class CaptureMenus(unittest.TestCase):
     """Block 3's capture-only script (the integrator's request, 7 December 2026): d03-a-menus is played for its
     pictures, so its expectation checks the steps and the error lamp alone."""
