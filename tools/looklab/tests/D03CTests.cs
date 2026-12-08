@@ -52,6 +52,8 @@ internal static partial class Program
         ("D03C18ADropSaysItsReasonBeforeItIsMade", D03C18ADropSaysItsReasonBeforeItIsMade),
         ("D03C18TheDropZonesOfATarget", D03C18TheDropZonesOfATarget),
         ("D03C18MovePaneTakesAPaneToAnEdge", D03C18MovePaneTakesAPaneToAnEdge),
+        ("D03C25TheCameraRowsReadAZoomAndACentre", D03C25TheCameraRowsReadAZoomAndACentre),
+        ("D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit", D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit),
         ("D03C19ALayoutKeepsItsWorkingArrangement", D03C19ALayoutKeepsItsWorkingArrangement),
         ("D03C19OnlySaveAsWritesTheUsersStore", D03C19OnlySaveAsWritesTheUsersStore),
         ("D03C19TheSessionsLayoutLoadsOnceAndSaysSo", D03C19TheSessionsLayoutLoadsOnceAndSaysSo),
@@ -1936,5 +1938,124 @@ internal static partial class Program
         foreach (string line in new[] { "Reason = own != null ? own.Reason(target, zone) : frame.Model.DropReason(pane, target, zone);", "return drop && pane != null && target != null && zone is { } to && (with != null ? with.Drop(target, to) : frame.Model.Drop(pane, target, to));",
             "hint.Text = PaneDrops.Hint(own?.Title ?? frame.PaneTitle(pane), shown, frame.PaneTitle(Target!), Reason);" })
             Check(layer.Contains(line, StringComparison.Ordinal), "PaneDrag.cs lost: " + line);
+    }
+
+    // C25 (LV1; D03-C-17): the table's camera.zoom and camera.center, read for a host with a zoom and a pan: in, out
+    // or a factor of the opening zoom, after the view's name where one is named; the notches by the wheel's own step;
+    // and each row's reason before the press.
+    private static void D03C25TheCameraRowsReadAZoomAndACentre()
+    {
+        Check(CameraRows.Zoom("in") == new ZoomAsk(null, 1, null) && CameraRows.Zoom("out") == new ZoomAsk(null, -1, null), "in and out are not one notch");
+        Check(CameraRows.Zoom("2") == new ZoomAsk(null, 0, 2) && CameraRows.Zoom("1.5") == new ZoomAsk(null, 0, 1.5), "a factor is not read");
+        Check(CameraRows.Zoom("local in") == new ZoomAsk(ViewPresets.Local, 1, null) && CameraRows.Zoom("local:in") == CameraRows.Zoom("Local In")
+            && CameraRows.Zoom("global:2") == new ZoomAsk(ViewPresets.Global, 0, 2), "a named view is not read, by a space or as a typed line joins its words");
+        foreach (string? bad in new[] { null, "", "  ", "near", "0", "-2", "2x", "1e3", "local", "left in", "local in out", "in local" })
+            Check(CameraRows.Zoom(bad) == null, $"\"{bad}\" was read as a zoom");
+
+        const double step = 1.1, min = .5, max = 16;
+        Equal(CameraRows.Notches(new ZoomAsk(null, 1, null), 3, step), 1.0, "in is one notch"); Equal(CameraRows.Notches(new ZoomAsk(null, -1, null), 3, step), -1.0, "out is one notch");
+        double notches = CameraRows.Notches(new ZoomAsk(null, 0, 2), 1, step);
+        Check(Math.Abs(Math.Pow(step, notches) - 2) < 1e-12 && Math.Abs(CameraRows.Notches(new ZoomAsk(null, 0, 1), 2, step) + notches) < 1e-12, "the notches to a factor are not the wheel's");
+
+        var zooms = new Dictionary<string, double> { [ViewPresets.Global] = 1, [ViewPresets.Local] = 16 };
+        string? Why(string? argument, string routed = ViewPresets.Global) => CameraRows.ZoomReason(argument, routed, view => zooms[view], min, max);
+        Equal(Why(null), CameraRows.ZoomForm, "no argument"); Equal(Why("near"), CameraRows.ZoomForm, "a word that is no zoom");
+        Check(Why("in") == null && Why("2") == null && Why("local:out") == null && Why("global out") == null, "a zoom the view can make is refused");
+        Equal(Why("1"), "Global is at 1 times its opening zoom already", "the factor the view has");
+        Equal(Why("in", ViewPresets.Local), "Local is at its largest zoom, 16 times its opening zoom", "a notch past the largest zoom, on the routed view");
+        Equal(Why("local in"), "Local is at its largest zoom, 16 times its opening zoom", "a notch past the largest zoom, on the named view");
+        zooms[ViewPresets.Global] = .5;
+        Equal(Why("out"), "Global is at its smallest zoom, 0.5 times its opening zoom", "a notch past the smallest zoom");
+        Equal(Why("17"), "the zoom stays between 0.5 and 16 times the opening zoom", "a factor past the largest"); Equal(Why("0.4"), Why("17"), "a factor past the smallest");
+        Equal(CameraRows.Zoomed(ViewPresets.Local, 1.2100000001), "Local: zoom 1.21 times its opening zoom", "what the row says");
+
+        Check(CameraRows.Center(null, out string? none) && none == null && CameraRows.Center("local", out string? local) && local == ViewPresets.Local
+            && CameraRows.Center("Global", out string? global) && global == ViewPresets.Global, "the centre row's forms");
+        Check(!CameraRows.Center("c12", out _) && !CameraRows.Center("local c12", out _), "a cell to centre on is read, and no view turns to one");
+        var moved = new HashSet<string> { ViewPresets.Local };
+        Equal(CameraRows.CenterReason("c12", ViewPresets.Global, moved.Contains), CameraRows.CenterForm, "a cell");
+        Equal(CameraRows.CenterReason(null, ViewPresets.Global, moved.Contains), "Global's picture is in the middle of its pane already", "a picture that was not moved");
+        Check(CameraRows.CenterReason(null, ViewPresets.Local, moved.Contains) == null && CameraRows.CenterReason("local", ViewPresets.Global, moved.Contains) == null, "a moved picture is not centred");
+        Equal(CameraRows.Centred(ViewPresets.Local), "Local: the picture is back in the middle of its pane", "what the row says");
+
+        // The table has both rows with their typed arguments, and the shell carries them out by the wheel's zoom and
+        // the pan's reset; Look Lab's own host has neither a zoom nor a pan and does not.
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        Sequence(registry.Commands[CameraRows.ZoomRow].Arguments.Select(a => a.Kind), new[] { "ViewId", "DisplayScale" }, "camera.zoom's typed arguments");
+        Sequence(registry.Commands[CameraRows.CenterRow].Arguments.Select(a => a.Kind), new[] { "ViewId", "CellId" }, "camera.center's typed arguments");
+        string rows = Repo("renderer/shell/project/D03/RowsC.cs"), zoom = Repo("renderer/shell/project/D02/ShellZoom.cs");
+        foreach (string line in new[] { "|| command == CameraRows.ZoomRow || command == CameraRows.CenterRow",
+            "CameraRows.ZoomRow => CameraRows.ZoomReason(argument, Routed().Id, ZoomOf, ShellZoom.MinFactor, ShellZoom.MaxFactor),",
+            "CameraRows.CenterRow => CameraRows.CenterReason(argument, Routed().Id, Panned),",
+            "if (ShellJumble.Zoom.Wheel(CoreView(view), CameraRows.Notches(ask, ZoomOf(view), ShellZoom.Step)))",
+            "ShellJumble.Pan.Reset(CoreView(view));",
+            "private static double ZoomOf(string view) => ShellJumble.Zoom.Target(CoreView(view));",
+            "private static bool Panned(string view) => ShellJumble.Pan.Offset(CoreView(view)) != Vector2.Zero;" })
+            Check(rows.Contains(line, StringComparison.Ordinal), "RowsC.cs lost: " + line);
+        foreach (string line in new[] { "public const double Step = 1.1;", "public const double MinFactor = .5;", "public const double MaxFactor = 16;",
+            "public double Target(ulong view) => _views.TryGetValue(view, out var ease) ? ease.Target : 1;" })
+            Check(zoom.Contains(line, StringComparison.Ordinal), "ShellZoom.cs lost: " + line);
+        Check(Repo("tools/looklab/app/Live/LabFrame.cs").IndexOf("CameraRows", StringComparison.Ordinal) < 0 && Repo("tools/looklab/app/Live/LabSolve.cs").IndexOf("CameraRows", StringComparison.Ordinal) < 0,
+            "Look Lab's own host carries out a camera row");
+    }
+
+    // C25 (LV1; D03-C-17): object.locate's object on sample data: a piece or a position of the working orbit, the line
+    // object.inspect says of it, and its box in a view's block map.
+    private static void D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit()
+    {
+        var demo = new SolvingDemo(Atlas); SolvingState state = demo.State;
+        Equal(state.Orbit, 25, "the sample's working orbit");
+        Check(ObjectRows.Read(state, "pc1372") == new LocatedObject(25, true, 1372) && ObjectRows.Read(state, " p2745 ") == new LocatedObject(25, false, 2745), "a piece and a position are not read");
+        Check(ObjectRows.Read(state, "pc0000") is { IsPiece: true, Index: 0 } && ObjectRows.Read(state, "p3599") is { IsPiece: false, Index: 3599 }, "the first piece and the last position");
+        foreach (string? bad in new[] { null, "", " ", "pc", "p", "1372", "pc3600", "p3600", "pc-1", "pc13x2", "PC1372", "O25", "c12", "pc1372 left", "pc1372 local p2745", "local pc1372" })
+            Check(ObjectRows.Read(state, bad) == null, $"\"{bad}\" was read as an object");
+        Check(ObjectRows.Reason(state, "pc1372") == null && ObjectRows.Reason(state, "p0000") == null, "an object of the orbit is refused");
+        // The table's row takes a view after the object; both views outline it, so the view's name is read and not needed.
+        Check(ObjectRows.Read(state, "pc1372 local") == new LocatedObject(25, true, 1372) && ObjectRows.Read(state, "p2745:Global") == new LocatedObject(25, false, 2745), "a view after the object is not read");
+        Equal(ObjectRows.Reason(state, null), ObjectRows.Form, "no argument"); Equal(ObjectRows.Reason(state, "  "), ObjectRows.Form, "spaces");
+        Equal(ObjectRows.Reason(state, "pc3600"), "O25 has no pc3600; " + ObjectRows.Form, "a piece past the orbit's count");
+
+        // The line: a piece away from Home and one at Home; a position that holds another piece and one that holds its own.
+        LocatedObject piece = ObjectRows.Read(state, "pc1372")!, position = ObjectRows.Read(state, "p2745")!;
+        Check(piece.Name == "pc1372" && piece.Place(state) == 2745 && position.Name == "p2745" && position.Place(state) == 2745, "the names and the places");
+        Equal(ObjectRows.Line(state, piece), "pc1372 of O25 is at p2745; its Home is p1372", "a piece away from Home");
+        Equal(ObjectRows.Said(state, piece), "Located: pc1372 of O25 is at p2745; its Home is p1372", "what the locate row says");
+        Equal(ObjectRows.Line(state, ObjectRows.Read(state, "pc0007")!), "pc0007 of O25 is at Home, p0007", "a piece at Home");
+        Equal(ObjectRows.Line(state, position), "p2745 of O25 holds pc1372; its own piece is at p0518", "a position that holds another piece");
+        Equal(ObjectRows.Line(state, ObjectRows.Read(state, "p0007")!), "p0007 of O25 holds its own piece, pc0007", "a position that holds its own piece");
+        Check(ObjectRows.Held(state, 25, 2745) == 1372 && ObjectRows.Held(state, 25, 7) == 7, "the piece a position holds");
+
+        // The mark: one box under its own name, with the placeholder of a named block's outline, where the view's
+        // projection shows the place; a piece is marked where it is and a position where it lies.
+        Func<int, int, (double X, double Y)?> shows = (orbit, at) => orbit == 25 && at == 2745 ? (.25, .75) : null;
+        Check(ObjectRows.MarkOf(state, piece, shows) == new BlockMark(ObjectRows.Mark, BlockKind.Named, true, 1372, .25, .75), "the piece's mark");
+        Check(ObjectRows.MarkOf(state, position, shows) is { Piece: 2745, X: .25, Y: .75, Outlined: true }, "the position's mark");
+        Check(ObjectRows.MarkOf(state, piece, (_, _) => null) == null && ObjectRows.MarkOf(state, piece, null) == null && ObjectRows.MarkOf(state, null, shows) == null, "a mark with no place, no projection or no object");
+        Equal(BlockPlaces.Role(BlockKind.Named), "block.outline.referenced", "the outline's placeholder");
+        BlockBox box = BlockPlaces.Boxes(new[] { new BlockMark("Pair A", BlockKind.Named, true, 3, .1, .1), ObjectRows.MarkOf(state, piece, shows)! }).Single(b => b.Block == ObjectRows.Mark);
+        Check(box.X == .25 && box.Y == .75 && box.Width == 0 && box.Height == 0, "the located object's box is not its own");
+        Check(new LibraryModel().NameReason(ObjectRows.Mark) == LibraryModel.NameRule, "a Library record can take the mark's name");
+        // The object keeps its orbit: in another state the line still reads that orbit.
+        demo.NextState();
+        Check(demo.State.Orbit != 25 && ObjectRows.Line(demo.State, piece).StartsWith("pc1372 of O25 is at ", StringComparison.Ordinal), "the located piece lost its orbit with the state");
+
+        // The sample carries the three rows out, and both hosts read their reasons before the press.
+        string lab = Repo("tools/looklab/app/Live/LabSolve.cs");
+        foreach (string line in new[] { "ObjectRows.LocateRow or ObjectRows.InspectRow or ObjectRows.ClearRow or",
+            "ObjectRows.MarkOf(Demo.State, Located, project) is { } mark ? marks.Append(mark).ToArray() : marks;",
+            "if (why == null) { Located = ObjectRows.Read(Demo.State, argument); said = ObjectRows.Said(Demo.State, Located!); GlobalBlocks?.Again(); LocalBlocks?.Again(); }",
+            "if (why == null) said = ObjectRows.Line(Demo.State, argument != null ? ObjectRows.Read(Demo.State, argument)! : Located!);",
+            "ObjectRows.InspectRow => argument != null ? ObjectRows.Reason(Demo.State, argument) : Located == null ? ObjectRows.Nothing : null," })
+            Check(lab.Contains(line, StringComparison.Ordinal), "LabSolve.cs lost: " + line);
+        Check(Repo("tools/looklab/app/Live/SampleMount.cs").Contains("ObjectRows.LocateRow or ObjectRows.InspectRow or ObjectRows.ClearRow => Solve.ObjectReason(command, argument),", StringComparison.Ordinal),
+            "the shell's sample does not read the object rows' reasons before the press");
+        Check(Repo("tools/looklab/app/Live/LabFrame.cs").Contains("ObjectRows.LocateRow or ObjectRows.InspectRow or ObjectRows.ClearRow => Solves.TryGetValue(frame, out LabSolve? looking) ? looking.ObjectReason(command, argument) : NotInSample,", StringComparison.Ordinal),
+            "Look Lab's host does not read the object rows' reasons before the press");
+        // A typed line reaches the row with the object's name whole.
+        CommandRegistry registry = CommandRegistry.FromTable(File.ReadAllText(Path.Combine(Root, "docs/progress/1.0/command-table.json")));
+        TypedCall? call = CallLine.Read("> " + ObjectRows.LocateRow + " pc1372", registry);
+        Check(call != null && call.Command == ObjectRows.LocateRow && call.Argument == "pc1372", $"the typed locate row reads as {call?.Command} with {call?.Argument ?? "no argument"}");
+        TypedCall? zoomed = CallLine.Read("> " + CameraRows.ZoomRow + " local in", registry);
+        Check(zoomed != null && CameraRows.Zoom(zoomed.Argument) == new ZoomAsk(ViewPresets.Local, 1, null), $"the typed zoom row reads as {zoomed?.Argument ?? "no argument"}");
     }
 }

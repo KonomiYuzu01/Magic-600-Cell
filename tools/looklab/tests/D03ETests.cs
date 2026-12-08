@@ -152,7 +152,7 @@ internal static partial class Program
 
         var blocked = ladder.Fixtures.Values.Where(f => !f.Built).ToList();
         Sequence(blocked.Select(f => f.Id).OrderBy(id => id, StringComparer.Ordinal),
-            new[] { "lv1-locate", "lv11-sets", "lv12-keys", "lv13-orient", "lv2-return", "lv6-draft", "lv9-reuse" }, "the blocked fixtures changed");
+            new[] { "lv11-sets", "lv12-keys", "lv13-orient", "lv2-return", "lv6-draft", "lv9-reuse" }, "the blocked fixtures changed");
         foreach (LearnFixture f in blocked)
             Check(registry.Commands.ContainsKey(f.Blocked!) && !D03ESolvingCommands.Contains(f.Blocked!) && !BlockKeys.Handles(f.Blocked!) && !SetupSearch.Ids.Contains(f.Blocked!),
                 $"{f.Id} is blocked by {f.Blocked}, which the sample carries out");
@@ -264,8 +264,9 @@ internal static partial class Program
         // E3: five built fixtures and nine blocked ones; a level's Try opens its named fixture, and LV3 owns a second.
         // E12: a sixth, the star cycle, which LV8 owns and does not name. E11: a seventh, LV4's, once blocked. B15: an
         // eighth, LV7's, once blocked.
-        Equal(ladder.Fixtures.Values.Count(fixture => fixture.Built), 8);
-        Equal(ladder.Fixtures.Values.Count(fixture => !fixture.Built), 7);
+        // C25: a ninth, LV1's, once blocked.
+        Equal(ladder.Fixtures.Values.Count(fixture => fixture.Built), 9);
+        Equal(ladder.Fixtures.Values.Count(fixture => !fixture.Built), 6);
         Check(ladder.Try("LV3") && ladder.OpenFixture?.Id == "lv3-residual" && ladder.Fixtures["lv3-unknown"].Level == "LV3", "LV3's fixtures");
         Check(ladder.Blocked("LV6")?.Blocked == "operation.check" && ladder.Blocked("LV4") == null && !ladder.Passed("LV3"), "LV6 is not blocked by its row");
         // A repeated level, an over-long card and a fixture its level does not name are refused.
@@ -565,7 +566,7 @@ internal static partial class Program
             foreach (JsonElement f in fixtures.RootElement.GetProperty("fixtures").EnumerateArray())
                 if (f.GetProperty("state").ValueKind == JsonValueKind.String)
                     tasks[f.GetProperty("id").GetString()!] = (f.GetProperty("task").GetString()!, f.GetProperty("answer").GetProperty("value").ToString());
-        Sequence(tasks.Keys.OrderBy(k => k, StringComparer.Ordinal), new[] { "lj1-cap", "lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv7-macro", "lv8-star" }, "the built fixtures changed: walk the new ones too");
+        Sequence(tasks.Keys.OrderBy(k => k, StringComparer.Ordinal), new[] { "lj1-cap", "lv1-locate", "lv3-residual", "lv3-unknown", "lv4-protect", "lv5-buffer", "lv5-wanted", "lv7-macro", "lv8-star" }, "the built fixtures changed: walk the new ones too");
         int Named(string id, string pattern) => int.Parse(Regex.Match(tasks[id].Task, pattern).Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture);
         int Orbit(string id) => Named(id, @"\bO(\d\d)\b");
         int Position(string id) => Named(id, @"\bp(\d{4})\b");
@@ -605,6 +606,20 @@ internal static partial class Program
         for (int presses = 1; presses <= 5; presses++)
             Check(library.Save(null, LibraryModel.Sample[0].Word, "walk") == LibraryModel.NoName, $"macro.save without its argument, run {presses} time(s), saved a record");
         Check(saveName.Length > 0 && library.Records.Count == LibraryModel.Sample.Count && library.Records.All(r => r.Name != saveName), "the walk put lv7-macro's name in the Library");
+
+        // C25: lv1-locate's piece is located only by the row that names it: the row without its argument names
+        // nothing, in the start state and in every state a walk reaches. The answer is the place the row's line reads,
+        // and it is not the piece's Home.
+        string located = Regex.Match(tasks["lv1-locate"].Task, @"\bpc\d{4}\b").Value;
+        foreach (var run in runs)
+        {
+            var demo = new SolvingDemo(atlas);
+            for (int presses = 1; presses <= 5; presses++) { run.Press(demo); Check(ObjectRows.Read(demo.State, null) == null && ObjectRows.Reason(demo.State, null) == ObjectRows.Form, $"object.locate without its argument names an object after {run.Name}"); }
+        }
+        var start = new SolvingDemo(atlas).State;
+        LocatedObject named = ObjectRows.Read(start, located)!;
+        Equal(OrbitAtlas.Position(named.Place(start)), tasks["lv1-locate"].Answer, "lv1-locate's answer is not where the sample holds the piece");
+        Check(named.IsPiece && named.Place(start) != named.Index && ObjectRows.Line(start, named).Contains(" is at " + tasks["lv1-locate"].Answer + ";", StringComparison.Ordinal), "the locate row's line does not read lv1-locate's answer");
 
         string Cell(SolvingDemo d, string slot, bool detail) { StripCell c = d.State.Cells().First(x => x.Slot == slot); return detail ? c.Detail : c.Value; }
         foreach (string id in new[] { "lv3-residual", "lv3-unknown" })

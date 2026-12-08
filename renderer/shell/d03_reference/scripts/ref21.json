@@ -1,0 +1,16 @@
+{
+  "format": "magic600-d03-unit-script/1",
+  "unit": "newcomer/lv1-locate",
+  "attempt": 1,
+  "steps": [
+    {"wait_ms": 2000},
+    {"chord": "Space"},
+    {"wait_ms": 300},
+    {"text": "> object.locate pc1372"},
+    {"wait_ms": 200, "dump": true},
+    {"chord": "Enter"},
+    {"wait_ms": 800}
+  ],
+  "answer": "p2745",
+  "note": "Reference for newcomer/lv1-locate: the finder's typed mode locates pc1372; the last dump names it as the located object, at p2745."
+}

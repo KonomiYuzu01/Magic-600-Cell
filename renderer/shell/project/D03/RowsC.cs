@@ -56,6 +56,7 @@ public sealed class RowsC : IShellRows
         || (command == PaneMoves.Row && Frame?.Invoke() != null)
         || ((command == LayoutResetRow || command == LayoutKeeps.ExportRow || command == LayoutKeeps.CheckRow) && Keeps != null)
         || (command == PreviewFlips.Row && Compared != null)
+        || command == CameraRows.ZoomRow || command == CameraRows.CenterRow
         || ((command == FreeViews.PinRow || command == FreeViews.ReturnRow) && Views != null)
         || command == FreeViews.WipeRow;
 
@@ -94,6 +95,13 @@ public sealed class RowsC : IShellRows
     }
     private static (string Id, string Name) Routed() =>
         Frame?.Invoke() is { } frame && ReferenceEquals(frame.RoutedView, frame.Local) ? (ViewPresets.Local, "Local") : (ViewPresets.Global, "Global");
+    /// <summary>
+    /// C25 (LV1; D03-C-17): the core's view of a view's name, and what the two camera rows read of it: the zoom the view
+    /// is going to, as a factor of its opening, and whether its picture has been moved from the middle of its pane.
+    /// </summary>
+    private static ulong CoreView(string view) => view == ViewPresets.Local ? HostLibrary.Local : HostLibrary.View;
+    private static double ZoomOf(string view) => ShellJumble.Zoom.Target(CoreView(view));
+    private static bool Panned(string view) => ShellJumble.Pan.Offset(CoreView(view)) != Vector2.Zero;
 
     /// <summary>C11: the plan Local has, with sample data; none without it.</summary>
     private static LocalPlans? Plans => Sample?.Invoke()?.Scripts.Plans;
@@ -114,6 +122,8 @@ public sealed class RowsC : IShellRows
         LayoutResetRow => Frame?.Invoke()?.ResetReason(argument),
         LayoutKeeps.ExportRow => Keeps?.ExportReason(argument),
         LayoutKeeps.CheckRow => LayoutKeeps.CheckReason(argument, argument != null && LayoutFiles.Read(argument) != null),
+        CameraRows.ZoomRow => CameraRows.ZoomReason(argument, Routed().Id, ZoomOf, ShellZoom.MinFactor, ShellZoom.MaxFactor),
+        CameraRows.CenterRow => CameraRows.CenterReason(argument, Routed().Id, Panned),
         _ => null,
     };
 
@@ -189,6 +199,30 @@ public sealed class RowsC : IShellRows
         if (command == PreviewFlips.Row)
         {
             if (PreviewFlips.Run(Compared?.Invoke(), argument, asked?.Kind == "key") is { } flipped) Frame?.Invoke()?.Say(flipped);
+            return;
+        }
+        // C25 (LV1; D03-C-17): camera.zoom zooms the named view, or the one the keys go to, by the wheel's own notches
+        // (in, out, or the notches from its present zoom to a factor of its opening), within the wheel's limits.
+        // camera.center puts the view's picture back in the middle of its pane. Both are view only: neither reaches
+        // the session, the labels or the command log.
+        if (command == CameraRows.ZoomRow)
+        {
+            if (CameraRows.Zoom(argument) is { } ask)
+            {
+                string view = ask.View ?? Routed().Id;
+                if (ShellJumble.Zoom.Wheel(CoreView(view), CameraRows.Notches(ask, ZoomOf(view), ShellZoom.Step)))
+                    Frame?.Invoke()?.Say(CameraRows.Zoomed(view, ZoomOf(view)));
+            }
+            return;
+        }
+        if (command == CameraRows.CenterRow)
+        {
+            if (CameraRows.Center(argument, out string? named))
+            {
+                string view = named ?? Routed().Id;
+                ShellJumble.Pan.Reset(CoreView(view));
+                Frame?.Invoke()?.Say(CameraRows.Centred(view));
+            }
             return;
         }
         // C12 (ADR-D03.18): the routed view's presets as a radial menu; an entry runs the preset's own row.
@@ -272,6 +306,9 @@ public sealed class RowsC : IShellRows
             ["panels"] = Frame?.Invoke() is { } framed && GodotObject.IsInstanceValid(framed) ? Panels(framed.PanelStates) : null,
             // C10: the steps the pan has taken (a Ctrl+left drag), so a run can tell a pan from a turn.
             ["pan_steps"] = ShellJumble.Pan.Steps,
+            // C25: the zoom each view is going to, as a factor of its opening, and the views whose picture is moved.
+            ["zoom"] = new SortedDictionary<string, object?>(StringComparer.Ordinal) { ["Global"] = ZoomOf(ViewPresets.Global), ["Local"] = ZoomOf(ViewPresets.Local) },
+            ["panned"] = new[] { ViewPresets.Global, ViewPresets.Local }.Where(Panned).Select(CameraRows.Title).ToArray(),
             // C11: the Local plan in force by its name (none without sample data), and whether Local re-frames.
             ["local_plan"] = Plans?.Current.Name,
             ["auto_frame"] = ShellLocal.AutoFrame,
@@ -286,6 +323,17 @@ public sealed class RowsC : IShellRows
             // C2: the chart Global draws (its anchors are placed by it).
             ["chart"] = ShellHopf.Drawn == ShellHopf.Rings ? "rings" : ShellHopf.Drawn == ShellHopf.Sheet ? "sheet" : "chain",
         };
+        // C25: the object object.locate selected in sample mode (none before one): its name, its orbit, where it is
+        // drawn, the line object.inspect says of it, and whether each view outlines it.
+        if (Sample?.Invoke() is { } looking)
+        {
+            var solving = looking.Solve.Demo.State;
+            views["located"] = looking.Solve.Located is { } located ? new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["object"] = located.Name, ["orbit"] = OrbitAtlas.Name(located.Orbit), ["at"] = OrbitAtlas.Position(located.Place(solving)),
+                ["line"] = ObjectRows.Line(solving, located), ["global"] = looking.Solve.LocatedIn.Global, ["local"] = looking.Solve.LocatedIn.Local,
+            } : null;
+        }
         if (Sample?.Invoke() is { Places: { } places } sample)
         {
             var state = sample.Solve.Demo.State;

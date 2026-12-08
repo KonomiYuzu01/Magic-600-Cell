@@ -2940,10 +2940,12 @@ section 2, "GS", from row 12. This list is kept current as steps land.
 | 67 | With `--d02 --sample`: look at the document row. sweep.6cs's tab carries the warning mark. Click the tab. Above the script's text the pane holds a bar: "Changed on disk since the last exit · showing the contents at exit", and under it "Show file on disk", "Keep exit contents" and "Use file on disk". From the palette run "Save document": it is refused, and the reason says to choose a version first. Press "Show file on disk": the text is the file's (one more line break at its end), the line says so, and the button reads "Show exit contents"; press it and the text is the exit's again. Click census.6cs's tab: its pane has no bar. Click sweep.6cs's tab again and press "Keep exit contents": the bar and the tab's warning mark go, and the tab shows the unsaved dot. Run "Save document": the dot goes. Say whether the bar's words say plainly what each button does, whether "Use file on disk" needs a second confirmation because it drops the contents at exit, and whether the two versions should be shown side by side | D16 |
 | 68 | With `--d02 --sample`: complete one star cycle by hand. Open the finder (Space) and run "Set current piece and destination" with p2561: the strip's Target cell reads p2561, and the Wanted cell says where its piece is. Run "Setup search": the setup slot reads "for p2561, the Target" and lists rows. Select Three-cycle on roles in the Library and add it to the draft (the Library's Enter, or "Add selected macro to Macro phase" from the finder): the line names the word with Target p2561 and the two Buffers. Run "Use setup row" with 1: the draft reads Prepare, Core and Cleanup, the preview shows the result, and the draft line's chip reads "Net · passed". Press Ctrl+Enter at once: the commit is refused because the preview has just changed. Wait a moment and press Ctrl+Enter again: the line reads "Committed", the history has one more entry, and the strip moves on. Say whether the five steps can be found from LV8's card without the finder, which of "Setup search", "Add selected macro to Macro phase" and "Use setup row" should have a key, whether the refusal after a fast commit reads as a guard or as a fault, and how long one cycle took you by the clock (the estimate uses a model's constant, not your time) | E12 |
 | 69 | With `--d02 --sample`: open Learn, open LV4's card and press Try. The task reads "Lock orbit O12 as a whole orbit." Hover a view, then hover O12's cell on the rail and press X (or run "Set protected orbits" with O12 from the finder): the status line reads "Locked O12: whole orbit", and the cell draws the whole-orbit lock. Say whether the lock reads on the cell at a glance | E11 |
-| 70 | With `--d02 --sample`: from the finder run "Locate named object", "Twist", "Check full effect", "Reuse steps", "Save frozen set" and "Change key". Each answers "not in this build yet" on the status line, and nothing else changes. These are the rows that still block a level's fixture | E11, B15 |
+| 70 | With `--d02 --sample`: from the finder run "Twist", "Check full effect", "Reuse steps", "Save frozen set" and "Change key". Each answers "not in this build yet" on the status line, and nothing else changes. These are the rows that still block a level's fixture | E11, B15, C25 |
 | 71 | With `--d02 --sample`: select Three-cycle A in the Library and press Shift+Enter, so that it is the preview. Press Promote on the commit bar: a field "Macro name" takes its place. Type Swap pair B and press Enter: the status line says the Library already has a macro of that name, and the field stays. Type First cycle and press Enter: the status line says it is saved, the Library's Macros branch shows First cycle, the selection is where it was, and the preview is still pending. Press Promote and then Esc: the field goes, and the preview stays. Run "Save as macro" from the finder: the same field opens. Say whether the name field's place in the bar reads well, and whether a saved macro should be selected | B15 |
 | 72 | With `--d02 --sample`: open the sample's History dock and click an entry's header so that it opens. Three tools show under the header. Press Copy and paste into any text editor: the text is a comment that names the entry and one statement for each of its moves. Press Replay: the entry's moves are the preview, and the history has no new entry. Press Save: a field "Macro name" takes the tool's place; type a name and press Enter: the Library's Macros branch shows it. Say whether the tools read well inside the open entry, whether a gesture that selects several entries is wanted, and which key, if any, Copy should have | B16 |
 | 73 | With `--d02 --sample`: put the pointer on a cell of the orbit rail and press the finder's key. A line under the query reads "For orbit" and the orbit's name, and the list holds only that orbit's commands. Run the row that switches the working orbit: the working orbit is that orbit. Open it again on a cell and press "Show all": every command is listed; press it again: the orbit's commands. Click a macro in the Library, keep the pointer on its row and press the finder's key: the line names the macro, and the "Preview" row previews it. Say which key "Show all" should have, whether the pointer or the keyboard being on a thing reads as "over a selection", and whether the rows that say they do not take the selection in this build should be listed | A22 |
+| 74 | With `--d02 --sample` in a window narrower than 1440 px (the left dock is folded to its rail): preview a Library macro alone, press Promote in the commit bar and save it under a name. The Library opens over the fold and shows the new row. Say whether the panel covers anything the save needs (the commit bar, the preview) and whether it should close again by itself | B15 |
+| 75 | With `--d02 --sample`: open the finder, type `> object.locate pc1372` and press Enter. The notice says where the piece is, and both views draw one box round it. Commit a preview that moves the piece: the box follows it. Type `> object.inspect` and then `> object.inspect.clear`: the line is said again, then the box goes. Then type `> camera.zoom 2`, `> camera.zoom local out` and, after a Ctrl+left drag in Global, `> camera.center`. Say whether the box reads as a selection beside the block outlines, whether the zoom's speed is right, and which keys the rows should have | C25 |
 
 ### 12.7 The second wave
 
@@ -3173,6 +3175,49 @@ D03-L-08): B15, B16, A22, C25, C22, D17, B17, C24, A23, A20, A21, C23, D18.
   identity and the position of what is selected on the status line. No key is bound.
 - **Then:** LV1's fixture is built if `object.locate` is all it waited for.
 - **Machine:** L, F; the outline in the two views is a window row. 6 hours.
+- **As built:**
+  - The reading is in the shared library (`Chrome/Model/LookRows.cs`): `CameraRows` reads the two camera rows and
+    `ObjectRows` the three object rows. The model reads and computes; the host moves the view.
+  - `camera.zoom` (the shell, with D02 on) takes `in`, `out` or a factor of the view's opening zoom, after `global`
+    or `local` where a view is named; with none it is the view the keys go to. `in` and `out` are one notch of the
+    wheel, and a factor is the notches from the present zoom to it, so the row goes through `ShellZoom.Wheel` and
+    keeps the wheel's limits (0.5 to 16 times the opening zoom) and its transition. The row is refused, with its
+    reason, for a form it does not take, a factor outside the limits, a view that is at the factor already, and
+    a notch past a limit.
+  - `camera.center` takes `global`, `local` or nothing, and puts that view's picture back in the middle of its
+    pane (`ShellPan.Reset`), which is the way back from a Ctrl+left drag. It is refused while the picture has not
+    been moved. A cell to centre on is refused: no view of this build turns to a cell by a row. This is narrower
+    than the table's row, whose second argument is a cell.
+  - `object.locate` (sample mode, both hosts) takes a piece (`pc0012`) or a position (`p0012`) of the working
+    orbit, and a view's name after it, which is read and not needed. The object becomes the sample's selection.
+    Both views outline it at once: each view's block layer draws one more box, with the placeholder of a named
+    block's outline, where the view's projection shows the object's place. A piece is outlined where it is now, so
+    the box follows a commit. The row says the object's line: where a piece is and its Home, or which piece a
+    position holds.
+  - `object.inspect` says the selection's line again, or the line of an object its argument names without
+    selecting it. The line is the frame's notice, not a view's status line: the notice is the one line every row
+    of the sample answers on. `object.inspect.clear` lets the selection go, and the box with it. In the shell the
+    research pane keeps `object.inspect` with a research reference, which is asked first.
+  - No key is bound to any of the five rows. They are the table's rows: no draft row was added.
+  - `lv1-locate` is built: "Locate piece pc1372 of the working orbit and read the position it is at now", answer
+    `p2745`. It is a value fixture, so the solve test also needs a dump that names the piece as the located object
+    (`d03.c_views.located`, the `shown` rule of E-F11). The row with no argument is refused for its form, so only
+    the task's piece completes the unit. Every profile of the sample's ladder now has a unit that can play: the
+    newcomer takes it as its own level and the four after it as practice. The reference batch has a unit for it,
+    ref21, in the chrome lane.
+  - The fixtures' window script (`d03-e-fixtures`) now also runs the locate row with no argument and with the
+    fixture's piece, zooms Global to twice its opening and Local one notch out, runs the centre row on a picture
+    that was never moved, and zooms both back. Its expectation reads the dump's `located`, `zoom` and `panned`.
+  - Checks: the console tests `D03C25TheCameraRowsReadAZoomAndACentre` and
+    `D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit`, the Look Lab check's line `LOOKLAB_D03_LOCATE`, and
+    the pins in `tests/test_d03_c.py`, `tests/test_d03_e.py` and `tests/test_solve_test.py`. The shell's two camera
+    rows and the outline in the shell's views have no Windows evidence until a capture plays `d03-e-fixtures` and
+    the rehearsal plays ref21.
+  - The A5 sweep on Linux counts 136, 235, 226, 194 and 277 words in 779 clicks: the step adds no word to a layout
+    (226 is the faster run's count of A22's record).
+  - Not built: the palette opened over the located piece (A22's fourth kind). The located object is a standing
+    selection, not what the pointer is on, and a palette that listed only a piece's rows after every locate would
+    hide the rest.
 
 **B17. The Timer's one row.** ADR-D01.71; D03-S-14.
 - **Add:** a draft row that starts the Timer when it is stopped and pauses it when it runs, so that one key can
@@ -3246,3 +3291,20 @@ At A1's size midpoints the eleven rows are about 46 agent hours, and C22 and D17
   blocks 4 to 6 are proven only at the sitting.
 - **The owner:** one sitting of about 40 minutes next week (section 12.6), of which rows 13, 16, 17 and 21 are by
   hand.
+
+### 12.9 After the second wave
+
+The order from the end of the second wave to the acceptance run:
+
+1. **The chrome lane's window.** Its own small pull request (the cloud rehearsal's finding on ref20, 8 December
+   2026; B15's record). Each chrome-lane unit's run log states the root window's size, the display server and the
+   two folds at the unit's start. The shell then sizes its root window from `--resolution` when the display server
+   is headless, so the lane plays what its records name, and a check fails a chrome-lane unit that plays with a
+   folded dock while its record names 1880 by 1080.
+2. **Outside reviews** (owner, 8 December 2026, relayed by the integrator). Before ADR-D03 freezes, the finished
+   candidate gets two outside reviews and their fixes. Codex reviews it on `gpt-6.2-astra`, one round, review only:
+   ADR-D03, this framework and the critical-path code of part 2. Gemini (`gemini-4-neon`) reads the critical-path
+   diffs, checks the milestone capture pictures as a UI check, and checks the screens' words against the word
+   budgets. The integrator runs both calls. Fable fixes their blocker and major findings on a branch, as with the
+   reads.
+3. **The acceptance run** plays the fixed candidate, after steps 1 and 2.

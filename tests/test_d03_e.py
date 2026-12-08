@@ -500,6 +500,11 @@ def position(task: str) -> int:
     return int(re.search(r"\bp(\d{4})\b", task).group(1))
 
 
+def piece(task: str) -> int:
+    """The piece a task names (pc1372 is 1372)."""
+    return int(re.search(r"\bpc(\d{4})\b", task).group(1))
+
+
 # Words a task or an answer must not hold: a fixture never names a move (the sequence's B-7, rule R5).
 MOVE_WORDS = re.compile(r"\b(twists?|turns?|rotate|moves?|macros?|solve|best|next move|recommend\w*|try this)\b", re.I)
 
@@ -548,6 +553,8 @@ class Fixtures(unittest.TestCase):
             "lv8-star": {"screen": f"p{position(tasks['lv8-star']):04d}"},
             # B15: the save fixture's predicate reads the Library's row of the name its task gives.
             "lv7-macro": {"screen": re.search(r"under the name (.+)\.$", tasks["lv7-macro"]).group(1)},
+            # C25: the locate fixture's answer is the position that holds the piece its task names.
+            "lv1-locate": f"p{mid.where(piece(tasks['lv1-locate'])):04d}",
         }
         built = {row["id"]: row["answer"]["value"] for row in self.rows if row["state"] is not None}
         self.assertEqual(built, wanted)
@@ -652,9 +659,9 @@ class Fixtures(unittest.TestCase):
         built = {row["level"] for row in self.rows if row["state"] is not None}
         blocked = {row["level"] for row in self.rows if row["state"] is None}
         # LV8 owns the star cycle (E12) and names none; LV4's fixture is built since sample mode locks an orbit (E11),
-        # and LV7's since it saves a preview as a macro (B15).
-        self.assertEqual(sorted(built), ["LJ1", "LV3", "LV4", "LV5", "LV7", "LV8"])
-        self.assertEqual(sorted(blocked), sorted(["LV1", "LV2", "LV6", "LV9", "LV11", "LV12", "LV13"]))
+        # LV7's since it saves a preview as a macro (B15), and LV1's since it locates a piece (C25).
+        self.assertEqual(sorted(built), ["LJ1", "LV1", "LV3", "LV4", "LV5", "LV7", "LV8"])
+        self.assertEqual(sorted(blocked), sorted(["LV2", "LV6", "LV9", "LV11", "LV12", "LV13"]))
         self.assertEqual({level["id"] for level in levels if level["fixture"] is None},
                          {"LV0", "LV8", "LV10", "LV14", "LV15", "LJ2", "LJ3", "LJ4", "LJ5", "LJ6"})
 
@@ -802,7 +809,7 @@ class E12StarCycle(unittest.TestCase):
         unit = next(row for row in manifest["units"] if row["id"] == "ref18")
         self.assertEqual(unit, {"id": "ref18", "kind": "solve", "profile": "practitioner", "fixture": "lv8-star",
                                 "script": "scripts/ref18.json", "seed": 0, "lane": "chrome", "sealed": False})
-        self.assertEqual([row["id"] for row in manifest["units"]], [f"ref{n:02d}" for n in range(1, 21)])
+        self.assertEqual([row["id"] for row in manifest["units"]], [f"ref{n:02d}" for n in range(1, 22)])
         script = load(SHELL / "d03_reference" / "scripts" / "ref18.json")
         self.assertEqual((script["format"], script["unit"], script["attempt"]), ("magic600-d03-unit-script/1", "practitioner/lv8-star", 1))
         self.assertNotIn("answer", script)
@@ -971,9 +978,11 @@ class E11FixturesAndDumps(unittest.TestCase):
         cls.rows = load(LEARN / "fixtures.json")["fixtures"]
 
     def dumps(self, said=None, locked_from: int | None = None, saved_from: int | None = None,
-              no_preview: str | None = None) -> tuple[dict, list[dict]]:
+              no_preview: str | None = None, located_from: int | None = None, no_form: str | None = None,
+              where: str | None = None, zoomed: bool = True, not_panned: str | None = None) -> tuple[dict, list[dict]]:
         """A synthetic run of the script: each blocking row refused as a build gap, the lock row carried out, the save
-        row refused for want of a preview, a Library record previewed, and the save row carried out."""
+        row refused for want of a preview, a Library record previewed, and the save row carried out; then the locate
+        row refused for its form and carried out, and the camera rows (C25)."""
         d03_e = self.sidecar
         source = load(SHELL / "d02_scripts" / "d03-e-fixtures.json")
         orbit, _ = d03_e.built_lock()
@@ -983,6 +992,17 @@ class E11FixturesAndDumps(unittest.TestCase):
         lock_step = len(d03_e.blocking_rows()) + 2
         lock_at = lock_step if locked_from is None else locked_from
         save_at = lock_step + 4 if saved_from is None else saved_from
+        piece_, place = d03_e.built_locate()
+        form_step, locate_step = lock_step + 6, lock_step + 7
+        locate_at = locate_step if located_from is None else located_from
+
+        def views(at: int) -> dict:
+            zoom = {"Global": 1.0, "Local": 1.0}
+            for n, (asked, view, factor) in enumerate(d03_e.ZOOMS, locate_step + 1):
+                if asked is not None and zoomed and at >= n:
+                    zoom[view] = factor
+            located = {"object": piece_, "orbit": "O25", "at": place, "global": True, "local": False} if at >= locate_at else None
+            return {"located": located, "zoom": zoom, "panned": []}
 
         def dump(at: int) -> dict:
             step = steps[at - 1] if at else {}
@@ -999,10 +1019,19 @@ class E11FixturesAndDumps(unittest.TestCase):
                 status = [f"Library: saved {name} as a macro (4 twists, from preview #1)"]
             elif command == d03_e.PREVIEW_ROW:
                 status = ["Library: Three-cycle A alone is preview #1"]
+            elif command == d03_e.LOCATE_ROW and at == form_step:
+                status = [no_form or f"{labels[command]}: {d03_e.LOCATE_FORM}"]
+            elif command == d03_e.LOCATE_ROW:
+                status = [where or f"Located: {piece_} of O25 is at {place}; its Home is p{piece_[2:]}"]
+            elif command == d03_e.ZOOM_ROW:
+                status = ["Global: zoom 2 times its opening zoom"]  # the expectation reads the dump's zoom, not these words
+            elif command == d03_e.CENTER_ROW:
+                status = [not_panned or f"{labels[command]}: {d03_e.NOT_PANNED}"]
             elif command:
                 status = [(said or {}).get(command, labels[command] + ": not in this build yet")]
             library = [["library", "Three-cycle A"], *([["library", name]] if at >= save_at else [])]
-            return {"do": "step", "lines": [["frame", text] for text in status] + [["rail", rail]] + library, "d03": {"d": {"rail": cells}}}
+            return {"do": "step", "lines": [["frame", text] for text in status] + [["rail", rail]] + library,
+                    "d03": {"d": {"rail": cells}, "c_views": views(at)}}
         return source, [dump(at) for at in range(len(steps) + 1)]
 
     def test_lv4s_fixture_is_built_and_the_rest_name_a_row_that_still_blocks(self):
@@ -1015,9 +1044,10 @@ class E11FixturesAndDumps(unittest.TestCase):
         solving = text(LAB / "app" / "Chrome" / "Model" / "Solving.cs")
         self.assertIn("ProtectionKinds.Orbit", solving)
         self.assertEqual(self.sidecar.built_lock(), ("O12", "O12 lock: whole orbit"))
-        # B15: macro.save left the list when sample mode carried it out and LV7's fixture was built.
-        self.assertEqual(self.sidecar.blocking_rows(), ["object.locate", "twist.apply", "operation.check",
-                                                        "operation.reuse", "set.save", "keymap.edit"])
+        # B15: macro.save left the list when sample mode carried it out and LV7's fixture was built; C25: so did
+        # object.locate with LV1's.
+        self.assertEqual(self.sidecar.blocking_rows(), ["twist.apply", "operation.check", "operation.reuse", "set.save",
+                                                        "keymap.edit"])
         tests = text(LAB / "tests" / "D03ETests.cs")
         self.assertIn('("D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked", D03E11TheLockFixtureIsBuiltAndTheRestStayBlocked),', tests)
         # The shell routes the lock rows to the sample, and nothing in it carries out a blocking row.
@@ -1038,11 +1068,17 @@ class E11FixturesAndDumps(unittest.TestCase):
         self.assertEqual((source["format"], source["name"], source["puzzle"]), ("magic600-d02-script/1", "d03-e-fixtures", "jumble-off"))
         self.assertEqual(source["steps"], d03_e.fixtures_steps())
         self.assertEqual([step.get("command") for step in source["steps"][1:-1]],
-                         [*d03_e.blocking_rows(), "protection.orbit.set", None, "macro.save", "operation.preview", "macro.save"])
-        self.assertEqual(source["steps"][7:], [{"command": "protection.orbit.set", "argument": "O12"}, {"wait_ms": 500},
+                         [*d03_e.blocking_rows(), "protection.orbit.set", None, "macro.save", "operation.preview", "macro.save", None,
+                          "object.locate", "object.locate", "camera.zoom", "camera.zoom", "camera.center", "camera.zoom", "camera.zoom"])
+        self.assertEqual(source["steps"][6:], [{"command": "protection.orbit.set", "argument": "O12"}, {"wait_ms": 500},
                                                {"command": "macro.save", "argument": "First cycle"},
                                                {"command": "operation.preview", "argument": "macro:Three-cycle A"},
-                                               {"command": "macro.save", "argument": "First cycle"}, {"wait_ms": 500}])
+                                               {"command": "macro.save", "argument": "First cycle"}, {"wait_ms": 500},
+                                               {"command": "object.locate"}, {"command": "object.locate", "argument": "pc1372"},
+                                               {"command": "camera.zoom", "argument": "2"}, {"command": "camera.zoom", "argument": "local:out"},
+                                               {"command": "camera.center"},
+                                               {"command": "camera.zoom", "argument": "1"}, {"command": "camera.zoom", "argument": "local:1"},
+                                               {"wait_ms": 500}])
         self.assertIs(d03_e.EXPECT["d03-e-fixtures"], d03_e.expect_fixtures)
         self.assertIn("d03-e-fixtures", d03_e.IN_SAMPLE_MODE)
         runner = self.runner
@@ -1053,30 +1089,46 @@ class E11FixturesAndDumps(unittest.TestCase):
         for words in ("Saved the set", "Save frozen set: it needs a name", "Other label: not in this build yet"):
             _, carried = self.dumps({"set.save": words})
             self.assertEqual(d03_e.expect_fixtures(carried, runner, None),
-                             ["step 6: set.save is not refused as a build gap: build its fixture, or name the row that blocks it now"])
+                             ["step 5: set.save is not refused as a build gap: build its fixture, or name the row that blocks it now"])
         # A blocking row that locks the orbit, and a lock row that locks nothing.
         _, early = self.dumps(locked_from=3)
         self.assertTrue(any("does not read as unlocked before its lock row" in p for p in d03_e.expect_fixtures(early, runner, None)))
         _, never = self.dumps(locked_from=99)
-        self.assertEqual(len([p for p in d03_e.expect_fixtures(never, runner, None) if "the screen does not say 'O12 lock: whole orbit'" in p]), 6)
+        self.assertEqual(len([p for p in d03_e.expect_fixtures(never, runner, None) if "the screen does not say 'O12 lock: whole orbit'" in p]), 14)
         # B15: the save row with no preview must be refused for want of one; the name must not show before the save,
         # and must show after it.
         _, open_row = self.dumps(no_preview="Library: saved First cycle as a macro (0 twists, from preview #0)")
-        self.assertEqual(d03_e.expect_fixtures(open_row, runner, None), ["step 10: macro.save with no preview is not refused for want of one"])
+        self.assertEqual(d03_e.expect_fixtures(open_row, runner, None), ["step 9: macro.save with no preview is not refused for want of one"])
         _, gap = self.dumps(no_preview="Save as macro: not in this build yet")
-        self.assertEqual(d03_e.expect_fixtures(gap, runner, None), ["step 10: macro.save with no preview is not refused for want of one"])
-        _, early_save = self.dumps(saved_from=10)
+        self.assertEqual(d03_e.expect_fixtures(gap, runner, None), ["step 9: macro.save with no preview is not refused for want of one"])
+        _, early_save = self.dumps(saved_from=9)
         self.assertEqual(d03_e.expect_fixtures(early_save, runner, None),
-                         [f"step {at}: 'First cycle' is on the screen before macro.save saves it" for at in (10, 11)])
+                         [f"step {at}: 'First cycle' is on the screen before macro.save saves it" for at in (9, 10)])
         _, no_row = self.dumps(saved_from=99)
         self.assertEqual(d03_e.expect_fixtures(no_row, runner, None),
-                         [f"step {at}: after macro.save the screen does not show 'First cycle'" for at in (12, 13)])
+                         [f"step {at}: after macro.save the screen does not show 'First cycle'" for at in range(11, 21)])
+        # C25: the locate row with no argument must be refused for its form, and with the piece it must say where the
+        # piece is and leave it as the dump's located object, which none is before; the camera rows must move the
+        # views' zoom, and the centre row must be refused while no picture is moved.
+        _, as_gap = self.dumps(no_form="Locate named object: not in this build yet")
+        self.assertEqual(d03_e.expect_fixtures(as_gap, runner, None), ["step 13: object.locate with no argument is not refused for its form"])
+        _, silent = self.dumps(where="Located: pc1372 of O25 is at Home, p1372")
+        self.assertEqual(d03_e.expect_fixtures(silent, runner, None), ["step 14: object.locate pc1372 does not say where the piece is"])
+        _, early_locate = self.dumps(located_from=13)
+        self.assertEqual(d03_e.expect_fixtures(early_locate, runner, None), ["step 13: an object is located before object.locate names one"])
+        _, not_located = self.dumps(located_from=99)
+        self.assertEqual(d03_e.expect_fixtures(not_located, runner, None),
+                         [f"step {at}: after object.locate pc1372 the dump does not name it as located at p2745" for at in range(14, 21)])
+        _, still = self.dumps(zoomed=False)
+        self.assertEqual([p.split(":")[0] for p in d03_e.expect_fixtures(still, runner, None)], ["step 15", "step 16", "step 17", "step 18"])
+        _, centred = self.dumps(not_panned="Global: the picture is back in the middle of its pane")
+        self.assertEqual(d03_e.expect_fixtures(centred, runner, None), ["step 17: camera.center on a picture that was never moved is not refused"])
         # The steps are the file's: another script, or a run with a dump missing, is said first.
         with mock.patch.object(d03_e.glance, "played", return_value=source["steps"][:-1]):
             self.assertTrue(d03_e.expect_fixtures(good, runner, None)[0].startswith("the script's steps"))
         with mock.patch.object(d03_e.glance, "played", return_value=None):
             self.assertTrue(d03_e.expect_fixtures(good, runner, None)[0].startswith("the script's steps"))
-        self.assertEqual(d03_e.expect_fixtures(good[:-1], runner, None), ["13 dumps for 13 steps"])
+        self.assertEqual(d03_e.expect_fixtures(good[:-1], runner, None), ["20 dumps for 20 steps"])
 
     def test_lv7s_fixture_is_built_on_the_save_row(self):
         """B15 (ADR-D01.11; D03-P-21): LV7's fixture, built since sample mode carries out macro.save."""
@@ -1097,6 +1149,44 @@ class E11FixturesAndDumps(unittest.TestCase):
         self.assertEqual(d03_e.row_labels()["macro.save"], "Save as macro")
         tests = text(LAB / "tests" / "D03BTests.cs")
         self.assertIn("(nameof(D03B15PromoteSavesThePreviewsWordAsAMacro), D03B15PromoteSavesThePreviewsWordAsAMacro),", tests)
+
+    def test_lv1s_fixture_is_built_on_the_locate_row(self):
+        """C25 (LV1; D03-C-17): LV1's fixture, built since sample mode carries out object.locate."""
+        rows = {row["id"]: row for row in self.rows}
+        row = rows["lv1-locate"]
+        self.assertEqual((row["level"], row["state"], row["digest"]), ("LV1", "mid-solve", sample_digest()))
+        self.assertEqual(row["answer"], {"kind": "value", "value": "p2745"})
+        self.assertEqual(row["task"], "Locate piece pc1372 of the working orbit and read the position it is at now.")
+        self.assertIsNone(MOVE_WORDS.search(row["task"]))
+        self.assertEqual(next(level for level in load(LEARN / "levels.json")["levels"] if level["id"] == "LV1")["fixture"], "lv1-locate")
+        # The piece is away from its Home, at a position that is none of the start's strip; and no other fixture
+        # names the piece or its place, so no other unit's screen reads this answer.
+        mid = MidSolve()
+        named = piece(row["task"])
+        at = mid.where(named)
+        self.assertEqual(f"p{at:04d}", row["answer"]["value"])
+        self.assertNotEqual(at, named)
+        self.assertNotIn(at, (mid.target, mid.a, mid.b))
+        self.assertNotIn(named, (mid.target, mid.a, mid.b))
+        others = " ".join(f"{other['task']} {json.dumps(other['answer'])}" for name, other in rows.items() if name != "lv1-locate" and other["task"])
+        for number in (f"{named:04d}", f"{at:04d}"):
+            self.assertNotIn(number, others)
+        # The row with no argument locates nothing: its form is refused, so only the task's piece completes the unit.
+        d03_e = self.sidecar
+        self.assertEqual((d03_e.LOCATE_BUILT, d03_e.built_locate(), d03_e.LOCATE_ROW), ("lv1-locate", ("pc1372", "p2745"), "object.locate"))
+        rows_cs = text(LAB / "app" / "Chrome" / "Model" / "LookRows.cs")
+        self.assertIn(f'public const string Form = "{d03_e.LOCATE_FORM}";', rows_cs)
+        self.assertIn('Read(state, argument) != null ? null : string.IsNullOrWhiteSpace(argument) ? Form :', rows_cs)
+        self.assertIn('public const string SaidHead = "Located: ";', rows_cs)
+        self.assertIn("\"{Title(view)}'s picture is in the middle of its pane already\"", rows_cs)
+        self.assertIn(f"public const double Step = {d03_e.ZOOM_STEP};", text(PROJECT / "D02" / "ShellZoom.cs"))
+        # The solve test needs a dump that names the piece as the located object (E-F11's rule for a value fixture).
+        solve = text(SHELL / "solve_test.py")
+        self.assertIn('SHOWN = {"lv1-locate": "located",', solve)
+        self.assertIn('(((dump.get("d03") or {}).get("c_views") or {}).get("located") or {}).get("object") == piece', solve)
+        self.assertIn('views["located"] = looking.Solve.Located is { } located ?', text(PROJECT / "D03" / "RowsC.cs"))
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        self.assertIn('("D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit", D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit),', tests)
 
     def test_the_runner_hands_an_expectation_its_data_and_no_script(self):
         """A capture play of block 7 on Windows found it: d02_run calls an expectation with its own data (the draft

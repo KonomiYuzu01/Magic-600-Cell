@@ -24,6 +24,7 @@ internal static class D03UiC
         ALayoutKeepsItsArrangement(frame, fault);
         APreparedLayoutIsAChipWithItsSchematic(frame, fault);
         ALayoutChangeSaysWhatChanged(frame, fault);
+        LocateSelectsAndOutlinesAnObject(frame, fault);
     }
 
     // The lane's injected fault for the check below: a host that lets hover select a History entry.
@@ -923,6 +924,75 @@ internal static class D03UiC
             frame.SelectWorkspace(layout); frame.Model.Apply(stored);
             if (!rearranged) frame.MarkBaseline();
             frame.Flush();
+        }
+    }
+
+    // C25 (LV1; D03-C-17), the record's Look Lab check of the object rows. On Look Lab's own solving surface:
+    // object.locate with no argument, or with a name the working orbit does not have, is refused with its reason and
+    // selects nothing, and the other two rows are refused while nothing is selected. With a piece that is away from
+    // its Home the row says where the piece is and the piece is the selection; each view whose projection shows the
+    // piece's place draws one more box, under the object's own name, with the placeholder of a named block's outline,
+    // and its other marks stay. object.inspect says the selection's line again, and the line of an object its
+    // argument names without selecting that object. Locating a position replaces the selection: there is one box, not
+    // two. object.inspect.clear lets the selection go, and the box with it. No row changes the puzzle's state or the
+    // move history. The check prints its result line and leaves the surface as it was.
+    private static void LocateSelectsAndOutlinesAnObject(ChromeFrame frame, string fault)
+    {
+        LabKit kit = LabFrame.KitOf(frame); LabSolve solve = LabFrame.SolveOf(frame); LabDemo demo = LabFrame.DemoOf(frame);
+        SolvingState state = solve.Demo.State;
+        string Read() => string.Join("|", state.Cells().Select(cell => cell.Value + "/" + cell.Detail)) + "#" + demo.Moves.Entries.Count;
+        string before = Read();
+        int Boxes(IReadOnlyList<BlockMark> marks) => marks.Count(mark => mark.Block == ObjectRows.Mark);
+        int global = solve.GlobalBlockMarks().Count, local = solve.LocalBlockMarks().Count;
+        void Refused(string row, string? argument, string why)
+        {
+            LocatedObject? was = solve.Located;
+            kit.Run(row, argument); frame.Flush();
+            Require(solve.Located == was && frame.MessageWarns && frame.Message != null && frame.Message.EndsWith(": " + why, StringComparison.Ordinal), fault,
+                $"{row} {argument ?? "with no argument"} is not refused with its reason: " + frame.Message);
+        }
+        try
+        {
+            Require(solve.Located == null && Boxes(solve.GlobalBlockMarks()) == 0 && Boxes(solve.LocalBlockMarks()) == 0, fault, "the fixture: an object is located");
+            Refused(ObjectRows.LocateRow, null, ObjectRows.Form);
+            Refused(ObjectRows.LocateRow, "pc9999", $"{OrbitAtlas.Name(state.Orbit)} has no pc9999; {ObjectRows.Form}");
+            Refused(ObjectRows.InspectRow, null, ObjectRows.Nothing);
+            Refused(ObjectRows.ClearRow, null, LabSolve.NotSelected);
+
+            int at = state.Unfinished().First(); int piece = state.Occupant(at);
+            Require(piece != at, fault, "the fixture: the sample's first unfinished position holds its own piece");
+            string name = OrbitAtlas.Piece(piece), place = OrbitAtlas.Position(at);
+            kit.Run(ObjectRows.LocateRow, name); frame.Flush();
+            Require(solve.Located == new LocatedObject(state.Orbit, true, piece) && !frame.MessageWarns && frame.Message == ObjectRows.Said(state, solve.Located!)
+                && frame.Message.Contains(" is at " + place + ";", StringComparison.Ordinal), fault, "object.locate with a piece does not select it and say where it is: " + frame.Message);
+            (bool inGlobal, bool inLocal) = solve.LocatedIn;
+            Require(inGlobal || inLocal, fault, "neither view shows the located piece's place, so the check reads no box");
+            IReadOnlyList<BlockMark> globalMarks = solve.GlobalBlockMarks(), localMarks = solve.LocalBlockMarks();
+            Require(Boxes(globalMarks) == (inGlobal ? 1 : 0) && globalMarks.Count == global + Boxes(globalMarks) && Boxes(localMarks) == (inLocal ? 1 : 0) && localMarks.Count == local + Boxes(localMarks), fault,
+                "a view does not draw one more box for the located piece, or lost a mark of its blocks");
+            Require(globalMarks.Concat(localMarks).Where(mark => mark.Block == ObjectRows.Mark).All(mark => mark is { Kind: BlockKind.Named, Outlined: true } && mark.Piece == piece), fault,
+                "the located piece's box is not an outline with a named block's placeholder");
+            Require(solve.GlobalBlocks is { } layer && layer.Marks().Count == globalMarks.Count, fault, "Global's block layer does not draw the located piece's box");
+
+            kit.Run(ObjectRows.InspectRow, null); frame.Flush();
+            Require(!frame.MessageWarns && frame.Message == ObjectRows.Line(state, solve.Located!), fault, "object.inspect does not say the selection's line: " + frame.Message);
+            kit.Run(ObjectRows.InspectRow, place); frame.Flush();
+            Require(!frame.MessageWarns && frame.Message == ObjectRows.Line(state, new LocatedObject(state.Orbit, false, at)) && solve.Located == new LocatedObject(state.Orbit, true, piece), fault,
+                "object.inspect with an object does not say that object's line, or selects it: " + frame.Message);
+
+            kit.Run(ObjectRows.LocateRow, place); frame.Flush();
+            Require(solve.Located == new LocatedObject(state.Orbit, false, at) && Boxes(solve.GlobalBlockMarks()) == (inGlobal ? 1 : 0) && Boxes(solve.LocalBlockMarks()) == (inLocal ? 1 : 0), fault,
+                "locating a position does not replace the selection with one box");
+            Require(Read() == before, fault, "an object row changed the puzzle's state or the move history");
+
+            kit.Run(ObjectRows.ClearRow, null); frame.Flush();
+            Require(solve.Located == null && frame.Message == "No longer selected: " + place && solve.GlobalBlockMarks().Count == global && solve.LocalBlockMarks().Count == local, fault,
+                "object.inspect.clear does not let the selection and its box go: " + frame.Message);
+            GD.Print("LOOKLAB_D03_LOCATE refused=4 global=" + (inGlobal ? 1 : 0) + " local=" + (inLocal ? 1 : 0));
+        }
+        finally
+        {
+            if (solve.Located != null) { kit.Run(ObjectRows.ClearRow, null); frame.Flush(); }
         }
     }
 

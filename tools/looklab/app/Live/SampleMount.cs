@@ -259,6 +259,8 @@ internal sealed class SampleMount
         // ADR-D03 B16: the history rows name their entries, and a row that names none of the line says so.
         HistoryWord.CopyRow => Solve.CopyReason(argument),
         "operation.preview" when HistoryWord.Names(argument) => Solve.ReplayReason(argument),
+        // ADR-D03 C25: the three object rows read the working orbit and the selection before the press.
+        ObjectRows.LocateRow or ObjectRows.InspectRow or ObjectRows.ClearRow => Solve.ObjectReason(command, argument),
         _ => null,
     };
 

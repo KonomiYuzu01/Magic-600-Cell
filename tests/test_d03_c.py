@@ -2662,6 +2662,97 @@ class C21LayoutChange(unittest.TestCase):
         self.assertIn("| `layout.change` | The one-time edge `state.preview` gives, on each changed layout cell | C21 | .8 |", hooks)
 
 
+class C25LookRows(unittest.TestCase):
+    """C25 (the learning sequence's LV1; D03-C-17): the table's camera.zoom and camera.center in the shell, through the
+    wheel's own zoom steps and the pan's reset, and object.locate, object.inspect and object.inspect.clear on sample
+    data. The behaviour is the console tests' and the Look Lab check's; these pin the lines they stand on, the dump
+    fields a run reads, and that no key is bound."""
+
+    def test_the_model_reads_both_camera_rows_and_the_object_rows(self):
+        rows = text(LAB / "app" / "Chrome" / "Model" / "LookRows.cs")
+        for line in ('public const string ZoomRow = "camera.zoom", CenterRow = "camera.center";',
+                     'public const string LocateRow = "object.locate", InspectRow = "object.inspect", ClearRow = "object.inspect.clear";',
+                     'if (scale == "in") return new ZoomAsk(view, 1, null);', 'if (scale == "out") return new ZoomAsk(view, -1, null);',
+                     "public static double Notches(ZoomAsk ask, double present, double step) => ask.Factor is double factor ? Math.Log(factor / present) / Math.Log(step) : ask.Notch;",
+                     'public const string Mark = ":located";',
+                     "located != null && project?.Invoke(located.Orbit, located.Place(state)) is { } at ? new BlockMark(Mark, BlockKind.Named, true, located.Index, at.X, at.Y) : null;",
+                     "public int Place(SolvingState state) => IsPiece ? BlockPlaces.Where(state, Orbit, Index) : Index;"):
+            self.assertIn(line, rows)
+        # The model reads and computes; it moves no view and touches no state.
+        for word in ("Godot", "Demo.", ".Commit(", "SetTarget", "Shell"):
+            self.assertNotIn(word, rows)
+
+    def test_the_shell_zooms_by_the_wheels_steps_and_centres_by_the_pans_reset(self):
+        c = text(PROJECT / "D03" / "RowsC.cs")
+        for line in ("|| command == CameraRows.ZoomRow || command == CameraRows.CenterRow",
+                     "CameraRows.ZoomRow => CameraRows.ZoomReason(argument, Routed().Id, ZoomOf, ShellZoom.MinFactor, ShellZoom.MaxFactor),",
+                     "CameraRows.CenterRow => CameraRows.CenterReason(argument, Routed().Id, Panned),",
+                     "private static ulong CoreView(string view) => view == ViewPresets.Local ? HostLibrary.Local : HostLibrary.View;",
+                     "if (ShellJumble.Zoom.Wheel(CoreView(view), CameraRows.Notches(ask, ZoomOf(view), ShellZoom.Step)))",
+                     "Frame?.Invoke()?.Say(CameraRows.Zoomed(view, ZoomOf(view)));",
+                     "ShellJumble.Pan.Reset(CoreView(view));",
+                     '["zoom"] = new SortedDictionary<string, object?>(StringComparer.Ordinal) { ["Global"] = ZoomOf(ViewPresets.Global), ["Local"] = ZoomOf(ViewPresets.Local) },',
+                     '["panned"] = new[] { ViewPresets.Global, ViewPresets.Local }.Where(Panned).Select(CameraRows.Title).ToArray(),',
+                     'views["located"] = looking.Solve.Located is { } located ? new SortedDictionary<string, object?>(StringComparer.Ordinal)',
+                     '["object"] = located.Name, ["orbit"] = OrbitAtlas.Name(located.Orbit), ["at"] = OrbitAtlas.Position(located.Place(solving)),'):
+            self.assertIn(line, c)
+        # The row zooms through the wheel's own step, so it keeps the wheel's limits and its transition; the zoom and
+        # the pan stay view only (ShellZoom and ShellPan send nothing to the session).
+        zoom = text(PROJECT / "D02" / "ShellZoom.cs")
+        self.assertIn("public double Target(ulong view) => _views.TryGetValue(view, out var ease) ? ease.Target : 1;", zoom)
+        self.assertIn("double after = Math.Clamp(before * Math.Pow(Step, notches), MinFactor, MaxFactor);", zoom)
+        self.assertIn("public void Reset(ulong view) => _offsets.Remove(view);", text(PROJECT / "D02" / "ShellPan.cs"))
+        # With D02 on Local is open from the start, so a zoom of Local by a row has a view to go to.
+        shell = text(PROJECT / "Shell.cs")
+        self.assertIn("        if (D02.ShellJumble.On)\n        {\n            OpenLocal(hostLibrary);\n        }", shell)
+
+    def test_the_sample_locates_inspects_and_clears(self):
+        lab = text(LAB / "app" / "Live" / "LabSolve.cs")
+        for line in ("public LocatedObject? Located { get; private set; }",
+                     "WithLocated(BlockPlaces.Of(Blocks.Global(Blocks.Active(Library.Selected, Demo.State.Orbit)), Demo.State, globalPlace), globalPlace);",
+                     "ObjectRows.MarkOf(Demo.State, Located, project) is { } mark ? marks.Append(mark).ToArray() : marks;",
+                     "ObjectRows.LocateRow => ObjectRows.Reason(Demo.State, argument),",
+                     "ObjectRows.InspectRow => argument != null ? ObjectRows.Reason(Demo.State, argument) : Located == null ? ObjectRows.Nothing : null,",
+                     "if (why == null) { Located = ObjectRows.Read(Demo.State, argument); said = ObjectRows.Said(Demo.State, Located!); GlobalBlocks?.Again(); LocalBlocks?.Again(); }",
+                     'if (why == null) { said = "No longer selected: " + Located!.Name; Located = null; GlobalBlocks?.Again(); LocalBlocks?.Again(); }'):
+            self.assertIn(line, lab)
+        # Both hosts read the rows' reasons before the press; the shell's research pane keeps object.inspect with a
+        # research reference, which is asked first.
+        self.assertIn("ObjectRows.LocateRow or ObjectRows.InspectRow or ObjectRows.ClearRow => Solve.ObjectReason(command, argument),", text(LAB / "app" / "Live" / "SampleMount.cs"))
+        self.assertIn("ObjectRows.LocateRow or ObjectRows.InspectRow or ObjectRows.ClearRow => Solves.TryGetValue(frame, out LabSolve? looking) ? looking.ObjectReason(command, argument) : NotInSample,",
+                      text(LAB / "app" / "Live" / "LabFrame.cs"))
+        chrome = text(PROJECT / "ShellChrome.cs")
+        research = chrome.index("_ when ShellResearch.Model is { } research && ResearchModel.Handles(command, argument) => research.Unavailable(command, argument),")
+        self.assertLess(research, chrome.index("ShellRows.Answers(command, argument)"))
+        self.assertIn('public const string Open = "object.inspect", RecordRead = "research.record.read";', text(LAB / "app" / "Chrome" / "Model" / "Research.cs"))
+
+    def test_no_key_is_bound_and_the_rows_are_the_tables(self):
+        table = {row["id"]: row for row in json.loads(text(ROOT / "docs" / "progress" / "1.0" / "command-table.json"))["commands"]}
+        self.assertEqual(table["camera.zoom"]["arguments"], {"view": "ViewId", "scale": "DisplayScale"})
+        self.assertEqual(table["camera.center"]["arguments"], {"view": "ViewId", "cell": "CellId"})
+        self.assertEqual(table["object.locate"]["arguments"], {"object": "CanonicalObjectRef", "view": "ViewId"})
+        keymap = json.loads(text(LAB / "data" / "design" / "keymap.json"))
+        bound = {binding["command"] for binding in keymap["bindings"]}
+        for row in ("camera.zoom", "camera.center", "object.locate", "object.inspect", "object.inspect.clear"):
+            with self.subTest(row=row):
+                self.assertNotIn(row, bound)
+        # The five are table rows: none is a draft row of this track.
+        drafts = {row["id"] for row in json.loads(text(LAB / "data" / "design" / "command-rows-d03.json"))["commands"]}
+        self.assertFalse(drafts & {"camera.zoom", "camera.center", "object.locate", "object.inspect", "object.inspect.clear"})
+
+    def test_the_console_tests_and_the_lane_check_are_registered(self):
+        tests = text(LAB / "tests" / "D03CTests.cs")
+        for name in ("D03C25TheCameraRowsReadAZoomAndACentre", "D03C25LocateSelectsAPieceOrAPositionOfTheWorkingOrbit"):
+            self.assertEqual(tests.count(f'("{name}", {name}),'), 1, name)
+        lane = text(LAB / "app" / "Live" / "D03UiC.cs")
+        self.assertIn("        LocateSelectsAndOutlinesAnObject(frame, fault);\n", lane)
+        self.assertIn('GD.Print("LOOKLAB_D03_LOCATE refused=4 global=" + (inGlobal ? 1 : 0) + " local=" + (inLocal ? 1 : 0));', lane)
+        framework = text(ROOT / "docs" / "progress" / "1.0" / "adr-d03-build-framework.md")
+        entry = framework[framework.index("**C25. LV1's camera rows.**"):framework.index("**B17. The Timer's one row.**")]
+        for words in ("- **As built:**", "`lv1-locate` is built", "ref21", "LOOKLAB_D03_LOCATE", "no Windows evidence"):
+            self.assertIn(words, entry)
+
+
 class AfterTheReadOfBlock4(unittest.TestCase):
     """The minors of the read of 2424184f (the integrator, 7 December 2026)."""
 
